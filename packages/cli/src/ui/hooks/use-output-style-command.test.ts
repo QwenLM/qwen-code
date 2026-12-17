@@ -15,10 +15,18 @@ import {
 import type { LoadedSettings } from '../../config/settings.js';
 import { useOutputStyleCommand } from './use-output-style-command.js';
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return { ...actual, loadOutputStyleCatalog: vi.fn() };
+vi.mock('@qwen-code/qwen-code-core', async () => {
+  const { isSystemMdActive, resolveMainSessionOutputStyle } = await import(
+    '@qwen-code/qwen-code-core/core/prompts.js'
+  );
+  return {
+    ...(await import('@qwen-code/qwen-code-core/core/output-styles.js')),
+    ...(await import('@qwen-code/qwen-code-core/utils/debugLogger.js')),
+    ...(await import('@qwen-code/qwen-code-core/core/output-style-files.js')),
+    isSystemMdActive,
+    resolveMainSessionOutputStyle,
+    loadOutputStyleCatalog: vi.fn(),
+  };
 });
 const mockedLoadCatalog = vi.mocked(loadOutputStyleCatalog);
 

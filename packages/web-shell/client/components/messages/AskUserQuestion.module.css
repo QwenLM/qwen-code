@@ -17,7 +17,9 @@
 }
 
 .floating {
-  max-height: min(520px, 64vh);
+  display: flex;
+  flex-direction: column;
+  max-height: min(520px, 64dvh);
   margin: 0 auto;
   overflow: auto;
   border-radius: 12px;
@@ -28,8 +30,14 @@
   font-family: var(--font-sans);
 }
 
+.floating > .content {
+  min-height: 0;
+  overflow: auto;
+}
+
 .titleLine {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 6px;
   min-height: 22px;
@@ -65,7 +73,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-left: auto;
+  margin-inline-start: auto;
 }
 
 .collapseButton {
@@ -162,7 +170,7 @@
   flex-direction: column;
   gap: 4px;
   margin-top: 18px;
-  margin-left: 0;
+  margin-inline-start: 0;
 }
 
 .option {
@@ -181,7 +189,7 @@
   font-size: 14px;
   font-weight: 500;
   line-height: 22px;
-  text-align: left;
+  text-align: start;
   appearance: none;
 }
 
@@ -270,11 +278,31 @@
   gap: 8px;
 }
 
+.optionLabelRow {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .optionLabel {
   color: var(--foreground);
   font-size: 14px;
   font-weight: 500;
   line-height: 22px;
+}
+
+.recommendedBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  color: var(--primary);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 18px;
+  white-space: nowrap;
 }
 
 .optionPlaceholder {
@@ -305,6 +333,16 @@
   outline: none;
 }
 
+.customTextarea {
+  height: auto;
+  min-height: 22px;
+  resize: vertical;
+}
+
+.customTriggerMultiline {
+  white-space: pre-wrap;
+}
+
 /* The "Other" row's clickable label when not editing — a real <button> so it's
    keyboard-reachable, styled to read like the option label it replaces. */
 .customTrigger {
@@ -319,7 +357,7 @@
   font-size: 14px;
   font-weight: 500;
   line-height: 22px;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
   appearance: none;
 }
@@ -336,7 +374,8 @@
 .shortcuts {
   flex: 0 1 auto;
   min-width: 0;
-  margin: 0 auto 0 0;
+  margin-block: 0;
+  margin-inline: 0 auto;
   overflow: hidden;
   color: var(--muted-foreground);
   font-size: 11px;
@@ -347,6 +386,7 @@
 
 .actions {
   display: flex;
+  flex-shrink: 0;
   flex-wrap: wrap;
   justify-content: flex-end;
   align-items: center;
@@ -404,6 +444,14 @@
   font-weight: 500;
   line-height: 14px;
   opacity: 0.65;
+}
+
+[data-web-shell-async-questions] .question:not(:focus-within) .shortcuts,
+[data-web-shell-async-questions]
+  .question:not(:focus-within)
+  .actions
+  > [data-shortcut]::after {
+  display: none;
 }
 
 .submitSpinner {

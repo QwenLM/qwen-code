@@ -164,15 +164,11 @@ class ProviderRuntimeTransportTest {
     }
 
     @Test
-    void workspaceContextDoesNotAcquireAProviderSession() {
-        result = Map.of("files", List.of(Map.of("name", "QWEN.md", "text", "rules")));
-        Map<String, Object> read = Map.of("kind", "workspace-context");
-        assertEquals(result, transport.control(lease, session, read).toCompletableFuture().join());
-        assertEquals(1, requests.size());
-        assertEquals(read, requests.getFirst().get("operation"));
+    void refusesTheRetiredWorkspaceContextControl() {
+        // Instructions are pinned in the Managed store; no turn reads them here.
         assertThrows(RuntimeBrokerException.class, () -> transport.control(lease, session,
-                Map.of("kind", "workspace-context", "path", "/etc/passwd")));
-        assertEquals(1, requests.size());
+                Map.of("kind", "workspace-context")));
+        assertEquals(0, requests.size());
     }
 
     @AfterEach
@@ -313,9 +309,7 @@ class ProviderRuntimeTransportTest {
             assertEquals(8 * 1024 * 1024, ProviderRuntimeProtocol.limit(kind), kind);
         }
         for (String kind : Set.of("acquire", "release", "manifest", "begin-turn", "prepare",
-                "confirmation", "confirm", "preflight", "execute", "status", "cancel",
-                // The TS per-file cap is sized against this tier.
-                "workspace-context")) {
+                "confirmation", "confirm", "preflight", "execute", "status", "cancel")) {
             assertEquals(1024 * 1024, ProviderRuntimeProtocol.limit(kind), kind);
         }
     }

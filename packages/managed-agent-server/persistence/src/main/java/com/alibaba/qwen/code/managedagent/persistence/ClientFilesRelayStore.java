@@ -7,14 +7,17 @@ import com.alibaba.qwen.code.managedagent.contracts.clientfiles.ClientFilesModel
 import com.alibaba.qwen.code.managedagent.repository.ClientFilesRelay;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.List;
 
 @Repository
@@ -66,13 +69,13 @@ public class ClientFilesRelayStore implements ClientFilesRelay {
                 jdbc.update("INSERT INTO ma_client_files_binding ("
                                 + BINDING_COLUMNS + ") VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                         ManagedSchemaKeys.identity(tenantId),
-                        ManagedSchemaKeys.identity(sessionId), ManagedSchemaKeys.identity(actorId),
+                        ManagedSchemaKeys.identity(sessionId), actorId,
                         1L, ClientFilesModels.STATE_ACTIVE, serverId, tokenHash, connectionId,
                         expiresAt, now, now);
                 return new RegisterOutcome(new Binding(tenantId, sessionId, actorId, 1L,
                         ClientFilesModels.STATE_ACTIVE, serverId, tokenHash, expiresAt, now, now,
                         connectionId), null);
-            } catch (org.springframework.dao.DuplicateKeyException raced) {
+            } catch (DuplicateKeyException raced) {
                 // A concurrent first registration won the insert; advance it.
                 previous = findForUpdate(tenantId, sessionId);
             }
@@ -81,7 +84,7 @@ public class ClientFilesRelayStore implements ClientFilesRelay {
         jdbc.update("UPDATE ma_client_files_binding SET actor_id=?,generation=?,state=?,"
                         + "server_id=?,token_hash=?,connection_id=?,expires_at=?,gmt_modified=?"
                         + " WHERE tenant_id=? AND session_id=?",
-                ManagedSchemaKeys.identity(actorId), generation, ClientFilesModels.STATE_ACTIVE,
+                actorId, generation, ClientFilesModels.STATE_ACTIVE,
                 serverId, tokenHash, connectionId, expiresAt, now, tenantId, sessionId);
         return new RegisterOutcome(new Binding(tenantId, sessionId, actorId, generation,
                 ClientFilesModels.STATE_ACTIVE, serverId, tokenHash, expiresAt, previous.createdAt(),
@@ -108,13 +111,14 @@ public class ClientFilesRelayStore implements ClientFilesRelay {
         jdbc.update("UPDATE ma_client_files_binding SET actor_id=?,generation=?,state=?,"
                         + "server_id=?,token_hash=?,connection_id=?,expires_at=?,gmt_modified=?"
                         + " WHERE tenant_id=? AND session_id=?",
-                ManagedSchemaKeys.identity(previous.actorId()), previous.generation(),
+                previous.actorId(), previous.generation(),
                 ClientFilesModels.STATE_ACTIVE, previous.serverId(), previous.tokenHash(),
                 previous.connectionId(), previous.expiresAt(), now, tenantId, sessionId);
         return true;
     }
 
     @Override
+    @Transactional(transactionManager = "managedAgentTransactionManager", propagation = Propagation.SUPPORTS, readOnly = true)
     public Binding find(String tenantId, String sessionId) {
         List<Binding> rows = jdbc.query("SELECT " + BINDING_COLUMNS
                 + " FROM ma_client_files_binding WHERE tenant_id=? AND session_id=?", BINDING_MAPPER,
@@ -123,6 +127,7 @@ public class ClientFilesRelayStore implements ClientFilesRelay {
     }
 
     @Override
+    @Transactional(transactionManager = "managedAgentTransactionManager", propagation = Propagation.SUPPORTS, readOnly = true)
     public Binding findBySession(String sessionId) {
         List<Binding> rows = jdbc.query("SELECT " + BINDING_COLUMNS
                 + " FROM ma_client_files_binding WHERE session_id=?", BINDING_MAPPER,
@@ -168,6 +173,7 @@ public class ClientFilesRelayStore implements ClientFilesRelay {
     }
 
     @Override
+    @Transactional(transactionManager = "managedAgentTransactionManager", propagation = Propagation.SUPPORTS, readOnly = true)
     public int queuedCount(String tenantId, String sessionId, long generation, long now) {
         // An expired-but-unwalked row must not occupy a queue slot, so the
         // depth check excludes rows past their deadline as well as settled ones.
@@ -180,6 +186,7 @@ public class ClientFilesRelayStore implements ClientFilesRelay {
     }
 
     @Override
+    @Transactional(transactionManager = "managedAgentTransactionManager", propagation = Propagation.SUPPORTS, readOnly = true)
     public List<QueuedRequest> queued(String tenantId, String sessionId, long generation, int limit,
             long now) {
         // Enforce the deadline at delivery, not only at the periodic sweep: a
@@ -193,6 +200,7 @@ public class ClientFilesRelayStore implements ClientFilesRelay {
     }
 
     @Override
+    @Transactional(transactionManager = "managedAgentTransactionManager", propagation = Propagation.SUPPORTS, readOnly = true)
     public QueuedRequest request(String tenantId, String sessionId, long generation, String requestId) {
         // Resolve by the full business key so the waiter poller hits the unique
         // index instead of scanning the Session's whole request history on every tick.
@@ -248,6 +256,7 @@ public class ClientFilesRelayStore implements ClientFilesRelay {
     }
 
     @Override
+    @Transactional(transactionManager = "managedAgentTransactionManager", propagation = Propagation.SUPPORTS)
     public int expireBefore(long now, int limit) {
         return jdbc.update("UPDATE ma_client_files_request SET state=?,gmt_modified=?"
                         + " WHERE state=? AND expires_at<=? LIMIT ?",
@@ -255,11 +264,12 @@ public class ClientFilesRelayStore implements ClientFilesRelay {
     }
 
     @Override
+    @Transactional(transactionManager = "managedAgentTransactionManager", propagation = Propagation.SUPPORTS)
     public List<Binding> closeExpiredBindings(long now, int limit) {
         List<Binding> expired = jdbc.query("SELECT " + BINDING_COLUMNS
                         + " FROM ma_client_files_binding WHERE state=? AND expires_at<=? LIMIT ?",
                 BINDING_MAPPER, ClientFilesModels.STATE_ACTIVE, now, limit);
-        List<Binding> closed = new java.util.ArrayList<>();
+        List<Binding> closed = new ArrayList<>();
         for (Binding binding : expired) {
             // Fence on the generation so a concurrent re-registration that
             // already advanced it is not closed by this sweep.
@@ -271,6 +281,7 @@ public class ClientFilesRelayStore implements ClientFilesRelay {
     }
 
     @Override
+    @Transactional(transactionManager = "managedAgentTransactionManager", propagation = Propagation.SUPPORTS)
     public int deleteSettledBefore(long cutoff, int limit) {
         return jdbc.update("DELETE FROM ma_client_files_request WHERE state IN (?,?,?)"
                         + " AND gmt_modified<? LIMIT ?",

@@ -180,6 +180,42 @@ function appendManagedEvents(
     }
     const data = record(event.data);
     const id = `managed:${event.sessionId}:${event.turnId}:${event.id}`;
+    if (event.type === 'user_shell') {
+      if (
+        typeof data['command'] === 'string' &&
+        typeof data['output'] === 'string' &&
+        typeof data['exitCode'] === 'number'
+      ) {
+        const timedOut = data['timedOut'] === true;
+        const aborted = data['aborted'] === true;
+        const exitCode = data['exitCode'];
+        const executionId =
+          typeof data['executionId'] === 'string'
+            ? data['executionId']
+            : typeof data['id'] === 'string'
+              ? data['id']
+              : undefined;
+        messages.push({
+          id,
+          role: 'user_shell',
+          command: data['command'],
+          output: data['output'],
+          status: timedOut
+            ? 'timed_out'
+            : aborted
+              ? 'aborted'
+              : exitCode === 0
+                ? 'completed'
+                : 'failed',
+          exitCode,
+          ...(timedOut ? { timedOut: true } : {}),
+          ...(aborted ? { aborted: true } : {}),
+          ...(data['truncated'] === true ? { truncated: true } : {}),
+          ...(executionId !== undefined ? { executionId } : {}),
+        });
+      }
+      continue;
+    }
     if (event.type === 'accepted') {
       const prompt = Array.isArray(data['prompt']) ? data['prompt'] : [];
       const images = prompt.flatMap((value: unknown) => {
@@ -268,14 +304,15 @@ function appendManagedEvents(
       const result = readResult(data['result'], event);
       if (!tool) {
         if (event.turnId === currentTurnId) settle();
+        const toolName =
+          typeof data['toolName'] === 'string'
+            ? data['toolName']
+            : typeof data['title'] === 'string'
+              ? data['title']
+              : undefined;
         tool = {
           callId: key,
-          toolName:
-            typeof data['toolName'] === 'string'
-              ? data['toolName']
-              : result
-                ? 'run_shell_command'
-                : itemId,
+          toolName: toolName ?? (result ? 'run_shell_command' : itemId),
           status: 'pending',
         };
         const message: Message = {
@@ -317,6 +354,8 @@ function appendManagedEvents(
       // The Harness titles each call itself; the approval card shows it as
       // the description, so keep it instead of dropping it on the floor.
       if (typeof data['title'] === 'string') tool.title = data['title'];
+      if (typeof data['titleIsMachine'] === 'boolean')
+        tool.titleIsMachine = data['titleIsMachine'];
       if (data['input'] !== undefined) {
         const input =
           typeof data['input'] === 'string' && data['truncated'] === true
@@ -443,11 +482,19 @@ function appendManagedEvents(
         }
       }
       if (event.type === 'failed' && typeof data['message'] === 'string') {
+        const errorKind =
+          typeof data['errorKind'] === 'string'
+            ? data['errorKind']
+            : typeof data['code'] === 'string'
+              ? data['code']
+              : undefined;
         messages.push({
           id,
           role: 'system',
           variant: 'error',
+          source: 'turn_error',
           content: data['message'],
+          ...(errorKind ? { data: { errorKind } } : {}),
           timestamp: event.at,
         });
       }

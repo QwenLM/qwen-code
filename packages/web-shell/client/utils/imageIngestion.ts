@@ -1,5 +1,19 @@
 import type { PromptFile, PromptImage } from '../adapters/promptTypes';
 
+export function createImageIngestionLane() {
+  const activeReaders = new Set<FileReader>();
+  return {
+    tail: Promise.resolve(),
+    pendingBatches: 0,
+    onReaderCreated: (reader: FileReader) => activeReaders.add(reader),
+    onReaderSettled: (reader: FileReader) => activeReaders.delete(reader),
+    abortReaders() {
+      for (const reader of activeReaders) reader.abort();
+      activeReaders.clear();
+    },
+  };
+}
+
 export type ImageIngestionRejectionReason =
   | 'unavailable'
   | 'too-large'

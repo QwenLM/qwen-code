@@ -8,7 +8,7 @@
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
-import type { LoadedSettings } from '../../config/settings.js';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 import type { OpenTuiAppHost } from './opentui-host.js';
 import {
   catalogKey,
@@ -79,7 +79,7 @@ vi.mock('node:child_process', () => ({
   spawnSync: state.spawnSync,
   default: { spawn: state.spawn, spawnSync: state.spawnSync },
 }));
-vi.mock('../../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   SettingScope: { Workspace: 'Workspace' },
 }));
 vi.mock('../utils/formatters.js', () => ({
@@ -95,8 +95,6 @@ vi.mock('@qwen-code/qwen-code-core/utils/memory-constants.js', () => ({
   getAllMemoryFilenames: () => ['FIRST.md', 'SECOND.md'],
 }));
 vi.mock('@qwen-code/qwen-code-core/memory/paths.js', () => ({
-  getAutoMemoryRoot: (project: string) => '/managed' + project,
-  getAutoMemoryProjectStateDir: (project: string) => '/state' + project,
   getUserAutoMemoryRoot: () => '/managed/user',
   AUTO_MEMORY_INDEX_FILENAME: 'MEMORY.md',
 }));
@@ -180,6 +178,7 @@ function fixture() {
     getSessionId: () => live.session,
     getWorkingDir: () => live.cwd,
     getProjectRoot: () => live.project,
+    getProjectAutoMemoryRoot: () => '/managed' + live.project,
     getBareMode: () => live.bare,
     isSafeMode: () => live.safe,
     isManagedMemoryAvailable: () => live.managed,
@@ -240,6 +239,11 @@ describe('Native Memory', () => {
       screen.getByText(/Confirm auto-skills before saving: off/),
     ).toBeTruthy();
     expect(screen.getByText(/Auto-skill: on/)).toBeTruthy();
+    expect(
+      screen.getByText(
+        /Memories are advisory context, not enforced rules\. Use \/permissions/,
+      ),
+    ).toBeTruthy();
   });
   it('keeps local state and live Config unchanged when the settings writer rejects', async () => {
     const f = await open();
@@ -341,7 +345,7 @@ describe('Native Memory', () => {
     const f = fixture();
     f.live.managed = true;
     const view = await open(f);
-    expect(state.read).toHaveBeenCalledWith('/state/project/meta.json', 'utf8');
+    expect(state.read).toHaveBeenCalledWith('/managed/meta.json', 'utf8');
     expect(state.relative).toHaveBeenCalledWith(
       Date.parse('2020-01-01T00:00:00.000Z'),
     );

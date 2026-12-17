@@ -6,6 +6,7 @@
 
 import { createHash } from 'node:crypto';
 import type { ChatRecord } from '../services/chatRecordingService.js';
+import { parsePositiveIntegerEnv } from '../utils/env.js';
 import {
   getManagedExecutionDiagnostics,
   executionDiagnosticDigest,
@@ -30,7 +31,9 @@ import {
   type ManagedSessionCommitReceipt,
 } from './managed-session-authority.js';
 import {
+  MANAGED_MESSAGE_INLINE_BYTES,
   MANAGED_MESSAGE_KIND,
+  MANAGED_MESSAGE_READ_BATCH_SIZE,
   publishManagedMessageBody,
   readManagedMessageBody,
 } from './managed-message-chunks.js';
@@ -44,6 +47,38 @@ import type {
 } from './managed-session-storage.js';
 
 /**
+ * Raised while projecting a Managed journal when the caller supplied a byte
+ * budget and the next reader-facing record would cross it. Thrown before the
+ * remaining resource bodies are read, so an all-replay budget bounds decode
+ * allocation rather than only the already-materialized record list.
+ */
+export class ManagedSessionProjectionLimitError extends Error {
+  constructor(
+    readonly measuredBytes: number,
+    readonly maxBytes: number,
+  ) {
+    super(
+      `Managed session projection exceeds ${maxBytes} bytes (measured ${measuredBytes})`,
+    );
+    this.name = 'ManagedSessionProjectionLimitError';
+  }
+}
+
+const BYTES_PER_MIB = 1024 * 1024;
+const DEFAULT_MESSAGE_BODY_CACHE_MIB = 256;
+
+export function resolveManagedMessageBodyCacheBytes(
+  value: string | undefined,
+): number {
+  const bytes =
+    parsePositiveIntegerEnv(value, DEFAULT_MESSAGE_BODY_CACHE_MIB) *
+    BYTES_PER_MIB;
+  return Number.isSafeInteger(bytes)
+    ? bytes
+    : DEFAULT_MESSAGE_BODY_CACHE_MIB * BYTES_PER_MIB;
+}
+
+/**
  * Charged bytes (bodies plus a fixed per-entry overhead) of the verified
  * message bodies that the projections of one process keep.
  * A Harness rebuilds a Session's history from its message bodies several times
@@ -53,7 +88,10 @@ import type {
  * found to exceed the bound on its own only uses free room (see
  * `ManagedMessageBodyCache`).
  */
-export const MANAGED_MESSAGE_BODY_CACHE_BYTES = 64 * 1024 * 1024;
+export const MANAGED_MESSAGE_BODY_CACHE_BYTES =
+  resolveManagedMessageBodyCacheBytes(
+    process.env['QWEN_HOSTED_HARNESS_MESSAGE_BODY_CACHE_MIB'],
+  );
 
 /**
  * What the cache charges each entry on top of its body: the key, the map entry,
@@ -158,18 +196,53 @@ export class ManagedMessageBodyCache {
   ): Promise<Buffer> {
     const bodies = this.bodiesOf(resources);
     const key = bodyKey(ref);
-    const cached = bodies.entries.get(key);
-    if (cached !== undefined) {
-      bodies.entries.delete(key);
-      bodies.entries.set(key, cached);
-      this.touch(bodies);
-      return cached;
-    }
+    const cached = this.cachedBody(bodies, key);
+    if (cached !== undefined) return cached;
     const body = await readManagedMessageBody(
       (bodyRef) => resources.read(bodyRef),
       ref,
     );
     return this.keep(bodies, key, body);
+  }
+
+  async readInlineBodies(
+    resources: ManagedSessionResourceStore,
+    refs: readonly ManagedSessionDurableRef[],
+  ): Promise<Buffer[]> {
+    const bodies = this.bodiesOf(resources);
+    const results = new Map<string, Buffer>();
+    const missing = new Map<string, ManagedSessionDurableRef>();
+    const keys = refs.map((ref) => {
+      const key = bodyKey(ref);
+      const body = this.cachedBody(bodies, key);
+      if (body !== undefined) results.set(key, body);
+      else missing.set(key, ref);
+      return key;
+    });
+    if (missing.size > 0) {
+      const requested = [...missing.values()];
+      const fetched = await resources.readMessageBodies!(requested);
+      if (fetched.length !== requested.length) {
+        throw new ManagedSessionRecordError(
+          'invalid message body batch length.',
+        );
+      }
+      for (const [index, ref] of requested.entries()) {
+        const key = bodyKey(ref);
+        results.set(key, this.keep(bodies, key, fetched[index]!));
+      }
+    }
+    return keys.map((key) => results.get(key)!);
+  }
+
+  private cachedBody(bodies: StoreBodies, key: string): Buffer | undefined {
+    const body = bodies.entries.get(key);
+    if (body !== undefined) {
+      bodies.entries.delete(key);
+      bodies.entries.set(key, body);
+      this.touch(bodies);
+    }
+    return body;
   }
 
   /**
@@ -396,6 +469,9 @@ export class ManagedSessionMessageProjection {
       {
         includeCompactions,
         readBody: (ref) => this.bodies.read(this.resources, ref),
+        readInlineBodies: this.resources.readMessageBodies
+          ? (refs) => this.bodies.readInlineBodies(this.resources, refs)
+          : undefined,
       },
     );
   }
@@ -409,6 +485,9 @@ export async function projectManagedModelRecords(
   options: {
     includeCompactions?: boolean;
     readBody?: (ref: ManagedSessionDurableRef) => Promise<Buffer>;
+    readInlineBodies?: (
+      refs: readonly ManagedSessionDurableRef[],
+    ) => Promise<Buffer[]>;
   } = {},
 ): Promise<ChatRecord[]> {
   const records: ChatRecord[] = [];
@@ -416,6 +495,15 @@ export async function projectManagedModelRecords(
   const readBody =
     options.readBody ??
     ((ref) => readManagedMessageBody((part) => resources.read(part), ref));
+  const pending: ManagedSessionDurableRef[] = [];
+  const readInlineBodies = options.readInlineBodies;
+  const flush = async () => {
+    if (pending.length === 0) return;
+    for (const body of await readInlineBodies!(pending)) {
+      records.push(JSON.parse(body.toString('utf8')) as ChatRecord);
+    }
+    pending.length = 0;
+  };
   for (const event of events) {
     if (event.sequence > throughSequence) break;
     const branch = await readManagedBranchCheckpoint(
@@ -426,8 +514,10 @@ export async function projectManagedModelRecords(
     );
     if (event.kind === 'checkpoint.committed')
       checkpoints.set(event.payload['checkpointId'] as string, event.sequence);
-    if (branch !== undefined) records.push(branch);
-    else if (
+    if (branch !== undefined) {
+      await flush();
+      records.push(branch);
+    } else if (
       event.kind === 'message.committed' ||
       (options.includeCompactions && event.kind === 'context.compacted')
     ) {
@@ -437,11 +527,22 @@ export async function projectManagedModelRecords(
         ],
         `${event.kind} event ${event.eventId} body`,
       );
-      records.push(
-        JSON.parse((await readBody(ref)).toString('utf8')) as ChatRecord,
-      );
+      if (
+        readInlineBodies &&
+        ref.kind === MANAGED_MESSAGE_KIND &&
+        ref.byteLength <= MANAGED_MESSAGE_INLINE_BYTES
+      ) {
+        pending.push(ref);
+        if (pending.length === MANAGED_MESSAGE_READ_BATCH_SIZE) await flush();
+      } else {
+        await flush();
+        records.push(
+          JSON.parse((await readBody(ref)).toString('utf8')) as ChatRecord,
+        );
+      }
     }
   }
+  await flush();
   return records;
 }
 
@@ -475,13 +576,21 @@ export async function readManagedSessionRecords(options: {
   readonly sessionKey: ManagedSessionKey;
   /** Bounds the projection to a frozen snapshot's byte length. */
   readonly maxBytes?: number;
+  /** Stops projection before the next body would exceed this retained size. */
+  readonly maxBodyBytes?: number;
 }): Promise<ChatRecord[]> {
   const scan = await readManagedSessionLog(options);
   const resources = LocalManagedSessionResourceStore.create({
     runtimeBaseDir: options.runtimeBaseDir,
     sessionKey: options.sessionKey,
   });
-  return projectManagedSessionRecords({ scan, resources });
+  return projectManagedSessionRecords({
+    scan,
+    resources,
+    ...(options.maxBodyBytes !== undefined
+      ? { maxBodyBytes: options.maxBodyBytes }
+      : {}),
+  });
 }
 
 /**
@@ -497,31 +606,62 @@ export async function readManagedSessionRecordsAndTitle(options: {
   readonly sessionKey: ManagedSessionKey;
   /** Bounds the projection to a frozen snapshot's byte length. */
   readonly maxBytes?: number;
+  /** Stops projection before the next body would exceed this retained size. */
+  readonly maxBodyBytes?: number;
+  readonly signal?: AbortSignal;
 }): Promise<{
   records: ChatRecord[];
   titleInfo: { title?: string; source?: 'auto' | 'manual' };
 }> {
+  options.signal?.throwIfAborted();
   const scan = await readManagedSessionLog(options);
+  options.signal?.throwIfAborted();
   const resources = LocalManagedSessionResourceStore.create({
     runtimeBaseDir: options.runtimeBaseDir,
     sessionKey: options.sessionKey,
   });
-  const records = await projectManagedSessionRecords({ scan, resources });
+  const records = await projectManagedSessionRecords({
+    scan,
+    resources,
+    ...(options.maxBodyBytes !== undefined
+      ? { maxBodyBytes: options.maxBodyBytes }
+      : {}),
+    ...(options.signal !== undefined ? { signal: options.signal } : {}),
+  });
+  options.signal?.throwIfAborted();
   let titleInfo: { title?: string; source?: 'auto' | 'manual' } = {};
   try {
     titleInfo = await projectManagedSessionTitleInfo({ scan, resources });
   } catch {
     // Reported as no title.
   }
+  options.signal?.throwIfAborted();
   return { records, titleInfo };
+}
+
+function accountProjectedBytes(
+  total: number,
+  record: ChatRecord,
+  maxBodyBytes: number | undefined,
+): number {
+  if (maxBodyBytes === undefined) return total;
+  const next = total + Buffer.byteLength(JSON.stringify(record), 'utf8');
+  if (next > maxBodyBytes) {
+    throw new ManagedSessionProjectionLimitError(next, maxBodyBytes);
+  }
+  return next;
 }
 
 /** Projects an already-verified durable journal through its resource store. */
 export async function projectManagedSessionRecords(options: {
   readonly scan: ManagedSessionJournalScan;
   readonly resources: ManagedSessionResourceStore;
+  /** Stops before reading the body that would cross this retained size. */
+  readonly maxBodyBytes?: number;
+  readonly signal?: AbortSignal;
 }): Promise<ChatRecord[]> {
-  const { scan, resources } = options;
+  const { scan, resources, maxBodyBytes, signal } = options;
+  signal?.throwIfAborted();
   if (scan.header === undefined) {
     throw new ManagedSessionRecordError(
       'session log has no Managed header, so it cannot be projected.',
@@ -529,7 +669,9 @@ export async function projectManagedSessionRecords(options: {
   }
   const records: ChatRecord[] = [];
   const checkpoints = new Map<string, number>();
+  let projectedBytes = 0;
   for (const event of scan.events) {
+    signal?.throwIfAborted();
     const branch = await readManagedBranchCheckpoint(
       event,
       resources,
@@ -540,13 +682,17 @@ export async function projectManagedSessionRecords(options: {
       checkpoints.set(event.payload['checkpointId'] as string, event.sequence);
     }
     if (branch !== undefined) {
-      records.push(
-        requireProjectedRecord(
-          branch,
-          scan.header.sessionKey.sessionId,
-          `${event.kind} event ${event.eventId} ref`,
-        ),
+      const projected = requireProjectedRecord(
+        branch,
+        scan.header.sessionKey.sessionId,
+        `${event.kind} event ${event.eventId} ref`,
       );
+      projectedBytes = accountProjectedBytes(
+        projectedBytes,
+        projected,
+        maxBodyBytes,
+      );
+      records.push(projected);
       continue;
     }
     const carried = managedSessionReaderFacingBody(event);
@@ -556,17 +702,21 @@ export async function projectManagedSessionRecords(options: {
       carried.ref,
       `${event.kind} event ${event.eventId} ref`,
     );
-    records.push(
-      requireProjectedRecord(
-        carried.inDomainEnvelope
-          ? body !== null && typeof body === 'object'
-            ? (body as { readonly record?: unknown }).record
-            : undefined
-          : body,
-        scan.header.sessionKey.sessionId,
-        `${event.kind} event ${event.eventId} ref`,
-      ),
+    const projected = requireProjectedRecord(
+      carried.inDomainEnvelope
+        ? body !== null && typeof body === 'object'
+          ? (body as { readonly record?: unknown }).record
+          : undefined
+        : body,
+      scan.header.sessionKey.sessionId,
+      `${event.kind} event ${event.eventId} ref`,
     );
+    projectedBytes = accountProjectedBytes(
+      projectedBytes,
+      projected,
+      maxBodyBytes,
+    );
+    records.push(projected);
   }
   return records;
 }

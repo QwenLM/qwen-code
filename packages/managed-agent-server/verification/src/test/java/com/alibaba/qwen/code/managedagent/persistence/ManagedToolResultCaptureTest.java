@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.sql.ResultSet;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -141,6 +142,59 @@ class ManagedToolResultCaptureTest {
         assertThatThrownBy(() -> store.listWorkspaceArtifacts("t", actorKey, "w", -1L, 0L, 1))
                 .hasMessage("Invalid workspace artifact watermark");
         verifyNoInteractions(jdbc);
+    }
+
+    @Test
+    void claimOrdersDueAndStaleRowsWithLimitEightAndFailUpdatesRetryableState() throws Exception {
+        var h2 = new org.h2.jdbcx.JdbcDataSource();
+        h2.setURL("jdbc:h2:mem:tool-result-claim-" + java.util.UUID.randomUUID()
+                + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema.initialize(h2);
+        var realJdbc = new ManagedSchemaJdbcTemplate(h2);
+        var store = new JdbcManagedToolResultStore(realJdbc,
+                new org.springframework.jdbc.datasource.DataSourceTransactionManager(h2),
+                mock(AgentStateStore.class));
+        List<JsonNode> events = new ArrayList<>();
+        for (int i = 0; i < 10; i++) {
+            events.add(JSON.readTree("{\"sequence\":" + (i + 1)
+                    + ",\"sessionKey\":{\"tenantId\":\"t\",\"workspaceId\":\"w\",\"sessionId\":\"s\"}"
+                    + ",\"payload\":{\"executionCallId\":\"call-" + i
+                    + "\",\"toolOutcomeRef\":null,\"resultRef\":null,\"resources\":[]}}"));
+        }
+        store.captureEvents("t", "w", "s", 1, events);
+        long now = realJdbc.queryForObject("SELECT " + com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime.SQL_NOW, Long.class);
+        // Put calls 0..8 due (including stale LEASED and RETRYABLE), leave call 9 in the future.
+        for (int i = 0; i < 9; i++) {
+            String state = i == 1 ? "RETRYABLE" : (i == 2 ? "LEASED" : "PENDING");
+            long dueAt = now - 10_000L + (i * 100L);
+            realJdbc.update("UPDATE ma_operation SET state = ?, available_at = ?, claim_until = ?"
+                            + " WHERE operation_kind = 'TOOL_RESULT_PROJECTION' AND execution_call_id = ?",
+                    state, dueAt, "LEASED".equals(state) ? dueAt : null, "call-" + i);
+        }
+        realJdbc.update("UPDATE ma_operation SET available_at = ? WHERE operation_kind = 'TOOL_RESULT_PROJECTION'"
+                        + " AND execution_call_id = 'call-9'", now + 60_000L);
+
+        List<String> claimedCalls = new ArrayList<>();
+        JdbcManagedToolResultStore.Claim firstClaim = null;
+        for (int i = 0; i < 12; i++) {
+            var next = store.claim();
+            if (next.isEmpty()) {
+                break;
+            }
+            if (firstClaim == null) {
+                firstClaim = next.get();
+            }
+            claimedCalls.add(next.get().source().executionCallId());
+        }
+        assertThat(claimedCalls).containsExactly(
+                "call-0", "call-1", "call-2", "call-3", "call-4", "call-5", "call-6", "call-7", "call-8");
+        assertThat(firstClaim).isNotNull();
+        store.fail(firstClaim, "RETRYABLE", "transient_error");
+        Map<String, Object> failedRow = realJdbc.queryForMap(
+                "SELECT state, failure_code FROM ma_operation WHERE operation_kind = 'TOOL_RESULT_PROJECTION'"
+                        + " AND execution_call_id = 'call-0'");
+        assertThat(failedRow.get("state")).isEqualTo("RETRYABLE");
+        assertThat(failedRow.get("failure_code")).isEqualTo("transient_error");
     }
 
     private static void stubWorkspaceRows(JdbcTemplate jdbc, long... ids) {

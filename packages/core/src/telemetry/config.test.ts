@@ -413,6 +413,40 @@ describe('telemetry/config helpers', () => {
       ).rejects.toThrow(/Invalid telemetry OTLP protocol/i);
     });
 
+    it('falls back to OTEL_EXPORTER_OTLP_PROTOCOL and normalizes http variants', async () => {
+      for (const raw of ['http/protobuf', 'http/json', 'http']) {
+        const resolved = await resolveTelemetrySettings({
+          env: { OTEL_EXPORTER_OTLP_PROTOCOL: raw },
+          settings: {},
+        });
+        expect(resolved.otlpProtocol).toBe('http');
+      }
+      const grpc = await resolveTelemetrySettings({
+        env: { OTEL_EXPORTER_OTLP_PROTOCOL: 'grpc' },
+        settings: {},
+      });
+      expect(grpc.otlpProtocol).toBe('grpc');
+    });
+
+    it('ignores blank or unrecognized OTEL_EXPORTER_OTLP_PROTOCOL without throwing', async () => {
+      for (const raw of ['', '   ', 'tcp', 'http/thrift']) {
+        const resolved = await resolveTelemetrySettings({
+          env: { OTEL_EXPORTER_OTLP_PROTOCOL: raw },
+          settings: {},
+        });
+        expect(resolved.enabled).toBeUndefined();
+        expect(resolved.otlpProtocol).toBeUndefined();
+      }
+      const overridden = await resolveTelemetrySettings({
+        env: {
+          QWEN_TELEMETRY_OTLP_PROTOCOL: 'grpc',
+          OTEL_EXPORTER_OTLP_PROTOCOL: 'http/protobuf',
+        },
+        settings: {},
+      });
+      expect(overridden.otlpProtocol).toBe('grpc');
+    });
+
     it('throws on unknown target values', async () => {
       await expect(
         resolveTelemetrySettings({ env: { QWEN_TELEMETRY_TARGET: 'unknown' } }),

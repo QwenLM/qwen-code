@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { resolveModelProtocol } from '@qwen-code/qwen-code-core';
+import { resolveModelProtocol } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
 import type {
   ModelProvidersConfig,
   ProviderProtocolConfig,

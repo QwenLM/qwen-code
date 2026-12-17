@@ -28,9 +28,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /** Test-only observation; never issues a query or changes transaction configuration. */
 public final class StoreLockTrace extends DelegatingDataSource {
-    enum Phase { ATTEMPT, SUCCEEDED, FAILED, BEGIN, COMMIT, ROLLBACK, CLOSE }
+    public enum Phase { ATTEMPT, SUCCEEDED, FAILED, BEGIN, COMMIT, ROLLBACK, CLOSE }
 
-    record Event(Phase phase, long connection, long transaction, boolean autoCommit,
+    public record Event(Phase phase, long connection, long transaction, boolean autoCommit,
             String sql, Map<Integer, String> arguments) {
         boolean scope(String tenant, String session) {
             if (sql.startsWith("insert into ma_session (") || sql.startsWith("insert into ma_turn (")) {
@@ -63,13 +63,13 @@ public final class StoreLockTrace extends DelegatingDataSource {
 
         boolean mappedHead() {
             return head() && sql.startsWith("select tenant_id, workspace_id, session_id, has_activity_diagnostics,")
-                    && sql.contains("from ma_session_head where tenant_id = ? and harness_session_id = ?"
-                            + " and head_kind = 'managed_session'");
+                    && sql.contains("from ma_session_head where tenant_id = ? and harness_session_id = ?");
         }
 
         boolean head() {
             return table(sql, "ma_session_head") && sql.contains("for update")
-                    && sql.contains("head_kind = 'managed_session'");
+                    && (sql.contains("head_kind = 'managed_session'")
+                            || sql.endsWith("from ma_session_head where tenant_id = ? and harness_session_id = ? for update"));
         }
     }
 
@@ -84,11 +84,11 @@ public final class StoreLockTrace extends DelegatingDataSource {
         events.clear();
     }
 
-    synchronized List<Event> events() {
+    public synchronized List<Event> events() {
         return List.copyOf(events);
     }
 
-    List<Event> successful(String tenant, String session) {
+    public List<Event> successful(String tenant, String session) {
         return events().stream().filter(event -> event.phase() == Phase.SUCCEEDED
                 && event.scope(tenant, session)).toList();
     }

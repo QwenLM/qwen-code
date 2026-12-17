@@ -26,6 +26,19 @@
       The manifest itself is served by the daemon's static handler at /manifest.webmanifest.
     -->
     <link rel="manifest" href="/manifest.webmanifest" />
+    <!--
+      iOS Add-to-Home-Screen reads the apple-* tags, not the manifest (outside
+      the EU-only iOS 17.4+ install path): without the icon link the home-screen
+      icon is a page screenshot, and without the capable meta the installed app
+      opens as a browser tab. The status bar style is `black` (opaque, white
+      text) rather than black-translucent: translucent forces white text even
+      on the light theme, where it would be unreadable.
+    -->
+    <link rel="apple-touch-icon" href="/assets/icon-192.png" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black" />
+    <meta name="apple-mobile-web-app-title" content="Qwen Code" />
     <!-- The CSS floor follows Tailwind v4, independently of the ES2021 JS target.
          Keep this guard ES5 so unsupported engines can still show the fallback. -->
     <!-- prettier-ignore -->
@@ -67,19 +80,7 @@
       })();
     </script>
 
-    <!--
-      Apply the stored theme class + theme-color before first paint so the
-      <html> background matches the app theme on mobile. Without this, the
-      iOS Safari rubber-band overscroll and the status-bar / home-indicator
-      safe areas briefly show the default white canvas. Storage key mirrors
-      THEME_STORAGE_KEY in main.tsx. Kept on one line behind the guard below:
-      this comment ships verbatim in the built index.html, so the rationale
-      stays short.
-    -->
-    <!-- prettier-ignore -->
-    <script>
-      !function(){try{var k='qwen-code-web-shell-theme',p=new URLSearchParams(location.search),t=p.get('theme');if(t!=='dark'&&t!=='light'){try{t=localStorage.getItem(k)}catch(_){t=null}}if(t!=='dark'&&t!=='light')t='dark';document.documentElement.classList.add('theme-'+t);var m=document.querySelector('meta[name=theme-color]');if(m)m.setAttribute('content',t==='light'?'#ffffff':'#0d0d0d')}catch(e){console.warn('theme-init:',e)}}();
-    </script>
+    <!-- web-shell-theme-boot -->
     <!--
       Favicon is inlined as a data: URI rather than a /favicon.svg file because
       the daemon's public static routes explicitly allow shell/PWA paths (see
@@ -232,13 +233,14 @@
           );
           if (unsupported) reason = unsupported;
           var dark = document.documentElement.classList.contains('theme-dark');
+          var palette = document.documentElement.style;
           var box = document.createElement('div');
           box.setAttribute('data-boot-fallback', '');
           box.style.cssText =
             'min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;box-sizing:border-box;font-family:system-ui,sans-serif;text-align:center;background:' +
-            (dark ? '#0d0d0d' : '#ffffff') +
+            (palette.getPropertyValue('--web-shell-canvas') || (dark ? '#0d0d0d' : '#f8f9fb')) +
             ';color:' +
-            (dark ? '#e5e5e5' : '#1a1a1a');
+            (palette.getPropertyValue('--web-shell-text') || (dark ? '#e5e5e5' : '#24272e'));
           var h = document.createElement('h1');
           h.style.cssText = 'font-size:18px;margin:0';
           h.textContent = document.documentElement.hasAttribute(
@@ -262,9 +264,9 @@
           btn.textContent = '重新加载 / Reload';
           btn.style.cssText =
             'padding:8px 20px;border-radius:8px;border:1px solid ' +
-            (dark ? '#444' : '#ccc') +
+            (dark ? '#444' : '#b9c3d0') +
             ';background:' +
-            (dark ? '#222' : '#f5f5f5') +
+            (dark ? '#222' : '#eef1f5') +
             ';color:inherit;font-size:14px;cursor:pointer';
           btn.addEventListener('click', function () {
             location.reload();

@@ -18,6 +18,10 @@ import java.util.Set;
  * MCP and extension configuration.
  */
 public interface SessionPolicyStore {
+    default String requireIdleForUserShell(String tenantId, String sessionId, String executionId) {
+        throw new UnsupportedOperationException("User Shell is unavailable");
+    }
+
     public default Map<String, WebShellModelContext> findModelContexts(
             String tenantId, List<String> sessionIds) {
         return Map.of();

@@ -8,14 +8,18 @@ import com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.ManagedRuntimeCoordinator;
+import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
+import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.WorkspacePhysicalTransport;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
+import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
 import java.net.URI;
@@ -30,7 +34,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -43,8 +46,8 @@ class ExtensionArchiveDeliveryTest {
             new ManagedExtensionPackages.Manifest(1, 1, "source", "1", new ManagedExtensionPackages.Target("linux", "any"), List.of("skills")), 3);
 
     @ParameterizedTest
-    @ValueSource(strings = {"success", "failure", "consumer-cancelled"})
-    void asynchronousUploadRetainsTheFileUntilActualDeliverySettles(String outcome) throws Exception {
+    @CsvSource({"session,success", "session,failure", "session,consumer-cancelled", "workspace,success"})
+    void asynchronousUploadRetainsTheFileUntilActualDeliverySettles(String isolation, String outcome) throws Exception {
         var transport = mock(WorkspacePhysicalTransport.class);
         var preparation = new AtomicReference<WorkspacePhysicalTransport.ExtensionPreparation>();
         doAnswer(call -> {
@@ -52,13 +55,14 @@ class ExtensionArchiveDeliveryTest {
             return null;
         }).when(transport).configureExtensionPreparation(any());
         var bindings = mock(RuntimeBindingRepository.class);
-        var binding = mock(RuntimeBindingRecord.class, RETURNS_DEEP_STUBS);
+        var binding = mock(RuntimeBindingRecord.class);
         when(binding.getBindingId()).thenReturn("binding");
         when(binding.getState()).thenReturn(RuntimeBindingRecord.State.READY);
-        when(binding.getRequest().getScope().getTenantId()).thenReturn("tenant");
-        when(binding.getRequest().getScope().getWorkspaceId()).thenReturn("workspace");
-        when(binding.getRequest().getScope().getIsolationClass()).thenReturn("session");
-        when(binding.getRequest().getIsolationKey()).thenReturn("session");
+        boolean shared = "workspace".equals(isolation);
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, isolation);
+        when(binding.getRequest()).thenReturn(new RuntimeProvisionRequest(scope, shared ? null : "session",
+                shared ? RuntimeProviderKinds.EXTERNAL_WORKSPACE : RuntimeProviderKinds.LOCAL_PROCESS, "workspace"));
         when(binding.getLease()).thenReturn(new RuntimeLease("runtime", URI.create("http://localhost:1"), "token", "lease", 1));
         when(bindings.findById("binding")).thenReturn(binding);
         var sessions = mock(SessionQueryStore.class);

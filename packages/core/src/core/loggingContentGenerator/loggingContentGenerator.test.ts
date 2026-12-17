@@ -653,7 +653,8 @@ const deferred = () => {
 /**
  * Captures the 5-min stream idle-timeout callback through a setTimeout spy so
  * a test can fire it by hand: fake timers interact poorly with
- * async-generator iteration.
+ * async-generator iteration. The callback rechecks the time since the last
+ * chunk, so firing it also moves performance.now() 5 minutes ahead.
  */
 const captureIdleTimeout = () => {
   const realSetTimeout = global.setTimeout;
@@ -663,7 +664,15 @@ const captureIdleTimeout = () => {
   ) => {
     const [cb, ms] = args;
     if (ms === 5 * 60_000) {
-      idle.callback = cb as () => void;
+      idle.callback = () => {
+        const later = performance.now() + 5 * 60_000;
+        const now = vi.spyOn(performance, 'now').mockReturnValue(later);
+        try {
+          (cb as () => void)();
+        } finally {
+          now.mockRestore();
+        }
+      };
       return { unref: () => {} } as unknown as ReturnType<typeof setTimeout>;
     }
     return realSetTimeout(...args);
@@ -1892,7 +1901,7 @@ describe('LoggingContentGenerator', () => {
     expect(llmSpan().endMetadata?.ttftMs).toBe(800);
   });
 
-  it('times TTFT from the first request dispatch, not from before the request is built', async () => {
+  it('times TTFT from the latest request dispatch before stream open', async () => {
     let wallClockMs = 0;
     let monotonicClockMs = 0;
     const dateNowSpy = vi
@@ -1926,17 +1935,17 @@ describe('LoggingContentGenerator', () => {
 
       expect(loggedResponse()).toMatchObject({
         duration_ms: 1600,
-        ttft_ms: 800,
+        ttft_ms: 750,
         generation_ms: 500,
         first_visible_offset_ms: 1000,
       });
       const spanRecord = llmSpan();
       expect(spanRecord.endMetadata).toMatchObject({
-        ttftMs: 800,
-        requestBuildMs: 200,
+        ttftMs: 750,
+        requestBuildMs: 250,
         durationMs: 1600,
       });
-      expect(spanRecord.attributes[TTFC]).toBeCloseTo(0.8);
+      expect(spanRecord.attributes[TTFC]).toBeCloseTo(0.75);
     } finally {
       dateNowSpy.mockRestore();
       performanceNowSpy.mockRestore();
@@ -3013,6 +3022,65 @@ describe('LoggingContentGenerator', () => {
     );
     expect(toolMessage?.content).toBe('hello world');
   });
+
+  it.each([
+    [
+      'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      true,
+      'data:audio/wav;base64,UklGRg==',
+    ],
+    ['https://api.openai.com/v1', false, 'UklGRg=='],
+  ] as const)(
+    'mirrors useAudioDataUri=%s in reconstructed OpenAI logs for %s',
+    async (baseUrl, expectedUseAudioDataUri, expectedAudioData) => {
+      convertLlmRequestToOpenAISpy.mockImplementationOnce(
+        (request, requestContext, options) =>
+          realConvertLlmRequestToOpenAI(request, requestContext, options),
+      );
+      const request = {
+        model: 'test-model',
+        contents: [
+          content('user', {
+            inlineData: {
+              mimeType: 'audio/wav',
+              data: 'UklGRg==',
+            },
+          }),
+        ],
+      } as unknown as GenerateContentParameters;
+
+      await runContent(resolving(resp('resp-audio-log')), 'prompt-audio-log', {
+        request,
+        overrides: {
+          enableOpenAILogging: true,
+          baseUrl,
+          modalities: { audio: true },
+        },
+      });
+
+      expect(convertLlmRequestToOpenAISpy).toHaveBeenCalledWith(
+        request,
+        expect.objectContaining({
+          useAudioDataUri: expectedUseAudioDataUri,
+        }),
+        { cleanOrphanToolCalls: false },
+      );
+      expect(loggedOpenAIRequest().messages).toEqual([
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'input_audio',
+              input_audio: {
+                data: expectedAudioData,
+                format: 'wav',
+              },
+            },
+          ],
+        },
+      ]);
+    },
+  );
 
   it('logs the captured wire request including provider-injected fields (generateContent)', async () => {
     const wireRequest = {

@@ -33,7 +33,12 @@ import {
   type SubagentExecutor,
   type SubagentExecutorCore,
 } from '@qwen-code/qwen-code-core/subagentRuntime';
-import { InputFormat, sanitizeChildEnv } from '@qwen-code/qwen-code-core';
+import { InputFormat } from '@qwen-code/qwen-code-core/output/types.js';
+import {
+  extractAutomaticMemoryMeta,
+  SESSION_AUTOMATIC_MEMORY_META_KEY,
+} from '@qwen-code/qwen-code-core/memory/automatic-memory-policy.js';
+import { sanitizeChildEnv } from '@qwen-code/qwen-code-core/utils/sanitize-child-env.js';
 import { createStderrForwarder } from '@qwen-code/acp-bridge/spawnChannel';
 import {
   ProcessRegistry,
@@ -450,12 +455,28 @@ class AcpSubagentExecutor implements SubagentExecutor {
     if (initialized.protocolVersion !== PROTOCOL_VERSION) {
       throw new Error('Unsupported external ACP protocol version');
     }
+    const automaticMemoryOptOut =
+      this.params.runtimeContext.getAutomaticMemoryPolicy() === 'off';
     const session = await this.connection.newSession({
       cwd: this.params.runtimeContext.getTargetDir(),
       mcpServers: [],
+      ...(automaticMemoryOptOut
+        ? { _meta: { [SESSION_AUTOMATIC_MEMORY_META_KEY]: 'off' } }
+        : {}),
     });
     if (!session.sessionId)
       throw new Error('External ACP agent returned no sessionId');
+    // A peer that ignores the opt-out or acknowledges 'on' would run the
+    // delegated prompt with automatic memory enabled, so refuse the session
+    // before any prompt is sent. Mirrors the bridge's fail-closed handshake.
+    if (
+      automaticMemoryOptOut &&
+      extractAutomaticMemoryMeta(session._meta).automaticMemory !== 'off'
+    ) {
+      throw new Error(
+        'External ACP agent did not confirm automaticMemory "off"',
+      );
+    }
     this.sessionId = session.sessionId;
     const policy = resolvePermissionMode(
       this.params.permissionMode,

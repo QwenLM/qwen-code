@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
   type Ref,
 } from 'react';
 import {
@@ -155,6 +156,8 @@ interface ExtensionsManagerPageProps {
   onClose: () => void;
   initialFocusRef?: Ref<HTMLHeadingElement>;
   embedded?: EmbeddedManagerPage;
+  workspaceCwd?: string;
+  workspaceControl?: ReactNode;
 }
 
 function extensionTitle(extension: DaemonExtensionSummary): string {
@@ -315,9 +318,9 @@ function ExtensionInteractionDialog({
     >
       <DialogContent
         showCloseButton={false}
-        className="max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-3xl"
+        className="max-h-[calc(100vh_-_2rem_-_var(--web-shell-visual-viewport-inset-bottom,0px))] overflow-y-auto sm:max-w-3xl"
       >
-        <DialogHeader className="items-start px-3 text-left">
+        <DialogHeader className="items-start px-3 text-start">
           <DialogTitle>
             {pendingInteraction?.interaction.kind === 'setting'
               ? pendingInteraction.interaction.setting.name
@@ -450,12 +453,15 @@ function NativeExtensionsManagerPage({
   onClose,
   initialFocusRef,
   embedded,
+  workspaceCwd: requestedWorkspaceCwd,
+  workspaceControl,
 }: ExtensionsManagerPageProps) {
   const { t } = useI18n();
   const connection = useConnection();
   const workspace = useWorkspace();
   const actions = useWorkspaceActions();
   const signals = useWorkspaceEventSignals();
+  const targetWorkspaceCwd = requestedWorkspaceCwd ?? workspace.workspaceCwd;
   const activationRequiresExplicitRefresh =
     workspace.capabilities?.features.includes(
       'extension_activation_explicit_refresh',
@@ -549,9 +555,9 @@ function NativeExtensionsManagerPage({
   const load = useCallback(
     (preserveMessage = false) => {
       setLoading(true);
-      const projection = workspace.workspaceCwd
+      const projection = targetWorkspaceCwd
         ? workspace.client
-            .workspaceByCwd(workspace.workspaceCwd)
+            .workspaceByCwd(targetWorkspaceCwd)
             .workspaceExtensions()
             .catch(() => null)
         : Promise.resolve(null);
@@ -625,7 +631,7 @@ function NativeExtensionsManagerPage({
         })
         .finally(() => setLoading(false));
     },
-    [actions, workspace.client, workspace.workspaceCwd, splitExtensionDetails],
+    [actions, workspace.client, targetWorkspaceCwd, splitExtensionDetails],
   );
 
   useEffect(() => {
@@ -1135,7 +1141,7 @@ function NativeExtensionsManagerPage({
         pendingInstall ||
         pendingMutation ||
         checkingName ||
-        !workspace.workspaceCwd
+        !targetWorkspaceCwd
       ) {
         return;
       }
@@ -1163,10 +1169,10 @@ function NativeExtensionsManagerPage({
               )
             : activation === 'inherit'
               ? await workspace.client
-                  .workspaceByCwd(workspace.workspaceCwd)
+                  .workspaceByCwd(targetWorkspaceCwd)
                   .clearExtensionActivation(extension.id)
               : await workspace.client
-                  .workspaceByCwd(workspace.workspaceCwd)
+                  .workspaceByCwd(targetWorkspaceCwd)
                   .setExtensionActivation(extension.id, activation);
         const completed =
           await workspace.client.waitForExtensionOperation(result);
@@ -1189,7 +1195,7 @@ function NativeExtensionsManagerPage({
           // of the refresh that is still current.
           const refreshToken = ++refreshTokenRef.current;
           void workspace.client
-            .workspaceByCwd(workspace.workspaceCwd)
+            .workspaceByCwd(targetWorkspaceCwd)
             .refreshExtensionRuntime()
             .catch((error: unknown) => {
               if (refreshToken !== refreshTokenRef.current) {
@@ -1219,7 +1225,7 @@ function NativeExtensionsManagerPage({
       pendingMutation,
       t,
       workspace.client,
-      workspace.workspaceCwd,
+      targetWorkspaceCwd,
       workspaceTrusted,
     ],
   );
@@ -1296,7 +1302,7 @@ function NativeExtensionsManagerPage({
             onClick={onClose}
             aria-label={t('common.back')}
           >
-            <ArrowLeftIcon />
+            <ArrowLeftIcon className="rtl:-scale-x-100" />
           </Button>
         </BreadcrumbItem>
         <BreadcrumbItem>
@@ -1321,33 +1327,38 @@ function NativeExtensionsManagerPage({
   );
   const navigation = embedded ? (
     selectedExtension ? (
-      <Breadcrumb className="sticky -top-4 z-10 -mx-5 -mt-4 border-b bg-background px-5 py-3">
-        <BreadcrumbList className="h-8 text-sm">
-          {embedded.onBack ? (
+      <div className="sticky -top-4 z-10 -mx-5 -mt-4 flex flex-wrap items-center justify-between gap-3 border-b bg-background px-5 py-3">
+        <Breadcrumb>
+          <BreadcrumbList className="h-8 text-sm">
+            {embedded.onBack ? (
+              <BreadcrumbItem>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={embedded.onBack}
+                  aria-label={t('common.back')}
+                >
+                  <ArrowLeftIcon className="rtl:-scale-x-100" />
+                </Button>
+              </BreadcrumbItem>
+            ) : null}
             <BreadcrumbItem>
-              <Button
-                variant="ghost"
-                size="icon"
-                onClick={embedded.onBack}
-                aria-label={t('common.back')}
-              >
-                <ArrowLeftIcon />
-              </Button>
+              <BreadcrumbLink asChild>
+                <button type="button" onClick={embedded.onRoot}>
+                  {t('extensions.manage.title')}
+                </button>
+              </BreadcrumbLink>
             </BreadcrumbItem>
-          ) : null}
-          <BreadcrumbItem>
-            <BreadcrumbLink asChild>
-              <button type="button" onClick={embedded.onRoot}>
-                {t('extensions.manage.title')}
-              </button>
-            </BreadcrumbLink>
-          </BreadcrumbItem>
-          <BreadcrumbSeparator />
-          <BreadcrumbItem>
-            <BreadcrumbPage>{extensionTitle(selectedExtension)}</BreadcrumbPage>
-          </BreadcrumbItem>
-        </BreadcrumbList>
-      </Breadcrumb>
+            <BreadcrumbSeparator />
+            <BreadcrumbItem>
+              <BreadcrumbPage>
+                {extensionTitle(selectedExtension)}
+              </BreadcrumbPage>
+            </BreadcrumbItem>
+          </BreadcrumbList>
+        </Breadcrumb>
+        {workspaceControl}
+      </div>
     ) : null
   ) : (
     standaloneNavigation
@@ -1724,7 +1735,7 @@ function NativeExtensionsManagerPage({
           }}
         >
           <AlertDialogContent>
-            <AlertDialogHeader className="place-items-start text-left">
+            <AlertDialogHeader className="place-items-start text-start">
               <AlertDialogTitle>
                 {t('extensions.manage.uninstallAction')}
               </AlertDialogTitle>
@@ -1837,7 +1848,7 @@ function NativeExtensionsManagerPage({
         {refreshNotice}
 
         <div className="relative">
-          <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+          <SearchIcon className="pointer-events-none absolute top-1/2 start-3 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             name="extension-search"
             aria-label={t('extensions.manage.search')}
@@ -1845,7 +1856,7 @@ function NativeExtensionsManagerPage({
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder={t('extensions.manage.search')}
-            className="pl-9"
+            className="ps-9"
           />
         </div>
 
@@ -1965,7 +1976,7 @@ function NativeExtensionsManagerPage({
         }}
       >
         <AlertDialogContent size="middle">
-          <AlertDialogHeader className="place-items-start text-left">
+          <AlertDialogHeader className="place-items-start text-start">
             <AlertDialogTitle>
               {t('extensions.manage.installTitle')}
             </AlertDialogTitle>

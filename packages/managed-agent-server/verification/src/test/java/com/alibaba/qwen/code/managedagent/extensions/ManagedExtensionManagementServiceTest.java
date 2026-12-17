@@ -112,9 +112,9 @@ class ManagedExtensionManagementServiceTest {
 
     @Test
     void snapshotNormalizesDegradationToCanonicalOrder() {
-        var service = serviceWithActiveBundle(bundleWithDegradation("[\"hooks\",\"mcp\"]"));
+        var service = serviceWithActiveBundle(bundleWithDegradation("[\"hooks\",\"mcp\",\"agents\"]"));
         assertThat(service.query("tenant", "actor", "session", null)
-                .path("degradedComponents").path("ext_mixed").toString()).isEqualTo("[\"mcp\",\"hooks\"]");
+                .path("degradedComponents").path("ext_mixed").toString()).isEqualTo("[\"agents\",\"mcp\",\"hooks\"]");
     }
 
     @Test
