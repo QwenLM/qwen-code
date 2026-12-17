@@ -1766,7 +1766,6 @@ ${run}`;
       'Run actionlint',
       'Run shellcheck and yamllint',
       'Run Prettier',
-      'Run sensitive keyword linter',
       'Run i18n check',
       'Generate Web Shell and VS Code companion notices',
       'Check Web Shell and VS Code companion notices are up-to-date',
@@ -1921,8 +1920,6 @@ ${run}`;
       'Run actionlint': 'node scripts/lint.js --actionlint',
       'Run shellcheck and yamllint': 'node scripts/lint.js --shellcheck &',
       'Run Prettier': 'node scripts/lint.js --prettier',
-      'Run sensitive keyword linter':
-        'node scripts/lint.js --sensitive-keywords',
       'Run i18n check': 'npm run check-i18n',
       'Generate Web Shell and VS Code companion notices':
         'npm run generate:notices --workspace=@qwen-code/web-shell',
