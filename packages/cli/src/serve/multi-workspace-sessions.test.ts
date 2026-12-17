@@ -1027,7 +1027,12 @@ function makeBridge(
       if (options.shellImpl) {
         return options.shellImpl(sessionId, command, signal, context);
       }
-      return { exitCode: 0, output: workspaceCwd, aborted: false };
+      return {
+        exitCode: 0,
+        output: workspaceCwd,
+        aborted: false,
+        timedOut: false,
+      };
     },
     async branchSession(sessionId: string) {
       primaryOnlyMutationCalls.push({ route: 'branch', sessionId });
@@ -1930,7 +1935,12 @@ describe('multi-workspace session dispatch', () => {
             { once: true },
           );
         });
-        return { exitCode: null, output: '', aborted: true };
+        return {
+          exitCode: null,
+          output: '',
+          aborted: true,
+          timedOut: false,
+        };
       },
     });
     const pending = request(app)
