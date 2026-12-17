@@ -179,6 +179,37 @@ it('restores single inline ghost text on cold load and clears on newer foregroun
   expect(result.followupState.isVisible).toBe(false);
 });
 
+it('clears a restored ghost without daemonPromptId on a newer foreground prompt', () => {
+  vi.useFakeTimers();
+  render([userTurn1, answerTurn1]);
+  act(() => {
+    publishRestoredFollowupSuggestion(
+      {
+        sessionId: 's',
+        promptId: 's########1',
+        suggestion: 'Run the build',
+      },
+      owner,
+    );
+  });
+  act(() => {
+    vi.advanceTimersByTime(400);
+  });
+  expect(result.followupState.isVisible).toBe(true);
+
+  act(() => {
+    invalidateFollowupOnPrompt(owner, [
+      {
+        type: 'user.text.delta',
+        promptId: 'p2',
+        delta: 'New foreground prompt',
+        meta: { source: 'user' },
+      } as never,
+    ]);
+  });
+  expect(result.followupState.isVisible).toBe(false);
+});
+
 it('lets a newer authoritative server-restored turn override a stale sessionStorage group', () => {
   rememberGroup(owner, 'p1', 'old-digest', ['Old chip']);
   render([userTurn1, answerTurn1, userTurn2, answerTurn2]);

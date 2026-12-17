@@ -49,7 +49,8 @@ export function invalidateFollowupOnPrompt(
     if (
       (group && event.promptId !== group.promptId) ||
       (restored && event.promptId !== restored.daemonPromptId) ||
-      (ghost?.daemonPromptId && event.promptId !== ghost.daemonPromptId)
+      (ghost &&
+        (!ghost.daemonPromptId || event.promptId !== ghost.daemonPromptId))
     )
       clearSidechannelFollowupSuggestion(owner);
   }
