@@ -824,7 +824,7 @@ test.describe('Web Shell Care Mode real browser rendering', () => {
     await expect(submitButton).toBeVisible();
   });
 
-  test('enlarges approval confirmation/rejection buttons to >= 44px in Care Mode @smoke', async ({
+  test('enlarges approval confirmation/rejection buttons to >= 44px and scales ToolApproval typography in Care Mode @smoke', async ({
     page,
   }, testInfo) => {
     const scenario = createCareModeScenario(true);
@@ -836,19 +836,47 @@ test.describe('Web Shell Care Mode real browser rendering', () => {
     const panel = page.locator('[data-web-shell-permission-panel]');
     await expect(panel).toBeVisible();
 
-    const optionHeights = await panel
-      .locator('[data-web-shell-permission-option], button')
-      .evaluateAll((nodes) =>
-        nodes
-          .filter((node) => {
-            const rect = node.getBoundingClientRect();
-            return rect.width > 0 && rect.height > 0;
-          })
-          .map((node) => node.getBoundingClientRect().height),
-      );
-    console.log('CARE_MODE_APPROVAL_HEIGHTS', JSON.stringify(optionHeights));
-    expect(optionHeights.length).toBeGreaterThanOrEqual(2);
-    for (const height of optionHeights) {
+    const approvalMetrics = await panel.evaluate((panelEl) => {
+      const rootEl = document.querySelector<HTMLElement>(
+        '[data-web-shell-root][data-web-shell-shadcn]',
+      )!;
+      const buttons = [
+        ...panelEl.querySelectorAll<HTMLElement>(
+          '[data-web-shell-permission-option], button',
+        ),
+      ].filter((node) => {
+        const rect = node.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+      });
+      const codeBlock = panelEl.querySelector<HTMLElement>('pre');
+      const heading = panelEl.querySelector<HTMLElement>('[class*="name"]');
+      return {
+        rootFontScale: parseFloat(
+          getComputedStyle(rootEl)
+            .getPropertyValue('--web-shell-font-scale')
+            .trim(),
+        ),
+        panelFontSize: parseFloat(getComputedStyle(panelEl).fontSize),
+        headingFontSize: heading
+          ? parseFloat(getComputedStyle(heading).fontSize)
+          : null,
+        codeFontSize: codeBlock
+          ? parseFloat(getComputedStyle(codeBlock).fontSize)
+          : null,
+        optionHeights: buttons.map(
+          (node) => node.getBoundingClientRect().height,
+        ),
+      };
+    });
+    console.log('CARE_MODE_APPROVAL_METRICS', JSON.stringify(approvalMetrics));
+    expect(approvalMetrics.rootFontScale).toBeGreaterThanOrEqual(1.29);
+    expect(approvalMetrics.panelFontSize).toBeGreaterThanOrEqual(16.5);
+    expect(approvalMetrics.headingFontSize).not.toBeNull();
+    expect(approvalMetrics.headingFontSize!).toBeGreaterThanOrEqual(16.5);
+    expect(approvalMetrics.codeFontSize).not.toBeNull();
+    expect(approvalMetrics.codeFontSize!).toBeGreaterThanOrEqual(15.5);
+    expect(approvalMetrics.optionHeights.length).toBeGreaterThanOrEqual(2);
+    for (const height of approvalMetrics.optionHeights) {
       expect(height).toBeGreaterThanOrEqual(43.5);
     }
   });
