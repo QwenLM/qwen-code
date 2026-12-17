@@ -281,8 +281,15 @@ export function OpenTuiModelDialog(props: OpenTuiModelDialogProps) {
   } = props;
 
   const isAuxMode = mode !== 'primary';
-  const { searching, matches, handleKey, ignoreListKey, hint, footer } =
-    useModelSearch();
+  const {
+    searching,
+    matches,
+    handleKey,
+    exitSearch,
+    ignoreListKey,
+    hint,
+    footer,
+  } = useModelSearch();
   const entries = useMemo(
     () =>
       allEntries.filter((entry) =>
@@ -335,7 +342,7 @@ export function OpenTuiModelDialog(props: OpenTuiModelDialogProps) {
   useKeyboard((raw) => {
     const key = toOriginalKey(raw);
     if (
-      (key.name === 'escape' && (!searching || !hasModels)) ||
+      (key.name === 'escape' && (!hasModels || !exitSearch())) ||
       (isAuxMode && key.name === 'left')
     ) {
       onClose();

@@ -29,12 +29,16 @@ export function useModelSearch() {
     [query],
   );
 
+  function exitSearch() {
+    if (liveQuery.current === null) return false;
+    setQuery(null);
+    return true;
+  }
+
   function handleKey(key: Key) {
     const current = liveQuery.current;
     if (current === null) {
       if (key.sequence === '/' && isPrintableSearchChar(key)) setQuery('');
-    } else if (key.name === 'escape') {
-      setQuery(null);
     } else if (isDeletionKey(key)) {
       setQuery(removeLastGrapheme(current));
     } else if (key.ctrl && (key.name === 'u' || key.name === 'l')) {
@@ -56,7 +60,7 @@ export function useModelSearch() {
   function hint(count: number) {
     return searching
       ? `${t('Search:')} ${searchQuery}▌ (${count})`
-      : t('Press / to search');
+      : `${t('Search:')} /`;
   }
 
   const footer = searching
@@ -67,6 +71,7 @@ export function useModelSearch() {
     searching,
     matches,
     handleKey,
+    exitSearch,
     ignoreListKey,
     hint,
     footer,

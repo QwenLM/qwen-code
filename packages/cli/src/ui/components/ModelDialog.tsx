@@ -576,6 +576,7 @@ export function ModelDialog({
     searching,
     matches,
     handleKey,
+    exitSearch,
     ignoreListKey,
     hint,
     footer,
@@ -953,7 +954,7 @@ export function ModelDialog({
   useKeypress(
     (key) => {
       if (
-        (key.name === 'escape' && (!searching || !hasModels)) ||
+        (key.name === 'escape' && (!hasModels || !exitSearch())) ||
         (key.name === 'left' && isAuxiliaryModelMode)
       ) {
         closeWithoutSelection();
