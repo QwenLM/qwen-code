@@ -224,7 +224,7 @@ const { mockMcpApprovals, mockGetPendingGatedMcpServers } = vi.hoisted(() => ({
   mockGetPendingGatedMcpServers: vi.fn().mockReturnValue([]),
 }));
 
-vi.mock('../config/mcpApprovals.js', () => ({
+vi.mock('@qwen-code/serve/support/config/mcpApprovals.js', () => ({
   loadMcpApprovals: () => mockMcpApprovals,
   getPendingGatedMcpServers: mockGetPendingGatedMcpServers,
   getPromptableMcpServers: vi.fn().mockReturnValue([]),

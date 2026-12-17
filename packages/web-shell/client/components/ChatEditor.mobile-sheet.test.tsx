@@ -999,12 +999,16 @@ describe('ChatEditor mobile sheet and context placement', () => {
     act(() => star.click());
     expect(star.getAttribute('aria-pressed')).toBe('true');
     expect(container.querySelector('[data-model-shortcuts]')).toBeNull();
+    composerCoreState.closeSlashMenu.mockClear();
+    composerCoreState.closeAtMenu.mockClear();
     act(() =>
       document
         .querySelector<HTMLButtonElement>('[data-model-id="model-b"]')!
         .click(),
     );
     expect(onSelectModel).toHaveBeenCalledExactlyOnceWith('model-b');
+    expect(composerCoreState.closeSlashMenu).toHaveBeenCalled();
+    expect(composerCoreState.closeAtMenu).toHaveBeenCalled();
   });
 
   it('keeps pinned models blocked while legacy busy without a pending intent', () => {
