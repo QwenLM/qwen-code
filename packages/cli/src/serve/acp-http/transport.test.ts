@@ -618,7 +618,12 @@ class FakeBridge {
       ...(context !== undefined ? { context } : {}),
     });
     if (this.shellError !== undefined) throw this.shellError;
-    return { exitCode: 0, output: `$ ${command}`, aborted: false };
+    return {
+      exitCode: 0,
+      output: `$ ${command}`,
+      aborted: false,
+      timedOut: false,
+    };
   }
   async getSessionContextUsageStatus(sessionId: string) {
     return { sessionId, used: 100, total: 1000 };
