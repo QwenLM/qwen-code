@@ -479,6 +479,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/cli/src/serve/__tests__/server-session-fixture.ts',
+    {
+      reason:
+        'Session list and transcript tests isolate QWEN_RUNTIME_DIR per test and restore or delete it during teardown.',
+      accesses: { 'key:QWEN_RUNTIME_DIR': 4 },
+    },
+  ],
+  [
     'packages/cli/src/serve/__tests__/server-test-fixture.ts',
     {
       reason:
