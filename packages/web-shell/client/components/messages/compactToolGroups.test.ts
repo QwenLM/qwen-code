@@ -5,7 +5,12 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { mergeCompactToolGroups } from './compactToolGroups';
+import { attachTurnOutputs, groupParallelAgents } from '../MessageList';
+import { getArtifactsByTurn } from '../artifacts/turnOutputSelectors';
+import {
+  mergeCompactToolGroups,
+  splitStandaloneToolGroups,
+} from './compactToolGroups';
 import { chatTarget } from '../../trajectory/trajectory-links';
 import type { Message } from '../../adapters/types';
 import type { TrajectoryRow } from '../../trajectory/types';
@@ -47,4 +52,49 @@ describe('compact fold keeps occurrence identity', () => {
     const hit = chatTarget([merged!], row);
     expect(hit?.id).toBe(merged!.id);
   });
+});
+
+it('keeps one artifact after the reply as compact history loads', () => {
+  const page: Message[] = [
+    thought,
+    group,
+    { role: 'assistant', id: 'a1', content: 'Done' },
+  ];
+  const user: Message = { role: 'user', id: 'u1', content: 'Run' };
+  for (const messages of [page, [user, ...page]]) {
+    const artifacts = getArtifactsByTurn(messages, [
+      {
+        id: 'art1',
+        kind: 'file',
+        title: 'Report.md',
+        storage: 'managed',
+        managedId: 'example:one',
+        source: 'tool',
+        status: 'available',
+        toolCallId: 'call_1',
+        retention: 'ephemeral',
+        clientRetained: false,
+        createdAt: '2026-10-22',
+        updatedAt: '2026-10-22',
+      },
+    ]);
+    const compact = mergeCompactToolGroups(
+      splitStandaloneToolGroups(messages),
+      null,
+    );
+    const items = attachTurnOutputs(
+      groupParallelAgents(compact),
+      false,
+      undefined,
+      artifacts,
+    );
+
+    expect(items.filter((item) => item.type === 'turn_outputs')).toHaveLength(
+      1,
+    );
+    expect(items.slice(-2)).toMatchObject([
+      { type: 'message', message: { id: 'a1' } },
+      { type: 'turn_outputs', artifacts: [{ id: 'art1' }] },
+    ]);
+  }
 });
