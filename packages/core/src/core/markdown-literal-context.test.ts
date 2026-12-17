@@ -134,4 +134,30 @@ describe('MarkdownLiteralContextTracker', () => {
     }
     expect(tracker.inHtmlBlock).toBe(false);
   });
+
+  it('closes a Type 6 block on its start line only at its own tag boundary', () => {
+    const feedSameLineClosed = (line: string): boolean => {
+      const tracker = new MarkdownLiteralContextTracker({
+        keepSameLineClosedHtmlBlock: false,
+      });
+      for (const ch of line + '\n') {
+        tracker.feed(ch);
+      }
+      return tracker.inHtmlBlock;
+    };
+
+    // `</picture>` is not a `</p>` boundary, so the `<p>` block stays open.
+    expect(feedSameLineClosed('<p><picture></picture>')).toBe(true);
+    // A self-contained element leaves nothing open, past MAX_LINE_PREFIX too.
+    expect(feedSameLineClosed('<div>Done.</div>')).toBe(false);
+    expect(feedSameLineClosed(`<div>${'a'.repeat(400)}</div>`)).toBe(false);
+    expect(feedSameLineClosed('<details><summary>x</summary></details>')).toBe(
+      false,
+    );
+
+    // The CommonMark default is untouched: a Type 6 block ends at a blank line.
+    const kept = new MarkdownLiteralContextTracker();
+    kept.feed('<div>Done.</div>\n');
+    expect(kept.inHtmlBlock).toBe(true);
+  });
 });

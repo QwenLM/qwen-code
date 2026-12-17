@@ -45,7 +45,6 @@ const ORPHAN_START_RE =
 const CLOSE_TAG_RE = /<\/task-notification>[ \t]*(?:\r?\n|$)/i;
 const INLINE_CLOSED_WITH_PROSE_RE =
   /<\/task-notification>(?![ \t]*(?:\r?\n|$))/i;
-const ENVELOPE_BODY_LINE_RE = /^ {0,3}</;
 const BLOCKQUOTE_START_RE = /^ {0,3}>/;
 
 // `<summary>` is both a notification child tag and an HTML5 tag (Type 6);
@@ -138,7 +137,10 @@ export class TaskNotificationLeakFilter {
   private inlineTagBuf = '';
 
   private holding: 'full' | 'orphan' | null = null;
-  private holdingMidLine = false;
+  // Set once a held envelope's first body line proves it is a real leak: every
+  // in-tree producer opens the body with a child tag, so anything else (prose,
+  // a blank line) means the opener was only a mention.
+  private holdBodyConfirmed = false;
   private holdBuf = '';
   private heldRolePrefix = '';
   private holdLineStart = 0;
@@ -227,7 +229,7 @@ export class TaskNotificationLeakFilter {
     this.holdLineStart = 0;
     this.openOrphanTag = null;
     this.holding = null;
-    this.holdingMidLine = false;
+    this.holdBodyConfirmed = false;
     if (rolePrefix) {
       this.markdownContext.feed(rolePrefix);
     }
@@ -284,13 +286,19 @@ export class TaskNotificationLeakFilter {
         this.holdLineStart === 0 &&
         !FULL_OPEN_RE.test(line);
 
-      // A mid-line opener only starts a real envelope when the lines below it
-      // are child tags. Prose or a blank line means the opener was a mention,
-      // so release it instead of swallowing everything up to a later closer.
-      const midLineProseBody =
-        this.holdingMidLine &&
+      // Every in-tree producer opens the envelope body with a child tag, so the
+      // first body line is what confirms a real leak. Until it arrives, a prose
+      // or blank line means the opener was only a mention — inline after text,
+      // or a chat-template role echo — so release it instead of swallowing
+      // everything up to a later closer.
+      const unconfirmedBody =
+        this.holding === 'full' &&
         this.holdLineStart > 0 &&
-        !ENVELOPE_BODY_LINE_RE.test(line);
+        !this.holdBodyConfirmed;
+      if (unconfirmedBody && ORPHAN_START_RE.test(line)) {
+        this.holdBodyConfirmed = true;
+      }
+      const unconfirmedMentionBody = unconfirmedBody && !this.holdBodyConfirmed;
 
       const closeMatch = midLineMention ? null : CLOSE_TAG_RE.exec(line);
       if (closeMatch) {
@@ -306,7 +314,7 @@ export class TaskNotificationLeakFilter {
         this.holdLineStart = 0;
         this.openOrphanTag = null;
         this.holding = null;
-        this.holdingMidLine = false;
+        this.holdBodyConfirmed = false;
         this.lineHead = '';
         this.lineIsBlockquote = false;
         this.lineIsIndented = false;
@@ -317,13 +325,13 @@ export class TaskNotificationLeakFilter {
 
       // If `</task-notification>` closed mid-line with trailing prose (e.g.
       // `Use <task-notification>...</task-notification> in prose.`), or the held
-      // line is an inline mention, fail open immediately so we never swallow
-      // subsequent prose up to a later real notification.
+      // opener is still an unconfirmed mention, fail open immediately so we
+      // never swallow subsequent prose up to a later real notification.
       if (
         this.holding === 'full' &&
         (INLINE_CLOSED_WITH_PROSE_RE.test(line) ||
           midLineMention ||
-          midLineProseBody)
+          unconfirmedMentionBody)
       ) {
         const remainder = this.holdBuf.slice(lineEnd);
         this.holdBuf = this.holdBuf.slice(0, lineEnd);
@@ -430,7 +438,7 @@ export class TaskNotificationLeakFilter {
         if (ch === '>' && MID_LINE_OPEN_RE.test(this.inlineTagBuf)) {
           this.pendingGap = '';
           this.holding = 'full';
-          this.holdingMidLine = true;
+          this.holdBodyConfirmed = false;
           this.holdBuf = this.inlineTagBuf;
           this.heldRolePrefix = '';
           this.holdLineStart = 0;
@@ -625,7 +633,7 @@ export class TaskNotificationLeakFilter {
         }
         if (FULL_OPEN_RE.test(combined)) {
           this.holding = 'full';
-          this.holdingMidLine = false;
+          this.holdBodyConfirmed = false;
           this.heldRolePrefix = this.pendingRoleLine;
           this.pendingRoleLine = '';
           this.holdBuf = combined;
@@ -640,7 +648,7 @@ export class TaskNotificationLeakFilter {
         if (!this.emittedOpenNotification && ORPHAN_START_RE.test(combined)) {
           out += this.flushPendingRoleLine();
           this.holding = 'orphan';
-          this.holdingMidLine = false;
+          this.holdBodyConfirmed = false;
           this.heldRolePrefix = '';
           this.holdBuf = combined;
           this.holdLineStart = 0;

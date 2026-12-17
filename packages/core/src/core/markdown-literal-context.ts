@@ -134,10 +134,11 @@ export function applyTickRun(openTicks: number, run: number): number {
   return openTicks === run ? 0 : openTicks;
 }
 
-function closesHtmlBlockOnStartLine(line: string): boolean {
-  const open = HTML_OPEN_TAG_NAME_RE.exec(line);
-  if (!open) return false;
-  return line.toLowerCase().includes(`</${open[1]!.toLowerCase()}`);
+// `tag` comes from HTML_OPEN_TAG_NAME_RE, so it holds no regex metacharacters.
+// The boundary character keeps `</picture>` from counting as a close of `<p>`,
+// and requiring it avoids matching a partial tag at the rolling-tail edge.
+function htmlTagEndMatcher(tag: string): RegExp {
+  return new RegExp(`</${tag}[\\s/>]`, 'i');
 }
 
 export function measureLeadingIndent(line: string): number {
@@ -209,6 +210,7 @@ export class MarkdownLiteralContextTracker {
   private lineHtmlStart: HtmlBlockKind | null = null;
   private lineHtmlClosed = false;
   private lineHtmlEndTail = '';
+  private lineHtmlCloseEnd: RegExp | null = null;
 
   constructor(options?: MarkdownLiteralContextOptions) {
     this.excludeHtmlBlockTags = options?.excludeHtmlBlockTags;
@@ -240,6 +242,7 @@ export class MarkdownLiteralContextTracker {
     copy.lineHtmlStart = this.lineHtmlStart;
     copy.lineHtmlClosed = this.lineHtmlClosed;
     copy.lineHtmlEndTail = this.lineHtmlEndTail;
+    copy.lineHtmlCloseEnd = this.lineHtmlCloseEnd;
     return copy;
   }
 
@@ -328,6 +331,22 @@ export class MarkdownLiteralContextTracker {
     }
   }
 
+  private get tracksLineHtmlEnd(): boolean {
+    return (
+      this.lineHtmlStart !== null &&
+      (this.lineHtmlStart !== 'blank' || this.lineHtmlCloseEnd !== null)
+    );
+  }
+
+  private matchesLineHtmlEnd(tail: string): boolean {
+    if (this.lineHtmlStart === 'blank') {
+      return this.lineHtmlCloseEnd?.test(tail) ?? false;
+    }
+    return (
+      this.lineHtmlStart !== null && matchesHtmlEnd(this.lineHtmlStart, tail)
+    );
+  }
+
   private feedLineChar(ch: string): void {
     if (!this.lineHasContent) {
       if (ch === ' ') {
@@ -371,22 +390,26 @@ export class MarkdownLiteralContextTracker {
         const started = this.detectStreamingHtmlStart(this.linePrefix);
         if (started !== null) {
           this.lineHtmlStart = started;
-          if (started !== 'blank') {
+          // A Type 6 block ends at a blank line, except that with
+          // `keepSameLineClosedHtmlBlock: false` a start line that also closes
+          // its own element (`<div>Done.</div>`) leaves nothing open. Track that
+          // close tag incrementally so it is still found past MAX_LINE_PREFIX.
+          if (started === 'blank' && !this.keepSameLineClosedHtmlBlock) {
+            const tag = HTML_OPEN_TAG_NAME_RE.exec(this.linePrefix)?.[1];
+            this.lineHtmlCloseEnd = tag ? htmlTagEndMatcher(tag) : null;
+          }
+          if (this.tracksLineHtmlEnd) {
             this.lineHtmlEndTail = this.linePrefix.slice(-HTML_END_TAIL_LEN);
-            if (matchesHtmlEnd(started, this.lineHtmlEndTail)) {
+            if (this.matchesLineHtmlEnd(this.lineHtmlEndTail)) {
               this.lineHtmlClosed = true;
             }
           }
         }
-      } else if (
-        this.lineHtmlStart !== null &&
-        this.lineHtmlStart !== 'blank' &&
-        !this.lineHtmlClosed
-      ) {
+      } else if (this.tracksLineHtmlEnd && !this.lineHtmlClosed) {
         this.lineHtmlEndTail = (this.lineHtmlEndTail + ch).slice(
           -HTML_END_TAIL_LEN,
         );
-        if (matchesHtmlEnd(this.lineHtmlStart, this.lineHtmlEndTail)) {
+        if (this.matchesLineHtmlEnd(this.lineHtmlEndTail)) {
           this.lineHtmlClosed = true;
         }
       }
@@ -483,6 +506,7 @@ export class MarkdownLiteralContextTracker {
     this.lineHtmlStart = null;
     this.lineHtmlClosed = false;
     this.lineHtmlEndTail = '';
+    this.lineHtmlCloseEnd = null;
 
     // Flush pending inline backticks at line break; backslash never escapes newline for backticks.
     if (this.pendingTicks > 0) {
@@ -560,10 +584,7 @@ export class MarkdownLiteralContextTracker {
       lineHtmlStart ?? this.detectLineHtmlBlock(line, truncated);
     if (startedHtml !== null) {
       if (startedHtml === 'blank') {
-        this.htmlBlock =
-          !this.keepSameLineClosedHtmlBlock && closesHtmlBlockOnStartLine(line)
-            ? null
-            : 'blank';
+        this.htmlBlock = lineHtmlClosed ? null : 'blank';
       } else {
         const closedOnStartLine =
           lineHtmlClosed || matchesHtmlEnd(startedHtml, line);
