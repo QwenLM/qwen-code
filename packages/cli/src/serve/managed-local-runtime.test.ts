@@ -18,9 +18,8 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetServeHost, setServeHost } from '@qwen-code/serve/host.js';
 import { resolveManagedLocalRuntime } from './managed-local-runtime.js';
-
-vi.mock('../utils/version.js', () => ({ getCliVersion: async () => '0.25.3' }));
 
 describe.skipIf(process.platform === 'win32')(
   'Managed local packaged runtime',
@@ -28,6 +27,7 @@ describe.skipIf(process.platform === 'win32')(
     let directory: string;
     let manifest: Record<string, unknown>;
     beforeEach(async () => {
+      setServeHost({ getVersion: async () => '0.25.3' });
       directory = await realpath(
         await mkdtemp(path.join(os.tmpdir(), 'managed-local-runtime-')),
       );
@@ -65,6 +65,7 @@ describe.skipIf(process.platform === 'win32')(
       await save();
     });
     afterEach(async () => {
+      resetServeHost();
       vi.unstubAllGlobals();
       vi.unstubAllEnvs();
       await rm(directory, { recursive: true, force: true });

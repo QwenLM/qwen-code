@@ -1,11 +1,6 @@
-import { Clock3, Star } from 'lucide-react';
-import { Fragment, useEffect, useReducer, type ReactNode } from 'react';
+import { Star } from 'lucide-react';
+import { Fragment, type ReactNode } from 'react';
 import { useI18n } from '../i18n';
-import {
-  channelAliasFor,
-  subscribeChannelAliases,
-  validChannelKey,
-} from '../utils/model-channel';
 import type { ModelShortcutItem } from './model-shortcuts';
 import { Button } from './ui/button';
 import styles from './ChatEditor.module.css';
@@ -105,72 +100,4 @@ export function ModelShortcutRows<T extends ModelShortcutItem>({
     );
   }
   return <>{rows}</>;
-}
-
-export function ModelShortcuts({
-  items,
-  activeId,
-  disabled,
-  onSelect,
-}: {
-  items: ModelShortcutItem[];
-  activeId: string;
-  disabled: boolean;
-  onSelect: (id: string) => void;
-}) {
-  const { t } = useI18n();
-  const [, refresh] = useReducer((n) => n + 1, 0);
-  useEffect(() => subscribeChannelAliases(refresh), []);
-  if (!items.length) return null;
-  const channelTag = (channelKey: string | undefined) => {
-    const key = validChannelKey(channelKey);
-    if (!key) return '';
-    const alias = channelAliasFor(key);
-    return alias ? `${alias} #${key.slice(0, 8)}` : `#${key.slice(0, 8)}`;
-  };
-  return (
-    <div
-      className="flex min-w-0 gap-1 px-2 py-1"
-      role="group"
-      aria-label={t('model.shortcuts')}
-      data-model-shortcuts=""
-    >
-      {items.map((item) => {
-        const pinned = item.section === 'model.favorites';
-        const active = item.id === activeId;
-        const tag = channelTag(item.channelKey);
-        const name = `${item.accessibleName ?? item.label}${tag ? ` ${tag}` : ''}`;
-        return (
-          <Button
-            key={item.id}
-            type="button"
-            variant={active ? 'secondary' : 'ghost'}
-            size="sm"
-            className="min-w-0 shrink max-w-[25%] overflow-hidden"
-            aria-label={name}
-            aria-pressed={active}
-            disabled={disabled}
-            title={name}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => onSelect(item.id)}
-          >
-            {pinned ? (
-              <Star aria-hidden="true" fill="currentColor" />
-            ) : (
-              <Clock3 aria-hidden="true" />
-            )}
-            <span className="min-w-0 truncate">{item.label}</span>
-            {tag && (
-              <bdi
-                className="min-w-0 max-w-[45%] shrink truncate font-mono text-[10px] text-muted-foreground"
-                data-model-channel-tag=""
-              >
-                {tag}
-              </bdi>
-            )}
-          </Button>
-        );
-      })}
-    </div>
-  );
 }

@@ -9,6 +9,7 @@ import './test/app-fixture';
 import {
   mockConnection,
   mockSessionActions,
+  mockWorkspace,
   testState,
   renderApp,
   flush,
@@ -81,5 +82,43 @@ describe('App Welcome optimistic user message', () => {
 
     createGate.resolve({ sessionId: 'late-created' });
     await flush();
+  });
+
+  it('wires first tasks into the standalone welcome editor only while fresh', async () => {
+    mockConnection.sessionId = undefined;
+    mockWorkspace.capabilities = {
+      firstTaskAvailable: true,
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/project',
+          primary: true,
+          trusted: true,
+        },
+      ],
+    } as typeof mockWorkspace.capabilities;
+    testState.settings = [
+      {
+        key: 'ui.hideTips',
+        type: 'boolean',
+        label: 'Hide tips',
+        category: 'UI',
+        requiresRestart: false,
+        default: false,
+        values: { effective: false, user: false },
+      },
+    ];
+    const { rerender } = renderApp({}, undefined, true);
+    await flush();
+    expect(typeof testState.latestChatEditorProps?.renderFirstTasks).toBe(
+      'function',
+    );
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      firstTaskAvailable: undefined,
+    };
+    rerender();
+    await flush();
+    expect(testState.latestChatEditorProps?.renderFirstTasks).toBeUndefined();
   });
 });

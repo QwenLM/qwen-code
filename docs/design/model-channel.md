@@ -4,7 +4,7 @@
 
 ## Problem and scope
 
-The main and split composers discard route metadata. Identical names hide different services. Preserve the selector and configured name, adding a local alias and short key to selector rows and compact shortcut pills, and recent evidence to picker rows; grouping and favorites stay S1-owned. No default changes, probes or failover.
+The main and split composers discard route metadata. Identical names hide different services. Preserve the selector and configured name, adding a local alias and short key to selector rows and recent evidence to picker rows; grouping and favorites stay in the picker. No default changes, probes or failover.
 
 ## Design
 
