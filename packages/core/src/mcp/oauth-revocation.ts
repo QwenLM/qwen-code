@@ -67,12 +67,178 @@ function normalizeEndpointUrl(raw: string | undefined): string | undefined {
   }
 }
 
-function normalizeOrigin(raw: string | undefined): string | undefined {
+function normalizeIssuerUrl(raw: string | undefined): string | undefined {
   if (!raw) {
     return undefined;
   }
   const parsed = parseSafeOAuthEndpointUrl(raw);
-  return parsed ? `${parsed.protocol}//${parsed.host}` : undefined;
+  if (!parsed) {
+    return undefined;
+  }
+  parsed.hash = '';
+  parsed.search = '';
+  parsed.pathname = parsed.pathname.replace(/\/+$/, '') || '/';
+  return parsed.toString();
+}
+
+function isPathWithin(childPath: string, parentPath: string): boolean {
+  const parent = parentPath.replace(/\/+$/, '');
+  if (!parent) {
+    return true;
+  }
+  const child = childPath.replace(/\/+$/, '');
+  return child === parent || child.startsWith(`${parent}/`);
+}
+
+function endpointBelongsToIssuer(
+  endpoint: URL,
+  issuer: URL,
+  storedTokenUrl: URL | undefined,
+): boolean {
+  const allowedOrigins = new Set([issuer.origin]);
+  if (storedTokenUrl) {
+    allowedOrigins.add(storedTokenUrl.origin);
+  }
+  if (!allowedOrigins.has(endpoint.origin)) {
+    return false;
+  }
+  if (
+    issuer.pathname !== '/' &&
+    !isPathWithin(endpoint.pathname, issuer.pathname)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function validateMetadataForIssuer(
+  metadata: OAuthAuthorizationServerMetadata | null,
+  candidateIssuer: string,
+  storedTokenUrl: URL | undefined,
+): OAuthAuthorizationServerMetadata | null {
+  if (!metadata) {
+    return null;
+  }
+  const issuer = parseSafeOAuthEndpointUrl(metadata.issuer ?? '');
+  if (
+    !issuer ||
+    normalizeIssuerUrl(metadata.issuer) !== normalizeIssuerUrl(candidateIssuer)
+  ) {
+    return null;
+  }
+  if (storedTokenUrl) {
+    if (!metadata.token_endpoint) {
+      return null;
+    }
+    if (
+      normalizeEndpointUrl(metadata.token_endpoint) !==
+      normalizeEndpointUrl(storedTokenUrl.toString())
+    ) {
+      return null;
+    }
+  }
+  const endpoint = parseSafeOAuthEndpointUrl(
+    metadata.revocation_endpoint ?? '',
+  );
+  if (!endpoint) {
+    return null;
+  }
+  if (!endpointBelongsToIssuer(endpoint, issuer, storedTokenUrl)) {
+    return null;
+  }
+  return metadata;
+}
+
+function issuerCandidatesFromTokenUrl(tokenUrl: URL): string[] {
+  const candidates: string[] = [];
+  const seen = new Set<string>();
+  const add = (candidate: URL) => {
+    const normalized = normalizeIssuerUrl(candidate.toString());
+    if (!normalized || seen.has(normalized)) {
+      return;
+    }
+    seen.add(normalized);
+    candidates.push(normalized);
+  };
+  add(new URL('/', tokenUrl.origin));
+  const segments = tokenUrl.pathname.split('/').filter(Boolean);
+  for (let i = 1; i < segments.length; i += 1) {
+    add(new URL(`/${segments.slice(0, i).join('/')}`, tokenUrl.origin));
+  }
+  return candidates;
+}
+
+async function discoverFromStoredTokenUrl(
+  tokenUrl: URL,
+  signal: AbortSignal,
+): Promise<OAuthAuthorizationServerMetadata | null> {
+  for (const candidate of issuerCandidatesFromTokenUrl(tokenUrl)) {
+    if (signal.aborted) {
+      return null;
+    }
+    const metadata = await OAuthUtils.discoverAuthorizationServerMetadata(
+      candidate,
+      signal,
+    );
+    const validated = validateMetadataForIssuer(metadata, candidate, tokenUrl);
+    if (validated?.revocation_endpoint) {
+      return validated;
+    }
+  }
+  return null;
+}
+
+async function discoverFromStoredServerUrl(
+  serverUrl: URL,
+  signal: AbortSignal,
+): Promise<OAuthAuthorizationServerMetadata | null> {
+  const candidates: string[] = [];
+  const seen = new Set<string>();
+  const addCandidate = (raw: string | undefined) => {
+    const safe = parseSafeOAuthEndpointUrl(raw ?? '');
+    if (!safe || safe.origin !== serverUrl.origin) {
+      return;
+    }
+    const normalized = normalizeIssuerUrl(safe.toString());
+    if (!normalized || seen.has(normalized)) {
+      return;
+    }
+    seen.add(normalized);
+    candidates.push(normalized);
+  };
+
+  const rootUrls = OAuthUtils.buildWellKnownUrls(serverUrl.toString(), false);
+  let resourceMetadata = await OAuthUtils.fetchProtectedResourceMetadata(
+    rootUrls.protectedResource,
+    signal,
+  );
+  if (!resourceMetadata && serverUrl.pathname !== '/') {
+    const pathUrls = OAuthUtils.buildWellKnownUrls(serverUrl.toString(), true);
+    resourceMetadata = await OAuthUtils.fetchProtectedResourceMetadata(
+      pathUrls.protectedResource,
+      signal,
+    );
+  }
+  for (const authorizationServer of resourceMetadata?.authorization_servers ??
+    []) {
+    addCandidate(authorizationServer);
+  }
+  addCandidate(new URL('/', serverUrl.origin).toString());
+
+  for (const candidate of candidates) {
+    if (signal.aborted) {
+      return null;
+    }
+    const metadata = await OAuthUtils.discoverAuthorizationServerMetadata(
+      candidate,
+      signal,
+    );
+    const validated = validateMetadataForIssuer(metadata, candidate, undefined);
+    if (validated?.revocation_endpoint) {
+      return validated;
+    }
+  }
+  return null;
 }
 
 function encodeClientCredentialComponent(value: string): string {
@@ -102,83 +268,6 @@ function selectRevocationClientAuthMethod(
   return 'client_secret_basic';
 }
 
-async function discoverRevocationMetadata(
-  serverUrl: string | undefined,
-  storedTokenUrl: string | undefined,
-  config: MCPOAuthConfig | undefined,
-): Promise<OAuthAuthorizationServerMetadata | null> {
-  const signal = AbortSignal.timeout(REVOCATION_DISCOVERY_TIMEOUT_MS);
-  const candidates: string[] = [];
-  const seen = new Set<string>();
-  const addCandidate = (raw: string | undefined) => {
-    if (!raw) {
-      return;
-    }
-    const safe = parseSafeOAuthEndpointUrl(raw);
-    if (!safe) {
-      return;
-    }
-    const candidate = safe.toString();
-    if (seen.has(candidate)) {
-      return;
-    }
-    seen.add(candidate);
-    candidates.push(candidate);
-  };
-
-  if (serverUrl) {
-    const safeServerUrl = parseSafeOAuthEndpointUrl(serverUrl);
-    if (safeServerUrl) {
-      const rootUrls = OAuthUtils.buildWellKnownUrls(
-        safeServerUrl.toString(),
-        false,
-      );
-      let resourceMetadata = await OAuthUtils.fetchProtectedResourceMetadata(
-        rootUrls.protectedResource,
-        signal,
-      );
-      if (!resourceMetadata && safeServerUrl.pathname !== '/') {
-        const pathUrls = OAuthUtils.buildWellKnownUrls(
-          safeServerUrl.toString(),
-          true,
-        );
-        resourceMetadata = await OAuthUtils.fetchProtectedResourceMetadata(
-          pathUrls.protectedResource,
-          signal,
-        );
-      }
-      for (const authorizationServer of resourceMetadata?.authorization_servers ??
-        []) {
-        addCandidate(authorizationServer);
-      }
-      addCandidate(safeServerUrl.toString());
-    }
-  }
-
-  for (const endpoint of [
-    storedTokenUrl,
-    config?.authorizationUrl,
-    config?.tokenUrl,
-  ]) {
-    const origin = normalizeOrigin(endpoint);
-    if (origin) {
-      addCandidate(origin);
-    }
-  }
-
-  for (const candidate of candidates) {
-    const metadata = await OAuthUtils.discoverAuthorizationServerMetadata(
-      candidate,
-      signal,
-    );
-    if (metadata?.revocation_endpoint) {
-      return metadata;
-    }
-  }
-
-  return null;
-}
-
 async function revokeSingleToken(
   serverName: string,
   endpoint: URL,
@@ -189,6 +278,7 @@ async function revokeSingleToken(
     clientSecret?: string;
     supportedAuthMethods?: string[];
   },
+  signal: AbortSignal,
 ): Promise<void> {
   try {
     const params = new URLSearchParams({
@@ -224,7 +314,7 @@ async function revokeSingleToken(
       method: 'POST',
       headers,
       body: params.toString(),
-      signal: AbortSignal.timeout(REVOCATION_FETCH_TIMEOUT_MS),
+      signal,
     });
     try {
       await response.text?.();
@@ -250,8 +340,10 @@ async function revokeSingleToken(
 
 /**
  * Best-effort RFC 7009 remote token revocation bound to the stored credential's
- * recorded issuer. A repointed server URL or mismatched client configuration
- * never receives tokens issued for another endpoint or client.
+ * recorded issuer. Discovery only uses anchors recorded in the stored
+ * credential (the stored token URL, or a same-origin protected resource server
+ * when no token URL was recorded); a repointed or mismatched config never
+ * contributes discovery candidates or a client secret.
  */
 export async function revokeMcpRemoteTokens(
   serverName: string,
@@ -259,31 +351,39 @@ export async function revokeMcpRemoteTokens(
   config?: MCPOAuthConfig,
   mcpServerUrl?: string,
 ): Promise<void> {
-  const storedServerUrl = normalizeEndpointUrl(credentials.mcpServerUrl);
-  const configuredServerUrl = normalizeEndpointUrl(mcpServerUrl);
-  const serverUrlMatches =
-    !storedServerUrl ||
-    !configuredServerUrl ||
-    storedServerUrl === configuredServerUrl;
-
-  const storedTokenOrigin = normalizeOrigin(credentials.tokenUrl);
-  const configuredTokenOrigin = normalizeOrigin(config?.tokenUrl);
-  const tokenOriginMatches =
-    !storedTokenOrigin ||
-    !configuredTokenOrigin ||
-    storedTokenOrigin === configuredTokenOrigin;
-
-  const configBoundToCredential = serverUrlMatches && tokenOriginMatches;
-  const discoveryServerUrl =
-    credentials.mcpServerUrl ||
-    (configBoundToCredential ? mcpServerUrl : undefined);
-  const boundConfig = configBoundToCredential ? config : undefined;
-
-  const metadata = await discoverRevocationMetadata(
-    discoveryServerUrl,
-    credentials.tokenUrl,
-    boundConfig,
+  const storedTokenUrl = parseSafeOAuthEndpointUrl(credentials.tokenUrl ?? '');
+  const storedServerUrl = parseSafeOAuthEndpointUrl(
+    credentials.mcpServerUrl ?? '',
   );
+  if (!storedTokenUrl && !storedServerUrl) {
+    debugLogger.debug(
+      `Stored OAuth credentials for MCP server '${serverName}' have no recorded issuer URL; skipping remote token revocation.`,
+    );
+    return;
+  }
+
+  const storedServerUrlNorm = storedServerUrl
+    ? normalizeEndpointUrl(storedServerUrl.toString())
+    : undefined;
+  const storedTokenUrlNorm = storedTokenUrl
+    ? normalizeEndpointUrl(storedTokenUrl.toString())
+    : undefined;
+  const configuredServerUrlNorm = normalizeEndpointUrl(mcpServerUrl);
+  const configuredTokenUrlNorm = normalizeEndpointUrl(config?.tokenUrl);
+  const serverUrlMatches =
+    configuredServerUrlNorm === undefined ||
+    (storedServerUrlNorm !== undefined &&
+      configuredServerUrlNorm === storedServerUrlNorm);
+  const tokenUrlMatches =
+    configuredTokenUrlNorm === undefined ||
+    (storedTokenUrlNorm !== undefined &&
+      configuredTokenUrlNorm === storedTokenUrlNorm);
+  const boundConfig = serverUrlMatches && tokenUrlMatches ? config : undefined;
+
+  const discoverySignal = AbortSignal.timeout(REVOCATION_DISCOVERY_TIMEOUT_MS);
+  const metadata = storedTokenUrl
+    ? await discoverFromStoredTokenUrl(storedTokenUrl, discoverySignal)
+    : await discoverFromStoredServerUrl(storedServerUrl!, discoverySignal);
   if (!metadata?.revocation_endpoint) {
     debugLogger.debug(
       `No OAuth revocation endpoint discovered for MCP server '${serverName}'; skipping remote token revocation.`,
@@ -299,12 +399,12 @@ export async function revokeMcpRemoteTokens(
     return;
   }
 
-  const clientId = credentials.clientId || boundConfig?.clientId;
-  const clientIdMatches =
-    !credentials.clientId ||
-    !boundConfig?.clientId ||
-    credentials.clientId === boundConfig.clientId;
-  const clientSecret = clientIdMatches ? boundConfig?.clientSecret : undefined;
+  const clientId = credentials.clientId ?? boundConfig?.clientId;
+  const clientSecret =
+    credentials.clientId !== undefined &&
+    boundConfig?.clientId === credentials.clientId
+      ? boundConfig?.clientSecret
+      : undefined;
   const supportedAuthMethods =
     metadata.revocation_endpoint_auth_methods_supported ??
     metadata.token_endpoint_auth_methods_supported;
@@ -325,12 +425,25 @@ export async function revokeMcpRemoteTokens(
       hint: 'access_token',
     });
   }
-
-  for (const { token, hint } of tokens) {
-    await revokeSingleToken(serverName, endpoint, token, hint, {
-      clientId,
-      clientSecret,
-      supportedAuthMethods,
-    });
+  if (tokens.length === 0) {
+    return;
   }
+
+  const revocationSignal = AbortSignal.timeout(REVOCATION_FETCH_TIMEOUT_MS);
+  await Promise.allSettled(
+    tokens.map(({ token, hint }) =>
+      revokeSingleToken(
+        serverName,
+        endpoint,
+        token,
+        hint,
+        {
+          clientId,
+          clientSecret,
+          supportedAuthMethods,
+        },
+        revocationSignal,
+      ),
+    ),
+  );
 }

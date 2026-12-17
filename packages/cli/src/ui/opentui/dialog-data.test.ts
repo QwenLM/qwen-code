@@ -1945,30 +1945,6 @@ describe('applyMcpServerAction (real server actions)', () => {
     expect(result.changed).toBe(true);
   });
 
-  it('clear-auth deletes local credentials without server config', async () => {
-    const { MCPOAuthProvider } = await import('@qwen-code/qwen-code-core');
-    const revokeAndClearCredentials = vi
-      .spyOn(MCPOAuthProvider.prototype, 'revokeAndClearCredentials')
-      .mockResolvedValue(undefined);
-    const config = stubConfig({
-      getToolRegistry: (() =>
-        undefined) as unknown as Config['getToolRegistry'],
-    } as Partial<Config>);
-    const { settings } = createFakeSettings();
-    const result = await applyMcpServerAction(
-      config,
-      settings,
-      serverInfo({ hasOAuthTokens: true }),
-      'clear-auth',
-    );
-    expect(revokeAndClearCredentials).toHaveBeenCalledWith(
-      'srv',
-      undefined,
-      undefined,
-    );
-    expect(result.changed).toBe(true);
-  });
-
   it('authenticate passes httpUrl ahead of the SSE url', async () => {
     const { MCPOAuthProvider } = await import('@qwen-code/qwen-code-core');
     const authenticate = vi

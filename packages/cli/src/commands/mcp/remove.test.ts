@@ -121,6 +121,29 @@ describe('mcp remove command', () => {
     );
   });
 
+  it('should revoke remote tokens for an SSE url-only server config', async () => {
+    mockSettings = {
+      mcpServers: {
+        'sse-server': {
+          url: 'https://mcp.example.com/sse',
+          oauth: { enabled: true },
+        },
+      },
+    };
+    mockedLoadSettings.mockReturnValue({
+      forScope: () => ({ settings: mockSettings }),
+      setValue: mockSetValue,
+    });
+
+    await parser.parseAsync('remove sse-server');
+
+    expect(mockRevokeAndClearCredentials).toHaveBeenCalledWith(
+      'sse-server',
+      { enabled: true },
+      'https://mcp.example.com/sse',
+    );
+  });
+
   it('should not fail if OAuth token cleanup fails', async () => {
     mockRevokeAndClearCredentials.mockRejectedValue(
       new Error('cleanup failed'),

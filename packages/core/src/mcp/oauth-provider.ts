@@ -1565,9 +1565,23 @@ export class MCPOAuthProvider {
     mcpServerUrl?: string,
   ): Promise<void> {
     let credentials: OAuthCredentials | null = null;
+    let storedEntryMayExist = false;
     let readFailed = false;
     try {
       credentials = await this.tokenStorage.getCredentials(serverName);
+      if (credentials) {
+        storedEntryMayExist = true;
+      } else {
+        try {
+          const storedServers = await this.tokenStorage.listServers();
+          storedEntryMayExist = storedServers.includes(serverName);
+        } catch (listError) {
+          storedEntryMayExist = true;
+          debugLogger.debug(
+            `Failed to enumerate stored OAuth credentials for '${serverName}': ${getErrorMessage(listError)}`,
+          );
+        }
+      }
     } catch (error) {
       readFailed = true;
       debugLogger.debug(
@@ -1575,7 +1589,7 @@ export class MCPOAuthProvider {
       );
     }
 
-    if (!credentials && !readFailed) {
+    if (!credentials && !storedEntryMayExist && !readFailed) {
       return;
     }
 
@@ -1594,7 +1608,13 @@ export class MCPOAuthProvider {
       }
     }
 
-    await this.tokenStorage.deleteCredentials(serverName);
+    try {
+      await this.tokenStorage.deleteCredentials(serverName);
+    } catch (error) {
+      if (!/no credentials found/i.test(getErrorMessage(error))) {
+        throw error;
+      }
+    }
   }
 
   private async refreshTokenWithLock(
