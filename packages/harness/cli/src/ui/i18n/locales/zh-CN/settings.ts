@@ -92,6 +92,9 @@ export const zhCNSettings = {
   'settings.privacy.usageStatisticsEnabled.label': '隐私设置',
   'settings.privacy.usageStatisticsEnabled.description':
     '共享使用数据以帮助改进产品；关闭后进入隐私模式。',
+  'settings.aiCodeStatistics.enabled.label': 'AI 代码统计',
+  'settings.aiCodeStatistics.enabled.description':
+    '是否记录并上报 AI 生成代码的统计信息。',
   'settings.context.loadMemoryFromIncludeDirectories.label':
     '从附加目录加载记忆',
   'settings.context.loadMemoryFromIncludeDirectories.description':

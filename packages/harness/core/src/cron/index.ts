@@ -39,6 +39,7 @@ export {
 
 export {
   type CronTask,
+  type CronCreateOrigin,
   type CronJitterConfig,
   DEFAULT_CRON_JITTER_CONFIG,
   SessionCronTaskStore,
@@ -63,6 +64,7 @@ export {
 } from './cron-tasks.js';
 
 export {
+  type CronFireContext,
   type CronScheduler,
   type CronSchedulerOptions,
   createCronScheduler,
@@ -72,6 +74,7 @@ export {
 
 export {
   type CronFireSink,
+  type LastRequestGap,
   type PendingCronFire,
   CronFireRegistry,
 } from './cron-fire-registry.js';
@@ -87,6 +90,13 @@ export {
 } from './cronManager.js';
 
 export {
-  registerUserActivityClock,
-  readUserActivityClock,
-} from './user-activity-clock.js';
+  type CronTaskLike,
+  buildCronTaskMetadata,
+  buildWakeupMetadata,
+  classifyCronInterval,
+  cronIntervalSeconds,
+  cronLifetimeHours,
+  cronTtlDays,
+  detectPromptSentinel,
+  reportUserRemovedCronTask,
+} from './cron-telemetry.js';

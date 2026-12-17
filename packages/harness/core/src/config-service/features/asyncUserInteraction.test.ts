@@ -12,8 +12,8 @@ import { isAsyncUserInteractionFeatureGateEnabled } from './asyncUserInteraction
 afterEach(() => stopConfigService());
 
 describe('async_user_interaction feature gate', () => {
-  it('defaults to enabled before a config source is installed', () => {
-    expect(isAsyncUserInteractionFeatureGateEnabled()).toBe(true);
+  it('defaults to disabled before a config source is installed', () => {
+    expect(isAsyncUserInteractionFeatureGateEnabled()).toBe(false);
   });
 
   it.each([
@@ -23,7 +23,7 @@ describe('async_user_interaction feature gate', () => {
     ['false', false],
     ['0', false],
     ['', false],
-    ['invalid-json', true],
+    ['invalid-json', false],
   ] as const)('resolves environment value %s to %s', (value, expected) => {
     installConfigService(
       new EnvConfigService({

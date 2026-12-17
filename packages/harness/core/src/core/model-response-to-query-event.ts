@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { randomUUID } from 'node:crypto';
 import type { AssistantBlockEvent, StreamEvent } from './query-event.js';
 import type { ModelStreamResponse } from '../provider/modelStreamResponse.js';
 import type { ModelPartialMessage } from '../provider/aggregate/modelPartialMessage.js';
@@ -149,6 +150,7 @@ export async function* convertModelResponse({
         if (event.block.type === 'tool_use') delivery.committedOutput = true;
         yield {
           type: 'assistant_block',
+          uuid: randomUUID(),
           index: event.index,
           requestId,
           message: blockMessage,

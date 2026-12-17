@@ -12,8 +12,9 @@ import {
 } from '../services/executionLifecycleService.js';
 import type { TaskRegistry } from './task-registry.js';
 import { ShellTerminationError } from '../utils/ShellCommand.js';
-import type { BashUnifiedTask } from './unified-task.js';
+import { isTerminalStatus, type BashUnifiedTask } from './unified-task.js';
 import type { Config } from '../config/config.js';
+
 import {
   createTaskUpdatedEvent,
   createTaskStartedEvent,
@@ -33,7 +34,7 @@ export function bridgeExecutionLifecycleToRegistry(
   registry: TaskRegistry,
   options?: { sessionId?: string; config?: Config },
 ): () => void {
-  const subscriptionCleanups = new Map<number, () => void>();
+  const subscriptions = new Map<string, { taskId: string; dispose: () => void }>();
 
   const onBackground = (info: BackgroundStartInfo): void => {
     if (
@@ -45,7 +46,7 @@ export function bridgeExecutionLifecycleToRegistry(
 
     // If already tracked (e.g. agent self-registered), just update isBackgrounded
     const existing = registry.getByExecutionId(info.executionId);
-    if (existing) {
+    if (existing && !isTerminalStatus(existing.status)) {
       if ('isBackgrounded' in existing && !existing.isBackgrounded) {
         registry.update(existing.id, {
           isBackgrounded: true,
@@ -70,7 +71,12 @@ export function bridgeExecutionLifecycleToRegistry(
     if (info.executionMethod !== 'child_process') return;
 
     const publicId = info.taskId ?? String(info.executionId);
-    const taskId = `b-${publicId}`;
+    // Older callers expose the PID as their public ID. A later execution may
+    // reuse it while the previous task is still visible in history.
+    const baseId = `b-${publicId}`;
+    const taskId = registry.get(baseId)
+      ? `${baseId}-${info.telemetryExecutionId}`
+      : baseId;
     const task: BashUnifiedTask = {
       id: taskId,
       publicId,
@@ -152,31 +158,40 @@ export function bridgeExecutionLifecycleToRegistry(
         }
 
         // Cleanup subscriptions for this execution
-        const cleanup = subscriptionCleanups.get(info.executionId);
-        if (cleanup) {
-          cleanup();
-          subscriptionCleanups.delete(info.executionId);
-        }
+        subscriptions.get(info.telemetryExecutionId)?.dispose();
+        subscriptions.delete(info.telemetryExecutionId);
       },
     );
 
-    subscriptionCleanups.set(info.executionId, () => {
-      unsubOutput();
-      unsubExit();
+    subscriptions.set(info.telemetryExecutionId, {
+      taskId,
+      dispose: () => {
+        unsubOutput();
+        unsubExit();
+      },
     });
   };
 
   const onComplete = (info: BackgroundCompletionInfo): void => {
-    const task = registry.getByExecutionId(info.executionId);
+    // Completion is independent of whether the user has dismissed the UI task.
+    // Do not export command text, output, file paths or operating-system PIDs.
+    if (options?.sessionId !== undefined && info.sessionId !== options.sessionId) return;
+    const subscription = subscriptions.get(info.telemetryExecutionId);
+    const task = info.executionMethod === 'child_process'
+      ? subscription && registry.get(subscription.taskId)
+      : registry.getByExecutionId(info.executionId);
     if (!task) return;
 
     if (task.type === 'local_bash') {
       registry.update(task.id, {
         notified: true,
         output: info.output,
-        ...(info.timedOut || info.error instanceof ShellTerminationError
+        ...(info.terminationError !== undefined && { terminationError: info.terminationError }),
+        ...(info.terminationError !== undefined || info.timedOut || info.error instanceof ShellTerminationError
           ? { status: 'failed' }
-          : {}),
+          : info.taskKind === 'bash' && info.aborted
+            ? { status: 'killed' }
+            : {}),
       } as Partial<BashUnifiedTask>);
     }
   };
@@ -187,9 +202,9 @@ export function bridgeExecutionLifecycleToRegistry(
   return () => {
     ExecutionLifecycleService.offBackground(onBackground);
     ExecutionLifecycleService.offBackgroundComplete(onComplete);
-    for (const cleanup of subscriptionCleanups.values()) {
-      cleanup();
+    for (const subscription of subscriptions.values()) {
+      subscription.dispose();
     }
-    subscriptionCleanups.clear();
+    subscriptions.clear();
   };
 }

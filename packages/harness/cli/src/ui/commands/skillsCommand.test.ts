@@ -74,7 +74,7 @@ describe('skillsCommand', () => {
           },
         } as unknown as Config,
         settings: {
-          merged: createTestMergedSettings({ skills: { disabled: [] } }),
+          merged: createTestMergedSettings({ skillOverrides: {} }),
           project: { path: '/workspace' },
           setValue: vi.fn(),
         } as unknown as LoadedSettings,

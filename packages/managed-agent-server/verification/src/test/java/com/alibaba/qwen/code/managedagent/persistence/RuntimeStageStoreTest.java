@@ -1,12 +1,15 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.VerificationFixtures;
+import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AcquireWriterRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitTransactionRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ParkedTurn;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.SealWriterRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.WakeStamp;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -393,6 +396,14 @@ class RuntimeStageStoreTest {
         seedPreparedBackgroundProcess(callId);
         PullerClaim claim = stageStore.claimBindingPuller(bindingId, 1L, "broker-1", Duration.ofSeconds(30));
         long before = System.currentTimeMillis();
+        List<String> unparkEvents = new java.util.ArrayList<>();
+        stageStore.configureActionParkingMetrics(new ActionParkingMetrics() {
+            @Override
+            public void recordUnparked(String tenantId, String sessionId, String turnId,
+                    String reason, long parkedDurationMs, long unparkedAtMs) {
+                unparkEvents.add(turnId + ":" + reason + ":" + (parkedDurationMs >= 0));
+            }
+        });
         sealWriter(new WakeStamp(1, false, 0, true,
                 new ParkedTurn("prompt-parked", before + 3_600_000L, 3L)));
         jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json,"
@@ -404,6 +415,7 @@ class RuntimeStageStoreTest {
         assertThat(stageStore.stageBatch(new StageBatchRequest(claim, TENANT, WORKSPACE, session, callId,
                 List.of(terminalEntry(callId, 1L, "man-1", "exited", "success", false)))).wakeMarked())
                 .isTrue();
+        assertThat(unparkEvents).containsExactly("turn-parked:background_stage:true");
 
         assertThat(headInt("is_wake_pending")).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT wake_seal_background FROM ma_session_head WHERE session_id = ?",
@@ -491,6 +503,24 @@ class RuntimeStageStoreTest {
         }
         List<PullableRun> runs = stageStore.findPullableRuns();
         assertThat(runs).extracting(PullableRun::executionCallId).containsExactly("call-bg");
+    }
+
+    @Test
+    void aReplayedExecutionAdmissionKeepsTheFirstTraceContext() {
+        ManagedTracer tracer = new SpanRecorder().tracer;
+        bindingRepo.configureTracer(tracer);
+        String first = tracer.spanBuilder("first").call(span -> {
+            seedPreparedBackgroundProcess("call-traced");
+            return span.traceContext().orElseThrow().traceparent();
+        });
+        tracer.spanBuilder("second").call(span -> {
+            seedPreparedBackgroundProcess("call-traced");
+            return null;
+        });
+        assertThat(jdbc.queryForList("SELECT traceparent FROM ma_tool_execution", String.class))
+                .containsExactly(first);
+        assertThat(stageStore.findPullableRuns()).extracting(run -> run.trace().traceparent())
+                .containsExactly(first);
     }
 
     private void seedPreparedBackgroundProcess(String executionCallId) {

@@ -13,6 +13,7 @@ import {
   executeForkedSkillDirect,
 } from './activate-skill.js';
 import { SkillCallLifecycle } from '../skills/skillCallLifecycle.js';
+import { resolveSkillState, type SkillStateIdentity } from '../skills/skillState.js';
 import type { Config } from '../config/config.js';
 import type { AgentLoopContext } from '../config/agent-loop-context.js';
 import type { Message } from '../protocol/transcript/message.js';
@@ -23,6 +24,8 @@ import { RESOLVED_AGENT_REASONING } from '../agents/types.js';
 import type { EffortValue } from '../utils/frontmatterParsers.js';
 import type { ExtensionExecutionRawRecord } from '../extensions/extension-features.js';
 import type { ToolUseContext } from './tool-types.js';
+import { executeShellCommandsInPrompt } from '../utils/promptShellExecution.js';
+import { ShellExecutionService } from '../services/shellExecutionService.js';
 
 vi.mock('../utils/promptShellExecution.js', async (importOriginal) => {
   const actual =
@@ -50,6 +53,9 @@ describe('ActivateSkillTool', () => {
     ];
     const renderedBodies = new Map<string, string>();
     const skillManager = {
+      isAdminEnabled: () => true,
+      isUserSkillInvocation: () => false,
+      getSkillState: (skill: SkillStateIdentity) => resolveSkillState(skill, {}),
       recordUsage: vi.fn().mockResolvedValue(undefined),
       getSkills: vi.fn().mockReturnValue(skills),
       getModelVisibleSkills: vi.fn(),
@@ -86,6 +92,9 @@ describe('ActivateSkillTool', () => {
         ),
     );
     mockConfig = {
+      waitForSkillState: async () => {},
+      assertSkillStateCurrent: () => {},
+      isSkillsSupportEnabled: () => true,
       isWorkflowsEnabled: vi.fn().mockReturnValue(false),
       getWorkspaceContext: vi.fn().mockReturnValue({
         addDirectory: vi.fn(),
@@ -97,6 +106,7 @@ describe('ActivateSkillTool', () => {
       getModel: vi.fn().mockReturnValue('parent-session-model'),
       isSkillShellExecutionDisabled: vi.fn().mockReturnValue(false),
       getShellExecutionConfig: vi.fn().mockReturnValue({}),
+      getToolExecutor: vi.fn().mockReturnValue(undefined),
     } as unknown as Config;
     tool = new ActivateSkillTool(mockConfig);
   });
@@ -148,7 +158,7 @@ describe('ActivateSkillTool', () => {
         const registries = vi
           .spyOn(agentSetup, 'buildSubagentRegistries')
           .mockResolvedValueOnce({
-            toolRegistry: {},
+            toolRegistry: { dispose: vi.fn() },
             toolBridge: { dispose: () => {} },
             schedulerContext: {},
           } as never);
@@ -276,6 +286,8 @@ describe('ActivateSkillTool', () => {
     expect(mockConfig.getSkillManager().recordUsage).toHaveBeenCalledWith(
       'test-skill',
     );
+    expect(mockConfig.getSkillManager().activateSkill).not.toHaveBeenCalled();
+    result.commitSkillActivation!();
     expect(mockConfig.getSkillManager().activateSkill).toHaveBeenCalledWith(
       'test-skill',
       expect.any(String),
@@ -314,6 +326,7 @@ describe('ActivateSkillTool', () => {
     const invocation = tool.build({ skill: 'TEST-SKILL' });
     const result = await invocation.execute(new AbortController().signal);
 
+    result.commitSkillActivation!();
     expect(mockConfig.getSkillManager().activateSkill).toHaveBeenCalledWith(
       'test-skill',
       expect.any(String),
@@ -322,6 +335,88 @@ describe('ActivateSkillTool', () => {
     expect(result.llmContent).toContain('Launching skill: test-skill');
     expect(result.returnDisplay).toContain('Skill **test-skill** activated');
   });
+
+  it.each([false, true])(
+    'only preprocesses with a current Skill shell grant (grant revoked=%s)',
+    async (revoked) => {
+      const manager = mockConfig.getSkillManager();
+      const getSkill = vi.mocked(manager.getSkill);
+      const grant = 'Bash(printf:*)';
+      const original = {
+        ...getSkill('test-skill')!,
+        body: '!`printf ready`',
+        allowedTools: [grant],
+      };
+      getSkill.mockReturnValue(original);
+      type PermissionCheck = NonNullable<Config['permission']>['check'];
+      const check = vi.fn(
+        async (...[request, context]: Parameters<PermissionCheck>) => {
+          if (revoked) {
+            getSkill.mockReturnValue({
+              ...original,
+              body: 'Updated instructions\n!`printf ready`',
+              allowedTools: undefined,
+            });
+          }
+          return context?.skillRules?.grants?.includes(grant)
+            ? { kind: 'allow', input: request.input }
+            : { kind: 'deny' };
+        },
+      );
+      Object.assign(mockConfig, { permission: { check } });
+      const execute = vi
+        .spyOn(ShellExecutionService, 'execute')
+        .mockResolvedValue({
+          pid: 1,
+          result: Promise.resolve({
+            output: 'ready',
+            exitCode: 0,
+            signal: null,
+            error: null,
+            aborted: false,
+            pid: 1,
+            executionMethod: 'child_process',
+          }),
+        });
+      const actual = await vi.importActual<
+        typeof import('../utils/promptShellExecution.js')
+      >('../utils/promptShellExecution.js');
+
+      try {
+        await vi
+          .mocked(executeShellCommandsInPrompt)
+          .withImplementation(actual.executeShellCommandsInPrompt, async () => {
+            const [outcome] = await Promise.allSettled([
+              tool
+                .build({ skill: 'test-skill' })
+                .execute(new AbortController().signal),
+            ]);
+            if (revoked) {
+              expect(execute).not.toHaveBeenCalled();
+              expect(check).toHaveBeenCalledOnce();
+              expect(manager.activateSkill).not.toHaveBeenCalled();
+              expect(outcome).toMatchObject({
+                status: 'rejected',
+                reason: {
+                  message: expect.stringContaining('changed while preparing'),
+                },
+              });
+            } else {
+              expect(check).toHaveBeenCalledOnce();
+              expect(execute).toHaveBeenCalledOnce();
+              expect(outcome).toMatchObject({
+                status: 'fulfilled',
+                value: {
+                  newMessages: [{ content: expect.stringContaining('ready') }],
+                },
+              });
+            }
+          });
+      } finally {
+        execute.mockRestore();
+      }
+    },
+  );
 
   it.each([false, true])(
     'deduplicates against the executing agent history (child has body=%s)',
@@ -336,6 +431,7 @@ describe('ActivateSkillTool', () => {
         signal,
         agentLoopContext,
       });
+      first.commitSkillActivation!();
       const content = first.newMessages![0].content as string;
       const loaded = createUserMessage(content, { isMeta: true });
       if (childHasBody) childMessages.push(loaded);
@@ -372,6 +468,7 @@ describe('ActivateSkillTool', () => {
     const messages: Message[] = [];
     Object.assign(mockConfig, { getConversationMessages: () => messages });
     const first = await tool.build({ skill: 'test-skill' }).execute(signal);
+    first.commitSkillActivation!();
     messages.push(createUserMessage(first.newMessages![0].content as string, { isMeta: true }));
 
     const repeated = await tool.build({ skill: 'test-skill' }).execute(signal);
@@ -738,6 +835,7 @@ describe('ActivateSkillTool', () => {
         .mockResolvedValueOnce({
           toolRegistry: {
             getAllTools: vi.fn().mockReturnValue([]),
+            dispose: vi.fn(),
           },
           toolBridge: {
             execute: vi.fn(),
@@ -833,7 +931,10 @@ describe('ActivateSkillTool', () => {
     const buildSubagentRegistriesSpy = vi
       .spyOn(agentSetup, 'buildSubagentRegistries')
       .mockResolvedValueOnce({
-        toolRegistry: { getAllTools: vi.fn().mockReturnValue([]) },
+        toolRegistry: {
+          getAllTools: vi.fn().mockReturnValue([]),
+          dispose: vi.fn(),
+        },
         toolBridge: { execute: vi.fn(), dispose: vi.fn() },
         schedulerContext: { config: mockConfig },
       } as never);
@@ -899,7 +1000,10 @@ describe('ActivateSkillTool', () => {
       const buildSubagentRegistriesSpy = vi
         .spyOn(agentSetup, 'buildSubagentRegistries')
         .mockResolvedValueOnce({
-          toolRegistry: { getAllTools: vi.fn().mockReturnValue([]) },
+          toolRegistry: {
+            getAllTools: vi.fn().mockReturnValue([]),
+            dispose: vi.fn(),
+          },
           toolBridge: { execute: vi.fn(), dispose: vi.fn() },
           schedulerContext: { config: mockConfig },
         } as never);

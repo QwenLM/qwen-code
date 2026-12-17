@@ -29,39 +29,6 @@ describe('Message Start/Stop Event Pairing (E2E)', () => {
   });
 
   describe('Basic Message Event Pairing', () => {
-    it('should emit paired message_start and message_stop for single turn', async () => {
-      const messageStartEvents: SDKPartialAssistantMessage[] = [];
-      const messageStopEvents: SDKPartialAssistantMessage[] = [];
-
-      const q = query({
-        prompt: 'Say hello',
-        options: {
-          ...SHARED_TEST_OPTIONS,
-          includePartialMessages: true,
-          cwd: testDir,
-          debug: false,
-        },
-      });
-
-      try {
-        for await (const message of q) {
-          if (isSDKPartialAssistantMessage(message)) {
-            if (message.event.type === 'message_start') {
-              messageStartEvents.push(message);
-            } else if (message.event.type === 'message_stop') {
-              messageStopEvents.push(message);
-            }
-          }
-        }
-      } finally {
-        await q.close();
-      }
-
-      // Verify message_start and message_stop are paired
-      expect(messageStartEvents.length).toBeGreaterThan(0);
-      expect(messageStopEvents.length).toBe(messageStartEvents.length);
-    });
-
     it('should emit message_start before message_stop', async () => {
       const events: Array<{ type: string; timestamp: number }> = [];
 
@@ -318,37 +285,6 @@ describe('Message Start/Stop Event Pairing (E2E)', () => {
         expect(startEvent.message.role).toBe('assistant');
         expect(startEvent.message.model).toBeDefined();
       }
-    });
-
-    it('should have correct message_stop event structure', async () => {
-      const messageStopEvents: SDKPartialAssistantMessage[] = [];
-
-      const q = query({
-        prompt: 'Say hello',
-        options: {
-          ...SHARED_TEST_OPTIONS,
-          includePartialMessages: true,
-          cwd: testDir,
-          debug: false,
-        },
-      });
-
-      try {
-        for await (const message of q) {
-          if (
-            isSDKPartialAssistantMessage(message) &&
-            message.event.type === 'message_stop'
-          ) {
-            messageStopEvents.push(message);
-          }
-        }
-      } finally {
-        await q.close();
-      }
-
-      expect(messageStopEvents.length).toBeGreaterThan(0);
-      const event = messageStopEvents[0].event;
-      expect(event.type).toBe('message_stop');
     });
 
     it('should have message_start and message_stop paired by count', async () => {

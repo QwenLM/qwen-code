@@ -984,7 +984,7 @@ describe('WebFetchTool', () => {
   });
 
   describe('execute', () => {
-    it('returns an error when the redirected response body fails', async () => {
+    it('preserves the final HTTP status when the redirected response body fails', async () => {
       const response = new Response(
         new ReadableStream({
           pull(controller) {
@@ -1008,8 +1008,81 @@ describe('WebFetchTool', () => {
         })
         .execute(new AbortController().signal);
       expect(result.error).toBeDefined();
+      const fields = JSON.parse(
+        String(result.data?.['tool_observation_json']),
+      ).namespaces;
+      expect(fields.web_fetch).toMatchObject({
+        redirect_count: 1,
+        redirect_outcome: 'followed',
+        http_status: 200,
+      });
+      expect(fields.web_summary.status).toBe('not_started');
     });
 
+    it('retains redirect evidence when the destination request fails', async () => {
+      mockFetchFn
+        .mockResolvedValueOnce(
+          createMockResponse({ status: 302, headers: { location: '/next' } }),
+        )
+        .mockRejectedValueOnce(new Error('network disconnected'));
+      const result = await new WebFetchTool(mockConfig)
+        .build({ url: 'https://example.com/start', prompt: 'summarize' })
+        .execute(new AbortController().signal);
+      const fields = JSON.parse(
+        String(result.data?.['tool_observation_json']),
+      ).namespaces;
+      expect(fields.web_fetch).toMatchObject({
+        redirect_count: 1,
+        redirect_outcome: 'fetch_failed_after_redirect',
+      });
+      expect(fields.web_fetch.http_status).toBeUndefined();
+      expect(fields.web_summary.status).toBe('not_started');
+    });
+    it('reports redirect and summary success measurements without URL or prompt', async () => {
+      mockFetchFn
+        .mockResolvedValueOnce(
+          createMockResponse({ status: 302, headers: { location: '/next' } }),
+        )
+        .mockResolvedValueOnce(
+          createMockResponse({
+            body: 'private page',
+            headers: { 'content-type': 'text/html' },
+          }),
+        );
+      const resolvedModel = testProviderModel('resolved-summary');
+      select.mockImplementation(
+        async (
+          input: ModelSelectContext & { overrideSelection?: ModelSelection },
+        ) => ({
+          model: resolvedModel,
+          config: input.overrideSelection?.config ?? {},
+        }),
+      );
+      mockGenerateContent.mockResolvedValue('summary');
+      const result = await new WebFetchTool(mockConfig)
+        .build({
+          url: 'https://example.com/private',
+          prompt: 'private instruction',
+        })
+        .execute(new AbortController().signal);
+      const json = String(result.data?.['tool_observation_json']);
+      expect(JSON.parse(json).namespaces['web_fetch']).toMatchObject({
+        redirect_count: 1,
+        redirect_outcome: 'followed',
+        cache_hit: false,
+        processing_mode: 'summary',
+        http_status: 200,
+      });
+      expect(JSON.parse(json).namespaces['web_summary']).toMatchObject({
+        status: 'success',
+        configured_model: 'resolved-summary',
+        model: 'resolved-summary',
+        provider: 'qoder',
+        duration_ms: expect.any(Number),
+      });
+      expect(json).not.toContain('example.com');
+      expect(json).not.toContain('private instruction');
+    });
     it('should fetch URL and process with secondary model', async () => {
       mockFetchFn.mockResolvedValue(
         createMockResponse({
@@ -1205,6 +1278,10 @@ describe('WebFetchTool', () => {
         }),
       );
       expect(updates.length).toBe(updatesAtDeadline);
+      expect(
+        JSON.parse(String(result.data?.['tool_observation_json'])).namespaces
+          .web_summary,
+      ).toMatchObject({ status: 'timeout', duration_ms: expect.any(Number) });
     });
 
     it('should advertise live output support (canUpdateOutput)', () => {
@@ -1250,6 +1327,47 @@ describe('WebFetchTool', () => {
           u.includes('Analyzing fetched content with the model'),
         ),
       ).toBe(true);
+    });
+
+    it('网页摘要标记内部辅助来源并保留已选模型和标签', async () => {
+      const model = {
+        ...secondaryModel,
+        connection: { connectionMode: 'server_proxy' },
+      };
+      select.mockImplementation(async (input) => ({
+        model,
+        config: input.overrideSelection?.config ?? {},
+      }));
+      mockFetchFn.mockResolvedValue(
+        createMockResponse({
+          status: 200,
+          headers: { 'content-type': 'text/plain' },
+          body: 'Weather content',
+        }),
+      );
+      mockGenerateContent.mockResolvedValue('Processed weather content');
+      const tool = new WebFetchTool(mockConfig);
+      const result = await tool.build({
+        url: 'https://example.com/weather',
+        prompt: 'Summarize this page',
+      }).executeWithContext!({
+        signal: new AbortController().signal,
+        sessionId: 'session',
+        config: {
+          getModelPolicy: async () => ({ labels: { taskId: 'host-task' } }),
+        } as unknown as Config,
+      });
+      expect(result.llmContent).toContain('Processed weather content');
+      expect(inference.mock.calls[0][0]).toMatchObject({
+        resolution: { model },
+        qoder: {
+          taskRouting: {
+            taskId: 'agent_summary',
+            policyTaskId: 'host-task',
+            internalAuxiliary: true,
+          },
+        },
+      });
     });
 
     it('should fall back to default secondary model when model policy returns undefined', async () => {
@@ -1303,7 +1421,11 @@ describe('WebFetchTool', () => {
             identity: expect.objectContaining({
               sessionId: 'session-from-tool-context',
             }),
-            taskRouting: { taskId: 'agent_summary', policyTaskId: undefined },
+            taskRouting: {
+              taskId: 'agent_summary',
+              policyTaskId: undefined,
+              internalAuxiliary: true,
+            },
             business: expect.objectContaining({
               type: 'webfetch_summary',
               sub_task: 'webfetch_summary',
@@ -1329,7 +1451,7 @@ describe('WebFetchTool', () => {
         mockGenerateContent.mockResolvedValue('Processed weather content');
         const business = {
           version: '1',
-          product: 'app',
+          product: 'app' as const,
           id: 'parent-business',
           type,
           model_key: 'parent-model',
@@ -1363,7 +1485,11 @@ describe('WebFetchTool', () => {
               type: 'webfetch_summary',
               sub_task: 'webfetch_summary',
             },
-            taskRouting: { taskId: 'agent_summary', policyTaskId: 'sdk_scene' },
+            taskRouting: {
+              taskId: 'agent_summary',
+              policyTaskId: 'sdk_scene',
+              internalAuxiliary: true,
+            },
             identity: {
               sessionId: 'session-from-tool-context',
               requestSetId: 'parent-set',
@@ -1375,7 +1501,7 @@ describe('WebFetchTool', () => {
       },
     );
 
-    it('should preserve task routing and the output cap when model policy overrides the model', async () => {
+    it('自定义 Provider 覆盖 WebFetch 模型时携带辅助标记并保留输出上限', async () => {
       const policyModel = {
         ...testProviderModel('gateway/web-model'),
         source: 'gateway',
@@ -1439,7 +1565,11 @@ describe('WebFetchTool', () => {
             identity: expect.objectContaining({
               sessionId: 'session-from-tool-context',
             }),
-            taskRouting: { taskId: 'agent_summary', policyTaskId: 'sdk_scene' },
+            taskRouting: {
+              taskId: 'agent_summary',
+              policyTaskId: 'sdk_scene',
+              internalAuxiliary: true,
+            },
             business: expect.objectContaining({
               type: 'webfetch_summary',
               sub_task: 'webfetch_summary',

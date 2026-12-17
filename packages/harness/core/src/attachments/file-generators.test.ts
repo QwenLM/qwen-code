@@ -37,19 +37,16 @@ import {
   CHANGED_FILE_SNIPPET_MAX_BYTES,
   CHANGED_FILES_TOTAL_MAX_BYTES,
 } from './changed-file-limits.js';
-import { extractPDFPages, getPDFPageCount } from '../utils/pdf.js';
+import { readPDF } from '../utils/pdf.js';
+import { snapshotAttachmentDeltaState } from './transcript-state.js';
+import type { Config } from '../config/config.js';
+import { testListedModel } from '../test-utils/listed-model.js';
 import type { AttachmentToolUseContext } from './types.js';
 import { createJpegBuffer, createPngBuffer } from '../test-utils/index.js';
 
-vi.mock('../utils/pdf.js', () => ({
-  getPDFPageCount: vi.fn().mockResolvedValue(null),
-  extractPDFPages: vi.fn().mockResolvedValue({
-    success: false,
-    error: {
-      reason: 'unavailable',
-      message: 'pdftoppm unavailable',
-    },
-  }),
+vi.mock('../utils/pdf.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../utils/pdf.js')>()),
+  readPDF: vi.fn().mockRejectedValue(new Error('PDF read failed')),
 }));
 
 function createCtx(cwd: string): AttachmentToolUseContext {
@@ -60,7 +57,7 @@ function createCtx(cwd: string): AttachmentToolUseContext {
     ),
     cwd,
     loadedNestedMemoryPaths: new Set(),
-    sentSkillNames: new Map(),
+    sentSkillFingerprints: new Map(),
     pendingHookOutputs: [],
     pendingHookAttachments: [],
     postCompactCandidates: null,
@@ -145,7 +142,9 @@ describe('parseAtMentionedPaths()', () => {
   });
 
   it('expands home paths without expanding named users', () => {
-    expect(parseAtMentionedPaths('@~ @~/src/../a.ts @~other/a.ts', cwd)).toEqual([
+    expect(
+      parseAtMentionedPaths('@~ @~/src/../a.ts @~other/a.ts', cwd),
+    ).toEqual([
       path.resolve(os.homedir()),
       path.resolve(os.homedir(), 'a.ts'),
       path.resolve(cwd, '~other/a.ts'),
@@ -160,8 +159,8 @@ describe('generateFileAttachment()', () => {
   let ctx: AttachmentToolUseContext;
 
   beforeEach(async () => {
-    vi.mocked(getPDFPageCount).mockReset();
-    vi.mocked(getPDFPageCount).mockResolvedValue(null);
+    vi.mocked(readPDF).mockReset();
+    vi.mocked(readPDF).mockRejectedValue(new Error('PDF read failed'));
 
     const realTmp = await fsp.realpath(os.tmpdir());
     tempRootDir = await fsp.mkdtemp(
@@ -171,6 +170,7 @@ describe('generateFileAttachment()', () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     if (fs.existsSync(tempRootDir)) {
       await fsp.rm(tempRootDir, { recursive: true, force: true });
     }
@@ -212,13 +212,12 @@ describe('generateFileAttachment()', () => {
     await fsp.writeFile(path.join(tempRootDir, 'first.txt'), 'first');
     await fsp.writeFile(path.join(tempRootDir, 'broken.pdf'), '%PDF');
     await fsp.writeFile(path.join(tempRootDir, 'last.txt'), 'last');
-    vi.mocked(extractPDFPages).mockRejectedValueOnce(
-      new Error('PDF read failed'),
-    );
+    vi.mocked(readPDF).mockRejectedValueOnce(new Error('PDF read failed'));
     expect(
       await processAtMentionedFiles('@first.txt @broken.pdf @last.txt', ctx),
     ).toEqual([
       expect.objectContaining({ type: 'file', content: 'first' }),
+      expect.objectContaining({ type: 'file', pdfError: 'PDF read failed' }),
       expect.objectContaining({ type: 'file', content: 'last' }),
     ]);
   });
@@ -438,7 +437,12 @@ describe('generateFileAttachment()', () => {
   it('uses a PDF reference only when the PDF exceeds the inline page threshold', async () => {
     const filePath = path.join(tempRootDir, 'large.pdf');
     await fsp.writeFile(filePath, Buffer.from('%PDF-1.4'));
-    vi.mocked(getPDFPageCount).mockResolvedValueOnce(11);
+    vi.mocked(readPDF).mockResolvedValueOnce({
+      type: 'reference',
+      pageCount: 11,
+      backend: 'wasm',
+      originalSize: 8,
+    });
 
     const attachment = await generateFileAttachment(
       filePath,
@@ -453,6 +457,119 @@ describe('generateFileAttachment()', () => {
       fileSize: 8,
       displayPath: 'large.pdf',
     });
+  });
+
+  it('delivers PDF text with page metadata and restores a partial view', async () => {
+    const filename = path.join(tempRootDir, 'text.pdf');
+    await fsp.writeFile(filename, '%PDF');
+    vi.mocked(readPDF).mockResolvedValueOnce({
+      type: 'text', backend: 'wasm', originalSize: 4, pageCount: 3,
+      firstPage: 1, lastPage: 3, lastCompletePage: 1, truncated: true, nextPage: 2,
+      content: '--- Page 1 ---\nhello\n[Continue with pages: "2-3"]',
+    });
+    const attachments = await processAtMentionedFiles('@text.pdf', ctx, undefined, undefined, 'text-model');
+    expect(readPDF).toHaveBeenCalledWith(expect.objectContaining({ mode: 'text' }), undefined, { source: 'attachment', config: ctx.config });
+    const attachment = attachments[0];
+    expect(attachment).toMatchObject({ type: 'file', pdf: { truncated: true, nextPage: 2 } });
+    const restored = createCtx(tempRootDir);
+    attachment.restoreAttachmentContext(restored);
+    expect(restored.readFileState.get(filename)?.isPartialView).toBe(true);
+    const messages = JSON.stringify(attachment.toUserMessages());
+    expect(messages).toContain('Page 1');
+    expect(messages).not.toContain('first 2000 lines');
+  });
+
+  it('keeps successful attachments when PDF exceeds the optional attachment budget', async () => {
+    await fsp.writeFile(path.join(tempRootDir, 'slow.pdf'), '%PDF');
+    await fsp.writeFile(path.join(tempRootDir, 'after.txt'), 'after');
+    vi.mocked(readPDF).mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      throw new Error('PDF conversion failed');
+    });
+    const attachments = await processAtMentionedFiles('@slow.pdf @after.txt', ctx, undefined, undefined, undefined, 10);
+    expect(attachments).toMatchObject([
+      { type: 'file', pdfError: 'PDF conversion failed' },
+      { type: 'file', content: 'after' },
+    ]);
+    const restored = createCtx(tempRootDir);
+    attachments[0].restoreAttachmentContext(restored);
+    expect(restored.readFileState.has(path.join(tempRootDir, 'slow.pdf'))).toBe(false);
+  });
+
+  it('does not cache the first PDF when a later PDF cancels the batch', async () => {
+    const first = path.join(tempRootDir, 'first.pdf');
+    await fsp.writeFile(first, '%PDF');
+    await fsp.writeFile(path.join(tempRootDir, 'second.pdf'), '%PDF');
+    const text = { type: 'text', backend: 'wasm', originalSize: 4, pageCount: 1, firstPage: 1, lastPage: 1,
+      lastCompletePage: 1, truncated: false, nextPage: null, content: 'PDF text' } as const;
+    const controller = new AbortController();
+    vi.mocked(readPDF).mockResolvedValueOnce(text).mockImplementationOnce(async () => {
+      controller.abort(new Error('cancel second PDF'));
+      throw controller.signal.reason;
+    });
+    await expect(processAtMentionedFiles('@first.pdf @second.pdf', ctx, undefined, controller.signal, 'text')).rejects.toThrow('cancel second PDF');
+    expect(ctx.readFileState.has(first)).toBe(false);
+    expect(ctx.fileReadState.has(first)).toBe(false);
+    vi.mocked(readPDF).mockResolvedValueOnce(text);
+    expect(await processAtMentionedFiles('@first.pdf', ctx, undefined, undefined, 'text')).toMatchObject([{ type: 'file', content: 'PDF text' }]);
+  });
+
+  it('rolls back undelivered PDF caches and keeps only delivered PDF text', async () => {
+    const first = path.join(tempRootDir, 'first.pdf');
+    const second = path.join(tempRootDir, 'second.pdf');
+    await fsp.writeFile(first, '%PDF');
+    await fsp.writeFile(second, '%PDF');
+    const baseline = { content: 'previous PDF', timestamp: 0, offset: undefined, limit: undefined };
+    ctx.readFileState.set(second, baseline);
+    ctx.fileReadState.set(second, baseline);
+    const restore = snapshotAttachmentDeltaState(ctx);
+    vi.mocked(readPDF).mockResolvedValue({ type: 'text', backend: 'wasm', originalSize: 4, pageCount: 1, firstPage: 1, lastPage: 1,
+      lastCompletePage: 1, truncated: false, nextPage: null, content: 'new PDF text' });
+    const attachments = await processAtMentionedFiles('@first.pdf @second.pdf', ctx, undefined, undefined, 'text');
+    restore([createAttachmentMessage(attachments[0])]);
+    for (const cache of [ctx.readFileState, ctx.fileReadState]) {
+      expect(cache.get(first)?.content).toBe('new PDF text');
+      expect(cache.get(second)).toMatchObject(baseline);
+    }
+  });
+
+  it('keeps modified PDF bytes out of text change detection', async () => {
+    const filename = path.join(tempRootDir, 'changed.PDF');
+    await fsp.writeFile(filename, '%PDF-1.4 raw binary content changed');
+    const baseline = { content: 'extracted PDF text', timestamp: 0, offset: undefined, limit: undefined };
+    ctx.readFileState.set(filename, baseline);
+    ctx.fileReadState.set(filename, baseline);
+    expect(await getChangedFiles(ctx)).toEqual([]);
+    expect(ctx.readFileState.get(filename)).toEqual(baseline);
+    expect(ctx.fileReadState.get(filename)).toMatchObject(baseline);
+  });
+
+  it('cleans PDF pages before upload and forwards the model and cancellation signal', async () => {
+    const filename = path.join(tempRootDir, 'image.pdf');
+    const outputDir = path.join(tempRootDir, 'pdf-images');
+    await fsp.writeFile(filename, '%PDF');
+    await fsp.mkdir(outputDir);
+    await fsp.writeFile(path.join(outputDir, 'page-1.jpg'), await createJpegBuffer(20, 20));
+    vi.mocked(readPDF).mockResolvedValueOnce({ type: 'images', backend: 'wasm', originalSize: 4, pageCount: 1, firstPage: 1, lastPage: 1, outputDir });
+    const controller = new AbortController();
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    const hook = vi.fn((_input: unknown, signal?: AbortSignal) => new Promise((resolve, reject) => {
+      signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+      entered();
+    }));
+    ctx.config = {
+      getModelProviderManager: () => ({ getModel: async () => testListedModel('custom-vision', { is_vl: true }) }),
+      getHookSystem: () => ({ fireImagePrepareEvent: hook }),
+    } as unknown as Config;
+    const pending = generateFileAttachment(filename, 'at-mention', ctx, undefined, { signal: controller.signal, effectiveModel: 'custom-vision' }).catch((error: unknown) => error);
+    await started;
+    const outputExistsDuringUpload = fs.existsSync(outputDir);
+    controller.abort(new Error('cancel upload'));
+    expect(outputExistsDuringUpload).toBe(false);
+    expect(await pending).toMatchObject({ message: 'cancel upload' });
+    expect(hook).toHaveBeenCalledWith(expect.objectContaining({ modelKey: 'custom-vision' }), controller.signal);
+    await expect(fsp.access(outputDir)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 });
 

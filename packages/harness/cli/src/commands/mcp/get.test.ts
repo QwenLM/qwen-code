@@ -19,11 +19,12 @@ const getMcpServersByScope =
   vi.fn<(scope: string) => Record<string, MCPServerConfig>>();
 const summarySettings =
   vi.fn<() => { merged: MergedSettings; isTrusted: boolean }>();
-import { McpServerEnablementManager } from '../../config/mcp/index.js';
 
 vi.mock('@qwen-code/core', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@qwen-code/core')>()),
   createTransport: vi.fn(),
+  loadProjectMcpJson: () => ({}),
+  getProjectMcpJsonPath: () => '/test/.mcp.json',
 }));
 vi.mock('@modelcontextprotocol/client');
 vi.mock('../../config/settings.js', async (importOriginal) => ({
@@ -49,10 +50,6 @@ vi.mock('../../config/createCliSettingsService.js', () => ({
     }),
   }),
 }));
-vi.mock('../../config/mcp/projectMcpJson.js', () => ({
-  loadProjectMcpJson: () => ({}),
-  getProjectMcpJsonPath: () => '/test/.mcp.json',
-}));
 vi.mock('../../utils/exitCli.js', () => ({ exitCli: vi.fn() }));
 
 describe('mcp get status through the command entry point', () => {
@@ -66,7 +63,6 @@ describe('mcp get status through the command entry point', () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
-    McpServerEnablementManager.resetInstance();
     mcpServerRequiresOAuth.clear();
     output = [];
     server = {
@@ -86,11 +82,11 @@ describe('mcp get status through the command entry point', () => {
       isTrusted: true,
     });
     connect.mockImplementation(async () => undefined);
-    vi.mocked(Client).mockReturnValue({
+    vi.mocked(Client).mockImplementation(function Mock () { return {
       connect,
       ping,
       close,
-    } as unknown as Client);
+    } as unknown as Client; });
     vi.mocked(createTransport).mockResolvedValue({
       close,
       start: vi.fn(),

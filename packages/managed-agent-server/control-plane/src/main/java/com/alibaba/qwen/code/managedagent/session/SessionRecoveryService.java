@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.session;
 
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.RecoveryStatus;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HostedHarnessRecoveryDeclinedException;
@@ -48,11 +49,11 @@ public class SessionRecoveryService {
 
     public SessionRecovery query(String tenantId, String actorId, String sessionId) {
         SessionRecord session = sessions.requireReadableSession(tenantId, actorId, sessionId);
-        return inspect(session, actorId);
+        return inspect(session, actorId, true);
     }
 
     SessionRecovery projection(SessionRecord session, String actorId) {
-        SessionRecovery recovery = inspect(session, actorId);
+        SessionRecovery recovery = inspect(session, actorId, true);
         return "turn_active".equals(recovery.reasonCode()) ? null : recovery;
     }
 
@@ -108,7 +109,12 @@ public class SessionRecoveryService {
     // ineligible-work refusal that never changes.
     private boolean recheckCleanup(String tenantId, String sessionId, String promptId) {
         try {
-            return harness.recheckRecoveryCleanup(tenantId, sessionId, promptId);
+            return HarnessClaimWait.awaiting(() -> harness.recheckRecoveryCleanup(tenantId, sessionId, promptId));
+        } catch (HarnessClaimWait unavailable) {
+            LOG.warn("Managed recovery cleanup recheck unavailable tenant={} session={}",
+                    tenantId, sessionId, unavailable);
+            throw new ManagedAgentException(503, "recovery_runtime_unavailable",
+                    "No Hosted Harness can open this Session to recheck its recovery.", unavailable);
         } catch (ManagedAgentException refusal) {
             throw refusal;
         } catch (HostedHarnessRecoveryDeclinedException decline) {
@@ -127,7 +133,8 @@ public class SessionRecoveryService {
     }
 
     private SessionRecovery targetRecovery(SessionRecord session, String actorId, String turnId) {
-        SessionRecovery recovery = query(session.tenantId(), actorId, session.sessionId());
+        SessionRecord current = sessions.requireReadableSession(session.tenantId(), actorId, session.sessionId());
+        SessionRecovery recovery = inspect(current, actorId, false);
         if (!turnId.equals(recovery.turnId())) {
             throw new ManagedAgentException(409,
                     "recovery_target_changed", "The Session's recovery Turn has changed.");
@@ -135,7 +142,7 @@ public class SessionRecoveryService {
         return recovery;
     }
 
-    private SessionRecovery inspect(SessionRecord session, String actorId) {
+    private SessionRecovery inspect(SessionRecord session, String actorId, boolean publicView) {
         TurnRecord turn = latest(session);
         boolean operator = operator(session, actorId);
         boolean active = turn != null && ACTIVE.contains(turn.status());
@@ -161,6 +168,18 @@ public class SessionRecoveryService {
         }
         if (active && !recoveryIntent(turn)) {
             return view("recovering", "turn_active", turn, false, false, cancel);
+        }
+        // An active Turn's view follows durable control-plane state on every
+        // replica, for clients and for the operator recheck alike: live Harness
+        // evidence exists only on the owning replica, so reading it here would
+        // let a warm replica answer what a cold one refuses (P6). `inspect()`
+        // returns above this line for every public active-Turn view anyway.
+        if (active) {
+            boolean recheck = operator && recheckIntent(turn);
+            if (recovery.hasNativeTerminal(session.tenantId(), session.sessionId(), turn.turnId())) {
+                return view("recovering", "turn_settlement_pending", turn, false, recheck, cancel);
+            }
+            return view("awaiting_evidence", "recovery_evidence_unavailable", turn, false, recheck, cancel);
         }
         // The persistent suspension proof (docs/design/2026-11-18-managed-
         // suspension-recovery-view.md): the view follows durable state, never
@@ -204,14 +223,15 @@ public class SessionRecoveryService {
             }
         }
         RecoveryStatus evidence = evidence(session, turn);
-        // #17538: the Harness answers status only to the client that loaded
-        // the Session, so a replica without that attachment reads nothing,
-        // and that absence proves nothing. A live head whose latest Turn
-        // carries the Harness's own journaled terminal and owes no durable
-        // work is ready from every replica. The cached-attachment guard keeps
-        // a failed or foreign-prompt status read on the owning replica from
-        // masquerading as that absence: unreadable evidence is not no evidence.
-        if (evidence == null && !active && turn != null && head != null
+        boolean unattached = evidence == null && publicView
+                && harness.cachedRecoveryAttachment(session.tenantId(), session.sessionId()) == null;
+        if (unattached) {
+            evidence = unattachedEvidence(session, turn);
+        }
+        // #17538: without live evidence, only the exact native terminal and a
+        // live head with no outstanding work can prove readiness. An unreadable
+        // attachment or an invalid observer response cannot use this fallback.
+        if (evidence == null && turn != null && head != null
                 && "ACTIVE".equals(head.journalState())
                 && harness.cachedRecoveryAttachment(session.tenantId(), session.sessionId()) == null
                 && recovery.hasNativeTerminal(session.tenantId(), session.sessionId(), turn.turnId())
@@ -219,52 +239,63 @@ public class SessionRecoveryService {
             return view("ready", "ready", turn, true, false, false);
         }
         if (evidence == null || "recovery_evidence_unavailable".equals(evidence.reasonCode())) {
-            return view(active ? "awaiting_evidence" : "operator_required",
+            return view("operator_required",
                     "recovery_evidence_unavailable", turn, false,
                     operator && (recheckIntent(turn)
                             || turn != null && TERMINAL.contains(turn.status()) && !localCancellation), cancel);
         }
         if ("ready".equals(evidence.state()) && evidence.nextTurnAllowed() && evidence.inputSettled()
-                && evidence.continuationReady() && !active) {
+                && evidence.continuationReady()) {
             return view("ready", "ready", turn, true, false, false);
         }
+        // An active Turn returned from the durable branch above, so the
+        // evidence-driven arms below only see settled Turns, where a Harness
+        // `ready` without an allowed next turn reads as awaiting evidence.
         String state = evidence.state() != null && STATES.contains(evidence.state())
                 ? evidence.state() : "awaiting_evidence";
-        boolean settlementPending = "ready".equals(state) && active;
         if ("ready".equals(state)) {
-            state = active ? "recovering" : "awaiting_evidence";
+            state = "awaiting_evidence";
         }
         boolean cleanup = evidence.inputSettled() && "cleanup_pending".equals(state);
         boolean recheck = operator && !"operator_required".equals(state)
-                && (recheckIntent(turn) || cleanup && (!localCancellation || hasCleanupTarget(evidence)));
-        if (!active && !evidence.inputSettled() && !cleanup) {
+                && (recheckIntent(turn) || cleanup && (!localCancellation || !unattached && hasCleanupTarget(evidence)));
+        if (!evidence.inputSettled() && !cleanup) {
             state = "operator_required";
             recheck = false;
         }
-        return view(state, settlementPending ? "turn_settlement_pending"
-                        : "turn_active".equals(evidence.reasonCode()) ? "harness_work_active"
+        return view(state, "turn_active".equals(evidence.reasonCode()) ? "harness_work_active"
                         : evidence.reasonCode() == null ? "inputs_unsettled" : evidence.reasonCode(),
                 turn, false, recheck, cancel);
     }
 
     private RecoveryStatus evidence(SessionRecord session, TurnRecord turn) {
-        boolean localCancellation = cancelledBeforeAdmission(turn);
-        // With no prompt target, the Harness checks its last accepted input.
-        String target = turn == null || localCancellation ? null : turn.promptId();
+        String target = recoveryPrompt(turn);
         try {
-            RecoveryStatus status = harness.inspectRecovery(session.tenantId(),
-                    session.sessionId(), target);
-            // A null target lets the Harness name its last accepted input,
-            // and that answer is authoritative even when it names this
-            // Turn's own prompt: a withdrawn submission mark does not
-            // prove non-admission (R10-4).
-            if (status == null || target != null && !target.equals(status.promptId())) {
-                return null;
-            }
-            return status;
+            RecoveryStatus status = harness.inspectRecovery(session.tenantId(), session.sessionId(), target);
+            return status == null || target == null || target.equals(status.promptId()) ? status : null;
         } catch (RuntimeException unavailable) {
             return null;
         }
+    }
+
+    private RecoveryStatus unattachedEvidence(SessionRecord session, TurnRecord turn) {
+        String target = recoveryPrompt(turn);
+        try {
+            RecoveryStatus status = harness.inspectUnattachedRecovery(session, target);
+            if (status == null || target == null || target.equals(status.promptId())) {
+                return status;
+            }
+        } catch (RuntimeException unavailable) {
+            // An unreadable response is not proof that the Session is absent.
+        }
+        return new RecoveryStatus("awaiting_evidence", "recovery_evidence_unavailable", target, false, false, false);
+    }
+
+    private static String recoveryPrompt(TurnRecord turn) {
+        // A null target lets the Harness name its last accepted input, even
+        // when it is this Turn's own prompt: a withdrawn submission mark
+        // does not prove non-admission (R10-4).
+        return turn == null || cancelledBeforeAdmission(turn) ? null : turn.promptId();
     }
 
     private static boolean hasCleanupTarget(RecoveryStatus evidence) {

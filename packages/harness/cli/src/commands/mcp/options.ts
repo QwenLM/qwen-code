@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { ProjectMcpConfigValidator } from '../../config/mcp/projectMcpJson.js';
+import type { ProjectMcpConfigValidator } from '@qwen-code/core';
 
 export interface McpCommandOptions {
   readonly getManagedResourcesProvider?: () => Promise<

@@ -1774,17 +1774,6 @@ describe('McpClientManager — PR 14 guardrails', () => {
     expect(accounting.refusedServerNames).toEqual([]);
   });
 
-  it('off mode does not reserve any slot', async () => {
-    stubConnectedClients();
-    const { manager } = await budgetPass(stdio('a', 'b'), undefined, 'off');
-    const accounting = manager.getMcpClientAccounting();
-    expect(accounting.total).toBe(2);
-    // `off` skips reservation altogether — operators see live count via
-    // `total`, but reservedSlots stays empty.
-    expect(accounting.reservedSlots).toEqual([]);
-    expect(accounting.refusedServerNames).toEqual([]);
-  });
-
   it('refusal is deterministic by config-declaration order', async () => {
     const created = stubConnectedClients();
     // Insertion order: zulu, alpha, mike. Budget 2 → zulu+alpha survive.

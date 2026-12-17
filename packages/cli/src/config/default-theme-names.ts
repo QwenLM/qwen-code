@@ -4,5 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export const DEFAULT_LIGHT_THEME_NAME = 'Default Light';
-export const DEFAULT_DARK_THEME_NAME = 'Default';
+// Moved to the settings package (#19476); the old path keeps working for its
+// importers. Mock the module at its new path.
+export * from '@qwen-code/settings/config/default-theme-names.js';

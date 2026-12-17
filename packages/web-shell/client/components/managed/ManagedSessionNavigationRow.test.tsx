@@ -71,6 +71,8 @@ describe('Managed session navigation row', () => {
 
   it('keeps mouse and keyboard actions independent from opening the session', async () => {
     const action = vi.fn();
+    const rowDoubleClick = vi.fn();
+    document.body.addEventListener('dblclick', rowDoubleClick);
     props.actions = <button onClick={action}>Action</button>;
     await render();
     await act(async () => {
@@ -80,9 +82,14 @@ describe('Managed session navigation row', () => {
         .dispatchEvent(
           new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
         );
+      container
+        .querySelector('button')!
+        .dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
     });
+    document.body.removeEventListener('dblclick', rowDoubleClick);
     expect(action).toHaveBeenCalledOnce();
     expect(props.onSelect).not.toHaveBeenCalled();
+    expect(rowDoubleClick).not.toHaveBeenCalled();
     expect(row().getAttribute('aria-current')).toBe('page');
     await act(async () => {
       row().click();
@@ -114,6 +121,7 @@ describe('Managed session navigation row', () => {
     };
     await render();
     expect(container.textContent).not.toContain('worktree-managed-a');
+    expect(container.querySelector('[class*="sessionGitIcon"]')).toBeNull();
     await hover();
     const details = portal.querySelector('[role="dialog"]')!;
     expect(details.textContent).toContain('Task one');
@@ -147,4 +155,37 @@ describe('Managed session navigation row', () => {
     expect(details.textContent).not.toContain('Completed');
     expect(details.textContent).not.toContain('clients');
   });
+
+  it.each([
+    ['agent_running', 'Thinking / responding', true],
+    ['admitted', 'Accepted', true],
+    ['cancelling', 'Cancelling', true],
+    ['completed', 'Completed', false],
+    ['created', 'Created', false],
+  ] as const)(
+    'hover popover dot mirrors the row dot for phase %s',
+    async (phase, label, live) => {
+      props.session = { ...props.session, phase };
+      await render();
+      expect(!!row().querySelector('[class*="sessionStatusDotRunning"]')).toBe(
+        live,
+      );
+      await hover();
+      const details = portal.querySelector('[role="dialog"]')!;
+      expect(details.textContent).toContain(label);
+      const dot = details.querySelector('[class*="sessionDetailsStatusDot"]');
+      expect(!!dot).toBe(live);
+      if (live) {
+        expect(
+          dot!.querySelector('[class*="sessionStatusDotRunning"]'),
+        ).not.toBeNull();
+        expect(
+          dot!.querySelector('[class*="sessionBackgroundRunning"]'),
+        ).toBeNull();
+        expect(details.querySelector('svg.lucide-radio-tower')).toBeNull();
+      } else {
+        expect(details.querySelector('svg.lucide-radio-tower')).not.toBeNull();
+      }
+    },
+  );
 });

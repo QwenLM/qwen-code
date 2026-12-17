@@ -39,6 +39,7 @@
     "loadSkillFromFile",
     "loadSkillsFromCommandsDir",
     "loadSkillsFromDir",
+    "loadStaticSkillCandidates",
     "markInternalWrite",
     "mutateSettingsFile",
     "normalizeMcpMarketplaceMetadata",

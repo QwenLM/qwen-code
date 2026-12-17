@@ -3,6 +3,7 @@
 # macOS local-development signing helpers for _install-local-rust.sh.
 # This file has no top-level side effects so its policy can be exercised by
 # focused shell tests without building or installing cua-driver.
+# shellcheck disable=SC2154  # sourced library: OS, GREEN, YELLOW, RED, NORMAL are set by the sourcing script (_install-local-rust.sh) before it sources this file
 
 CUA_LOCAL_SIGN_CN="Qwen Cua Driver Local Signing"
 

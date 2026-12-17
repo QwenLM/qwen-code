@@ -13,5 +13,5 @@ export function getMCPServerPrompts(
   config: Config,
   serverName: string,
 ): readonly DiscoveredMCPPrompt[] {
-  return config.getMcpClientManager()?.getPromptsByServer(serverName) ?? [];
+  return config.getSessionMcpManager()?.getPromptsByServer(serverName) ?? [];
 }

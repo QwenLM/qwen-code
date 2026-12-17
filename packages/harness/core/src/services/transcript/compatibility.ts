@@ -17,7 +17,7 @@ import type {
 } from '../../protocol/transcript/entry.js';
 import { isTranscriptMessage } from '../../protocol/transcript/entry.js';
 import { isTaskLifecycleSubtype } from '../../protocol/transcript/message-utils.js';
-import type { TranscriptIndex } from './index.js';
+import type { ResumeTranscriptIndex } from './index.js';
 import { isToolResultMessage } from './graph-resolver.js';
 import { COMPACT_TAIL_THRESHOLD_BYTES } from './scanner.js';
 
@@ -45,7 +45,7 @@ export interface TranscriptCompatibilityOptions {
 
 /** Applies named, read-only migrations for historical transcript shapes. */
 export function* applyTranscriptCompatibilitySteps(
-  index: TranscriptIndex,
+  index: ResumeTranscriptIndex,
   options: TranscriptCompatibilityOptions = {},
 ): Generator<void, CompatibleTranscriptView> {
   const diagnostics: CompatibilityDiagnostic[] = [];
@@ -92,7 +92,7 @@ export function* applyTranscriptCompatibilitySteps(
 }
 
 function* collectResumeMessagesSteps(
-  index: TranscriptIndex,
+  index: ResumeTranscriptIndex,
   diagnostics: CompatibilityDiagnostic[],
   retainPreCompactHistory: boolean,
 ): Generator<void, Map<string, TranscriptMessage>> {
@@ -149,7 +149,7 @@ export function recordCompactCommit(
 }
 
 function* collectCompactCommitsSteps(
-  index: TranscriptIndex,
+  index: ResumeTranscriptIndex,
 ): Generator<void, ReadonlyMap<string, CompactCommit>> {
   const commits = new Map<string, CompactCommit>();
   for (const indexed of index.entriesInFileOrder) {
@@ -180,7 +180,7 @@ export function isCommittedCompactBoundary(
   );
 }
 
-function shouldSkipPersistedMessage(message: TranscriptMessage): boolean {
+export function shouldSkipPersistedMessage(message: TranscriptMessage): boolean {
   if (message.type !== 'system') {
     return false;
   }
@@ -563,7 +563,7 @@ export function isCompactBoundary(
   return message.type === 'system' && message.subtype === 'compact_boundary';
 }
 
-function isQueuedCommandAttachment(message: TranscriptMessage): boolean {
+export function isQueuedCommandAttachment(message: TranscriptMessage): boolean {
   return (
     message.type === 'attachment' &&
     message.attachment?.type === 'queued_command'
@@ -571,7 +571,7 @@ function isQueuedCommandAttachment(message: TranscriptMessage): boolean {
 }
 
 export function applyTranscriptCompatibility(
-  index: TranscriptIndex,
+  index: ResumeTranscriptIndex,
   options: TranscriptCompatibilityOptions = {},
 ): CompatibleTranscriptView {
   return drainTranscriptSteps(

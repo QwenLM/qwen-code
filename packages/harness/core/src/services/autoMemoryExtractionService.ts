@@ -13,11 +13,9 @@
  * and subagent invocations. The fork inherits the parent system prompt
  * and message history for prompt-cache alignment.
  *
- * Tool scoping: tools are dispatched through the agent-scoped schema registry
- * that binds the parent's ToolRegistry + a fork-local permission context (allow
- * Read/Grep/Glob/Edit/Write only). The bridge is constructed with
- * `subscribeMcpProgress: false` so background forks do not accumulate
- * listeners on the global coreEvents emitter.
+ * The model receives the parent's tool schemas. The fork resolves inherited
+ * tool calls against its own allowlist and executes file tools through its
+ * local registry and permission context.
  */
 
 import type { SystemPrompt } from '../prompts/types.js';
@@ -30,6 +28,7 @@ import {
 } from '../config/agent-loop-context.js';
 import {
   buildMemoryExtractionDirective,
+  buildMemoryExtractionToolPolicy,
   type MemoryExtractionRoot,
 } from '../agents/memory-extraction-agent.js';
 import {
@@ -57,23 +56,20 @@ import type {
   Message,
   UserMessage,
 } from '../protocol/transcript/message.js';
-import {
-  READ_FILE_TOOL_NAME,
-  WRITE_FILE_TOOL_NAME,
-  EDIT_TOOL_NAME,
-  GLOB_TOOL_NAME,
-  GREP_TOOL_NAME,
-} from '../tools/tool-names.js';
+import { WRITE_FILE_TOOL_NAME, EDIT_TOOL_NAME } from '../tools/tool-names.js';
 import { ToolRegistry } from '../tools/tool-registry.js';
 import {
   CoreToolCallStatus,
   type CompletedToolCall,
 } from '../tool-executor/types.js';
 
-import { wrapWithParentToolSchemas } from '../agents/fork-subagent.js';
+import {
+  getForkToolDenialMessages,
+  wrapWithParentToolSchemas,
+} from '../agents/fork-subagent.js';
 import { buildPermissionContext } from '../agents/agent-context-factory.js';
 import type { PermissionContext } from '../permissions/manager/types.js';
-import { getForkCompletionBilling } from '../model-request/credit-usage.js';
+import { getForkCompletionBillingTelemetry } from '../model-request/credit-telemetry.js';
 import {
   getAutoMemoryExtractionEveryNTurns,
   isAutoMemoryTurnCompleteGenerationEnabled,
@@ -84,15 +80,6 @@ import {
   AutoMemoryGenerationStrategySession,
   type AutoMemoryGenerationSelection,
 } from './auto-memory-generation/strategy-selection.js';
-
-/** Tools the memory-extraction fork is allowed to execute. */
-const MEMORY_FORK_ALLOWED_TOOLS: string[] = [
-  READ_FILE_TOOL_NAME,
-  WRITE_FILE_TOOL_NAME,
-  EDIT_TOOL_NAME,
-  GLOB_TOOL_NAME,
-  GREP_TOOL_NAME,
-];
 
 /** One completed user turn plus full transcript state for a fork extraction. */
 export interface AutoMemoryTurnContext {
@@ -248,6 +235,7 @@ function collectAutoMemoryWriteStats(
   let attemptCount = 0;
   let successCount = 0;
   let failedCount = 0;
+
   const failures: AutoMemoryWriteFailure[] = [];
 
   for (const message of messages) {
@@ -279,6 +267,7 @@ function collectAutoMemoryWriteStats(
       if (resultSuccessByToolUseId.get(block.id) === true) {
         successCount++;
         successfulPaths.add(filePath);
+
       } else {
         failedCount++;
         const messageFailure = messageFailureByToolUseId.get(block.id);
@@ -303,6 +292,7 @@ function collectAutoMemoryWriteStats(
     attemptCount,
     successCount,
     failedCount,
+
     failures,
   };
 }
@@ -328,6 +318,7 @@ function mergeAutoMemoryWriteStats(
   let attemptCount = 0;
   let successCount = 0;
   let failedCount = 0;
+
   const failures: AutoMemoryWriteFailure[] = [];
 
   for (const stat of stats) {
@@ -335,6 +326,7 @@ function mergeAutoMemoryWriteStats(
     attemptCount += stat.attemptCount;
     successCount += stat.successCount;
     failedCount += stat.failedCount;
+
     failures.push(...stat.failures);
     for (const filePath of stat.successfulPaths) {
       successfulPaths.add(filePath);
@@ -346,6 +338,7 @@ function mergeAutoMemoryWriteStats(
     attemptCount,
     successCount,
     failedCount,
+
     failures,
   };
 }
@@ -390,6 +383,8 @@ function getErrorClass(error: unknown): string {
 function buildMemoryForkBridge(
   config: Config,
   roots: readonly SdkAutoMemoryRoot[],
+  parentToolSchemas: CacheSafeQuerySnapshot['toolSchemas'] | undefined,
+  toolPolicy: ReturnType<typeof buildMemoryExtractionToolPolicy>,
   onTerminalToolCall?: (call: CompletedToolCall) => void,
 ): { toolRegistry: ToolRegistry; agentContext: AgentLoopContext } {
   const promptId = `memory-fork-${randomUUID().slice(0, 8)}`;
@@ -398,13 +393,13 @@ function buildMemoryForkBridge(
 
   const parentRegistry = config.getToolRegistry();
   for (const tool of parentRegistry.getAllTools()) {
-    if (MEMORY_FORK_ALLOWED_TOOLS.includes(tool.name)) {
+    if (toolPolicy.allowedTools.includes(tool.name)) {
       toolRegistry.registerTool(tool.clone());
     }
   }
   toolRegistry.sortTools();
 
-  const baseContext = buildPermissionContext(MEMORY_FORK_ALLOWED_TOOLS);
+  const baseContext = buildPermissionContext(toolPolicy.allowedTools);
   const parentRules = config.permission?.getRules();
   const rootPatterns = roots.flatMap((root) => {
     const pattern = directoryPermissionPattern(root.dir);
@@ -433,6 +428,12 @@ function buildMemoryForkBridge(
     config,
     promptId,
     toolRegistry,
+    deniedToolMessages: getForkToolDenialMessages(
+      parentToolSchemas,
+      parentRegistry,
+      toolPolicy.allowedTools,
+      toolPolicy,
+    ),
     toolCallSnapshots: config.toolCallSnapshots,
     permission: config.permission,
     permissionContext: () => permissionContext,
@@ -704,7 +705,7 @@ export class AutoMemoryExtractionService {
         })
         .sort((left, right) => right.dir.length - left.dir.length)[0];
 
-    const reportResult = async (params: {
+    const notifyResult = async (params: {
       status: 'success' | 'skipped' | 'failed';
       skipReason?: string;
       errorClass?: string;
@@ -713,14 +714,13 @@ export class AutoMemoryExtractionService {
       writtenPaths?: string[];
       writeOrigin?: MemoryWriteOrigin;
       writeStats?: AutoMemoryWriteStats;
-      generationMethod?: 'auto_fork' | 'auto_independent_incremental';
     }) => {
       const memoryPaths = params.memoryPaths ?? [];
       const writtenPaths = params.writtenPaths ?? memoryPaths;
       const writeStats = params.writeStats;
       const durationMs = Date.now() - startedAtMs;
-      const billing = generationCompletion
-        ? getForkCompletionBilling(generationCompletion)
+      const billingTelemetry = generationCompletion
+        ? getForkCompletionBillingTelemetry(generationCompletion)
         : undefined;
       const writtenFileResults = writtenPaths.flatMap((filePath) => {
         const root = findMostSpecificRoot(filePath);
@@ -782,7 +782,7 @@ export class AutoMemoryExtractionService {
         contentUpdated,
         durationMs,
         usage: generationCompletion?.totalUsage,
-        credits: billing?.credits,
+        credits: billingTelemetry?.credits,
       });
     };
 
@@ -791,7 +791,7 @@ export class AutoMemoryExtractionService {
       if (lastMessage?.uuid) {
         this.lastProcessedMessageUuid = lastMessage.uuid;
       }
-      await reportResult({
+      await notifyResult({
         status: 'skipped',
         skipReason: 'plan_mode_active',
       });
@@ -838,7 +838,7 @@ export class AutoMemoryExtractionService {
         if (lastMessage?.uuid) {
           this.lastProcessedMessageUuid = lastMessage.uuid;
         }
-        await reportResult({
+        await notifyResult({
           status: 'skipped',
           skipReason: 'main_session_direct_memory_write',
           memoryPaths: directReportStats.successfulPaths.filter(
@@ -857,7 +857,7 @@ export class AutoMemoryExtractionService {
       // arrived while a fork was already running is committed work and runs
       // immediately rather than being throttled a second time.
       if (!this.shouldRunForTurnCompleteInterval(ctx, isTrailingRun)) {
-        await reportResult({
+        await notifyResult({
           status: 'skipped',
           skipReason: 'turn_interval_gate',
         });
@@ -895,9 +895,9 @@ export class AutoMemoryExtractionService {
                       ? 'failed'
                       : 'skipped'
                   : 'failed';
-              // Route the independent incremental agent's terminal outcome
-              // through the shared auto-memory generation result callback.
-              await reportResult({
+              // Telemetry: route the independent incremental agent's terminal
+              // outcome through the shared auto-memory generation result event.
+              await notifyResult({
                 status,
                 skipReason:
                   status === 'skipped' ? 'no_memory_written' : undefined,
@@ -915,7 +915,6 @@ export class AutoMemoryExtractionService {
                     ? 'auto_independent_agent'
                     : 'none',
                 writeStats: result.writeStats,
-                generationMethod: 'auto_independent_incremental',
               });
               if (result.status === 'completed' && memoryPaths.length > 0) {
                 this.callbacks.onMemoriesSaved?.(memoryPaths);
@@ -927,12 +926,17 @@ export class AutoMemoryExtractionService {
         }
       }
 
+      const toolPolicy = buildMemoryExtractionToolPolicy(
+        writableRoots.map(({ dir }) => dir),
+      );
       let directive: string;
       if (this.sdkGenerationConfig) {
         directive = [
           'You are now acting as the memory extraction subagent.',
           '',
           this.sdkGenerationConfig.prompt,
+          '',
+          toolPolicy.instructions,
           '',
           'SDK-controlled memory roots:',
           ...runtimeRoots.map(
@@ -955,10 +959,16 @@ export class AutoMemoryExtractionService {
             return { scope, dir, index, files };
           }),
         );
-        directive = buildMemoryExtractionDirective(roots, newMessageCount);
+        directive = buildMemoryExtractionDirective(
+          roots,
+          newMessageCount,
+          toolPolicy.instructions,
+        );
       }
 
       const parentSnapshot = ctx.cacheSafeQuerySnapshot;
+      const parentToolSchemas =
+        parentSnapshot?.toolSchemas ?? this.config.getParentToolSchemas?.();
       const extractionModel = parentSnapshot?.model ?? this.config.getModel();
       // Prefer the completed parent request's exact API-ready prefix. The
       // legacy reconstruction remains for session owners that have not wired
@@ -972,10 +982,7 @@ export class AutoMemoryExtractionService {
         );
 
       const forkFailureByToolUseId = new Map<string, AutoMemoryWriteFailure>();
-      const {
-        toolRegistry: childSchemaRegistry,
-        agentContext: memoryAgentContext,
-      } = buildMemoryForkBridge(this.config, runtimeRoots, (call) => {
+      const onMemoryWriteFinished = (call: CompletedToolCall) => {
         const toolName = call.request.name;
         if (toolName !== WRITE_FILE_TOOL_NAME && toolName !== EDIT_TOOL_NAME) {
           return;
@@ -995,21 +1002,30 @@ export class AutoMemoryExtractionService {
               ? 'cancelled'
               : 'tool_result_error'),
         });
-      });
+      };
+      const {
+        toolRegistry: childSchemaRegistry,
+        agentContext: memoryAgentContext,
+      } = buildMemoryForkBridge(
+        this.config,
+        runtimeRoots,
+        parentToolSchemas,
+        toolPolicy,
+        onMemoryWriteFinished,
+      );
       // Advertise parent's exact tool schemas so the fork's prefix (system +
       // tools + history) is byte-identical to the parent's — enabling prompt
-      // cache hits on the replayed history. Execution is still restricted to
-      // MEMORY_FORK_ALLOWED_TOOLS via the child bridge's permission context.
+      // cache hits on the replayed history. The child agent owns authorization
+      // and execution.
       const toolRegistry =
         wrapWithParentToolSchemas(
-          parentSnapshot?.toolSchemas ?? this.config.getParentToolSchemas?.(),
+          parentToolSchemas,
           this.config,
           childSchemaRegistry,
         ) ?? childSchemaRegistry;
 
       this.callbacks.onExtractionStarted?.();
       extractionStarted = true;
-
       const rootSessionId = this.config.getSessionId();
       let forkResult: Awaited<ReturnType<typeof runForkedAgent>>;
       try {
@@ -1094,7 +1110,7 @@ export class AutoMemoryExtractionService {
           : writeStats.failedCount > 0
             ? 'failed'
             : 'skipped';
-      await reportResult({
+      await notifyResult({
         status,
         skipReason: status === 'skipped' ? 'no_memory_written' : undefined,
         errorClass: status === 'failed' ? 'memory_write_failed' : undefined,
@@ -1118,7 +1134,7 @@ export class AutoMemoryExtractionService {
       }
     } catch (err) {
       extractionError = err instanceof Error ? err.message : String(err);
-      await reportResult({
+      await notifyResult({
         status: 'failed',
         errorClass: getErrorClass(err),
         errorMessage: extractionError,

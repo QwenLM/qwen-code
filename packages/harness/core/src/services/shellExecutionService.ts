@@ -55,7 +55,10 @@ export const SCROLLBACK_LIMIT = 300000;
 export type ShellExecutionResult = ExecutionResult;
 
 /** A handle for an ongoing shell execution. */
-export type ShellExecutionHandle = ExecutionHandle;
+export type ShellExecutionHandle = ExecutionHandle & {
+  /** Native child PID for diagnostics. The lifecycle handle can outlive this PID. */
+  processId?: number;
+};
 
 export interface ShellExecutionConfig {
   /** Exact line counts are opt-in and only used for foreground Bash output. */
@@ -119,6 +122,7 @@ export type ShellOutputEvent = ExecutionOutputEvent;
 
 export type BackgroundProcessRecord = {
   command: string;
+  telemetryExecutionId?: string;
   status: 'running' | 'exited';
   exitCode?: number | null;
   signal?: number | null;
@@ -150,10 +154,7 @@ export class ShellExecutionService {
   >();
   /** Tracks the ShellCommand for each active execution by PID. */
   private static activeCommands = new Map<number, ActiveShellCommand>();
-  /** Tracks the accumulated output getter for each execution (closure over local state). */
-  private static activeOutputGetters = new Map<number, () => string>();
-  /** Tracks stall watchdog cancel functions by PID. */
-  private static stallWatchdogCancels = new Map<number, () => void>();
+  private static stallWatchdogCancels = new WeakMap<ShellCommand, () => void>();
 
   private static formatShellBackgroundCompletion(
     _output: string,
@@ -177,6 +178,11 @@ export class ShellExecutionService {
       }
     }
     return undefined;
+  }
+
+  /** Returns the stable telemetry UUID for an active shell execution. */
+  static getTelemetryExecutionId(pid: number): string | undefined {
+    return ExecutionLifecycleService.getTelemetryExecutionId(pid);
   }
 
   /**
@@ -228,7 +234,8 @@ export class ShellExecutionService {
       let latestTotalBytes = 0;
       let latestExactLines: number | undefined;
       // eslint-disable-next-line prefer-const -- assigned after shellExec(), but captured by execOptions and result handlers below
-      let currentPid: number | undefined;
+      let executionId: number | undefined;
+      let telemetryExecutionId: string | undefined;
       // eslint-disable-next-line prefer-const -- assigned after shellExec(), but captured by closures in execOptions above
       let taskOutput: TaskOutput | undefined;
       const exactLineCounting =
@@ -293,8 +300,8 @@ export class ShellExecutionService {
             isSnapshot: true,
           };
           onOutputEvent(event);
-          if (currentPid) {
-            ExecutionLifecycleService.emitEvent(currentPid, event);
+          if (executionId && this.activeCommands.get(executionId)?.command === shellCommand) {
+            ExecutionLifecycleService.emitEvent(executionId, event);
           }
         },
       };
@@ -313,27 +320,31 @@ export class ShellExecutionService {
       const settleShellExecution = (
         resultPayload: ShellExecutionResult,
       ): void => {
-        if (!currentPid) {
+        if (!executionId) {
           return;
         }
         try {
-          ShellExecutionService.stallWatchdogCancels.get(currentPid)?.();
-          ShellExecutionService.stallWatchdogCancels.delete(currentPid);
+          ShellExecutionService.stallWatchdogCancels.get(shellCommand)?.();
+          ShellExecutionService.stallWatchdogCancels.delete(shellCommand);
           if (shellCommand.taskOutput) {
             TaskOutput.stopPolling(shellCommand.taskOutput.taskId);
           }
-          ShellExecutionService.activeCommands.delete(currentPid);
-          ShellExecutionService.activeOutputGetters.delete(currentPid);
+          if (this.activeCommands.get(executionId)?.command === shellCommand) {
+            this.activeCommands.delete(executionId);
+          }
           shellCommand.cleanup();
         } catch (cleanupError) {
           runLogger.warn(
-            `[ShellExecService] pid=${currentPid} cleanup failed after execution: ${String(cleanupError)}`,
+            `[ShellExecService] pid=${executionId} cleanup failed after execution: ${String(cleanupError)}`,
           );
         } finally {
-          ExecutionLifecycleService.completeWithResult(
-            currentPid,
-            resultPayload,
-          );
+          // Reading the final output can finish after another process acquires the PID.
+          if (
+            telemetryExecutionId !== undefined &&
+            ExecutionLifecycleService.getTelemetryExecutionId(executionId) === telemetryExecutionId
+          ) {
+            ExecutionLifecycleService.completeWithResult(executionId, resultPayload);
+          }
         }
       };
 
@@ -460,11 +471,13 @@ export class ShellExecutionService {
                     execResult,
                   )
                 : null,
-            aborted: execResult.interrupted || abortSignal.aborted,
+            aborted: execResult.interrupted ||
+              (execResult.backgroundTaskId === undefined && abortSignal.aborted),
+            ...(execResult.terminationError !== undefined && { terminationError: execResult.terminationError }),
             timedOut: execResult.timedOut,
             timeoutMs: execResult.timeoutMs,
             outputLimitExceeded: execResult.outputLimitExceeded,
-            pid: currentPid,
+            pid: executionId,
             executionMethod: 'child_process',
             ...(hasLargeOutputFile || hasSpilledPipeOutput
               ? {
@@ -477,7 +490,7 @@ export class ShellExecutionService {
           };
 
           runLogger.debug(
-            `[ShellExecService] pid=${currentPid} completed: exitCode=${execResult.code}, ` +
+            `[ShellExecService] pid=${executionId} completed: exitCode=${execResult.code}, ` +
               `signal=${exitSignal ?? 'none'}, aborted=${resultPayload.aborted}, ` +
               `binary=${outputIsBinary}, outputLen=${output.length}`,
           );
@@ -486,7 +499,7 @@ export class ShellExecutionService {
               sessionId: shellExecutionConfig.sessionId,
               turnId: shellExecutionConfig.turnId,
               toolCallId: shellExecutionConfig.toolCallId,
-              pid: currentPid,
+              pid: shellCommand.pid,
               exitCode: execResult.code,
               signal: exitSignal ?? undefined,
               aborted: resultPayload.aborted,
@@ -497,7 +510,7 @@ export class ShellExecutionService {
             });
           } catch (diagnosticError) {
             runLogger.warn(
-              `[ShellExecService] pid=${currentPid} emitShellFinished failed: ${String(diagnosticError)}`,
+              `[ShellExecService] pid=${executionId} emitShellFinished failed: ${String(diagnosticError)}`,
             );
           }
 
@@ -512,17 +525,17 @@ export class ShellExecutionService {
             onOutputEvent(exitEvent);
           } catch (callbackError) {
             runLogger.warn(
-              `[ShellExecService] pid=${currentPid} onOutputEvent failed: ${String(callbackError)}`,
+              `[ShellExecService] pid=${executionId} onOutputEvent failed: ${String(callbackError)}`,
             );
           }
 
           // Update background process history
           const sessionId = shellExecutionConfig.sessionId ?? 'default';
-          if (currentPid) {
+          if (executionId) {
             const history =
               ShellExecutionService.backgroundProcessHistory.get(sessionId);
-            const historyItem = history?.get(currentPid);
-            if (historyItem) {
+            const historyItem = history?.get(executionId);
+            if (historyItem && historyItem.telemetryExecutionId === telemetryExecutionId) {
               historyItem.status = 'exited';
               historyItem.exitCode = execResult.code ?? undefined;
               historyItem.signal = exitSignal ?? undefined;
@@ -540,7 +553,7 @@ export class ShellExecutionService {
         const completionError =
           error instanceof Error ? error : new Error(String(error));
         runLogger.error(
-          `[ShellExecService] pid=${currentPid} completion failed: ${completionError.message}`,
+          `[ShellExecService] pid=${executionId} completion failed: ${completionError.message}`,
         );
         settleShellExecution({
           processTiming: completedProcessTiming,
@@ -550,13 +563,13 @@ export class ShellExecutionService {
           signal: null,
           error: completionError,
           aborted: abortSignal.aborted,
-          pid: currentPid,
+          pid: executionId,
           executionMethod: 'child_process',
         });
       });
 
       // Extract PID from ShellCommand for lifecycle registration
-      currentPid = shellCommand.pid;
+      const processId = shellCommand.pid;
 
       // Start TaskOutput polling so onProgress fires for foreground commands too.
       // Without this, file-mode stdout is never read back into JS during execution.
@@ -565,10 +578,10 @@ export class ShellExecutionService {
         TaskOutput.startPolling(shellCommand.taskOutput.taskId);
       }
 
-      if (currentPid) {
-        const pid = currentPid;
+      if (processId) {
         const detach = (taskId?: string): boolean => {
-          if (shellExecutionConfig.foregroundOnly) return false;
+          const pid = executionId;
+          if (pid === undefined || shellExecutionConfig.foregroundOnly) return false;
           if (shellCommand.status === 'backgrounded') return true;
           const backgrounded = shellCommand.background(
             taskId ?? shellExecutionConfig.taskId ?? `bg-${pid}`,
@@ -578,12 +591,9 @@ export class ShellExecutionService {
           if (backgrounded) shellCommand.taskOutput?.setExactLineCounting(false);
           return backgrounded;
         };
-        this.activeCommands.set(pid, { command: shellCommand, detach });
-        this.activeOutputGetters.set(currentPid, () => latestOutput);
-
         // Register with ExecutionLifecycleService
-        const lifecycleHandle = ExecutionLifecycleService.attachExecution(
-          currentPid,
+        const lifecycleHandle = ExecutionLifecycleService.attachShellExecution(
+          processId,
           {
             executionMethod: 'child_process',
             taskId: shellExecutionConfig.taskId,
@@ -601,10 +611,7 @@ export class ShellExecutionService {
             command: commandToExecute,
             shellType: shellExecutionConfig.shellType,
             outputPath: shellCommand.taskOutput?.path,
-            getBackgroundOutput: () => {
-              const getter = this.activeOutputGetters.get(currentPid);
-              return getter ? getter() : latestOutput;
-            },
+            getBackgroundOutput: () => latestOutput,
             getSubscriptionSnapshot: () => latestOutput || undefined,
             writeInput: () => {
               // stdin is redirected to /dev/null by bashProvider
@@ -616,16 +623,24 @@ export class ShellExecutionService {
               shellExecutionConfig.backgroundTimeout !== undefined
                 ? detach
                 : undefined,
-            kill: async () => {
-              await shellCommand.kill();
-              // A stop that joins a timeout must let the real result publish
-              // the deadline failure before the lifecycle synthesizes a stop.
-              if (shellCommand.timedOut) {
+            kill: async (reason) => {
+              // The child may have exited while its output is still being read.
+              // Publish that result before the lifecycle synthesizes a killed result.
+              const alreadySettling =
+                shellCommand.status === 'completed' || shellCommand.status === 'killed';
+              await shellCommand.kill(reason);
+              // A user stop can race a natural exit during process enumeration.
+              if (
+                reason === 'user_shell_stop' ||
+                alreadySettling ||
+                shellCommand.status === 'completed' ||
+                shellCommand.timedOut
+              ) {
                 await resultPromise.catch(() => {});
                 return;
               }
-              if (currentPid) {
-                this.activeCommands.delete(currentPid);
+              if (executionId && this.activeCommands.get(executionId)?.command === shellCommand) {
+                this.activeCommands.delete(executionId);
               }
             },
             isActive: () =>
@@ -641,9 +656,15 @@ export class ShellExecutionService {
           },
         );
 
+        // All callbacks and public handles refer to the same lifecycle slot.
+        // Only ShellCommand uses the native PID to signal the OS process.
+        executionId = lifecycleHandle.pid!;
+        telemetryExecutionId = ExecutionLifecycleService.getTelemetryExecutionId(executionId);
+        this.activeCommands.set(executionId, { command: shellCommand, detach });
+
         if (shellExecutionConfig.startInBackground) {
           ShellExecutionService.background(
-            currentPid,
+            executionId,
             shellExecutionConfig.sessionId,
             shellExecutionConfig.originalCommand ?? commandToExecute,
             shellExecutionConfig.startInBackground.reason,
@@ -654,11 +675,11 @@ export class ShellExecutionService {
 
         if (shellExecutionConfig.autoBackgroundOnTimeout) {
           shellCommand.onTimeout?.(() => {
-            if (!currentPid) {
+            if (!executionId || this.activeCommands.get(executionId)?.command !== shellCommand) {
               return;
             }
             ShellExecutionService.background(
-              currentPid,
+              executionId,
               shellExecutionConfig.sessionId,
               shellExecutionConfig.originalCommand ?? commandToExecute,
               'timeout',
@@ -668,7 +689,8 @@ export class ShellExecutionService {
         }
 
         return {
-          pid: currentPid,
+          pid: executionId,
+          processId,
           result: lifecycleHandle.result,
         };
       }
@@ -712,6 +734,11 @@ export class ShellExecutionService {
     ExecutionLifecycleService.writeInput(pid, input);
   }
 
+  /** The child exited naturally but its output has not settled in the lifecycle yet. */
+  static isFinishingOutput(executionId: number): boolean {
+    return this.activeCommands.get(executionId)?.command.status === 'completed';
+  }
+
   static isActive(pid: number): boolean {
     return ExecutionLifecycleService.isActive(pid);
   }
@@ -731,11 +758,13 @@ export class ShellExecutionService {
    */
   static async kill(pid: number): Promise<void> {
     runLogger.debug(`[ShellExecService] kill: pid=${pid}`);
-    emitShellKillRequested(pid);
-    // Cancel stall watchdog if running
-    this.stallWatchdogCancels.get(pid)?.();
-    this.stallWatchdogCancels.delete(pid);
     const cmd = this.activeCommands.get(pid)?.command;
+    emitShellKillRequested(cmd?.pid ?? pid);
+    // Cancel stall watchdog if running
+    if (cmd) {
+      this.stallWatchdogCancels.get(cmd)?.();
+      this.stallWatchdogCancels.delete(cmd);
+    }
     await ExecutionLifecycleService.kill(pid);
     if (cmd) {
       cmd.cleanup();
@@ -762,12 +791,12 @@ export class ShellExecutionService {
       `[ShellExecService] background: pid=${pid}, session=${sessionId ?? 'default'}, ` +
         `command=${truncateString(command ?? 'unknown', 80, '...')}`,
     );
+    const shellCmd = active?.command;
     emitShellBackgrounded({
       sessionId,
-      pid,
+      pid: shellCmd?.pid ?? pid,
       command,
     });
-    const shellCmd = active?.command;
     const resolvedSessionId = sessionId || 'default';
     const resolvedCommand = command || 'unknown command';
 
@@ -788,6 +817,7 @@ export class ShellExecutionService {
 
     history.set(pid, {
       command: resolvedCommand,
+      telemetryExecutionId: ExecutionLifecycleService.getTelemetryExecutionId(pid),
       status: 'running',
       startTime: Date.now(),
       outputPath,
@@ -804,7 +834,7 @@ export class ShellExecutionService {
       const taskOutputPath = shellCmd.taskOutput.path;
       void tailFile(taskOutputPath, PROGRESS_TAIL_BYTES).then(
         ({ content, bytesTotal }) => {
-          if (!content) return;
+          if (!content || this.activeCommands.get(pid)?.command !== shellCmd) return;
           ExecutionLifecycleService.emitEvent(pid, {
             type: 'data',
             chunk: content,
@@ -819,7 +849,7 @@ export class ShellExecutionService {
     }
 
     // Start stall watchdog for background commands with output files
-    if (outputPath && backgroundInfo.taskId && !disableStallWatchdog) {
+    if (shellCmd && outputPath && backgroundInfo?.taskId && !disableStallWatchdog) {
       const cancel = startStallWatchdog({
         taskId: backgroundInfo.taskId,
         outputPath: backgroundInfo.outputPath ?? outputPath,
@@ -830,7 +860,7 @@ export class ShellExecutionService {
         sessionId: backgroundInfo.sessionId,
         customContext: backgroundInfo.customContext,
       });
-      this.stallWatchdogCancels.set(pid, cancel);
+      this.stallWatchdogCancels.set(shellCmd, cancel);
     }
   }
 

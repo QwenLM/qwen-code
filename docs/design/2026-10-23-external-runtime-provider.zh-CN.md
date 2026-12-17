@@ -18,7 +18,9 @@ Issue：https://github.com/QwenLM/qwen-code/issues/15247
 
 Broker 在配置的 provider URL 下相对请求 `provision` 和 `observe`，使用 POST、provider Bearer 凭据、JSON 请求及响应头、`Cache-Control: no-store`。不跟随重定向，请求和响应各限制 64 KiB；成功必须返回 HTTP 200 和 `protocolVersion: 1`。网络错误、超时、408、429、5xx 可重试，但不证明资源消失，也不允许替换原 worker。错误消息不透出 provider 响应体。远程服务应使用 HTTPS，仅允许受信控制面访问。
 
-`provision` 请求包含 `protocolVersion`、`provisionRequestId`、`identity`、`scope`、`boot` 和固定逻辑 `handle: {requestId: provisionRequestId}`。Broker 在首次 HTTP 请求之前先持久化该 handle：ensureResource 不进行远程操作，provision 才发出幂等请求。scope 包含租户、Workspace ID/generation、worker 内 cwd、隔离类型和隔离键。boot 原样使用现有封闭的 v1 协议，携带 Broker 生成的 runtime/incarnation、lease/epoch/token、capability digest 等字段，不得记录到日志。
+`provision` 请求包含 `protocolVersion`、`provisionRequestId`、`identity`、`scope`、`boot`、固定逻辑 `handle: {requestId: provisionRequestId}` 和 `workerVersion`。Broker 在首次 HTTP 请求之前先持久化该 handle：ensureResource 不进行远程操作，provision 才发出幂等请求。scope 包含租户、Workspace ID/generation、worker 内 cwd、隔离类型和隔离键。boot 原样使用现有封闭的 v1 协议，携带 Broker 生成的 runtime/incarnation、lease/epoch/token、capability digest 等字段，不得记录到日志。
+
+`workerVersion` 是 Broker 构建产物的 Maven 版本。Managed runtime 发布流程会把它设为 CLI 发布版本（例如 `0.29.7`），因此 provider 可以按同一版本启动 worker（镜像标签或 CLI 包），而不是用 `latest` 或单独配置的版本。其他构建如果没有用同样方式设置版本，就保留源码占位版本 `0.1.0-alpha`；它不对应任何发布，这类 worker 应按源码 revision 固定。它不计入 `identity`：Broker 升级后重试的 provision 可能带着比原 worker 更新的版本，provider 仍返回原 worker。只有 `provision` 携带该字段，因为 `observe` 和 `reattach` 都不会启动 worker。
 
 适配服务必须持久化按 provisionRequestId 去重的结果，并绑定 identity；请求 ID 相同但 identity 不一致时必须拒绝（不能返回原资源）。相同请求只能指向原物理资源，丢失响应或原 worker 消失后不能悄悄新建替代者。响应为 `{protocolVersion:1,handle:{requestId:provisionRequestId},endpoint?:"https://worker.example/"}`。实际 sandbox ID 只保存在适配器的不可变资源记录中；物理 ID 和凭据都不作为 handle 返回。Broker 保存带 providerId、requestId、identity 的封装，拒绝返回不同逻辑 handle 的响应。identity 是 providerId、隔离键及去掉 token 的 boot 的规范 JSON SHA-256。这样首次 HTTP 响应丢失时 Broker 仍有已保存的 handle，可以重试同一幂等请求。
 

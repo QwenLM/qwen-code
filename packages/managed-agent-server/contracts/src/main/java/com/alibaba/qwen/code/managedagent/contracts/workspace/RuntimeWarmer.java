@@ -31,7 +31,7 @@ public interface RuntimeWarmer {
     }
 
     default boolean supportsWorkspaceClose(String profile) {
-        return !WorkspaceToolProfiles.EXTERNAL_FILES.equals(profile)
+        return !WorkspaceToolProfiles.isExternal(profile)
                 && supportsWorkspaceClose();
     }
 

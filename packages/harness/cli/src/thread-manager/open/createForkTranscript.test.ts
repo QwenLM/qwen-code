@@ -96,6 +96,18 @@ function setup() {
 }
 
 describe('createForkTranscript 转发截断参数', () => {
+  it('同进程父会话通过其 writer 所在的 repository 读源', async () => {
+    setup();
+    const sourceRepository = { readForFork: vi.fn().mockResolvedValue(stubResolved()) };
+    const sourcePath = `/src/${SOURCE_ID}.jsonl`;
+    await createForkTranscript({
+      sourcePath, sourceRepository, sourceSessionId: SOURCE_ID, targetSessionId: TARGET_ID,
+    });
+    expect(sourceRepository.readForFork).toHaveBeenCalledWith(sourcePath, SOURCE_ID);
+    expect(h.readForFork).not.toHaveBeenCalled();
+    expect(h.createFork).toHaveBeenCalledOnce();
+  });
+
   it('给了 resumeSessionAt / resumeDropsTurn 就原样传进 createFork', async () => {
     setup();
 

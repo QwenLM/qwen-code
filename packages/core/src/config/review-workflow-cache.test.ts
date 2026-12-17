@@ -8,13 +8,13 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runWithToolCallRuntime } from '../code-mode/tool-call-runtime.js';
 import { Config } from './config.js';
 import type { LlmChat } from '../core/llm-chat.js';
 import { PermissionManager } from '../permissions/permission-manager.js';
 import { ExecTool } from '../tools/exec.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { ToolRegistry } from '../tools/tool-registry.js';
-import { ToolSearchTool } from '../tools/tool-search.js';
 
 describe('review workflow cache continuity', () => {
   let directory: string;
@@ -32,7 +32,7 @@ describe('review workflow cache continuity', () => {
     rmSync(directory, { recursive: true, force: true });
   });
 
-  it('keeps declarations stable through workflow activation and search', async () => {
+  it('keeps declarations stable through workflow activation and catalog lookup', async () => {
     const config = new Config({
       cwd: directory,
       targetDir: directory,
@@ -45,8 +45,8 @@ describe('review workflow cache continuity', () => {
     vi.spyOn(config, 'getPermissionManager').mockReturnValue(permissions);
     const registry = new ToolRegistry(config);
     vi.spyOn(config, 'getToolRegistry').mockReturnValue(registry);
-    registry.registerTool(new ExecTool(config));
-    registry.registerTool(new ToolSearchTool(config));
+    const exec = new ExecTool(config);
+    registry.registerTool(exec);
     const setTools = vi.fn();
     const client = config.getLlmClient();
     vi.spyOn(client, 'isInitialized').mockReturnValue(true);
@@ -61,18 +61,23 @@ describe('review workflow cache continuity', () => {
     expect(setTools).toHaveBeenCalledTimes(2);
     expect(JSON.stringify(setTools.mock.lastCall?.[0])).toBe(before);
 
-    const result = await registry
-      .getTool(ToolNames.TOOL_SEARCH)!
-      .build({ query: 'select:workflow' })
-      .execute(new AbortController().signal);
+    const result = await runWithToolCallRuntime(
+      { parentCallId: 'workflow-catalog', dispatch: vi.fn() },
+      () =>
+        exec
+          .build({
+            source: `const { description, ...metadata } = ALL_TOOLS.find(t => t.name === 'workflow');
+text(metadata);`,
+          })
+          .execute(new AbortController().signal),
+    );
     expect(result.error).toBeUndefined();
-    const declaration = String(result.llmContent).match(
-      /<function>(.*?)<\/function>/s,
-    )?.[1];
-    expect(declaration).toBeDefined();
-    expect(JSON.parse(declaration!)).toMatchObject({
-      ...registry.getTool(ToolNames.WORKFLOW)!.schema,
+    expect(JSON.parse(String(result.returnDisplay))).toMatchObject({
+      name: ToolNames.WORKFLOW,
+      parametersJsonSchema: registry.getTool(ToolNames.WORKFLOW)!.schema
+        .parametersJsonSchema,
       jsName: 'workflow',
+      deferred: true,
       signature: expect.stringContaining('tools.workflow(args:'),
     });
     await client.setTools();

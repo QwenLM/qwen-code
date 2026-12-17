@@ -65,7 +65,7 @@ export function beginStartupStep(
     try {
       onFinish?.(durationMs, status);
     } catch {
-      // An observer failure is diagnostics-only and must not change the outcome.
+      // An observer failure is telemetry-only and must not change the outcome.
     }
   };
 }

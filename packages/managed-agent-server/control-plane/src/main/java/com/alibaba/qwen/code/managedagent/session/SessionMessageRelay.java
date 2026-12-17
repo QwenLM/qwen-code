@@ -54,6 +54,8 @@ public class SessionMessageRelay {
     private static final long MAX_BACKOFF_MS = 300_000;
     private static final Set<String> TERMINAL_TURNS =
             Set.of("COMPLETED", "FAILED", "CANCELLED");
+    private static final Set<String> PENDING_COMMAND_STATES =
+            Set.of("planned", "accepting", "unknown");
 
     private final SessionMessageRelayStore store;
     private final ChildResultRelayStore records;
@@ -118,6 +120,14 @@ public class SessionMessageRelay {
         if (current == null) {
             return;
         }
+        boolean command = "session_command".equals(pending.domain());
+        if (command && !PENDING_COMMAND_STATES.contains(current.deliveryState())) {
+            // The sender may have closed since recovery committed its answer.
+            // Only the ledger update is owed, even if the retry budget expired.
+            store.classify(row, owner, "done",
+                    "command is already " + current.deliveryState(), now);
+            return;
+        }
         try {
             JsonNode body = readJson(records.readResource(row.tenantId(), row.senderSessionId(),
                     current.recordResourceId()), "message body");
@@ -162,7 +172,7 @@ public class SessionMessageRelay {
                         "past the attempt bound: " + row.lastError()), now);
                 return;
             }
-            if ("session_command".equals(pending.domain())) {
+            if (command) {
                 workCommand(row, body, current, now);
             } else {
                 switch (current.deliveryState()) {
@@ -497,7 +507,7 @@ public class SessionMessageRelay {
 
     /**
      * H4e-b3: the command pass. `planned` fixes the parent of the member's
-     * lineage; `accepting` and `unknown` drive the leader's `execute`,
+     * lineage and `accepting` drives the leader's `execute`,
      * whose settled reply is then copied back with `answered`. A command
      * never walks `consume` — the parked tool call reads its own reply.
      * The leader's own `session_command_refused` is terminal and rejects
@@ -549,15 +559,9 @@ public class SessionMessageRelay {
             store.advance(row, owner, "relaying", target, now,
                     now + LEASE_MS, now);
         }
-        if (!"planned".equals(state) && !"accepting".equals(state)) {
-            // Decision 2: the sender already holds this command's
-            // terminal answer — its own timeout moved accepting to
-            // cancelled or unknown while the entry was in flight. The
-            // pass owes the ledger row only its classification now,
-            // never a second execute, whatever the row's state.
-            store.classify(row, owner,
-                    "unknown".equals(state) ? "unknown" : "done",
-                    "command is already " + state, now);
+        if ("unknown".equals(state)) {
+            // The sender timed out after handover. Never execute it again.
+            store.classify(row, owner, "unknown", "command is already unknown", now);
             return;
         }
         if (target == null) {

@@ -27,9 +27,11 @@ import type { QueuedCommand } from '../input/types.js';
 import {
   _resetInboundPolicyForTest,
   setCrossSessionInboundResolver,
+  setInboundTelemetrySink,
   setPermissionModeGetter,
   listHeldMessages,
   resolveHeldMessage,
+  type InboundOutcomeReport,
 } from './inbound-policy.js';
 import { setConfigHomeDirOverride } from '../utils/paths.js';
 import { buildCrossSessionEnvelope } from './cross-session-envelope.js';
@@ -491,6 +493,20 @@ describe('uds messaging integration', () => {
       expect(enqueueMock).not.toHaveBeenCalled();
       await expect(fs.stat(uploadsRoot)).rejects.toThrow();
     });
+  });
+
+  // [RA19] The refuse path reports through the gate and then tells the drop
+  // reporter, which is a log. Routing that second call through the drop counter
+  // as well would file one message under two mutually exclusive outcomes.
+  it('[RA19] counts a refusal once, as refused rather than dropped', async () => {
+    const reports: InboundOutcomeReport[] = [];
+    setInboundTelemetrySink((report) => reports.push(report));
+    setCrossSessionInboundResolver(() => ({ policy: 'refuse', source: 'user' }));
+
+    await sendAsPeer({ socketPath: receiverSocket, text: 'not welcome' });
+
+    await vi.waitFor(() => expect(reports).toHaveLength(1));
+    expect(reports[0]).toEqual({ outcome: 'refused', cause: 'explicit-setting' });
   });
 
   describe('failure reporting', () => {

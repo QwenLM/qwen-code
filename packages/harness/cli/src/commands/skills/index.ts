@@ -7,16 +7,18 @@
 
 import { Command } from '@commander-js/extra-typings';
 import { createListCommand } from './list.js';
-import { createEnableCommand } from './enable.js';
-import { createDisableCommand } from './disable.js';
+import { createSkillToggleCommand } from './toggle.js';
+import { createInheritCommand } from './inherit.js';
 import { createInstallCommand } from './install.js';
 import { createLinkCommand } from './link.js';
 import { createUninstallCommand } from './uninstall.js';
+import type { SkillManagementDiscoveryOptions } from '../../utils/skillManagementDiscovery.js';
 
 export function createSkillsCommand(
   getManagedResourcesProvider?: () => Promise<
     import('@qwen-code/core').ManagedResourcesProvider | undefined
   >,
+  getDiscoveryOptions?: () => Promise<SkillManagementDiscoveryOptions>,
 ): Command {
   const cmd = new Command('skills')
     .alias('skill')
@@ -30,8 +32,18 @@ export function createSkillsCommand(
   });
 
   cmd.addCommand(createListCommand());
-  cmd.addCommand(createEnableCommand(getManagedResourcesProvider));
-  cmd.addCommand(createDisableCommand(getManagedResourcesProvider));
+  for (const operation of ['enable', 'disable'] as const) {
+    cmd.addCommand(
+      createSkillToggleCommand(
+        operation,
+        getManagedResourcesProvider,
+        getDiscoveryOptions,
+      ),
+    );
+  }
+  cmd.addCommand(
+    createInheritCommand(getManagedResourcesProvider, getDiscoveryOptions),
+  );
   cmd.addCommand(createInstallCommand());
   cmd.addCommand(createLinkCommand());
   cmd.addCommand(createUninstallCommand());

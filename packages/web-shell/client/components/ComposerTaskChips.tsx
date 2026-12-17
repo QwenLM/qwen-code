@@ -8,12 +8,16 @@ import {
   useState,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
 } from 'react';
+import { createPortal } from 'react-dom';
 import {
   BotIcon,
+  CalendarClockIcon,
   CircleAlertIcon,
   CircleHelpIcon,
   CirclePauseIcon,
+  ClockIcon,
   LoaderCircleIcon,
   SquareActivityIcon,
   SquareTerminalIcon,
@@ -50,6 +54,18 @@ export interface ComposerTaskChipsProps {
   onExplainTask?: (task: DaemonSessionTaskWithWorkflowStatus) => void;
   /** Hand focus back to the composer, optionally with a typed character. */
   onReturnToInput?: (text?: string) => void;
+  /** Count of active in-memory session-scoped cron jobs and pending wakeups. */
+  activeScheduledCount?: number;
+  /** Opens the environment panel's scheduled-tasks section. */
+  onOpenScheduledTasks?: () => void;
+  /**
+   * Optional full-width slot above a shared status row for the expanded list.
+   * The slot must be mounted before the chips render: while `current` is null
+   * the list falls back to rendering inside the chip root, which is also the
+   * only case where it omits `data-web-shell-composer-task-chips` (inside the
+   * root, ancestor queries already find that attribute).
+   */
+  listContainerRef?: RefObject<HTMLElement | null>;
 }
 
 const LABEL_KEYS: Record<ComposerTaskChipKind, [string, string]> = {
@@ -59,6 +75,12 @@ const LABEL_KEYS: Record<ComposerTaskChipKind, [string, string]> = {
   shell: ['tasks.pill.shell', 'tasks.pill.shells'],
   monitor: ['tasks.pill.monitor', 'tasks.pill.monitors'],
 };
+
+const REMOTE_STATUS_KEYS = {
+  queued: 'collab.runtime.queued',
+  running: 'collab.runtime.running',
+  awaiting_approval: 'managed.tasks.awaitingApproval',
+} as const;
 
 function kindIcon(kind: ComposerTaskChipKind): ReactNode | undefined {
   switch (kind) {
@@ -81,33 +103,49 @@ function taskLabel(task: ComposerChipTask): string {
       return task.command;
     case 'monitor':
       return task.description;
-    case 'agent':
     case 'session':
+      return task.daemonLink
+        ? `${task.daemonLink} · ${task.label}`
+        : task.label;
+    case 'agent':
+    case 'remote-run':
     case 'workflow':
       return task.label;
   }
 }
 
-/**
- * The session's own background task, which the model can explain; a message
- * sent to another session is not one of them.
- */
+/** Only the session's own background tasks can be explained. */
 function isChildTask(
   task: ComposerChipTask,
 ): task is DaemonSessionTaskWithWorkflowStatus {
-  return task.kind !== 'session';
+  return task.kind !== 'session' && task.kind !== 'remote-run';
 }
 
-/** A session the message went to is waiting on a permission or a question. */
 function isWaiting(task: ComposerChipTask): boolean {
-  return task.kind === 'session' && task.waitingForInput === true;
+  return (
+    (task.kind === 'session' && task.waitingForInput === true) ||
+    task.status === 'awaiting_approval'
+  );
 }
 
 function isMoving(task: ComposerChipTask): boolean {
   return task.status === 'running' || task.status === 'pausing';
 }
 
-function TaskElapsed({ task, now }: { task: ComposerChipTask; now: number }) {
+function TaskStatus({ task, now }: { task: ComposerChipTask; now: number }) {
+  const { t } = useI18n();
+  if (task.kind === 'remote-run') {
+    return (
+      <span className={isWaiting(task) ? styles.waitingTag : styles.elapsed}>
+        {t(REMOTE_STATUS_KEYS[task.status])}
+      </span>
+    );
+  }
+  if (isWaiting(task)) {
+    return (
+      <span className={styles.waitingTag}>{t('tasks.waitingForInput')}</span>
+    );
+  }
   // A paused task's clock stopped; the snapshot's runtime is the honest number.
   const ms = isMoving(task)
     ? Math.max(task.runtimeMs, now - task.startTime)
@@ -133,10 +171,13 @@ export const ComposerTaskChips = forwardRef<
     isTaskOpen,
     onExplainTask,
     onReturnToInput,
+    activeScheduledCount = 0,
+    onOpenScheduledTasks,
+    listContainerRef,
   },
   ref,
 ) {
-  const { t } = useI18n();
+  const { t, isRtl } = useI18n();
   const groups = useMemo(
     () => getComposerTaskChipGroups(tasks, { includeAgents }),
     [includeAgents, tasks],
@@ -145,27 +186,35 @@ export const ComposerTaskChips = forwardRef<
   const openGroup: ComposerTaskChipGroup | undefined = groups.find(
     (group) => group.kind === openKind && group.tasks.length > 1,
   );
+  const showScheduledChip =
+    activeScheduledCount > 0 && Boolean(onOpenScheduledTasks);
   const rootRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  const chipRefs = useRef(new Map<ComposerTaskChipKind, HTMLButtonElement>());
+  const chipRefs = useRef(new Map<string, HTMLButtonElement>());
   const focusedElementRef = useRef<{ element: HTMLElement; root: Node } | null>(
     null,
   );
   const pointerDownInsideRef = useRef(false);
-  const now = useSharedNow(Boolean(openGroup));
+  const now = useSharedNow(
+    openGroup?.tasks.some(
+      (task) =>
+        task.kind !== 'remote-run' && isMoving(task) && !isWaiting(task),
+    ) ?? false,
+  );
 
   useImperativeHandle(
     ref,
     () => ({
       focus() {
-        const first = groups[0];
-        const chip = first ? chipRefs.current.get(first.kind) : undefined;
+        const kind =
+          groups[0]?.kind ?? (showScheduledChip ? 'scheduled' : undefined);
+        const chip = kind ? chipRefs.current.get(kind) : undefined;
         if (!chip) return false;
         chip.focus({ preventScroll: true });
         return true;
       },
     }),
-    [groups],
+    [groups, showScheduledChip],
   );
 
   // A list whose group shrank to one task (or vanished) closes for good,
@@ -196,18 +245,28 @@ export const ComposerTaskChips = forwardRef<
       (focusedKind &&
         chipRefs.current.get(focusedKind as ComposerTaskChipKind)) ||
       (openKind && chipRefs.current.get(openKind)) ||
-      chipRefs.current.get(groups[0]?.kind);
+      chipRefs.current.get(groups[0]?.kind) ||
+      (showScheduledChip ? chipRefs.current.get('scheduled') : undefined);
     if (chip) chip.focus({ preventScroll: true });
     else onReturnToInput?.();
-  }, [groups, openKind, onReturnToInput]);
+  }, [groups, openKind, onReturnToInput, showScheduledChip]);
 
   const listOpen = Boolean(openGroup);
+  const containsNode = (node: Node | null): boolean =>
+    Boolean(
+      node &&
+        (rootRef.current?.contains(node) || listRef.current?.contains(node)),
+    );
 
   // The list closes on a click anywhere outside the chip row.
   useEffect(() => {
     if (!listOpen) return;
     const closeOnOutsidePointerDown = (event: PointerEvent) => {
-      if (rootRef.current && event.composedPath().includes(rootRef.current)) {
+      const path = event.composedPath();
+      if (
+        (rootRef.current && path.includes(rootRef.current)) ||
+        (listRef.current && path.includes(listRef.current))
+      ) {
         return;
       }
       pointerDownInsideRef.current = false;
@@ -219,7 +278,7 @@ export const ComposerTaskChips = forwardRef<
       pointerDownInsideRef.current = false;
       const activeElement =
         getShadowAwareActiveElement(rootRef.current) ?? document.activeElement;
-      if (rootRef.current?.contains(activeElement)) return;
+      if (containsNode(activeElement)) return;
       focusedElementRef.current = null;
       setOpenKind(null);
     };
@@ -245,10 +304,14 @@ export const ComposerTaskChips = forwardRef<
     };
   }, [listOpen]);
 
-  if (groups.length === 0) return null;
+  if (groups.length === 0 && !showScheduledChip) return null;
 
-  const selectTask = (task: ComposerChipTask, toggle = false) => {
-    chipRefs.current.get(task.kind)?.focus({ preventScroll: true });
+  const selectTask = (
+    task: ComposerChipTask,
+    kind: ComposerTaskChipKind,
+    toggle = false,
+  ) => {
+    chipRefs.current.get(kind)?.focus({ preventScroll: true });
     setOpenKind(null);
     if (toggle) {
       onSelectTask(task, true);
@@ -291,7 +354,7 @@ export const ComposerTaskChips = forwardRef<
 
   const activateChip = (group: ComposerTaskChipGroup) => {
     if (group.tasks.length === 1) {
-      selectTask(group.tasks[0], true);
+      selectTask(group.tasks[0], group.kind, true);
       return;
     }
     if (openKind === group.kind) {
@@ -303,8 +366,13 @@ export const ComposerTaskChips = forwardRef<
   };
 
   const focusChipAt = (index: number) => {
-    const group = groups[(index + groups.length) % groups.length];
-    chipRefs.current.get(group.kind)?.focus({ preventScroll: true });
+    const kinds: (ComposerTaskChipKind | 'scheduled')[] = groups.map(
+      (group) => group.kind,
+    );
+    if (showScheduledChip) kinds.push('scheduled');
+    if (kinds.length === 0) return;
+    const kind = kinds[(index + kinds.length) % kinds.length];
+    chipRefs.current.get(kind)?.focus({ preventScroll: true });
   };
 
   const handleChipKeyDown = (
@@ -313,7 +381,9 @@ export const ComposerTaskChips = forwardRef<
   ) => {
     if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
       event.preventDefault();
-      focusChipAt(index + (event.key === 'ArrowRight' ? 1 : -1));
+      const step =
+        event.key === 'ArrowRight' ? (isRtl ? -1 : 1) : isRtl ? 1 : -1;
+      focusChipAt(index + step);
       return;
     }
     if (event.key === 'Escape' && openGroup) {
@@ -344,14 +414,15 @@ export const ComposerTaskChips = forwardRef<
     }
   };
 
-  // The chip "?" sits after its chip, so the chip's index arithmetic would
-  // step ArrowLeft past the owning chip; left goes back to that chip instead.
+  // The chip "?" sits after its chip in reading order, so the chip's index
+  // arithmetic would step the back key past the owning chip; that key returns
+  // to the chip instead (ArrowLeft in LTR, ArrowRight in RTL).
   const handleChipExplainKeyDown = (
     event: KeyboardEvent<HTMLButtonElement>,
     kind: ComposerTaskChipKind,
     index: number,
   ) => {
-    if (event.key === 'ArrowLeft') {
+    if (event.key === (isRtl ? 'ArrowRight' : 'ArrowLeft')) {
       event.preventDefault();
       chipRefs.current.get(kind)?.focus({ preventScroll: true });
       return;
@@ -367,6 +438,52 @@ export const ComposerTaskChips = forwardRef<
       count: group.tasks.length,
     });
   };
+
+  const listPortalTarget = listContainerRef?.current ?? null;
+  const listNode = openGroup ? (
+    <div
+      ref={listRef}
+      className={styles.list}
+      role="group"
+      aria-label={groupLabel(openGroup)}
+      // Keep Escape-handling ancestor queries working when the list portals out
+      // of `rootRef` into a full-width slot above a shared status row.
+      data-web-shell-composer-task-chips={listPortalTarget ? '' : undefined}
+      data-testid="composer-task-list"
+    >
+      <div className={styles.listTitle}>{groupLabel(openGroup)}</div>
+      {openGroup.tasks.map((task) => (
+        <div
+          key={`${task.kind}:${task.id}`}
+          className={styles.listRow}
+          data-testid="composer-task-row"
+        >
+          <button
+            type="button"
+            className={styles.listRowMain}
+            data-testid="composer-task-open"
+            onClick={() => selectTask(task, openGroup.kind)}
+            onKeyDown={handleListKeyDown}
+          >
+            {kindIcon(openGroup.kind) && (
+              <span className={styles.rowIcon}>{kindIcon(openGroup.kind)}</span>
+            )}
+            <span className={styles.rowLabel} title={taskLabel(task)}>
+              {taskLabel(task)}
+            </span>
+            <TaskStatus task={task} now={now} />
+          </button>
+          {onExplainTask &&
+            isChildTask(task) &&
+            explainButton(
+              task,
+              `${styles.explainButton} ${styles.rowExplain}`,
+              handleListKeyDown,
+            )}
+        </div>
+      ))}
+    </div>
+  ) : null;
 
   return (
     <div
@@ -391,7 +508,7 @@ export const ComposerTaskChips = forwardRef<
           (pointerDownInsideRef.current &&
             !(event.relatedTarget instanceof Node)) ||
           (event.relatedTarget instanceof Node &&
-            event.currentTarget.contains(event.relatedTarget))
+            containsNode(event.relatedTarget))
         ) {
           return;
         }
@@ -399,55 +516,10 @@ export const ComposerTaskChips = forwardRef<
         setOpenKind(null);
       }}
     >
-      {openGroup && (
-        <div
-          ref={listRef}
-          className={styles.list}
-          role="group"
-          aria-label={groupLabel(openGroup)}
-          data-testid="composer-task-list"
-        >
-          <div className={styles.listTitle}>{groupLabel(openGroup)}</div>
-          {openGroup.tasks.map((task) => (
-            <div
-              key={task.id}
-              className={styles.listRow}
-              data-testid="composer-task-row"
-            >
-              <button
-                type="button"
-                className={styles.listRowMain}
-                data-testid="composer-task-open"
-                onClick={() => selectTask(task)}
-                onKeyDown={handleListKeyDown}
-              >
-                {kindIcon(openGroup.kind) && (
-                  <span className={styles.rowIcon}>
-                    {kindIcon(openGroup.kind)}
-                  </span>
-                )}
-                <span className={styles.rowLabel} title={taskLabel(task)}>
-                  {taskLabel(task)}
-                </span>
-                {isWaiting(task) ? (
-                  <span className={styles.waitingTag}>
-                    {t('tasks.waitingForInput')}
-                  </span>
-                ) : (
-                  <TaskElapsed task={task} now={now} />
-                )}
-              </button>
-              {onExplainTask &&
-                isChildTask(task) &&
-                explainButton(
-                  task,
-                  `${styles.explainButton} ${styles.rowExplain}`,
-                  handleListKeyDown,
-                )}
-            </div>
-          ))}
-        </div>
-      )}
+      {listNode &&
+        (listPortalTarget
+          ? createPortal(listNode, listPortalTarget)
+          : listNode)}
       <div
         className={styles.chips}
         role="toolbar"
@@ -457,6 +529,7 @@ export const ComposerTaskChips = forwardRef<
           const moving = group.tasks.some(isMoving);
           const waiting = group.tasks.some(isWaiting);
           const multiple = group.tasks.length > 1;
+          const single = multiple ? undefined : group.tasks[0];
           const chip = (
             <button
               ref={(node) => {
@@ -470,13 +543,15 @@ export const ComposerTaskChips = forwardRef<
               aria-expanded={
                 multiple
                   ? openGroup === group
-                  : isTaskOpen
-                    ? isTaskOpen(group.tasks[0])
+                  : single && single.kind !== 'remote-run'
+                    ? isTaskOpen?.(single)
                     : undefined
               }
               aria-haspopup={multiple ? 'true' : undefined}
               title={
-                multiple ? undefined : taskLabel(group.tasks[0]) || undefined
+                single?.kind === 'remote-run'
+                  ? `${single.label} · ${t(REMOTE_STATUS_KEYS[single.status])}`
+                  : single && (taskLabel(single) || undefined)
               }
               onMouseDown={(event) => {
                 if (openGroup) event.preventDefault();
@@ -489,6 +564,8 @@ export const ComposerTaskChips = forwardRef<
                   <CircleAlertIcon />
                 ) : moving ? (
                   <LoaderCircleIcon className={styles.spinning} />
+                ) : group.tasks[0].status === 'queued' ? (
+                  <ClockIcon />
                 ) : (
                   <CirclePauseIcon />
                 )}
@@ -514,6 +591,30 @@ export const ComposerTaskChips = forwardRef<
             </span>
           );
         })}
+        {showScheduledChip && (
+          <span className={styles.chipWrap}>
+            <button
+              ref={(node) => {
+                if (node) chipRefs.current.set('scheduled', node);
+                else chipRefs.current.delete('scheduled');
+              }}
+              type="button"
+              className={styles.chip}
+              data-kind="scheduled"
+              data-testid="composer-scheduled-chip"
+              onKeyDown={(event) => handleChipKeyDown(event, groups.length)}
+              onClick={onOpenScheduledTasks}
+              disabled={!onOpenScheduledTasks}
+            >
+              <span className={styles.state} aria-hidden="true">
+                <CalendarClockIcon />
+              </span>
+              <span className={styles.chipLabel}>
+                {t('tasks.pill.scheduled', { count: activeScheduledCount })}
+              </span>
+            </button>
+          </span>
+        )}
       </div>
     </div>
   );

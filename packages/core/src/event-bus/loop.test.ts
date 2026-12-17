@@ -980,9 +980,13 @@ describe('runAgentLoop on the event bus when its signal aborts', () => {
     },
   );
 
-  it.each([false, true])(
-    'bounds cancellation while onRoundEnd is waiting (require tool settlement: %s)',
-    async (withToolSettlement) => {
+  it.each([
+    ['default', {}],
+    ['runtime settlement', { getPendingToolSettlement: () => undefined }],
+    ['tool batch settlement', { waitForCancelledToolBatch: true }],
+  ] as const)(
+    'bounds cancellation while onRoundEnd is waiting (%s)',
+    async (_mode, settlementOptions) => {
       vi.useFakeTimers();
       try {
         const abort = new AbortController();
@@ -1005,9 +1009,7 @@ describe('runAgentLoop on the event bus when its signal aborts', () => {
             { signal: abort.signal, executor },
           ),
           useEventBus: true,
-          ...(withToolSettlement && {
-            getPendingToolSettlement: () => undefined,
-          }),
+          ...settlementOptions,
         });
         await roundEnded;
         abort.abort();

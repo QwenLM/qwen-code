@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeToolMeasurements;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
+import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.SessionContext;
 
 import java.time.Clock;
@@ -34,6 +35,7 @@ import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.n
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.requireOpen;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.safeStage;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.unavailable;
+import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.externalShellNoStartAnswer;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.unwrap;
 
 final class RuntimeExecutionReconciler {
@@ -249,16 +251,10 @@ final class RuntimeExecutionReconciler {
             SessionContext context, ToolExecutionRecord unknown,
             boolean takeover, boolean cooled) {
         requireOpen(closed);
-        bindingRegistry.requireAnswerableBinding(unknown);
-        context.lock();
-        try {
-            bindingRegistry.requireReadySessionRecord(context);
-        } finally {
-            context.unlock();
-        }
         // Only the binding generation the execution was dispatched to,
         // reached through this process's attested lease, may answer.
         bindingRegistry.requireAnswerableBinding(unknown);
+        bindingRegistry.requireReadySessionRecord(context);
         // A Session keeps its binding generation for life, so a mismatch
         // means inconsistent records rather than something a retry fixes.
         if (!unknown.getBindingId().equals(context.binding().getBindingId())
@@ -279,16 +275,31 @@ final class RuntimeExecutionReconciler {
             bindingRegistry.invalidateBinding(context.binding());
             throw evidenceUnavailable();
         }
+        if (isPublicationV3(unknown.getReference())
+                && WorkspaceExecutionProfile.isExternalShellRequest(
+                        context.binding().getRequest())) {
+            Map<String, Object> durable = publicationVerifier == null
+                    ? null : publicationVerifier.finished(unknown);
+            if (durable != null) {
+                // The drain already finished but its settle did not land. That
+                // envelope is the outcome, and it needs no worker: this arm
+                // runs precisely when the original worker may be gone.
+                return CompletableFuture.completedFuture(absorbRuntimeStatus(unknown,
+                        requireRuntimeStatus(Map.of("state", "settled", "result", durable)), takeover));
+            }
+            bindingRegistry.requireLiveBinding(context.binding());
+            return lookupOnce(context, unknown, takeover, cooled, true);
+        }
         // Adoption can re-register the binding at a different endpoint than
         // the one this Session was acquired with; that stale route must not be
         // used, so the lookup fails as runtime_reconciliation_required.
         bindingRegistry.requireLiveBinding(context.binding());
-        return lookupOnce(context, unknown, takeover, cooled);
+        return lookupOnce(context, unknown, takeover, cooled, false);
     }
 
     private CompletionStage<ExecutionReconciliation> lookupOnce(
             SessionContext context, ToolExecutionRecord unknown,
-            boolean takeover, boolean cooled) {
+            boolean takeover, boolean cooled, boolean drainProofLane) {
         String executionId = unknown.getExecutionCallId();
         if (cooled) {
             ExecutionReconciliation cached =
@@ -348,7 +359,7 @@ final class RuntimeExecutionReconciler {
                 throw new CompletionException(unwrap(error));
             }
             try {
-                return absorbRuntimeStatus(unknown, requireRuntimeStatus(status), takeover);
+                return absorbRuntimeStatus(unknown, requireRuntimeStatus(status), takeover, drainProofLane);
             } catch (RuntimeBrokerException failure) {
                 if (takeover && "runtime_execution_status_invalid".equals(failure.getCode())) {
                     return new ExecutionReconciliation(unknown,
@@ -402,6 +413,11 @@ final class RuntimeExecutionReconciler {
 
     ExecutionReconciliation absorbRuntimeStatus(ToolExecutionRecord unknown,
             RuntimeExecutionStatus status, boolean takeover) {
+        return absorbRuntimeStatus(unknown, status, takeover, false);
+    }
+
+    private ExecutionReconciliation absorbRuntimeStatus(ToolExecutionRecord unknown,
+            RuntimeExecutionStatus status, boolean takeover, boolean drainProofLane) {
         String runtimeState = status.state().wireName();
         if (status.state() != RuntimeExecutionStatus.State.SETTLED) {
             ToolExecutionRecord latest = executionRepository
@@ -414,6 +430,16 @@ final class RuntimeExecutionReconciler {
                     : notUnknown(current, runtimeState);
         }
         Map<String, Object> result = status.result();
+        // A worker's settled envelope only identifies local bytes. Only a
+        // durable Broker publication or a no-start receipt can settle this lane.
+        if (drainProofLane && !externalShellNoStartAnswer(result)) {
+            if (takeover) {
+                return new ExecutionReconciliation(unknown,
+                        ExecutionReconciliation.Outcome.UNRESOLVED, null);
+            }
+            throw conflict("workspace_close_identity_unverified",
+                    "External Shell capture has not been drained into its publication");
+        }
         try {
             // Validate before writing, so an invalid result is reported as
             // the Runtime's fault rather than as a repository failure. A

@@ -1,4 +1,4 @@
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 import type {
   JavaAgentEvent,
   JavaAgentSession,
@@ -302,8 +302,13 @@ test('Managed progress stays visible through a long transcript and live thought/
   await expect(
     page
       .getByRole('region', { name: 'Managed conversation' })
-      .getByRole('button', { name: 'esc to cancel', exact: true }),
+      .locator('[data-web-shell-composer-submit]'),
   ).toBeEnabled();
+  await expect(
+    page
+      .getByRole('region', { name: 'Managed conversation' })
+      .locator('[data-web-shell-composer-submit]'),
+  ).toHaveAccessibleName('esc to cancel');
   await expect(page.locator('[data-managed-progress]')).toContainText(
     /[1-9]\d*s elapsed/,
   );
@@ -356,12 +361,20 @@ test('Managed tool details load only after expansion and remain readable after r
     input: { file_path: '/tmp/example.diff' },
     output:
       'Hosted file tools require file_path relative to the saved Session working directory.',
+    inputStatus: 'available',
+    error: null,
     truncated: false,
+    resultStatus: 'available',
+    mediaOmitted: false,
   });
   fixture.toolDetails.set('item-saved-shell', {
     input: { command: "printf 'saved shell output'", directory: 'src' },
     output: 'saved shell output\nExit Code: 0',
+    inputStatus: 'available',
+    error: null,
     truncated: false,
+    resultStatus: 'available',
+    mediaOmitted: false,
   });
   await fixture.emit('item.tool_call.updated', {
     itemId: 'item-saved-read',
@@ -427,6 +440,153 @@ test('Managed tool details load only after expansion and remain readable after r
   expect(fixture.errors).toEqual([]);
 });
 
+test('Managed MCP, write and other cards load saved details and explain missing data @smoke', async ({
+  page,
+}, testInfo) => {
+  const fixture = await installManagedScenario(page, testInfo);
+  const recorded = {
+    inputStatus: 'available',
+    error: null,
+    truncated: false,
+    resultStatus: 'available',
+    mediaOmitted: false,
+  } as const;
+  fixture.toolDetails.set('item-saved-mcp', {
+    ...recorded,
+    input: { query: 'open pull requests' },
+    output: 'pull request 17',
+  });
+  fixture.toolDetails.set('item-saved-write', {
+    ...recorded,
+    input: { file_path: 'notes.md', content: 'drafted content' },
+    output: 'Wrote notes.md',
+  });
+  fixture.toolDetails.set('item-saved-fetch', {
+    ...recorded,
+    input: null,
+    inputStatus: 'too_large',
+    output: null,
+    resultStatus: 'unavailable',
+    mediaOmitted: true,
+  });
+  for (const [item, name] of [
+    ['item-saved-mcp', `mcp_${'0123456789abcdef'.repeat(2)}`],
+    ['item-saved-write', 'write_file'],
+    ['item-saved-fetch', 'web_fetch'],
+  ]) {
+    await fixture.emit('item.tool_call.updated', {
+      itemId: item,
+      toolCallId: item,
+      name,
+      status: 'completed',
+    });
+  }
+  await fixture.emit('turn.completed');
+  const list = page
+    .getByRole('region', { name: 'Managed conversation' })
+    .locator('[data-web-shell-message-list]');
+  await list.locator('[aria-expanded="false"]').first().click();
+  expect(fixture.detailRequests).toEqual([]);
+  const line = (item: string) =>
+    list.locator(`[data-transcript-tool-call-id="p1:${item}"]`);
+  await line('item-saved-mcp').getByRole('button').first().click();
+  await expect(line('item-saved-mcp')).toContainText('open pull requests');
+  await expect(line('item-saved-mcp')).toContainText('pull request 17');
+  await line('item-saved-write').getByRole('button').first().click();
+  await expect(line('item-saved-write')).toContainText('drafted content');
+  await line('item-saved-fetch').getByRole('button').first().click();
+  await expect(line('item-saved-fetch')).toContainText(
+    'Arguments are too large to show.',
+  );
+  await expect(line('item-saved-fetch')).toContainText(
+    'Output is unavailable for this tool call.',
+  );
+  await expect(line('item-saved-fetch')).toContainText(
+    'Images and files in the result are not shown.',
+  );
+  expect(fixture.detailRequests).toEqual(
+    ['item-saved-mcp', 'item-saved-write', 'item-saved-fetch'].map(
+      (itemId) => ({ sessionId: SESSION_ID, itemId }),
+    ),
+  );
+  // Collapsing and reopening completed cards in the group must reuse saved details.
+  for (const item of [
+    'item-saved-mcp',
+    'item-saved-write',
+    'item-saved-fetch',
+  ]) {
+    const toggle = line(item).getByRole('button').first();
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  }
+  await expect(line('item-saved-mcp')).toContainText('open pull requests');
+  await expect(line('item-saved-mcp')).toContainText('pull request 17');
+  await expect(line('item-saved-write')).toContainText('drafted content');
+  await expect(line('item-saved-fetch')).toContainText(
+    'Arguments are too large to show.',
+  );
+  // Collapsing and reopening the enclosing tool group must also avoid refetches.
+  const groupButton = list.locator('button[aria-expanded]').first();
+  await groupButton.click();
+  await expect(groupButton).toHaveAttribute('aria-expanded', 'false');
+  await groupButton.click();
+  await expect(groupButton).toHaveAttribute('aria-expanded', 'true');
+  await line('item-saved-mcp').getByRole('button').first().click();
+  await expect(line('item-saved-mcp')).toContainText('pull request 17');
+  expect(fixture.detailRequests).toEqual(
+    ['item-saved-mcp', 'item-saved-write', 'item-saved-fetch'].map(
+      (itemId) => ({ sessionId: SESSION_ID, itemId }),
+    ),
+  );
+  expect(fixture.errors).toEqual([]);
+});
+
+test('reopening a completed single-tool Managed card reuses its saved details @smoke', async ({
+  page,
+}, testInfo) => {
+  const fixture = await installManagedScenario(page, testInfo);
+  fixture.toolDetails.set('item-reopen-write', {
+    input: { file_path: 'notes.md', content: 'saved write body' },
+    inputStatus: 'available',
+    output: 'Wrote notes.md',
+    error: null,
+    truncated: false,
+    resultStatus: 'available',
+    mediaOmitted: false,
+  });
+  await fixture.emit('item.tool_call.updated', {
+    itemId: 'item-reopen-write',
+    toolCallId: 'reopen-write',
+    name: 'write_file',
+    status: 'completed',
+  });
+  await fixture.emit('turn.completed');
+  const list = page
+    .getByRole('region', { name: 'Managed conversation' })
+    .locator('[data-web-shell-message-list]');
+  const header = list.locator('button[aria-expanded]').first();
+  const card = list.locator(
+    '[data-transcript-tool-call-id="p1:item-reopen-write"]',
+  );
+  expect(fixture.detailRequests).toEqual([]);
+  await header.click();
+  await expect(card).toContainText('saved write body');
+  expect(fixture.detailRequests).toEqual([
+    { sessionId: SESSION_ID, itemId: 'item-reopen-write' },
+  ]);
+  await header.click();
+  await expect(header).toHaveAttribute('aria-expanded', 'false');
+  await expect(card).toHaveCount(0);
+  await header.click();
+  await expect(card).toContainText('saved write body');
+  expect(fixture.detailRequests).toEqual([
+    { sessionId: SESSION_ID, itemId: 'item-reopen-write' },
+  ]);
+  expect(fixture.errors).toEqual([]);
+});
+
 for (const scenario of [
   { outcome: 'completed', exitCode: 0, signal: null, status: 'Succeeded' },
   {
@@ -445,7 +605,11 @@ for (const scenario of [
     fixture.toolDetails.set('item-structured-shell', {
       input: { command: 'synthetic command' },
       output: 'legacy display text',
+      inputStatus: 'available',
+      error: null,
       truncated: false,
+      resultStatus: 'available',
+      mediaOmitted: false,
       shellResult: {
         type: 'shell_result',
         version: 1,
@@ -521,7 +685,11 @@ test('Managed details distinguish saved empty output from unavailable output @sm
   fixture.toolDetails.set('item-empty-shell', {
     input: { command: 'true' },
     output: '',
+    inputStatus: 'available',
+    error: null,
     truncated: false,
+    resultStatus: 'available',
+    mediaOmitted: false,
   });
   await fixture.emit('item.tool_call.updated', {
     itemId: 'item-empty-shell',
@@ -627,7 +795,7 @@ test('Managed cancellation waits for settlement before continuing the same sessi
   await fixture.waitForCurrentStream();
   await page
     .getByRole('region', { name: 'Managed conversation' })
-    .getByRole('button', { name: 'esc to cancel', exact: true })
+    .locator('[data-web-shell-composer-submit]')
     .click();
   await fixture.waitForCurrentStream();
   // waitForCurrentStream can pass on the still-running turn's stale cursor

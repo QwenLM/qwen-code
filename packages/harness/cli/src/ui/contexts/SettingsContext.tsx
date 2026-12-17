@@ -81,7 +81,9 @@ export const useSettingsStore = (): SettingsStoreValue => {
         scope: LoadableSettingScope,
         key: string,
         value: unknown,
-      ) => store.setValue(scope, key, value),
+      ) => {
+        return store.setValue(scope, key, value);
+      },
     }),
     [settings, store],
   );

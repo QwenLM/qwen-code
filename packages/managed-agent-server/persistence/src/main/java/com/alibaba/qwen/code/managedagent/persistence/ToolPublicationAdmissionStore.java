@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionSt
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitResource;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitTransactionRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ToolPublicationContract;
+import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
@@ -142,18 +143,15 @@ public final class ToolPublicationAdmissionStore {
                     "Original manifest resource conflicts");
         }
         return transactions.execute(status -> {
-            boolean placement = data.lockPublicationPlacement(key, publicationId, authority != null);
-            data.lockOriginalSettledResult(key, publicationId, finished);
+            boolean placement = data.lockPublicationPlacementMatchingBinding(
+                    key, publicationId, finished.path("binding"), authority != null);
             // An ordinary receipt without lifecycle authority skips the tenant
             // publication guard: the journal commit below takes none, and the
             // lane locks root, head, publication row, as collection does. A
             // lifecycle-authority commit (which takes the guard in
-            // checkLifecycleWriter) keeps it (design
+            // lockPublicationWriter and checkLifecycleWriter) keeps it (design
             // 2026-11-04-managed-publication-tenant-guards, C2).
             boolean guard = authority != null;
-            if (guard) {
-                lockTenant(key);
-            }
             sessions.lockPublicationWriter(text(key, "tenantId"), text(key, "workspaceId"),
                     text(key, "sessionId"), request.writerId(), request.writerGeneration(), writerToken, placement, guard);
             Map<String, Object> publication = jdbc.query("SELECT producer_phase, binding_json, binding_digest,"
@@ -220,7 +218,7 @@ public final class ToolPublicationAdmissionStore {
         byte[] records = Base64.getDecoder().decode(request.recordBytesBase64());
         // A cleanup commit takes placement in JournalCommit, after this lane's
         // Session root when the lane skips placement; a receipt never carries one.
-        require(!HostedCleanupReferences.containsCleanup(records), "Receipt cannot carry hosted cleanup");
+        require(!HostedCleanupReferences.containsCleanup(ManagedExtensionRecordStore.parseRecords(records)), "Receipt cannot carry hosted cleanup");
         JsonNode receiptEvent = null;
         for (String line : new String(records, StandardCharsets.UTF_8).split("\n")) {
             JsonNode record = ToolPublicationContract.readJson(line.getBytes(StandardCharsets.UTF_8));
@@ -331,13 +329,6 @@ public final class ToolPublicationAdmissionStore {
         response.set("toolOutcomeRef", outcomeRef);
         response.set("manifestRef", outcome.path("manifestRef"));
         return response;
-    }
-
-    private void lockTenant(JsonNode key) {
-        // This lane's publication-guard acquisition, bounded with the shared
-        // named-failure mapping (#13800).
-        JdbcManagedSessionStore.lockBounded(() -> ToolPublicationRetentionStore.lockTenant(jdbc,
-                text(key, "tenantId"), JdbcManagedSessionStore.GUARD_ACQUIRE_TIMEOUT_SECONDS));
     }
 
     private static String scope(JsonNode key) {

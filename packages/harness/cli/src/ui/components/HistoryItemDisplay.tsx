@@ -52,7 +52,6 @@ import { MessageSlot } from './messages/MessageSlot.js';
 import { INDENT, type SpacingCategory } from '../constants/messageLayout.js';
 import { theme as semanticTheme } from '../semantic-colors.js';
 import { OffscreenFreeze } from './OffscreenFreeze.js';
-import { REFUSED_MODEL_TEXT_EXCLUDED_NOTICE } from '../constants/contextExclusion.js';
 
 /**
  * Error boundary that catches render failures in individual history items
@@ -329,7 +328,7 @@ export const HistoryItemDisplay: React.FC<HistoryItemDisplayProps> = ({
           paddingLeft={INDENT.FEED_LEFT_OFFSET + INDENT.PREFIX_WIDTH_STANDARD}
         >
           <Text wrap="wrap" color={semanticTheme.text.secondary}>
-            {REFUSED_MODEL_TEXT_EXCLUDED_NOTICE}
+            {"The refused model text won't be included in future context."}
           </Text>
         </Box>
       )}

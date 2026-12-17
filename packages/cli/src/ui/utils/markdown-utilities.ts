@@ -186,9 +186,12 @@ export const findLastSafeSplitPoint = (
   });
   if (enclosingFence) {
     // The end of the content is contained in a code block. Split right before.
-    return hasLengthCap && enclosingFence.startIndex === 0
-      ? searchEnd
-      : enclosingFence.startIndex;
+    // A block that already starts at 0 has no earlier boundary: with a cap the
+    // cap is still progress, and without one the whole content must be kept.
+    if (enclosingFence.startIndex === 0) {
+      return hasLengthCap ? searchEnd : content.length;
+    }
+    return enclosingFence.startIndex;
   }
 
   // Candidates move backwards, so each closed block is visited at most once

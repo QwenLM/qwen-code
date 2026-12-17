@@ -43,7 +43,7 @@ const writeStderrLine = vi.fn();
 const initializeI18n = vi.fn();
 const resolveLanguageSetting = vi.fn((language?: string) => language || 'auto');
 
-vi.mock('../config/settings.js', () => ({ loadSettings }));
+vi.mock('@qwen-code/settings/config/settings.js', () => ({ loadSettings }));
 vi.mock('../ui/utils/updateCheck.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../ui/utils/updateCheck.js')>()),
   checkForUpdatesDetailed,
@@ -58,11 +58,16 @@ vi.mock('../ui/standalone-update.js', async (importOriginal) => ({
   performStandaloneUpdate,
 }));
 vi.mock('../utils/package.js', () => ({ getPackageJson }));
-vi.mock('../utils/stdioHelpers.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../utils/stdioHelpers.js')>()),
-  writeStdoutLine,
-  writeStderrLine,
-}));
+vi.mock(
+  '@qwen-code/serve/support/utils/stdioHelpers.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/utils/stdioHelpers.js')
+    >()),
+    writeStdoutLine,
+    writeStderrLine,
+  }),
+);
 vi.mock('../i18n/index.js', () => ({
   initializeI18n,
   resolveLanguageSetting,

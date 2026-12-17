@@ -161,7 +161,7 @@ export interface ChatCompressionInfo {
   providerStatus?: number;
   providerCode?: string;
   providerSource?: string;
-  /** Raw provider code, normalized ResultCode, or transport code. */
+  /** Raw provider code, normalized ResultCode, or transport code for telemetry. */
   errorCode?: string;
   /** Dynamic error-code key used by the shared user-facing formatter. */
   displayErrorCode?: string | number;

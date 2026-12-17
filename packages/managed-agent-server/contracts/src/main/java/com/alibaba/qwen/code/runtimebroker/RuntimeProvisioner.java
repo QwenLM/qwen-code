@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.runtimebroker;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
+
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
@@ -41,6 +43,11 @@ public interface RuntimeProvisioner extends AutoCloseable {
 
     /** Short, bounded pre-create admission only; never creates a resource or calls a worker. */
     public default void reserveResource(RuntimeBindingRecord binding) {
+    }
+
+    /** Returns the startup provider for replay of the saved seed under the Broker's drain fence and claim. */
+    default RuntimeProvisioner drainProvisioner(RuntimeBindingRecord binding) {
+        return null;
     }
 
     /**
@@ -156,11 +163,25 @@ public interface RuntimeProvisioner extends AutoCloseable {
     }
 
     /**
+     * Releases process-local placement state for a durably terminal binding;
+     * never stops a worker or modifies durable state.
+     */
+    public default void forgetPlacement(RuntimeBindingRecord binding) {
+    }
+
+    /**
      * Cheap local check whether the resource behind a lease is still
      * usable. The default has no resource that can die.
      */
     public default boolean isUsable(RuntimeLease lease) {
         return true;
+    }
+
+    /**
+     * Configures tracing on provisioner-owned transports and background executors.
+     * Implementations with no outbound worker transport or executor ignore it.
+     */
+    default void configureTracer(ManagedTracer tracer) {
     }
 
     @Override

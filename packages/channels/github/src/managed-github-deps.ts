@@ -25,12 +25,14 @@ import type {
 // network) is `unknown` for the lease reconciler to settle.
 
 const SECONDARY_RATE_LIMIT_MESSAGE = /secondary rate limit|abuse detection/i;
-// The daemon's CI definition (core aggregateChecks' FAILING_CHECK_RUN_CONCLUSIONS,
-// lowercased for the REST API): a cancelled, timed-out, action-required,
-// startup-failed or stale run counts as failing, not pending — each leaves the
-// head without a passing result. Deliberately NOT the retired channel watch's
-// aggregate, which excluded cancelled/stale; the bound-session design reuses
-// the daemon's semantics so a PR watched by either world sees one CI verdict.
+// Conservative REST check-run failure predicate: a cancelled, timed-out,
+// action-required, startup-failed or stale run counts as failing with no
+// per-check deduplication, both short-circuiting pagination on the first
+// failing page (skipping the combined-status call) and directly determining the
+// emitted verdict (`sawFailure` → `ci_failure`). Core's `aggregateChecks` was
+// updated on 2026-12-08 to exclude cancelled/stale and collapse per-check
+// reruns, so this adapter's verdict deliberately diverges from core on
+// cancelled-only or rerun-recovered heads (`ci_failure` vs `none`/`passing`).
 const FAILING_CHECK_RUN_CONCLUSIONS = new Set([
   'failure',
   'cancelled',
@@ -336,7 +338,7 @@ async function createClient(
               }
             } else if (run.conclusion) {
               // Any other concluded run (success, neutral, skipped) counts as
-              // passing, one definition with core's aggregateChecks.
+              // passing.
               sawSuccess = true;
             } else {
               sawPending = true;

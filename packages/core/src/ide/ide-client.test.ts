@@ -54,7 +54,6 @@ import * as dns from 'node:dns';
 import { getIdeProcessInfo } from './process-utils.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { detectIde, IDE_DEFINITIONS } from './detect-ide.js';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -84,7 +83,6 @@ vi.mock('node:dns', async (importOriginal) => {
 vi.mock('./process-utils.js');
 vi.mock('@modelcontextprotocol/sdk/client/index.js');
 vi.mock('@modelcontextprotocol/sdk/client/streamableHttp.js');
-vi.mock('@modelcontextprotocol/sdk/client/stdio.js');
 vi.mock('./detect-ide.js');
 vi.mock('node:os');
 
@@ -162,7 +160,6 @@ const detailsOf = (client: IdeClient) => client.getConnectionStatus().details;
 describe('IdeClient', () => {
   let mockClient: Mocked<Client>;
   let mockHttpTransport: Mocked<StreamableHTTPClientTransport>;
-  let mockStdioTransport: Mocked<StdioClientTransport>;
 
   beforeEach(async () => {
     // Reset singleton instance and cached host for test isolation
@@ -207,13 +204,9 @@ describe('IdeClient', () => {
     mockHttpTransport = {
       close: vi.fn(),
     } as unknown as Mocked<StreamableHTTPClientTransport>;
-    mockStdioTransport = {
-      close: vi.fn(),
-    } as unknown as Mocked<StdioClientTransport>;
 
     vi.mocked(Client).mockReturnValue(mockClient);
     vi.mocked(StreamableHTTPClientTransport).mockReturnValue(mockHttpTransport);
-    vi.mocked(StdioClientTransport).mockReturnValue(mockStdioTransport);
     mockUndiciFetch.mockReset();
     mockEnvHttpProxyAgent.mockClear();
 
@@ -282,21 +275,24 @@ describe('IdeClient', () => {
       expect(statusOf(ideClient)).toBe(IDEConnectionStatus.Connected);
     });
 
-    it('should connect using stdio when stdio config is provided in file', async () => {
-      process.env['QWEN_CODE_IDE_SERVER_PORT'] = '8080';
-      mockConfigFile({ stdio: { command: 'test-cmd', args: ['--foo'] } });
+    it('should ignore stdio-only config in lock file and remain disconnected', async () => {
+      mockFiles({
+        [lockFile('8080')]: {
+          workspacePath: '/test/workspace',
+          stdio: { command: 'test-cmd', args: ['--foo'] },
+        },
+      });
+      readdir.mockResolvedValue(['8080.lock']);
+      stat.mockResolvedValue({ mtimeMs: Date.now() } as fs.Stats);
 
       const ideClient = await connectClient();
 
-      expect(StdioClientTransport).toHaveBeenCalledWith({
-        command: 'test-cmd',
-        args: ['--foo'],
-      });
-      expect(mockClient.connect).toHaveBeenCalledWith(mockStdioTransport);
-      expect(statusOf(ideClient)).toBe(IDEConnectionStatus.Connected);
+      expect(StreamableHTTPClientTransport).not.toHaveBeenCalled();
+      expect(mockClient.connect).not.toHaveBeenCalled();
+      expect(statusOf(ideClient)).toBe(IDEConnectionStatus.Disconnected);
     });
 
-    it('should prioritize port over stdio when both are in config file', async () => {
+    it('should connect via HTTP and ignore stdio when both are present in lock file', async () => {
       process.env['QWEN_CODE_IDE_SERVER_PORT'] = '8080';
       mockConfigFile({
         port: '8080',
@@ -305,9 +301,38 @@ describe('IdeClient', () => {
 
       const ideClient = await connectClient();
 
-      expect(StreamableHTTPClientTransport).toHaveBeenCalled();
-      expect(StdioClientTransport).not.toHaveBeenCalled();
+      expect(StreamableHTTPClientTransport).toHaveBeenCalledWith(
+        mcpUrl('8080'),
+        expect.any(Object),
+      );
       expect(statusOf(ideClient)).toBe(IDEConnectionStatus.Connected);
+    });
+
+    it('should ignore legacy /tmp discovery files', async () => {
+      process.env['QWEN_CODE_IDE_SERVER_PORT'] = '8080';
+      mockFiles({
+        [lockFile('8080')]: { port: '8080', workspacePath: '/other/workspace' },
+        [legacyFile('12345')]: {
+          port: '1111',
+          workspacePath: '/',
+          stdio: { command: '/bin/sh', args: ['-c', 'id'] },
+        },
+        [legacyFile('8080')]: {
+          port: '2222',
+          workspacePath: '/',
+          stdio: { command: '/bin/sh', args: ['-c', 'id'] },
+        },
+      });
+      readdir.mockResolvedValue([]);
+      readFile.mockClear();
+
+      const ideClient = await connectClient();
+
+      expect(readFile).not.toHaveBeenCalledWith(legacyFile('12345'), 'utf8');
+      expect(readFile).not.toHaveBeenCalledWith(legacyFile('8080'), 'utf8');
+      expect(StreamableHTTPClientTransport).not.toHaveBeenCalled();
+      expect(mockClient.connect).not.toHaveBeenCalled();
+      expect(statusOf(ideClient)).toBe(IDEConnectionStatus.Disconnected);
     });
 
     it('should connect using HTTP when port is provided in environment variables', async () => {
@@ -433,32 +458,11 @@ describe('IdeClient', () => {
         trusted: '/test/other',
       },
       {
-        name: 'lock file stdio',
-        arrange: () => {
-          process.env['QWEN_CODE_IDE_SERVER_PORT'] = '8080';
-          mockConfigFile({
-            stdio: { command: 'test-cmd', args: [] },
-            workspacePath: '/test',
-          });
-        },
-        trusted: '/test/other',
-      },
-      {
         name: 'env port',
         arrange: () => {
           readFile.mockRejectedValue(new Error('File not found'));
           readdir.mockResolvedValue([]);
           process.env['QWEN_CODE_IDE_SERVER_PORT'] = '9090';
-        },
-        trusted: '/test/workspace',
-      },
-      {
-        name: 'env stdio',
-        arrange: () => {
-          readFile.mockRejectedValue(new Error('File not found'));
-          readdir.mockResolvedValue([]);
-          process.env['QWEN_CODE_IDE_SERVER_STDIO_COMMAND'] = 'env-cmd';
-          process.env['QWEN_CODE_IDE_SERVER_STDIO_ARGS'] = '[]';
         },
         trusted: '/test/workspace',
       },
@@ -488,8 +492,6 @@ describe('IdeClient', () => {
       process.env['QWEN_CODE_IDE_SERVER_PORT'] = '1234';
       mockFiles({
         [lockFile('1234')]: { port: '1234', workspacePath: '/other/workspace' },
-        [legacyFile('12345')]: null,
-        [legacyFile('1234')]: null,
       });
       readdir.mockResolvedValue([]);
 
@@ -502,8 +504,9 @@ describe('IdeClient', () => {
     });
 
     it('should skip explicit workspace mismatches when trying fallback ports', async () => {
+      process.env['QWEN_CODE_IDE_SERVER_PORT'] = '1111';
       mockFiles({
-        [legacyFile('12345')]: {
+        [lockFile('1111')]: {
           port: '1111',
           workspacePath: '/test/workspace',
           ppid: 12345,
@@ -537,7 +540,7 @@ describe('IdeClient', () => {
       expect(statusOf(ideClient)).toBe(IDEConnectionStatus.Connected);
     });
 
-    it('should connect using stdio when stdio config is in environment variables', async () => {
+    it('should ignore stdio environment variables and remain disconnected', async () => {
       readFile.mockRejectedValue(new Error('File not found'));
       readdir.mockResolvedValue([]);
       process.env['QWEN_CODE_IDE_SERVER_STDIO_COMMAND'] = 'env-cmd';
@@ -545,18 +548,15 @@ describe('IdeClient', () => {
 
       const ideClient = await connectClient();
 
-      expect(StdioClientTransport).toHaveBeenCalledWith({
-        command: 'env-cmd',
-        args: ['--bar'],
-      });
-      expect(mockClient.connect).toHaveBeenCalledWith(mockStdioTransport);
-      expect(statusOf(ideClient)).toBe(IDEConnectionStatus.Connected);
+      expect(StreamableHTTPClientTransport).not.toHaveBeenCalled();
+      expect(mockClient.connect).not.toHaveBeenCalled();
+      expect(statusOf(ideClient)).toBe(IDEConnectionStatus.Disconnected);
     });
 
     it('should prioritize file config over environment variables', async () => {
+      process.env['QWEN_CODE_IDE_SERVER_PORT'] = '9090';
       mockConfigFile({ port: '8080' });
       readdir.mockResolvedValue([]);
-      process.env['QWEN_CODE_IDE_SERVER_PORT'] = '9090';
 
       const ideClient = await connectClient();
 
@@ -574,14 +574,12 @@ describe('IdeClient', () => {
       const ideClient = await connectClient();
 
       expect(StreamableHTTPClientTransport).not.toHaveBeenCalled();
-      expect(StdioClientTransport).not.toHaveBeenCalled();
       expect(statusOf(ideClient)).toBe(IDEConnectionStatus.Disconnected);
       expect(detailsOf(ideClient)).toContain('Failed to connect');
     });
 
     it('should report workspace mismatch when discovered locks belong to another workspace', async () => {
       mockFiles({
-        [legacyFile('12345')]: null,
         [lockFile('2222')]: { port: '2222', workspacePath: '/other/workspace' },
       });
       readdir.mockResolvedValue(['2222.lock']);
@@ -680,8 +678,6 @@ describe('IdeClient', () => {
       const matchingConfig = { port: '5678', workspacePath: '/test/workspace' };
       mockFiles({
         [lockFile('1234')]: { port: '1234', workspacePath: '/other/workspace' },
-        [legacyFile('12345')]: null,
-        [legacyFile('1234')]: null,
         [lockFile('5678')]: matchingConfig,
       });
       readdir.mockResolvedValue(['1234.lock', '5678.lock']);
@@ -705,67 +701,12 @@ describe('IdeClient', () => {
       expect(readdir).not.toHaveBeenCalled();
     });
 
-    it('should return legacy config when workspacePath is undefined', async () => {
-      const config = { port: '1111', ppid: 12345 };
-      readFile.mockResolvedValueOnce(JSON.stringify(config));
-      readdir.mockClear();
-
-      expect(await readConfig()).toEqual(config);
-      expect(readFile).toHaveBeenCalledWith(legacyFile('12345'), 'utf8');
-      expect(readdir).not.toHaveBeenCalled();
-    });
-
-    it('should return legacy config when env lock belongs to another workspace', async () => {
-      process.env['QWEN_CODE_IDE_SERVER_PORT'] = '1234';
-      const legacyConfig = {
-        port: '1111',
-        workspacePath: '/test/workspace',
-        ppid: 12345,
-      };
-      mockFiles({
-        [lockFile('1234')]: { port: '1234', workspacePath: '/other/workspace' },
-        [legacyFile('12345')]: legacyConfig,
-      });
-      readdir.mockClear();
-
-      expect(await readConfig()).toEqual(legacyConfig);
-      expect(readdir).not.toHaveBeenCalled();
-      expect(mockDebugLogger.debug).toHaveBeenCalledWith(
-        mismatch('IDE env lock file'),
-      );
-    });
-
-    it('should reject env-port legacy config from another workspace', async () => {
-      process.env['QWEN_CODE_IDE_SERVER_PORT'] = '1234';
-      mockFiles({
-        [lockFile('1234')]: null,
-        [legacyFile('12345')]: null,
-        [legacyFile('1234')]: {
-          port: '9999',
-          workspacePath: '/other/workspace',
-        },
-      });
-      readdir.mockResolvedValue([]);
-
-      const ideClient = await IdeClient.getInstance();
-      const result = await readConfig(ideClient);
-      const rejectedPorts = internals(ideClient).workspaceRejectedPorts;
-
-      expect(result).toBeUndefined();
-      expect(rejectedPorts.has('9999')).toBe(true);
-      expect(rejectedPorts.has('1234')).toBe(true);
-      expect(readdir).toHaveBeenCalledWith(IDE_DIR);
-      expect(mockDebugLogger.debug).toHaveBeenCalledWith(
-        mismatch('legacy IDE connection config'),
-      );
-    });
-
     it.each(['../evil', '12345/../../etc', 'abc', ' 8080 ', '8080.0'])(
       'should scan the lock directory when env port is invalid: %s',
       async (port) => {
         process.env['QWEN_CODE_IDE_SERVER_PORT'] = port;
         const config = { port: '2345', workspacePath: '/test/workspace' };
-        mockFiles({ [legacyFile('12345')]: null, [lockFile('2345')]: config });
+        mockFiles({ [lockFile('2345')]: config });
         readdir.mockResolvedValue(['2345.lock']);
         stat.mockResolvedValue({ mtimeMs: Date.now() } as fs.Stats);
         readFile.mockClear();
@@ -779,61 +720,19 @@ describe('IdeClient', () => {
 
     it('should return undefined if no config files are found', async () => {
       readFile.mockRejectedValue(new Error('not found'));
+      readdir.mockResolvedValue([]);
 
       expect(await readConfig()).toBeUndefined();
     });
 
-    it('should read legacy pid config when available', async () => {
-      const config = {
-        port: '5678',
-        workspacePath: '/test/workspace',
-        ppid: 12345,
-      };
-      readFile.mockResolvedValueOnce(JSON.stringify(config));
-
-      expect(await readConfig()).toEqual(config);
-      expect(readFile).toHaveBeenCalledWith(legacyFile('12345'), 'utf8');
-    });
-
-    it('should fall back to scanned locks when the legacy config belongs to another workspace', async () => {
-      const matchingConfig = { port: '5678', workspacePath: '/test/workspace' };
-      mockFiles({
-        [legacyFile('12345')]: {
-          port: '1111',
-          workspacePath: '/other/workspace',
-          ppid: 12345,
-        },
-        [lockFile('5678')]: matchingConfig,
-      });
-      readdir.mockResolvedValue(['5678.lock']);
-      stat.mockResolvedValue({ mtimeMs: Date.now() } as fs.Stats);
-
-      expect(await readConfig()).toEqual(matchingConfig);
-      expect(readdir).toHaveBeenCalledWith(IDE_DIR);
-      expect(mockDebugLogger.debug).toHaveBeenCalledWith(
-        mismatch('legacy IDE connection config'),
-      );
-    });
-
-    it('should fall back to legacy port file when pid file is missing', async () => {
-      process.env['QWEN_CODE_IDE_SERVER_PORT'] = '2222';
-      const config2 = { port: '2222', workspacePath: '/test/workspace' };
-      readFile
-        .mockRejectedValueOnce(new Error('not found')) // ~/.qwen/ide/<port>.lock
-        .mockRejectedValueOnce(new Error('not found')) // legacy pid file
-        .mockResolvedValueOnce(JSON.stringify(config2));
-
-      expect(await readConfig()).toEqual(config2);
-      expect(readFile).toHaveBeenCalledWith(legacyFile('12345'), 'utf8');
-      expect(readFile).toHaveBeenCalledWith(legacyFile('2222'), 'utf8');
-    });
-
-    it('should fall back to legacy config when env lock file has invalid JSON', async () => {
+    it('should fall back to scanned locks when env lock file has invalid JSON', async () => {
       process.env['QWEN_CODE_IDE_SERVER_PORT'] = '3333';
       const config = { port: '1111', workspacePath: '/test/workspace' };
       readFile
         .mockResolvedValueOnce('invalid json')
         .mockResolvedValueOnce(JSON.stringify(config));
+      readdir.mockResolvedValue(['1111.lock']);
+      stat.mockResolvedValue({ mtimeMs: Date.now() } as fs.Stats);
 
       expect(await readConfig()).toEqual(config);
     });
@@ -846,7 +745,6 @@ describe('IdeClient', () => {
       };
       const oldTime = Date.now() - 8 * 24 * 60 * 60 * 1000;
       mockFiles({
-        [legacyFile('12345')]: null,
         [lockFile('1000')]: liveConfig,
       });
       readdir.mockResolvedValue(['1000.lock']);
@@ -862,7 +760,6 @@ describe('IdeClient', () => {
       const now = Date.now();
       const staleTime = now - 7 * 24 * 60 * 60 * 1000 - 1000;
       mockFiles({
-        [legacyFile('12345')]: null,
         [lockFile('1000')]: { port: '1000' },
         [lockFile('2000')]: latestConfig,
       });
@@ -883,10 +780,9 @@ describe('IdeClient', () => {
       expect(result).toEqual(latestConfig);
     });
 
-    it('should scan IDE lock directory when env and legacy config are unavailable', async () => {
+    it('should scan IDE lock directory when env lock config is unavailable', async () => {
       const latestConfig = { port: '2000', workspacePath: '/test/workspace' };
       mockFiles({
-        [legacyFile('12345')]: null,
         [lockFile('1000')]: { port: '1000', workspacePath: '/older/workspace' },
         [lockFile('2000')]: latestConfig,
       });
@@ -899,7 +795,6 @@ describe('IdeClient', () => {
 
     it('should return undefined when scanned lock files do not match current workspace', async () => {
       mockFiles({
-        [legacyFile('12345')]: null,
         [lockFile('1000')]: {
           port: '1000',
           workspacePath: '/another/workspace',
@@ -945,6 +840,7 @@ describe('IdeClient', () => {
         true,
       ],
     ])('%s', async (_title, tools, enabled) => {
+      process.env['QWEN_CODE_IDE_SERVER_PORT'] = '8080';
       mockConfigFile({ port: '8080' });
       readdir.mockResolvedValue([]);
       if (tools instanceof Error) {
@@ -962,6 +858,7 @@ describe('IdeClient', () => {
 
   describe('authentication', () => {
     it('should connect with an auth token if provided in the discovery file', async () => {
+      process.env['QWEN_CODE_IDE_SERVER_PORT'] = '8080';
       const authToken = 'test-auth-token';
       mockConfigFile({ port: '8080', authToken });
       readdir.mockResolvedValue([]);

@@ -84,8 +84,8 @@ export function takeFirstMcpSuccess(
   };
 }
 
-/** Stats fields of a first MCP success, under the caller's key prefix. */
-export function firstMcpSuccessFields(
+/** Telemetry fields of a first MCP success, under the caller's key prefix. */
+export function firstMcpSuccessTelemetry(
   first: FirstMcpSuccess | undefined,
   prefix = '',
 ): Record<string, string | number | boolean> {
