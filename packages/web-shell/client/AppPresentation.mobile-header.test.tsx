@@ -317,6 +317,8 @@ describe('App mobile new-session header', () => {
     expect(testState.latestChatEditorProps?.gitModeDraft).toEqual({
       selectedMode: 'branch',
       branchName: 'feat/rotated-draft',
+      worktreeBaseRef: '',
+      worktreeBranch: '',
     });
   });
 
