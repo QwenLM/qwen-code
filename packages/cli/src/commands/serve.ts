@@ -951,9 +951,12 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
               'deployment.',
           );
         }
-        const { runManagedLocalServe } = await import(
-          '../serve/managed-local-serve.js'
-        );
+        const [{ installCliServeHost }, { runManagedLocalServe }] =
+          await Promise.all([
+            import('../serve-host.js'),
+            import('../serve/managed-local-serve.js'),
+          ]);
+        installCliServeHost();
         const handle = await runManagedLocalServe(managedOptions);
         await maybeOpenWebShellBrowser(
           handle,
@@ -1161,7 +1164,11 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
 
     // Lazy-load the slim serve runner so the yargs fallback path does not pull
     // the public serve barrel, which also exports REST/ACP runtime modules.
-    const { runQwenServe } = await import('../serve/run-qwen-serve.js');
+    const [{ installCliServeHost }, { runQwenServe }] = await Promise.all([
+      import('../serve-host.js'),
+      import('../serve/run-qwen-serve.js'),
+    ]);
+    installCliServeHost();
     try {
       const serveOptions = {
         port: argv.port,

@@ -1258,8 +1258,9 @@ test('streaming status and background shell chips share a single row on wide vie
 
   const armer = createStreamingArmer(page, daemon, scenario.sessionId, 4);
 
-  // Streaming status and the shell chip share a single row, and the chip stays
-  // anchored horizontally when the status line mounts beside it.
+  // Streaming status and the shell chip share a single row, and the chip's
+  // inline-end stays anchored when the status line mounts beside it. Its left
+  // edge may shift as the live elapsed label widens across digit boundaries.
   const wide = await armer.armAndSnapshot(
     'Streaming while a background shell runs...',
   );
@@ -1274,8 +1275,9 @@ test('streaming status and background shell chips share a single row on wide vie
   expectWithinComposer(wide.childOverhang);
   expectWithinComposer(wide.controlOverhang);
   expectChipsAnchoredInlineEnd(wide);
+  const inlineEnd = (box: { x: number; width: number }) => box.x + box.width;
   expect(
-    Math.abs(wide.chips!.x - idleBeforeStream.chips!.x),
+    Math.abs(inlineEnd(wide.chips!) - inlineEnd(idleBeforeStream.chips!)),
   ).toBeLessThanOrEqual(2);
 
   // On narrow viewports where both cannot fit on one line, chips wrap onto a
@@ -1331,6 +1333,71 @@ test('streaming status and background shell chips share a single row on wide vie
   expect(Math.abs(idleAfter.chips!.x - restored.chips!.x)).toBeLessThanOrEqual(
     2,
   );
+});
+
+test('a single shell chip with a long name stays inside the composer and keeps elapsed time at narrow widths @smoke', async ({
+  page,
+}, testInfo) => {
+  const longName =
+    'Run every workspace package build and verify the release output before publishing '
+      .repeat(2)
+      .slice(0, 120);
+  const shell = shellTask({
+    id: 'shell-narrow-long',
+    label: longName,
+    description: longName,
+    command: 'pnpm -r --filter @qwen-code/web-shell build',
+    startTime: Date.now() - 12_000,
+    runtimeMs: 12_000,
+  });
+  const events: DaemonEvent[] = [
+    userTextEvent('Build in background.', { id: 1 }),
+    toolCallEvent(
+      'shell-narrow-long-call',
+      'run_shell_command',
+      { command: 'pnpm -r build', is_background: true },
+      { id: 2 },
+    ),
+    turnCompleteEvent('shell-narrow-setup', { id: 3 }),
+  ];
+  await openSession(page, testInfo, [shell], events);
+  const chips = page.getByTestId('composer-task-chips');
+  const chip = chips.getByRole('button', { name: /1 shell:/ });
+  await expect(chip).toBeVisible();
+  const elapsed = chip.locator('bdi').last();
+  await expect(elapsed).toBeVisible();
+  await expect(elapsed).toContainText(/\d+s/);
+
+  for (const size of [
+    { width: 390, height: 844 },
+    { width: 220, height: 800 },
+  ]) {
+    const geometry = await resizeAndSettle(page, size);
+    expect(geometry.composer).not.toBeNull();
+    expect(geometry.chips).not.toBeNull();
+    expectWithinComposer(geometry.childOverhang);
+    expectWithinComposer(geometry.controlOverhang);
+
+    const chipBox = await chip.boundingBox();
+    expect(chipBox).not.toBeNull();
+    expect(chipBox!.x).toBeGreaterThanOrEqual(geometry.composer!.x - 0.5);
+    expect(chipBox!.x + chipBox!.width).toBeLessThanOrEqual(
+      geometry.composer!.x + geometry.composer!.width + 0.5,
+    );
+    const elapsedBox = await elapsed.boundingBox();
+    expect(elapsedBox).not.toBeNull();
+    expect(elapsedBox!.width).toBeGreaterThan(0);
+    expect(elapsedBox!.x).toBeGreaterThanOrEqual(chipBox!.x - 0.5);
+    expect(elapsedBox!.x + elapsedBox!.width).toBeLessThanOrEqual(
+      chipBox!.x + chipBox!.width + 0.5,
+    );
+
+    if (size.width === 390) {
+      // The 22ch label cap keeps a long single-shell chip well short of the
+      // status row width; without it the chip stretches to ~composer width-28.
+      expect(chipBox!.width).toBeLessThan(geometry.composer!.width - 40);
+    }
+  }
 });
 
 test('expanding a multi-task shell list spans full width above the shared row and clamps list descendants @smoke', async ({

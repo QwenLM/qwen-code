@@ -152,7 +152,6 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'timeline.noActivity': 'لا يوجد نشاط',
   'timeline.sessionTimeline': 'الخط الزمني للجلسة',
   'timeline.outline': 'فهرس المحادثة',
-  'turn.failedCalls': (v) => `استدعاءات فاشلة: ${v?.count ?? 0}`,
   'timeline.turnPrefix': (v) => `الجولة ${v?.index ?? 0}`,
   'timeline.chapter': 'فصل من المحادثة',
   'timeline.chapterTurns': (v) => `الجولات (${v?.count ?? 0})`,
