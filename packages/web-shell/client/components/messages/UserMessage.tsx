@@ -444,31 +444,19 @@ export const UserMessage = memo(function UserMessage({
       hasDetails: !isDetailFreeAutomaticEcho(content),
     };
   }, [automaticTriggerSource, content]);
-  const autofixPrCommand = useMemo(() => {
-    if (
-      scheduledTaskRun ||
-      isAutomaticTriggerSource(source) ||
-      renderUserMessageContent ||
-      parseUserMessageContent ||
-      renderComposerTag ||
-      renderComposerTagTooltip ||
-      author ||
-      inputAnnotations?.length
-    ) {
-      return null;
-    }
-    return parseAutofixPrCommand(content);
-  }, [
-    scheduledTaskRun,
-    source,
-    renderUserMessageContent,
-    parseUserMessageContent,
-    renderComposerTag,
-    renderComposerTagTooltip,
-    author,
-    inputAnnotations,
-    content,
-  ]);
+  const autofixPrCommand =
+    import.meta.env.MODE === 'transcript' ||
+    scheduledTaskRun ||
+    isAutomaticTriggerSource(source) ||
+    renderUserMessageContent ||
+    parseUserMessageContent ||
+    renderComposerTag ||
+    renderComposerTagTooltip ||
+    author ||
+    inputAnnotations?.length ||
+    !content.trimStart().startsWith('/autofix-pr')
+      ? null
+      : parseAutofixPrCommand(content);
   const expansionGeneration = {
     // Replay aliases do not change the automatic variant or hide its details.
     automatic: automaticTriggerSource !== undefined,
@@ -607,14 +595,15 @@ export const UserMessage = memo(function UserMessage({
   const measureOverflow = useCallback(() => {
     const el = contentRef.current;
     if (!el) return;
-    setHeightOverflowing(!autofixPrCommand && el.scrollHeight > 400);
-  }, [autofixPrCommand]);
+    setHeightOverflowing(el.scrollHeight > 400);
+  }, []);
 
+  const summarizedCommand = autofixPrCommand !== null;
   // The generation above handles variant changes without resetting aliases.
   useLayoutEffect(() => {
     if (!automaticTriggerSource) {
       setExpanded(false);
-      measureOverflow();
+      if (!summarizedCommand) measureOverflow();
     }
     // `editing` is a dep so leaving the editor re-measures the re-shown
     // content: it is `hidden` while editing, which reads as zero height.
@@ -624,6 +613,7 @@ export const UserMessage = memo(function UserMessage({
     files?.length,
     editing,
     automaticTriggerSource,
+    summarizedCommand,
     measureOverflow,
   ]);
 

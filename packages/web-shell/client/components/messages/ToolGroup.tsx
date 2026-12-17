@@ -965,6 +965,11 @@ export function formatSingleToolSummary(
     .join(' ');
 }
 
+function autofixSummary(tool: ACPToolCall, language: WebShellLanguage) {
+  const view = getAutofixPrToolView(tool);
+  return view ? formatAutofixPrToolView(view, language) : undefined;
+}
+
 function getSingleToolSummaryInfo(
   tool: ACPToolCall,
   t: ReturnType<typeof useI18n>['t'],
@@ -972,10 +977,10 @@ function getSingleToolSummaryInfo(
   language: WebShellLanguage = 'en',
 ): ToolHeaderExtraRenderInfo & { hideDisplayName: boolean } {
   const displayName = localizeToolDisplayName(tool.toolName, t);
-  const autofixView = getAutofixPrToolView(tool);
-  const autofixText = autofixView
-    ? formatAutofixPrToolView(autofixView, language)
-    : undefined;
+  const autofixText =
+    import.meta.env.MODE === 'transcript'
+      ? undefined
+      : autofixSummary(tool, language);
   const description = truncateText(
     autofixText
       ? [
@@ -1780,10 +1785,10 @@ export const ToolLine = memo(function ToolLine({
   }
 
   const fullDescription = getToolDescription(tool, workspaceCwd);
-  const autofixView = getAutofixPrToolView(tool);
-  const autofixText = autofixView
-    ? formatAutofixPrToolView(autofixView, language)
-    : undefined;
+  const autofixText =
+    import.meta.env.MODE === 'transcript'
+      ? undefined
+      : autofixSummary(tool, language);
   // Document exports carry a bounded, safe text preview. Keep the full answer
   // in an expanded row instead of reducing it to the one-line header summary.
   const quotaDisplay =
