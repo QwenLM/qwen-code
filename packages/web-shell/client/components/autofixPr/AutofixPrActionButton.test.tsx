@@ -260,6 +260,7 @@ describe('AutofixPrActionButton', () => {
       prompt: '/autofix-pr resume 42',
       workspaceCwd: '/repo',
       sessionTitle: 'Watch PR #42',
+      surfaceFailure: true,
     });
   });
 
@@ -339,6 +340,7 @@ describe('AutofixPrActionButton', () => {
       prompt: '/autofix-pr resume 42',
       workspaceCwd: '/w/b',
       sessionTitle: 'Watch PR #42',
+      surfaceFailure: true,
     });
   });
 
@@ -488,6 +490,7 @@ describe('AutofixPrActionButton', () => {
         sessionId: 'sess-owner',
         workspaceCwd: '/repo',
         failureFallback: 'Could not resume the watch',
+        surfaceFailure: true,
       });
       expect(ctx.startInNewSession).not.toHaveBeenCalled();
 

@@ -371,6 +371,8 @@ export interface OpenPrFleetInput {
   sessionId?: string;
   workspaceId?: string;
   workspaceCwd?: string;
+  /** Workspace whose watch list supplied a watch-backed row. */
+  watchListCwd?: string;
   canStart?: boolean;
   headSha?: string;
   activity?: WatchFleetPrActivityInput;
@@ -391,6 +393,7 @@ export interface ClassifiedFleetPr {
   sessionId?: string;
   workspaceId?: string;
   workspaceCwd?: string;
+  watchListCwd?: string;
   canStart: boolean;
   headSha?: string;
   bucket: WatchFleetDecisionBucket;
@@ -487,7 +490,8 @@ export function classifyPrDecisionBucket(input: {
   } = input;
   const phase = watchEntry?.phase;
   const fleetState = fleetItem?.state;
-  const effectiveHeadSha = headSha ?? watchEntry?.watch.headSha;
+  const effectiveHeadSha =
+    headSha ?? activity?.headSha ?? watchEntry?.watch.headSha;
   const applicableAudit = getApplicableAuditEntry(auditEntry, effectiveHeadSha);
 
   const needsHumanCount = Math.max(
@@ -599,7 +603,10 @@ export function classifyOpenPrFleet(
       input.activity?.mergeable,
       input.activity?.mergeStateStatus,
     );
-    const effectiveHeadSha = input.headSha ?? input.watchEntry?.watch.headSha;
+    const effectiveHeadSha =
+      input.headSha ??
+      input.activity?.headSha ??
+      input.watchEntry?.watch.headSha;
     const bucket = classifyPrDecisionBucket({
       activity: input.activity,
       watchEntry: input.watchEntry,
@@ -635,6 +642,7 @@ export function classifyOpenPrFleet(
       ...(input.sessionId ? { sessionId: input.sessionId } : {}),
       ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
       ...(input.workspaceCwd ? { workspaceCwd: input.workspaceCwd } : {}),
+      ...(input.watchListCwd ? { watchListCwd: input.watchListCwd } : {}),
       canStart: input.canStart !== false,
       ...(effectiveHeadSha ? { headSha: effectiveHeadSha } : {}),
       bucket,

@@ -108,6 +108,7 @@ async function mount(
     onRunPrompt?: (prompt: string, sessionId: string) => Promise<void>;
     onOpenSession?: (sessionId: string) => void;
     onError?: (error: unknown, fallback: string) => void;
+    openFinished?: boolean;
     onStartWatch?: (request: {
       prompt: string;
       workspaceCwd?: string;
@@ -150,7 +151,7 @@ async function mount(
   });
   await flush();
   const finished = container.querySelector('details');
-  if (finished) {
+  if (finished && props.openFinished !== false) {
     expect(finished.open).toBe(false);
     await act(async () => {
       const toggled = new Promise((resolve) =>
@@ -847,7 +848,7 @@ describe('AutofixPrWatchesDialog', () => {
       resolveStart();
       await Promise.resolve();
     });
-    expect(restartBtn.disabled).toBe(false);
+    expect(button('Restart watch')).toBeUndefined();
     expect(resumeBtn.disabled).toBe(false);
   });
 
@@ -979,6 +980,7 @@ describe('AutofixPrWatchesDialog', () => {
     await mount({
       onRunPrompt,
       onStartWatch,
+      openFinished: false,
       defaultWorkspaceCwd: '/w/main',
       workspaces: [
         {
@@ -1001,7 +1003,7 @@ describe('AutofixPrWatchesDialog', () => {
       'o/r#21',
       'o/r#22',
     ]);
-    expect(cards[3]!.closest('details')?.open).toBe(true);
+    expect(cards[3]!.closest('details')?.open).toBe(false);
     cards.sort((a, b) =>
       a
         .querySelector('a')!

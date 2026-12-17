@@ -535,6 +535,13 @@ describe('AutofixPrWatchesDialog fleet UX integration', () => {
       card402?.querySelector('[data-testid="autofix-audit-phase-badge"]')
         ?.textContent,
     ).toBe('Audit Findings');
+    act(() => {
+      card402
+        ?.querySelector<HTMLButtonElement>(
+          '[data-testid="watch-compact-toggle"]',
+        )
+        ?.click();
+    });
     expect(
       card402?.querySelector('[data-fleet-badge="ready-to-merge"]'),
     ).toBeNull();

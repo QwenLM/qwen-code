@@ -199,11 +199,11 @@ describe('WatchCompactRow', () => {
     expect(toggle?.tagName).toBe('BUTTON');
     expect(toggle?.getAttribute('type')).toBe('button');
     expect(toggle?.getAttribute('aria-expanded')).toBe('false');
-    expect(toggle?.getAttribute('aria-label')).toBe('Expand');
+    expect(toggle?.getAttribute('aria-label')).toBe('Expand o/r#12');
 
     await click(toggle);
     expect(toggleButton()?.getAttribute('aria-expanded')).toBe('true');
-    expect(toggleButton()?.getAttribute('aria-label')).toBe('Collapse');
+    expect(toggleButton()?.getAttribute('aria-label')).toBe('Collapse o/r#12');
     expect(toggleButton()?.getAttribute('aria-controls')).toBe(details()?.id);
     expect(details()?.textContent).toContain('Autofix');
     expect(details()?.textContent).toContain('qwen-code');
@@ -403,8 +403,8 @@ describe('WatchCompactRow', () => {
       <WatchCompactRow kind="watch" row={makeWatchRow()} />,
       'zh-CN',
     );
-    expect(toggleButton()?.getAttribute('aria-label')).toBe('展开');
+    expect(toggleButton()?.getAttribute('aria-label')).toBe('展开 o/r#12');
     await click(toggleButton());
-    expect(toggleButton()?.getAttribute('aria-label')).toBe('收起');
+    expect(toggleButton()?.getAttribute('aria-label')).toBe('收起 o/r#12');
   });
 });

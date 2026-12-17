@@ -227,6 +227,14 @@
     height: 20px;
   }
 
+  .prLink {
+    position: relative;
+    z-index: 1;
+    align-items: center;
+    height: 44px;
+    margin-block: -13px;
+  }
+
   .toggle {
     width: 44px;
     height: 44px;

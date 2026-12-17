@@ -103,6 +103,12 @@ describe('watch-fleet i18n catalog parity & transcript stub', () => {
       }
       expect(t('watchFleet.selection.selectPr', { pr: 42 })).toContain('#42');
       expect(
+        t('watchFleet.selection.selectPr', {
+          pr: 42,
+          repo: 'github.com/acme/widgets',
+        }),
+      ).toContain('github.com/acme/widgets');
+      expect(
         t('watchFleet.selection.selectedCount', { selected: 2, total: 7 }),
       ).toContain('2/7');
       for (const key of ['selectAll', 'startSelected', 'retryFailed']) {

@@ -46,6 +46,7 @@ import { workspaceLabelForCwd } from '../../utils/workspace';
 import {
   isAutofixWatchStateReady,
   useAutofixPrOptional,
+  type AutofixPrBatchStartSummary,
   type AutofixPrDirectStartRequest,
   type AutofixPrStartSessionRequest,
 } from '../autofixPr/AutofixPrContext';
@@ -56,6 +57,7 @@ import {
   WatchFleetPrBadges,
 } from '../autofixPr/AutofixPrFleetBar';
 import { useAutofixPrFleet } from '../autofixPr/use-autofix-pr-fleet';
+import { useLocallyStartedPrs } from '../autofixPr/use-locally-started-prs';
 import {
   canonicalizeAuditPrKey,
   derivePrNumberFromAuditKey,
@@ -245,6 +247,11 @@ export function AutofixPrWatchesDialog({
     });
     return indexAutofixPrWatches(lists, cwdByKey);
   }, [lists, operable, sharedWatches, workspaceIds]);
+  const localStarts = useLocallyStartedPrs(watchIndex);
+  const locallyStartedPrKeys =
+    sharedWatches?.locallyStartedPrKeys ?? localStarts.locallyStartedPrKeys;
+  const markLocallyStarted =
+    sharedWatches?.markLocallyStarted ?? localStarts.markLocallyStarted;
 
   // The scheduled tasks of the same workspaces: a watch's task names the
   // session of this Web Shell that runs it.
@@ -525,12 +532,13 @@ export function AutofixPrWatchesDialog({
 
   const resumeOrRestart = useCallback(
     (row: Row, kind: 'resume' | 'restart') => {
-      const rowPrKey = normalizePrUrlKey(row.watch.url);
+      const rowPrKey = watchPrUrlKey(row.watch);
       if (
         rowPrKey &&
         (fleet.pendingPrKeys.has(rowPrKey) ||
           fleet.admittedPrKeys.has(rowPrKey) ||
-          fleet.queuedPrKeys.has(rowPrKey))
+          fleet.queuedPrKeys.has(rowPrKey) ||
+          locallyStartedPrKeys.has(canonicalKey(rowPrKey)))
       ) {
         return;
       }
@@ -543,29 +551,33 @@ export function AutofixPrWatchesDialog({
           ? t('autofixPrWatches.resumeFailed')
           : t('autofixPrWatches.startFailed');
       if (row.owner) {
-        void runRowAction(row.key, 'primary', fallbackError, () =>
-          onRunPrompt(
+        void runRowAction(row.key, 'primary', fallbackError, async () => {
+          await onRunPrompt(
             prompt,
             row.owner!,
             ...(row.ownerCwd !== undefined ? [row.ownerCwd] : []),
-          ),
-        );
+          );
+          if (rowPrKey) markLocallyStarted(rowPrKey);
+        });
       } else if (onStartWatch) {
-        void runRowAction(row.key, 'primary', fallbackError, () =>
-          onStartWatch({
+        void runRowAction(row.key, 'primary', fallbackError, async () => {
+          await onStartWatch({
             prompt,
             ...(row.listedWorkspaceCwd
               ? { workspaceCwd: row.listedWorkspaceCwd }
               : {}),
             sessionTitle: t('autofixPr.sessionTitle', { number: row.watch.pr }),
-          }),
-        );
+          });
+          if (rowPrKey) markLocallyStarted(rowPrKey);
+        });
       }
     },
     [
       fleet.admittedPrKeys,
       fleet.pendingPrKeys,
       fleet.queuedPrKeys,
+      locallyStartedPrKeys,
+      markLocallyStarted,
       onRunPrompt,
       onStartWatch,
       runRowAction,
@@ -601,9 +613,42 @@ export function AutofixPrWatchesDialog({
       if (sharedWatches) {
         return isAutofixWatchStateReady(sharedWatches, cwd);
       }
-      return localWatches.loaded && localWatches.error === null;
+      if (!localWatches.loaded) return false;
+      const index = operable.findIndex((entry) => entry.cwd === cwd);
+      if (index >= 0) {
+        const key = autofixPrWatchesKey(workspaceIds[index]);
+        return (
+          localWatches.lists.has(key) &&
+          !localWatches.failedWorkspaceKeys.has(key)
+        );
+      }
+      return localWatches.error === null;
     },
-    [localWatches.error, localWatches.loaded, sharedWatches],
+    [
+      localWatches.error,
+      localWatches.failedWorkspaceKeys,
+      localWatches.lists,
+      localWatches.loaded,
+      operable,
+      sharedWatches,
+      workspaceIds,
+    ],
+  );
+  const watchErrorFor = useCallback(
+    (cwd?: string) => {
+      if (sharedWatches) {
+        return sharedWatches.errorForWorkspace
+          ? sharedWatches.errorForWorkspace(cwd)
+          : sharedWatches.error;
+      }
+      const index = operable.findIndex((entry) => entry.cwd === cwd);
+      if (index >= 0) {
+        const key = autofixPrWatchesKey(workspaceIds[index]);
+        return localWatches.workspaceErrors.get(key) ?? null;
+      }
+      return null;
+    },
+    [localWatches.workspaceErrors, operable, sharedWatches, workspaceIds],
   );
 
   const { classifiedFleet, catalogStateByCanonicalKey } = useMemo(() => {
@@ -614,6 +659,7 @@ export function AutofixPrWatchesDialog({
       cwd: string;
     }> = [];
     const catalogStateByCanonicalKey = new Map<string, string>();
+    const catalogHeadByCanonicalKey = new Map<string, string>();
     const catalogCwds = new Set<string>();
     for (const ws of operable) {
       if (ws.cwd) catalogCwds.add(ws.cwd);
@@ -686,7 +732,10 @@ export function AutofixPrWatchesDialog({
 
       const activity = primaryRow?.activity ?? latestActivity(fleetLinks);
       const watchEntry = findPrKeyedEntry(watchIndex, prKey);
-      const headSha = primaryRow?.watch.headSha ?? watchEntry?.watch.headSha;
+      const headSha =
+        activity?.headSha ??
+        watchEntry?.watch.headSha ??
+        primaryRow?.watch.headSha;
       const auditEntry = findPrKeyedEntry(auditByKey, prKey);
       const collisionGroup = findPrKeyedEntry(collisionByKey, prKey);
 
@@ -698,6 +747,9 @@ export function AutofixPrWatchesDialog({
         ...(primaryRow?.title ? { title: primaryRow.title } : {}),
         ...(sessionId ? { sessionId } : {}),
         ...(workspaceCwd ? { workspaceCwd } : {}),
+        ...(primaryRow?.listedWorkspaceCwd
+          ? { watchListCwd: primaryRow.listedWorkspaceCwd }
+          : {}),
         canStart: canStartInCwd(workspaceCwd, sessionId !== undefined),
         ...(headSha ? { headSha } : {}),
         ...(activity ? { activity } : {}),
@@ -729,6 +781,9 @@ export function AutofixPrWatchesDialog({
           const prKey = normalizePrUrlKey(parsed.url);
           if (!prKey) continue;
           const canonicalPrKey = canonicalKey(prKey);
+          if (pr.activity?.headSha) {
+            catalogHeadByCanonicalKey.set(canonicalPrKey, pr.activity.headSha);
+          }
           if (seenCanonicalKeys.has(canonicalPrKey)) continue;
           seenCanonicalKeys.add(canonicalPrKey);
           const watchEntry = findPrKeyedEntry(watchIndex, prKey);
@@ -742,8 +797,10 @@ export function AutofixPrWatchesDialog({
             sessionId: session.sessionId,
             workspaceCwd: session.workspaceCwd ?? cwd,
             canStart: canStartInCwd(session.workspaceCwd ?? cwd, true),
-            ...(watchEntry?.watch.headSha
-              ? { headSha: watchEntry.watch.headSha }
+            ...(watchEntry?.watch.headSha || pr.activity?.headSha
+              ? {
+                  headSha: pr.activity?.headSha ?? watchEntry?.watch.headSha,
+                }
               : {}),
             ...(pr.activity ? { activity: pr.activity } : {}),
             ...(watchEntry ? { watchEntry } : {}),
@@ -810,6 +867,9 @@ export function AutofixPrWatchesDialog({
       }
       seenCanonicalKeys.add(entryCanonical);
       const collisionGroup = findPrKeyedEntry(collisionByKey, entry.prKey);
+      const entryHeadSha =
+        catalogHeadByCanonicalKey.get(entryCanonical) ??
+        watchEntry?.watch.headSha;
       inputs.push({
         prNumber:
           entry.prNumber ?? derivePrNumberFromAuditKey(entry.prKey) ?? 0,
@@ -818,9 +878,7 @@ export function AutofixPrWatchesDialog({
         sessionId: entry.sessionId,
         ...(workspaceCwd ? { workspaceCwd } : {}),
         canStart: canStartInCwd(workspaceCwd, true),
-        ...(watchEntry?.watch.headSha
-          ? { headSha: watchEntry.watch.headSha }
-          : {}),
+        ...(entryHeadSha ? { headSha: entryHeadSha } : {}),
         ...(watchEntry ? { watchEntry } : {}),
         auditEntry: entry,
         ...(collisionGroup ? { collisionGroup } : {}),
@@ -872,9 +930,16 @@ export function AutofixPrWatchesDialog({
     return counts;
   }, [prGroups]);
   const hasReadableWatchState = useCallback(
-    ({ workspaceCwd: cwd, prNumber }: ClassifiedFleetPr) => {
-      // A failed refresh can retain lists that still pass the per-workspace check.
-      if (error !== null || !watchStateReadyFor(cwd)) return false;
+    ({ workspaceCwd: cwd, watchListCwd, prNumber }: ClassifiedFleetPr) => {
+      const stateCwd = watchListCwd ?? cwd;
+      const stateCwds = new Set(
+        [watchListCwd, cwd].filter((value): value is string => Boolean(value)),
+      );
+      if (stateCwds.size === 0) {
+        if (!watchStateReadyFor(undefined)) return false;
+      } else if ([...stateCwds].some((value) => !watchStateReadyFor(value))) {
+        return false;
+      }
       // Older shared contexts only expose aggregate readiness.
       if (
         sharedWatches &&
@@ -882,17 +947,17 @@ export function AutofixPrWatchesDialog({
         !lists.size
       )
         return true;
-      const ws = operable.find((entry) => entry.cwd === cwd);
+      const ws = operable.find((entry) => entry.cwd === stateCwd);
       const list = sharedWatches?.getWatchListForWorkspace
-        ? sharedWatches.getWatchListForWorkspace(cwd)
-        : cwd && !ws && operable.length
+        ? sharedWatches.getWatchListForWorkspace(stateCwd)
+        : stateCwd && !ws && operable.length
           ? undefined
           : lists.get(autofixPrWatchesKey(ws?.primary ? undefined : ws?.id));
       return (
         list?.available && !list.unreadable?.some(({ pr }) => pr === prNumber)
       );
     },
-    [error, lists, operable, sharedWatches, watchStateReadyFor],
+    [lists, operable, sharedWatches, watchStateReadyFor],
   );
   const batchTargets = useMemo(
     () =>
@@ -900,9 +965,10 @@ export function AutofixPrWatchesDialog({
         // Rows are deduplicated by clone before filtering. The PR-wide watch
         // index and the visible row need not pick the same independent clone.
         if ((cloneCounts.get(canonicalKey(item.prKey)) ?? 0) > 1) return false;
+        if (locallyStartedPrKeys.has(canonicalKey(item.prKey))) return false;
         return hasReadableWatchState(item);
       }),
-    [classifiedFleet, cloneCounts, hasReadableWatchState],
+    [classifiedFleet, cloneCounts, hasReadableWatchState, locallyStartedPrKeys],
   );
 
   const startBatch = useCallback(
@@ -934,11 +1000,15 @@ export function AutofixPrWatchesDialog({
 
   const fleetBarVisible = classifiedFleet.length > 0 || fleet.fleetApiAvailable;
 
+  const hasReadyStartableWorkspace =
+    startableWorkspaces.length === 0
+      ? watchStateReadyFor(defaultWorkspaceCwd)
+      : startableWorkspaces.some((ws) => watchStateReadyFor(ws.cwd));
   const isEmpty =
     loaded &&
     !loading &&
     !partial &&
-    !error &&
+    (error === null || hasReadyStartableWorkspace) &&
     prGroups.length === 0 &&
     classifiedFleet.length === 0 &&
     unreadable.length === 0 &&
@@ -991,8 +1061,17 @@ export function AutofixPrWatchesDialog({
       knownWorkspaces.length === 0
         ? true
         : Boolean(matchedWorkspace && matchedWorkspace.trusted !== false);
+    const auditCwds = new Set(
+      [item.watchListCwd, workspaceCwd].filter((value): value is string =>
+        Boolean(value),
+      ),
+    );
+    const workspaceReady =
+      auditCwds.size === 0
+        ? watchStateReadyFor(defaultWorkspaceCwd)
+        : [...auditCwds].every((value) => watchStateReadyFor(value));
     const canReaudit = Boolean(
-      error === null &&
+      workspaceReady &&
         fleet.fleetApiAvailable &&
         fleetAuditReported &&
         fleet.auditMutationAvailable &&
@@ -1118,6 +1197,38 @@ export function AutofixPrWatchesDialog({
   }
   const targetEnded = endedCards.some((card) => card.key === targetKey);
   const [showEnded, setShowEnded] = useState(false);
+  const recordStarted = useCallback(
+    (
+      summary: AutofixPrBatchStartSummary | null,
+      targets: ReadonlyArray<{ prKey?: string; prUrl?: string }>,
+    ) => {
+      if (!summary) return;
+      if (summary.results && summary.results.length > 0) {
+        for (const result of summary.results) {
+          if (result.status === 'started') {
+            markLocallyStarted(result.prKey || result.prUrl);
+          }
+        }
+        return;
+      }
+      if (summary.total <= 0 || summary.total !== targets.length) return;
+      const keyFor = (value?: string) => {
+        if (!value) return null;
+        const normalized = normalizePrUrlKey(value);
+        return canonicalKey(normalized ?? value);
+      };
+      const failedKeys = new Set(
+        summary.failed
+          .map((failure) => keyFor(failure.prUrl))
+          .filter((key): key is string => key !== null),
+      );
+      for (const target of targets) {
+        const key = keyFor(target.prUrl ?? target.prKey);
+        if (key && !failedKeys.has(key)) markLocallyStarted(key);
+      }
+    },
+    [markLocallyStarted],
+  );
   const endedOpen = !!needle || effectiveFilter === 'ended' || targetEnded;
   useEffect(() => setShowEnded(endedOpen), [endedOpen, targetNonce]);
   // Independent clones keep their own controls, but batch actions and
@@ -1140,7 +1251,20 @@ export function AutofixPrWatchesDialog({
     batchTargets,
     startBatch,
   });
-  const startSelected = () => void selection.startSelected();
+  const startSelected = () => {
+    if (busyRow !== null) return;
+    const targets = selection.selectedTargets;
+    void selection
+      .startSelected()
+      .then((summary) => recordStarted(summary, targets));
+  };
+  const retryFailed = () => {
+    if (busyRow !== null) return;
+    const targets = selection.retryTargets;
+    void selection
+      .retryFailed()
+      .then((summary) => recordStarted(summary, targets));
+  };
   const renderCard = (card: VisibleCard) => {
     const { classified, key } = card;
     const first = firstCard.get(key) === card;
@@ -1155,8 +1279,12 @@ export function AutofixPrWatchesDialog({
               checked: selection.isSelected(classified),
               label: t('watchFleet.selection.selectPr', {
                 pr: classified.prNumber,
+                repo: classified.repo ?? classified.prKey.split('#')[0],
               }),
-              disabled: fleet.busyAction !== null || selection.submitting,
+              disabled:
+                fleet.busyAction !== null ||
+                busyRow !== null ||
+                selection.submitting,
               onCheckedChange: () => selection.toggle(classified),
             }
           : undefined,
@@ -1169,7 +1297,8 @@ export function AutofixPrWatchesDialog({
       const action = sharedWatches &&
         classified &&
         hasReadableWatchState(classified) &&
-        !classified.isActivelyWatched && (
+        !classified.isActivelyWatched &&
+        !locallyStartedPrKeys.has(canonicalKey(classified.prKey)) && (
           <AutofixPrActionButton
             prNumber={classified.prNumber}
             prUrl={classified.prUrl}
@@ -1181,6 +1310,7 @@ export function AutofixPrWatchesDialog({
                 ? { sessionId: classified.sessionId }
                 : undefined
             }
+            onStarted={() => markLocallyStarted(classified.prKey)}
           />
         );
       return card.kind === 'link-only' ? (
@@ -1218,7 +1348,7 @@ export function AutofixPrWatchesDialog({
     const isStopping = busyRow?.key === row.key && busyRow.kind === 'stop';
     const isPrimaryBusy =
       busyRow?.key === row.key && busyRow.kind === 'primary';
-    const rowPrKey = normalizePrUrlKey(row.watch.url);
+    const rowPrKey = watchPrUrlKey(row.watch);
     const rowFleetBusy = Boolean(
       rowPrKey &&
         (fleet.pendingPrKeys.has(rowPrKey) ||
@@ -1227,24 +1357,37 @@ export function AutofixPrWatchesDialog({
     );
     const rowCanStart = canStartForRow(row);
     const isOwned = row.owner !== null;
-    const canAct = !error && (isOwned || (!elsewhere && rowCanStart));
-    const primaryAction = !canAct
-      ? undefined
-      : phase === 'idle' || phase === 'abandonedFix'
-        ? {
-            label: t('autofixPrWatches.resume'),
-            hint: t('autofixPrWatches.resumeHint', { pr: row.watch.pr }),
-            busy: isPrimaryBusy || rowFleetBusy,
-            onClick: () => resumeOrRestart(row, 'resume'),
-          }
-        : phase === 'ended' || phase === 'unscheduled'
+    const rowCwds = new Set(
+      [row.listedWorkspaceCwd, row.workspaceCwd].filter(
+        (value): value is string => Boolean(value),
+      ),
+    );
+    const rowStateReady =
+      rowCwds.size === 0
+        ? watchStateReadyFor(defaultWorkspaceCwd)
+        : [...rowCwds].every((value) => watchStateReadyFor(value));
+    const rowLocallyStarted = Boolean(
+      rowPrKey && locallyStartedPrKeys.has(canonicalKey(rowPrKey)),
+    );
+    const canAct = rowStateReady && (isOwned || (!elsewhere && rowCanStart));
+    const primaryAction =
+      !canAct || rowLocallyStarted
+        ? undefined
+        : phase === 'idle' || phase === 'abandonedFix'
           ? {
-              label: t('autofixPrWatches.restart'),
-              hint: t('autofixPrWatches.restartHint', { pr: row.watch.pr }),
+              label: t('autofixPrWatches.resume'),
+              hint: t('autofixPrWatches.resumeHint', { pr: row.watch.pr }),
               busy: isPrimaryBusy || rowFleetBusy,
-              onClick: () => resumeOrRestart(row, 'restart'),
+              onClick: () => resumeOrRestart(row, 'resume'),
             }
-          : undefined;
+          : phase === 'ended' || phase === 'unscheduled'
+            ? {
+                label: t('autofixPrWatches.restart'),
+                hint: t('autofixPrWatches.restartHint', { pr: row.watch.pr }),
+                busy: isPrimaryBusy || rowFleetBusy,
+                onClick: () => resumeOrRestart(row, 'restart'),
+              }
+            : undefined;
     const isCleanUpPhase =
       phase === 'merged' ||
       phase === 'closed' ||
@@ -1314,6 +1457,34 @@ export function AutofixPrWatchesDialog({
       <div className={styles.list}>{endedCards.map(renderCard)}</div>
     </details>
   );
+  const readyStartableWorkspaces = startableWorkspaces.filter((ws) =>
+    watchStateReadyFor(ws.cwd),
+  );
+  const canOpenStartForm =
+    startableWorkspaces.length === 0 || readyStartableWorkspaces.length > 0;
+  const startFormWorkspaces =
+    startableWorkspaces.length === 0
+      ? startableWorkspaces
+      : readyStartableWorkspaces;
+  const startFormDefaultWorkspaceCwd =
+    defaultWorkspaceCwd &&
+    startFormWorkspaces.some((ws) => ws.cwd === defaultWorkspaceCwd)
+      ? defaultWorkspaceCwd
+      : (startFormWorkspaces[0]?.cwd ?? defaultWorkspaceCwd);
+  const readyWatchIndex = useMemo(() => {
+    if (watchIndex.size === 0) return watchIndex;
+    let filtered: Map<string, IndexedAutofixPrWatch> | null = null;
+    for (const [key, entry] of watchIndex) {
+      if (
+        (entry.workspaceCwd && !watchStateReadyFor(entry.workspaceCwd)) ||
+        locallyStartedPrKeys.has(canonicalKey(key))
+      ) {
+        filtered ??= new Map(watchIndex);
+        filtered.delete(key);
+      }
+    }
+    return filtered ?? watchIndex;
+  }, [locallyStartedPrKeys, watchIndex, watchStateReadyFor]);
 
   return (
     <div className={styles.page}>
@@ -1328,7 +1499,7 @@ export function AutofixPrWatchesDialog({
           lastSyncedAt={watches.lastSyncedAt ?? null}
           onRefresh={watches.refresh ?? watches.reload}
         />
-        {onStartWatch && error === null && !isEmpty && (
+        {onStartWatch && canOpenStartForm && !isEmpty && (
           <Button
             type="button"
             size="sm"
@@ -1356,7 +1527,7 @@ export function AutofixPrWatchesDialog({
             onToggleAll: selection.toggleAll,
             onClearSelection: selection.clearSelection,
             onStartSelected: startSelected,
-            onRetryFailed: () => void selection.retryFailed(),
+            onRetryFailed: retryFailed,
           }}
           preferences={fleet.preferences}
           onModeChange={fleet.setMode}
@@ -1377,7 +1548,7 @@ export function AutofixPrWatchesDialog({
       {isEmpty && (
         <div className={styles.empty}>
           <span>{t('autofixPrWatches.empty')}</span>
-          {onStartWatch && (
+          {onStartWatch && canOpenStartForm && (
             <Button
               type="button"
               size="sm"
@@ -1447,14 +1618,27 @@ export function AutofixPrWatchesDialog({
       </div>
       {showStartDialog && onStartWatch && (
         <StartAutofixPrDialog
-          workspaces={startableWorkspaces}
-          defaultWorkspaceCwd={
-            defaultWorkspaceCwd ?? startableWorkspaces[0]?.cwd
-          }
-          watchIndex={watchIndex}
-          onStart={(request) => {
-            if (error !== null) throw new Error(error);
-            return onStartWatch(request);
+          workspaces={startFormWorkspaces}
+          defaultWorkspaceCwd={startFormDefaultWorkspaceCwd}
+          watchIndex={readyWatchIndex}
+          onStart={async (request) => {
+            const cwd = request.workspaceCwd ?? startFormDefaultWorkspaceCwd;
+            if (!watchStateReadyFor(cwd)) {
+              throw new Error(
+                watchErrorFor(cwd) ?? t('autofixPrWatches.startFailed'),
+              );
+            }
+            const requestKey = request.prUrl
+              ? normalizePrUrlKey(request.prUrl)
+              : null;
+            if (
+              requestKey &&
+              locallyStartedPrKeys.has(canonicalKey(requestKey))
+            ) {
+              throw new Error(t('watchFleet.badge.starting'));
+            }
+            await onStartWatch(request);
+            if (requestKey) markLocallyStarted(requestKey);
           }}
           onOpenWatch={openWatchFromDialog}
           onClose={() => setShowStartDialog(false)}

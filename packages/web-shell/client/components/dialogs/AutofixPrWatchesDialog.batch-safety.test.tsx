@@ -95,6 +95,7 @@ async function render(
   main: DaemonAutofixPrWatchList,
   other?: DaemonAutofixPrWatchList,
   error: string | null = null,
+  isWatchStateReady?: (cwd?: string) => boolean,
 ) {
   const lists = new Map([['', main]]);
   if (other) lists.set('other', other);
@@ -110,7 +111,10 @@ async function render(
         ['other', '/other'],
       ]),
     ),
-    isWatchStateReady: (cwd) => lists.has(cwd === '/other' ? 'other' : ''),
+    isWatchStateReady: (cwd) =>
+      isWatchStateReady
+        ? isWatchStateReady(cwd)
+        : error === null && lists.has(cwd === '/other' ? 'other' : ''),
     getWatchListForWorkspace: (cwd) =>
       lists.get(cwd === '/other' ? 'other' : ''),
     canStartInWorkspace: () => true,
@@ -177,6 +181,57 @@ it('revokes selection after a failed reload even when the retained list still re
   expect(startBatchWatch).not.toHaveBeenCalled();
   await render(main);
   expect(row(12).getAttribute('data-selected')).toBe('false');
+});
+
+it('keeps healthy workspaces selectable when another workspace refresh fails', async () => {
+  listPrLinks.mockImplementation(async (cwd) => ({
+    links: cwd === '/main' ? [binding] : [],
+    partial: false,
+  }));
+  await render(
+    { available: true, root: '/main', watches: [] },
+    { available: true, root: '/other', watches: [] },
+    'other offline',
+    (cwd) => cwd === '/main',
+  );
+  expect(
+    row(12).querySelector<HTMLInputElement>('input[type="checkbox"]'),
+  ).not.toBeNull();
+  click('watch-fleet-select-all-input');
+  await act(async () => {
+    view
+      .querySelector<HTMLElement>('[data-testid="watch-fleet-start-selected"]')!
+      .click();
+    await Promise.resolve();
+  });
+  expect(startBatchWatch).toHaveBeenCalledWith([
+    expect.objectContaining({ prNumber: 12, workspaceCwd: '/main' }),
+  ]);
+  // The legacy summary has no per-item results; the started row is still
+  // locally admitted so it cannot be selected again immediately.
+  expect(row(12).querySelector('input[type="checkbox"]')).toBeNull();
+});
+
+it('keeps healthy workspace actions and add-watch available when another workspace fails', async () => {
+  await render(
+    { available: true, root: '/main', watches: [watch(12)] },
+    { available: true, root: '/other', watches: [] },
+    'other offline',
+    (cwd) => cwd === '/main',
+  );
+  expect(
+    view.querySelector('[data-testid="autofix-pr-add-watch"]'),
+  ).not.toBeNull();
+  act(() =>
+    row(12)
+      .querySelector<HTMLElement>('[data-testid="watch-compact-toggle"]')!
+      .click(),
+  );
+  expect(
+    Array.from(row(12).querySelectorAll('button')).some((button) =>
+      (button.textContent ?? '').includes('Restart watch'),
+    ),
+  ).toBe(true);
 });
 
 it('never pairs an unowned watch with a session in another clone', async () => {
@@ -323,6 +378,39 @@ it('keeps only the visible clone’s row action when the first clone is hidden, 
 it('keeps one batch target for two linked checkouts sharing a clone', async () => {
   const list = { available: true, root: '/main', watches: [watch(12)] };
   await render(list, list);
+  expect(
+    view.querySelectorAll(
+      '[data-testid="watch-compact-row"][data-pr-key="github.com/o/r#12"]',
+    ),
+  ).toHaveLength(1);
   click('watch-fleet-select-all-input');
   expect(row(12).getAttribute('data-selected')).toBe('true');
+  expect(
+    view.querySelector('[data-testid="watch-fleet-selection-count"]')
+      ?.textContent,
+  ).toContain('1/1');
+  await act(async () =>
+    view
+      .querySelector<HTMLElement>('[data-testid="watch-fleet-start-selected"]')!
+      .click(),
+  );
+  expect(startBatchWatch).toHaveBeenCalledWith([
+    expect.objectContaining({ prNumber: 12, workspaceCwd: '/main' }),
+  ]);
+});
+
+it('treats an unavailable workspace list as not batch-selectable', async () => {
+  listPrLinks.mockResolvedValueOnce({ links: [binding], partial: false });
+  await render({ available: false, root: '/main', watches: [] });
+  expect(row(12).querySelector('input[type="checkbox"]')).toBeNull();
+  expect(
+    view.querySelector<HTMLInputElement>(
+      '[data-testid="watch-fleet-select-all-input"]',
+    )?.disabled,
+  ).toBe(true);
+  expect(
+    view.querySelector<HTMLButtonElement>(
+      '[data-testid="watch-fleet-start-selected"]',
+    )?.disabled,
+  ).toBe(true);
 });

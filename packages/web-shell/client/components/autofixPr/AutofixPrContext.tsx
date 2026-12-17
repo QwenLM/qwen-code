@@ -17,6 +17,7 @@ import type {
 
 export interface AutofixPrStartSessionRequest {
   prompt: string;
+  prUrl?: string;
   workspaceCwd?: string;
   sessionTitle?: string;
   /** Propagate non-silent dispatch failures to the fleet controller. */
@@ -52,6 +53,7 @@ export interface AutofixPrStartOutcome {
   transport: 'rest' | 'legacy_session' | 'legacy_new_session';
   queued?: boolean;
   degraded?: boolean;
+  alreadyInFlight?: boolean;
   error?: string;
 }
 
@@ -148,11 +150,18 @@ export interface AutofixPrContextValue {
   /** Per-workspace watch lists, keyed by `autofixPrWatchesKey`. */
   lists: ReadonlyMap<string, DaemonAutofixPrWatchList>;
   error: string | null;
+  /** Per-workspace list error, used when only one workspace is unavailable. */
+  errorForWorkspace?: (workspaceCwd?: string) => string | null;
   loaded: boolean;
   reload: AutofixPrWatchesState['reload'];
   refresh?: AutofixPrWatchesState['refresh'];
   refreshing?: boolean;
   lastSyncedAt?: number | null;
+  locallyStartedPrKeys?: ReadonlySet<string>;
+  markLocallyStarted?: (
+    prKey?: string | null,
+    lookupKey?: string | null,
+  ) => void;
   /**
    * Whether watch state for `workspaceCwd` has been fetched cleanly so absence
    * from `watchIndex` reliably means "not watched". When omitted, defaults to

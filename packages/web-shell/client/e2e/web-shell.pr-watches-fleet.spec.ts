@@ -680,13 +680,31 @@ test('mobile viewport keeps every fleet interactive control >= 44px with zero ho
     .getByTestId('pr-watches-page')
     .locator('article[data-pr-key][data-expanded="false"]');
   await expect(rows).toHaveCount(6);
-  for (let i = 0; i < 5; i++) {
-    await expect(rows.nth(i)).toBeVisible();
-    await expect(rows.nth(i)).toBeInViewport({ ratio: 0.999 });
+  for (let i = 0; i < 6; i++) {
+    if (i < 5) {
+      await expect(rows.nth(i)).toBeVisible();
+      await expect(rows.nth(i)).toBeInViewport({ ratio: 0.999 });
+    }
     const toggle = rows.nth(i).getByTestId('watch-compact-toggle');
     expect(
       await toggle.evaluate((el) => el.getBoundingClientRect().height),
     ).toBeGreaterThanOrEqual(43.5);
+    const prLink = rows.nth(i).locator('a').first();
+    await expect(prLink).toHaveCount(1);
+    expect(
+      await prLink.evaluate((el) => el.getBoundingClientRect().height),
+    ).toBeGreaterThanOrEqual(43.5);
+    if (i < 5) {
+      const box = await prLink.boundingBox();
+      const href = await prLink.getAttribute('href');
+      const hitHref = await page.evaluate(
+        ({ x, y }) =>
+          document.elementFromPoint(x, y)?.closest('a')?.getAttribute('href') ??
+          null,
+        { x: box!.x + 8, y: box!.y + box!.height - 2 },
+      );
+      expect(hitHref).toBe(href);
+    }
   }
 
   const buttons = fleetBar.locator('button:visible');
@@ -759,29 +777,27 @@ test('gracefully degrades when legacy daemon returns 404 on fleet and direct-sta
     'started PR #405 via session fallback',
   );
 
-  // Watch all open PRs in the legacy-404 mode dispatches remaining targets
-  // sequentially through session fallback without switching views.
-  const start = await selectBoth(page);
+  // The already-started PR is locally admitted and must not be dispatched a
+  // second time while the legacy daemon has not yet reported a watch.
+  const selectRemaining = fleetBar.getByRole('checkbox', {
+    name: 'Select all (1)',
+    exact: true,
+  });
+  await expect(selectRemaining).toBeVisible();
+  await selectRemaining.check();
+  const start = fleetBar.getByTestId('watch-fleet-start-selected');
+  await expect(start).toHaveText('Watch selected (1)');
   await start.click();
-  await expect.poll(() => daemon.promptRequests().length).toBe(3);
+  await expect.poll(() => daemon.promptRequests().length).toBe(2);
   expect(state.startPosts.length).toBe(1);
-  const batchPrompts = [promptText(1), promptText(2)];
-  expect(
-    batchPrompts.filter((prompt) =>
-      prompt.includes(
-        '/autofix-pr https://github.com/acme/widgets/pull/406 --in-place --watch',
-      ),
-    ),
-  ).toHaveLength(1);
-  expect(
-    batchPrompts.filter((prompt) =>
-      prompt.includes(
-        '/autofix-pr https://github.com/acme/widgets/pull/405 --in-place --watch',
-      ),
-    ),
-  ).toHaveLength(1);
+  expect(promptText(1)).toContain(
+    '/autofix-pr https://github.com/acme/widgets/pull/406 --in-place --watch',
+  );
+  expect(promptText(1)).not.toContain(
+    '/autofix-pr https://github.com/acme/widgets/pull/405 --in-place --watch',
+  );
   await expect(fleetBar.getByTestId('watch-fleet-notice')).toContainText(
-    'dispatched 2/2 PRs sequentially via session fallback',
+    'dispatched 1/1 PRs sequentially via session fallback',
   );
   await expect(page.getByTestId('pr-watches-page')).toBeVisible();
   expect(pageErrors).toEqual([]);

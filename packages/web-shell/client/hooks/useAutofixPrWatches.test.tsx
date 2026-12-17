@@ -126,6 +126,7 @@ describe('useAutofixPrWatches', () => {
     expect(actions.listAutofixPrWatches).not.toHaveBeenCalled();
     expect(latest?.loaded).toBe(true);
     expect(latest?.error).toBe('Workspace is not trusted.');
+    expect([...latest!.failedWorkspaceKeys]).toEqual(['ws-untrusted']);
     expect(latest?.lists.get('')).toBe(sharedList);
     expect(latest?.lists.get('ws-linked')).toBe(sharedList);
     expect(latest?.lists.has('ws-untrusted')).toBe(false);
@@ -529,6 +530,9 @@ describe('useAutofixPrWatches', () => {
     });
     expect(result).toEqual({ ok: false, error: 'linked offline' });
     expect(latest?.error).toBe('linked offline');
+    expect([...latest!.failedWorkspaceKeys]).toEqual(['ws-linked']);
+    expect(latest?.workspaceErrors.get('ws-linked')).toBe('linked offline');
+    expect(latest?.workspaceErrors.has('')).toBe(false);
     expect(latest?.refreshing).toBe(false);
     expect(latest?.lists.get('')).toBe(newPrimary);
     expect(latest?.lists.get('ws-linked')).toBe(oldLinked);
@@ -547,6 +551,8 @@ describe('useAutofixPrWatches', () => {
     });
     expect(result).toEqual({ ok: true, error: null });
     expect(latest?.error).toBeNull();
+    expect(latest?.failedWorkspaceKeys.size).toBe(0);
+    expect(latest?.workspaceErrors.size).toBe(0);
     expect(latest?.lists.get('ws-linked')).toBe(newLinked);
     expect(latest?.lastSyncedAt).toBe(Date.parse('2026-12-16T00:02:00.000Z'));
   });
@@ -588,6 +594,7 @@ describe('useAutofixPrWatches', () => {
     };
     expect(latest?.lists.size).toBe(0);
     expect(latest?.lastSyncedAt).toBeNull();
+    const staleRefresh = latest!.refresh;
 
     await rerender({
       enabled: true,
@@ -619,6 +626,13 @@ describe('useAutofixPrWatches', () => {
     expect(latest?.lists.get('ws-b')).toBe(secondList);
     expect(latest?.lists.has('')).toBe(false);
     expect(latest?.lastSyncedAt).toBe(Date.parse('2026-12-16T00:00:00.000Z'));
+
+    await act(async () => {
+      expect(await staleRefresh()).toEqual({ ok: false, error: null });
+    });
+    expect(latest?.loaded).toBe(true);
+    expect(latest?.lists.get('ws-b')).toBe(secondList);
+    expect(actions.listAutofixPrWatches).toHaveBeenCalledTimes(2);
   });
 
   it('preserves previously loaded lists across a transient batch failure, recovers, and does not stall on backward clock jumps', async () => {
@@ -657,6 +671,7 @@ describe('useAutofixPrWatches', () => {
     });
     expect(latest?.loaded).toBe(true);
     expect(latest?.error).toBeNull();
+    expect(latest?.failedWorkspaceKeys.size).toBe(0);
     expect(latest?.lists.size).toBe(2);
 
     // Second tick fails at request level: error is surfaced, but the previously
@@ -666,6 +681,8 @@ describe('useAutofixPrWatches', () => {
     });
     expect(actions.listAutofixPrWatchesBatch).toHaveBeenCalledTimes(2);
     expect(latest?.error).toBe('transient 503');
+    expect([...latest!.failedWorkspaceKeys].sort()).toEqual(['', 'ws-linked']);
+    expect(latest?.workspaceErrors.size).toBe(2);
     expect(latest?.lists.size).toBe(2);
     expect(latest?.lists.get('')).toBe(initialList);
     expect(latest?.lists.get('ws-linked')).toBe(initialList);
@@ -676,6 +693,8 @@ describe('useAutofixPrWatches', () => {
     });
     expect(actions.listAutofixPrWatchesBatch).toHaveBeenCalledTimes(3);
     expect(latest?.error).toBeNull();
+    expect(latest?.failedWorkspaceKeys.size).toBe(0);
+    expect(latest?.workspaceErrors.size).toBe(0);
     expect(latest?.lists.get('')).toBe(recoveredList);
 
     // Simulate system clock jumping backward by 1 hour while hidden; returning

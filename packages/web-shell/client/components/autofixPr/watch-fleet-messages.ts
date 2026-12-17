@@ -13,7 +13,8 @@ type MessageEntry =
 export const WATCH_FLEET_MESSAGES_EN: Record<string, MessageEntry> = {
   'watchFleet.regionLabel': 'Watch & Fix fleet controls',
   'watchFleet.selection.actionsLabel': 'PR selection actions',
-  'watchFleet.selection.selectPr': (v) => `Select PR #${v?.['pr']}`,
+  'watchFleet.selection.selectPr': (v) =>
+    `Select PR #${v?.['pr']}${v?.['repo'] ? ` (${v?.['repo']})` : ''}`,
   'watchFleet.selection.selectAll': (v) => `Select all (${v?.['count'] ?? 0})`,
   'watchFleet.selection.selectedCount': (v) =>
     `${v?.['selected'] ?? 0}/${v?.['total'] ?? 0} selected`,
@@ -132,7 +133,8 @@ export const WATCH_FLEET_MESSAGES_EN: Record<string, MessageEntry> = {
 export const WATCH_FLEET_MESSAGES_ZH: Record<string, MessageEntry> = {
   'watchFleet.regionLabel': 'PR 监视与修复机群控制',
   'watchFleet.selection.actionsLabel': 'PR 批量选择操作',
-  'watchFleet.selection.selectPr': (v) => `选择 PR #${v?.['pr']}`,
+  'watchFleet.selection.selectPr': (v) =>
+    `选择 PR #${v?.['pr']}${v?.['repo'] ? `（${v?.['repo']}）` : ''}`,
   'watchFleet.selection.selectAll': (v) => `全选（${v?.['count'] ?? 0}）`,
   'watchFleet.selection.selectedCount': (v) =>
     `已选 ${v?.['selected'] ?? 0}/${v?.['total'] ?? 0}`,
@@ -237,7 +239,8 @@ export const WATCH_FLEET_MESSAGES_ZH: Record<string, MessageEntry> = {
 export const WATCH_FLEET_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'watchFleet.regionLabel': 'PR 監視與修復機群控制',
   'watchFleet.selection.actionsLabel': 'PR 批次選取操作',
-  'watchFleet.selection.selectPr': (v) => `選取 PR #${v?.['pr']}`,
+  'watchFleet.selection.selectPr': (v) =>
+    `選取 PR #${v?.['pr']}${v?.['repo'] ? `（${v?.['repo']}）` : ''}`,
   'watchFleet.selection.selectAll': (v) => `全選（${v?.['count'] ?? 0}）`,
   'watchFleet.selection.selectedCount': (v) =>
     `已選 ${v?.['selected'] ?? 0}/${v?.['total'] ?? 0}`,
@@ -342,7 +345,8 @@ export const WATCH_FLEET_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
 export const WATCH_FLEET_MESSAGES_RU: Record<string, MessageEntry> = {
   'watchFleet.regionLabel': 'Управление флотом наблюдения PR',
   'watchFleet.selection.actionsLabel': 'Действия с выбранными PR',
-  'watchFleet.selection.selectPr': (v) => `Выбрать PR #${v?.['pr']}`,
+  'watchFleet.selection.selectPr': (v) =>
+    `Выбрать PR #${v?.['pr']}${v?.['repo'] ? ` (${v?.['repo']})` : ''}`,
   'watchFleet.selection.selectAll': (v) => `Выбрать все (${v?.['count'] ?? 0})`,
   'watchFleet.selection.selectedCount': (v) =>
     `Выбрано: ${v?.['selected'] ?? 0}/${v?.['total'] ?? 0}`,
@@ -462,7 +466,8 @@ export const WATCH_FLEET_MESSAGES_RU: Record<string, MessageEntry> = {
 export const WATCH_FLEET_MESSAGES_AR: Record<string, MessageEntry> = {
   'watchFleet.regionLabel': 'عناصر تحكم أسطول مراقبة وإصلاح PR',
   'watchFleet.selection.actionsLabel': 'إجراءات تحديد طلبات PR',
-  'watchFleet.selection.selectPr': (v) => `تحديد طلب PR #${v?.['pr']}`,
+  'watchFleet.selection.selectPr': (v) =>
+    `تحديد طلب PR #${v?.['pr']}${v?.['repo'] ? ` (${v?.['repo']})` : ''}`,
   'watchFleet.selection.selectAll': (v) => `تحديد الكل (${v?.['count'] ?? 0})`,
   'watchFleet.selection.selectedCount': (v) =>
     `المحدّد: ${v?.['selected'] ?? 0}/${v?.['total'] ?? 0}`,

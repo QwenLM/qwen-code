@@ -453,6 +453,7 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
       <WatchFleetPrBadges item={props.item} />
     ) : null);
   const toggleLabel = isExpanded ? t('common.collapse') : t('common.expand');
+  const toggleAriaLabel = `${toggleLabel} ${prLabel}`;
 
   return (
     <article
@@ -521,8 +522,8 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
           className={styles.toggle}
           aria-expanded={isExpanded}
           aria-controls={isExpanded ? detailsId : undefined}
-          aria-label={toggleLabel}
-          title={toggleLabel}
+          aria-label={toggleAriaLabel}
+          title={toggleAriaLabel}
           data-testid="watch-compact-toggle"
           onClick={toggle}
         >

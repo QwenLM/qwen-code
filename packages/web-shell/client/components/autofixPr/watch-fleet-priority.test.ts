@@ -14,6 +14,7 @@ import {
   classifyOpenPrFleet,
   type WatchFleetPrActivityInput,
 } from './watch-fleet-model';
+import type { AutofixFleetAuditEntry } from './watch-fleet-audit';
 import {
   WATCH_FLEET_TRIAGE_ORDER,
   compareWatchFleetTriagePriority,
@@ -77,6 +78,7 @@ describe('watch fleet triage priority', () => {
       { reviewDecision: 'approved', mergeStateStatus: 'blocked' },
       { reviewDecision: 'approved', mergeStateStatus: 'BEHIND' },
       { reviewDecision: 'approved', mergeStateStatus: 'unstable' },
+      { reviewDecision: 'approved', mergeStateStatus: 'draft' },
       { reviewDecision: 'approved', isDraft: true },
     ] satisfies WatchFleetPrActivityInput[]) {
       expect(getWatchFleetTriagePriority({ activity })).toBe(
@@ -194,6 +196,44 @@ describe('watch fleet triage priority', () => {
         fleetState: 'failed',
       }),
     ).toBe('watch_abnormal');
+  });
+
+  it('treats an applicable audit needs_human as human work and ignores stale audit entries', () => {
+    const headSha = 'a'.repeat(40);
+    const auditEntry = {
+      prKey: 'github.com/acme/widgets#42',
+      sessionId: 'audit-session',
+      workspaceCwd: '/repo',
+      phase: 'needs_human',
+      targetHeadSha: headSha,
+      openEndedCleanRounds: 0,
+      requiredCleanRounds: 1,
+      totalRounds: 0,
+      maxAuditRounds: 1,
+      adversarialPassed: false,
+      updatedAt: '2026-12-15T00:00:00Z',
+    } satisfies AutofixFleetAuditEntry;
+    expect(getWatchFleetTriagePriority({ auditEntry, headSha })).toBe(
+      'needs_human',
+    );
+    expect(
+      getWatchFleetTriagePriority({
+        auditEntry,
+        headSha: 'b'.repeat(40),
+      }),
+    ).toBe('healthy');
+    expect(
+      getWatchFleetTriagePriority({
+        auditEntry,
+        activity: { headSha: 'b'.repeat(40) },
+      }),
+    ).toBe('healthy');
+    expect(
+      compareWatchFleetTriagePriority(
+        { auditEntry, headSha },
+        { fleetState: 'failed' },
+      ),
+    ).toBeLessThan(0);
   });
 
   it('classifies executing, waiting, healthy, and terminal states', () => {

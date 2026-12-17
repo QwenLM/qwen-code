@@ -63,6 +63,10 @@ export interface AutofixPrWatchesState {
   lists: ReadonlyMap<string, DaemonAutofixPrWatchList>;
   /** The first workspace that failed, if any. */
   error: string | null;
+  /** Workspace keys whose latest list request failed; their retained lists are stale. */
+  failedWorkspaceKeys: ReadonlySet<string>;
+  /** Error message for each failed workspace key. */
+  workspaceErrors: ReadonlyMap<string, string>;
   loaded: boolean;
   /** True while a list request for the current workspace set is in flight. */
   refreshing: boolean;
@@ -80,6 +84,8 @@ interface AutofixPrWatchesLoadState {
   key: string;
   lists: ReadonlyMap<string, DaemonAutofixPrWatchList>;
   error: string | null;
+  failedWorkspaceKeys: ReadonlySet<string>;
+  workspaceErrors: ReadonlyMap<string, string>;
   loaded: boolean;
   refreshing: boolean;
   lastSyncedAt: number | null;
@@ -90,6 +96,8 @@ function emptyLoadState(key: string): AutofixPrWatchesLoadState {
     key,
     lists: new Map(),
     error: null,
+    failedWorkspaceKeys: new Set(),
+    workspaceErrors: new Map(),
     loaded: false,
     refreshing: false,
     lastSyncedAt: null,
@@ -122,6 +130,8 @@ export function useAutofixPrWatches(
 
   // Stable across renders that pass an equal list.
   const key = JSON.stringify(workspaceIds.map(autofixPrWatchesKey));
+  const keyRef = useRef(key);
+  keyRef.current = key;
 
   const [loadState, setLoadState] = useState<AutofixPrWatchesLoadState>(() =>
     emptyLoadState(key),
@@ -182,6 +192,9 @@ export function useAutofixPrWatches(
 
   const startLoad = useCallback(
     (ids: string[], seq: number): Promise<AutofixPrWatchesRefreshResult> => {
+      if (keyRef.current !== key) {
+        return Promise.resolve({ ok: false, error: null });
+      }
       setLoadState((prev) => {
         const base = prev.key === key ? prev : emptyLoadState(key);
         return { ...base, refreshing: true };
@@ -189,6 +202,8 @@ export function useAutofixPrWatches(
       let firstError: string | null = null;
       let requestLevelBatchFailure = false;
       const nextLists = new Map<string, DaemonAutofixPrWatchList>();
+      const failedWorkspaceKeys = new Set<string>();
+      const workspaceErrors = new Map<string, string>();
 
       const batchSelectors =
         batchAvailable &&
@@ -208,19 +223,29 @@ export function useAutofixPrWatches(
               ids.forEach((id, idx) => {
                 const entry = batch.get(batchSelectors[idx]!);
                 if (!entry) {
-                  firstError ??=
+                  const message =
                     'Missing workspace in autofix-pr watches batch response';
+                  firstError ??= message;
+                  failedWorkspaceKeys.add(id);
+                  workspaceErrors.set(id, message);
                   return;
                 }
                 if (entry.ok) {
                   nextLists.set(id, entry.list);
                 } else {
                   firstError ??= entry.error;
+                  failedWorkspaceKeys.add(id);
+                  workspaceErrors.set(id, entry.error);
                 }
               });
             } catch (err) {
               requestLevelBatchFailure = true;
-              firstError = err instanceof Error ? err.message : String(err);
+              const message = err instanceof Error ? err.message : String(err);
+              firstError = message;
+              for (const id of ids) {
+                failedWorkspaceKeys.add(id);
+                workspaceErrors.set(id, message);
+              }
             }
           } else {
             const results = await Promise.all(
@@ -233,8 +258,11 @@ export function useAutofixPrWatches(
                     ),
                   ] as const;
                 } catch (err) {
-                  firstError ??=
+                  const message =
                     err instanceof Error ? err.message : String(err);
+                  firstError ??= message;
+                  failedWorkspaceKeys.add(id);
+                  workspaceErrors.set(id, message);
                   return null;
                 }
               }),
@@ -245,13 +273,13 @@ export function useAutofixPrWatches(
               }
             }
           }
-          if (seq !== seqRef.current) {
+          if (seq !== seqRef.current || keyRef.current !== key) {
             return { ok: false, error: firstError };
           }
           const now = Date.now();
           const ok = firstError === null && !requestLevelBatchFailure;
           setLoadState((prev) => {
-            if (seq !== seqRef.current) return prev;
+            if (seq !== seqRef.current || keyRef.current !== key) return prev;
             const base = prev.key === key ? prev : emptyLoadState(key);
             // On a request-level batch failure (network/503/timeout before any
             // member succeeded), preserve previously loaded lists so badges
@@ -271,6 +299,8 @@ export function useAutofixPrWatches(
               key,
               lists,
               error: firstError,
+              failedWorkspaceKeys,
+              workspaceErrors,
               loaded: true,
               refreshing: false,
               lastSyncedAt: ok ? now : base.lastSyncedAt,
@@ -278,7 +308,7 @@ export function useAutofixPrWatches(
           });
           return { ok, error: firstError };
         } finally {
-          if (seq === seqRef.current) {
+          if (seq === seqRef.current && keyRef.current === key) {
             if (loadRef.current?.seq === seq) {
               loadRef.current = null;
             }
@@ -298,7 +328,7 @@ export function useAutofixPrWatches(
 
   const reload = useCallback(
     async (reloadOptions?: AutofixPrWatchesReloadOptions) => {
-      if (!enabled) return;
+      if (!enabled || keyRef.current !== key) return;
       if (reloadOptions?.skipIfHidden && isDocumentHidden()) {
         pendingOnVisibleRef.current = true;
         return;
@@ -314,7 +344,9 @@ export function useAutofixPrWatches(
   reloadRef.current = reload;
 
   const refresh = useCallback((): Promise<AutofixPrWatchesRefreshResult> => {
-    if (!enabled) return Promise.resolve({ ok: false, error: null });
+    if (!enabled || keyRef.current !== key) {
+      return Promise.resolve({ ok: false, error: null });
+    }
     const existing = loadRef.current;
     if (existing && existing.key === key) {
       return existing.promise;
@@ -384,6 +416,8 @@ export function useAutofixPrWatches(
   return {
     lists: state.lists,
     error: state.error,
+    failedWorkspaceKeys: state.failedWorkspaceKeys,
+    workspaceErrors: state.workspaceErrors,
     loaded: state.loaded,
     refreshing: state.refreshing,
     lastSyncedAt: state.lastSyncedAt,

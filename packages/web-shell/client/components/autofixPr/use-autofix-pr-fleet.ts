@@ -337,10 +337,20 @@ export function useAutofixPrFleet({
     ): Promise<AutofixPrStartOutcome> => {
       const prKey = normalizePrUrlKey(request.prUrl);
       if (prKey && pendingRef.current.has(prKey)) {
-        return { ok: true, transport: 'rest', queued: false };
+        return {
+          ok: true,
+          transport: 'rest',
+          queued: false,
+          alreadyInFlight: true,
+        };
       }
       if (prKey && admittedRef.current.has(prKey) && !options.fromBatch) {
-        return { ok: true, transport: 'rest', queued: false };
+        return {
+          ok: true,
+          transport: 'rest',
+          queued: false,
+          alreadyInFlight: true,
+        };
       }
 
       if (prKey) {
@@ -545,7 +555,7 @@ export function useAutofixPrFleet({
             const prKey = normalizePrUrlKey(target.prUrl) ?? target.prUrl;
             resultByTarget.set(
               target,
-              outcome.ok
+              outcome.ok && !outcome.alreadyInFlight
                 ? {
                     prKey,
                     prNumber: target.prNumber,
@@ -559,7 +569,7 @@ export function useAutofixPrFleet({
                     prNumber: target.prNumber,
                     prUrl: target.prUrl,
                     status: 'failed',
-                    error: outcome.error ?? 'Failed to start watch',
+                    error: outcome.error ?? 'Already starting',
                   },
             );
             return outcome;

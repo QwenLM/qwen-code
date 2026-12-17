@@ -193,8 +193,10 @@ describe('useAutofixPrSelection', () => {
       await hook.current.startSelected();
     });
     expect(startBatch).toHaveBeenLastCalledWith([a, b, c]);
+    expect(hook.current.selectedCount).toBe(0);
 
-    // Filter shrinks to A only: the stale B/C selection is not dispatched.
+    // A fresh selection that shrinks to A only dispatches just A.
+    act(() => hook.current.toggleAll());
     hook.rerender({
       visiblePrKeys: new Set([a.prKey]),
       batchTargets: [a, b, c],
@@ -454,7 +456,7 @@ describe('useAutofixPrSelection', () => {
     await act(async () => {
       await hook.current.startSelected();
     });
-    expect(hook.current.selectedTargets).toEqual([widgets, other]);
+    expect(hook.current.selectedTargets).toEqual([other]);
     expect(hook.current.retryTargets).toEqual([other]);
 
     startBatch.mockClear();

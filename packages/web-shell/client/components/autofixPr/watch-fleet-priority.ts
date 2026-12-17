@@ -5,6 +5,10 @@
  */
 
 import type { IndexedAutofixPrWatch } from '../../utils/autofixPrWatches';
+import {
+  getApplicableAuditEntry,
+  type AutofixFleetAuditEntry,
+} from './watch-fleet-audit';
 import type {
   AutofixPrFleetItem,
   AutofixPrFleetItemState,
@@ -29,6 +33,8 @@ export type WatchFleetTriagePriority =
 export interface WatchFleetTriageInput {
   bucket?: WatchFleetDecisionBucket;
   activity?: WatchFleetPrActivityInput;
+  auditEntry?: AutofixFleetAuditEntry;
+  headSha?: string;
   watchEntry?: Pick<IndexedAutofixPrWatch, 'phase' | 'needsHumanCount'>;
   fleetState?: AutofixPrFleetItemState;
   fleetItem?: Pick<
@@ -62,6 +68,7 @@ function isApprovedButBlocked(input: WatchFleetTriageInput): boolean {
   if (!activity) return false;
   if (normalizeLower(activity.reviewDecision) !== 'approved') return false;
   if (activity.isDraft === true) return true;
+  if (normalizeLower(activity.mergeStateStatus) === 'draft') return true;
   const checks = normalizeLower(activity.checks);
   if (checks === 'failing' || checks === 'pending') return true;
   if (
@@ -101,6 +108,10 @@ export function getWatchFleetTriagePriority(
 
   const phase = input.watchEntry?.phase;
   const fleetState = input.fleetState ?? input.fleetItem?.state;
+  const audit = getApplicableAuditEntry(
+    input.auditEntry,
+    input.headSha ?? input.activity?.headSha,
+  );
 
   if (isApprovedButBlocked(input)) return 'approved_blocked';
 
@@ -110,7 +121,11 @@ export function getWatchFleetTriagePriority(
     input.fleetItem?.needsHumanCount ?? 0,
     input.fleetItem?.needsHuman ? 1 : 0,
   );
-  if (needsHumanCount > 0 || phase === 'abandonedFix') {
+  if (
+    needsHumanCount > 0 ||
+    phase === 'abandonedFix' ||
+    audit?.phase === 'needs_human'
+  ) {
     return 'needs_human';
   }
 

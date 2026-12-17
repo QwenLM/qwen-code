@@ -286,6 +286,31 @@ export function useAutofixPrSelection<
       try {
         const summary = await startBatch(targets);
         const newFailed = collectFailedKeys(summary, attemptedKeys);
+        const startedKeys = new Set<string>();
+        const results = summary.results ?? [];
+        if (results.length > 0) {
+          for (const result of results) {
+            if (result.status !== 'started') continue;
+            const key =
+              canonicalAutofixPrSelectionKey(result.prKey) ??
+              canonicalAutofixPrSelectionKey(result.prUrl);
+            if (key && attemptedKeys.has(key)) startedKeys.add(key);
+          }
+        } else if (summary.total > 0 && summary.total === attemptedKeys.size) {
+          for (const key of attemptedKeys) {
+            if (!newFailed.has(key)) startedKeys.add(key);
+          }
+        }
+        if (aliveRef.current && startedKeys.size > 0) {
+          setSelectedState((prev) => {
+            let changed = false;
+            const next = new Set(prev);
+            for (const key of startedKeys) {
+              if (next.delete(key)) changed = true;
+            }
+            return changed ? next : prev;
+          });
+        }
         if (aliveRef.current && summary.total > 0) {
           setLastBatch((prev) => {
             const failedKeys = new Set<string>();
