@@ -39,6 +39,8 @@ export const RU_PART4: Record<
     'Сначала откройте другой чат, чтобы удалить текущую сессию без рабочей области',
   'sidebar.deleteConfirmDescription': (v) =>
     `Удалить «${v?.name ?? ''}»? Это действие нельзя отменить.`,
+  'sidebar.deleteConfirmWorktreeHint':
+    'Чистые управляемые worktree удаляются автоматически; worktree с незафиксированными изменениями остаются на диске.',
   'sidebar.clients': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'клиент', 'клиента', 'клиентов')}`,
   'sidebar.running': 'Выполняется',

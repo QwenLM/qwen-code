@@ -128,6 +128,7 @@ const WEB_SHELL_SETTINGS = new Set([
   'worktree.defaultForNewSessions',
   'worktree.root',
   'worktree.maxRetained',
+  'worktree.cleanArchived',
 ]);
 
 const LIVE_WEB_SHELL_SETTINGS = [

@@ -5020,6 +5020,21 @@ const SETTINGS_SCHEMA = {
           'tool/agent worktrees or delete orphan snapshots.',
         showInDialog: true,
       },
+      cleanArchived: {
+        type: 'boolean',
+        label: 'Clean Archived Session Worktrees',
+        category: 'Advanced',
+        requiresRestart: false,
+        default: false,
+        description:
+          'When true and `worktree.maxRetained` is 0, retention sweeps still ' +
+          'evict eligible archived session worktrees. Pinned, cron-bound, ' +
+          'and sessions owning an open non-review PR stay protected. Active ' +
+          'session worktrees remain untouched while `worktree.maxRetained` ' +
+          'is 0. Has no effect when `worktree.maxRetained` is greater than 0, ' +
+          'where archived worktrees are already reclaimed.',
+        showInDialog: true,
+      },
     },
   },
 
