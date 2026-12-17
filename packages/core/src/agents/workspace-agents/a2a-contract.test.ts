@@ -45,6 +45,7 @@ describe('A2A contract', () => {
       ['completed', 'TASK_STATE_COMPLETED'],
       ['failed', 'TASK_STATE_FAILED'],
       ['offline', 'TASK_STATE_FAILED'],
+      ['indeterminate', 'TASK_STATE_FAILED'],
       ['cancelled', 'TASK_STATE_CANCELED'],
     ];
     for (const [status, state] of cases) {
@@ -83,6 +84,16 @@ describe('A2A contract', () => {
     const prose =
       'Add @staticmethod, keep @media print, run npm i @scope/pkg, see @param.';
     expect(a2aMentionText('lead', prose, roster)).toBe(`@lead ${prose}`);
+  });
+
+  it('preserves session references while neutralizing other agent mentions', () => {
+    const text = a2aMentionText(
+      'lead',
+      'Compare @session:Notes\\ @other and ask @other',
+      roster,
+    );
+    expect(text).toContain('@session:Notes\\ @other');
+    expect(parseMentions(text, roster).ids).toEqual(['ag_lead']);
   });
 
   it('refuses a name that would not parse as a mention', () => {

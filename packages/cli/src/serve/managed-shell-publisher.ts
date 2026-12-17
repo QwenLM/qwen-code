@@ -32,6 +32,7 @@ import {
   BackgroundDeliveryRun,
   WorkerBackgroundCaptureSink,
 } from './managed-background-delivery.js';
+import { extractWorkerTraceHeaders } from './worker-trace-headers.js';
 
 export const HOSTED_SHELL_PUBLISHER_PATH =
   '/internal/hosted-shell-publisher/v1';
@@ -111,6 +112,7 @@ export function parseShellPublisher(value: unknown): ShellPublisherDescriptor {
 async function rpc(
   descriptor: ShellPublisherDescriptor,
   request: Record<string, unknown>,
+  traceHeaders: Record<string, string> = {},
 ): Promise<unknown> {
   const body = JSON.stringify(request);
   if (Buffer.byteLength(body) > SHELL_PUBLISHER_BODY_LIMIT)
@@ -121,6 +123,7 @@ async function rpc(
       Authorization: `Bearer ${descriptor.token}`,
       'Content-Type': 'application/json',
       'Cache-Control': 'no-store',
+      ...traceHeaders,
     },
     body,
     redirect: 'error',
@@ -224,6 +227,7 @@ class RemoteShellCapture implements ManagedShellCaptureSink {
   constructor(
     readonly identity: ToolResultExpectedIdentity,
     private readonly descriptor: ShellPublisherDescriptor,
+    private readonly traceHeaders: Record<string, string> = {},
   ) {}
   setStarted(pid: number): void {
     this.started = true;
@@ -286,13 +290,17 @@ class RemoteShellCapture implements ManagedShellCaptureSink {
       for (let offset = 0; offset < chunk.byteLength; offset += CHUNK_BYTES) {
         if (this.failed) return;
         const bytes = chunk.subarray(offset, offset + CHUNK_BYTES);
-        const reply = await rpc(this.descriptor, {
-          operation: 'write',
-          executionCallId: this.identity.executionCallId,
-          stream,
-          offset: this.offsets[stream],
-          bytesBase64: bytes.toString('base64'),
-        });
+        const reply = await rpc(
+          this.descriptor,
+          {
+            operation: 'write',
+            executionCallId: this.identity.executionCallId,
+            stream,
+            offset: this.offsets[stream],
+            bytesBase64: bytes.toString('base64'),
+          },
+          this.traceHeaders,
+        );
         if (publisherObject(reply)['accepted'] !== true)
           throw new Error('Shell write was not accepted.');
         this.offsets[stream] += bytes.byteLength;
@@ -315,12 +323,16 @@ class RemoteShellCapture implements ManagedShellCaptureSink {
     if (this.ended[stream]) return;
     this.ended[stream] = true;
     try {
-      const reply = await rpc(this.descriptor, {
-        operation: 'finish',
-        executionCallId: this.identity.executionCallId,
-        stream,
-        complete: complete && !this.failed,
-      });
+      const reply = await rpc(
+        this.descriptor,
+        {
+          operation: 'finish',
+          executionCallId: this.identity.executionCallId,
+          stream,
+          complete: complete && !this.failed,
+        },
+        this.traceHeaders,
+      );
       if (publisherObject(reply)['accepted'] !== true)
         throw new Error('Shell stream did not finish.');
     } catch {
@@ -347,27 +359,31 @@ class RemoteShellCapture implements ManagedShellCaptureSink {
       : undefined;
     try {
       return (this.finalizedResult = parseToolResultEnvelope(
-        await rpc(this.descriptor, {
-          operation: 'finalize',
-          executionCallId: this.identity.executionCallId,
-          started: this.started,
-          failed: this.failed,
-          process:
-            this.started && physical
-              ? {
-                  exitCode: physical.exitCode,
-                  signal: physical.signal,
-                  previewBytes: physical.rawOutput.byteLength,
-                  // Present only when the platform asked for the stop: the
-                  // foreground lane's exact key set never sees it (#13856 A8).
-                  ...(this.stopRequested ? { stopRequested: true } : {}),
-                }
-              : null,
-          executionStatus: this.started ? executionStatus : 'not_started',
-          responseParts: preview.parts,
-          previewTruncated: preview.truncated,
-          error: boundedError ?? null,
-        }),
+        await rpc(
+          this.descriptor,
+          {
+            operation: 'finalize',
+            executionCallId: this.identity.executionCallId,
+            started: this.started,
+            failed: this.failed,
+            process:
+              this.started && physical
+                ? {
+                    exitCode: physical.exitCode,
+                    signal: physical.signal,
+                    previewBytes: physical.rawOutput.byteLength,
+                    // Present only when the platform asked for the stop: the
+                    // foreground lane's exact key set never sees it (#13856 A8).
+                    ...(this.stopRequested ? { stopRequested: true } : {}),
+                  }
+                : null,
+            executionStatus: this.started ? executionStatus : 'not_started',
+            responseParts: preview.parts,
+            previewTruncated: preview.truncated,
+            error: boundedError ?? null,
+          },
+          this.traceHeaders,
+        ),
       ));
     } catch (cause) {
       // Capture loss cannot erase a witnessed cancellation, but a leader's
@@ -407,9 +423,17 @@ export class ManagedShellPublisherRegistry
 {
   private readonly sessions = new Map<string, ShellPublisherDescriptor>();
   private readonly sessionGenerations = new Map<string, number>();
+  private readonly sessionTraceHeaders = new Map<
+    string,
+    Record<string, string>
+  >();
   private readonly executions = new Map<
     string,
-    { descriptor: ShellPublisherDescriptor; sink: RemoteShellCapture }
+    {
+      descriptor: ShellPublisherDescriptor;
+      traceHeaders: Record<string, string>;
+      sink: RemoteShellCapture;
+    }
   >();
   /** Phase 3b: worker-owned background runs, keyed by executionCallId. */
   private readonly workerRuns = new Map<
@@ -483,9 +507,7 @@ export class ManagedShellPublisherRegistry
             if (!Number.isSafeInteger(generation) || generation < 1) {
               throw new Error('Invalid writer generation.');
             }
-            // The Harness always sends its generation; a worker without the
-            // capability keeps the legacy exact-match registration.
-            if (this.observation.enabled) writerGeneration = generation;
+            writerGeneration = generation;
           }
         } catch {
           res.status(400).json({ code: 'managed_runtime_attestation_invalid' });
@@ -497,9 +519,14 @@ export class ManagedShellPublisherRegistry
           res.status(409).json({ code: 'managed_runtime_identity_conflict' });
           return;
         }
-        if (previous && writerGeneration === undefined) {
-          // Legacy registration: the original descriptor must match exactly.
-          if (JSON.stringify(previous) !== JSON.stringify(publisher)) {
+        if (writerGeneration === undefined) {
+          // A legacy client can replay its descriptor, but only a fenced
+          // writer can install after a fenced detach cleared the publisher.
+          if (
+            previous
+              ? JSON.stringify(previous) !== JSON.stringify(publisher)
+              : previousGeneration > 0
+          ) {
             res.status(409).json({ code: 'managed_runtime_identity_conflict' });
             return;
           }
@@ -507,13 +534,19 @@ export class ManagedShellPublisherRegistry
           writerGeneration !== undefined &&
           writerGeneration < previousGeneration
         ) {
-          // Phase 3b: a same-or-newer writer generation replaces the publisher;
+          // A same-or-newer writer generation replaces the publisher;
           // an older one is refused. The retained watermark fences even a
           // registration after a detach cleared the installed publisher.
           res.status(409).json({ code: 'managed_runtime_identity_conflict' });
           return;
         }
         this.sessions.set(sessionId, publisher);
+        const traceHeaders = extractWorkerTraceHeaders(req.headers);
+        if (traceHeaders['traceparent']) {
+          this.sessionTraceHeaders.set(sessionId, traceHeaders);
+        } else {
+          this.sessionTraceHeaders.delete(sessionId);
+        }
         const observedRuns: Record<string, number> = {};
         if (writerGeneration !== undefined) {
           this.sessionGenerations.set(sessionId, writerGeneration);
@@ -710,16 +743,14 @@ export class ManagedShellPublisherRegistry
 
   detachSession(sessionId: string, writerGeneration?: number): boolean {
     const previousGeneration = this.sessionGenerations.get(sessionId) ?? 0;
-    if (
-      writerGeneration !== undefined &&
-      writerGeneration < previousGeneration
-    ) {
+    if ((writerGeneration ?? 0) < previousGeneration) {
       return false;
     }
     if (writerGeneration !== undefined) {
       this.sessionGenerations.set(sessionId, writerGeneration);
     }
     this.sessions.delete(sessionId);
+    this.sessionTraceHeaders.delete(sessionId);
     for (const { sessionId: runSession, run } of this.workerRuns.values()) {
       if (runSession === sessionId) {
         run.detach(writerGeneration);
@@ -743,8 +774,10 @@ export class ManagedShellPublisherRegistry
     }
     const descriptor = this.sessions.get(request.reference.sessionId);
     if (!descriptor) throw new Error('Shell publisher is not registered.');
+    const traceHeaders =
+      this.sessionTraceHeaders.get(request.reference.sessionId) ?? {};
     const identity = publisherObject(
-      await rpc(descriptor, { operation: 'prepare', request }),
+      await rpc(descriptor, { operation: 'prepare', request }, traceHeaders),
     ) as unknown as ToolResultExpectedIdentity;
     if (
       identity.executionCallId !== request.capture.executionCallId ||
@@ -762,8 +795,14 @@ export class ManagedShellPublisherRegistry
     const previous = this.executions.get(identity.executionCallId);
     if (previous && previous.descriptor !== descriptor)
       throw new Error('Shell publisher execution conflicts.');
-    const sink = previous?.sink ?? new RemoteShellCapture(identity, descriptor);
-    this.executions.set(identity.executionCallId, { descriptor, sink });
+    const sink =
+      previous?.sink ??
+      new RemoteShellCapture(identity, descriptor, traceHeaders);
+    this.executions.set(identity.executionCallId, {
+      descriptor,
+      traceHeaders,
+      sink,
+    });
     return { identity, sink };
   }
 
@@ -879,11 +918,15 @@ export class ManagedShellPublisherRegistry
     if (execution.sink.isLostCaptureResult(envelope)) return blocked();
     let response: unknown;
     try {
-      response = await rpc(execution.descriptor, {
-        operation: 'accept',
-        executionCallId: identity.executionCallId,
-        envelope,
-      });
+      response = await rpc(
+        execution.descriptor,
+        {
+          operation: 'accept',
+          executionCallId: identity.executionCallId,
+          envelope,
+        },
+        execution.traceHeaders,
+      );
     } catch (cause) {
       if (
         !publisherUnreachable(cause) ||

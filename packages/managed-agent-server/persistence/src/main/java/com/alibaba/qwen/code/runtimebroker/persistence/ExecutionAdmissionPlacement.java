@@ -3,6 +3,9 @@ package com.alibaba.qwen.code.runtimebroker.persistence;
 import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
 
 import javax.sql.DataSource;
 
@@ -10,6 +13,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.Objects;
 
 /**
  * Which tool execution admissions may skip tenant placement, and the first
@@ -24,6 +28,9 @@ final class ExecutionAdmissionPlacement {
     private ExecutionAdmissionPlacement() {
     }
 
+    record SessionAdmissionPlan(RuntimeBindingRecord original, boolean free) {
+    }
+
     /**
      * Decided before the admission transaction, on its own connection, so
      * the transaction's first statement can be the root lock. A missing root
@@ -32,18 +39,54 @@ final class ExecutionAdmissionPlacement {
      * rows every writer locks after the binding.
      */
     static boolean free(DataSource dataSource, RuntimeBindingRecord original) {
-        var request = original.getRequest();
-        var scope = request.getScope();
-        if (!"session".equals(scope.getIsolationClass())
-                || HarnessOwnership.sharesRuntimeSessions(request)
-                || scope.getLifecycleAuthority() != null || request.getIsolationKey() == null) {
+        if (!eligible(original)) {
             return false;
         }
-        return JdbcRepositorySupport.read(dataSource, connection ->
-                sessionRootExists(connection, scope.getTenantId(),
-                        request.getIsolationKey(), false)
-                && (request.getStorageId() == null || localOrAbsent(connection, scope.getTenantId(),
-                        request.getStorageId())));
+        return JdbcRepositorySupport.read(dataSource, connection -> free(connection, original));
+    }
+
+    static SessionAdmissionPlan planSession(
+            DataSource dataSource,
+            JdbcRuntimeBindingRepository bindings,
+            RuntimeSessionRecord candidate) {
+        return JdbcRepositorySupport.read(dataSource, connection -> {
+            RuntimeBindingRecord original = bindings.selectById(
+                    connection, candidate.getBindingId(), LockMode.NONE, 10);
+            boolean free = original != null
+                    && original.getRequest().getScope().equals(candidate.getSession().getScope())
+                    && Objects.equals(original.getRequest().getIsolationKey(),
+                            candidate.getSession().getHarnessSessionId())
+                    && eligible(original)
+                    && free(connection, original);
+            return new SessionAdmissionPlan(original, free);
+        });
+    }
+
+    private static boolean eligible(RuntimeBindingRecord original) {
+        var request = original.getRequest();
+        var scope = request.getScope();
+        return "session".equals(scope.getIsolationClass())
+                && !HarnessOwnership.sharesRuntimeSessions(request)
+                && scope.getLifecycleAuthority() == null
+                && request.getIsolationKey() != null;
+    }
+
+    private static boolean free(Connection connection, RuntimeBindingRecord original) throws SQLException {
+        var request = original.getRequest();
+        var scope = request.getScope();
+        return sessionRootExists(connection, scope.getTenantId(), request.getIsolationKey(), LockMode.NONE)
+                && (request.getStorageId() == null
+                        || localOrAbsent(connection, scope.getTenantId(), request.getStorageId()));
+    }
+
+    static void lockSessionEntry(Connection connection, RuntimeBindingRecord original,
+            RuntimeSessionRecord candidate, boolean free) throws SQLException {
+        if (!free || original == null) {
+            JdbcRuntimeBindingRepository.lockPlacementDomain(
+                    connection, candidate.getSession().getScope().getTenantId());
+            return;
+        }
+        lockEntry(connection, original, true);
     }
 
     /**
@@ -56,7 +99,7 @@ final class ExecutionAdmissionPlacement {
         if (!free) {
             JdbcRuntimeBindingRepository.lockPlacementDomain(connection, tenant);
         } else if (!sessionRootExists(connection, tenant,
-                original.getRequest().getIsolationKey(), true)) {
+                original.getRequest().getIsolationKey(), LockMode.SHARE)) {
             throw new RuntimeBrokerException(409, "runtime_admission_closed", "Session admission is closed", false);
         }
     }
@@ -68,13 +111,13 @@ final class ExecutionAdmissionPlacement {
      * placement.
      */
     static void lockDrainRoot(Connection connection, String tenantId, String harnessSessionId) throws SQLException {
-        sessionRootExists(connection, tenantId, harnessSessionId, true);
+        sessionRootExists(connection, tenantId, harnessSessionId, LockMode.UPDATE);
     }
 
     private static boolean sessionRootExists(Connection connection, String tenantId,
-            String sessionId, boolean forUpdate) throws SQLException {
+            String sessionId, LockMode mode) throws SQLException {
         String sql = "SELECT 1 FROM ma_session WHERE tenant_id = ? AND session_id = ?"
-                + (forUpdate ? " FOR UPDATE" : "");
+                + JdbcLockClauses.clause(connection, mode);
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setQueryTimeout(10);
             statement.setString(1, tenantId);

@@ -10,13 +10,13 @@ import { theme } from '../../../semantic-colors.js';
 import { useKeypress } from '../../../hooks/useKeypress.js';
 import { RadioButtonSelect } from '../../shared/RadioButtonSelect.js';
 import { t } from '../../../../i18n/index.js';
-import {
-  type Config,
-  type Extension,
-  type ExtensionScope,
-  SettingScope,
-  checkForExtensionUpdate,
+import type {
+  Config,
+  Extension,
+  ExtensionScope,
 } from '@qwen-code/qwen-code-core';
+import { SettingScope } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import { checkForExtensionUpdate } from '@qwen-code/qwen-code-core/extension/github.js';
 import { getErrorMessage } from '../../../../utils/errors.js';
 import { ExtensionUpdateState } from '../../../state/extensions.js';
 import {

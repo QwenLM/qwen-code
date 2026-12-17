@@ -22,17 +22,19 @@ import { type CommandContext } from './types.js';
 import { createMockCommandContext } from '../../test-utils/mockCommandContext.js';
 import { MessageType } from '../types.js';
 import { setLanguageAsync } from '../../i18n/index.js';
+import type {
+  Config,
+  ModelMetrics,
+  ModelMetricsCore,
+} from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import {
-  ApiResponseEvent,
-  AuthType,
-  type Config,
-  MAIN_SOURCE,
-  type ModelMetrics,
-  type ModelMetricsCore,
-  Storage,
   getTokenUsageFilePath,
   recordTokenUsageFromApiResponse,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/tokenUsageService.js';
+import { ApiResponseEvent } from '@qwen-code/qwen-code-core/telemetry/types.js';
+import { MAIN_SOURCE } from '@qwen-code/qwen-code-core/utils/subagentNameContext.js';
 
 const fsPromisesMock = vi.hoisted(() => ({
   open: vi.fn<typeof import('node:fs/promises').open>(),

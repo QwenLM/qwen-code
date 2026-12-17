@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonClient, DaemonEvent } from '@qwen-code/sdk/daemon';
+import { DaemonHttpError } from '@qwen-code/sdk/daemon';
 import type {
   SessionCatalogSnapshot,
   SessionCatalogQuery,
@@ -13,6 +14,7 @@ import {
   activityPreview,
   useActivityCatalog,
 } from './use-activity-catalog';
+import { ActivityPreviewTooLargeError } from './activity-preview';
 
 const fixtures = vi.hoisted(() => ({
   snapshots: [] as SessionCatalogSnapshot[],
@@ -122,21 +124,22 @@ describe('activity controller', () => {
       getSessionTranscriptPage: vi.fn().mockResolvedValue({ events: [] }),
     })),
   } as unknown as DaemonClient;
-  function Harness() {
+  function Harness({ sortBy }: { sortBy?: 'createdAt' }) {
     controller = useActivityCatalog({
       client,
       workspaceCwds: ['/work'],
       enabled: true,
       open,
       liveStateEnabled,
+      sortBy,
       currentKey,
       onArchivedCurrent,
     });
     return null;
   }
-  const render = async () => {
+  const render = async (sortBy?: 'createdAt') => {
     await act(async () => {
-      root.render(<Harness />);
+      root.render(<Harness sortBy={sortBy} />);
     });
   };
   beforeEach(() => {
@@ -178,6 +181,38 @@ describe('activity controller', () => {
       session: { sessionId: 'one', workspaceCwd: '/work', updatedAt: stamp },
     });
   });
+
+  it('classifies a capped transcript preview as non-retryable', async () => {
+    const page = vi.fn();
+    const settle = (promise: Promise<string | undefined>) =>
+      promise.catch((error: unknown) => error);
+    const preview = () =>
+      settle(controller.loadPreview(controller.entries[0]!));
+    // clearAllMocks() keeps implementations and restoreAllMocks() only undoes
+    // spyOn spies, so restore the describe-scoped mock before leaving.
+    const workspaceByCwd = client.workspaceByCwd;
+    client.workspaceByCwd = vi.fn(() => ({
+      updateSessionOrganization: organizationWrite,
+      archiveSessionsData: archived,
+      unarchiveSessionsData: vi.fn(),
+      getSessionTranscriptPage: page,
+    })) as unknown as typeof client.workspaceByCwd;
+    try {
+      await render();
+      page.mockRejectedValueOnce(
+        new DaemonHttpError(413, { code: 'transcript_too_large' }, 'too large'),
+      );
+      expect(await preview()).toBeInstanceOf(ActivityPreviewTooLargeError);
+      const offline = new DaemonHttpError(503, {}, 'offline');
+      page.mockRejectedValueOnce(offline);
+      // Pin the identity: a swallowed failure that resolves undefined must not
+      // pass the old not-instance assertion and silently lose the retry path.
+      expect(await preview()).toBe(offline);
+    } finally {
+      client.workspaceByCwd = workspaceByCwd;
+    }
+  });
+
   it('replaces obsolete cursor chains and releases extra pages on close', async () => {
     fixtures.byCursor = new Map([
       [
@@ -191,23 +226,27 @@ describe('activity controller', () => {
       ['a', { loading: false, stale: false, page: { sessions: [] } }],
       ['b', { loading: false, stale: false, page: { sessions: [] } }],
     ]);
-    await render();
+    await render('createdAt');
     expect(fixtures.queries.map((query) => query.options.cursor)).toEqual([
       undefined,
       'a',
+    ]);
+    expect(fixtures.queries.map((query) => query.options.sortBy)).toEqual([
+      'createdAt',
+      'createdAt',
     ]);
     fixtures.byCursor.set('', {
       loading: false,
       stale: false,
       page: { sessions: [], nextCursor: 'b' },
     });
-    await render();
+    await render('createdAt');
     expect(fixtures.queries.map((query) => query.options.cursor)).toEqual([
       undefined,
       'b',
     ]);
     open = false;
-    await render();
+    await render('createdAt');
     expect(fixtures.queries).toHaveLength(1);
   });
   it('polls root queries without polling healthy historical pages', async () => {

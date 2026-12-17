@@ -3,7 +3,8 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { promises as fs } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { closeSync, openSync, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -11,6 +12,15 @@ import {
   readWorkspaceFiles,
   type SessionWorkspaceFileScope,
 } from './managed-workspace-files.js';
+
+const hasMkfifo = (() => {
+  try {
+    execFileSync('sh', ['-c', 'command -v mkfifo'], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+})();
 
 describe('Managed Workspace file snapshots', () => {
   let root: string;
@@ -125,6 +135,96 @@ describe('Managed Workspace file snapshots', () => {
       code: 'ssh_runtime_file_changed',
     });
   });
+
+  it('reads the root instruction files once, inside the root and within the reply bound', async () => {
+    await expect(request('instructions')).resolves.toEqual({
+      protocolVersion: 1,
+      files: [],
+    });
+    await fs.writeFile(path.join(root, 'QWEN.md'), 'q');
+    await fs.symlink('QWEN.md', path.join(root, 'AGENTS.md'));
+    await expect(request('instructions')).resolves.toEqual({
+      protocolVersion: 1,
+      files: [{ name: 'QWEN.md', text: 'q' }],
+    });
+    const outside = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-reference-outside-')),
+    );
+    try {
+      await fs.writeFile(path.join(outside, 'secret'), 's');
+      await fs.rm(path.join(root, 'AGENTS.md'));
+      await fs.symlink(
+        path.join(outside, 'secret'),
+        path.join(root, 'AGENTS.md'),
+      );
+      await expect(request('instructions')).resolves.toEqual({
+        protocolVersion: 1,
+        files: [{ name: 'QWEN.md', text: 'q' }],
+      });
+    } finally {
+      await fs.rm(outside, { recursive: true, force: true });
+    }
+    await fs.rm(path.join(root, 'AGENTS.md'));
+    await fs.writeFile(path.join(root, 'QWEN.md'), 'x'.repeat(70 * 1024));
+    await fs.writeFile(path.join(root, 'AGENTS.md'), '"'.repeat(10 * 1024));
+    const files = async () => {
+      const read = (await request('instructions'))['files'] as Array<{
+        name: string;
+        text: string;
+      }>;
+      expect(read.map((file) => file.name)).toEqual(['QWEN.md', 'AGENTS.md']);
+      expect(Buffer.byteLength(JSON.stringify(read))).toBeLessThanOrEqual(
+        56 * 1024,
+      );
+      return read.map((file) => file.text);
+    };
+    const [qwen, agents] = await files();
+    expect(qwen).toMatch(/^x+\n\[Truncated: [^\]]+\]$/);
+    expect(agents).toBe('"'.repeat(10 * 1024));
+
+    // Two files that each fit the per-file cap share the reply instead of
+    // the first losing all of its text to the second.
+    await fs.writeFile(path.join(root, 'QWEN.md'), 'x'.repeat(60 * 1024));
+    await fs.writeFile(path.join(root, 'AGENTS.md'), 'y'.repeat(60 * 1024));
+    for (const [text, char] of (await files()).map(
+      (text, index) => [text, 'xy'[index]!] as const,
+    )) {
+      expect(text).toMatch(new RegExp(`^${char}{27000,}\\n\\[Truncated: `));
+    }
+
+    // Both cuts, the per-file one and the reply one, end on a code point.
+    await fs.writeFile(path.join(root, 'QWEN.md'), '中'.repeat(30 * 1024));
+    await fs.writeFile(path.join(root, 'AGENTS.md'), '😀'.repeat(16 * 1024));
+    for (const text of await files()) {
+      expect(text).toMatch(/\n\[Truncated: [^\]]+\]$/);
+      expect(Buffer.from(text, 'utf8').toString('utf8')).toBe(text);
+    }
+  });
+
+  it.skipIf(!hasMkfifo)(
+    'skips a FIFO at an instruction name instead of blocking on it',
+    async () => {
+      const fifo = path.join(root, 'AGENTS.md');
+      await fs.writeFile(path.join(root, 'QWEN.md'), 'q');
+      execFileSync('mkfifo', [fifo]);
+      // Raced so that a regression fails the case instead of hanging the
+      // suite; a stuck reader is released before the assertion throws.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const blocked = new Promise<'blocked'>((resolve) => {
+        timer = setTimeout(() => resolve('blocked'), 5000);
+      });
+      const outcome = await Promise.race([request('instructions'), blocked]);
+      clearTimeout(timer);
+      if (outcome === 'blocked') {
+        closeSync(openSync(fifo, 'w'));
+        throw new Error('The instruction read blocked on a FIFO.');
+      }
+      expect(outcome).toEqual({
+        protocolVersion: 1,
+        files: [{ name: 'QWEN.md', text: 'q' }],
+      });
+    },
+  );
 
   it('refuses symlink files, symlink ancestors, wrong root identity and special files', async () => {
     await fs.writeFile(path.join(root, 'real'), 'text');

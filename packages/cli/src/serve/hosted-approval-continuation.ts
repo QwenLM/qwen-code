@@ -40,6 +40,7 @@ import { isHostedDurableMcpOwner } from './hosted-mcp-session.js';
 import { MANAGED_MCP_TOOL } from '@qwen-code/qwen-code-core/managed-runtime/managed-mcp-protocol.js';
 import { readHostedTurnApprovalSelection } from './hosted-approval-selection.js';
 import { isHostedWorkspacePublicShellProfile } from './hosted-workspace-profiles.js';
+import { CONFINED_SHELL_PROFILE } from './managed-private-root.js';
 
 /**
  * #17260: the saved continuation was captured under a public-child
@@ -296,8 +297,30 @@ export async function readHostedApprovalContinuation(
     throw new Error(
       'Original assistant batch does not match the continuation.',
     );
-  const publicShell = plan.publicChildModel !== undefined;
-  if (publicShell) {
+  const publicChildren = plan.publicChildModel !== undefined;
+  const shellPlan = plan.calls.some(
+    (item) =>
+      item?.call?.name === 'run_shell_command' ||
+      Object.hasOwn(item ?? {}, 'publicationId'),
+  );
+  // The pinned definition records the profile and Shell lane the plan was
+  // captured under, and a load cannot change either.
+  const definition =
+    publicChildren || shellPlan
+      ? (JSON.parse(
+          (await session.resources.read(header.definitionRef)).toString('utf8'),
+        ) as {
+          toolProfile?: unknown;
+          publicChildAgentsVersion?: unknown;
+          captureBytes?: unknown;
+          foregroundOnly?: unknown;
+        })
+      : undefined;
+  const confinedShell =
+    plan.runtime !== null &&
+    definition?.toolProfile === CONFINED_SHELL_PROFILE &&
+    definition.foregroundOnly === true;
+  if (publicChildren) {
     const model = plan.publicChildModel!;
     parsePublicChildModelRoute(model.route);
     if (
@@ -307,15 +330,19 @@ export async function readHostedApprovalContinuation(
       Buffer.byteLength(model.modelId) > 512
     )
       throw new Error('Invalid public child model pin.');
-    const definition = JSON.parse(
-      (await session.resources.read(header.definitionRef)).toString('utf8'),
-    );
     if (
-      definition.publicChildAgentsVersion !== 1 ||
-      !isHostedWorkspacePublicShellProfile(definition.toolProfile)
+      definition!.publicChildAgentsVersion !== 1 ||
+      !isHostedWorkspacePublicShellProfile(definition!.toolProfile)
     )
       throw new HostedPublicChildRecoveryProfileChanged();
   }
+  if (
+    shellPlan &&
+    !confinedShell &&
+    !isHostedWorkspacePublicShellProfile(definition!.toolProfile)
+  )
+    throw new Error(conflict);
+  const publicationLane = definition?.captureBytes !== undefined;
   const ids = new Set<string>();
   const runtimeIds = new Set<string>();
   const partIndexes = new Set<number>();
@@ -339,22 +366,25 @@ export async function readHostedApprovalContinuation(
           (Object.hasOwn(item, 'publicationId') ? 1 : 0) +
           (hooksPlan ? 1 : 0) ||
       (hooksPlan && !validHookResults(item.hookResults)) ||
+      Object.hasOwn(item, 'publicationId') !==
+        (!confinedShell && item.call?.name === 'run_shell_command') ||
       (Object.hasOwn(item, 'publicationId') &&
-        (!publicShell ||
-          item.call?.name !== 'run_shell_command' ||
-          (item.publicationId !== null &&
-            (typeof item.publicationId !== 'string' ||
-              !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(
-                item.publicationId,
-              ))))) ||
+        (publicationLane
+          ? typeof item.publicationId !== 'string' ||
+            !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(
+              item.publicationId,
+            )
+          : item.publicationId !== null)) ||
       !item.call ||
+      (confinedShell && item.call.name !== 'run_shell_command') ||
       !(
         NATIVE_TOOLS.has(item.call.name) ||
         isHostedMemoryTool(item.call.name) ||
         isHostedMcpModelToolName(item.call.name) ||
         (plan.commandStep && item.call.name === 'skill') ||
         publicPlanExit ||
-        (publicShell && ['agent', 'run_shell_command'].includes(item.call.name))
+        (publicChildren && item.call.name === 'agent') ||
+        item.call.name === 'run_shell_command'
       ) ||
       item.call.prompt_id !== promptId ||
       item.call.wasOutputTruncated ||

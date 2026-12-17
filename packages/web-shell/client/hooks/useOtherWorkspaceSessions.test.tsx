@@ -37,9 +37,15 @@ let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 let latest: ReturnType<typeof useOtherWorkspaceSessions>;
 let enabled = true;
+let pollIntervalMs: number | undefined;
+let shouldPollWorkspace: ((workspaceCwd: string) => boolean) | undefined;
 
 function Harness() {
-  latest = useOtherWorkspaceSessions(enabled);
+  latest = useOtherWorkspaceSessions(
+    enabled,
+    pollIntervalMs,
+    shouldPollWorkspace,
+  );
   return null;
 }
 
@@ -369,5 +375,49 @@ describe('useOtherWorkspaceSessions', () => {
     });
     expect(latest.notReadyCwds).toEqual(['/b']);
     expect(latest.sessions.map((s) => s.sessionId)).toEqual(['b1']);
+  });
+
+  it('polls only workspaces permitted by shouldPollWorkspace and reacts to coverage changes', async () => {
+    vi.useFakeTimers();
+    try {
+      capabilities = {
+        workspaces: [
+          ws('/w', true, true),
+          ws('/b', false, true),
+          ws('/live', false, true),
+        ],
+      };
+      listWorkspaceSessionsPage.mockImplementation(async (cwd: string) => ({
+        sessions: [session(`s-${cwd}`, cwd)],
+      }));
+      pollIntervalMs = 3000;
+      shouldPollWorkspace = (cwd) => cwd === '/live';
+
+      render();
+      await flush();
+      listWorkspaceSessionsPage.mockClear();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3100);
+      });
+      expect(
+        listWorkspaceSessionsPage.mock.calls.map((call) => call[0]),
+      ).toEqual(['/live']);
+
+      // When /b loses coverage and becomes pollable, it starts polling too.
+      shouldPollWorkspace = () => true;
+      act(() => root!.render(<Harness />));
+      listWorkspaceSessionsPage.mockClear();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3100);
+      });
+      expect(
+        new Set(listWorkspaceSessionsPage.mock.calls.map((call) => call[0])),
+      ).toEqual(new Set(['/b', '/live']));
+    } finally {
+      pollIntervalMs = undefined;
+      shouldPollWorkspace = undefined;
+      vi.useRealTimers();
+    }
   });
 });

@@ -534,4 +534,163 @@ describe('UpdateControl', () => {
     expect(client.prepareDaemonUpdate).not.toHaveBeenCalled();
     expect(client.daemonUpdateStatus).toHaveBeenCalledTimes(1);
   });
+
+  it('notifies once per new daemon version observed during idle polling, but not during an active restart', async () => {
+    const onDaemonVersionChanged = vi.fn();
+    client.daemonUpdateStatus.mockResolvedValue({
+      state: 'up-to-date',
+      currentVersion: '0.24.4',
+      canInstall: false,
+    });
+    mountReact(
+      <I18nProvider language="en">
+        <UpdateControl
+          client={client}
+          collapsed={false}
+          currentVersion="0.24.4"
+          onError={onError}
+          onRestarted={onRestarted}
+          onDaemonVersionChanged={onDaemonVersionChanged}
+        />
+      </I18nProvider>,
+    );
+    await flushReact();
+    expect(onDaemonVersionChanged).not.toHaveBeenCalled();
+
+    client.daemonUpdateStatus.mockResolvedValue({
+      state: 'up-to-date',
+      currentVersion: '0.24.6',
+      canInstall: false,
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(onDaemonVersionChanged).toHaveBeenCalledExactlyOnceWith('0.24.6');
+
+    // Subsequent polls reporting the same upgraded version do not re-fire.
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(onDaemonVersionChanged).toHaveBeenCalledTimes(1);
+
+    // A later upgrade to a still newer version fires again.
+    client.daemonUpdateStatus.mockResolvedValue({
+      state: 'up-to-date',
+      currentVersion: '0.24.7',
+      canInstall: false,
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(onDaemonVersionChanged).toHaveBeenCalledTimes(2);
+    expect(onDaemonVersionChanged).toHaveBeenLastCalledWith('0.24.7');
+  });
+
+  it('does not invoke onDaemonVersionChanged while this tab is actively restarting the daemon', async () => {
+    const onDaemonVersionChanged = vi.fn();
+    client.daemonUpdateStatus.mockResolvedValue(ready);
+    const container = mountReact(
+      <I18nProvider language="en">
+        <UpdateControl
+          client={client}
+          collapsed={false}
+          currentVersion="0.24.4"
+          onError={onError}
+          onRestarted={onRestarted}
+          onDaemonVersionChanged={onDaemonVersionChanged}
+        />
+      </I18nProvider>,
+    );
+    await flushReact();
+    client.daemonUpdateStatus.mockResolvedValue(restarting);
+    await act(async () =>
+      getByRole(container, 'button', { name: 'Update' }).click(),
+    );
+    client.daemonUpdateStatus.mockResolvedValue({
+      state: 'up-to-date',
+      currentVersion: '0.24.6',
+      canInstall: false,
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    expect(onRestarted).toHaveBeenCalledTimes(1);
+    expect(onDaemonVersionChanged).not.toHaveBeenCalled();
+  });
+
+  it('does not notify idle version changes while restarting even when the polled version differs from the rendered prop', async () => {
+    const onDaemonVersionChanged = vi.fn();
+    client.daemonUpdateStatus.mockResolvedValue({
+      ...ready,
+      currentVersion: '0.24.6',
+      latestVersion: '0.24.6',
+    });
+    let setVersion: (version: string) => void = () => {};
+    function Harness() {
+      const [version, updateVersion] = useState('0.24.4');
+      setVersion = updateVersion;
+      return (
+        <I18nProvider language="en">
+          <UpdateControl
+            client={client}
+            collapsed={false}
+            currentVersion={version}
+            onError={onError}
+            onRestarted={onRestarted}
+            onDaemonVersionChanged={onDaemonVersionChanged}
+          />
+        </I18nProvider>
+      );
+    }
+    const container = mountReact(<Harness />);
+    await flushReact();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    // Clear the dedupe slot through the out-of-band catch-up reset, then move
+    // the rendered prop back so it differs again at click time.
+    await act(async () => setVersion('0.24.6'));
+    await act(async () => setVersion('0.24.4'));
+    onDaemonVersionChanged.mockClear();
+    client.daemonUpdateStatus.mockResolvedValue({
+      ...restarting,
+      currentVersion: '0.24.6',
+    });
+    await act(async () =>
+      getByRole(container, 'button', { name: 'Update' }).click(),
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    expect(onRestarted).not.toHaveBeenCalled();
+    expect(onDaemonVersionChanged).not.toHaveBeenCalled();
+  });
+
+  it('resets idle-version dedupe once currentVersion catches up and then changes again', async () => {
+    const onDaemonVersionChanged = vi.fn();
+    client.daemonUpdateStatus.mockResolvedValue({
+      state: 'up-to-date',
+      currentVersion: '0.24.6',
+      canInstall: false,
+    });
+    let setVersion: (version: string) => void = () => {};
+    function Harness() {
+      const [version, updateVersion] = useState('0.24.4');
+      setVersion = updateVersion;
+      return (
+        <I18nProvider language="en">
+          <UpdateControl
+            client={client}
+            collapsed={false}
+            currentVersion={version}
+            onError={onError}
+            onRestarted={onRestarted}
+            onDaemonVersionChanged={onDaemonVersionChanged}
+          />
+        </I18nProvider>
+      );
+    }
+    mountReact(<Harness />);
+    await flushReact();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(onDaemonVersionChanged).toHaveBeenCalledExactlyOnceWith('0.24.6');
+
+    await act(async () => setVersion('0.24.6'));
+    await act(async () => setVersion('0.24.5'));
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(onDaemonVersionChanged).toHaveBeenCalledTimes(2);
+    expect(onDaemonVersionChanged).toHaveBeenLastCalledWith('0.24.6');
+  });
 });

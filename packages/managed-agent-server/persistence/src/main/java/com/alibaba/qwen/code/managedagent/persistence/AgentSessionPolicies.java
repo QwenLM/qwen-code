@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.AgentDefinitionC
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedConfigInstall;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalChangeResult;
@@ -16,8 +17,12 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedAgentDefinitionStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
+import com.alibaba.qwen.code.runtimebroker.BrokerValues;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -27,6 +32,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -44,11 +50,11 @@ final class AgentSessionPolicies {
 
     private final AgentEventJournal eventJournal;
     private final AgentSessionQueries sessionQueries;
-    private final AgentStoreRows storeRows;
-    private final com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles worktreeFiles;
+    final AgentStoreRows storeRows;
+    final WorktreeFiles worktreeFiles;
     private final HarnessRules harnessRules;
     private final JdbcManagedExtensionRecordStore configRecords;
-    private final JdbcTemplate jdbc;
+    final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
     private final Clock clock;
     private final String approvalMode;
@@ -65,7 +71,7 @@ final class AgentSessionPolicies {
     AgentSessionPolicies(AgentEventJournal eventJournal,
             AgentSessionQueries sessionQueries,
             AgentStoreRows storeRows,
-            com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles worktreeFiles,
+            WorktreeFiles worktreeFiles,
             HarnessRules harnessRules,
             JdbcManagedExtensionRecordStore configRecords,
             JdbcTemplate jdbc,
@@ -139,16 +145,14 @@ final class AgentSessionPolicies {
             String tenantId, String agentId) {
         AgentPin pin = resolveAgentPin(tenantId, agentId, null, true);
         return new WebShellSessionOptions(
-                pin.approvalMode(), availableApprovalModes(pin),
+                pin.approvalMode(), availableApprovalModes(pin, false),
                 !pin.hooks() && !pin.mcp() && (WorkspaceToolProfiles.FILES.equals(pin.toolProfile())
                         || WorkspaceToolProfiles.isPublicShell(pin.toolProfile())), false);
     }
 
-    static List<String> availableApprovalModes(AgentPin pin) {
-        return pin.digest() != null ? List.of(pin.approvalMode())
-                : WorkspaceToolProfiles.isPublicShell(pin.toolProfile())
-                        ? List.of("default", "auto-edit")
-                        : List.of("default", "auto-edit", "yolo");
+    static List<String> availableApprovalModes(AgentPin pin, boolean approvalSelectionSupported) {
+        return WorkspaceToolProfiles.creationApprovalModes(
+                pin.toolProfile(), pin.digest() != null, pin.approvalMode(), approvalSelectionSupported);
     }
 
     boolean supportsPlanMode(SessionRecord session) {
@@ -169,7 +173,7 @@ final class AgentSessionPolicies {
         // bounded, well-formed identity without trailing spaces, so a PAD SPACE
         // fold can never resolve a stored definition under a different id.
         if (agentId != null) {
-            com.alibaba.qwen.code.runtimebroker.BrokerValues.requireShortId(agentId, "agentId");
+            BrokerValues.requireShortId(agentId, "agentId");
         }
         if ("qwen-code".equals(agentId)) {
             if (requested != null && !requested.equals(agentRevision)) {
@@ -192,12 +196,10 @@ final class AgentSessionPolicies {
                 AgentDefinitionCompiler.compile(revision.definitionJson(),
                         workspaceBound, approvalMode, definitionToolProfiles,
                         definitionModels);
-        Map<String, Object> content = storeRows.readMap(revision.definitionJson());
         return new AgentPin(Long.toString(revision.revision()),
                 revision.digest(), compiled.approvalMode(),
-                compiled.toolProfile(), content.containsKey("hook_catalog"),
-                !AgentDefinitionExtensions.mcpServers(content.get("mcp_servers"), compiled.toolProfile()).isEmpty(),
-                AgentDefinitionExtensions.skills(content.get("skills"), true));
+                compiled.toolProfile(), compiled.hookCatalogPresent(),
+                !compiled.mcpServers().isEmpty(), compiled.skills());
     }
 
     boolean hasMcpServers(SessionRecord session) {
@@ -210,9 +212,9 @@ final class AgentSessionPolicies {
     }
 
     SessionRecord requireMcpManagement(String tenantId, String actorId, String sessionId, String operationId) {
-        SessionRecord session = storeRows.requireSessionForUpdate(tenantId, sessionId);
-        ManagedWorkspaceRegistry.requireSessionVisibility(
-                session, actorId, workspaces);
+        var locked = storeRows.requireSessionPolicyForUpdate(tenantId, sessionId);
+        SessionRecord session = locked.session();
+        ManagedWorkspaceRegistry.requireSessionVisibility(session, actorId, workspaces);
         if (session.workspace() == null || "DELETED".equals(session.status())) {
             throw new ManagedAgentException(404, "session_not_found", "The Session was not found.");
         }
@@ -238,26 +240,27 @@ final class AgentSessionPolicies {
                 tenantId, sessionId, operationId).isEmpty();
         if (operationId != null && !replay) {
             ManagedConfigStore.requireOpen(jdbc, tenantId, sessionId);
-            requireMcpManagementIdle(session);
+            requireMcpManagementIdle(session, locked.planEnabled());
         }
         return session;
     }
 
     void requireMcpSettingsCommit(String tenantId, String workspaceId, String sessionId) {
-        SessionRecord session = storeRows.requireSessionForUpdate(tenantId, sessionId);
+        var locked = storeRows.requireSessionPolicyForUpdate(tenantId, sessionId);
+        SessionRecord session = locked.session();
         if (session.workspace() == null || !workspaceId.equals(session.workspace().getWorkspaceId())
                 || !WorkspaceToolProfiles.isPublicShell(session.toolProfile()) && !WorkspaceToolProfiles.MCP.equals(session.toolProfile())
                 || sessionQueries.findChildLineage(tenantId, sessionId) != null) {
             throw new ManagedAgentException(409, "unsupported_feature", "MCP management is unavailable.");
         }
         requireSessionStatus(session.status(), "ACTIVE");
-        requireMcpManagementIdle(session);
+        requireMcpManagementIdle(session, locked.planEnabled());
     }
 
     SessionRecord requireExtensionManagement(String tenantId, String actorId, String sessionId, String operationId, boolean mutation) {
-        SessionRecord session = storeRows.requireSessionForUpdate(tenantId, sessionId);
-        ManagedWorkspaceRegistry.requireSessionVisibility(
-                session, actorId, workspaces);
+        var locked = storeRows.requireSessionPolicyForUpdate(tenantId, sessionId);
+        SessionRecord session = locked.session();
+        ManagedWorkspaceRegistry.requireSessionVisibility(session, actorId, workspaces);
         if (session.workspace() == null || "DELETED".equals(session.status())) {
             throw new ManagedAgentException(404, "session_not_found", "The Session was not found.");
         }
@@ -284,7 +287,7 @@ final class AgentSessionPolicies {
             WorkspaceMigrationAdmission.requireOpenForAdmission(jdbc, tenantId, session.workspace().getStorageId());
             if (!same) {
                 ManagedConfigStore.requireOpen(jdbc, tenantId, sessionId);
-                requireMcpManagementIdle(session);
+                requireMcpManagementIdle(session, locked.planEnabled());
             }
         }
         return session;
@@ -298,7 +301,8 @@ final class AgentSessionPolicies {
     }
 
     void requireConfigurationCommit(String tenantId, String workspaceId, String sessionId, JsonNode body) {
-        SessionRecord session = storeRows.requireSessionForUpdate(tenantId, sessionId);
+        var locked = storeRows.requireSessionPolicyForUpdate(tenantId, sessionId);
+        SessionRecord session = locked.session();
         if (session.workspace() == null || !workspaceId.equals(session.workspace().getWorkspaceId())) {
             throw new ManagedAgentException(409, "unsupported_feature", "Extension management is unavailable.");
         }
@@ -311,11 +315,7 @@ final class AgentSessionPolicies {
         Map<String, Object> initial = creationSkills.initialSelection(tenantId, sessionId);
         if (initial != null) {
             if (initial.get("operationId").equals(body.path("command").path("operationId").asText())) {
-                boolean beforeModel = jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn WHERE tenant_id=? AND session_id=?", Integer.class,
-                        tenantId, sessionId) <= 1
-                        && jdbc.queryForList("SELECT turn_id FROM ma_turn WHERE tenant_id=? AND session_id=? AND is_submission_attempted=TRUE LIMIT 1 FOR UPDATE",
-                                tenantId, sessionId).isEmpty();
-                if (!beforeModel || !isBootstrapRevision(body)
+                if (!beforeInitialTurnSubmission(tenantId, sessionId) || !isBootstrapRevision(body)
                         || !objectMapper.valueToTree(initial).equals(body.path("command"))) {
                     throw new ManagedAgentException(409, "extension_initialization_conflict", "Initial extension selection conflicts with its creation receipt.");
                 }
@@ -328,18 +328,22 @@ final class AgentSessionPolicies {
         }
         // Every phase observes the same locked Session row as Turn admission.
         // A precommit stage may lose its idle window; it cannot commit over a new Turn.
-        requireMcpManagementIdle(session);
+        requireMcpManagementIdle(session, locked.planEnabled());
     }
 
     void requireChildExtensionBootstrap(SessionRecord child, StoreModels.SessionLineage lineage, JsonNode body) {
         JsonNode command = childExtensionBootstrapCommand(child, lineage);
-        boolean onlyInitialTurn = jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn WHERE tenant_id=? AND session_id=?", Integer.class,
-                child.tenantId(), child.sessionId()) <= 1
-                && jdbc.queryForList("SELECT turn_id FROM ma_turn WHERE tenant_id=? AND session_id=? AND is_submission_attempted=TRUE LIMIT 1 FOR UPDATE",
-                        child.tenantId(), child.sessionId()).isEmpty();
-        if (!onlyInitialTurn || !isBootstrapRevision(body) || !command.equals(body.path("command"))) {
+        if (!beforeInitialTurnSubmission(child.tenantId(), child.sessionId()) || !isBootstrapRevision(body)
+                || !command.equals(body.path("command"))) {
             throw new ManagedAgentException(409, "child_launch_snapshot_invalid", "Child extension bootstrap conflicts with its launch snapshot");
         }
+    }
+
+    private boolean beforeInitialTurnSubmission(String tenantId, String sessionId) {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn WHERE tenant_id=? AND session_id=?", Integer.class,
+                tenantId, sessionId) <= 1
+                && jdbc.queryForList("SELECT turn_id FROM ma_turn WHERE tenant_id=? AND session_id=? AND is_submission_attempted=TRUE LIMIT 1"
+                        + JdbcLockClauses.share(jdbc), tenantId, sessionId).isEmpty();
     }
 
     static boolean isBootstrapRevision(JsonNode body) {
@@ -371,28 +375,25 @@ final class AgentSessionPolicies {
                 .put("expectedRevision", 0).set("extensions", pins);
     }
 
-    void requireMcpManagementIdle(SessionRecord session) {
-        String tenantId = session.tenantId();
-        String sessionId = session.sessionId();
-        // The journal may already have a consistent-read snapshot; these reads must observe the
-        // Plan/Turn admission that won the same Session row before this settings commit.
-        if (Boolean.TRUE.equals(jdbc.queryForObject("SELECT is_plan_enabled FROM ma_session WHERE tenant_id=? AND session_id=? FOR UPDATE",
-                Boolean.class, tenantId, sessionId))) {
+    void requireMcpManagementIdle(SessionRecord session, boolean planEnabled) {
+        if (planEnabled) {
             throw new ManagedAgentException(409, "unsupported_feature", "Disable Plan mode before managing MCP servers.");
         }
+        String tenantId = session.tenantId();
+        String sessionId = session.sessionId();
+        String shareLock = JdbcLockClauses.share(jdbc);
+        // Shared current reads observe any Turn/operation admission that won this Session row.
         if (!jdbc.queryForList("SELECT turn_id FROM ma_turn WHERE tenant_id=? AND session_id=?"
-                + " AND status IN ('ACCEPTED', 'RUNNING', 'CANCELLING') LIMIT 1 FOR UPDATE", tenantId, sessionId).isEmpty()) {
+                + " AND status IN ('ACCEPTED', 'RUNNING', 'CANCELLING') LIMIT 1" + shareLock, tenantId, sessionId).isEmpty()) {
             throw new ManagedAgentException(409, "turn_active", "The Session has an active Turn or approval.");
         }
-        if (!jdbc.queryForList("SELECT record_id FROM ma_session_record WHERE record_kind='DOMAIN'"
-                + " AND tenant_id=? AND session_id=? AND domain='child_run'"
-                + " AND settled_at IS NULL LIMIT 1 FOR UPDATE", tenantId, sessionId).isEmpty()) {
+        if (!jdbc.queryForList("SELECT record_id FROM ma_session_record WHERE record_kind='DOMAIN' AND tenant_id=?"
+                + " AND session_id=? AND domain='child_run' AND settled_at IS NULL LIMIT 1" + shareLock, tenantId, sessionId).isEmpty()) {
             throw new ManagedAgentException(409, "session_context_busy", "The Session has an unsettled child run.");
         }
         long now = storeRows.lifecycleDatabaseTime();
-        for (String options : jdbc.queryForList("SELECT options_json FROM ma_session_record WHERE"
-                + " record_kind='ACTION' AND state='requested' AND tenant_id=? AND session_id=? FOR UPDATE",
-                String.class, tenantId, sessionId)) {
+        for (String options : jdbc.queryForList("SELECT options_json FROM ma_session_record WHERE record_kind='ACTION'"
+                + " AND state='requested' AND tenant_id=? AND session_id=?" + shareLock, String.class, tenantId, sessionId)) {
             Object expiresAt = storeRows.readMap(options).get("expiresAt");
             if (expiresAt instanceof Number expiration && now < expiration.longValue()) {
                 throw new ManagedAgentException(409, "turn_active", "The Session has an active Turn or approval.");
@@ -401,12 +402,10 @@ final class AgentSessionPolicies {
         if (!jdbc.queryForList("SELECT operation_id FROM ma_operation WHERE scope_kind='SESSION' AND scope_id=? AND target_id=?"
                 + " AND operation_kind IN " + AgentStoreRows.SESSION_OPERATION_KINDS
                 + " AND (state IN ('PENDING', 'RUNNING', 'UNKNOWN') OR state='RECOVERY_BLOCKED' AND operation_kind <> 'TASK_CANCEL')"
-                + " LIMIT 1 FOR UPDATE",
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(sessionId),
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId))).isEmpty()
+                + " LIMIT 1" + shareLock,
+                ManagedSchemaKeys.identity(sessionId), ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId))).isEmpty()
                 || !jdbc.queryForList("SELECT receipt_key FROM ma_request_receipt WHERE namespace='SESSION_COMMAND'"
-                        + " AND tenant_id=? AND session_id=? AND state='PENDING' LIMIT 1 FOR UPDATE",
-                        tenantId, sessionId).isEmpty()) {
+                        + " AND tenant_id=? AND session_id=? AND state='PENDING' LIMIT 1" + shareLock, tenantId, sessionId).isEmpty()) {
             throw new ManagedAgentException(409, "session_context_busy", "The Session has an active operation.");
         }
     }
@@ -459,7 +458,8 @@ final class AgentSessionPolicies {
     // matching the recovery scan's own population.
     boolean hasOpenExecutionOperation(String tenantId,
             String sessionId) {
-        if (ManagedConfigStore.blocked(jdbc, tenantId, sessionId)) {
+        if (ManagedConfigStore.blocked(jdbc, tenantId, sessionId)
+                || UserShellAdmission.hasUserShellHold(jdbc, tenantId, sessionId, "")) {
             return true;
         }
         Integer operations = jdbc.queryForObject("SELECT COUNT(*) FROM"
@@ -468,8 +468,8 @@ final class AgentSessionPolicies {
                         + " ('CLOSE', 'ARCHIVE', 'DELETE', 'CWD_CHANGE', 'CONTEXT_COMPRESSION') AND state IN"
                         + " ('PENDING', 'RUNNING', 'RECOVERY_BLOCKED', 'UNKNOWN')",
                 Integer.class,
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(sessionId),
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)));
+                ManagedSchemaKeys.identity(sessionId),
+                ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)));
         return operations != null && operations > 0;
     }
 
@@ -498,11 +498,9 @@ final class AgentSessionPolicies {
                                 + " 'UNKNOWN') OR state = 'RECOVERY_BLOCKED' AND operation_kind <>"
                                 + " 'TASK_CANCEL') AND operation_id <> ?",
                         Integer.class,
-                        com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(sessionId),
-                        com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
-                        com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys
-                                .identity(
-                                        excludingOperationId == null ? "" : excludingOperationId));
+                        ManagedSchemaKeys.identity(sessionId),
+                        ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
+                        excludingOperationId == null ? "" : excludingOperationId);
         return (commands != null && commands > 0)
                 || (operations != null && operations > 0);
     }
@@ -521,17 +519,17 @@ final class AgentSessionPolicies {
         if (!access.canRead()) {
             throw new ManagedAgentException(404, "session_not_found", "The Session was not found");
         }
-        String scope = com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys
+        String scope = ManagedSchemaKeys
                 .key("SET_MODEL", sessionId, actorId);
-        var namespace = com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptNamespace.SESSION_COMMAND;
-        var scopeKind = com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptScope.ACTOR;
+        var namespace = ManagedSchemaContract.ReceiptNamespace.SESSION_COMMAND;
+        var scopeKind = ManagedSchemaContract.ReceiptScope.ACTOR;
         ManagedReceipts.Receipt replay = ManagedReceipts.find(jdbc, namespace, tenantId,
                 scopeKind, scope, key, false);
         if (replay != null) {
             if (!digest.equals(replay.requestDigest())
                     || !sessionId.equals(replay.sessionId())
                     || !"SET_MODEL".equals(replay.operation())
-                    || !java.util.Arrays.equals(actorId.getBytes(StandardCharsets.UTF_8),
+                    || !Arrays.equals(actorId.getBytes(StandardCharsets.UTF_8),
                             replay.actorKey())) {
                 throw new ManagedAgentException(409, "idempotency_conflict",
                         "The idempotency key was reused with different content");
@@ -570,7 +568,7 @@ final class AgentSessionPolicies {
                 "COMPLETED", session.status(), true, now);
         jdbc.update("UPDATE ma_request_receipt SET result_json = ? WHERE receipt_key = ?",
                 storeRows.writeJson(Map.of("modelId", modelId, "revision", revision)),
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.receiptKey(
+                ManagedSchemaKeys.receiptKey(
                         namespace, tenantId, scopeKind, scope, key));
         ManagedModelDiagnosticProjection.clearLegacyModelContext(jdbc, tenantId, sessionId);
         ManagedModelDiagnosticProjection.invalidateModelContext(jdbc, tenantId, sessionId);
@@ -599,10 +597,10 @@ final class AgentSessionPolicies {
             throw new ManagedAgentException(403, "session_operation_forbidden",
                     "Only the Session owner with OPERATOR access may change approval policy");
         }
-        String scope = com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys
+        String scope = ManagedSchemaKeys
                 .key("SET_APPROVAL", sessionId, actorId);
-        var namespace = com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptNamespace.SESSION_COMMAND;
-        var scopeKind = com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptScope.ACTOR;
+        var namespace = ManagedSchemaContract.ReceiptNamespace.SESSION_COMMAND;
+        var scopeKind = ManagedSchemaContract.ReceiptScope.ACTOR;
         long now = clock.millis();
         // A locking read of a missing receipt can gap-lock unrelated Sessions.
         try {
@@ -618,7 +616,7 @@ final class AgentSessionPolicies {
             if (!digest.equals(replay.requestDigest())
                     || !sessionId.equals(replay.sessionId())
                     || !"SET_APPROVAL".equals(replay.operation())
-                    || !java.util.Arrays.equals(actorId.getBytes(StandardCharsets.UTF_8),
+                    || !Arrays.equals(actorId.getBytes(StandardCharsets.UTF_8),
                             replay.actorKey())) {
                 throw new ManagedAgentException(409, "idempotency_conflict",
                         "The idempotency key was reused with different content");
@@ -630,16 +628,16 @@ final class AgentSessionPolicies {
         }
         if (!supported || session.agentDefinitionDigest() != null && !agentDefinitionSupported
                 || !workspaceFilesEnabled || !WorkspaceToolProfiles.supportsApprovalSelection(session)
-                || WorkspaceToolProfiles.EXTERNAL_FILES.equals(session.toolProfile())
-                        && (!ExternalWorkspaceSessionPolicies.externalFilesAllowedOrRefuse(workspaces, session.workspace())
-                                || sessionQueries.findChildLineage(tenantId, sessionId) != null)
+                || ExternalWorkspaceSessionPolicies.refusesApprovalSelection(session, workspaces, sessionQueries)
                 || WorkspaceToolProfiles.isPublicShell(session.toolProfile()) && !workspaceShellEnabled) {
             throw new ManagedAgentException(409, "unsupported_feature", "Approval selection is unavailable");
         }
-        if (!WorkspaceToolProfiles.supportsApprovalMode(mode) || "auto".equals(mode) && !autoSupported) {
-            throw new ManagedAgentException(400, "unsupported_approval_mode", "The approval mode is unavailable");
+        List<String> available = WorkspaceToolProfiles.selectableApprovalModes(session.toolProfile(), autoSupported);
+        if (mode == null || !available.contains(mode)) {
+            throw WorkspaceToolProfiles.unsupportedApprovalMode(
+                    "The approval mode is unavailable for this tool profile.", available);
         }
-        var currentPolicy = jdbc.queryForMap("SELECT approval_revision, permission_rules_json, is_plan_enabled FROM ma_session WHERE tenant_id=? AND session_id=? FOR UPDATE",
+        var currentPolicy = jdbc.queryForMap("SELECT approval_revision, permission_rules_json, is_plan_enabled FROM ma_session WHERE tenant_id=? AND session_id=?",
                 tenantId, sessionId);
         Map<String, List<String>> rules = requestedRules == null ? storeRows.readPermissionRules((String) currentPolicy.get("permission_rules_json"))
                 : harnessRules.nonEmptyPermissionRules(harnessRules.permissionRules(requestedRules));
@@ -660,7 +658,7 @@ final class AgentSessionPolicies {
                 throw new ManagedAgentException(409, "session_context_busy", "The Session requires settlement");
             }
         }
-        requirePolicyChange(session, requestedPlanMode == null && (liveSupported || requestedRules != null), actionParked);
+        requirePolicyChange(session, requestedPlanMode == null && (liveSupported || requestedRules != null), actionParked || IdleSuspendedApprovalAdmission.matches(this, session));
         long current = ((Number) currentPolicy.get("approval_revision")).longValue();
         if (current != expectedRevision || current >= 9_007_199_254_740_991L
                 || planMode && current >= 9_007_199_254_740_990L) {
@@ -673,8 +671,7 @@ final class AgentSessionPolicies {
         if (changed != 1) {
             throw new ManagedAgentException(409, "approval_selection_conflict", "The approval revision changed");
         }
-        AgentActionParking.unparkActionTurns(jdbc, tenantId, sessionId, now);
-        AgentActionParking.dueWakeParks(jdbc, tenantId, sessionId, now);
+        AgentActionParking.unparkForApprovalChange(jdbc, tenantId, sessionId, now, storeRows.actionParkingMetrics());
         ManagedModelDiagnosticProjection.invalidateModelContext(jdbc, tenantId, sessionId);
         Map<String, Object> result = new LinkedHashMap<>(Map.of("mode", mode, "revision", revision, "planMode", planMode));
         if (rules != null) {
@@ -682,7 +679,7 @@ final class AgentSessionPolicies {
         }
         jdbc.update("UPDATE ma_request_receipt SET result_json = ? WHERE receipt_key = ?",
                 storeRows.writeJson(result),
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.receiptKey(
+                ManagedSchemaKeys.receiptKey(
                         namespace, tenantId, scopeKind, scope, key));
         eventJournal.appendEvent(tenantId, sessionId, null, "session.approval.changed",
                 result, false, null, now);
@@ -697,13 +694,18 @@ final class AgentSessionPolicies {
 
     void requireExternalTurnAllowed(String tenantId, String actorId, String sessionId,
             SessionRecord session, List<Map<String, Object>> input) {
-        if (!WorkspaceToolProfiles.EXTERNAL_FILES.equals(session.toolProfile())
-                || !ExternalWorkspaceSessionPolicies.externalFilesAllowedOrRefuse(workspaces, session.workspace())
+        if (ExternalWorkspaceSessionPolicies.admitsExtensionTurn(workspaces, sessionQueries, actorId, session)) {
+            return;
+        }
+        if (!WorkspaceToolProfiles.isExternal(session.toolProfile())
+                || !ExternalWorkspaceSessionPolicies.externalProfileAllowedOrRefuse(workspaces,
+                        session.workspace(), session.toolProfile())
                 || !workspaces.accessOf(tenantId, actorId, session.workspace().getWorkspaceId()).canCreate()
                 || !"qwen-code".equals(session.agentId()) || session.agentDefinitionDigest() != null
                 || sessionQueries.findChildLineage(tenantId, sessionId) != null || session.publicChildAgentsVersion() != 0
-                || hasMcpServers(session) || !creationSkills.effective(session).isEmpty()
+                || hasMcpServers(session)
                 || creationSkills.initialSelection(tenantId, sessionId) != null
+                || !WorkspaceToolProfiles.admitsExternalApprovalMode(session.toolProfile(), session.approvalMode())
                 || Boolean.TRUE.equals(jdbc.queryForObject("SELECT is_plan_enabled FROM ma_session WHERE tenant_id=? AND session_id=?",
                         Boolean.class, tenantId, sessionId))
                 || input.stream().anyMatch(block -> !Set.of("input_text", "text").contains(block.get("type")))) {
@@ -715,14 +717,14 @@ final class AgentSessionPolicies {
         requirePolicyChange(session, live, false);
     }
 
-    void requirePolicyChange(SessionRecord session, boolean live, boolean actionParked) {
+    void requirePolicyChange(SessionRecord session, boolean live, boolean sealedHeadAdmitted) {
         requirePublicChildImmutable(session);
         String tenantId = session.tenantId();
         String sessionId = session.sessionId();
         WorkspaceMigrationAdmission.requireOpenForAdmission(jdbc, tenantId, session.workspace().getStorageId());
         requireSessionStatus(session.status(), "ACTIVE");
         requireCwdChangeRegistryFacts(session);
-        if (!live && !actionParked && (hasActiveTurn(tenantId, sessionId) || hasDecidableAction(session))) {
+        if (!live && !sealedHeadAdmitted && (hasActiveTurn(tenantId, sessionId) || hasDecidableAction(session))) {
             throw new ManagedAgentException(409, "turn_active", "The Session has an active Turn or approval");
         }
         if ((live ? hasOpenExecutionOperation(tenantId, sessionId) : hasOpenOperation(tenantId, sessionId))
@@ -734,7 +736,7 @@ final class AgentSessionPolicies {
                         AgentStateStore.HARNESS_RECOVERY_BLOCKED).isEmpty()
                 || !jdbc.queryForList("SELECT 1 FROM ma_session_head WHERE tenant_id = ?"
                         + " AND session_id = ? AND head_kind = 'MANAGED_SESSION' AND"
-                        + (actionParked ? " recovery_status <> 'READY'"
+                        + (sealedHeadAdmitted ? " recovery_status <> 'READY'"
                                 : " (state <> 'ACTIVE' OR recovery_status <> 'READY')"),
                         tenantId, sessionId).isEmpty()) {
             throw new ManagedAgentException(409, "session_context_busy", "The Session requires settlement");
@@ -767,8 +769,7 @@ final class AgentSessionPolicies {
         return false;
     }
 
-    static void requireSessionStatus(String actual,
-            String expected) {
+    static void requireSessionStatus(String actual, String expected) {
         if (!expected.equals(actual)) {
             throw sessionStateConflict(actual);
         }

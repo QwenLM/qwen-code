@@ -218,4 +218,22 @@ describe('TrailingThinkingTagFilter', () => {
       }
     }
   });
+
+  it.each(['`x`', '~~~', '<tab>'])(
+    'keeps the closer after mid-line %s followed by more prose',
+    (markup) => {
+      const text = `${markup} and more words here`;
+      expect(run(['See ', text, '\n</think>'])).toBe(`See ${text}\n</think>`);
+    },
+  );
+
+  it('keeps the closer after indented code that opens the answer', () => {
+    expect(run(['\n\n', '    ', 'code', ' more\n</think>'])).toBe(
+      '\n\n    code more\n</think>',
+    );
+  });
+
+  it('releases a held carriage return ahead of the text after it', () => {
+    expect(run(['Line one\r', 'abc'])).toBe('Line one\rabc');
+  });
 });

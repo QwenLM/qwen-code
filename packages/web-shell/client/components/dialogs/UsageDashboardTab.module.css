@@ -9,6 +9,90 @@
 .toolbar {
   display: flex;
   justify-content: flex-end;
+  align-items: center;
+  flex-wrap: wrap-reverse;
+  gap: 8px;
+}
+
+.dayControls,
+.historyHeading {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.dayControls input {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  padding: 4px;
+}
+
+.dayControls .refresh {
+  padding-inline: 8px;
+}
+
+.historyHeading {
+  justify-content: space-between;
+}
+
+.dayRow {
+  display: grid;
+  position: relative;
+  grid-template-columns: 1fr 1.4fr 1fr 1fr;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+.dayRow > :first-child,
+.dayRow time {
+  text-align: start;
+}
+
+button.dayRow {
+  min-height: 36px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--foreground);
+  cursor: pointer;
+}
+
+@media (pointer: coarse) {
+  button.dayRow,
+  .toolbar button,
+  .dayControls input,
+  .historyHeading button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+
+.dayFill {
+  position: absolute;
+  inset-inline-start: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--agent-blue-400) 12%, transparent);
+}
+
+.dayRow:hover,
+.dayRow[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--agent-blue-400) 10%, transparent);
+}
+
+.dayRow[aria-pressed='true'] {
+  box-shadow: inset 0 0 0 1px var(--agent-blue-400);
 }
 
 .segmented {
@@ -38,8 +122,8 @@
   color: var(--foreground);
 }
 
-.segmentActive,
-.segmentActive:hover {
+.segment[aria-pressed='true'],
+.dayControls .refresh[aria-pressed='true'] {
   background: color-mix(in srgb, var(--agent-blue-400) 16%, transparent);
   color: var(--agent-blue-400);
 }
@@ -70,7 +154,8 @@
 
 .heroNumber {
   font-family: var(--font-mono, monospace);
-  font-size: 44px;
+  font-size: clamp(26px, 8vw, 44px);
+  overflow-wrap: anywhere;
   font-weight: 700;
   line-height: 1.1;
   letter-spacing: -0.01em;
@@ -223,6 +308,10 @@
 
 /* Loading / error / empty */
 .state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
   padding: 24px 12px;
   text-align: center;
   color: var(--muted-foreground);
@@ -313,7 +402,7 @@
 }
 
 .skillTable th {
-  text-align: left;
+  text-align: start;
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -324,6 +413,7 @@
 }
 
 .skillTable td {
+  overflow-wrap: anywhere;
   font-family: var(--font-mono, monospace);
   font-size: 13px;
   color: var(--foreground);
@@ -332,7 +422,7 @@
 }
 
 .right {
-  text-align: right;
+  text-align: end;
 }
 
 /* Daily sessions bar chart */

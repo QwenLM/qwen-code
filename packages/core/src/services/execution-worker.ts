@@ -83,8 +83,11 @@ export async function runExecutionWorker(
           signal,
         );
       case 'execute':
-        return environment.execute(request.invocationId, signal, (update) =>
-          reply({ id, update }),
+        return environment.execute(
+          request.invocationId,
+          signal,
+          (update) => reply({ id, update }),
+          request.originalShellCommand,
         );
       case 'modificationContent':
         return environment.modificationContent(

@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.ChildWorkspaceStore;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
+import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -157,7 +158,7 @@ public class JdbcChildWorkspaceStore
         return transaction.execute(status -> {
             WorkspaceStorageKindGuard.lockDomain(jdbc, row.tenantId());
             String storage = JdbcWorkspaceExecutionStore.storageKey(jdbc, new ContextBinding(row.tenantId(), row.workspaceId(),
-                    row.workspaceGeneration(), row.storageId(), ".", com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1));
+                    row.workspaceGeneration(), row.storageId(), ".", WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1));
             List<String> physical = jdbc.queryForList("SELECT holder_id FROM ma_storage_owner WHERE physical_id = ?"
                     + " AND maintenance_id = ? AND holder_id IS NOT NULL FOR UPDATE", String.class,
                     ManagedSchemaKeys.identity(storage), row.childWorkspaceId());
@@ -284,6 +285,16 @@ public class JdbcChildWorkspaceStore
             throw new IllegalArgumentException("Unknown child Workspace finish " + finish);
         }
         return transaction.execute(status -> {
+            // Lock ma_operation before ma_workspace to match transition/retry lock order.
+            String childId = ChildWorkspaceStore.childWorkspaceId(tenantId, parentSessionId, childRunId);
+            byte[] operationRef = ManagedSchemaKeys.identity(WorkspaceOperations.key(KIND, tenantId, childId));
+            if (jdbc.queryForList("SELECT operation_ref FROM ma_operation WHERE operation_ref = ? FOR UPDATE",
+                    byte[].class, operationRef).isEmpty()) {
+                throw new ManagedAgentException(404, "child_workspace_not_found",
+                        "The child run has no child Workspace.");
+            }
+            jdbc.queryForList("SELECT workspace_id FROM ma_workspace WHERE tenant_id = ? AND workspace_id = ? FOR UPDATE",
+                    String.class, tenantId, childId);
             List<Row> rows = jdbc.query(select() + " WHERE w.tenant_id = ? AND w.parent_session_id = ?"
                     + " AND w.child_run_id = ? FOR UPDATE", this::row, tenantId, parentSessionId, childRunId);
             if (rows.isEmpty()) {

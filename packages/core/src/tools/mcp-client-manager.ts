@@ -46,8 +46,10 @@ import { runWithTimeout } from './mcp-discovery-timeout.js';
 import { warnOnUnmatchedEagerToolEntries } from '../permissions/eager-allowlist-coverage.js';
 import { warnOnUnmatchedDisabledToolEntries } from '../permissions/disabled-tools-coverage.js';
 
+import { RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG } from '../config/mcp-server-config.js';
+export { RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG } from '../config/mcp-server-config.js';
+
 const debugLogger = createDebugLogger('MCP');
-export const RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG = '__qwenRuntimeMcpIfAbsent';
 
 /**
  * Configuration for MCP health monitoring
@@ -387,6 +389,8 @@ export interface McpClientManagerOptions {
  */
 export class McpClientManager {
   private clients: Map<string, McpClient> = new Map();
+  /** When each server's current discovery timer started. */
+  private discoveryTimerStarts = new Map<string, number>();
   private readonly toolRegistry: ToolRegistry;
   private readonly cliConfig: Config;
   private discoveryState: MCPDiscoveryState = MCPDiscoveryState.NOT_STARTED;
@@ -1040,9 +1044,12 @@ export class McpClientManager {
 
   /**
    * Single source of truth for the effective server map: the configured
-   * servers plus the `mcpServerCommand`-derived `mcp` server, each stamped
-   * with the session target dir as its cwd. Every discovery entry point
-   * resolves servers through here so the recipe cannot diverge.
+   * servers plus the `mcpServerCommand`-derived `mcp` server. Implicit stdio
+   * servers (no `cwd` of their own) are stamped with the session target dir;
+   * servers that already set `cwd` keep it — the bundled Generated UI server
+   * pins its assets dir to share one pool entry across worktree sessions.
+   * Every discovery entry point resolves servers through here so the recipe
+   * cannot diverge.
    */
   private getEffectiveMcpServers(): Record<string, MCPServerConfig> {
     return populateMcpServerCommand(
@@ -1245,6 +1252,9 @@ export class McpClientManager {
     cliConfig: Config,
     reconnect = false,
   ): Promise<void> {
+    // Read before any await: the timer that owns this start may fire and
+    // clear it while this attempt is still connecting.
+    const discoveryStartedAt = this.discoveryTimerStarts.get(serverName);
     const servers = this.getEffectiveMcpServers();
     const serverConfig = servers[serverName];
     if (!serverConfig) {
@@ -1264,6 +1274,7 @@ export class McpClientManager {
         if (!result?.restarted) {
           throw new Error(`Failed to reconnect MCP server '${serverName}'`);
         }
+        this.eventEmitter?.emit('mcp-client-update', this.clients);
       }
       return;
     }
@@ -1277,6 +1288,7 @@ export class McpClientManager {
     const discoveryPromise = this.discoverMcpToolsForServerInternal(
       serverName,
       cliConfig,
+      discoveryStartedAt,
     );
     this.serverDiscoveryPromises.set(serverName, discoveryPromise);
 
@@ -1292,6 +1304,7 @@ export class McpClientManager {
   private async discoverMcpToolsForServerInternal(
     serverName: string,
     cliConfig: Config,
+    discoveryStartedAt: number | undefined,
   ): Promise<void> {
     const servers = this.getEffectiveMcpServers();
     const serverConfig = servers[serverName];
@@ -1432,7 +1445,9 @@ export class McpClientManager {
 
     try {
       await client.connect();
-      await client.discover(cliConfig);
+      await client.discover(cliConfig, {
+        discoveryStartedAt,
+      });
       // Record the connected-config key of the config this client is now
       // connected with, so the incremental reconcile can detect a later
       // in-place config change and reconnect (mirrors the pool path's
@@ -1700,34 +1715,6 @@ export class McpClientManager {
               promptRegistry,
               resourceRegistry,
             );
-            //
-            // subscribe to entry-level events so a `'failed'` event
-            // (entry's restart hit reconnect-budget exhaustion →
-            // terminal failure → entry removed from `pool.entries`)
-            // evicts our stale handle.
-            //
-            // Keep a NAMED listener and unregister it on
-            // 'failed' BEFORE deleting from `pooledConnections`. Pre-
-            // fix the anonymous arrow stayed attached to the entry's
-            // EventEmitter even after we deleted from
-            // `pooledConnections` — the listener's closure pinned
-            // `this` (manager) and `conn` (PooledConnection wrapper),
-            // making cleanup depend on whole-object GC. With named +
-            // self-unregister, the listener detaches as soon as the
-            // 'failed' event fires.
-            //
-            // Idempotent — a second 'failed' event on the same id
-            // is a no-op via `get(name) === conn` guard;
-            // `releaseAllPooledConnections` / `stop` also call
-            // `conn.release()` independently.
-            const onFailed = (e: import('./mcp-pool-events.js').PoolEvent) => {
-              if (e.kind !== 'failed') return;
-              if (this.pooledConnections.get(name) === conn) {
-                this.pooledConnections.delete(name);
-              }
-              conn.off('event', onFailed);
-            };
-            conn.on('event', onFailed);
             // skip
             // the set if shutdown already passed its 5s grace cap and
             // released pool connections. A late-resolving pool.acquire
@@ -1746,6 +1733,7 @@ export class McpClientManager {
               }
               return;
             }
+            this.attachPooledConnectionLifecycle(name, conn);
             this.pooledConnections.set(name, conn);
           } catch (err) {
             // Pool acquire failure for one server is non-fatal for
@@ -1790,6 +1778,30 @@ export class McpClientManager {
     // Same settled-registry report as the per-session bulk pass (#12435).
     warnOnUnmatchedEagerToolEntries(cliConfig);
     warnOnUnmatchedDisabledToolEntries(cliConfig);
+  }
+
+  private attachPooledConnectionLifecycle(
+    name: string,
+    conn: import('./mcp-pool-entry.js').PooledConnection,
+  ): void {
+    // Keep a named listener so terminal 'failed' detaches immediately rather
+    // than pinning `this` and `conn` on the entry emitter until GC.
+    const onPoolEvent = (e: import('./mcp-pool-events.js').PoolEvent) => {
+      if (e.kind === 'failed') {
+        if (this.pooledConnections.get(name) === conn) {
+          this.pooledConnections.delete(name);
+          this.eventEmitter?.emit('mcp-client-update', this.clients);
+        }
+        conn.off?.('event', onPoolEvent);
+        return;
+      }
+      if (e.kind === 'reconnected') {
+        if (this.pooledConnections.get(name) === conn) {
+          this.eventEmitter?.emit('mcp-client-update', this.clients);
+        }
+      }
+    };
+    conn.on('event', onPoolEvent);
   }
 
   private releaseAllPooledConnections(): void {
@@ -1914,6 +1926,7 @@ export class McpClientManager {
     this.consecutiveFailures.clear();
     this.isReconnecting.clear();
     this.serverDiscoveryPromises.clear();
+    this.discoveryTimerStarts.clear();
     // clean shutdown releases ALL budget slots. A subsequent
     // `discoverAllMcpTools*` (e.g. the `discoverAllMcpTools` call in
     // its own body line 90, which awaits `this.stop()` first) starts
@@ -1962,8 +1975,11 @@ export class McpClientManager {
         this.consecutiveFailures.delete(serverName);
         this.isReconnecting.delete(serverName);
         this.serverDiscoveryPromises.delete(serverName);
+        this.discoveryTimerStarts.delete(serverName);
         this.eventEmitter?.emit('mcp-client-update', this.clients);
       }
+    } else if (pooled) {
+      this.eventEmitter?.emit('mcp-client-update', this.clients);
     }
     // explicit operator-driven disconnect releases the budget
     // slot AND drops the entry from the per-pass refusal log. Outside
@@ -1983,12 +1999,34 @@ export class McpClientManager {
   }
 
   getServerInstructions(): Map<string, string> {
+    // Deliberately NOT filtered on CONNECTED: a transient transport blip
+    // (`onerror`, or a discovery list failure) flips status to DISCONNECTED
+    // while keeping the negotiated text. Dropping it here would make
+    // `queueMcpServerInstructionsReminder` forget the announcement and
+    // re-inject identical instructions as a fresh reminder on every reconnect.
+    // Genuinely gone servers are already absent: disconnect and failed connect
+    // clear `instructions`, terminal pool failure evicts the entry, and
+    // operator disable is filtered below.
     const instructions = new Map<string, string>();
-    for (const [serverName, client] of this.clients) {
+    // One rule for both seating modes so a future change cannot apply to only
+    // one of them.
+    const collect = (
+      serverName: string,
+      client: { getInstructions(): string | undefined },
+    ) => {
+      if (this.cliConfig.isMcpServerDisabled?.(serverName)) {
+        return;
+      }
       const serverInstructions = client.getInstructions();
       if (serverInstructions) {
         instructions.set(serverName, serverInstructions);
       }
+    };
+    for (const [serverName, client] of this.clients) {
+      collect(serverName, client);
+    }
+    for (const [serverName, conn] of this.pooledConnections) {
+      collect(serverName, conn.client);
     }
     return instructions;
   }
@@ -2427,9 +2465,21 @@ export class McpClientManager {
   ): Promise<T> {
     const timeoutMs = this.discoveryTimeoutFor(serverConfig);
     let timedOut = false;
+    const startedAt = Date.now();
+    this.discoveryTimerStarts.set(serverName, startedAt);
+    // Only the attempt that owns this timer may use its start time; a later
+    // manual reconnect must count from its own connect.
+    const forgetStart = () => {
+      if (this.discoveryTimerStarts.get(serverName) === startedAt) {
+        this.discoveryTimerStarts.delete(serverName);
+      }
+    };
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(async () => {
         timedOut = true;
+        // The attempt may still be pending; a later reconnect must not
+        // inherit this timer's start.
+        forgetStart();
         // CRITICAL: rejecting `runWithDiscoveryTimeout` does NOT cancel
         // the underlying `discoverMcpToolsForServer` — it keeps trying
         // to `connect()` / `discover()`, and if the slow server
@@ -2538,6 +2588,7 @@ export class McpClientManager {
       fn().then(
         (value) => {
           clearTimeout(timer);
+          forgetStart();
           // Suppress success after timeout — the timeout already
           // rejected the outer promise; resolving it again is a no-op
           // but the success path would also re-emit
@@ -2547,6 +2598,7 @@ export class McpClientManager {
         },
         (err) => {
           clearTimeout(timer);
+          forgetStart();
           if (!timedOut) {
             reject(err instanceof Error ? err : new Error(String(err)));
           }
@@ -2976,7 +3028,10 @@ export class McpClientManager {
   ): Promise<void> {
     try {
       await runWithTimeout(
-        client.discover(this.cliConfig, { preserveStatusOnFailure: true }),
+        client.discover(this.cliConfig, {
+          preserveStatusOnFailure: true,
+          discoveryStartedAt: Date.now(),
+        }),
         timeoutMs,
         `discovery after lazy spawn of '${serverName}'`,
       );
@@ -3185,7 +3240,9 @@ export class McpClientManager {
           promptRegistry,
           resourceRegistry,
         );
+        this.attachPooledConnectionLifecycle(name, conn);
         this.pooledConnections.set(name, conn);
+        this.eventEmitter?.emit('mcp-client-update', this.clients);
         toolCount = conn.toolsSnapshot.length;
       } else {
         // Standalone mode: create a per-session McpClient
@@ -3308,6 +3365,8 @@ export class McpClientManager {
         /* best effort */
       }
       this.clients.delete(name);
+      this.eventEmitter?.emit('mcp-client-update', this.clients);
+    } else if (poolConn) {
       this.eventEmitter?.emit('mcp-client-update', this.clients);
     }
 

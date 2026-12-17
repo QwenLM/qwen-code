@@ -13,6 +13,7 @@ import { I18nProvider } from '../i18n';
 import type {
   WebShellModelPickerContext,
   WebShellModelPickerItemContext,
+  WebShellModelPickerItemDetailsContext,
   WebShellModelPickerMount,
   WebShellModelPickerOptions,
 } from '../model-picker';
@@ -23,11 +24,48 @@ import '../styles/globals.css';
 import '../styles/standalone.css';
 
 const params = new URLSearchParams(location.search);
+const compactModels = params.has('compactModels');
 const alpha = 'model-alpha(openai)';
 const beta = 'model-beta(anthropic)';
 const gamma = 'model-gamma(openai)';
+// Provider-prefixed names as a multi-provider daemon reports them, plus one
+// dated snapshot long enough to exceed the picker's width cap.
+const longNames = [
+  '[OpenRouter] DeepSeek/deepseek-v4.1-flash',
+  '[DashScope] deepseek-v4.1-flash-1214',
+  '[Gateway] gemini-4-hydrogen-xhigh',
+  'qwen3.5-max-preview-thinking-2026-05-01-1630-extended-context',
+];
 const models = [
   { id: alpha, label: 'Example Alpha' },
+  ...(compactModels
+    ? [
+        'qwen3.5-max-preview-thinking-2026-05-01-1630-extended-context',
+        'qwen3.5-max-preview-thinking-2026-06-15-0930-extended-context',
+        'qwen3.5-max-preview-thinking-2026-07-30-2215-extended-context',
+      ].map((label) => ({ id: `${label}(openai)`, label }))
+    : []),
+  ...(params.has('longNames')
+    ? longNames.map((label) => ({
+        id: `${label}(openai)`,
+        label,
+        ...(params.get('reasoning') === '1'
+          ? {
+              reasoningPreview: {
+                enabled: true,
+                effort: 'xhigh',
+                efforts: ['low', 'medium', 'xhigh'],
+              },
+            }
+          : {}),
+      }))
+    : []),
+  ...(params.has('manyModels')
+    ? Array.from({ length: 20 }, (_, index) => ({
+        id: `model-extra-${index}(openai)`,
+        label: `Example Extra ${index + 1}`,
+      }))
+    : []),
   { id: beta, label: 'Example Beta' },
 ];
 const unavailableModels = [
@@ -62,7 +100,9 @@ const mountHeader: WebShellModelPickerMount<WebShellModelPickerContext> = (
   count('mounts');
   const text = container.ownerDocument.createElement('span');
   text.dataset.demoHeader = pane(initial);
-  text.style.cssText = 'display:block;padding:8px;font-size:12px';
+  text.style.cssText =
+    'display:block;padding:8px;font-size:12px;line-height:18px';
+  if (params.has('tallHeader')) text.style.minHeight = '220px';
   container.append(text);
   const update = (context: WebShellModelPickerContext) => {
     text.textContent = `${pane(context)}: ${context.currentModelId ?? 'none'}`;
@@ -96,39 +136,56 @@ const mountRow: WebShellModelPickerMount<WebShellModelPickerItemContext> = (
   content.dataset.demoModel = initial.model.id;
   content.style.cssText = 'display:flex;align-items:center;gap:10px;width:100%';
   const label = document.createElement('span');
+  const effort = document.createElement('span');
+  effort.dataset.webShellModelRowEffort = '';
+  effort.style.cssText =
+    'color:var(--muted-foreground);white-space:nowrap;flex:none';
   const badge = document.createElement('span');
-  badge.textContent = 'Special rate';
-  badge.style.cssText =
-    'font-size:10px;border:1px solid currentColor;padding:2px';
+  badge.textContent = 'New';
+  badge.dataset.webShellModelNew = '';
   const rate = document.createElement('span');
   rate.textContent = '0.5×';
-  rate.style.marginLeft = 'auto';
-  content.append(label, badge, rate);
+  rate.dataset.webShellModelRate = '';
+  const description = document.createElement('span');
+  description.id = `${initial.sessionId}-${initial.model.id}-rate`;
+  description.className = 'sr-only';
+  description.textContent = 'Special rate of 0.5×.';
+  initial.rowElement.setAttribute('aria-describedby', description.id);
+  content.append(label, effort, badge, rate, description);
   container.append(content);
 
   const card = document.createElement('div');
-  card.dataset.demoOverlay = initial.model.id;
-  card.dataset.demoPane = pane(initial);
-  card.setAttribute('role', 'dialog');
-  card.setAttribute('aria-label', `${initial.model.label} details`);
-  card.hidden = true;
-  card.style.cssText =
-    'position:fixed;z-index:2000;max-width:240px;padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--popover);color:var(--popover-foreground);box-shadow:0 4px 20px #0003';
-  const explanation = document.createElement('p');
-  explanation.textContent = 'Example pricing applies during the demo window.';
-  const action = document.createElement('button');
-  action.type = 'button';
-  action.textContent = 'Read model details';
-  action.style.cssText =
-    'padding:6px;border:1px solid currentColor;border-radius:4px;cursor:pointer';
-  action.addEventListener('click', () => count('actions'));
-  card.append(explanation, action);
-  initial.overlayContainer.append(card);
+  if (!initial.hoverCardManaged) {
+    card.dataset.demoOverlay = initial.model.id;
+    card.dataset.demoPane = pane(initial);
+    card.setAttribute('role', 'dialog');
+    card.setAttribute('aria-label', `${initial.model.label} details`);
+    card.hidden = true;
+    card.dataset.webShellModelPricing = '';
+    card.style.cssText = 'position:fixed;z-index:2000';
+    const title = document.createElement('strong');
+    title.textContent = 'Credit multiplier';
+    const explanation = document.createElement('dl');
+    const period = document.createElement('dt');
+    period.textContent = 'All day';
+    const value = document.createElement('dd');
+    value.textContent = rate.textContent;
+    explanation.append(period, value);
+    const action = document.createElement('button');
+    action.type = 'button';
+    action.textContent = 'Read model details';
+    action.style.cssText =
+      'padding:6px;border:1px solid currentColor;border-radius:4px;cursor:pointer';
+    action.addEventListener('click', () => count('actions'));
+    card.append(title, explanation, action);
+    initial.overlayContainer.append(card);
+  }
 
   let restoringFocus = false;
   const show = () => {
+    if (context.hoverCardManaged) return;
     const rect = context.rowElement.getBoundingClientRect();
-    card.style.left = `${Math.max(8, Math.min(rect.right + 8, window.innerWidth - 264))}px`;
+    card.style.left = `${Math.max(8, Math.min(rect.right + 12, window.innerWidth - 248))}px`;
     card.style.top = `${Math.max(8, Math.min(rect.top, window.innerHeight - 160))}px`;
     card.hidden = false;
   };
@@ -137,6 +194,7 @@ const mountRow: WebShellModelPickerMount<WebShellModelPickerItemContext> = (
     show();
   };
   const leave = (event: PointerEvent | FocusEvent) => {
+    if (context.hoverCardManaged) return;
     if (event instanceof PointerEvent && event.pointerType === 'touch') return;
     const next = event.relatedTarget;
     if (
@@ -167,18 +225,24 @@ const mountRow: WebShellModelPickerMount<WebShellModelPickerItemContext> = (
     context.rowElement.focus();
     restoringFocus = false;
   };
-  initial.rowElement.addEventListener('pointerenter', enter);
-  initial.rowElement.addEventListener('pointerleave', leave);
-  initial.rowElement.addEventListener('focus', focus);
-  initial.rowElement.addEventListener('blur', leave);
-  initial.rowElement.addEventListener('click', touch);
-  card.addEventListener('pointerleave', leave);
-  card.addEventListener('focusout', leave);
-  card.addEventListener('keydown', escape);
+  if (!initial.hoverCardManaged) {
+    initial.rowElement.addEventListener('pointerenter', enter);
+    initial.rowElement.addEventListener('pointerleave', leave);
+    initial.rowElement.addEventListener('focus', focus);
+    initial.rowElement.addEventListener('blur', leave);
+    initial.rowElement.addEventListener('click', touch);
+    card.addEventListener('pointerleave', leave);
+    card.addEventListener('focusout', leave);
+    card.addEventListener('keydown', escape);
+  } else if (params.get('touch') === '1') {
+    initial.rowElement.addEventListener('click', touch);
+  }
 
   const update = (next: WebShellModelPickerItemContext) => {
     context = next;
     label.textContent = next.model.label;
+    effort.textContent = next.reasoningLabel ?? '';
+    effort.hidden = !next.reasoningLabel;
     content.dataset.selected = String(next.isSelected);
     content.dataset.sessionId = next.sessionId;
   };
@@ -195,6 +259,7 @@ const mountRow: WebShellModelPickerMount<WebShellModelPickerItemContext> = (
       initial.rowElement.removeEventListener('focus', focus);
       initial.rowElement.removeEventListener('blur', leave);
       initial.rowElement.removeEventListener('click', touch);
+      initial.rowElement.removeAttribute('aria-describedby');
       card.remove();
       content.remove();
     },
@@ -209,6 +274,35 @@ const failRow: WebShellModelPickerMount<
   }
   return undefined;
 };
+const mountDetails: WebShellModelPickerMount<
+  WebShellModelPickerItemDetailsContext
+> = (container, initial) => {
+  if (initial.model.id === gamma) return undefined;
+  count('mounts');
+  const box = container.ownerDocument.createElement('div');
+  box.dataset.demoDetails = initial.model.id;
+  box.style.cssText = 'display:grid;gap:4px;font-size:12px;line-height:18px';
+  const title = container.ownerDocument.createElement('strong');
+  const summary = container.ownerDocument.createElement('span');
+  box.append(title, summary);
+  container.append(box);
+  const update = (context: WebShellModelPickerItemDetailsContext) => {
+    title.textContent = context.model.label;
+    summary.textContent = `Credit multiplier 0.5× · hasReasoning=${context.hasReasoningControls}`;
+  };
+  update(initial);
+  return {
+    update(next) {
+      count('updates');
+      update(next);
+    },
+    dispose() {
+      count('disposes');
+      box.remove();
+    },
+  };
+};
+
 const modelPicker: WebShellModelPickerOptions = {
   mountHeader,
   displayContentByModelId: {
@@ -216,6 +310,7 @@ const modelPicker: WebShellModelPickerOptions = {
     [beta]: mountRow,
     [gamma]: params.has('failure') ? failRow : mountRow,
   },
+  ...(params.get('details') === '1' ? { mountItemDetails: mountDetails } : {}),
 };
 
 function Demo() {
@@ -329,6 +424,7 @@ function Demo() {
                       attachmentsEnabled={false}
                       workspaceFeaturesEnabled={false}
                       disableLegacyHistoryFallback
+                      compactOverlays={compactModels}
                       composerScopeKey={`demo-${name}`}
                       modelPickerScope={{
                         sessionId: `demo-${name}`,

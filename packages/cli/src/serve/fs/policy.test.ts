@@ -9,7 +9,7 @@ import { promises as fsp } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { Ignore } from '@qwen-code/qwen-code-core';
+import { Ignore } from '@qwen-code/qwen-code-core/utils/filesearch/ignore.js';
 import {
   MAX_READ_BYTES,
   MAX_WRITE_BYTES,
@@ -45,6 +45,25 @@ describe('shouldIgnore', () => {
     const target = path.join(workspace, 'app.log');
     await fsp.writeFile(target, '');
     const resolved = await resolveWithinWorkspace('app.log', workspace, 'read');
+    expect(shouldIgnore(resolved, workspace, ignore)).toEqual({
+      ignored: true,
+      category: 'file',
+    });
+  });
+
+  it('applies ignore rules under a child whose name starts with ".."', async () => {
+    // `path.relative` spells this child `..config`; a bare startsWith('..')
+    // escape test returned { ignored: false } and skipped the rules (#19588).
+    const ignore = new Ignore().add(['*.log']);
+    const dir = path.join(workspace, '..config');
+    await fsp.mkdir(dir, { recursive: true });
+    const target = path.join(dir, 'app.log');
+    await fsp.writeFile(target, '');
+    const resolved = await resolveWithinWorkspace(
+      path.join('..config', 'app.log'),
+      workspace,
+      'read',
+    );
     expect(shouldIgnore(resolved, workspace, ignore)).toEqual({
       ignored: true,
       category: 'file',

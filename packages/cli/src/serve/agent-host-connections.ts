@@ -19,7 +19,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import lockfile from 'proper-lockfile';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
-import { writeStderrLine } from '../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { AcpSessionBridge } from './acp-session-bridge.js';
 import type { WorkspaceGenerationGuard } from './workspace-registry.js';
 
@@ -436,6 +436,7 @@ const RESTORE_RETRY_MS = 30_000;
 const RESTORE_WATCH_MS = 5_000;
 
 export interface AgentHostRestoreRuntime {
+  workspaceId?: string;
   bridge: AcpSessionBridge;
   workspaceCwd: string;
   generationGuard?: WorkspaceGenerationGuard;
@@ -504,6 +505,7 @@ export async function restoreAgentHostConnections(
           await startAgentHostConnection({
             ...record,
             bridge: runtime.bridge,
+            localWorkspaceId: runtime.workspaceId,
             workspaceCwd: runtime.workspaceCwd,
             ...(runtime.generationGuard
               ? { generationGuard: runtime.generationGuard }
