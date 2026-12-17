@@ -21,12 +21,12 @@ import {
 } from './usage-statistics-notice.js';
 
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
-vi.mock('../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: mockWriteStderrLine,
 }));
 
 const mockIsFileSourcedEnvKey = vi.hoisted(() => vi.fn(() => false));
-vi.mock('../config/environment.js', () => ({
+vi.mock('@qwen-code/settings/config/environment.js', () => ({
   isFileSourcedEnvKey: mockIsFileSourcedEnvKey,
 }));
 
