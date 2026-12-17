@@ -229,6 +229,10 @@ describe('App settings reset routing', () => {
     expect(mockSessionActions.refreshCommands).not.toHaveBeenCalled();
 
     settingsReload.mockClear();
+    settingsReload.mockResolvedValue({
+      v: 1,
+      settings: [{ key: 'ui.theme', values: { effective: 'Qwen Light' } }],
+    });
     await act(async () => {
       reset!('ui.theme', 'user', 'Qwen Light');
       await Promise.resolve();
@@ -239,6 +243,10 @@ describe('App settings reset routing', () => {
     expect(onThemeChange).toHaveBeenCalledWith('light');
 
     settingsReload.mockClear();
+    settingsReload.mockResolvedValue({
+      v: 1,
+      settings: [{ key: 'general.language', values: { effective: 'zh' } }],
+    });
     onLanguageResolved.mockClear();
     onLanguageChange.mockClear();
     mockSessionActions.refreshCommands.mockClear();
@@ -252,5 +260,15 @@ describe('App settings reset routing', () => {
     expect(onLanguageResolved).toHaveBeenCalledWith('zh-CN');
     expect(onLanguageChange).toHaveBeenCalledWith('zh-CN');
     expect(mockSessionActions.refreshCommands).toHaveBeenCalled();
+
+    settingsReload.mockRejectedValueOnce(new Error('reload failed'));
+    onThemeChange.mockClear();
+    await act(async () => {
+      reset!('ui.theme', 'user', 'Qwen Light');
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await flush();
+    expect(onThemeChange).not.toHaveBeenCalled();
   });
 });

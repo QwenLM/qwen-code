@@ -91,15 +91,14 @@ export function applySettingsResetEffects({
       }
       void reloadWorkspaceSettings()
         .then((status) => {
-          applyUserTheme(
-            status?.settings.find((s) => s.key === THEME_SETTING_KEY)?.values
-              .effective ?? effective,
-          );
+          const activeTheme = status?.settings.find(
+            (s) => s.key === THEME_SETTING_KEY,
+          )?.values.effective;
+          if (activeTheme !== undefined) applyUserTheme(activeTheme);
         })
         .catch((error: unknown) => {
           if (!isCurrent()) return;
           reportError(error, 'Failed to refresh settings after theme reset');
-          applyUserTheme(effective);
         });
       return;
     }
@@ -136,15 +135,16 @@ export function applySettingsResetEffects({
   if (scope === 'user' && isSecondaryPanel) {
     void reloadWorkspaceSettings()
       .then((status) => {
-        applyActiveLanguage(
-          status?.settings.find((s) => s.key === LANGUAGE_SETTING_KEY)?.values
-            .effective ?? effective,
-        );
+        const activeLanguage = status?.settings.find(
+          (s) => s.key === LANGUAGE_SETTING_KEY,
+        )?.values.effective;
+        if (activeLanguage !== undefined) {
+          applyActiveLanguage(activeLanguage);
+        }
       })
       .catch((error: unknown) => {
         if (!isCurrent()) return;
         reportError(error, 'Failed to refresh settings after language reset');
-        applyActiveLanguage(effective);
       });
     return;
   }
