@@ -545,7 +545,20 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // #21030) measures the same 2,159,103 injected JS bytes on Node 22.23.4 x64
 // (component CSS 1,994,529); those changes stay outside the transcript entry
 // and the FORBIDDEN_DOCUMENT_INPUTS guard passes. Pin unchanged.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_159_103;
+// Merging main 0556a31d3d8d (thinking-effort tooltip removed, disabled
+// reasoning labels hidden) plus the S2 user-shell card fixes measures
+// 2,167,514 injected JS bytes on Node 22.23.4 x64 (component CSS 1,998,917),
+// tracked with the same 713 / 1,713 margins.
+// Merging main 75332ba3ea3a (11 commits: ! command result card #20566, long
+// session continuation #20837, browser appearance settings #21049, compact
+// sidebar brand #20998, sidebar activity indicators #20980, chat history page
+// size #21023, neutral tool failures #21027, PR suggestion follow-ups #20961,
+// CLI image renderer injection #21055, core approval denials #21052/#21045)
+// on top of this PR's compression feedback/cancel work measures 2,169,224
+// injected JS bytes on Node 22.23.4 x64 (component CSS 2,005,927), +1,710 over
+// main's 2,167,514 pin; the FORBIDDEN_DOCUMENT_INPUTS guard passes. Both
+// sides' ledger rows are kept, so re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_169_224;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
