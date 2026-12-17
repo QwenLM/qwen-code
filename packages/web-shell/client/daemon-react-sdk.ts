@@ -399,6 +399,24 @@ export type {
   DaemonDiskSpaceMountSnapshot,
   /** Cached daemon disk-space health snapshot on `runtime.diskSpace`. */
   DaemonDiskSpaceSnapshot,
+  /** Cleanup category accepted by the daemon cleanup controller. */
+  DaemonCleanupCategory,
+  /** Per-category result within a cleanup report. */
+  DaemonCleanupCategoryReport,
+  /** Last automatic or manual cleanup result summary. */
+  DaemonCleanupLastRunSummary,
+  /** Trigger reason for a daemon cleanup pass. */
+  DaemonCleanupReason,
+  /** Full result of a daemon cleanup or dry-run pass. */
+  DaemonCleanupReport,
+  /** Request body for `POST /daemon/cleanup`. */
+  DaemonCleanupRunRequest,
+  /** Response body of `POST /daemon/cleanup`. */
+  DaemonCleanupRunResponse,
+  /** Cached daemon cleanup controller snapshot on `runtime.cleanup`. */
+  DaemonCleanupSnapshot,
+  /** Response body of `GET /daemon/cleanup`. */
+  DaemonCleanupStatusResponse,
   /** Severity level reported by the daemon host/cgroup memory monitor. */
   DaemonHostMemoryLevel,
   /** Memory measurement scope (`cgroup`, `host`, or `daemon_tree`). */

@@ -3143,6 +3143,7 @@
               },
               "sortBy": {
                 "type": "string",
+                "description": "Ordering key for session summaries. `archivedAt` is valid only when `archiveState` is `archived` (otherwise the route returns `400`).",
                 "enum": [
                   "updatedAt",
                   "lastUserPromptAt",
@@ -3163,6 +3164,22 @@
               "sourceId": {
                 "type": "string"
               }
+            },
+            "if": {
+              "properties": {
+                "sortBy": {
+                  "const": "archivedAt"
+                }
+              },
+              "required": ["sortBy"]
+            },
+            "then": {
+              "properties": {
+                "archiveState": {
+                  "const": "archived"
+                }
+              },
+              "required": ["archiveState"]
             },
             "additionalProperties": false
           },

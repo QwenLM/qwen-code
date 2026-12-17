@@ -2852,6 +2852,9 @@ export class AcpDispatcher {
                 ? { retryStatus: s.retryStatus }
                 : {}),
               isArchived: s.isArchived === true,
+              ...(s.archivedAt !== undefined
+                ? { archivedAt: s.archivedAt }
+                : {}),
               ...(s.isPinned !== undefined ? { isPinned: s.isPinned } : {}),
               ...(s.pinnedAt !== undefined ? { pinnedAt: s.pinnedAt } : {}),
               ...(s.groupId !== undefined ? { groupId: s.groupId } : {}),
@@ -4262,10 +4265,12 @@ export class AcpDispatcher {
         case `${QWEN_METHOD_NS}session/recap`: {
           const sessionId = String(params['sessionId'] ?? '');
           await this.withMutableOwned(conn, sessionId, id, async () => {
-            const result = await this.bridge.generateSessionRecap(
-              sessionId,
-              this.sessionCtx(conn, sessionId, loopback),
-            );
+            const result = await this.bridge.generateSessionRecap(sessionId, {
+              ...this.sessionCtx(conn, sessionId, loopback),
+              ...(params['trigger'] === 'automatic' && {
+                trigger: 'automatic',
+              }),
+            });
             this.replyConn(conn, id, result as unknown);
           });
           return;

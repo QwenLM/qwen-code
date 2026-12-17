@@ -60,6 +60,8 @@ export interface RetryAttemptInfo {
 export interface RetryOptions {
   maxAttempts: number;
   singleAttempt?: boolean;
+  /** Propagated to retryContext so provider SDKs skip their own retry loops. */
+  boundedRetries?: boolean;
   initialDelayMs: number;
   maxDelayMs: number;
   shouldRetryOnError: (error: Error) => boolean;
@@ -295,6 +297,7 @@ export async function retryWithBackoff<T>(
   const {
     maxAttempts: configuredMaxAttempts,
     singleAttempt,
+    boundedRetries,
     initialDelayMs,
     maxDelayMs,
     authType,
@@ -351,6 +354,7 @@ export async function retryWithBackoff<T>(
           retryTotalDelayMs,
           requestSetupMs,
           ...(singleAttempt && { singleAttempt }),
+          ...(boundedRetries && { boundedRetries }),
         },
         () => fn(),
       );
@@ -424,7 +428,7 @@ export async function retryWithBackoff<T>(
             `  - Fireworks AI:  https://docs.fireworks.ai/api-reference/introduction\n` +
             `  - ModelStudio:   https://help.aliyun.com/zh/model-studio/coding-plan\n\n` +
             `After setting up your API key, run /auth to configure your provider.`,
-          singleAttempt ? { cause: error } : undefined,
+          { cause: error },
         );
       }
 

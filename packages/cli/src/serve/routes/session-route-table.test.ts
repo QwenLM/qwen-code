@@ -30,16 +30,25 @@ type RouteEntry = readonly [HttpMethod, string, number, MutateMode, string];
 // only by routes main added after that baseline. The additions include
 // turn-chapter-title, the three PR action routes from #20346 (update-branch,
 // blocking-reviews, and reviews/:reviewId/dismiss), the four PR merge routes
-// from #20790, mid-turn reordering from #20845, and external-records from
-// #20809. The 141-route fixture matches the pre-split table on the routes that
-// existed at the baseline, not row-for-row: turn-chapter-title does not exist
-// at ab4b5d675d7d.
+// from #20790, mid-turn reordering from #20845, external-records from #20809,
+// and the two transcript compaction routes (session and workspace-qualified).
+// The 143-route fixture matches the pre-split table on the routes that existed
+// at the baseline, not row-for-row: turn-chapter-title does not exist at
+// ab4b5d675d7d.
 // A green run proves head == this fixture, not head == base.
 const EXPECTED_SESSION_ROUTES: readonly RouteEntry[] = [
   ['POST', '/session/:id/title/suggest', 2, 'strict', 'middleware|<anon>'],
   [
     'POST',
     '/workspaces/:workspace/session/:id/title/suggest',
+    2,
+    'strict',
+    'middleware|<anon>',
+  ],
+  ['POST', '/session/:id/compact', 2, 'strict', 'middleware|<anon>'],
+  [
+    'POST',
+    '/workspaces/:workspace/session/:id/compact',
     2,
     'strict',
     'middleware|<anon>',
@@ -724,7 +733,7 @@ function deriveRouteTable(
 }
 
 describe('registerSessionRoutes route table parity', () => {
-  it('registers the exact 141 routes in order with matching handler counts and mutate guards', () => {
+  it('registers the exact 143 routes in order with matching handler counts and mutate guards', () => {
     const stack = routerStackOf(buildApp());
 
     // Every layer must be a route: middleware or a mounted Router would mean
