@@ -1349,4 +1349,163 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
         ?.getAttribute('data-web-shell-overview-side-session-id'),
     ).toBe('s-idle');
   });
+
+  it('follows the rendered lineage cards, including idle siblings and focused clusters, in side navigation', async () => {
+    sessionsState = {
+      sessions: [
+        makeSession('s-parent', {
+          displayName: 'Parent task',
+          hasActivePrompt: true,
+          updatedAt: '2026-12-14T10:03:00.000Z',
+        }),
+        makeSession('s-child', {
+          displayName: 'Idle child',
+          hasActivePrompt: false,
+          parentSessionId: 's-parent',
+          updatedAt: '2026-12-14T10:02:00.000Z',
+        }),
+        makeSession('s-other', {
+          displayName: 'Other task',
+          hasActivePrompt: true,
+          updatedAt: '2026-12-14T10:01:00.000Z',
+        }),
+      ],
+      loading: false,
+    };
+    await renderPanel();
+    act(() =>
+      click(container!.querySelector('[data-testid="overview-view-cards"]')!),
+    );
+    const gridCardIds = () =>
+      Array.from(
+        container!.querySelectorAll<HTMLElement>(
+          '[data-testid="live-monitor-grid"] [data-testid="live-monitor-card"]',
+        ),
+      ).map((card) => card.getAttribute('data-session-id'));
+    expect(gridCardIds()).toEqual(['s-parent', 's-other']);
+
+    act(() =>
+      click(container!.querySelector('[data-testid="monitor-view-lineage"]')!),
+    );
+    expect(gridCardIds()).toEqual(['s-parent', 's-child', 's-other']);
+
+    act(() =>
+      click(
+        container!.querySelector(
+          '[data-session-id="s-child"] [data-testid="live-monitor-card-open"]',
+        )!,
+      ),
+    );
+    const sideId = () =>
+      container!
+        .querySelector('[data-web-shell-overview-side-pane]')
+        ?.getAttribute('data-web-shell-overview-side-session-id');
+    const counter = () =>
+      container!.querySelector('[data-web-shell-overview-side-counter]')
+        ?.textContent;
+    const nextButton = () =>
+      container!.querySelector<HTMLButtonElement>(
+        '[data-web-shell-overview-side-next]',
+      )!;
+    const previousButton = () =>
+      container!.querySelector<HTMLButtonElement>(
+        '[data-web-shell-overview-side-prev]',
+      )!;
+    expect(sideId()).toBe('s-child');
+    expect(counter()).toBe('2 / 3');
+    expect(previousButton().disabled).toBe(false);
+    expect(nextButton().disabled).toBe(false);
+
+    act(() =>
+      click(
+        container!.querySelector(
+          '[data-session-id="s-child"] [data-testid="live-monitor-card-lineage"]',
+        )!,
+      ),
+    );
+    expect(gridCardIds()).toEqual(['s-parent', 's-child']);
+    expect(counter()).toBe('2 / 2');
+    expect(nextButton().disabled).toBe(true);
+    act(() => click(previousButton()));
+    expect(sideId()).toBe('s-parent');
+    expect(counter()).toBe('1 / 2');
+  });
+
+  it('orders cards-mode side navigation by the rendered grid order instead of the list order', async () => {
+    sessionsState = {
+      sessions: [
+        makeSession('s-newer', {
+          displayName: 'Newer run',
+          hasActivePrompt: true,
+          updatedAt: '2026-12-14T10:05:00.000Z',
+        }),
+        makeSession('s-danger', {
+          displayName: 'PR danger run',
+          hasActivePrompt: true,
+          updatedAt: '2026-12-14T10:01:00.000Z',
+          prs: [
+            {
+              number: 101,
+              url: 'https://github.com/QwenLM/qwen-code/pull/101',
+              state: 'open',
+              activity: {
+                observedAt: '2026-12-14T10:00:00.000Z',
+                checks: 'failing',
+                failingChecksTotal: 1,
+                mergeable: 'conflicting',
+              },
+            },
+          ],
+        }),
+      ],
+      loading: false,
+    };
+    await renderPanel();
+    act(() =>
+      click(container!.querySelector('[data-testid="overview-view-cards"]')!),
+    );
+    const gridCardIds = () =>
+      Array.from(
+        container!.querySelectorAll<HTMLElement>(
+          '[data-testid="live-monitor-grid"] [data-testid="live-monitor-card"]',
+        ),
+      ).map((card) => card.getAttribute('data-session-id'));
+    expect(gridCardIds()).toEqual(['s-danger', 's-newer']);
+
+    act(() =>
+      click(
+        container!.querySelector(
+          '[data-session-id="s-danger"] [data-testid="live-monitor-card-open"]',
+        )!,
+      ),
+    );
+    expect(
+      container!
+        .querySelector('[data-web-shell-overview-side-pane]')
+        ?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('s-danger');
+    expect(
+      container!.querySelector('[data-web-shell-overview-side-counter]')
+        ?.textContent,
+    ).toBe('1 / 2');
+    const next = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-overview-side-next]',
+    )!;
+    expect(next.disabled).toBe(false);
+    act(() => click(next));
+    expect(
+      container!
+        .querySelector('[data-web-shell-overview-side-pane]')
+        ?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('s-newer');
+    expect(
+      container!.querySelector('[data-web-shell-overview-side-counter]')
+        ?.textContent,
+    ).toBe('2 / 2');
+    expect(
+      container!.querySelector<HTMLButtonElement>(
+        '[data-web-shell-overview-side-next]',
+      )!.disabled,
+    ).toBe(true);
+  });
 });

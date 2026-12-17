@@ -11,6 +11,7 @@ import { MESSAGE_DELETION_MESSAGES_ZH } from './components/message-deletion-mess
 import { TRAJECTORY_EXECUTION_MESSAGES_ZH } from './trajectory/execution-messages.js';
 import { FILES_MESSAGES_ZH } from './components/artifacts/files-messages.js';
 import { TOKEN_USAGE_MESSAGES_ZH } from './components/artifacts/token-usage-messages.js';
+import { CONTEXT_COMPRESSION_MODES_MESSAGES_ZH } from './components/composer/context-compression-modes-messages.js';
 import { CHANNEL_EVENTS_MESSAGES_ZH } from './components/channels/channel-events-messages.js';
 import { TRAJECTORY_FILTER_MESSAGES_ZH } from './trajectory/filter-messages.js';
 import { TRAJECTORY_WINDOW_MESSAGES_ZH } from './trajectory/window-messages.js';
@@ -32,6 +33,7 @@ import { WORKSPACE_PAGINATION_MESSAGES_ZH } from './components/sidebar/workspace
 import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-status-controls-messages.js';
 import { OAUTH_SESSION_MESSAGES_ZH } from './components/oauth-session-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
+import { DAEMON_CLEANUP_MESSAGES_ZH } from './components/dialogs/daemon-cleanup-messages.js';
 import { FONT_SCALE_MESSAGES_ZH } from './typography/font-scale-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_ZH } from './components/dialogs/workspace-hooks-messages.js';
 import { CARE_MODE_MESSAGES_ZH } from './care-mode/care-mode-messages.js';
@@ -1491,6 +1493,8 @@ export const ZH: Messages = {
   'restartRecovery.hide': '收起',
   'restartRecovery.continue': '继续',
   'restartRecovery.continueAll': '全部继续',
+  'restartRecovery.dismiss': '忽略',
+  'restartRecovery.dismissAll': '全部忽略',
   'restartRecovery.confirmToolTurn': '确认并继续',
   'restartRecovery.toolTurnHint':
     '任务在工具调用中中断；继续会先把未完成的调用标记为失败，再由模型接续。',
@@ -1500,8 +1504,11 @@ export const ZH: Messages = {
   'restartRecovery.cancellationNeedsConversation': '请打开会话确认这次取消。',
   'restartRecovery.notContinuable': '该任务已不再等待恢复。',
   'restartRecovery.failed': '无法继续',
+  'restartRecovery.dismissFailed': '无法忽略',
   'restartRecovery.batchStopped':
     'Daemon 未回复；前面的会话可能已在运行，请先确认会话状态再重试。',
+  'restartRecovery.dismissBatchStopped':
+    'Daemon 未回复；前面的忽略操作可能已生效，请刷新后再重试。',
   'restartRecovery.loadFailed': '无法读取中断任务',
   'restartRecovery.retry': '重试',
   'restartRecovery.truncated':
@@ -1773,9 +1780,7 @@ export const ZH: Messages = {
   'contextUsage.ofUsed': '占已用量',
   'contextUsage.tokens': 'tokens',
   'contextUsage.used': '已用',
-  'contextUsage.accessibleUsage': (v) => `已用 ${v?.used} / ${v?.total} tokens`,
   'contextUsage.viewDetails': '查看明细',
-  'contextUsage.viewInConversation': '点击在对话中查看上下文组成。',
   'daemon.title': 'Daemon 状态',
   'daemon.connection.title': '远程连接',
   'daemon.connection.target': '当前目标',
@@ -4041,7 +4046,6 @@ export const ZH: Messages = {
   'model.recent': '最近使用',
   'model.pin': '收藏模型',
   'model.unpin': '取消收藏',
-  'model.shortcuts': '快捷切换模型',
   'model.section': '模型',
   'model.search': '搜索模型',
   'reasoning.options': '选项',
@@ -4055,8 +4059,6 @@ export const ZH: Messages = {
   'reasoning.effort.high': '高',
   'reasoning.effort.xhigh': '极高',
   'reasoning.effort.max': '最高',
-  'reasoning.effort.hint':
-    '开启后模型会先进行深度思考再作答；选择「关闭」可加快响应。',
   'reasoning.updateFailed': '更新思考选项失败',
   'model.setFast': '设置 Fast Model',
   'model.setVoice': '设置语音模型',
@@ -4310,6 +4312,7 @@ export const ZH: Messages = {
   'contextUsage.unavailable': '当前会话无法读取上下文使用情况。',
   'contextUsage.unknown': '当前会话尚无已观测的上下文占用数据。',
   ...TOKEN_USAGE_MESSAGES_ZH,
+  ...CONTEXT_COMPRESSION_MODES_MESSAGES_ZH,
   ...CHANNEL_EVENTS_MESSAGES_ZH,
   'trajectory.title': '轨迹',
   'trajectory.description': '查看时间和 token',
@@ -5620,12 +5623,16 @@ export const ZH: Messages = {
   'welcome.placeholder': '描述任务，或用 @ 引用文件',
   'welcome.prompt': '你想构建什么？',
   'welcome.taskSuggestions': '任务建议',
-  'welcome.explore': '了解项目',
-  'welcome.explorePrompt':
-    '请介绍这个项目的用途，指出主要文件并说明它们的作用。不要修改文件。',
-  'welcome.run': '如何运行',
-  'welcome.runPrompt':
-    '请查看项目文档和配置，告诉我如何在本地启动项目。不要执行命令或修改文件。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'welcome.explore': '了解项目',
+        'welcome.explorePrompt':
+          '请介绍这个项目的用途，指出主要文件并说明它们的作用。不要修改文件。',
+        'welcome.run': '如何运行',
+        'welcome.runPrompt':
+          '请查看项目文档和配置，告诉我如何在本地启动项目。不要执行命令或修改文件。',
+      } satisfies Messages)),
   'welcome.titlePrefix': '欢迎使用',
   'welcome.tipLabel': '提示：',
   ...BROWSER_NOTIFICATION_MESSAGES_ZH,
@@ -5652,6 +5659,7 @@ export const ZH: Messages = {
   ...DAEMON_STATUS_CONTROLS_MESSAGES_ZH,
   ...OAUTH_SESSION_MESSAGES_ZH,
   ...DAEMON_STATUS_MESSAGES_ZH,
+  ...DAEMON_CLEANUP_MESSAGES_ZH,
   ...FONT_SCALE_MESSAGES_ZH,
   ...WORKSPACE_HOOKS_MESSAGES_ZH,
   ...CARE_MODE_MESSAGES_ZH,

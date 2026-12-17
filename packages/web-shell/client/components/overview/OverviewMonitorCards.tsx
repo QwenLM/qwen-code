@@ -12,7 +12,10 @@ import type {
   DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
-import { LiveMonitorGrid } from '../monitor/LiveMonitorGrid';
+import {
+  LiveMonitorGrid,
+  type LiveMonitorGridState,
+} from '../monitor/LiveMonitorGrid';
 import {
   deriveLiveMonitorCards,
   type LiveMonitorCard,
@@ -35,6 +38,8 @@ export interface OverviewMonitorCardsProps {
   searchedCards: readonly SessionCard[];
   compact?: boolean;
   headerAction?: ReactNode;
+  gridState?: LiveMonitorGridState;
+  onGridStateChange?: (state: LiveMonitorGridState) => void;
   onOpenCard: (card: LiveMonitorCard) => void;
   onStopCard?: (card: LiveMonitorCard) => Promise<void>;
   canStopCard?: (card: LiveMonitorCard) => boolean;
@@ -55,6 +60,8 @@ export function OverviewMonitorCards({
   searchedCards,
   compact,
   headerAction,
+  gridState,
+  onGridStateChange,
   onOpenCard,
   onStopCard,
   canStopCard,
@@ -107,6 +114,8 @@ export function OverviewMonitorCards({
       searchQuery={searchQuery}
       compact={compact}
       headerAction={headerAction}
+      state={gridState}
+      onStateChange={onGridStateChange}
       onOpenCard={onOpenCard}
       onStopCard={onStopCard}
       canStopCard={canStopCard}

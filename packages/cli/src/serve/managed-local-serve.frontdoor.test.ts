@@ -7,7 +7,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -45,13 +52,13 @@ vi.mock('./managed-local-models.js', () => ({
   loadManagedLocalModels: mocks.loadModels,
 }));
 vi.mock('./run-qwen-serve.js', async () => {
-  const { existsSync } = await import('node:fs');
+  const { existsSync, realpathSync } = await import('node:fs');
   const path = await import('node:path');
   return {
     runQwenServe: mocks.startWeb,
-    // Mirrors the real validator's boot-relevant contract (absolute path +
-    // existing directory); the full canonicalization/sandbox translation is
-    // covered by run-qwen-serve's own suite.
+    // Mirrors the real validator's boot-relevant contract (absolute path,
+    // existing directory, and realpath canonicalization); sandbox translation
+    // is covered by run-qwen-serve's own suite.
     validateAndCanonicalizeWorkspaceInput: (raw: string) => {
       if (!path.isAbsolute(raw)) {
         throw new Error(
@@ -63,7 +70,7 @@ vi.mock('./run-qwen-serve.js', async () => {
           `Invalid --workspace "${raw}": directory does not exist.`,
         );
       }
-      return raw;
+      return realpathSync.native(raw);
     },
   };
 });
@@ -237,6 +244,62 @@ describe('runManagedLocalServe front-door parity', () => {
     expect(mocks.resolveRuntime).not.toHaveBeenCalled();
     expect(mocks.openState).not.toHaveBeenCalled();
     expect(mocks.spawn).not.toHaveBeenCalled();
+  });
+
+  it('fails fast on duplicate, symlink-aliased, and parent/child nested workspaces before runtime resolution', async () => {
+    const scratch = await realpath(
+      await mkdtemp(path.join(os.tmpdir(), 'managed-ws-conflict-')),
+    );
+    const wsAlpha = path.join(scratch, 'ws-alpha');
+    const wsChild = path.join(wsAlpha, 'nested-child');
+    const wsLink = path.join(scratch, 'ws-alpha-link');
+    const wsSibling = path.join(scratch, 'ws-alpha-sibling');
+    const wsDotDot = path.join(scratch, '..config');
+    await mkdir(wsChild, { recursive: true });
+    await mkdir(wsSibling);
+    await mkdir(wsDotDot);
+    await symlink(wsAlpha, wsLink, 'junction');
+
+    try {
+      const expectedDuplicate = `Duplicate --workspace value resolves to ${JSON.stringify(wsAlpha)}.`;
+      const expectedNested =
+        `Nested --workspace values are not supported: ` +
+        `${JSON.stringify(wsChild)} is inside ${JSON.stringify(wsAlpha)}.`;
+
+      await expect(
+        runManagedLocalServe({ port: 4170, workspace: [wsAlpha, wsAlpha] }),
+      ).rejects.toThrow(expectedDuplicate);
+      await expect(
+        runManagedLocalServe({ port: 4170, workspace: [wsAlpha, wsLink] }),
+      ).rejects.toThrow(expectedDuplicate);
+      await expect(
+        runManagedLocalServe({ port: 4170, workspace: [wsAlpha, wsChild] }),
+      ).rejects.toThrow(expectedNested);
+      await expect(
+        runManagedLocalServe({ port: 4170, workspace: [wsChild, wsAlpha] }),
+      ).rejects.toThrow(expectedNested);
+
+      expect(mocks.resolveRuntime).not.toHaveBeenCalled();
+      expect(mocks.openState).not.toHaveBeenCalled();
+      expect(mocks.spawn).not.toHaveBeenCalled();
+
+      // Distinct sibling prefix and leading `..` folder names pass validation
+      // and reach runtime resolution through the real pre-boot path.
+      mocks.resolveRuntime.mockRejectedValueOnce(
+        new Error('runtime-resolution-reached'),
+      );
+      await expect(
+        runManagedLocalServe({
+          port: 4170,
+          workspace: [wsAlpha, wsSibling, wsDotDot],
+        }),
+      ).rejects.toThrow('runtime-resolution-reached');
+      expect(mocks.resolveRuntime).toHaveBeenCalledTimes(1);
+      expect(mocks.openState).not.toHaveBeenCalled();
+      expect(mocks.spawn).not.toHaveBeenCalled();
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
   });
 
   it('forwards remote bind, TLS, custom token, multi-workspace, tuning, and approval mode while pinning Java and Harness to loopback', async () => {

@@ -47,7 +47,7 @@ export function OverviewViewSwitch({
         aria-label={listLabel}
         className={itemClassName}
         data-testid="overview-view-list"
-        data-web-shell-overview-view="list"
+        data-web-shell-overview-view-mode="list"
       >
         <ListIcon aria-hidden="true" />
         <span className="hidden sm:inline">{listLabel}</span>
@@ -63,7 +63,7 @@ export function OverviewViewSwitch({
         }
         className={itemClassName}
         data-testid="overview-view-cards"
-        data-web-shell-overview-view="cards"
+        data-web-shell-overview-view-mode="cards"
       >
         <LayoutGridIcon aria-hidden="true" />
         <span className="hidden sm:inline">{cardsLabel}</span>

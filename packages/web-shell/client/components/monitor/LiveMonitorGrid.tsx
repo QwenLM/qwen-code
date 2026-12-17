@@ -31,6 +31,18 @@ import {
 
 const EMPTY_NOT_READY_CWDS: readonly string[] = [];
 
+export interface LiveMonitorGridState {
+  viewMode: LiveMonitorViewMode;
+  includeIdle: boolean;
+  focusedLineageRootId: string | null;
+}
+
+export const INITIAL_LIVE_MONITOR_GRID_STATE: LiveMonitorGridState = {
+  viewMode: 'active',
+  includeIdle: false,
+  focusedLineageRootId: null,
+};
+
 export interface LiveMonitorGridProps {
   cards: readonly LiveMonitorCard[];
   loading?: boolean;
@@ -44,6 +56,8 @@ export interface LiveMonitorGridProps {
   onOpenSplit?: (sessionIds: string[]) => void;
   compact?: boolean;
   headerAction?: ReactNode;
+  state?: LiveMonitorGridState;
+  onStateChange?: (state: LiveMonitorGridState) => void;
   onVisibleCardsChange?: (cards: readonly LiveMonitorCard[]) => void;
 }
 
@@ -59,15 +73,25 @@ export function LiveMonitorGrid({
   onOpenSplit,
   compact = false,
   headerAction,
+  state,
+  onStateChange,
   onVisibleCardsChange,
 }: LiveMonitorGridProps) {
   const { t } = useI18n();
 
-  const [viewMode, setViewMode] = useState<LiveMonitorViewMode>('active');
-  const [includeIdle, setIncludeIdle] = useState(false);
-  const [focusedLineageRootId, setFocusedLineageRootId] = useState<
-    string | null
-  >(null);
+  const [internalState, setInternalState] = useState<LiveMonitorGridState>(
+    INITIAL_LIVE_MONITOR_GRID_STATE,
+  );
+  const gridState = state ?? internalState;
+  const { viewMode, includeIdle, focusedLineageRootId } = gridState;
+  const updateGridState = useCallback(
+    (patch: Partial<LiveMonitorGridState>) => {
+      const next = { ...(state ?? internalState), ...patch };
+      if (!state) setInternalState(next);
+      onStateChange?.(next);
+    },
+    [internalState, onStateChange, state],
+  );
   const [selectedSplitIds, setSelectedSplitIds] = useState<string[]>([]);
   const [cancellingIds, setCancellingIds] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -99,25 +123,6 @@ export function LiveMonitorGrid({
     [cards, includeIdle, searchQuery, viewMode],
   );
 
-  const visibleCardSignature = useMemo(
-    () =>
-      visibleCards
-        .map(
-          (card) =>
-            `${card.isStandalone ? 'standalone' : 'workspace'}\0${card.workspaceCwd}\0${card.sessionId}`,
-        )
-        .join('\n'),
-    [visibleCards],
-  );
-  const onVisibleCardsChangeRef = useRef(onVisibleCardsChange);
-  onVisibleCardsChangeRef.current = onVisibleCardsChange;
-  const reportedVisibleSignatureRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (reportedVisibleSignatureRef.current === visibleCardSignature) return;
-    reportedVisibleSignatureRef.current = visibleCardSignature;
-    onVisibleCardsChangeRef.current?.(visibleCards);
-  }, [visibleCardSignature, visibleCards]);
-
   const workspaceGroups = useMemo(
     () =>
       viewMode === 'workspace' ? groupLiveMonitorByWorkspace(visibleCards) : [],
@@ -136,6 +141,41 @@ export function LiveMonitorGrid({
     [allCardsById, focusedLineageRootId, viewMode, visibleCards],
   );
 
+  const renderedCards = useMemo(() => {
+    if (viewMode === 'workspace') {
+      return workspaceGroups.flatMap((group) => group.cards);
+    }
+    if (viewMode === 'lineage' && lineageGroups) {
+      return [
+        ...lineageGroups.clusters.flatMap((cluster) => [
+          ...(cluster.parentCard ? [cluster.parentCard] : []),
+          ...cluster.children,
+        ]),
+        ...lineageGroups.independent,
+      ];
+    }
+    return visibleCards;
+  }, [lineageGroups, viewMode, visibleCards, workspaceGroups]);
+
+  const visibleCardSignature = useMemo(
+    () =>
+      renderedCards
+        .map(
+          (card) =>
+            `${card.isStandalone ? 'standalone' : 'workspace'}\0${card.workspaceCwd}\0${card.sessionId}`,
+        )
+        .join('\n'),
+    [renderedCards],
+  );
+  const onVisibleCardsChangeRef = useRef(onVisibleCardsChange);
+  onVisibleCardsChangeRef.current = onVisibleCardsChange;
+  const reportedVisibleSignatureRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (reportedVisibleSignatureRef.current === visibleCardSignature) return;
+    reportedVisibleSignatureRef.current = visibleCardSignature;
+    onVisibleCardsChangeRef.current?.(renderedCards);
+  }, [visibleCardSignature, renderedCards]);
+
   // Drop stale split selections if sessions disappear from the active catalog.
   useEffect(() => {
     setSelectedSplitIds((prev) => {
@@ -145,10 +185,10 @@ export function LiveMonitorGrid({
   }, [allCardsById]);
 
   useEffect(() => {
-    setFocusedLineageRootId((prev) =>
-      prev && !allCardsById.has(prev) ? null : prev,
-    );
-  }, [allCardsById]);
+    if (focusedLineageRootId && !allCardsById.has(focusedLineageRootId)) {
+      updateGridState({ focusedLineageRootId: null });
+    }
+  }, [allCardsById, focusedLineageRootId, updateGridState]);
 
   const handleStopCard = useCallback(
     async (card: LiveMonitorCard) => {
@@ -179,10 +219,9 @@ export function LiveMonitorGrid({
   const handleFocusLineage = useCallback(
     (card: LiveMonitorCard) => {
       const rootId = resolveLineageRootId(card.sessionId, allCardsById);
-      setFocusedLineageRootId(rootId);
-      setViewMode('lineage');
+      updateGridState({ focusedLineageRootId: rootId, viewMode: 'lineage' });
     },
-    [allCardsById],
+    [allCardsById, updateGridState],
   );
 
   const handleToggleSplitSelect = useCallback((sessionId: string) => {
@@ -286,7 +325,7 @@ export function LiveMonitorGrid({
                 aria-pressed={includeIdle}
                 className="min-h-11 px-2.5 sm:min-h-7"
                 data-testid="monitor-toggle-idle"
-                onClick={() => setIncludeIdle((prev) => !prev)}
+                onClick={() => updateGridState({ includeIdle: !includeIdle })}
               >
                 {includeIdle ? t('monitor.hideIdle') : t('monitor.showIdle')}
               </Button>
@@ -311,12 +350,14 @@ export function LiveMonitorGrid({
                   aria-pressed={active}
                   className="min-h-11 px-2.5 sm:min-h-7"
                   data-testid={`monitor-view-${tab.id}`}
-                  onClick={() => {
-                    setViewMode(tab.id);
-                    if (tab.id !== 'lineage') {
-                      setFocusedLineageRootId(null);
-                    }
-                  }}
+                  onClick={() =>
+                    updateGridState({
+                      viewMode: tab.id,
+                      ...(tab.id !== 'lineage'
+                        ? { focusedLineageRootId: null }
+                        : {}),
+                    })
+                  }
                 >
                   <span>{tab.label}</span>
                   {tab.count !== undefined && (
@@ -408,7 +449,7 @@ export function LiveMonitorGrid({
               size="xs"
               variant="ghost"
               className="min-h-11 sm:min-h-7"
-              onClick={() => setFocusedLineageRootId(null)}
+              onClick={() => updateGridState({ focusedLineageRootId: null })}
             >
               {t('monitor.lineage.clearFocus')}
             </Button>
@@ -481,7 +522,7 @@ export function LiveMonitorGrid({
                   size="sm"
                   variant="outline"
                   className="mt-2 min-h-11 sm:min-h-8"
-                  onClick={() => setIncludeIdle(true)}
+                  onClick={() => updateGridState({ includeIdle: true })}
                 >
                   {t('monitor.empty.showIdleAction')}
                 </Button>

@@ -87,9 +87,10 @@ catalog.
 - In monitor cards view, list-only controls (status filter pills, model/channel
   filters, and group by parent) are hidden instead of becoming dead switches;
   hidden list filters neither trim the monitor cards nor filter the Managed
-  fleet sections; the side session toggle
-  moves into the embedded monitor grid header in a compact form (44px icon-only
-  below `sm`). The view switch likewise collapses to 44px icons below `sm`
+  fleet sections; after merging upstream's Sessions / Sub-sessions tabs, the
+  side session toggle lives in that tab row in compact form (44px icon-only
+  below `sm`), and the view switch is hidden while Sub-sessions is active. The
+  view switch likewise collapses to 44px icons below `sm`
   (keeping labels at wider widths plus `aria-label`/`title`), so the 390px top
   toolbar stays on two rows even with the workspace filter present. The overview
   search input is the single search control and the monitor cards are restricted
@@ -97,9 +98,13 @@ catalog.
   counts, the grid, and side navigation agree for every query.
 - In `all` provider mode, the local section header count reflects the searched
   local cards when cards view is active. Side-pane navigation rows follow the
-  monitor grid's reported visible cards (respecting view tabs and the idle
-  toggle) instead of the hidden list status filter, so prev/next navigation
-  matches the rendered card universe.
+  monitor grid's signature-deduped rendered-card order (active/attention filtered
+  cards, workspace groups, or lineage clusters flattened as parent + children +
+  independent cards, including settled siblings and focused lineage) instead of
+  the hidden list status filter, so prev/next navigation matches the rendered
+  card sequence. The monitor grid's view tab, idle toggle, and focused lineage
+  state live in `SessionOverviewPanel` so opening the side pane does not reset
+  them when the split shell remounts the overview content.
 
 ### 3. Managed-Only Boundary
 
@@ -181,9 +186,11 @@ catalog.
   sections; overview search and refresh remain wired to the embedded grid and
   shared reload.
 - **Stale side-pane navigation order**: cards view computes side-pane navigation
-  rows from the grid's signature-deduped visible-card report, so hidden status
-  filters, view tabs, and the idle toggle stay consistent with the rendered
-  cards.
+  rows from the grid's signature-deduped rendered-card report in grid render
+  order (including lineage/focused-lineage clusters and settled siblings), and
+  lifts the monitor grid view state above the split-shell remount, so hidden
+  status filters, view tabs, idle toggle, and side-pane opening stay consistent
+  with the rendered cards.
 - **Storage access failures**: both read and write are wrapped in `try/catch`,
   defaulting to list and still allowing in-memory switching.
 - **Test file size gates**: new coverage lives in focused sibling suites
@@ -212,9 +219,11 @@ catalog.
      cards with the same predicate as counts, tabs, and side navigation.";
    - Hidden list-only filters (status, model/channel) do not filter monitor cards
      or the Managed fleet sections while cards view is active.
-   - Cards-mode side-pane prev/next tracks the grid's visible cards: hidden
-     list status filters are ignored, hidden idle cards are skipped, and the
-     idle toggle extends the sequence; the stop hook still rejects stale
+   - Cards-mode side-pane prev/next tracks the grid's rendered cards in render
+     order: hidden list status filters are ignored, non-lineage hidden idle
+     cards are skipped, the idle toggle extends the sequence, lineage includes
+     rendered settled siblings and focused clusters, and opening the side pane
+     keeps the monitor grid view state; the stop hook still rejects stale
      `canCancelCard` races without calling cancel or reload.
    - Clicking a card on a wide desktop opens the #20576 side pane in split mode
      without calling full-page navigation; narrow width uses overlay mode;

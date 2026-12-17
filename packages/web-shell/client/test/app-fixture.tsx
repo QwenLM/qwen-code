@@ -494,6 +494,7 @@ type ChatEditorTestProps = {
   contextWindow?: number;
   onShowContextUsage?: () => void;
   onOpenContextUsage?: () => void;
+  onOpenCompactionSettings?: () => void;
   contextUsageControls?: ContextUsageControls;
   onChatWidthModeChange?: (mode: '1000' | 'wide') => void;
 };
@@ -648,6 +649,7 @@ const {
   const workspaceClient = {
     getRestartRecoveries: vi.fn(),
     continueRestartRecoveries: vi.fn(),
+    dismissRestartRecoveries: vi.fn(),
     sendToSubSession: vi.fn(),
     runtimeStopOptions: vi.fn(),
     liveSetupStatus: vi
