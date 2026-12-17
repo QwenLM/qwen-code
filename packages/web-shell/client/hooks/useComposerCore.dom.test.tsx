@@ -1665,6 +1665,26 @@ describe('useComposerCore history and drafts', () => {
       configurable: true,
     });
   });
+
+  it('clears history browsing when editShellCommand replaces a recalled entry', async () => {
+    const workspaceCwd = '/workspace/shell-edit-browse';
+    localStorage.setItem(
+      getPromptHistoryStorageKey(workspaceCwd),
+      JSON.stringify(['recalled']),
+    );
+    await mount({
+      sessionId: 'shell-edit-browse',
+      atWorkspaceCwd: workspaceCwd,
+    });
+    act(() => latest!.searchState.openHistorySearch());
+    act(() => latest!.searchState.restoreSearchMatch!('recalled'));
+    act(() => latest!.searchState.closeSearch(false));
+    act(() => latest!.handle.editShellCommand('make test'));
+    act(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
+    expect(localStorage.getItem(getSessionDraftKey('shell-edit-browse'))).toBe(
+      'make test',
+    );
+  });
 });
 
 describe('useComposerCore paste', () => {
@@ -2993,6 +3013,7 @@ describe('useComposerCore paste', () => {
     await act(async () => Promise.resolve());
     expect(latest!.pendingImageBatchCount).toBe(1);
     expect(DeferredFileReader.instances).toHaveLength(1);
+    expect(latest!.handle.getContinuationInput?.()).toBeUndefined();
 
     mounted.switchSession('session-b', '/workspace/b');
     expect(DeferredFileReader.instances[0]!.abort).toHaveBeenCalledOnce();
@@ -3080,6 +3101,29 @@ describe('useComposerCore paste', () => {
 });
 
 describe('useComposerCore tags', () => {
+  it('copies portable references into a continuation without changing the source', async () => {
+    await mount({ sessionId: 'source', persistFileReferences: true });
+    const file = {
+      id: 'file:index.ts',
+      kind: 'file' as const,
+      value: 'index.ts',
+      serialized: '@index.ts',
+    };
+    act(() => {
+      latest!.setText('Check the tests');
+      latest!.addTags([file], { placement: 'inline', position: 'end' });
+    });
+    const input = latest!.handle.getContinuationInput?.();
+    expect(input?.text.trim()).toBe('Check the tests');
+    expect(input?.files).toEqual([file]);
+    expect(getInlineComposerTags(latest!.viewRef.current!)).toEqual([file]);
+    act(() =>
+      latest!.addTags([
+        { id: 'session:other', kind: 'session', value: 'other' },
+      ]),
+    );
+    expect(latest!.handle.getContinuationInput?.()).toBeUndefined();
+  });
   it('makes only inline file tags previewable with the file click handler', async () => {
     const onFileTagClick = vi.fn();
     await mount({
@@ -5574,16 +5618,12 @@ describe('composer draft attachment races', () => {
   });
 });
 
-function pressEnter() {
-  container!.querySelector('.cm-content')!.dispatchEvent(
-    new KeyboardEvent('keydown', {
-      key: 'Enter',
-      code: 'Enter',
-      bubbles: true,
-      cancelable: true,
-    }),
-  );
+function pressEditorKey(key: string, isComposing = false) {
+  const init = { key, code: key, isComposing, bubbles: true, cancelable: true };
+  const editor = container!.querySelector('.cm-content')!;
+  editor.dispatchEvent(new KeyboardEvent('keydown', init));
 }
+const pressEnter = () => pressEditorKey('Enter');
 
 describe('useComposerCore follow-up submission', () => {
   const followupState = {
@@ -5591,6 +5631,39 @@ describe('useComposerCore follow-up submission', () => {
     shownAt: 0,
     suggestion: 'inspect the orders table',
   };
+
+  it.each(['Tab', 'ArrowRight'])(
+    '%s accepts only a visible remainder',
+    async (key) => {
+      const onAcceptFollowup = vi.fn();
+      const suggestion = '/review changes';
+      await mount({
+        followupState: { ...followupState, suggestion },
+        onAcceptFollowup,
+        commands: [],
+        allowEmptySlashMenu: true,
+      });
+      const view = latest!.viewRef.current!;
+      const press = (ime = false) => act(() => pressEditorKey(key, ime));
+      act(() => latest!.insertText('/review'));
+      expect(latest!.slashMenu).not.toBeNull();
+      press();
+      act(() => latest!.closeSlashMenu());
+      press(true);
+      for (const head of [2, 7]) {
+        act(() => view.dispatch({ selection: { anchor: 2, head } }));
+        press();
+        expect(view.state.doc.toString()).toBe('/review');
+      }
+      act(() => latest!.setText(suggestion));
+      press();
+      expect(onAcceptFollowup).not.toHaveBeenCalled();
+      act(() => latest!.setText(''));
+      press();
+      expect(onAcceptFollowup).toHaveBeenCalledOnce();
+      expect(view.state.doc.toString()).toBe(suggestion);
+    },
+  );
 
   it.each([
     { name: 'photo.png', type: 'image/png', text: '', method: 'Enter' },

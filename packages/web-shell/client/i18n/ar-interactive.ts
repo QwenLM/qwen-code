@@ -1274,9 +1274,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'contextUsage.unattributed': 'غير منسوب',
   'contextUsage.noSession':
     'لا توجد جلسة نشطة بعد. أرسل رسالتك الأولى قبل عرض استخدام السياق.',
-  'contextUsage.accessibleUsage': (v) =>
-    `تم استخدام ${v?.['used'] ?? 0} من أصل ${v?.['total'] ?? 0} رمز`,
-  'contextUsage.viewInConversation': 'انقر لعرض التفصيل في المحادثة.',
   'daemon.title': 'حالة الخدمة الخلفية',
   'daemon.connection.title': 'الاتصالات',
   'daemon.connection.target': 'الهدف الحالي',
@@ -1369,6 +1366,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'daemon.runtime.memory': 'الذاكرة (RSS / heap)',
   'daemon.transport.title': 'النقل',
   'daemon.transport.restSse': 'تدفقات REST SSE',
+  'daemon.transport.sseAdmission': 'قبول SSE (المستخدم / الحد)',
   'daemon.transport.acpDisabled': 'نقل ACP معطّل',
   'daemon.transport.acpConnections': 'اتصالات ACP',
   'daemon.transport.acpStreams': 'تدفقات ACP (جلسة/SSE/WS)',
@@ -1628,6 +1626,16 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'editor.historyCancel': 'إلغاء',
   'editor.historyDeletePrompt': 'هل تريد إزالة هذا الإدخال من السجل؟',
   'editor.historyDeleteConfirm': 'إزالة',
+  'editor.longSessionHintShort': 'جرّب محادثة جديدة',
+  'editor.longSessionHint':
+    'المحادثة طويلة. قد تحصل على نتائج أفضل في محادثة جديدة.',
+  'editor.continuationTitle':
+    'متابعة المهمة في محادثة جديدة مع الإشارة إلى هذه المحادثة',
+  'editor.continuationPrompt': 'اقرأ المحادثة السابقة ثم تابع من حيث توقفنا.',
+  'editor.continuationUnavailable':
+    'تعذرت قراءة المحادثة السابقة. أعد المحاولة أو أزل الإشارة.',
+  'editor.continuationAttachments':
+    'يمكن نقل النص ومراجع الملفات فقط. راجع المرفقات الأخرى أولا.',
   'editor.newSessionSuggestionTitle': 'يبدو هذا موضوعًا جديدًا',
   'editor.newSessionSuggestionStart': 'إرسال في جلسة جديدة',
   'editor.btwSuggestionTitle': 'يبدو هذا سؤالًا جانبيًا',
@@ -3631,7 +3639,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'model.recent': 'المستخدمة مؤخرًا',
   'model.pin': 'إضافة إلى المفضلة',
   'model.unpin': 'إزالة من المفضلة',
-  'model.shortcuts': 'اختصارات النماذج',
   'model.section': 'النموذج',
   'model.search': 'البحث عن النماذج',
   'reasoning.options': 'الخيارات',
@@ -3645,8 +3652,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'reasoning.effort.high': 'مرتفع',
   'reasoning.effort.xhigh': 'فائق الارتفاع',
   'reasoning.effort.max': 'الأقصى',
-  'reasoning.effort.hint':
-    'فعّل التفكير الموسع قبل الإجابة. اختر «إيقاف» للحصول على ردود أسرع.',
   'reasoning.updateFailed': 'فشل تحديث خيارات الاستدلال',
   'model.setFast': 'تعيين النموذج السريع',
   'model.setVoice': 'تعيين نموذج الصوت',
@@ -5210,6 +5215,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'تجاهل المسودة؛ الإبقاء على الإصدارات المحفوظة',
   'managed.install.discarded':
     'تم تجاهل المسودة. تبقى أي مراجعات محفوظة للحزم أو الإعدادات متاحة في مساحة العمل هذه.',
+  'restartRecovery.dismiss': 'تجاهل',
+  'restartRecovery.dismissAll': 'تجاهل الكل',
+  'restartRecovery.dismissFailed': 'تعذر التجاهل',
+  'restartRecovery.dismissBatchStopped':
+    'لا يوجد رد من daemon. قد تكون عمليات التجاهل السابقة قد حُفظت بالفعل؛ حدّث القائمة قبل إعادة المحاولة.',
   'markdownTable.readability.cellDialogTitle': (v) =>
     v?.column ? `قيمة الحقل الحالية · ${v.column}` : 'قيمة الحقل الحالية',
 };

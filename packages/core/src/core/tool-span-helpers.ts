@@ -7,7 +7,7 @@
 import { SpanStatusCode, type Span } from '@opentelemetry/api';
 import type { Config } from '../config/config.js';
 import type { ToolCallRequestInfo } from './turn.js';
-import { ToolErrorType } from '../tools/tool-error.js';
+import { ToolErrorType, thrownToolErrorType } from '../tools/tool-error.js';
 import {
   ToolConfirmationOutcome,
   type AnyDeclarativeTool,
@@ -20,6 +20,7 @@ import {
   TOOL_FAILURE_KIND_CANCELLED,
   TOOL_FAILURE_KIND_PERMISSION_DENIED,
   TOOL_FAILURE_KIND_PLAN_MODE_BLOCKED,
+  TOOL_FAILURE_KIND_TIMEOUT,
   TOOL_FAILURE_KIND_TOOL_EXCEPTION,
   type ToolFailureKind,
 } from '../telemetry/constants.js';
@@ -206,4 +207,61 @@ export function applyEarlyTerminalToolSpanStatus(
     return;
   }
   setToolSpanFailure(span, TOOL_FAILURE_KIND_TOOL_EXCEPTION, errorMessage);
+}
+
+/**
+ * Finalizes status for a call whose permission or confirmation step threw: a
+ * structured denial is a permission denial, anything else a system error.
+ */
+export function applyApprovalErrorToolSpanStatus(
+  span: Span,
+  error: unknown,
+): void {
+  const message = error instanceof Error ? error.message : String(error);
+  if (thrownToolErrorType(error) === ToolErrorType.EXECUTION_DENIED) {
+    setToolSpanApprovalFailure(
+      span,
+      'denied',
+      'policy',
+      TOOL_FAILURE_KIND_PERMISSION_DENIED,
+      message,
+    );
+    return;
+  }
+  setToolSpanApprovalFailure(
+    span,
+    'error',
+    'system',
+    TOOL_FAILURE_KIND_TOOL_EXCEPTION,
+    message,
+  );
+}
+
+/**
+ * Finalizes status for a call whose execution threw, keeping the approval it
+ * already recorded: a structured denial or timeout keeps its own failure kind.
+ */
+export function applyExecutionErrorToolSpanStatus(
+  span: Span,
+  errorType: ToolErrorType,
+): void {
+  if (errorType === ToolErrorType.EXECUTION_DENIED) {
+    setToolSpanFailure(
+      span,
+      TOOL_FAILURE_KIND_PERMISSION_DENIED,
+      TOOL_SPAN_STATUS_PERMISSION_DENIED,
+    );
+  } else if (errorType === ToolErrorType.EXECUTION_TIMEOUT) {
+    setToolSpanFailure(
+      span,
+      TOOL_FAILURE_KIND_TIMEOUT,
+      TOOL_SPAN_STATUS_TOOL_TIMEOUT,
+    );
+  } else {
+    setToolSpanFailure(
+      span,
+      TOOL_FAILURE_KIND_TOOL_EXCEPTION,
+      TOOL_SPAN_STATUS_TOOL_EXCEPTION,
+    );
+  }
 }

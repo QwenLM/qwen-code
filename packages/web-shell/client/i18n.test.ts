@@ -199,12 +199,10 @@ describe('web-shell i18n catalog', () => {
     expect(en('toolGroup.summary.ranCommands', two)).toBe('2 commands');
     expect(en('toolGroup.summary.ranAgents', two)).toBe('2 agents');
     expect(en('toolGroup.summary.searched', two)).toBe('2 searches');
-    expect(en('turn.failedCalls', two)).toBe('2 failed calls');
     expect(zh('toolGroup.summary.readFiles', two)).toBe('读取文件 2 次');
     expect(zh('toolGroup.summary.editedFiles', two)).toBe('编辑文件 2 次');
     expect(zh('toolGroup.summary.ranCommands', two)).toBe('执行命令 2 次');
     expect(zh('toolGroup.summary.searched', two)).toBe('搜索 2 次');
-    expect(zh('turn.failedCalls', two)).toBe('失败 2 次');
   });
 
   it('pluralises search progress totals in Russian and Arabic', () => {
@@ -444,19 +442,21 @@ describe('web-shell i18n catalog', () => {
     }
   });
 
-  it('keeps the daemon-status SSE admission label translated in zh and ru', () => {
+  it('keeps the daemon-status SSE admission label translated in every shipped locale', () => {
     // The status dialog renders this label in every shipped locale. The
-    // translator falls back to EN per key, so a deleted zh/ru entry would
+    // translator falls back to EN per key, so a deleted non-EN entry would
     // silently show English mid-surface — compare against en(key), not the
     // raw key (issue #17554 review R1-3).
     const key = 'daemon.transport.sseAdmission';
     const en = getTranslator('en')(key);
     expect(en).not.toBe(key);
-    for (const language of ['zh-CN', 'ru'] as const) {
+    for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
       const value = getTranslator(language)(key);
       expect(value).not.toBe(key);
       expect(value).not.toBe(en);
     }
+    expect(getTranslator('zh-TW')(key)).toBe('SSE 准入（佔用 / 上限）');
+    expect(getTranslator('ar')(key)).toBe('قبول SSE (المستخدم / الحد)');
   });
 
   it.each(WEB_SHELL_LANGUAGES)(
@@ -1428,9 +1428,30 @@ describe('web-shell zh-TW locale', () => {
         .filter((key) => key.startsWith('restartRecovery.'))
         .sort(),
     ).toEqual([...RESTART_RECOVERY_MESSAGE_KEYS].sort());
+    expect(
+      Object.keys(ZH)
+        .filter((key) => key.startsWith('restartRecovery.'))
+        .sort(),
+    ).toEqual([...RESTART_RECOVERY_MESSAGE_KEYS].sort());
+    expect(
+      Object.keys(RU)
+        .filter((key) => key.startsWith('restartRecovery.'))
+        .sort(),
+    ).toEqual([...RESTART_RECOVERY_MESSAGE_KEYS].sort());
     for (const key of RESTART_RECOVERY_MESSAGE_KEYS) {
       expect(getTranslator('en')(key)).not.toBe(key);
+      expect(getTranslator('zh-CN')(key)).not.toBe(key);
       expect(getTranslator('zh-TW')(key)).not.toBe(key);
+      expect(getTranslator('ru')(key)).not.toBe(key);
+    }
+    for (const key of [
+      'restartRecovery.dismiss',
+      'restartRecovery.dismissAll',
+      'restartRecovery.dismissFailed',
+      'restartRecovery.dismissBatchStopped',
+    ]) {
+      expect(AR_INTERACTIVE_MESSAGES[key]).toBeTruthy();
+      expect(getTranslator('ar')(key)).not.toBe(key);
     }
   });
 
@@ -1614,7 +1635,6 @@ const MODEL_SHORTCUT_KEYS = [
   'model.recent',
   'model.pin',
   'model.unpin',
-  'model.shortcuts',
 ] as const;
 
 describe('model shortcut catalog parity', () => {

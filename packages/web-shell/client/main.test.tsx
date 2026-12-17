@@ -390,17 +390,25 @@ describe('StandaloneApp', () => {
     window.localStorage.clear();
   });
 
-  it('syncs document chrome to settings-resolved values without adopting them as its opinion', () => {
+  it('syncs document chrome to settings-resolved values without adopting them as its opinion', ({
+    onTestFinished,
+  }) => {
     window.localStorage.clear();
+    const meta = document.createElement('meta');
+    meta.name = 'theme-color';
+    document.head.append(meta);
+    onTestFinished(() => meta.remove());
     document.documentElement.classList.add('theme-dark', 'dark');
     act(() => root.render(<StandaloneApp daemonToken="token" />));
     expect(document.documentElement.classList.contains('theme-dark')).toBe(
       true,
     );
 
+    expect(meta.content).toBe('#0d0d0d');
     act(() => {
       testState.props?.webShellProps.onThemeResolved?.('light');
     });
+    expect(meta.content).toBe('#f8f9fb');
 
     expect(document.documentElement.classList.contains('theme-light')).toBe(
       true,

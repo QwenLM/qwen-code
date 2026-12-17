@@ -996,6 +996,33 @@ describe('build artifact — transcript entry (#11031)', () => {
     expect(transcript).toContain('localFiles.blocker.insecureContext');
   });
 
+  it('keeps first-task welcome copy in the interactive entry only', () => {
+    const transcript = readTranscriptBundle();
+    const interactive = readPackageJavascript();
+    const en = getTranslator('en');
+    for (const key of [
+      'welcome.explore',
+      'welcome.explorePrompt',
+      'welcome.run',
+      'welcome.runPrompt',
+    ] as const) {
+      expect(transcript).not.toContain(`"${key}"`);
+      expect(transcript).not.toContain(`'${key}'`);
+      expect(interactive).toContain(key);
+      const values = [en(key), ZH[key]].filter(
+        (value): value is string => typeof value === 'string',
+      );
+      expect(values).toHaveLength(2);
+      for (const value of values) {
+        expect(value).not.toBe(key);
+        expect(transcript).not.toContain(value);
+        expect(interactive).toContain(value);
+      }
+    }
+    // Sibling welcome keys stay: only the first-task suggestions are pruned.
+    expect(transcript).toContain('welcome.taskSuggestions');
+  });
+
   it('keeps Usage & Time copy and lookups in the interactive entry only', () => {
     expect(readTranscriptBundle()).not.toMatch(/["'`]tokenUsage\./);
     const interactive = readPackageJavascript();
@@ -1004,6 +1031,20 @@ describe('build artifact — transcript entry (#11031)', () => {
     expect(interactive).toContain('用量加载失败。');
     expect(interactive).toContain('الاستخدام والوقت');
     expect(interactive).toContain('نسبة التخزين المؤقت:');
+  });
+
+  it('keeps context compression mode copy and slash hints in the interactive entry only', () => {
+    const transcript = readTranscriptBundle();
+    expect(transcript).not.toMatch(/["'`]contextCompressionModes\./);
+    expect(transcript).not.toContain('local.compressArgumentHint');
+    const interactive = readPackageJavascript();
+    expect(interactive).toContain('contextCompressionModes.addInstructions');
+    expect(interactive).toContain('+ Add focus instructions (optional)');
+    expect(interactive).toContain('+ 添加保留说明（可选）');
+    expect(interactive).toContain('[保留重点说明]');
+    expect(interactive).toContain(
+      'contextCompressionModes.compressWithInstructions',
+    );
   });
 
   it('carries no Live Voice strings and looks none up', () => {
@@ -1098,6 +1139,36 @@ describe('build artifact — transcript entry (#11031)', () => {
     // ar-transcript.ts would strip the exported document's UI copy while
     // the absence assertions below still pass.
     expect(transcript).toContain(AR_TRANSCRIPT_MESSAGES['footnotes.preview']);
+    const transcriptCatalog: Record<string, unknown> = AR_TRANSCRIPT_MESSAGES;
+    const interactiveCatalog: Record<string, unknown> = AR_INTERACTIVE_MESSAGES;
+    for (const key of [
+      'shell.card.aborted',
+      'shell.card.timedOut',
+      'shell.card.failed',
+      'shell.card.exitCode',
+      'shell.card.rerun',
+      'shell.card.edit',
+      'shell.card.stop',
+      'shell.card.openTerminal',
+      'shell.card.expand',
+      'shell.card.collapse',
+      'shell.card.copyOutput',
+    ]) {
+      expect(transcriptCatalog[key]).toBeDefined();
+      expect(interactiveCatalog[key]).toBeUndefined();
+    }
+    for (const value of [
+      AR_TRANSCRIPT_MESSAGES['shell.card.rerun'],
+      AR_TRANSCRIPT_MESSAGES['shell.card.edit'],
+      AR_TRANSCRIPT_MESSAGES['shell.card.stop'],
+      AR_TRANSCRIPT_MESSAGES['shell.card.openTerminal'],
+      AR_TRANSCRIPT_MESSAGES['shell.card.expand'],
+      AR_TRANSCRIPT_MESSAGES['shell.card.collapse'],
+      AR_TRANSCRIPT_MESSAGES['shell.card.copyOutput'],
+    ]) {
+      expect(typeof value).toBe('string');
+      expect(transcript).toContain(value as string);
+    }
     expect(Object.keys(AR_INTERACTIVE_MESSAGES).length).toBeGreaterThan(500);
     for (const key of [
       'subscription.entryDescription',

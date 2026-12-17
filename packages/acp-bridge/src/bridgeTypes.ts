@@ -702,6 +702,7 @@ export const ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM = 'onlyIfUnheld';
  *  longer buys nothing — an unanswered request is simply left for the next
  *  snapshot to settle. */
 export const ACTIVE_WORK_CLOSE_TIMEOUT_MS = 10_000;
+export const SHELL_COMMAND_TIMEOUT_MS = 120_000;
 
 /**
  * The child's drain budget for a `sessionClose` round trip: strictly under
@@ -1626,6 +1627,11 @@ export interface CloseSessionOpts {
 export interface BridgeClientRequestContext {
   /** Daemon-issued client id echoed through the HTTP transport header. */
   clientId?: string;
+  /**
+   * Caller-generated shell execution id for correlating a direct shell request
+   * with its event stream. Transport routes validate its shape before setting.
+   */
+  shellExecutionId?: string;
   /** Internal permission cleanup, not a user decline. Never read from wire input. */
   abandonedPermission?: true;
   /**
@@ -3034,6 +3040,14 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     sessionId: string,
   ): Promise<ServeSessionContextStatus>;
 
+  /**
+   * Read context/config state after pending model changes settle and verify
+   * the snapshot matches the bridge's confirmed current model.
+   */
+  getConfirmedSessionContextStatus?(
+    sessionId: string,
+  ): Promise<ServeSessionContextStatus>;
+
   /** Capture a guard for a live approval-mode read used by the daemon. */
   captureSessionApprovalModeGuard(sessionId: string): () => void;
 
@@ -3981,6 +3995,7 @@ export interface ShellCommandResult {
   exitCode: number | null;
   output: string;
   aborted: boolean;
+  timedOut: boolean;
 }
 
 /** @deprecated Use `AcpSessionBridge` instead. */
