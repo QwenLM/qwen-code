@@ -4238,6 +4238,22 @@ export interface DaemonUsageDashboard {
   range: DaemonUsageRange;
   /** Explicitly selected daemon-local day (YYYY-MM-DD), if requested. */
   date?: string;
+  /** Hourly ledger breakdown in daemon-local time for a single day. */
+  hourly?: {
+    date: string;
+    partial: boolean;
+    hours: Array<{
+      hour: number;
+      status: 'past' | 'current' | 'future' | 'skipped';
+      totalTokens: number;
+      inputTokens: number;
+      outputTokens: number;
+      cachedTokens: number;
+      requests: number;
+      sessions: number;
+      models: Array<{ model: string; totalTokens: number }>;
+    }>;
+  };
   summary: DaemonUsageDashboardTotals;
   /** Per-model token share for the range, sorted by tokens desc. */
   models: DaemonUsageModelShare[];
