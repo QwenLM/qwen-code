@@ -675,25 +675,31 @@ describe('WebShellSidebar stacked sub-sessions', () => {
   });
 
   it('lists stacked children bottom to top, keeps unrelated children in place, and never adds an indent level', async () => {
+    const time = (minutes: number) =>
+      new Date(Date.UTC(2026, 0, 1, 0, minutes)).toISOString();
     active.sessions = [
       makeSession('parent', { displayName: 'Stack Parent' }),
       makeSession('c', {
         displayName: 'Child C',
         parentSessionId: 'parent',
+        updatedAt: time(4),
         prs: [stackPr(103, 'feat/c', 'feat/b')],
       }),
       makeSession('plain', {
         displayName: 'Plain Child',
         parentSessionId: 'parent',
+        updatedAt: time(3),
       }),
       makeSession('b', {
         displayName: 'Child B',
         parentSessionId: 'parent',
+        updatedAt: time(2),
         prs: [stackPr(102, 'feat/b', 'feat/a')],
       }),
       makeSession('a', {
         displayName: 'Child A',
         parentSessionId: 'parent',
+        updatedAt: time(1),
         prs: [stackPr(101, 'feat/a')],
       }),
     ];
