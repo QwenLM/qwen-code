@@ -201,15 +201,6 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     ).toBe('0');
   });
 
-  it('hides the busy marker when a background-only row reveals its actions', () => {
-    // A background-only row is not .runningSession, so hovering anywhere on
-    // the row reveals the overlay — not just hovering the meta slot. Without
-    // this the amber busy marker sits under the revealed action buttons.
-    expect(hoverMedia).toMatch(
-      /\.sessionRow:hover:not\(\.runningSession\)\s*\.sessionLoading,[^{]*\{[^}]*opacity:\s*0;/,
-    );
-  });
-
   it('uses the background color for both the slow dot and the concurrent ring', () => {
     expect(sidebarCss).toMatch(
       /\.sessionBackgroundRunning\s*\{[^}]*color: var\(--session-background-color\);\s*animation-duration: 3s;/,
@@ -346,6 +337,9 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     );
     expect(reduceMedia).toMatch(
       /\.sessionTreeToggle\[data-child-status='running'\]\s+\.sessionTreeCountBadgeDot\s*\{[^}]*animation:\s*none;/,
+    );
+    expect(reduceMedia).toMatch(
+      /\.sessionRow\s+\.sessionStatusDot,\s*\.sessionLoading\s*\{[^}]*animation:\s*none;/,
     );
   });
 

@@ -2112,9 +2112,6 @@ button.livePendingSession:hover {
      cannot reach them and a row hover would erase the only status cue. */
   .sessionRow:hover:not(.runningSession) .sessionMetaSlot .sessionAttention,
   .sessionRow:hover:not(.runningSession) .sessionMetaSlot .sessionContinuation,
-  /* A background-only row is not .runningSession, so a row hover reveals the
-     actions over the busy marker; hide it like the other markers. */
-  .sessionRow:hover:not(.runningSession) .sessionLoading,
   .sessionMetaSlot:hover .sessionGitIcon,
   .sessionMetaSlot:hover .sessionLoading,
   .sessionMetaSlot:hover .sessionAttention,

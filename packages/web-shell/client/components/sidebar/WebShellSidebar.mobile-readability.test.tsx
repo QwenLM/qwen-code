@@ -300,6 +300,75 @@ describe('WebShellSidebar mobile readability and narrow layout', () => {
     },
   );
 
+  it('keeps attention ahead of an unread cue and leaves the attention-only dot decorative', async () => {
+    setTouchMedia(true);
+    const session = {
+      sessionId: 'attention-unread',
+      workspaceCwd: '/tmp/project',
+      displayName: 'Attention unread mobile',
+    };
+    const props = {
+      mobileOpen: true,
+      layout: 'rail' as const,
+      containerWidth: 390,
+    };
+
+    active.sessions = [{ ...session, hasActivePrompt: true }];
+    active.data = active.sessions;
+    renderSidebar(props);
+    await flushSidebar();
+
+    active.sessions = [{ ...session, hasActivePrompt: false }];
+    active.data = active.sessions;
+    renderSidebar(props);
+    await flushSidebar();
+    expect(
+      sessionRow('Attention unread mobile')!.querySelector(
+        '[data-web-shell-session-completed-unread]',
+      ),
+    ).not.toBeNull();
+
+    active.sessions = [
+      { ...session, hasActivePrompt: true, isWaitingForPermission: true },
+    ];
+    active.data = active.sessions;
+    renderSidebar(props);
+    await flushSidebar();
+    const row = sessionRow('Attention unread mobile')!;
+    const dots = row.querySelectorAll(`.${styles.sessionStatusDot}`);
+    expect(dots).toHaveLength(1);
+    expect(dots[0]?.classList.contains(styles.sessionApprovalDot)).toBe(true);
+    expect(
+      row.querySelector('[data-web-shell-session-completed-unread]'),
+    ).toBeNull();
+    expect(row.querySelector(`.${styles.sessionLoading}`)).toBeNull();
+    expect(
+      row
+        .querySelector(`.${styles.sessionAttention}`)
+        ?.getAttribute('aria-label'),
+    ).toBe(dots[0]?.getAttribute('title'));
+
+    active.sessions = [
+      { ...session, hasActivePrompt: false, isWaitingForPermission: true },
+    ];
+    active.data = active.sessions;
+    renderSidebar(props);
+    await flushSidebar();
+    const decorative = sessionRow('Attention unread mobile')!.querySelector(
+      `.${styles.sessionStatusDot}`,
+    );
+    expect(decorative?.classList.contains(styles.sessionApprovalDot)).toBe(
+      true,
+    );
+    expect(decorative?.getAttribute('aria-hidden')).toBe('true');
+    expect(decorative?.hasAttribute('aria-label')).toBe(false);
+    expect(
+      sessionRow('Attention unread mobile')
+        ?.querySelector(`.${styles.sessionAttention}`)
+        ?.getAttribute('aria-label'),
+    ).toBeTruthy();
+  });
+
   it('switches navigation at the host boundary without losing status or custom actions', async () => {
     active.sessions[0]!.isWaitingForPermission = true;
     const onClick = vi.fn();
