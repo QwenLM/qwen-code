@@ -867,7 +867,7 @@ import {
   type FloatingTodosState,
 } from './utils/todos';
 import { ThemeProvider, type ThemePresetOptions } from './themeContext';
-import { applySettingsResetEffects } from './settings-reset-effects';
+import { createSettingsResetHandler } from './settings-reset-effects';
 import { resolvePreset, editStyle, syncPortalPreset } from './themes/presets';
 import { BrowserAppearanceContext } from './themes/useBrowserAppearance';
 import {
@@ -17336,33 +17336,22 @@ export function App({
     ],
   );
 
-  const handleSettingsSettingReset = (
-    key: string,
-    scope: 'user' | 'workspace',
-    effective: unknown,
-    isSecondaryPanel: boolean,
-  ) => {
-    applySettingsResetEffects({
-      key,
-      scope,
-      effective,
-      isSecondaryPanel,
-      localAppearance: hasBrowserAppearance,
-      providedTheme,
-      providedLanguage,
-      handleThemeChange,
-      handleLanguageChange,
-      setSelectedTheme,
-      setSelectedLanguage,
-      onThemeResolvedRef,
-      onLanguageResolvedRef,
-      connectionRef,
-      sessionActions,
-      reloadWorkspaceSettings,
-      reportError,
-      sessionOwnerGuard,
-    });
-  };
+  const handleSettingsSettingReset = createSettingsResetHandler({
+    localAppearance: hasBrowserAppearance,
+    providedTheme,
+    providedLanguage,
+    handleThemeChange,
+    handleLanguageChange,
+    setSelectedTheme,
+    setSelectedLanguage,
+    onThemeResolvedRef,
+    onLanguageResolvedRef,
+    connectionRef,
+    sessionActions,
+    reloadWorkspaceSettings,
+    reportError,
+    sessionOwnerGuard,
+  });
 
   const handleSettingsOutputLanguageChange = useCallback(
     async (language: string): Promise<boolean> => {

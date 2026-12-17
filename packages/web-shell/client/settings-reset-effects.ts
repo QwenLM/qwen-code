@@ -49,6 +49,28 @@ interface SettingsResetEffectsParams {
  * disturb the active workspace; user-scope resets still update the active
  * workspace and host opinion.
  */
+export function createSettingsResetHandler(
+  params: Omit<
+    SettingsResetEffectsParams,
+    'key' | 'scope' | 'effective' | 'isSecondaryPanel'
+  >,
+) {
+  return (
+    key: string,
+    scope: 'user' | 'workspace',
+    effective: unknown,
+    isSecondaryPanel: boolean,
+  ): void => {
+    applySettingsResetEffects({
+      ...params,
+      key,
+      scope,
+      effective,
+      isSecondaryPanel,
+    });
+  };
+}
+
 export function applySettingsResetEffects({
   key,
   scope,
