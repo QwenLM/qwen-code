@@ -101,6 +101,11 @@ import type {
 import { isAskUserPermission } from '../utils/askUserPermission';
 import { isDaemonApprovalMode } from '../utils/sessionPreparation';
 import { isVisibleComposerModel } from '../utils/composerModels';
+import {
+  modelRouteKeys,
+  modelShortcutKey,
+  recordModelSwitch,
+} from './model-shortcuts';
 import { shouldBlockComposerSubmit } from '../utils/composerInputState';
 import { base64ToBlob } from '../utils/base64';
 import {
@@ -165,6 +170,7 @@ import type {
   PendingQuestion,
 } from '../chat-core/contract';
 import { ChatSurface } from '../chat-core/ChatSurface';
+import { TranscriptTooLargeNotice } from './TranscriptTooLargeNotice';
 import { useDaemonChatControllerFromState } from '../daemon/useDaemonChatController';
 import type { MessageListHandle } from './MessageList';
 import { StreamingStatus } from './StreamingStatus';
@@ -174,6 +180,7 @@ import { DaemonTranscriptViewport } from './DaemonTranscriptViewport';
 import { DaemonStatusCardsContext } from './messages/daemon-status-cards-context';
 import { DAEMON_STATUS_CARD_RENDERERS } from './messages/daemon-status-cards';
 import { SessionRecoveryBanner } from './SessionRecoveryBanner';
+import { buildRecoveryModels } from './recoveryModels';
 import { ComposerStatusStack } from './ComposerStatusStack';
 import { GoalEditDialog } from './dialogs/GoalEditDialog';
 import { nextApprovalMode, parsePlanCommand } from '../utils/planMode';
@@ -196,11 +203,7 @@ import { SessionDetailsTooltip } from './sidebar/SessionDetailsTooltip';
 import { useTouchSidebarActions } from './sidebar/use-touch-sidebar-actions';
 import { openableSessionPrs } from './SessionPrBadge';
 import { SessionPrStateIcon } from './SessionPrStateIcon';
-import {
-  SESSION_PR_REFRESH_FEATURE,
-  createSessionPrRefreshAction,
-  resolveSessionPrWorkspaceScope,
-} from './sidebar/session-pr-refresh';
+import { createSessionPrWorkspaceBindings } from './sidebar/session-pr-actions';
 import styles from './ChatPane.module.css';
 import accentStyles from './WorkspaceAccent.module.css';
 
@@ -297,6 +300,10 @@ export interface ChatPaneProps {
   /** Session-list metadata for the shared title details. */
   sessionSummary?: DaemonSessionSummary;
   showSessionDetails?: boolean;
+  renderTurnRecovery?: (
+    models: NonNullable<ReturnType<typeof buildRecoveryModels>>,
+    blocks: readonly DaemonTranscriptBlock[],
+  ) => ReactNode;
   /** Last interacted pane, independent of whether its session is running. */
   isActive?: boolean;
   /** Must be referentially stable; reports pending state and unmount cleanup. */
@@ -392,6 +399,7 @@ export function ChatPane({
   title,
   sessionSummary,
   showSessionDetails = true,
+  renderTurnRecovery,
   isActive = false,
   onApprovalChange,
   onStatusChange,
@@ -446,6 +454,7 @@ export function ChatPane({
     contextUsage: supportsContextUsage,
     plan: supportsPlan,
     approval: supportsApproval,
+    tasks: supportsTasks,
     compressContext: backendCompressContext,
   } = backendCaps;
   // The submit callback is built before the pane's own controls exist, so it
@@ -508,7 +517,7 @@ export function ChatPane({
     connection.sessionId,
     taskActivityKey,
     taskActivityActive,
-    connection.status === 'connected',
+    supportsTasks && connection.status === 'connected',
     0,
     workflowsEnabled,
   );
@@ -594,13 +603,15 @@ export function ChatPane({
   const monitorSessionIdRef = useRef(connection.sessionId);
   monitorSessionIdRef.current = connection.sessionId;
   const monitorDetailsSupported =
+    supportsTasks &&
     connection.capabilities?.features.includes(
       SESSION_MONITOR_TOOL_CORRELATION_FEATURE,
-    ) === true && onOpenMonitor !== undefined;
+    ) === true &&
+    onOpenMonitor !== undefined;
   const openMonitorDetails = useCallback(
     async (tool: ACPToolCall): Promise<boolean> => {
       const sessionId = monitorSessionIdRef.current;
-      if (!sessionId || !onOpenMonitor) return false;
+      if (!supportsTasks || !sessionId || !onOpenMonitor) return false;
       try {
         const snapshot = await actions.getTasks();
         if (
@@ -617,7 +628,7 @@ export function ChatPane({
         return false;
       }
     },
-    [actions, onOpenMonitor],
+    [actions, onOpenMonitor, supportsTasks],
   );
   useEffect(() => {
     const sessionId = connection.sessionId;
@@ -920,10 +931,24 @@ export function ChatPane({
       connectionStatus: connection.status,
       hasSession: Boolean(connection.sessionId),
     });
+  const failedPromptBlock = useMemo(() => {
+    if (!failedPrompt || failedPrompt.sessionId !== connection.sessionId) {
+      return undefined;
+    }
+    return [...blocks]
+      .reverse()
+      .find((block) => matchesPaneUserBlock(block, failedPrompt.block));
+  }, [blocks, connection.sessionId, failedPrompt]);
+  const visibleFailedPromptBlock =
+    readOnly || isResponding || sessionHasActivePrompt
+      ? undefined
+      : failedPromptBlock;
+  const hidePredictions =
+    readOnly || approvalActive || !!visibleFailedPromptBlock;
   const { tailContent: followupTailContent, tailKey: followupTailKey } =
     useFollowupTranscriptTail({
       suggestions: followupSuggestions,
-      hidden: readOnly,
+      hidden: hidePredictions,
       disabled: tailDisabled,
       editorRef,
       onCommitFollowup: clearFollowup,
@@ -974,6 +999,7 @@ export function ChatPane({
     removeQueuedPrompt,
     insertQueuedPrompt,
     sendQueuedPromptNow,
+    reorderQueuedPrompts,
     editQueuedPrompt,
     editLastQueuedPrompt,
     clearQueuedPrompts,
@@ -990,6 +1016,9 @@ export function ChatPane({
     workspaceCwd: connection.workspaceCwd,
     clientId: connection.clientId,
     canMutateMidTurn,
+    canReorderMidTurn: connection.capabilities?.features.includes(
+      'session_mid_turn_reorder',
+    ),
     canQueryMidTurn,
     canQueryPendingPrompts:
       connection.capabilities?.features.includes('session_prompt') === true,
@@ -1757,15 +1786,6 @@ export function ChatPane({
     updateFailedPrompt,
   ]);
 
-  const visibleFailedPromptBlock = useMemo(() => {
-    if (!failedPrompt || failedPrompt.sessionId !== connection.sessionId) {
-      return undefined;
-    }
-    return [...blocks]
-      .reverse()
-      .find((block) => matchesPaneUserBlock(block, failedPrompt.block));
-  }, [blocks, connection.sessionId, failedPrompt]);
-
   // Carries host-specific diagnostics across ChatSurface's generic approval
   // and stop failure sinks in FIFO settlement order so concurrent attempts
   // preserve exact 1:1 cause pairing without double-reporting.
@@ -2075,6 +2095,7 @@ export function ChatPane({
         getLocalCommands(t, { subscriptionAvailable }),
       ),
       t,
+      { allowCompressInstructions: !backendCompressContext },
     )
       .filter(
         (command) => !isBackendSlashCommandBlocked(command.name, backendCaps),
@@ -2102,6 +2123,7 @@ export function ChatPane({
   }, [
     connection.commands,
     backendCaps,
+    backendCompressContext,
     modelManagementPolicy.allowAdd,
     subscriptionAvailable,
     t,
@@ -2173,13 +2195,38 @@ export function ChatPane({
     store,
     t,
   ]);
+  const recoveryLock = useRef(false);
   const availableModels = useMemo(
     () =>
       (connection.models ?? []).filter(isVisibleComposerModel).map((model) => ({
         id: model.id,
         label: getModelDisplayName(model.label || model.id),
+        ...(model.description ? { description: model.description } : {}),
+        ...(model.reasoningPreview
+          ? { reasoningPreview: model.reasoningPreview }
+          : {}),
+        ...(model.authType ? { authType: model.authType } : {}),
+        ...(model.baseUrl ? { baseUrl: model.baseUrl } : {}),
+        ...(model.envKey ? { envKey: model.envKey } : {}),
       })),
     [connection.models],
+  );
+  const recoveryModels = useMemo(
+    () =>
+      buildRecoveryModels(
+        !readOnly && !connection.runtimeStopped,
+        workspace.client,
+        availableModels,
+        recoveryLock,
+        () => actions.refreshModels(undefined, { reloadProviders: false }),
+      ),
+    [
+      actions,
+      availableModels,
+      connection.runtimeStopped,
+      readOnly,
+      workspace.client,
+    ],
   );
   const handleSelectMode = useCallback(
     (modeId: string) => {
@@ -2205,15 +2252,29 @@ export function ChatPane({
   const handleTogglePlan = useCallback(() => {
     void setComposerMode(executionMode, !planMode);
   }, [setComposerMode, executionMode, planMode]);
+  const modelRoutes = useMemo(
+    () => modelRouteKeys(connection.models),
+    [connection.models],
+  );
+  const modelShortcutsKey = useMemo(
+    () => modelShortcutKey(modelPickerScope),
+    [modelPickerScope],
+  );
   const handleSelectModel = useCallback(
-    (modelId: string) => {
-      actions
-        .setModel(modelId)
-        .catch((error: unknown) =>
-          reportError(error, 'Failed to switch model'),
-        );
+    async (modelId: string) => {
+      if (!connectionRef.current.sessionId) return false;
+      const owner = sessionOwnerGuard.capture();
+      try {
+        await actions.setModel(modelId);
+        if (!owner.isCurrent()) return false;
+        recordModelSwitch(modelShortcutsKey, modelId, modelRoutes);
+        return true;
+      } catch (error) {
+        if (owner.isCurrent()) reportError(error, 'Failed to switch model');
+        return false;
+      }
     },
-    [actions, reportError],
+    [actions, reportError, modelShortcutsKey, modelRoutes, sessionOwnerGuard],
   );
   const handleWorkflowModeChange = useCallback(
     (requested: boolean) => {
@@ -2234,15 +2295,24 @@ export function ChatPane({
     ],
   );
   const handleSelectReasoningEffort = useCallback(
-    (value: ReasoningSelection) =>
-      actions
-        .setReasoningEffort(value, {
-          persistIfUnset: connection.sessionContext?.kind !== 'standalone',
-        })
-        .catch((error: unknown) =>
-          reportError(error, t('reasoning.updateFailed')),
-        ),
-    [actions, connection.sessionContext?.kind, reportError, t],
+    async (value: ReasoningSelection) => {
+      if (!connectionRef.current.sessionId) return false;
+      const owner = sessionOwnerGuard.capture();
+      const model = connectionRef.current.currentModel;
+      try {
+        await actions.setReasoningEffort(value, {
+          persistIfUnset:
+            connectionRef.current.sessionContext?.kind !== 'standalone',
+        });
+        return (
+          owner.isCurrent() && connectionRef.current.currentModel === model
+        );
+      } catch (error) {
+        if (owner.isCurrent()) reportError(error, t('reasoning.updateFailed'));
+        return false;
+      }
+    },
+    [actions, reportError, sessionOwnerGuard, t],
   );
 
   const matchedDisplayNameHint =
@@ -2449,31 +2519,26 @@ export function ChatPane({
     workspace.capabilities?.workspaces ?? connection.capabilities?.workspaces;
   const headerPrFeatures =
     connection.capabilities?.features ?? workspace.capabilities?.features;
-  const headerPrRefreshAction = useMemo(() => {
+  const headerPrBindings = useMemo(() => {
     if (!showSessionDetails || !sessionSummary || hidden || readOnly) {
-      return undefined;
+      return { onRefreshPr: undefined, prActions: undefined };
     }
-    return createSessionPrRefreshAction(
-      {
-        scope: resolveSessionPrWorkspaceScope({
-          sessionWorkspaceCwd:
-            nonEmptyCwd(sessionSummary.workspaceCwd) ??
-            nonEmptyCwd(paneWorkspaceCwd),
-          workspaces: headerPrWorkspaces,
-          primaryWorkspaceCwd:
-            headerPrWorkspaces?.find((entry) => entry.primary)?.cwd ??
-            workspace.capabilities?.workspaceCwd ??
-            connection.capabilities?.workspaceCwd ??
-            workspace.workspaceCwd,
-        }),
-        client: workspace.client,
-        sessionPrRefreshEnabled:
-          headerPrFeatures?.includes(SESSION_PR_REFRESH_FEATURE) === true,
-        standalone: connection.sessionContext?.kind === 'standalone',
-        refreshWorkspace: sessionCatalogController.refreshWorkspace,
-      },
-      sessionSummary.sessionId,
-    );
+    return createSessionPrWorkspaceBindings({
+      sessionId: sessionSummary.sessionId,
+      sessionWorkspaceCwd:
+        nonEmptyCwd(sessionSummary.workspaceCwd) ??
+        nonEmptyCwd(paneWorkspaceCwd),
+      workspaces: headerPrWorkspaces,
+      primaryWorkspaceCwd:
+        headerPrWorkspaces?.find((entry) => entry.primary)?.cwd ??
+        workspace.capabilities?.workspaceCwd ??
+        connection.capabilities?.workspaceCwd ??
+        workspace.workspaceCwd,
+      features: headerPrFeatures,
+      standalone: connection.sessionContext?.kind === 'standalone',
+      client: workspace.client,
+      refreshWorkspace: sessionCatalogController.refreshWorkspace,
+    });
   }, [
     connection.capabilities?.workspaceCwd,
     connection.sessionContext?.kind,
@@ -2496,6 +2561,7 @@ export function ChatPane({
       tabIndex={-1}
       className={`${styles.pane} ${embedded ? styles.paneEmbedded : ''}`.trim()}
       data-testid="chat-pane"
+      data-web-shell-chat-pane
       data-pane-active={isActive ? '' : undefined}
       aria-current={isActive ? 'location' : undefined}
       aria-label={headerLabel}
@@ -2568,7 +2634,8 @@ export function ChatPane({
               completedUnread={false}
               workspaceLabel={workspaceLabel}
               readOnly={connection.sessionContext?.kind === 'standalone'}
-              onRefreshPr={headerPrRefreshAction}
+              onRefreshPr={headerPrBindings.onRefreshPr}
+              prActions={headerPrBindings.prActions}
               openOnClick={isTouchActions}
               side="bottom"
             >
@@ -2668,31 +2735,36 @@ export function ChatPane({
         </header>
       )}
 
-      {connection.error && (
-        <div className={styles.connectionError} role="alert">
-          <span className={styles.connectionErrorText}>
-            {t('splitView.paneConnectionError')}: {connection.error}
-          </span>
-          {reportedSessionId && (
-            <button
-              type="button"
-              className={styles.connectionRetryButton}
-              onClick={handleReconnect}
-              disabled={reconnecting || connection.status === 'connecting'}
-              data-testid="pane-reconnect"
-            >
-              <RefreshCwIcon size={12} aria-hidden="true" />
-              <span>
-                {t(
-                  reconnecting || connection.status === 'connecting'
-                    ? 'splitView.paneReconnecting'
-                    : 'splitView.paneReconnect',
-                )}
-              </span>
-            </button>
-          )}
-        </div>
+      {connection.transcriptTooLarge && (
+        <TranscriptTooLargeNotice connection={connection} readOnly={readOnly} />
       )}
+
+      {connection.error &&
+        (!connection.transcriptTooLarge || connection.errorStatus !== 413) && (
+          <div className={styles.connectionError} role="alert">
+            <span className={styles.connectionErrorText}>
+              {t('splitView.paneConnectionError')}: {connection.error}
+            </span>
+            {reportedSessionId && (
+              <button
+                type="button"
+                className={styles.connectionRetryButton}
+                onClick={handleReconnect}
+                disabled={reconnecting || connection.status === 'connecting'}
+                data-testid="pane-reconnect"
+              >
+                <RefreshCwIcon size={12} aria-hidden="true" />
+                <span>
+                  {t(
+                    reconnecting || connection.status === 'connecting'
+                      ? 'splitView.paneReconnecting'
+                      : 'splitView.paneReconnect',
+                  )}
+                </span>
+              </button>
+            )}
+          </div>
+        )}
 
       <OptionalMonitorDetailsProvider
         enabled={monitorDetailsSupported}
@@ -2758,8 +2830,11 @@ export function ChatPane({
                     }
                     askUserFreeTextLabel={askUserFreeTextLabel}
                     transcriptProps={{
+                      // Panes have no shell dispatch of their own; omit shell
+                      // card actions rather than routing `!cmd` into a prompt.
                       sessionViewportComponent: DaemonTranscriptViewport,
                       sourceSessionId: connection.sessionId,
+                      historyBoundary: transcriptHistory.boundary,
                       catchingUp: connection.catchingUp,
                       transcriptBlockCount: blocks.length,
                       transcriptActivity: store,
@@ -2786,20 +2861,10 @@ export function ChatPane({
                       onImagePreview: handleImagePreview,
                       onAttachmentPreview: handleAttachmentPreview,
                       onError: reportError,
-                      failedPromptMessageId:
-                        readOnly ||
-                        isResponding ||
-                        sessionHasActivePrompt ||
-                        !visibleFailedPromptBlock
-                          ? undefined
-                          : visibleFailedPromptBlock.id,
-                      failedPromptStatus:
-                        readOnly ||
-                        isResponding ||
-                        sessionHasActivePrompt ||
-                        !visibleFailedPromptBlock
-                          ? undefined
-                          : failedPrompt?.reason,
+                      failedPromptMessageId: visibleFailedPromptBlock?.id,
+                      failedPromptStatus: visibleFailedPromptBlock
+                        ? failedPrompt?.reason
+                        : undefined,
                       onRetryFailedPrompt: readOnly
                         ? undefined
                         : handleFailedPromptRetry,
@@ -2894,6 +2959,7 @@ export function ChatPane({
                               canSendMidTurnNow,
                               onInsert: insertQueuedPrompt,
                               onSendNow: sendQueuedPromptNow,
+                              onReorder: reorderQueuedPrompts,
                               onEdit: editQueuedPrompt,
                               onImagePreview: handleImagePreview,
                               onAttachmentPreview: handleAttachmentPreview,
@@ -2916,7 +2982,17 @@ export function ChatPane({
                             }
                           />
                         )}
+                        {recoveryModels &&
+                          !tailDisabled &&
+                          !isResponding &&
+                          !sessionHasActivePrompt &&
+                          !failedPrompt &&
+                          !queuedPrompts.length &&
+                          !connection.context?.recovery?.canContinue &&
+                          renderTurnRecovery?.(recoveryModels, blocks)}
                         <SessionRecoveryBanner
+                          recoveryModels={recoveryModels}
+                          recoveryLock={recoveryLock}
                           blocked={
                             readOnly || approvalActive || sessionHasActivePrompt
                           }
@@ -2965,6 +3041,8 @@ export function ChatPane({
                       modelRefresh,
                       availableModels,
                       modelPickerScope,
+                      modelShortcutsKey,
+                      modelRoutes,
                       unavailableModels,
                       mountUnavailableModelTooltip,
                       onSelectMode: handleSelectMode,
@@ -2985,7 +3063,9 @@ export function ChatPane({
                       voiceTarget: hidden ? undefined : voiceTarget,
                       voiceStatusRevision,
                       composerIntegrations: DAEMON_COMPOSER_INTEGRATIONS,
-                      followupState,
+                      followupState: hidePredictions
+                        ? undefined
+                        : followupState,
                       onAcceptFollowup,
                       onDismissFollowup,
                       onImageIngestionNotice,

@@ -22,6 +22,10 @@ import * as fs from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { readWorktreeSessionStrict } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
+import {
+  readSessionCwdSidecar,
+  sessionCwdSidecarPathForTranscript,
+} from '@qwen-code/qwen-code-core/services/session-cwd-sidecar.js';
 import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
 import { NO_EXEC_CONFIG } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
@@ -84,21 +88,55 @@ export async function resolveSessionWorktreeBase(args: {
     snapshot = args.bridge.getSessionExecutionSnapshot(sessionId);
   } catch (error) {
     if (!(error instanceof SessionNotFoundError)) throw error;
-    // Not live (idle-reaped or never opened this run). Its durable worktree
-    // binding is the only evidence of where its checkout lives; an archived
-    // session's sidecar has moved out of the active directory, so the read
-    // misses and the launch is refused.
+    // Not live (idle-reaped or never opened this run). A worktree session's
+    // durable binding is the only evidence of where its checkout lives; an
+    // archived session's sidecar has moved out of the active directory, so the
+    // read misses and the launch is refused. A plain session has no sidecar in
+    // either state, and resolves from its transcript below.
     const read = await readWorktreeSessionStrict(sidecarPath);
-    if (read.state !== 'valid') return null;
-    snapshot = {
-      workspaceCwd: args.workspaceCwd,
-      effectiveCwd: read.session.worktreePath,
-      worktree: {
-        slug: read.session.slug,
-        path: read.session.worktreePath,
-        branch: read.session.worktreeBranch,
-      },
-    };
+    if (read.state === 'valid') {
+      snapshot = {
+        workspaceCwd: args.workspaceCwd,
+        effectiveCwd: read.session.worktreePath,
+        worktree: {
+          slug: read.session.slug,
+          path: read.session.worktreePath,
+          branch: read.session.worktreeBranch,
+        },
+      };
+    } else {
+      // A plain session never writes a worktree sidecar, so refusing here
+      // would make the same call succeed while the base is live and fail after
+      // a restart. The durable current-cwd marker is written beside the
+      // transcript on its first record and refreshed on every `/cd`, so it
+      // distinguishes a stationary session from one relocated without a later
+      // turn. A missing or unreadable marker refuses rather than trusting the
+      // creation record. The base checkout validation below decides repository
+      // containment against the repository top, rejects a different checkout
+      // or nested repository, and is the authority on workspace subdirectories
+      // as well as siblings inside the same repository. An archived transcript
+      // is not in the active directory and reads as absent.
+      if (read.state !== 'missing') return null;
+      const item = await args.service.readCatalogSessionItem(
+        sessionId,
+        'active',
+      );
+      if (!item) return null;
+      const marker = readSessionCwdSidecar(
+        sessionCwdSidecarPathForTranscript(item.filePath),
+      );
+      const markerCwd = marker?.cwd;
+      if (!markerCwd) return null;
+      const [workspaceReal, sessionReal] = await Promise.all([
+        fs.realpath(args.workspaceCwd).catch(() => null),
+        fs.realpath(markerCwd).catch(() => null),
+      ]);
+      if (workspaceReal === null || sessionReal === null) return null;
+      snapshot = {
+        workspaceCwd: args.workspaceCwd,
+        effectiveCwd: sessionReal,
+      };
+    }
   }
   const base = await resolveBranchWorktreeBaseCheckout({
     workspaceCwd: args.workspaceCwd,
@@ -113,10 +151,23 @@ export async function resolveSessionWorktreeBase(args: {
   return base && base.branch === 'HEAD' ? { ...base, branch: '' } : base;
 }
 
-/** A branch ref records its short name; a tag or raw SHA records none. */
+/**
+ * A branch ref records its short name; a tag or raw SHA records none. A
+ * remote-tracking ref names `<remote>/<branch>`, and the stack consumer only
+ * strips `origin/`, so cut the first path component here — otherwise a fork's
+ * `upstream/feat/a` base never matches the upstream session's `feat/a` and the
+ * session renders unstacked. That component is the remote name by ref layout,
+ * even for a tracking ref whose remote is not configured; a local branch is
+ * untouched because it legitimately contains slashes.
+ */
 function branchFromSymbolicRef(symbolic: string | undefined): string {
-  for (const prefix of ['refs/heads/', 'refs/remotes/']) {
-    if (symbolic?.startsWith(prefix)) return symbolic.slice(prefix.length);
+  if (symbolic?.startsWith('refs/heads/')) {
+    return symbolic.slice('refs/heads/'.length);
+  }
+  if (symbolic?.startsWith('refs/remotes/')) {
+    const tail = symbolic.slice('refs/remotes/'.length);
+    const slash = tail.indexOf('/');
+    return slash === -1 ? tail : tail.slice(slash + 1);
   }
   return '';
 }
@@ -156,10 +207,11 @@ export async function resolveRefWorktreeBase(args: {
     '--end-of-options',
     args.baseRef,
   ]);
+  const branch = branchFromSymbolicRef(symbolic);
   return {
     repoTop: checkoutCwd,
     checkoutCwd,
     headCommit,
-    branch: branchFromSymbolicRef(symbolic),
+    branch: branch === 'HEAD' ? '' : branch,
   };
 }

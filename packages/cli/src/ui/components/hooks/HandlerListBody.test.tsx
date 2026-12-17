@@ -13,7 +13,7 @@ import {
 import { HandlerListBody } from './HandlerListBody.js';
 import type { HookConfigDisplayInfo } from './types.js';
 
-vi.mock('../../../i18n/index.js', () => ({
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
   t: vi.fn((key: string) => key),
 }));
 

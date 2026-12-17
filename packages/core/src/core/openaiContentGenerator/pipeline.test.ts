@@ -642,6 +642,23 @@ describe('ContentGenerationPipeline', () => {
       );
     });
 
+    it('disables provider SDK retries under a boundedRetries context', async () => {
+      mockCompletion();
+      await retryContext.run(
+        {
+          attempt: 1,
+          retryTotalDelayMs: 0,
+          requestSetupMs: 0,
+          boundedRetries: true,
+        },
+        () => pipeline.execute(userRequest(), 'bounded-retries'),
+      );
+      expect(createMock()).toHaveBeenCalledWith(
+        expect.any(Object),
+        expect.objectContaining({ maxRetries: 0 }),
+      );
+    });
+
     /** Executes a request for `model`; `expected` reaches converter and SDK. */
     async function expectModelUsed(model: string, expected: string) {
       const request = userRequest(model);
@@ -6015,6 +6032,17 @@ describe('ContentGenerationPipeline', () => {
       );
     });
 
+    it('asks the provider to mark only the system prompt when the request does', async () => {
+      await executeOk({ ...userRequest(), promptCacheSystemOnly: true });
+
+      expect(mockProvider.buildRequest).toHaveBeenCalledWith(
+        expect.anything(),
+        'test-prompt-id',
+        0,
+        true,
+      );
+    });
+
     it('should map JSON mode before provider enhancement', async () => {
       (mockProvider.buildRequest as Mock).mockImplementation(
         (req: OpenAI.Chat.ChatCompletionCreateParams, promptId: string) => ({
@@ -6034,6 +6062,7 @@ describe('ContentGenerationPipeline', () => {
         }),
         'test-prompt-id',
         0,
+        false,
       );
       expect(createMock()).toHaveBeenCalledWith(
         expect.objectContaining({ metadata: { promptId: 'test-prompt-id' } }),
@@ -6097,6 +6126,7 @@ describe('ContentGenerationPipeline', () => {
         }),
         'test-prompt-id',
         0,
+        false,
       );
     });
 

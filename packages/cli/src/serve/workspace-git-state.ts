@@ -14,7 +14,7 @@ import type {
   GitWorkingTreeStatus,
 } from '@qwen-code/qwen-code-core';
 import type { WorkspaceEventPublisher } from './acp-session-bridge.js';
-import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
 export interface WorkspaceGitStatus {
   v: 2;

@@ -386,12 +386,40 @@ export type {
   DaemonMetricsSeriesBucket,
   /** One recent slow normalized HTTP route summary for overload diagnostics. */
   DaemonSlowRouteSummary,
+  /** Compact worst-mount disk headroom summary on `runtime.diskSpace.headroom`. */
+  DaemonDiskHeadroomSummary,
   /** Disk-space severity level reported by the daemon disk monitor. */
   DaemonDiskSpaceLevel,
   /** Per-filesystem disk-space reading reported on `runtime.diskSpace.mounts`. */
   DaemonDiskSpaceMountSnapshot,
   /** Cached daemon disk-space health snapshot on `runtime.diskSpace`. */
   DaemonDiskSpaceSnapshot,
+  /** Cleanup category accepted by the daemon cleanup controller. */
+  DaemonCleanupCategory,
+  /** Per-category result within a cleanup report. */
+  DaemonCleanupCategoryReport,
+  /** Last automatic or manual cleanup result summary. */
+  DaemonCleanupLastRunSummary,
+  /** Trigger reason for a daemon cleanup pass. */
+  DaemonCleanupReason,
+  /** Full result of a daemon cleanup or dry-run pass. */
+  DaemonCleanupReport,
+  /** Request body for `POST /daemon/cleanup`. */
+  DaemonCleanupRunRequest,
+  /** Response body of `POST /daemon/cleanup`. */
+  DaemonCleanupRunResponse,
+  /** Cached daemon cleanup controller snapshot on `runtime.cleanup`. */
+  DaemonCleanupSnapshot,
+  /** Response body of `GET /daemon/cleanup`. */
+  DaemonCleanupStatusResponse,
+  /** Severity level reported by the daemon host/cgroup memory monitor. */
+  DaemonHostMemoryLevel,
+  /** Memory measurement scope (`cgroup`, `host`, or `daemon_tree`). */
+  DaemonHostMemoryScope,
+  /** Cached daemon host/cgroup memory snapshot on `runtime.hostMemory`. */
+  DaemonHostMemorySnapshot,
+  /** Underlying memory probe source (`cgroup_v2`, `cgroup_v1`, `meminfo`, `daemon_tree`). */
+  DaemonHostMemorySource,
   /** Usage-dashboard summary window: `today` | `week` (7D) | `month` (30D). */
   DaemonUsageRange,
   /** Aggregate token-usage dashboard payload (`GET /usage/dashboard`). */

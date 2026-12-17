@@ -270,8 +270,8 @@ describe('parseGhPrList', () => {
 
   it('maps the gh state field to merged/closed, falling back to isDraft', () => {
     const result = parse(
-      ghPrEntry({ number: 1, state: 'MERGED' }),
-      ghPrEntry({ number: 2, state: 'CLOSED' }),
+      ghPrEntry({ number: 1, state: 'MERGED', isDraft: true }),
+      ghPrEntry({ number: 2, state: 'CLOSED', isDraft: true }),
       ghPrEntry({ number: 3, state: 'OPEN' }),
       ghPrEntry({ number: 4, state: 'OPEN', isDraft: true }),
     );
@@ -515,7 +515,7 @@ describe('aggregateChecks', () => {
       ],
       'pending',
     ],
-    [[{ __typename: 'CheckRun', conclusion: 'ACTION_REQUIRED' }], 'failing'],
+    [[{ __typename: 'CheckRun', conclusion: 'ACTION_REQUIRED' }], 'pending'],
     [[{ __typename: 'CheckRun', conclusion: 'STARTUP_FAILURE' }], 'failing'],
     [
       [
@@ -1266,6 +1266,7 @@ describe('parseGhPrView', () => {
       checks: 'passing',
       failingChecks: [],
       pendingChecks: [],
+      checkEntries: [{ name: 'lint', status: 'success' }],
     });
   });
 
@@ -1323,14 +1324,10 @@ describe('parseGhPrView', () => {
       ],
     });
     expect(view.checks).toBe('failing');
-    expect(view.failingChecks).toEqual([
-      'zeta',
-      'ci/legacy',
-      'Nightly / zeta',
-      'alpha',
-    ]);
+    expect(view.failingChecks).toEqual(['zeta', 'ci/legacy', 'alpha']);
+    expect(view.awaitingApprovalChecks).toEqual(['Nightly / zeta']);
     // Nameless failures still count towards failingChecksTotal even when unnamed.
-    expect(view.failingChecksTotal).toBe(7);
+    expect(view.failingChecksTotal).toBe(6);
     expect(view.pendingChecks).toEqual(['e2e']);
 
     // Nameless failures alone still fail the head, with nothing to name, and
@@ -2385,6 +2382,23 @@ describe('createGitHubPullRequest', () => {
     expect(seenEnv?.['SSH_ASKPASS']).toBe('/tmp/ssh-askpass');
     expect(seenEnv).not.toHaveProperty('GIT_DIR');
   });
+
+  it('appends --draft only when draft is explicitly true', async () => {
+    const dir = tmp.repo();
+    const seenArgs: string[][] = [];
+    mockExec((cb, args) => {
+      seenArgs.push(args as string[]);
+      cb(null, 'https://github.com/o/r/pull/88\n', '');
+    });
+
+    await createGitHubPullRequest(dir, { title: 'Draft PR', draft: true });
+    await createGitHubPullRequest(dir, { title: 'Ready PR', draft: false });
+    await createGitHubPullRequest(dir, { title: 'Default PR' });
+
+    expect(seenArgs[0]).toContain('--draft');
+    expect(seenArgs[1]).not.toContain('--draft');
+    expect(seenArgs[2]).not.toContain('--draft');
+  });
 });
 
 describe('normalizeRemoteToWebUrl', () => {
@@ -3218,6 +3232,36 @@ describe('GitHub PR comment activity', () => {
       createdAt: '2026-12-01T11:45:00Z',
       author: 'dev',
     });
+  });
+
+  it('maps reviewDecision and preserves an explicit null decision', () => {
+    const withDecision = (reviewDecision: unknown) =>
+      parseGhPrCommentActivity(
+        JSON.stringify({
+          data: {
+            repository: {
+              pullRequest: {
+                reviewDecision,
+                comments: { nodes: [] },
+                reviews: { nodes: [] },
+              },
+            },
+          },
+        }),
+      );
+
+    expect(withDecision('CHANGES_REQUESTED')).toEqual({
+      reviewDecision: 'changes_requested',
+    });
+    expect(withDecision('APPROVED')).toEqual({ reviewDecision: 'approved' });
+    expect(withDecision('REVIEW_REQUIRED')).toEqual({
+      reviewDecision: 'review_required',
+    });
+    expect(withDecision(null)).toEqual({ reviewDecision: null });
+    expect(withDecision('UNKNOWN_VALUE')).toEqual({ reviewDecision: null });
+    expect(parseGhPrCommentActivity(JSON.stringify(envelope([], [])))).toEqual(
+      {},
+    );
   });
 
   it('ignores pending reviews, empty approvals, and malformed nodes', () => {

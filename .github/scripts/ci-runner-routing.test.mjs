@@ -14,12 +14,10 @@
 // pins the gate's association-gated routing AND that ubuntu_runner keeps the
 // association gate for the test/integration lanes.
 //
-// test_windows carries a deliberately different policy. A pull_request run
-// executes the workflow YAML from the PR's own merge commit, so any trust
-// clause a PR can read it can also rewrite. The matrix evaluates the real
-// expression text and asserts the only enforceable shape: every pull request
-// stays hosted, and only upstream queue, schedule and dispatch runs reach the
-// persistent pool.
+// test_windows stays unconditionally on GitHub-hosted windows-2022 while no
+// self-hosted ecs-win runner is provisioned, so scheduled/merge-queue/dispatch
+// runs do not stall in queued state and no pull request can reach a persistent
+// Windows pool.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
@@ -53,8 +51,7 @@ const serveAbDoc = parse(
 const TRUSTED = ['OWNER', 'MEMBER', 'COLLABORATOR'];
 const ECS = '["self-hosted", "linux", "x64", "ecs-qwen"]';
 const HOSTED = '["ubuntu-latest"]';
-const WIN_ECS = ['self-hosted', 'Windows', 'X64', 'ecs-win'];
-const WIN_HOSTED = ['windows-2022'];
+const WIN_HOSTED = 'windows-2022';
 
 const classifyRunsOn = String(ciDoc.jobs.classify_pr['runs-on']);
 const windowsRunsOn = String(ciDoc.jobs.test_windows['runs-on']);
@@ -3484,67 +3481,17 @@ describe('ci.yml web_shell_e2e_smoke runner routing', () => {
 });
 
 describe('ci.yml test_windows runner routing', () => {
-  it('keeps every pull request hosted, whoever opens it', () => {
-    // A pull_request run executes the workflow YAML from the PR's own merge
-    // commit: any PR this lane admits could rewrite `runs-on` in the same
-    // diff (editing this file is what classifies it platform-sensitive), so
-    // no trust clause evaluated on that event is enforceable. The enforceable
-    // shape is unconditional — pull requests never reach the persistent pool.
-    for (const sameRepo of [true, false]) {
-      for (const assoc of ASSOCIATIONS) {
-        assert.deepEqual(
-          evalRunsOn(windowsRunsOn, {
-            ecsDisabled: false,
-            eventName: 'pull_request',
-            sameRepo,
-            assoc,
-          }),
-          WIN_HOSTED,
-          `pull_request sameRepo=${sameRepo} assoc='${assoc}' must stay hosted`,
-        );
-      }
-    }
-  });
-
-  it('uses the Windows pool only in the upstream repository', () => {
-    for (const eventName of ['merge_group', 'schedule', 'workflow_dispatch']) {
-      const inputs = {
-        ecsDisabled: false,
-        eventName,
-        sameRepo: false,
-        assoc: '',
-      };
-      assert.deepEqual(
-        evalRunsOn(windowsRunsOn, inputs),
-        WIN_ECS,
-        `${eventName} must keep the upstream pool`,
-      );
-      assert.deepEqual(
-        evalRunsOn(windowsRunsOn, { ...inputs, repoName: 'alice/qwen-code' }),
-        WIN_HOSTED,
-        `${eventName} in a fork must stay hosted`,
-      );
-    }
-  });
-
-  it('the kill-switch wins on every event', () => {
-    for (const eventName of [
-      'pull_request',
-      'merge_group',
-      'schedule',
-      'workflow_dispatch',
-    ]) {
-      assert.deepEqual(
-        evalRunsOn(windowsRunsOn, {
-          ecsDisabled: true,
-          eventName,
-          sameRepo: true,
-          assoc: 'OWNER',
-        }),
-        WIN_HOSTED,
-        `kill-switch must win on ${eventName}`,
-      );
-    }
+  it('routes every event to hosted windows-2022 while no ecs-win runner is provisioned', () => {
+    assert.equal(
+      windowsRunsOn,
+      WIN_HOSTED,
+      'test_windows must stay on hosted windows-2022 until ecs-win runners are provisioned',
+    );
+    assert.doesNotMatch(
+      windowsRunsOn,
+      /ecs-win|self-hosted/,
+      'test_windows must not reference an unprovisioned self-hosted Windows pool',
+    );
   });
 });
 

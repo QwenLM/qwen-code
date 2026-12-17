@@ -38,6 +38,16 @@ function normalizeAllowances(
 
 const allowedProcessEnvAccesses = normalizeAllowances([
   [
+    'packages/cli/src/serve/hooks-management-contract.ts',
+    {
+      reason:
+        'The read-only hooks health probe resolves a bare executable name through the daemon host PATH to report a missing command. It never spawns the hook and reads no other environment key.',
+      accesses: {
+        'key:PATH': 1,
+      },
+    },
+  ],
+  [
     'packages/cli/src/serve/memory-import.ts',
     {
       reason:
@@ -73,9 +83,10 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/cli/src/serve/hosted-harness-profile.ts',
     {
       reason:
-        'The Hosted work-poll startup and drain checks read the process-scoped work URL, pool instance identity, resident Session and Turn limits, and drain timeout; pull-mode and drain helpers default their env argument to process.env.',
+        'The Hosted work-poll startup and drain checks read the process-scoped work URL, pool instance identity, resident Session and Turn limits, recovery-image rollout mode, and drain timeout; pull-mode and drain helpers default their env argument to process.env.',
       accesses: {
         'computed:HOSTED_HARNESS_WORK_URL_ENV': 1,
+        'computed:HOSTED_RECOVERY_IMAGE_ENV': 1,
         'computed:name': 1,
         'key:QWEN_HOSTED_HARNESS_INSTANCE_ID': 1,
         whole: 2,
@@ -147,6 +158,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
       reason:
         'The private offline migration worker pins deployment-owned QWEN_HOME and its retained file-history volume before validating recovery evidence.',
       accesses: { 'key:QWEN_HOME': 2 },
+    },
+  ],
+  [
+    'packages/cli/src/serve/workspace-runtime-storage.ts',
+    {
+      reason:
+        'Snapshot registration uses each runtime effective environment. Only a runtime explicitly declared parent-process falls back to the daemon process environment when no effective environment is available.',
+      accesses: { whole: 1 },
     },
   ],
   [
@@ -357,10 +376,11 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/cli/src/serve/managed-local-serve.ts',
     {
       reason:
-        'The foreground Managed launcher starts its private Java and Hosted Harness processes from its own deployment environment, before any Workspace environment is resolved, and derives the Hosted Harness OTEL_SERVICE_NAME from the launcher deployment env.',
+        'The foreground Managed launcher starts its private Java and Hosted Harness processes from its own deployment environment, before any Workspace environment is resolved, and derives the Hosted Harness OTEL_SERVICE_NAME from the launcher deployment env. It also reads the deployment-owned QWEN_SERVER_TOKEN override for the fused front-door bearer token without forwarding it to the private Java or Hosted Harness children.',
       accesses: {
         'key:OTEL_SERVICE_NAME': 2,
         'key:QWEN_HOSTED_HARNESS_OTEL_SERVICE_NAME': 1,
+        'key:QWEN_SERVER_TOKEN': 1,
         whole: 2,
       },
     },
@@ -713,6 +733,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'key:QWEN_LIVE_DIAGNOSTICS': 2,
         'key:QWEN_LIVE_DIAGNOSTICS_DIR': 1,
       },
+    },
+  ],
+  [
+    'packages/cli/src/serve/daemon-identity.ts',
+    {
+      reason:
+        'Reading the recorded daemon process start time shells out to ps, which must parse dates in the C locale regardless of the operator locale. The child inherits the process environment with LC_ALL/LANG pinned, so the whole env is copied once; no workspace overlay applies to a process-identity probe.',
+      accesses: { whole: 1 },
     },
   ],
 ]);

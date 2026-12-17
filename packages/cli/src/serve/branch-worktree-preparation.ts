@@ -31,7 +31,7 @@ import {
   validateWorktreeRoot,
 } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
 import type { BridgeSessionExecutionSnapshot } from '@qwen-code/acp-bridge/bridgeTypes';
-import { isWithinRoot } from '../config/path-comparison.js';
+import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 
 const execFileAsync = promisify(execFile);
 const BRANCH_WORKTREE_JOURNAL_MAX_BYTES = 64 * 1024;

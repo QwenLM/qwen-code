@@ -255,6 +255,83 @@ describe('Model picker labels', () => {
   });
 });
 
+describe('Model picker desktop fit', () => {
+  // The formatter wraps both the :not() guard and the min() values, so compare
+  // selectors without whitespace and declarations with collapsed whitespace.
+  const squeeze = (selector: string) => selector.replace(/\s+/g, '');
+  const normalize = (entry: Entry) => ({
+    ...entry,
+    selectors: entry.selectors.map(squeeze),
+    decls: entry.decls.map((decl) =>
+      decl.replace(/\s+/g, ' ').replace(/\( /g, '(').replace(/ \)/g, ')'),
+    ),
+  });
+  const anchoredPicker = (selector: string) =>
+    selector.includes('[data-web-shell-toolbar-popover]') &&
+    selector.includes('[data-web-shell-model-picker]');
+  const desktopOnly = squeeze(
+    ':global([data-web-shell-toolbar-popover][data-web-shell-model-picker]:not([data-web-shell-compact-overlay]))',
+  );
+  const floor = squeeze(
+    ':global([data-web-shell-toolbar-popover][data-web-shell-model-picker])',
+  );
+
+  it('grows the anchored picker to its widest row inside a capped range', () => {
+    expect(
+      entries((selector) => squeeze(selector) === desktopOnly).map(normalize),
+    ).toEqual([
+      {
+        at: '',
+        selectors: [desktopOnly],
+        decls: [
+          'width: max-content',
+          'min-width: 280px',
+          'max-width: min(500px, var(--radix-popover-content-available-width, 500px), calc(100vw - 16px))',
+        ],
+      },
+    ]);
+  });
+
+  it('lets the anchored list use the height above the trigger', () => {
+    const selector = `${desktopOnly}.dropdownCheck`;
+    expect(
+      entries((candidate) => squeeze(candidate) === selector).map(normalize),
+    ).toEqual([
+      {
+        at: '',
+        selectors: [selector],
+        decls: [
+          'max-height: min(420px, var(--radix-popover-content-available-height, 420px))',
+        ],
+      },
+    ]);
+  });
+
+  it('keeps the compact overlay on the fixed floor', () => {
+    const anchored = entries(anchoredPicker).map(normalize);
+    expect(anchored.filter((entry) => entry.selectors.includes(floor))).toEqual(
+      [
+        {
+          at: '',
+          selectors: [floor],
+          decls: ['width: 280px', 'padding: 8px', 'gap: 0'],
+        },
+      ],
+    );
+    // Dropping the guard would widen the VS Code companion's picker too, where
+    // the shared-prefix rows are meant to wrap.
+    const widening = anchored.filter((entry) =>
+      entry.decls.includes('width: max-content'),
+    );
+    expect(widening.length).toBeGreaterThan(0);
+    for (const entry of widening) {
+      for (const selector of entry.selectors) {
+        expect(selector).toContain(':not([data-web-shell-compact-overlay])');
+      }
+    }
+  });
+});
+
 describe('Model sheet touch floor', () => {
   // The sheet also stands in for the popover in narrow desktop windows, so
   // every sizing rule it carries must stay behind the same pointer query the
@@ -281,16 +358,15 @@ describe('Model sheet touch floor', () => {
     );
   });
 
-  it('covers the rows, action buttons, effort trigger and switch', () => {
+  it('covers the rows, action buttons, and effort slider controls', () => {
     const selectors = sizing.flatMap((entry) => entry.selectors).join(' ');
     for (const marker of [
       '.dropdownItem',
-      '.reasoningThinkingRow',
-      '.reasoningEffortRow',
+      '.effortSliderWrap',
+      '[data-web-shell-effort-range]',
+      '.effortStopBtn',
       '[data-web-shell-model-sheet-retry]',
       '[data-web-shell-model-sheet-done]',
-      '.dropdownSubmenuTrigger',
-      '[data-web-shell-thinking-toggle]::after',
     ]) {
       expect(selectors).toContain(marker);
     }
@@ -605,5 +681,72 @@ describe('Composer shell alignment and compact icon contrast', () => {
         decls: ['inset: -4px 0'],
       },
     ]);
+  });
+});
+
+describe('Composer font-scale contract', () => {
+  const single = (selector: string) =>
+    entries((candidate) => candidate === selector)[0]?.decls ?? [];
+  const normalized = (selector: string) =>
+    single(selector).map(tidy).join('; ');
+
+  it('scales the attachments cap on the declaration the strip actually reads', () => {
+    // Put the scale on the variable .container declares: a scaled fallback
+    // inside .attachments' var() is dead because .container always sets it.
+    expect(normalized('.container')).toMatch(
+      /--chat-editor-attachments-max-height:\s*calc\(\s*136px \* var\(--web-shell-font-scale, 1\)\s*\)/,
+    );
+    expect(single('.attachments')).toContain(
+      'max-height: var(--chat-editor-attachments-max-height, 136px)',
+    );
+  });
+
+  it('keeps the iOS anti-zoom floor on both composer textareas', () => {
+    for (const selector of ['.mobileTextarea', '.mobileExpandedTextarea']) {
+      expect(
+        { [selector]: single(selector) },
+        `${selector} must keep the 16px floor`,
+      ).toEqual({
+        [selector]: expect.arrayContaining([
+          'font-size: max(16px, var(--web-shell-text-base, 14px))',
+        ]),
+      });
+    }
+  });
+
+  it('pins the at-tab scroll chevron to the token and keeps its 22px box', () => {
+    const last = entries((candidate) => candidate === '.atTabScrollButton').at(
+      -1,
+    );
+    expect(last?.decls).toEqual(
+      expect.arrayContaining([
+        'width: 22px',
+        'padding: 0',
+        'font-size: var(--web-shell-text-lg, 16px)',
+        'line-height: 1',
+      ]),
+    );
+  });
+
+  it('truncates the upload caption on its own text box inside the scaled thumbnail', () => {
+    expect(single('.imageThumb')).toEqual(
+      expect.arrayContaining([
+        'width: calc(48px * var(--web-shell-font-scale, 1))',
+        'height: calc(48px * var(--web-shell-font-scale, 1))',
+      ]),
+    );
+    const caption = normalized('.imageUploadStatus');
+    expect(caption).toContain(
+      'font-size: min(var(--web-shell-text-3xs, 10px), 12px)',
+    );
+    expect(caption).toContain('overflow: hidden');
+    expect(caption).not.toContain('text-overflow');
+    const captionText = normalized('.imageUploadStatusText');
+    expect(captionText).toContain('display: block');
+    expect(captionText).toContain('min-width: 0');
+    expect(captionText).toContain('max-width: 100%');
+    expect(captionText).toContain('overflow: hidden');
+    expect(captionText).toContain('text-overflow: ellipsis');
+    expect(captionText).toContain('white-space: nowrap');
   });
 });
