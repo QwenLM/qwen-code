@@ -170,8 +170,24 @@ describe('bridge session/set_model persistDefault metadata', () => {
       },
     });
     const bridge = makeBridge({ channelFactory: async () => handle.channel });
+    const abort = new AbortController();
+    const pendingEvents: Array<{ data?: Record<string, unknown> }> = [];
+    let consumer: Promise<unknown> | undefined;
     try {
       const { sessionId } = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      consumer = (async () => {
+        for await (const event of bridge.subscribeEvents(sessionId, {
+          signal: abort.signal,
+          lastEventId: 0,
+        })) {
+          const typed = event as {
+            type?: string;
+            data?: Record<string, unknown>;
+          };
+          if (typed.type === 'model_pending_changed') pendingEvents.push(typed);
+        }
+      })().catch(() => undefined);
+      await new Promise((resolve) => setTimeout(resolve, 50));
       const pending = async () =>
         (await bridge.getSessionContextStatus(sessionId)).state[
           'modelBoundary'
@@ -190,7 +206,80 @@ describe('bridge session/set_model persistDefault metadata', () => {
           [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false,
         },
       });
+      await vi.waitFor(() => expect(pendingEvents).toHaveLength(1));
       await bridge.setSessionModel(sessionId, { sessionId, modelId: 'gamma' });
+      await vi.waitFor(() => expect(pendingEvents).toHaveLength(2));
+      expect(pendingEvents[1]?.data?.['id']).toBeUndefined();
+      expect((await pending()).id).toBeUndefined();
+      expect(order).toEqual(['prompt', 'gamma']);
+      await bridge.setSessionModel(sessionId, { sessionId, modelId: 'delta' });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(pendingEvents).toHaveLength(2);
+      finish();
+      await prompt;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(order).toEqual(['prompt', 'gamma', 'delta']);
+    } finally {
+      abort.abort();
+      await consumer;
+      finish();
+      await bridge.shutdown();
+    }
+  });
+
+  it('clears pending intent when an attach applies modelServiceId', async () => {
+    let finish!: () => void;
+    const turn = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const order: string[] = [];
+    const handle = makeChannel({
+      promptImpl: async () => {
+        order.push('prompt');
+        await turn;
+        return { stopReason: 'end_turn' };
+      },
+      extMethodImpl: async (_method, params) => ({
+        v: 1,
+        sessionId: params['sessionId'],
+        workspaceCwd: WS_A,
+        state: {},
+      }),
+    });
+    Object.assign(handle.agent, {
+      unstable_setSessionModel: async (req: RecordedSetModelCall) => {
+        order.push(req.modelId);
+        return {};
+      },
+    });
+    const bridge = makeBridge({ channelFactory: async () => handle.channel });
+    try {
+      const first = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const pending = async () =>
+        (await bridge.getSessionContextStatus(first.sessionId)).state[
+          'modelBoundary'
+        ] as { id?: string; modelId?: string };
+      const prompt = bridge.sendPrompt(first.sessionId, {
+        sessionId: first.sessionId,
+        prompt: [{ type: 'text', text: 'test' }],
+      });
+      await vi.waitFor(() => expect(order).toEqual(['prompt']));
+      await bridge.setSessionModel(first.sessionId, {
+        sessionId: first.sessionId,
+        modelId: 'beta',
+        _meta: {
+          modelAtTurnBoundary: true,
+          modelDefaultScope: 'User',
+          [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false,
+        },
+      });
+      expect((await pending()).id).toBeDefined();
+      const attached = await bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+        modelServiceId: 'gamma',
+      });
+      expect(attached.attached).toBe(true);
+      expect(attached.sessionId).toBe(first.sessionId);
       expect((await pending()).id).toBeUndefined();
       expect(order).toEqual(['prompt', 'gamma']);
       finish();
