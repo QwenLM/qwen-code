@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import { managedCardOutTrackId } from '../../packages/channels/dingtalk/src/managed-dingtalk-adapter.js';
+import { isLoopbackBind } from '../../packages/cli/src/serve/loopback-binds.js';
 import { signedManagedHeaders } from '../../packages/cli/src/serve/managed-local-web.js';
 import { channelDeliveryId } from '../../packages/core/src/managed-runtime/managed-channel-operations.js';
 
@@ -68,7 +69,7 @@ async function main(): Promise<void> {
   );
 
   const url = new URL(origin);
-  const loopback = ['127.0.0.1', '[::1]'].includes(url.hostname);
+  const loopback = isLoopbackBind(url.hostname);
   assert(
     (url.protocol === 'https:' || (url.protocol === 'http:' && loopback)) &&
       !url.username &&

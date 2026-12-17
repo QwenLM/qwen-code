@@ -87,11 +87,15 @@ if (mode === '--check') {
           );
     const matches = texts.flatMap((text) => [...text.matchAll(channelMessage)]);
     const event = matches[0]?.[1];
-    assert(
-      matches.length === 1 &&
-        event &&
-        (matchedEvent === undefined || event === matchedEvent),
-    );
+    if (
+      matches.length !== 1 ||
+      !event ||
+      (matchedEvent !== undefined && event !== matchedEvent)
+    ) {
+      const reason = 'Unexpected DingTalk smoke envelope';
+      console.error(JSON.stringify({ reason, matchCount: matches.length }));
+      throw new Error(reason);
+    }
     if (matchedEvent === undefined) {
       matchedEvent = event;
       // Decode the four entities emitted by channelInputText for comparison with the public route.

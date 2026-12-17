@@ -4,9 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash, createHmac } from 'node:crypto';
+import { once } from 'node:events';
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
+import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, expect, it } from 'vitest';
@@ -143,6 +145,31 @@ it('stops the baseline once the channel has a route', async () => {
   expect(requests.map(({ path }) => path)).toEqual([channelList]);
 });
 
+it('reads a baseline from localhost in trusted actor mode', async () => {
+  replies.push({ body: channel([]) }, { body: page([]) });
+  const result = await run(['--baseline'], {
+    SMOKE_PUBLIC_URL: origin.replace('127.0.0.1', 'localhost'),
+  });
+  expect(JSON.parse(result.stdout)).toEqual({ routes: 0, deliveries: 0 });
+  expect(requests.map(({ path }) => path)).toEqual([
+    channelList,
+    `${deliveries}?limit=2`,
+  ]);
+  expect(requests[0]?.headers['x-smoke-actor']).toBe('test-actor');
+});
+
+it('still rejects a non-loopback HTTP origin', async () => {
+  await expect(
+    run(['--baseline'], { SMOKE_PUBLIC_URL: 'http://example.invalid' }),
+  ).rejects.toMatchObject({
+    code: 1,
+    stderr: expect.stringContaining(
+      'Use an HTTPS origin or a loopback HTTP origin',
+    ),
+  });
+  expect(requests).toHaveLength(0);
+});
+
 it('requires an empty delivery history even when there are no routes', async () => {
   replies.push({ body: channel([]) }, { body: page([delivered]) });
   await expect(run(['--baseline'])).rejects.toMatchObject({
@@ -201,6 +228,33 @@ it.each<[number, unknown, string]>([
   [200, { ...delivered, id: 'wrong-delivery' }, 'Unexpected delivery identity'],
   [
     200,
+    { ...delivered, channel_id: 'wrong-channel' },
+    'Unexpected delivery identity',
+  ],
+  [
+    200,
+    {
+      ...delivered,
+      segments: [
+        { ...delivered.segments[0], ordinal: 1 },
+        delivered.segments[1],
+      ],
+    },
+    'two ordered receipts',
+  ],
+  [
+    200,
+    {
+      ...delivered,
+      segments: [
+        { ...delivered.segments[0], segment_id: 'wrong-segment' },
+        delivered.segments[1],
+      ],
+    },
+    'two ordered receipts',
+  ],
+  [
+    200,
     { ...delivered, segments: delivered.segments.slice(0, 1) },
     'two ordered receipts',
   ],
@@ -230,3 +284,58 @@ it.each<[number, unknown, string]>([
     ]);
   },
 );
+
+it('diagnoses a rejected smoke envelope without logging the prompt', async () => {
+  const fixture = spawn(
+    process.execPath,
+    [
+      '--import',
+      'tsx',
+      fileURLToPath(
+        new URL('./managed-dingtalk-card-smoke.ts', import.meta.url),
+      ),
+      'test17813',
+    ],
+    {
+      cwd: fileURLToPath(new URL('../../', import.meta.url)),
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 10_000,
+    },
+  );
+  const closed = once(fixture, 'close');
+  const lines = createInterface({ input: fixture.stdout });
+  let stderr = '';
+  fixture.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+    stderr += chunk;
+  });
+  const text = 'private smoke text';
+  try {
+    const { value } = await lines[Symbol.asyncIterator]().next();
+    expect(value).toBeDefined();
+    const { baseUrl } = JSON.parse(value) as { baseUrl: string };
+    const response = await fetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messages: [{ role: 'user', content: text }] }),
+      signal: AbortSignal.timeout(5_000),
+    });
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({
+      error: {
+        message: 'fake OpenAI server handler failed',
+        type: 'server_error',
+      },
+    });
+  } finally {
+    lines.close();
+    fixture.kill();
+    await closed;
+  }
+  expect(stderr.trim()).toBe(
+    JSON.stringify({
+      reason: 'Unexpected DingTalk smoke envelope',
+      matchCount: 0,
+    }),
+  );
+  expect(stderr).not.toContain(text);
+});
