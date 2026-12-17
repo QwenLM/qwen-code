@@ -1630,6 +1630,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'The server or proxy refused the request (HTTP 403). Check its access rules, Host policy, and allowed page origins.',
   'daemon.connection.mixedContent':
     'This HTTPS page cannot connect to a remote HTTP daemon. Use an HTTPS address for the remote service.',
+  'daemon.connection.copyOrigin': 'Copy page origin',
+  'daemon.connection.copyOriginCopied': 'Copied',
+  'daemon.connection.copyOriginFailed': 'Copy failed. Copy it manually.',
   'daemon.connection.setup': 'Remote connection setup',
   'daemon.connection.pageOrigin': "This page's origin",
   'daemon.connection.setupCommand':
@@ -6855,6 +6858,9 @@ const ZH: Messages = {
     '服务或代理拒绝了请求（HTTP 403），请检查访问规则、Host 策略和允许的页面来源。',
   'daemon.connection.mixedContent':
     '当前 HTTPS 页面无法连接远端 HTTP 服务，请使用远端服务的 HTTPS 地址。',
+  'daemon.connection.copyOrigin': '复制页面来源',
+  'daemon.connection.copyOriginCopied': '已复制',
+  'daemon.connection.copyOriginFailed': '复制失败，请手动复制。',
   'daemon.connection.setup': '远程连接如何配置',
   'daemon.connection.pageOrigin': '当前页面来源',
   'daemon.connection.setupCommand':

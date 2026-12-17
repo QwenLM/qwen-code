@@ -202,6 +202,116 @@ function hangingFetch() {
       }),
   );
 }
+function isProbeInit(init?: RequestInit): boolean {
+  return init?.headers !== undefined;
+}
+function probeCallCount(fetchMock: ReturnType<typeof vi.fn>): number {
+  return fetchMock.mock.calls.filter((call) => isProbeInit(call[1])).length;
+}
+function rejectedDiagnosisFetch(probe: (attempt: number) => Promise<Response>) {
+  let attempt = 0;
+  return vi.fn((_url: string, init?: RequestInit) => {
+    if (isProbeInit(init)) return probe(attempt++);
+    return Promise.reject(new TypeError('Failed to fetch'));
+  });
+}
+function diagnosisFetch(handlers: {
+  simple: () => Promise<unknown>;
+  noCors?: () => Promise<unknown>;
+}) {
+  return vi.fn((_url: string, init?: RequestInit) => {
+    if (isProbeInit(init)) {
+      return Promise.reject(new TypeError('Failed to fetch'));
+    }
+    if (init?.mode === 'no-cors') {
+      return (
+        handlers.noCors?.() ?? Promise.reject(new TypeError('Failed to fetch'))
+      );
+    }
+    return handlers.simple();
+  });
+}
+const REMOTE_FAILURE_CASES = [
+  {
+    name: 'origin-denied',
+    handlers: {
+      simple: () =>
+        Promise.resolve(
+          stubResponse({
+            status: 403,
+            body: { code: 'cors_origin_denied' },
+          }),
+        ),
+    },
+    expected: {
+      en: (origin: string) =>
+        `The target daemon refused this page’s origin: ${origin} (CORS). Add this origin under “Settings → Connections → Advanced connection settings → Additional page origins” on the target daemon, then retry.`,
+      'zh-CN': (origin: string) =>
+        `目标 daemon 拒绝了当前页面来源：${origin}（CORS）。请在目标 daemon 的「设置 → 连接 → 高级连接设置 → 额外页面来源」加入这一行后重试。`,
+    },
+    helpEntries: ['setupOrigins'],
+  },
+  {
+    name: 'cross-origin-blocked',
+    handlers: {
+      simple: () => Promise.reject(new TypeError('Failed to fetch')),
+      noCors: () => Promise.resolve({ type: 'opaque' }),
+    },
+    expected: {
+      en: (origin: string) =>
+        `The target daemon is reachable, but the cross-origin request was blocked (CORS/preflight). This usually means the target daemon does not allow this page’s origin ${origin}, or the target is an older version. Add the origin under “Settings → Connections → Advanced connection settings → Additional page origins” on the target; if it is already added and still fails, upgrade the target daemon.`,
+      'zh-CN': (origin: string) =>
+        `目标 daemon 可达，但跨源请求被拒（CORS/预检）。通常是目标 daemon 未允许当前页面来源 ${origin}，或目标版本较旧。请在目标「设置 → 连接 → 高级连接设置 → 额外页面来源」加入该来源；若已加入仍失败，请升级目标 daemon。`,
+    },
+    helpEntries: ['setupOrigins'],
+  },
+  {
+    name: 'network-or-cert',
+    handlers: {
+      simple: () => Promise.reject(new TypeError('Failed to fetch')),
+      noCors: () => Promise.reject(new TypeError('Failed to fetch')),
+    },
+    expected: {
+      en: () =>
+        'Cannot connect: the network is unreachable, or the target certificate is not trusted by this browser. Open the target address in a new tab to confirm any certificate prompt, check the network, then retry.',
+      'zh-CN': () =>
+        '无法建立连接：网络不可达，或目标证书不被本浏览器信任。可在新标签页打开目标地址确认证书提示，并检查网络后重试。',
+    },
+    helpEntries: ['setupHttps'],
+  },
+  {
+    name: 'allowed-probe-failed',
+    handlers: {
+      simple: () => Promise.resolve(stubResponse({ status: 401 })),
+    },
+    expected: {
+      en: () =>
+        'The target daemon is reachable and this page’s origin is allowed, but the connection probe failed. Check proxy settings or the target daemon version, then retry.',
+      'zh-CN': () =>
+        '目标 daemon 可达且页面来源已被允许，但连接探测未通过。请检查代理设置或目标 daemon 版本后重试。',
+    },
+    helpEntries: [],
+  },
+] as const;
+
+const HELP_ENTRY_COPY = {
+  setupCommand: {
+    en: 'Allow remote connections',
+    'zh-CN': '允许远程连接',
+  },
+  setupHttps: {
+    en: 'trusted TLS certificate',
+    'zh-CN': '可信的 TLS 证书',
+  },
+  setupOrigins: {
+    en: 'advanced remote connection settings',
+    'zh-CN': '远程连接高级设置',
+  },
+  existingService: {
+    en: 'without restarting the server',
+    'zh-CN': '无需重启即可生效',
+  },
+} as const;
 function submitButton() {
   return container.querySelector('button')!;
 }
@@ -395,10 +505,11 @@ it('asks before probing a daemon this browser has not connected to', async () =>
 });
 it('retires the old target on address editing after a failed probe', async () => {
   vi.useFakeTimers();
-  const fetch = vi
-    .fn()
-    .mockRejectedValueOnce(new Error('Failed to fetch'))
-    .mockResolvedValue(stubResponse({ status: 200 }));
+  const fetch = rejectedDiagnosisFetch((attempt) =>
+    attempt === 0
+      ? Promise.reject(new Error('Failed to fetch'))
+      : Promise.resolve(stubResponse({ status: 200 })),
+  );
   const onChangeTarget = vi.fn();
   vi.stubGlobal('fetch', fetch);
   await mount(
@@ -413,6 +524,7 @@ it('retires the old target on address editing after a failed probe', async () =>
   // The rejected first probe reveals the form, so the operator can edit the
   // address before the automatic retry fires.
   expect(container.querySelector('form')).not.toBeNull();
+  expect(container.textContent).toContain('network is unreachable');
 
   await act(async () => {
     Object.getOwnPropertyDescriptor(
@@ -426,7 +538,7 @@ it('retires the old target on address editing after a failed probe', async () =>
   });
 
   expect(signal.aborted).toBe(true);
-  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(probeCallCount(fetch)).toBe(1);
   expect(container.textContent).toContain('Connection paused');
   expect(container.textContent).toContain(window.location.origin);
   expect(container.textContent).not.toContain('Connected boot-secret');
@@ -442,7 +554,7 @@ it('retires the old target on address editing after a failed probe', async () =>
     window.location.origin,
     undefined,
   );
-  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(probeCallCount(fetch)).toBe(1);
 });
 // "Return to local workspaces" retires the target exactly the way editing the
 // address does, so it has to retire the probe loop too: assigning a new URL does
@@ -451,10 +563,11 @@ it('retires the old target on address editing after a failed probe', async () =>
 // carrying its stored bearer token — and can mount the whole app on it.
 it('retires the probe loop when returning to local workspaces', async () => {
   vi.useFakeTimers();
-  const fetch = vi
-    .fn()
-    .mockRejectedValueOnce(new Error('Failed to fetch'))
-    .mockResolvedValue(stubResponse({ status: 200 }));
+  const fetch = rejectedDiagnosisFetch((attempt) =>
+    attempt === 0
+      ? Promise.reject(new Error('Failed to fetch'))
+      : Promise.resolve(stubResponse({ status: 200 })),
+  );
   const onChangeTarget = vi.fn();
   vi.stubGlobal('fetch', fetch);
   await mount(
@@ -467,7 +580,8 @@ it('retires the probe loop when returning to local workspaces', async () => {
   );
   const signal = fetch.mock.calls[0][1].signal as AbortSignal;
   // The boot probe rejected, so a retry is queued against the target being left.
-  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(probeCallCount(fetch)).toBe(1);
+  expect(container.textContent).toContain('network is unreachable');
 
   await act(async () => {
     localButton().click();
@@ -477,7 +591,7 @@ it('retires the probe loop when returning to local workspaces', async () => {
   });
 
   expect(signal.aborted).toBe(true);
-  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(probeCallCount(fetch)).toBe(1);
   expect(onChangeTarget).toHaveBeenCalledWith(window.location.origin);
   expect(container.textContent).not.toContain('Connected boot-secret');
 });
@@ -489,6 +603,7 @@ it('distinguishes policy rejection from authentication failure', async () => {
   await mount();
   expect(container.textContent).toContain('HTTP 403');
   expect(container.textContent).toContain('Host policy');
+  expect(container.querySelector('details')?.open).toBe(true);
   expect(addressInput().value).toBe('http://daemon.test');
 });
 it('keeps tokenless loopback access working', async () => {
@@ -536,23 +651,33 @@ it('reveals the credential form when the desktop boot token is rejected', async 
 
 it('times out a hung probe and re-probes without a click', async () => {
   vi.useFakeTimers();
-  const fetch = hangingFetch();
+  const fetch = vi.fn((_url: string, init?: RequestInit) => {
+    if (isProbeInit(init)) {
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () =>
+          reject(new Error('The user aborted a request.')),
+        );
+      });
+    }
+    return Promise.reject(new TypeError('Failed to fetch'));
+  });
   vi.stubGlobal('fetch', fetch);
   await mount();
-  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(probeCallCount(fetch)).toBe(1);
   await act(async () => {
-    vi.advanceTimersByTime(9_000);
+    await vi.advanceTimersByTimeAsync(9_000);
   });
   expect(container.textContent).toContain('Connecting');
   await act(async () => {
-    vi.advanceTimersByTime(1_000);
+    await vi.advanceTimersByTimeAsync(1_000);
   });
-  expect(container.textContent).toContain('Cannot reach the daemon');
+  expect(container.textContent).toContain('network is unreachable');
+  expect(container.textContent).not.toContain('cannot distinguish');
   expect(submitButton().disabled).toBe(false);
   await act(async () => {
-    vi.advanceTimersByTime(2_000);
+    await vi.advanceTimersByTimeAsync(2_000);
   });
-  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(probeCallCount(fetch)).toBe(2);
 });
 it('aborts the in-flight probe when the user submits again', async () => {
   const fetch = hangingFetch();
@@ -607,17 +732,20 @@ it('reports a permanent startup failure and stops probing', async () => {
 });
 it('re-probes by itself after a network error', async () => {
   vi.useFakeTimers();
-  const fetch = vi
-    .fn()
-    .mockRejectedValueOnce(new Error('Failed to fetch'))
-    .mockResolvedValueOnce(stubResponse({ status: 200 }));
+  const fetch = rejectedDiagnosisFetch((attempt) =>
+    attempt === 0
+      ? Promise.reject(new Error('Failed to fetch'))
+      : Promise.resolve(stubResponse({ status: 200 })),
+  );
   vi.stubGlobal('fetch', fetch);
   await mount();
-  expect(container.textContent).toContain('Cannot reach the daemon');
+  expect(container.textContent).toContain('network is unreachable');
+  expect(container.textContent).not.toContain('cannot distinguish');
   await act(async () => {
-    vi.advanceTimersByTime(2_000);
+    await vi.advanceTimersByTimeAsync(2_000);
   });
   expect(container.textContent).toBe('Connected ');
+  expect(probeCallCount(fetch)).toBe(2);
 });
 it('renders the zh-CN copy for an invalid token', async () => {
   vi.stubGlobal(
@@ -1030,13 +1158,14 @@ it('trims a whitespace-padded typed token before probing and persisting', async 
 
 it('lets a manual retry supersede an armed auto-retry', async () => {
   vi.useFakeTimers();
-  const fetch = vi
-    .fn()
-    .mockRejectedValueOnce(new Error('Failed to fetch'))
-    .mockResolvedValueOnce(stubResponse({ status: 200 }));
+  const fetch = rejectedDiagnosisFetch((attempt) =>
+    attempt === 0
+      ? Promise.reject(new Error('Failed to fetch'))
+      : Promise.resolve(stubResponse({ status: 200 })),
+  );
   vi.stubGlobal('fetch', fetch);
   await mount();
-  expect(container.textContent).toContain('Cannot reach the daemon');
+  expect(container.textContent).toContain('network is unreachable');
   // The auto-retry is armed for 2 s; a manual submit inside that window
   // supersedes it, so exactly one more probe fires.
   await act(submitForm);
@@ -1044,7 +1173,7 @@ it('lets a manual retry supersede an armed auto-retry', async () => {
   await act(async () => {
     vi.advanceTimersByTime(60_000);
   });
-  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(probeCallCount(fetch)).toBe(2);
 });
 
 it('remembers the confirmed target for a reload without mounting the sidebar', async () => {
@@ -1089,16 +1218,258 @@ it('offers cross-origin diagnostics without treating network failures as permane
   const fetch = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
   vi.stubGlobal('fetch', fetch);
   await mount();
-  expect(container.textContent).toContain(
+  const message =
+    'Cannot connect: the network is unreachable, or the target certificate is not trusted by this browser. Open the target address in a new tab to confirm any certificate prompt, check the network, then retry.';
+  expect(container.querySelector('[role="status"]')?.textContent).toBe(message);
+  expect(container.textContent?.split(message).length).toBe(2);
+  expect(container.textContent).toContain('trusted TLS certificate');
+  expect(container.textContent).not.toContain('Allow remote connections');
+  expect(container.textContent).not.toContain(
     'advanced remote connection settings',
   );
-  expect(container.textContent).toContain('network');
-  expect(container.querySelector('details')?.open).toBe(true);
+  expect(container.textContent).not.toContain('without restarting the server');
+  expect(container.textContent).not.toContain('cannot distinguish');
+  expect(container.textContent).not.toContain('HTTP 403');
+  const details = container.querySelector('details');
+  expect(details?.open).toBe(true);
   expect(container.textContent).toContain(window.location.origin);
-  expect(container.textContent).toContain('Allow remote connections');
-  expect(container.textContent).toContain('cannot distinguish');
+  expect(details?.querySelector('button')).toBeNull();
+  expect(details?.querySelector('code')?.textContent).toBe(
+    window.location.origin,
+  );
+  const copyButtons = Array.from(container.querySelectorAll('button')).filter(
+    (button) => button.textContent === 'Copy page origin',
+  );
+  expect(copyButtons).toHaveLength(1);
+  const link = Array.from(container.querySelectorAll('a')).find(
+    (anchor) => anchor.textContent === 'Open target in new tab',
+  );
+  expect(link?.getAttribute('href')).toBe('http://daemon.test');
+  expect(link?.getAttribute('target')).toBe('_blank');
+  expect(link?.getAttribute('rel')).toBe('noopener noreferrer');
+  expect(probeCallCount(fetch)).toBe(1);
+  expect(fetch).toHaveBeenCalledTimes(3);
   await act(async () => vi.advanceTimersByTimeAsync(2_000));
+  expect(probeCallCount(fetch)).toBe(2);
+});
+
+it.each(
+  REMOTE_FAILURE_CASES.flatMap((failure) =>
+    (['en', 'zh-CN'] as const).map((language) => ({
+      ...failure,
+      language,
+    })),
+  ),
+)(
+  'renders $name cross-origin guidance in $language with actions',
+  async ({ handlers, expected, language, helpEntries }) => {
+    vi.stubGlobal('fetch', diagnosisFetch(handlers));
+    await mount(undefined, language);
+
+    const origin = window.location.origin;
+    const message = expected[language](origin);
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      message,
+    );
+    // The status card owns the failure message; help must not repeat it.
+    expect(container.textContent?.split(message).length).toBe(2);
+    expect(container.textContent).not.toContain(
+      language === 'en' ? 'cannot distinguish' : '无法区分',
+    );
+    const details = container.querySelector('details');
+    expect(details?.open).toBe(true);
+    expect(details?.querySelector('button')).toBeNull();
+    expect(details?.querySelector('code')?.textContent).toBe(origin);
+    expect(details?.textContent).not.toContain(message);
+
+    const relevantEntries = new Set<string>(helpEntries);
+    for (const [entry, copy] of Object.entries(HELP_ENTRY_COPY)) {
+      if (relevantEntries.has(entry)) {
+        expect(details?.textContent).toContain(copy[language]);
+      } else {
+        expect(details?.textContent).not.toContain(copy[language]);
+      }
+    }
+
+    const copyLabel = language === 'en' ? 'Copy page origin' : '复制页面来源';
+    const openLabel =
+      language === 'en' ? 'Open target in new tab' : '在新标签页打开目标地址';
+    expect(
+      Array.from(container.querySelectorAll('button')).filter(
+        (button) => button.textContent === copyLabel,
+      ),
+    ).toHaveLength(1);
+    const link = Array.from(container.querySelectorAll('a')).find(
+      (anchor) => anchor.textContent === openLabel,
+    );
+    expect(link?.getAttribute('href')).toBe('http://daemon.test');
+    expect(link?.getAttribute('target')).toBe('_blank');
+    expect(link?.getAttribute('rel')).toBe('noopener noreferrer');
+  },
+);
+
+it('copies the page origin and shows brief copy feedback', async () => {
+  vi.stubGlobal(
+    'fetch',
+    diagnosisFetch({
+      simple: () =>
+        Promise.resolve(
+          stubResponse({
+            status: 403,
+            body: { code: 'cors_origin_denied' },
+          }),
+        ),
+    }),
+  );
+  const writeText = navigator.clipboard.writeText as ReturnType<typeof vi.fn>;
+  writeText.mockClear();
+  writeText.mockResolvedValue(undefined);
+  await mount();
+
+  const copyButtons = () =>
+    Array.from(container.querySelectorAll('button')).filter(
+      (button) => button.textContent === 'Copy page origin',
+    );
+  // Only the card action offers the copy control; help keeps plain text.
+  expect(copyButtons()).toHaveLength(1);
+  expect(container.querySelector('details button')).toBeNull();
+
+  await act(async () => {
+    copyButtons()[0].click();
+  });
+  expect(writeText).toHaveBeenCalledWith(window.location.origin);
+  expect(container.textContent).toContain('Copied');
+
+  writeText.mockRejectedValueOnce(new Error('denied'));
+  await act(async () => {
+    copyButtons()[0].click();
+  });
+  expect(container.textContent).toContain('Copy failed. Copy it manually.');
+});
+
+it('keeps all four general setup entries when help is opened without a failure', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockResolvedValue(stubResponse({ status: 401 })),
+  );
+  await mount();
+
+  const details = container.querySelector('details');
+  expect(details?.open).toBe(false);
+  expect(details?.querySelector('button')).toBeNull();
+  expect(details?.querySelector('code')?.textContent).toBe(
+    window.location.origin,
+  );
+  expect(details?.textContent).toContain('Allow remote connections');
+  expect(details?.textContent).toContain('trusted TLS certificate');
+  expect(details?.textContent).toContain('advanced remote connection settings');
+  expect(details?.textContent).toContain('without restarting the server');
+
+  if (details) details.open = true;
+  expect(details?.open).toBe(true);
+});
+
+it('keeps the same-origin unreachable copy without remote diagnosis', async () => {
+  vi.useFakeTimers();
+  const fetch = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+  vi.stubGlobal('fetch', fetch);
+  await act(async () =>
+    root.render(
+      <StandaloneAuth baseUrl={window.location.origin}>
+        {() => <p>Connected</p>}
+      </StandaloneAuth>,
+    ),
+  );
+  expect(container.textContent).toContain('Cannot reach the daemon. Retrying…');
+  expect(container.textContent).not.toContain('network is unreachable');
+  expect(container.querySelector('details')).toBeNull();
+  expect(fetch).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(2_000);
+  });
   expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it('aborts an in-flight diagnosis when the target is retired', async () => {
+  vi.useFakeTimers();
+  let rejectProbe: ((error: unknown) => void) | undefined;
+  const diagnosisSignals: AbortSignal[] = [];
+  const fetch = vi.fn((_url: string, init?: RequestInit) => {
+    if (isProbeInit(init)) {
+      return new Promise<Response>((_resolve, reject) => {
+        rejectProbe = reject;
+      });
+    }
+    if (init?.signal) diagnosisSignals.push(init.signal);
+    return new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () =>
+        reject(new DOMException('Aborted', 'AbortError')),
+      );
+    });
+  });
+  vi.stubGlobal('fetch', fetch);
+  await mount();
+
+  await act(async () => {
+    rejectProbe?.(new TypeError('Failed to fetch'));
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(diagnosisSignals).toHaveLength(1);
+  expect(diagnosisSignals[0].aborted).toBe(false);
+
+  act(() => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!.call(addressInput(), window.location.origin);
+    addressInput().dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(diagnosisSignals[0].aborted).toBe(true);
+  expect(container.textContent).toContain('Connection paused');
+  expect(container.textContent).not.toContain('network is unreachable');
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(12_000);
+  });
+  expect(probeCallCount(fetch)).toBe(1);
+  expect(diagnosisSignals).toHaveLength(1);
+});
+
+it('aborts an in-flight diagnosis when the operator retries', async () => {
+  vi.useFakeTimers();
+  let rejectProbe: ((error: unknown) => void) | undefined;
+  const diagnosisSignals: AbortSignal[] = [];
+  const fetch = vi.fn((_url: string, init?: RequestInit) => {
+    if (isProbeInit(init)) {
+      return new Promise<Response>((_resolve, reject) => {
+        rejectProbe = reject;
+      });
+    }
+    if (init?.signal) diagnosisSignals.push(init.signal);
+    return new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () =>
+        reject(new DOMException('Aborted', 'AbortError')),
+      );
+    });
+  });
+  vi.stubGlobal('fetch', fetch);
+  await mount();
+
+  await act(async () => {
+    rejectProbe?.(new TypeError('Failed to fetch'));
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(diagnosisSignals).toHaveLength(1);
+
+  await act(submitForm);
+  expect(diagnosisSignals[0].aborted).toBe(true);
+  expect(probeCallCount(fetch)).toBe(2);
+  expect(container.querySelector('[role="status"]')?.textContent).toContain(
+    'Connecting',
+  );
+  expect(diagnosisSignals).toHaveLength(1);
 });
 
 it.each([
@@ -1123,6 +1494,7 @@ it.each([
     expect(fetchMock).toHaveBeenCalledTimes(allowed ? 1 : 0);
     if (!allowed) {
       expect(container.textContent).toContain('HTTPS page cannot connect');
+      expect(container.querySelector('details')?.open).toBe(true);
       expect(container.textContent).not.toContain('Connected');
       expect(getDaemonToken(baseUrl)).not.toBe('secret');
       await act(submitForm);
