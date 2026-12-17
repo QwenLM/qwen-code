@@ -451,26 +451,29 @@ export function resolveWorkspaceEntryForDiagnostics(
   if (isPortableAbsolutePath(selector)) {
     const managedExact = registry.getManagedEntryByWorkspaceCwd?.(selector);
     if (managedExact) return classifyDiagnosticsEntry(managedExact);
-    const entries = registry.listAllEntries?.() ?? [];
-    try {
-      const canonicalSelector = canonicalizeWorkspace(selector);
-      for (const candidate of entries) {
-        if (candidate.internal !== true) continue;
-        if (candidate.workspaceCwd === selector) {
-          return classifyDiagnosticsEntry(candidate);
-        }
-        try {
-          if (
-            canonicalizeWorkspace(candidate.workspaceCwd) === canonicalSelector
-          ) {
+    if (path.isAbsolute(selector) && !isUncPath(selector)) {
+      const entries = registry.listAllEntries?.() ?? [];
+      try {
+        const canonicalSelector = canonicalizeWorkspace(selector);
+        for (const candidate of entries) {
+          if (candidate.internal !== true) continue;
+          if (candidate.workspaceCwd === selector) {
             return classifyDiagnosticsEntry(candidate);
           }
-        } catch {
-          // Unreadable candidates cannot match a canonical path.
+          try {
+            if (
+              canonicalizeWorkspace(candidate.workspaceCwd) ===
+              canonicalSelector
+            ) {
+              return classifyDiagnosticsEntry(candidate);
+            }
+          } catch {
+            // Unreadable candidates cannot match a canonical path.
+          }
         }
+      } catch {
+        // Fall through to not_found for unresolvable paths.
       }
-    } catch {
-      // Fall through to not_found for unresolvable paths.
     }
   }
   return { ok: false, reason: 'not_found' };

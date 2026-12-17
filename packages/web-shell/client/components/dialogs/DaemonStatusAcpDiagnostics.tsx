@@ -6,12 +6,15 @@
 
 import type { DaemonStatusReport } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
-import { formatCount, formatPathTail } from './daemon-status-format';
+import {
+  connectionBacklogFrames,
+  formatCount,
+  formatPathTail,
+} from './daemon-status-format';
 import { Card, Row } from './daemon-status-ui';
 import styles from './DaemonStatusDialog.module.css';
 
 type FullStatus = NonNullable<DaemonStatusReport['full']>;
-type AcpConnection = FullStatus['acpConnections'][number];
 type AcpMount = NonNullable<FullStatus['acpMounts']>[number];
 
 /**
@@ -31,14 +34,6 @@ export function resolveDiagnosticsWorkspaceId(
   )
     ? workspaceId
     : undefined;
-}
-
-function connectionBacklogFrames(connection: AcpConnection): number {
-  return (
-    (connection.bufferedConnectionFrames ?? 0) +
-    (connection.bufferedSessionFrames ?? 0) +
-    (connection.pendingDeliveryFrames ?? 0)
-  );
 }
 
 function mountLabel(

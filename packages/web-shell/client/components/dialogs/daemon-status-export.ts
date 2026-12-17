@@ -16,7 +16,10 @@ import {
   formatDiskInodeAgeClause,
   getDiskFreshness,
 } from './daemon-disk-copy';
-import { isFullReportFresher } from './daemon-status-format';
+import {
+  connectionBacklogFrames,
+  isFullReportFresher,
+} from './daemon-status-format';
 
 /**
  * Freshness suffix for the export's `Level:` line. Exhaustive over the state
@@ -838,11 +841,7 @@ export function formatDaemonDiagnosticsSummary({
       }
     }
     const backlogConnections = full.acpConnections.filter(
-      (connection) =>
-        (connection.bufferedConnectionFrames ?? 0) +
-          (connection.bufferedSessionFrames ?? 0) +
-          (connection.pendingDeliveryFrames ?? 0) >
-        0,
+      (connection) => connectionBacklogFrames(connection) > 0,
     );
     if (backlogConnections.length > 0) {
       lines.push(`  Buffered ACP connections (${backlogConnections.length}):`);

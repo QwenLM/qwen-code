@@ -225,13 +225,22 @@ describe('DaemonStatusDialog workspace diagnostics selection', () => {
     expect(copied).not.toContain('ACP mounts');
   });
 
-  it('keeps an explicit selection when the summary report is unavailable', () => {
+  it('keeps an explicit selection when the summary report is unavailable', async () => {
     summaryState = { report: undefined, loading: true, error: undefined };
     fullState = {
       report: fullReport(),
       loading: false,
       error: undefined,
     };
+    let copied = '';
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: vi.fn(async (text: string) => {
+          copied = text;
+        }),
+      },
+    });
     mount();
     openDiagnostics();
     const select = container.querySelector<HTMLSelectElement>(
@@ -243,6 +252,19 @@ describe('DaemonStatusDialog workspace diagnostics selection', () => {
       select.dispatchEvent(new Event('change', { bubbles: true }));
     });
     expect(latestFullWorkspaceId()).toBe('ws-sec');
+    const text = container.textContent ?? '';
+    expect(text).not.toContain('ACP mounts & sharding');
+    expect(text).toContain('does not support per-workspace diagnostics');
+    const copy = container.querySelector<HTMLButtonElement>(
+      '[data-daemon-copy-diagnostics="true"]',
+    )!;
+    act(() => {
+      copy.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(copied).not.toContain('ACP mounts');
   });
 
   it('clears a selection that becomes untrusted and stops requesting it', () => {
