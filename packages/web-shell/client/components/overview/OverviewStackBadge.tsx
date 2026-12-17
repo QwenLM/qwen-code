@@ -39,15 +39,17 @@ export function OverviewStackBadge({
       <PopoverTrigger asChild>
         <button
           type="button"
-          className={styles.stackBadge}
+          className={styles.stackBadgeTrigger}
           data-web-shell-overview-stack={`${stack.stackPosition}/${stack.stackSize}`}
           aria-label={positionLabel}
           title={positionLabel}
           onClick={(event) => event.stopPropagation()}
         >
-          <ListTreeIcon className="size-3 shrink-0" aria-hidden="true" />
-          <span>
-            {stack.stackPosition}/{stack.stackSize}
+          <span className={styles.stackBadge}>
+            <ListTreeIcon className="size-3 shrink-0" aria-hidden="true" />
+            <span>
+              {stack.stackPosition}/{stack.stackSize}
+            </span>
           </span>
         </button>
       </PopoverTrigger>
@@ -86,7 +88,7 @@ export function OverviewStackBadge({
                 {member && !current ? (
                   <button
                     type="button"
-                    className="min-w-0 flex-1 cursor-pointer truncate rounded-sm border-0 bg-transparent px-1 py-1 text-start text-xs text-current hover:bg-muted"
+                    className={`min-w-0 flex-1 cursor-pointer truncate rounded-sm border-0 bg-transparent px-1 py-1 text-start text-xs text-current hover:bg-muted ${styles.stackMemberButton}`}
                     data-web-shell-overview-stack-member={index + 1}
                     aria-label={t('sessionsOverview.stackMember', { name })}
                     title={name}

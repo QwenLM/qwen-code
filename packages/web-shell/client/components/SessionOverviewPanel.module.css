@@ -132,6 +132,21 @@
   display: none;
 }
 
+.stackBadgeTrigger {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
 .stackBadge {
   display: inline-flex;
   flex: 0 0 auto;
@@ -147,13 +162,16 @@
   font-weight: 500;
   line-height: 1;
   font-variant-numeric: tabular-nums;
-  cursor: pointer;
 }
 
-.stackBadge:hover,
-.stackBadge[data-state='open'] {
+.stackBadgeTrigger:hover .stackBadge,
+.stackBadgeTrigger[data-state='open'] .stackBadge {
   color: var(--foreground);
   background: color-mix(in srgb, var(--foreground) 9%, transparent);
+}
+
+.stackMemberButton {
+  cursor: pointer;
 }
 
 .desktopGroupBadges {
@@ -200,6 +218,15 @@
     padding: 10px;
     margin: -10px;
     background-clip: content-box;
+  }
+
+  .stackBadgeTrigger {
+    padding: 12px;
+    margin: -12px;
+  }
+
+  .stackMemberButton {
+    min-height: 44px;
   }
 }
 

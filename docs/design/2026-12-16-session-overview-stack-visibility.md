@@ -109,7 +109,9 @@ filter the queue down to stacked work.
 - This is a client-only derivation over the existing catalog: no additional
   network requests, polling, or daemon state are introduced.
 - The pill adds one compact inline item to the title row, not a new row or line,
-  so mobile row density is preserved.
+  so mobile row density is preserved. On coarse pointers the pill trigger and
+  dependency-chain member buttons expand their hit areas to at least 44px
+  without changing the desktop pill or row height.
 
 ## Validation
 
