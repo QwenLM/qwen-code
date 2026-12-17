@@ -16,8 +16,8 @@ for (const { width, expiry, preview } of [
   { width: 1360, expiry: true },
 ]) {
   const title = expiry
-    ? 'PR suggestions yield to the same prediction on expiry'
-    : `PR suggestions preserve the draft at ${width}px`;
+    ? 'PR event strip turns stale after 5m and yields to prediction on dismiss'
+    : `PR event strip preserves the draft at ${width}px`;
   test(`${title} @smoke`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
     if (expiry) await page.clock.install();
@@ -74,9 +74,15 @@ for (const { width, expiry, preview } of [
     await daemon.sendEvent(
       replayCompleteEvent({ sessionId, replayedCount: 3 }),
     );
-    const chips = page.locator('[data-web-shell-followup-chip]');
-    await expect(chips).toHaveCount(width === 390 ? 2 : 3);
-    await expect(chips.first()).toHaveText('PR #200: Resolve conflicts & push');
+    const strip = page.locator('[data-web-shell-pr-event-strip]');
+    await expect(strip).toHaveCount(1);
+    await expect(strip).toContainText('PR #200');
+    await expect(
+      strip.locator('[data-web-shell-pr-event-signal="conflict"]'),
+    ).toHaveText('Merge conflict');
+    const primary = strip.locator('[data-web-shell-pr-event-primary]');
+    await expect(primary).toHaveText('Resolve conflicts & push');
+    const more = strip.locator('[data-web-shell-pr-event-more]');
     const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
     await editor.click();
     if (expiry) {
@@ -91,7 +97,15 @@ for (const { width, expiry, preview } of [
       await editor.press('ArrowRight');
       await expect(editor.locator('.cm-placeholder')).toBeVisible();
       await page.clock.fastForward(300_000);
-      await expect(chips).toHaveCount(0);
+      await expect(strip).toHaveCount(1);
+      await expect(strip).toHaveAttribute('data-stale', 'true');
+      await expect(strip.locator('[data-web-shell-pr-event-stale]')).toHaveText(
+        'Stale',
+      );
+      await expect(ghost).toHaveCount(0);
+      await more.click();
+      await page.locator('[data-web-shell-pr-event-dismiss]').click();
+      await expect(strip).toHaveCount(0);
       await expect(ghost).toHaveText('Run tests');
       await editor.press('ArrowRight');
       await expect(ghost).toHaveCount(0);
@@ -103,13 +117,16 @@ for (const { width, expiry, preview } of [
     await page.keyboard.type('unsent draft');
     expect(daemon.promptRequests()).toHaveLength(0);
     if (preview) {
-      await chips.first().focus();
-      await page.keyboard.press('Tab');
-      const edit = page.locator('[data-web-shell-followup-edit]').first();
-      await expect(edit).toBeFocused();
-      await page.keyboard.press('Enter');
+      await more.click();
+      await expect(
+        page.locator('[data-web-shell-pr-event-menu-action="analyze"]'),
+      ).toHaveText('Summarize issues');
+      await expect(
+        page.locator('[data-web-shell-pr-event-menu-action="deep"]'),
+      ).toHaveText('Fix, deep-check & push');
+      await page.locator('[data-web-shell-pr-event-edit]').click();
       const dialog = page.getByRole('dialog', {
-        name: 'Preview and edit suggestion',
+        name: 'Preview and edit',
       });
       const field = dialog.getByRole('textbox');
       await expect(field).toHaveValue(/Do not merge the PR or post comments\./);
@@ -117,15 +134,16 @@ for (const { width, expiry, preview } of [
       expect(full).toContain(url);
       await field.fill('discard me');
       await page.keyboard.press('Escape');
-      await expect(edit).toBeFocused();
-      await edit.click();
+      await expect(dialog).toHaveCount(0);
+      await more.click();
+      await page.locator('[data-web-shell-pr-event-edit]').click();
       await expect(field).toHaveValue(full);
       await field.fill(full + '\nInspect tests first.');
       await expect(editor).toContainText('unsent draft');
       expect(daemon.promptRequests()).toHaveLength(0);
       await dialog.getByRole('button', { name: 'Send' }).click();
     } else {
-      await chips.first().click();
+      await primary.click();
     }
     await expect.poll(() => daemon.promptRequests().length).toBe(1);
     const body = JSON.stringify(daemon.promptRequests()[0]?.body);
@@ -135,7 +153,7 @@ for (const { width, expiry, preview } of [
     expect(body).toContain('Do not merge the PR or post comments.');
     expect(body).not.toContain('unsent draft');
     await expect(editor).toContainText('unsent draft');
-    await expect(chips).toHaveCount(0);
+    await expect(strip).toHaveCount(0);
     const nextId = promptIdFor(
       daemon.promptRequests()[0]!.body as Parameters<typeof promptIdFor>[0],
     );
@@ -145,7 +163,7 @@ for (const { width, expiry, preview } of [
     await daemon.sendEvent(turnCompleteEvent(nextId, { sessionId, id: 6 }));
     await expect(page.getByText('Repair finished').first()).toBeVisible();
     await expect(editor).toContainText('unsent draft');
-    await expect(chips).toHaveCount(0);
+    await expect(strip).toHaveCount(0);
     expect(daemon.promptRequests()).toHaveLength(1);
   });
 }

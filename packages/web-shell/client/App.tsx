@@ -26569,6 +26569,32 @@ export function App({
     sidebarRailLayout: sidebarRailEnabled,
     sidebarPage,
   });
+  const getHeaderPrRefreshAction = useHostSessionPrRefreshFactory({
+    workspaces,
+    workspaceCapabilities: workspace.capabilities,
+    connectionCapabilities: connection.capabilities,
+    connectionWorkspaceCwd: connection.workspaceCwd,
+    lockedWorkspaceCwd,
+    features:
+      connection.capabilities?.features ?? workspace.capabilities?.features,
+    client: workspace.client,
+    refreshWorkspace: sessionCatalogController.refreshWorkspace,
+  });
+  const headerPrRefreshAction = useMemo(
+    () =>
+      currentSessionSummary &&
+      currentSessionSummary.sessionId === connection.sessionId
+        ? getHeaderPrRefreshAction(currentSessionSummary, {
+            standalone: sessionIsStandalone,
+          })
+        : undefined,
+    [
+      connection.sessionId,
+      currentSessionSummary,
+      getHeaderPrRefreshAction,
+      sessionIsStandalone,
+    ],
+  );
   const { leadingTail, prDetails, hasStatusActions } = useStatusTail({
     language: selectedLanguage,
     prOptions:
@@ -26578,20 +26604,18 @@ export function App({
         ? undefined
         : {
             watch: autofixPrContextValue,
-            // Keep every action in the tail when the header details surface
-            // cannot render; only truncate when that sheet holds the full list.
-            compact:
-              compactShell &&
-              !!headerPrSession &&
-              chatHeaderEnabled &&
-              !renderChatHeader &&
-              !managedMode &&
-              !activePanel,
             preparing:
               isPreparingPrompt && connected && !sessionHasActivePrompt,
             submit: (prompt, commit) =>
               editorRef.current?.selectFollowupChip(prompt, commit) ?? false,
             clear: clearFollowup,
+            onRefreshPr: headerPrRefreshAction
+              ? async (pr) => {
+                  const refreshed = await headerPrRefreshAction(pr);
+                  refreshCurrentSessionStatus();
+                  return refreshed;
+                }
+              : undefined,
           },
     leading: sessionAgentTail,
     blocked: tailDisabled || !connected || sessionHasActivePrompt,
@@ -27568,32 +27592,6 @@ export function App({
     ],
   );
 
-  const getHeaderPrRefreshAction = useHostSessionPrRefreshFactory({
-    workspaces,
-    workspaceCapabilities: workspace.capabilities,
-    connectionCapabilities: connection.capabilities,
-    connectionWorkspaceCwd: connection.workspaceCwd,
-    lockedWorkspaceCwd,
-    features:
-      connection.capabilities?.features ?? workspace.capabilities?.features,
-    client: workspace.client,
-    refreshWorkspace: sessionCatalogController.refreshWorkspace,
-  });
-  const headerPrRefreshAction = useMemo(
-    () =>
-      currentSessionSummary &&
-      currentSessionSummary.sessionId === connection.sessionId
-        ? getHeaderPrRefreshAction(currentSessionSummary, {
-            standalone: sessionIsStandalone,
-          })
-        : undefined,
-    [
-      connection.sessionId,
-      currentSessionSummary,
-      getHeaderPrRefreshAction,
-      sessionIsStandalone,
-    ],
-  );
   const hasLeadingQrAction = showMobileAccess && workspaceContextActive;
   const resolveUsageNavigation = useUsageNavigation(
     getLatestBlocks,

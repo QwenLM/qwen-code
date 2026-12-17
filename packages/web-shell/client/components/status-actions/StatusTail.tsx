@@ -51,7 +51,7 @@ export function useStatusTail(options: Options) {
   const text = statusMessages[options.language];
   const [dismissed, setDismissed] = useState<string>();
   const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
-  const [, expire] = useState(0);
+  const [expireTick, expire] = useState(0);
   const { connection, workspaceSettingsState, gitDiffWorkspaceCwd } = options;
   const settings =
     options.primary && !workspaceSettingsState.error
@@ -85,13 +85,18 @@ export function useStatusTail(options: Options) {
     options.language,
     options.prOptions,
   );
+  const hasQuickTail = Boolean(quick?.tail);
   const items =
     visible && !blocked
       ? statusActions(
           { ...options, checkout, sessionId: connection.sessionId },
           Date.now(),
         ).filter(({ kind, number }) => {
-          if (quick && number !== undefined) return false;
+          if (
+            number !== undefined &&
+            (hasQuickTail || quick?.suppressedPrNumbers.has(number))
+          )
+            return false;
           if (kind === 'failed' && (!options.showTasks || !onTasks))
             return false;
           return kind !== 'draft' || options.empty;
@@ -103,15 +108,13 @@ export function useStatusTail(options: Options) {
   );
   useEffect(() => {
     if (!Number.isFinite(deadline)) return;
-    const timer = setTimeout(
-      () => expire((n) => n + 1),
-      Math.max(0, deadline - Date.now()),
-    );
+    const delay = Math.max(0, deadline - Date.now());
+    const timer = setTimeout(() => expire((n) => n + 1), delay);
     return () => clearTimeout(timer);
-  }, [deadline]);
+  }, [deadline, expireTick]);
   const pr = items.find((item) => item.number !== undefined);
   useEffect(() => setTrigger(null), [sessionKey, pr?.number, pr?.kind]);
-  if (!items.length && !quick)
+  if (!items.length && !hasQuickTail)
     return {
       leadingTail: leading,
       prDetails: undefined,

@@ -4,8 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState, useSyncExternalStore } from 'react';
-import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import {
+  useEffect,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react';
+import type {
+  DaemonSessionPrInfo,
+  DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
 import type { EditorHandle } from '../../hooks/useComposerCore';
 import type { WebShellLanguage } from '../../i18n-language';
 import { prMessages, prPrompt } from './pr-messages';
@@ -28,20 +36,34 @@ import {
 import { FollowupSuggestions } from '../FollowupSuggestions';
 import { openableSessionPrs } from '../SessionPrBadge';
 import { statusLifetime } from './actions';
+import {
+  buildPrEventSignals,
+  PrEventStrip,
+  type PrEventStripAction,
+} from './PrEventStrip';
 
 export interface PrSuggestionOptions {
   watch: AutofixPrContextValue | null;
-  compact: boolean;
   preparing?: boolean;
   submit: EditorHandle['selectFollowupChip'];
   clear: () => void;
+  onRefreshPr?: (
+    pr: DaemonSessionPrInfo,
+  ) => Promise<DaemonSessionPrInfo | void> | void;
+}
+
+export interface PrSuggestionsResult {
+  readonly expires: number;
+  readonly tail?: ReactNode;
+  readonly details?: ReactNode;
+  readonly suppressedPrNumbers: ReadonlySet<number>;
 }
 
 export function usePrSuggestions(
   session: DaemonSessionSummary | undefined,
   language: WebShellLanguage,
   options: PrSuggestionOptions | undefined,
-) {
+): PrSuggestionsResult | undefined {
   const [handled, setHandled] = useState(new Map<string, string>());
   useSyncExternalStore(
     subscribePrAttentionAck,
@@ -61,11 +83,12 @@ export function usePrSuggestions(
     }
   }, [eligible, session?.sessionId, session?.prs]);
   if (!eligible) return;
-  const { watch, compact, submit, clear } = options;
+  const { watch, submit, clear, onRefreshPr } = options;
   const text = prMessages[language];
   if (watch && !isAutofixWatchStateReady(watch, session.workspaceCwd)) return;
   const now = Date.now();
   const prs = openableSessionPrs(session.prs ?? []).reverse();
+  const suppressedPrNumbers = new Set<number>();
   for (const pr of prs) {
     if (
       pr.state !== 'open' ||
@@ -83,20 +106,25 @@ export function usePrSuggestions(
     )
       continue;
     const observed = Date.parse(pr.activity.observedAt);
-    const expires = observed + statusLifetime;
-    if (!(observed <= now && now < expires)) continue;
+    if (!Number.isFinite(observed)) continue;
+    const staleAt = observed + statusLifetime;
+    const isStale = now >= staleAt;
     const entry = watch && findWatchForPr(watch.watchIndex, target.url);
     if (
       entry?.phase === 'merged' ||
       entry?.phase === 'closed' ||
       entry?.phase === 'idle'
-    )
+    ) {
+      suppressedPrNumbers.add(pr.number);
       continue;
+    }
+    const watched = !!entry && isWatchActivePhase(entry.phase);
+    if (watched) {
+      suppressedPrNumbers.add(pr.number);
+      continue;
+    }
     const attention = derivePrAttention(session.sessionId, pr);
-    const kinds = prSuggestions(
-      attention,
-      !!entry && isWatchActivePhase(entry.phase),
-    );
+    const kinds = prSuggestions(attention, false);
     if (!kinds.length) continue;
     const owner = JSON.stringify([
       session.workspaceCwd,
@@ -114,35 +142,67 @@ export function usePrSuggestions(
       attention.latestComment?.id,
     ]);
     const last = handled.get(owner);
-    if (key === last) continue;
-    const actions = kinds
+    if (key === last) {
+      suppressedPrNumbers.add(pr.number);
+      continue;
+    }
+    const actions: PrEventStripAction[] = kinds
       .filter((kind) => kind !== 'analyze' || last !== `analysis:${key}`)
       .map((kind) => ({
         kind,
         label: `PR #${target.number}: ${text.labels[kind]}`,
+        shortLabel: text.labels[kind],
         prompt: prPrompt(text, kind, target.url),
       }));
+    if (!actions.length) continue;
+    const stateKey = owner + key;
     const select = (label: string, edited?: string) => {
       const action = actions.find((item) => item.label === label);
-      if (!action || Date.now() >= expires) return false;
+      if (!action) return false;
       return submit(edited ?? action.prompt, () => {
         const value = action.kind === 'analyze' ? `analysis:${key}` : key;
         setHandled((previous) => new Map(previous).set(owner, value));
         clear();
       });
     };
-    const render = (suggestions: typeof actions) => (
-      <FollowupSuggestions
-        key={owner + key}
-        disabled={options.preparing}
-        suggestions={suggestions}
-        onSelect={select}
-      />
-    );
+    const dismiss = () => {
+      setHandled((previous) => new Map(previous).set(owner, key));
+    };
+    const signals = buildPrEventSignals(attention, text);
+    suppressedPrNumbers.add(pr.number);
     return {
-      expires,
-      tail: render(compact ? actions.slice(0, 2) : actions),
-      details: render(actions),
+      expires: isStale ? Infinity : staleAt,
+      suppressedPrNumbers,
+      tail: (
+        <PrEventStrip
+          key={owner}
+          prNumber={target.number}
+          signals={signals}
+          actions={actions}
+          messages={text}
+          isStale={isStale}
+          observedAt={pr.activity.observedAt}
+          disabled={options.preparing}
+          stateKey={stateKey}
+          onSelect={select}
+          onDismiss={dismiss}
+          onRefresh={onRefreshPr ? () => onRefreshPr(pr) : undefined}
+        />
+      ),
+      details: (
+        <FollowupSuggestions
+          key={stateKey}
+          disabled={options.preparing}
+          suggestions={actions}
+          onSelect={select}
+        />
+      ),
+    };
+  }
+  if (suppressedPrNumbers.size > 0) {
+    return {
+      expires: Infinity,
+      suppressedPrNumbers,
     };
   }
 }
