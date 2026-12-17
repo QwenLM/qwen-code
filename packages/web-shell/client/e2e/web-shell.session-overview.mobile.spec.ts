@@ -25,6 +25,25 @@ function buildScenario() {
       hasActivePrompt: index < 3,
       ...(index === 0 ? { isWaitingForPermission: true } : {}),
       ...(index === 1 ? { isWaitingForUserQuestion: true } : {}),
+      ...(index === 3 ? { hasTurnError: true } : {}),
+      ...(index === 4
+        ? {
+            prs: [
+              {
+                number: 542,
+                url: 'https://github.com/example/repo/pull/542',
+                state: 'open' as const,
+                activity: {
+                  observedAt: new Date(baseTime).toISOString(),
+                  checks: 'failing' as const,
+                  failingChecksTotal: 2,
+                  mergeable: 'conflicting' as const,
+                },
+              },
+            ],
+          }
+        : {}),
+      ...(index === 9 ? { parentSessionId: 'mobile-session-9' } : {}),
       branch: {
         name: `feature/mobile-overview-${n}`,
         baseBranch: 'main',
@@ -268,7 +287,7 @@ test('opens overlay from the mobile list, navigates the queue, and restores filt
   await panel.locator('[data-web-shell-overview-filter="attention"]').tap();
   await expect(
     panel.locator('[data-web-shell-overview-mobile-row]'),
-  ).toHaveCount(2);
+  ).toHaveCount(3);
   await panel.locator('[data-web-shell-session-title]').first().tap();
 
   const sidePane = page.locator('[data-web-shell-overview-side-pane]');
@@ -299,11 +318,11 @@ test('opens overlay from the mobile list, navigates the queue, and restores filt
   }
 
   const counter = sidePane.locator('[data-web-shell-overview-side-counter]');
-  await expect(counter).toHaveText(/^\d+\/2$/);
+  await expect(counter).toHaveText(/^\d+\/3$/);
   const initialCounter = await counter.textContent();
   await sidePane.locator('[data-web-shell-overview-side-next]').tap();
   await expect(counter).not.toHaveText(initialCounter!);
-  await expect(counter).toHaveText(/^\d+\/2$/);
+  await expect(counter).toHaveText(/^\d+\/3$/);
 
   await sidePane.locator('[data-web-shell-overview-side-more]').tap();
   await expect(
@@ -321,5 +340,304 @@ test('opens overlay from the mobile list, navigates the queue, and restores filt
   ).toHaveAttribute('aria-pressed', 'true');
   await expect(
     panel.locator('[data-web-shell-overview-mobile-row]'),
-  ).toHaveCount(2);
+  ).toHaveCount(3);
+});
+
+test('unifies actionable sessions into a single-row triage strip with reason counts @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const panel = await openMobileOverview(
+    page,
+    String(testInfo.project.use.baseURL),
+  );
+
+  const triage = panel.locator('[data-web-shell-overview-triage]');
+  await expect(triage).toBeVisible();
+  const allChip = triage.locator(
+    '[data-web-shell-overview-triage-filter="all"]',
+  );
+  await expect(allChip).toContainText('4');
+  await expect(allChip).toHaveAttribute('aria-pressed', 'false');
+  for (const reason of [
+    'question',
+    'approval',
+    'error',
+    'prAttention',
+  ] as const) {
+    await expect(
+      triage.locator(`[data-web-shell-overview-triage-filter="${reason}"]`),
+    ).toBeVisible();
+  }
+  expect(
+    await triage.evaluate((element) =>
+      Array.from(element.querySelectorAll('button')).every(
+        (button) => button.getBoundingClientRect().height >= 44,
+      ),
+    ),
+  ).toBe(true);
+  expect(
+    await triage.evaluate(
+      (element) => element.scrollHeight <= element.clientHeight + 2,
+    ),
+  ).toBe(true);
+
+  await triage.locator('[data-web-shell-overview-triage-filter="error"]').tap();
+  const rows = panel.locator('[data-web-shell-overview-mobile-row]');
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText('Mobile session 4 with');
+
+  await panel.locator('[data-web-shell-overview-filter="running"]').tap();
+  await expect(
+    triage.locator('[data-web-shell-overview-triage-filter="all"]'),
+  ).toHaveAttribute('aria-pressed', 'false');
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText('Mobile session 3 with');
+
+  await allChip.tap();
+  await expect(
+    panel.locator('[data-web-shell-overview-filter="all"]'),
+  ).toHaveAttribute('aria-pressed', 'true');
+  await expect(allChip).toHaveAttribute('aria-pressed', 'true');
+  await expect(rows).toHaveCount(4);
+  await expect(rows.first()).toContainText('Mobile session 2 with');
+
+  await allChip.tap();
+  await expect(allChip).toHaveAttribute('aria-pressed', 'false');
+  expect(await rows.count()).toBeGreaterThan(4);
+});
+
+test('uses explicit selection mode with compact batch bar and collapsed-group warning @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const panel = await openMobileOverview(
+    page,
+    String(testInfo.project.use.baseURL),
+  );
+
+  await expect(panel.locator('[role="checkbox"]')).toHaveCount(0);
+  await expect(
+    panel.locator('[data-web-shell-overview-row-actions]').first(),
+  ).toBeVisible();
+
+  // Enable parent/child grouping first, then enter explicit selection mode.
+  await panel.locator('[data-web-shell-overview-mobile-filter-trigger]').tap();
+  const filterSheet = page.locator('[data-web-shell-overview-filter-sheet]');
+  await filterSheet
+    .locator('[data-web-shell-overview-sheet-group="parent"]')
+    .tap();
+  await filterSheet.locator('[data-web-shell-overview-filter-apply]').tap();
+  await expect(filterSheet).toBeHidden();
+
+  const selectToggle = panel.locator(
+    '[data-web-shell-overview-mobile-select-toggle]',
+  );
+  const toggleBox = (await selectToggle.boundingBox())!;
+  expect(toggleBox.width).toBeGreaterThanOrEqual(44);
+  expect(toggleBox.height).toBeGreaterThanOrEqual(44);
+  await selectToggle.tap();
+
+  const selectionBar = panel.locator(
+    '[data-web-shell-overview-mobile-selection-bar]',
+  );
+  await expect(selectionBar).toBeVisible();
+  await expect(
+    panel.locator('[data-web-shell-overview-mobile-toolbar]'),
+  ).toHaveCount(0);
+  await expect(panel.locator('[role="checkbox"]').first()).toBeVisible();
+  await expect(
+    panel.locator('[data-web-shell-overview-row-actions]'),
+  ).toHaveCount(0);
+
+  const parentRow = panel
+    .locator('[data-web-shell-overview-mobile-row]')
+    .filter({ hasText: 'Mobile session 9 with' })
+    .first();
+  const expand = parentRow.locator('[data-web-shell-overview-group-expand]');
+  const expandBox = (await expand.boundingBox())!;
+  expect(expandBox.width).toBeGreaterThanOrEqual(44);
+  expect(expandBox.height).toBeGreaterThanOrEqual(44);
+  await expand.tap();
+
+  const childRow = panel
+    .locator('[data-web-shell-overview-mobile-row]')
+    .filter({ hasText: 'Mobile session 10 with' })
+    .first();
+  await expect(childRow).toBeVisible();
+  await childRow.locator('[data-web-shell-session-title]').tap();
+  await expect(page.locator('[data-web-shell-overview-side-pane]')).toHaveCount(
+    0,
+  );
+  await expect(selectionBar).toContainText('1');
+
+  await expand.tap();
+  await expect(childRow).toHaveCount(0);
+  const hidden = selectionBar.locator(
+    '[data-web-shell-overview-mobile-selection-hidden]',
+  );
+  await expect(hidden).toBeVisible();
+  await expect(hidden).toHaveAttribute(
+    'data-web-shell-overview-mobile-selection-hidden-count',
+    '1',
+  );
+
+  const runningRow = panel
+    .locator('[data-web-shell-overview-mobile-row]')
+    .filter({ hasText: 'Mobile session 3 with' })
+    .first();
+  await runningRow.locator('[data-web-shell-session-title]').tap();
+  await expect(selectionBar).toContainText('2');
+
+  const batchBar = panel.locator('[data-web-shell-overview-mobile-batch-bar]');
+  await expect(batchBar).toBeVisible();
+  const stop = batchBar.locator('[data-web-shell-overview-mobile-batch-stop]');
+  await expect(stop).toBeEnabled();
+
+  // Leave only archivable idle sessions selected before opening Archive.
+  await runningRow.locator('[data-web-shell-session-title]').tap();
+  const idleRow = panel
+    .locator('[data-web-shell-overview-mobile-row]')
+    .filter({ hasText: 'Mobile session 8 with' })
+    .first();
+  await idleRow.locator('[data-web-shell-session-title]').tap();
+  await expect(stop).toBeDisabled();
+
+  await batchBar.locator('[data-web-shell-overview-mobile-batch-more]').tap();
+  const batchSheet = page.locator(
+    '[data-web-shell-overview-mobile-batch-sheet]',
+  );
+  await expect(batchSheet).toBeVisible();
+  const sheetActionHeights = await batchSheet
+    .locator(
+      '[data-web-shell-overview-mobile-batch-release], [data-web-shell-overview-mobile-batch-archive], [data-web-shell-overview-mobile-batch-delete], [data-web-shell-overview-mobile-batch-open-tab], [data-web-shell-overview-mobile-batch-open-split]',
+    )
+    .evaluateAll((buttons) =>
+      buttons.map((button) => button.getBoundingClientRect().height),
+    );
+  expect(sheetActionHeights.length).toBeGreaterThanOrEqual(4);
+  for (const height of sheetActionHeights) {
+    expect(height).toBeGreaterThanOrEqual(44);
+  }
+
+  await batchSheet
+    .locator('[data-web-shell-overview-mobile-batch-archive]')
+    .tap();
+  await expect(batchSheet).toBeHidden();
+  const archiveDialog = page.locator('[role="alertdialog"]');
+  await expect(archiveDialog).toBeVisible();
+  await archiveDialog.getByRole('button', { name: 'Cancel' }).tap();
+  await expect(archiveDialog).toHaveCount(0);
+
+  const selectAll = selectionBar.locator(
+    '[data-web-shell-overview-mobile-select-all]',
+  );
+  await selectAll.tap();
+  await expect(selectAll).toHaveAttribute('aria-pressed', 'true');
+  await selectAll.tap();
+  await expect(selectAll).toHaveAttribute('aria-pressed', 'false');
+
+  await selectionBar
+    .locator('[data-web-shell-overview-mobile-selection-cancel]')
+    .tap();
+  await expect(
+    panel.locator('[data-web-shell-overview-mobile-toolbar]'),
+  ).toBeVisible();
+  await expect(panel.locator('[role="checkbox"]')).toHaveCount(0);
+});
+
+test('adapts parent/child grouping with 44px disclosure and single-line aggregate signals @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const panel = await openMobileOverview(
+    page,
+    String(testInfo.project.use.baseURL),
+  );
+
+  await panel.locator('[data-web-shell-overview-mobile-filter-trigger]').tap();
+  const filterSheet = page.locator('[data-web-shell-overview-filter-sheet]');
+  await filterSheet
+    .locator('[data-web-shell-overview-sheet-group="parent"]')
+    .tap();
+  await filterSheet.locator('[data-web-shell-overview-filter-apply]').tap();
+  await expect(filterSheet).toBeHidden();
+
+  const parentRow = panel
+    .locator('[data-web-shell-overview-mobile-row]')
+    .filter({ hasText: 'Mobile session 9 with' })
+    .first();
+  await expect(parentRow).toBeVisible();
+  const expand = parentRow.locator('[data-web-shell-overview-group-expand]');
+  const expandBox = (await expand.boundingBox())!;
+  expect(expandBox.width).toBeGreaterThanOrEqual(44);
+  expect(expandBox.height).toBeGreaterThanOrEqual(44);
+
+  const signals = parentRow.locator('[data-web-shell-overview-mobile-signals]');
+  await expect(signals).toBeVisible();
+  await expect(
+    signals.locator('[data-web-shell-overview-mobile-child-alerts]'),
+  ).toBeVisible();
+  expect(
+    await signals.evaluate((element) => getComputedStyle(element).flexWrap),
+  ).toBe('nowrap');
+  expect(
+    await signals.evaluate((element) => getComputedStyle(element).overflowX),
+  ).toBe('auto');
+  expect(
+    await panel.evaluate(
+      (element) => element.scrollWidth - element.clientWidth,
+    ),
+  ).toBeLessThanOrEqual(1);
+
+  await expand.tap();
+  const childRow = panel
+    .locator('[data-web-shell-overview-mobile-row]')
+    .filter({ hasText: 'Mobile session 10 with' })
+    .first();
+  await expect(childRow).toBeVisible();
+  await expect(
+    childRow.locator('[data-web-shell-overview-child-row="true"]'),
+  ).toBeVisible();
+
+  await parentRow.locator('[data-web-shell-session-title]').tap();
+  await expect(
+    page.locator('[data-web-shell-overview-side-pane]'),
+  ).toBeVisible();
+  await page.locator('[data-web-shell-overview-side-back]').tap();
+  await expect(childRow).toBeVisible();
+});
+
+test('refreshes overview after BFCache restore and throttles duplicate resume events @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  let sessionListRequests = 0;
+  page.on('request', (request) => {
+    const pathname = new URL(request.url()).pathname;
+    if (pathname.endsWith('/sessions')) {
+      sessionListRequests += 1;
+    }
+  });
+  const panel = await openMobileOverview(
+    page,
+    String(testInfo.project.use.baseURL),
+  );
+  await expect(panel).toBeVisible();
+  const initialRequests = sessionListRequests;
+  expect(initialRequests).toBeGreaterThan(0);
+
+  await page.evaluate(() => {
+    window.dispatchEvent(
+      new PageTransitionEvent('pageshow', { persisted: true }),
+    );
+  });
+  await expect.poll(() => sessionListRequests).toBeGreaterThan(initialRequests);
+
+  const afterRestore = sessionListRequests;
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('online'));
+  });
+  await page.waitForTimeout(300);
+  expect(sessionListRequests).toBe(afterRestore);
 });

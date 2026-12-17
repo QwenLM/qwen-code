@@ -8,10 +8,7 @@ import {
   buildDaemonResourceHeadroom,
   type DaemonResourceSnapshots,
 } from './sidebar/daemon-resource-headroom';
-import {
-  DaemonResourcePills,
-  type DaemonResourceInspectTarget,
-} from './sidebar/DaemonResourcePills';
+import type { DaemonResourceInspectTarget } from './sidebar/DaemonResourcePills';
 import {
   useDaemonAvailability,
   useDaemonAvailabilityController,
@@ -55,10 +52,7 @@ import {
   PowerOffIcon,
   ShieldQuestionIcon,
   DownloadIcon,
-  FunnelIcon,
   PencilIcon,
-  RefreshCwIcon,
-  SearchIcon,
   SquareIcon,
   Trash2Icon,
 } from 'lucide-react';
@@ -109,9 +103,6 @@ import { Button } from './ui/button';
 import { Badge } from './ui/badge';
 import { Checkbox } from './ui/checkbox';
 import { Input } from './ui/input';
-import { Spinner } from './ui/spinner';
-import { Label } from './ui/label';
-import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import {
   DataTable,
   DataTablePagination,
@@ -176,6 +167,9 @@ import {
 } from './managed/ManagedFleetSection';
 import { OverviewModelControls } from './overview/OverviewModelControls';
 import { OverviewDesktopFilterBar } from './overview/OverviewDesktopFilterBar';
+import { OverviewDesktopToolbar } from './overview/OverviewDesktopToolbar';
+import { OverviewEmptyMessage } from './overview/OverviewEmptyMessage';
+import { OverviewStaleNotice } from './overview/OverviewStaleNotice';
 import { OverviewMobileBatchBar } from './overview/OverviewMobileBatchBar';
 import { OverviewMobileList } from './overview/OverviewMobileList';
 import { OverviewMobileSelectionBar } from './overview/OverviewMobileSelectionBar';
@@ -2825,18 +2819,14 @@ function SessionOverviewPanelInner({
   ]);
 
   const emptyListContent = (
-    <span className={styles.emptyMessage}>
-      {loading
-        ? t('sessionsOverview.loading')
-        : error
-          ? `${t('sessionsOverview.loadFailed')}: ${error.message}`
-          : cards.length ||
-              searchQuery.trim() ||
-              statusFilter !== 'all' ||
-              excludedWorkspaceCwds.size
-            ? t('sessionsOverview.noData')
-            : t('sessionsOverview.empty')}
-    </span>
+    <OverviewEmptyMessage
+      loading={loading}
+      error={error}
+      cardCount={cards.length}
+      searchQuery={searchQuery}
+      statusFilter={statusFilter}
+      excludedWorkspaceCount={excludedWorkspaceCwds.size}
+    />
   );
 
   const workspaceFilterLabel =
@@ -2850,128 +2840,22 @@ function SessionOverviewPanelInner({
         });
 
   const toolbar = (
-    <div className="flex flex-wrap items-center gap-2">
-      <div className="relative w-full max-w-[300px]">
-        <SearchIcon className="pointer-events-none absolute top-1/2 start-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-        <Input
-          value={searchQuery}
-          onChange={(event) => setSearchQuery(event.target.value)}
-          placeholder={t('sessionsOverview.searchPlaceholder')}
-          className="h-7 w-full ps-7 text-xs"
-          aria-label={t('sessionsOverview.searchPlaceholder')}
-        />
-      </div>
-      {managed.providerFilter !== 'managed' && workspaceOptions.length > 1 && (
-        <Popover
-          open={workspaceFilterOpen}
-          onOpenChange={setWorkspaceFilterOpen}
-        >
-          <PopoverTrigger asChild>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className={cx(
-                'cursor-pointer',
-                workspaceOptions.some((option) =>
-                  excludedWorkspaceCwds.has(option.cwd),
-                ) && 'text-primary',
-              )}
-              aria-label={`${t('sessionsOverview.workspaceFilter')}: ${workspaceFilterLabel}`}
-              title={t('sessionsOverview.workspaceFilter')}
-            >
-              <FunnelIcon />
-              {workspaceFilterLabel}
-            </Button>
-          </PopoverTrigger>
-          <PopoverContent
-            align="start"
-            sideOffset={2}
-            className="w-56 gap-1.5 p-2"
-            role="dialog"
-            aria-label={t('sessionsOverview.workspaceFilter')}
-          >
-            <Label
-              htmlFor="session-overview-workspace-all"
-              className="min-h-7 cursor-pointer gap-2 px-1.5 py-1 text-xs font-normal hover:bg-muted"
-            >
-              <Checkbox
-                id="session-overview-workspace-all"
-                checked={
-                  workspaceOptions.every(
-                    (option) => !excludedWorkspaceCwds.has(option.cwd),
-                  ) ||
-                  (workspaceOptions.some(
-                    (option) => !excludedWorkspaceCwds.has(option.cwd),
-                  ) &&
-                    'indeterminate')
-                }
-                onCheckedChange={(checked) =>
-                  setExcludedWorkspaceCwds(
-                    checked === true
-                      ? new Set()
-                      : new Set(workspaceOptions.map(({ cwd }) => cwd)),
-                  )
-                }
-              />
-              <span>{t('sessionsOverview.allWorkspaces')}</span>
-            </Label>
-            <div className="max-h-48 overflow-auto rounded-md border bg-muted/50 p-0.5">
-              {workspaceOptions.map((option, index) => {
-                const id = `session-overview-workspace-${index}`;
-                return (
-                  <Label
-                    key={option.cwd}
-                    htmlFor={id}
-                    className="min-h-7 cursor-pointer gap-2 px-1.5 py-1 text-xs font-normal hover:bg-muted"
-                  >
-                    <Checkbox
-                      id={id}
-                      checked={!excludedWorkspaceCwds.has(option.cwd)}
-                      onCheckedChange={(checked) => {
-                        setExcludedWorkspaceCwds((current) => {
-                          const next = new Set(current);
-                          if (checked === true) next.delete(option.cwd);
-                          else next.add(option.cwd);
-                          return next;
-                        });
-                      }}
-                    />
-                    <span className="min-w-0 flex-1 truncate">
-                      {option.label}
-                    </span>
-                  </Label>
-                );
-              })}
-            </div>
-          </PopoverContent>
-        </Popover>
-      )}
-      <div className="ms-auto flex flex-wrap items-center gap-2">
-        {resourceHeadroom?.hasAny && onInspectDaemonResource && (
-          <DaemonResourcePills
-            headroom={resourceHeadroom}
-            language={language}
-            variant="toolbar"
-            onInspect={onInspectDaemonResource}
-          />
-        )}
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={refreshing}
-          onClick={refresh}
-        >
-          {refreshing ? (
-            <Spinner data-icon="inline-start" />
-          ) : (
-            <RefreshCwIcon data-icon="inline-start" />
-          )}
-          {t('sessionsOverview.refresh')}
-        </Button>
-      </div>
-    </div>
+    <OverviewDesktopToolbar
+      searchQuery={searchQuery}
+      onSearchQueryChange={setSearchQuery}
+      showWorkspaceFilter={managed.providerFilter !== 'managed'}
+      workspaceOptions={workspaceOptions}
+      workspaceFilterOpen={workspaceFilterOpen}
+      onWorkspaceFilterOpenChange={setWorkspaceFilterOpen}
+      workspaceFilterLabel={workspaceFilterLabel}
+      excludedWorkspaceCwds={excludedWorkspaceCwds}
+      onExcludedWorkspaceCwdsChange={setExcludedWorkspaceCwds}
+      resourceHeadroom={resourceHeadroom}
+      language={language}
+      onInspectDaemonResource={onInspectDaemonResource}
+      refreshing={refreshing}
+      onRefresh={refresh}
+    />
   );
 
   const modelControlsDisabled =
@@ -3119,15 +3003,7 @@ function SessionOverviewPanelInner({
         !loading &&
         !refreshing &&
         !error &&
-        managed.providerFilter !== 'managed' && (
-          <div
-            className={styles.notice}
-            role="status"
-            data-web-shell-overview-stale-notice
-          >
-            {t('sessionsOverview.staleRetainedNotice')}
-          </div>
-        )}
+        managed.providerFilter !== 'managed' && <OverviewStaleNotice />}
       {managed.enabled && managed.providerFilter !== 'local' && (
         <ManagedFleetPendingQueue
           items={managed.fleet.snapshot.pendingQueue}

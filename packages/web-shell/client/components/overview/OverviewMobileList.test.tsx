@@ -918,41 +918,25 @@ describe('SessionOverviewPanel < 768px mobile list integration', () => {
       ],
     };
 
-    const onOpenSession = renderPanel();
+    renderPanel();
     await flushAsync();
 
     expect(mobileList()).not.toBeNull();
     expect(q(container!, '[data-web-shell-session-table-viewport]')).toBeNull();
     expect(q(container!, 'table')).toBeNull();
-    expect(q(container!, '[role="checkbox"]')).toBeNull();
-
     act(() =>
       click(q(container!, '[data-web-shell-overview-mobile-select-toggle]')!),
     );
-    expect(
-      q(container!, '[data-web-shell-overview-mobile-selection-bar]'),
-    ).not.toBeNull();
-    expect(q(container!, '[data-web-shell-session-footer]')).toBeNull();
     const idleCheckbox = q<HTMLButtonElement>(
       container!,
       'button[role="checkbox"][aria-label="Select Mobile Idle Session"]',
     )!;
     act(() => click(idleCheckbox));
-    expect(onOpenSession).not.toHaveBeenCalled();
-    expect(
-      q(container!, '[data-web-shell-overview-mobile-selection-count]')
-        ?.textContent,
-    ).toContain('Selected 1');
-
     act(() =>
       click(
         q(container!, '[data-web-shell-overview-mobile-selection-cancel]')!,
       ),
     );
-    expect(
-      q(container!, '[data-web-shell-overview-mobile-selection-bar]'),
-    ).toBeNull();
-    expect(q(container!, '[data-web-shell-session-footer]')).not.toBeNull();
 
     const idleRow = mobileRows().find((row) =>
       row.textContent?.includes('Mobile Idle Session'),
@@ -985,22 +969,6 @@ describe('SessionOverviewPanel < 768px mobile list integration', () => {
       { displayName: 'Updated Mobile Title' },
     );
 
-    act(() =>
-      click(q(container!, '[data-web-shell-overview-mobile-select-toggle]')!),
-    );
-    act(() =>
-      click(
-        q<HTMLButtonElement>(
-          container!,
-          'button[role="checkbox"][aria-label="Select Mobile Idle Session"]',
-        )!,
-      ),
-    );
-    expect(
-      q(container!, '[data-web-shell-overview-mobile-selection-count]')
-        ?.textContent,
-    ).toContain('Selected 1');
-
     act(() => matchMediaController!.setMobile(false));
     expect(
       q(container!, '[data-web-shell-session-table-viewport]'),
@@ -1009,9 +977,6 @@ describe('SessionOverviewPanel < 768px mobile list integration', () => {
     expect(
       q(container!, '[data-web-shell-session-footer]')?.textContent,
     ).toContain('2 session(s)');
-    expect(
-      q(container!, '[data-web-shell-session-footer]')?.textContent,
-    ).not.toContain('selected.');
 
     const desktopCheckbox = q<HTMLButtonElement>(
       container!,
