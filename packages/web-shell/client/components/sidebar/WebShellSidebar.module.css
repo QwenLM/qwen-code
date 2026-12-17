@@ -3702,6 +3702,12 @@ button.livePendingSession:hover {
   display: flex;
   z-index: 50;
 }
+.sidebar[data-compact] .brandName {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+}
 .sidebar[data-compact] .resizeHandle {
   display: none;
 }
