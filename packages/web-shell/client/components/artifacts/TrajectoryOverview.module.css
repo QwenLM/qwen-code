@@ -256,9 +256,14 @@
   align-items: center;
   gap: 8px;
   overflow-x: auto;
+  scrollbar-width: none;
   color: var(--muted-foreground);
   font-size: 11px;
   white-space: nowrap;
+}
+
+.legend::-webkit-scrollbar {
+  display: none;
 }
 
 @container trajectory (min-width: 800px) {

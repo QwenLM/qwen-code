@@ -446,6 +446,10 @@ test.describe('trajectory panel', () => {
             mode.y + mode.height / 2,
             0,
           );
+          const zoom = (await panel
+            .getByTestId('trajectory-zoom-in')
+            .boundingBox())!;
+          expect(legend.x + legend.width).toBeLessThanOrEqual(zoom.x + 0.5);
         } else {
           expect(legend.y).toBeGreaterThanOrEqual(mode.y + mode.height);
         }
@@ -467,6 +471,17 @@ test.describe('trajectory panel', () => {
           await expect(
             tool.locator('span[aria-hidden="true"] > svg'),
           ).toBeVisible();
+          const guide = await tool.evaluate((element) => {
+            const style = getComputedStyle(element, '::before');
+            return {
+              content: style.content,
+              width: style.borderInlineStartWidth,
+              borderStyle: style.borderInlineStartStyle,
+            };
+          });
+          expect(guide.content).not.toBe('none');
+          expect(guide.width).toBe('1px');
+          expect(guide.borderStyle).toBe('solid');
           const timeline = (await request
             .getByTestId('trajectory-waterfall-cell')
             .boundingBox())!;
@@ -496,6 +511,12 @@ test.describe('trajectory panel', () => {
           path: resolve(output, `${language}-${theme}-${width}.png`),
         });
         if (width === 320) {
+          const overviewBox = (await panel
+            .getByTestId('trajectory-overview')
+            .boundingBox())!;
+          expect(legend.y + legend.height).toBeLessThanOrEqual(
+            overviewBox.y + overviewBox.height + 0.5,
+          );
           for (const action of ['in', 'out', 'reset']) {
             const zoom = panel.getByTestId(`trajectory-zoom-${action}`);
             const box = (await zoom.boundingBox())!;
@@ -554,6 +575,34 @@ test.describe('trajectory panel', () => {
       );
     });
   }
+
+  test('keeps a long Russian legend inside the overview at 320px', async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width: 2400, height: 900 });
+    await page.addInitScript(() => {
+      localStorage.setItem('qwen-code-web-shell-language', 'ru');
+      localStorage.setItem('qwen-code-web-shell-theme', 'light');
+    });
+    await openTrajectory(page, String(testInfo.project.use.baseURL));
+    await resizePanel(page, 320);
+    const panel = page.getByTestId('trajectory-panel');
+    const overviewBox = (await panel
+      .getByTestId('trajectory-overview')
+      .boundingBox())!;
+    const legend = panel.getByTestId('trajectory-legend');
+    const legendBox = (await legend.boundingBox())!;
+    const modeBox = (await panel
+      .getByTestId('trajectory-mode-clock')
+      .boundingBox())!;
+    expect(legendBox.y).toBeGreaterThanOrEqual(modeBox.y + modeBox.height);
+    expect(legendBox.y + legendBox.height).toBeLessThanOrEqual(
+      overviewBox.y + overviewBox.height + 0.5,
+    );
+    expect(await legend.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(
+      true,
+    );
+  });
 
   test('explains timed rows with no start and a failed refresh over retained data', async ({
     page,

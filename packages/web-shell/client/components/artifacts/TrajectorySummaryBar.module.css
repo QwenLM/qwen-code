@@ -158,6 +158,13 @@
   }
 }
 
+@container trajectory (max-width: 359px) {
+  .stats strong.value {
+    font-size: 11px;
+    font-weight: 600;
+  }
+}
+
 .actions {
   margin-inline-start: auto;
   flex-wrap: wrap;

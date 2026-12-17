@@ -233,7 +233,7 @@
   color: var(--traj-text-secondary);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  text-align: right;
+  text-align: end;
 }
 
 .rowMetrics strong {

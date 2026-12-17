@@ -132,7 +132,7 @@ export function TrajectoryTrends({
                       {value !== undefined && (
                         <span
                           className={`w-4 rounded-t-sm bg-[var(--agent-blue-500,var(--primary))] ${
-                            selectedKey === key ? 'opacity-100' : 'opacity-50'
+                            selectedKey === key ? 'opacity-100' : 'opacity-80'
                           }`}
                           style={{ height: `${(value / max) * 100}%` }}
                         />

@@ -2224,7 +2224,7 @@ function TurnHeaderRow({
   );
 }
 
-function toolIcon(row: TrajectoryToolRow) {
+export function toolIcon(row: TrajectoryToolRow) {
   if (row.subagentSummary || row.block.subagentType) return UsersIcon;
   switch (row.block.toolName) {
     case 'read_file':
