@@ -18,9 +18,11 @@ import type {
 } from '../model-picker';
 import type { WebShellUnavailableModelTooltipMount } from '../unavailableModels';
 import { validChannelKey } from '../utils/model-channel';
+import { resolveModelVendor } from '../utils/modelVendor';
 import { ChannelAlias, ModelChannel } from './ModelChannel';
 import { ModelPickerContent } from './ModelPickerContent';
 import type { ModelShortcutItem } from './model-shortcuts';
+import { ModelVendorIcon } from './ModelVendorIcon';
 import { UnavailableModelTooltip } from './UnavailableModelTooltip';
 import type { ToolbarDropdownItem } from './toolbarDropdown';
 import styles from './ChatEditor.module.css';
@@ -97,6 +99,9 @@ export interface DropdownItem extends ToolbarDropdownItem, ModelShortcutItem {
   disabled?: boolean;
   tooltip?: string;
   danger?: boolean;
+  authType?: string;
+  baseUrl?: string;
+  envKey?: string;
 }
 
 export type ModelPickerContext = Omit<
@@ -142,6 +147,7 @@ export function ToolbarDropdownRow({
   const [rowElement, setRowElement] = useState<HTMLButtonElement | null>(null);
   const [customActive, setCustomActive] = useState(false);
   const selected = item.id === activeId && !item.disabled;
+  const vendor = pickerContext ? resolveModelVendor(item) : undefined;
   const entries = modelPicker?.displayContentByModelId;
   const mount =
     entries && Object.hasOwn(entries, item.id) ? entries[item.id] : undefined;
@@ -262,7 +268,13 @@ export function ToolbarDropdownRow({
     >
       {pickerContext && (
         <span className={styles.modelIndicator}>
-          {selected ? <CheckIcon /> : <ModelIcon />}
+          {selected ? (
+            <CheckIcon />
+          ) : vendor ? (
+            <ModelVendorIcon vendor={vendor} />
+          ) : (
+            <ModelIcon />
+          )}
         </span>
       )}
       {context && (mount || customActive) ? (

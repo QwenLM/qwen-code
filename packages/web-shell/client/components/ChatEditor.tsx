@@ -112,6 +112,7 @@ import { ModeIcon } from './ModeIcon';
 import { getWorkflowModeControlState } from './workflow-mode-control-state';
 import { planSlashSectionRows } from '../utils/slashSectionPlan';
 import { getModelDisplayName } from '../utils/modelDisplay';
+import type { ComposerModelHint } from '../utils/composerModels';
 import { getContextUsageLevel } from '../utils/contextUsage';
 import { pastedTextTitle } from '../utils/largePaste';
 import type { ContextCompressionControls } from '../hooks/useContextUsageControls';
@@ -401,6 +402,8 @@ interface ChatEditorProps {
   /** Show the context-usage breakdown, exactly like typing /context. */
   onShowContextUsage?: () => void;
   onOpenContextUsage?: () => void;
+  /** Open Settings → Context so the auto-compaction threshold can be edited. */
+  onOpenCompactionSettings?: () => void;
   contextUsageControls?: ContextCompressionControls;
   modelRefresh?: ModelRefreshState;
   modelShortcutsKey?: string;
@@ -409,13 +412,7 @@ interface ChatEditorProps {
     WebShellModelPickerContext,
     'sessionId' | 'workspaceId' | 'workspaceCwd' | 'daemonBaseUrl'
   >;
-  availableModels?: Array<{
-    id: string;
-    label?: string;
-    channelKey?: string;
-    description?: string;
-    reasoningPreview?: DaemonReasoningControls;
-  }>;
+  availableModels?: ComposerModelHint[];
   onConnectModel?: () => void;
   unavailableModels?: readonly WebShellUnavailableModel[];
   mountUnavailableModelTooltip?: WebShellUnavailableModelTooltipMount;
@@ -996,6 +993,10 @@ function ToolbarPopover({
       className={styles.modelPickerContent}
     />
   );
+  const positioned = useRef(false);
+  useLayoutEffect(() => {
+    if (!open || !mobileSheet) positioned.current = false;
+  }, [open, mobileSheet]);
   const renderDropdownItem = (item: DropdownItem, previous?: DropdownItem) => {
     const rowReasoning =
       !pickerContext || item.disabled
@@ -1045,6 +1046,24 @@ function ToolbarPopover({
   };
   const dropdownItems = (
     <div
+      ref={(list) => {
+        if (!list || !open || !mobileSheet || modePopover || positioned.current)
+          return;
+        const row = list.querySelector<HTMLElement>(
+          '[data-model-id][aria-pressed="true"]',
+        );
+        if (!row || searchQuery) return;
+        // The drawer portal and its rows can mount separately. Position once per opening.
+        positioned.current = true;
+        const bounds = list.getBoundingClientRect();
+        const selected = row.getBoundingClientRect();
+        if (selected.top < bounds.top || selected.bottom > bounds.bottom) {
+          list.scrollTop +=
+            selected.top -
+            bounds.top -
+            (list.clientHeight - selected.height) / 2;
+        }
+      }}
       className={`${styles.dropdownList} ${hasRichItems ? styles.dropdownRich : pickerContext ? styles.dropdownCheck : ''}`}
       data-desktop-model-list={pickerContext && !mobileSheet ? '' : undefined}
       onScroll={hoverEnabled ? hoverCard.handleListScroll : undefined}
@@ -1965,6 +1984,7 @@ export const ChatEditor = memo(
       contextUsageKnown,
       onShowContextUsage,
       onOpenContextUsage,
+      onOpenCompactionSettings,
       contextUsageControls,
       modelRefresh,
       modelPickerScope,
@@ -3061,6 +3081,7 @@ export const ChatEditor = memo(
         modelItems.some((item) => item.id === modelId && item.disabled)
       )
         return;
+      if (source === 'sheet' && modelId === currentModel) return;
       void choices.selectModel(modelId);
       if (source !== 'sheet') {
         setModelDropdownOpen(false);
@@ -4431,6 +4452,7 @@ export const ChatEditor = memo(
               known={contextUsageKnown}
               controls={contextUsageControls}
               onOpenDetails={onOpenContextUsage}
+              onOpenCompactionSettings={onOpenCompactionSettings}
               onShowSnapshot={contextRingHint ? onShowContextUsage : undefined}
             >
               <button
