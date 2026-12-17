@@ -10,7 +10,7 @@ import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { QWEN_SUBSCRIPTION_BASE_URL } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
 import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
 import { SUBSCRIPTION_SIGN_IN_REQUIRED_MESSAGE } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
-import type { LoadedSettings } from '../config/settings.js';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 import {
   findVoiceModels,
   getVoiceModelSelector,
