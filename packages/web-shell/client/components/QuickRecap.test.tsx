@@ -328,6 +328,39 @@ it('keeps foreground progress when background and foreground tools interleave', 
   ).toBe('read-1');
 });
 
+it('excludes projected background permission tool groups from recent progress', () => {
+  const backgroundTurn = {
+    turnId: 'auto-perm',
+    taskId: 'task-perm',
+    kind: 'agent' as const,
+    startedAt: 100,
+  };
+  const projected = transcriptBlocksToDaemonMessages(
+    [
+      {
+        id: 'permission-bg',
+        kind: 'permission',
+        requestId: 'request-bg',
+        title: 'Allow write?',
+        options: [],
+        preview: { kind: 'generic' },
+        toolCallId: 'write-bg',
+        toolName: 'write_file',
+        resolved: 'rejected',
+        backgroundTurn,
+        clientReceivedAt: 1,
+        createdAt: 1,
+        updatedAt: 2,
+      } as DaemonTranscriptBlock,
+    ],
+    { safeToolProjection: true },
+  );
+  expect(
+    projected.find((message) => message.role === 'tool_group'),
+  ).toMatchObject({ backgroundTurn });
+  expect(quickRecap(projected).tool).toBeUndefined();
+});
+
 it('requires a unique durable boundary and ordinary assistant evidence beyond it', () => {
   const block = {
     id: 'b',

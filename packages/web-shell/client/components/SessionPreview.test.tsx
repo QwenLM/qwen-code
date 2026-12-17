@@ -405,6 +405,39 @@ describe('switching with a read-only preview', () => {
     expect(evidence()).toBe('new');
   });
 
+  it('recovers the durable tail past a local recap row when the suffix is ambiguous', () => {
+    const duplicate = (id: string, record: string): Message => ({
+      role: 'user',
+      id,
+      content: 'tail',
+      sourceRecordIds: [record],
+    });
+    const evidence = () =>
+      container.querySelector('output')?.dataset.returnedReply;
+    show('a', [
+      message('tail'),
+      {
+        role: 'system',
+        id: 'local-recap-1',
+        content: 'Recap',
+        variant: 'info',
+        source: 'recap',
+      },
+    ]);
+    show('b');
+    show('a', [
+      duplicate('older-duplicate', 'old'),
+      duplicate('current-tail', 'tail'),
+      {
+        role: 'assistant',
+        id: 'away',
+        content: 'away answer',
+        sourceRecordIds: ['away'],
+      },
+    ]);
+    expect(evidence()).toBe('away');
+  });
+
   it('does not attribute a live reply already visible at departure', () => {
     const evidence = () =>
       container.querySelector('output')?.dataset.returnedReply;
