@@ -328,9 +328,99 @@ describe('ForkToManagedDialog', () => {
     expect(localStorage.getItem(draftKey!)).toBeNull();
   });
 
-  it('disables confirmation when handoff exceeds serialized byte limit or no creatable workspace exists', async () => {
+  it('rotates the Idempotency-Key after an idempotency_conflict and succeeds on retry', async () => {
+    const preview = makePreview();
+    const onForked = vi.fn();
+    const forkResult: ManagedForkSubmitResponse = {
+      sessionId: 'managed-conflict-001',
+      workspaceId: 'ws-managed-1',
+      cwdRelative: '.',
+      title: 'Payments Webhook Fix',
+      deliveryMode: 'draft',
+      handoffPrompt: preview.handoffPrompt,
+      handoffBytes: 64,
+      handoffSerializedBytes: 68,
+      replayed: false,
+      sourceSessionId: 'local-sess-123456',
+      sourceArchiveState: 'active',
+      sourceReadOnly: true,
+    };
+    const forkToManaged = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new ManagedLocalForkRequestError(
+          409,
+          'idempotency_conflict',
+          'conflict',
+        ),
+      )
+      .mockResolvedValueOnce(forkResult);
+    const client: ManagedLocalForkClient = {
+      preview: vi.fn().mockResolvedValue(preview),
+      forkToManaged,
+    };
+
+    await renderDialog({ client, onForked });
+
+    const confirmBtn = portalRoot.querySelector<HTMLButtonElement>(
+      '[data-testid="fork-to-managed-confirm"]',
+    )!;
+    await act(async () => {
+      confirmBtn.click();
+    });
+    expect(
+      portalRoot.querySelector('[data-testid="fork-submit-error"]')
+        ?.textContent,
+    ).toContain('already used this submission key');
+
+    await act(async () => {
+      confirmBtn.click();
+    });
+
+    const firstKey = forkToManaged.mock.calls[0]?.[0]?.idempotencyKey;
+    const secondKey = forkToManaged.mock.calls[1]?.[0]?.idempotencyKey;
+    expect(firstKey).toBeTruthy();
+    expect(secondKey).toBeTruthy();
+    expect(secondKey).not.toBe(firstKey);
+    expect(onForked).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the preview maxAllowedBytes in the localized byte-limit error', async () => {
     const preview = makePreview({
       stats: { ...makePreview().stats, maxAllowedBytes: 120 },
+    });
+    const client: ManagedLocalForkClient = {
+      preview: vi.fn().mockResolvedValue(preview),
+      forkToManaged: vi
+        .fn()
+        .mockRejectedValue(
+          new ManagedLocalForkRequestError(
+            413,
+            'handoff_too_large',
+            'too large',
+          ),
+        ),
+    };
+
+    await renderDialog({ client });
+
+    const confirmBtn = portalRoot.querySelector<HTMLButtonElement>(
+      '[data-testid="fork-to-managed-confirm"]',
+    )!;
+    expect(confirmBtn.disabled).toBe(false);
+    await act(async () => {
+      confirmBtn.click();
+    });
+
+    const errorText = portalRoot.querySelector(
+      '[data-testid="fork-submit-error"]',
+    )?.textContent;
+    expect(errorText).toContain('120 B');
+    expect(errorText).not.toContain('32 KiB');
+  });
+
+  it('disables confirmation when no creatable workspace exists', async () => {
+    const preview = makePreview({
       target: {
         matchedWorkspaceId: null,
         recommendedWorkspaceId: null,
@@ -353,15 +443,38 @@ describe('ForkToManagedDialog', () => {
       '[data-testid="fork-to-managed-confirm"]',
     )!;
     expect(confirmBtn.disabled).toBe(true);
+  });
 
+  it('disables confirmation above the serialized byte limit and re-enables after shortening', async () => {
+    const preview = makePreview({
+      stats: { ...makePreview().stats, maxAllowedBytes: 120 },
+    });
+    const client: ManagedLocalForkClient = {
+      preview: vi.fn().mockResolvedValue(preview),
+      forkToManaged: vi.fn(),
+    };
+
+    await renderDialog({ client });
+
+    const confirmBtn = portalRoot.querySelector<HTMLButtonElement>(
+      '[data-testid="fork-to-managed-confirm"]',
+    )!;
     const textarea = portalRoot.querySelector<HTMLTextAreaElement>(
       '[data-testid="fork-handoff-textarea"]',
     )!;
+    expect(confirmBtn.disabled).toBe(false);
+
     await act(async () => {
       setNativeInputValue(textarea, 'X'.repeat(200));
     });
     expect(textarea.getAttribute('aria-invalid')).toBe('true');
     expect(confirmBtn.disabled).toBe(true);
+
+    await act(async () => {
+      setNativeInputValue(textarea, 'short');
+    });
+    expect(textarea.getAttribute('aria-invalid')).not.toBe('true');
+    expect(confirmBtn.disabled).toBe(false);
   });
 
   it('renders localized zh-CN and ar copy cleanly', async () => {
