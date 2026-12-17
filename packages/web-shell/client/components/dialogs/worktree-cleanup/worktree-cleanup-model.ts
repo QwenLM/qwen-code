@@ -46,6 +46,15 @@ export type WorktreeSafetyBlockReason =
   | 'status_pending'
   | 'status_unavailable';
 
+export type WorktreeForceBlockReason =
+  | 'main'
+  | 'current_workspace'
+  | 'other_workspace'
+  | 'bare'
+  | 'running_session'
+  | 'other_workspace_session'
+  | 'not_reclaimable';
+
 export type WorktreeTerminalPrState = 'merged' | 'closed' | null;
 
 export interface WorktreeGovernanceEntry {
@@ -57,6 +66,7 @@ export interface WorktreeGovernanceEntry {
   isDirty: boolean;
   dirtyCount: number;
   sessionTotalCount: number;
+  activeSessionCount: number;
   archivedSessionCount: number;
   isCurrentWorkspaceCheckout: boolean;
   isOtherWorkspace: boolean;
@@ -69,6 +79,8 @@ export interface WorktreeGovernanceEntry {
   isStale7d: boolean;
   isSafeToClean: boolean;
   blockReason: WorktreeSafetyBlockReason | null;
+  isForceCleanEligible: boolean;
+  forceBlockReason: WorktreeForceBlockReason | null;
 }
 
 export type WorktreeGovernanceCounts = Record<WorktreeGovernanceFilter, number>;
@@ -172,7 +184,13 @@ export function classifyWorktreeGovernance(
   const sessionTotalCount =
     summary !== undefined ? summary.totalCount : sessions.length;
   const archivedSessionCount =
-    summary !== undefined ? summary.archivedCount : 0;
+    summary !== undefined
+      ? summary.archivedCount
+      : sessions.filter((session) => session.isArchived === true).length;
+  const activeSessionCount =
+    summary !== undefined
+      ? summary.activeCount
+      : Math.max(0, sessionTotalCount - archivedSessionCount);
   const hasRunningSession =
     summary !== undefined
       ? summary.runningCount > 0
@@ -231,6 +249,32 @@ export function classifyWorktreeGovernance(
     }
   }
 
+  // Force may bypass dirty/locked/status/unmerged checks, but only for
+  // worktrees that are clearly reclaimable: a closed-out PR, archived-only
+  // sessions, no sessions at all, or stale for 7+ days. Hard protections
+  // (main, workspaces, bare, live sessions) are never overridable.
+  const hasArchivedOnlySessions =
+    archivedSessionCount > 0 && activeSessionCount === 0;
+  const isReclaimableForForce =
+    hasMergedOrClosedPr || hasArchivedOnlySessions || hasNoSession || isStale7d;
+
+  let forceBlockReason: WorktreeForceBlockReason | null = null;
+  if (worktree.isMain) {
+    forceBlockReason = 'main';
+  } else if (worktree.isWorkspace) {
+    forceBlockReason = currentWsCheckout
+      ? 'current_workspace'
+      : 'other_workspace';
+  } else if (worktree.bare) {
+    forceBlockReason = 'bare';
+  } else if (hasRunningSession) {
+    forceBlockReason = 'running_session';
+  } else if (otherWorkspaceActive) {
+    forceBlockReason = 'other_workspace_session';
+  } else if (!isReclaimableForForce) {
+    forceBlockReason = 'not_reclaimable';
+  }
+
   return {
     worktree,
     sessions,
@@ -240,6 +284,7 @@ export function classifyWorktreeGovernance(
     isDirty,
     dirtyCount,
     sessionTotalCount,
+    activeSessionCount,
     archivedSessionCount,
     isCurrentWorkspaceCheckout: currentWsCheckout,
     isOtherWorkspace,
@@ -252,6 +297,8 @@ export function classifyWorktreeGovernance(
     isStale7d,
     isSafeToClean: blockReason === null,
     blockReason,
+    isForceCleanEligible: forceBlockReason === null,
+    forceBlockReason,
   };
 }
 

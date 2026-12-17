@@ -59,6 +59,10 @@ import {
   registerWorkspaceGitWorktreeStatusesRoute,
   worktreeStatusWireFields,
 } from './workspace-git-worktrees-status-batch.js';
+import {
+  detectWorktreeArtifactMarkers,
+  type WorktreeArtifactMarkers,
+} from './workspace-git-worktrees-artifacts.js';
 
 /**
  * The reason written on the locks that shield other stale registrations for
@@ -254,6 +258,7 @@ async function toWire(
   entry: GitWorktreeEntry,
   runtime: WorkspaceRuntime,
   ownership: WorktreeOwnershipInfo,
+  artifacts?: WorktreeArtifactMarkers,
 ): Promise<Record<string, unknown>> {
   const [locked, prunable] = await Promise.all([
     // `git worktree lock --reason` text: written by anyone who can run git in
@@ -286,6 +291,12 @@ async function toWire(
       : {}),
     sessionSummary: ownership.sessionSummary,
     ...(ownership.slug ? { slug: ownership.slug } : {}),
+    ...(artifacts !== undefined
+      ? {
+          hasNodeModules: artifacts.hasNodeModules,
+          hasDist: artifacts.hasDist,
+        }
+      : {}),
   };
 }
 
@@ -500,21 +511,22 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
         workspaceRegistry: deps.workspaceRegistry,
       });
       const worktrees = await Promise.all(
-        entries.map((entry) =>
-          toWire(
-            entry,
-            runtime,
-            ownershipByPath.get(entry.path) ?? {
-              isWorkspace: false,
-              sessionSummary: {
-                totalCount: 0,
-                activeCount: 0,
-                archivedCount: 0,
-                runningCount: 0,
-              },
+        entries.map(async (entry) => {
+          const ownership = ownershipByPath.get(entry.path) ?? {
+            isWorkspace: false,
+            sessionSummary: {
+              totalCount: 0,
+              activeCount: 0,
+              archivedCount: 0,
+              runningCount: 0,
             },
-          ),
-        ),
+          };
+          const artifacts =
+            !entry.isMain && !entry.bare && entry.prunable === undefined
+              ? await detectWorktreeArtifactMarkers(entry.path)
+              : undefined;
+          return toWire(entry, runtime, ownership, artifacts);
+        }),
       );
       // Listing a repository takes as long as git takes, and the workspace
       // can be replaced meanwhile. Answering then would describe a

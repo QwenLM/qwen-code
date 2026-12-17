@@ -19,6 +19,13 @@ import {
   WORKTREE_OWNERSHIP_MESSAGES_ZH,
   WORKTREE_OWNERSHIP_MESSAGES_ZH_TW,
 } from './worktree-cleanup/worktree-ownership-messages.js';
+import {
+  WORKTREE_CLEANUP_MESSAGES_AR,
+  WORKTREE_CLEANUP_MESSAGES_EN,
+  WORKTREE_CLEANUP_MESSAGES_RU,
+  WORKTREE_CLEANUP_MESSAGES_ZH,
+  WORKTREE_CLEANUP_MESSAGES_ZH_TW,
+} from './worktree-cleanup/worktree-cleanup-messages.js';
 
 type MessageEntry =
   | string
@@ -130,6 +137,7 @@ export const DAEMON_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
     `Channel restart failed: ${v?.['error'] ?? ''}`,
   ...FORK_TO_MANAGED_MESSAGES_EN,
   ...WORKTREE_OWNERSHIP_MESSAGES_EN,
+  ...WORKTREE_CLEANUP_MESSAGES_EN,
 };
 
 export const DAEMON_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
@@ -225,6 +233,7 @@ export const DAEMON_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'daemonOps.channel.failed': (v) => `频道重启失败：${v?.['error'] ?? ''}`,
   ...FORK_TO_MANAGED_MESSAGES_ZH,
   ...WORKTREE_OWNERSHIP_MESSAGES_ZH,
+  ...WORKTREE_CLEANUP_MESSAGES_ZH,
 };
 
 export const DAEMON_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
@@ -322,6 +331,7 @@ export const DAEMON_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'daemonOps.channel.failed': (v) => `頻道重新啟動失敗：${v?.['error'] ?? ''}`,
   ...FORK_TO_MANAGED_MESSAGES_ZH_TW,
   ...WORKTREE_OWNERSHIP_MESSAGES_ZH_TW,
+  ...WORKTREE_CLEANUP_MESSAGES_ZH_TW,
 };
 
 export const DAEMON_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
@@ -438,6 +448,7 @@ export const DAEMON_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
     `Не удалось перезапустить канал: ${v?.['error'] ?? ''}`,
   ...FORK_TO_MANAGED_MESSAGES_RU,
   ...WORKTREE_OWNERSHIP_MESSAGES_RU,
+  ...WORKTREE_CLEANUP_MESSAGES_RU,
 };
 
 export const DAEMON_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
@@ -552,4 +563,5 @@ export const DAEMON_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
     `فشلت إعادة تشغيل القناة: ${v?.['error'] ?? ''}`,
   ...FORK_TO_MANAGED_MESSAGES_AR,
   ...WORKTREE_OWNERSHIP_MESSAGES_AR,
+  ...WORKTREE_CLEANUP_MESSAGES_AR,
 };

@@ -277,11 +277,15 @@ describe('workspace git worktree routes', () => {
           ownerWorkspaceCwd: ROOT,
           sessionSummary: emptySummary,
           slug: 'swift-fox',
+          hasNodeModules: false,
+          hasDist: false,
         },
         {
           ...OUTSIDE,
           isWorkspace: false,
           sessionSummary: emptySummary,
+          hasNodeModules: false,
+          hasDist: false,
         },
       ],
     });

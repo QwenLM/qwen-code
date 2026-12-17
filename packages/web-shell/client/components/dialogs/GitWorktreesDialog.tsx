@@ -544,6 +544,22 @@ const WorktreeRow = memo(function WorktreeRow({
             {t('worktreeOps.badge.stale7d')}
           </span>
         )}
+        {worktree.hasNodeModules && (
+          <span
+            className={cleanupStyles.tagArtifact}
+            data-testid="worktree-artifact-node-modules"
+          >
+            node_modules
+          </span>
+        )}
+        {worktree.hasDist && (
+          <span
+            className={cleanupStyles.tagArtifact}
+            data-testid="worktree-artifact-dist"
+          >
+            dist
+          </span>
+        )}
         <span className={styles.branch}>
           <GitBranchIcon size={11} />
           {/* The only other truncated text in the row carries a title; a
@@ -1219,6 +1235,13 @@ export function GitWorktreesContent({
     () => visibleEntries.filter((entry) => entry.isSafeToClean),
     [visibleEntries],
   );
+  const visibleForceEntries = useMemo(
+    () =>
+      visibleEntries.filter(
+        (entry) => entry.isForceCleanEligible && !entry.isSafeToClean,
+      ),
+    [visibleEntries],
+  );
   const allVisibleSafeSelected =
     visibleSafeEntries.length > 0 &&
     visibleSafeEntries.every((entry) =>
@@ -1266,11 +1289,37 @@ export function GitWorktreesContent({
     visibleSafeEntries,
   ]);
 
+  const openForceCleanupWizard = useCallback(() => {
+    if (batchBusy || removing.length > 0) return;
+    const forceTargetPaths = visibleForceEntries.map(
+      (entry) => entry.worktree.path,
+    );
+    if (forceTargetPaths.length === 0) return;
+    const targetPaths =
+      effectiveSelectedSafePaths.size > 0
+        ? [...effectiveSelectedSafePaths]
+        : visibleSafeEntries.map((entry) => entry.worktree.path);
+    confirmPathRef.current = null;
+    setRemoval(null);
+    setWizard({
+      stage: 'preview',
+      targetPaths,
+      forceTargetPaths,
+      forceConfirmed: false,
+    });
+  }, [
+    batchBusy,
+    removing.length,
+    visibleForceEntries,
+    effectiveSelectedSafePaths,
+    visibleSafeEntries,
+  ]);
+
   const togglePreviewPath = useCallback((path: string) => {
     setWizard((prev) => {
       if (prev.stage !== 'preview') return prev;
       const nextPaths = prev.targetPaths.filter((item) => item !== path);
-      return { stage: 'preview', targetPaths: nextPaths };
+      return { ...prev, targetPaths: nextPaths };
     });
     setSelectedPaths((prev) => {
       if (!prev.has(path)) return prev;
@@ -1278,6 +1327,14 @@ export function GitWorktreesContent({
       next.delete(path);
       return next;
     });
+  }, []);
+
+  const toggleForceOptIn = useCallback(() => {
+    setWizard((prev) =>
+      prev.stage === 'preview'
+        ? { ...prev, forceConfirmed: !prev.forceConfirmed }
+        : prev,
+    );
   }, []);
 
   const cancelPreview = useCallback(() => {
@@ -1288,13 +1345,30 @@ export function GitWorktreesContent({
     // An in-flight controller means a batch already owns these paths: a second
     // activation in the same tick would delete every target twice.
     if (wizard.stage !== 'preview' || batchAbortRef.current) return;
-    const targets = wizard.targetPaths
+    const safeTargets = wizard.targetPaths
       .map((path) => entryByPath.get(path))
-      .filter((entry): entry is WorktreeGovernanceEntry => entry !== undefined);
+      .filter(
+        (entry): entry is WorktreeGovernanceEntry =>
+          entry !== undefined && entry.isSafeToClean,
+      );
+    const forceTargets = wizard.forceConfirmed
+      ? (wizard.forceTargetPaths ?? [])
+          .map((path) => entryByPath.get(path))
+          .filter(
+            (entry): entry is WorktreeGovernanceEntry =>
+              entry !== undefined &&
+              !entry.isSafeToClean &&
+              entry.isForceCleanEligible,
+          )
+      : [];
+    const targets = [...safeTargets, ...forceTargets];
     if (targets.length === 0) {
       setWizard({ stage: 'idle' });
       return;
     }
+    const forcePaths = new Set(
+      forceTargets.map((entry) => entry.worktree.path),
+    );
     const targetWorkspace = workspaceCwd;
     const controller = new AbortController();
     batchAbortRef.current = controller;
@@ -1316,6 +1390,7 @@ export function GitWorktreesContent({
       {
         concurrency: DEFAULT_CLEANUP_CONCURRENCY,
         signal: controller.signal,
+        forcePaths,
         onProgress: (progress) => {
           if (shownWorkspaceRef.current !== targetWorkspace) return;
           setWizard((prev) =>
@@ -1489,12 +1564,14 @@ export function GitWorktreesContent({
           counts={governanceCounts}
           selectedSafeCount={effectiveSelectedSafePaths.size}
           visibleSafeCount={visibleSafeEntries.length}
+          forceEligibleCount={visibleForceEntries.length}
           allVisibleSafeSelected={allVisibleSafeSelected}
           busy={batchBusy || removing.length > 0}
           onFilterChange={setGovernanceFilter}
           onSelectAllSafe={selectAllVisibleSafe}
           onClearSelection={clearSelection}
           onOpenWizard={openCleanupWizard}
+          onOpenForceWizard={openForceCleanupWizard}
         />
       )}
       <WorktreeCleanupWizard
@@ -1502,6 +1579,7 @@ export function GitWorktreesContent({
         entryByPath={entryByPath}
         protectedCount={governanceCounts.all - governanceCounts.safe}
         onTogglePreviewPath={togglePreviewPath}
+        onToggleForceOptIn={toggleForceOptIn}
         onCancelPreview={cancelPreview}
         onConfirmRun={confirmBatchCleanup}
         onStopRun={stopBatchCleanup}
