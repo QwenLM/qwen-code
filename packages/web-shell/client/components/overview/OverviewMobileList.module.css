@@ -112,9 +112,16 @@
 }
 
 .groupExpandButton {
+  box-sizing: border-box;
   flex: 0 0 auto;
-  padding: 10px;
-  margin: -10px;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  padding-block: 10px;
+  padding-inline: 20px 0;
+  margin-block: -12px;
+  margin-inline: -10px 0;
   background-clip: content-box;
   touch-action: manipulation;
 }
@@ -307,14 +314,23 @@
 
 .signalRow {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 4px;
   min-width: 0;
+  max-width: 100%;
   margin-top: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.signalRow::-webkit-scrollbar {
+  display: none;
 }
 
 .signalActionButton {
+  flex: 0 0 auto;
   touch-action: manipulation;
   min-height: calc(24px * var(--web-shell-font-scale, 1));
   height: auto;
@@ -322,6 +338,7 @@
 
 .progressPill {
   display: inline-flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 3px;
   padding: 1px 6px;

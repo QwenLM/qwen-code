@@ -610,7 +610,7 @@ export function OverviewMobileList({
               Boolean(card.prSummary) ||
               Boolean(childAggregate) ||
               Boolean(card.worktree?.worktreeRemoved) ||
-              Boolean(modelEnabled && groupMembers);
+              Boolean(groupMembers);
             const hasWorkspace = Boolean(workspaceText);
             const hasBeforeBranch = hasWorkspace || hasOpenablePrs;
             const hasBeforeModel = hasBeforeBranch || Boolean(card.gitBranch);
@@ -669,7 +669,7 @@ export function OverviewMobileList({
                           variant="ghost"
                           size="icon-xs"
                           className={cx(
-                            'shrink-0 text-muted-foreground hover:text-foreground',
+                            'size-11 shrink-0 text-muted-foreground hover:text-foreground',
                             styles.groupExpandButton,
                           )}
                           aria-expanded={isExpanded}
@@ -1055,7 +1055,7 @@ export function OverviewMobileList({
                           </Button>
                         </span>
                       )}
-                      {modelEnabled && groupMembers && (
+                      {groupMembers && (
                         <Button
                           type="button"
                           size="xs"
