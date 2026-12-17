@@ -20,7 +20,7 @@ import path from 'node:path';
 import { createServer } from 'node:net';
 import lockfile from 'proper-lockfile';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
-import { getCliVersion } from '../utils/version.js';
+import { getServeHost } from '@qwen-code/serve/host.js';
 import {
   computeRuntimeFileFingerprint,
   diagnoseManagedLocalStartupFailure,
@@ -234,7 +234,8 @@ export async function openManagedLocalState(
       }
       await chmod(target, 0o700);
     }
-    const cliVersion = options?.cliVersion ?? (await getCliVersion());
+    const cliVersion =
+      options?.cliVersion ?? (await getServeHost().getVersion());
     const runtimeFingerprint =
       options?.runtimeFingerprint ??
       (await computeRuntimeFileFingerprint(options?.serverJarPath));

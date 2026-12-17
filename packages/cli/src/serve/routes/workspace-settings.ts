@@ -6,6 +6,7 @@
 
 import type { Application, Request, Response } from 'express';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
+import { DEFAULT_PCT } from '@qwen-code/qwen-code-core/services/chatCompressionService.js';
 import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 import { resolveModelId } from '@qwen-code/qwen-code-core/utils/modelId.js';
 import {
@@ -133,6 +134,7 @@ const WEB_SHELL_SETTINGS = new Set([
   'worktree.defaultForNewSessions',
   'worktree.root',
   'worktree.maxRetained',
+  'context.autoCompactThreshold',
 ]);
 
 const LIVE_WEB_SHELL_SETTINGS = [
@@ -433,9 +435,13 @@ function buildSettingsResponse(
         : typeof value === 'string' && isAuxModelSelectorSettingKey(key)
           ? publicAuxModelSelectorValue(value)
           : value;
+    // The schema leaves this default undefined so nothing is persisted; hosts
+    // still need the documented trigger (85%) to display and to reset to.
+    const defaultValue =
+      key === 'context.autoCompactThreshold' ? DEFAULT_PCT : def.default;
     const effective = LIVE_MANAGED_SETTINGS.has(key)
-      ? (userVal ?? def.default)
-      : (mergedEffective ?? def.default);
+      ? (userVal ?? defaultValue)
+      : (mergedEffective ?? defaultValue);
     const values: SettingDescriptor['values'] = {
       effective: publicValue(effective),
     };
@@ -477,7 +483,7 @@ function buildSettingsResponse(
       ...(scopePolicy ? { scopePolicy } : {}),
       ...(def.minimum !== undefined ? { minimum: def.minimum } : {}),
       ...(def.maximum !== undefined ? { maximum: def.maximum } : {}),
-      default: def.default,
+      default: defaultValue,
       ...(def.unsetToggleValue !== undefined
         ? { unsetToggleValue: def.unsetToggleValue }
         : {}),

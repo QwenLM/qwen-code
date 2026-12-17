@@ -20,6 +20,7 @@ interface SettingsResetEffectsParams {
   scope: 'user' | 'workspace';
   effective: unknown;
   isSecondaryPanel: boolean;
+  localAppearance: boolean;
   providedTheme: WebShellTheme | undefined;
   providedLanguage: string | undefined;
   handleThemeChange: (theme: WebShellTheme) => void;
@@ -53,6 +54,7 @@ export function applySettingsResetEffects({
   scope,
   effective,
   isSecondaryPanel,
+  localAppearance,
   providedTheme,
   providedLanguage,
   handleThemeChange,
@@ -79,6 +81,15 @@ export function applySettingsResetEffects({
   };
 
   if (key === THEME_SETTING_KEY) {
+    if (localAppearance) {
+      if (scope === 'user' && isSecondaryPanel) {
+        void reloadWorkspaceSettings().catch((error: unknown) => {
+          if (!isCurrent()) return;
+          reportError(error, 'Failed to refresh settings after theme reset');
+        });
+      }
+      return;
+    }
     const applyUserTheme = (value: unknown) => {
       if (!isCurrent()) return;
       const nextTheme = themeSettingToWebShellTheme(value);

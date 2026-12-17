@@ -10,7 +10,10 @@ import {
   registerWorkspaceQualifiedSettingsRoutes,
   registerWorkspaceSettingsRoutes,
 } from './workspace-settings.js';
-import { loadSettings } from '@qwen-code/settings/config/settings.js';
+import {
+  loadSettings,
+  type SettingScope,
+} from '@qwen-code/settings/config/settings.js';
 import {
   WORKSPACE_RESTRICTED_ROOT_SETTINGS,
   WORKSPACE_RESTRICTED_SETTINGS,
@@ -19,7 +22,12 @@ import {
 export function makeApp(
   overrides: {
     captureGenerationAssertion?: () => (() => void) | undefined;
-    afterPersist?: () => void;
+    afterPersist?: (
+      workspace: string,
+      scope: SettingScope,
+      key: string,
+      value: unknown,
+    ) => void;
     imageSyncStatus?: 'applied' | 'deferred' | 'failed';
     isWorkspaceTrusted?: () => boolean;
     clientId?: string;
@@ -82,9 +90,16 @@ export function makeApp(
     } as never);
   }
 
-  const persistSetting = vi.fn(async () => {
-    overrides.afterPersist?.();
-  });
+  const persistSetting = vi.fn(
+    async (
+      workspace: string,
+      scope: SettingScope,
+      key: string,
+      value: unknown,
+    ) => {
+      overrides.afterPersist?.(workspace, scope, key, value);
+    },
+  );
   const syncImageModel = vi
     .fn()
     .mockResolvedValue({ status: overrides.imageSyncStatus ?? 'applied' });
