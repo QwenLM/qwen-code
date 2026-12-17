@@ -326,6 +326,26 @@ describe('useContextUsageControls compression feedback state', () => {
     });
   });
 
+  it('prefers a structured daemon error body over the transport label', async () => {
+    const h = mount();
+    let operation!: Promise<void>;
+    act(() => {
+      operation = h.controls.compress();
+    });
+    await act(async () => {
+      h.command.reject(
+        Object.assign(new Error('POST /session/:id/prompt: [object Object]'), {
+          body: { error: { message: 'Compression route failed' } },
+        }),
+      );
+      await operation;
+    });
+    expect(h.controls.result).toEqual({
+      kind: 'failed',
+      message: 'Compression route failed',
+    });
+  });
+
   it('cancels daemon compression in place and keeps cancelling until it settles', async () => {
     const cancelRequest = deferred<void>();
     const h = mount();

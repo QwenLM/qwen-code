@@ -78,18 +78,40 @@ export type RegisterContextUsageControls = (
 
 const MAX_COMPRESSION_ERROR_LENGTH = 160;
 
-function sanitizeCompressionError(error: unknown): string | undefined {
-  let raw: string | undefined;
-  if (typeof error === 'string') raw = error;
-  else if (error instanceof Error) raw = error.message;
-  else if (
+function compressionErrorText(error: unknown): string | undefined {
+  if (typeof error === 'string') return error;
+  if (error instanceof Error) {
+    const body = (error as { body?: unknown }).body;
+    if (body && typeof body === 'object') {
+      const nested = (body as { error?: unknown }).error;
+      if (typeof nested === 'string' && nested) return nested;
+      if (
+        nested &&
+        typeof nested === 'object' &&
+        'message' in nested &&
+        typeof nested.message === 'string' &&
+        nested.message
+      ) {
+        return nested.message;
+      }
+      const message = (body as { message?: unknown }).message;
+      if (typeof message === 'string' && message) return message;
+    }
+    return error.message;
+  }
+  if (
     error &&
     typeof error === 'object' &&
     'message' in error &&
     typeof error.message === 'string'
   ) {
-    raw = error.message;
+    return error.message;
   }
+  return undefined;
+}
+
+function sanitizeCompressionError(error: unknown): string | undefined {
+  const raw = compressionErrorText(error);
   if (!raw) return undefined;
   const cleaned = raw
     .replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
