@@ -1430,9 +1430,30 @@ describe('web-shell zh-TW locale', () => {
         .filter((key) => key.startsWith('restartRecovery.'))
         .sort(),
     ).toEqual([...RESTART_RECOVERY_MESSAGE_KEYS].sort());
+    expect(
+      Object.keys(ZH)
+        .filter((key) => key.startsWith('restartRecovery.'))
+        .sort(),
+    ).toEqual([...RESTART_RECOVERY_MESSAGE_KEYS].sort());
+    expect(
+      Object.keys(RU)
+        .filter((key) => key.startsWith('restartRecovery.'))
+        .sort(),
+    ).toEqual([...RESTART_RECOVERY_MESSAGE_KEYS].sort());
     for (const key of RESTART_RECOVERY_MESSAGE_KEYS) {
       expect(getTranslator('en')(key)).not.toBe(key);
+      expect(getTranslator('zh-CN')(key)).not.toBe(key);
       expect(getTranslator('zh-TW')(key)).not.toBe(key);
+      expect(getTranslator('ru')(key)).not.toBe(key);
+    }
+    for (const key of [
+      'restartRecovery.dismiss',
+      'restartRecovery.dismissAll',
+      'restartRecovery.dismissFailed',
+      'restartRecovery.dismissBatchStopped',
+    ]) {
+      expect(AR_INTERACTIVE_MESSAGES[key]).toBeTruthy();
+      expect(getTranslator('ar')(key)).not.toBe(key);
     }
   });
 
