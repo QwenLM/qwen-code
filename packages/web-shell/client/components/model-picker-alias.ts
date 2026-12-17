@@ -32,7 +32,8 @@ export function isChannelAliasInput(event: Event) {
       (node) =>
         typeof Element !== 'undefined' &&
         node instanceof Element &&
-        node.closest('[data-channel-input]') !== null,
+        node.closest('[data-channel-input], [data-channel-alias-save]') !==
+          null,
     )
   ) {
     return true;

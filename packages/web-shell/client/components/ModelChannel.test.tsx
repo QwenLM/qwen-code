@@ -904,6 +904,56 @@ it('tracks the focused alias input across closed shadow retargeting', async () =
   }
 });
 
+it('cancels editing with Escape while saving has failed on the save button', async () => {
+  await loadLanguage('en');
+  const key = '2'.repeat(64);
+  localStorage.clear();
+  const setItem = vi
+    .spyOn(Storage.prototype, 'setItem')
+    .mockImplementation(() => {
+      throw new Error('quota');
+    });
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <ChannelAlias channelKey={key}>
+            <ModelChannel channelKey={key} label="Demo" />
+          </ChannelAlias>
+        </I18nProvider>,
+      ),
+    );
+    act(() =>
+      host.querySelector<HTMLButtonElement>('[data-channel-alias]')!.click(),
+    );
+    const input = host.querySelector<HTMLInputElement>('[data-channel-input]')!;
+    act(() => input.focus());
+    act(() => typeValue(input, 'Keep'));
+    const saveButton = host.querySelector<HTMLButtonElement>(
+      '[data-channel-alias-save]',
+    )!;
+    act(() => saveButton.focus());
+    expect(host.querySelector('[data-channel-input]')).toBe(input);
+    act(() => {
+      saveButton.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    expect(host.querySelector('[data-channel-input]')).toBeNull();
+    expect(document.activeElement).toBe(
+      host.querySelector('[data-channel-alias]'),
+    );
+  } finally {
+    setItem.mockRestore();
+    act(() => root.unmount());
+    host.remove();
+    localStorage.clear();
+  }
+});
+
 it('lets Tab leave the alias input while handling Enter and Escape locally', async () => {
   await loadLanguage('en');
   const key = '0'.repeat(64);

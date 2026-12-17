@@ -277,6 +277,23 @@ export function ChannelAlias({
             size="icon"
             data-channel-alias-save
             aria-label={t('common.save')}
+            onFocus={(event) => {
+              focusedInputRef.current = event.currentTarget;
+              setFocusedChannelAliasInput(event.currentTarget);
+            }}
+            onBlur={(event) => {
+              focusedInputRef.current = null;
+              unsetFocusedChannelAliasInput(event.currentTarget);
+            }}
+            onKeyDown={(event) => {
+              if (event.key !== 'Escape') return;
+              event.preventDefault();
+              event.stopPropagation();
+              restoreFocusRef.current = true;
+              skipSaveRef.current = true;
+              draftRef.current = undefined;
+              setDraft(undefined);
+            }}
             onClick={save}
           >
             <CheckIcon />

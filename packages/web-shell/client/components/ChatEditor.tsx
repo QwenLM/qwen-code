@@ -129,6 +129,7 @@ import {
   withAliasSearchItems,
 } from './model-picker-alias';
 import { validChannelKey } from '../utils/model-channel';
+import { usePreserveImeEscape } from '../hooks/usePreserveImeEscape';
 import { useModelShortcuts } from './model-shortcuts';
 import { ModelShortcutRow, ModelShortcutRows } from './ModelShortcuts';
 import type { VoiceButtonHandle } from '../voice/VoiceButton';
@@ -917,6 +918,7 @@ function ToolbarPopover({
   const { t, isRtl } = useI18n();
   const [searchQuery, setSearchQuery] = useState('');
   useChannelAliasRevision();
+  usePreserveImeEscape(open);
   // Touch and narrow viewports open toolbar pickers (model and approval mode)
   // as bottom sheets instead of anchored popovers.
   const mobileSheet = useIsLargeScreen(MODEL_SHEET_QUERY);

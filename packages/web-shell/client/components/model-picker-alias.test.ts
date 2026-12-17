@@ -79,6 +79,26 @@ it('recognizes a focused alias input through a closed shadow root', () => {
   }
 });
 
+it('recognizes the alias save button as part of the alias editor', () => {
+  const button = document.createElement('button');
+  button.setAttribute('data-channel-alias-save', '');
+  document.body.append(button);
+  let matched = false;
+  const listener = (next: Event) => {
+    matched = isChannelAliasInput(next);
+  };
+  document.addEventListener('keydown', listener, true);
+  try {
+    button.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    );
+    expect(matched).toBe(true);
+  } finally {
+    document.removeEventListener('keydown', listener, true);
+    button.remove();
+  }
+});
+
 it('ignores events outside alias inputs', () => {
   const button = document.createElement('button');
   document.body.append(button);

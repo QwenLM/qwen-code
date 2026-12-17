@@ -316,6 +316,45 @@ describe('ChatEditor model hover card and mobile slider', () => {
     expect(localStorage.getItem(`qwen.modelAlias.v1.${channelKey}`)).toBeNull();
   });
 
+  it('preserves a composition Escape without closing the model popover', () => {
+    const channelKey = 'a'.repeat(64);
+    localStorage.clear();
+    const container = renderChatEditor({
+      visibleToolbarActions: ['model'],
+      currentModel: 'shared-model(openai)',
+      availableModels: [
+        {
+          id: 'shared-model(openai)',
+          label: 'Shared Model',
+          channelKey,
+        },
+      ],
+    });
+    open(container);
+    act(() =>
+      document
+        .querySelector<HTMLButtonElement>('[data-channel-alias]')!
+        .click(),
+    );
+    const input = document.querySelector<HTMLInputElement>(
+      '[data-channel-input]',
+    )!;
+    const event = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(event, 'keyCode', { value: 229 });
+    act(() => {
+      input.dispatchEvent(event);
+    });
+    expect(event.defaultPrevented).toBe(false);
+    expect(document.querySelector('[data-channel-input]')).toBe(input);
+    expect(
+      document.querySelector('[data-web-shell-toolbar-popover]'),
+    ).not.toBeNull();
+  });
+
   it('keeps channel identity and alias editing when a custom mount falls back', () => {
     localStorage.clear();
     const container = renderChatEditor({
