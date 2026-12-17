@@ -2987,8 +2987,7 @@ export function registerSessionRoutes(
         const canUseStandby =
           worktreeStandbyPools !== undefined &&
           worktreeStandbyPools.size > 0 &&
-          runtime.trusted &&
-          !runtime.routeFileSystemFactory.sshWorkspace;
+          runtime.trusted;
         const claimed = canUseStandby
           ? await worktreeStandbyPools.claimForWorkspace(workspaceCwd, {
               worktreeRoot: worktreeRootParsed.normalized,

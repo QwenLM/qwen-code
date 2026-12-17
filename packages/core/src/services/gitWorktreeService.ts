@@ -19,6 +19,7 @@ import { Storage } from '../config/storage.js';
 import { isCommandAvailable } from '../utils/shell-utils.js';
 import { isNodeError } from '../utils/errors.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { withExcludeMutationLock } from './git-worktree-exclude-lock.js';
 import { fileExists, isWithinRoot } from '../utils/fileUtils.js';
 import { NO_EXEC_CONFIG } from '../utils/gitUtils.js';
 import { runGit, runGitCapture } from '../utils/git-branches.js';
@@ -1169,31 +1170,33 @@ export async function ensureWorktreeSessionMarkerExcluded(
     const excludePath = path.isAbsolute(gitDir)
       ? path.join(gitDir, 'info', 'exclude')
       : path.join(worktreePath, gitDir, 'info', 'exclude');
-    await fs.mkdir(path.dirname(excludePath), { recursive: true });
-    let existing = '';
-    try {
-      existing = await fs.readFile(excludePath, 'utf8');
-    } catch {
-      // File missing — fall through to fresh write.
-    }
-    // The second rule covers the sibling temp file `atomicWriteFile` stages
-    // next to the marker during an ownership transfer
-    // (`<worktree>/.qwen-session.<hex>.tmp`). Anchor both rules at the
-    // worktree root so nested user files with the same name stay visible.
-    const rules = [
-      `/${WORKTREE_SESSION_FILE}`,
-      `/${WORKTREE_SESSION_FILE}.*.tmp`,
-    ];
-    let next = existing;
-    for (const rule of rules) {
-      if (!next.split(/\r?\n/).includes(rule)) {
-        const sep = next.length === 0 || next.endsWith('\n') ? '' : '\n';
-        next = `${next}${sep}${rule}\n`;
+    await withExcludeMutationLock(excludePath, async () => {
+      await fs.mkdir(path.dirname(excludePath), { recursive: true });
+      let existing = '';
+      try {
+        existing = await fs.readFile(excludePath, 'utf8');
+      } catch {
+        // File missing — fall through to fresh write.
       }
-    }
-    if (next !== existing) {
-      await fs.writeFile(excludePath, next, 'utf8');
-    }
+      // The second rule covers the sibling temp file `atomicWriteFile` stages
+      // next to the marker during an ownership transfer
+      // (`<worktree>/.qwen-session.<hex>.tmp`). Anchor both rules at the
+      // worktree root so nested user files with the same name stay visible.
+      const rules = [
+        `/${WORKTREE_SESSION_FILE}`,
+        `/${WORKTREE_SESSION_FILE}.*.tmp`,
+      ];
+      let next = existing;
+      for (const rule of rules) {
+        if (!next.split(/\r?\n/).includes(rule)) {
+          const sep = next.length === 0 || next.endsWith('\n') ? '' : '\n';
+          next = `${next}${sep}${rule}\n`;
+        }
+      }
+      if (next !== existing) {
+        await fs.writeFile(excludePath, next, 'utf8');
+      }
+    });
   } catch {
     // Best-effort: ownership validation remains authoritative even if the
     // ignore rule cannot be written.
@@ -5197,32 +5200,34 @@ export class GitWorktreeService {
     try {
       const target = await this.computeWorktreeExcludeTarget(slug);
       if (!target) return;
-      // Re-read immediately before writing so a concurrent create's appended
-      // rule is not silently dropped by a stale snapshot.
-      let existing: string;
-      try {
-        existing = await fs.readFile(target.excludePath, 'utf8');
-      } catch (error) {
-        if (isNodeError(error) && error.code === 'ENOENT') return;
-        throw error;
-      }
-      const lines = existing.split('\n');
-      const filtered = lines.filter((line) => line.trim() !== target.rule);
-      if (filtered.length === lines.length) return;
-      // Second read narrows the race window: a concurrent append between the
-      // first read and here is preserved.
-      let latest: string;
-      try {
-        latest = await fs.readFile(target.excludePath, 'utf8');
-      } catch {
-        latest = existing;
-      }
-      const latestLines = latest.split('\n');
-      const latestFiltered = latestLines.filter(
-        (line) => line.trim() !== target.rule,
-      );
-      if (latestFiltered.length === latestLines.length) return;
-      await atomicWriteFile(target.excludePath, latestFiltered.join('\n'));
+      await withExcludeMutationLock(target.excludePath, async () => {
+        // Re-read immediately before writing so a concurrent create's appended
+        // rule is not silently dropped by a stale snapshot.
+        let existing: string;
+        try {
+          existing = await fs.readFile(target.excludePath, 'utf8');
+        } catch (error) {
+          if (isNodeError(error) && error.code === 'ENOENT') return;
+          throw error;
+        }
+        const lines = existing.split('\n');
+        const filtered = lines.filter((line) => line.trim() !== target.rule);
+        if (filtered.length === lines.length) return;
+        // Second read narrows the race window: a concurrent append between the
+        // first read and here is preserved.
+        let latest: string;
+        try {
+          latest = await fs.readFile(target.excludePath, 'utf8');
+        } catch {
+          latest = existing;
+        }
+        const latestLines = latest.split('\n');
+        const latestFiltered = latestLines.filter(
+          (line) => line.trim() !== target.rule,
+        );
+        if (latestFiltered.length === latestLines.length) return;
+        await atomicWriteFile(target.excludePath, latestFiltered.join('\n'));
+      });
     } catch (error) {
       debugLogger.warn(
         `removeCustomWorktreeExcludeRule failed (non-fatal): ${error}`,
@@ -5247,20 +5252,22 @@ export class GitWorktreeService {
       return { active: false, added: false };
     }
     const { excludePath, repoTop, realRoot, rule, targetSegments } = target;
-    let existing = '';
-    try {
-      existing = await fs.readFile(excludePath, 'utf8');
-    } catch (error) {
-      if (!isNodeError(error) || error.code !== 'ENOENT') throw error;
-    }
     let added = false;
-    if (!existing.split('\n').some((line) => line.trim() === rule)) {
-      await fs.mkdir(path.dirname(excludePath), { recursive: true });
-      const prefix =
-        existing.length > 0 && !existing.endsWith('\n') ? '\n' : '';
-      await fs.appendFile(excludePath, `${prefix}${rule}\n`, 'utf8');
-      added = true;
-    }
+    await withExcludeMutationLock(excludePath, async () => {
+      let existing = '';
+      try {
+        existing = await fs.readFile(excludePath, 'utf8');
+      } catch (error) {
+        if (!isNodeError(error) || error.code !== 'ENOENT') throw error;
+      }
+      if (!existing.split('\n').some((line) => line.trim() === rule)) {
+        await fs.mkdir(path.dirname(excludePath), { recursive: true });
+        const prefix =
+          existing.length > 0 && !existing.endsWith('\n') ? '\n' : '';
+        await fs.appendFile(excludePath, `${prefix}${rule}\n`, 'utf8');
+        added = true;
+      }
+    });
     const probe = path
       .join(realRoot, ...targetSegments, 'probe')
       .split(path.sep)

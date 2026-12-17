@@ -521,4 +521,98 @@ describe('WorktreeStandbyPool', () => {
       ),
     ).toBe(true);
   });
+
+  it('skips standby claim and warm for an untrusted workspace', async () => {
+    const { repoDir, initialHead } = await createGitRepo();
+    const runtimeBaseDir = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-standby-untrusted-'),
+    );
+    tempDirs.push(runtimeBaseDir);
+
+    const manager = new WorktreeStandbyPoolManager({ size: 1 });
+    poolsToDispose.push({ dispose: () => manager.disposeAll() });
+    await manager.warmForWorkspace(repoDir);
+    const pool = manager.getPool(repoDir, '.qwen/worktrees');
+    expect(pool).toBeDefined();
+    expect(pool!.readyCount).toBe(1);
+
+    let nextId = 0;
+    const fakeBridge = {
+      listWorkspaceSessions: () => [],
+      spawnOrAttach: vi.fn(
+        async (req: {
+          workspaceCwd: string;
+          initialCwd?: { path: string };
+          worktree?: Record<string, unknown>;
+        }) => {
+          const sessionId = `00000000-0000-4000-8000-${String(++nextId).padStart(12, '0')}`;
+          const landed = req.initialCwd?.path
+            ? await fs.realpath(req.initialCwd.path)
+            : req.workspaceCwd;
+          return {
+            sessionId,
+            clientId: 'test-client',
+            attached: false,
+            workspaceCwd: req.workspaceCwd,
+            currentCwd: landed,
+            worktree: req.worktree,
+          };
+        },
+      ),
+      changeSessionCwd: vi.fn(async (_id: string, opts: { path: string }) => ({
+        newCwd: await fs.realpath(opts.path),
+      })),
+      setSessionWorktree: vi.fn(),
+    };
+
+    const workspaceRegistry = createWorkspaceRegistry([
+      {
+        workspaceId: 'primary',
+        workspaceCwd: repoDir,
+        sessionRuntimeBaseDir: runtimeBaseDir,
+        primary: true,
+        trusted: false,
+        env: { mode: 'parent-process', overlayKeys: [] },
+        bridge: fakeBridge as never,
+        workspaceService: {} as never,
+        routeFileSystemFactory: { sshWorkspace: false } as never,
+        clientMcpSenderRegistry: {} as never,
+      },
+    ]);
+
+    const app = express();
+    app.use(express.json());
+    registerSessionRoutes(app, {
+      boundWorkspace: repoDir,
+      bridge: fakeBridge as never,
+      workspaceRegistry,
+      archiveCoordinator: {
+        runSharedMany: async (_ids, fn) => await fn(),
+      } as Parameters<typeof registerSessionRoutes>[1]['archiveCoordinator'],
+      mutate: () => (_req, _res, next) => next(),
+      sendBridgeError: (res, err) => {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : String(err),
+        });
+      },
+      worktreeStandbyPools: manager,
+      sessionShellCommandEnabled: false,
+      languageCodes: ['en'],
+    });
+
+    const createSpy = vi.spyOn(
+      GitWorktreeService.prototype,
+      'createUserWorktree',
+    );
+    const response = await request(app)
+      .post('/session')
+      .send({ worktree: { slug: 'untrusted-cold' } });
+    expect(response.status).toBe(200);
+    expect(response.body.worktree).toMatchObject({
+      slug: 'untrusted-cold',
+      baseCommit: initialHead,
+    });
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    expect(pool!.readyCount).toBe(1);
+  });
 });
