@@ -22614,6 +22614,8 @@ export function App({
           getCurrentSourceVersion: () => composerSourceVersionRef.current,
           getAllocatedSessionId: () => earlyAllocatedSessionId,
         });
+        const clearOnPromptStart =
+          clearComposerOnPromptStart && !earlyCommit.committed;
         const submissionIdempotencyKey = createPromptIdempotencyKey();
         const releaseUnusedImages = () =>
           discardSubmittedPastedImages(promptImages);
@@ -22630,10 +22632,7 @@ export function App({
               ownerRef: admissionAttachment,
               ...sendOptions,
               idempotencyKey: submissionIdempotencyKey,
-              clearComposerOnPromptStart:
-                !recovering &&
-                clearComposerOnPromptStart &&
-                !earlyCommit.committed,
+              clearComposerOnPromptStart: !recovering && clearOnPromptStart,
               onCancelledBeforeAdmission: earlyCommit.restoreIfCommitted,
               ...(recovering
                 ? {
@@ -22670,9 +22669,7 @@ export function App({
                 onSessionAllocated?.(sessionId);
               },
               commitComposerAccepted:
-                !recovering &&
-                clearComposerOnPromptStart &&
-                !earlyCommit.committed
+                !recovering && clearOnPromptStart
                   ? commitComposerAccepted
                   : undefined,
               onAdmissionStarted: () => {
@@ -22694,7 +22691,9 @@ export function App({
                 : {}),
             },
           ).catch((error: unknown) => {
-            if (!admissionOwnerIsCurrent()) return;
+            if (!admissionOwnerIsCurrent()) {
+              return earlyCommit.restore();
+            }
             if (
               !recovering &&
               !admissionStarted &&

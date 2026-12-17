@@ -4253,18 +4253,24 @@ export function useComposerCore(
           pastedImagesRef.current === pastedImagesAtSubmit &&
           pastedFilesRef.current === pastedFilesAtSubmit) ||
         isCommittedDraftCleared();
-      return (
-        draftMatches &&
-        (composerIdentityRef.current.sessionId ===
+      const sessionMatches =
+        composerIdentityRef.current.sessionId ===
           submissionIdentity.sessionId ||
-          (options?.allowSessionAssignment === true &&
-            submissionIdentity.sessionId === undefined &&
-            draftAssignment.assignedSessionId !== undefined &&
-            composerIdentityRef.current.sessionId ===
-              draftAssignment.assignedSessionId)) &&
+        (options?.allowSessionAssignment === true &&
+          submissionIdentity.sessionId === undefined &&
+          draftAssignment.assignedSessionId !== undefined &&
+          composerIdentityRef.current.sessionId ===
+            draftAssignment.assignedSessionId);
+      const promptHistoryMatches =
         composerIdentityRef.current.promptHistoryStorageKey ===
-          submissionIdentity.promptHistoryStorageKey
-      );
+          submissionIdentity.promptHistoryStorageKey ||
+        (options?.allowSessionAssignment === true &&
+          committed &&
+          submissionIdentity.sessionId === undefined &&
+          draftAssignment.assignedSessionId !== undefined &&
+          composerIdentityRef.current.sessionId ===
+            draftAssignment.assignedSessionId);
+      return draftMatches && sessionMatches && promptHistoryMatches;
     };
     const draftAssignment: ComposerDraftAssignment = {
       storageKey: submissionIdentity.draftStorageKey,

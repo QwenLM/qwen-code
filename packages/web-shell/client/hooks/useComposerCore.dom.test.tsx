@@ -4344,7 +4344,7 @@ it('invalidates a pending capacity continuation when the composer draft changes'
 
 it('treats a committed and cleared draft as current until new input is typed', async () => {
   const onSubmit = vi.fn(() => false);
-  await mount({ onSubmit });
+  const mounted = await mount({ onSubmit });
   act(() => {
     latest!.setText('hello');
     latest!.submitText();
@@ -4359,6 +4359,14 @@ it('treats a committed and cleared draft as current until new input is typed', a
   act(() => call[3]());
   expect(latest!.getText()).toBe('');
   expect(call[4].isCurrentDraft!({ allowSessionAssignment: true })).toBe(true);
+  await call[4].retainDraftDuringSessionCreation!(async (allocated) => {
+    allocated('created-session');
+    mounted.switchSession('created-session', '/work/b');
+    await act(async () => {});
+    expect(call[4].isCurrentDraft!({ allowSessionAssignment: true })).toBe(
+      true,
+    );
+  });
   act(() => latest!.setText('new draft'));
   expect(call[4].isCurrentDraft!({ allowSessionAssignment: true })).toBe(false);
 });

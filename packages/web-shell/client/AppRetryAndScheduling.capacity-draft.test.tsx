@@ -103,6 +103,57 @@ describe('App capacity recovery draft restoration', () => {
     expect(testState.prompt).toBe('');
   });
 
+  it('restores the draft when capacity recovery fails after allocating a session', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    mockConnection.sessionId = undefined;
+    mockRuntimeStopChoice();
+    mockSessionActions.createSession.mockRejectedValueOnce(
+      new DaemonHttpError(
+        503,
+        { code: 'acp_child_capacity_exhausted' },
+        'capacity reached',
+      ),
+    );
+    mockSessionActions.createSession.mockImplementationOnce(async () => {
+      mockConnection.sessionId = 'session-created';
+      testState.ownerVersion += 1;
+      return { sessionId: 'session-created' };
+    });
+    mockSessionActions.sendPrompt.mockRejectedValueOnce(
+      new TypeError('network unavailable'),
+    );
+    renderApp({ language: 'en' });
+    await flush();
+    const commit = vi.fn(() => {
+      testState.prompt = '';
+    });
+    act(() => {
+      testState.latestChatEditorProps?.onSubmit(
+        'hello capacity',
+        undefined,
+        undefined,
+        commit,
+        { isCurrentDraft: () => true },
+      );
+    });
+    await flush();
+    await act(async () => {
+      (document.querySelector('[role="radio"]') as HTMLElement).click();
+    });
+    await act(async () => {
+      [...document.querySelectorAll('button')]
+        .find(
+          (node) => node.textContent === 'Stop these sessions and continue',
+        )!
+        .click();
+    });
+    await vi.waitFor(() => {
+      expect(mockSessionActions.sendPrompt).toHaveBeenCalledOnce();
+    });
+    await flush();
+    expect(testState.prompt).toBe('hello capacity');
+  });
+
   it('does not restore the draft when canceling after capacity recovery resumed', async () => {
     mockConnection.sessionId = undefined;
     mockRuntimeStopChoice();
