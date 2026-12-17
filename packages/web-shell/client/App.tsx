@@ -31242,6 +31242,10 @@ export function App({
                             : undefined,
                           onOpenCompactionSettings:
                             settingsAvailable &&
+                            workspaceSettings.some(
+                              (setting) =>
+                                setting.key === 'context.autoCompactThreshold',
+                            ) &&
                             isSettingVisible(
                               'context.autoCompactThreshold',
                               settingsPresentation,

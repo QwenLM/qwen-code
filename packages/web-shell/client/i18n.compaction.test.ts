@@ -22,6 +22,19 @@ describe('web-shell context compaction translations', () => {
     }
   });
 
+  it('uses Russian token plurals for ungrouped counts', () => {
+    const t = getTranslator('ru');
+    const usage = (total: string) =>
+      t('contextUsage.accessibleUsage', { used: '123', total });
+    expect(usage('1')).toBe('Использовано 123 из 1 токен');
+    expect(usage('2')).toBe('Использовано 123 из 2 токена');
+    expect(usage('5')).toBe('Использовано 123 из 5 токенов');
+    expect(usage('21')).toBe('Использовано 123 из 21 токен');
+    expect(usage('22')).toBe('Использовано 123 из 22 токена');
+    expect(usage('25')).toBe('Использовано 123 из 25 токенов');
+    expect(usage('1,024')).toBe('Использовано 123 из 1,024 токена');
+  });
+
   it.each(['en', 'zh-CN', 'zh-TW', 'ru', 'ar'] as const)(
     'keeps usage counts and threshold units in %s',
     (language) => {

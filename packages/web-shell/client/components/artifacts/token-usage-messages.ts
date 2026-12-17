@@ -14,6 +14,15 @@ function ruLatest(count: string | number | undefined): string {
   return ruPlural(count, 'Последний', 'Последние', 'Последние');
 }
 
+function ruTokenCount(count: string | number | undefined): string {
+  return ruPlural(
+    String(count ?? '').replace(/\D/g, ''),
+    'токен',
+    'токена',
+    'токенов',
+  );
+}
+
 function arMainRequests(count: string | number | undefined): string {
   return arPlural(
     count,
@@ -376,7 +385,7 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
 
 export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
   'contextUsage.accessibleUsage': (v) =>
-    `Использовано ${v?.used} из ${v?.total} ${ruPlural(v?.total, 'токена', 'токенов', 'токенов')}`,
+    `Использовано ${v?.used} из ${v?.total} ${ruTokenCount(v?.total)}`,
   'contextUsage.compactionSettings': 'Настройки сжатия',
   'contextUsage.viewInConversation':
     'Нажмите, чтобы открыть разбивку в разговоре.',
