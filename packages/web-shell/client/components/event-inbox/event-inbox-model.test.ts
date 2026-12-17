@@ -248,6 +248,36 @@ describe('event-inbox-model', () => {
     expect(MAX_RESOLVED_EVENTS).toBe(200);
   });
 
+  it('drops stale resolved history when the same event becomes active again', () => {
+    const t0 = 1_700_000_000_000;
+    const blocking = makeCard({
+      sessionId: 'perm-return',
+      status: 'needsApproval',
+      hasActivePrompt: true,
+    });
+    let state = reconcileEventInbox(createInitialEventInboxEngineState(), {
+      cards: [blocking],
+      ackMap: {},
+      now: t0,
+    });
+    state = reconcileEventInbox(state, {
+      cards: [{ ...blocking, status: 'running', hasActivePrompt: true }],
+      ackMap: {},
+      now: t0 + 1_000,
+    });
+    const resolvedId = state.resolvedItems[0]?.item.id;
+    expect(resolvedId).toBeDefined();
+    state = reconcileEventInbox(state, {
+      cards: [blocking],
+      ackMap: {},
+      now: t0 + 2_000,
+    });
+    expect(selectTabItems(state, 'inbox')).toHaveLength(1);
+    expect(
+      state.resolvedItems.some((entry) => entry.item.id === resolvedId),
+    ).toBe(false);
+  });
+
   it('keeps acked items quiet while fingerprint is unchanged and wakes them up on new PR signal transitions', () => {
     const t0 = 1_700_000_000_000;
     const prCard = makeCard({

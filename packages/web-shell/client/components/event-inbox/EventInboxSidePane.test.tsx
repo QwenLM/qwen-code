@@ -18,6 +18,7 @@ import type {
   EventInboxItem,
   EventInboxSideSessionHost,
 } from './event-inbox-types';
+import { indexInboxRelations } from './InboxRelations';
 
 const mocks = vi.hoisted(() => ({
   innerConnection: {
@@ -111,6 +112,8 @@ const item: EventInboxItem = {
   card,
 };
 
+const relations = indexInboxRelations([card], new Set(['/repo/alpha']));
+
 function pane(options?: {
   sideSessionHost?: EventInboxSideSessionHost;
   onLiveSessionChange?: ReturnType<typeof vi.fn>;
@@ -119,14 +122,18 @@ function pane(options?: {
   return (
     <I18nProvider language="en">
       <EventInboxSidePane
+        relations={relations}
+        onPrChange={vi.fn()}
         item={item}
         isResolved={false}
         narrow={false}
         navigation={{ index: 0, total: 1 }}
         actionCapabilities={{
-          canStop: false,
-          canRelease: false,
-          canArchive: false,
+          cancel: false,
+          release: false,
+          archive: false,
+          delete: false,
+          restore: false,
         }}
         actionBusy={false}
         actionError={null}
