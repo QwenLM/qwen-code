@@ -44,6 +44,7 @@ import { ErrorBoundary } from '../ErrorBoundary';
 import { EnhancedMarkdownTable } from './EnhancedMarkdownTable';
 import { FootnoteSection, FootnoteSup } from './FootnoteCard';
 import { rehypeFootnoteCards } from './rehype-footnote-cards';
+import { remarkCjkAutolinkBoundary } from './remark-cjk-autolink-boundary';
 import { isSessionHref, useSessionLinkOpener } from './session-link';
 import {
   DEFAULT_WEB_SHELL_MARKDOWN_CHART,
@@ -1381,11 +1382,12 @@ export const Markdown = memo(function Markdown({
     return sourceMarkdown?.remarkPlugins
       ? [
           remarkGfm,
+          remarkCjkAutolinkBoundary,
           remarkMath,
           remarkCjkFriendly,
           ...sourceMarkdown.remarkPlugins,
         ]
-      : [remarkGfm, remarkMath, remarkCjkFriendly];
+      : [remarkGfm, remarkCjkAutolinkBoundary, remarkMath, remarkCjkFriendly];
   }, [sourceMarkdown?.remarkPlugins]);
 
   const rehypePlugins = useMemo(() => {
