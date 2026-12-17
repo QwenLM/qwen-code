@@ -14,8 +14,11 @@ import {
 } from '@qwen-code/settings/config/settings.js';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
 import { WorkspaceGenerationClosedError } from '../workspace-registry.js';
-import { setLanguageAsync, getCurrentLanguage } from '../../i18n/index.js';
-import { updateOutputLanguageFile } from '../../i18n/languageUtils.js';
+import {
+  setLanguageAsync,
+  getCurrentLanguage,
+} from '@qwen-code/serve/support/i18n/index.js';
+import { updateOutputLanguageFile } from '@qwen-code/serve/support/i18n/languageUtils.js';
 import { FatalConfigError } from '@qwen-code/qwen-code-core/utils/errors.js';
 import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
@@ -30,8 +33,11 @@ vi.mock(
   },
 );
 
-vi.mock('../../i18n/index.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../i18n/index.js')>();
+vi.mock('@qwen-code/serve/support/i18n/index.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@qwen-code/serve/support/i18n/index.js')
+    >();
   return {
     ...actual,
     setLanguageAsync: vi.fn(async () => undefined),
@@ -39,17 +45,22 @@ vi.mock('../../i18n/index.js', async (importOriginal) => {
   };
 });
 
-vi.mock('../../i18n/languageUtils.js', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('../../i18n/languageUtils.js')>();
-  return {
-    ...actual,
-    resolveOutputLanguageOrPreserveAuto: vi.fn((value: string) =>
-      value === 'zh' ? 'Chinese' : value,
-    ),
-    updateOutputLanguageFile: vi.fn(),
-  };
-});
+vi.mock(
+  '@qwen-code/serve/support/i18n/languageUtils.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/i18n/languageUtils.js')
+      >();
+    return {
+      ...actual,
+      resolveOutputLanguageOrPreserveAuto: vi.fn((value: string) =>
+        value === 'zh' ? 'Chinese' : value,
+      ),
+      updateOutputLanguageFile: vi.fn(),
+    };
+  },
+);
 
 const LANGUAGE_CODES = ['en', 'zh', 'auto'];
 

@@ -37,7 +37,7 @@ import {
   saveModifiedSettings,
   TEST_ONLY,
 } from '@qwen-code/settings/config/settingsUtils.js';
-import { OUTPUT_LANGUAGE_AUTO } from '../../i18n/languageUtils.js';
+import { OUTPUT_LANGUAGE_AUTO } from '@qwen-code/serve/support/i18n/languageUtils.js';
 
 // Mock the VimModeContext
 const mockToggleVimEnabled = vi.fn();
@@ -148,8 +148,10 @@ vi.mock('@qwen-code/settings/config/settingsUtils.js', async () => {
   };
 });
 
-vi.mock('../../i18n/languageUtils.js', async () => {
-  const actual = await vi.importActual('../../i18n/languageUtils.js');
+vi.mock('@qwen-code/serve/support/i18n/languageUtils.js', async () => {
+  const actual = await vi.importActual(
+    '@qwen-code/serve/support/i18n/languageUtils.js',
+  );
   return {
     ...actual,
     updateOutputLanguageFile: vi.fn(),
