@@ -105,7 +105,7 @@ export function statusActions(
     actions.push({ kind: 'git', expires: git.computedAt + statusLifetime });
   }
   const scopedTasks = tasks?.filter(
-    (task) => task.workspaceCwd === workspaceCwd,
+    (task) => !task.daemonLink && task.workspaceCwd === workspaceCwd,
   );
   if (scopedTasks?.length) {
     let latestFailure = 0;
@@ -113,7 +113,16 @@ export function statusActions(
     let settled = true;
     const completedTasks: string[] = [];
     const failedTasks: string[] = [];
-    for (const task of scopedTasks) {
+    const labels = scopedTasks.map(taskLabel);
+    const seen = new Set<string>();
+    const duplicates = new Set<string>();
+    for (const label of labels) {
+      if (seen.has(label)) duplicates.add(label);
+      seen.add(label);
+    }
+    for (const [index, task] of scopedTasks.entries()) {
+      const label = labels[index];
+      const name = duplicates.has(label) ? `${label} (${task.id})` : label;
       const end = task.endTime ?? 0;
       if (task.lostContact || !fresh(end) || end < task.startTime) {
         settled = false;
@@ -121,9 +130,9 @@ export function statusActions(
       }
       if (task.status === 'failed') {
         latestFailure = Math.max(latestFailure, end);
-        failedTasks.push(taskLabel(task));
+        failedTasks.push(name);
       } else if (task.status === 'completed') {
-        completedTasks.push(taskLabel(task));
+        completedTasks.push(name);
       } else {
         settled = false;
         continue;

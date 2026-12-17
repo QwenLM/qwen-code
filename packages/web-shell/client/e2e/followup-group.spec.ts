@@ -119,6 +119,12 @@ test('desktop multi options complete from the first ghost and keep it on mismatc
   await page.keyboard.press('Backspace');
   await page.keyboard.type('Run');
   await expect(ghost).toHaveText(' tests');
+  await editor.press('Tab');
+  await expect(ghost).toHaveCount(0);
+  await expect(editor).toHaveText(suggestions[0]);
+  await editor.press('Control+A');
+  await editor.press('Backspace');
+  await expect(ghost).toHaveText(suggestions[0]);
   await expect(chips).toHaveText(suggestions.slice(1));
   expect(daemon.promptRequests()).toHaveLength(0);
   expect(daemon.modelRequests()).toHaveLength(0);

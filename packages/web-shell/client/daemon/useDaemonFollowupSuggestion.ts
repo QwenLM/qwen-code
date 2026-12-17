@@ -573,8 +573,7 @@ export function useDaemonFollowupSuggestion(
   // controller's React state, which would otherwise re-trigger this
   // effect on the next render and re-show the suggestion.
   const lastPushedPromptIdRef = useRef<string | undefined>(undefined);
-  const ghostKeyRef = useRef<string | undefined>(undefined);
-  const ghostFromGroupRef = useRef(false);
+  const groupPrimaryRef = useRef<string | undefined>(undefined);
   const ignoreIdsRef = useRef<readonly (string | undefined)[]>([]);
   const previousSessionIdRef = useRef(owner);
   useLayoutEffect(() => {
@@ -608,14 +607,16 @@ export function useDaemonFollowupSuggestion(
       method?: 'tab' | 'enter' | 'right',
       options?: { skipOnAccept?: boolean },
     ) => {
-      const fromGroup = ghostFromGroupRef.current;
-      const currentGhostKey = ghostKeyRef.current;
       controller.accept(method, options);
+      if (groupPrimaryRef.current) {
+        controller.setSuggestion(groupPrimaryRef.current);
+        return;
+      }
       // Same invalidation rationale as `clear` — once the suggestion is
       // consumed, the store should not redeliver it.
       clearStoreFollowupSuggestion(store);
       if (owner) clearSidechannelFollowupGhost(owner);
-      lastPushedPromptIdRef.current = fromGroup ? currentGhostKey : undefined;
+      lastPushedPromptIdRef.current = undefined;
     },
     [controller, owner, store],
   );
@@ -683,8 +684,7 @@ export function useDaemonFollowupSuggestion(
     : followupSuggestions.length > 0
       ? undefined
       : activeFollowupSuggestion?.promptId;
-  ghostKeyRef.current = ghostKey;
-  ghostFromGroupRef.current = groupPrimary !== undefined;
+  groupPrimaryRef.current = groupPrimary;
   ignoreIdsRef.current = [
     liveTurn?.promptId,
     activeFollowupSuggestion?.promptId,

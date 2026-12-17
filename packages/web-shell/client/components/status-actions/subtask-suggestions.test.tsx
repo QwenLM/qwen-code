@@ -66,6 +66,20 @@ it('offers summary and integration for multiple completed subtasks', () => {
   expect(kinds([completed, other], now + statusLifetime)).toEqual([]);
 });
 
+it('excludes remote tasks at the same path and distinguishes duplicate labels', () => {
+  const local = task({ label: 'Docs' });
+  const failed = task({ id: 'two', label: ' Docs ', status: 'failed' });
+  expect(kinds([local, { ...failed, daemonLink: 'remote' }])).toEqual(
+    kinds([local]),
+  );
+  expect(
+    kinds([local, failed]).find((action) => action.kind === 'retry'),
+  ).toMatchObject({
+    completedTasks: ['Docs (one)'],
+    failedTasks: ['Docs (two)'],
+  });
+});
+
 it('offers analysis and retry only for reliable partial failures', () => {
   const completed = task({ label: 'Alpha', endTime: now - 100 });
   const failed = task({
