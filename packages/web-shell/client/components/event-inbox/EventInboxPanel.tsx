@@ -649,6 +649,23 @@ export function EventInboxPanel({
     }
   }, [selectedItem]);
 
+  const selectedCard = selectedItem?.card;
+  const prOwner =
+    selectedCard &&
+    !selectedIsResolved &&
+    available &&
+    !duplicateLiveSessionIds.has(selectedCard.sessionId) &&
+    trustedWorkspaceCwds.has(selectedCard.workspaceCwd) &&
+    (selectedCard.workspaceCwd === scopedWorkspaceCwd
+      ? !catalogError && !stale
+      : !notReadyCwds.includes(selectedCard.workspaceCwd))
+      ? sessionsByIdentity.get(getSessionIdentity(selectedCard))
+      : undefined;
+  const prProps = {
+    prOwner,
+    onPrChange: sessionCatalogController.refreshWorkspace,
+  };
+
   const navigation = useMemo(
     () => resolveInboxNavigation(visibleItems, selectedEventId),
     [selectedEventId, visibleItems],
@@ -1460,6 +1477,7 @@ export function EventInboxPanel({
           >
             {selectedItem ? (
               <EventInboxSidePane
+                {...prProps}
                 item={selectedItem}
                 isResolved={selectedIsResolved}
                 resolvedReason={
@@ -1533,6 +1551,7 @@ export function EventInboxPanel({
           data-testid="event-inbox-narrow-overlay"
         >
           <EventInboxSidePane
+            {...prProps}
             item={selectedItem}
             isResolved={selectedIsResolved}
             resolvedReason={

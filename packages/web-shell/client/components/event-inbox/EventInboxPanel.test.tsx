@@ -1001,7 +1001,9 @@ describe('EventInboxPanel', () => {
     const entries = Object.entries(stored);
     expect(entries).toHaveLength(1);
     expect(entries[0]?.[0]).toBe('/repo/alpha\0sess-ack\0pr_attention');
-    expect(entries[0]?.[1].fingerprint).toBe('pr:20433:failingCi:2');
+    expect(entries[0]?.[1].fingerprint).toBe(
+      'pr:github.com/qwenlm/qwen-code#20433:failingCi:2',
+    );
     expect(typeof entries[0]?.[1].ackedAt).toBe('number');
 
     cleanup();
