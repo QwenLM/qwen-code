@@ -198,9 +198,176 @@ describe('TaskNotificationLeakFilter', () => {
     expect(run([benignRows])).toEqual({ output: benignRows, stripped: false });
     expect(performance.now() - start).toBeLessThan(200);
   });
+
+  it('strips role-prefixed task-notification envelopes on the same line or preceding line', () => {
+    const samples = [
+      // Exact #20807 reproduction (blank line + glued `user<task-notification>`)
+      [
+        'Still working.',
+        '',
+        'user<task-notification>',
+        '<task-id>example</task-id>',
+        '<kind>shell</kind>',
+        '<status>completed</status>',
+        '<summary>Example finished.</summary>',
+        '</task-notification>',
+      ].join('\n'),
+      // Role prefix with space or colon
+      'Still working.\nuser: <task-notification>\n<status>completed</status>\n</task-notification>',
+      'Still working.\nassistant <task-notification>\n<status>completed</status>\n</task-notification>',
+      // Cross-line ChatML role token (`user\n<task-notification>`)
+      [
+        'Still working.',
+        '',
+        'user',
+        '<task-notification>',
+        '<task-id>example</task-id>',
+        '<status>completed</status>',
+        '</task-notification>',
+      ].join('\n'),
+      // Single-line role-prefixed envelope
+      'Still working.\nuser<task-notification><status>completed</status></task-notification>',
+    ];
+
+    for (const sample of samples) {
+      expect(run([sample])).toEqual({
+        output: 'Still working.',
+        stripped: true,
+      });
+      expect(run(byChar(sample))).toEqual({
+        output: 'Still working.',
+        stripped: true,
+      });
+    }
+
+    // Continuing prose after a stripped role-prefixed block preserves separation.
+    const withAfter =
+      'Still working.\n\nuser<task-notification>\n<status>completed</status>\n</task-notification>\nAll set.';
+    expect(run([withAfter])).toEqual({
+      output: 'Still working.\n\nAll set.',
+      stripped: true,
+    });
+    expect(run(byChar(withAfter))).toEqual({
+      output: 'Still working.\n\nAll set.',
+      stripped: true,
+    });
+
+    // Benign prose starting with role words is preserved verbatim.
+    const benign = [
+      'Still working.\n\nuser clicked submit.',
+      'Still working.\n\nuser\nclicked submit.',
+      'Still working.\n\nuser\n',
+      'Still working.\n\nuser<task-notification>\n<status>pending</status>',
+    ];
+    for (const sample of benign) {
+      expect(run([sample])).toEqual({ output: sample, stripped: false });
+      expect(run(byChar(sample))).toEqual({ output: sample, stripped: false });
+    }
+  });
+
+  it('strips mid-line <task-notification> openers after prose without leaving a dangling opener', () => {
+    const cases: Array<[string, string]> = [
+      [
+        'Done. <task-notification>\n<status>completed</status>\n</task-notification>',
+        'Done.',
+      ],
+      [
+        'Done.<task-notification>\n<status>completed</status>\n</task-notification>',
+        'Done.',
+      ],
+      [
+        'Done. <task-notification>\n<status>completed</status>\n</task-notification>\nNext step.',
+        'Done.\nNext step.',
+      ],
+      [
+        'Updated `app.ts` <task-notification>\n<status>completed</status>\n</task-notification>',
+        'Updated `app.ts`',
+      ],
+    ];
+    for (const [input, expected] of cases) {
+      expect(run([input])).toEqual({ output: expected, stripped: true });
+      expect(run(byChar(input))).toEqual({ output: expected, stripped: true });
+    }
+
+    // Inline prose mentioning both tags on one line with trailing text, escaped `<`, or inline code stays intact.
+    const preserved = [
+      'Use <task-notification> and </task-notification> to report task completion.',
+      'Use \\<task-notification>\n<status>completed</status>\n</task-notification>',
+      'Use `<task-notification>\n<status>completed</status>\n</task-notification>` here.',
+      '> <task-notification>\n<status>completed</status>\n</task-notification>',
+    ];
+    for (const sample of preserved) {
+      expect(run([sample])).toEqual({ output: sample, stripped: false });
+      expect(run(byChar(sample))).toEqual({ output: sample, stripped: false });
+    }
+
+    // Benign mid-line mentions before a later real leak do not swallow intermediate prose.
+    const mentionThenLeak = [
+      'Use <task-notification> to explain notifications.\nNormal paragraph.',
+      'Use <task-notification><status>completed</status></task-notification> in prose.\nNormal paragraph.',
+    ];
+    const realTail =
+      '\n<task-notification>\n<status>completed</status>\n</task-notification>';
+    for (const prose of mentionThenLeak) {
+      expect(run([prose + realTail])).toEqual({
+        output: prose,
+        stripped: true,
+      });
+      expect(run(byChar(prose + realTail))).toEqual({
+        output: prose,
+        stripped: true,
+      });
+    }
+  });
+
+  it('preserves notification-shaped examples inside CommonMark raw HTML blocks and resumes stripping afterward', () => {
+    const htmlBlocks = [
+      'Example HTML:\n<pre>\n<task-notification>\n<status>completed</status>\n</task-notification>\n</pre>\nDone.',
+      'Example:\n<!--\n<task-notification>\n<status>completed</status>\n</task-notification>\n-->\nDone.',
+      'Example:\n<script>\n<task-notification>\n<status>completed</status>\n</task-notification>\n</script>\nDone.',
+      'Example:\n<textarea>\n<task-notification>\n<status>completed</status>\n</task-notification>\n</textarea>\nDone.',
+      'Example:\n<div>\n<task-notification>\n<status>completed</status>\n</task-notification>\n</div>\n\nDone.',
+    ];
+    for (const sample of htmlBlocks) {
+      expect(run([sample])).toEqual({ output: sample, stripped: false });
+      expect(run(byChar(sample))).toEqual({ output: sample, stripped: false });
+    }
+
+    // After the HTML block closes, a real leaked notification is still stripped.
+    const afterPre =
+      'Example HTML:\n<pre>\n<task-notification>\n<status>completed</status>\n</task-notification>\n</pre>\nDone.';
+    const withRealLeak =
+      afterPre +
+      '\n<task-notification>\n<status>completed</status>\n</task-notification>';
+    expect(run([withRealLeak])).toEqual({ output: afterPre, stripped: true });
+    expect(run(byChar(withRealLeak))).toEqual({
+      output: afterPre,
+      stripped: true,
+    });
+  });
 });
 
 describe('TaskNotificationPartFilter', () => {
+  it('strips role-prefixed #20807 reproduction cleanly through filterParts', () => {
+    const text = [
+      'Still working.',
+      '',
+      'user<task-notification>',
+      '<task-id>example</task-id>',
+      '<kind>shell</kind>',
+      '<status>completed</status>',
+      '<summary>Example finished.</summary>',
+      '</task-notification>',
+    ].join('\n');
+    const partFilter = new TaskNotificationPartFilter();
+    const { parts } = partFilter.filterParts([{ text }], true);
+    const output = [...parts, ...partFilter.flushParts()]
+      .map((p) => p.text ?? '')
+      .join('');
+    expect(output).toBe('Still working.');
+    expect(partFilter.stripped).toBe(true);
+  });
+
   it('preserves empty thoughtSignature parts and does not duplicate signatures across flush', () => {
     const partFilter = new TaskNotificationPartFilter();
     const res1 = partFilter.filterParts(

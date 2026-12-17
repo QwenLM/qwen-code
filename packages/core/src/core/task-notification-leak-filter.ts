@@ -10,108 +10,130 @@ import type {
   GenerateContentResponse,
   Part,
 } from '@google/genai';
+import { MarkdownLiteralContextTracker } from './markdown-literal-context.js';
 import { sameResponsesMessage } from '../utils/responses-message.js';
 
 // Covers all in-tree producers (create-sub-session 32 KiB, hosted-child-agent-session 48 KiB).
 const MAX_HOLD_CHARS = 48 * 1024;
 const MAX_LINE_HEAD_CHARS = 128;
 
-// ponytail: only match 0-3 leading spaces so 4-space CommonMark indented code
-// blocks and blockquote (`>`) examples are preserved without a Markdown parser.
-const FULL_OPEN_RE = /^ {0,3}<task-notification(?:\s[^>]*)?>/i;
+const ROLE_NAMES = ['user', 'assistant', 'system', 'tool', 'model'] as const;
+const ROLE_PREFIX_PATTERN = '(?:user|assistant|system|tool|model)';
+const ROLE_WITH_SEP_RE = new RegExp(
+  `^${ROLE_PREFIX_PATTERN}(?:[ \\t]*:[ \\t]*|[ \\t]*)(.*)$`,
+  'i',
+);
+
+// Only match 0-3 leading spaces so 4-space CommonMark indented code blocks and
+// blockquote (`>`) examples are preserved. Allow an optional chat-template role
+// prefix (e.g. `user<task-notification>`, `user: <task-notification>`) emitted
+// when a model echoes across a stripped special-token turn boundary.
+const FULL_OPEN_RE = new RegExp(
+  `^ {0,3}(?:${ROLE_PREFIX_PATTERN}(?:[ \\t]*:[ \\t]*|[ \\t]*))?<task-notification(?:\\s[^>]*)?>`,
+  'i',
+);
+const MID_LINE_OPEN_RE = /^<task-notification(?:\s[^>]*)?>$/i;
+const ROLE_ONLY_LINE_RE = new RegExp(
+  `^ {0,3}${ROLE_PREFIX_PATTERN}[ \\t]*\\r?\\n$`,
+  'i',
+);
 const ORPHAN_START_RE =
   /^ {0,3}<(\/?)(task-id|tool-use-id|kind|status|event-count|summary|command|cwd|pid|exit-code|remaining|all-terminal|result|result-truncated|output-tail|output-file|usage|total_tokens|subagent_tokens|tool_uses|duration_ms|follow-up|failures|reported-failures|recovery|diagnostics|session-link|daemon|message|teammate|workspace|plan-approval-request|agent-id|event|untrusted_objective)(?:\s[^>]*)?>/i;
 const CLOSE_TAG_RE = /<\/task-notification>[ \t]*(?:\r?\n|$)/i;
-const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const INLINE_CLOSED_WITH_PROSE_RE =
+  /<\/task-notification>(?![ \t]*(?:\r?\n|$))/i;
+const MID_LINE_ENVELOPE_HEAD_RE =
+  /^<task-notification(?:\s[^>]*)?>[ \t]*(?:<|\r?\n|$)/i;
+const BLOCKQUOTE_START_RE = /^ {0,3}>/;
 
-function applyTickRun(openTicks: number, run: number): number {
-  if (run === 0) return openTicks;
-  if (openTicks === 0) return run;
-  return openTicks === run ? 0 : openTicks;
+// `<summary>` is both a notification child tag and an HTML5 tag (Type 6);
+// excluding it keeps standalone benign `<summary>` lines from disabling later
+// leak detection while `<details>` still protects `<details><summary>...</details>`.
+// Excluding `task-notification` prevents a fail-open unclosed opener from
+// opening a CommonMark Type 7 HTML block.
+const EXCLUDED_HTML_BLOCK_TAGS = new Set(['summary', 'task-notification']);
+
+function isTaskNotificationTagPrefix(text: string): boolean {
+  if (!text.startsWith('<') || text.includes('\n') || text.includes('>')) {
+    return false;
+  }
+  const lower = text.toLowerCase();
+  if ('<task-notification'.startsWith(lower)) {
+    return true;
+  }
+  return /^<task-notification[ \t]/i.test(text);
 }
 
-function scanInlineTicks(
-  text: string,
-  openTicks: number,
-  pendingTicks: number,
-  escaped: boolean,
-): { openTicks: number; pendingTicks: number; escaped: boolean } {
-  let ticks = openTicks;
-  let pending = pendingTicks;
-  let esc = escaped;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (ch === '`' && !esc) {
-      pending++;
-      continue;
-    }
-    if (pending > 0) {
-      ticks = applyTickRun(ticks, pending);
-      pending = 0;
-    }
-    if (esc) {
-      esc = false;
-      continue;
-    }
-    if (ch === '\\' && ticks === 0) {
-      esc = true;
-    }
-  }
-  return { openTicks: ticks, pendingTicks: pending, escaped: esc };
-}
+function isLineHeadCandidatePrefix(combined: string): boolean {
+  if (combined.length >= MAX_LINE_HEAD_CHARS) return false;
+  const body = combined.replace(/^ {0,3}/, '');
+  if (body.length === 0) return true;
+  if (/^<[^\n>]*$/.test(body)) return true;
 
-function updateFenceState(
-  line: string,
-  fenceChar: '`' | '~' | null,
-  fenceLen: number,
-): { fenceChar: '`' | '~' | null; fenceLen: number } {
-  const clean = line.replace(/\r?\n$/, '');
-  if (fenceChar) {
-    const m = clean.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
-    if (m && m[1][0] === fenceChar && m[1].length >= fenceLen) {
-      return { fenceChar: null, fenceLen: 0 };
-    }
-    return { fenceChar, fenceLen };
+  const lower = body.toLowerCase();
+  if (ROLE_NAMES.some((role) => role.startsWith(lower))) {
+    return true;
   }
-  const m = clean.match(FENCE_OPEN_RE);
-  if (!m || (m[1][0] === '`' && m[2].includes('`'))) {
-    return { fenceChar: null, fenceLen: 0 };
-  }
-  return { fenceChar: m[1][0] as '`' | '~', fenceLen: m[1].length };
+  const roleMatch = ROLE_WITH_SEP_RE.exec(body);
+  if (!roleMatch) return false;
+  const afterRole = roleMatch[1]!;
+  return afterRole === '' || isTaskNotificationTagPrefix(afterRole);
 }
 
 function findUnclosedOrphanTag(line: string): string | null {
   const m = line.match(ORPHAN_START_RE);
   if (!m || m[1] === '/') return null;
-  const tag = m[2].toLowerCase();
+  const tag = m[2]!.toLowerCase();
   return new RegExp(`</${tag}>`, 'i').test(line) ? null : tag;
+}
+
+function dropTrailingNewline(gap: string): string {
+  if (gap.endsWith('\r\n')) return gap.slice(0, -2);
+  if (gap.endsWith('\n')) return gap.slice(0, -1);
+  return '';
 }
 
 /**
  * Streaming filter that strips leaked `<task-notification>...</task-notification>`
- * envelopes and orphaned notification tails (`</status>...</task-notification>`)
- * from assistant text while preserving Markdown code fences, inline code spans,
- * and 4-space indented code blocks. Fails open if `</task-notification>` does
- * not arrive within the 48 KiB hold budget.
+ * envelopes (including line-start chat-template role prefixes such as
+ * `user<task-notification>` or `user\n<task-notification>` and mid-line openers
+ * after prose) as well as orphaned notification tails
+ * (`</status>...</task-notification>`) from assistant text while preserving
+ * Markdown code fences, inline code spans, 4-space indented code blocks,
+ * blockquotes, and CommonMark raw HTML blocks. Fails open if
+ * `</task-notification>` does not arrive within the 48 KiB hold budget.
  */
 export class TaskNotificationLeakFilter {
-  private fenceChar: '`' | '~' | null = null;
-  private fenceLen = 0;
-  private openTicks = 0;
-  private pendingTicks = 0;
-  private escaped = false;
+  private readonly markdownContext = new MarkdownLiteralContextTracker({
+    excludeHtmlBlockTags: EXCLUDED_HTML_BLOCK_TAGS,
+  });
+
   private emittedAny = false;
   private skipLeadingNewlines = false;
   private dropGapOnEof = false;
 
   private pendingCr = false;
   private pendingGap = '';
-  // Buffered prefix of the current line while deciding fence vs candidate vs prose;
-  // `null` means pass-through until the next newline.
+  private pendingRoleLine = '';
+  // Buffered prefix of the current line while deciding blank line vs fence vs
+  // candidate vs prose; `null` means pass-through until the next newline.
   private lineHead: string | null = '';
+  private lineIsBlockquote = false;
+  private lineIsIndented = false;
+  // Set when an emitted line intentionally kept an unclosed `<task-notification>`
+  // (e.g. blockquote, escaped `\<task-notification>`, indented code, or fail-open),
+  // preventing `ORPHAN_START_RE` from stripping its following body lines.
+  private emittedOpenNotification = false;
+  private emittedLineTail = '';
+
+  // Mid-line buffering for `<task-notification...>` after prose on the same line.
+  private inlineSpaceBuf = '';
+  private inlineTagBuf = '';
 
   private holding: 'full' | 'orphan' | null = null;
+  private holdingMidLine = false;
   private holdBuf = '';
+  private heldRolePrefix = '';
   private holdLineStart = 0;
   private openOrphanTag: string | null = null;
   private strippedAny = false;
@@ -121,6 +143,9 @@ export class TaskNotificationLeakFilter {
       this.holding !== null ||
       this.pendingCr ||
       this.pendingGap.length > 0 ||
+      this.pendingRoleLine.length > 0 ||
+      this.inlineSpaceBuf.length > 0 ||
+      this.inlineTagBuf.length > 0 ||
       (this.lineHead !== null && this.lineHead.length > 0)
     );
   }
@@ -144,57 +169,40 @@ export class TaskNotificationLeakFilter {
     return text;
   }
 
-  private flushPendingTicks(): void {
-    if (this.pendingTicks > 0) {
-      this.openTicks = applyTickRun(this.openTicks, this.pendingTicks);
-      this.pendingTicks = 0;
-    }
+  private flushPendingRoleLine(): string {
+    if (!this.pendingRoleLine) return '';
+    const roleLine = this.pendingRoleLine;
+    this.pendingRoleLine = '';
+    const out = this.pendingGap + roleLine;
+    this.pendingGap = '';
+    this.markdownContext.feed(roleLine);
+    return this.emitRaw(out);
   }
 
-  private observeInline(text: string): void {
-    if (this.fenceChar) return;
-    const next = scanInlineTicks(
-      text,
-      this.openTicks,
-      this.pendingTicks,
-      this.escaped,
-    );
-    this.openTicks = next.openTicks;
-    this.pendingTicks = next.pendingTicks;
-    this.escaped = next.escaped;
+  private flushInlineBuffers(): string {
+    if (!this.inlineSpaceBuf && !this.inlineTagBuf) return '';
+    const text = this.inlineSpaceBuf + this.inlineTagBuf;
+    this.inlineSpaceBuf = '';
+    this.inlineTagBuf = '';
+    this.markdownContext.feed(text);
+    this.noteEmittedLineText(text);
+    return this.emitRaw(text);
   }
 
-  private observePlainLine(line: string): void {
-    this.flushPendingTicks();
-    this.escaped = false;
-    const prevFence = this.fenceChar;
-    const next = updateFenceState(line, this.fenceChar, this.fenceLen);
-    this.fenceChar = next.fenceChar;
-    this.fenceLen = next.fenceLen;
-    if (prevFence || this.fenceChar || /^[ \t]*\r?\n?$/.test(line)) {
-      this.openTicks = 0;
-      this.pendingTicks = 0;
-      return;
-    }
-    this.observeInline(line);
-    this.flushPendingTicks();
-  }
-
-  private observeText(text: string): void {
-    let pos = 0;
-    while (pos < text.length) {
-      const nl = text.indexOf('\n', pos);
-      if (nl === -1) {
-        this.observeInline(text.slice(pos));
-        break;
-      }
-      this.observePlainLine(text.slice(pos, nl + 1));
-      pos = nl + 1;
+  private noteEmittedLineText(text: string): void {
+    this.emittedLineTail = (this.emittedLineTail + text).slice(-24);
+    if (/<\/task-notification>/i.test(this.emittedLineTail)) {
+      this.emittedOpenNotification = false;
+      this.emittedLineTail = '';
+    } else if (/<task-notification(?:\s|>)/i.test(this.emittedLineTail)) {
+      this.emittedOpenNotification = true;
     }
   }
 
   private failOpenHold(keepTrailingNewline = false): string {
     const held = this.holdBuf;
+    const rolePrefix = this.heldRolePrefix;
+    this.heldRolePrefix = '';
     const tailNl =
       keepTrailingNewline && held.endsWith('\r\n')
         ? '\r\n'
@@ -202,15 +210,24 @@ export class TaskNotificationLeakFilter {
           ? '\n'
           : '';
     const body = tailNl ? held.slice(0, -tailNl.length) : held;
-    const out = this.pendingGap + body;
+    const out = this.pendingGap + rolePrefix + body;
     this.pendingGap = tailNl;
     this.holdBuf = '';
     this.holdLineStart = 0;
     this.openOrphanTag = null;
     this.holding = null;
+    this.holdingMidLine = false;
+    if (rolePrefix) {
+      this.markdownContext.feed(rolePrefix);
+    }
     if (held) {
-      this.observeText(held);
-      this.lineHead = held.endsWith('\n') ? '' : null;
+      this.markdownContext.feed(held);
+      const endedLine = held.endsWith('\n');
+      this.lineHead = endedLine ? '' : null;
+      if (endedLine) {
+        this.lineIsBlockquote = false;
+        this.lineIsIndented = false;
+      }
     }
     return this.emitRaw(out);
   }
@@ -238,7 +255,7 @@ export class TaskNotificationLeakFilter {
             ? '\n'
             : '';
         const body = tailNl ? prefixHeld.slice(0, -tailNl.length) : prefixHeld;
-        this.observeText(prefixHeld);
+        this.markdownContext.feed(prefixHeld);
         out += this.emitRaw(this.pendingGap + body);
         this.pendingGap = tailNl;
         this.holding = 'full';
@@ -254,15 +271,38 @@ export class TaskNotificationLeakFilter {
           this.holdLineStart + closeMatch.index + '</task-notification>'.length;
         const remainder = this.holdBuf.slice(afterTag).replace(/^[ \t]+/, '');
         this.strippedAny = true;
-        this.pendingGap = '';
+        this.pendingGap = this.emittedAny
+          ? dropTrailingNewline(this.pendingGap)
+          : '';
+        this.heldRolePrefix = '';
         this.holdBuf = '';
         this.holdLineStart = 0;
         this.openOrphanTag = null;
         this.holding = null;
+        this.holdingMidLine = false;
         this.lineHead = '';
+        this.lineIsBlockquote = false;
+        this.lineIsIndented = false;
         this.skipLeadingNewlines = !this.emittedAny;
         this.dropGapOnEof = this.emittedAny;
         return { out, remainder };
+      }
+
+      // If `</task-notification>` closed mid-line with trailing prose (e.g.
+      // `Use <task-notification>...</task-notification> in prose.`), or a
+      // mid-line `<task-notification>` was followed on the same line by prose
+      // rather than a child tag or line break, fail open immediately so we
+      // never swallow subsequent prose up to a later real notification.
+      if (
+        this.holding === 'full' &&
+        (INLINE_CLOSED_WITH_PROSE_RE.test(line) ||
+          (this.holdingMidLine &&
+            this.holdLineStart === 0 &&
+            !MID_LINE_ENVELOPE_HEAD_RE.test(line)))
+      ) {
+        const remainder = this.holdBuf.slice(lineEnd);
+        this.holdBuf = this.holdBuf.slice(0, lineEnd);
+        return { out: out + this.failOpenHold(true), remainder };
       }
 
       // In orphan mode, fail open if prose or a blank line appears outside an
@@ -297,12 +337,154 @@ export class TaskNotificationLeakFilter {
   }
 
   private flushLineHead(): string {
+    const roleOut = this.flushPendingRoleLine();
     const head = this.lineHead ?? '';
-    const out = this.pendingGap + head;
+    const inlineTail = this.inlineSpaceBuf + this.inlineTagBuf;
+    this.inlineSpaceBuf = '';
+    this.inlineTagBuf = '';
+    const out = roleOut + this.pendingGap + head + inlineTail;
     this.pendingGap = '';
     this.lineHead = null;
-    if (head) this.observeText(head);
+    if (head) {
+      this.lineIsBlockquote = BLOCKQUOTE_START_RE.test(head);
+      this.lineIsIndented = /^ {4}|^\t/.test(head);
+      this.markdownContext.feed(head);
+      this.noteEmittedLineText(head);
+    }
+    if (inlineTail) {
+      this.markdownContext.feed(inlineTail);
+      this.noteEmittedLineText(inlineTail);
+    }
     return this.emitRaw(out);
+  }
+
+  private processPassThrough(queue: string): {
+    out: string;
+    remainder: string;
+  } {
+    let out = '';
+    let i = 0;
+
+    while (i < queue.length) {
+      const ch = queue[i]!;
+
+      if (ch === '\n') {
+        const endsCr =
+          this.inlineTagBuf.endsWith('\r') ||
+          (!this.inlineTagBuf && this.inlineSpaceBuf.endsWith('\r'));
+        if (this.inlineTagBuf || this.inlineSpaceBuf) {
+          const flushed = this.inlineSpaceBuf + this.inlineTagBuf;
+          this.inlineSpaceBuf = '';
+          this.inlineTagBuf = '';
+          const body = endsCr ? flushed.slice(0, -1) : flushed;
+          if (body) {
+            this.markdownContext.feed(body);
+            this.noteEmittedLineText(body);
+            out += this.emitRaw(body);
+          }
+        }
+        this.markdownContext.feed('\n');
+        this.pendingGap = endsCr ? '\r\n' : '\n';
+        this.lineHead = '';
+        this.lineIsBlockquote = false;
+        this.lineIsIndented = false;
+        this.emittedLineTail = '';
+        return { out, remainder: queue.slice(i + 1) };
+      }
+
+      if (ch === '\r' && queue[i + 1] === '\n') {
+        out += this.flushInlineBuffers();
+        this.markdownContext.feed('\n');
+        this.pendingGap = '\r\n';
+        this.lineHead = '';
+        this.lineIsBlockquote = false;
+        this.lineIsIndented = false;
+        this.emittedLineTail = '';
+        return { out, remainder: queue.slice(i + 2) };
+      }
+
+      // If we are actively buffering a mid-line `<task-notification...` tag.
+      if (this.inlineTagBuf) {
+        this.inlineTagBuf += ch;
+        if (ch === '>' && MID_LINE_OPEN_RE.test(this.inlineTagBuf)) {
+          this.pendingGap = this.inlineSpaceBuf;
+          this.inlineSpaceBuf = '';
+          this.holding = 'full';
+          this.holdingMidLine = true;
+          this.holdBuf = this.inlineTagBuf;
+          this.heldRolePrefix = '';
+          this.holdLineStart = 0;
+          this.openOrphanTag = null;
+          this.inlineTagBuf = '';
+          return { out, remainder: queue.slice(i + 1) };
+        }
+        if (
+          this.inlineTagBuf.length < MAX_LINE_HEAD_CHARS &&
+          isTaskNotificationTagPrefix(this.inlineTagBuf)
+        ) {
+          i++;
+          continue;
+        }
+        out += this.flushInlineBuffers();
+        i++;
+        continue;
+      }
+
+      // If we can detect mid-line `<task-notification>` openers on this line.
+      const canDetectMidLine =
+        !this.lineIsBlockquote &&
+        !this.lineIsIndented &&
+        !this.markdownContext.isMidLineInLiteralContext();
+
+      if (canDetectMidLine) {
+        if (ch === ' ' || ch === '\t') {
+          if (this.inlineSpaceBuf.length < MAX_LINE_HEAD_CHARS) {
+            this.inlineSpaceBuf += ch;
+            i++;
+            continue;
+          }
+          out += this.flushInlineBuffers();
+          this.markdownContext.feed(ch);
+          out += this.emitRaw(ch);
+          i++;
+          continue;
+        }
+        if (
+          ch === '<' &&
+          !(this.inlineSpaceBuf === '' && this.markdownContext.isEscaped)
+        ) {
+          this.inlineTagBuf = '<';
+          i++;
+          continue;
+        }
+      }
+
+      // Ordinary pass-through character: batch contiguous plain chars for speed.
+      out += this.flushInlineBuffers();
+      const start = i;
+      i++;
+      while (i < queue.length) {
+        const next = queue[i]!;
+        if (
+          next === '\n' ||
+          next === '\r' ||
+          next === ' ' ||
+          next === '\t' ||
+          next === '<' ||
+          next === '`' ||
+          next === '\\'
+        ) {
+          break;
+        }
+        i++;
+      }
+      const chunk = queue.slice(start, i);
+      this.markdownContext.feed(chunk);
+      this.noteEmittedLineText(chunk);
+      out += this.emitRaw(chunk);
+    }
+
+    return { out, remainder: '' };
   }
 
   private process(input: string, isFinal: boolean): string {
@@ -339,7 +521,13 @@ export class TaskNotificationLeakFilter {
       }
 
       if (queue.length === 0) {
-        if (this.dropGapOnEof && !(this.lineHead && this.lineHead.length > 0)) {
+        if (
+          this.dropGapOnEof &&
+          !this.pendingRoleLine &&
+          !this.inlineSpaceBuf &&
+          !this.inlineTagBuf &&
+          !(this.lineHead && this.lineHead.length > 0)
+        ) {
           this.pendingGap = '';
           this.lineHead = null;
           this.dropGapOnEof = false;
@@ -351,40 +539,39 @@ export class TaskNotificationLeakFilter {
 
       // Pass-through mode until next newline.
       if (this.lineHead === null) {
-        const nl = queue.indexOf('\n');
-        if (nl === -1) {
-          this.observeInline(queue);
-          out += this.emitRaw(queue);
-          queue = '';
-          break;
-        }
-        const chunk = queue.slice(0, nl);
-        const endsCr = chunk.endsWith('\r');
-        const body = endsCr ? chunk.slice(0, -1) : chunk;
-        this.observeInline(body);
-        this.flushPendingTicks();
-        this.escaped = false;
-        out += this.emitRaw(body);
-        this.pendingGap = endsCr ? '\r\n' : '\n';
-        this.lineHead = '';
-        queue = queue.slice(nl + 1);
+        const res = this.processPassThrough(queue);
+        out += res.out;
+        queue = res.remainder;
+        if (!queue && !isFinal) break;
         continue;
       }
 
-      // Line-head buffering: decide between blank line, fence, candidate, or prose.
+      // Line-head buffering: decide between blank line, fence, candidate, role line, or prose.
       const nl = queue.indexOf('\n');
       const segment = nl === -1 ? queue : queue.slice(0, nl + 1);
       const rest = nl === -1 ? '' : queue.slice(nl + 1);
       const combined = this.lineHead + segment;
 
+      // Blank line: buffer into `pendingGap` (bounded) so trailing blank lines
+      // before a stripped block can be dropped cleanly on EOF while preserving
+      // paragraph gaps when more prose follows.
       if (nl !== -1 && /^[ \t]*\r?\n$/.test(combined)) {
-        const prev = this.pendingGap + combined.replace(/\r?\n$/, '');
-        if (prev) out += this.emitRaw(prev);
-        this.openTicks = 0;
-        this.pendingTicks = 0;
-        this.escaped = false;
-        this.pendingGap = combined.endsWith('\r\n') ? '\r\n' : '\n';
+        out += this.flushPendingRoleLine();
+        this.emittedOpenNotification = false;
+        this.emittedLineTail = '';
+        this.markdownContext.feed(combined);
+        const keepDropOnEof = this.dropGapOnEof;
+        if (this.pendingGap.length + combined.length > MAX_LINE_HEAD_CHARS) {
+          const prev = this.pendingGap + combined.replace(/\r?\n$/, '');
+          if (prev) out += this.emitRaw(prev);
+          this.pendingGap = combined.endsWith('\r\n') ? '\r\n' : '\n';
+        } else {
+          this.pendingGap += combined;
+          this.dropGapOnEof = keepDropOnEof;
+        }
         this.lineHead = '';
+        this.lineIsBlockquote = false;
+        this.lineIsIndented = false;
         queue = rest;
         continue;
       }
@@ -395,55 +582,83 @@ export class TaskNotificationLeakFilter {
           queue = '';
           break;
         }
+        out += this.flushPendingRoleLine();
         const lineToEmit = this.pendingGap + combined;
         this.pendingGap = '';
-        this.observePlainLine(combined);
+        this.markdownContext.feed(combined);
         this.lineHead = nl === -1 ? null : '';
+        this.lineIsBlockquote = false;
+        this.lineIsIndented = false;
         out += this.emitRaw(lineToEmit);
         queue = rest;
         continue;
       }
 
-      if (!this.fenceChar && this.openTicks === 0) {
+      const inLiteral = this.markdownContext.inLiteralContext;
+      if (!inLiteral) {
         if (/^ {0,3}$/.test(combined)) {
           this.lineHead = combined;
           queue = rest;
           continue;
         }
-        if (
-          nl === -1 &&
-          /^ {0,3}<[^\n>]*$/.test(combined) &&
-          combined.length < MAX_LINE_HEAD_CHARS
-        ) {
+        if (nl === -1 && isLineHeadCandidatePrefix(combined)) {
           this.lineHead = combined;
           queue = '';
           break;
         }
-        if (FULL_OPEN_RE.test(combined) || ORPHAN_START_RE.test(combined)) {
-          this.holding = FULL_OPEN_RE.test(combined) ? 'full' : 'orphan';
+        if (nl !== -1 && ROLE_ONLY_LINE_RE.test(combined)) {
+          out += this.flushPendingRoleLine();
+          this.pendingRoleLine = combined;
+          this.lineHead = '';
+          this.lineIsBlockquote = false;
+          this.lineIsIndented = false;
+          queue = rest;
+          continue;
+        }
+        if (FULL_OPEN_RE.test(combined)) {
+          this.holding = 'full';
+          this.holdingMidLine = false;
+          this.heldRolePrefix = this.pendingRoleLine;
+          this.pendingRoleLine = '';
           this.holdBuf = combined;
           this.holdLineStart = 0;
           this.openOrphanTag = null;
           this.lineHead = null;
+          this.lineIsBlockquote = false;
+          this.lineIsIndented = false;
+          queue = rest;
+          continue;
+        }
+        if (!this.emittedOpenNotification && ORPHAN_START_RE.test(combined)) {
+          out += this.flushPendingRoleLine();
+          this.holding = 'orphan';
+          this.holdingMidLine = false;
+          this.heldRolePrefix = '';
+          this.holdBuf = combined;
+          this.holdLineStart = 0;
+          this.openOrphanTag = null;
+          this.lineHead = null;
+          this.lineIsBlockquote = false;
+          this.lineIsIndented = false;
           queue = rest;
           continue;
         }
       }
 
-      if (nl !== -1) {
-        const lineBody = combined.replace(/\r?\n$/, '');
-        const nlStr = combined.endsWith('\r\n') ? '\r\n' : '\n';
-        const emitText = this.pendingGap + lineBody;
-        this.pendingGap = nlStr;
-        this.observePlainLine(combined);
-        this.lineHead = '';
-        out += this.emitRaw(emitText);
-        queue = rest;
-      } else {
-        this.lineHead = combined;
-        out += this.flushLineHead();
-        queue = '';
+      // Not a line-start leak candidate: flush any pending role line and switch
+      // to pass-through (which handles mid-line `<task-notification>`).
+      out += this.flushPendingRoleLine();
+      this.lineIsBlockquote = BLOCKQUOTE_START_RE.test(combined);
+      this.lineIsIndented = /^ {4}|^\t/.test(combined);
+      if (this.pendingGap) {
+        const gap = this.pendingGap;
+        this.pendingGap = '';
+        out += this.emitRaw(gap);
       }
+      this.lineHead = null;
+      // Re-feed `combined` through pass-through so mid-line `<task-notification>`
+      // on the same line (e.g. `Done. <task-notification>`) is inspected uniformly.
+      queue = combined + rest;
     }
 
     return out;

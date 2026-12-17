@@ -199,7 +199,7 @@ describe('TrailingThinkingTagFilter', () => {
     expect(run(['<!-- </thi', 'nking> -->\nTail.\n</thinking>'])).toBe(input);
   });
 
-  it('is invariant to chunk boundaries when a closer repeats', () => {
+  it('is invariant to chunk boundaries across literal contexts and repeated closers', () => {
     // Identical model bytes must not keep or lose their final closing tag
     // depending on where the provider cut the SSE deltas.
     const inputs = [
@@ -210,6 +210,14 @@ describe('TrailingThinkingTagFilter', () => {
       'First the closer:\n</thinking>\nthen again:\n</thinking>',
       'Answer.\n</thinking>',
       'Answer.\nMore.\r\n</thinking>',
+      'Run `demo` first.\nDone.\n</think>',
+      'Run `demo`\n</think>',
+      'Run `demo``\n</think>',
+      '```\n</think>',
+      '~~~\n</think>',
+      '~~~\nx\n~~~\n</think>',
+      'Sample:\n\n    </think>',
+      'Example:\n<div>\n</think>',
     ];
     for (const input of inputs) {
       const oneShot = run([input]);
@@ -219,18 +227,100 @@ describe('TrailingThinkingTagFilter', () => {
     }
   });
 
-  it.each(['`x`', '~~~', '<tab>'])(
-    'keeps the closer after mid-line %s followed by more prose',
-    (markup) => {
-      const text = `${markup} and more words here`;
-      expect(run(['See ', text, '\n</think>'])).toBe(`See ${text}\n</think>`);
-    },
-  );
+  it('strips a trailing closer after closed inline code spans, including generics and JSX', () => {
+    const cases: Array<[string, string]> = [
+      ['Run `demo` first.\nDone.\n</think>', 'Run `demo` first.\nDone.'],
+      ['Run `demo`\n</think>', 'Run `demo`'],
+      ['See `x` and more words here\n</think>', 'See `x` and more words here'],
+      [
+        'Fix `Promise<void>` in `App.tsx`.\nDone.\n</think>',
+        'Fix `Promise<void>` in `App.tsx`.\nDone.',
+      ],
+      [
+        'Use `foo\\` and ``bar\\`` here.\nDone.\n</think>',
+        'Use `foo\\` and ``bar\\`` here.\nDone.',
+      ],
+      ['Use \\`demo\\` here.\n</think>', 'Use \\`demo\\` here.'],
+    ];
+    for (const [input, expected] of cases) {
+      expect(run([input])).toBe(expected);
+      expect(run(byChar(input))).toBe(expected);
+    }
+  });
 
-  it('keeps the closer after indented code that opens the answer', () => {
-    expect(run(['\n\n', '    ', 'code', ' more\n</think>'])).toBe(
-      '\n\n    code more\n</think>',
-    );
+  it('preserves a trailing closer inside an unclosed inline code span or discussing thinking tags', () => {
+    const preserved = [
+      'Run `demo\n</think>',
+      'Run `demo``\n</think>',
+      'The closer is `</think>`.\nDone.\n</think>',
+      'Use `<think>` to start.\nDone.\n</think>',
+    ];
+    for (const input of preserved) {
+      expect(run([input])).toBe(input);
+      expect(run(byChar(input))).toBe(input);
+    }
+  });
+
+  it('strips a trailing closer after closed code fences and preserves inside open fences', () => {
+    const stripped: Array<[string, string]> = [
+      [
+        'See:\n```sh\nls\n```\nDone.\n</thinking>',
+        'See:\n```sh\nls\n```\nDone.',
+      ],
+      [
+        'Updated:\n```tsx\nreturn <div className="x">ok</div>;\n```\nDone.\n</think>',
+        'Updated:\n```tsx\nreturn <div className="x">ok</div>;\n```\nDone.',
+      ],
+      ['~~~py\nx = 1\n~~~\nDone.\n</thinking>', '~~~py\nx = 1\n~~~\nDone.'],
+      ['```ts\nconst x = 1;\n```\n</think>', '```ts\nconst x = 1;\n```'],
+    ];
+    for (const [input, expected] of stripped) {
+      expect(run([input])).toBe(expected);
+      expect(run(byChar(input))).toBe(expected);
+    }
+
+    const preserved = [
+      'Here:\n```xml\n</thinking>',
+      'Here:\n~~~\n</thinking>',
+      'Here:\n```foo`bar\n</thinking>',
+    ];
+    for (const input of preserved) {
+      expect(run([input])).toBe(input);
+      expect(run(byChar(input))).toBe(input);
+    }
+  });
+
+  it('scopes indented code and HTML blocks to the block containing the closer', () => {
+    // Still inside the indented code block -> preserve.
+    const preserved = [
+      '\n\n    code\n    </think>',
+      '\n\n    code\n\n    </think>',
+      'Heading\n=======\n    </think>',
+      '---\n    </think>',
+    ];
+    for (const input of preserved) {
+      expect(run([input])).toBe(input);
+      expect(run(byChar(input))).toBe(input);
+    }
+
+    // Outside the earlier indented code or closed HTML block -> strip.
+    const stripped: Array<[string, string]> = [
+      ['\n\n    code more\n</think>', '\n\n    code more'],
+      [
+        'Sample:\n\n    const x = 1;\n\nDone.\n</think>',
+        'Sample:\n\n    const x = 1;\n\nDone.',
+      ],
+      [
+        'Example:\n<div>hi</div>\n\nDone.\n</thinking>',
+        'Example:\n<div>hi</div>\n\nDone.',
+      ],
+      ['<!-- note -->\nDone.\n</thinking>', '<!-- note -->\nDone.'],
+      ['<pre>hello</pre>\nDone.\n</thinking>', '<pre>hello</pre>\nDone.'],
+    ];
+    for (const [input, expected] of stripped) {
+      expect(run([input])).toBe(expected);
+      expect(run(byChar(input))).toBe(expected);
+    }
   });
 
   it('releases a held carriage return ahead of the text after it', () => {
