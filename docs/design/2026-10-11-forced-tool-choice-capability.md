@@ -356,6 +356,9 @@ cd packages/core && npx vitest run \
 - Returning from a registry model to a runtime model used to keep the registry
   model's value or source. The four cases in
   `modelsConfig.forced-tool-choice.test.ts` failed before the fix and now pass.
+- The same switch now restores every field in `MODEL_GENERATION_CONFIG_FIELDS`
+  and `apiKeyEnvKey`, not only this capability.
+  `modelsConfig.runtime-switch.test.ts` covers each field.
 
 ## 10. Acceptance criteria
 

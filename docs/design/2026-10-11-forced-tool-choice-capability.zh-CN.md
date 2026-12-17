@@ -320,6 +320,9 @@ cd packages/core && npx vitest run \
 - 此前从注册表模型切回 Runtime Model 时，会保留注册表模型的取值或来源。
   `modelsConfig.forced-tool-choice.test.ts` 中的四个用例在修复前失败，
   修复后均通过。
+- 同一切换现在会恢复 `MODEL_GENERATION_CONFIG_FIELDS` 中的所有字段以及
+  `apiKeyEnvKey`，而不只是本能力字段。
+  `modelsConfig.runtime-switch.test.ts` 覆盖每个字段。
 
 ## 10. 验收标准
 
