@@ -7,9 +7,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
-import { Semaphore } from 'async-mutex';
 import { Storage } from '../config/storage.js';
 import * as jsonl from '../utils/jsonl-utils.js';
+import {
+  DISCOVERY_CONCURRENCY,
+  withDiscoverySlot,
+} from './usage-discovery-slots.js';
 import {
   canonicalizeWorktreePersistedRecords,
   findSessionTranscriptPathSync,
@@ -85,17 +88,9 @@ const LIVE_REBUILD_WINDOW_DAYS = 35;
  * sequential scan.
  */
 const REBUILD_CONCURRENCY = 8;
-/**
- * Bounded concurrency for Phase-1 discovery (readdir + stat). Shared across
- * concurrent `rebuildFromSessionJsonl` calls (e.g. multi-root dashboard loads)
- * so total in-flight discovery I/O stays capped at 16 instead of scaling by
- * root count. Selection afterwards stays sequential in directory order, so
- * candidates and scope keep the exact order of a synchronous scan.
- */
-const DISCOVERY_CONCURRENCY = 16;
-const discoverySlots = new Semaphore(DISCOVERY_CONCURRENCY);
-const withDiscoverySlot = <T>(fn: () => Promise<T>): Promise<T> =>
-  discoverySlots.runExclusive(fn);
+// Phase-1 discovery (readdir + stat) shares one global budget of 16 slots
+// across concurrent rebuilds (see usage-discovery-slots.ts) so total in-flight
+// discovery I/O stays capped instead of scaling by root count.
 
 export interface UsageSummaryRecord {
   version: 1;
@@ -2624,6 +2619,14 @@ async function rebuildFromSessionJsonl(
     };
   };
 
+  const canonicalizeRawRustData = (
+    raw: RustUsageTranscriptData | undefined,
+    canonicalProject: string | undefined,
+  ): RustUsageTranscriptData | undefined =>
+    raw && canonicalProject !== undefined && raw.cwd !== canonicalProject
+      ? { ...raw, cwd: canonicalProject }
+      : raw;
+
   let rustOutcomes: Map<string, RustUsageFileOutcome> | null =
     precomputedRustOutcomes;
   // Discovery learns about duplicate paths after building the manifest. A
@@ -2850,7 +2853,10 @@ async function rebuildFromSessionJsonl(
           }
           entryOmittedExecutionIds = cached!.executionIdsOmitted === true;
           entryHasRequestExecutionIds = cached!.hasRequestExecutionIds === true;
-          entryRawRustData = cached!.rawRustData;
+          entryRawRustData = canonicalizeRawRustData(
+            cached!.rawRustData,
+            cachedProjectRoot,
+          );
           entryDev = entryDev ?? cached!.dev;
           entryIno = entryIno ?? cached!.ino;
           entryNativeMtimeSecs =
@@ -2957,7 +2963,10 @@ async function rebuildFromSessionJsonl(
                   }
                 }
                 const sanitized = sanitizeRawRustDataForStats(data, entryStats);
-                entryRawRustData = sanitized.rawRustData;
+                entryRawRustData = canonicalizeRawRustData(
+                  sanitized.rawRustData,
+                  canonicalCwd,
+                );
                 entryDev = sanitized.dev ?? entryDev;
                 entryIno = sanitized.ino ?? entryIno;
                 entryNativeMtimeSecs =
@@ -4356,8 +4365,14 @@ export async function loadUsageHistoryWithLive(options?: {
   sinceMs?: number;
   /** Explicit owning root of projects/chats, not the ambient runtime root. */
   qwenHomeDir?: string;
-  /** Already-read durable records for this particular transcript root. */
+  /**
+   * Already-read durable records for this particular transcript root. When
+   * `persistedRecordsCanonicalized` is set, the caller already run
+   * {@link canonicalizeWorktreePersistedRecords} over them.
+   */
   persistedRecords?: readonly UsageSummaryRecord[];
+  /** Caller already canonicalized `persistedRecords` for this root. */
+  persistedRecordsCanonicalized?: boolean;
   /** Return only replay results when false; durable records still bound replay. */
   includePersistedRecords?: boolean;
   /** Unpartitioned durable-history presence for bounded transcript discovery. */
@@ -4382,10 +4397,12 @@ export async function loadUsageHistoryWithLive(options?: {
   const rawPersisted = options?.persistedRecords
     ? [...options.persistedRecords]
     : await loadPersistedUsageHistory(options?.qwenHomeDir);
-  const allPersisted = await canonicalizeWorktreePersistedRecords(
-    rawPersisted,
-    options?.qwenHomeDir,
-  );
+  const allPersisted = options?.persistedRecordsCanonicalized
+    ? rawPersisted
+    : await canonicalizeWorktreePersistedRecords(
+        rawPersisted,
+        options?.qwenHomeDir,
+      );
   const inWindow = (record: UsageSummaryRecord) =>
     record.transcriptSupplement === true ||
     !Number.isFinite(record.timestamp) ||

@@ -25,10 +25,12 @@ import {
 import {
   _resetReplayCacheForTest,
   loadUsageHistoryWithLive,
+  persistUsageBeforeTranscriptDeletion,
   type UsageSummaryRecord,
 } from './usageHistoryService.js';
 import {
   canonicalizeWorktreePersistedRecords,
+  indexArchivedTranscriptPaths,
   resolveTranscriptStorageProject,
 } from './usage-worktree-paths.js';
 
@@ -207,15 +209,18 @@ describe('usage worktree and archived-transcript deduplication', () => {
   let origHome: string | undefined;
   let origQwenHome: string | undefined;
   let origDiskCache: string | undefined;
+  let origDisableSummaryCache: string | undefined;
 
   beforeEach(() => {
     tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-usage-wt-dedup-'));
     origHome = process.env['HOME'];
     origQwenHome = process.env['QWEN_HOME'];
     origDiskCache = process.env['QWEN_USAGE_DISK_CACHE'];
+    origDisableSummaryCache = process.env['QWEN_DISABLE_USAGE_SUMMARY_CACHE'];
     process.env['HOME'] = tmpHome;
     process.env['QWEN_HOME'] = tmpHome;
     process.env['QWEN_USAGE_DISK_CACHE'] = '0';
+    delete process.env['QWEN_DISABLE_USAGE_SUMMARY_CACHE'];
     _resetReplayCacheForTest();
   });
 
@@ -228,6 +233,10 @@ describe('usage worktree and archived-transcript deduplication', () => {
     if (origDiskCache === undefined)
       delete process.env['QWEN_USAGE_DISK_CACHE'];
     else process.env['QWEN_USAGE_DISK_CACHE'] = origDiskCache;
+    if (origDisableSummaryCache === undefined)
+      delete process.env['QWEN_DISABLE_USAGE_SUMMARY_CACHE'];
+    else
+      process.env['QWEN_DISABLE_USAGE_SUMMARY_CACHE'] = origDisableSummaryCache;
     fs.rmSync(tmpHome, { recursive: true, force: true });
   });
 
@@ -257,6 +266,59 @@ describe('usage worktree and archived-transcript deduplication', () => {
     expect(resolveTranscriptStorageProject(worktree, unrelatedTranscript)).toBe(
       worktree,
     );
+
+    const repoService = new SessionService(repo, {
+      runtimeBaseDir: tmpHome,
+    });
+    const worktreeService = new SessionService(worktree, {
+      runtimeBaseDir: tmpHome,
+    });
+    const archivedRepoTranscript = path.join(
+      repoService.getChatsDirForArchiveState('archived'),
+      'sess-4.jsonl',
+    );
+    const archivedStandaloneWorktreeTranscript = path.join(
+      worktreeService.getChatsDirForArchiveState('archived'),
+      'sess-2.jsonl',
+    );
+    expect(
+      resolveTranscriptStorageProject(worktree, archivedRepoTranscript),
+    ).toBe(repo);
+    expect(
+      resolveTranscriptStorageProject(
+        worktree,
+        archivedStandaloneWorktreeTranscript,
+      ),
+    ).toBe(worktree);
+  });
+
+  it('salvages an archived worktree-anchored session under its owning repo', async () => {
+    const repo = path.join(tmpHome, 'git', 'qwen-code');
+    const worktree = path.join(repo, '.qwen', 'worktrees', 'archived-owl-1');
+    const sid = 'sess-archived-worktree-salvage';
+    const archivePath = path.join(
+      new SessionService(repo, {
+        runtimeBaseDir: tmpHome,
+      }).getChatsDirForArchiveState('archived'),
+      `${sid}.jsonl`,
+    );
+    writeTranscriptFile(archivePath, {
+      sessionId: sid,
+      cwd: worktree,
+      timestamp: new Date(Date.now() - 5_000).toISOString(),
+      model: 'qwen-max',
+      inputTokens: 100,
+      outputTokens: 20,
+      executionId: 'exec-salvage',
+    });
+
+    expect(await persistUsageBeforeTranscriptDeletion(archivePath)).toBe(true);
+    const records = fs
+      .readFileSync(path.join(tmpHome, 'usage_record.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as UsageSummaryRecord);
+    expect(records.at(-1)?.project).toBe(repo);
   });
 
   it('propagates canonicalProject override in buildTranscriptSummaryFromRustData', () => {
@@ -430,6 +492,94 @@ describe('usage worktree and archived-transcript deduplication', () => {
       totalTokens: 800,
       requests: 2,
     });
+  });
+
+  it('canonicalizes sibling worktree records after transcript deletion and dedupes overlapping copies', async () => {
+    const repo = path.join(tmpHome, 'git', 'qwen-code');
+    const worktree = path.join(
+      repo,
+      '.qwen',
+      'worktrees',
+      'deleted-transcript-123456',
+    );
+    const sid = 'sess-deleted-transcript-siblings';
+    const now = Date.now();
+    const repoRecord = makeRunScopedRecord({
+      sessionId: sid,
+      project: repo,
+      startTime: now - 10_000,
+      endTime: now - 1_000,
+      model: 'qwen-max',
+      inputTokens: 120,
+      outputTokens: 30,
+      executionId: 'exec-shared',
+    });
+    const worktreeRecord = makeRunScopedRecord({
+      sessionId: sid,
+      project: worktree,
+      startTime: now - 10_000,
+      endTime: now - 1_000,
+      model: 'qwen-max',
+      inputTokens: 120,
+      outputTokens: 30,
+      executionId: 'exec-shared',
+    });
+
+    const normalized = await canonicalizeWorktreePersistedRecords(
+      [repoRecord, worktreeRecord],
+      tmpHome,
+    );
+    expect(normalized.every((r) => r.project === repo)).toBe(true);
+
+    fs.writeFileSync(
+      path.join(tmpHome, 'usage_record.jsonl'),
+      `${[repoRecord, worktreeRecord].map((r) => JSON.stringify(r)).join('\n')}\n`,
+    );
+    const sources = await loadUsageDashboardSources([tmpHome]);
+    const todayDash = buildUsageDashboard(
+      sources.records,
+      { range: 'today' },
+      sources.ledgerDaily,
+      sources.runtimeScopes,
+    );
+    expect(todayDash.summary).toMatchObject({
+      totalTokens: 150,
+      requests: 1,
+    });
+  });
+
+  it('indexes archived transcripts in the scoped session-id fast path without enumerating the archive dir', async () => {
+    const repo = path.join(tmpHome, 'git', 'qwen-code');
+    const service = new SessionService(repo, { runtimeBaseDir: tmpHome });
+    const activePath = service.getSessionTranscriptPath('scoped-archived');
+    const chatsDir = path.dirname(activePath);
+    const archivedPath = path.join(
+      service.getChatsDirForArchiveState('archived'),
+      'scoped-archived.jsonl',
+    );
+    fs.mkdirSync(path.dirname(archivedPath), { recursive: true });
+    fs.writeFileSync(archivedPath, '');
+    const activeAlreadyRegistered =
+      service.getSessionTranscriptPath('scoped-active');
+    fs.writeFileSync(activeAlreadyRegistered, '');
+    const pathsBySessionId = new Map<string, Set<string>>([
+      ['scoped-active', new Set([activeAlreadyRegistered])],
+    ]);
+
+    await indexArchivedTranscriptPaths(
+      [chatsDir],
+      pathsBySessionId,
+      4,
+      new Set(['scoped-archived', 'scoped-active', 'scoped-missing']),
+    );
+
+    expect(pathsBySessionId.get('scoped-archived')).toEqual(
+      new Set([archivedPath]),
+    );
+    expect(pathsBySessionId.get('scoped-active')).toEqual(
+      new Set([activeAlreadyRegistered]),
+    );
+    expect(pathsBySessionId.has('scoped-missing')).toBe(false);
   });
 
   it('does not double-count archived sessions (normal or worktree) or transient active+archive overlap past the 10k cap', async () => {
@@ -652,8 +802,14 @@ describe('usage worktree and archived-transcript deduplication', () => {
       sources.ledgerDaily,
       sources.runtimeScopes,
     );
-    // Ledger has 100 (projA), projB's unlogged 200 is preserved (total >= 300).
-    expect(todayDash.summary.totalTokens).toBeGreaterThanOrEqual(300);
+    // Fail-closed on the ambiguous session: ledger 100 (projA) + rebuilt
+    // projA transcript 100 + persisted projB 200. The ledger-covered projA
+    // copy is deliberately re-added rather than risk dropping projB's
+    // unlogged 200; pin the exact ceiling so a further duplication regresses.
+    expect(todayDash.summary).toMatchObject({
+      totalTokens: 400,
+      requests: 3,
+    });
   });
 
   it('assigns multi-root worktree and archived records to the runtime root owning the parent repo transcript', async () => {

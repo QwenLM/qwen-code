@@ -9,12 +9,18 @@ import path from 'node:path';
 import { Storage } from '../config/storage.js';
 import { sanitizeCwd } from '../utils/paths.js';
 import { extractWorktreeFromPath } from '../utils/worktree-root.js';
+import {
+  DISCOVERY_CONCURRENCY,
+  withDiscoverySlot,
+} from './usage-discovery-slots.js';
 import type { UsageSummaryRecord } from './usageHistoryService.js';
 
 /**
  * Walks outward through `.qwen/worktrees/<slug>` segments of `project` to
  * return candidate parent repository roots in innermost-first order.
- * Returns an empty array for non-worktree paths.
+ * Returns an empty array for non-worktree paths. Only the default worktree
+ * layout is recognized; sessions under a configured `worktree.root` keep their
+ * own project key because persisted records carry no worktree-root setting.
  */
 export function worktreeAncestorProjects(project: string): string[] {
   if (!project) return [];
@@ -41,9 +47,13 @@ export function resolveTranscriptStorageProject(
   transcriptFilePath: string,
 ): string {
   if (!cwd) return cwd;
-  const actualProjectDir = path.basename(
-    path.dirname(path.dirname(transcriptFilePath)),
-  );
+  const chatsDir = path.dirname(transcriptFilePath);
+  const activeChatsDir =
+    path.basename(chatsDir) === 'archive' &&
+    path.basename(path.dirname(chatsDir)) === 'chats'
+      ? path.dirname(chatsDir)
+      : chatsDir;
+  const actualProjectDir = path.basename(path.dirname(activeChatsDir));
   if (!actualProjectDir || sanitizeCwd(cwd) === actualProjectDir) {
     return cwd;
   }
@@ -107,7 +117,9 @@ async function findSessionTranscriptPathAsync(
     path.join(chatsDir, 'archive', `${sessionId}.jsonl`),
   ]) {
     try {
-      if ((await fs.promises.stat(candidate)).isFile()) {
+      if (
+        (await withDiscoverySlot(() => fs.promises.stat(candidate))).isFile()
+      ) {
         return candidate;
       }
     } catch {
@@ -193,7 +205,7 @@ export async function canonicalizeWorktreePersistedRecords(
   }
   const entries = [...uniqueWorktreePairs.entries()];
   const resolvedByKey = new Map<string, string>();
-  const concurrency = Math.min(32, entries.length);
+  const concurrency = Math.min(DISCOVERY_CONCURRENCY, entries.length);
   let nextIndex = 0;
   await Promise.all(
     Array.from({ length: concurrency }, async () => {
@@ -256,15 +268,23 @@ export async function indexArchivedTranscriptPaths(
         for (const fileSessionId of scopedSessionIds) {
           const name = `${fileSessionId}.jsonl`;
           const activePath = path.join(chatsDir, name);
-          const existing = pathsBySessionId.get(fileSessionId);
-          if (existing?.has(activePath)) continue;
+          if (pathsBySessionId.get(fileSessionId)?.has(activePath)) continue;
           const archivedPath = path.join(archiveDir, name);
           try {
-            if (!(await fs.promises.stat(archivedPath)).isFile()) continue;
+            if (
+              !(
+                await withDiscoverySlot(() => fs.promises.stat(archivedPath))
+              ).isFile()
+            ) {
+              continue;
+            }
           } catch {
             continue;
           }
-          const paths = existing ?? new Set<string>();
+          // Re-read after the await: another worker may have registered the
+          // same session id from a different chatsDir.
+          const paths =
+            pathsBySessionId.get(fileSessionId) ?? new Set<string>();
           paths.add(archivedPath);
           pathsBySessionId.set(fileSessionId, paths);
         }
@@ -272,9 +292,11 @@ export async function indexArchivedTranscriptPaths(
       }
       let entries: Array<fs.Dirent<string>>;
       try {
-        entries = await fs.promises.readdir(archiveDir, {
-          withFileTypes: true,
-        });
+        entries = await withDiscoverySlot(() =>
+          fs.promises.readdir(archiveDir, {
+            withFileTypes: true,
+          }),
+        );
       } catch {
         continue;
       }
@@ -286,17 +308,24 @@ export async function indexArchivedTranscriptPaths(
         if (!entry.isFile() && !entry.isSymbolicLink()) continue;
         const fileSessionId = name.slice(0, -'.jsonl'.length);
         const activePath = path.join(chatsDir, name);
-        const existing = pathsBySessionId.get(fileSessionId);
-        if (existing?.has(activePath)) continue;
+        if (pathsBySessionId.get(fileSessionId)?.has(activePath)) continue;
         const archivedPath = path.join(archiveDir, name);
         if (entry.isSymbolicLink()) {
           try {
-            if (!(await fs.promises.stat(archivedPath)).isFile()) continue;
+            if (
+              !(
+                await withDiscoverySlot(() => fs.promises.stat(archivedPath))
+              ).isFile()
+            ) {
+              continue;
+            }
           } catch {
             continue;
           }
         }
-        const paths = existing ?? new Set<string>();
+        // Re-read after the await: another worker may have registered the
+        // same session id from a different chatsDir.
+        const paths = pathsBySessionId.get(fileSessionId) ?? new Set<string>();
         paths.add(archivedPath);
         pathsBySessionId.set(fileSessionId, paths);
       }

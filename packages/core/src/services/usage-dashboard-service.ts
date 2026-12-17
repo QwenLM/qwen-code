@@ -1904,6 +1904,7 @@ export async function loadUsageDashboardSources(
     const rebuiltRecords = await loadUsageHistoryWithLive({
       qwenHomeDir: root,
       persistedRecords: recordsByRoot.get(root),
+      persistedRecordsCanonicalized: true,
       includePersistedRecords: false,
       hasPersistedHistory: persisted.length > 0,
       readAt,
