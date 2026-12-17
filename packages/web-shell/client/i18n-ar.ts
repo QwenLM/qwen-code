@@ -11,6 +11,7 @@ import { MCP_APP_MESSAGES_AR } from './mcp-app/messages.js';
 import { MESSAGE_DELETION_MESSAGES_AR } from './components/message-deletion-messages.js';
 import { SETTINGS_MESSAGES_AR } from './settings/messages.js';
 import { TOKEN_USAGE_MESSAGES_AR } from './components/artifacts/token-usage-messages.js';
+import { CONTEXT_COMPRESSION_MODES_MESSAGES_AR } from './components/composer/context-compression-modes-messages.js';
 import { TRAJECTORY_EXECUTION_MESSAGES_AR } from './trajectory/execution-messages.js';
 import { TRAJECTORY_FILTER_MESSAGES_AR } from './trajectory/filter-messages.js';
 import { TRAJECTORY_WINDOW_MESSAGES_AR } from './trajectory/window-messages.js';
@@ -19,6 +20,7 @@ import { WORKSPACE_REGISTRATION_MESSAGES_AR } from './components/managed/managed
 import { AR_INTERACTIVE_MESSAGES } from './i18n/ar-interactive.js';
 import { AR_TRANSCRIPT_MESSAGES } from './i18n/ar-transcript.js';
 import { DAEMON_STATUS_MESSAGES_AR } from './components/dialogs/daemon-status-messages.js';
+import { DAEMON_CLEANUP_MESSAGES_AR } from './components/dialogs/daemon-cleanup-messages.js';
 import { FONT_SCALE_MESSAGES_AR } from './typography/font-scale-messages.js';
 import { CARE_MODE_MESSAGES_AR } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_AR } from './components/artifacts/spreadsheet-messages.js';
@@ -56,12 +58,14 @@ export const AR: Messages = {
   ...MESSAGE_DELETION_MESSAGES_AR,
   ...SETTINGS_MESSAGES_AR,
   ...TOKEN_USAGE_MESSAGES_AR,
+  ...CONTEXT_COMPRESSION_MODES_MESSAGES_AR,
   ...TRAJECTORY_EXECUTION_MESSAGES_AR,
   ...TRAJECTORY_FILTER_MESSAGES_AR,
   ...TRAJECTORY_WINDOW_MESSAGES_AR,
   ...VOICE_MESSAGES_AR,
   ...WORKSPACE_REGISTRATION_MESSAGES_AR,
   ...DAEMON_STATUS_MESSAGES_AR,
+  ...DAEMON_CLEANUP_MESSAGES_AR,
   ...SPREADSHEET_MESSAGES_AR,
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_AR,
   ...OVERVIEW_MESSAGES_AR,
