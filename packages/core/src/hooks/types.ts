@@ -1312,6 +1312,7 @@ export interface SessionStartOutput extends HookOutput {
     watchPaths?: string[];
     sessionTitle?: string;
     reloadSkills?: boolean;
+    initialUserMessage?: string;
   };
 }
 
