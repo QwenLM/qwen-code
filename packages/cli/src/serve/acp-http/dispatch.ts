@@ -138,7 +138,7 @@ import {
   normalizeSessionIdForLookup,
   parseCallerSuppliedSessionId,
 } from '@qwen-code/serve/support/config/session-id.js';
-import { WorkspaceVoiceError } from '../../services/voice-service.js';
+import { WorkspaceVoiceError } from '@qwen-code/serve/support/services/voice-service.js';
 import {
   redactWorkflowModeFromConfigOptions,
   redactWorkflowModeFromSessionState,
