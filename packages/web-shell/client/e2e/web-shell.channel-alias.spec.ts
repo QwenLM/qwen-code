@@ -90,12 +90,14 @@ test('selects the next same-name channel on the first click while saving a fresh
   const box = await beta.boundingBox();
   await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2);
   await expect.poll(() => scenario.currentModel).toBe('model-b');
-  expect(
-    await page.evaluate(
-      (key) => localStorage.getItem(key),
-      `qwen.modelAlias.v1.${alphaKey}`,
-    ),
-  ).toBe('Blue2');
+  await expect
+    .poll(() =>
+      page.evaluate(
+        (key) => localStorage.getItem(key),
+        `qwen.modelAlias.v1.${alphaKey}`,
+      ),
+    )
+    .toBe('Blue2');
   await page.locator('[data-web-shell-model-button]').click();
   await expect(alpha).toContainText('Blue2');
   await expect(alpha).toHaveAccessibleName(/Studio #aaaaaaaa Blue2/);

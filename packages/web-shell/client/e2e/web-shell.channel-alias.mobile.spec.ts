@@ -102,12 +102,14 @@ test('selects the next same-name channel on the first touch tap while saving a f
   await input.fill('TouchBlue');
   await beta.tap();
   await expect.poll(() => scenario.currentModel).toBe('model-b');
-  expect(
-    await page.evaluate(
-      (key) => localStorage.getItem(key),
-      `qwen.modelAlias.v1.${alphaKey}`,
-    ),
-  ).toBe('TouchBlue');
+  await expect
+    .poll(() =>
+      page.evaluate(
+        (key) => localStorage.getItem(key),
+        `qwen.modelAlias.v1.${alphaKey}`,
+      ),
+    )
+    .toBe('TouchBlue');
   await expect(alpha).toContainText('TouchBlue');
 });
 

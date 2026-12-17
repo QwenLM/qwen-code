@@ -17,7 +17,7 @@ import type {
   WebShellModelPickerOptions,
 } from '../model-picker';
 import type { WebShellUnavailableModelTooltipMount } from '../unavailableModels';
-import { validChannelKey } from '../utils/model-channel';
+import { channelAliasFor, validChannelKey } from '../utils/model-channel';
 import { resolveModelVendor } from '../utils/modelVendor';
 import { ChannelAlias, ModelChannel } from './ModelChannel';
 import { ModelPickerContent } from './ModelPickerContent';
@@ -181,7 +181,14 @@ export function ToolbarDropdownRow({
     ],
   );
   const channelKey = validChannelKey(item.channelKey);
-  const nativeChannel = Boolean(channelKey && !mount && !customActive);
+  const channelAlias = channelKey ? channelAliasFor(channelKey) : '';
+  const ariaLabel = pickerContext
+    ? channelKey
+      ? customActive
+        ? `${item.label} ${channelAlias ? `${channelAlias} ` : ''}#${channelKey.slice(0, 8)}`
+        : undefined
+      : item.label
+    : undefined;
   const nativeContent = channelKey ? (
     <>
       {hasRichItems && (
@@ -239,7 +246,7 @@ export function ToolbarDropdownRow({
       type="button"
       className={`${styles.dropdownItem} ${selected ? styles.dropdownItemActive : ''} ${item.danger ? styles.dropdownItemDanger : ''} ${customActive ? styles.modelPickerRow : ''}`}
       title={item.disabled || customActive ? undefined : item.label}
-      aria-label={pickerContext && !nativeChannel ? item.label : undefined}
+      aria-label={ariaLabel}
       aria-pressed={pickerContext ? selected : undefined}
       aria-disabled={item.disabled || undefined}
       data-disabled={item.disabled ? '' : undefined}
@@ -297,7 +304,7 @@ export function ToolbarDropdownRow({
       )}
     </button>
   );
-  if (channelKey && !mount && !item.disabled)
+  if (channelKey && !item.disabled)
     return (
       <ChannelAlias key={channelKey} channelKey={channelKey}>
         {button}

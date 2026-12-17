@@ -316,6 +316,113 @@ describe('ChatEditor model hover card and mobile slider', () => {
     expect(localStorage.getItem(`qwen.modelAlias.v1.${channelKey}`)).toBeNull();
   });
 
+  it('keeps channel identity and alias editing when a custom mount falls back', () => {
+    localStorage.clear();
+    const container = renderChatEditor({
+      visibleToolbarActions: ['model'],
+      currentModel: 'model-a',
+      availableModels: [
+        {
+          id: 'model-a',
+          label: 'Studio',
+          channelKey: 'a'.repeat(64),
+        },
+        {
+          id: 'model-b',
+          label: 'Studio',
+          channelKey: 'b'.repeat(64),
+        },
+      ],
+      modelPickerScope: scope,
+      customization: {
+        modelPicker: {
+          displayContentByModelId: { 'model-a': () => null },
+        },
+      },
+    });
+    open(container);
+    const first = row('model-a');
+    const second = row('model-b');
+    expect(first.getAttribute('aria-label')).toBeNull();
+    expect(second.getAttribute('aria-label')).toBeNull();
+    expect(first.textContent).toContain('#aaaaaaaa');
+    expect(second.textContent).toContain('#bbbbbbbb');
+    expect(document.querySelectorAll('[data-channel-alias]')).toHaveLength(2);
+  });
+
+  it('mounts a channel custom row once and keeps channel details in its name', () => {
+    localStorage.clear();
+    const channelKey = 'a'.repeat(64);
+    localStorage.setItem(`qwen.modelAlias.v1.${channelKey}`, 'Blue');
+    const dispose = vi.fn();
+    const mountRow = vi.fn((target: HTMLElement) => {
+      const node = document.createElement('span');
+      node.textContent = 'Custom';
+      target.append(node);
+      return {
+        update: vi.fn(),
+        dispose: () => {
+          node.remove();
+          dispose();
+        },
+      };
+    });
+    const props: RenderProps = {
+      visibleToolbarActions: ['model'],
+      currentModel: 'model-a',
+      availableModels: [{ id: 'model-a', label: 'Studio', channelKey }],
+      modelPickerScope: scope,
+      customization: {
+        modelPicker: {
+          displayContentByModelId: { 'model-a': mountRow },
+        },
+      },
+    };
+    const container = renderChatEditor(props);
+    open(container);
+    expect(mountRow).toHaveBeenCalledTimes(1);
+    expect(dispose).not.toHaveBeenCalled();
+    expect(row('model-a').getAttribute('aria-label')).toContain(
+      'Studio Blue #aaaaaaaa',
+    );
+    rerenderChatEditor(container, props);
+    expect(mountRow).toHaveBeenCalledTimes(1);
+    expect(dispose).not.toHaveBeenCalled();
+  });
+
+  it('falls back cleanly when a channel custom row update throws', () => {
+    localStorage.clear();
+    const dispose = vi.fn();
+    const mountRow = vi.fn(() => ({
+      update: () => {
+        throw new Error('update failed');
+      },
+      dispose,
+    }));
+    const props: RenderProps = {
+      visibleToolbarActions: ['model'],
+      currentModel: 'model-a',
+      availableModels: [
+        { id: 'model-a', label: 'Studio', channelKey: 'b'.repeat(64) },
+        { id: 'model-b', label: 'Studio', channelKey: 'c'.repeat(64) },
+      ],
+      modelPickerScope: scope,
+      customization: {
+        modelPicker: {
+          displayContentByModelId: { 'model-a': mountRow },
+        },
+      },
+    };
+    const container = renderChatEditor(props);
+    open(container);
+    expect(() =>
+      rerenderChatEditor(container, { ...props, currentModel: 'model-b' }),
+    ).not.toThrow();
+    expect(dispose).toHaveBeenCalled();
+    expect(row('model-a').getAttribute('aria-label')).toBeNull();
+    expect(row('model-a').textContent).toContain('#bbbbbbbb');
+  });
+
   it('uses a single clean model trigger button without splitting effort into a second button', () => {
     const container = renderChatEditor({
       visibleToolbarActions: ['model'],

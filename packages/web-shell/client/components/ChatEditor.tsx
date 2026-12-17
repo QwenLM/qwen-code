@@ -1180,10 +1180,7 @@ function ToolbarPopover({
             triggerRef.current?.focus();
           }}
           onEscapeKeyDown={(event) => {
-            if (
-              isChannelAliasInput(event.target) ||
-              isHostOverlayEvent(event)
-            ) {
+            if (isChannelAliasInput(event) || isHostOverlayEvent(event)) {
               event.preventDefault();
             }
           }}
@@ -1274,7 +1271,7 @@ function ToolbarPopover({
         onPointerDownCapture={hover?.content.onPointerDownCapture}
         onFocusCapture={hover?.content.onFocusCapture}
         onEscapeKeyDown={(event) => {
-          if (isChannelAliasInput(event.target)) {
+          if (isChannelAliasInput(event)) {
             event.preventDefault();
             return;
           }

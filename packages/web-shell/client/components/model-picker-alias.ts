@@ -14,11 +14,14 @@ export function useChannelAliasRevision() {
   );
 }
 
-export function isChannelAliasInput(target: EventTarget | null) {
-  return (
-    typeof Element !== 'undefined' &&
-    target instanceof Element &&
-    target.closest('[data-channel-input]') !== null
+export function isChannelAliasInput(event: Event) {
+  const path = event.composedPath();
+  const nodes = path.length > 0 ? path : [event.target as EventTarget | null];
+  return nodes.some(
+    (node) =>
+      typeof Element !== 'undefined' &&
+      node instanceof Element &&
+      node.closest('[data-channel-input]') !== null,
   );
 }
 
