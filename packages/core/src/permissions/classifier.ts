@@ -186,6 +186,8 @@ export async function classifyAction(
       systemInstruction: stage1SystemPrompt,
       abortSignal: stage1Signal,
       purpose: 'permission_classifier_stage1',
+      // A quoted command must never be read as the verdict.
+      strictTextFallback: true,
       skipOutputLanguagePreference: true,
       maxAttempts: 2,
       config: {
@@ -219,6 +221,7 @@ export async function classifyAction(
           abortSignal: mainSignal,
           model: mainModel,
           purpose: 'permission_classifier_main',
+          strictTextFallback: true,
           skipOutputLanguagePreference: true,
           maxAttempts: 1,
           boundedRetries: true,
@@ -295,6 +298,7 @@ export async function classifyAction(
       systemInstruction: baseSystemPrompt + STAGE2_SUFFIX,
       abortSignal: stage2Signal,
       purpose: 'permission_classifier_stage2',
+      strictTextFallback: true,
       skipOutputLanguagePreference: true,
       maxAttempts: 2,
       config: {

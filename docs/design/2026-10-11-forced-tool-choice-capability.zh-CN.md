@@ -246,8 +246,9 @@ guard 抑制 `tool_choice` 后，请求仍携带 `respond_in_schema` 工具。�
 1. **在有能力支持的端点上置为 `false`。** 若用户在支持强制 tool choice 的
    端点上关闭它，thinking 重的模型可能跳过 tool call。`generateJson`
    解析散文，解析失败则返回 `{}`；`runSideQuery` 拒绝不符合使用方 schema
-   的结果，权限分类器按失败关闭原则转为人工批准。宽松 schema 仍可能接受
-   `{}`。缓解：默认 `true`、仅显式退出、文档说明、测试钉住两个分支。
+   的结果，权限分类器按失败关闭原则转为人工批准。分类器还只接受整段回复
+   就是一个 JSON 对象的文本（`strictTextFallback`），因此不会采用散文中引用
+   的判定。宽松 schema 仍可能接受 `{}`。缓解：默认 `true`、仅显式退出、文档说明、测试钉住两个分支。
    这是把必然的 500 换成受 schema 校验的回退，并不保证一定得到可用对象。
 2. **回退只接受对象。** `parseLooseJsonObject` 拒绝数组与畸形 JSON
    （`baseLlmClient.ts:422-436`），因此即使模型输出了内容，`{}` 仍可能出现。
@@ -323,6 +324,9 @@ cd packages/core && npx vitest run \
 - 同一切换现在会恢复 `MODEL_GENERATION_CONFIG_FIELDS` 中的所有字段以及
   `apiKeyEnvKey`，而不只是本能力字段。
   `modelsConfig.runtime-switch.test.ts` 覆盖每个字段。
+- 此前权限分类器会采用散文中引用的 JSON 判定。
+  `classifier.text-reply.test.ts` 中覆盖该场景的四个用例在修复前失败，
+  修复后均通过。
 
 ## 10. 验收标准
 

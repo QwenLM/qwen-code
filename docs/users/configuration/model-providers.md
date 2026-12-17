@@ -890,7 +890,7 @@ Some endpoints reject `tool_choice: "required"`, which Qwen Code's structured si
 }
 ```
 
-The field defaults to `true` and affects only those structured side queries; the agent's normal tool use is unaffected. For Runtime Models it can also be set under `model.generationConfig` in settings. The setting is per model entry and is never inherited: a structured side query resolves to `fastModel` when one is configured (otherwise the main model) and reads only that entry's own value, so declare `supportsForcedToolChoice: false` on **every** entry that serves side queries — in particular the `fastModel` entry. The opt-out applies to the Chat Completions wire only: it does not affect `wireApi: 'responses'` or the Anthropic wire (a documented non-goal).
+The field defaults to `true` and affects only those structured side queries; the agent's normal tool use is unaffected. For Runtime Models it can also be set under `model.generationConfig` in settings. The setting is per model entry and is never inherited: a structured side query resolves to `fastModel` when one is configured (otherwise the main model) and reads only that entry's own value, so declare `supportsForcedToolChoice: false` on **every** entry that serves side queries — in particular the `fastModel` entry. The opt-out applies to the Chat Completions wire only: it does not affect `wireApi: 'responses'` or the Anthropic wire (a documented non-goal). The permission classifier is stricter than the other side queries: it accepts a text reply only when the whole reply is one JSON object, and otherwise treats the check as unavailable instead of allowing the action.
 
 ### Dynamic values in `customHeaders`
 

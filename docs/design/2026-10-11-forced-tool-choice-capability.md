@@ -271,8 +271,10 @@ that accepts it; the fallback is not universally silent (section 8).
    choice on an endpoint that supports it, thinking-heavy models may skip the
    tool call. `generateJson` parses prose or returns `{}` when parsing fails;
    `runSideQuery` rejects results that violate the consumer's schema, and the
-   permission classifier fails closed to manual approval. Permissive schemas
-   can still accept `{}`. Mitigations: default `true`, explicit opt-out only,
+   permission classifier fails closed to manual approval. The classifier also
+   accepts a text reply only when the whole reply is one JSON object
+   (`strictTextFallback`), so a verdict quoted inside prose is never used.
+   Permissive schemas can still accept `{}`. Mitigations: default `true`, explicit opt-out only,
    docs, and tests that pin both branches. This trades an unconditional 500
    for a schema-validated fallback rather than guaranteeing a usable object.
 2. **Fallback is object-only.** `parseLooseJsonObject` rejects arrays and
@@ -359,6 +361,9 @@ cd packages/core && npx vitest run \
 - The same switch now restores every field in `MODEL_GENERATION_CONFIG_FIELDS`
   and `apiKeyEnvKey`, not only this capability.
   `modelsConfig.runtime-switch.test.ts` covers each field.
+- The permission classifier used to take a verdict from JSON quoted inside
+  prose. The four cases in `classifier.text-reply.test.ts` that cover this
+  failed before the fix and now pass.
 
 ## 10. Acceptance criteria
 

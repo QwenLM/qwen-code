@@ -425,8 +425,12 @@ export interface GenerateTextResult {
  * registered tool. Strips a leading ```json / ``` fence, then takes the
  * substring from the first `{` to the matching last `}` and JSON-parses it.
  * Returns the parsed object on success, or `null` if nothing usable is found.
+ * With `wholeReply`, text around the object makes the reply unusable.
  */
-function parseLooseJsonObject(text: string): Record<string, unknown> | null {
+function parseLooseJsonObject(
+  text: string,
+  wholeReply = false,
+): Record<string, unknown> | null {
   let s = text.trim();
   if (s.startsWith('```')) {
     s = s.replace(/^```(?:json)?\s*/i, '').replace(/\s*```\s*$/, '');
@@ -438,6 +442,7 @@ function parseLooseJsonObject(text: string): Record<string, unknown> | null {
   const first = s.indexOf('{');
   const last = s.lastIndexOf('}');
   if (first === -1 || last === -1 || last <= first) return null;
+  if (wholeReply && (first !== 0 || last !== s.length - 1)) return null;
   try {
     const parsed = JSON.parse(s.slice(first, last + 1));
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
@@ -515,6 +520,13 @@ export interface GenerateJsonOptions {
    */
   maxAttempts?: number;
   boundedRetries?: boolean;
+  /**
+   * When the model answers with text instead of the tool call, accept it only
+   * if the whole reply is one JSON object. By default an object embedded in
+   * prose is accepted too, which is unsafe when the prose may quote untrusted
+   * input.
+   */
+  strictTextFallback?: boolean;
 }
 
 /**
@@ -661,7 +673,7 @@ export class BaseLlmClient {
 
       const text = getResponseText(result);
       if (text) {
-        const parsed = parseLooseJsonObject(text);
+        const parsed = parseLooseJsonObject(text, options.strictTextFallback);
         if (parsed) return parsed;
       }
       return {};

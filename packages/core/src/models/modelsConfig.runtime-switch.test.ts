@@ -100,4 +100,41 @@ describe('returning to a runtime model from a registry model', () => {
       expect(sources[field]).toEqual(RUNTIME_SOURCE);
     },
   );
+
+  it('keeps the registry model intact when the switch back fails', async () => {
+    vi.stubEnv('REGISTRY_API_KEY', 'registry-key');
+    const onModelChange = vi.fn().mockResolvedValue(undefined);
+    const config = new ModelsConfig({
+      initialAuthType: AuthType.USE_OPENAI,
+      modelProvidersConfig: {
+        openai: [
+          {
+            id: 'registry-model',
+            name: 'Registry Model',
+            envKey: 'REGISTRY_API_KEY',
+            baseUrl: 'https://registry.example.com/v1',
+            generationConfig: { customHeaders: { 'X-Registry': '1' } },
+          },
+        ],
+      },
+      generationConfig: {
+        model: 'runtime-model',
+        apiKey: 'runtime-key',
+        baseUrl: 'https://runtime.example.com/v1',
+      },
+      onModelChange,
+    });
+    const snapshotId = config.detectAndCaptureRuntimeModel();
+    await config.switchModel(AuthType.USE_OPENAI, 'registry-model');
+    const values = structuredClone(config.getGenerationConfig());
+    const sources = structuredClone(config.getGenerationConfigSources());
+
+    onModelChange.mockRejectedValueOnce(new Error('refresh failed'));
+    await expect(
+      config.switchModel(AuthType.USE_OPENAI, snapshotId!),
+    ).rejects.toThrow('refresh failed');
+
+    expect(config.getGenerationConfig()).toEqual(values);
+    expect(config.getGenerationConfigSources()).toEqual(sources);
+  });
 });
