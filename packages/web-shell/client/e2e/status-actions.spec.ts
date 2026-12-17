@@ -52,6 +52,7 @@ for (const mobile of [false, true]) {
             prs: [
               {
                 number: 42,
+                role: 'review',
                 url: 'https://github.com/example/repo/pull/42',
                 state: 'open',
                 activity: {

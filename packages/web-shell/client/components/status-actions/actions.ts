@@ -109,7 +109,6 @@ export function statusActions(
   );
   if (scopedTasks?.length) {
     let latestFailure = 0;
-    let earliestCompletion = Infinity;
     let earliestEnd = Infinity;
     let settled = true;
     const completedTasks: string[] = [];
@@ -117,7 +116,6 @@ export function statusActions(
     for (const task of scopedTasks) {
       const end = task.endTime ?? 0;
       if (task.lostContact || !fresh(end) || end < task.startTime) {
-        earliestCompletion = 0;
         settled = false;
         continue;
       }
@@ -125,10 +123,8 @@ export function statusActions(
         latestFailure = Math.max(latestFailure, end);
         failedTasks.push(taskLabel(task));
       } else if (task.status === 'completed') {
-        earliestCompletion = Math.min(earliestCompletion, end);
         completedTasks.push(taskLabel(task));
       } else {
-        earliestCompletion = 0;
         settled = false;
         continue;
       }
@@ -151,8 +147,8 @@ export function statusActions(
           failedTasks,
         });
       }
-    } else if (settled && earliestCompletion) {
-      const expires = earliestCompletion + statusLifetime;
+    } else if (settled) {
+      const expires = earliestEnd + statusLifetime;
       actions.push({ kind: 'draft', expires, completedTasks });
       if (completedTasks.length > 1)
         actions.push({ kind: 'integration', expires, completedTasks });
