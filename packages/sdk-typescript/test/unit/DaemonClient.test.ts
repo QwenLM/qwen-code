@@ -1426,6 +1426,21 @@ describe('DaemonClient', () => {
     });
   });
 
+  it('opts into parent activity ordering on workspace lists and batches', async () => {
+    const { fetch, calls } = recordingFetch(() =>
+      jsonResponse(200, { features: ['session_parent_activity_sort'] }),
+    );
+    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+    const options = { groupByParent: true };
+    await client.listWorkspaceSessionsPage('/a', options);
+    await client.workspaceByCwd('/a').listWorkspaceSessionsPage(options);
+    await client.listSessionsCatalog({ workspaces: 'all', options });
+    expect(
+      calls.filter(({ url }) => url.includes('groupByParent=true')),
+    ).toHaveLength(2);
+    expect(JSON.parse(String(calls.at(-1)?.body)).options).toEqual(options);
+  });
+
   const sessionSortCases = [
     ['updatedAt', 'session_last_user_prompt_sort'],
     ['lastUserPromptAt', 'session_last_user_prompt_sort'],
