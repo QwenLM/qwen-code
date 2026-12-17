@@ -3195,6 +3195,7 @@ describe('ChatPane', () => {
       await Promise.resolve();
     });
     expect(testid('pane-failed-prompt-retry')).not.toBeNull();
+    expect(latestChatEditorProps.followupState).toBeUndefined();
 
     // Background notification must not clear the indicator.
     blocksState = [
@@ -3719,6 +3720,12 @@ describe('ChatPane', () => {
     expect(latestFollowupAccept).toBeTypeOf('function');
     act(() => latestFollowupAccept!('test suggestion'));
     expect(insertText).toHaveBeenCalledWith('test suggestion');
+    pendingPermission = { id: 'perm-1', toolName: 'write_file', rawInput: {} };
+    rerender();
+    expect(latestChatEditorProps.followupState).toBeUndefined();
+    pendingPermission = null;
+    rerender();
+    expect(testid('pane-followup')?.textContent).toBe('next idea');
   });
 
   it('renders live daemon followup suggestions and sends only the chosen text once', async () => {
@@ -3830,6 +3837,13 @@ describe('ChatPane', () => {
 
     act(() => latestChatEditorProps.onSubmitBlockedChange?.(false));
     expect(chips().every((chip) => !chip.disabled)).toBe(true);
+
+    pendingPermission = { id: 'perm-1', toolName: 'write_file', rawInput: {} };
+    rerender();
+    expect(chips()).toHaveLength(0);
+    pendingPermission = null;
+    rerender();
+    expect(chips()).toHaveLength(2);
   });
 
   it('hides follow-up suggestions in readOnly panes', () => {
