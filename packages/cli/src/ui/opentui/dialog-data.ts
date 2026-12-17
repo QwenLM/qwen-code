@@ -1468,7 +1468,9 @@ export async function applyExtensionUpdateCheck(
   state: ExtensionUpdateCheckState;
 }> {
   const manager = config?.getExtensionManager?.();
-  const extension = loadedExtension(config, name);
+  const extension =
+    manager?.getExtensionsForUpdate?.().find((e) => e.name === name) ??
+    loadedExtension(config, name);
   if (!manager || !extension)
     return {
       message: t('Extensions are not available in this environment.'),
@@ -1515,7 +1517,9 @@ export async function applyExtensionUpdate(
   name: string,
 ): Promise<ExtensionActionResult> {
   const manager = config?.getExtensionManager?.();
-  const extension = loadedExtension(config, name);
+  const extension =
+    manager?.getExtensionsForUpdate?.().find((e) => e.name === name) ??
+    loadedExtension(config, name);
   if (!manager || !extension) return extensionUnavailable();
   try {
     const result = await manager.updateExtension(

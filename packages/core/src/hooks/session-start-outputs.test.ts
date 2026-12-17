@@ -9,6 +9,7 @@ import type { Config } from '../config/config.js';
 import {
   applySessionStartOutputs,
   getCustomSessionTitle,
+  INITIAL_USER_MESSAGE_MAX_LENGTH,
 } from './session-start-outputs.js';
 import { SessionStartSource, type HookOutput } from './types.js';
 
@@ -108,6 +109,57 @@ describe('applySessionStartOutputs', () => {
       ),
     ).resolves.toBeUndefined();
     expect(recordCustomTitle).toHaveBeenCalledWith('Named', 'manual');
+  });
+
+  it.each([SessionStartSource.Startup, SessionStartSource.Resume])(
+    'returns the last hook first message on %s',
+    async (source) => {
+      await expect(
+        applySessionStartOutputs(
+          config,
+          [
+            output({ initialUserMessage: 'First' }),
+            output({ initialUserMessage: '  Second\n' }),
+            output({ initialUserMessage: ' \n' }),
+            output({ additionalContext: 'context only' }),
+          ],
+          source,
+        ),
+      ).resolves.toBe('  Second\n');
+    },
+  );
+
+  it.each([
+    SessionStartSource.Branch,
+    SessionStartSource.Clear,
+    SessionStartSource.Compact,
+  ])('ignores a first message on %s', async (source) => {
+    await expect(
+      applySessionStartOutputs(
+        config,
+        [output({ initialUserMessage: 'Again' })],
+        source,
+      ),
+    ).resolves.toBeUndefined();
+  });
+
+  it('cuts a first message to its limit', async () => {
+    const limit = 'a'.repeat(INITIAL_USER_MESSAGE_MAX_LENGTH);
+
+    await expect(
+      applySessionStartOutputs(
+        config,
+        [output({ initialUserMessage: limit })],
+        SessionStartSource.Startup,
+      ),
+    ).resolves.toBe(limit);
+    await expect(
+      applySessionStartOutputs(
+        config,
+        [output({ initialUserMessage: `${limit}b` })],
+        SessionStartSource.Startup,
+      ),
+    ).resolves.toBe(limit);
   });
 });
 

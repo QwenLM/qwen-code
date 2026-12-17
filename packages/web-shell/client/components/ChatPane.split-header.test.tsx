@@ -19,6 +19,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 // and the connection-loss Reconnect control, split out of the oversized
 // ChatPane suite with the same mock seams that suite uses.
 let connectionState: any;
+let latestChatEditorProps: any;
 let streamingStateValue: string;
 let pendingPermission: any;
 let blocksState: any[] = [];
@@ -250,7 +251,8 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
 });
 
 vi.mock('./ChatEditor', () => ({
-  ChatEditor: forwardRef(function MockChatEditor(_props: any, ref: any) {
+  ChatEditor: forwardRef(function MockChatEditor(props: any, ref: any) {
+    latestChatEditorProps = props;
     useImperativeHandle(ref, () => ({
       insertText: vi.fn(),
       focus: vi.fn(),
@@ -352,6 +354,21 @@ function rerender(props: Record<string, unknown> = {}): void {
 }
 
 describe('ChatPane split header and reconnect', () => {
+  it('shows the /compress argument hint on the daemon path', () => {
+    connectionState.commands = [
+      { name: 'compress', source: 'builtin-command' },
+    ];
+    render();
+    expect(
+      latestChatEditorProps.commands.find(
+        (c: { name: string }) => c.name === 'compress',
+      ),
+    ).toMatchObject({
+      argumentHint: '[focus instructions]',
+      autoSubmit: false,
+    });
+  });
+
   it('surfaces a connection-loss banner with a working Reconnect button that guards double-clicks and reports failures', async () => {
     let settleFirst!: () => void;
     let rejectFirst!: (err: Error) => void;
