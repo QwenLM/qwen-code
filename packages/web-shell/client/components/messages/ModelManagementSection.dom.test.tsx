@@ -793,11 +793,17 @@ describe('ModelManagementSection issue #13965 discontinued OAuth model', () => {
   });
 
   it('renders the selected workspace notice and hides session-bound actions', () => {
+    const { container: flagged } = renderSection({
+      currentModelId: undefined,
+    });
+    expect(flagged.textContent).toContain('Current');
+
     const { container } = renderSection({
       allowAdd: false,
       allowDelete: false,
       allowSelect: false,
       otherWorkspaceNotice: true,
+      suppressCurrent: true,
       currentModelId: undefined,
     });
     expect(container.textContent).toContain(
@@ -808,9 +814,10 @@ describe('ModelManagementSection issue #13965 discontinued OAuth model', () => {
         '[data-testid="model-management-other-workspace"]',
       ),
     ).not.toBeNull();
+    expect(container.textContent).not.toContain('Current');
     expect(
       Array.from(container.querySelectorAll('button')).some(
-        (button) => button.textContent?.trim() === 'Add model',
+        (button) => button.textContent?.trim() === '+ Add Model',
       ),
     ).toBe(false);
     expect(menuItems(container, 'DeepSeek V4')).toEqual([]);

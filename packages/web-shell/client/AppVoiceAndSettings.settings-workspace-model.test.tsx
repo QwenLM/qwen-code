@@ -135,6 +135,7 @@ describe('App Settings workspace model management', () => {
     expect(testState.latestModelManagement?.allowDelete).toBe(false);
     expect(testState.latestModelManagement?.allowSelect).toBe(false);
     expect(testState.latestModelManagement?.otherWorkspaceNotice).toBe(true);
+    expect(testState.latestModelManagement?.suppressCurrent).toBe(true);
     expect(
       testState.latestModelManagement?.onUpdateContextWindow,
     ).toBeUndefined();

@@ -76,6 +76,8 @@ export interface ModelManagementProps extends WebShellModelManagementOptions {
   allowSelect?: boolean;
   /** Explain that the catalog belongs to another workspace. */
   otherWorkspaceNotice?: boolean;
+  /** Do not mark any row as Current (secondary workspace views). */
+  suppressCurrent?: boolean;
   /** Per-model defaults, when the workspace can edit them. */
   defaults?: ModelDefaultsState;
 }
@@ -150,6 +152,7 @@ function buildEntries(
   configurations: DaemonModelConfiguration[],
   currentModelId: string | undefined,
   preferences: DaemonModelPreferenceRow[],
+  suppressCurrent = false,
 ): ModelEntry[] {
   const displayProviders = providers.map((provider) => ({
     ...provider,
@@ -200,7 +203,9 @@ function buildEntries(
       (model) => !isDiscontinuedSettingsModel(provider, model),
     );
   }
-  const currentRowKey = findCurrentRowKey(providers, currentModelId);
+  const currentRowKey = suppressCurrent
+    ? undefined
+    : findCurrentRowKey(providers, currentModelId);
   const byKey = new Map(preferences.map((row) => [row.key, row]));
   // Daemons that predate `preferenceKey` cannot be joined; leave defaults off
   // rather than list every model twice.
@@ -273,7 +278,8 @@ function buildEntries(
         modelId: row.modelId,
         group: host ?? row.authType,
         host,
-        current: row.isCurrent && currentRowKey === undefined,
+        current:
+          !suppressCurrent && row.isCurrent && currentRowKey === undefined,
         contextLimit: row.contextLimit,
         canSelect: false,
         preferences: row,
@@ -336,6 +342,7 @@ export function ModelManagementSection({
   onAddModel,
   allowSelect = true,
   otherWorkspaceNotice = false,
+  suppressCurrent = false,
   defaults: defaultsState,
 }: ModelManagementProps) {
   const { t, language } = useI18n();
@@ -357,6 +364,7 @@ export function ModelManagementSection({
     configurations,
     currentModelId,
     defaultsState ? defaults.rows : [],
+    suppressCurrent,
   );
   const showFilter = entries.length > FILTER_THRESHOLD;
   useEffect(() => {

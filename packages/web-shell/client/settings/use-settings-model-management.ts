@@ -119,6 +119,7 @@ export function useSettingsModelManagementProps(
     allowDelete: false,
     allowSelect: false,
     otherWorkspaceNotice: true,
+    suppressCurrent: true,
     onAddModel: () => {},
     currentModelId: undefined,
   };

@@ -25748,7 +25748,7 @@ export function App({
     }
   };
   const settingsModelProps = useSettingsModelManagementProps({
-    enabled: projectFeaturesAvailable,
+    enabled: projectFeaturesAvailable && activePanel === 'settings',
     secondaryWorkspaceCwd: secondarySettingsWorkspaceCwd,
     policy: modelManagementPolicy,
     providersState,

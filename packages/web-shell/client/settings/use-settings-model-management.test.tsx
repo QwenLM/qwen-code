@@ -153,6 +153,7 @@ it('reads workspace-qualified data and disables session-bound mutations for a se
   expect(result?.allowDelete).toBe(false);
   expect(result?.allowSelect).toBe(false);
   expect(result?.otherWorkspaceNotice).toBe(true);
+  expect(result?.suppressCurrent).toBe(true);
   expect(result?.busy).toBe(false);
   expect(result?.onUpdateContextWindow).toBeUndefined();
 
