@@ -87,6 +87,7 @@ interface ServerMuxStream {
   write(
     frame: string,
     countEventFrame?: boolean,
+    signal?: AbortSignal,
   ): Promise<'settled' | 'closed'>;
   emitDiagnostic(
     diagnostic: EventBusSubscriberDiagnostic,
@@ -342,9 +343,10 @@ export function registerSseMultiplexRoutes(
     const doWrite = (
       chunk: string,
       countEventFrame: boolean,
+      signal?: AbortSignal,
     ): Promise<'settled' | 'closed'> =>
       new Promise((resolve, reject) => {
-        if (closed || res.writableEnded || res.destroyed) {
+        if (closed || signal?.aborted || res.writableEnded || res.destroyed) {
           resolve('closed');
           return;
         }
@@ -394,8 +396,11 @@ export function registerSseMultiplexRoutes(
     const write = (
       chunk: string,
       countEventFrame = false,
+      signal?: AbortSignal,
     ): Promise<'settled' | 'closed'> => {
-      const next = writeChain.then(() => doWrite(chunk, countEventFrame));
+      const next = writeChain.then(() =>
+        doWrite(chunk, countEventFrame, signal),
+      );
       writeChain = next.then(
         () => undefined,
         () => undefined,
@@ -1050,6 +1055,12 @@ export function registerSseMultiplexRoutes(
     void (async () => {
       let closeReason = 'source_complete';
       let errorText: string | undefined;
+      const handleWriteFailure = () => {
+        if (!subAbort.signal.aborted && !stream.closed) {
+          stream.cleanup('socket_error');
+        }
+        return 'closed' as const;
+      };
       const coalescer = createSseDeltaCoalescer({
         windowMs: deps.sseCoalesceWindowMs,
         maxCoalescedBytes: deps.sseCoalesceMaxBytes,
@@ -1065,14 +1076,31 @@ export function registerSseMultiplexRoutes(
                 event: prepareSseEventPayload(event, workspaceTrusted),
               }),
               true,
+              subAbort.signal,
             )
-            .catch(() => 'closed' as const);
+            .catch(handleWriteFailure);
         },
-        onBackgroundClosed: () => coalescer.dispose(),
-        onBackgroundError: () => coalescer.dispose(),
+        onBackgroundClosed: () => {
+          coalescer.dispose();
+          if (
+            !stream.closed &&
+            (stream.res.writableEnded || stream.res.destroyed)
+          ) {
+            stream.cleanup('socket_error');
+          }
+        },
+        onBackgroundError: () => {
+          coalescer.dispose();
+          if (!subAbort.signal.aborted && !stream.closed) {
+            stream.cleanup('socket_error');
+          }
+        },
       });
       const onSubAbort = () => coalescer.dispose();
       subAbort.signal.addEventListener('abort', onSubAbort, { once: true });
+      if (subAbort.signal.aborted || stream.closed) {
+        coalescer.dispose();
+      }
       try {
         while (!stream.closed && !subAbort.signal.aborted) {
           const next = await iter.next();
@@ -1098,8 +1126,16 @@ export function registerSseMultiplexRoutes(
         }
       } catch (err) {
         if (!subAbort.signal.aborted && !stream.closed) {
-          await coalescer.flush().catch(() => 'closed' as const);
-          if (subAbort.signal.aborted || stream.closed) return;
+          const flushOutcome = await coalescer
+            .flush()
+            .catch(() => 'closed' as const);
+          if (
+            flushOutcome === 'closed' ||
+            subAbort.signal.aborted ||
+            stream.closed
+          ) {
+            return;
+          }
           closeReason = 'iterator_error';
           errorText = errorMessage(err);
           const errorKind = mapDomainErrorToErrorKind(err);

@@ -54,7 +54,10 @@ import {
   type SseAdmissionCaps,
 } from '../daemon-status.js';
 import { registerSseMultiplexRoutes } from './sse-events-multiplex.js';
-import { createSseDeltaCoalescer } from './sse-delta-coalescer.js';
+import {
+  createSseDeltaCoalescer,
+  type SseCoalescerEmitMeta,
+} from './sse-delta-coalescer.js';
 export {
   DEFAULT_WRITER_IDLE_TIMEOUT_MS,
   resolveWriterIdleBudgetMs,
@@ -875,10 +878,12 @@ export function registerSseEventsRoutes(
 
     const emitEventFrame = async (
       event: BridgeEvent,
+      meta: SseCoalescerEmitMeta,
     ): Promise<WriteOutcome> => {
-      if (res.writableEnded) return 'closed';
+      if (res.writableEnded || res.destroyed) return 'closed';
       const liveEvent = liveTimingEnabled;
-      const serverTimestamp = event._meta?.['serverTimestamp'];
+      const serverTimestamp =
+        meta.earliestServerTimestamp ?? event._meta?.['serverTimestamp'];
       const outcome = await writeWithBackpressure(
         formatSseFrame(event, workspaceTrusted),
       );
@@ -915,7 +920,15 @@ export function registerSseEventsRoutes(
       maxCoalescedBytes: deps.sseCoalesceMaxBytes,
       emit: emitEventFrame,
       onBackgroundClosed: cleanup,
-      onBackgroundError: cleanup,
+      onBackgroundError: () => {
+        if (!closeReason) {
+          closeReason =
+            res.destroyed || res.writableEnded
+              ? 'socket_error'
+              : 'iterator_error';
+        }
+        cleanup();
+      },
     });
     disposeCoalescer = () => coalescer.dispose();
 
@@ -1093,9 +1106,10 @@ export function registerSseEventsRoutes(
           const next = await iter!.next();
           if (next.done) {
             if (!res.writableEnded && !abort.signal.aborted) {
-              await coalescer.flush();
+              const flushOutcome = await coalescer.flush();
+              if (flushOutcome === 'closed') break;
             }
-            if (!closeReason) {
+            if (!closeReason && !abort.signal.aborted) {
               closeReason = terminalCandidate ?? 'source_complete';
             }
             break;

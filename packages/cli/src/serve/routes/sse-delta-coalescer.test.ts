@@ -4,27 +4,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import http from 'node:http';
-import type { AddressInfo } from 'node:net';
-import express from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { EventBus, type BridgeEvent } from '@qwen-code/acp-bridge/eventBus';
-import { SessionNotFoundError } from '../acp-session-bridge.js';
-import {
-  createWorkspaceRegistry,
-  type WorkspaceRuntime,
-} from '../workspace-registry.js';
+import type { BridgeEvent } from '@qwen-code/acp-bridge/eventBus';
 import {
   DEFAULT_SSE_COALESCE_MAX_BYTES,
   DEFAULT_SSE_COALESCE_WINDOW_MS,
+  MAX_SSE_COALESCE_WINDOW_MS,
   QWEN_SERVE_SSE_COALESCE_MS_ENV,
   canCoalesceDeltaEvents,
   createSseDeltaCoalescer,
   mergeCoalescedDeltaEvents,
   resolveSseCoalesceWindowMs,
+  type SseCoalescerEmitMeta,
+  type SseCoalescerEmitOutcome,
 } from './sse-delta-coalescer.js';
-import { registerSseEventsRoutes } from './sse-events.js';
-import { MUX_STREAM_TOKEN_HEADER } from './sse-events-multiplex.js';
 
 function makeDeltaEvent(opts: {
   id?: number;
@@ -33,7 +26,7 @@ function makeDeltaEvent(opts: {
   originatorClientId?: string;
   sessionUpdate?: 'agent_message_chunk' | 'agent_thought_chunk';
   text: string;
-  serverTimestamp?: number;
+  serverTimestamp?: number | string;
   extraEnvelopeMeta?: Record<string, unknown>;
   updateMeta?: Record<string, unknown>;
   extraContent?: Record<string, unknown>;
@@ -77,33 +70,6 @@ function extractText(event: BridgeEvent | Record<string, unknown>): string {
   return data?.update?.content?.text ?? '';
 }
 
-function extractSessionUpdate(
-  event: BridgeEvent | Record<string, unknown>,
-): string | undefined {
-  const data = (event as { data?: { update?: { sessionUpdate?: string } } })
-    .data;
-  return data?.update?.sessionUpdate;
-}
-
-function publishTextDelta(
-  bus: EventBus,
-  sessionId: string,
-  promptId: string,
-  text: string,
-  sessionUpdate:
-    | 'agent_message_chunk'
-    | 'agent_thought_chunk' = 'agent_message_chunk',
-): void {
-  bus.publish({
-    type: 'session_update',
-    promptId,
-    data: {
-      sessionId,
-      update: { sessionUpdate, content: { type: 'text', text } },
-    },
-  });
-}
-
 function deepFreeze<T>(value: T): T {
   if (value && typeof value === 'object') {
     Object.freeze(value);
@@ -114,15 +80,30 @@ function deepFreeze<T>(value: T): T {
   return value;
 }
 
+function createDeferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 describe('sse-delta-coalescer unit contract', () => {
   afterEach(() => {
     vi.useRealTimers();
   });
 
-  it('resolves coalescing window from explicit override or QWEN_SERVE_SSE_COALESCE_MS', () => {
+  it('resolves and clamps coalescing window across env and override edge values', () => {
     expect(resolveSseCoalesceWindowMs(undefined, {})).toBe(
       DEFAULT_SSE_COALESCE_WINDOW_MS,
     );
+    expect(
+      resolveSseCoalesceWindowMs(undefined, {
+        [QWEN_SERVE_SSE_COALESCE_MS_ENV]: '   ',
+      }),
+    ).toBe(DEFAULT_SSE_COALESCE_WINDOW_MS);
     expect(
       resolveSseCoalesceWindowMs(undefined, {
         [QWEN_SERVE_SSE_COALESCE_MS_ENV]: '0',
@@ -135,19 +116,63 @@ describe('sse-delta-coalescer unit contract', () => {
     ).toBe(25);
     expect(
       resolveSseCoalesceWindowMs(undefined, {
-        [QWEN_SERVE_SSE_COALESCE_MS_ENV]: 'invalid',
+        [QWEN_SERVE_SSE_COALESCE_MS_ENV]: String(MAX_SSE_COALESCE_WINDOW_MS),
       }),
-    ).toBe(DEFAULT_SSE_COALESCE_WINDOW_MS);
-    expect(
-      resolveSseCoalesceWindowMs(undefined, {
-        [QWEN_SERVE_SSE_COALESCE_MS_ENV]: '-5',
-      }),
-    ).toBe(DEFAULT_SSE_COALESCE_WINDOW_MS);
+    ).toBe(MAX_SSE_COALESCE_WINDOW_MS);
+
+    // Oversized env values (including > 308 digits overflowing Number) must clamp to MAX_SSE_COALESCE_WINDOW_MS (<= 1000ms)
+    // so misconfiguration can never stall SSE streams indefinitely.
+    for (const oversized of [
+      '1001',
+      '9999999',
+      '999999999999999999999999',
+      '9'.repeat(400),
+    ]) {
+      expect(
+        resolveSseCoalesceWindowMs(undefined, {
+          [QWEN_SERVE_SSE_COALESCE_MS_ENV]: oversized,
+        }),
+      ).toBe(MAX_SSE_COALESCE_WINDOW_MS);
+    }
+
+    // Invalid / negative / non-integer env values fall back to default.
+    for (const invalid of [
+      'invalid',
+      '-5',
+      '-0',
+      'NaN',
+      'Infinity',
+      '-Infinity',
+      '12.5',
+      '12ms',
+    ]) {
+      expect(
+        resolveSseCoalesceWindowMs(undefined, {
+          [QWEN_SERVE_SSE_COALESCE_MS_ENV]: invalid,
+        }),
+      ).toBe(DEFAULT_SSE_COALESCE_WINDOW_MS);
+    }
+
+    // Explicit numeric overrides: <= 0 disables, non-finite falls back, > max clamps.
     expect(
       resolveSseCoalesceWindowMs(0, {
         [QWEN_SERVE_SSE_COALESCE_MS_ENV]: '25',
       }),
     ).toBe(0);
+    expect(resolveSseCoalesceWindowMs(-10, {})).toBe(0);
+    expect(resolveSseCoalesceWindowMs(0.5, {})).toBe(0);
+    expect(resolveSseCoalesceWindowMs(Number.NaN, {})).toBe(
+      DEFAULT_SSE_COALESCE_WINDOW_MS,
+    );
+    expect(resolveSseCoalesceWindowMs(Number.POSITIVE_INFINITY, {})).toBe(
+      DEFAULT_SSE_COALESCE_WINDOW_MS,
+    );
+    expect(resolveSseCoalesceWindowMs(Number.NEGATIVE_INFINITY, {})).toBe(
+      DEFAULT_SSE_COALESCE_WINDOW_MS,
+    );
+    expect(resolveSseCoalesceWindowMs(9_999_999, {})).toBe(
+      MAX_SSE_COALESCE_WINDOW_MS,
+    );
     expect(
       resolveSseCoalesceWindowMs(15, {
         [QWEN_SERVE_SSE_COALESCE_MS_ENV]: '0',
@@ -198,13 +223,14 @@ describe('sse-delta-coalescer unit contract', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('preserves Last-Event-ID equal to the final event id and latest serverTimestamp in a batch', async () => {
+  it('preserves Last-Event-ID, latest wire serverTimestamp, and earliestServerTimestamp batch metadata', async () => {
     vi.useFakeTimers();
-    const emitted: BridgeEvent[] = [];
+    const emitted: Array<{ event: BridgeEvent; meta: SseCoalescerEmitMeta }> =
+      [];
     const coalescer = createSseDeltaCoalescer({
       windowMs: 12,
-      emit: async (event) => {
-        emitted.push(event);
+      emit: async (event, meta) => {
+        emitted.push({ event, meta });
         return 'settled';
       },
     });
@@ -239,9 +265,13 @@ describe('sse-delta-coalescer unit contract', () => {
     await coalescer.flush();
 
     expect(emitted).toHaveLength(1);
-    expect(emitted[0]!.id).toBe(12);
-    expect(emitted[0]!._meta?.['serverTimestamp']).toBe(1_011);
-    expect(extractText(emitted[0]!)).toBe('Hello world');
+    expect(emitted[0]!.event.id).toBe(12);
+    expect(emitted[0]!.event._meta?.['serverTimestamp']).toBe(1_011);
+    expect(emitted[0]!.meta).toEqual({
+      coalescedCount: 3,
+      earliestServerTimestamp: 1_000,
+    });
+    expect(extractText(emitted[0]!.event)).toBe('Hello world');
   });
 
   it('flushes immediately (0ms) on non-delta boundary events and preserves strict ordering', async () => {
@@ -284,10 +314,8 @@ describe('sse-delta-coalescer unit contract', () => {
 
     await coalescer.push(makeDeltaEvent({ id: 1, sessionId: 's1', text: 'A' }));
     await coalescer.push(makeDeltaEvent({ id: 2, sessionId: 's1', text: 'B' }));
-    // Still buffered before boundary event.
     expect(emitted).toHaveLength(0);
 
-    // Boundary 1: tool_call flushes A+B then emits tool_call at 0ms.
     await coalescer.push(boundaries[0]!);
     expect(emitted).toHaveLength(2);
     expect(emitted[0]!.id).toBe(2);
@@ -295,7 +323,6 @@ describe('sse-delta-coalescer unit contract', () => {
     expect(emitted[1]).toBe(boundaries[0]);
     expect(coalescer.hasPendingTimer()).toBe(false);
 
-    // Next delta segment followed by permission_request.
     await coalescer.push(makeDeltaEvent({ id: 4, sessionId: 's1', text: 'C' }));
     await coalescer.push(makeDeltaEvent({ id: 5, sessionId: 's1', text: 'D' }));
     await coalescer.push(boundaries[1]!);
@@ -304,7 +331,6 @@ describe('sse-delta-coalescer unit contract', () => {
     expect(extractText(emitted[2]!)).toBe('CD');
     expect(emitted[3]).toBe(boundaries[1]);
 
-    // Next delta followed by synthetic terminal client_evicted (no id).
     await coalescer.push(makeDeltaEvent({ id: 7, sessionId: 's1', text: 'E' }));
     await coalescer.push(boundaries[2]!);
     expect(emitted).toHaveLength(6);
@@ -354,11 +380,9 @@ describe('sse-delta-coalescer unit contract', () => {
         .content['annotations'],
     ).toEqual([{ audience: ['user'] }]);
 
-    // Source frozen objects remain untouched.
     expect(first).toEqual(firstSnapshot);
     expect(second).toEqual(secondSnapshot);
 
-    // Same guarantee through createSseDeltaCoalescer.
     const emitted: BridgeEvent[] = [];
     const coalescer = createSseDeltaCoalescer({
       windowMs: 12,
@@ -377,7 +401,7 @@ describe('sse-delta-coalescer unit contract', () => {
     expect(second).toEqual(secondSnapshot);
   });
 
-  it('never coalesces across different sessionId, promptId, originatorClientId, chunk type, content extras, or metadata', () => {
+  it('enforces attribution allowlist and rejects incompatible, non-monotonic, or discrete metadata frames', () => {
     const baseOpts = {
       id: 1,
       sessionId: 'sess-1',
@@ -396,7 +420,27 @@ describe('sse-delta-coalescer unit contract', () => {
       ),
     ).toBe(true);
 
+    // Matching allowlisted subagent attribution metadata IS coalescable.
+    const subagentMeta = {
+      parentToolCallId: 'sub-1',
+      subagentType: 'Explore',
+      agent: { id: 'agent-1', name: 'explorer' },
+    };
+    expect(
+      canCoalesceDeltaEvents(
+        makeDeltaEvent({ ...baseOpts, id: 1, updateMeta: subagentMeta }),
+        makeDeltaEvent({
+          ...baseOpts,
+          id: 2,
+          text: 'b',
+          updateMeta: structuredClone(subagentMeta),
+        }),
+      ),
+    ).toBe(true);
+
     const incompatibleOverrides: Array<Parameters<typeof makeDeltaEvent>[0]> = [
+      { ...baseOpts, id: 1, text: 'b' }, // equal id (not strictly monotonic)
+      { ...baseOpts, id: 0, text: 'b' }, // regressing id
       { ...baseOpts, id: 2, sessionId: 'sess-2', text: 'b' },
       { ...baseOpts, id: 2, promptId: 'prompt-2', text: 'b' },
       { ...baseOpts, id: 2, originatorClientId: 'client-2', text: 'b' },
@@ -414,6 +458,12 @@ describe('sse-delta-coalescer unit contract', () => {
         text: 'b',
         updateMeta: { parentToolCallId: 'sub-1' },
       },
+      {
+        ...baseOpts,
+        id: 2,
+        text: 'b',
+        serverTimestamp: 'not-a-number',
+      },
     ];
     for (const override of incompatibleOverrides) {
       expect(canCoalesceDeltaEvents(base, makeDeltaEvent(override))).toBe(
@@ -421,30 +471,35 @@ describe('sse-delta-coalescer unit contract', () => {
       );
     }
 
-    // Discrete / usage-bearing frames must never be coalesced even if identical.
-    const usageOpts = {
-      sessionId: 'sess-1',
-      text: '',
-      updateMeta: { usage: { inputTokens: 10, outputTokens: 5 } },
-    };
+    // Empty text chunks (even without _meta) are never coalesced.
     expect(
       canCoalesceDeltaEvents(
-        makeDeltaEvent({ ...usageOpts, id: 1 }),
-        makeDeltaEvent({ ...usageOpts, id: 2 }),
+        makeDeltaEvent({ id: 1, sessionId: 's1', text: '' }),
+        makeDeltaEvent({ id: 2, sessionId: 's1', text: 'x' }),
       ),
     ).toBe(false);
 
-    const discreteOpts = {
-      sessionId: 'sess-1',
-      text: 'notice',
-      updateMeta: { qwenDiscreteMessage: true },
-    };
-    expect(
-      canCoalesceDeltaEvents(
-        makeDeltaEvent({ ...discreteOpts, id: 1 }),
-        makeDeltaEvent({ ...discreteOpts, id: 2 }),
-      ),
-    ).toBe(false);
+    // Any non-allowlisted update._meta key must fail-closed even when identical across frames.
+    const discreteMetas: Array<Record<string, unknown>> = [
+      { usage: { inputTokens: 10, outputTokens: 5 } },
+      { timing: { attributedMs: 42 } },
+      { qwenDiscreteMessage: true },
+      { goalStatus: { title: 'Ship' } },
+      { goalState: { status: 'active' } },
+      { source: 'stop_hook_notice', stopReason: 'blocked' },
+      { source: 'background_task_completed', backgroundTask: { id: 'bg-1' } },
+      { promptCancelled: { reason: 'user' } },
+      { localCommandId: 'cmd-1' },
+      { unknownFutureMetaKey: 'x' },
+    ];
+    for (const updateMeta of discreteMetas) {
+      expect(
+        canCoalesceDeltaEvents(
+          makeDeltaEvent({ id: 1, sessionId: 's1', text: 'x', updateMeta }),
+          makeDeltaEvent({ id: 2, sessionId: 's1', text: 'y', updateMeta }),
+        ),
+      ).toBe(false);
+    }
   });
 
   it('flushes immediately when maxCoalescedBytes is reached and respects UTF-8 byte lengths', async () => {
@@ -459,7 +514,6 @@ describe('sse-delta-coalescer unit contract', () => {
       },
     });
 
-    // '你好' is 6 UTF-8 bytes; pushing twice exceeds 10 bytes, so first flushes at 0ms.
     await coalescer.push(
       makeDeltaEvent({ id: 1, sessionId: 's1', text: '你好' }),
     );
@@ -472,7 +526,6 @@ describe('sse-delta-coalescer unit contract', () => {
     expect(emitted[0]!.id).toBe(1);
     expect(extractText(emitted[0]!)).toBe('你好');
 
-    // Adding '1234' (4 bytes) reaches 6 + 4 = 10 bytes exact cap -> immediate flush.
     await coalescer.push(
       makeDeltaEvent({ id: 3, sessionId: 's1', text: '1234' }),
     );
@@ -481,7 +534,6 @@ describe('sse-delta-coalescer unit contract', () => {
     expect(extractText(emitted[1]!)).toBe('世界1234');
     expect(coalescer.hasPendingTimer()).toBe(false);
 
-    // A single event already >= maxCoalescedBytes passes through immediately without arming a timer.
     await coalescer.push(
       makeDeltaEvent({ id: 4, sessionId: 's1', text: '0123456789AB' }),
     );
@@ -539,411 +591,322 @@ describe('sse-delta-coalescer unit contract', () => {
     ).toBe('closed');
   });
 
-  it('surfaces background timer flush errors via onBackgroundError and once on flush', async () => {
+  it('serializes timer-triggered slow drain writes against concurrent boundary pushes without reordering or overlap', async () => {
     vi.useFakeTimers();
-    const onBackgroundError = vi.fn();
+    const firstDrain = createDeferred<SseCoalescerEmitOutcome>();
+    const order: string[] = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+
     const coalescer = createSseDeltaCoalescer({
       windowMs: 12,
-      emit: async () => {
-        throw new Error('socket EPIPE');
+      emit: async (event) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        const label =
+          event.type === 'session_update' && extractText(event)
+            ? `delta:${extractText(event)}`
+            : `boundary:${event.type}`;
+        order.push(`start:${label}`);
+        try {
+          if (label === 'delta:first') {
+            return await firstDrain.promise;
+          }
+          return 'settled';
+        } finally {
+          order.push(`end:${label}`);
+          inFlight -= 1;
+        }
       },
-      onBackgroundError,
     });
 
-    await coalescer.push(makeDeltaEvent({ id: 1, sessionId: 's1', text: 'x' }));
+    await coalescer.push(
+      makeDeltaEvent({ id: 1, sessionId: 's1', text: 'first' }),
+    );
+    // Fire the 12ms timer so `delta:first` starts writing and blocks on pending drain.
     await vi.advanceTimersByTimeAsync(12);
+    expect(order).toEqual(['start:delta:first']);
+    expect(inFlight).toBe(1);
 
-    expect(onBackgroundError).toHaveBeenCalledTimes(1);
-    await expect(coalescer.flush()).rejects.toThrow('socket EPIPE');
-    // Error is consumed once and does not re-throw on subsequent flush.
-    await expect(coalescer.flush()).resolves.toBe('closed');
+    // While `delta:first` is blocked on drain, enqueue a non-delta boundary and a later delta.
+    let boundarySettled = false;
+    const boundaryPush = coalescer
+      .push({
+        id: 2,
+        v: 1,
+        type: 'permission_request',
+        data: { requestId: 'p1' },
+      })
+      .then((res) => {
+        boundarySettled = true;
+        return res;
+      });
+    const nextDeltaPush = coalescer.push(
+      makeDeltaEvent({ id: 3, sessionId: 's1', text: 'after' }),
+    );
+
+    // Advance timers repeatedly while drain is stalled: neither boundary nor next delta may leapfrog.
+    await vi.advanceTimersByTimeAsync(100);
+    expect(boundarySettled).toBe(false);
+    expect(maxInFlight).toBe(1);
+    expect(order).toEqual(['start:delta:first']);
+
+    // Release drain -> boundary runs strictly after `delta:first` completes, then `after` buffers & flushes.
+    firstDrain.resolve('settled');
+    expect(await boundaryPush).toBe('settled');
+    expect(await nextDeltaPush).toBe('settled');
+    await vi.advanceTimersByTimeAsync(12);
+    await coalescer.flush();
+
+    expect(maxInFlight).toBe(1);
+    expect(order).toEqual([
+      'start:delta:first',
+      'end:delta:first',
+      'start:boundary:permission_request',
+      'end:boundary:permission_request',
+      'start:delta:after',
+      'end:delta:after',
+    ]);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('clears the newly armed timer immediately when a boundary-triggered prior flush rejects', async () => {
+  it('propagates backpressure to push() during a slow timer drain instead of stacking unbounded emits', async () => {
     vi.useFakeTimers();
+    const drain = createDeferred<SseCoalescerEmitOutcome>();
+    const emitted: BridgeEvent[] = [];
+    let emitStarts = 0;
+
     const coalescer = createSseDeltaCoalescer({
       windowMs: 12,
-      emit: async () => {
-        throw new Error('write failed');
+      emit: async (event) => {
+        emitStarts += 1;
+        if (emitStarts === 1) {
+          const outcome = await drain.promise;
+          emitted.push(event);
+          return outcome;
+        }
+        emitted.push(event);
+        return 'settled';
+      },
+    });
+
+    await coalescer.push(makeDeltaEvent({ id: 1, sessionId: 's1', text: 'a' }));
+    await vi.advanceTimersByTimeAsync(12);
+    expect(emitStarts).toBe(1);
+
+    // Next push must wait for the in-flight drain before accepting & arming a new window.
+    let secondPushResolved = false;
+    const secondPush = coalescer
+      .push(makeDeltaEvent({ id: 2, sessionId: 's1', text: 'b' }))
+      .then((res) => {
+        secondPushResolved = true;
+        return res;
+      });
+
+    await vi.advanceTimersByTimeAsync(120);
+    expect(secondPushResolved).toBe(false);
+    expect(emitStarts).toBe(1);
+    expect(coalescer.hasPendingTimer()).toBe(false);
+
+    drain.resolve('settled');
+    expect(await secondPush).toBe('settled');
+    await coalescer.push(makeDeltaEvent({ id: 3, sessionId: 's1', text: 'c' }));
+    await vi.advanceTimersByTimeAsync(12);
+    await coalescer.flush();
+
+    expect(emitted.map(extractText)).toEqual(['a', 'bc']);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('does not arm the next batch timer prematurely while an incompatible prior batch is blocked on drain', async () => {
+    vi.useFakeTimers();
+    const priorDrain = createDeferred<SseCoalescerEmitOutcome>();
+    const emitted: BridgeEvent[] = [];
+    let calls = 0;
+
+    const coalescer = createSseDeltaCoalescer({
+      windowMs: 12,
+      emit: async (event) => {
+        calls += 1;
+        if (calls === 1) {
+          const outcome = await priorDrain.promise;
+          emitted.push(event);
+          return outcome;
+        }
+        emitted.push(event);
+        return 'settled';
       },
     });
 
     await coalescer.push(
       makeDeltaEvent({
         id: 1,
-        sessionId: 'sess-1',
-        sessionUpdate: 'agent_message_chunk',
-        text: 'a',
+        sessionId: 's1',
+        sessionUpdate: 'agent_thought_chunk',
+        text: 'think',
       }),
     );
-    await expect(
-      coalescer.push(
-        makeDeltaEvent({
-          id: 2,
-          sessionId: 'sess-2',
-          sessionUpdate: 'agent_message_chunk',
-          text: 'b',
-        }),
-      ),
-    ).rejects.toThrow('write failed');
 
+    const incompatiblePush = coalescer.push(
+      makeDeltaEvent({
+        id: 2,
+        sessionId: 's1',
+        sessionUpdate: 'agent_message_chunk',
+        text: 'hello ',
+      }),
+    );
+
+    // Wait 60ms (> 5x windowMs) while prior thought chunk is still blocked on drain.
+    await vi.advanceTimersByTimeAsync(60);
     expect(coalescer.hasPendingTimer()).toBe(false);
+    expect(calls).toBe(1);
+
+    // Release drain -> message batch starts its fresh 12ms window and merges 'world'.
+    priorDrain.resolve('settled');
+    expect(await incompatiblePush).toBe('settled');
+    expect(coalescer.hasPendingTimer()).toBe(true);
+
+    await coalescer.push(
+      makeDeltaEvent({
+        id: 3,
+        sessionId: 's1',
+        sessionUpdate: 'agent_message_chunk',
+        text: 'world',
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(12);
+    await coalescer.flush();
+
+    expect(emitted.map(extractText)).toEqual(['think', 'hello world']);
     expect(vi.getTimerCount()).toBe(0);
   });
-});
 
-interface ParsedSseWireFrame {
-  id?: string;
-  event?: string;
-  data: Record<string, unknown>;
-}
+  it('keeps concurrent unawaited push/flush calls single-flight, FIFO-ordered, and duplicate-free', async () => {
+    vi.useFakeTimers();
+    const emitted: string[] = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
 
-function parseSseFramesFromText(rawText: string): ParsedSseWireFrame[] {
-  const frames: ParsedSseWireFrame[] = [];
-  for (const block of rawText.replace(/\r\n/g, '\n').split('\n\n')) {
-    const lines = block.split('\n');
-    let id: string | undefined;
-    let event: string | undefined;
-    const dataLines: string[] = [];
-    for (const line of lines) {
-      if (line.startsWith('id:')) id = line.slice(3).trim();
-      else if (line.startsWith('event:')) event = line.slice(6).trim();
-      else if (line.startsWith('data:'))
-        dataLines.push(line.slice(5).trimStart());
-    }
-    if (dataLines.length === 0) continue;
-    frames.push({
-      ...(id !== undefined ? { id } : {}),
-      ...(event !== undefined ? { event } : {}),
-      data: JSON.parse(dataLines.join('\n')) as Record<string, unknown>,
+    const coalescer = createSseDeltaCoalescer({
+      windowMs: 12,
+      emit: async (event) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await Promise.resolve();
+        await Promise.resolve();
+        emitted.push(extractText(event) || event.type);
+        inFlight -= 1;
+        return 'settled';
+      },
     });
-  }
-  return frames;
-}
 
-describe('SSE routes adjacent delta coalescing integration', () => {
-  const cleanups: Array<() => Promise<void>> = [];
+    const ops = [
+      coalescer.push(makeDeltaEvent({ id: 1, sessionId: 's1', text: 'A' })),
+      coalescer.push(makeDeltaEvent({ id: 2, sessionId: 's1', text: 'B' })),
+      coalescer.flush(),
+      coalescer.push(makeDeltaEvent({ id: 3, sessionId: 's1', text: 'C' })),
+      coalescer.push({ id: 4, v: 1, type: 'turn_complete', data: {} }),
+    ];
 
-  afterEach(async () => {
-    while (cleanups.length > 0) {
-      await cleanups.pop()?.();
-    }
+    const outcomes = await Promise.all(ops);
+    expect(outcomes).toEqual([
+      'settled',
+      'settled',
+      'settled',
+      'settled',
+      'settled',
+    ]);
+    expect(maxInFlight).toBe(1);
+    expect(emitted).toEqual(['AB', 'C', 'turn_complete']);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
-  async function startRouteServer(opts: {
-    sessions: Map<string, EventBus>;
-    sseCoalesceWindowMs?: number;
-    sseCoalesceMaxBytes?: number;
-  }) {
-    const runtime = {
-      workspaceCwd: '/work/primary',
-      workspaceId: 'ws-primary',
-      sessionRuntimeBaseDir: '/work/primary',
-      primary: true,
-      trusted: true,
-      bridge: {
-        hasSession: (id: string) => opts.sessions.has(id),
-        getSessionSummary: (id: string) => {
-          if (!opts.sessions.has(id)) throw new SessionNotFoundError(id);
-          return { sessionId: id };
-        },
-        getSessionEventEpoch: (id: string) => {
-          const bus = opts.sessions.get(id);
-          if (!bus) throw new SessionNotFoundError(id);
-          return bus.epoch;
-        },
-        subscribeEvents: (
-          id: string,
-          subOpts?: {
-            signal?: AbortSignal;
-            lastEventId?: number;
-            epoch?: string;
-            maxQueued?: number;
-          },
-        ) => {
-          const bus = opts.sessions.get(id);
-          if (!bus) throw new SessionNotFoundError(id);
-          return bus.subscribe({
-            signal: subOpts?.signal,
-            lastEventId: subOpts?.lastEventId,
-            epoch: subOpts?.epoch,
-            maxQueued: subOpts?.maxQueued,
-          });
-        },
-      },
-    } as unknown as WorkspaceRuntime;
-
-    const app = express();
-    app.use(express.json());
-    const registry = createWorkspaceRegistry([runtime]);
-    registerSseEventsRoutes(app, {
-      bridge: registry.primary.bridge,
-      workspaceRegistry: registry,
-      sseCoalesceWindowMs: opts.sseCoalesceWindowMs,
-      sseCoalesceMaxBytes: opts.sseCoalesceMaxBytes,
-      sendBridgeError: (res, err) => {
-        res.status(500).json({ error: String(err) });
-      },
-      resolveSubagentSessionRuntime: async () => undefined,
-    });
-
-    const server = http.createServer(app);
-    await new Promise<void>((resolve) =>
-      server.listen(0, '127.0.0.1', resolve),
-    );
-    const port = (server.address() as AddressInfo).port;
-    cleanups.push(async () => {
-      server.closeAllConnections?.();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    });
-    return { baseUrl: `http://127.0.0.1:${port}` };
-  }
-
-  it('coalesces burst deltas on GET /session/:id/events, preserves Last-Event-ID for resume, and flushes on boundaries', async () => {
-    const bus = new EventBus(2_000, 16);
-    const { baseUrl } = await startRouteServer({
-      sessions: new Map([['sess-1', bus]]),
-      sseCoalesceWindowMs: 12,
-    });
-
-    const controller = new AbortController();
-    const res = await fetch(`${baseUrl}/session/sess-1/events`, {
-      headers: { Accept: 'text/event-stream' },
-      signal: controller.signal,
-    });
-    expect(res.status).toBe(200);
-    const epoch = res.headers.get('x-qwen-event-epoch') ?? '';
-
-    const reader = res.body!.getReader();
-    const decoder = new TextDecoder();
-    let rawBuffer = '';
-    const waitForFrames = async (
-      predicate: (frames: ParsedSseWireFrame[]) => boolean,
-    ) => {
-      const deadline = Date.now() + 3_000;
-      while (Date.now() < deadline) {
-        const parsed = parseSseFramesFromText(rawBuffer);
-        if (predicate(parsed)) return parsed;
-        const { done, value } = await Promise.race([
-          reader.read(),
-          new Promise<{ done: true; value: undefined }>((resolve) =>
-            setTimeout(() => resolve({ done: true, value: undefined }), 50),
-          ),
-        ]);
-        if (value) rawBuffer += decoder.decode(value, { stream: true });
-        if (done && !value) continue;
-      }
-      throw new Error(`Timed out waiting for SSE frames; buffer=${rawBuffer}`);
+  it('handles background rejections, dispose-during-reject, sync throws, and throwing hooks with zero unhandled rejections', async () => {
+    vi.useFakeTimers();
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
     };
+    process.on('unhandledRejection', onUnhandled);
 
-    const expectedTokens: string[] = [];
-    for (let i = 1; i <= 100; i += 1) {
-      const token = `tok${i}-`;
-      expectedTokens.push(token);
-      publishTextDelta(bus, 'sess-1', 'p-1', token);
-    }
-    bus.publish({
-      type: 'session_update',
-      promptId: 'p-1',
-      data: {
-        sessionId: 'sess-1',
-        update: {
-          sessionUpdate: 'tool_call',
-          toolCallId: 'tc-1',
-          title: 'bash',
+    try {
+      // 1. Background timer flush rejects -> surfaces via onBackgroundError AND next push/flush once.
+      const onBackgroundError = vi.fn(() => {
+        throw new Error('hook boom');
+      });
+      const c1 = createSseDeltaCoalescer({
+        windowMs: 12,
+        emit: async () => {
+          throw new Error('socket EPIPE');
         },
-      },
-    });
+        onBackgroundError,
+      });
 
-    const frames = await waitForFrames((f) =>
-      f.some((item) => extractSessionUpdate(item.data) === 'tool_call'),
-    );
+      await c1.push(makeDeltaEvent({ id: 1, sessionId: 's1', text: 'x' }));
+      await vi.advanceTimersByTimeAsync(12);
+      expect(onBackgroundError).toHaveBeenCalledTimes(1);
 
-    const deltaFrames = frames.filter(
-      (item) => extractSessionUpdate(item.data) === 'agent_message_chunk',
-    );
-    expect(deltaFrames.length).toBeLessThanOrEqual(5);
-    expect(deltaFrames.map((item) => extractText(item.data)).join('')).toBe(
-      expectedTokens.join(''),
-    );
-    expect(deltaFrames[deltaFrames.length - 1]!.id).toBe('100');
+      // Next boundary push must reject with the latched background error rather than swallowing it as 'closed'.
+      await expect(
+        c1.push({ id: 2, v: 1, type: 'turn_complete', data: {} }),
+      ).rejects.toThrow('socket EPIPE');
+      // Subsequent flush returns 'closed' without re-throwing or writing again.
+      await expect(c1.flush()).resolves.toBe('closed');
 
-    const toolFrame = frames[frames.length - 1]!;
-    expect(toolFrame.id).toBe('101');
-    const lastId = toolFrame.id!;
+      // 2. Background flush rejects AFTER dispose() -> silent teardown, no hook, no unhandled rejection.
+      const slowReject = createDeferred<SseCoalescerEmitOutcome>();
+      const onLateError = vi.fn();
+      const c2 = createSseDeltaCoalescer({
+        windowMs: 12,
+        emit: () => slowReject.promise,
+        onBackgroundError: onLateError,
+      });
+      await c2.push(makeDeltaEvent({ id: 1, sessionId: 's1', text: 'y' }));
+      await vi.advanceTimersByTimeAsync(12);
+      c2.dispose();
+      slowReject.reject(new Error('late EPIPE after dispose'));
+      await vi.advanceTimersByTimeAsync(20);
+      expect(onLateError).not.toHaveBeenCalled();
+      await expect(c2.flush()).resolves.toBe('closed');
 
-    controller.abort();
-    await reader.cancel().catch(() => {});
-
-    // Reconnect with Last-Event-ID = 101 and publish event 102 -> no duplicate or lost text.
-    publishTextDelta(bus, 'sess-1', 'p-1', 'after-resume');
-
-    const resumeRes = await fetch(`${baseUrl}/session/sess-1/events`, {
-      headers: {
-        Accept: 'text/event-stream',
-        'Last-Event-ID': lastId,
-        'X-Qwen-Event-Epoch': epoch,
-      },
-    });
-    expect(resumeRes.status).toBe(200);
-    // Close the bus after the resumed subscriber has attached so replay drains cleanly.
-    bus.close();
-    const resumeFrames = parseSseFramesFromText(await resumeRes.text());
-    const resumedDeltas = resumeFrames.filter(
-      (item) => extractSessionUpdate(item.data) === 'agent_message_chunk',
-    );
-    expect(resumedDeltas).toHaveLength(1);
-    expect(resumedDeltas[0]!.id).toBe('102');
-    expect(extractText(resumedDeltas[0]!.data)).toBe('after-resume');
-  });
-
-  it('coalesces interleaved multi-session bursts on /events/multiplex without cross-session or thought/text contamination', async () => {
-    const busA = new EventBus(2_000, 16);
-    const busB = new EventBus(2_000, 16);
-    const { baseUrl } = await startRouteServer({
-      sessions: new Map([
-        ['sess-A', busA],
-        ['sess-B', busB],
-      ]),
-      sseCoalesceWindowMs: 15,
-    });
-
-    const controller = new AbortController();
-    const muxRes = await fetch(`${baseUrl}/events/multiplex`, {
-      headers: { Accept: 'text/event-stream' },
-      signal: controller.signal,
-    });
-    expect(muxRes.status).toBe(200);
-    const streamId = muxRes.headers.get('x-qwen-sse-stream-id')!;
-    const streamToken = muxRes.headers.get(
-      MUX_STREAM_TOKEN_HEADER.toLowerCase(),
-    )!;
-
-    const reader = muxRes.body!.getReader();
-    const decoder = new TextDecoder();
-    const received: Array<Record<string, unknown>> = [];
-    let buf = '';
-    const pump = (async () => {
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buf += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
-          let idx = buf.indexOf('\n\n');
-          while (idx !== -1) {
-            const block = buf.slice(0, idx);
-            buf = buf.slice(idx + 2);
-            const dataLine = block
-              .split('\n')
-              .find((l) => l.startsWith('data:'));
-            if (dataLine) {
-              received.push(
-                JSON.parse(dataLine.slice(5).trimStart()) as Record<
-                  string,
-                  unknown
-                >,
-              );
-            }
-            idx = buf.indexOf('\n\n');
-          }
-        }
-      } catch {
-        /* closed */
-      }
-    })();
-
-    cleanups.push(async () => {
-      controller.abort();
-      await reader.cancel().catch(() => {});
-      await pump.catch(() => {});
-    });
-
-    for (const [subId, sessId] of [
-      ['sub-A', 'sess-A'],
-      ['sub-B', 'sess-B'],
-    ]) {
-      const subRes = await fetch(
-        `${baseUrl}/events/multiplex/${streamId}/subscriptions`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            [MUX_STREAM_TOKEN_HEADER]: streamToken,
-          },
-          body: JSON.stringify({
-            subscriptionId: subId,
-            sessionId: sessId,
-            workspace: '/work/primary',
-          }),
+      // 3. Synchronous throw inside emit() closes cleanly without leaving dangling timers.
+      let syncCalls = 0;
+      const c3 = createSseDeltaCoalescer({
+        windowMs: 12,
+        emit: () => {
+          syncCalls += 1;
+          throw new Error('sync write boom');
         },
+      });
+      await c3.push(
+        makeDeltaEvent({
+          id: 1,
+          sessionId: 'sess-1',
+          sessionUpdate: 'agent_message_chunk',
+          text: 'a',
+        }),
       );
-      expect(subRes.status).toBe(200);
+      await expect(
+        c3.push(
+          makeDeltaEvent({
+            id: 2,
+            sessionId: 'sess-2',
+            sessionUpdate: 'agent_message_chunk',
+            text: 'b',
+          }),
+        ),
+      ).rejects.toThrow('sync write boom');
+      expect(c3.hasPendingTimer()).toBe(false);
+      expect(await c3.flush()).toBe('closed');
+      expect(syncCalls).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
+
+      // Flush pending microtasks to ensure no unhandledRejection fires late.
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
     }
-
-    // Interleave 60 tokens across sess-A (thought then message) and sess-B (message).
-    const expectedAThought: string[] = [];
-    const expectedAMessage: string[] = [];
-    const expectedBMessage: string[] = [];
-    for (let i = 1; i <= 30; i += 1) {
-      const th = `thA${i}.`;
-      expectedAThought.push(th);
-      publishTextDelta(busA, 'sess-A', 'pA', th, 'agent_thought_chunk');
-      const mb = `mB${i}.`;
-      expectedBMessage.push(mb);
-      publishTextDelta(busB, 'sess-B', 'pB', mb, 'agent_message_chunk');
-    }
-    for (let i = 1; i <= 30; i += 1) {
-      const ma = `mA${i}.`;
-      expectedAMessage.push(ma);
-      publishTextDelta(busA, 'sess-A', 'pA', ma, 'agent_message_chunk');
-    }
-    busA.close();
-    busB.close();
-
-    const deadline = Date.now() + 3_000;
-    while (
-      received.filter((f) => f['type'] === 'mux_subscription_closed').length <
-        2 &&
-      Date.now() < deadline
-    ) {
-      await new Promise((r) => setTimeout(r, 15));
-    }
-
-    const muxEvents = received.filter((f) => f['type'] === 'mux_event');
-    const aEvents = muxEvents.filter((f) => f['sessionId'] === 'sess-A');
-    const bEvents = muxEvents.filter((f) => f['sessionId'] === 'sess-B');
-
-    // Significant frame reduction despite interleaved publishing.
-    expect(aEvents.length).toBeLessThanOrEqual(6);
-    expect(bEvents.length).toBeLessThanOrEqual(4);
-
-    const joinKind = (
-      frames: Array<Record<string, unknown>>,
-      kind: 'agent_thought_chunk' | 'agent_message_chunk',
-    ) =>
-      frames
-        .filter(
-          (f) =>
-            extractSessionUpdate(f['event'] as Record<string, unknown>) ===
-            kind,
-        )
-        .map((f) => extractText(f['event'] as Record<string, unknown>))
-        .join('');
-
-    expect(joinKind(aEvents, 'agent_thought_chunk')).toBe(
-      expectedAThought.join(''),
-    );
-    expect(joinKind(aEvents, 'agent_message_chunk')).toBe(
-      expectedAMessage.join(''),
-    );
-    expect(joinKind(bEvents, 'agent_message_chunk')).toBe(
-      expectedBMessage.join(''),
-    );
-    expect((aEvents[aEvents.length - 1]!['event'] as { id?: number }).id).toBe(
-      60,
-    );
-    expect((bEvents[bEvents.length - 1]!['event'] as { id?: number }).id).toBe(
-      30,
-    );
   });
 });

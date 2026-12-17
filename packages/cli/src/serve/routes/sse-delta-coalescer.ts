@@ -11,17 +11,28 @@ import { snapshotProcessEnv } from '../env-snapshot.js';
 
 export const QWEN_SERVE_SSE_COALESCE_MS_ENV = 'QWEN_SERVE_SSE_COALESCE_MS';
 export const DEFAULT_SSE_COALESCE_WINDOW_MS = 12;
+export const MAX_SSE_COALESCE_WINDOW_MS = 1_000;
 export const DEFAULT_SSE_COALESCE_MAX_BYTES = 16 * 1024;
 
 export type SseCoalescerEmitOutcome = 'settled' | 'closed';
 
+export interface SseCoalescerEmitMeta {
+  /** Number of source events folded into this emitted frame (`1` if unmerged). */
+  readonly coalescedCount: number;
+  /** Earliest valid `_meta.serverTimestamp` among source events in this batch. */
+  readonly earliestServerTimestamp?: number;
+}
+
 export interface SseDeltaCoalescerOptions {
-  /** Coalescing window in milliseconds. `0` disables coalescing (pass-through). */
+  /** Coalescing window in milliseconds (clamped to `[0, MAX_SSE_COALESCE_WINDOW_MS]`). `0` disables coalescing. */
   windowMs?: number;
   /** Maximum UTF-8 byte length of coalesced text before flushing immediately. */
   maxCoalescedBytes?: number;
   /** Sink that writes one (possibly coalesced) BridgeEvent to the SSE response. */
-  emit: (event: BridgeEvent) => Promise<SseCoalescerEmitOutcome>;
+  emit: (
+    event: BridgeEvent,
+    meta: SseCoalescerEmitMeta,
+  ) => Promise<SseCoalescerEmitOutcome>;
   /** Optional hook invoked if a background timer-triggered flush rejects. */
   onBackgroundError?: (error: unknown) => void;
   /** Optional hook invoked if a background timer-triggered flush sees a closed stream. */
@@ -47,6 +58,7 @@ interface PendingDelta {
   readonly base: BridgeEvent;
   latest: BridgeEvent;
   maxId: number | undefined;
+  earliestServerTimestamp: number | undefined;
   latestServerTimestamp: number | undefined;
   readonly texts: string[];
   bytes: number;
@@ -62,15 +74,18 @@ const KNOWN_TOP_LEVEL_KEYS = new Set([
   '_meta',
 ]);
 
-// Metadata keys that carry discrete per-frame semantics or cumulative counters
-// (e.g. token usage on an otherwise-empty chunk) and must never be folded.
-const NON_COALESCABLE_UPDATE_META_KEYS = new Set([
-  'usage',
-  'durationMs',
-  'apiErrors',
-  'apiRetries',
-  'stopHookLoop',
-  'goalState',
+// Allowlist of pure attribution keys permitted on `update._meta` for coalescable
+// text deltas (mirrors `stream-delta-coalescer.ts` and `compactionEngine.ts`).
+// Any other key (e.g. `usage`, `timing`, `durationMs`, `apiErrors`, `apiRetries`,
+// `stopHookLoop`, `goalState`, `goalStatus`, `qwenDiscreteMessage`, `source`,
+// `promptCancelled`, `localCommandId`, `backgroundTask`, etc.) marks a discrete
+// or cumulative frame that must pass through untouched at 0ms.
+const COALESCABLE_UPDATE_META_KEYS = new Set([
+  'parentToolCallId',
+  'subagentType',
+  'agent',
+  'backgroundTurn',
+  'timestamp',
 ]);
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -94,8 +109,15 @@ function parseCoalescableDelta(
   if (event.id !== undefined && readFiniteNumber(event.id) === undefined) {
     return undefined;
   }
-  if (event._meta !== undefined && !isPlainRecord(event._meta)) {
-    return undefined;
+  if (event._meta !== undefined) {
+    if (!isPlainRecord(event._meta)) return undefined;
+    if (
+      Object.prototype.hasOwnProperty.call(event._meta, 'serverTimestamp') &&
+      event._meta['serverTimestamp'] !== undefined &&
+      readFiniteNumber(event._meta['serverTimestamp']) === undefined
+    ) {
+      return undefined;
+    }
   }
   if (!isPlainRecord(event.data)) return undefined;
   const update = event.data['update'];
@@ -109,16 +131,18 @@ function parseCoalescableDelta(
   }
   const content = update['content'];
   if (!isPlainRecord(content)) return undefined;
-  if (content['type'] !== 'text' || typeof content['text'] !== 'string') {
+  if (
+    content['type'] !== 'text' ||
+    typeof content['text'] !== 'string' ||
+    content['text'].length === 0
+  ) {
     return undefined;
   }
   const updateMeta = update['_meta'];
   if (updateMeta !== undefined) {
     if (!isPlainRecord(updateMeta)) return undefined;
-    if (updateMeta['qwenDiscreteMessage'] === true) return undefined;
-    if (content['text'].length === 0) return undefined;
     for (const key of Object.keys(updateMeta)) {
-      if (NON_COALESCABLE_UPDATE_META_KEYS.has(key)) {
+      if (!COALESCABLE_UPDATE_META_KEYS.has(key)) {
         return undefined;
       }
     }
@@ -181,7 +205,7 @@ export function canCoalesceDeltaEvents(
   if (prev.originatorClientId !== next.originatorClientId) return false;
 
   if ((prev.id === undefined) !== (next.id === undefined)) return false;
-  if (prev.id !== undefined && next.id !== undefined && next.id < prev.id) {
+  if (prev.id !== undefined && next.id !== undefined && next.id <= prev.id) {
     return false;
   }
 
@@ -299,6 +323,16 @@ function resolveLatestServerTimestamp(
   return Math.max(prevTs, nextTs);
 }
 
+function resolveEarliestServerTimestamp(
+  prevTs: number | undefined,
+  nextMeta: Record<string, unknown> | undefined,
+): number | undefined {
+  const nextTs = readFiniteNumber(nextMeta?.['serverTimestamp']);
+  if (prevTs === undefined) return nextTs;
+  if (nextTs === undefined) return prevTs;
+  return Math.min(prevTs, nextTs);
+}
+
 /**
  * Immutably merges two coalescable adjacent delta events into a fresh
  * `BridgeEvent`, retaining the maximum `id` and latest `_meta.serverTimestamp`.
@@ -336,17 +370,14 @@ export function resolveSseCoalesceWindowMs(
   env: Readonly<Record<string, string | undefined>> = snapshotProcessEnv(),
 ): number {
   if (overrideMs !== undefined) {
-    if (!Number.isFinite(overrideMs) || overrideMs <= 0) return 0;
-    return Math.floor(overrideMs);
+    if (!Number.isFinite(overrideMs)) return DEFAULT_SSE_COALESCE_WINDOW_MS;
+    if (overrideMs <= 0) return 0;
+    return Math.min(MAX_SSE_COALESCE_WINDOW_MS, Math.floor(overrideMs));
   }
   const raw = env[QWEN_SERVE_SSE_COALESCE_MS_ENV]?.trim();
   if (!raw) return DEFAULT_SSE_COALESCE_WINDOW_MS;
   if (!/^\d+$/.test(raw)) return DEFAULT_SSE_COALESCE_WINDOW_MS;
-  const parsed = Number.parseInt(raw, 10);
-  if (!Number.isSafeInteger(parsed) || parsed < 0) {
-    return DEFAULT_SSE_COALESCE_WINDOW_MS;
-  }
-  return parsed;
+  return Math.min(MAX_SSE_COALESCE_WINDOW_MS, Number.parseInt(raw, 10));
 }
 
 function resolveMaxCoalescedBytes(overrideBytes?: number): number {
@@ -360,6 +391,13 @@ function resolveMaxCoalescedBytes(overrideBytes?: number): number {
   return DEFAULT_SSE_COALESCE_MAX_BYTES;
 }
 
+function buildSingleEventMeta(event: BridgeEvent): SseCoalescerEmitMeta {
+  const ts = readFiniteNumber(event._meta?.['serverTimestamp']);
+  return ts !== undefined
+    ? { coalescedCount: 1, earliestServerTimestamp: ts }
+    : { coalescedCount: 1 };
+}
+
 export function createSseDeltaCoalescer(
   options: SseDeltaCoalescerOptions,
 ): SseDeltaCoalescer {
@@ -368,7 +406,11 @@ export function createSseDeltaCoalescer(
 
   let pending: PendingDelta | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let emitChain: Promise<SseCoalescerEmitOutcome> = Promise.resolve('settled');
+  // Every push, flush, and timer-triggered background flush runs through one
+  // strict FIFO serial chain so `options.emit` is always single-flight, frames
+  // can never interleave or reorder under drain backpressure, and `push()`
+  // naturally propagates socket backpressure upstream while an emit is active.
+  let opChain: Promise<void> = Promise.resolve();
   let disposed = false;
   let closed = false;
   let deferredError: { error: unknown } | undefined;
@@ -380,70 +422,60 @@ export function createSseDeltaCoalescer(
     }
   };
 
-  const materializePending = (current: PendingDelta): BridgeEvent => {
-    if (current.texts.length === 1) {
-      return current.base;
-    }
-    return buildMergedDeltaEvent(
-      current.base,
-      current.latest,
-      current.maxId,
-      current.latestServerTimestamp,
-      current.texts.join(''),
+  const enqueueOp = <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = opChain.then(fn);
+    opChain = run.then(
+      () => undefined,
+      () => undefined,
     );
+    return run;
   };
 
-  const enqueueEmit = (
+  const takePending = ():
+    | { event: BridgeEvent; meta: SseCoalescerEmitMeta }
+    | undefined => {
+    clearTimer();
+    if (!pending) return undefined;
+    const current = pending;
+    pending = undefined;
+    const event =
+      current.texts.length === 1
+        ? current.base
+        : buildMergedDeltaEvent(
+            current.base,
+            current.latest,
+            current.maxId,
+            current.latestServerTimestamp,
+            current.texts.join(''),
+          );
+    const meta: SseCoalescerEmitMeta =
+      current.earliestServerTimestamp !== undefined
+        ? {
+            coalescedCount: current.texts.length,
+            earliestServerTimestamp: current.earliestServerTimestamp,
+          }
+        : { coalescedCount: current.texts.length };
+    return { event, meta };
+  };
+
+  const invokeEmit = async (
     event: BridgeEvent,
-    background: boolean,
+    meta: SseCoalescerEmitMeta,
   ): Promise<SseCoalescerEmitOutcome> => {
-    const run = emitChain.then(async (prevOutcome) => {
-      if (disposed || closed || prevOutcome === 'closed') {
-        closed = true;
-        return 'closed' as const;
-      }
-      const outcome = await options.emit(event);
+    if (disposed || closed) {
+      closed = true;
+      return 'closed';
+    }
+    try {
+      const outcome = await options.emit(event, meta);
       if (outcome === 'closed') {
         closed = true;
       }
       return outcome;
-    });
-
-    emitChain = run.catch(() => {
+    } catch (error) {
       closed = true;
-      return 'closed' as const;
-    });
-
-    if (background) {
-      void run.then(
-        (outcome) => {
-          if (outcome === 'closed' && !disposed) {
-            options.onBackgroundClosed?.();
-          }
-        },
-        (error) => {
-          if (deferredError === undefined) {
-            deferredError = { error };
-          }
-          closed = true;
-          if (!disposed) {
-            options.onBackgroundError?.(error);
-          }
-        },
-      );
+      throw error;
     }
-
-    return run;
-  };
-
-  const drainPending = (
-    background: boolean,
-  ): Promise<SseCoalescerEmitOutcome> | undefined => {
-    clearTimer();
-    if (!pending) return undefined;
-    const batch = materializePending(pending);
-    pending = undefined;
-    return enqueueEmit(batch, background);
   };
 
   const armTimer = (): void => {
@@ -451,7 +483,36 @@ export function createSseDeltaCoalescer(
     timer = setTimeout(() => {
       timer = undefined;
       if (disposed || closed || !pending) return;
-      drainPending(true);
+      void enqueueOp(async () => {
+        if (disposed || closed || !pending) return;
+        const materialized = takePending();
+        if (!materialized) return;
+        try {
+          const outcome = await invokeEmit(
+            materialized.event,
+            materialized.meta,
+          );
+          if (outcome === 'closed' && !disposed) {
+            try {
+              options.onBackgroundClosed?.();
+            } catch {
+              /* hook errors must not surface as unhandled rejections */
+            }
+          }
+        } catch (error) {
+          if (!disposed) {
+            if (deferredError === undefined) {
+              deferredError = { error };
+            }
+            closed = true;
+            try {
+              options.onBackgroundError?.(error);
+            } catch {
+              /* hook errors must not surface as unhandled rejections */
+            }
+          }
+        }
+      });
     }, windowMs);
     timer.unref?.();
   };
@@ -461,11 +522,13 @@ export function createSseDeltaCoalescer(
     text: string,
     bytes: number,
   ): void => {
+    const ts = readFiniteNumber(event._meta?.['serverTimestamp']);
     pending = {
       base: event,
       latest: event,
       maxId: event.id,
-      latestServerTimestamp: readFiniteNumber(event._meta?.['serverTimestamp']),
+      earliestServerTimestamp: ts,
+      latestServerTimestamp: ts,
       texts: [text],
       bytes,
     };
@@ -482,99 +545,95 @@ export function createSseDeltaCoalescer(
     }
   };
 
-  const push = async (event: BridgeEvent): Promise<SseCoalescerEmitOutcome> => {
-    consumeDeferredError();
-    if (disposed || closed) return 'closed';
+  const push = (event: BridgeEvent): Promise<SseCoalescerEmitOutcome> =>
+    enqueueOp(async () => {
+      consumeDeferredError();
+      if (disposed || closed) return 'closed';
 
-    if (windowMs <= 0) {
-      return enqueueEmit(event, false);
-    }
-
-    const parsed = parseCoalescableDelta(event);
-    if (!parsed) {
-      const prior = drainPending(false);
-      const current = enqueueEmit(event, false);
-      if (prior) {
-        const priorOutcome = await prior;
-        if (priorOutcome === 'closed') return 'closed';
+      if (windowMs <= 0) {
+        return invokeEmit(event, buildSingleEventMeta(event));
       }
-      return current;
-    }
 
-    const textBytes = Buffer.byteLength(parsed.text, 'utf8');
-
-    if (
-      pending &&
-      (!canCoalesceDeltaEvents(pending.latest, event) ||
-        pending.bytes + textBytes > maxCoalescedBytes)
-    ) {
-      const prior = drainPending(false);
-      if (textBytes >= maxCoalescedBytes) {
-        const current = enqueueEmit(event, false);
+      const parsed = parseCoalescableDelta(event);
+      if (!parsed) {
+        const prior = takePending();
         if (prior) {
-          const priorOutcome = await prior;
-          if (priorOutcome === 'closed') return 'closed';
-        }
-        return current;
-      }
-      startPending(event, parsed.text, textBytes);
-      if (prior) {
-        try {
-          const priorOutcome = await prior;
-          if (priorOutcome === 'closed') {
-            clearTimer();
-            pending = undefined;
+          const priorOutcome = await invokeEmit(prior.event, prior.meta);
+          if (priorOutcome === 'closed' || disposed || closed) {
             return 'closed';
           }
-        } catch (err) {
-          clearTimer();
-          pending = undefined;
-          throw err;
         }
+        return invokeEmit(event, buildSingleEventMeta(event));
       }
+
+      const textBytes = Buffer.byteLength(parsed.text, 'utf8');
+
+      if (
+        pending &&
+        (!canCoalesceDeltaEvents(pending.latest, event) ||
+          pending.bytes + textBytes > maxCoalescedBytes)
+      ) {
+        const prior = takePending();
+        if (prior) {
+          const priorOutcome = await invokeEmit(prior.event, prior.meta);
+          if (priorOutcome === 'closed' || disposed || closed) {
+            return 'closed';
+          }
+        }
+        if (textBytes >= maxCoalescedBytes) {
+          return invokeEmit(event, buildSingleEventMeta(event));
+        }
+        startPending(event, parsed.text, textBytes);
+        return 'settled';
+      }
+
+      if (pending) {
+        pending.texts.push(parsed.text);
+        pending.bytes += textBytes;
+        pending.latest = event;
+        if (event.id !== undefined) {
+          pending.maxId =
+            pending.maxId !== undefined
+              ? Math.max(pending.maxId, event.id)
+              : event.id;
+        }
+        pending.earliestServerTimestamp = resolveEarliestServerTimestamp(
+          pending.earliestServerTimestamp,
+          event._meta,
+        );
+        pending.latestServerTimestamp = resolveLatestServerTimestamp(
+          pending.latestServerTimestamp,
+          event._meta,
+        );
+
+        if (pending.bytes >= maxCoalescedBytes) {
+          const current = takePending()!;
+          return invokeEmit(current.event, current.meta);
+        }
+        return 'settled';
+      }
+
+      if (textBytes >= maxCoalescedBytes) {
+        return invokeEmit(event, buildSingleEventMeta(event));
+      }
+
+      startPending(event, parsed.text, textBytes);
       return 'settled';
-    }
+    });
 
-    if (pending) {
-      pending.texts.push(parsed.text);
-      pending.bytes += textBytes;
-      pending.latest = event;
-      if (event.id !== undefined) {
-        pending.maxId =
-          pending.maxId !== undefined
-            ? Math.max(pending.maxId, event.id)
-            : event.id;
-      }
-      pending.latestServerTimestamp = resolveLatestServerTimestamp(
-        pending.latestServerTimestamp,
-        event._meta,
-      );
-
-      if (pending.bytes >= maxCoalescedBytes) {
-        return drainPending(false)!;
-      }
-      return 'settled';
-    }
-
-    if (textBytes >= maxCoalescedBytes) {
-      return enqueueEmit(event, false);
-    }
-
-    startPending(event, parsed.text, textBytes);
-    return 'settled';
-  };
-
-  const flush = async (): Promise<SseCoalescerEmitOutcome> => {
-    consumeDeferredError();
-    const drained = drainPending(false);
-    const outcome = drained ? await drained : await emitChain;
-    consumeDeferredError();
-    return outcome;
-  };
+  const flush = (): Promise<SseCoalescerEmitOutcome> =>
+    enqueueOp(async () => {
+      consumeDeferredError();
+      if (disposed || closed) return 'closed';
+      const current = takePending();
+      if (!current) return 'settled';
+      return invokeEmit(current.event, current.meta);
+    });
 
   const dispose = (): void => {
     disposed = true;
     closed = true;
+    deferredError = undefined;
     clearTimer();
     pending = undefined;
   };
