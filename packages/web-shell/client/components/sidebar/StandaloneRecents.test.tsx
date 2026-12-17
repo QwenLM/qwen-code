@@ -174,6 +174,7 @@ describe('StandaloneRecents', () => {
       root.render(
         <StandaloneRecents
           archiveState={options.archiveState ?? 'active'}
+          groupByParent={options.archiveState !== 'archived'}
           currentSessionId={options.currentSessionId}
           currentSessionReady={options.currentSessionReady}
           refreshKey={options.refreshKey}

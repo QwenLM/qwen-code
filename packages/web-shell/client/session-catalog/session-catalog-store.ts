@@ -10,6 +10,11 @@ import type {
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 
+import {
+  sessionFamilyRows,
+  sessionSortTime,
+} from '../components/sidebar/session-family-time';
+
 export type SessionCatalogRouteKind = 'legacy' | 'qualified';
 
 export interface SessionCatalogQuery {
@@ -170,14 +175,15 @@ function compareSessionsByActivity(
   organized: boolean,
   a: DaemonSessionSummary,
   b: DaemonSessionSummary,
-  sortBy?: DaemonSessionListPageOptions['sortBy'],
+  sortBy?: 'updatedAt' | 'recencyAt',
+  groupByParent = false,
 ): number {
   if (organized) {
     const byPinned = Number(b.isPinned === true) - Number(a.isPinned === true);
     if (byPinned !== 0) return byPinned;
   }
-  const byTime =
-    getSessionActivityTime(b, sortBy) - getSessionActivityTime(a, sortBy);
+  const time = groupByParent ? sessionSortTime : getSessionActivityTime;
+  const byTime = time(b, sortBy) - time(a, sortBy);
   if (byTime !== 0) return byTime;
   return a.sessionId.localeCompare(b.sessionId);
 }
@@ -1235,7 +1241,7 @@ export class SessionCatalogStore {
       const acceptsActivity = ownsActivityReorder(entry);
       let changed = false;
       let activityAdvanced = false;
-      const sessions = entry.snapshot.page.sessions.map((session) => {
+      let sessions = entry.snapshot.page.sessions.map((session) => {
         // A page can hold sessions from another workspace (the daemon merges
         // live runtime state); a workspace-scoped live-state response cannot
         // list them, so applying it would zero their volatile state.
@@ -1323,19 +1329,21 @@ export class SessionCatalogStore {
         };
       });
       if (!changed) continue;
+      const { groupByParent, sortBy, view } = entry.query.options;
       if (
         activityAdvanced &&
-        entry.query.options.sortBy !== 'lastUserPromptAt' &&
-        entry.query.options.sortBy !== 'createdAt' &&
-        entry.query.options.sortBy !== 'archivedAt' &&
-        entry.query.options.sortBy !== 'alphabetical'
+        (sortBy === undefined ||
+          sortBy === 'updatedAt' ||
+          sortBy === 'recencyAt')
       ) {
+        if (groupByParent) sessions = sessionFamilyRows(sessions, sortBy);
         sessions.sort((a, b) =>
           compareSessionsByActivity(
-            entry.query.options.view === 'organized',
+            view === 'organized',
             a,
             b,
-            entry.query.options.sortBy,
+            sortBy,
+            groupByParent,
           ),
         );
       }

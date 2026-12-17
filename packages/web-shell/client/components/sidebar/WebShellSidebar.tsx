@@ -1580,6 +1580,10 @@ export function WebShellSidebar({
     connection.capabilities?.features,
     sortPreference.host === sortHost ? sortPreference.value : undefined,
   );
+  const groupByParent =
+    connection.capabilities?.features?.includes(
+      'session_parent_activity_sort',
+    ) === true;
   const changeSessionSort = (value: SessionSort) => {
     writeSessionSort(sortHost, value);
     setSortPreference({ host: sortHost, value });
@@ -2006,7 +2010,7 @@ export function WebShellSidebar({
     enabled: includePrimaryWorkspaceSessions,
     pageSize: SESSION_LIST_PAGE_SIZE,
     archiveState: 'active',
-    groupByParent: true,
+    ...(groupByParent ? { groupByParent: true } : {}),
     ...(requestSort ? { sortBy: requestSort } : {}),
     ...(selectedSessionSource ? { sourceType: selectedSessionSource } : {}),
     ...(organizationEnabled
@@ -2021,7 +2025,7 @@ export function WebShellSidebar({
     firstPageNextCursor: primaryFirstPageNextCursor,
     firstPageLoading: loading || Boolean(primaryFirstPageStale),
     enabled: includePrimaryWorkspaceSessions,
-    scopeKey: `${primaryWorkspaceCwd ?? ''}\0${requestSort ?? ''}\0${selectedSessionSource ?? ''}\0${organizationEnabled ? 'org' : 'raw'}`,
+    scopeKey: `${primaryWorkspaceCwd ?? ''}\0${groupByParent}\0${requestSort ?? ''}\0${selectedSessionSource ?? ''}\0${organizationEnabled ? 'org' : 'raw'}`,
     reloadToken: workspaceSessionsReloadToken,
     hidePinned: selectedSessionSource !== 'channel',
     groupedReveal: {
@@ -2090,7 +2094,7 @@ export function WebShellSidebar({
       enabled: loadPinnedSessions && includePrimaryWorkspaceSessions,
       pageSize: SESSION_LIST_PAGE_SIZE,
       archiveState: 'active',
-      groupByParent: true,
+      ...(groupByParent ? { groupByParent: true } : {}),
       sortBy: requestSort,
       ...(selectedSessionSource ? { sourceType: selectedSessionSource } : {}),
       view: 'organized',
@@ -2763,7 +2767,7 @@ export function WebShellSidebar({
     open: activityOpen || activityDateMode,
     liveStateEnabled: workspaceSessionLiveStateEnabled,
     sortBy: activityDateMode && !activityOpen ? requestSort : recencySort,
-    groupByParent: activityDateMode && !activityOpen,
+    groupByParent: groupByParent && activityDateMode && !activityOpen,
     sourceType:
       activityDateMode && !activityOpen ? selectedSessionSource : undefined,
     currentKey: activityCurrentKey,
@@ -2933,11 +2937,11 @@ export function WebShellSidebar({
             : {}),
           view: 'organized',
           group: 'pinned',
-          groupByParent: true,
+          ...(groupByParent ? { groupByParent: true } : {}),
           sortBy: requestSort,
         },
       })),
-    [secondaryWorkspaceCwds, selectedSessionSource, requestSort],
+    [secondaryWorkspaceCwds, selectedSessionSource, requestSort, groupByParent],
   );
   const secondaryPinnedSnapshots = useSessionCatalogQueries(
     workspace.client,
@@ -8321,6 +8325,7 @@ export function WebShellSidebar({
     workspaceQualifiedRestCoreEnabled && (
       <RecentSessions
         sortBy={requestSort}
+        groupByParent={groupByParent}
         client={workspace.client}
         onVisibleRowsChange={setVisibleRecentRows}
         onNewSession={() => handleNewSession(undefined, true)}
@@ -10450,6 +10455,7 @@ export function WebShellSidebar({
                 liveWorkspaces.map((ws) => (
                   <WorkspaceSection
                     sortBy={requestSort}
+                    groupByParent={groupByParent}
                     key={ws.id}
                     workspace={ws}
                     hideHeader={liveView}
@@ -10784,6 +10790,7 @@ export function WebShellSidebar({
                         >
                           <WorkspaceSection
                             sortBy={requestSort}
+                            groupByParent={groupByParent}
                             activeSessionId={activeSessionIdFor(ws.cwd)}
                             isSessionUnread={isSessionUnread}
                             workspace={ws}
@@ -11409,6 +11416,7 @@ export function WebShellSidebar({
               onStandaloneNotice ? (
                 <StandaloneRecents
                   sortBy={requestSort}
+                  groupByParent={groupByParent}
                   archiveState="active"
                   currentSessionId={
                     connection.sessionContext?.kind === 'standalone'

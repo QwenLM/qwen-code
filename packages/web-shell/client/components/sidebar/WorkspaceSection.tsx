@@ -178,6 +178,7 @@ interface WorkspaceSectionProps {
   sessionGroupCatalog?: DaemonSessionGroupCatalog;
   sessionLiveStateEnabled?: boolean;
   sortBy?: SessionSort;
+  groupByParent?: boolean;
   sourceType?: string;
   channelGroupingEnabled?: boolean;
   ungroupedLabel: string;
@@ -350,6 +351,7 @@ export function WorkspaceSection({
   sessionGroupCatalog,
   sessionLiveStateEnabled = false,
   sortBy,
+  groupByParent = false,
   sourceType,
   channelGroupingEnabled = false,
   ungroupedLabel,
@@ -494,7 +496,7 @@ export function WorkspaceSection({
       options: {
         pageSize: SESSION_LIST_PAGE_SIZE,
         archiveState: 'active',
-        groupByParent: true,
+        ...(groupByParent ? { groupByParent: true } : {}),
         ...(sortBy !== undefined ? { sortBy } : {}),
         ...(sourceType ? { sourceType } : {}),
         ...(organizationEnabled
@@ -502,7 +504,7 @@ export function WorkspaceSection({
           : {}),
       },
     }),
-    [organizationEnabled, sortBy, sourceType, workspace.cwd],
+    [organizationEnabled, sortBy, sourceType, workspace.cwd, groupByParent],
   );
   const sessionsResult = useSessionCatalogQuery(client, sessionsQuery, {
     autoLoad: sessionCatalogRequestsEnabled && !sessionLiveStateEnabled,
@@ -528,7 +530,7 @@ export function WorkspaceSection({
     firstPageNextCursor: sessionsResult.nextCursor,
     firstPageLoading: sessionsLoading || sessionsStale,
     enabled: sessionsActive,
-    scopeKey: `${workspace.cwd}\0${sortBy ?? ''}\0${sourceType ?? ''}\0${organizationEnabled ? 'org' : 'raw'}`,
+    scopeKey: `${workspace.cwd}\0${groupByParent}\0${sortBy ?? ''}\0${sourceType ?? ''}\0${organizationEnabled ? 'org' : 'raw'}`,
     reloadToken,
     flat: readOnly,
     hidePinned: excludePinned,

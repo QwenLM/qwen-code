@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 import { expect, it } from 'vitest';
-import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { sessionSortStamp } from './SessionSortMenu';
 import { orderSessionFamilies } from './session-family-time';
 import { sortRecentSessions } from './RecentSessions';
-import { getSessionCatalogQueryKey } from '../../session-catalog/session-catalog-store';
+import {
+  getSessionCatalogQueryKey,
+  SessionCatalogStore,
+} from '../../session-catalog/session-catalog-store';
 
 const old = '2026-01-01T00:00:00.000Z';
 const middle = '2026-01-02T00:00:00.000Z';
@@ -115,6 +118,56 @@ it('merges recent families before hiding children and keeps workspace scopes dis
   ]);
   expect(sessionSortStamp(entries[0]!.session)).toBe(fresh);
 });
+
+it.each(['updatedAt', 'recencyAt'] as const)(
+  'isolates grouped cache hits and rolls live %s up without overwriting parent activity',
+  async (sortBy) => {
+    const sessions = [
+      row('pin', { isPinned: true }),
+      row('peer', { [sortBy]: middle }),
+      row('parent'),
+      row('child', { parentSessionId: 'parent' }),
+    ];
+    const store = new SessionCatalogStore({
+      listWorkspaceSessionsPage: async () => ({ sessions }),
+    } as unknown as DaemonClient);
+    const target = {
+      routeKind: 'legacy' as const,
+      workspaceCwd: '/a',
+      options: { view: 'organized' as const, sortBy, groupByParent: true },
+    };
+    try {
+      await store.loadOnce(target, { fresh: true });
+      expect(
+        store.getFreshWorkspacePage('/a', target.options, 10000),
+      ).toBeDefined();
+      expect(
+        store.getFreshWorkspacePage('/a', { view: 'organized', sortBy }, 10000),
+      ).toBeUndefined();
+      store.applyLiveState('/a', [
+        {
+          sessionId: 'child',
+          clientCount: 1,
+          hasActivePrompt: false,
+          isWaitingForPermission: false,
+          isWaitingForUserQuestion: false,
+          [sortBy]: fresh,
+        },
+      ]);
+      const updated = store.getSnapshot(target).page!.sessions;
+      expect(updated.map((s) => s.sessionId)).toEqual([
+        'pin',
+        'child',
+        'parent',
+        'peer',
+      ]);
+      expect(updated[2]).toMatchObject({ groupSortAt: fresh, [sortBy]: old });
+      expect(sessions[2]!.groupSortAt).toBeUndefined();
+    } finally {
+      store.dispose();
+    }
+  },
+);
 
 it('isolates grouped and ungrouped catalog pages', () => {
   const query = {

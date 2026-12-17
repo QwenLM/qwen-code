@@ -504,6 +504,7 @@ async function readBatchedWorkspacePages(
 
 interface RecentSessionsProps {
   sortBy?: SessionSort;
+  groupByParent?: boolean;
   client: DaemonClient;
   workspaces: DaemonWorkspaceCapability[];
   includeStandalone: boolean;
@@ -537,6 +538,7 @@ interface RecentSessionsProps {
 
 export function RecentSessions({
   sortBy,
+  groupByParent = false,
   client,
   workspaces,
   includeStandalone,
@@ -611,6 +613,7 @@ export function RecentSessions({
     sourceMetadataEnabled,
     organizationEnabled,
     sortBy,
+    groupByParent,
   ]);
 
   useEffect(() => {
@@ -699,7 +702,7 @@ export function RecentSessions({
       try {
         const activeOptions = {
           archiveState: 'active' as const,
-          groupByParent: true,
+          ...(groupByParent ? { groupByParent: true } : {}),
           ...(sortBy !== undefined ? { sortBy } : {}),
         };
         const workspaceOptions = {
@@ -951,6 +954,7 @@ export function RecentSessions({
     sourceMetadataEnabled,
     organizationEnabled,
     liveStateCoversWorkspaces,
+    groupByParent,
     sortBy,
     expanded,
     refreshPaused,

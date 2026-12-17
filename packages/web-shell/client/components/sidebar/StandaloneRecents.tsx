@@ -54,6 +54,7 @@ import workspaceStyles from './WorkspaceSection.module.css';
 
 interface StandaloneRecentsProps {
   sortBy?: DaemonSessionListPageOptions['sortBy'];
+  groupByParent?: boolean;
   clientSort?: ArchivedSessionSort;
   archiveState: DaemonSessionArchiveState;
   currentSessionId?: string;
@@ -145,6 +146,7 @@ function downloadExport(result: {
 
 export function StandaloneRecents({
   sortBy,
+  groupByParent = false,
   clientSort,
   archiveState,
   currentSessionId,
@@ -237,7 +239,9 @@ export function StandaloneRecents({
         const targetCount = preservePages ? sessionsRef.current.length : 0;
         let page = await workspace.client.listStandaloneSessionsPage({
           archiveState,
-          ...(archiveState === 'active' ? { groupByParent: true } : {}),
+          ...(groupByParent && archiveState === 'active'
+            ? { groupByParent: true }
+            : {}),
           ...(sortBy !== undefined ? { sortBy } : {}),
           pageSize: PAGE_SIZE,
         });
@@ -249,7 +253,9 @@ export function StandaloneRecents({
         ) {
           page = await workspace.client.listStandaloneSessionsPage({
             archiveState,
-            ...(archiveState === 'active' ? { groupByParent: true } : {}),
+            ...(groupByParent && archiveState === 'active'
+              ? { groupByParent: true }
+              : {}),
             ...(sortBy !== undefined ? { sortBy } : {}),
             cursor: page.nextCursor,
             pageSize: PAGE_SIZE,
@@ -271,7 +277,7 @@ export function StandaloneRecents({
         if (loadGenerationRef.current === generation) setLoading(false);
       }
     },
-    [archiveState, sortBy, supported, workspace.client],
+    [archiveState, groupByParent, sortBy, supported, workspace.client],
   );
 
   useEffect(() => {
@@ -292,16 +298,17 @@ export function StandaloneRecents({
     }
   }, [currentSessionId, currentSessionReady]);
 
-  const previousSortRef = useRef(sortBy);
+  const sortScope = `${sortBy}:${groupByParent}`;
+  const previousSortRef = useRef(sortScope);
   useEffect(() => {
     const refreshRequested = previousRefreshKeyRef.current !== refreshKey;
     previousRefreshKeyRef.current = refreshKey;
-    const sortChanged = previousSortRef.current !== sortBy;
-    previousSortRef.current = sortBy;
+    const sortChanged = previousSortRef.current !== sortScope;
+    previousSortRef.current = sortScope;
     if (sortChanged) setVisibleCount(SIDEBAR_SESSION_PREVIEW_LIMIT);
     if (!loadedRef.current || refreshRequested || sortChanged)
       void load(!sortChanged);
-  }, [load, refreshKey, sortBy]);
+  }, [load, refreshKey, sortScope]);
 
   useEffect(() => {
     const previous = previousStreamingStateRef.current;
@@ -367,7 +374,9 @@ export function StandaloneRecents({
     try {
       const page = await workspace.client.listStandaloneSessionsPage({
         archiveState,
-        ...(archiveState === 'active' ? { groupByParent: true } : {}),
+        ...(groupByParent && archiveState === 'active'
+          ? { groupByParent: true }
+          : {}),
         ...(sortBy !== undefined ? { sortBy } : {}),
         cursor,
         pageSize: PAGE_SIZE,
@@ -398,7 +407,15 @@ export function StandaloneRecents({
     } finally {
       if (loadGenerationRef.current === generation) setLoadingMore(false);
     }
-  }, [archiveState, sortBy, cursor, loading, loadingMore, workspace.client]);
+  }, [
+    archiveState,
+    groupByParent,
+    sortBy,
+    cursor,
+    loading,
+    loadingMore,
+    workspace.client,
+  ]);
 
   const run = useCallback(
     async (
