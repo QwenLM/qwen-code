@@ -6230,6 +6230,7 @@ async function runQwenServeImpl(
           runtimeEffectiveEnv,
           trustedWorkspace,
         ),
+      getDiskSpaceSnapshot: diskSpace.getSnapshot,
     });
     const attachmentsRoots = sessionAttachmentsRoots(
       boundWorkspace,
@@ -6910,6 +6911,7 @@ async function runQwenServeImpl(
             secondaryEnv.effectiveEnv,
             secondaryTrusted,
           ),
+        getDiskSpaceSnapshot: diskSpace.getSnapshot,
       });
       const secondaryAttachmentsRoots = sessionAttachmentsRoots(
         workspaceInput.cwd,
@@ -7636,6 +7638,7 @@ async function runQwenServeImpl(
         getArchiveCoordinator: getSubSessionArchiveCoordinator,
         getWorktreeRoot: () =>
           loadOptionalWorkspaceWorktreeRoot(cwd, wsEnv.effectiveEnv, trusted),
+        getDiskSpaceSnapshot: diskSpace.getSnapshot,
         boundWorkspace: cwd,
         workspaceId: wsHash,
         runtimeBaseDir: wsEnv.sessionRuntimeBaseDir,

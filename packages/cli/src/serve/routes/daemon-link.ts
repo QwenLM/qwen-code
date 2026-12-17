@@ -64,6 +64,7 @@ const LAUNCH_REFUSAL_STATUS = {
   approval_mode_incompatible: 400,
   unauthorized: 401,
   model_policy_rejected: 400,
+  disk_space_critical: 409,
 } as const;
 
 // eslint-disable-next-line no-control-regex
