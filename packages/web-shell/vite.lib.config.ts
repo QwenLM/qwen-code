@@ -1,6 +1,7 @@
 import { pierreResources } from './pierre-build';
 import { exceljsBrowser } from './exceljs-build';
 import { defineConfig, normalizePath, type Plugin } from 'vite';
+import { webShellThemes } from './theme-build';
 import { resolve } from 'node:path';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
@@ -357,6 +358,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/artifacts/token-usage-messages.transcript-stub.ts',
     ],
     [
+      './client/components/composer/context-compression-modes-messages.ts',
+      './client/components/composer/context-compression-modes-messages.transcript-stub.ts',
+    ],
+    [
       './client/voice/messages.ts',
       './client/voice/messages.transcript-stub.ts',
     ],
@@ -580,6 +585,7 @@ function stubTranscriptModules(): Plugin {
 
 export default defineConfig(({ mode }) => ({
   plugins: [
+    webShellThemes(mode),
     pierreResources(),
     exceljsBrowser(),
     ...(mode === 'transcript' ? [stubTranscriptModules()] : []),

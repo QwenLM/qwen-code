@@ -31,6 +31,8 @@ import type { Application } from 'express';
 import {
   buildUsageDashboard,
   loadUsageDashboardSources,
+  loadUsageHourly,
+  type UsageHourly,
   localDateKey,
   type UsageDashboard,
   type UsageDashboardSources,
@@ -134,6 +136,7 @@ export function registerUsageStatsRoutes(
     settledAt: number;
     rootsKey: string | null;
     dashboards: Map<string, UsageDashboard>;
+    hourly: Map<string, Promise<UsageHourly>>;
   }
   interface InFlightRefresh {
     promise: Promise<SettledSources>;
@@ -161,6 +164,7 @@ export function registerUsageStatsRoutes(
         settledAt: Date.now(),
         rootsKey,
         dashboards: new Map(),
+        hourly: new Map(),
       };
       if (seq >= settledSeq) {
         settled = entry;
@@ -231,45 +235,66 @@ export function registerUsageStatsRoutes(
     const heatmapDays = parseHeatmapDays(req.query['heatmapDays']);
     const forceRefresh = parseRefresh(req.query['refresh']);
     try {
-      const startedDay = localDateKey(Date.now());
-      let entry = await getSourcesEntry(forceRefresh);
-      if (startedDay !== localDateKey(Date.now())) {
-        entry = await getSourcesEntry(false);
-      }
-      const now = new Date();
-      if (
-        requested &&
-        requested !== 'yesterday' &&
-        !isUsageDate(requested, now.getTime())
-      ) {
-        res.status(400).json({
-          code: 'invalid_usage_date',
-          error: 'Usage date expired during load',
-        });
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const startedDay = localDateKey(Date.now());
+        const entry = await getSourcesEntry(forceRefresh && attempt === 0);
+        const now = new Date();
+        if (startedDay !== localDateKey(now.getTime())) continue;
+        if (
+          requested &&
+          requested !== 'yesterday' &&
+          !isUsageDate(requested, now.getTime())
+        ) {
+          res.status(400).json({
+            code: 'invalid_usage_date',
+            error: 'Usage date expired during load',
+          });
+          return;
+        }
+        const yesterday = new Date(now);
+        yesterday.setHours(12, 0, 0, 0);
+        const date =
+          requested === 'yesterday'
+            ? localDateKey(yesterday.setDate(now.getDate() - 1))
+            : requested;
+        const today = localDateKey(now.getTime());
+        const day = date ?? today;
+        const snapshot =
+          range === 'today' && day === today
+            ? `${today}:${now.getHours()}`
+            : today;
+        const cacheKey = `${snapshot}\0${range}\0${date ?? ''}\0${heatmapDays}`;
+        let dashboard = entry.dashboards.get(cacheKey);
+        if (!dashboard) {
+          dashboard = buildUsageDashboard(
+            entry.sources.records,
+            { range, heatmapDays, date },
+            entry.sources.ledgerDaily,
+            entry.sources.runtimeScopes,
+            now,
+          );
+          if (entry.dashboards.size >= MAX_CACHED_DASHBOARDS_PER_SNAPSHOT) {
+            entry.dashboards.delete(entry.dashboards.keys().next().value!);
+          }
+          entry.dashboards.set(cacheKey, dashboard);
+        }
+        if (range === 'today') {
+          const key = `${snapshot}:${day}`;
+          let hourly = entry.hourly.get(key);
+          if (!hourly) {
+            hourly = loadUsageHourly(entry.sources, dashboard);
+            if (entry.hourly.size >= MAX_CACHED_DASHBOARDS_PER_SNAPSHOT) {
+              entry.hourly.delete(entry.hourly.keys().next().value!);
+            }
+            entry.hourly.set(key, hourly);
+          }
+          dashboard.hourly = await hourly;
+          if (today !== localDateKey(Date.now())) continue;
+        }
+        res.status(200).json(dashboard);
         return;
       }
-      const yesterday = new Date(now);
-      yesterday.setHours(12, 0, 0, 0);
-      const date =
-        requested === 'yesterday'
-          ? localDateKey(yesterday.setDate(now.getDate() - 1))
-          : requested;
-      const cacheKey = `${localDateKey(now.getTime())}\0${range}\0${date ?? ''}\0${heatmapDays}`;
-      let dashboard = entry.dashboards.get(cacheKey);
-      if (!dashboard) {
-        dashboard = buildUsageDashboard(
-          entry.sources.records,
-          { range, heatmapDays, date },
-          entry.sources.ledgerDaily,
-          entry.sources.runtimeScopes,
-          now,
-        );
-        if (entry.dashboards.size >= MAX_CACHED_DASHBOARDS_PER_SNAPSHOT) {
-          entry.dashboards.clear();
-        }
-        entry.dashboards.set(cacheKey, dashboard);
-      }
-      res.status(200).json(dashboard);
+      throw new Error('Usage day changed repeatedly during load');
     } catch (err) {
       writeStderrLine(
         `qwen serve: GET /usage/dashboard failed: ${
