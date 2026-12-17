@@ -18,6 +18,7 @@ import type { ConfigParameters } from '../config/config.js';
 import {
   admitShellSandbox,
   assertShellSandboxCwd,
+  isShellSandboxWritablePath,
   probeShellSandbox,
 } from './runtime-shell-policy.js';
 
@@ -416,5 +417,56 @@ describe('runtime shell policy admission', () => {
     } finally {
       timeoutSpy.mockRestore();
     }
+  });
+
+  it('allows IDE diff paths only inside a writable, unmasked workspace', () => {
+    const workspace = params.shellExecutionSandbox!.workspace;
+    const maskedDir = path.join(workspace, 'secret');
+    mkdirSync(maskedDir, { recursive: true });
+    params.shellExecutionSandbox = {
+      ...params.shellExecutionSandbox!,
+      maskedPaths: [maskedDir],
+    };
+    const writablePolicy = admit(params, root)!;
+
+    expect(
+      isShellSandboxWritablePath(
+        writablePolicy,
+        path.join(workspace, 'src', 'app.ts'),
+      ),
+    ).toBe(true);
+    expect(
+      isShellSandboxWritablePath(writablePolicy, path.join(root, 'outside.ts')),
+    ).toBe(false);
+    expect(
+      isShellSandboxWritablePath(
+        writablePolicy,
+        path.join(maskedDir, 'token.txt'),
+      ),
+    ).toBe(false);
+    expect(isShellSandboxWritablePath(writablePolicy, 'relative.ts')).toBe(
+      false,
+    );
+
+    const escapingLink = path.join(workspace, 'escape-link');
+    symlinkSync(root, escapingLink);
+    expect(
+      isShellSandboxWritablePath(
+        writablePolicy,
+        path.join(escapingLink, 'outside.ts'),
+      ),
+    ).toBe(false);
+
+    params.shellExecutionSandbox = {
+      ...params.shellExecutionSandbox!,
+      filesystem: 'read-only',
+    };
+    const readOnlyPolicy = admit(params, root)!;
+    expect(
+      isShellSandboxWritablePath(
+        readOnlyPolicy,
+        path.join(workspace, 'src', 'app.ts'),
+      ),
+    ).toBe(false);
   });
 });
