@@ -1448,7 +1448,6 @@ async function scanTranscriptLinesWithRust(
       if (settled || parser.invalid) return;
       const tail = decoder.end();
       if (tail) parser.pushText(tail);
-      parser.finish();
     });
 
     child.once('error', (err: NodeJS.ErrnoException) => {
@@ -1479,6 +1478,23 @@ async function scanTranscriptLinesWithRust(
         finish(undefined);
         return;
       }
+      if (signal === 'SIGKILL' && !sawStdout) {
+        recordSessionScannerOutcome(
+          binary,
+          'sigkill-empty',
+          'scan-posted-comments',
+        );
+        debugLogger.debug(
+          `Rust scan-posted-comments fallback (code=${code}, signal=${signal}, done=${parser.sawDone})`,
+        );
+        finish(undefined);
+        return;
+      }
+      parser.finish();
+      if (settled || parser.invalid) {
+        finish(undefined);
+        return;
+      }
       if (
         code !== 0 ||
         signal !== null ||
@@ -1486,15 +1502,7 @@ async function scanTranscriptLinesWithRust(
         !parser.sawDone ||
         parser.consumed === undefined
       ) {
-        if (signal === 'SIGKILL' && !sawStdout) {
-          recordSessionScannerOutcome(
-            binary,
-            'sigkill-empty',
-            'scan-posted-comments',
-          );
-        } else {
-          recordSessionScannerOutcome(binary, 'healthy');
-        }
+        recordSessionScannerOutcome(binary, 'healthy');
         debugLogger.debug(
           `Rust scan-posted-comments fallback (code=${code}, signal=${signal}, done=${parser.sawDone})`,
         );

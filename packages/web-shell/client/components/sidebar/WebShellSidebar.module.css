@@ -777,8 +777,6 @@ button.livePendingSession:hover {
   .liveSessionSpinner {
     animation: none;
   }
-  /* The popover dot is a surface this status line adds; the row's own pulse
-     predates the guard and stays untouched here. */
   .sessionDetailsStatusDot .sessionStatusDot {
     animation: none;
   }
@@ -1869,6 +1867,11 @@ button.livePendingSession:hover {
 }
 
 .sessionStatusDot {
+  --session-background-color: color-mix(
+    in srgb,
+    #00a49e 45%,
+    var(--foreground)
+  );
   color: var(--agent-blue-500);
   width: 6px;
   height: 6px;
@@ -1878,8 +1881,10 @@ button.livePendingSession:hover {
   animation: sidebarPulse 1.6s ease-in-out infinite;
 }
 
-/* A running turn gets the same pulsing dot in green, so busy sessions are
-   scannable without waiting for the right-edge spinner. */
+.sessionStatusDot[data-web-shell-session-completed-unread] {
+  animation: none;
+}
+
 .sessionStatusDotRunning {
   color: var(--success-color, #3fb950);
 }
@@ -2037,15 +2042,12 @@ button.livePendingSession:hover {
   animation: sidebarSpin 0.8s linear infinite;
 }
 
-/* Same amber as the background status dot, so the two markers read as one
-   state whether or not a turn is also in flight. */
-.sessionLoadingBackground {
-  border-color: color-mix(
-    in srgb,
-    var(--warning-color, #d29922) 28%,
-    transparent
-  );
-  border-top-color: var(--warning-color, #d29922);
+@media (prefers-reduced-motion: reduce) {
+  .sessionRow .sessionStatusDot,
+  .sessionLoading,
+  .collapsedSessionStatusDot {
+    animation: none;
+  }
 }
 
 .sessionActions {
@@ -2111,9 +2113,6 @@ button.livePendingSession:hover {
      cannot reach them and a row hover would erase the only status cue. */
   .sessionRow:hover:not(.runningSession) .sessionMetaSlot .sessionAttention,
   .sessionRow:hover:not(.runningSession) .sessionMetaSlot .sessionContinuation,
-  /* A background-only row is not .runningSession, so a row hover reveals the
-     actions over the busy marker; hide it like the other markers. */
-  .sessionRow:hover:not(.runningSession) .sessionLoading,
   .sessionMetaSlot:hover .sessionGitIcon,
   .sessionMetaSlot:hover .sessionLoading,
   .sessionMetaSlot:hover .sessionAttention,
@@ -3716,7 +3715,21 @@ button.livePendingSession:hover {
 }
 
 .sessionBackgroundRunning {
-  color: var(--warning-color, #d29922);
+  color: var(--session-background-color);
+  animation-duration: 3s;
+}
+
+.sessionConcurrentBackground {
+  outline: 1px solid var(--session-background-color);
+  outline-offset: 2px;
+}
+
+.sessionApprovalDot {
+  color: color-mix(in srgb, #fa5700 50%, var(--foreground));
+}
+
+.sessionQuestionDot {
+  color: color-mix(in srgb, #efb300 35%, var(--foreground));
 }
 
 /* Hover-gated: touch devices get no hover reveal, and a sticky tap-hover on

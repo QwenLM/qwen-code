@@ -6,6 +6,7 @@
 
 import { spawn as realSpawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -109,19 +110,31 @@ async function scanArm(
   start: number,
   end: number,
   rust: boolean,
+  options?: { expectNative?: boolean },
 ): Promise<ScanResult> {
+  const expectNative = options?.expectNative ?? (rust && end > start);
   const run = async (): Promise<ScanResult> => {
     const lines: string[] = [];
-    const consumed = await scanTranscriptLines(
-      path,
-      start,
-      end,
-      (line) => lines.push(line),
-      () => {
-        lines.length = 0;
-      },
-    );
-    return { lines, consumed };
+    const readStreamSpy = expectNative
+      ? vi.spyOn(fs, 'createReadStream')
+      : undefined;
+    try {
+      const consumed = await scanTranscriptLines(
+        path,
+        start,
+        end,
+        (line) => lines.push(line),
+        () => {
+          lines.length = 0;
+        },
+      );
+      if (readStreamSpy) {
+        expect(readStreamSpy).not.toHaveBeenCalled();
+      }
+      return { lines, consumed };
+    } finally {
+      readStreamSpy?.mockRestore();
+    }
   };
   return rust ? run() : withRustDisabled(run);
 }
@@ -538,7 +551,9 @@ describe.skipIf(!hasRustScanner)(
       setPostedCommentRustScanTestHooksForTesting({
         spawn: countingWrapper,
       });
-      const missingResult = await scanArm(path, 0, expectedConsumed, true);
+      const missingResult = await scanArm(path, 0, expectedConsumed, true, {
+        expectNative: false,
+      });
       expect(spawnCalls).toBe(0);
       expect(missingResult).toEqual({
         lines: expectedLines,
@@ -607,13 +622,176 @@ describe.skipIf(!hasRustScanner)(
           spawn: fakeSpawn,
           inactivityTimeoutMs: scenario === 'timeout' ? 25 : undefined,
         });
-        const result = await scanArm(path, 0, expectedConsumed, true);
+        const result = await scanArm(path, 0, expectedConsumed, true, {
+          expectNative: false,
+        });
         expect(calls).toHaveLength(1);
         expect(result).toEqual({
           lines: expectedLines,
           consumed: expectedConsumed,
         });
       }
+    });
+
+    it('retires the shared scanner binary on no-stdout exit 2/126/127 without respawning', async () => {
+      const content = `${JSON.stringify(
+        shellResult(
+          'gh pr comment 1 --body a',
+          'https://github.com/o/r/pull/1#issuecomment-101',
+        ),
+      )}\n`;
+      const path = await makeFixture(content);
+      const expectedConsumed = Buffer.byteLength(content);
+      const expectedLines = (await scanArm(path, 0, expectedConsumed, false))
+        .lines;
+      const realBinary = resolveSessionScanner();
+      expect(realBinary).toBeDefined();
+
+      for (const exitCode of [2, 126, 127] as const) {
+        vi.stubEnv('QWEN_SESSION_SCAN_BIN', realBinary!);
+        resetSessionScannerCacheForTesting();
+        let spawnCalls = 0;
+        const fakeSpawn = ((...args: Parameters<PostedCommentRustSpawn>) => {
+          void args;
+          spawnCalls += 1;
+          return makeFakeChild((proc) => {
+            proc.stdout.once('end', () => {
+              proc.stderr.end();
+              proc.emit('close', exitCode, null);
+            });
+            proc.stderr.write(`unknown subcommand (exit ${exitCode})\n`);
+            proc.stdout.end();
+          });
+        }) as PostedCommentRustSpawn;
+        setPostedCommentRustScanTestHooksForTesting({ spawn: fakeSpawn });
+
+        const first = await scanArm(path, 0, expectedConsumed, true, {
+          expectNative: false,
+        });
+        expect(first).toEqual({
+          lines: expectedLines,
+          consumed: expectedConsumed,
+        });
+        expect(spawnCalls).toBe(1);
+        expect(resolveSessionScanner()).toBeUndefined();
+
+        const second = await scanArm(path, 0, expectedConsumed, true, {
+          expectNative: false,
+        });
+        expect(second).toEqual({
+          lines: expectedLines,
+          consumed: expectedConsumed,
+        });
+        expect(spawnCalls).toBe(1);
+      }
+    });
+
+    it('retires the shared scanner binary after consecutive empty SIGKILL exits', async () => {
+      const content = `${JSON.stringify(
+        shellResult(
+          'gh pr comment 1 --body a',
+          'https://github.com/o/r/pull/1#issuecomment-102',
+        ),
+      )}\n`;
+      const path = await makeFixture(content);
+      const expectedConsumed = Buffer.byteLength(content);
+      const expectedLines = (await scanArm(path, 0, expectedConsumed, false))
+        .lines;
+      const realBinary = resolveSessionScanner();
+      expect(realBinary).toBeDefined();
+      vi.stubEnv('QWEN_SESSION_SCAN_BIN', realBinary!);
+      resetSessionScannerCacheForTesting();
+
+      let spawnCalls = 0;
+      const fakeSpawn = ((...args: Parameters<PostedCommentRustSpawn>) => {
+        void args;
+        spawnCalls += 1;
+        return makeFakeChild((proc) => {
+          proc.stdout.once('end', () => {
+            proc.stderr.end();
+            proc.emit('close', null, 'SIGKILL');
+          });
+          proc.stdout.end();
+        });
+      }) as PostedCommentRustSpawn;
+      setPostedCommentRustScanTestHooksForTesting({ spawn: fakeSpawn });
+
+      const first = await scanArm(path, 0, expectedConsumed, true, {
+        expectNative: false,
+      });
+      expect(first).toEqual({
+        lines: expectedLines,
+        consumed: expectedConsumed,
+      });
+      expect(spawnCalls).toBe(1);
+      expect(resolveSessionScanner()).toBe(realBinary);
+
+      const second = await scanArm(path, 0, expectedConsumed, true, {
+        expectNative: false,
+      });
+      expect(second).toEqual({
+        lines: expectedLines,
+        consumed: expectedConsumed,
+      });
+      expect(spawnCalls).toBe(2);
+      expect(resolveSessionScanner()).toBeUndefined();
+
+      const third = await scanArm(path, 0, expectedConsumed, true, {
+        expectNative: false,
+      });
+      expect(third).toEqual({
+        lines: expectedLines,
+        consumed: expectedConsumed,
+      });
+      expect(spawnCalls).toBe(2);
+    });
+
+    it('retires the shared scanner binary when the persistent worker returns exit code 2', async () => {
+      const content = `${JSON.stringify(
+        shellResult(
+          'gh pr comment 1 --body a',
+          'https://github.com/o/r/pull/1#issuecomment-103',
+        ),
+      )}\n`;
+      const path = await makeFixture(content);
+      const expectedConsumed = Buffer.byteLength(content);
+      const expectedLines = (await scanArm(path, 0, expectedConsumed, false))
+        .lines;
+      const stubBin = join(dir!, 'fake-worker-exit2.mjs');
+      await writeFile(
+        stubBin,
+        `#!${process.execPath}
+import readline from 'node:readline';
+if (process.argv[2] === 'worker') {
+  process.stdout.write(JSON.stringify({ id: 0, type: 'ready', version: 1, sourceSha256: 'stub', poolThreads: 1, capabilities: ['scan-posted-comments'] }) + '\\n');
+  const rl = readline.createInterface({ input: process.stdin });
+  rl.on('line', (line) => {
+    try {
+      const req = JSON.parse(line);
+      if (req.op === 'scan-posted-comments') {
+        process.stdout.write(JSON.stringify({ id: req.id, type: 'error', code: 'usage', exitCode: 2, message: 'unsupported op' }) + '\\n');
+      }
+    } catch {}
+  });
+} else {
+  process.exit(2);
+}
+`,
+      );
+      await chmod(stubBin, 0o755);
+      vi.stubEnv('QWEN_SESSION_SCAN_BIN', stubBin);
+      vi.stubEnv('QWEN_SESSION_SCAN_WORKER', '1');
+      resetSessionScannerCacheForTesting();
+      await resetSessionScannerWorkersForTesting();
+
+      const res = await scanArm(path, 0, expectedConsumed, true, {
+        expectNative: false,
+      });
+      expect(res).toEqual({
+        lines: expectedLines,
+        consumed: expectedConsumed,
+      });
+      expect(resolveSessionScanner()).toBeUndefined();
     });
   },
 );

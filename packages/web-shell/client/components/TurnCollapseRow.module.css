@@ -137,19 +137,11 @@
   white-space: nowrap;
 }
 
-.iconStatFailed {
-  color: var(--destructive);
-}
-
 .iconStatSvg {
   width: 12px;
   height: 12px;
   flex-shrink: 0;
   opacity: 0.7;
-}
-
-.iconStatFailed .iconStatSvg {
-  opacity: 0.92;
 }
 
 .iconStatCount {
