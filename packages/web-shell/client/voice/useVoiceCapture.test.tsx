@@ -356,8 +356,9 @@ describe('useVoiceCapture', () => {
       result.start();
       await Promise.resolve();
     });
+    const ws = MockWebSocket.latest;
     expect(capture?.status).toBe('connecting');
-    expect(MockWebSocket.latest).toBeUndefined();
+    expect(ws).toBeDefined();
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(60_000);
@@ -369,6 +370,7 @@ describe('useVoiceCapture', () => {
     expect(capture?.status).toBe('error');
     expect(track.stop).toHaveBeenCalledOnce();
     expect(close).toHaveBeenCalledOnce();
+    expect(ws?.readyState).toBe(3);
   });
 
   it('uses server error frame messages', async () => {
@@ -398,13 +400,16 @@ describe('useVoiceCapture', () => {
     const close = stallAudioResume();
     const result = await renderHookHost();
     await act(async () => result.start());
+    const ws = MockWebSocket.latest;
+    expect(ws).toBeDefined();
     expect(capture?.status).toBe('connecting');
     expect(track.stop).not.toHaveBeenCalled();
     act(() => result.releaseHold());
     expect(track.stop).toHaveBeenCalledOnce();
     expect(close).toHaveBeenCalledOnce();
     expect(capture?.status).toBe('idle');
-    expect(MockWebSocket.latest).toBeUndefined();
+    expect(ws?.readyState).toBe(3);
+    expect(ws?.sent).not.toContain(JSON.stringify({ type: 'stop' }));
   });
 
   it('keeps a microphone failure visible when the held field is released', async () => {
@@ -554,13 +559,18 @@ describe('useVoiceCapture', () => {
     }
     ws.readyState = 0;
 
+    expect(MockAudioContext.latest?.createScriptProcessor).toHaveBeenCalledWith(
+      2048,
+      1,
+      1,
+    );
     const event = {
       inputBuffer: {
-        getChannelData: () => new Float32Array(4096),
+        getChannelData: () => new Float32Array(2048),
       },
     } as AudioProcessingEvent;
     await act(async () => {
-      for (let frame = 0; frame < 235; frame += 1) {
+      for (let frame = 0; frame < 469; frame += 1) {
         processor.onaudioprocess?.(event);
       }
     });
@@ -859,6 +869,8 @@ describe('useVoiceCapture', () => {
     await act(async () => {
       result.start();
     });
+    const ws = MockWebSocket.latest;
+    expect(ws).toBeDefined();
 
     ownerKey = 'workspace-b:session-b';
     await act(async () => {
@@ -875,7 +887,8 @@ describe('useVoiceCapture', () => {
     });
 
     expect(track.stop).toHaveBeenCalledTimes(1);
-    expect(MockWebSocket.latest).toBeUndefined();
+    expect(ws?.readyState).toBe(3);
+    expect(MockWebSocket.latest).toBe(ws);
     expect(onFinal).not.toHaveBeenCalled();
   });
 
@@ -941,8 +954,9 @@ describe('useVoiceCapture', () => {
     await act(async () => {
       result.start();
     });
+    const ws = MockWebSocket.latest;
     const context = MockAudioContext.latest;
-    if (!context) throw new Error('audio context was not created');
+    if (!ws || !context) throw new Error('capture resources were not created');
     await act(async () => {
       root?.unmount();
     });
@@ -953,10 +967,215 @@ describe('useVoiceCapture', () => {
     });
 
     expect(track.stop).toHaveBeenCalledTimes(1);
-    expect(MockWebSocket.latest).toBeUndefined();
+    expect(ws.readyState).toBe(3);
+    expect(MockWebSocket.latest).toBe(ws);
     expect(context.close).toHaveBeenCalledOnce();
     expect(onFinal).not.toHaveBeenCalled();
     expect(onError).not.toHaveBeenCalled();
+  });
+
+  function deferGetUserMedia() {
+    let resolve:
+      | ((stream: { getTracks: () => Array<typeof track> }) => void)
+      | undefined;
+    let reject: ((error: unknown) => void) | undefined;
+    const getUserMedia = vi.fn(
+      () =>
+        new Promise<{ getTracks: () => Array<typeof track> }>((res, rej) => {
+          resolve = res;
+          reject = rej;
+        }),
+    );
+    Object.defineProperty(navigator, 'mediaDevices', {
+      value: { getUserMedia },
+      configurable: true,
+    });
+    return {
+      getUserMedia,
+      resolve(stream: { getTracks: () => Array<typeof track> }) {
+        if (!resolve) throw new Error('getUserMedia was not called');
+        resolve(stream);
+      },
+      reject(error: unknown) {
+        if (!reject) throw new Error('getUserMedia was not called');
+        reject(error);
+      },
+    };
+  }
+
+  it('opens the WebSocket before getUserMedia resolves and configures 2048-sample frames', async () => {
+    const mic = deferGetUserMedia();
+    const result = await renderHookHost();
+
+    act(() => {
+      result.start();
+    });
+
+    expect(MockWebSocket.latest).toBeDefined();
+    expect(capture?.status).toBe('connecting');
+
+    await act(async () => {
+      mic.resolve({ getTracks: () => [track] });
+      await Promise.resolve();
+    });
+
+    expect(MockAudioContext.latest?.createScriptProcessor).toHaveBeenCalledWith(
+      2048,
+      1,
+      1,
+    );
+  });
+
+  it('sends start when ws opens before getUserMedia resolves and enters recording once audio is ready', async () => {
+    const mic = deferGetUserMedia();
+    const result = await renderHookHost();
+
+    act(() => {
+      result.start();
+    });
+    const ws = MockWebSocket.latest;
+    if (!ws) throw new Error('WebSocket was not created');
+
+    await act(async () => {
+      ws.onopen?.();
+    });
+    expect(ws.sent).toEqual([JSON.stringify({ type: 'start' })]);
+    expect(capture?.status).toBe('connecting');
+
+    await act(async () => {
+      mic.resolve({ getTracks: () => [track] });
+      await Promise.resolve();
+    });
+    expect(capture?.status).toBe('recording');
+
+    const processor = MockAudioContext.latestProcessor;
+    if (!processor?.onaudioprocess) {
+      throw new Error('Audio processor was not ready');
+    }
+    await act(async () => {
+      processor.onaudioprocess?.({
+        inputBuffer: {
+          getChannelData: () => new Float32Array([0.5, -0.5]),
+        },
+      } as AudioProcessingEvent);
+    });
+    expect(Array.from(new Int16Array(ws.sent[1] as ArrayBuffer))).toEqual([
+      16383, -16384,
+    ]);
+  });
+
+  it('closes the parallel WebSocket when getUserMedia rejects', async () => {
+    const mic = deferGetUserMedia();
+    const result = await renderHookHost();
+
+    act(() => {
+      result.start();
+    });
+    const ws = MockWebSocket.latest;
+    if (!ws) throw new Error('WebSocket was not created');
+
+    await act(async () => {
+      mic.reject(new DOMException('Denied', 'NotAllowedError'));
+      await Promise.resolve();
+    });
+
+    expect(capture?.status).toBe('error');
+    expect(ws.readyState).toBe(3);
+    expect(ws.onopen).toBeNull();
+    expect(ws.onclose).toBeNull();
+  });
+
+  it('enters error and stops late microphone tracks when ws closes before getUserMedia resolves', async () => {
+    const mic = deferGetUserMedia();
+    const result = await renderHookHost();
+
+    act(() => {
+      result.start();
+    });
+    const ws = MockWebSocket.latest;
+    const context = MockAudioContext.latest;
+    if (!ws || !context) throw new Error('capture resources were not created');
+
+    await act(async () => {
+      ws.onclose?.({ code: 1006, reason: '' } as CloseEvent);
+    });
+    expect(capture?.status).toBe('error');
+    expect(onError).toHaveBeenCalledWith(
+      'Voice connection closed (code=1006, reason=none).',
+    );
+    expect(context.close).toHaveBeenCalledOnce();
+
+    await act(async () => {
+      mic.resolve({ getTracks: () => [track] });
+      await Promise.resolve();
+    });
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(MockAudioContext.latestProcessor).toBeUndefined();
+    expect(capture?.status).toBe('error');
+  });
+
+  it('aborts instead of stopping when releaseHold runs after ws opens but before getUserMedia resolves', async () => {
+    const mic = deferGetUserMedia();
+    const result = await renderHookHost();
+
+    act(() => {
+      result.start();
+    });
+    const ws = MockWebSocket.latest;
+    if (!ws) throw new Error('WebSocket was not created');
+
+    await act(async () => {
+      ws.onopen?.();
+    });
+    expect(ws.sent).toEqual([JSON.stringify({ type: 'start' })]);
+    expect(capture?.status).toBe('connecting');
+
+    act(() => {
+      result.releaseHold();
+    });
+    expect(capture?.status).toBe('idle');
+    expect(ws.readyState).toBe(3);
+    expect(ws.sent).toEqual([
+      JSON.stringify({ type: 'start' }),
+      JSON.stringify({ type: 'abort' }),
+    ]);
+
+    await act(async () => {
+      mic.resolve({ getTracks: () => [track] });
+      await Promise.resolve();
+    });
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(capture?.status).toBe('idle');
+  });
+
+  it('finalizes without connecting audio when stop runs after ws opens but before getUserMedia resolves', async () => {
+    const mic = deferGetUserMedia();
+    const result = await renderHookHost();
+
+    act(() => {
+      result.start();
+    });
+    const ws = MockWebSocket.latest;
+    if (!ws) throw new Error('WebSocket was not created');
+
+    await act(async () => {
+      ws.onopen?.();
+      result.stop();
+    });
+    expect(capture?.status).toBe('connecting');
+    expect(ws.sent).toEqual([JSON.stringify({ type: 'start' })]);
+
+    await act(async () => {
+      mic.resolve({ getTracks: () => [track] });
+      await Promise.resolve();
+    });
+    expect(MockAudioContext.latestProcessor?.connect).not.toHaveBeenCalled();
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(ws.sent).toEqual([
+      JSON.stringify({ type: 'start' }),
+      JSON.stringify({ type: 'stop' }),
+    ]);
+    expect(capture?.status).toBe('transcribing');
   });
 });
 
