@@ -38,6 +38,10 @@ export type CompressionResult =
       kind: 'noop' | 'cancelled' | 'refreshFailed' | 'interrupted';
     };
 
+export interface CompressContextOptions {
+  instructions?: string;
+}
+
 export interface ContextCompressionControls {
   canCompress: boolean;
   disabledReason?: ContextCompressionDisabledReason;
@@ -47,8 +51,19 @@ export interface ContextCompressionControls {
   cancelling?: boolean;
   cancel?: () => Promise<void>;
   result?: CompressionResult | { kind: 'compressed' | 'noop' };
-  compress(): Promise<void>;
+  supportsCustomInstructions?: boolean;
+  compress(options?: CompressContextOptions): Promise<CompressOutcome | void>;
 }
+
+export type CompressOutcome =
+  | 'completed'
+  | 'compressed'
+  | 'noop'
+  | 'failed'
+  | 'cancelled'
+  | 'refreshFailed'
+  | 'interrupted'
+  | 'skipped';
 
 export interface ContextUsageControls extends ContextCompressionControls {
   sessionId: string;
@@ -111,12 +126,14 @@ export function useContextUsageControls({
   } = resolveWebShellBackendCapabilities(
     backendCapabilities ?? customization.backendCapabilities,
   );
-  const supportsCompressCommand =
-    Boolean(backendCompressContext) ||
+  const hasCompressCommand =
     connection.commands?.some(
       (command) =>
         command.name === 'compress' && command.source === 'builtin-command',
     ) === true;
+  const supportsCompressCommand =
+    Boolean(backendCompressContext) || hasCompressCommand;
+  const daemonCompressPath = !backendCompressContext && hasCompressCommand;
   const unavailableReason: ContextCompressionDisabledReason | undefined =
     !supportsContextUsage || !connection.sessionId
       ? undefined
@@ -166,8 +183,15 @@ export function useContextUsageControls({
     scope,
     beforeTokens,
     beforeContextWindow,
+    daemonCompressPath,
   });
-  latest.current = { available, scope, beforeTokens, beforeContextWindow };
+  latest.current = {
+    available,
+    scope,
+    beforeTokens,
+    beforeContextWindow,
+    daemonCompressPath,
+  };
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -184,103 +208,123 @@ export function useContextUsageControls({
     cancelling?: boolean;
   }>();
   const currentOperation = operation?.scope === scope ? operation : undefined;
-  const compress = useCallback(async () => {
-    if (
-      !mounted.current ||
-      !latest.current.available ||
-      latest.current.scope !== scope ||
-      pending.current === scope
-    ) {
-      return;
-    }
-    const owner = ownerGuard.capture();
-    const startedAt = Date.now();
-    const snapshotBeforeTokens = latest.current.beforeTokens;
-    const snapshotBeforeContextWindow = latest.current.beforeContextWindow;
-    pending.current = scope;
-    cancelRequest.current = undefined;
-    setOperation({ scope, startedAt });
-    const isCurrent = () => mounted.current && latest.current.scope === scope;
-    const settle = (result: CompressionResult) => {
-      if (isCurrent()) {
-        cancelRequest.current = undefined;
-        setOperation({
-          scope,
-          startedAt,
-          result: owner.isCurrent() ? result : { kind: 'interrupted' },
-        });
+  const compress = useCallback(
+    async (
+      options?: CompressContextOptions,
+    ): Promise<CompressOutcome | void> => {
+      if (
+        !mounted.current ||
+        !latest.current.available ||
+        latest.current.scope !== scope ||
+        pending.current === scope
+      ) {
+        return 'skipped';
       }
-    };
-    try {
-      onBeforeCompress();
-      if (backendCompressContext && sessionId) {
-        const compressed = await backendCompressContext(sessionId);
-        if (!isCurrent()) return;
-        if (!owner.isCurrent()) {
-          settle({ kind: 'interrupted' });
-          return;
-        }
-        if (compressed.outcome === 'noop') {
-          void actions
-            .getContextUsage({ detail: true, silent: true, syncCounters: true })
-            .catch(() => undefined);
-          settle({ kind: 'noop' });
-          return;
-        }
-      } else {
-        const result = await actions.sendPrompt('/compress', {
-          suppressInputHistory: true,
-        });
-        if (!isCurrent()) return;
-        if (!owner.isCurrent()) {
-          settle({ kind: 'interrupted' });
-          return;
-        }
-        if (result.stopReason === 'cancelled') {
-          settle({ kind: 'cancelled' });
-          return;
-        }
+      let prompt = '/compress';
+      if (latest.current.daemonCompressPath) {
+        const instructions = (options?.instructions ?? '')
+          .replace(/[\r\n]+/g, ' ')
+          .trim();
+        if (instructions) prompt = `/compress ${instructions}`;
       }
+      const owner = ownerGuard.capture();
+      const startedAt = Date.now();
+      const snapshotBeforeTokens = latest.current.beforeTokens;
+      const snapshotBeforeContextWindow = latest.current.beforeContextWindow;
+      pending.current = scope;
+      cancelRequest.current = undefined;
+      setOperation({ scope, startedAt });
+      const isCurrent = () => mounted.current && latest.current.scope === scope;
+      let outcome: CompressOutcome = 'skipped';
+      const settle = (result: CompressionResult): CompressOutcome => {
+        const finalResult: CompressionResult = owner.isCurrent()
+          ? result
+          : { kind: 'interrupted' };
+        outcome = finalResult.kind;
+        if (isCurrent()) {
+          cancelRequest.current = undefined;
+          setOperation({
+            scope,
+            startedAt,
+            result: finalResult,
+          });
+        }
+        return outcome;
+      };
       try {
-        const usage = await actions.getContextUsage({
-          detail: true,
-          silent: true,
-          syncCounters: true,
-          ...(backendCompressContext ? { syncContextWindow: true } : {}),
-        });
-        settle(
-          usage.sessionId === sessionId && usage.usage.contextWindowSize > 0
-            ? {
-                kind: 'completed',
-                usage,
-                ...(snapshotBeforeTokens !== undefined
-                  ? { beforeTokens: snapshotBeforeTokens }
-                  : {}),
-                ...(snapshotBeforeContextWindow !== undefined
-                  ? { beforeContextWindow: snapshotBeforeContextWindow }
-                  : {}),
-                afterTokens: usage.usage.totalTokens,
-                contextWindow: usage.usage.contextWindowSize,
-              }
-            : { kind: 'refreshFailed' },
+        onBeforeCompress();
+        if (backendCompressContext && sessionId) {
+          const compressed = await backendCompressContext(sessionId);
+          if (!isCurrent()) return outcome;
+          if (!owner.isCurrent()) {
+            return settle({ kind: 'interrupted' });
+          }
+          if (compressed.outcome === 'noop') {
+            void actions
+              .getContextUsage({
+                detail: true,
+                silent: true,
+                syncCounters: true,
+              })
+              .catch(() => undefined);
+            return settle({ kind: 'noop' });
+          }
+        } else {
+          const result = await actions.sendPrompt(prompt, {
+            suppressInputHistory: true,
+          });
+          if (!isCurrent()) return outcome;
+          if (!owner.isCurrent()) {
+            return settle({ kind: 'interrupted' });
+          }
+          if (result.stopReason === 'cancelled') {
+            return settle({ kind: 'cancelled' });
+          }
+        }
+        try {
+          const usage = await actions.getContextUsage({
+            detail: true,
+            silent: true,
+            syncCounters: true,
+            ...(backendCompressContext ? { syncContextWindow: true } : {}),
+          });
+          return settle(
+            usage.sessionId === sessionId && usage.usage.contextWindowSize > 0
+              ? {
+                  kind: 'completed',
+                  usage,
+                  ...(snapshotBeforeTokens !== undefined
+                    ? { beforeTokens: snapshotBeforeTokens }
+                    : {}),
+                  ...(snapshotBeforeContextWindow !== undefined
+                    ? { beforeContextWindow: snapshotBeforeContextWindow }
+                    : {}),
+                  afterTokens: usage.usage.totalTokens,
+                  contextWindow: usage.usage.contextWindowSize,
+                }
+              : { kind: 'refreshFailed' },
+          );
+        } catch {
+          return settle({ kind: 'refreshFailed' });
+        }
+      } catch (error) {
+        const message = sanitizeCompressionError(error);
+        return settle(
+          message ? { kind: 'failed', message } : { kind: 'failed' },
         );
-      } catch {
-        settle({ kind: 'refreshFailed' });
+      } finally {
+        if (pending.current === scope) pending.current = undefined;
       }
-    } catch (error) {
-      const message = sanitizeCompressionError(error);
-      settle(message ? { kind: 'failed', message } : { kind: 'failed' });
-    } finally {
-      if (pending.current === scope) pending.current = undefined;
-    }
-  }, [
-    actions,
-    backendCompressContext,
-    onBeforeCompress,
-    ownerGuard,
-    sessionId,
-    scope,
-  ]);
+    },
+    [
+      actions,
+      backendCompressContext,
+      onBeforeCompress,
+      ownerGuard,
+      sessionId,
+      scope,
+    ],
+  );
 
   const supportsCancel =
     !backendCompressContext && typeof actions.cancel === 'function';
@@ -323,6 +367,7 @@ export function useContextUsageControls({
   const cancelling = Boolean(currentOperation?.cancelling);
   const canCancel = compressing && supportsCancel;
   const disabledReason = compressing ? undefined : unavailableReason;
+  const supportsCustomInstructions = daemonCompressPath;
   return useMemo(
     () =>
       supportsContextUsage && sessionId
@@ -336,6 +381,7 @@ export function useContextUsageControls({
             ...(supportsCancel ? { cancel } : {}),
             compressing,
             result,
+            supportsCustomInstructions,
             compress,
             getContextUsage: actions.getContextUsage,
             captureOwner: () => ownerGuard.capture({ includeRecovery: true }),
@@ -353,6 +399,7 @@ export function useContextUsageControls({
       cancel,
       compressing,
       result,
+      supportsCustomInstructions,
       compress,
       actions,
       ownerGuard,

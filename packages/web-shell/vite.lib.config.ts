@@ -357,6 +357,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/artifacts/token-usage-messages.transcript-stub.ts',
     ],
     [
+      './client/components/composer/context-compression-modes-messages.ts',
+      './client/components/composer/context-compression-modes-messages.transcript-stub.ts',
+    ],
+    [
       './client/voice/messages.ts',
       './client/voice/messages.transcript-stub.ts',
     ],

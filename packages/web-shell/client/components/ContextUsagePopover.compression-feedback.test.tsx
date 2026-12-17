@@ -70,7 +70,6 @@ async function mount(initialControls?: ContextCompressionControls) {
           known
           controls={controls}
           onOpenDetails={details}
-          showSnapshotHint={false}
         >
           <button ref={triggerRef}>Context usage</button>
         </ContextUsagePopover>
