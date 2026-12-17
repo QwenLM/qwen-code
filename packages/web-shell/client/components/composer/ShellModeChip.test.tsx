@@ -3,7 +3,6 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ShellModeChip } from './ShellModeChip';
-
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
@@ -13,7 +12,6 @@ afterEach(() => {
   root = null;
   container = null;
 });
-
 function renderChip(disabled = false) {
   const onExit = vi.fn();
   container = document.createElement('div');
@@ -25,14 +23,17 @@ function renderChip(disabled = false) {
   ) as HTMLButtonElement;
   return { button, onExit };
 }
-function press(button: HTMLButtonElement, key: string): void {
-  act(() => {
-    button.dispatchEvent(
-      new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
-    );
+function press(button: HTMLButtonElement, key: string): KeyboardEvent {
+  const event = new KeyboardEvent('keydown', {
+    key,
+    bubbles: true,
+    cancelable: true,
   });
+  act(() => {
+    button.dispatchEvent(event);
+  });
+  return event;
 }
-
 describe('ShellModeChip behavior', () => {
   it('exits exactly once on Escape', () => {
     const { button, onExit } = renderChip();
@@ -41,12 +42,13 @@ describe('ShellModeChip behavior', () => {
     press(button, 'Escape');
     expect(onExit).toHaveBeenCalledTimes(1);
   });
-
   it('stays focusable via aria-disabled and ignores Escape and clicks when disabled', () => {
     const { button, onExit } = renderChip(true);
     expect(button.getAttribute('aria-disabled')).toBe('true');
     expect(button.hasAttribute('disabled')).toBe(false);
-    press(button, 'Escape');
+    const escape = press(button, 'Escape');
+    expect(escape.defaultPrevented).toBe(true);
+    expect(button.isConnected).toBe(true);
     act(() => button.click());
     expect(onExit).not.toHaveBeenCalled();
   });

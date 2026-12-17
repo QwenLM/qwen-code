@@ -2,7 +2,6 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import postcss, { type ChildNode, type Rule } from 'postcss';
 import { describe, expect, it } from 'vitest';
-
 const root = postcss.parse(
   readFileSync(
     fileURLToPath(new URL('./ShellModeChip.module.css', import.meta.url)),
@@ -10,7 +9,6 @@ const root = postcss.parse(
   ),
 );
 const tidy = (text: string) => text.replace(/\s+/g, ' ').trim();
-
 function declarations(rule: Rule): string[] {
   return (rule.nodes ?? [])
     .filter((node: ChildNode) => node.type !== 'comment')
@@ -20,7 +18,6 @@ function declarations(rule: Rule): string[] {
         : `<nested ${node.type}>`,
     );
 }
-
 function rules(matches: (selector: string) => boolean) {
   const found: Array<{ selectors: string[]; decls: string[] }> = [];
   root.walkRules((rule) => {
@@ -30,7 +27,6 @@ function rules(matches: (selector: string) => boolean) {
   });
   return found;
 }
-
 describe('ShellModeChip stylesheet', () => {
   it('stacks the tooltip lines in a column flex body', () => {
     expect(rules((selector) => selector === '.tooltipBody')).toEqual([
@@ -44,7 +40,6 @@ describe('ShellModeChip stylesheet', () => {
       },
     ]);
   });
-
   it('keys disabled styling on aria-disabled rather than :disabled', () => {
     expect(rules((selector) => /:disabled\b/.test(selector))).toEqual([]);
     expect(

@@ -460,5 +460,19 @@ describe('ChatEditor shell mode visual state and entry', () => {
     expect(
       view.querySelector('[data-web-shell-shell-mode-chip]'),
     ).not.toBeNull();
+    let escape: KeyboardEvent | undefined;
+    await act(async () => {
+      exit.focus();
+      escape = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      });
+      exit.dispatchEvent(escape);
+    });
+    expect(escape?.defaultPrevented).toBe(true);
+    expect(
+      view.querySelector('[data-web-shell-shell-mode-chip]'),
+    ).not.toBeNull();
   });
 });
