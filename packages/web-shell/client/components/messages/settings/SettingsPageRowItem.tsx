@@ -18,6 +18,7 @@ import { ArrowKeyHistoryContext } from '../../../WebShellContexts';
 import { useBrowserNotificationSettings } from '../../../browser-turn-notifications';
 import { ReadAloudSettingsRow } from '../../../read-aloud/ReadAloudSettingsRow';
 import { LiveVoiceSettingsCard } from '../../../live/LiveVoiceSettingsCard';
+import { AppearanceSettings } from '../../../themes/AppearanceSettings';
 import type { UseLiveVoiceSetupResult } from '../../../live/useLiveVoiceSetup';
 import {
   WEB_SHELL_THEMES,
@@ -111,6 +112,8 @@ export interface SettingsPageRowItemProps {
   onOutputLanguageChange: (language: string) => Promise<boolean> | boolean;
   onSubDialog: (settingKey: string, scope: Scope) => void;
   onThemeChange: (theme: WebShellTheme) => void;
+  hasAppearance: boolean;
+  localAppearance: boolean;
   workspaceRecapWritable?: boolean;
 }
 
@@ -170,6 +173,8 @@ function SettingControl({
   onLanguageChange,
   onOutputLanguageChange,
   onThemeChange,
+  hasAppearance,
+  localAppearance,
   setFieldError,
   clearFieldError,
   clearLocalFieldError,
@@ -188,6 +193,8 @@ function SettingControl({
   onLanguageChange: (language: WebShellLanguage, scope: Scope) => void;
   onOutputLanguageChange: (language: string) => Promise<boolean> | boolean;
   onThemeChange: (theme: WebShellTheme) => void;
+  hasAppearance: boolean;
+  localAppearance: boolean;
   setFieldError: (key: string, nextError: string, local?: boolean) => void;
   clearFieldError: (key: string) => void;
   clearLocalFieldError: (scopedKey: string) => void;
@@ -209,14 +216,16 @@ function SettingControl({
           onSetValue(
             THEME_SETTING_KEY,
             webShellThemeToSettingValue(theme),
-            scope === 'user' ? () => onThemeChange(theme) : undefined,
+            !localAppearance && scope === 'user'
+              ? () => onThemeChange(theme)
+              : undefined,
           );
         }}
         options={WEB_SHELL_THEMES.map((theme) => ({
           value: theme,
-          label: t(`theme.${theme}`),
+          label: hasAppearance ? t('appearance.' + theme) : t(`theme.${theme}`),
         }))}
-        ariaLabel={formatSettingLabel(setting, t)}
+        ariaLabel={formatSettingLabel(setting, t, hasAppearance)}
         disabled={disabled}
       />
     );
@@ -407,6 +416,8 @@ export function SettingsPageRowItem({
   onOutputLanguageChange,
   onSubDialog,
   onThemeChange,
+  hasAppearance,
+  localAppearance,
   workspaceRecapWritable,
 }: SettingsPageRowItemProps) {
   const { t } = useI18n();
@@ -415,6 +426,14 @@ export function SettingsPageRowItem({
   const separator = index > 0 && (
     <Separator className="mx-5 w-auto max-md:mx-4" />
   );
+  if (item.type === 'local' && item.localKey === 'appearance') {
+    return (
+      <div key={item.localKey}>
+        {separator}
+        <AppearanceSettings />
+      </div>
+    );
+  }
   if (item.type === 'local' && item.localKey === 'careMode') {
     return (
       <div key={item.localKey}>
@@ -627,8 +646,8 @@ export function SettingsPageRowItem({
   }
 
   const setting = item.setting;
-  const label = formatSettingLabel(setting, t);
-  const description = formatSettingDescription(setting, t);
+  const label = formatSettingLabel(setting, t, hasAppearance);
+  const description = formatSettingDescription(setting, t, hasAppearance);
   const tightenHint =
     scope === 'workspace' && isTightenOnlySetting(setting)
       ? t('settings.tightenOnlyHint')
@@ -758,6 +777,8 @@ export function SettingsPageRowItem({
               onLanguageChange={onLanguageChange}
               onOutputLanguageChange={onOutputLanguageChange}
               onThemeChange={onThemeChange}
+              hasAppearance={hasAppearance}
+              localAppearance={localAppearance}
               setFieldError={setFieldError}
               clearFieldError={clearFieldError}
               clearLocalFieldError={clearLocalFieldError}

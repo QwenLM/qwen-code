@@ -7,7 +7,7 @@
 import { SpanStatusCode, type Span } from '@opentelemetry/api';
 import type { Config } from '../config/config.js';
 import type { ToolCallRequestInfo } from './turn.js';
-import { ToolErrorType } from '../tools/tool-error.js';
+import { ToolErrorType, thrownToolErrorType } from '../tools/tool-error.js';
 import {
   ToolConfirmationOutcome,
   type AnyDeclarativeTool,
@@ -206,4 +206,32 @@ export function applyEarlyTerminalToolSpanStatus(
     return;
   }
   setToolSpanFailure(span, TOOL_FAILURE_KIND_TOOL_EXCEPTION, errorMessage);
+}
+
+/**
+ * Finalizes status for a call whose permission or confirmation step threw: a
+ * structured denial is a permission denial, anything else a system error.
+ */
+export function applyApprovalErrorToolSpanStatus(
+  span: Span,
+  error: unknown,
+): void {
+  const message = error instanceof Error ? error.message : String(error);
+  if (thrownToolErrorType(error) === ToolErrorType.EXECUTION_DENIED) {
+    setToolSpanApprovalFailure(
+      span,
+      'denied',
+      'policy',
+      TOOL_FAILURE_KIND_PERMISSION_DENIED,
+      message,
+    );
+    return;
+  }
+  setToolSpanApprovalFailure(
+    span,
+    'error',
+    'system',
+    TOOL_FAILURE_KIND_TOOL_EXCEPTION,
+    message,
+  );
 }

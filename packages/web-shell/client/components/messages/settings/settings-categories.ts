@@ -110,6 +110,7 @@ export interface BuildSettingsPageCategoriesArgs {
   liveSetup?: UseLiveVoiceSetupResult;
   hasArrowKeyHistory: boolean;
   hasNotifications: boolean;
+  hasAppearance: boolean;
   hasModelManagement: boolean;
   hasConnections: boolean;
   hasArchivedSessions: boolean;
@@ -127,6 +128,7 @@ export function buildSettingsPageCategories({
   liveSetup,
   hasArrowKeyHistory,
   hasNotifications,
+  hasAppearance,
   hasModelManagement,
   hasConnections,
   hasArchivedSessions,
@@ -156,6 +158,8 @@ export function buildSettingsPageCategories({
     { type: 'local', localKey: 'chatWidth' },
     { type: 'local', localKey: 'fontSize' },
   ];
+  if (hasAppearance)
+    localItems.unshift({ type: 'local', localKey: 'appearance' });
   if (hasArrowKeyHistory) {
     localItems.push({ type: 'local', localKey: 'arrowKeyHistory' });
   }
@@ -310,6 +314,7 @@ export interface FilterSettingsPageCategoriesArgs {
   normalizedQuery: string;
   liveSetup?: UseLiveVoiceSetupResult;
   t: Translator;
+  hasAppearance: boolean;
 }
 
 export function filterSettingsPageCategories({
@@ -321,6 +326,7 @@ export function filterSettingsPageCategories({
   normalizedQuery,
   liveSetup,
   t,
+  hasAppearance,
 }: FilterSettingsPageCategoriesArgs): SettingsPageCategory[] {
   if (!isFiltering) return [];
   const matched: SettingsPageCategory[] = [];
@@ -350,8 +356,8 @@ export function filterSettingsPageCategories({
             item.setting,
             normalizedQuery,
             t,
-            formatSettingLabel,
-            formatSettingDescription,
+            (setting, t) => formatSettingLabel(setting, t, hasAppearance),
+            (setting, t) => formatSettingDescription(setting, t, hasAppearance),
             formatSettingOption,
           )
         ) {

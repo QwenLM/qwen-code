@@ -69,7 +69,10 @@ export function formatSettingCategory(category: string, t: Translator): string {
 export function formatSettingLabel(
   setting: DaemonSettingDescriptor,
   t: Translator,
+  appearance = false,
 ): string {
+  if (appearance && setting.key === THEME_SETTING_KEY)
+    return t('appearance.shared');
   return translateSettingText(
     t,
     `settings.label.${setting.key}`,
@@ -80,7 +83,10 @@ export function formatSettingLabel(
 export function formatSettingDescription(
   setting: DaemonSettingDescriptor,
   t: Translator,
+  appearance = false,
 ): string | undefined {
+  if (appearance && setting.key === THEME_SETTING_KEY)
+    return t('appearance.sharedHint');
   if (!setting.description) return undefined;
   return translateSettingText(
     t,
@@ -180,6 +186,7 @@ export interface CategoryGroup {
 }
 
 export const LOCAL_SETTING_IDS = {
+  appearance: 'builtin:appearance',
   careMode: 'builtin:care-mode',
   chatWidth: 'builtin:chat-width',
   fontSize: 'builtin:font-size',

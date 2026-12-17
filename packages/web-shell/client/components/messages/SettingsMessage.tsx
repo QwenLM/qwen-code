@@ -28,8 +28,10 @@ import {
   THEME_SETTING_KEY,
   LANGUAGE_SETTING_KEY,
   themeSettingToWebShellTheme,
+  useThemePresets,
   type WebShellTheme,
 } from '../../themeContext';
+import { BrowserAppearanceContext } from '../../themes/useBrowserAppearance';
 import {
   ModelManagementSection,
   WorkspaceModelSettings,
@@ -53,7 +55,7 @@ import {
 import { FieldGroup } from '../ui/field';
 import { Spinner } from '../ui/spinner';
 import { Tabs, TabsContent } from '../ui/tabs';
-import { type WebShellSettingsOptions } from '../../settings';
+import { isItemVisible, type WebShellSettingsOptions } from '../../settings';
 import {
   collectPendingRestartLabels,
   isHttpUnsupportedStatus,
@@ -176,6 +178,10 @@ export function SettingsMessage({
 }: SettingsMessageProps) {
   const settingsId = useId();
   const { language: selectedLanguage, t } = useI18n();
+  const localAppearance = useContext(BrowserAppearanceContext) !== null;
+  const hasAppearance =
+    Boolean(useThemePresets().onThemePresetChange) &&
+    isItemVisible('builtin:appearance', presentation);
   const arrowKeyHistory = useContext(ArrowKeyHistoryContext);
   const notifications = useBrowserNotificationSettings();
   const refreshNotificationPermission = notifications?.refreshPermission;
@@ -262,6 +268,7 @@ export function SettingsMessage({
         liveSetup,
         hasArrowKeyHistory,
         hasNotifications,
+        hasAppearance,
         hasModelManagement,
         hasConnections,
         hasArchivedSessions,
@@ -277,6 +284,7 @@ export function SettingsMessage({
       t,
       hasArrowKeyHistory,
       hasNotifications,
+      hasAppearance,
       hasModelManagement,
       hasConnections,
       hasArchivedSessions,
@@ -522,7 +530,11 @@ export function SettingsMessage({
           } catch {
             // reload failure is non-fatal — the override was already removed
           }
-          if (key === THEME_SETTING_KEY && scope === 'user') {
+          if (
+            !localAppearance &&
+            key === THEME_SETTING_KEY &&
+            scope === 'user'
+          ) {
             const effective = refreshed?.settings.find(
               (setting) => setting.key === THEME_SETTING_KEY,
             )?.values.effective;
@@ -544,6 +556,7 @@ export function SettingsMessage({
     [
       clearFieldError,
       finishKeyWork,
+      localAppearance,
       onThemeChange,
       reload,
       scope,
@@ -572,6 +585,7 @@ export function SettingsMessage({
         normalizedQuery,
         liveSetup,
         t,
+        hasAppearance,
       }),
     [
       categories,
@@ -582,6 +596,7 @@ export function SettingsMessage({
       scope,
       t,
       workspaceSettingsWritable,
+      hasAppearance,
     ],
   );
 
@@ -694,6 +709,8 @@ export function SettingsMessage({
     onOutputLanguageChange,
     onSubDialog,
     onThemeChange,
+    hasAppearance,
+    localAppearance,
     workspaceRecapWritable: settingsState.workspaceRecapWritable,
   };
 
