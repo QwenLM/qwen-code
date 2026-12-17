@@ -14,9 +14,12 @@ import {
   getSubscriptionModelConfig,
   buildSubscriptionModelProviders,
 } from '../config/subscription-model-persistence.js';
-import { getPersistScopeForModelSelection } from '../config/modelProvidersScope.js';
+import { getPersistScopeForModelSelection } from '@qwen-code/settings/config/modelProvidersScope.js';
 import { publicProviderBaseUrl } from '../utils/acpModelUtils.js';
-import { SettingScope, type LoadedSettings } from '../config/settings.js';
+import {
+  SettingScope,
+  type LoadedSettings,
+} from '@qwen-code/settings/config/settings.js';
 import {
   isSelectableVoiceModel,
   assertVoiceModelSignedIn,
