@@ -472,7 +472,14 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // reasoning labels hidden) plus the S2 user-shell card fixes measures
 // 2,167,514 injected JS bytes on Node 22.23.4 x64 (component CSS 1,998,917),
 // tracked with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_167_514;
+// Merging main 6cff04d6a6ac plus this PR's six queue.shell*/shellHistory.*
+// keys in the EN/ZH-CN i18n catalogs inlined into the transcript entry
+// measures 2,169,792 injected JS bytes on Node 22.23.4 x64 (component CSS
+// 2,007,141), +2,278 over the 2,167,514 row above. This PR's interactive
+// shell-queue and quick-history components remain outside the document entry;
+// third-party inputs are unchanged and FORBIDDEN_DOCUMENT_INPUTS passes.
+// Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_169_792;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
