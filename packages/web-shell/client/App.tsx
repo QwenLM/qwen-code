@@ -60,7 +60,7 @@ import {
   useMobileComposerCollapseState,
   type WebShellMainView as MainView,
 } from './hooks/useMobileComposerCollapse';
-import { isWebShellPage, type WebShellPage } from './utils/navigationUrl';
+import type { WebShellPage } from './utils/navigationUrl';
 import {
   buildSettingsModelManagementProps,
   dispatchSettingsSubDialog,
@@ -505,6 +505,15 @@ import {
   DEFAULT_RIGHT_PANEL_ITEMS,
   EMPTY_STATE_RIGHT_PANEL_ITEMS,
 } from './components/panels/panel-item-defaults';
+import {
+  getInlinePagePanel,
+  getInlinePanelMountKey,
+  getPagePanelByUrlPage,
+  getVisibleNavigationPage,
+  isChannelsHubPanel,
+  resolveSidebarPageForInlinePanel,
+  type BuiltinActivePanel,
+} from './components/panels/page-panel-registry';
 import {
   releaseDetachedWebTerminal,
   releaseWebTerminal,
@@ -4476,6 +4485,7 @@ export function App({
   const [activePanel, setActivePanel] = useState<
     BuiltinActivePanel | CustomSidebarPageKey | null
   >(() => (initialConnectionsSettingsCategory ? 'settings' : null));
+  const activeInlinePanelMeta = getInlinePagePanel(activePanel);
   const { appLiveStateEnabled, appLiveStateWorkspaceCwds } =
     useAppWorkspaceLiveState(workspace.client, {
       connection,
@@ -11609,24 +11619,6 @@ export function App({
   ]);
   const [mcpDialogMessage, setMcpDialogMessage] =
     useState<SerializedMcpStatusMessage | null>(null);
-  // Settings and Daemon Status are shown as an in-place panel that replaces the
-  // chat view (message list + composer), not as a modal overlay. Only one may be
-  // active at a time; null means the normal chat view is shown.
-  type BuiltinActivePanel =
-    | 'settings'
-    | 'status'
-    | 'sessions'
-    | 'monitor'
-    | 'extensions'
-    | 'mcp'
-    | 'skills'
-    | 'plugins'
-    | 'agents'
-    | 'channels'
-    | 'channel-events'
-    | 'event-inbox'
-    | 'live'
-    | 'workspaces';
   const [daemonStatusTabRequest, setDaemonStatusTabRequest] = useState<{
     tab: 'overview' | 'metrics';
     key: number;
@@ -11854,11 +11846,12 @@ export function App({
       pendingCustomPanelRef.current = null;
       splitClassificationGenerationRef.current += 1;
       const currentNavigation = navigationRef.current;
-      if (currentNavigation && isWebShellPage(panel)) setMainView('chat');
+      const page = getInlinePagePanel(panel)?.urlPage;
+      if (currentNavigation && page) setMainView('chat');
       else showChat();
       setActivePanel(panel);
-      if (isWebShellPage(panel)) {
-        currentNavigation?.openPage(panel, settingsOptions);
+      if (page) {
+        currentNavigation?.openPage(page, settingsOptions);
       } else if (currentNavigation) {
         reconcileNonUrlPanelNavigation(
           panel,
@@ -12035,8 +12028,7 @@ export function App({
       false);
   // `/channel-events` is the legacy deep link into the Channels hub's logs
   // tab; both panels render and key the same hub instance.
-  const channelsHubActive =
-    activePanel === 'channels' || activePanel === 'channel-events';
+  const channelsHubActive = isChannelsHubPanel(activePanel);
   useEffect(() => {
     setSidebarSection((current) =>
       liveSidebarEnabled && connection.sessionContext?.kind === 'live'
@@ -12096,14 +12088,9 @@ export function App({
     }
   }, [navigation, liveSidebarEnabled]);
   const sidebarPage =
-    (activePanel === 'mcp' ||
-    activePanel === 'skills' ||
-    activePanel === 'agents' ||
-    activePanel === 'extensions'
-      ? 'home'
-      : channelsHubActive && !channelNavigationEnabled
-        ? 'channels'
-        : activePanel) ??
+    resolveSidebarPageForInlinePanel(activePanel, {
+      channelNavigationEnabled,
+    }) ??
     (mainView === 'chat' || mainView === 'cockpit' || mainView === 'split'
       ? (sidebarSection === 'channels' && channelSidebarEnabled) ||
         (sidebarSection === 'live' && liveSidebarEnabled)
@@ -12172,18 +12159,7 @@ export function App({
     panel: BuiltinActivePanel | CustomSidebarPageKey;
     revision: number;
   } | null>(null);
-  const visibleNavigationPage: WebShellPage | undefined =
-    activePanel && isWebShellPage(activePanel)
-      ? activePanel
-      : mainView === 'scheduledTasks'
-        ? 'scheduled-tasks'
-        : mainView === 'prWatches'
-          ? 'pr-watches'
-          : mainView === 'goals'
-            ? 'goals'
-            : mainView === 'artifacts'
-              ? 'artifacts'
-              : undefined;
+  const visibleNavigationPage = getVisibleNavigationPage(activePanel, mainView);
   useEffect(() => {
     if (!navigation || !workspaceCapabilitiesReady) return;
     const page = navigation.route.page;
@@ -12193,15 +12169,7 @@ export function App({
       return;
     }
     const primaryItem =
-      page === 'scheduled-tasks'
-        ? 'scheduledTasks'
-        : page === 'pr-watches'
-          ? 'prWatches'
-          : page === 'channel-events'
-            ? 'channelEvents'
-            : page === 'event-inbox'
-              ? 'eventInbox'
-              : page;
+      page !== 'chat' ? getPagePanelByUrlPage(page)?.primaryNavItem : undefined;
     const allowed =
       page === 'chat' ||
       (page === 'settings'
@@ -12228,6 +12196,7 @@ export function App({
     navigationAppliedRef.current = navigation.revision;
     navigationSettledRef.current = false;
     const nextPage = allowed && page !== 'chat' ? page : undefined;
+    const targetPanel = nextPage ? getPagePanelByUrlPage(nextPage) : undefined;
     navigationExpectedPageRef.current = nextPage;
     splitClassificationGenerationRef.current += 1;
     const pendingCustomPanel = pendingCustomPanelRef.current;
@@ -12240,26 +12209,9 @@ export function App({
       ) {
         return panel;
       }
-      return nextPage === 'plugins' ||
-        nextPage === 'channels' ||
-        nextPage === 'channel-events' ||
-        nextPage === 'event-inbox' ||
-        nextPage === 'live' ||
-        nextPage === 'settings'
-        ? nextPage
-        : null;
+      return targetPanel?.mount === 'inline' ? targetPanel.id : null;
     });
-    setMainView(
-      nextPage === 'scheduled-tasks'
-        ? 'scheduledTasks'
-        : nextPage === 'pr-watches'
-          ? 'prWatches'
-          : nextPage === 'goals'
-            ? 'goals'
-            : nextPage === 'artifacts'
-              ? 'artifacts'
-              : 'chat',
-    );
+    setMainView(targetPanel?.mount === 'main-view' ? targetPanel.id : 'chat');
     if (nextPage === 'settings') {
       syncFromSettingsRoute(navigation.route, navigation.revision);
     }
@@ -13033,25 +12985,13 @@ export function App({
   const panelBackRef = useRef<HTMLButtonElement | null>(null);
   const panelHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const pluginTabRef = useRef<HTMLButtonElement | null>(null);
-  const panelHasOwnHeader =
-    activePanel === 'extensions' ||
-    activePanel === 'mcp' ||
-    activePanel === 'skills' ||
-    activePanel === 'agents' ||
-    activePanel === 'plugins' ||
-    channelsHubActive ||
-    activePanel === 'event-inbox' ||
-    activePanel === 'live' ||
-    activePanel === 'workspaces' ||
-    isCustomSidebarPageKey(activePanel);
+  const panelHasOwnHeader = Boolean(
+    activeInlinePanelMeta?.ownHeader || isCustomSidebarPageKey(activePanel),
+  );
   const panelInitialFocusRef =
-    activePanel === 'plugins'
+    activeInlinePanelMeta?.initialFocus === 'plugin-tab'
       ? pluginTabRef
-      : activePanel === 'extensions' ||
-          channelsHubActive ||
-          activePanel === 'event-inbox' ||
-          activePanel === 'live' ||
-          activePanel === 'workspaces'
+      : activeInlinePanelMeta?.initialFocus === 'heading'
         ? panelHeadingRef
         : undefined;
   const customPanelRef = useRef<HTMLDivElement | null>(null);
@@ -29093,33 +29033,9 @@ export function App({
                   aria-label={
                     activeCustomPanel
                       ? activeCustomPanel.label
-                      : activePanel === 'settings'
-                        ? t('settings.title')
-                        : activePanel === 'status'
-                          ? t('daemon.title')
-                          : activePanel === 'extensions'
-                            ? t('extensions.manage.title')
-                          : activePanel === 'mcp'
-                            ? t('mcp.title')
-                            : activePanel === 'skills'
-                              ? t('skills.title')
-                            : activePanel === 'agents'
-                                ? t('agents.title')
-                            : activePanel === 'plugins'
-                                ? t('plugins.title')
-                              : activePanel === 'channels'
-                                ? t('sidebar.channelSettings')
-                              : activePanel === 'channel-events'
-                                ? t('channels.tabs.logs')
-                              : activePanel === 'live'
-                                ? t('sidebar.liveSettings')
-                                : activePanel === 'workspaces'
-                                  ? t('workspacesOverview.title')
-                                  : activePanel === 'monitor'
-                                    ? t('monitor.title')
-                                    : activePanel === 'event-inbox'
-                                      ? t('eventInbox.title')
-                                      : t('sessionsOverview.title')
+                      : activeInlinePanelMeta
+                        ? t(activeInlinePanelMeta.titleKey)
+                        : undefined
                   }
                 >
                   {!panelHasOwnHeader && (
@@ -29206,13 +29122,9 @@ export function App({
                       </svg>
                     </button>
                     <div className={styles.panelTitle}>
-                      {activePanel === 'settings'
-                        ? t('settings.title')
-                        : activePanel === 'status'
-                          ? t('daemon.title')
-                          : activePanel === 'monitor'
-                            ? t('monitor.title')
-                            : t('sessionsOverview.title')}
+                      {activeInlinePanelMeta
+                        ? t(activeInlinePanelMeta.titleKey)
+                        : null}
                     </div>
                     </div>
                   )}
@@ -29227,7 +29139,9 @@ export function App({
                     }
                     key={
                       activeCustomPanel?.panelKey ??
-                      (channelsHubActive ? 'channels' : activePanel)
+                      (activeInlinePanelMeta
+                        ? getInlinePanelMountKey(activeInlinePanelMeta.id)
+                        : activePanel)
                     }
                   >
                     <ShadowDomBoundary
