@@ -4271,7 +4271,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'model.recent': 'Recently used',
   'model.pin': 'Add to favorites',
   'model.unpin': 'Remove from favorites',
-  'model.shortcuts': 'Model shortcuts',
   'model.section': 'Model',
   'model.search': 'Search models',
   'reasoning.options': 'Options',
@@ -4285,8 +4284,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'reasoning.effort.high': 'High',
   'reasoning.effort.xhigh': 'Extra High',
   'reasoning.effort.max': 'Max',
-  'reasoning.effort.hint':
-    'Enable extended reasoning before answering. Choose Off for faster replies.',
   'reasoning.updateFailed': 'Failed to update reasoning options',
   'model.setFast': 'Set Fast Model',
   'model.setVoice': 'Set Voice Model',
@@ -5950,12 +5947,16 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'welcome.placeholder': 'Describe a task or use @ to reference a file',
   'welcome.prompt': 'What would you like to do?',
   'welcome.taskSuggestions': 'Task suggestions',
-  'welcome.explore': 'Explore project',
-  'welcome.explorePrompt':
-    'Explain what this project does and point out its main files. Do not change any files.',
-  'welcome.run': 'How to run',
-  'welcome.runPrompt':
-    'Check the project documentation and configuration. Show me how to start it locally without running commands or changing files.',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'welcome.explore': 'Explore project',
+        'welcome.explorePrompt':
+          'Explain what this project does and point out its main files. Do not change any files.',
+        'welcome.run': 'How to run',
+        'welcome.runPrompt':
+          'Check the project documentation and configuration. Show me how to start it locally without running commands or changing files.',
+      } satisfies Messages)),
   'welcome.titlePrefix': 'Welcome to',
   'welcome.tipLabel': 'Tips:',
   ...BROWSER_NOTIFICATION_MESSAGES_EN,

@@ -3659,7 +3659,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'model.recent': 'المستخدمة مؤخرًا',
   'model.pin': 'إضافة إلى المفضلة',
   'model.unpin': 'إزالة من المفضلة',
-  'model.shortcuts': 'اختصارات النماذج',
   'model.section': 'النموذج',
   'model.search': 'البحث عن النماذج',
   'reasoning.options': 'الخيارات',
@@ -3673,8 +3672,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'reasoning.effort.high': 'مرتفع',
   'reasoning.effort.xhigh': 'فائق الارتفاع',
   'reasoning.effort.max': 'الأقصى',
-  'reasoning.effort.hint':
-    'فعّل التفكير الموسع قبل الإجابة. اختر «إيقاف» للحصول على ردود أسرع.',
   'reasoning.updateFailed': 'فشل تحديث خيارات الاستدلال',
   'model.setFast': 'تعيين النموذج السريع',
   'model.setVoice': 'تعيين نموذج الصوت',
