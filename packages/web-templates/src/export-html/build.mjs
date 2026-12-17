@@ -470,10 +470,9 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Re-track with the same 713 / 1,713 margins.
 // Watch reliability adds the localized PR-watch health labels and their shared
 // phase mapping to the transcript-reachable Web Shell catalogs. Merging main
-// c6fbc5695979 (#20996 and recent main rows) on top measures 2,160,513
-// injected JS bytes (component CSS 1,994,674). Re-track with the same
-// 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_160_513;
+// ae051f74c5d9 on top measures 2,160,200 injected JS bytes (component CSS
+// 1,994,674). Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_160_200;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
