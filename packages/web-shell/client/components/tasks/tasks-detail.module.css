@@ -22,7 +22,10 @@
 
 .description {
   color: var(--foreground);
-  font-size: 14px;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   min-width: 0;
   overflow: hidden;
@@ -32,7 +35,10 @@
 
 .actionError {
   color: var(--error-color);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   text-align: end;
 }
 
@@ -41,7 +47,10 @@
   border: 1px solid color-mix(in srgb, var(--warning-color) 32%, var(--border));
   border-radius: 6px;
   color: var(--warning-color);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   padding: 6px 10px;
 }
 
@@ -61,12 +70,18 @@
 
 .inlineLabel {
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .inlineValue {
   color: var(--foreground);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   font-variant-numeric: tabular-nums;
   font-weight: 500;
 }
@@ -89,7 +104,10 @@
 
 .metricValue {
   color: var(--foreground);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   font-variant-numeric: tabular-nums;
   font-weight: 500;
   overflow: hidden;
@@ -100,7 +118,10 @@
 .metricLabel,
 .sectionLabel {
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .section {
@@ -127,7 +148,10 @@
 
 .sectionMeta {
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-variant-numeric: tabular-nums;
 }
 
@@ -142,7 +166,10 @@
   border-radius: 6px;
   color: var(--foreground);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.5;
   overflow-wrap: anywhere;
   padding: 8px 10px;
@@ -155,7 +182,10 @@
   color: var(--foreground);
   direction: ltr;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.5;
   margin: 0;
   max-height: 180px;
@@ -196,10 +226,13 @@
   border: 1px solid var(--border);
   border-radius: 999px;
   display: inline-flex;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-variant-numeric: tabular-nums;
   gap: 5px;
-  line-height: 18px;
+  line-height: 1.5;
   padding: 1px 8px;
 }
 
@@ -247,7 +280,10 @@
   border-radius: 5px;
   display: flex;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   gap: 6px;
   min-width: 0;
   padding: 4px 8px;
@@ -283,7 +319,10 @@
   border: 1px solid color-mix(in srgb, var(--agent-blue-500) 30%, var(--border));
   border-radius: 6px;
   color: var(--foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.45;
   overflow-wrap: anywhere;
   padding: 8px 10px;
@@ -294,7 +333,10 @@
   border: 1px solid color-mix(in srgb, var(--warning-color) 34%, var(--border));
   border-radius: 6px;
   color: var(--warning-color);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.45;
   padding: 7px 10px;
 }
@@ -330,8 +372,13 @@
   border: 0;
   color: var(--foreground);
   flex: 1 1 auto;
-  font-size: 12px;
-  height: 26px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  min-height: calc(26px * var(--web-shell-font-scale, 1));
+  height: auto;
+  padding-block: 3px;
   min-width: 0;
   outline: none;
 }
@@ -369,10 +416,14 @@
   cursor: pointer;
   display: inline-flex;
   font: inherit;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   gap: 4px;
-  height: 26px;
-  padding: 0 8px;
+  min-height: calc(26px * var(--web-shell-font-scale, 1));
+  height: auto;
+  padding: 3px 8px;
   white-space: nowrap;
 }
 
@@ -398,7 +449,10 @@
   color: var(--foreground);
   direction: ltr;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.5;
   margin: 0;
   max-height: 280px;
@@ -410,7 +464,10 @@
 
 .outputHint {
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .highlightMark {
@@ -481,7 +538,10 @@
   border-radius: 4px;
   display: flex;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   gap: 8px;
   line-height: 1.45;
   padding: 3px 6px;
@@ -494,7 +554,10 @@
 .eventTime {
   color: var(--muted-foreground);
   flex: 0 0 auto;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-variant-numeric: tabular-nums;
 }
 
@@ -513,7 +576,10 @@
   color: var(--error-color);
   display: grid;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   margin-top: 12px;
   padding: 8px 10px;
 }

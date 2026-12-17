@@ -46,7 +46,12 @@ import { runWithTimeout } from './mcp-discovery-timeout.js';
 import { warnOnUnmatchedEagerToolEntries } from '../permissions/eager-allowlist-coverage.js';
 import { warnOnUnmatchedDisabledToolEntries } from '../permissions/disabled-tools-coverage.js';
 
-import { RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG } from '../config/mcp-server-config.js';
+import {
+  RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG,
+  isMcpServerExcluded,
+  isWildcardExemptFirstPartyMcpServer,
+  matchesAnyServerPattern,
+} from '../config/mcp-server-config.js';
 export { RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG } from '../config/mcp-server-config.js';
 
 const debugLogger = createDebugLogger('MCP');
@@ -1059,6 +1064,22 @@ export class McpClientManager {
     );
   }
 
+  private getDiscoverableServerConfig(
+    name: string,
+    cliConfig: Config,
+    servers = this.getEffectiveMcpServers(),
+  ): MCPServerConfig | undefined {
+    if (servers[name] || !cliConfig.isSafeMode?.()) return servers[name];
+    if (!cliConfig.isFirstPartyRuntimeMcpServer?.(name)) return undefined;
+
+    // Safe mode omits runtime bindings from the configured server map.
+    const runtime = cliConfig.getRuntimeMcpServers()[name];
+    const allowed = cliConfig.getAllowedMcpServers();
+    if (!runtime || !isSdkMcpServerConfig(runtime)) return undefined;
+    if (allowed && !matchesAnyServerPattern(name, allowed)) return undefined;
+    return cliConfig.isMcpServerDisabled(name) ? undefined : runtime;
+  }
+
   /**
    * Initiates the tool discovery process for all configured MCP servers.
    * It connects to each server, discovers its available tools, and registers
@@ -1077,7 +1098,7 @@ export class McpClientManager {
       return;
     }
     if (this.pool) {
-      return this.discoverAllMcpToolsViaPool(cliConfig);
+      return this.discoverAllMcpToolsViaPool(cliConfig, { incremental: false });
     }
     await this.stop();
 
@@ -1255,8 +1276,10 @@ export class McpClientManager {
     // Read before any await: the timer that owns this start may fire and
     // clear it while this attempt is still connecting.
     const discoveryStartedAt = this.discoveryTimerStarts.get(serverName);
-    const servers = this.getEffectiveMcpServers();
-    const serverConfig = servers[serverName];
+    const serverConfig = this.getDiscoverableServerConfig(
+      serverName,
+      cliConfig,
+    );
     if (!serverConfig) {
       return;
     }
@@ -1306,11 +1329,11 @@ export class McpClientManager {
     cliConfig: Config,
     discoveryStartedAt: number | undefined,
   ): Promise<void> {
-    const servers = this.getEffectiveMcpServers();
-    const serverConfig = servers[serverName];
-    if (!serverConfig) {
-      return;
-    }
+    const serverConfig = this.getDiscoverableServerConfig(
+      serverName,
+      cliConfig,
+    );
+    if (!serverConfig) return;
     if (cliConfig.isTrustedFolder?.() === false) {
       debugLogger.debug(
         `Skipping MCP server in untrusted folder: ${serverName}`,
@@ -1409,6 +1432,7 @@ export class McpClientManager {
         );
       } finally {
         this.clients.delete(serverName);
+        this.connectedConfigKeys.delete(serverName);
         // Purge the OLD config's tools/prompts before rediscovery. `discover()`
         // only adds/overwrites by name and never purges, and `disconnect()`
         // doesn't touch the registries — so when this path reconnects a server
@@ -1535,11 +1559,11 @@ export class McpClientManager {
   /**
    * pool-mode discovery. Iterates configured
    * servers and calls `pool.acquire(name, cfg, sessionId, toolReg,
-   * promptReg)` for each non-disabled server. Pool internally:
+   * promptReg)` for enabled non-SDK servers. Pool internally:
    *   - Returns the existing PoolEntry if same fingerprint already
    *     spawned for this workspace (other sessions sharing it)
    *   - Spawns a new entry otherwise (deduped via spawnInFlight)
-   *   - For SDK MCP / non-pooled HTTP: routes to
+   *   - For non-pooled HTTP: routes to
    *     `createUnpooledConnection` (per-session McpClient with the
    *     supplied session registries)
    *   - On attach: synchronously applies tool/prompt snapshots into
@@ -1554,7 +1578,10 @@ export class McpClientManager {
    * only need to drop the manager's own pool refs because cross-
    * session pool entries still belong to the pool.
    */
-  private discoverAllMcpToolsViaPool(cliConfig: Config): Promise<void> {
+  private discoverAllMcpToolsViaPool(
+    cliConfig: Config,
+    options: { incremental?: boolean } = {},
+  ): Promise<void> {
     // Re-entrancy guard : if a pass is in flight, return the
     // same promise so the caller awaits the in-flight resolution
     // instead of triggering a parallel pass that races on
@@ -1563,6 +1590,7 @@ export class McpClientManager {
     if (this.discoveryInFlight) return this.discoveryInFlight;
     this.discoveryInFlight = this.runDiscoverAllMcpToolsViaPool(
       cliConfig,
+      options,
     ).finally(() => {
       this.discoveryInFlight = undefined;
     });
@@ -1571,6 +1599,7 @@ export class McpClientManager {
 
   private async runDiscoverAllMcpToolsViaPool(
     cliConfig: Config,
+    { incremental }: { incremental?: boolean },
   ): Promise<void> {
     if (!this.pool) return; // unreachable; caller already gates
     // reset the
@@ -1607,6 +1636,18 @@ export class McpClientManager {
       const promptRegistry = this.cliConfig.getPromptRegistry();
       const resourceRegistry = this.cliConfig.getResourceRegistry();
       const servers = this.getEffectiveMcpServers();
+      for (const name of [...this.clients.keys()]) {
+        if (!cliConfig.isFirstPartyRuntimeMcpServer?.(name)) continue;
+        const cfg = this.getDiscoverableServerConfig(name, cliConfig, servers);
+        if (
+          !cfg ||
+          cliConfig.isMcpServerDisabled(name) ||
+          cliConfig.isMcpServerPendingApproval?.(name)
+        ) {
+          await this.removeServer(name);
+        }
+      }
+
       // diff against the
       // current `pooledConnections` instead of releasing all then
       // re-acquiring everything. Pre-fix every incremental discovery
@@ -1623,10 +1664,6 @@ export class McpClientManager {
       //      attached, no tool registry churn.
       //   3. Refresh surviving session views, and acquire only desired
       //      connections we don't already hold by transport identity.
-      // SDK MCP servers always re-run via legacy
-      // `discoverMcpToolsForServer` (idempotent on re-call; the
-      // legacy path's `discoverMcpToolsForServer` purges existing
-      // entries before rediscovery).
       const desiredIds = new Map<string, ConnectionId>();
       for (const [name, config] of Object.entries(servers)) {
         if (cliConfig.isMcpServerDisabled(name)) continue;
@@ -1672,17 +1709,20 @@ export class McpClientManager {
             );
             return;
           }
-          // SDK MCP servers MUST
-          // stay on the legacy McpClientManager path because their
-          // `sendSdkMcpMessage` callback is bound per-session in this
-          // manager's ctor, but the workspace-shared pool was
-          // constructed in `QwenAgent` ctor without it. Routing SDK
-          // MCP through `pool.acquire` would yield an McpClient with
-          // `sendSdkMcpMessage: undefined`, breaking SDK MCP server
-          // tool calls. The legacy path below preserves the
-          // per-session callback wiring and SDK servers continue to
-          // work bit-for-bit identically to the legacy daemon mode.
+          // SDK callbacks belong to this session. Full discovery must repopulate
+          // the tools cleared by ToolRegistry even when the binding is healthy.
           if (isSdkMcpServerConfig(config)) {
+            const existingClient = this.clients.get(name);
+            if (
+              incremental &&
+              cliConfig.isFirstPartyRuntimeMcpServer?.(name) &&
+              existingClient &&
+              existingClient.getStatus() === MCPServerStatus.CONNECTED &&
+              this.connectedConfigKeys.get(name) ===
+                this.singleSessionConnectedKeyOf(name, config) &&
+              this.toolRegistry.getToolsByServer(name).length > 0
+            )
+              return;
             await this.discoverMcpToolsForServer(name, cliConfig);
             return;
           }
@@ -2207,7 +2247,7 @@ export class McpClientManager {
     // was hardened against. Route through the same pool branch so every
     // discovery entry point honors the pool injection.
     if (this.pool) {
-      return this.discoverAllMcpToolsViaPool(cliConfig);
+      return this.discoverAllMcpToolsViaPool(cliConfig, { incremental: true });
     }
 
     const servers = this.getEffectiveMcpServers();
@@ -2247,7 +2287,6 @@ export class McpClientManager {
       // Find servers that are new or have changed configuration
       const serversToUpdate: string[] = [];
       const currentServerNames = new Set(this.clients.keys());
-      const newServerNames = new Set(Object.keys(servers));
 
       // process removals BEFORE the new-server
       // reservation pass so freed slots are visible to `tryReserveSlot`.
@@ -2259,7 +2298,7 @@ export class McpClientManager {
       // via `removeServer`'s `reservedSlots.delete` — same call, just
       // reached from a different branch.
       for (const name of currentServerNames) {
-        if (!newServerNames.has(name)) {
+        if (!this.getDiscoverableServerConfig(name, cliConfig, servers)) {
           // Server was removed from configuration
           await this.removeServer(name);
         }
@@ -3062,11 +3101,33 @@ export class McpClientManager {
     name: string,
     config: MCPServerConfig,
     originatorClientId: string,
+    options?: { firstParty?: boolean },
   ): Promise<AddRuntimeMcpServerResult> {
     this.cliConfig.assertGeneratedUiServerNotReplaced({ [name]: config });
 
-    // Reject explicitly excluded servers
-    if (this.cliConfig.isMcpServerDisabled(name)) {
+    const firstParty =
+      options?.firstParty === true &&
+      isWildcardExemptFirstPartyMcpServer(name) &&
+      isSdkMcpServerConfig(config);
+    const wildcardExempt = firstParty && !this.cliConfig.isSafeMode?.();
+    const bound = this.cliConfig.isFirstPartyRuntimeMcpServer?.(name);
+    if (bound && !firstParty) {
+      throw new InvalidMcpConfigError(
+        name,
+        `server '${name}' is bound as a first-party runtime server and cannot be replaced`,
+      );
+    }
+    const allowed = this.cliConfig.getAllowedMcpServers?.();
+    if (allowed && !matchesAnyServerPattern(name, allowed)) {
+      throw new InvalidMcpConfigError(
+        name,
+        `server '${name}' is not in allowedMcpServers and cannot be added at runtime`,
+      );
+    }
+    const isDisabled = wildcardExempt
+      ? isMcpServerExcluded(name, this.cliConfig.getExcludedMcpServers?.())
+      : this.cliConfig.isMcpServerDisabled(name);
+    if (isDisabled) {
       throw new InvalidMcpConfigError(
         name,
         `server '${name}' is in excludedMcpServers and cannot be added at runtime`,
@@ -3086,13 +3147,33 @@ export class McpClientManager {
       );
     }
 
-    // Detect shadow-over-settings
+    // An existing first-party binding masks pending approval on the merged view.
     const settingsServers = this.cliConfig.getSettingsMcpServers() ?? {};
-    const shadowedSettings = name in settingsServers;
+    const shadowedSettings = Object.hasOwn(settingsServers, name);
+    let shadowedLiveSettings: boolean | undefined;
+    if (firstParty) {
+      const gating = this.cliConfig.getMcpGating?.();
+      const excludedPatterns =
+        gating?.excluded ?? this.cliConfig.getExcludedMcpServers?.();
+      const isPendingSettings =
+        gating !== undefined
+          ? (gating.pending?.includes(name) ?? false)
+          : (this.cliConfig.isMcpServerPendingApproval?.(name) ?? false);
+      shadowedLiveSettings =
+        shadowedSettings &&
+        !this.cliConfig.isSafeMode?.() &&
+        !matchesAnyServerPattern(name, excludedPatterns) &&
+        !isPendingSettings;
+    }
+    const result = {
+      name,
+      transport,
+      originatorClientId,
+      shadowedSettings,
+      ...(shadowedLiveSettings !== undefined ? { shadowedLiveSettings } : {}),
+    };
 
-    // Check for idempotent replace: same name + same fingerprint means
-    // no pool churn needed. Compare against the existing pooled
-    // connection (if any).
+    // Reuse a matching pooled connection or connected first-party SDK binding.
     const newConnId = connectionIdOf(name, config);
     const ifAbsent =
       (config as MCPServerConfig & Record<string, unknown>)[
@@ -3119,24 +3200,23 @@ export class McpClientManager {
       }
     }
     const existingConn = this.pooledConnections.get(name);
-    if (existingConn && existingConn.transportId === newConnId) {
+    const reuseBinding =
+      firstParty &&
+      bound &&
+      this.clients.get(name)?.getStatus() === MCPServerStatus.CONNECTED &&
+      this.connectedConfigKeys.get(name) ===
+        this.singleSessionConnectedKeyOf(name, config);
+    if (existingConn?.transportId === newConnId || reuseBinding) {
       // Same fingerprint — refresh the session projection, then persist the
       // Config overlay. Refreshing first leaves the overlay untouched when
       // the refresh throws, mirroring the spawn-failure rollback below.
-      existingConn.updateConfig(config);
-      this.cliConfig.addRuntimeMcpServer(name, config);
+      existingConn?.updateConfig(config);
+      this.cliConfig.addRuntimeMcpServer(name, config, { firstParty });
       // Session-visible count, matching the standalone branch below: the
       // refresh above re-filtered the session, so the unfiltered snapshot
       // size would misreport what clients can actually invoke.
       const toolCount = this.toolRegistry.getToolsByServer(name).length;
-      return {
-        name,
-        transport,
-        replaced: false,
-        shadowedSettings,
-        toolCount,
-        originatorClientId,
-      };
+      return { ...result, replaced: false, toolCount };
     }
 
     // Budget guard — check using the appropriate budget layer
@@ -3222,7 +3302,7 @@ export class McpClientManager {
     // Write the Config runtime overlay BEFORE spawning so
     // `getMcpServers()` reflects the new entry immediately (the pool
     // acquire + discover may read config for trust/filters).
-    this.cliConfig.addRuntimeMcpServer(name, config);
+    this.cliConfig.addRuntimeMcpServer(name, config, { firstParty });
 
     // Acquire the transport
     let toolCount = 0;
@@ -3308,14 +3388,7 @@ export class McpClientManager {
       });
     }
 
-    return {
-      name,
-      transport,
-      replaced,
-      shadowedSettings,
-      toolCount,
-      originatorClientId,
-    };
+    return { ...result, replaced, toolCount };
   }
 
   /**
@@ -3330,7 +3403,14 @@ export class McpClientManager {
   async removeRuntimeMcpServer(
     name: string,
     originatorClientId: string,
+    options?: { firstParty?: boolean },
   ): Promise<RemoveRuntimeMcpServerResult> {
+    if (
+      this.cliConfig.isFirstPartyRuntimeMcpServer?.(name) &&
+      !options?.firstParty
+    ) {
+      return { name, skipped: true, reason: 'not_present' };
+    }
     // Check whether this name is a runtime entry
     // Config.removeRuntimeMcpServer returns true only if the entry was
     // in the runtime map.
@@ -3407,6 +3487,7 @@ export type AddRuntimeMcpServerResult =
       transport: McpTransportKind;
       replaced: boolean;
       shadowedSettings: boolean;
+      shadowedLiveSettings?: boolean;
       toolCount: number;
       originatorClientId: string;
     }

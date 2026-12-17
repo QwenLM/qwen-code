@@ -220,6 +220,15 @@ function observe(
       watchDir,
       locks,
       allowedHosts: new Set(['github.com']),
+      // Pin the legacy transition vocabulary these drain mechanics scenarios
+      // exercise; the new informational types are covered elsewhere.
+      eventsForHost: () =>
+        new Set([
+          'ci_failure',
+          'merge_conflict',
+          'head_change',
+          'state_change',
+        ]),
       ...(language ? { language } : {}),
       log: (message) => logs.push(message),
     },
@@ -351,18 +360,83 @@ beforeEach(() => {
   viewsDir = path.join(root, 'views');
   mkdirSync(viewsDir, { recursive: true });
   ghLog = path.join(root, 'gh-calls.log');
-  // A real executable on the child's PATH: `gh pr view <url> --json …`
-  // answered from the scenario's view file, every invocation logged.
+  // A real executable on the child's PATH: answers both `gh pr view` and the
+  // github.com rich `gh api graphql` view query from the scenario view file,
+  // logging every invocation.
   binDir = path.join(root, 'bin');
   mkdirSync(binDir, { recursive: true });
   writeFileSync(
     path.join(binDir, 'gh'),
     [
-      '#!/bin/sh',
-      `printf '%s|%s\\n' "$*" "$(pwd)" >> '${ghLog}'`,
-      'url="$3"',
-      'n="${url##*/}"',
-      `cat '${viewsDir}/'"$n"'.json'`,
+      '#!/usr/bin/env node',
+      "const fs = require('node:fs');",
+      "const path = require('node:path');",
+      'const args = process.argv.slice(2);',
+      `fs.appendFileSync(${JSON.stringify(ghLog)}, args.join(' ').replace(/\\n/g, ' ') + '|' + process.cwd() + '\\n');`,
+      `const fileFor = (n) => path.join(${JSON.stringify(viewsDir)}, String(n) + '.json');`,
+      "if (args[0] === 'api' && args[1] === 'graphql') {",
+      '  const field = (key) => {',
+      '    for (let i = 0; i < args.length - 1; i += 1) {',
+      "      if ((args[i] === '-f' || args[i] === '-F') && args[i + 1].startsWith(key + '=')) {",
+      '        return args[i + 1].slice(key.length + 1);',
+      '      }',
+      '    }',
+      '    return undefined;',
+      '  };',
+      "  const query = field('query') || '';",
+      '  const repoObj = {};',
+      '  for (const m of query.matchAll(/\\b(pr\\d+): pullRequest\\(number: (\\d+)\\)/g)) {',
+      "    const view = JSON.parse(fs.readFileSync(fileFor(m[2]), 'utf8'));",
+      '    const contexts = (view.statusCheckRollup || []).map((item) => {',
+      "      if (item && item.__typename === 'StatusContext') return item;",
+      '      return {',
+      "        __typename: 'CheckRun',",
+      '        name: item.name,',
+      '        checkSuite: item.workflowName',
+      '          ? { workflowRun: { workflow: { name: item.workflowName } } }',
+      '          : null,',
+      "        status: item.status ?? (item.conclusion ? 'COMPLETED' : 'IN_PROGRESS'),",
+      '        conclusion: item.conclusion ?? null,',
+      '        ...(item.detailsUrl ? { detailsUrl: item.detailsUrl } : {}),',
+      '      };',
+      '    });',
+      '    repoObj[m[1]] = {',
+      '      url: view.url,',
+      '      title: view.title,',
+      '      headRefOid: view.headRefOid,',
+      "      headRefName: view.headRefName ?? 'feature',",
+      "      baseRefName: view.baseRefName ?? 'main',",
+      "      state: view.state ?? 'OPEN',",
+      '      isDraft: view.isDraft ?? false,',
+      "      mergeable: view.mergeable ?? 'MERGEABLE',",
+      "      mergeStateStatus: view.mergeStateStatus ?? 'CLEAN',",
+      '      reviewDecision: view.reviewDecision ?? null,',
+      '      isCrossRepository: false,',
+      '      headRepositoryOwner: null,',
+      '      mergeQueueRemovals: { nodes: [] },',
+      '      commits: {',
+      '        nodes: [',
+      '          {',
+      '            commit: {',
+      '              oid: view.headRefOid,',
+      '              statusCheckRollup: {',
+      '                contexts: {',
+      '                  nodes: contexts,',
+      '                  pageInfo: { hasNextPage: false, endCursor: null },',
+      '                },',
+      '              },',
+      '            },',
+      '          },',
+      '        ],',
+      '      },',
+      '    };',
+      '  }',
+      '  process.stdout.write(JSON.stringify({ data: { repository: repoObj } }));',
+      '} else {',
+      "  const url = args[2] || '';",
+      "  const n = url.split('/').pop();",
+      "  process.stdout.write(fs.readFileSync(fileFor(n), 'utf8'));",
+      '}',
       '',
     ].join('\n'),
     { mode: 0o755 },
@@ -461,7 +535,9 @@ describe.skipIf(process.platform === 'win32')(
       expect((await stored())?.delivered).toHaveLength(2);
       // A real gh child ran, in the private watch directory, by URL.
       expect(ghCalls().length).toBeGreaterThanOrEqual(2);
-      expect(ghCalls()[0]).toContain(`pr view ${PR_URL} --json`);
+      expect(ghCalls()[0]).toContain('api graphql');
+      expect(ghCalls()[0]).toContain('owner=acme');
+      expect(ghCalls()[0]).toContain('repo=widgets');
       expect(ghCalls()[0]?.endsWith(`|${watchDir}`)).toBe(true);
 
       // Neither a re-drain nor a fresh observation of the same head re-delivers.
@@ -507,7 +583,7 @@ describe.skipIf(process.platform === 'win32')(
       ).toBe(true);
       // A real gh child still ran: the language changes prose, not the plumbing.
       expect(ghCalls().length).toBeGreaterThanOrEqual(2);
-      expect(ghCalls()[0]).toContain(`pr view ${PR_URL} --json`);
+      expect(ghCalls()[0]).toContain('api graphql');
     });
 
     it('keeps the persisted summary in its detection language when the locale changes before delivery', async () => {

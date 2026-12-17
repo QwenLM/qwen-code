@@ -336,9 +336,13 @@ export async function runAcpToolBatch(
     state: CallState,
     details: ToolCallConfirmationDetails,
     cancelMessage: string,
+    cancelReason: ToolConfirmationPayload['cancelReason'],
   ) => {
     state.cancelMessage = cancelMessage;
-    return details.onConfirm(ToolConfirmationOutcome.Cancel, { cancelMessage });
+    return details.onConfirm(ToolConfirmationOutcome.Cancel, {
+      cancelMessage,
+      ...(cancelReason && { cancelReason }),
+    });
   };
 
   const approve = async (call: WaitingToolCall, state: CallState) => {
@@ -414,13 +418,14 @@ export async function runAcpToolBatch(
           : `Permission request failed for "${request.name}": ${
               error instanceof Error ? error.message : String(error)
             }`,
+        'error',
       );
       return;
     }
     if (tools.signal.aborted) return;
     if (todoPlanApproval && host.isTodoPlanApprovalStale(todoPlanApproval)) {
       stopBatch();
-      await cancel(state, details, STALE_PLAN_APPROVAL_MESSAGE);
+      await cancel(state, details, STALE_PLAN_APPROVAL_MESSAGE, 'aborted');
       return;
     }
     if (outcome === ToolConfirmationOutcome.Cancel) {
@@ -445,6 +450,11 @@ export async function runAcpToolBatch(
         state,
         details,
         `Tool "${request.name}" was canceled by the user.`,
+        cancelReason === 'timeout'
+          ? 'expired'
+          : cancelReason === 'session_closed'
+            ? 'aborted'
+            : undefined,
       );
       return;
     }
@@ -750,6 +760,7 @@ export async function runAcpToolBatch(
         ...(host.readOnlyRefusalMessage !== undefined && {
           readOnlyRefusalMessage: host.readOnlyRefusalMessage,
         }),
+        confirmationSource: 'user',
         shouldEmitPermissionPromptTerminalSequence: () => !closed,
       }),
       beforeToolLaunch: (request) => {
