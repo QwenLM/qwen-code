@@ -35,6 +35,16 @@
           "default": 128,
           "minimum": 0
         },
+        "newSessionModel": {
+          "description": "Default model channel for new Web Shell workspace threads without a model selection.",
+          "type": "string",
+          "default": "default"
+        },
+        "subSessionModel": {
+          "description": "Model channel for new delegated sub-sessions without an explicit model (create_sub_session and Web Shell sends).",
+          "type": "string",
+          "default": "default"
+        },
         "maxSubSessionDepth": {
           "description": "Maximum depth for new create_sub_session calls in the same project workspace. The first child is level 1. Workspace settings cannot override this limit.",
           "type": "integer",

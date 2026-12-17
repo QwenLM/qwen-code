@@ -147,6 +147,73 @@ describe('localizeBuiltinDescriptions (commands)', () => {
     );
   });
 
+  it('adds the localized /compress focus-instructions hint without adding one to /compress-fast', () => {
+    const commands: CommandInfo[] = [
+      {
+        name: 'compress',
+        description: 'Compresses the context by replacing it with a summary.',
+        source: 'builtin-command',
+        autoSubmit: true,
+      },
+      {
+        name: 'compress-fast',
+        description:
+          'Fast context compression without AI. Strips old tool outputs and thinking parts.',
+        source: 'builtin-command',
+        autoSubmit: true,
+      },
+    ];
+    const localizedZh = localizeBuiltinDescriptions(commands, zh);
+    expect(localizedZh[0].argumentHint).toBe('[保留重点说明]');
+    expect(localizedZh[0].autoSubmit).toBe(false);
+    expect(localizedZh[1].argumentHint).toBeUndefined();
+    expect(localizedZh[1].autoSubmit).toBe(true);
+    const localizedEn = localizeBuiltinDescriptions(commands, en);
+    expect(localizedEn[0].argumentHint).toBe('[focus instructions]');
+    expect(localizedEn[0].autoSubmit).toBe(false);
+    expect(localizedEn[1].argumentHint).toBeUndefined();
+    expect(localizedEn[1].autoSubmit).toBe(true);
+  });
+
+  it('withholds the /compress hint on backend compressContext hosts', () => {
+    const commands: CommandInfo[] = [
+      {
+        name: 'compress',
+        description: 'Compresses the context by replacing it with a summary.',
+        source: 'builtin-command',
+        autoSubmit: true,
+      },
+      {
+        name: 'compress-fast',
+        description: 'Fast context compression without AI.',
+        source: 'builtin-command',
+        autoSubmit: true,
+      },
+    ];
+    const localized = localizeBuiltinDescriptions(commands, en, {
+      allowCompressInstructions: false,
+    });
+    expect(localized[0].description).toBe(
+      'Compress the context into a summary',
+    );
+    expect(localized[0].argumentHint).toBeUndefined();
+    expect(localized[0].autoSubmit).toBe(true);
+    expect(localized[1].argumentHint).toBeUndefined();
+  });
+
+  it('leaves a custom command named compress untouched', () => {
+    const commands: CommandInfo[] = [
+      {
+        name: 'compress',
+        description: 'My custom compressor',
+        source: 'custom',
+      },
+    ];
+    const [out] = localizeBuiltinDescriptions(commands, zh);
+    expect(out.description).toBe('My custom compressor');
+    expect(out.argumentHint).toBeUndefined();
+  });
+
   it('preserves the other command fields while replacing the description', () => {
     const commands: CommandInfo[] = [
       {

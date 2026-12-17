@@ -1082,6 +1082,34 @@ export default {
   'Release tag:': '发布标签：',
   'Enabled (User):': '已启用（用户）：',
   'Enabled (Workspace):': '已启用（工作区）：',
+  'Workspaces:': '工作区：',
+  'Include versioned extensions bound only to other workspaces.':
+    '包含仅绑定到其他工作区的版本化扩展。',
+  'No extensions active in this workspace. Use --all to see all installed versions.':
+    '当前工作区没有启用的扩展。使用 --all 查看所有已安装的版本。',
+  'Removes unreferenced versioned extensions.':
+    '清理未被任何工作区引用的版本化扩展。',
+  'Show what would be pruned without modifying disk or store state.':
+    '仅预览将被清理的内容，不修改磁盘或存储状态。',
+  'Drop version bindings whose workspace directory no longer exists on disk before pruning.':
+    '清理前先移除工作区目录已不存在的版本绑定。',
+  'No unused extension versions to prune.': '没有可清理的未使用扩展版本。',
+  'Would prune {{count}} stale workspace reference(s).':
+    '将清理 {{count}} 条失效的工作区引用。',
+  'Pruned {{count}} stale workspace reference(s).':
+    '已清理 {{count}} 条失效的工作区引用。',
+  'Would prune {{name}} ({{slot}}) at {{directory}}':
+    '将清理位于 {{directory}} 的 {{name}} ({{slot}})',
+  'Pruned {{name}} ({{slot}}) at {{directory}}':
+    '已清理位于 {{directory}} 的 {{name}} ({{slot}})',
+  'Version slot shown by extensions list --all, or "primary" for the global install.':
+    'extensions list --all 显示的版本槽位，或用 "primary" 指定全局主安装。',
+  'Extension "{{name}}" matching slot "{{slot}}" not found.':
+    '未找到匹配槽位 "{{slot}}" 的扩展 "{{name}}"。',
+  'Multiple extensions match "{{name}}" and slot "{{slot}}". Use the extension name.':
+    '有多个扩展匹配 "{{name}}" 和槽位 "{{slot}}"。请改用扩展名称。',
+  'Install a new version of "{{name}}" with --scope workspace to switch this workspace to it.':
+    '请使用 --scope workspace 安装新版本的 "{{name}}"，以将当前工作区切换到该版本。',
   'Context files:': '上下文文件：',
   'Skills:': '技能：',
   'Agents:': '智能体：',
@@ -1730,6 +1758,8 @@ export default {
     '由于压缩摘要被截断，无法压缩聊天历史。',
   'Could not compress chat history due to an API error.':
     '由于 API 错误，无法压缩聊天历史。',
+  'Could not compress chat history due to an API error: {{detail}}.':
+    '由于 API 错误，无法压缩聊天历史：{{detail}}。',
   'Could not compress chat history because it is too large for the context window.':
     '聊天历史过大，超出上下文窗口，无法压缩。',
   // ============================================================================

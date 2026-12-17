@@ -16,6 +16,7 @@ import {
   computeCompactionOutputBudget,
   computeThresholds,
   isBelowCompactionWarn,
+  MANUAL_COMPACTION_MAX_ATTEMPTS,
   MAX_CONSECUTIVE_FAILURES,
   MAX_HOOK_INSTRUCTIONS_CHARS,
   MIN_COMPACTION_OUTPUT_TOKENS,
@@ -814,12 +815,13 @@ describe('ChatCompressionService', () => {
 
     // Thinking is intentionally disabled (per-provider budget semantics are
     // inconsistent) and the output is hard-capped by COMPACT_MAX_OUTPUT_TOKENS
-    // so subsequent threshold math has a predictable reserve. maxAttempts=1
-    // keeps the call best-effort (next turn re-triggers on failure).
+    // so subsequent threshold math has a predictable reserve. Manual /compress
+    // gets bounded retries so transient throttling (429/5xx) can recover.
     expect(generateText).toHaveBeenCalledWith(
       expect.objectContaining({
         model: 'compaction-model-v1',
-        maxAttempts: 1,
+        maxAttempts: MANUAL_COMPACTION_MAX_ATTEMPTS,
+        boundedRetries: true,
         config: expect.objectContaining({
           thinkingConfig: { includeThoughts: false },
           maxOutputTokens: 20_000,
