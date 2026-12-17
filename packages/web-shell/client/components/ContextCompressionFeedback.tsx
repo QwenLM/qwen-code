@@ -6,17 +6,6 @@ import { formatContextTokens } from '../utils/formatTokenCount';
 import { contextCompressionDisabledReasonMessageKey } from './context-compression-ux-messages';
 import { Button } from './ui/button';
 
-type FeedbackControls = Pick<
-  ContextCompressionControls,
-  'compressing' | 'result'
-> &
-  Partial<
-    Pick<
-      ContextCompressionControls,
-      'canCompress' | 'disabledReason' | 'startedAt' | 'compress'
-    >
-  >;
-
 function formatPercentage(tokens: number, contextWindow: number): string {
   return `${((tokens / contextWindow) * 100).toFixed(1)}%`;
 }
@@ -25,6 +14,27 @@ function elapsedSeconds(startedAt: number, now: number): number {
   return Math.max(0, Math.floor((now - startedAt) / 1000));
 }
 
+/** Managed context compression can carry a server-allowlisted API error detail. */
+export type ContextCompressionFeedbackResult =
+  | Exclude<
+      NonNullable<ContextCompressionControls['result']>,
+      { kind: 'failed' }
+    >
+  | { kind: 'failed'; message?: string; detail?: string };
+
+export type ContextCompressionFeedbackControls = Pick<
+  ContextCompressionControls,
+  'compressing'
+> &
+  Partial<
+    Pick<
+      ContextCompressionControls,
+      'canCompress' | 'disabledReason' | 'startedAt' | 'compress'
+    >
+  > & {
+    result?: ContextCompressionFeedbackResult;
+  };
+
 export function ContextCompressionFeedback({
   controls,
   className,
@@ -32,7 +42,7 @@ export function ContextCompressionFeedback({
   id,
   disabledReasonId,
 }: {
-  controls?: FeedbackControls;
+  controls?: ContextCompressionFeedbackControls;
   className?: string;
   showResult?: boolean;
   id?: string;
@@ -102,6 +112,9 @@ export function ContextCompressionFeedback({
     }
   }
 
+  const failureMessage =
+    result?.kind === 'failed' ? (result.message ?? result.detail) : undefined;
+
   const resultText = !result
     ? undefined
     : result.kind === 'completed'
@@ -116,9 +129,9 @@ export function ContextCompressionFeedback({
               ? t('contextUsage.compressInterrupted')
               : result.kind === 'refreshFailed'
                 ? t('contextUsage.compressRefreshFailed')
-                : result.kind === 'failed' && result.message
+                : failureMessage
                   ? t('contextCompressionUx.failedWithMessage', {
-                      message: result.message,
+                      message: failureMessage,
                     })
                   : t('contextUsage.compressFailed');
 

@@ -313,6 +313,18 @@ describe('ContextCompressionFeedback', () => {
     );
   });
 
+  it('surfaces managed API error detail in the failure alert', () => {
+    const { container } = render({
+      controls: {
+        compressing: false,
+        result: { kind: 'failed', detail: 'HTTP 429 (rate-limit)' },
+      },
+    });
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      'Compression failed: HTTP 429 (rate-limit)',
+    );
+  });
+
   it('keeps refresh failures as alerts without retry and maps non-alert outcomes', () => {
     const refreshFailed = render({
       controls: {
