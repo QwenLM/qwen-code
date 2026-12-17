@@ -72,18 +72,24 @@ function requestBodyRecord(
   return request.body as Record<string, unknown>;
 }
 
-async function openReasoning(page: Page) {
+async function openReasoning(page: Page, modelId?: string) {
   await page.locator('[data-web-shell-model-button]').click();
+  const picker = page.locator('[data-web-shell-toolbar-popover]').first();
+  await expect(picker).toBeVisible();
+  const row = modelId
+    ? picker.locator(`[data-model-id="${modelId}"]`)
+    : picker.locator('[data-model-id][aria-pressed="true"]').first();
+  await row.hover();
   await expect(page.locator('[data-web-shell-model-reasoning]')).toBeVisible();
 }
 
 async function closeReasoningPicker(page: Page) {
   await page.keyboard.press('Escape');
-  await expect(page.locator('[data-web-shell-model-reasoning]')).toBeHidden();
+  await expect(page.locator('[data-web-shell-model-reasoning]')).toHaveCount(0);
   await expect(page.locator('[data-web-shell-model-button]')).toBeFocused();
 }
 
-test('changes desktop effort in two clicks without refreshing models @smoke', async ({
+test('changes desktop effort from the hover card without sending a model change @smoke', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
@@ -99,26 +105,26 @@ test('changes desktop effort in two clicks without refreshing models @smoke', as
   });
   await gotoSession(page, scenario, daemon);
 
-  const effort = page.locator('[data-web-shell-effort-button]');
-  await expect(effort).toContainText('Thinking Off');
-  await effort.click();
+  await expect(page.locator('[data-web-shell-effort-button]')).toHaveCount(0);
+  const modelButton = page.locator('[data-web-shell-model-button]');
+  await expect(modelButton).toHaveAccessibleName(/Thinking Off/);
+  await openReasoning(page, 'qwen3.8-max');
+  await expect.poll(() => reloads).toBe(1);
   const controls = page.locator('[data-web-shell-model-reasoning]');
-  await expect(controls).toBeVisible();
-  await expect(page.locator('[data-model-id]')).toHaveCount(0);
   await controls.locator('[data-web-shell-effort="medium"]').click();
-  await expect(controls).toBeHidden();
-  await expect(effort).toContainText('Medium');
+  await expect(controls).toHaveCount(0);
+  await expect(modelButton).toHaveAccessibleName(/Medium/);
   expect(daemon.configOptionRequests().map((request) => request.body)).toEqual([
     { configId: 'reasoning_effort', value: 'medium', persistIfUnset: true },
   ]);
   expect(daemon.modelRequests()).toHaveLength(0);
-  expect(reloads).toBe(0);
+  expect(reloads).toBe(1);
 
-  await openReasoning(page);
-  await expect.poll(() => reloads).toBe(1);
+  await openReasoning(page, 'qwen3.8-max');
+  await expect.poll(() => reloads).toBe(2);
 });
 
-test('keeps model, effort and approval mode popovers mutually exclusive', async ({
+test('keeps model and approval mode popovers mutually exclusive', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
@@ -128,43 +134,40 @@ test('keeps model, effort and approval mode popovers mutually exclusive', async 
   const daemon = await installScenario(page, scenario, testInfo);
   await gotoSession(page, scenario, daemon);
   const model = page.locator('[data-web-shell-model-button]');
-  const effort = page.locator('[data-web-shell-effort-button]');
   const mode = page.locator('[data-web-shell-mode-button]');
-  const popovers = page.locator('[data-web-shell-toolbar-popover]');
-  const controls = page.locator('[data-web-shell-model-reasoning]');
+  const popovers = page.locator('[data-web-shell-model-picker]');
+  const hoverCard = page.locator('[data-web-shell-model-hover-card]');
+  await expect(page.locator('[data-web-shell-effort-button]')).toHaveCount(0);
 
-  await effort.click();
-  await expect(controls).toBeVisible();
+  await openReasoning(page, 'qwen3.8-max');
   await expect(popovers).toHaveCount(1);
+  await expect(hoverCard).toBeVisible();
 
-  await model.click();
-  await expect(page.locator('[data-model-id]').first()).toBeVisible();
-  await expect(popovers).toHaveCount(1);
-  await expect(controls).toHaveCount(1);
-
-  await effort.click();
-  await expect(page.locator('[data-model-id]')).toHaveCount(0);
-  await expect(popovers).toHaveCount(1);
-  await expect(controls).toHaveCount(1);
   await page.keyboard.press('Escape');
+  await expect(hoverCard).toHaveCount(0);
   await expect(popovers).toHaveCount(0);
-  await expect(effort).toBeFocused();
+  await expect(model).toBeFocused();
 
-  await effort.click();
-  await expect(controls).toBeVisible();
+  await openReasoning(page, 'qwen3.8-max');
+  await expect(hoverCard).toBeVisible();
   await mode.click();
-  await expect(popovers).toHaveCount(1);
-  await expect(controls).toHaveCount(0);
+  await expect(hoverCard).toHaveCount(0);
+  await expect(page.locator('[data-web-shell-model-reasoning]')).toHaveCount(0);
   await page.keyboard.press('Escape');
-  await expect(popovers).toHaveCount(0);
   await expect(mode).toBeFocused();
 
   const originalViewport = page.viewportSize()!;
-  await effort.click();
-  await expect(controls).toBeVisible();
+  await openReasoning(page, 'qwen3.8-max');
+  await expect(hoverCard).toBeVisible();
   await page.setViewportSize({ width: 400, height: 800 });
+  await expect(hoverCard).toHaveCount(0);
+  const sheet = page.locator('[data-web-shell-model-sheet]');
+  await expect(sheet).toBeVisible();
+  await expect(sheet.locator('[data-web-shell-effort-slider]')).toBeVisible();
   await page.setViewportSize(originalViewport);
-  await expect(popovers).toHaveCount(0);
+  await expect(sheet).toHaveCount(0);
+  await expect(hoverCard).toHaveCount(0);
+  await expect(popovers).toHaveCount(1);
 });
 
 test('restores a recent model and effort in two clicks @smoke', async ({
@@ -178,12 +181,14 @@ test('restores a recent model and effort in two clicks @smoke', async ({
   await gotoSession(page, scenario, daemon);
   const model = page.locator('[data-web-shell-model-button]');
   const picker = page.locator('[data-web-shell-model-picker]');
-  await model.click();
-  await picker.locator('[data-web-shell-effort="medium"]').click();
+  await openReasoning(page, 'qwen3.8-max');
+  await page.locator('[data-web-shell-effort="medium"]').click();
   await expect(picker).toBeHidden();
   await model.click();
   await picker.locator('[data-model-id="qwen-test-alt"]').click();
-  await picker.locator('[data-web-shell-effort="low"]').click();
+  await expect(picker).toBeHidden();
+  await openReasoning(page, 'qwen-test-alt');
+  await page.locator('[data-web-shell-effort="low"]').click();
   await expect(picker).toBeHidden();
   await expect(model).toHaveAccessibleName(/Low/);
   await model.click();
@@ -204,7 +209,7 @@ test('restores a recent model and effort in two clicks @smoke', async ({
   ).toEqual(['medium', 'low', 'medium']);
 });
 
-test('configures qwen3.8-max reasoning from the model popover @smoke', async ({
+test('configures qwen3.8-max reasoning from the model hover card @smoke', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
@@ -218,31 +223,31 @@ test('configures qwen3.8-max reasoning from the model popover @smoke', async ({
 
   const modelButton = page.locator('[data-web-shell-model-button]');
   await modelButton.click();
-  const picker = page.locator('[data-web-shell-toolbar-popover]');
+  const picker = page.locator('[data-web-shell-toolbar-popover]').first();
   await expect(picker).toBeFocused();
   await expect(picker.getByRole('searchbox')).toHaveCount(0);
   await expect(picker.locator('[data-model-id="qwen-test-alt"]')).toBeVisible();
-  const controls = picker.locator('[data-web-shell-model-reasoning]');
-  const thinking = controls.locator('[data-web-shell-thinking-toggle]');
+  await expect(page.locator('[data-web-shell-model-reasoning]')).toHaveCount(0);
+  await expect(
+    picker.locator(
+      '[data-model-id="qwen3.8-max"] [data-web-shell-model-row-effort]',
+    ),
+  ).toHaveText('Extra High');
+  await picker.locator('[data-model-id="qwen3.8-max"]').hover();
+  const controls = page.locator('[data-web-shell-model-reasoning]');
+  const off = controls.locator('[data-web-shell-effort="none"]');
   const medium = controls.locator('[data-web-shell-effort="medium"]');
   const xhigh = controls.locator('[data-web-shell-effort="xhigh"]');
   await expect(controls).toBeVisible();
-  await expect(modelButton).not.toContainText('Extra High');
+  await expect(controls.getByRole('group', { name: 'Effort' })).toBeVisible();
+  await expect(controls.getByText('?', { exact: true })).toHaveCount(0);
+  await expect(
+    controls.locator('[data-web-shell-effort]').first(),
+  ).toHaveAttribute('data-web-shell-effort', 'none');
+  await expect(controls.locator('[data-web-shell-effort]')).toHaveCount(4);
+  await expect(modelButton).toContainText('Extra High');
   await expect(modelButton).toHaveAttribute('title', /Extra High/);
-  await expect(thinking).toBeChecked();
-  const thumb = thinking.locator('[data-slot="switch-thumb"]');
-  await expect(thinking).toHaveCSS('width', '36px');
-  await expect(thinking).toHaveCSS('height', '20px');
-  await expect(thinking).toHaveCSS('border-radius', '3px');
-  await expect(thumb).toHaveCSS('border-radius', '3px');
-  await expect(thumb).toHaveCSS('width', '16px');
-  await expect(thumb).toHaveCSS('height', '16px');
   await expect(xhigh).toHaveAttribute('aria-pressed', 'true');
-  const activeBackground = await xhigh.evaluate(
-    (element) => getComputedStyle(element).backgroundColor,
-  );
-  await xhigh.hover();
-  await expect(xhigh).toHaveCSS('background-color', activeBackground);
   await medium.click();
   await expect.poll(() => daemon.configOptionRequests().length).toBe(1);
   expect(
@@ -254,39 +259,51 @@ test('configures qwen3.8-max reasoning from the model popover @smoke', async ({
   });
   await expect(page.locator('[data-web-shell-model-picker]')).toBeHidden();
   await expect(modelButton).toHaveAccessibleName(/Medium/);
-  await openReasoning(page);
+  await openReasoning(page, 'qwen3.8-max');
+  await expect(
+    picker.locator(
+      '[data-model-id="qwen3.8-max"] [data-web-shell-model-row-effort]',
+    ),
+  ).toHaveText('Medium');
   await expect(medium).toHaveAttribute('aria-pressed', 'true');
 
-  await thinking.click();
+  await off.click();
   await expect.poll(() => daemon.configOptionRequests().length).toBe(2);
   expect(requestBodyRecord(daemon.configOptionRequests()[1]!)).toEqual({
     configId: 'reasoning_effort',
     value: 'none',
     persistIfUnset: true,
   });
-  await expect(thinking).not.toBeChecked();
-  await expect(controls.locator('[data-web-shell-effort]')).toHaveCount(3);
+  await expect(page.locator('[data-web-shell-model-picker]')).toBeHidden();
+  await expect(modelButton).toHaveAccessibleName(/Thinking Off/);
+  await openReasoning(page, 'qwen3.8-max');
+  await expect(
+    picker.locator(
+      '[data-model-id="qwen3.8-max"] [data-web-shell-model-row-effort]',
+    ),
+  ).toHaveCount(0);
+  await expect(off).toHaveAttribute('aria-pressed', 'true');
   await expect(medium).toBeEnabled();
   await expect(medium).toHaveAttribute('aria-pressed', 'false');
-  await expect(modelButton).toHaveAccessibleName(/Thinking Off/);
 
-  await thinking.click();
+  await xhigh.click();
   await expect.poll(() => daemon.configOptionRequests().length).toBe(3);
   expect(requestBodyRecord(daemon.configOptionRequests()[2]!)).toEqual({
     configId: 'reasoning_effort',
     value: 'xhigh',
     persistIfUnset: true,
   });
-  await expect(thinking).toBeChecked();
-  await expect(xhigh).toHaveAttribute('aria-pressed', 'true');
   await expect(modelButton).toHaveAccessibleName(/Extra High/);
-  await closeReasoningPicker(page);
   await modelButton.click();
   const recent = picker.locator('[data-web-shell-recent-model]');
   await expect(recent).toHaveCount(2);
+  await expect(recent.first()).toHaveText('Qwen Test');
+  await expect(recent.first()).toHaveAccessibleName('Qwen Test · Thinking Off');
   await recent.filter({ hasText: 'Medium' }).click();
   await expect(picker).toBeHidden();
   await expect(modelButton).toHaveAccessibleName(/Medium/);
+  await openReasoning(page, 'qwen3.8-max');
+  await closeReasoningPicker(page);
   expect(daemon.modelRequests()).toHaveLength(0);
   expect(daemon.configOptionRequests()).toHaveLength(4);
 });

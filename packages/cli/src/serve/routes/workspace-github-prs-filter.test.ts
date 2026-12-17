@@ -98,13 +98,20 @@ describe('GET /workspaces/:workspace/github/prs filtering, truncation, and bound
       workspaceCwd: '/work/main',
       available: true,
       pullRequests: prs,
+      fetchedAt: expect.any(Number),
       truncated: true,
       limit: 2,
     });
     expect(fetchGitHubPullRequestsMock).toHaveBeenCalledWith(
       '/work/main',
       undefined,
-      { state: 'merged', author: '@me', search: 'fix auth', limit: 2 },
+      {
+        state: 'merged',
+        author: '@me',
+        search: 'fix auth',
+        limit: 2,
+        signal: expect.any(AbortSignal),
+      },
     );
   });
 

@@ -13,7 +13,7 @@ import {
   type ReactNode,
   type ComponentProps,
 } from 'react';
-import { useTheme } from '../../themeContext';
+import { useTheme, usePresetId } from '../../themeContext';
 import { useTranscriptRenderMode } from '../../transcriptRenderMode';
 import {
   warnClipboardWriteFailure,
@@ -614,6 +614,7 @@ function CodeBlock({
     extractRawFenceLanguage(className),
   );
   const code = String(children).replace(/\n$/, '');
+  const presetId = usePresetId();
   const shikiTheme =
     appTheme === 'light' ? 'github-light-default' : 'github-dark-default';
 
@@ -665,13 +666,19 @@ function CodeBlock({
 
     // Already-highlighted exact code/lang/theme (settled re-render, or a block
     // that re-mounted): return it synchronously without needing the highlighter.
-    const cached = getCachedHtml(code, resolvedLang, shikiTheme);
+    const cached = getCachedHtml(code, resolvedLang, shikiTheme, presetId);
     if (cached !== null) {
       setHtml(cached);
       return;
     }
 
-    const warmHtml = highlightToHtmlSync(code, resolvedLang, shikiTheme, true);
+    const warmHtml = highlightToHtmlSync(
+      code,
+      resolvedLang,
+      shikiTheme,
+      true,
+      presetId,
+    );
     if (warmHtml !== null) {
       setHtml(warmHtml);
       return;
@@ -688,7 +695,13 @@ function CodeBlock({
     getCodeHighlighter(resolvedLang)
       .then(() => {
         if (cancelled) return;
-        const cold = highlightToHtmlSync(code, resolvedLang, shikiTheme, true);
+        const cold = highlightToHtmlSync(
+          code,
+          resolvedLang,
+          shikiTheme,
+          true,
+          presetId,
+        );
         if (cold !== null) setHtml(cold);
       })
       .catch((err) => {
@@ -710,6 +723,7 @@ function CodeBlock({
     highlightTarget,
     readyTarget,
     resolvedLang,
+    presetId,
     shikiTheme,
   ]);
 

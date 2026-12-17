@@ -416,7 +416,7 @@ describe('CLI entry import boundary', () => {
     expect(cliSource).not.toContain("import './llm.js'");
     expect(cliSource).not.toContain("import { main } from './llm.js'");
     expect(cliSource).not.toContain("process.argv[2] === 'serve'");
-    expect(cliSource).toContain("await import('./serve/fast-path.js')");
+    expect(cliSource).toContain("import('./serve/fast-path.js')");
   });
 
   it('does not import the full settings loader on the serve fast path', () => {
@@ -817,6 +817,7 @@ describe('serve fast path argument parsing', () => {
     const sampleArgvByOption = new Map<string, string[]>([
       ['managed', ['--managed']],
       ['managed-data-dir', ['--managed-data-dir', '/tmp/qwen-managed-data']],
+      ['managed-approval-mode', ['--managed-approval-mode', 'auto-edit']],
       [
         'managed-web-config',
         ['--managed-web-config', '/etc/qwen-web/gateway.json'],
@@ -957,6 +958,7 @@ describe('serve fast path argument parsing', () => {
       'channel',
       'managed',
       'managed-data-dir',
+      'managed-approval-mode',
       'managed-web-config',
       'profile',
       'hosted-harness-capability-digest',

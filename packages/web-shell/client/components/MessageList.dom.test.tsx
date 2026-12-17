@@ -14,6 +14,7 @@ import {
   reduceDaemonTranscriptEvents,
 } from '@qwen-code/sdk/daemon';
 import type { Message, PermissionRequest } from '../adapters/types';
+import type { UserShellMessageActions } from './messages/UserShellMessage';
 import { transcriptBlocksToDaemonMessages } from '../adapters/transcriptToMessages';
 import {
   WebShellCustomizationProvider,
@@ -40,6 +41,7 @@ const virtualizerTestState = vi.hoisted(() => ({
 }));
 const messageItemTestState = vi.hoisted(() => ({
   toolArrays: [] as unknown[][],
+  shellActions: [] as unknown[],
   renderActualToolGroup: false,
 }));
 
@@ -83,6 +85,9 @@ vi.mock('./MessageItem', async (importOriginal) => {
       } = props;
       if (message.role === 'tool_group') {
         messageItemTestState.toolArrays.push(message.tools);
+      }
+      if (message.role === 'user_shell') {
+        messageItemTestState.shellActions.push(props.userShellActions);
       }
       const assistantTurnFooter = assistantTurnFooterInfo
         ? renderAssistantTurnFooter?.(assistantTurnFooterInfo)
@@ -263,6 +268,7 @@ afterEach(() => {
   virtualizerTestState.getItemKeys.length = 0;
   virtualizerTestState.overscan.mockClear();
   messageItemTestState.toolArrays.length = 0;
+  messageItemTestState.shellActions.length = 0;
   messageItemTestState.renderActualToolGroup = false;
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -417,6 +423,7 @@ function mount(
     failedPromptStatus?: 'failed' | 'uncertain';
     onRetryFailedPrompt?: () => void;
     onEditUserMessage?: (turnIndex: number, content: string) => void;
+    userShellActions?: UserShellMessageActions;
     language?: WebShellLanguage;
   } = {},
 ): HTMLElement {
@@ -461,6 +468,7 @@ function mount(
                 failedPromptStatus={opts.failedPromptStatus}
                 onRetryFailedPrompt={opts.onRetryFailedPrompt}
                 onEditUserMessage={opts.onEditUserMessage}
+                userShellActions={opts.userShellActions}
               />
             </TranscriptRenderModeProvider>
           </CompactModeContext.Provider>
@@ -489,6 +497,7 @@ function rerenderMessages(
     loadingOlderHistory?: boolean;
     onLoadOlderHistory?: (options?: { force?: boolean }) => Promise<void>;
     sessionKey?: string;
+    userShellActions?: UserShellMessageActions;
   } = {},
 ): void {
   const entry = mounted.find((item) => item.container === container);
@@ -510,6 +519,7 @@ function rerenderMessages(
                 loadingOlderHistory={opts.loadingOlderHistory}
                 onLoadOlderHistory={opts.onLoadOlderHistory}
                 sessionKey={opts.sessionKey}
+                userShellActions={opts.userShellActions}
               />
             </TranscriptRenderModeProvider>
           </CompactModeContext.Provider>
@@ -4691,7 +4701,7 @@ describe('MessageList — turn collapse (DOM)', () => {
     },
   );
 
-  it('summarizes completed calls separately from failures and cancellations', () => {
+  it('folds settled failed calls into categories and excludes cancellations', () => {
     const group = toolMsg('read');
     group.tools.push(
       { callId: 'a', toolName: 'edit', status: 'completed' },
@@ -4708,9 +4718,8 @@ describe('MessageList — turn collapse (DOM)', () => {
     ]);
     const summaries = c.querySelectorAll('[data-turn-execution]');
     expect(summaries).toHaveLength(1);
-    expect(summaries[0].textContent).toBe(
-      '1 failed call · 2 file edits · 1 file read',
-    );
+    expect(summaries[0].textContent).toBe('3 file edits · 1 file read');
+    expect(summaries[0].querySelector('.text-destructive')).toBeNull();
   });
 
   it('renders collapse metrics in the standalone turn row', () => {
@@ -6732,9 +6741,10 @@ describe('MessageList — turn collapse (DOM)', () => {
       '[data-web-shell-message-list]',
     )!;
     let scrollTop = 600;
-    const readHeight = vi.fn(() => 1500);
+    let scrollHeight = 1500;
+    const readHeight = vi.fn(() => scrollHeight);
     const writeScrollTop = vi.fn((top: number) => {
-      scrollTop = Math.min(top, 900);
+      scrollTop = Math.min(top, scrollHeight - 600);
     });
     Object.defineProperties(list, {
       scrollHeight: { get: readHeight },
@@ -6746,6 +6756,9 @@ describe('MessageList — turn collapse (DOM)', () => {
     readHeight.mockClear();
     writeScrollTop.mockClear();
 
+    // The initial settle already parked the viewport at the bottom, so the
+    // transcript has to grow for the passive follow to have work left to do.
+    scrollHeight = 1800;
     rerenderMessages(
       container,
       [user, { ...asstMsg('a1'), content: 'a longer reply' }],
@@ -6758,7 +6771,7 @@ describe('MessageList — turn collapse (DOM)', () => {
     act(triggerResizeObservers);
     await nextFrame();
 
-    expect(scrollTop).toBe(900);
+    expect(scrollTop).toBe(1200);
     expect(writeScrollTop).toHaveBeenCalledTimes(1);
   });
 
@@ -8970,4 +8983,16 @@ describe('MessageList — turn collapse (DOM)', () => {
       rectSpy.mockRestore();
     }
   });
+});
+
+it('forwards userShellActions and updates shell rows when actions change', () => {
+  const first: UserShellMessageActions = { onRerunCommand: vi.fn() };
+  const second: UserShellMessageActions = { onRerunCommand: vi.fn() };
+  const messages = [userShellMsg('s1')];
+  const container = mount(messages, undefined, {
+    userShellActions: first,
+  });
+  expect(messageItemTestState.shellActions.at(-1)).toBe(first);
+  rerenderMessages(container, messages, { userShellActions: second });
+  expect(messageItemTestState.shellActions.at(-1)).toBe(second);
 });

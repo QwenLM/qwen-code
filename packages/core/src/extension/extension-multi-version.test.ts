@@ -94,6 +94,7 @@ describe('single-store multi-version extensions', () => {
   async function setupHarness() {
     const root = await makeTempDir('qwen-mv-ext-');
     const qwenHome = path.join(root, '.qwen');
+    vi.stubEnv('QWEN_HOME', qwenHome);
     const extensionsDir = path.join(qwenHome, 'extensions');
     const versionsDir = path.join(qwenHome, 'extension-versions');
     const storeDir = path.join(qwenHome, 'extension-store');
@@ -241,20 +242,22 @@ describe('single-store multi-version extensions', () => {
     expect(
       manager.getLoadedExtensions().map((extension) => extension.id),
     ).toEqual([slot.id]);
-    const checked = vi.fn();
-    await manager.checkForAllExtensionUpdates(checked);
-    expect(checked).toHaveBeenLastCalledWith(
+    const checkedSlot = vi.fn();
+    await manager.checkForAllExtensionUpdates(
+      checkedSlot,
+      undefined,
+      undefined,
+      manager.getLoadedExtensions(),
+    );
+    expect(checkedSlot).toHaveBeenLastCalledWith(
       'foo',
       ExtensionUpdateState.NOT_UPDATABLE,
     );
     const candidates = manager.getExtensionsForUpdate();
     expect(candidates.map((extension) => extension.id)).toEqual([primary.id]);
     const states = new Map<string, ExtensionUpdateStatus>();
-    await manager.checkForAllExtensionUpdates(
-      (name, status) => states.set(name, { status, processed: true }),
-      undefined,
-      undefined,
-      candidates,
+    await manager.checkForAllExtensionUpdates((name, status) =>
+      states.set(name, { status, processed: true }),
     );
     expect(states.get('foo')?.status).toBe(
       ExtensionUpdateState.UPDATE_AVAILABLE,

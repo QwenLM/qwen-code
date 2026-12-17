@@ -112,8 +112,8 @@ import { applyOpenWithAuth } from './open-with-auth.js';
 import * as settingsRuntime from '@qwen-code/settings/config/settings.js';
 import * as environmentRuntime from '@qwen-code/settings/config/environment.js';
 import * as trustedFoldersRuntime from '@qwen-code/settings/config/trustedFolders.js';
-import * as trustPolicyRuntime from '../config/daemon-trust-policy.js';
-import * as trustPolicyMonitorRuntime from '../config/daemon-trust-policy-monitor.js';
+import * as trustPolicyRuntime from '@qwen-code/serve/support/config/daemon-trust-policy.js';
+import * as trustPolicyMonitorRuntime from '@qwen-code/serve/support/config/daemon-trust-policy-monitor.js';
 import * as workspaceServiceRuntime from './workspace-service/index.js';
 import type { QueryWorkspaceStatusFn } from './workspace-service/types.js';
 import {
@@ -124,7 +124,7 @@ import {
 import type {
   ServiceInfo,
   ServiceInfoWorker,
-} from '../commands/channel/pidfile.js';
+} from '@qwen-code/serve/support/commands/channel/pidfile.js';
 import { LARGE_PIPE_FRAME_THRESHOLD_BYTES } from './large-pipe-frame-observer.js';
 import type { ChannelWebhookEnqueueError } from './channel-webhook-ipc.js';
 import {
@@ -2944,6 +2944,25 @@ describe('extractContextFilename (#4297 fold-in 7 P2-1 helper)', () => {
 });
 
 describe('subSessionConcurrencyCapsFromSettings', () => {
+  it.each([1, 2, 100])('passes through depth %i', (maxSubSessionDepth) => {
+    expect(
+      subSessionConcurrencyCapsFromSettings({ maxSubSessionDepth }),
+    ).toEqual({ maxSubSessionDepth });
+  });
+
+  it.each([0, -1, 1.5, '2', 101, Infinity])(
+    'rejects depth %s',
+    (maxSubSessionDepth) => {
+      const warn = vi.fn();
+      expect(
+        subSessionConcurrencyCapsFromSettings({ maxSubSessionDepth }, warn),
+      ).toEqual({});
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('maxSubSessionDepth'),
+      );
+    },
+  );
+
   it('passes through positive integer caps', () => {
     expect(
       subSessionConcurrencyCapsFromSettings({
@@ -15348,7 +15367,11 @@ describe('runQwenServe runtime startup failures', () => {
       throw new Error('keepalive dispose failed');
     });
     const stopWorkspaceGitState = vi.fn();
-    const stopSubSession = vi.fn();
+    let releaseSubSessionStop!: () => void;
+    const subSessionStopGate = new Promise<void>((resolve) => {
+      releaseSubSessionStop = resolve;
+    });
+    const stopSubSession = vi.fn(() => subSessionStopGate);
     const disposeEventLoopMonitor = vi.fn();
     vi.spyOn(loopLag, 'startEventLoopLagMonitor').mockReturnValueOnce({
       snapshot: () => ({
@@ -15434,9 +15457,15 @@ describe('runQwenServe runtime startup failures', () => {
     );
     expect(stopScheduledTaskKeepalive).toHaveBeenCalledOnce();
     expect(stopWorkspaceGitState).toHaveBeenCalledOnce();
-    expect(stopSubSession).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(stopSubSession).toHaveBeenCalledOnce(), {
+      timeout: 1_000,
+    });
+    expect(bridge.shutdown).not.toHaveBeenCalled();
+    releaseSubSessionStop();
+    await vi.waitFor(() => expect(bridge.shutdown).toHaveBeenCalledOnce(), {
+      timeout: 1_000,
+    });
     expect(disposeEventLoopMonitor).toHaveBeenCalledOnce();
-    expect(bridge.shutdown).toHaveBeenCalledOnce();
     await expect(handle.runtimeReady).rejects.toThrow(
       'Daemon runtime stopped before mounting.',
     );

@@ -361,6 +361,45 @@ function boundForClient(full: string): string {
   return last >= 0xd800 && last <= 0xdbff ? bounded.slice(0, -1) : bounded;
 }
 
+function findLastDiagnosticLineStart(text: string): number {
+  let lineStart = 0;
+  let last = -1;
+  while (lineStart < text.length) {
+    const nl = text.indexOf('\n', lineStart);
+    const prefix = text.slice(lineStart, lineStart + 7).toLowerCase();
+    if (prefix === 'fatal: ' || prefix === 'error: ') {
+      last = lineStart;
+    }
+    if (nl === -1) break;
+    lineStart = nl + 1;
+  }
+  return last;
+}
+
+// Keep the final `fatal:`/`error:` line visible when earlier fetch listings,
+// gc.log warnings, or git advice push it past the 512-char client bound.
+// Classification's loose keyword arms continue reading `boundForClient(full)`
+// so trailing attacker-controlled values cannot pull keywords into scope.
+function boundGitFailureForClient(full: string): string {
+  if (full.length <= GIT_ERROR_MESSAGE_MAX) return full;
+  const tailStart = findLastDiagnosticLineStart(full);
+  if (tailStart === -1) return boundForClient(full);
+  const nl = full.indexOf('\n', tailStart);
+  const tailLineEnd = nl === -1 ? full.length : nl;
+  if (tailLineEnd <= GIT_ERROR_MESSAGE_MAX) return boundForClient(full);
+  const tail = full.slice(tailStart);
+  const ellipsis = '\n...\n';
+  const headBudget = GIT_ERROR_MESSAGE_MAX - ellipsis.length - tail.length;
+  if (headBudget <= 0) return boundForClient(tail);
+  let head = full.slice(0, headBudget);
+  const last = head.charCodeAt(head.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) {
+    head = head.slice(0, -1);
+  }
+  if (!head) return boundForClient(tail);
+  return `${head}${ellipsis}${tail}`;
+}
+
 /**
  * Workspace paths out, and bounded to what a client may be shown. For text
  * that reaches a browser but did not come from a git *failure* — a lock
@@ -416,6 +455,7 @@ export async function sendGitError(
   cwd: string,
 ): Promise<void> {
   const { full: fullMessage, message } = await gitErrorText(err, cwd);
+  const clientMessage = boundGitFailureForClient(fullMessage);
 
   // git's remote config-write failures echo the name as `remote.<name>`
   // (no space) and the URL verbatim. Every remote-shape branch below is
@@ -434,15 +474,19 @@ export async function sendGitError(
       fullMessage,
     )
   ) {
-    res.status(409).json({ error: 'git_config_write_failed', message });
+    res
+      .status(409)
+      .json({ error: 'git_config_write_failed', message: clientMessage });
     return;
   }
   if (/^(?:error|fatal): remote .+ already exists\.?\s*$/i.test(fullMessage)) {
-    res.status(409).json({ error: 'remote_already_exists', message });
+    res
+      .status(409)
+      .json({ error: 'remote_already_exists', message: clientMessage });
     return;
   }
   if (/^(?:error|fatal): No such remote: /i.test(fullMessage)) {
-    res.status(404).json({ error: 'no_such_remote', message });
+    res.status(404).json({ error: 'no_such_remote', message: clientMessage });
     return;
   }
   // Our own removal-verification throw (a plain Error, no git prefix):
@@ -451,7 +495,9 @@ export async function sendGitError(
   // row is still listed, so the panel's stale-list re-read is a
   // harmless no-op there).
   if (/^remote still configured after removal$/i.test(fullMessage)) {
-    res.status(409).json({ error: 'remote_still_configured', message });
+    res
+      .status(409)
+      .json({ error: 'remote_still_configured', message: clientMessage });
     return;
   }
   // Our own remove pre-flight refusal (a plain Error, no git prefix):
@@ -459,13 +505,18 @@ export async function sendGitError(
   // and spawning rm would destroy the tracking refs and upstream keys
   // before failing — so nothing was mutated.
   if (/^remote section lives in an included config file$/i.test(fullMessage)) {
-    res.status(409).json({ error: 'remote_section_in_included_file', message });
+    res.status(409).json({
+      error: 'remote_section_in_included_file',
+      message: clientMessage,
+    });
     return;
   }
   // git dies parsing a configured fetch refspec before mutating anything:
   // the row stays, nothing was destroyed, and the cause is nameable.
   if (/^(?:error|fatal): invalid refspec/i.test(fullMessage)) {
-    res.status(409).json({ error: 'remote_config_unparsable', message });
+    res
+      .status(409)
+      .json({ error: 'remote_config_unparsable', message: clientMessage });
     return;
   }
   // Our own add AND remove pre-flight refusal (a plain Error, no git
@@ -474,7 +525,21 @@ export async function sendGitError(
   // would destroy the local half first while the survivor keeps the name
   // resolving.
   if (/^remote already configured in an inherited scope$/i.test(fullMessage)) {
-    res.status(409).json({ error: 'remote_shadows_inherited', message });
+    res
+      .status(409)
+      .json({ error: 'remote_shadows_inherited', message: clientMessage });
+    return;
+  }
+  // `git pull` appends these exact fatal lines after fetch updates, gc.log
+  // warnings, and advice lines that routinely push them past the 512-char
+  // client slice; classify before the loose keyword arms so a branch name
+  // like `fix-dirty-cache` in the fetch summary cannot misclassify it.
+  if (
+    /(?:^|\n)fatal: (?:Need to specify how to reconcile divergent branches|Not possible to fast-forward, aborting)\.?(?:\r?\n|$)/i.test(
+      fullMessage,
+    )
+  ) {
+    res.status(409).json({ error: 'diverged', message: clientMessage });
     return;
   }
   // The loose keyword branches match the BOUNDED slice, not the full
@@ -485,34 +550,42 @@ export async function sendGitError(
     /not a git repository/i.test(message) ||
     /invalid reference/i.test(message)
   ) {
-    res.status(404).json({ error: 'not_a_git_repository', message });
+    res
+      .status(404)
+      .json({ error: 'not_a_git_repository', message: clientMessage });
     return;
   }
   if (
     /dirty|uncommitted|would be overwritten|would lose untracked/i.test(message)
   ) {
-    res.status(409).json({ error: 'dirty_working_tree', message });
+    res
+      .status(409)
+      .json({ error: 'dirty_working_tree', message: clientMessage });
     return;
   }
   if (/already exists/i.test(message)) {
-    res.status(409).json({ error: 'branch_already_exists', message });
+    res
+      .status(409)
+      .json({ error: 'branch_already_exists', message: clientMessage });
     return;
   }
   if (/nothing to commit/i.test(message)) {
-    res.status(400).json({ error: 'nothing_to_commit', message });
+    res
+      .status(400)
+      .json({ error: 'nothing_to_commit', message: clientMessage });
     return;
   }
   if (/detached HEAD/i.test(message)) {
-    res.status(409).json({ error: 'detached_head', message });
+    res.status(409).json({ error: 'detached_head', message: clientMessage });
     return;
   }
   if (/no upstream|no tracking information/i.test(message)) {
-    res.status(400).json({ error: 'no_upstream', message });
+    res.status(400).json({ error: 'no_upstream', message: clientMessage });
     return;
   }
   // Unclassified failure: keep the operator log line but forward a redacted
   // message so the raw git output never reaches the client.
-  sendBridgeError(res, new Error(message), { route });
+  sendBridgeError(res, new Error(clientMessage), { route });
 }
 
 async function handleBranches(

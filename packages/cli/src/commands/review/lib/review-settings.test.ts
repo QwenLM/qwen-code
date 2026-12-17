@@ -21,15 +21,20 @@ const stderrSafe = vi.hoisted(() =>
     }
   }),
 );
-vi.mock('../../../utils/stdioHelpers.js', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('../../../utils/stdioHelpers.js')>();
-  return {
-    ...actual,
-    writeStderrLine: stderr,
-    writeStderrLineSafe: stderrSafe,
-  };
-});
+vi.mock(
+  '@qwen-code/serve/support/utils/stdioHelpers.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/utils/stdioHelpers.js')
+      >();
+    return {
+      ...actual,
+      writeStderrLine: stderr,
+      writeStderrLineSafe: stderrSafe,
+    };
+  },
+);
 vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
   const actual =
     await importOriginal<
