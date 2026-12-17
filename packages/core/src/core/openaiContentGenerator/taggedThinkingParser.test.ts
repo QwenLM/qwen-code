@@ -74,6 +74,22 @@ describe('TaggedThinkingParser', () => {
     ]);
   });
 
+  it('should preserve tag offsets after characters that expand under Unicode toLowerCase', () => {
+    const input = 'İstanbul <think>düşün</think> cevap';
+    const expected = [
+      { text: 'İstanbul ' },
+      { text: 'düşün', thought: true },
+      { text: ' cevap' },
+    ];
+    expect(parseTaggedThinkingText(input)).toEqual(expected);
+
+    const streamed = new TaggedThinkingParser();
+    expect([
+      ...streamed.parse(input.slice(0, 12)),
+      ...streamed.parse(input.slice(12), true),
+    ]).toEqual(expected);
+  });
+
   // ── Empty tag content ─────────────────────────────────
 
   it('should handle empty <think></think> tags', () => {

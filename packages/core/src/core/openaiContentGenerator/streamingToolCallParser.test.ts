@@ -780,6 +780,18 @@ describe('StreamingToolCallParser', () => {
         ),
       );
     });
+
+    it('preserves whitespace-only id-less continuation chunks inside a remapped colliding call', () => {
+      parser.addChunk(0, '{"first":true}', 'call_first', 'first_fn');
+      parser.addChunk(0, '{"text":"hello', 'call_second', 'second_fn');
+      parser.addChunk(0, ' ');
+      const done = parser.addChunk(0, 'world"}');
+      expectComplete(done, { text: 'hello world' });
+      expectCalls(
+        toolCall('call_first', 'first_fn', { first: true }, 0),
+        toolCall('call_second', 'second_fn', { text: 'hello world' }, 1),
+      );
+    });
   });
 
   describe('thought signatures', () => {

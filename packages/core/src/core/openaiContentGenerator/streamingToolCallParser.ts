@@ -101,9 +101,10 @@ export class StreamingToolCallParser {
       };
     }
     if (!id && !validName && !chunk.trim() && thoughtSignature === undefined) {
-      const depth = this.depths.get(index) ?? 0;
-      const inString = this.inStrings.get(index) ?? false;
-      if (!this.buffers.has(index) || (depth === 0 && !inString)) {
+      const targetIndex = this.pendingIndexRemaps.get(index) ?? index;
+      const depth = this.depths.get(targetIndex) ?? 0;
+      const inString = this.inStrings.get(targetIndex) ?? false;
+      if (!this.buffers.has(targetIndex) || (depth === 0 && !inString)) {
         return { complete: false };
       }
     }
