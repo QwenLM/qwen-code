@@ -152,17 +152,23 @@ export type ComposerHoverContent = ReturnType<
 >['hover']['model']['content'];
 
 export function revealSelectedModel(panel: HTMLElement) {
-  const list = panel.querySelector<HTMLElement>(
-    '[data-desktop-model-list], [data-mobile-model-list]',
-  );
-  const row = list?.querySelector<HTMLElement>(
-    '[data-model-id][aria-pressed="true"]',
-  );
-  if (!row || !list) return;
-  const bounds = list.getBoundingClientRect();
-  const selected = row.getBoundingClientRect();
-  if (selected.top < bounds.top || selected.bottom > bounds.bottom) {
-    list.scrollTop +=
-      selected.top - bounds.top - (list.clientHeight - selected.height) / 2;
+  const scrollSelectedIntoView = () => {
+    const list = panel.querySelector<HTMLElement>(
+      '[data-desktop-model-list], [data-mobile-model-list]',
+    );
+    const row = list?.querySelector<HTMLElement>(
+      '[data-model-id][aria-pressed="true"]',
+    );
+    if (!row || !list) return;
+    const bounds = list.getBoundingClientRect();
+    const selected = row.getBoundingClientRect();
+    if (selected.top < bounds.top || selected.bottom > bounds.bottom) {
+      list.scrollTop +=
+        selected.top - bounds.top - (list.clientHeight - selected.height) / 2;
+    }
+  };
+  scrollSelectedIntoView();
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(scrollSelectedIntoView);
   }
 }
