@@ -4048,7 +4048,6 @@ export const ZH: Messages = {
   'model.recent': '最近使用',
   'model.pin': '收藏模型',
   'model.unpin': '取消收藏',
-  'model.shortcuts': '快捷切换模型',
   'model.section': '模型',
   'model.search': '搜索模型',
   'reasoning.options': '选项',

@@ -4270,7 +4270,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'model.recent': 'Recently used',
   'model.pin': 'Add to favorites',
   'model.unpin': 'Remove from favorites',
-  'model.shortcuts': 'Model shortcuts',
   'model.section': 'Model',
   'model.search': 'Search models',
   'reasoning.options': 'Options',
