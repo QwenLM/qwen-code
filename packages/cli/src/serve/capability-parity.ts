@@ -671,6 +671,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   restart_recovery: NO_MANAGED_EQUIVALENT(
     'no Managed restart recovery surface',
   ),
+  restart_recovery_dismiss: NO_MANAGED_EQUIVALENT(
+    'no Managed restart recovery surface',
+  ),
   workspace_session_metadata: NO_MANAGED_EQUIVALENT(
     'Managed renames a Session and has no metadata bag',
   ),
