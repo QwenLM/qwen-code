@@ -819,6 +819,13 @@ function getFollowupRemainder(
   return remainder.length > 0 ? remainder : null;
 }
 
+function visibleGhost(view: EditorView) {
+  const hint = view.contentDOM.querySelector('.cm-followup-ghost');
+  return hint?.checkVisibility?.({ checkVisibilityCSS: true }) === false
+    ? null
+    : hint?.textContent;
+}
+
 /**
  * Line-aware caret target for the touch editing-row direction keys. Right
  * steps a whole grapheme (never inside a surrogate pair); Up/Down move between
@@ -2082,13 +2089,19 @@ export function useComposerCore(
   const refreshAtMenuForTextarea = atMenu.refreshForTextarea;
   const moveAtSelection = atMenu.moveSelection;
   const acceptAtSelection = atMenu.accept;
-  const dismissibleFollowup = useRef(onDismissFollowup);
-  dismissibleFollowup.current =
-    !shellMode &&
-    !atMenu.state &&
-    (followupState?.isVisible || hasFollowupGroup)
-      ? onDismissFollowup
-      : undefined;
+  const dismissFollowup = useRef(() => false);
+  dismissFollowup.current = () => {
+    if (!onDismissFollowup || shellMode || atMenu.state || disabled)
+      return false;
+    if (!hasFollowupGroup) {
+      if (!followupState?.isVisible || !followupState.suggestion) return false;
+      const view = viewRef.current;
+      if (view ? !visibleGhost(view) : mobileTextareaRef.current?.value !== '')
+        return false;
+    }
+    onDismissFollowup();
+    return true;
+  };
 
   useEffect(() => {
     const view = viewRef.current;
@@ -3926,10 +3939,9 @@ export function useComposerCore(
       }
       const current = slashMenuRef.current;
       if (event.key === 'Escape') {
-        const dismiss = current ? closeSlashMenu : dismissibleFollowup.current;
-        if (!dismiss) return;
+        if (current) closeSlashMenu();
+        else if (!dismissFollowup.current()) return;
         event.preventDefault();
-        dismiss();
         return;
       }
       if (!current) return;
@@ -4379,11 +4391,11 @@ export function useComposerCore(
         recordSlashHistory();
         return;
       }
-      onDismissFollowupRef.current?.();
       if (isShellMode) {
         shellHistoryActionsRef.current.push(text);
         shellHistoryActionsRef.current.reset();
       } else {
+        onDismissFollowupRef.current?.();
         historyActionsRef.current.push(text);
         historyActionsRef.current.reset();
         recordSlashHistory();
@@ -4411,7 +4423,6 @@ export function useComposerCore(
       if (draftAssignment.assignedSessionId)
         forgetDraftAttachments(currentIdentity.draftStorageKey);
       setSlashMenu(null);
-      onDismissFollowupRef.current?.();
       composerTagsRef.current = [];
       setComposerTags([]);
       pastedImagesRef.current = [];
@@ -4478,13 +4489,7 @@ export function useComposerCore(
         doc.toString(),
         followup.suggestion,
       );
-      const hint = view.contentDOM.querySelector('.cm-followup-ghost');
-      if (
-        !completion ||
-        !hint ||
-        hint.textContent !== completion.slice(doc.length) ||
-        hint.checkVisibility?.({ checkVisibilityCSS: true }) === false
-      )
+      if (!completion || visibleGhost(view) !== completion.slice(doc.length))
         return false;
       view.dispatch({
         changes: { from: doc.length, insert: completion.slice(doc.length) },
@@ -4720,10 +4725,7 @@ export function useComposerCore(
             setShellMode(false);
             return true;
           }
-          if (dismissibleFollowup.current) {
-            dismissibleFollowup.current();
-            return true;
-          }
+          if (dismissFollowup.current()) return true;
           // Don't clear the queue on Escape — let it fall through to the
           // window handler, where Escape cancels the in-flight turn (queued
           // prompts are preserved and drain once it settles).
@@ -5757,7 +5759,8 @@ export function useComposerCore(
       // wrapper) parks focus without intent to interact, so it counts as
       // body focus too — otherwise clicking the pane silences "type anywhere".
       const target = event.target as Node;
-      const isWithinContainer = containerRef.current?.contains(target);
+      const editor = containerRef.current ?? mobileTextareaRef.current;
+      const isWithinContainer = editor?.contains(target);
       // The focused element must be read from the container's own root: in a
       // shadow-root mount `document.activeElement` and `event.target` both
       // retarget to the host, which would make a parked focus region look
@@ -5765,45 +5768,44 @@ export function useComposerCore(
       // composer: two managed shells can share one shadow root, and their
       // parked wrappers are then siblings, so the attribute alone would let
       // one shell capture the keystrokes aimed at the other.
-      const activeRegion = getShadowAwareActiveElement(containerRef.current);
+      const activeRegion = getShadowAwareActiveElement(editor);
       const isBodyFocused =
         document.activeElement === document.body ||
         (activeRegion?.hasAttribute('data-web-shell-focus-region') === true &&
-          activeRegion.contains(containerRef.current));
+          activeRegion.contains(editor));
       if (!isWithinContainer && !isBodyFocused) return;
       const view = viewRef.current;
       if (
-        event.key === 'Escape' &&
-        !view?.hasFocus &&
-        !event.isComposing &&
-        event.keyCode !== 229 &&
-        !isEditableTarget(event.target) &&
-        !slashMenuRef.current &&
-        dismissibleFollowup.current &&
-        (isWithinContainer ||
-          (activeRegion?.contains(containerRef.current) &&
-            activeRegion.querySelectorAll('[data-web-shell-composer-editor]')
-              .length === 1))
+        event.key === 'Escape' ||
+        event.key === 'Tab' ||
+        event.key === 'ArrowRight'
       ) {
-        dismissibleFollowup.current();
-        event.preventDefault();
-        return;
-      }
-      if (
-        view &&
-        !view.hasFocus &&
-        isBodyFocused &&
-        (event.key === 'Tab' || event.key === 'ArrowRight') &&
-        !event.shiftKey &&
-        !event.metaKey &&
-        !event.ctrlKey &&
-        !event.altKey &&
-        !event.isComposing &&
-        event.keyCode !== 229 &&
-        !isEditableTarget(event.target) &&
-        acceptFollowupIntoEditor(view, event.key === 'Tab' ? 'tab' : 'right')
-      ) {
-        event.preventDefault();
+        if (
+          view?.hasFocus ||
+          event.isComposing ||
+          event.keyCode === 229 ||
+          isEditableTarget(event.target) ||
+          slashMenuRef.current ||
+          (!isWithinContainer &&
+            (!activeRegion?.contains(editor) ||
+              activeRegion.querySelectorAll('[data-web-shell-composer-editor]')
+                .length !== 1))
+        )
+          return;
+        const handled =
+          event.key === 'Escape'
+            ? dismissFollowup.current()
+            : view &&
+              isBodyFocused &&
+              !event.shiftKey &&
+              !event.metaKey &&
+              !event.ctrlKey &&
+              !event.altKey &&
+              acceptFollowupIntoEditor(
+                view,
+                event.key === 'Tab' ? 'tab' : 'right',
+              );
+        if (handled) event.preventDefault();
         return;
       }
       if (event.metaKey || event.ctrlKey || event.altKey) return;
@@ -6853,7 +6855,6 @@ export function useComposerCore(
       const commitAccepted = () => {
         if (committed) return;
         committed = true;
-        onDismissFollowupRef.current?.();
         shellHistoryActionsRef.current.push(text);
         shellHistoryActionsRef.current.reset();
         historyDraftComposerTagsRef.current.shell = null;

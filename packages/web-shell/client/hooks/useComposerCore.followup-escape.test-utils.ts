@@ -26,6 +26,7 @@ export async function checkDraftEscape(
   const onDismissFollowup = vi.fn();
   await mount({
     followupState: { isVisible: true, shownAt: 0, suggestion: 'Run tests' },
+    hasFollowupGroup: true,
     onDismissFollowup,
     attachmentsEnabled: true,
   });
@@ -55,7 +56,7 @@ export async function checkMenuEscape(
       shownAt: 0,
       suggestion: mobile ? 'continue' : null,
     },
-    hasFollowupGroup: mobile ? undefined : true,
+    hasFollowupGroup: true,
     onDismissFollowup,
   });
   if (mobile) editor.typeText('/rev');
