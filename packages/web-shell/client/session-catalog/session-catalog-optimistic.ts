@@ -17,11 +17,6 @@ export interface OptimisticCreatedSessionInput {
   worktree?: DaemonSessionSummary['worktree'];
   branch?: DaemonSessionSummary['branch'];
   createdAt?: string;
-  updatedAt?: string;
-  clientCount?: number;
-  hasActivePrompt?: boolean;
-  sourceType?: DaemonSessionSummary['sourceType'];
-  parentSessionId?: string;
 }
 
 export interface OptimisticCatalogEntryView {
@@ -43,7 +38,6 @@ export function buildOptimisticCreatedSession(
 ): DaemonSessionSummary {
   const nowIso = new Date().toISOString();
   const createdAt = metadata?.createdAt ?? nowIso;
-  const updatedAt = metadata?.updatedAt ?? createdAt;
   return {
     sessionId,
     workspaceCwd,
@@ -51,14 +45,10 @@ export function buildOptimisticCreatedSession(
     ...(metadata?.worktree ? { worktree: metadata.worktree } : {}),
     ...(metadata?.branch ? { branch: metadata.branch } : {}),
     createdAt,
-    updatedAt,
-    recencyAt: updatedAt,
-    clientCount: metadata?.clientCount ?? 1,
-    hasActivePrompt: metadata?.hasActivePrompt ?? false,
-    ...(metadata?.sourceType ? { sourceType: metadata.sourceType } : {}),
-    ...(metadata?.parentSessionId
-      ? { parentSessionId: metadata.parentSessionId }
-      : {}),
+    updatedAt: createdAt,
+    recencyAt: createdAt,
+    clientCount: 1,
+    hasActivePrompt: false,
   };
 }
 
@@ -119,15 +109,6 @@ export function applyOptimisticCreatedSessionToPage(
             ...(metadata?.worktree ? { worktree: metadata.worktree } : {}),
             ...(metadata?.branch ? { branch: metadata.branch } : {}),
             ...(metadata?.createdAt ? { createdAt: metadata.createdAt } : {}),
-            ...(metadata?.updatedAt
-              ? {
-                  updatedAt: metadata.updatedAt,
-                  recencyAt: metadata.updatedAt,
-                }
-              : {}),
-            ...(metadata?.hasActivePrompt !== undefined
-              ? { hasActivePrompt: metadata.hasActivePrompt }
-              : {}),
           }
         : session,
     );
@@ -144,6 +125,9 @@ export function applyOptimisticCreatedSessionToPage(
     ];
     if (pageSize !== undefined && sessions.length > pageSize) {
       sessions = sessions.slice(0, pageSize);
+      const nextPage = { ...page, sessions };
+      delete nextPage.nextCursor;
+      return nextPage;
     }
   }
   return { ...page, sessions };

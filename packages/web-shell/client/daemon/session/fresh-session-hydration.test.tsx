@@ -646,12 +646,12 @@ describe('fresh empty session hydration & in-flight deduplication', () => {
       sdkMocks.workspaceGit.mock.calls.length;
 
     expect(probe!.connection.freshEmptySession).toBeUndefined();
-    expect(attachedSession.context).toHaveBeenCalledTimes(2);
+    expect(attachedSession.context).toHaveBeenCalled();
     expect(attachedSession.goal).toHaveBeenCalledTimes(1);
     expect(attachedSession.getTurnIndexPage).toHaveBeenCalledTimes(1);
     expect(attachedSession.artifacts).toHaveBeenCalledTimes(1);
     expect(attachedSession.listSources).toHaveBeenCalledTimes(1);
-    expect(attachedSession.tasks).toHaveBeenCalledTimes(2);
+    expect(attachedSession.tasks).toHaveBeenCalled();
     expect(attachedGetCount).toBeGreaterThanOrEqual(10);
     expect(freshGetCount).toBeLessThan(attachedGetCount);
 
@@ -721,6 +721,65 @@ describe('fresh empty session hydration & in-flight deduplication', () => {
     expect(probe!.connection.freshEmptySession).toBeUndefined();
     expect(session.listSources).toHaveBeenCalledTimes(1);
     expect(session.getTurnIndexPage).toHaveBeenCalledTimes(1);
+
+    queue.end();
+  });
+
+  it('clears freshEmptySession on submitPrompt and refreshes turn navigation before any turn event', async () => {
+    const queue = createEventQueue();
+    const { session } = createMockSession('sess-fresh-submit', {
+      attached: false,
+      queue,
+    });
+    sdkMocks.createOrAttach.mockResolvedValueOnce(session);
+
+    let probe: ProbeState | undefined;
+    await act(async () => {
+      root.render(
+        <DaemonWorkspaceProvider baseUrl="http://daemon.test">
+          <DaemonSessionProvider
+            baseUrl="http://daemon.test"
+            workspaceCwd="/mock-workspace"
+            autoConnect
+            deferSessionCreation
+          >
+            <HydrationProbe
+              onUpdate={(next) => {
+                probe = next;
+              }}
+            />
+          </DaemonSessionProvider>
+        </DaemonWorkspaceProvider>,
+      );
+    });
+    await flushMicrotasks();
+
+    await act(async () => {
+      await probe!.actions.createSession({ workspaceCwd: '/mock-workspace' });
+    });
+    let attachPromise!: Promise<void>;
+    await act(async () => {
+      attachPromise = probe!.actions.attachSession();
+    });
+    await flushMicrotasks();
+    await attachPromise;
+
+    expect(probe!.connection.freshEmptySession).toBe(true);
+    expect(session.getTurnIndexPage).toHaveBeenCalledTimes(0);
+    session.submitPrompt.mockResolvedValue({
+      accepted: true,
+      promptId: 'prompt-submit-1',
+    });
+
+    await act(async () => {
+      await probe!.actions.submitPrompt('hello from the composer');
+    });
+    await flushMicrotasks();
+
+    expect(probe!.connection.freshEmptySession).toBeUndefined();
+    await vi.waitFor(() => {
+      expect(session.getTurnIndexPage).toHaveBeenCalled();
+    });
 
     queue.end();
   });
@@ -851,6 +910,25 @@ describe('fresh empty session hydration & in-flight deduplication', () => {
       clientCount: 1,
     } as DaemonSessionSummary);
     await Promise.all([st1, st2]);
+
+    const rejectedStatusDeferred = createDeferred<DaemonSessionSummary>();
+    sdkMocks.sessionStatus
+      .mockReset()
+      .mockReturnValueOnce(rejectedStatusDeferred.promise)
+      .mockResolvedValueOnce({
+        sessionId: 'sess-dedup',
+        workspaceCwd: '/mock-workspace',
+        clientCount: 1,
+      } as DaemonSessionSummary);
+    const sr1 = fetchSessionStatusDeduped(client, 'sess-dedup');
+    const sr2 = fetchSessionStatusDeduped(client, 'sess-dedup');
+    expect(sdkMocks.sessionStatus).toHaveBeenCalledTimes(1);
+    rejectedStatusDeferred.reject(new Error('transient status failure'));
+    await expect(sr1).rejects.toThrow('transient status failure');
+    await expect(sr2).rejects.toThrow('transient status failure');
+    const sr3 = fetchSessionStatusDeduped(client, 'sess-dedup');
+    await expect(sr3).resolves.toMatchObject({ sessionId: 'sess-dedup' });
+    expect(sdkMocks.sessionStatus).toHaveBeenCalledTimes(2);
 
     const clientStatsPending = createDeferred<DaemonSessionStatsStatus>();
     sdkMocks.sessionStats

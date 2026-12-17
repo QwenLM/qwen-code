@@ -515,10 +515,6 @@ export function ChatPane({
     supportsTasks && connection.status === 'connected',
     0,
     workflowsEnabled,
-    undefined,
-    '',
-    undefined,
-    connection.freshEmptySession === true,
   );
   const transcriptHistory = useTranscriptHistory();
   const store = useTranscriptStore();

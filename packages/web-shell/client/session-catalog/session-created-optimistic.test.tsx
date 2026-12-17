@@ -199,6 +199,28 @@ describe('sessionCatalogController.sessionCreated optimistic insertion and coale
     getSessionCatalogStore(client).dispose();
   });
 
+  it('drops the stale nextCursor when optimistic insertion truncates a full first page', async () => {
+    const { client } = createMockClient({
+      sessions: [makeSummary('s-1'), makeSummary('s-2')],
+      nextCursor: 'cursor-2',
+    });
+    const store = getSessionCatalogStore(client);
+    const query: SessionCatalogQuery = {
+      routeKind: 'workspace',
+      workspaceCwd: '/work',
+      options: { pageSize: 2 },
+    };
+    await store.loadOnce(query);
+    store.insertCreatedSession('/work', 's-3', { displayName: 'Third' });
+    const page = store.getSnapshot(query).page;
+    expect(page?.sessions.map((session) => session.sessionId)).toEqual([
+      's-3',
+      's-1',
+    ]);
+    expect(page?.nextCursor).toBeUndefined();
+    store.dispose();
+  });
+
   it('respects archived/cursor/parent filters and merges in place when sessionId already exists', async () => {
     const { client } = createMockClient({
       sessions: [makeSummary('s-1', { displayName: 'One' })],
