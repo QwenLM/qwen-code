@@ -305,6 +305,22 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/watch-fix-check-messages.transcript-stub.ts',
     ],
     [
+      './client/components/messages/autofix-pr-tool.ts',
+      './client/components/messages/autofix-pr-tool.transcript-stub.ts',
+    ],
+    [
+      './client/components/messages/autofix-pr-tool-messages.ts',
+      './client/components/messages/autofix-pr-tool-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/messages/AutofixPrCommandMessage.tsx',
+      './client/components/messages/AutofixPrCommandMessage.transcript-stub.ts',
+    ],
+    [
+      './client/components/messages/autofix-pr-command.ts',
+      './client/components/messages/autofix-pr-command.transcript-stub.ts',
+    ],
+    [
       './client/components/messages/AssistantMessageRow.tsx',
       './client/components/messages/AssistantMessageRow.transcript-stub.tsx',
     ],

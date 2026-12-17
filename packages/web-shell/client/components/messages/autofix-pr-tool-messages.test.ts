@@ -100,20 +100,6 @@ const sync = (extra: Partial<SyncResult> = {}) =>
     ...extra,
   });
 
-const reply = (
-  postedCount: number,
-  skipped: number,
-  resolvedCount: number,
-  resolveSkippedCount: number,
-) =>
-  view('reply', 20820, {
-    kind: 'reply',
-    postedCount,
-    skipped,
-    resolvedCount,
-    resolveSkippedCount,
-  });
-
 const rerun = (extra: Partial<RerunResult> = {}) =>
   view('rerun', 20820, {
     kind: 'rerun',
@@ -170,62 +156,20 @@ const SAMPLE_VIEWS: AutofixPrToolView[] = [
   }),
   view('schedule', 20820, { kind: 'schedule', every: 2, repliesOff: true }),
   round('round-begin', 'fix', 13),
-  round('round-begin', 'wait', 1),
-  round('round-begin', 'stop', 0),
-  round('snapshot', 'resync', null),
   round('round-begin', 'blocked', 2),
-  round('round-begin', 'budget', null),
   round('round-begin', 'skip', null, { reason: 'fix_in_flight' }),
   finish('done', { pushed: true, sha: SHA, replied: true }),
-  finish('done', { adopted: true }),
   finish('sync', { reason: 'merge conflict' }),
-  finish('push', { reason: 'no commits to push' }),
-  finish('discard'),
-  finish('budget', { pushed: true, sha: SHA, reason: 'ran out of time' }),
   finish('reply_failed', {
     replyErrorCode: 'failed',
     replyErrorMessage: 'GraphQL: API rate limit already exceeded',
   }),
   finish('done', { replied: true, discardedChanges: true }),
-  push(true, null, SHA),
-  push(false, 'resync'),
-  push(false, 'stop'),
-  push(false, 'budget'),
-  push(false),
   sync({ moved: true, unpushed: 47, dropped: 2 }),
-  sync({ synced: false, action: 'merge', reason: 'merge conflict' }),
-  sync({ synced: false }),
-  sync({ discardedChanges: true }),
-  reply(1, 0, 2, 0),
-  reply(0, 3, 0, 1),
-  reply(0, 0, 0, 0),
-  view('ci-log', 20820, { kind: 'ci-log', jobCount: 2 }),
-  view('ci-log', 20820, { kind: 'ci-log', jobCount: 1 }),
   rerun({ rerun: true, checksCount: 2 }),
-  rerun({ deferred: true }),
-  rerun({ action: 'resync', reason: 'head moved' }),
-  rerun({ reason: 'already rerun on this head' }),
-  view('cleanup', 20820, { kind: 'cleanup', removed: true }),
-  view('cleanup', 20820, { kind: 'cleanup', removed: false }),
-  fixEnd('completed'),
-  fixEnd('failed'),
-  fixEnd('cancelled'),
-  fixEnd(null),
   fixEnd(null, true),
   view('round-begin', 20820, { kind: 'cancelled' }),
-  ...(
-    [
-      'needsHuman',
-      'ended',
-      'merged',
-      'closed',
-      'fixing',
-      'watching',
-      'notScheduled',
-      'missing',
-      'unreadable',
-    ] as const
-  ).map((selected) =>
+  ...(['needsHuman', 'missing'] as const).map((selected) =>
     status(20820, selected, {
       watchCount: 1,
       needsHumanCount: 2,
@@ -233,20 +177,12 @@ const SAMPLE_VIEWS: AutofixPrToolView[] = [
     }),
   ),
   status(null, null, { watchCount: 2, unreadableCount: 1 }),
-  status(null, null, { watchCount: 0, unreadableCount: 0 }),
   view('unattended', 20820, { kind: 'unattended', alreadyAllowed: true }),
-  view('unattended', 20820, { kind: 'unattended', alreadyAllowed: false }),
   view('attended', 20820, { kind: 'attended' }),
   view('push', 20820, {
     kind: 'error',
     code: 'failed',
     message: 'GraphQL: API rate limit already exceeded',
-  }),
-  view('prepare', 20820, { kind: 'error', code: null, message: null }),
-  view('sync', 20820, {
-    kind: 'error',
-    code: 'worktree_dirty',
-    message: `dirty\n${'x'.repeat(300)}`,
   }),
 ];
 

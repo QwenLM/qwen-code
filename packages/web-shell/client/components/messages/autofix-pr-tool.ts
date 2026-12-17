@@ -105,6 +105,10 @@ export type AutofixPrResult =
       dropped?: number | null;
       unpushed?: number | null;
       abandonedFix?: boolean;
+      moved?: boolean;
+      resyncAttempts?: number;
+      syncAction?: 'merge' | null;
+      timedOut?: boolean;
     }
   | {
       kind: 'round-finish';
@@ -120,12 +124,15 @@ export type AutofixPrResult =
       dropped?: number | null;
       reachedMaxPushes?: boolean;
       resolveRetryError?: string | null;
+      abandonedFix?: boolean;
+      timedOut?: boolean;
     }
   | {
       kind: 'push';
       pushed: boolean;
       action: AutofixPrPushAction | null;
       sha: string | null;
+      reason?: string | null;
     }
   | {
       kind: 'sync';
@@ -136,6 +143,8 @@ export type AutofixPrResult =
       action: 'merge' | null;
       reason: string | null;
       discardedChanges: boolean;
+      abandonedFix?: boolean;
+      timedOut?: boolean;
     }
   | {
       kind: 'reply';
@@ -191,6 +200,10 @@ function getNonNegativeInt(value: unknown): number | null {
     : null;
 }
 
+function isAbandonedFix(value: unknown): boolean {
+  return value === true || isRecord(value);
+}
+
 function getPositiveInt(value: unknown): number | null {
   return typeof value === 'number' && Number.isInteger(value) && value > 0
     ? value
@@ -240,7 +253,15 @@ function isCancellationRefusal(
       text.startsWith('User intentionally cancelled this tool call') ||
       text.startsWith(
         'The tool had already completed; its output was discarded.',
-      ))
+      ) ||
+      text.startsWith(
+        'The tool had already completed, but its output was discarded when the user interrupted',
+      ) ||
+      text.startsWith(
+        'The user interrupted this tool call to send you a message',
+      ) ||
+      text.startsWith('Tool call was cancelled before execution.') ||
+      text.startsWith('Skipped because a permission request was cancelled'))
   );
 }
 
@@ -302,7 +323,8 @@ function parseRoundAction(
   const reason = getString(payload['reason']);
   const dropped = getNonNegativeInt(payload['dropped']);
   const unpushed = getNonNegativeInt(payload['unpushed']);
-  const abandonedFix = payload['abandonedFix'];
+  const resyncAttempts = getNonNegativeInt(payload['resyncAttempts']);
+  const syncAction = getString(payload['syncAction']);
   return {
     kind: 'round-action',
     action: action as AutofixPrRoundAction,
@@ -311,10 +333,13 @@ function parseRoundAction(
     ...(payload['autoDiscarded'] === true ? { autoDiscarded: true } : {}),
     ...(dropped !== null ? { dropped } : {}),
     ...(unpushed !== null ? { unpushed } : {}),
-    ...(abandonedFix === true ||
-    (typeof abandonedFix === 'object' && abandonedFix !== null)
-      ? { abandonedFix: true }
+    ...(isAbandonedFix(payload['abandonedFix']) ? { abandonedFix: true } : {}),
+    ...(payload['moved'] === true ? { moved: true } : {}),
+    ...(resyncAttempts !== null && resyncAttempts > 1
+      ? { resyncAttempts }
       : {}),
+    ...(syncAction === 'merge' ? { syncAction: 'merge' as const } : {}),
+    ...(payload['timedOut'] === true ? { timedOut: true } : {}),
   };
 }
 
@@ -353,6 +378,10 @@ function parseRoundFinish(
     ...(dropped !== null ? { dropped } : {}),
     ...(payload['reachedMaxPushes'] === true ? { reachedMaxPushes: true } : {}),
     ...(resolveRetryError ? { resolveRetryError } : {}),
+    ...(sync && isAbandonedFix(sync['abandonedFix'])
+      ? { abandonedFix: true }
+      : {}),
+    ...(sync?.['timedOut'] === true ? { timedOut: true } : {}),
   };
 }
 
@@ -361,11 +390,13 @@ function parsePush(payload: Record<string, unknown>): AutofixPrResult | null {
   if (typeof pushed !== 'boolean') return null;
   const action = getString(payload['action']);
   if (action !== undefined && !PUSH_ACTIONS.has(action)) return null;
+  const reason = getString(payload['reason']);
   return {
     kind: 'push',
     pushed,
     action: (action as AutofixPrPushAction | undefined) ?? null,
     sha: getString(payload['sha']) ?? null,
+    ...(reason ? { reason } : {}),
   };
 }
 
@@ -383,6 +414,8 @@ function parseSync(payload: Record<string, unknown>): AutofixPrResult | null {
     action: action === 'merge' ? 'merge' : null,
     reason: getString(payload['reason']) ?? null,
     discardedChanges: payload['discardedChanges'] === true,
+    ...(isAbandonedFix(payload['abandonedFix']) ? { abandonedFix: true } : {}),
+    ...(payload['timedOut'] === true ? { timedOut: true } : {}),
   };
 }
 
@@ -463,6 +496,12 @@ function parseStatus(
     : [];
   let selected: AutofixPrWatchState | null = null;
   let needsHumanCount = 0;
+  if (pr === null) {
+    needsHumanCount = watches.reduce((count, item) => {
+      if (!isRecord(item) || !Array.isArray(item['needsHuman'])) return count;
+      return count + item['needsHuman'].length;
+    }, 0);
+  }
   if (pr !== null) {
     const entry = watches.find(
       (item) => isRecord(item) && getPositiveInt(item['pr']) === pr,

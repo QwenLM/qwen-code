@@ -377,7 +377,11 @@ describe('applyWatchFixCheckCollapse — positive structured no-change runs', ()
           kind: 'other',
           status: 'completed',
           args: { command: 'sync', pr: 20820 },
-          rawOutput: JSON.stringify({ synced: true, moved: false }),
+          rawOutput: JSON.stringify({
+            synced: true,
+            moved: false,
+            headSha: 'abc123def456',
+          }),
         },
         {
           callId: 'snap-2',
@@ -906,7 +910,7 @@ describe('applyWatchFixCheckCollapse — strict fail-closed negative invariants'
     ) {
       (finalAssistant.message as { content?: string }).content = undefined;
     }
-    expect(inspectWatchFixNoChangeTurn(undefinedAssistant)).not.toBeNull();
+    expect(inspectWatchFixNoChangeTurn(undefinedAssistant)).toBeNull();
 
     expect(
       inspectWatchFixNoChangeTurn(

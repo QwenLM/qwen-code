@@ -82,6 +82,7 @@ export function parseAutofixPrCommand(
         return null;
       }
       everySeen = true;
+      if (once || audit) return null;
       index += 1;
       continue;
     }
@@ -91,7 +92,11 @@ export function parseAutofixPrCommand(
       if (token === '--once') once = true;
       if (token === '--watch') watch = true;
       if (token === '--audit') audit = true;
-      if ((inPlace && autoWorkspace) || (once && watch) || (audit && watch)) {
+      if (
+        (inPlace && autoWorkspace) ||
+        (once && (watch || everySeen)) ||
+        (audit && (watch || everySeen))
+      ) {
         return null;
       }
       continue;

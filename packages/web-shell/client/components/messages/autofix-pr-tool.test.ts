@@ -164,15 +164,25 @@ describe('getAutofixPrToolView', () => {
       wasCancelled: true,
     });
     expect(cancelled?.result).toEqual({ kind: 'cancelled' });
-    expect(
-      getAutofixPrToolView(
-        jsonTool(
-          { command: 'round-begin', pr: 20820 },
-          {},
-          { status: 'failed', rawOutput: 'Tool execution was cancelled.' },
-        ),
-      )?.result,
-    ).toEqual({ kind: 'cancelled' });
+    for (const message of [
+      'Tool execution was cancelled.',
+      'User intentionally cancelled this tool call',
+      'The tool had already completed; its output was discarded.',
+      'The tool had already completed, but its output was discarded when the user interrupted to send you a message',
+      'The user interrupted this tool call to send you a message',
+      'Tool call was cancelled before execution.',
+      'Skipped because a permission request was cancelled before the user answered',
+    ]) {
+      expect(
+        getAutofixPrToolView(
+          jsonTool(
+            { command: 'round-begin', pr: 20820 },
+            {},
+            { status: 'failed', rawOutput: message },
+          ),
+        )?.result,
+      ).toEqual({ kind: 'cancelled' });
+    }
     expect(
       getAutofixPrToolView(
         jsonTool(
@@ -199,6 +209,9 @@ describe('getAutofixPrToolView', () => {
             dropped: 2,
             unpushed: 1,
             abandonedFix: { startedAt: null },
+            moved: true,
+            resyncAttempts: 2,
+            syncAction: 'merge',
           },
         ),
       )?.result,
@@ -211,6 +224,9 @@ describe('getAutofixPrToolView', () => {
       dropped: 2,
       unpushed: 1,
       abandonedFix: true,
+      moved: true,
+      resyncAttempts: 2,
+      syncAction: 'merge',
     });
     expect(
       getAutofixPrToolView(
@@ -221,7 +237,12 @@ describe('getAutofixPrToolView', () => {
             pushed: true,
             replied: true,
             reachedMaxPushes: true,
-            sync: { dropped: 2, discardedChanges: true },
+            sync: {
+              dropped: 2,
+              discardedChanges: true,
+              abandonedFix: { startedAt: null },
+              timedOut: true,
+            },
             resolveRetryError: 'timeout',
           },
         ),
@@ -232,6 +253,8 @@ describe('getAutofixPrToolView', () => {
       dropped: 2,
       discardedChanges: true,
       resolveRetryError: 'timeout',
+      abandonedFix: true,
+      timedOut: true,
     });
     expect(
       getAutofixPrToolView(
@@ -245,6 +268,34 @@ describe('getAutofixPrToolView', () => {
       action: 'skip',
       reason: 'fix_in_flight',
     });
+    expect(
+      getAutofixPrToolView(
+        jsonTool(
+          { command: 'sync', pr: 20820 },
+          {
+            synced: true,
+            moved: false,
+            abandonedFix: { startedAt: null },
+            timedOut: true,
+          },
+        ),
+      )?.result,
+    ).toMatchObject({
+      kind: 'sync',
+      abandonedFix: true,
+      timedOut: true,
+    });
+    expect(
+      getAutofixPrToolView(
+        jsonTool(
+          { command: 'status', pr: undefined },
+          {
+            watches: [{ pr: 7, needsHuman: [{ kind: 'x' }] }],
+            unreadable: [],
+          },
+        ),
+      )?.result,
+    ).toMatchObject({ kind: 'status', needsHumanCount: 1 });
   });
 
   it('parses prepare resume/takeover and in-place mode', () => {
@@ -311,7 +362,13 @@ describe('getAutofixPrToolView', () => {
           { pushed: false, action: 'resync', reason: 'remote moved' },
         ),
       )?.result,
-    ).toEqual({ kind: 'push', pushed: false, action: 'resync', sha: null });
+    ).toEqual({
+      kind: 'push',
+      pushed: false,
+      action: 'resync',
+      sha: null,
+      reason: 'remote moved',
+    });
 
     expect(
       getAutofixPrToolView(

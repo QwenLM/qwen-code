@@ -36,6 +36,8 @@ export interface AutofixPrToolCopy {
     events: (count: number) => string;
     autoDiscarded: string;
     abandonedFix: string;
+    resyncAttempts: (count: number) => string;
+    timedOut: string;
   };
   roundFinish: {
     pushed: (sha: string | null) => string;
@@ -152,6 +154,8 @@ const en: AutofixPrToolCopy = {
     events: (count) => (count === 1 ? '1 event' : `${count} events`),
     autoDiscarded: 'worktree changes discarded automatically',
     abandonedFix: 'abandoned fix discarded',
+    resyncAttempts: (count) => `resync attempts: ${count}`,
+    timedOut: 'timed out',
   },
   roundFinish: {
     pushed: (sha) => (sha ? `pushed ${sha}` : 'pushed'),
@@ -273,6 +277,8 @@ const zhCN: AutofixPrToolCopy = {
     events: (count) => `${count} 个事件`,
     autoDiscarded: '已自动丢弃工作区改动',
     abandonedFix: '已丢弃遗留修复',
+    resyncAttempts: (count) => `重同步尝试：${count} 次`,
+    timedOut: '已超时',
   },
   roundFinish: {
     pushed: (sha) => (sha ? `已推送 ${sha}` : '已推送'),
@@ -391,6 +397,8 @@ const zhTW: AutofixPrToolCopy = {
     events: (count) => `${count} 個事件`,
     autoDiscarded: '已自動捨棄工作區改動',
     abandonedFix: '已捨棄遺留修復',
+    resyncAttempts: (count) => `重同步嘗試：${count} 次`,
+    timedOut: '已逾時',
   },
   roundFinish: {
     pushed: (sha) => (sha ? `已推送 ${sha}` : '已推送'),
@@ -509,6 +517,8 @@ const ru: AutofixPrToolCopy = {
     events: (count) => `Событий: ${count}`,
     autoDiscarded: 'изменения в рабочей копии отброшены автоматически',
     abandonedFix: 'брошенное исправление отброшено',
+    resyncAttempts: (count) => `попыток повторной синхронизации: ${count}`,
+    timedOut: 'тайм-аут',
   },
   roundFinish: {
     pushed: (sha) => (sha ? `отправлено ${sha}` : 'отправлено'),
@@ -628,6 +638,8 @@ const ar: AutofixPrToolCopy = {
     events: (count) => `الأحداث: ${count}`,
     autoDiscarded: 'تم تجاهل تغييرات مساحة العمل تلقائيًا',
     abandonedFix: 'تم تجاهل إصلاح متروك',
+    resyncAttempts: (count) => `محاولات إعادة المزامنة: ${count}`,
+    timedOut: 'انتهت المهلة',
   },
   roundFinish: {
     pushed: (sha) => (sha ? `تم الدفع ${sha}` : 'تم الدفع'),
@@ -801,6 +813,12 @@ function formatResult(
           ? copy.sync.unpushed(result.unpushed)
           : null,
         result.abandonedFix ? copy.roundAction.abandonedFix : null,
+        result.moved ? copy.sync.headMoved : null,
+        result.resyncAttempts !== undefined && result.resyncAttempts > 1
+          ? copy.roundAction.resyncAttempts(result.resyncAttempts)
+          : null,
+        result.syncAction === 'merge' ? copy.sync.needsMerge : null,
+        result.timedOut ? copy.roundAction.timedOut : null,
       ]);
       const reason = clipDetail(result.reason);
       return reason &&
@@ -824,6 +842,8 @@ function formatResult(
           : null,
         result.reachedMaxPushes ? copy.roundFinish.maxPushesReached : null,
         resolveError ? copy.roundFinish.resolveRetryFailed(resolveError) : null,
+        result.abandonedFix ? copy.roundAction.abandonedFix : null,
+        result.timedOut ? copy.roundAction.timedOut : null,
       ]);
       if (result.phase === 'done') {
         return join([
@@ -859,15 +879,27 @@ function formatResult(
         reason ? copy.withDetail(phaseLabel, reason) : phaseLabel,
       ]);
     }
-    case 'push':
+    case 'push': {
       if (result.pushed) {
         return copy.push.pushed(shortSha(result.sha));
       }
-      if (result.action === 'resync') return copy.roundAction.resync;
-      if (result.action === 'stop') return copy.roundAction.stop;
-      if (result.action === 'budget') return copy.roundAction.budget;
-      return copy.push.nothing;
+      const label =
+        result.action === 'resync'
+          ? copy.roundAction.resync
+          : result.action === 'stop'
+            ? copy.roundAction.stop
+            : result.action === 'budget'
+              ? copy.roundAction.budget
+              : null;
+      if (!label) return copy.push.nothing;
+      const reason = clipDetail(result.reason);
+      return reason ? copy.withDetail(label, reason) : label;
+    }
     case 'sync': {
+      const extras = [
+        result.abandonedFix ? copy.roundAction.abandonedFix : null,
+        result.timedOut ? copy.roundAction.timedOut : null,
+      ];
       if (result.synced) {
         return join([
           copy.sync.synced,
@@ -879,6 +911,7 @@ function formatResult(
             ? copy.sync.dropped(result.dropped)
             : null,
           result.discardedChanges ? copy.sync.discardedChanges : null,
+          ...extras,
         ]);
       }
       const label =
@@ -892,6 +925,7 @@ function formatResult(
           ? copy.sync.dropped(result.dropped)
           : null,
         result.discardedChanges ? copy.sync.discardedChanges : null,
+        ...extras,
       ]);
       const reason = clipDetail(result.reason);
       return reason ? copy.withDetail(base, reason) : base;
@@ -915,8 +949,12 @@ function formatResult(
     case 'rerun': {
       if (result.deferred) return copy.rerun.deferred;
       if (result.rerun) return copy.rerun.requested(result.checksCount);
-      if (result.action === 'resync') return copy.roundAction.resync;
       const reason = clipDetail(result.reason);
+      if (result.action === 'resync') {
+        return reason
+          ? copy.withDetail(copy.roundAction.resync, reason)
+          : copy.roundAction.resync;
+      }
       return reason
         ? copy.withDetail(copy.rerun.notRequested, reason)
         : copy.rerun.notRequested;
@@ -951,6 +989,9 @@ function formatResult(
         result.watchCount > 0
           ? copy.status.watches(result.watchCount)
           : copy.status.noWatch,
+        result.needsHumanCount > 0
+          ? copy.status.needsHuman(result.needsHumanCount)
+          : null,
         result.unreadableCount > 0
           ? copy.status.unreadable(result.unreadableCount)
           : null,

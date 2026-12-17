@@ -501,12 +501,12 @@ function parseSnapshotNoChange(
   };
 }
 
-function isCleanNoOpSync(
+function parseCleanNoOpSyncHeadSha(
   payload: Record<string, unknown>,
   args: Record<string, unknown> | undefined,
-): boolean {
-  if (args?.['discard'] === true) return false;
-  if (payload['synced'] !== true || payload['moved'] !== false) return false;
+): string | null {
+  if (args?.['discard'] === true) return null;
+  if (payload['synced'] !== true || payload['moved'] !== false) return null;
   if (
     payload['action'] !== undefined ||
     payload['reason'] !== undefined ||
@@ -517,9 +517,11 @@ function isCleanNoOpSync(
     payload['abandonedFix'] !== undefined ||
     payload['timedOut'] === true
   ) {
-    return false;
+    return null;
   }
-  return true;
+  const headSha =
+    typeof payload['headSha'] === 'string' ? payload['headSha'].trim() : '';
+  return headSha || null;
 }
 
 function isCompletedStandaloneTool(
@@ -616,6 +618,7 @@ export function inspectWatchFixNoChangeTurn(
   let firstVerifiedCheckIndex = -1;
   const assistantMessages: Array<{ index: number; content: string }> = [];
   const syncArgsList: Array<Record<string, unknown> | undefined> = [];
+  const syncHeadShas: string[] = [];
 
   for (let i = 1; i < turnItems.length; i += 1) {
     const item = turnItems[i]!;
@@ -648,10 +651,8 @@ export function inspectWatchFixNoChangeTurn(
       ) {
         return null;
       }
-      assistantMessages.push({
-        index: i,
-        content: typeof msg.content === 'string' ? msg.content.trim() : '',
-      });
+      if (typeof msg.content !== 'string') return null;
+      assistantMessages.push({ index: i, content: msg.content.trim() });
       continue;
     }
 
@@ -692,7 +693,9 @@ export function inspectWatchFixNoChangeTurn(
       if (!payload) return null;
 
       if (command === 'sync') {
-        if (!isCleanNoOpSync(payload, args)) return null;
+        const syncHeadSha = parseCleanNoOpSyncHeadSha(payload, args);
+        if (!syncHeadSha) return null;
+        syncHeadShas.push(syncHeadSha);
         syncArgsList.push(args);
         continue;
       }
@@ -731,6 +734,9 @@ export function inspectWatchFixNoChangeTurn(
     return null;
   }
 
+  if (syncHeadShas.some((headSha) => headSha !== verifiedCheck.headSha)) {
+    return null;
+  }
   for (const syncArgs of syncArgsList) {
     if (
       !matchesOptionalArgIdentity(
