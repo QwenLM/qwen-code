@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { DatabaseIcon, GaugeIcon } from 'lucide-react';
 import { useI18n } from '../i18n';
+import { setBoundedMapEntry } from '../utils/bounded-map';
 import {
   formatCompact,
   formatOutputSpeedTooltip,
@@ -38,7 +39,11 @@ interface ComposerUsageStatsProps {
   running: boolean;
   /** Active model ID in the composer; scopes the headline tok/s reading. */
   currentModel?: string;
-  /** False while a keep-alive host hides this view; stops all refreshes/polling. */
+  /**
+   * False while this view is not live (hidden by a keep-alive host, or the
+   * session connection is reconnecting); cached readings still paint but all
+   * refreshes/polling stop.
+   */
   active?: boolean;
   /** Opens the full token usage or diagnostics statistics panel. */
   onOpen?: () => void;
@@ -68,20 +73,6 @@ function readCachedEntry(
   return entry?.reading.sessionId === sessionId ? entry : undefined;
 }
 
-function readCachedReading(
-  loadStats: LoadStats | undefined,
-  sessionId: string | undefined,
-): SessionUsageStatsSnapshot | undefined {
-  return readCachedEntry(loadStats, sessionId)?.reading;
-}
-
-function readCachedModel(
-  loadStats: LoadStats | undefined,
-  sessionId: string | undefined,
-): string | undefined {
-  return readCachedEntry(loadStats, sessionId)?.model;
-}
-
 function cacheReading(
   loadStats: LoadStats | undefined,
   reading: SessionUsageStatsSnapshot,
@@ -93,13 +84,15 @@ function cacheReading(
     bySession = new Map();
     lastReadings.set(loadStats, bySession);
   }
-  bySession.delete(reading.sessionId);
-  bySession.set(reading.sessionId, { reading, model });
-  while (bySession.size > MAX_CACHED_SESSIONS) {
-    const oldest = bySession.keys().next().value;
-    if (oldest === undefined) break;
-    bySession.delete(oldest);
-  }
+  // A missing model (for example before the connection reports it) must not
+  // erase a model already known for this session.
+  const knownModel = model ?? bySession.get(reading.sessionId)?.model;
+  setBoundedMapEntry(
+    bySession,
+    reading.sessionId,
+    { reading, model: knownModel },
+    MAX_CACHED_SESSIONS,
+  );
 }
 
 /**
@@ -139,9 +132,7 @@ export function ComposerUsageStats({
   onOpen,
 }: ComposerUsageStatsProps) {
   const { t } = useI18n();
-  const [status, setStatus] = useState<SessionUsageStatsSnapshot | null>(
-    () => readCachedReading(loadStats, sessionId) ?? null,
-  );
+  const [status, setStatus] = useState<SessionUsageStatsSnapshot | null>(null);
   const sessionIdRef = useRef(sessionId);
   sessionIdRef.current = sessionId;
   const loadStatsRef = useRef(loadStats);
@@ -207,8 +198,10 @@ export function ComposerUsageStats({
       });
   }, []);
 
-  // Declared before the refresh effect so a new session reads at once.
+  // Declared before the refresh effect so a new session reads at once; the
+  // previous session's live snapshot must not be read as this one's.
   useEffect(() => {
+    setStatus(null);
     lastStartRef.current = 0;
     return () => {
       abortRef.current?.abort();
@@ -249,17 +242,16 @@ export function ComposerUsageStats({
     return () => document.removeEventListener('visibilitychange', refresh);
   }, [active, refresh]);
 
-  const displayed =
-    status?.sessionId === sessionId
-      ? status
-      : readCachedReading(loadStats, sessionId);
+  const live = status?.sessionId === sessionId ? status : undefined;
+  const cached = live ? undefined : readCachedEntry(loadStats, sessionId);
+  const displayed = live ?? cached?.reading;
   if (!displayed || displayed.sessionId !== sessionId) return null;
   const totals = summarizeSessionUsage(displayed);
   if (totals.total <= 0) return null;
 
-  const speedModel = active
-    ? currentModel
-    : (readCachedModel(loadStats, sessionId) ?? currentModel);
+  // The live snapshot belongs to the composer's current model; a cached
+  // snapshot keeps the model it was recorded with, never the outgoing one.
+  const speedModel = cached ? cached.model : currentModel;
   const speedReading = resolvePrimaryOutputSpeed(displayed, totals, speedModel);
   const speed = speedReading?.speed;
   const speedText =
