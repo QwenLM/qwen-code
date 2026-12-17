@@ -1617,13 +1617,14 @@ below.
 
 Managed Server and Runtime Broker share the single V1 baseline in
 [`persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql`](persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql).
-Do not edit `V1__managed_schema.sql` in place: it is frozen at its SHA-256 digest
-(`ManagedSchema.FROZEN_V1_SHA256`, checked at migration discovery before fresh
-initialization or Flyway baseline) so existing local H2 dogfooding catalogs keep
-matching Flyway checksums. Schema changes add ordered incremental Flyway migrations
-(`V2__<description>.sql`, ...) under `db/managed-schema/`; the shared schema loader
-folds `V1 + V2+` DDL into the canonical structural model so Flyway and structural
-validation keep one source of truth. The Server loads it through Flyway; Broker
+Its SHA-256 digest is pinned by `ManagedSchema.FROZEN_V1_SHA256` and checked at
+migration discovery before fresh initialization or Flyway baseline. Until the
+first formal Managed Agent release, schema changes edit V1 in place and re-pin
+that digest in the same change; development catalogs created from an earlier V1,
+including local H2 dogfooding catalogs, must be recreated. The shared schema
+loader still folds any ordered `V2__<description>.sql` migrations under
+`db/managed-schema/` into the canonical structural model, so Flyway and
+structural validation keep one source of truth. The Server loads it through Flyway; Broker
 initialization reads the same resource. Both refuse a legacy, partial, foreign,
 history-only, tampered-V1, or unsupported newer-version catalog before schema writes.
 An already initialized complete catalog is structurally validated before pending

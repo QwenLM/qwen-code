@@ -14,21 +14,20 @@ Reference: the MySQL chapter, printed pages 32–35, in the
 
 ## Decisions
 
-- Give every table an unsigned auto-increment, unique `id`. Use it as the primary
-  key except on `ma_session` and `ma_tenant_guard`, which retain their original
-  business primary keys `(tenant_id, session_id)` and `(tenant_id, guard_domain)`.
-  These two tables originally coordinated existing records through upserts. With
-  `id` as their clustered primary key, native MySQL captured `PRIMARY` supremum
-  locks blocking unrelated Sessions, tenants and guard domains during
-  acquisition. Keep their business clustering and a separate unique `id` index.
-  Acquisition now locks the business key first and inserts only a missing row,
-  then falls back to the locking read when a concurrent creator wins the insert.
-  A held row therefore keeps a record lock alone on either primary key. Under
-  REPEATABLE READ, concurrent first creators that miss in one business-key gap
-  can still wait or deadlock; that cost, limited to first creation, is accepted
-  ([#21129](https://github.com/QwenLM/qwen-code/issues/21129)). The other 36 tables keep `id`
-  primary keys and unique business keys. Business identities, tenant scoping,
-  idempotency, and fencing continue to use the original business keys.
+- Give every table an unsigned auto-increment `id` primary key and keep each
+  business key as a unique key with its original column order and collation.
+  `ma_session` and `ma_tenant_guard` coordinate their rows by business key: an
+  upsert there would hit the duplicate through the secondary unique key, whose
+  check takes next-key locks and, under REPEATABLE READ, leaves a lock on the
+  `PRIMARY` supremum that blocks unrelated Sessions, tenants and guard domains.
+  Acquisition therefore locks the business key first and inserts only a missing
+  row, then falls back to the locking read when a concurrent creator wins the
+  insert, so a held row keeps a record lock alone. Under REPEATABLE READ,
+  concurrent first creators that miss in one business-key gap can still wait or
+  deadlock; that cost, limited to first creation, is accepted
+  ([#21129](https://github.com/QwenLM/qwen-code/issues/21129)). Business
+  identities, tenant scoping, idempotency, and fencing continue to use the
+  business keys.
 - Keep the existing `gmt_create` and `gmt_modified` names and all
   epoch-millisecond timestamp fields. Application clocks, lease deadlines, and
   ordered pagination depend on the current timestamp contracts.
@@ -83,9 +82,9 @@ existing global and session CHECK-enforcement requirements remain in force.
 
 - Exercise Broker and Flyway initialization, repeated validation, row ID
   generation on fresh H2 and disposable MySQL 8.4 databases.
-- Independently verify all 38 generated IDs are unique, both coordination tables
-  retain their ordered business primary keys, and the other 36 retain `id`
-  primary keys. Native concurrency checks must preserve same-key exclusion,
+- Independently verify all 38 generated IDs are unique, every table uses its
+  `id` primary key, and each business key stays unique in its original order.
+  Native concurrency checks must preserve same-key exclusion,
   independent guard domains/tenants/Sessions, concurrent first creation,
   committed migration-fence visibility, SSH overlap arbitration, publication
   ordering and bounded lifecycle completion. Existing failures remain unresolved
