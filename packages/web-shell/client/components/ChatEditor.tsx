@@ -112,6 +112,7 @@ import { ModeIcon } from './ModeIcon';
 import { getWorkflowModeControlState } from './workflow-mode-control-state';
 import { planSlashSectionRows } from '../utils/slashSectionPlan';
 import { getModelDisplayName } from '../utils/modelDisplay';
+import type { ComposerModelHint } from '../utils/composerModels';
 import { getContextUsageLevel } from '../utils/contextUsage';
 import { pastedTextTitle } from '../utils/largePaste';
 import type { ContextCompressionControls } from '../hooks/useContextUsageControls';
@@ -406,12 +407,7 @@ interface ChatEditorProps {
     WebShellModelPickerContext,
     'sessionId' | 'workspaceId' | 'workspaceCwd' | 'daemonBaseUrl'
   >;
-  availableModels?: Array<{
-    id: string;
-    label?: string;
-    description?: string;
-    reasoningPreview?: DaemonReasoningControls;
-  }>;
+  availableModels?: ComposerModelHint[];
   onConnectModel?: () => void;
   unavailableModels?: readonly WebShellUnavailableModel[];
   mountUnavailableModelTooltip?: WebShellUnavailableModelTooltipMount;
