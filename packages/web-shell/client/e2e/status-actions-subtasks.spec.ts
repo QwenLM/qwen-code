@@ -158,9 +158,20 @@ for (const mobile of [false, true]) {
       await expect.poll(() => editorValue(page)).toContain('Release notes');
       await expect.poll(() => editorValue(page)).toContain('Docs check');
       const inserted = await editorValue(page);
-      if (mobile) await summary.tap();
-      else await summary.click();
+      await expect(summary).toHaveCount(0);
+      await expect(integration).toHaveCount(0);
       await expect.poll(() => editorValue(page)).toBe(inserted);
+      const input = page.locator(
+        mobile
+          ? 'textarea[data-web-shell-composer-editor]'
+          : '[data-web-shell-composer-editor] .cm-content',
+      );
+      await input.focus();
+      await input.press('Control+A');
+      await input.press('Space');
+      await expect(summary).toHaveCount(0);
+      await input.press('Backspace');
+      await expect(summary).toBeVisible();
       expect(daemon.promptRequests()).toHaveLength(0);
       expect(daemon.modelRequests()).toHaveLength(0);
     });

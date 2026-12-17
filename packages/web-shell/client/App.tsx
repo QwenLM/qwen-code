@@ -9595,6 +9595,7 @@ export function App({
   const composerTextRef = useRef('');
   const followupListSyncRef = useRef<(text: string) => void>(() => {});
   const [composerShellMode, setComposerShellMode] = useState(false);
+  const [draftEmpty, setDraftEmpty] = useState(true);
   const [hasComposerText, setHasComposerText] = useState(false);
   const effectiveComposerCollapsedRef = useRef(false);
   const mobileComposerCollapseState = useMobileComposerCollapseState({
@@ -19390,6 +19391,7 @@ export function App({
       if (text !== composerTextRef.current) dismissAutoRecap();
       composerTextRef.current = text;
       followupListSyncRef.current(text);
+      setDraftEmpty(text === '');
       if (effectiveComposerCollapsedRef.current) {
         setHasComposerText(text.trim().length > 0);
       }
@@ -26597,7 +26599,7 @@ export function App({
     showTasks: environmentPanelItems.includes('subSessions'),
     onTasks: subSessions.banner.onOpenPanel,
     onGit: handleOpenGitDiff,
-    empty: !composerShellMode && !hasComposerText && !hasComposerAttachments,
+    empty: !composerShellMode && draftEmpty && !hasComposerAttachments,
     editorRef,
     expand: expandMobileComposerIfCollapsed,
   });
