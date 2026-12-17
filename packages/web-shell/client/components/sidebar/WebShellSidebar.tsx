@@ -7507,10 +7507,6 @@ export function WebShellSidebar({
       const bgStatus = classifySessionBackgroundState(session);
       const backgroundRunning = bgStatus.backgroundOnly;
       const concurrentBackground = bgStatus.concurrentBackground;
-      // The status dot is prompt-gated, so a turn in flight hides the background
-      // dot. The busy marker must not be: it is the only place left that can
-      // still say this row is running background work.
-      const backgroundTasks = bgStatus.hasBackgroundTasks;
       const bgTagVariant = getSidebarBackgroundTagVariant({
         status: bgStatus,
         useActionSheet,
