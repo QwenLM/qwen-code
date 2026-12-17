@@ -702,7 +702,7 @@ describe('SessionOverviewPanel side-session sorting & queue anchor navigation', 
     expect(
       container!.querySelector('[data-web-shell-overview-side-queue-done]'),
     ).toBeNull();
-    expect(counterText()).toBe('– / 1');
+    expect(counterText()).toBe('–/1');
 
     // Empty it again and click the banner's Back to overview button to close cleanly.
     sessionsState = {

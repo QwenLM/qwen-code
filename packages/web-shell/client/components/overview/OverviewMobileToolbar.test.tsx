@@ -870,7 +870,7 @@ describe('SessionOverviewPanel narrow viewport wiring', () => {
       ),
     ).toEqual(['Beta idle', 'Alpha running']);
 
-    clickSel(container, 'tbody [role="checkbox"]');
+    clickSel(container, '[role="checkbox"][aria-label="Select Alpha running"]');
     expect(
       [...container.querySelectorAll('button')].find(
         (b) => b.textContent === 'Switch model',

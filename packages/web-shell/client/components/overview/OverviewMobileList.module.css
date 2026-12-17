@@ -180,11 +180,7 @@
 }
 
 .titleButton {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-  overflow-wrap: anywhere;
+  display: block;
   min-width: 0;
   flex: 0 1 auto;
   max-width: 100%;
@@ -201,6 +197,14 @@
   text-align: start;
   cursor: pointer;
   touch-action: manipulation;
+}
+
+.titleText {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
 }
 
 .badge {

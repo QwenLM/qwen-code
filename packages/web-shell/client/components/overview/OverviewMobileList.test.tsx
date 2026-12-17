@@ -875,6 +875,9 @@ describe('OverviewMobileList component', () => {
     expect(css).toMatch(
       /\.sheetContent[\s\S]*?padding-bottom:\s*max\(12px,\s*env\(safe-area-inset-bottom\)\);/,
     );
+    // WebKit ignores -webkit-line-clamp on <button>; clamp on an inner span.
+    expect(css).toMatch(/\.titleText\s*\{[^}]*-webkit-line-clamp:\s*2;/);
+    expect(css).not.toMatch(/\.titleButton\s*\{[^}]*-webkit-line-clamp/);
     const fontSizeDecls = Array.from(css.matchAll(/font-size:\s*([^;]+);/g));
     expect(fontSizeDecls.length).toBeGreaterThan(0);
     for (const [, value] of fontSizeDecls) {

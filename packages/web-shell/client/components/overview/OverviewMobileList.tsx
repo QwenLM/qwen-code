@@ -821,7 +821,9 @@ export function OverviewMobileList({
                               onOpenSession(card);
                             }}
                           >
-                            {card.label}
+                            <span className={styles.titleText}>
+                              {card.label}
+                            </span>
                           </button>
                           {card.isCurrent && (
                             <Badge

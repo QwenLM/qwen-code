@@ -52,7 +52,6 @@ import {
   CornerDownRightIcon,
   GitPullRequestIcon,
   InfoIcon,
-  LayersIcon,
   PowerOffIcon,
   ShieldQuestionIcon,
   DownloadIcon,
@@ -146,7 +145,6 @@ import {
   matchesOverviewFilter,
   openSessionContext,
   readGroupByParentPreference,
-  STATUS_FILTERS,
   writeGroupByParentPreference,
   type OverviewDisplayRow,
   type SessionCard,
@@ -159,7 +157,6 @@ import {
   OverviewMobileProgressStrip,
   OverviewStatusCell,
 } from './overview/OverviewProgressBadges';
-import { OverviewSidePanelToggle } from './overview/OverviewSideSessionPane';
 import { OverviewWithSideSession } from './overview/OverviewSplitShell';
 import {
   OVERVIEW_COMPACT_COLUMN_VISIBILITY,
@@ -178,6 +175,7 @@ import {
   ManagedFleetSectionHeader,
 } from './managed/ManagedFleetSection';
 import { OverviewModelControls } from './overview/OverviewModelControls';
+import { OverviewDesktopFilterBar } from './overview/OverviewDesktopFilterBar';
 import { OverviewMobileList } from './overview/OverviewMobileList';
 import {
   OVERVIEW_NARROW_MEDIA_QUERY,
@@ -2987,57 +2985,17 @@ function SessionOverviewPanelInner({
         />
       )}
       {!isNarrowOverview && (
-        <div
-          className={cx(
-            'flex flex-wrap items-center justify-between gap-2',
-            styles.touchControlBar,
-          )}
-        >
-          <div
-            className="flex flex-wrap items-center gap-1"
-            role="group"
-            aria-label={t('sessionsOverview.statusFilter')}
-          >
-            {STATUS_FILTERS.map((filter) => (
-              <Button
-                key={filter}
-                type="button"
-                size="sm"
-                variant={statusFilter === filter ? 'secondary' : 'ghost'}
-                aria-pressed={statusFilter === filter}
-                data-web-shell-overview-filter={filter}
-                onClick={() => setStatusFilter(filter)}
-              >
-                {t(`sessionsOverview.filter.${filter}`)}
-                <span className="text-xs text-muted-foreground tabular-nums">
-                  {filterCounts[filter]}
-                </span>
-              </Button>
-            ))}
-          </div>
-          {managed.providerFilter !== 'managed' && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Button
-                type="button"
-                size="sm"
-                variant={groupByParent ? 'secondary' : 'outline'}
-                aria-pressed={groupByParent}
-                title={t('sessionsOverview.groupByParentHint')}
-                data-web-shell-overview-group-toggle
-                onClick={toggleGroupByParent}
-              >
-                <LayersIcon data-icon="inline-start" />
-                {t('sessionsOverview.groupByParent')}
-              </Button>
-              {sideSession.supported && (
-                <OverviewSidePanelToggle
-                  enabled={sideSession.sidePanelEnabled}
-                  onToggle={sideSession.toggleSidePanelEnabled}
-                />
-              )}
-            </div>
-          )}
-        </div>
+        <OverviewDesktopFilterBar
+          statusFilter={statusFilter}
+          onStatusFilterChange={setStatusFilter}
+          filterCounts={filterCounts}
+          groupByParent={groupByParent}
+          onGroupByParentChange={toggleGroupByParent}
+          isManagedOnly={managed.providerFilter === 'managed'}
+          sidePanelSupported={sideSession.supported}
+          sidePanelEnabled={sideSession.sidePanelEnabled}
+          onToggleSidePanel={sideSession.toggleSidePanelEnabled}
+        />
       )}
 
       {popupBlocked && (
