@@ -8,7 +8,7 @@ A workspace agent carries instructions and capabilities that a daemon-wide inbox
 
 ## Contract
 
-Create one `createInboxConversation` per daemon with an existing private `stateDir`, trusted `getConfig` (daemon model providers, protocol mapping and environment only) and `getContextKey`. Never merge workspace settings. `listModels()` returns only IDs and labels. Only explicit `run({modelServiceId,prompt,signal})` sends data. Use registry ACP IDs and core credential resolution for OpenAI chat routes with a dedicated envKey and explicit HTTPS or loopback HTTP base. No arbitrary URLs, redirects, provider extras, defaults, tools, hooks or system messages. Other protocols need separate adapters.
+The HTTP adapter creates a per-turn `createInboxConversation` with validated in-memory `messages` and no `stateDir`, so it neither reads nor writes transcripts. The standalone resumable mode instead uses an existing private `stateDir` and one engine per daemon; its file lifecycle is described below. Both require trusted `getConfig` (daemon model providers, protocol mapping and environment only) and `getContextKey`. Never merge workspace settings. `listModels()` returns only IDs and labels. Only explicit `run({modelServiceId,prompt,signal})` sends data. Use registry ACP IDs and core credential resolution for OpenAI chat routes with a dedicated envKey and explicit HTTPS or loopback HTTP base. No arbitrary URLs, redirects, provider extras, defaults, tools, hooks or system messages. Other protocols need separate adapters.
 
 ## Isolation and limits
 

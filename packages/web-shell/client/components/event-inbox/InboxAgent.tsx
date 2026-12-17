@@ -23,8 +23,9 @@ import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { WebShellTranscript } from '../WebShellTranscript';
 
-export function useInboxAgent(client: DaemonClient) {
+export function useInboxAgent(client: DaemonClient, scope: string | undefined) {
   const [state, setState] = useState<{
+    scope: string | undefined;
     client: DaemonClient;
     data: DaemonInboxAgentState;
   }>();
@@ -34,22 +35,27 @@ export function useInboxAgent(client: DaemonClient) {
       .getInboxAgent?.(controller.signal)
       .then((data) => {
         if (!controller.signal.aborted && data.models.length)
-          setState({ client, data });
+          setState({ scope, client, data });
       })
       .catch(() => {
         // Older daemons do not expose the assistant.
       });
     return () => controller.abort();
-  }, [client]);
-  if (!state || state.client !== client) return undefined;
+  }, [client, scope]);
+  if (!state || state.client !== client || state.scope !== scope)
+    return undefined;
   return {
     ...state.data,
+    clear() {
+      setState({ scope, client, data: { ...state.data, messages: [] } });
+    },
     append(messages: DaemonInboxAgentState['messages']) {
       setState({
+        scope,
         client,
         data: {
           ...state.data,
-          messages: [...state.data.messages, ...messages],
+          messages: [...state.data.messages.slice(-10), ...messages],
         },
       });
     },
@@ -229,7 +235,13 @@ export function InboxAgent({
           aria-label={t('eventInbox.agent.model')}
           value={model}
           disabled={busy}
-          onChange={(event) => setModel(event.target.value)}
+          onChange={(event) => {
+            initial.clear();
+            setResult(undefined);
+            setSource(undefined);
+            setFailed(false);
+            setModel(event.target.value);
+          }}
         >
           <option value="" disabled>
             {t('eventInbox.agent.model')}

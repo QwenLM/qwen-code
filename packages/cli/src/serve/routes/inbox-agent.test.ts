@@ -8,6 +8,7 @@ import express from 'express';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as model from '../inbox/conversation-model.js';
 import { tagListener } from '../local-control/listener-identity.js';
 import { registerInboxAgentRoutes } from './inbox-agent.js';
 
@@ -18,11 +19,22 @@ const event = {
   summary: 'one',
   occurredAt: 1,
 };
-const input = { modelServiceId: 'alpha' };
-const answer = { answer: 'Check now', groups: [] };
+const input = { modelServiceId: 'alpha(openai)' };
+const answer = {
+  answer: 'Check now',
+  groups: [
+    {
+      title: 'Review',
+      reason: 'Required',
+      disposition: 'human',
+      eventIds: ['a'],
+    },
+  ],
+};
 const servers: Array<ReturnType<express.Application['listen']>> = [];
 afterEach(async () => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
   await Promise.all(
     servers
       .splice(0)
@@ -35,19 +47,28 @@ afterEach(async () => {
 async function start(remote = false) {
   const app = express();
   app.use(express.json());
-  const events = vi.fn(async () => [event]);
-  const models = vi.fn(async () =>
-    ['alpha', 'beta'].map((id) => ({ id, label: id })),
-  );
+  const events = vi.fn(() => [event]);
+  const env = { TEST_TOKEN: 'fixture' };
+  const config = vi.fn(() => ({
+    env,
+    modelProviders: {
+      openai: ['alpha', 'beta'].map((id) => ({
+        id,
+        name: id,
+        baseUrl: 'https://example.invalid/v1',
+        envKey: 'TEST_TOKEN',
+      })),
+    },
+  }));
   const analyze = vi
-    .fn<Parameters<typeof registerInboxAgentRoutes>[1]['analyze']>()
-    .mockResolvedValue(answer);
+    .spyOn(model, 'complete')
+    .mockResolvedValue(JSON.stringify(answer));
   registerInboxAgentRoutes(app, {
     runtimeToken: 'test',
     strictGate: (_req, _res, next) => next(),
-    models,
+    config,
     events,
-    analyze,
+    registry: { list: () => [], getByWorkspaceId: () => undefined },
   });
   const server = app.listen(0, '127.0.0.1');
   servers.push(server);
@@ -64,19 +85,19 @@ async function start(remote = false) {
       body: JSON.stringify(body),
       signal,
     });
-  return { request, events, models, analyze };
+  return { request, events, config, env, analyze };
 }
 
 describe('Inbox Agent HTTP', () => {
   it('requires primary credentials before reading evidence on either method', async () => {
     for (const remote of [false, true]) {
-      const { request, events, models, analyze } = await start(remote);
+      const { request, events, config, analyze } = await start(remote);
       for (const body of [undefined, input])
         expect((await request(body, remote ? 'test' : 'wrong')).status).toBe(
           403,
         );
       expect(events).not.toHaveBeenCalled();
-      expect(models).not.toHaveBeenCalled();
+      expect(config).not.toHaveBeenCalled();
       expect(analyze).not.toHaveBeenCalled();
     }
   });
@@ -86,8 +107,8 @@ describe('Inbox Agent HTTP', () => {
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(await response.json()).toEqual({
       models: [
-        { id: 'alpha', label: 'alpha' },
-        { id: 'beta', label: 'beta' },
+        { id: input.modelServiceId, label: 'alpha' },
+        { id: 'beta(openai)', label: 'beta' },
       ],
       messages: [],
     });
@@ -103,8 +124,8 @@ describe('Inbox Agent HTTP', () => {
       expect((await request(body)).status).toBe(400);
     expect(analyze).not.toHaveBeenCalled();
   });
-  it('retains only same-model follow-ups with current evidence', async () => {
-    const { request, analyze, events, models } = await start();
+  it('retains only same-model follow-ups with current evidence and credential', async () => {
+    const { request, analyze, events, env } = await start();
     expect(
       await (await request({ ...input, question: 'first' })).json(),
     ).toEqual({ ...answer, events: [event] });
@@ -114,37 +135,41 @@ describe('Inbox Agent HTTP', () => {
     ];
     expect((await (await request()).json()).messages).toEqual(messages);
     await request({ ...input, question: 'why' });
-    expect(analyze.mock.calls[1][0].messages).toEqual(messages);
-    await request({ modelServiceId: 'beta' });
-    expect(analyze.mock.calls[2][0].messages).toEqual([]);
-    models.mockResolvedValue([{ id: 'alpha', label: 'alpha' }]);
+    expect(analyze.mock.calls[1][1].slice(0, -1)).toEqual(
+      messages.map(({ role, text }) => ({ role, content: text })),
+    );
+    await request({ modelServiceId: 'beta(openai)' });
+    expect(analyze.mock.calls[2][1]).toHaveLength(1);
+    env.TEST_TOKEN = 'new';
     expect((await (await request()).json()).messages).toEqual([]);
     await request(input);
-    events.mockResolvedValue([]);
+    events.mockReturnValue([]);
     expect((await (await request()).json()).messages).toEqual([]);
   });
   it('drops in-flight results after authorization changes and sanitizes failures', async () => {
     const { request, analyze, events } = await start();
     analyze.mockImplementationOnce(async () => {
-      events.mockResolvedValue([]);
-      return answer;
+      events.mockReturnValue([]);
+      return JSON.stringify(answer);
     });
     expect((await request(input)).status).toBe(409);
-    events.mockResolvedValue([event]);
+    events.mockReturnValue([event]);
     analyze.mockRejectedValueOnce(Error('private'));
     const res = await request(input);
-    expect(res.status).toBe(502);
-    expect(await res.text()).not.toContain('private');
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.groups[0].disposition).toBe('human');
+    expect(JSON.stringify(data)).not.toContain('private');
     expect((await (await request()).json()).messages).toEqual([]);
   });
   it('aborts at the deadline and excludes late answers', async () => {
     const { request, analyze } = await start();
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const started = new Promise<AbortSignal>((resolve) => {
-      analyze.mockImplementationOnce(async ({ signal }) => {
+      analyze.mockImplementationOnce(async (_route, _messages, signal) => {
         resolve(signal);
         await once(signal, 'abort');
-        return answer;
+        return JSON.stringify(answer);
       });
     });
     const pending = request(input);
@@ -160,13 +185,13 @@ describe('Inbox Agent HTTP', () => {
   it('rejects overlapping requests and aborts on client disconnect', async () => {
     const { request, analyze } = await start();
     const controller = new AbortController();
-    analyze.mockImplementationOnce(async ({ signal }) => {
+    analyze.mockImplementationOnce(async (_route, _messages, signal) => {
       await once(signal, 'abort');
-      return answer;
+      return JSON.stringify(answer);
     });
     const pending = request(input, 'test', controller.signal);
     await vi.waitFor(() => expect(analyze).toHaveBeenCalledOnce());
-    const { signal } = analyze.mock.calls[0][0];
+    const signal = analyze.mock.calls[0][2];
     expect((await request(input)).status).toBe(429);
     controller.abort();
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });

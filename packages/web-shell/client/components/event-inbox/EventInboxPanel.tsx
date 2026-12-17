@@ -187,7 +187,18 @@ export function EventInboxPanel({
   const connectionRef = useRef(connection);
   connectionRef.current = connection;
   const workspace = useWorkspace();
-  const agent = useInboxAgent(workspace.client);
+  const agent = useInboxAgent(
+    workspace.client,
+    JSON.stringify(
+      (
+        connection.capabilities?.workspaces ??
+        workspace.capabilities?.workspaces
+      )
+        ?.filter((w) => w.trusted)
+        .map((w) => w.id)
+        .sort(),
+    ),
+  );
   const [agentOpen, setAgentOpen] = useState(false);
   const showingAgent = Boolean(agent && agentOpen);
   const actions = useActions();

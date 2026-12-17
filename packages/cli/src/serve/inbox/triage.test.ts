@@ -28,7 +28,7 @@ function options(): TriageOptions {
   return {
     events: [event],
     signal: new AbortController().signal,
-    trustedWorkspaceId: 'w',
+    trustedWorkspaceIds: new Set(['w']),
     inspect: async () => idle,
     run: async () => JSON.stringify(output),
   };
@@ -77,6 +77,28 @@ describe('triageInbox', () => {
     });
   });
 
+  it('separates same-named sessions in two authorized workspaces', async () => {
+    const result = await triageInbox({
+      ...options(),
+      events: [event, { ...event, id: 'b', workspaceId: 'other' }],
+      trustedWorkspaceIds: new Set(['w', 'other']),
+      inspect: async ({ workspaceId }) => ({
+        ...idle,
+        workspaceId,
+        state: workspaceId === 'w' ? 'idle' : 'busy',
+      }),
+      run: async () =>
+        JSON.stringify({
+          ...output,
+          groups: [group, { ...group, eventIds: ['b'] }],
+        }),
+    });
+    expect(result.groups).toEqual([
+      group,
+      expect.objectContaining({ eventIds: ['b'], disposition: 'watch' }),
+    ]);
+  });
+
   it('does not inspect or reuse a cached session across workspaces', async () => {
     const inspect = vi.fn(async () => idle);
     const run = vi.fn(async (_prompt: string) =>
@@ -103,7 +125,11 @@ describe('triageInbox', () => {
     expect(
       JSON.parse(run.mock.calls[0][0].split('\n').at(-1)!).events[1],
     ).not.toHaveProperty('state');
-    await triageInbox({ ...options(), trustedWorkspaceId: undefined, inspect });
+    await triageInbox({
+      ...options(),
+      trustedWorkspaceIds: undefined,
+      inspect,
+    });
     expect(inspect).toHaveBeenCalledTimes(1);
   });
 

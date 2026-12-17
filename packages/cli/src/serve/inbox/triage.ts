@@ -40,7 +40,7 @@ export interface TriageOptions {
   question?: string;
   run: (prompt: string) => Promise<string>;
   signal: AbortSignal;
-  trustedWorkspaceId?: string;
+  trustedWorkspaceIds?: ReadonlySet<string>;
   inspect?: (target: {
     workspaceId: string;
     sessionId: string;
@@ -111,9 +111,9 @@ export async function triageInbox({
   question,
   run,
   signal,
-  trustedWorkspaceId,
+  trustedWorkspaceIds,
   inspect,
-}: TriageOptions): Promise<Result> {
+}: TriageOptions): Promise<Result & { incomplete?: boolean }> {
   signal.throwIfAborted();
   const latest = new Map<string, TriageEvent>();
   for (const event of events) {
@@ -145,11 +145,12 @@ export async function triageInbox({
     let evidence: Snapshot | undefined;
     if (
       inspect &&
-      trustedWorkspaceId &&
-      workspaceId === trustedWorkspaceId &&
+      workspaceId &&
+      trustedWorkspaceIds?.has(workspaceId) &&
       sessionId
     ) {
-      if (!snapshots.has(sessionId)) {
+      const key = JSON.stringify([workspaceId, sessionId]);
+      if (!snapshots.has(key)) {
         try {
           const result = snapshot.safeParse(
             await inspect({ workspaceId, sessionId, signal }),
@@ -164,9 +165,9 @@ export async function triageInbox({
           // A failed read is not evidence that work is complete.
         }
         signal.throwIfAborted();
-        snapshots.set(sessionId, evidence);
+        snapshots.set(key, evidence);
       }
-      evidence = snapshots.get(sessionId);
+      evidence = snapshots.get(key);
     }
     const matches = evidence?.prs?.filter(
       (item) => item.eventId === id && item.version === version,
@@ -235,11 +236,12 @@ export async function triageInbox({
       disposition: 'human',
       eventIds: ordered.slice(limit).map((event) => event.id),
     });
-  return {
-    answer:
-      remaining.size || !result || ordered.length > limit
-        ? 'Incomplete triage. Check the groups below.'
-        : result.answer,
-    groups,
-  };
+  if (remaining.size || !result) {
+    return {
+      answer: 'Incomplete triage. Check the groups below.',
+      groups,
+      incomplete: true,
+    };
+  }
+  return { answer: result.answer, groups };
 }

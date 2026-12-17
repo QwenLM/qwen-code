@@ -4,48 +4,70 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
 import type { Application, RequestHandler } from 'express';
+import { z } from 'zod';
 import { createPrimaryRuntimeCredentialGate } from '../auth.js';
+import type { InboxEvent } from '../inbox/events.js';
+import { createInboxConversation } from '../inbox/conversation.js';
+import {
+  inboxRoutes,
+  type InboxModelConfig,
+} from '../inbox/conversation-model.js';
+import { triageInbox, type TriageOptions } from '../inbox/triage.js';
+import type { WorkspaceRegistry } from '../workspace-registry.js';
 
 type Message = { role: 'user' | 'assistant'; text: string };
-type Event = {
-  id: string;
-  version: string;
-  kind: string;
-  workspaceId?: string;
-  sessionId?: string;
-  summary: string;
-  occurredAt: number;
-};
 interface InboxAgentDeps {
   runtimeToken?: string;
   strictGate: RequestHandler;
-  events: () => Promise<Event[]>;
-  models: () => Promise<Array<{ id: string; label: string }>>;
-  analyze: (input: {
-    events: Event[];
-    modelServiceId: string;
-    question?: string;
-    messages: Message[];
-    signal: AbortSignal;
-  }) => Promise<{ answer: string; groups: unknown[] }>;
+  events: () => InboxEvent[];
+  config: () => InboxModelConfig;
+  registry: Pick<WorkspaceRegistry, 'list' | 'getByWorkspaceId'>;
 }
+const body = z.strictObject({
+  modelServiceId: z.string().min(1).max(256),
+  question: z.string().max(2000).optional(),
+});
 
-function validBody(
-  body: unknown,
-): body is { modelServiceId: string; question?: string } {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
-  const { modelServiceId, question } = body as Record<string, unknown>;
-  return (
-    Object.keys(body).every(
-      (key) => key === 'modelServiceId' || key === 'question',
-    ) &&
-    typeof modelServiceId === 'string' &&
-    modelServiceId.length <= 256 &&
-    modelServiceId.trim() !== '' &&
-    (question === undefined ||
-      (typeof question === 'string' && question.length <= 2000))
-  );
+function inspector(
+  registry: InboxAgentDeps['registry'],
+): TriageOptions['inspect'] {
+  const sessions = new Map<
+    string,
+    ReturnType<WorkspaceRegistry['primary']['bridge']['listWorkspaceSessions']>
+  >();
+  return async ({ workspaceId, sessionId }) => {
+    const runtime = registry.getByWorkspaceId(workspaceId);
+    if (!runtime?.trusted) return;
+    const rows =
+      sessions.get(workspaceId) ??
+      runtime.bridge.listWorkspaceSessions(runtime.workspaceCwd);
+    sessions.set(workspaceId, rows);
+    const row = rows.find(
+      (s) =>
+        s.sessionId === sessionId &&
+        s.workspaceCwd === runtime.workspaceCwd &&
+        !s.isArchived,
+    );
+    if (!row) return;
+    const state =
+      row.pendingInteractionCount ||
+      row.isWaitingForPermission ||
+      row.isWaitingForUserQuestion ||
+      row.hasTurnError
+        ? 'human'
+        : row.hasActivePrompt ||
+            row.pendingPromptCount ||
+            row.hasRunningBackgroundTasks ||
+            row.activeWorkState === 'active'
+          ? 'busy'
+          : row.activeWorkState === 'idle'
+            ? 'idle'
+            : undefined;
+    if (state) return { workspaceId, sessionId, state };
+    return;
+  };
 }
 
 export function registerInboxAgentRoutes(
@@ -59,41 +81,47 @@ export function registerInboxAgentRoutes(
     else res.status(403).json({ error: 'Primary daemon credential required' });
   };
   let history:
-    | { modelServiceId: string; evidence: string; messages: Message[] }
+    | {
+        modelServiceId: string;
+        evidence: string;
+        messages: Message[];
+        expires: number;
+      }
     | undefined;
   let busy = false;
-  async function snapshot() {
-    const [events, models] = await Promise.all([deps.events(), deps.models()]);
-    const evidence = JSON.stringify(events);
-    const previous = history;
+  function snapshot() {
+    const events = deps.events();
+    const config = deps.config();
+    const routes = inboxRoutes(config);
+    const evidence = createHash('sha256')
+      .update(JSON.stringify([events, routes]))
+      .digest('hex');
     if (
-      previous &&
-      (previous.evidence !== evidence ||
-        !models.some((model) => model.id === previous.modelServiceId))
+      history &&
+      (history.evidence !== evidence || history.expires <= Date.now())
     )
       history = undefined;
-    return { events, models, evidence };
+    return { events, routes, evidence, config };
   }
-  app.get(
-    '/daemon/inbox/agent',
-    deps.strictGate,
-    primary,
-    async (_req, res) => {
-      try {
-        const { models } = await snapshot();
-        res.json({ models, messages: history?.messages ?? [] });
-      } catch {
-        history = undefined;
-        res.status(503).json({ error: 'Inbox unavailable' });
-      }
-    },
-  );
+  app.get('/daemon/inbox/agent', deps.strictGate, primary, (_req, res) => {
+    try {
+      const { routes } = snapshot();
+      res.json({
+        models: routes.map(({ id, label }) => ({ id, label })),
+        messages: history?.messages ?? [],
+      });
+    } catch {
+      history = undefined;
+      res.status(503).json({ error: 'Inbox unavailable' });
+    }
+  });
   app.post(
     '/daemon/inbox/agent',
     deps.strictGate,
     primary,
     async (req, res) => {
-      if (!validBody(req.body)) {
+      const parsed = body.safeParse(req.body);
+      if (!parsed.success) {
         res.status(400).json({ error: 'Invalid inbox request' });
         return;
       }
@@ -102,7 +130,7 @@ export function registerInboxAgentRoutes(
         return;
       }
       busy = true;
-      const { modelServiceId, question } = req.body;
+      const { modelServiceId, question } = parsed.data;
       const controller = new AbortController();
       const { signal } = controller;
       const cancel = () => controller.abort();
@@ -113,44 +141,56 @@ export function registerInboxAgentRoutes(
           res.status(504).json({ error: 'Inbox analysis timed out' });
       }, 60000);
       try {
-        const { events, models, evidence } = await snapshot();
-        if (signal.aborted) return;
-        if (!models.some((model) => model.id === modelServiceId)) {
+        const { events, routes, evidence, config } = snapshot();
+        const route = routes.find((model) => model.id === modelServiceId);
+        if (!route) {
           res.status(400).json({ error: 'Unknown inbox model' });
           return;
         }
         if (history?.modelServiceId !== modelServiceId) history = undefined;
-        const messages = history?.messages ?? [];
-        const result = await deps.analyze({
-          events,
-          modelServiceId,
-          question,
+        const previous = history;
+        const messages = previous?.messages ?? [];
+        const current = () =>
+          snapshot().evidence === evidence && history === previous;
+        const conversation = createInboxConversation({
           messages,
+          getConfig: () => config,
+          getContextKey: () => (current() ? evidence : undefined),
+        });
+        const result = await triageInbox({
+          events,
+          question,
           signal,
+          trustedWorkspaceIds: new Set(
+            deps.registry
+              .list()
+              .filter((r) => r.trusted)
+              .map((r) => r.workspaceId),
+          ),
+          inspect: inspector(deps.registry),
+          run: (prompt) => conversation.run({ modelServiceId, prompt, signal }),
         });
         if (signal.aborted) return;
-        const latest = await snapshot();
-        if (signal.aborted) return;
-        if (
-          latest.evidence !== evidence ||
-          !latest.models.some((model) => model.id === modelServiceId)
-        ) {
+        if (!current()) {
           res
             .status(409)
             .json({ error: 'Inbox changed; refresh before retrying' });
           return;
         }
-        history = {
-          modelServiceId,
-          evidence,
-          messages: [
-            ...messages.slice(-10),
-            { role: 'user', text: question || 'Analyze inbox' },
-            { role: 'assistant', text: result.answer },
-          ],
-        };
+        if (events.length && !result.incomplete)
+          history = {
+            modelServiceId,
+            evidence,
+            expires: previous?.expires ?? Date.now() + 1800000,
+            messages: [
+              ...messages.slice(-10),
+              { role: 'user', text: question || 'Analyze inbox' },
+              { role: 'assistant', text: result.answer },
+            ],
+          };
         res.json({ answer: result.answer, groups: result.groups, events });
       } catch {
+        history = undefined;
         if (!signal.aborted)
           res.status(502).json({ error: 'Inbox analysis unavailable' });
       } finally {

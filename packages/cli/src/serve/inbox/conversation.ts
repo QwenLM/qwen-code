@@ -18,7 +18,8 @@ import {
 } from './conversation-model.js';
 
 export interface InboxConversationOptions {
-  stateDir: string;
+  stateDir?: string;
+  messages?: ReadonlyArray<{ role: 'user' | 'assistant'; text: string }>;
   getConfig: () => InboxModelConfig;
   getContextKey: () => string | undefined;
 }
@@ -64,21 +65,22 @@ function restore(file: string, binding: string, now: number) {
 
 export function createInboxConversation({
   stateDir,
+  messages: context,
   getConfig,
   getContextKey,
 }: InboxConversationOptions) {
-  const file = join(stateDir, 'inbox-conversation.json');
+  const file = stateDir && join(stateDir, 'inbox-conversation.json');
   let active: AbortController | undefined;
 
   function clearContext() {
     active?.abort();
-    rmSync(file, { force: true });
+    if (file) rmSync(file, { force: true });
   }
 
   function select(id: string) {
     const key = getContextKey();
     if (!key?.trim()) {
-      rmSync(file, { force: true });
+      if (file) rmSync(file, { force: true });
       throw new Error('Inbox context unavailable');
     }
     const route = inboxRoutes(getConfig()).find((row) => row.id === id);
@@ -118,7 +120,7 @@ export function createInboxConversation({
       try {
         const { route, binding } = select(modelServiceId);
         const now = Date.now();
-        const state = restore(file, binding, now) ?? {
+        const state = (file ? restore(file, binding, now) : undefined) ?? {
           binding,
           started: now,
           turns: [],
@@ -127,6 +129,10 @@ export function createInboxConversation({
           { role: 'user', content: user },
           { role: 'assistant', content: assistant },
         ]);
+        if (!file && context) {
+          for (const { role, text } of context.slice(-2 * maxTurns))
+            messages.push({ role, content: text });
+        }
         messages.push({ role: 'user', content: prompt });
         combined.throwIfAborted();
         const answer = await complete(route, messages, combined);
@@ -137,9 +143,10 @@ export function createInboxConversation({
           elapsed >= ttl ||
           select(modelServiceId).binding !== binding
         ) {
-          rmSync(file, { force: true });
+          if (file) rmSync(file, { force: true });
           throw new Error('Inbox context changed');
         }
+        if (!file) return answer;
         const turns = [...state.turns, [prompt, answer]].slice(-maxTurns);
         atomicWriteFileSync(
           file,

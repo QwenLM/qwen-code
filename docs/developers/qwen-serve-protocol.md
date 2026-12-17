@@ -1139,7 +1139,7 @@ Process-global, primary daemon operator only. Both methods require the runtime c
 
 POST only on explicit user request. Send JSON `{ modelServiceId: string, question?: string }` (configured ID up to 256 UTF-16 units, question up to 2000). The daemon supplies current authorized events; clients cannot supply events, history or actions. Analysis sends event summaries and follow-up context to the selected model without tools. Changing model or losing evidence invalidates context. Success returns `{ answer: string, groups: { title: string, reason: string, disposition: 'human' | 'watch' | 'info', eventIds: string[] }[], events: InboxEvent[] }`. Each event has string `id`, `version`, `kind`, `summary`, optional string `workspaceId`, `sessionId`, and numeric `occurredAt` (Unix milliseconds). Treat groups as advice, not commands.
 
-Invalid input or model returns 400, stale evidence 409, concurrent analysis 429, analysis failure 502, unavailable state 503 and deadline expiry 504. Retry manually with a fresh snapshot; the ordinary inbox remains available independently.
+Only explicitly configured OpenAI-compatible chat models with a dedicated environment credential and HTTPS or loopback HTTP endpoint are listed. At most 24 events are sent per request. Overflow remains manual. A failed provider or malformed reply can return 200 with conservative local groups and an incomplete answer, not saved in the six-turn, 30-minute context. Invalid input or model returns 400, stale evidence 409, concurrent analysis 429, analysis failure 502, unavailable state 503 and deadline expiry (60 seconds) 504. Retry manually with a fresh snapshot; the ordinary inbox remains available independently.
 
 ### `GET /daemon/status`
 

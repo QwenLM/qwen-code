@@ -8,7 +8,7 @@
 
 ## 契约
 
-每个 daemon 创建一个 `createInboxConversation`，传入已存在的私有 `stateDir`、可信 `getConfig`（仅 daemon 模型提供方、协议映射和环境）及 `getContextKey`。不得合并工作区设置。`listModels()` 只返回 ID 与标签。仅显式 `run({modelServiceId,prompt,signal})` 发送数据。使用注册表 ACP ID 与核心凭证解析，仅支持指定专用 envKey 和显式 HTTPS 或回环 HTTP 地址的 OpenAI 聊天渠道。不接受任意 URL、重定向、提供方附加参数、默认选择、工具、hooks 或系统消息。其他协议需独立适配。
+HTTP 适配器每轮创建 `createInboxConversation`，传入已校验的内存 `messages`，不传 `stateDir`，因此不读写对话文件。独立可恢复模式则使用已存在的私有 `stateDir`，每个 daemon 一个实例，其文件生命周期见下文。两者均传入可信 `getConfig`（仅 daemon 模型提供方、协议映射和环境）及 `getContextKey`。不得合并工作区设置。`listModels()` 只返回 ID 与标签。仅显式 `run({modelServiceId,prompt,signal})` 发送数据。使用注册表 ACP ID 与核心凭证解析，仅支持指定专用 envKey 和显式 HTTPS 或回环 HTTP 地址的 OpenAI 聊天渠道。不接受任意 URL、重定向、提供方附加参数、默认选择、工具、hooks 或系统消息。其他协议需独立适配。
 
 ## 隔离与限制
 
