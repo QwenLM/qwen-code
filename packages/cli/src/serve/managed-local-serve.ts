@@ -41,6 +41,7 @@ import {
   validateAndCanonicalizeWorkspaceInput,
   type RunHandle,
 } from './run-qwen-serve.js';
+import { validateDistinctNonNestedWorkspaces } from './serve-option-validation.js';
 import { loadServingTlsFiles } from './serving-tls-options.js';
 import { resolveWebShellDir } from './web-shell-resolver.js';
 import {
@@ -213,15 +214,16 @@ export async function runManagedLocalServe(
     parseAllowOriginPatterns(options.allowOrigins);
   }
   loadServingTlsFiles(validated.tlsCert, validated.tlsKey);
-  // Fail fast on a relative/nonexistent workspace before paying a full private
-  // stack boot (runtime resolution, state open, Java+Harness spawn, readiness).
-  // runQwenServe still canonicalizes and rejects duplicate/nested entries.
+  // Fail fast on relative, nonexistent, duplicate, or nested workspaces before
+  // paying a full private stack boot (runtime resolution, state open,
+  // Java+Harness spawn, readiness).
   const workspaceEntries = Array.isArray(validated.workspace)
     ? validated.workspace
     : [validated.workspace];
-  for (const entry of workspaceEntries) {
-    validateAndCanonicalizeWorkspaceInput(entry);
-  }
+  const canonicalWorkspaces = workspaceEntries.map((entry) =>
+    validateAndCanonicalizeWorkspaceInput(entry),
+  );
+  validateDistinctNonNestedWorkspaces(canonicalWorkspaces);
   const runtime = await resolveManagedLocalRuntime();
   const webShellDir = resolveWebShellDir();
   if (!webShellDir)
