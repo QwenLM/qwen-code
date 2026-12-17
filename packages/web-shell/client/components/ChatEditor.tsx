@@ -121,11 +121,7 @@ import type {
   WebShellUnavailableModelTooltipMount,
 } from '../unavailableModels';
 import { useModelShortcuts } from './model-shortcuts';
-import {
-  ModelShortcutRow,
-  ModelShortcutRows,
-  ModelShortcuts,
-} from './ModelShortcuts';
+import { ModelShortcutRow, ModelShortcutRows } from './ModelShortcuts';
 import type { VoiceButtonHandle } from '../voice/VoiceButton';
 import type {
   VoiceStatusRevision,
@@ -3013,7 +3009,7 @@ export const ChatEditor = memo(
     }, [showWorkflowChip, handOffChipFocus]);
     const showModelAction = showToolbarAction('model');
     const showCommandAction = showToolbarAction('commands');
-    const { items: modelItems, shortcuts } = useModelShortcuts(
+    const modelItems = useModelShortcuts(
       onSelectModel ? modelShortcutsKey : undefined,
       availableModels,
       unavailableModels,
@@ -3039,10 +3035,7 @@ export const ChatEditor = memo(
       core.focus();
     }, [onTogglePlan, core, planControlsDisabled]);
 
-    const handleModelSelect = (
-      modelId: string,
-      source?: 'sheet' | 'shortcut',
-    ) => {
+    const handleModelSelect = (modelId: string, source?: 'sheet') => {
       if (
         modelControlsDisabled ||
         choices.busy ||
@@ -4762,14 +4755,6 @@ export const ChatEditor = memo(
             </span>
           </div>
         </div>
-        {showModelAction && !mobileModelSheet && !isSimple && (
-          <ModelShortcuts
-            items={shortcuts}
-            activeId={currentModel}
-            disabled={modelControlsDisabled || choices.busy}
-            onSelect={(modelId) => handleModelSelect(modelId, 'shortcut')}
-          />
-        )}
       </>
     );
 

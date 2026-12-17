@@ -4106,7 +4106,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'model.recent': '最近使用',
   'model.pin': '收藏模型',
   'model.unpin': '取消收藏',
-  'model.shortcuts': '快速切換模型',
   'model.section': '模型',
   'model.search': '搜尋模型',
   'reasoning.options': '選項',
