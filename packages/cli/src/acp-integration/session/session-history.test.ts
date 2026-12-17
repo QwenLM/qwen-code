@@ -2494,7 +2494,6 @@ describe('Session', () => {
     it.each([undefined, ApprovalMode.YOLO])(
       'consumes a missing or stale DAC policy (%s) as a tool error and keeps Plan',
       async (expectedPlanExecutionMode) => {
-        pinLegacyLoop();
         vi.mocked(mockClient.requestPermission).mockImplementationOnce(
           async () => {
             policy = ApprovalMode.AUTO_EDIT;
