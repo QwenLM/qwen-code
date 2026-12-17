@@ -125,11 +125,13 @@ export async function syncUserLanguage(params: {
   );
   let refreshedRuntimes = 0;
   let sessions = 0;
+  const appliedLanguages = new Map<WorkspaceRuntime, string>();
   results.forEach((result, index) => {
     if (result.status === 'fulfilled') {
       refreshedRuntimes += 1;
       sessions += result.value.sessions;
       failed += result.value.failed;
+      appliedLanguages.set(targets[index]!.runtime, result.value.language);
       return;
     }
     if (result.reason instanceof SessionNotFoundError) return;
@@ -144,7 +146,13 @@ export async function syncUserLanguage(params: {
   });
 
   for (const runtime of allRuntimes) {
-    const eventLanguage = runtimeLanguages?.get(runtime) ?? resolvedLanguage;
+    const configuredLanguage = runtimeLanguages?.get(runtime);
+    const eventLanguage = runtimeLanguages
+      ? (appliedLanguages.get(runtime) ??
+        (configuredLanguage && configuredLanguage !== 'auto'
+          ? configuredLanguage
+          : resolvedLanguage))
+      : resolvedLanguage;
     try {
       runtime.bridge.publishWorkspaceEvent({
         type: 'language_changed',

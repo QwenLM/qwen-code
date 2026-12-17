@@ -1207,18 +1207,24 @@ export function registerWorkspaceSettingsRoutes(
     if (writeOutcome !== 'ok') return;
 
     if (key === 'general.language' && effectiveMode === 'unset') {
-      const effectiveLanguage = readEffectiveUiLanguage(
+      const workspaceLanguage = readEffectiveUiLanguage(
         boundWorkspace,
         deps.isWorkspaceTrusted?.() ?? true,
       );
-      if (effectiveLanguage !== undefined) {
+      // A user-scope reset falls back to the user/default language; workspace
+      // overrides still apply to each runtime individually below.
+      const daemonLanguage =
+        settingScope === SettingScope.User
+          ? readEffectiveUiLanguage(boundWorkspace, false)
+          : workspaceLanguage;
+      if (workspaceLanguage !== undefined && daemonLanguage !== undefined) {
         if (settingScope === SettingScope.User) {
           await syncUserLanguage({
             workspaceRegistry: deps.workspaceRegistry,
-            language: effectiveLanguage,
+            language: daemonLanguage,
             resolveRuntimeLanguage: (runtime) =>
               runtime.workspaceCwd === boundWorkspace
-                ? effectiveLanguage
+                ? workspaceLanguage
                 : readEffectiveUiLanguage(
                     runtime.workspaceCwd,
                     runtime.trusted,
@@ -1243,7 +1249,7 @@ export function registerWorkspaceSettingsRoutes(
           if (primaryRuntime) {
             await syncWorkspaceRuntimeLanguage({
               runtime: primaryRuntime,
-              language: effectiveLanguage,
+              language: workspaceLanguage,
               clientId,
               logLabel: routeLabel,
             });

@@ -649,6 +649,47 @@ describe('DELETE /workspace/settings', () => {
     });
   });
 
+  it('uses the user/default language for the daemon after a user-scope reset even when the primary workspace has an override', async () => {
+    const { app, setUserLanguage } = makeApp();
+    vi.mocked(loadSettings).mockImplementation(((
+      _cwd: string,
+      options?: { skipWorkspaceSettings?: boolean },
+    ) => ({
+      merged: options?.skipWorkspaceSettings
+        ? {}
+        : { general: { language: 'zh' } },
+      user: { settings: {} },
+      workspace: { settings: {} },
+      forScope: vi.fn().mockReturnValue({ settings: {} }),
+    })) as never);
+
+    const res = await request(app).delete(
+      '/workspace/settings?scope=user&key=general.language',
+    );
+
+    expect(res.status).toBe(200);
+    expect(setLanguageAsync).toHaveBeenCalledWith('auto');
+    expect(setUserLanguage).toHaveBeenCalledWith({
+      language: 'zh',
+      syncOutputLanguage: false,
+    });
+  });
+
+  it('does not run reset language sync when general.language is set through the generic settings route', async () => {
+    const { app, setUserLanguage, publishWorkspaceEvent } = makeApp();
+
+    const res = await request(app).post('/workspace/settings').send({
+      scope: 'user',
+      key: 'general.language',
+      value: 'zh',
+    });
+
+    expect(res.status).toBe(200);
+    expect(setLanguageAsync).not.toHaveBeenCalled();
+    expect(setUserLanguage).not.toHaveBeenCalled();
+    expect(publishWorkspaceEvent).not.toHaveBeenCalled();
+  });
+
   it('ignores untrusted workspace settings when resolving a user-scope language reset', async () => {
     const { app, setUserLanguage } = makeApp({
       isWorkspaceTrusted: () => false,
