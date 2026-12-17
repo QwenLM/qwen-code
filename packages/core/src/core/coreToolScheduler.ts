@@ -302,6 +302,7 @@ import {
   TOOL_SPAN_STATUS_TOOL_TIMEOUT,
   applyApprovalErrorToolSpanStatus,
   applyEarlyTerminalToolSpanStatus,
+  applyExecutionErrorToolSpanStatus,
   buildSchedulerToolSpanAttrs,
   mapConfirmationOutcomeToApproval,
   mapConfirmationOutcomeToBlockedDecision,
@@ -8549,11 +8550,7 @@ export class CoreToolScheduler {
         // it must not inherit the producer's raw size or budget attribution.
         observeProducerOutput(errorResponse, true);
         this.setStatusInternal(callId, 'error', errorResponse);
-        setToolSpanFailure(
-          span,
-          TOOL_FAILURE_KIND_TOOL_EXCEPTION,
-          TOOL_SPAN_STATUS_TOOL_EXCEPTION,
-        );
+        applyExecutionErrorToolSpanStatus(span, exceptionErrorType);
       }
     } finally {
       if (preDispatched && !preDispatchedCommitted) {
