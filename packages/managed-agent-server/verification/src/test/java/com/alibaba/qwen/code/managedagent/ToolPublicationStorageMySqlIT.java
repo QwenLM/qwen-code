@@ -171,6 +171,31 @@ class ToolPublicationStorageMySqlIT {
         }
     }
 
+    /**
+     * A retried admission that started before the earlier attempt committed must replay that attempt's
+     * candidate: both attempts read the publication before queueing on the Session root.
+     */
+    @Test
+    void concurrentAdmissionAttemptsReplayOneCandidate() throws Exception {
+        fixture(false);
+        var admission = work("admission", false);
+        try (var root = database.source().getConnection(); var executor = Executors.newFixedThreadPool(2)) {
+            root.setAutoCommit(false);
+            try (var statement = root.prepareStatement("SELECT session_id FROM ma_session"
+                    + " WHERE tenant_id = 'tenant-1' AND session_id = 'session-1' FOR UPDATE")) {
+                statement.executeQuery().close();
+            }
+            var first = executor.submit(admission);
+            var second = executor.submit(admission);
+            try {
+                await().atMost(Duration.ofSeconds(10)).until(() -> MySqlLockProbe.lockWaits(journal.jdbc, schema) >= 2);
+            } finally {
+                root.rollback();
+            }
+            assertThat(first.get(10, TimeUnit.SECONDS)).isEqualTo(second.get(10, TimeUnit.SECONDS));
+        }
+    }
+
     private Callable<JsonNode> work(String operation, boolean ambient) {
         if ("reserve".equals(operation)) {
             return transaction(ambient, journal::reserve);
