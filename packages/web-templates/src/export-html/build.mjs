@@ -496,7 +496,10 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Merging main 75332ba3ea3a (including 0556a31d3d8d) on top of the quick-recap
 // popover measures 2,169,709 injected JS bytes on Node 22.23.4 x64 (component
 // CSS 2,006,261), tracked with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_169_709;
+// Merging main 4c2e4712c471 (sidebar status colors and the context compression
+// settings mock) measures 2,169,743 injected JS bytes on Node 22.23.4 x64
+// (component CSS 2,008,098), tracked with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_169_743;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
