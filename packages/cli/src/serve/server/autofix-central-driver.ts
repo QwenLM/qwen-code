@@ -49,6 +49,7 @@ export type AutofixCentralEventReason =
   | 'head_change'
   | 'review_change'
   | 'state_change'
+  | 'merge_queue_removed'
   | 'audit_findings';
 
 export interface AutofixCentralEvent {
@@ -1074,6 +1075,17 @@ export class AutofixCentralDriver {
     }
 
     for (const entry of pending) {
+      // Informational check states do not start automated repair rounds:
+      // approval-gated workflows wait on a human maintainer rather than code
+      // fixes, and green/no-checks transitions have nothing to repair.
+      if (
+        entry.type === 'checks_awaiting_approval' ||
+        entry.type === 'checks_passed' ||
+        entry.type === 'no_checks'
+      ) {
+        suppressedPendingKeys.add(entry.key);
+        continue;
+      }
       const result = this.submitEvent({
         prKey,
         prNumber: state.pr.number,
