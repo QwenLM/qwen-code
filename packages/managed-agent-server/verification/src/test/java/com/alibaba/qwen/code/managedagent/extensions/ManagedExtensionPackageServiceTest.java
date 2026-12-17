@@ -773,6 +773,57 @@ class ManagedExtensionPackageServiceTest {
                         error -> assertThat(error.getCode()).isEqualTo("extension_package_not_found"));
     }
 
+    @Test
+    void sessionDefaultDedupDoesNotCacheUnverifiedBytesIntoCompiledSourceCache() throws Exception {
+        String digest = DigestUtils.sha256Hex(bytes);
+        var ref = new ManagedExtensionSource.Reference("business", "skill", "skill_dedup", "1");
+        var skill = new StandaloneSkill("complete:dedup", "Dedup Skill", false, 128);
+        var provider = mock(ManagedSkillCatalogSource.class);
+        when(provider.id()).thenReturn("business");
+        when(provider.resolve(any(), any())).thenAnswer(call ->
+                new ManagedExtensionSource.Resolved(call.getArgument(1), "archive-dedup", digest));
+        when(provider.open(any(), any())).thenAnswer(call -> new ByteArrayInputStream(bytes));
+        when(provider.catalog(any())).thenReturn(List.of(
+                new ManagedSkillCatalogSource.Entry(ref, manifest.target(), "Dedup Skill", "desc", true)));
+        var initialHarness = mock(HarnessConnector.class);
+        when(initialHarness.supportsPackagePreparation()).thenReturn(true);
+        when(initialHarness.preparePackage(anyMap(), any())).thenAnswer(call -> new HarnessConnector.PreparedPackage(
+                Map.of("manifest", json.convertValue(manifest, Map.class), "packageDigest", digest, "standaloneSkill", skill),
+                new ByteArrayInputStream(bytes)));
+        service.configureSources(List.of(provider));
+        service.configurePreparation(initialHarness);
+        service.importSource("tenant", "operator", "workspace", "seed-source", new SourceImport(ref, manifest.target()));
+
+        service = service();
+        service.configureSources(List.of(provider));
+        var prepareCalls = new AtomicInteger();
+        var harness = mock(HarnessConnector.class);
+        when(harness.supportsPackagePreparation()).thenReturn(true);
+        when(harness.preparePackage(anyMap(), any())).thenAnswer(call -> {
+            byte[] payload = prepareCalls.incrementAndGet() == 1
+                    ? "tampered-archive-bytes".getBytes(StandardCharsets.UTF_8) : bytes;
+            return new HarnessConnector.PreparedPackage(
+                    Map.of("manifest", json.convertValue(manifest, Map.class), "packageDigest", digest, "standaloneSkill", skill),
+                    new ByteArrayInputStream(payload));
+        });
+        service.configurePreparation(harness);
+
+        var deduped = service.defaultSkillPins("tenant", "operator", "workspace", "req-1");
+        assertThat(deduped).hasSize(1);
+        assertThat(prepareCalls.get()).isEqualTo(1);
+
+        jdbc.update("INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation, storage_id, display_name,"
+                + " config_ref, policy_ref, state) VALUES ('tenant', 'workspace-2', 1, 'storage-2', 'Workspace 2', 'config', 'policy', 'ACTIVE')");
+        when(workspaces.accessOf("tenant", "operator", "workspace-2")).thenReturn(WorkspaceAccess.OPERATOR);
+
+        var secondWorkspacePins = service.defaultSkillPins("tenant", "operator", "workspace-2", "req-2");
+        assertThat(secondWorkspacePins).hasSize(1);
+        assertThat(prepareCalls.get()).isEqualTo(2);
+        try (var restored = service.resolvePin("tenant", "workspace-2", secondWorkspacePins.getFirst())) {
+            assertThat(Files.readAllBytes(restored.archive())).isEqualTo(bytes);
+        }
+    }
+
     private Pin insertPackage(String tenant, String workspace, String id, long revision, String state, boolean listed) throws Exception {
         String digest = DigestUtils.sha256Hex(ManagedSchemaKeys.key(tenant, workspace, id, Long.toString(revision)));
         var version = new Manifest(1, 1, manifest.name(), Long.toString(revision), manifest.target(), manifest.components());

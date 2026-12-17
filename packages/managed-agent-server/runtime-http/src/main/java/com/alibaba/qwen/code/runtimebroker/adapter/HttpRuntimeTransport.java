@@ -257,13 +257,17 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
         ManagedExtensionProtocol.validateOperation(operation);
         Map<String, Object> immutable = BrokerValues.immutableMap(operation);
         boolean isPrepare = "extension-prepare".equals(immutable.get("kind"));
+        ExtensionPreparation preparation = this.extensionPreparation;
+        String leaseId = runtime.getLease() == null ? null : runtime.getLease().getLeaseId();
+        long observedCacheEpoch = -1L;
         CompletionStage<Map<String, Object>> prepared;
         if (isPrepare) {
-            if (extensionPreparation == null) {
+            if (preparation == null) {
                 return CompletableFuture.failedFuture(new RuntimeBrokerException(501,
                         "managed_extension_unavailable", "Managed extension package preparation is unavailable.", false));
             }
-            prepared = extensionPreparation.prepare(runtime, harnessSessionId, immutable);
+            observedCacheEpoch = leaseId == null ? 0L : preparation.confirmedDigestsEpoch(leaseId);
+            prepared = preparation.prepare(runtime, harnessSessionId, immutable);
         } else {
             prepared = CompletableFuture.completedFuture(immutable);
         }
@@ -280,18 +284,21 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                         "operation", privateOperation), ManagedExtensionProtocol.REQUEST_LIMIT),
                 ManagedExtensionProtocol.RESPONSE_LIMIT));
         if (isPrepare) {
-            ExtensionPreparation preparation = this.extensionPreparation;
-            String leaseId = runtime.getLease() == null ? null : runtime.getLease().getLeaseId();
+            long prePrepareEpoch = observedCacheEpoch;
             response = response.handle((bytes, failure) -> {
                 if (failure == null) {
                     return CompletableFuture.completedFuture(bytes);
                 }
                 Throwable cause = failure instanceof CompletionException wrapped && wrapped.getCause() != null
                         ? wrapped.getCause() : failure;
-                if (cause instanceof RuntimeBrokerException brokerError
+                boolean shouldRetry = cause instanceof RuntimeBrokerException brokerError
                         && brokerError.getStatusCode() == 409
                         && "managed_extension_configuration_unavailable".equals(brokerError.getCode())
-                        && leaseId != null && preparation.invalidateConfirmedDigests(leaseId)) {
+                        && leaseId != null
+                        && (prePrepareEpoch < 0L
+                                ? preparation.invalidateConfirmedDigests(leaseId)
+                                : (prePrepareEpoch > 0L && preparation.invalidateConfirmedDigests(leaseId, prePrepareEpoch)));
+                if (shouldRetry) {
                     return preparation.prepare(runtime, harnessSessionId, immutable)
                             .thenCompose(privateOperation -> post(runtime.getLease(), ManagedExtensionProtocol.PATH,
                                     encodeToolRequest(Map.of("protocolVersion", 1, "sessionKey", sessionKey,

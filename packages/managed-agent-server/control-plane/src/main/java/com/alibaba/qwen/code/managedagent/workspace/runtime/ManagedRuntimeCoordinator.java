@@ -43,6 +43,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
     private final RuntimeBrokerOperations service;
@@ -54,7 +55,7 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
     private final RuntimeBindingRepository extensionBindings;
     private final WorkspacePhysicalTransport extensionTransport;
     private final Executor extensionExecutor;
-    private record ConfirmedDigests(String leaseId, Set<String> digests, long expiresAtNanos) {
+    private record ConfirmedDigests(String leaseId, Set<String> digests, long expiresAtNanos, long epoch) {
         boolean isLive(long nowNanos) {
             return expiresAtNanos - nowNanos > 0L;
         }
@@ -62,6 +63,7 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
 
     private final Set<String> retired = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<String, ConfirmedDigests> confirmedWorkerDigests = new ConcurrentHashMap<>();
+    private final AtomicLong nextConfirmedDigestEpoch = new AtomicLong(1L);
     private static final int MAX_CONFIRMED_BINDINGS = 1024;
     private static final long CONFIRMED_DIGEST_TTL_NANOS = Duration.ofMinutes(5).toNanos();
     private static final int EXTENSION_UPLOAD_CONCURRENCY = 4;
@@ -224,7 +226,21 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
 
             @Override
             public boolean invalidateConfirmedDigests(String leaseId) {
-                return clearConfirmedDigestsForLease(leaseId);
+                return clearConfirmedDigestsForLease(leaseId, Long.MAX_VALUE);
+            }
+
+            @Override
+            public long confirmedDigestsEpoch(String leaseId) {
+                return liveConfirmedDigestsEpoch(leaseId);
+            }
+
+            @Override
+            public boolean invalidateConfirmedDigests(String leaseId, long expectedEpoch) {
+                if (expectedEpoch <= 0L) {
+                    return false;
+                }
+                clearConfirmedDigestsForLease(leaseId, expectedEpoch);
+                return true;
             }
         });
     }
@@ -422,7 +438,22 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
 
     @Override
     public void invalidateConfirmedDigests(String leaseId) {
-        clearConfirmedDigestsForLease(leaseId);
+        clearConfirmedDigestsForLease(leaseId, Long.MAX_VALUE);
+    }
+
+    private long liveConfirmedDigestsEpoch(String leaseId) {
+        if (leaseId == null || confirmedWorkerDigests.isEmpty()) {
+            return 0L;
+        }
+        long nowNanos = System.nanoTime();
+        long maxEpoch = 0L;
+        for (ConfirmedDigests value : confirmedWorkerDigests.values()) {
+            if (leaseId.equals(value.leaseId()) && value.isLive(nowNanos) && !value.digests().isEmpty()
+                    && value.epoch() > maxEpoch) {
+                maxEpoch = value.epoch();
+            }
+        }
+        return maxEpoch;
     }
 
     private Set<String> liveConfirmedDigests(String bindingKey) {
@@ -440,7 +471,7 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
         return entry.digests();
     }
 
-    private boolean clearConfirmedDigestsForLease(String leaseId) {
+    private boolean clearConfirmedDigestsForLease(String leaseId, long maxEpochInclusive) {
         if (leaseId == null || confirmedWorkerDigests.isEmpty()) {
             return false;
         }
@@ -449,6 +480,9 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
         confirmedWorkerDigests.entrySet().removeIf(entry -> {
             ConfirmedDigests value = entry.getValue();
             if (!leaseId.equals(value.leaseId())) {
+                return false;
+            }
+            if (value.epoch() > maxEpochInclusive) {
                 return false;
             }
             if (value.isLive(nowNanos) && !value.digests().isEmpty()) {
@@ -478,10 +512,11 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
             }
         }
         confirmedWorkerDigests.compute(bindingKey, (ignored, existing) -> {
-            Set<String> target = existing != null && existing.isLive(nowNanos)
-                    ? existing.digests() : ConcurrentHashMap.newKeySet();
+            boolean reuse = existing != null && existing.isLive(nowNanos);
+            Set<String> target = reuse ? existing.digests() : ConcurrentHashMap.newKeySet();
+            long epoch = reuse ? existing.epoch() : nextConfirmedDigestEpoch.getAndIncrement();
             target.addAll(digests);
-            return new ConfirmedDigests(leaseId, target, expiresAtNanos);
+            return new ConfirmedDigests(leaseId, target, expiresAtNanos, epoch);
         });
     }
 

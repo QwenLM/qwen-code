@@ -1404,6 +1404,17 @@ public class ManagedAgentService implements UserMessagePolicy {
                 ? null : recovery.projection(session, actorId));
     }
 
+    /**
+     * Authorized WebShell Session read without the recovery projection, which
+     * can ask the Hosted Harness for live evidence. Callers deciding whether a
+     * Turn may start or surfacing recovery state must call
+     * {@link #getWebShellSession(String, String, String)} instead.
+     */
+    public WebShellSession getWebShellSessionMetadata(String tenantId, String actorId,
+            String sessionId) {
+        return webShellSession(requireReadableSession(tenantId, actorId, sessionId), actorId);
+    }
+
     public PublicList<PublicSession> listPublicSessions(String tenantId,
             String actorId, String cursor, int requestedLimit) {
         return listPublicSessions(tenantId, actorId, cursor, requestedLimit, null, null);

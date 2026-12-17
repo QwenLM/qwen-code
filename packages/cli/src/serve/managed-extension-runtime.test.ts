@@ -852,4 +852,42 @@ describe('content-only component degradation', () => {
       runtime.cache.verifyMaterialized(archive.digest, dir1),
     ).resolves.toBeUndefined();
   });
+
+  it('cleans up materialized roots and notifies onSuperseded when prepare stage throws', async () => {
+    const superseded: Array<{
+      ops: readonly string[];
+      roots: readonly string[];
+    }> = [];
+    const deps: ManagedExtensionRuntimeDependencies = {
+      ...dependencies(),
+      stage: async () => {
+        throw new Error('stage failed');
+      },
+      onSuperseded: (_sessionId, ops, roots) => {
+        superseded.push({ ops, roots });
+      },
+    };
+    const runtime = new ManagedExtensionRuntime(deps);
+    const archive = await packageArchive('stage-fail');
+    await runtime.cache.upload(archive.digest, Readable.from(archive.bytes));
+    const op = {
+      ...command(),
+      extensions: [
+        {
+          extensionId: 'stage-fail',
+          packageRevision: 1,
+          packageDigest: archive.digest,
+        },
+      ],
+    };
+    await expect(runtime.prepare('sess-fail', op)).rejects.toThrow(
+      'stage failed',
+    );
+    expect(superseded).toHaveLength(1);
+    expect(superseded[0]!.ops).toEqual([op.operationId]);
+    expect(superseded[0]!.roots.length).toBeGreaterThan(0);
+    for (const root of superseded[0]!.roots) {
+      await expect(fs.access(root)).rejects.toThrow();
+    }
+  });
 });

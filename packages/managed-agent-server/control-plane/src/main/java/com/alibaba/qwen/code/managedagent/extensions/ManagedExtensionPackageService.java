@@ -632,6 +632,10 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
             if (archiveBytes.length == 0) {
                 return null;
             }
+            String expectedDigest = descriptor.path("packageDigest").asText("");
+            if (!DigestUtils.sha256Hex(archiveBytes).equals(expectedDigest)) {
+                return null;
+            }
             byte[] descriptorBytes = json.writeValueAsBytes(descriptor);
             long now = System.nanoTime();
             var artifact = new CompiledSourceArtifact(descriptorBytes, archiveBytes, now);

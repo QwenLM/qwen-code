@@ -17,7 +17,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 
 /** Bounded JSON POST client for the external provider contract. */
-public final class ExternalHttpRuntimeClient implements ExternalRuntimeClient {
+public final class ExternalHttpRuntimeClient implements ExternalRuntimeClient, AutoCloseable {
     static final String PROVISION_PATH = "provision";
     static final String OBSERVE_PATH = "observe";
     static final String REATTACH_PATH = "reattach";
@@ -26,15 +26,21 @@ public final class ExternalHttpRuntimeClient implements ExternalRuntimeClient {
     private final URI base;
     private final String token;
     private final HttpClient client;
+    private final boolean ownsClient;
     private final Duration timeout;
     private volatile ManagedTracer tracer = ManagedTracer.NOOP;
 
     public ExternalHttpRuntimeClient(URI base, String token, Duration timeout) {
         this(base, token, HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER)
-                .connectTimeout(Duration.ofSeconds(5)).build(), timeout);
+                .connectTimeout(Duration.ofSeconds(5)).build(), timeout, true);
     }
 
     ExternalHttpRuntimeClient(URI base, String token, HttpClient client, Duration timeout) {
+        this(base, token, client, timeout, false);
+    }
+
+    private ExternalHttpRuntimeClient(URI base, String token, HttpClient client, Duration timeout,
+            boolean ownsClient) {
         if (base == null || (!"http".equals(base.getScheme()) && !"https".equals(base.getScheme()))
                 || base.getHost() == null || base.getUserInfo() != null || base.getQuery() != null
                 || base.getFragment() != null) {
@@ -52,7 +58,15 @@ public final class ExternalHttpRuntimeClient implements ExternalRuntimeClient {
         this.base = base.resolve(path.endsWith("/") ? path : path + "/");
         this.token = token;
         this.client = client;
+        this.ownsClient = ownsClient;
         this.timeout = timeout;
+    }
+
+    @Override
+    public void close() {
+        if (ownsClient) {
+            client.close();
+        }
     }
 
     /** Spans each provider exchange; the provider is a third party, so no trace context is sent to it. */

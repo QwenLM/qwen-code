@@ -337,5 +337,40 @@ describe('hosted-streaming-fallback', () => {
     const wrapped = withHostedStreamingFallback(emptyConfig);
     expect(wrapped.getContentGenerator()).toBeUndefined();
     expect(wrapped.getBaseLlmClient()).toBeUndefined();
+
+    const preLoopController = new AbortController();
+    const returnSpy = vi
+      .fn()
+      .mockResolvedValue({ value: undefined, done: true });
+    const fakeStream = {
+      [Symbol.asyncIterator]() {
+        return this;
+      },
+      next: vi.fn(),
+      return: returnSpy,
+      throw: vi.fn(),
+    } as unknown as AsyncGenerator<GenerateContentResponse>;
+    const preAbortGenerator: ContentGenerator = {
+      generateContent: vi
+        .fn()
+        .mockRejectedValue(streamError(400, 'invalid_request')),
+      generateContentStream: vi.fn().mockImplementation(async () => {
+        preLoopController.abort();
+        return fakeStream;
+      }),
+      embedContent: vi.fn(),
+    };
+    await expect(
+      generateContentWithStreamFallback(
+        preAbortGenerator,
+        {
+          model: 'm',
+          contents: [],
+          config: { abortSignal: preLoopController.signal },
+        },
+        'p4',
+      ),
+    ).rejects.toThrow();
+    expect(returnSpy).toHaveBeenCalledTimes(1);
   });
 });

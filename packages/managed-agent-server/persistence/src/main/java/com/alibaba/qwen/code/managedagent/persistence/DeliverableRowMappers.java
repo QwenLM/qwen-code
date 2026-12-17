@@ -9,6 +9,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.dao.DeadlockLoserDataAccessException;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 
@@ -158,8 +159,13 @@ final class DeliverableRowMappers {
         for (int attempt = 1; ; attempt++) {
             try {
                 return action.get();
-            } catch (DuplicateKeyException | DeadlockLoserDataAccessException
+            } catch (DuplicateKeyException | PessimisticLockingFailureException
                     | OptimisticConflictException error) {
+                if (error instanceof PessimisticLockingFailureException
+                        && !(error instanceof DeadlockLoserDataAccessException)
+                        && !JournalFencing.deadlockVictim(error)) {
+                    throw error;
+                }
                 if (attempt >= MAX_WRITE_ATTEMPTS) {
                     if (error instanceof OptimisticConflictException) {
                         throw new ManagedAgentException(409,

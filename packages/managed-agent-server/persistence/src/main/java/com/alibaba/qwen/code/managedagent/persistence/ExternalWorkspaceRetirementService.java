@@ -342,6 +342,7 @@ public final class ExternalWorkspaceRetirementService {
                 + shareLock,
                 (row, index) -> com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows.read(row),
                 request.tenantId(), request.workspaceId());
+        List<String> sessionIds = new java.util.ArrayList<>(members.size());
         for (var member : members) {
             String profile = (String) member.get("tool_profile");
             require("PUBLIC".equals(member.get("session_kind"))
@@ -352,9 +353,20 @@ public final class ExternalWorkspaceRetirementService {
                     && member.get("workspace_generation") instanceof Number generation
                     && generation.longValue() == request.workspaceGeneration()
                     && request.workspaceId().equals(member.get("workspace_storage_id")));
-            String session = (String) member.get("session_id");
-            var heads = WorkspaceOperations.rows(jdbc, "SELECT phase, operation_id, recovery_status, state FROM ma_session_head"
-                    + " WHERE tenant_id = ? AND session_id = ?" + shareLock, request.tenantId(), session);
+            sessionIds.add((String) member.get("session_id"));
+        }
+        final int batchSize = 200;
+        for (int offset = 0; offset < sessionIds.size(); offset += batchSize) {
+            List<String> batch = sessionIds.subList(offset, Math.min(offset + batchSize, sessionIds.size()));
+            String placeholders = String.join(", ", java.util.Collections.nCopies(batch.size(), "?"));
+            Object[] args = new Object[batch.size() + 1];
+            args[0] = request.tenantId();
+            for (int index = 0; index < batch.size(); index++) {
+                args[index + 1] = batch.get(index);
+            }
+            var heads = WorkspaceOperations.rows(jdbc, "SELECT phase, operation_id, recovery_status, state"
+                    + " FROM ma_session_head WHERE tenant_id = ? AND session_id IN (" + placeholders + ")"
+                    + shareLock, args);
             for (var head : heads) {
                 // Settled heads keep their drain/lifecycle phase: close writes
                 // DRAINING and lifecycle writes LIFECYCLE_ONLY, and neither is
@@ -365,46 +377,35 @@ public final class ExternalWorkspaceRetirementService {
                         && (head.get("recovery_status") == null || "READY".equals(head.get("recovery_status")))
                         && (head.get("state") == null || List.of("ACTIVE", "SEALED", "DELETED").contains(head.get("state"))));
             }
-            try {
-                JdbcWorkspaceLifecycleStore.requireIdleJournalForRetirement(jdbc, json, request.tenantId(), session);
-            } catch (ManagedAgentException busy) {
-                // An unsettled journal or an active Turn is idle evidence the
-                // documented retirement refusal must answer, not a pass-through
-                // of the journal store's own code.
-                throw blocked();
+            for (String session : batch) {
+                try {
+                    JdbcWorkspaceLifecycleStore.requireIdleJournalForRetirement(jdbc, json, request.tenantId(), session);
+                } catch (ManagedAgentException busy) {
+                    // An unsettled journal or an active Turn is idle evidence the
+                    // documented retirement refusal must answer, not a pass-through
+                    // of the journal store's own code.
+                    throw blocked();
+                }
             }
-            empty("SELECT turn_id FROM ma_turn WHERE tenant_id = ? AND session_id = ?"
-                    + " AND status NOT IN ('COMPLETED','FAILED','CANCELLED') LIMIT 1" + shareLock, request.tenantId(), session);
+            empty("SELECT turn_id FROM ma_turn WHERE tenant_id = ? AND session_id IN (" + placeholders + ")"
+                    + " AND status NOT IN ('COMPLETED','FAILED','CANCELLED') LIMIT 1" + shareLock, args);
             // A decided approval is a recorded decision: any continuation it
             // names can only run behind a nonterminal Turn or operation, and
             // both fences below already refuse those. Only an undecided
             // (requested) approval is unfinished work.
-            empty("SELECT record_id FROM ma_session_record WHERE tenant_id = ? AND session_id = ? AND record_kind = 'ACTION'"
-                    + " AND (state IS NULL OR state NOT IN ('decided','expired','cancelled')) LIMIT 1" + shareLock, request.tenantId(), session);
+            empty("SELECT record_id FROM ma_session_record WHERE tenant_id = ? AND session_id IN (" + placeholders
+                    + ") AND record_kind = 'ACTION'"
+                    + " AND (state IS NULL OR state NOT IN ('decided','expired','cancelled')) LIMIT 1" + shareLock, args);
             // FAILED/CANCELLED operations deliberately retain BLOCKED delivery so
             // the relay never redispatches them. That delivery marker does not make
             // a terminal operation an unfinished effect; only nonterminal states
-            // fence retirement of the lost Worker. The terminal set covers every
-            // permanent outcome a session-scoped operation can reach: SUPERSEDED
-            // (a rename supersedes its parked predecessors), READY
-            // (TOOL_RESULT_PROJECTION / SESSION_WORKTREE success), SUCCEEDED
-            // (CAPTURE_GC / SESSION_RESOURCE_GC), RETURNED (OBJECT_PUT), SUPPRESSED
-            // (projection suppressed by session deletion) and REMOVED (worktree
-            // cleanup). Unknown states stay fencing: a new nonterminal state must
-            // block retirement, never silently pass it. Terminality is a property
-            // of the operation kind, so the child relay's settled outcome tokens —
-            // lowercase done/orphaned/unknown written by
-            // JdbcChildResultRelayStore.classify — are exempted only for its own
-            // kinds; its live states (creating, binding, watching, delivering,
-            // close_debt) keep fencing.
-            // CHANNEL_INGRESS also uses its own terminal outcome, admitted.
-            empty("SELECT operation_id FROM ma_operation WHERE tenant_id = ? AND session_id = ?"
+            // fence retirement of the lost Worker.
+            empty("SELECT operation_id FROM ma_operation WHERE tenant_id = ? AND session_id IN (" + placeholders + ")"
                     + " AND state NOT IN ('COMPLETED','FAILED','CANCELLED','SUPERSEDED',"
                     + "'READY','SUCCEEDED','RETURNED','SUPPRESSED','REMOVED')"
                     + " AND NOT (operation_kind IN ('CHILD_SESSION_START','CHILD_SESSION_CLOSE')"
                     + " AND state IN ('done','orphaned','unknown'))"
-                    + " AND NOT (operation_kind = 'CHANNEL_INGRESS' AND state = 'admitted') LIMIT 1" + shareLock,
-                    request.tenantId(), session);
+                    + " AND NOT (operation_kind = 'CHANNEL_INGRESS' AND state = 'admitted') LIMIT 1" + shareLock, args);
         }
         // 孤立 head 不能当作没有成员；常规 Hosted 写入在同一 placement guard 后串行提交。
         empty("SELECT h.session_id FROM ma_session_head h LEFT JOIN ma_session s ON s.tenant_id = h.tenant_id"

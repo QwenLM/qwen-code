@@ -313,7 +313,7 @@ public class HarnessWorkPoll {
         if (older != null) {
             older.reply().complete(Reply.EMPTY);
         }
-        poller.execute(() -> attempt(waiter));
+        submitAttempt(() -> attempt(waiter));
         return bootEpoch == null ? waiter.reply()
                 : waiter.reply().thenApply(answer -> answer.withBootLeaseEpoch(bootEpoch));
     }
@@ -350,18 +350,7 @@ public class HarnessWorkPoll {
         if (links != null && waiting != null && waiting.poll().preparationSlots() == 0
                 && waiting.poll().features().contains(PackagePreparationLinks.FEATURE)
                 && waiting.refresh().compareAndSet(false, true)) {
-            execute(() -> check(waiting));
-        }
-    }
-
-    private void execute(Runnable task) {
-        if (poller.isShutdown()) {
-            return;
-        }
-        try {
-            poller.execute(task);
-        } catch (RejectedExecutionException ignored) {
-            // Shutting down via @PreDestroy; any open waiter times out or exits with the process.
+            submitAttempt(() -> check(waiting));
         }
     }
 
@@ -579,7 +568,7 @@ public class HarnessWorkPoll {
                 // What woke the skipped check may have come after this one read the store.
                 Waiter current = waiters.get(waiter.key());
                 if (current != null) {
-                    execute(() -> check(current));
+                    submitAttempt(() -> check(current));
                 }
             }
         }

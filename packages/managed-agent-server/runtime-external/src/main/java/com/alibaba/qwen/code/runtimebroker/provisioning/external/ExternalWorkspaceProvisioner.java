@@ -87,7 +87,14 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
     ExternalWorkspaceProvisioner(ExternalRuntimeClient client, ExternalStorageRegistry registry,
             String providerId, Duration startupTimeout, RuntimeTransport transport, String extensionCacheDirectory,
             RuntimeBindingRepository bindings, boolean ownsTransport) {
-        super(client, providerId, startupTimeout, transport, bindings, ownsTransport);
+        this(client, registry, providerId, startupTimeout, transport, extensionCacheDirectory,
+                bindings, false, ownsTransport);
+    }
+
+    ExternalWorkspaceProvisioner(ExternalRuntimeClient client, ExternalStorageRegistry registry,
+            String providerId, Duration startupTimeout, RuntimeTransport transport, String extensionCacheDirectory,
+            RuntimeBindingRepository bindings, boolean ownsClient, boolean ownsTransport) {
+        super(client, providerId, startupTimeout, transport, bindings, ownsClient, ownsTransport);
         this.registry = Objects.requireNonNull(registry, "registry");
         this.client = client;
         this.provider = providerId;

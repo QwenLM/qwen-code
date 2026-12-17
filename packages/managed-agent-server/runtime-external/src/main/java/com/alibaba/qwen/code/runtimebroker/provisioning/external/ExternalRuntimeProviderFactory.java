@@ -37,9 +37,16 @@ public final class ExternalRuntimeProviderFactory implements RuntimeProviderFact
                 ? settings.getManagedExtensions().getCacheDirectory() : null;
         ExternalStorageRegistry storage = workspace ? dependencies.externalStorage() : null;
         RuntimeBindingRepository bindings = optionalBindings(dependencies);
-        ExternalRuntimeClient client = dependencies.externalRuntime().orElseGet(() -> new ExternalHttpRuntimeClient(
-                URI.create(broker.getExternalProviderUrl()), broker.getExternalProviderToken(),
-                broker.getExternalRequestTimeout()));
+        ExternalRuntimeClient client;
+        boolean ownsClient = false;
+        if (dependencies.externalRuntime().isPresent()) {
+            client = dependencies.externalRuntime().get();
+        } else {
+            client = new ExternalHttpRuntimeClient(
+                    URI.create(broker.getExternalProviderUrl()), broker.getExternalProviderToken(),
+                    broker.getExternalRequestTimeout());
+            ownsClient = true;
+        }
         RuntimeTransport externalTransport;
         boolean ownsTransport = false;
         if (dependencies.externalRuntimeTransport().isPresent()) {
@@ -52,9 +59,10 @@ public final class ExternalRuntimeProviderFactory implements RuntimeProviderFact
         }
         return workspace
                 ? new ExternalWorkspaceProvisioner(client, storage, broker.getExternalProviderId(),
-                        broker.getExternalStartupTimeout(), externalTransport, extensionCache, bindings, ownsTransport)
+                        broker.getExternalStartupTimeout(), externalTransport, extensionCache, bindings,
+                        ownsClient, ownsTransport)
                 : new ExternalRuntimeProvisioner(client, broker.getExternalProviderId(),
-                        broker.getExternalStartupTimeout(), externalTransport, bindings, ownsTransport);
+                        broker.getExternalStartupTimeout(), externalTransport, bindings, ownsClient, ownsTransport);
     }
 
     private static RuntimeBindingRepository optionalBindings(RuntimeProviderDependencies dependencies) {

@@ -718,9 +718,12 @@ export function registerManagedRuntimeProviderRoute(
         const request = parseManagedRuntimeProviderRequest(req.body);
         if (
           sshForegroundOnly &&
-          !['raw-file-history', 'history', 'release'].includes(
-            request.operation.kind,
-          )
+          ![
+            'raw-file-history',
+            'history',
+            'deliverable-file-chunk',
+            'release',
+          ].includes(request.operation.kind)
         ) {
           throw new ManagedRuntimeProviderProtocolError(
             'SSH Runtime provider operation is unsupported.',

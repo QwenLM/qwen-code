@@ -455,50 +455,68 @@ export class ManagedExtensionRuntime {
           }
         }),
       );
+      const cleanupPreparedFailure = async (
+        stagedOp: boolean,
+      ): Promise<void> => {
+        const referenced = this.referencedAssetRoots();
+        const removedRoots: string[] = [];
+        for (const assetRoot of newlyMaterialized) {
+          if (referenced.has(assetRoot)) continue;
+          removedRoots.push(assetRoot);
+          this.cache.evictMaterialized(assetRoot);
+          await Promise.all([
+            fs
+              .rm(assetRoot, { recursive: true, force: true })
+              .catch(() => undefined),
+            fs
+              .rm(`${assetRoot}.integrity`, { force: true })
+              .catch(() => undefined),
+          ]);
+        }
+        const removedOps = stagedOp ? [command.operationId] : [];
+        if (removedOps.length > 0 || removedRoots.length > 0) {
+          this.dependencies.onSuperseded?.(sessionId, removedOps, removedRoots);
+        }
+      };
       const firstFailure = results.find(
         (result): result is PromiseRejectedResult =>
           result.status === 'rejected',
       );
       if (firstFailure) {
-        await Promise.all(
-          newlyMaterialized.map((assetRoot) =>
-            activePackages.some((active) => active.assetRoot === assetRoot)
-              ? Promise.resolve()
-              : Promise.all([
-                  fs.rm(assetRoot, { recursive: true, force: true }),
-                  fs
-                    .rm(`${assetRoot}.integrity`, { force: true })
-                    .catch(() => undefined),
-                ]),
-          ),
-        );
+        await cleanupPreparedFailure(false);
         throw firstFailure.reason;
       }
       const packages = slots as ManagedRuntimeExtensionPackage[];
-      const catalogs = this.dependencies.stage
-        ? await this.dependencies.stage(sessionId, command, packages, base)
-        : { mcpServers: [], hookCatalog: null };
-      const prepared: Prepared = {
-        ownerJournalId: this.dependencies.ownerJournalId ?? 'in-memory',
-        command,
-        packages,
-        base: publicBase,
-        mcpServers: catalogs.mcpServers,
-        hookCatalog: catalogs.hookCatalog,
-      };
-      const view = this.preparedView(prepared);
-      await fs.mkdir(
-        path.dirname(this.operationPath(sessionId, command.operationId)),
-        { recursive: true, mode: 0o700 },
-      );
-      await atomicWriteJSON(
-        this.operationPath(sessionId, command.operationId),
-        prepared,
-        { mode: 0o600 },
-      );
-      this.environments.set(key, base.settings ?? {});
-      this.prepared.set(key, prepared);
-      return view;
+      const stagedOp = Boolean(this.dependencies.stage);
+      try {
+        const catalogs = this.dependencies.stage
+          ? await this.dependencies.stage(sessionId, command, packages, base)
+          : { mcpServers: [], hookCatalog: null };
+        const prepared: Prepared = {
+          ownerJournalId: this.dependencies.ownerJournalId ?? 'in-memory',
+          command,
+          packages,
+          base: publicBase,
+          mcpServers: catalogs.mcpServers,
+          hookCatalog: catalogs.hookCatalog,
+        };
+        const view = this.preparedView(prepared);
+        await fs.mkdir(
+          path.dirname(this.operationPath(sessionId, command.operationId)),
+          { recursive: true, mode: 0o700 },
+        );
+        await atomicWriteJSON(
+          this.operationPath(sessionId, command.operationId),
+          prepared,
+          { mode: 0o600 },
+        );
+        this.environments.set(key, base.settings ?? {});
+        this.prepared.set(key, prepared);
+        return view;
+      } catch (failure) {
+        await cleanupPreparedFailure(stagedOp);
+        throw failure;
+      }
     });
   }
 

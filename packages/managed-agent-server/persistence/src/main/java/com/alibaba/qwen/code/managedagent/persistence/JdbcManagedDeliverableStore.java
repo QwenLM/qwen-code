@@ -355,7 +355,9 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
                     existing.withAttachedContent(command.objectKey(), command.sha256(),
                             command.sizeBytes(), nextMimeType, nextRevision, now));
             String sourceKey = "deliverable:" + deliverableId + ":rev:"
-                    + nextRevision + ":content:" + command.sha256();
+                    + nextRevision + ":content:" + command.sha256()
+                    + (!replacingExistingBytes && !Objects.equals(existing.mimeType(), nextMimeType)
+                            ? ":v:" + (existing.version() + 1) : "");
             events.appendPublicEventIfAbsent(tenantId, sessionId,
                     record.latestTurnId(), "artifact.updated",
                     eventPayload("updated", record), false, sourceKey);

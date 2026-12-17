@@ -139,21 +139,42 @@ public class ManagedSchemaConfiguration {
 
     private static void backfillExternalStorageAliasPathHashes(DataSource source) {
         JdbcTemplate jdbc = new ManagedSchemaJdbcTemplate(source);
-        List<java.util.Map<String, Object>> rows = jdbc.queryForList(
-                "SELECT tenant_id, storage_id, registration_json FROM ma_storage"
-                        + " WHERE storage_kind = 'EXTERNAL' AND alias_path_hash IS NULL");
-        for (java.util.Map<String, Object> row : rows) {
-            String encoded = (String) row.get("registration_json");
-            if (encoded == null) {
-                continue;
+        long lastId = 0L;
+        final int batchSize = 200;
+        while (true) {
+            List<java.util.Map<String, Object>> rows = jdbc.queryForList(
+                    "SELECT id, tenant_id, storage_id, registration_json FROM ma_storage"
+                            + " WHERE id > ? AND storage_kind = 'EXTERNAL' AND alias_path_hash IS NULL"
+                            + " ORDER BY id ASC LIMIT ?",
+                    lastId, batchSize);
+            if (rows.isEmpty()) {
+                return;
             }
-            ExternalStorageRegistry.RegisteredExternalStorage registration =
-                    ExternalStorageRegistry.decodeRegistration(encoded);
-            String aliasPathHash = ManagedSchemaKeys.key("external-storage-alias-path/1", registration.aliasPath());
-            jdbc.update(
-                    "UPDATE ma_storage SET alias_path_hash = ?"
-                            + " WHERE tenant_id = ? AND storage_id = ? AND alias_path_hash IS NULL",
-                    aliasPathHash, row.get("tenant_id"), row.get("storage_id"));
+            for (java.util.Map<String, Object> row : rows) {
+                lastId = ((Number) row.get("id")).longValue();
+                Object tenantId = row.get("tenant_id");
+                Object storageId = row.get("storage_id");
+                String encoded = (String) row.get("registration_json");
+                if (encoded == null) {
+                    throw new IllegalStateException("Cannot backfill alias_path_hash for EXTERNAL storage without"
+                            + " registration_json: tenant=" + tenantId + " storage=" + storageId);
+                }
+                ExternalStorageRegistry.RegisteredExternalStorage registration;
+                try {
+                    registration = ExternalStorageRegistry.decodeRegistration(encoded);
+                } catch (RuntimeException unreadable) {
+                    throw new IllegalStateException("Cannot backfill alias_path_hash for malformed EXTERNAL storage"
+                            + " registration_json: tenant=" + tenantId + " storage=" + storageId, unreadable);
+                }
+                String aliasPathHash = ManagedSchemaKeys.key("external-storage-alias-path/1", registration.aliasPath());
+                jdbc.update(
+                        "UPDATE ma_storage SET alias_path_hash = ?"
+                                + " WHERE id = ? AND alias_path_hash IS NULL",
+                        aliasPathHash, lastId);
+            }
+            if (rows.size() < batchSize) {
+                return;
+            }
         }
     }
 

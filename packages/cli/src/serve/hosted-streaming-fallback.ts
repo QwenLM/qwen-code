@@ -49,27 +49,31 @@ async function collectGenerateContentStream(
   let responseId: string | undefined;
   let modelVersion: string | undefined;
 
-  abortSignal?.throwIfAborted();
-  for await (const chunk of stream) {
+  try {
     abortSignal?.throwIfAborted();
-    const candidate = chunk.candidates?.[0];
-    if (candidate?.content?.parts) {
-      for (const part of candidate.content.parts) {
-        appendPart(parts, part);
+    for await (const chunk of stream) {
+      abortSignal?.throwIfAborted();
+      const candidate = chunk.candidates?.[0];
+      if (candidate?.content?.parts) {
+        for (const part of candidate.content.parts) {
+          appendPart(parts, part);
+        }
+      }
+      if (candidate?.finishReason) {
+        finishReason = candidate.finishReason;
+      }
+      if (chunk.usageMetadata) {
+        usageMetadata = chunk.usageMetadata;
+      }
+      if (chunk.responseId) {
+        responseId = chunk.responseId;
+      }
+      if (chunk.modelVersion) {
+        modelVersion = chunk.modelVersion;
       }
     }
-    if (candidate?.finishReason) {
-      finishReason = candidate.finishReason;
-    }
-    if (chunk.usageMetadata) {
-      usageMetadata = chunk.usageMetadata;
-    }
-    if (chunk.responseId) {
-      responseId = chunk.responseId;
-    }
-    if (chunk.modelVersion) {
-      modelVersion = chunk.modelVersion;
-    }
+  } finally {
+    await stream.return?.(undefined).catch(() => undefined);
   }
 
   const response = new GenerateContentResponse();

@@ -136,7 +136,7 @@ export class ManagedExtensionCache {
       const target = this.archivePath(digest);
       await fs.rename(temporary, target);
       const fp = await this.statArchive(target);
-      if (fp) this.verifiedArchives.set(digest, fp);
+      if (fp) setLru(this.verifiedArchives, digest, fp, MAX_VERIFIED_ARCHIVES);
     } finally {
       await fs.rm(temporary, { force: true });
     }
