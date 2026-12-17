@@ -472,13 +472,16 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // reasoning labels hidden) plus the S2 user-shell card fixes measures
 // 2,167,514 injected JS bytes on Node 22.23.4 x64 (component CSS 1,998,917),
 // tracked with the same 713 / 1,713 margins.
-// Adding the model-retry visibility UI (StreamingStatus retry line, sidebar /
-// overview retry status, live-state helpers) and their five locale catalogs
-// measures 2,169,892 injected JS bytes on both Node 22.23.4 and 26.12.1
-// (component CSS 2,006,072). Merging main 3745ddcc197a (narrow chat gutters
-// and softened light code blocks) measures 2,169,926 injected JS bytes
-// (component CSS 2,007,664). Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_169_926;
+// Rebased onto main f72a1b0d0158 (after #20961 and #21061) with desktop icon
+// turn headers and TurnSummaryTooltip stubbed out of transcript mode measures
+// 2,170,010 injected JS bytes (component CSS 2,008,138; third-party input mix
+// unchanged, forbidden-input guard passes). Re-track with the same 713 / 1,713
+// margins.
+// Merging latest main (including #21014 sidebar parent activity sort, #21043
+// settings, #21083 desktop turn header icons) plus the model-retry visibility
+// UI and its five locale catalogs measures 2,171,417 injected JS bytes
+// (component CSS 2,009,288) on Node 22.23.4. Re-track with the same margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_171_417;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

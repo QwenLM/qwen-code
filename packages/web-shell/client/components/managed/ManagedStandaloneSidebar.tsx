@@ -26,6 +26,7 @@ import {
   isUltraNarrowSidebarHost,
 } from '../sidebar/mobile-sidebar-layout';
 import { useTouchSidebarActions } from '../sidebar/use-touch-sidebar-actions';
+import sidebarStyles from '../sidebar/WebShellSidebar.module.css';
 import { Button } from '../ui/button';
 import { FontSizeQuickSwitcher } from '../../typography/FontSizeQuickSwitcher';
 
@@ -150,13 +151,21 @@ export function ManagedStandaloneSidebar({
             brandingRender={folded ? () => null : undefined}
             showBrandName={!folded}
             actions={
-              <SidebarCollapseButton
-                railLayout={false}
-                mobileOpen={mobileOpen}
-                navigationExpanded={!folded}
-                onMobileClose={() => onOpenChange(false)}
-                onCollapsedChange={setCollapsed}
-              />
+              <>
+                {!folded && (
+                  <FontSizeQuickSwitcher
+                    compact
+                    buttonClassName={sidebarStyles.collapseButton}
+                  />
+                )}
+                <SidebarCollapseButton
+                  railLayout={false}
+                  mobileOpen={mobileOpen}
+                  navigationExpanded={!folded}
+                  onMobileClose={() => onOpenChange(false)}
+                  onCollapsedChange={setCollapsed}
+                />
+              </>
             }
           />
           <div
@@ -213,9 +222,14 @@ export function ManagedStandaloneSidebar({
               list
             )}
           </div>
-          <div className="mt-auto flex justify-center pt-2">
-            <FontSizeQuickSwitcher compact={folded} showLabel={!folded} />
-          </div>
+          {folded && (
+            <div className="mt-auto flex justify-center pt-2">
+              <FontSizeQuickSwitcher
+                compact
+                buttonClassName={sidebarStyles.collapseButton}
+              />
+            </div>
+          )}
         </SidebarShell>
       </div>
       <div
