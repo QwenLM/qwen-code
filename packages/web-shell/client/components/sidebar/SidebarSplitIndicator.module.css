@@ -72,4 +72,9 @@
     min-height: 24px;
     padding: 0 6px;
   }
+
+  .quickAdd {
+    width: 24px;
+    height: 24px;
+  }
 }

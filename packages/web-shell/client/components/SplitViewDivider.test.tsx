@@ -259,18 +259,20 @@ describe('SplitViewDivider', () => {
       const divider = container.querySelector<HTMLDivElement>(
         '[data-testid="split-view-divider"]',
       )!;
+      const events: KeyboardEvent[] = [];
       act(() => {
         for (const key of ['ArrowLeft', 'ArrowRight', 'Home', 'End']) {
-          divider.dispatchEvent(
-            new KeyboardEvent('keydown', {
-              bubbles: true,
-              cancelable: true,
-              key,
-              [modifier]: true,
-            }),
-          );
+          const event = new KeyboardEvent('keydown', {
+            bubbles: true,
+            cancelable: true,
+            key,
+            [modifier]: true,
+          });
+          events.push(event);
+          divider.dispatchEvent(event);
         }
       });
+      expect(events.every((event) => !event.defaultPrevented)).toBe(true);
       expect(onNudge).not.toHaveBeenCalled();
       expect(onJumpExtreme).not.toHaveBeenCalled();
       expect(onReset).not.toHaveBeenCalled();

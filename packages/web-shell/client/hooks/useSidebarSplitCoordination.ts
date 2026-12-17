@@ -94,25 +94,18 @@ export function useSidebarSplitCoordination({
     ) => {
       items.push(
         ...buildSidebarSplitActionSheetItems({
-          ...context,
+          sessionId: context.sessionId,
+          busy: context.busy,
           splitSessionIds,
-          pendingPaneCount: pendingSplitPaneCount,
           onFocusSplitPane:
             canFocusPane(context.sessionId, workspaceCwd) && onFocusSplitPane
               ? () => focusPane(context.sessionId, workspaceCwd)
               : undefined,
-          onAddSessionToSplitView,
+          t: context.t,
         }),
       );
     },
-    [
-      canFocusPane,
-      focusPane,
-      onAddSessionToSplitView,
-      onFocusSplitPane,
-      pendingSplitPaneCount,
-      splitSessionIds,
-    ],
+    [canFocusPane, focusPane, onFocusSplitPane, splitSessionIds],
   );
 
   const appendMenuItem = useCallback(

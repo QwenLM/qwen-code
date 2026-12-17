@@ -46,31 +46,23 @@ export function getSidebarSplitMenuState(
 
 export interface SidebarSplitActionSheetParams {
   sessionId: string;
-  isCurrent: boolean;
   busy: boolean;
-  showSplit?: boolean;
   splitSessionIds: readonly string[] | undefined;
-  pendingPaneCount?: number;
   onFocusSplitPane?: (sessionId: string) => void;
-  onAddSessionToSplitView?: (sessionId: string) => void;
   t: (key: string, vars?: Record<string, string | number>) => string;
 }
 
 /**
  * Build touch ActionSheet items for Split View coordination:
- * - Sessions already in Split View expose a touch-friendly "Focus pane N" item
- *   so coarse-pointer users do not rely solely on tapping the compact badge.
- * - Preserves the existing "Add to Split View" item (including disabled state).
+ * Sessions already in Split View expose a touch-friendly "Focus pane N" item
+ * so coarse-pointer users do not rely solely on tapping the compact badge.
+ * The "Add to Split View" item is owned by the sidebar menu item path.
  */
 export function buildSidebarSplitActionSheetItems({
   sessionId,
-  isCurrent,
   busy,
-  showSplit,
   splitSessionIds,
-  pendingPaneCount,
   onFocusSplitPane,
-  onAddSessionToSplitView,
   t,
 }: SidebarSplitActionSheetParams): SessionActionSheetItem[] {
   const items: SessionActionSheetItem[] = [];
@@ -84,22 +76,6 @@ export function buildSidebarSplitActionSheetItems({
       // Finish the sheet's close/focus restore before focusing the target pane.
       opensDialog: true,
       onSelect: () => onFocusSplitPane(sessionId),
-    });
-  }
-  if (showSplit) {
-    const splitMenu = getSidebarSplitMenuState(
-      sessionId,
-      isCurrent,
-      splitSessionIds,
-      t,
-      pendingPaneCount,
-    );
-    items.push({
-      id: 'split',
-      label: t('sidebar.addToSplitView'),
-      disabled: busy || splitMenu.disabled,
-      disabledTitle: splitMenu.disabledTitle,
-      onSelect: () => onAddSessionToSplitView?.(sessionId),
     });
   }
   return items;

@@ -273,6 +273,13 @@ describe('SplitView slice 2 (layout, resize, reorder, new session, focus, share)
     return paneSlots().map((el) => el.getAttribute('data-pane-session-id')!);
   }
 
+  it('does not render a draggable reorder handle when only one pane is open', () => {
+    renderSplit({ sessionIds: ['s1'] });
+    expect(
+      container.querySelector('[data-testid="pane-drag-handle"]'),
+    ).toBeNull();
+  });
+
   it('toggles columns/grid layout for 3-6 panes, persists per tab, and preserves solo maximize', () => {
     // 2 panes: toggle stays hidden and layout is columns.
     renderSplit({ sessionIds: ['s1', 's2'] });
@@ -501,6 +508,7 @@ describe('SplitView slice 2 (layout, resize, reorder, new session, focus, share)
     const dragHandle = paneSlots()[2]!.querySelector<HTMLButtonElement>(
       '[data-testid="pane-drag-handle"]',
     )!;
+    expect(dragHandle.getAttribute('draggable')).toBe('true');
     const firstSlot = paneSlots()[0]!;
     act(() => {
       dragHandle.dispatchEvent(makeDragEvent('dragstart'));

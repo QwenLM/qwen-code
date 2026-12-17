@@ -179,20 +179,11 @@ describe('SidebarSplitIndicator', () => {
     });
     const items = buildSidebarSplitActionSheetItems({
       sessionId,
-      isCurrent: false,
       busy: false,
-      showSplit: true,
       splitSessionIds: actual,
-      pendingPaneCount: 1,
-      onAddSessionToSplitView: vi.fn(),
       t: getTranslator('en'),
     });
-    expect(items).toHaveLength(1);
-    expect(items[0]).toMatchObject({
-      id: 'split',
-      disabled: true,
-      disabledTitle,
-    });
+    expect(items).toEqual([]);
   });
 
   it('computes disabled state and title consistently for Add to Split View menu items', () => {
@@ -217,21 +208,17 @@ describe('SidebarSplitIndicator', () => {
     });
   });
 
-  it('builds a touch ActionSheet Focus pane item for sessions open in Split View and enlarges coarse-pointer hit area', () => {
+  it('builds a touch ActionSheet Focus pane item for sessions open in Split View and enlarges coarse-pointer hit areas', () => {
     const t = getTranslator('en');
     const onFocusSplitPane = vi.fn();
-    const onAddSessionToSplitView = vi.fn();
     const items = buildSidebarSplitActionSheetItems({
       sessionId: 's2',
-      isCurrent: false,
       busy: false,
-      showSplit: true,
       splitSessionIds: ['s1', 's2'],
       onFocusSplitPane,
-      onAddSessionToSplitView,
       t,
     });
-    expect(items).toHaveLength(2);
+    expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({
       key: 'split-focus',
       label: 'Focus pane 2',
@@ -239,10 +226,6 @@ describe('SidebarSplitIndicator', () => {
     });
     items[0]!.onSelect();
     expect(onFocusSplitPane).toHaveBeenCalledExactlyOnceWith('s2');
-    expect(items[1]).toMatchObject({
-      label: 'Add to Split View',
-      disabled: true,
-    });
 
     const dir = dirname(fileURLToPath(import.meta.url));
     const css = readFileSync(
@@ -251,6 +234,9 @@ describe('SidebarSplitIndicator', () => {
     );
     expect(css).toMatch(
       /@media\s*\(pointer:\s*coarse\)\s*\{[^}]*\.badge\s*\{[^}]*min-width:\s*24px;[^}]*min-height:\s*24px;/s,
+    );
+    expect(css).toMatch(
+      /@media\s*\(pointer:\s*coarse\)\s*\{[\s\S]*?\.quickAdd\s*\{[^}]*width:\s*24px;[^}]*height:\s*24px;/s,
     );
   });
 });
