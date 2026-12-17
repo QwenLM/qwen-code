@@ -1933,6 +1933,7 @@ const AUTOFIX_PR_ENTRY_KEYS = [
   'autofixPrWatches.stopNewSessionHint',
   'autofixPrWatches.resumeFailed',
   'autofixPrWatches.startFailed',
+  'autofixPrWatches.fleetPaused',
   'autofixPr.action.start',
   'autofixPr.action.startHint',
   'autofixPr.action.startInSessionHint',

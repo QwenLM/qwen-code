@@ -27,6 +27,7 @@ import {
   buildAutofixPrRestartCommand,
   buildAutofixPrStartCommand,
   indexAutofixPrWatches,
+  isRecoverableAutofixWatchHealth,
   type IndexedAutofixPrWatch,
   normalizePrUrlKey,
   parseAutofixPrInput,
@@ -316,8 +317,7 @@ export function AutofixPrWatchesDialog({
               )
             : undefined;
         const nativeResumeCwd =
-          nativeOwnerCwd &&
-          (watch.health === 'stalled' || watch.health === 'degraded')
+          nativeOwnerCwd && isRecoverableAutofixWatchHealth(watch.health)
             ? nativeOwnerCwd
             : undefined;
         const listedWorkspaceCwd = operable[index]?.cwd ?? defaultWorkspaceCwd;
@@ -1349,8 +1349,15 @@ export function AutofixPrWatchesDialog({
                       const recoverable =
                         row.group !== 'ended' &&
                         (health
-                          ? health === 'stalled' || health === 'degraded'
+                          ? isRecoverableAutofixWatchHealth(health)
                           : phase === 'idle' || phase === 'abandonedFix');
+                      const recoveryBlocked =
+                        fleet.snapshot?.paused === true ||
+                        classified?.isQueued === true ||
+                        (classified?.needsHumanCount ?? 0) > 0 ||
+                        (classified?.fleetState !== undefined &&
+                          classified.fleetState !== 'idle' &&
+                          classified.fleetState !== 'failed');
                       const resumeCwd =
                         row.watch.nativeWorkspaceId !== undefined
                           ? row.nativeResumeCwd
@@ -1365,12 +1372,9 @@ export function AutofixPrWatchesDialog({
                         (!health || row.watch.watch?.task) &&
                         rowPrKey === `${host}/${repo}#${pr}`.toLowerCase() &&
                         !row.watch.fix?.fresh &&
-                        !fleet.snapshot?.paused &&
-                        !classified.isQueued &&
-                        !classified.needsHumanCount &&
-                        (!classified.fleetState ||
-                          classified.fleetState === 'idle' ||
-                          classified.fleetState === 'failed');
+                        !recoveryBlocked;
+                      const showManualRecovery =
+                        recoverable && !canResume && !recoveryBlocked;
                       const primaryAction =
                         !canAct && !canResume
                           ? undefined
@@ -1493,18 +1497,11 @@ export function AutofixPrWatchesDialog({
                             outsideDaemon={!row.owner && elsewhere}
                             {...summaryActionProps}
                           />
-                          {recoverable &&
-                            !canResume &&
-                            !fleet.snapshot?.paused &&
-                            !classified?.isQueued &&
-                            !classified?.needsHumanCount &&
-                            (!classified?.fleetState ||
-                              classified.fleetState === 'idle' ||
-                              classified.fleetState === 'failed') && (
-                              <div className={styles.hint}>
-                                {t('autofixPrWatches.manualRecovery')}
-                              </div>
-                            )}
+                          {showManualRecovery && (
+                            <div className={styles.hint}>
+                              {t('autofixPrWatches.manualRecovery')}
+                            </div>
+                          )}
                           {!health &&
                             !recoverable &&
                             !row.owner &&

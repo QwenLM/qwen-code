@@ -55,6 +55,7 @@ export interface AutofixPrStartOutcome {
   transport: 'rest' | 'legacy_session' | 'legacy_new_session';
   queued?: boolean;
   degraded?: boolean;
+  paused?: boolean;
   error?: string;
 }
 
@@ -63,7 +64,12 @@ export interface AutofixPrBatchStartSummary {
   started: number;
   queued: number;
   degradedCount: number;
-  failed: Array<{ prNumber: number; prUrl: string; error: string }>;
+  failed: Array<{
+    prNumber: number;
+    prUrl: string;
+    error: string;
+    paused?: boolean;
+  }>;
 }
 
 export interface AutofixPrFleetAuditRequest {

@@ -340,6 +340,7 @@ export function useAutofixPrFleet({
         return {
           ok: false,
           transport: request.sessionId?.trim() ? 'rest' : 'legacy_new_session',
+          paused: true,
           error: 'Autofix fleet is paused.',
         };
       }

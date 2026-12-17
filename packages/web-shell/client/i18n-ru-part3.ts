@@ -528,6 +528,7 @@ export const RU_PART3: Record<
     `Запускает /autofix-pr stop ${v?.pr ?? ''} в новой сессии для остановки наблюдения`,
   'autofixPrWatches.resumeFailed': 'Не удалось возобновить наблюдение',
   'autofixPrWatches.startFailed': 'Не удалось запустить /autofix-pr',
+  'autofixPrWatches.fleetPaused': 'Наблюдение за всеми PR приостановлено.',
   'autofixPr.action.resume': 'Возобновить',
   'autofixPr.action.resumeHint': (v) =>
     `Возобновить наблюдение /autofix-pr для PR #${v?.number ?? ''}`,

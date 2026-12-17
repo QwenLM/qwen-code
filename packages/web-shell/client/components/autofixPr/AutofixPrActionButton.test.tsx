@@ -77,13 +77,14 @@ function makeContext(
 function renderButton(
   ctx: AutofixPrContextValue | null,
   props: Partial<Parameters<typeof AutofixPrActionButton>[0]> = {},
+  language: 'en' | 'zh-CN' = 'en',
 ) {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
   act(() => {
     root!.render(
-      <I18nProvider language="en">
+      <I18nProvider language={language}>
         <AutofixPrContext.Provider value={ctx}>
           <AutofixPrActionButton
             prNumber={42}
@@ -889,6 +890,30 @@ describe('AutofixPrActionButton', () => {
       });
       expect(ctx.startInSession).not.toHaveBeenCalled();
       expect(ctx.startInNewSession).not.toHaveBeenCalled();
+    });
+
+    it('localizes a start rejected because the fleet paused before dispatch', async () => {
+      const { ctx } = makeFleetContext([], {
+        startWatchNonPreemptive: vi.fn().mockResolvedValue({
+          ok: false,
+          transport: 'rest',
+          paused: true,
+          error: 'Autofix fleet is paused.',
+        }),
+      });
+      const btn = renderButton(
+        ctx,
+        { targetSession: { sessionId: 'sess-bg' } },
+        'zh-CN',
+      );
+      await act(async () => {
+        btn!.click();
+        await Promise.resolve();
+      });
+      expect(
+        container.querySelector('[data-testid="autofix-pr-action-error"]')
+          ?.textContent,
+      ).toBe('所有 PR 监视已暂停。');
     });
 
     it('shows independent Starting… and Queued states plus Ready to Merge and Auto badges', () => {

@@ -14,12 +14,14 @@ import {
   getWatchActiveStatus,
   indexAutofixPrWatches,
   isPrOpenForAutofix,
+  isRecoverableAutofixWatchHealth,
   isValidAutofixPrWatchInterval,
   isWatchActivePhase,
   nonEmptyCwd,
   normalizePrUrlKey,
   parseAutofixPrInput,
   parseAutofixPrTick,
+  resolveConfirmedNativeWatchOwnerCwd,
   resolveSessionAutofixPrAction,
   resumeCommand,
   stopCommand,
@@ -1083,5 +1085,51 @@ describe('indexAutofixPrWatches and helpers', () => {
         ),
       ).toBeNull();
     }
+  });
+
+  it('confirms native ownership independently of per-listing derived health', () => {
+    const owner = watch({
+      session: 'sess-own',
+      nativeWorkspaceId: 'ws-native',
+      health: 'stalled',
+    });
+    const aggregate = watch({
+      ...owner,
+      health: 'watching',
+    });
+    const ownList = {
+      available: true,
+      root: '/clone',
+      watches: [aggregate],
+    };
+    const workspaces = [
+      { id: 'ws-native', cwd: '/clone', trusted: true, primary: true },
+    ];
+    const keyForWorkspaceId = () => '';
+    expect(
+      resolveConfirmedNativeWatchOwnerCwd(
+        owner,
+        '/clone',
+        new Map([['', ownList]]),
+        workspaces,
+        keyForWorkspaceId,
+      ),
+    ).toBe('/clone');
+    expect(
+      resolveConfirmedNativeWatchOwnerCwd(
+        {
+          ...owner,
+          watch: { ...owner.watch!, task: 'ffffffffffff' },
+        },
+        '/clone',
+        new Map([['', ownList]]),
+        workspaces,
+        keyForWorkspaceId,
+      ),
+    ).toBeUndefined();
+    expect(isRecoverableAutofixWatchHealth('stalled')).toBe(true);
+    expect(isRecoverableAutofixWatchHealth('degraded')).toBe(true);
+    expect(isRecoverableAutofixWatchHealth('paused')).toBe(false);
+    expect(isRecoverableAutofixWatchHealth(undefined)).toBe(false);
   });
 });

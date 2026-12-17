@@ -383,7 +383,7 @@ describe('AutofixPrFleetBar', () => {
         notice: {
           kind: 'batch_partial_failure',
           started: 1,
-          total: 3,
+          total: 4,
           failed: [
             {
               prNumber: 405,
@@ -395,17 +395,25 @@ describe('AutofixPrFleetBar', () => {
               prUrl: 'https://github.com/acme/widgets/pull/406',
               error: 'timeout',
             },
+            {
+              prNumber: 407,
+              prUrl: 'https://github.com/acme/widgets/pull/407',
+              error: 'Autofix fleet is paused.',
+              paused: true,
+            },
           ],
         },
       }),
     );
     const notice = el.querySelector('[data-testid="watch-fleet-notice"]');
-    expect(notice?.textContent).toContain('Started 1/3 PRs; 2 failed.');
+    expect(notice?.textContent).toContain('Started 1/4 PRs; 3 failed.');
     const details = el.querySelector(
       '[data-testid="watch-fleet-notice-failures"]',
     );
     expect(details?.textContent).toContain('#405: rate limited');
     expect(details?.textContent).toContain('#406: timeout');
+    expect(details?.textContent).toContain('#407: All PR watches are paused.');
+    expect(details?.textContent).not.toContain('Autofix fleet is paused.');
   });
 
   it('disables automation preference controls when direct start is unavailable and hides pause when mutation is unsupported', () => {

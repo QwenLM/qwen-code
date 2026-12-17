@@ -226,6 +226,7 @@ export class AutofixConcurrencyGate implements AutofixPrFleetController {
       !this.disposed &&
       !this.paused &&
       this.running.size < this.maxConcurrentRounds &&
+      !this.running.has(prKey) &&
       !this.liveRunners.has(prKey) &&
       !this.queuedByKey.has(prKey)
     );

@@ -360,13 +360,15 @@ export function createAutofixWatchReconciler(
   let rescan = false;
   function runSweepLoop() {
     pending = (async () => {
-      do {
-        rescan = false;
-        await sweep().catch(() => observations.clear());
-      } while (rescan && !signal.aborted);
-    })().finally(() => {
-      pending = undefined;
-    });
+      try {
+        do {
+          rescan = false;
+          await sweep().catch(() => observations.clear());
+        } while (rescan && !signal.aborted);
+      } finally {
+        pending = undefined;
+      }
+    })();
     return pending;
   }
   function reconcile() {

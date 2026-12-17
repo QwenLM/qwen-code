@@ -133,7 +133,11 @@ export function AutofixPrActionButton({
   const dispatchFleetStart = (request: AutofixPrDirectStartRequest) =>
     fleet!.startWatchNonPreemptive(request).then((outcome) => {
       if (!outcome.ok && aliveRef.current) {
-        setActionError(outcome.error ?? t('autofixPrWatches.startFailed'));
+        setActionError(
+          outcome.paused
+            ? t('autofixPrWatches.fleetPaused')
+            : (outcome.error ?? t('autofixPrWatches.startFailed')),
+        );
       }
     });
 

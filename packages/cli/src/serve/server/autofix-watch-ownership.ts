@@ -11,8 +11,8 @@ import { isWorkspaceSubSessionSourceType } from '@qwen-code/acp-bridge/sessionSo
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   readSessionPrs,
+  replaceSessionPrs,
   upsertSessionPr,
-  writeSessionPrs,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import { readCronTasks } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import { isValidSessionId } from '@qwen-code/serve/support/config/session-id.js';
@@ -573,35 +573,42 @@ export async function registerAutofixWatch(input: Registration) {
     input.assertCallerPromptActive?.();
 
     const canonicalUrl = `https://${pr.host}/${pr.repo}/pull/${pr.number}`;
-    let createdSidecar = false;
-    if (!bound) {
-      await upsertSessionPr(sidecar, {
-        number: pr.number,
-        url: canonicalUrl,
-        role: 'fix',
-      });
-      bound = await binding(runtime, sessionId, pr);
-      requireMatch(bound && (!bound.state || bound.state === 'open'));
-      createdSidecar = true;
-    }
-    const retiredTasks = previous
-      ? [...(previous.retiredTasks ?? []), previous.task].slice(-32)
-      : undefined;
-    const carry =
-      previousState && !previous?.disabled ? previousState : undefined;
-    const nextOwner: AutofixWatchOwner = {
-      workspaceId: runtime.workspaceId,
-      sessionId,
-      task,
-      autonomous,
-      disabled: false,
-      boundAt: bound.createdAt,
-      promptDigest: digest,
-      watchRoot: realpathSync(root),
-      ...(retiredTasks ? { retiredTasks } : {}),
-    };
+    let createdSidecarAt: string | undefined;
+    let nextOwner!: AutofixWatchOwner;
     const dir = intentDir();
     try {
+      if (!bound) {
+        const afterUpsert = await upsertSessionPr(sidecar, {
+          number: pr.number,
+          url: canonicalUrl,
+          role: 'fix',
+        });
+        const inserted = afterUpsert.find(
+          (p) =>
+            p.number === pr.number &&
+            p.url === canonicalUrl &&
+            p.role === 'fix',
+        );
+        createdSidecarAt = inserted?.createdAt;
+        bound = await binding(runtime, sessionId, pr);
+        requireMatch(bound && (!bound.state || bound.state === 'open'));
+      }
+      const retiredTasks = previous
+        ? [...(previous.retiredTasks ?? []), previous.task].slice(-32)
+        : undefined;
+      const carry =
+        previousState && !previous?.disabled ? previousState : undefined;
+      nextOwner = {
+        workspaceId: runtime.workspaceId,
+        sessionId,
+        task,
+        autonomous,
+        disabled: false,
+        boundAt: bound.createdAt,
+        promptDigest: digest,
+        watchRoot: realpathSync(root),
+        ...(retiredTasks ? { retiredTasks } : {}),
+      };
       assertRuntime(workspaceRegistry, runtime, runtime.workspaceId);
       input.assertCallerPromptActive?.();
       await writePrWatchState(dir, pr, {
@@ -646,22 +653,19 @@ export async function registerAutofixWatch(input: Registration) {
         autofix: nextOwner,
       });
     } catch (writeErr) {
-      if (createdSidecar) {
-        const currentPrs = await readSessionPrs(sidecar).catch(() => null);
-        if (currentPrs) {
+      if (createdSidecarAt !== undefined) {
+        await replaceSessionPrs(sidecar, (currentPrs) => {
           const restored = currentPrs.filter(
             (p) =>
               !(
                 p.number === pr.number &&
                 p.url === canonicalUrl &&
-                p.createdAt === bound!.createdAt &&
+                p.createdAt === createdSidecarAt &&
                 p.role === 'fix'
               ),
           );
-          if (restored.length !== currentPrs.length) {
-            await writeSessionPrs(sidecar, restored).catch(() => {});
-          }
-        }
+          return restored.length !== currentPrs.length ? restored : null;
+        }).catch(() => {});
       }
       throw writeErr;
     }

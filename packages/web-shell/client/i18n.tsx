@@ -2541,6 +2541,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `Runs /autofix-pr stop ${v?.pr ?? ''} in a new session to stop this watch`,
   'autofixPrWatches.resumeFailed': 'Could not resume the watch',
   'autofixPrWatches.startFailed': 'Could not start /autofix-pr',
+  'autofixPrWatches.fleetPaused': 'All PR watches are paused.',
   'autofixPr.action.resume': 'Resume',
   'autofixPr.action.resumeHint': (v) =>
     `Resume /autofix-pr watch for PR #${v?.number ?? ''}`,

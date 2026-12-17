@@ -478,6 +478,10 @@ export function registerAutofixPrSessionStartRoutes(
                   promptId: receipt.promptId,
                   runtime,
                 });
+                const settledCleanup = receipt.settled.finally(() =>
+                  starts.delete(prKey),
+                );
+                void settledCleanup.catch(() => undefined);
                 gate.enqueue(
                   {
                     prKey,
@@ -485,7 +489,7 @@ export function registerAutofixPrSessionStartRoutes(
                     workspaceCwd: runtime.workspaceCwd,
                     reason: 'start',
                   },
-                  () => receipt.settled.finally(() => starts.delete(prKey)),
+                  () => settledCleanup,
                 );
               }
               return receipt;

@@ -5,6 +5,7 @@
  */
 
 import type { Application, Response } from 'express';
+import type { DaemonAutofixPrWatch } from '@qwen-code/sdk/daemon';
 import { execFile } from 'node:child_process';
 import { constants as fsConstants } from 'node:fs';
 import { access, lstat, open, readdir, realpath, stat } from 'node:fs/promises';
@@ -576,15 +577,7 @@ export type AutofixPrWatchView = Omit<
   'thisSession' | 'worktreePath' | 'gitTrusted' | 'worktreeWork' | 'pushTarget'
 > & { health?: WatchHealth; nativeWorkspaceId?: string };
 
-type WatchHealth =
-  | 'initializing'
-  | 'watching'
-  | 'fixing'
-  | 'stalled'
-  | 'degraded'
-  | 'needs_human'
-  | 'paused'
-  | 'completed';
+type WatchHealth = NonNullable<DaemonAutofixPrWatch['health']>;
 export type WatchEvidence =
   | Exclude<WatchHealth, 'watching' | 'stalled' | 'degraded'>
   | 'present'

@@ -2333,6 +2333,7 @@ export const ZH_TW: Record<string, MessageValue> = {
     `在新會話中執行 /autofix-pr stop ${v?.pr ?? ''} 以停止此監視`,
   'autofixPrWatches.resumeFailed': '恢復監視失敗',
   'autofixPrWatches.startFailed': '啟動 /autofix-pr 失敗',
+  'autofixPrWatches.fleetPaused': '所有 PR 監視已暫停。',
   'autofixPr.action.start': '監視並修復',
   'autofixPr.action.startHint': (v) =>
     `在新會話中持續監視 PR #${v?.number ?? ''}，自動修復 CI 失敗、處理審查意見並解決合併衝突`,

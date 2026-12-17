@@ -367,7 +367,9 @@ export function AutofixPrFleetBar({
                       <li key={`${failure.prNumber}:${failure.prUrl}`}>
                         {t('watchFleet.notice.batchFailureLine', {
                           pr: failure.prNumber,
-                          error: failure.error,
+                          error: failure.paused
+                            ? t('autofixPrWatches.fleetPaused')
+                            : failure.error,
                         })}
                       </li>
                     ))}

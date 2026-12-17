@@ -121,9 +121,8 @@ export function watchPhase(watch: DaemonAutofixPrWatch): AutofixPrWatchPhase {
     return watch.fix?.fresh ? 'fixing' : 'watching';
   }
   if (
+    isRecoverableAutofixWatchHealth(watch.health) ||
     watch.health === 'paused' ||
-    watch.health === 'degraded' ||
-    watch.health === 'stalled' ||
     watch.health === 'needs_human'
   ) {
     return watch.fix?.fresh ? 'fixing' : 'idle';
@@ -132,6 +131,14 @@ export function watchPhase(watch: DaemonAutofixPrWatch): AutofixPrWatchPhase {
   if (watch.fix?.fresh) return 'fixing';
   if (watch.fix) return 'abandonedFix';
   return watch.checkedRecently ? 'watching' : 'idle';
+}
+
+export type AutofixPrWatchHealth = NonNullable<DaemonAutofixPrWatch['health']>;
+
+export function isRecoverableAutofixWatchHealth(
+  health: AutofixPrWatchHealth | undefined,
+): boolean {
+  return health === 'stalled' || health === 'degraded';
 }
 
 export function resolveConfirmedNativeWatchOwnerCwd(
@@ -176,8 +183,7 @@ export function resolveConfirmedNativeWatchOwnerCwd(
     candidate.host === watch.host &&
     candidate.repo === watch.repo &&
     candidate.pr === watch.pr &&
-    candidate.watch?.task === watch.watch.task &&
-    candidate.health === watch.health
+    candidate.watch?.task === watch.watch.task
   ) {
     return ws.cwd;
   }
@@ -709,7 +715,7 @@ export function resolveSessionAutofixPrAction({
     if (fleetPaused) return null;
     const ownHealth = ownEntry.watch.health;
     if (ownHealth) {
-      if (ownHealth !== 'stalled' && ownHealth !== 'degraded') return null;
+      if (!isRecoverableAutofixWatchHealth(ownHealth)) return null;
       const watchKey = normalizePrUrlKey(ownEntry.watch.url);
       const identity =
         `${ownEntry.watch.host}/${ownEntry.watch.repo}#${ownEntry.watch.pr}`.toLowerCase();
@@ -803,8 +809,7 @@ export function getWatchActiveStatus(
   }
   if (
     watch.health === 'paused' ||
-    watch.health === 'degraded' ||
-    watch.health === 'stalled' ||
+    isRecoverableAutofixWatchHealth(watch.health) ||
     watch.health === 'completed' ||
     watch.health === 'initializing'
   ) {

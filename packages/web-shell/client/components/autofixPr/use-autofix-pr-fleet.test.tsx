@@ -978,4 +978,47 @@ describe('useAutofixPrFleet', () => {
       }),
     );
   });
+
+  it('marks a start rejected by the paused fleet as a paused outcome', async () => {
+    const startWatch = vi.fn().mockResolvedValue({ ok: true, queued: false });
+    const startClient: AutofixPrStartClient = {
+      startWatch,
+      getFleet: vi.fn().mockResolvedValue({
+        supported: true,
+        snapshot: {
+          paused: true,
+          running: 0,
+          maxConcurrent: 4,
+          queued: 0,
+          items: [],
+        },
+      }),
+      pauseFleet: vi.fn(),
+      resumeFleet: vi.fn(),
+    };
+    const hook = mountHook({
+      enabled: true,
+      activeView: true,
+      startClient,
+      workspaces: [{ id: 'ws-1', cwd: '/repo', primary: true }],
+      reloadWatches: vi.fn().mockResolvedValue(undefined),
+      fallbackStartInSession: vi.fn().mockResolvedValue(undefined),
+      fallbackStartInNewSession: vi.fn().mockResolvedValue(undefined),
+    });
+    await flush();
+    let outcome!: Awaited<
+      ReturnType<AutofixPrFleetContextValue['startWatchNonPreemptive']>
+    >;
+    await act(async () => {
+      outcome = await hook.current.startWatchNonPreemptive({
+        prNumber: 42,
+        prUrl: 'https://github.com/acme/widgets/pull/42',
+        sessionId: 'sess-42',
+        workspaceCwd: '/repo',
+        fallbackPrompt: '/autofix-pr 42',
+      });
+    });
+    expect(outcome).toMatchObject({ ok: false, paused: true });
+    expect(startWatch).not.toHaveBeenCalled();
+  });
 });

@@ -1970,6 +1970,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'autofixPrWatches.resumeHint': (v) =>
     `يشغّل /autofix-pr resume ${v?.['pr'] ?? ''} لاستئناف المراقبة`,
   'autofixPrWatches.resumeFailed': 'تعذر استئناف المراقبة',
+  'autofixPrWatches.fleetPaused': 'تم إيقاف جميع مراقبات PR مؤقتاً.',
   'autofixPrWatches.openSession': 'فتح الجلسة',
   'autofixPrWatches.stop': 'إيقاف المراقبة',
   'autofixPrWatches.stopHint': (v) =>

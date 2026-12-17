@@ -496,7 +496,12 @@ export async function executeBatchWatchStarts(args: {
   let started = 0;
   let queued = 0;
   let degradedCount = 0;
-  const failed: Array<{ prNumber: number; prUrl: string; error: string }> = [];
+  const failed: Array<{
+    prNumber: number;
+    prUrl: string;
+    error: string;
+    paused?: boolean;
+  }> = [];
 
   const recordOutcome = (
     target: AutofixPrDirectStartRequest,
@@ -512,6 +517,7 @@ export async function executeBatchWatchStarts(args: {
         prNumber: target.prNumber,
         prUrl: target.prUrl,
         error: outcome.error ?? 'Failed to start watch',
+        ...(outcome.paused ? { paused: true } : {}),
       });
     }
     onProgress?.(completed, total);
