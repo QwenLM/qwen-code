@@ -4,7 +4,7 @@
 
 ## Problem and scope
 
-On touch devices a multi-item model follow-up list stacks every suggestion above the composer and takes vertical space away from the transcript. Collapse that list to its first row by default and let the user expand the remaining items on demand. Keep the first row's one-click send, pencil edit, 44px touch targets, and focus/IME behavior. Desktop lists, single suggestions, PR action lists, and suggestion generation stay unchanged. This slice adds no dismissal control and no model request; desktop preferred-item treatment and a unified close entry remain follow-up work.
+On touch devices a multi-item model follow-up list stacks every suggestion above the composer and takes vertical space away from the transcript. Collapse that list to its first row by default and let the user expand the remaining items on demand. Keep the first row's one-click send, pencil edit, 44px touch targets, and focus/IME behavior. Single suggestions, PR actions and model requests are unchanged. The [group interaction](followup-group.md) also provides the desktop primary completion and a × on the first list row to dismiss the entire group, even when collapsed.
 
 ## Decisions
 
