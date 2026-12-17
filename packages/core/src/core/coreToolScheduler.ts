@@ -247,6 +247,7 @@ import levenshtein from 'fast-levenshtein';
 import { ShellToolInvocation } from '../tools/shell.js';
 import { DiscoveredMCPTool } from '../tools/mcp-tool.js';
 import { IdeClient } from '../ide/ide-client.js';
+import { isShellSandboxWritablePath } from '../sandbox/runtime-shell-policy.js';
 import {
   getPlanRequiredTeammatePreApprovalMessage,
   isPlanRequiredTeammateAwaitingApproval,
@@ -5855,17 +5856,22 @@ export class CoreToolScheduler {
     callId: string,
     signal: AbortSignal,
   ) {
+    const shellSandbox = this.config.getShellExecutionSandbox?.();
     if (
       confirmationDetails.type !== 'edit' ||
       !this.config.getIdeMode() ||
-      this.config.getExecutionEnvironment?.()
+      this.config.getExecutionEnvironment?.() ||
+      (shellSandbox &&
+        !isShellSandboxWritablePath(shellSandbox, confirmationDetails.filePath))
     ) {
       return;
     }
 
     let resolution: Awaited<ReturnType<IdeClient['openDiff']>>;
     try {
-      const ideClient = await IdeClient.getInstance();
+      const ideClient = await IdeClient.getInstance({
+        sandboxed: Boolean(shellSandbox),
+      });
       if (!ideClient.isDiffingEnabled()) return;
 
       resolution = await ideClient.openDiff(
