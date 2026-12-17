@@ -63,43 +63,254 @@ function listClientCssFiles(dir: string): string[] {
   return results.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
+const LIVE_SCALE_TEXT_TOKEN =
+  /^--web-shell-text-(?:3xs|2xs|xs|sm|base|md|lg|code)$/;
+
+function isLiveScaleIdentifier(ident: string, relPath: string): boolean {
+  return (
+    ident === '--web-shell-font-scale' ||
+    LIVE_SCALE_TEXT_TOKEN.test(ident) ||
+    (relPath === 'care-mode/care-mode.css' &&
+      ident === '--web-shell-care-font-scale')
+  );
+}
+
+type CalcToken =
+  | { kind: 'num'; value: number }
+  | { kind: 'ident'; value: string }
+  | { kind: 'symbol'; value: string };
+
+type CalcNode =
+  | { kind: 'num'; value: number }
+  | { kind: 'ident'; value: string }
+  | { kind: 'call'; name: string; args: CalcNode[] }
+  | { kind: 'group'; node: CalcNode }
+  | { kind: 'neg'; node: CalcNode }
+  | { kind: 'add'; items: CalcNode[] }
+  | { kind: 'mul'; items: CalcNode[] }
+  | { kind: 'unknown' };
+
+function tokenizeCalcExpression(value: string): CalcToken[] {
+  const tokens: CalcToken[] = [];
+  let index = 0;
+  while (index < value.length) {
+    const ch = value[index]!;
+    if (/\s/.test(ch)) {
+      index += 1;
+      continue;
+    }
+    if ('(),*/+'.includes(ch)) {
+      tokens.push({ kind: 'symbol', value: ch });
+      index += 1;
+      continue;
+    }
+    if (ch === '.' || /\d/.test(ch)) {
+      const match = /^(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/i.exec(
+        value.slice(index),
+      );
+      if (match) {
+        index += match[0].length;
+        while (index < value.length && /[a-zA-Z%]/.test(value[index]!)) {
+          index += 1;
+        }
+        tokens.push({ kind: 'num', value: Number(match[0]) });
+        continue;
+      }
+    }
+    if (ch === '-' || /[a-zA-Z_]/.test(ch)) {
+      const match = /^-?[a-zA-Z_-][a-zA-Z0-9_-]*/.exec(value.slice(index));
+      if (match && (ch !== '-' || match[0].length > 1)) {
+        tokens.push({ kind: 'ident', value: match[0] });
+        index += match[0].length;
+        continue;
+      }
+    }
+    tokens.push({ kind: 'symbol', value: ch });
+    index += 1;
+  }
+  return tokens;
+}
+
+interface CalcParserState {
+  index: number;
+}
+
+function parseCalcFactor(
+  tokens: CalcToken[],
+  state: CalcParserState,
+): CalcNode | null {
+  const token = tokens[state.index];
+  if (!token) return null;
+  if (token.kind === 'symbol') {
+    if (token.value === '+' || token.value === '-') {
+      state.index += 1;
+      const inner = parseCalcFactor(tokens, state);
+      return inner ? { kind: 'neg', node: inner } : null;
+    }
+    if (token.value === '(') {
+      state.index += 1;
+      const inner = parseCalcSum(tokens, state);
+      if (
+        tokens[state.index]?.kind === 'symbol' &&
+        tokens[state.index]!.value === ')'
+      ) {
+        state.index += 1;
+      }
+      return inner ? { kind: 'group', node: inner } : { kind: 'unknown' };
+    }
+    return null;
+  }
+  if (token.kind === 'num') {
+    state.index += 1;
+    return { kind: 'num', value: token.value };
+  }
+  state.index += 1;
+  const next = tokens[state.index];
+  if (next && next.kind === 'symbol' && next.value === '(') {
+    state.index += 1;
+    const args: CalcNode[] = [];
+    while (state.index < tokens.length) {
+      const current = tokens[state.index]!;
+      if (current.kind === 'symbol' && current.value === ')') {
+        state.index += 1;
+        break;
+      }
+      if (current.kind === 'symbol' && current.value === ',') {
+        state.index += 1;
+        continue;
+      }
+      const before = state.index;
+      const arg = parseCalcSum(tokens, state);
+      if (arg) args.push(arg);
+      if (state.index === before) state.index += 1;
+    }
+    return { kind: 'call', name: token.value, args };
+  }
+  return { kind: 'ident', value: token.value };
+}
+
+function parseCalcProduct(
+  tokens: CalcToken[],
+  state: CalcParserState,
+): CalcNode | null {
+  const first = parseCalcFactor(tokens, state);
+  if (!first) return null;
+  const items: CalcNode[] = [first];
+  while (true) {
+    const token = tokens[state.index];
+    if (
+      !token ||
+      token.kind !== 'symbol' ||
+      (token.value !== '*' && token.value !== '/')
+    ) {
+      break;
+    }
+    state.index += 1;
+    const next = parseCalcFactor(tokens, state);
+    if (!next) break;
+    items.push(next);
+  }
+  return items.length === 1 ? items[0]! : { kind: 'mul', items };
+}
+
+function parseCalcSum(
+  tokens: CalcToken[],
+  state: CalcParserState,
+): CalcNode | null {
+  const first = parseCalcProduct(tokens, state);
+  if (!first) return null;
+  const items: CalcNode[] = [first];
+  while (true) {
+    const token = tokens[state.index];
+    if (
+      !token ||
+      token.kind !== 'symbol' ||
+      (token.value !== '+' && token.value !== '-')
+    ) {
+      break;
+    }
+    state.index += 1;
+    const next = parseCalcProduct(tokens, state);
+    if (!next) break;
+    items.push(next);
+  }
+  return items.length === 1 ? items[0]! : { kind: 'add', items };
+}
+
+function isZeroCalcNode(node: CalcNode): boolean {
+  switch (node.kind) {
+    case 'num':
+      return node.value === 0;
+    case 'neg':
+    case 'group':
+      return isZeroCalcNode(node.node);
+    case 'mul':
+      return node.items.some(isZeroCalcNode);
+    case 'add':
+      return node.items.every(isZeroCalcNode);
+    case 'call':
+      return (
+        node.name.toLowerCase() === 'calc' &&
+        node.args.length === 1 &&
+        isZeroCalcNode(node.args[0]!)
+      );
+    default:
+      return false;
+  }
+}
+
+function calcNodeUsesLiveScale(node: CalcNode, relPath: string): boolean {
+  switch (node.kind) {
+    case 'num':
+      return false;
+    case 'ident':
+      return isLiveScaleIdentifier(node.value, relPath);
+    case 'group':
+    case 'neg':
+      return calcNodeUsesLiveScale(node.node, relPath);
+    case 'call':
+      return node.args.some((arg) => calcNodeUsesLiveScale(arg, relPath));
+    case 'add':
+      return node.items.some((item) => calcNodeUsesLiveScale(item, relPath));
+    case 'mul':
+      if (node.items.some(isZeroCalcNode)) {
+        return false;
+      }
+      return node.items.some((item) => calcNodeUsesLiveScale(item, relPath));
+    default:
+      return false;
+  }
+}
+
+function expressionUsesLiveScale(value: string, relPath: string): boolean {
+  const tokens = tokenizeCalcExpression(value);
+  const state: CalcParserState = { index: 0 };
+  let result = false;
+  while (state.index < tokens.length) {
+    const before = state.index;
+    const node = parseCalcSum(tokens, state);
+    if (node && calcNodeUsesLiveScale(node, relPath)) {
+      result = true;
+    }
+    if (state.index === before) state.index += 1;
+  }
+  return result;
+}
+
 function usesLiveScaleToken(value: string, relPath: string): boolean {
-  if (/--web-shell-text-(?:3xs|2xs|xs|sm|base|md|lg|code)\b/.test(value)) {
-    return true;
-  }
-  if (
-    relPath === 'care-mode/care-mode.css' &&
-    value.includes('--web-shell-care-font-scale')
-  ) {
-    return true;
-  }
-  if (!value.includes('--web-shell-font-scale')) {
+  const hasScaleReference =
+    /--web-shell-(?:text-(?:3xs|2xs|xs|sm|base|md|lg|code)\b|font-scale\b)/.test(
+      value,
+    ) ||
+    (relPath === 'care-mode/care-mode.css' &&
+      value.includes('--web-shell-care-font-scale'));
+  if (!hasScaleReference) {
     return false;
   }
-  // Reject multiplier bypasses on either side of `*` whose numeric factor is
-  // zero, including equivalent spellings such as `0px`, `0%`, `0e0`, and
-  // `-0.0`, e.g. `calc(12px + 0e0 * var(--web-shell-font-scale, 1))`.
-  const stripped = stripZeroScaleMultipliers(value);
-  return stripped.includes('--web-shell-font-scale');
-}
-
-function isZeroFactor(token: string): boolean {
-  const numeric = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/i.exec(token);
-  return numeric !== null && Number(numeric[0]) === 0;
-}
-
-function stripZeroScaleMultipliers(value: string): string {
-  const left =
-    /([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?[a-z%]*)\s*\*\s*var\(\s*--web-shell-font-scale\b[^)]*\)/gi;
-  const right =
-    /var\(\s*--web-shell-font-scale\b[^)]*\)\s*\*\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?[a-z%]*)/gi;
-  return value
-    .replace(left, (match: string, factor: string) =>
-      isZeroFactor(factor) ? '' : match,
-    )
-    .replace(right, (match: string, factor: string) =>
-      isZeroFactor(factor) ? '' : match,
-    );
+  // Reject multiplier bypasses where a zero factor anywhere in the product
+  // collapses the scale token, including parenthesized (`(0px)`) and
+  // non-adjacent (`var(...) * 1px * 0`) products.
+  return expressionUsesLiveScale(value, relPath);
 }
 
 function splitTopLevelCommas(input: string): string[] {
@@ -124,7 +335,7 @@ function expandSameRuleCustomProperties(
   value: string,
   depth = 0,
 ): string {
-  if (depth >= 8 || !value.includes('var(')) {
+  if (depth >= 8 || !/var\(/i.test(value)) {
     return value;
   }
   const parent = decl.parent;
@@ -141,16 +352,16 @@ function expandSameRuleCustomProperties(
     return value;
   }
 
+  // CSS function names are ASCII case-insensitive (`VAR()` is valid CSS);
+  // custom property names remain case-sensitive.
+  const varPattern = /var\(/gi;
   let result = '';
   let cursor = 0;
-  while (cursor < value.length) {
-    const start = value.indexOf('var(', cursor);
-    if (start === -1) {
-      result += value.slice(cursor);
-      break;
-    }
+  let match: RegExpExecArray | null;
+  while ((match = varPattern.exec(value)) !== null) {
+    const start = match.index;
     result += value.slice(cursor, start);
-    let index = start + 4;
+    let index = start + match[0].length;
     let nested = 0;
     for (; index < value.length; index += 1) {
       if (value[index] === '(') {
@@ -162,9 +373,12 @@ function expandSameRuleCustomProperties(
     }
     if (index >= value.length) {
       result += value.slice(start);
+      cursor = value.length;
       break;
     }
-    const args = splitTopLevelCommas(value.slice(start + 4, index));
+    const args = splitTopLevelCommas(
+      value.slice(start + match[0].length, index),
+    );
     const name = args[0] ?? '';
     if (!customProperties.has(name)) {
       // Undefined in this rule (tokens, inherited variables, fallbacks): keep
@@ -178,7 +392,9 @@ function expandSameRuleCustomProperties(
       );
     }
     cursor = index + 1;
+    varPattern.lastIndex = cursor;
   }
+  result += value.slice(cursor);
   return result;
 }
 
@@ -338,5 +554,30 @@ describe('raw-px font-size ratchet guard across packages/web-shell/client', () =
         'components/Other.module.css',
       ).map((v) => v.selector),
     ).toEqual(['.leak']);
+  });
+
+  it('rejects case-insensitive VAR() and parenthesized or non-adjacent zero-multiplier bypasses', () => {
+    expect(
+      findRawPxFontSizeViolations(
+        '.upper { --probe-size: 12px; font-size: VAR(--probe-size); } .upper-nested { --upper-nested-size: VAR(--upper-probe-size); --upper-probe-size: 12px; font-size: VAR(--upper-nested-size); } .upper-fallback { font-size: VAR(undefined-probe-size, 12px); } .paren-left { font-size: calc(12px + (0px) * var(--web-shell-font-scale, 1)); } .paren-right { font-size: calc(12px + var(--web-shell-font-scale, 1) * (0px)); } .zero-chain { font-size: calc(12px + var(--web-shell-font-scale, 1) * 1px * 0); } .zero-chain-left { font-size: calc(12px + 1px * var(--web-shell-font-scale, 1) * 0); } .token-zero { font-size: calc(var(--web-shell-text-xs, 12px) * 0); }',
+        'components/Example.module.css',
+      ).map((v) => v.selector),
+    ).toEqual([
+      '.upper',
+      '.upper-nested',
+      '.upper-fallback',
+      '.paren-left',
+      '.paren-right',
+      '.zero-chain',
+      '.zero-chain-left',
+      '.token-zero',
+    ]);
+
+    expect(
+      findRawPxFontSizeViolations(
+        '.ok-upper-scaled { --probe-size: calc(12px * var(--web-shell-font-scale, 1)); font-size: VAR(--probe-size); } .ok-upper-scale-var { font-size: calc(12px * VAR(--web-shell-font-scale, 1)); } .ok-paren-nonzero { font-size: calc(12px + var(--web-shell-font-scale, 1) * (1px)); } .ok-parenthesized-sum { font-size: calc((12px + 4px) * var(--web-shell-font-scale, 1)); }',
+        'components/Example.module.css',
+      ),
+    ).toEqual([]);
   });
 });
