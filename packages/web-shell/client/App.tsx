@@ -26604,15 +26604,6 @@ export function App({
         ? undefined
         : {
             watch: autofixPrContextValue,
-            // Keep every action in the tail when the header details surface
-            // cannot render; only truncate when that sheet holds the full list.
-            compact:
-              compactShell &&
-              !!headerPrSession &&
-              chatHeaderEnabled &&
-              !renderChatHeader &&
-              !managedMode &&
-              !activePanel,
             preparing:
               isPreparingPrompt && connected && !sessionHasActivePrompt,
             submit: (prompt, commit) =>

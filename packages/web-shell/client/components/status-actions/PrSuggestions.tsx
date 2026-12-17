@@ -44,7 +44,6 @@ import {
 
 export interface PrSuggestionOptions {
   watch: AutofixPrContextValue | null;
-  compact: boolean;
   preparing?: boolean;
   submit: EditorHandle['selectFollowupChip'];
   clear: () => void;
@@ -109,7 +108,7 @@ export function usePrSuggestions(
     const observed = Date.parse(pr.activity.observedAt);
     if (!Number.isFinite(observed)) continue;
     const staleAt = observed + statusLifetime;
-    const isStale = !(observed <= now && now < staleAt);
+    const isStale = now >= staleAt;
     const entry = watch && findWatchForPr(watch.watchIndex, target.url);
     if (
       entry?.phase === 'merged' ||

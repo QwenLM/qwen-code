@@ -454,7 +454,6 @@ describe('useStatusTail PR event strip lifecycle and 5-minute staleness', () => 
       summary: { ...owner, prs: [basePr] },
       prOptions: {
         watch: null,
-        compact: false,
         submit,
         clear,
       },
@@ -496,7 +495,6 @@ describe('useStatusTail PR event strip lifecycle and 5-minute staleness', () => 
     const { host, submit, rerender, getResult } = mountStatusTail({
       prOptions: {
         watch: null,
-        compact: false,
         submit: vi.fn((_prompt: string, commit: () => void) => {
           commit();
           return true;
@@ -547,12 +545,14 @@ describe('useStatusTail PR event strip lifecycle and 5-minute staleness', () => 
     expect(onRefreshPr).toHaveBeenCalledOnce();
     expect(onRefreshPr).toHaveBeenCalledWith(basePr);
 
-    // When a fresh snapshot arrives, stale indicator and refresh button clear.
-    const refreshedAt = new Date(BASE_TIME + statusLifetime).toISOString();
+    // When a fresh snapshot arrives (even slightly ahead due to server clock
+    // skew), stale indicator and refresh button clear.
+    const refreshedAt = new Date(
+      BASE_TIME + statusLifetime + 2_000,
+    ).toISOString();
     rerender({
       prOptions: {
         watch: null,
-        compact: false,
         submit,
         clear: vi.fn(),
         onRefreshPr,

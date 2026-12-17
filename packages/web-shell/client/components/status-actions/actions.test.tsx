@@ -248,7 +248,6 @@ it.each(WEB_SHELL_LANGUAGES)(
       });
       const prOptions = {
         watch: null,
-        compact: true,
         submit,
         clear: vi.fn(),
       };
