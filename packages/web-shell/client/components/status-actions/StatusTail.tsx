@@ -85,13 +85,18 @@ export function useStatusTail(options: Options) {
     options.language,
     options.prOptions,
   );
+  const hasQuickTail = Boolean(quick?.tail);
   const items =
     visible && !blocked
       ? statusActions(
           { ...options, checkout, sessionId: connection.sessionId },
           Date.now(),
         ).filter(({ kind, number }) => {
-          if (quick && number !== undefined) return false;
+          if (
+            number !== undefined &&
+            (hasQuickTail || quick?.suppressedPrNumbers.has(number))
+          )
+            return false;
           if (kind === 'failed' && (!options.showTasks || !onTasks))
             return false;
           return kind !== 'draft' || options.empty;
@@ -111,7 +116,7 @@ export function useStatusTail(options: Options) {
   }, [deadline]);
   const pr = items.find((item) => item.number !== undefined);
   useEffect(() => setTrigger(null), [sessionKey, pr?.number, pr?.kind]);
-  if (!items.length && !quick)
+  if (!items.length && !hasQuickTail)
     return {
       leadingTail: leading,
       prDetails: undefined,

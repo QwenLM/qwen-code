@@ -22,17 +22,50 @@ const kinds: readonly PrSuggestionKind[] = [
   'deep',
 ];
 
+const textFields = [
+  'check',
+  'push',
+  'read',
+  'all',
+  'deep',
+  'stripLabel',
+  'moreActions',
+  'previewAndEdit',
+  'dismiss',
+  'refresh',
+  'refreshing',
+  'stale',
+] as const;
+
+const signalFields = [
+  'conflict',
+  'ciFailed',
+  'ciFailedCount',
+  'changesRequested',
+  'unresolvedReviewOne',
+  'unresolvedReviews',
+  'newComment',
+] as const;
+
 describe('pr-messages i18n catalog', () => {
-  it('defines every label and prompt field for every locale', () => {
+  it('defines every label, strip copy, signal and prompt field for every locale', () => {
     for (const language of WEB_SHELL_LANGUAGES) {
       const messages = prMessages[language];
       expect(Object.keys(messages.labels).sort()).toEqual([...kinds].sort());
       for (const value of Object.values(messages.labels)) {
         expect(value.trim()).not.toBe('');
       }
-      for (const field of ['check', 'push', 'read', 'all', 'deep'] as const) {
+      for (const field of textFields) {
         expect(messages[field].trim()).not.toBe('');
       }
+      expect(Object.keys(messages.signals).sort()).toEqual(
+        [...signalFields].sort(),
+      );
+      for (const field of signalFields) {
+        expect(messages.signals[field].trim()).not.toBe('');
+      }
+      expect(messages.signals.ciFailedCount).toContain('{count}');
+      expect(messages.signals.unresolvedReviews).toContain('{count}');
       for (const kind of kinds) {
         const prompt = prPrompt(
           messages,
@@ -49,8 +82,10 @@ describe('pr-messages i18n catalog', () => {
     const zhTW = prMessages['zh-TW'];
     const entries: Array<[string, string]> = [
       ...Object.entries(zhTW.labels),
-      ...(['check', 'push', 'read', 'all', 'deep'] as const).map(
-        (field) => [field, zhTW[field]] as [string, string],
+      ...textFields.map((field) => [field, zhTW[field]] as [string, string]),
+      ...signalFields.map(
+        (field) =>
+          [`signals.${field}`, zhTW.signals[field]] as [string, string],
       ),
     ];
     for (const [key, value] of entries) {

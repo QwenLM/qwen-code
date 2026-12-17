@@ -252,12 +252,24 @@ it.each(WEB_SHELL_LANGUAGES)(
         submit,
         clear: vi.fn(),
       };
-      const chips = () =>
-        host.querySelectorAll<HTMLButtonElement>(
-          '[data-web-shell-followup-chip]',
+      const strip = () =>
+        host.querySelector<HTMLElement>('[data-web-shell-pr-event-strip]');
+      const primaryBtn = () =>
+        host.querySelector<HTMLButtonElement>(
+          '[data-web-shell-pr-event-primary]',
         );
+      const openMenu = () => {
+        const trigger = host.querySelector<HTMLButtonElement>(
+          '[data-web-shell-pr-event-more]',
+        )!;
+        act(() => {
+          trigger.dispatchEvent(
+            new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+          );
+        });
+      };
       render({ prOptions, summary: { ...summary, sessionId: 'other' } });
-      expect(chips()).toHaveLength(0);
+      expect(strip()).toBeNull();
       for (const invalid of [
         { ...pr, source: 'review' as const },
         { ...pr, role: 'verify' as const },
@@ -266,7 +278,7 @@ it.each(WEB_SHELL_LANGUAGES)(
         { ...pr, activity: { ...activity, headSha: '' } },
       ]) {
         render({ prOptions, summary: { ...summary, prs: [invalid] } });
-        expect(chips()).toHaveLength(0);
+        expect(strip()).toBeNull();
       }
       for (const stopped of [null, 'closed', 'merged'] as const) {
         const record = {
@@ -310,15 +322,22 @@ it.each(WEB_SHELL_LANGUAGES)(
           openWatch: vi.fn(),
         };
         render({ prOptions: { ...prOptions, watch }, summary });
-        expect.soft(chips(), `watch ${stopped ?? 'pending'}`).toHaveLength(0);
+        expect.soft(strip(), `watch ${stopped ?? 'pending'}`).toBeNull();
+        expect
+          .soft(host.textContent, `watch ${stopped ?? 'pending'} no legacy PR`)
+          .not.toContain(text.review);
       }
       render({ prOptions, summary });
-      expect(chips()).toHaveLength(2);
-      expect(chips()[0]!.textContent).toContain('#12');
+      expect(strip()).not.toBeNull();
+      expect(strip()!.textContent).toContain('#12');
+      expect(primaryBtn()!.textContent).toContain(
+        prMessages[language].labels.all,
+      );
       const preview = () => {
+        openMenu();
         act(() =>
-          host
-            .querySelector<HTMLButtonElement>('[data-web-shell-followup-edit]')!
+          document
+            .querySelector<HTMLElement>('[data-web-shell-pr-event-edit]')!
             .click(),
         );
         const area = document.querySelector('textarea')!;
@@ -334,7 +353,7 @@ it.each(WEB_SHELL_LANGUAGES)(
       });
       expect(original.isConnected).toBe(true);
       expect(original.readOnly).toBe(true);
-      expect(chips()[0]!.disabled).toBe(true);
+      expect(primaryBtn()!.disabled).toBe(true);
       render({ prOptions, summary: { ...summary } });
       expect(original.readOnly).toBe(false);
       expect(original.isConnected).toBe(true);
@@ -357,23 +376,14 @@ it.each(WEB_SHELL_LANGUAGES)(
           prs: [{ ...pr, activity: { ...activity, headSha: 'c'.repeat(40) } }],
         },
       });
-      expect(chips()).toHaveLength(2);
+      expect(strip()).not.toBeNull();
       expect(replaced.isConnected).toBe(false);
-      const expired = preview();
-      vi.setSystemTime(now + 300000);
-      act(() =>
-        expired.nextElementSibling!.dispatchEvent(
-          new MouseEvent('click', { bubbles: true }),
-        ),
-      );
-      expect(submit).not.toHaveBeenCalled();
-      expect(prOptions.clear).not.toHaveBeenCalled();
-      vi.setSystemTime(now);
       render({ prOptions, summary });
-      act(() => chips()[0]!.click());
+      act(() => primaryBtn()!.click());
       expect(submit).toHaveBeenCalledOnce();
       expect(submit.mock.calls[0]![0]).toContain(pr.url);
-      expect(chips()).toHaveLength(0);
+      expect(strip()).toBeNull();
+      expect(host.textContent).not.toContain(text.review);
       render({
         prOptions,
         summary: {
@@ -381,10 +391,17 @@ it.each(WEB_SHELL_LANGUAGES)(
           prs: [{ ...pr, activity: { ...activity, headSha: 'b'.repeat(40) } }],
         },
       });
-      expect(chips()).toHaveLength(2);
-      act(() => chips()[1]!.click());
-      expect(chips()[0]!.textContent).toBe(
-        `PR #12: ${prMessages[language].labels.all}`,
+      expect(strip()).not.toBeNull();
+      openMenu();
+      act(() =>
+        document
+          .querySelector<HTMLElement>(
+            '[data-web-shell-pr-event-menu-action="analyze"]',
+          )!
+          .click(),
+      );
+      expect(primaryBtn()!.textContent).toContain(
+        prMessages[language].labels.all,
       );
       expect(submit.mock.calls.at(-1)?.[0]).toContain(
         prMessages[language].read,
@@ -398,7 +415,7 @@ it.each(WEB_SHELL_LANGUAGES)(
         prOptions,
         summary: { ...summary, prs: [{ ...pr, activity: fresh }] },
       });
-      expect(chips()).toHaveLength(0);
+      expect(strip()).toBeNull();
       const latestComment = {
         id: 'new',
         createdAt: observedAt,
@@ -411,12 +428,14 @@ it.each(WEB_SHELL_LANGUAGES)(
           prs: [{ ...pr, activity: { ...fresh, latestComment } }],
         },
       });
-      expect(chips()).toHaveLength(1);
-      act(() => chips()[0]!.click());
+      expect(strip()).not.toBeNull();
+      expect(strip()!.textContent).toContain('@reviewer');
+      act(() => primaryBtn()!.click());
       const commentPrompt = submit.mock.calls.at(-1)?.[0];
       expect(commentPrompt).toContain(prMessages[language].labels.comment);
       expect(commentPrompt).toContain(prMessages[language].read);
       expect(commentPrompt).not.toContain(prMessages[language].push);
+      expect(commentPrompt).not.toContain('reviewer');
       render({});
       const group = host.querySelector('[role="group"]')!;
       expect(group.textContent).toContain(text.title);

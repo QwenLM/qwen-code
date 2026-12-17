@@ -587,19 +587,34 @@ describe('App conversation header PR entry', () => {
         resize([], {} as ResizeObserver);
       });
       await flush();
-      const chips = () => [
-        ...view.container.querySelectorAll<HTMLButtonElement>(
-          '[data-web-shell-followup-chip]',
-        ),
-      ];
+      const strip = () =>
+        view.container.querySelector<HTMLElement>(
+          '[data-web-shell-pr-event-strip]',
+        );
       await vi.waitFor(() => {
-        expect(chips()).toHaveLength(3);
+        expect(strip()).not.toBeNull();
       });
       expect(
         view.container.querySelector('[data-web-shell-session-pr-summary]'),
       ).toBeNull();
       expect(view.container.textContent).not.toContain('Run tests');
-      expect(chips()[0]!.textContent).toContain('#314');
+      expect(strip()!.textContent).toContain('#314');
+      const primary = strip()!.querySelector<HTMLButtonElement>(
+        '[data-web-shell-pr-event-primary]',
+      );
+      expect(primary).not.toBeNull();
+      const more = strip()!.querySelector<HTMLButtonElement>(
+        '[data-web-shell-pr-event-more]',
+      )!;
+      await act(async () => {
+        more.dispatchEvent(
+          new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+        );
+      });
+      const menuActions = document.querySelectorAll(
+        '[data-web-shell-pr-event-menu-action]',
+      );
+      expect(menuActions).toHaveLength(2);
     } finally {
       view.unmount();
       globalThis.ResizeObserver = originalResizeObserver;
