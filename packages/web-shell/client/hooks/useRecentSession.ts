@@ -18,11 +18,15 @@ import {
 } from '@qwen-code/sdk-protocol';
 import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
 import type { DaemonTranscriptHistory } from '@qwen-code/web-shell/daemon-react-sdk';
+import type { Message } from '../adapters/types';
+import { assistantBlockRendersAsSystemNotice } from '../adapters/transcriptToMessages';
+import { transcriptBlocksToLocalizedMessages } from '../adapters/localizedMessages';
 import {
-  assistantBlockRendersAsSystemNotice,
-  transcriptBlocksToDaemonMessages,
-} from '../adapters/transcriptToMessages';
-import { WEB_SHELL_HISTORICAL_MAX_PAGES } from '../constants/sessions';
+  ORDINARY_RECAP_SOURCES,
+  WEB_SHELL_HISTORICAL_MAX_PAGES,
+} from '../constants/sessions';
+import { useI18n } from '../i18n';
+import { filterModelSwitchMessages } from '../utils/modelSwitchMessages';
 import type { DaemonConnectionState } from '../daemon/session/types';
 import type {
   SessionReading,
@@ -122,7 +126,12 @@ function ordinaryAssistantRecord(
   )
     return undefined;
   const meta = block.meta;
-  if (typeof meta?.['source'] === 'string' && meta['source'].length > 0)
+  const source = meta?.['source'];
+  if (
+    typeof source === 'string' &&
+    source.length > 0 &&
+    !ORDINARY_RECAP_SOURCES.has(source)
+  )
     return undefined;
   if (parseQwenAgentMessageMeta(meta?.[QWEN_AGENT_MESSAGE_META_KEY]))
     return undefined;
@@ -145,6 +154,51 @@ function ordinaryAssistantRecord(
 
 const SUFFIX_TAIL_LIMIT = 6;
 
+function sameSuffixMessage(expected: Message, actual: Message): boolean {
+  if (expected.role !== actual.role) return false;
+  switch (expected.role) {
+    case 'tool_group':
+      return (
+        actual.role === 'tool_group' &&
+        expected.tools.length === actual.tools.length &&
+        expected.tools.every(
+          (tool, index) => tool.callId === actual.tools[index]?.callId,
+        )
+      );
+    case 'user_shell':
+      return (
+        actual.role === 'user_shell' && expected.command === actual.command
+      );
+    case 'plan':
+      return (
+        actual.role === 'plan' &&
+        JSON.stringify(expected.todos) === JSON.stringify(actual.todos)
+      );
+    case 'btw':
+      return (
+        actual.role === 'btw' &&
+        expected.question === actual.question &&
+        expected.answer === actual.answer
+      );
+    case 'insight_progress':
+      return (
+        actual.role === 'insight_progress' &&
+        expected.stage === actual.stage &&
+        expected.progress === actual.progress
+      );
+    case 'insight_ready':
+      return actual.role === 'insight_ready' && expected.path === actual.path;
+    case 'insight_error':
+      return actual.role === 'insight_error' && expected.error === actual.error;
+    default:
+      return (
+        'content' in expected &&
+        'content' in actual &&
+        expected.content === actual.content
+      );
+  }
+}
+
 /**
  * Live daemon events do not carry persisted record ids, so a snapshot taken
  * after live input has no `tailRecordId`. Replay restores record ids; match
@@ -152,27 +206,35 @@ const SUFFIX_TAIL_LIMIT = 6;
  */
 function suffixTailRecord(
   blocks: readonly DaemonTranscriptBlock[],
-  snapshotMessages: readonly { role: string; content?: string }[],
+  snapshotMessages: readonly Message[],
+  t: (key: string, vars?: Record<string, string | number>) => string,
 ): string | undefined {
   if (!blocks.length || !snapshotMessages.length) return undefined;
-  const projected = transcriptBlocksToDaemonMessages(blocks);
-  const max = Math.min(snapshotMessages.length, SUFFIX_TAIL_LIMIT);
+  const projected = filterModelSwitchMessages(
+    transcriptBlocksToLocalizedMessages(blocks, t),
+  );
+  const snapshot = [...snapshotMessages];
+  while (snapshot.length) {
+    const last = snapshot[snapshot.length - 1]!;
+    if (
+      ((last.role === 'assistant' || last.role === 'thinking') &&
+        last.isStreaming) ||
+      (last.role === 'system' && last.source === 'recap')
+    ) {
+      snapshot.pop();
+    } else {
+      break;
+    }
+  }
+  const max = Math.min(snapshot.length, SUFFIX_TAIL_LIMIT);
   for (let len = max; len >= 1; len--) {
-    const suffix = snapshotMessages.slice(-len);
+    const suffix = snapshot.slice(-len);
     const matches: number[] = [];
     for (let end = len - 1; end < projected.length; end++) {
       let same = true;
       for (let index = 0; index < len; index++) {
-        const expected = suffix[index]!;
-        const actual = projected[end - len + 1 + index]!;
-        const actualContent =
-          'content' in actual && typeof actual.content === 'string'
-            ? actual.content
-            : undefined;
         if (
-          typeof expected.content !== 'string' ||
-          expected.role !== actual.role ||
-          expected.content !== actualContent
+          !sameSuffixMessage(suffix[index]!, projected[end - len + 1 + index]!)
         ) {
           same = false;
           break;
@@ -194,13 +256,15 @@ export function returnedReplyRecord(
   if (!tail) return undefined;
   const backgroundPrompts = backgroundPromptIds(blocks);
   let found = false;
+  let leftBoundary = false;
   let reply: string | undefined;
   for (const block of blocks) {
     const ids = block.sourceRecordIds;
     if (ids?.includes(tail)) {
-      if (found) return undefined;
+      if (leftBoundary) return undefined;
       found = true;
     } else if (found) {
+      leftBoundary = true;
       const record = ordinaryAssistantRecord(block, backgroundPrompts);
       if (record) reply = record;
     }
@@ -213,6 +277,7 @@ export function useRecentSession(
   blocks: readonly DaemonTranscriptBlock[],
   history: DaemonTranscriptHistory,
 ) {
+  const { t } = useI18n();
   // The provider scopes this identity to the daemon URL, credential and workspace.
   const owner = useContext(McpAppGeneratedUiOwnerContext);
   const scopeId = owner?.scopeId;
@@ -286,7 +351,7 @@ export function useRecentSession(
     const tail =
       visit.preview.tailRecordId ??
       (visit.preview.atTail
-        ? suffixTailRecord(blocks, visit.preview.messages)
+        ? suffixTailRecord(blocks, visit.preview.messages, t)
         : undefined);
     replyOnReturn = returnedReplyRecord(blocks, tail);
   }

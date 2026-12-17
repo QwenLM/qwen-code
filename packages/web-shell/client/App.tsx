@@ -27411,7 +27411,7 @@ export function App({
   const hasLeadingQrAction = showMobileAccess && workspaceContextActive;
   const showQuickRecap =
     chatActive &&
-    titleHeaderItemVisible &&
+    chatHeaderEnabled &&
     (connected || Boolean(connection.runtimeStopped)) &&
     connection.sessionId &&
     !sessionWriteBlocked &&

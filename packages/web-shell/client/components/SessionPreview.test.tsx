@@ -6,6 +6,7 @@
  */
 
 import { act } from 'react';
+import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message } from '../adapters/types';
@@ -92,22 +93,61 @@ function Chat({
   connection,
   rows,
   hasMore,
+  blocks,
 }: {
   connection: DaemonConnectionState;
   rows: Message[];
   hasMore: boolean;
+  blocks?: DaemonTranscriptBlock[];
 }) {
+  const transcriptBlocks: DaemonTranscriptBlock[] =
+    blocks ??
+    rows.map((row): DaemonTranscriptBlock => {
+      if (row.role === 'assistant') {
+        return {
+          id: row.id,
+          sourceRecordIds: row.sourceRecordIds,
+          kind: 'assistant',
+          text: row.content,
+          clientReceivedAt: 1,
+          createdAt: 1,
+          updatedAt: 1,
+        };
+      }
+      if (row.role === 'user') {
+        return {
+          id: row.id,
+          sourceRecordIds: row.sourceRecordIds,
+          kind: 'user',
+          text: row.content,
+          clientReceivedAt: 1,
+          createdAt: 1,
+          updatedAt: 1,
+        };
+      }
+      if (row.role === 'system' && row.source === 'prompt_cancelled') {
+        return {
+          id: row.id,
+          sourceRecordIds: row.sourceRecordIds,
+          kind: 'prompt_cancelled',
+          clientReceivedAt: 1,
+          createdAt: 1,
+          updatedAt: 1,
+        };
+      }
+      return {
+        id: row.id,
+        sourceRecordIds: row.sourceRecordIds,
+        kind: 'status',
+        text: 'content' in row ? row.content : '',
+        clientReceivedAt: 1,
+        createdAt: 1,
+        updatedAt: 1,
+      };
+    });
   const { reading, preview, replyOnReturn } = useRecentSession(
     connection,
-    rows.map(({ id, content, sourceRecordIds, role }) => ({
-      id,
-      sourceRecordIds,
-      kind: role === 'assistant' ? 'assistant' : 'user',
-      text: content,
-      clientReceivedAt: 1,
-      createdAt: 1,
-      updatedAt: 1,
-    })),
+    transcriptBlocks,
     {
       hasMore,
       loading: false,
@@ -146,6 +186,8 @@ describe('switching with a read-only preview', () => {
     options: Partial<DaemonConnectionState> = {},
     scopeId = 'daemon',
     hasMore = false,
+    blocks?: DaemonTranscriptBlock[],
+    language: 'en' | 'zh-CN' = 'en',
   ) => {
     const connection: DaemonConnectionState = {
       sessionId: id,
@@ -156,9 +198,14 @@ describe('switching with a read-only preview', () => {
     };
     act(() =>
       root.render(
-        <I18nProvider language="en">
+        <I18nProvider language={language}>
           <McpAppGeneratedUiOwnerContext.Provider value={{ ...owner, scopeId }}>
-            <Chat connection={connection} rows={rows} hasMore={hasMore} />
+            <Chat
+              connection={connection}
+              rows={rows}
+              hasMore={hasMore}
+              blocks={blocks}
+            />
           </McpAppGeneratedUiOwnerContext.Provider>
         </I18nProvider>,
       ),
@@ -330,6 +377,244 @@ describe('switching with a read-only preview', () => {
       reply('second-record', 'same'),
       message('second prompt', 'second-prompt'),
       reply('new-record', 'new'),
+    ]);
+    expect(container.querySelector('[data-returned-reply]')).toBeNull();
+  });
+
+  it('looks past a trailing local recap row for the departure tail record', () => {
+    const reply = (id: string, content: string): Message => ({
+      role: 'assistant',
+      id,
+      content,
+      sourceRecordIds: [id],
+    });
+    const evidence = () =>
+      container.querySelector('output')?.dataset.returnedReply;
+    show('a', [
+      message('tail'),
+      {
+        role: 'system',
+        id: 'local-recap-1',
+        content: 'Recap',
+        variant: 'info',
+        source: 'recap',
+      },
+    ]);
+    show('b');
+    show('a', [message('tail', 'renumbered'), reply('new', 'new answer')]);
+    expect(evidence()).toBe('new');
+  });
+
+  it('recovers the boundary when the departure tail is a streaming assistant row', () => {
+    const evidence = () =>
+      container.querySelector('output')?.dataset.returnedReply;
+    show('a', [
+      { role: 'user', id: 'local-user', content: 'fix it' },
+      {
+        role: 'assistant',
+        id: 'streaming',
+        content: 'I will',
+        isStreaming: true,
+      },
+    ]);
+    show('b');
+    show('a', [
+      {
+        role: 'user',
+        id: 'saved-user',
+        content: 'fix it',
+        sourceRecordIds: ['u1'],
+      },
+      {
+        role: 'assistant',
+        id: 'saved-reply',
+        content: 'I will fix it.',
+        sourceRecordIds: ['r1'],
+      },
+    ]);
+    expect(evidence()).toBe('r1');
+  });
+
+  it('matches a localized departure snapshot against the replay projection', () => {
+    const evidence = () =>
+      container.querySelector('output')?.dataset.returnedReply;
+    show(
+      'a',
+      [
+        { role: 'user', id: 'live-user', content: '旧问题' },
+        {
+          role: 'system',
+          id: 'live-cancel',
+          content: '请求已取消。',
+          variant: 'info',
+          source: 'prompt_cancelled',
+        },
+      ],
+      {},
+      'daemon',
+      false,
+      undefined,
+      'zh-CN',
+    );
+    show('b', [], {}, 'daemon', false, undefined, 'zh-CN');
+    const blocks: DaemonTranscriptBlock[] = [
+      {
+        id: 'u-block',
+        kind: 'user',
+        text: '旧问题',
+        sourceRecordIds: ['u1'],
+        clientReceivedAt: 1,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      {
+        id: 'cancel-block',
+        kind: 'prompt_cancelled',
+        sourceRecordIds: ['cancel-record'],
+        clientReceivedAt: 2,
+        createdAt: 2,
+        updatedAt: 2,
+      },
+      {
+        id: 'r-block',
+        kind: 'assistant',
+        text: '新答案',
+        sourceRecordIds: ['r1'],
+        clientReceivedAt: 3,
+        createdAt: 3,
+        updatedAt: 3,
+      },
+    ];
+    show(
+      'a',
+      [
+        {
+          role: 'user',
+          id: 'saved-user',
+          content: '旧问题',
+          sourceRecordIds: ['u1'],
+        },
+        {
+          role: 'system',
+          id: 'saved-cancel',
+          content: '请求已取消。',
+          variant: 'info',
+          source: 'prompt_cancelled',
+          sourceRecordIds: ['cancel-record'],
+        },
+        {
+          role: 'assistant',
+          id: 'saved-reply',
+          content: '新答案',
+          sourceRecordIds: ['r1'],
+        },
+      ],
+      {},
+      'daemon',
+      false,
+      blocks,
+      'zh-CN',
+    );
+    expect(evidence()).toBe('r1');
+  });
+
+  it('matches a tool group departure tail by tool identities', () => {
+    const evidence = () =>
+      container.querySelector('output')?.dataset.returnedReply;
+    show('a', [
+      { role: 'user', id: 'local-user', content: 'run it' },
+      {
+        role: 'tool_group',
+        id: 'live-tools',
+        tools: [
+          { callId: 'call-1', toolName: 'read_file', status: 'completed' },
+        ],
+      },
+    ]);
+    show('b');
+    const blocks: DaemonTranscriptBlock[] = [
+      {
+        id: 'u-block',
+        kind: 'user',
+        text: 'run it',
+        sourceRecordIds: ['u1'],
+        clientReceivedAt: 1,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      {
+        id: 't-block',
+        kind: 'tool',
+        toolCallId: 'call-1',
+        toolName: 'read_file',
+        title: 'Read',
+        status: 'completed',
+        preview: { kind: 'generic' },
+        sourceRecordIds: ['t1'],
+        clientReceivedAt: 2,
+        createdAt: 2,
+        updatedAt: 2,
+      },
+      {
+        id: 'r-block',
+        kind: 'assistant',
+        text: 'done',
+        sourceRecordIds: ['r1'],
+        clientReceivedAt: 3,
+        createdAt: 3,
+        updatedAt: 3,
+      },
+    ];
+    show(
+      'a',
+      [
+        {
+          role: 'user',
+          id: 'saved-user',
+          content: 'run it',
+          sourceRecordIds: ['u1'],
+        },
+        {
+          role: 'tool_group',
+          id: 'saved-tools',
+          tools: [
+            { callId: 'call-1', toolName: 'read_file', status: 'completed' },
+          ],
+          sourceRecordIds: ['t1'],
+        },
+        {
+          role: 'assistant',
+          id: 'saved-reply',
+          content: 'done',
+          sourceRecordIds: ['r1'],
+        },
+      ],
+      {},
+      'daemon',
+      false,
+      blocks,
+    );
+    expect(evidence()).toBe('r1');
+  });
+
+  it('withholds attribution when no replay suffix matches the live tail', () => {
+    show('a', [
+      { role: 'user', id: 'live-user', content: 'unrelated live prompt' },
+    ]);
+    show('b');
+    show('a', [
+      {
+        role: 'user',
+        id: 'saved',
+        content: 'different prompt',
+        sourceRecordIds: ['u-record'],
+      },
+      {
+        role: 'assistant',
+        id: 'saved-reply',
+        content: 'new',
+        sourceRecordIds: ['new'],
+      },
     ]);
     expect(container.querySelector('[data-returned-reply]')).toBeNull();
   });

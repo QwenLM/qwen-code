@@ -86,8 +86,18 @@ function capture(
       if (expanded !== undefined) folds.set(identity(message), expanded);
     }
   }
+  let tailRecordId: string | undefined;
+  if (atTail) {
+    for (let index = messages.length - 1; index >= 0; index--) {
+      const ids = messages[index]?.sourceRecordIds;
+      if (ids?.length) {
+        tailRecordId = ids.at(-1);
+        break;
+      }
+    }
+  }
   return {
-    tailRecordId: atTail ? messages.at(-1)?.sourceRecordIds?.at(-1) : undefined,
+    tailRecordId,
     atTail,
     messages: messages.slice(start, start + READING_MESSAGES),
     position: { anchor, folds },

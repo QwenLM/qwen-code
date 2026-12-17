@@ -57,6 +57,12 @@ export const WEB_SHELL_TURN_INDEX_MAX_PAGES = 16;
 export const WEB_SHELL_TURN_INDEX_MAX_BYTES = 4 * 1024 * 1024;
 export const WEB_SHELL_HISTORICAL_MAX_PAGES = 5;
 export const WEB_SHELL_HISTORICAL_MAX_BYTES = 16 * 1024 * 1024;
+// Records from peer clients or voice are ordinary conversation content;
+// other sources stay excluded as synthetic rows.
+export const ORDINARY_RECAP_SOURCES: ReadonlySet<string> = new Set([
+  'bridge-echo',
+  'realtime_voice',
+]);
 
 /**
  * Upper bound on transcript blocks retained in memory per Web Shell session

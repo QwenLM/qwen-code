@@ -1236,7 +1236,13 @@ export function transcriptBlocksToDaemonMessages(
           break;
         }
 
-        appendToolCallMessage(messages, block.id, toolCall, blockTime);
+        appendToolCallMessage(
+          messages,
+          block.id,
+          toolCall,
+          blockTime,
+          backgroundTurn,
+        );
         toolsByCallId.set(toolCall.callId, toolCall);
         currentAssistantIdx = null;
         currentThinkingIdx = null;
@@ -1281,6 +1287,7 @@ export function transcriptBlocksToDaemonMessages(
             id: block.id,
             role: 'tool_group',
             sourceBlockIds: [block.id],
+            ...(backgroundTurn ? { backgroundTurn } : {}),
             tools: [
               {
                 callId: block.id,
@@ -1383,6 +1390,7 @@ export function transcriptBlocksToDaemonMessages(
           block.id,
           permissionToolCall,
           blockTime,
+          backgroundTurn,
         );
         toolsByCallId.set(permissionToolCall.callId, permissionToolCall);
         needsNewContentMessage = true;
@@ -1691,6 +1699,7 @@ function appendToolCallMessage(
   blockId: string,
   toolCall: DaemonMessageToolCall,
   timestamp?: number,
+  backgroundTurn?: DaemonBackgroundTurn,
 ): void {
   // Native CLI groups every tool call of one scheduler batch into a single
   // bordered tool_group (mapToDisplay in useReactToolScheduler). The daemon
@@ -1721,6 +1730,7 @@ function appendToolCallMessage(
   messages.push({
     id: `tg-${blockId}`,
     role: 'tool_group',
+    ...(backgroundTurn ? { backgroundTurn } : {}),
     tools: [toolCall],
     timestamp,
     sourceBlockIds: [blockId],

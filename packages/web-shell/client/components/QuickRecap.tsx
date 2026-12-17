@@ -1,6 +1,7 @@
 import { BookOpenTextIcon } from 'lucide-react';
 import { useSyncExternalStore } from 'react';
 import type { ACPToolCall, AssistantMessage, Message } from '../adapters/types';
+import { ORDINARY_RECAP_SOURCES } from '../constants/sessions';
 import { useI18n } from '../i18n';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 
@@ -18,9 +19,6 @@ interface QuickRecapProps {
 const EXCERPT_CHARS = 280;
 // Two UTF-16 units per astral code point, plus one more to detect truncation.
 const EXCERPT_SCAN_UNITS = EXCERPT_CHARS * 2 + 2;
-// Peer clients see the live prompt echo as `bridge-echo`; voice records are
-// ordinary conversation too. Other sources stay excluded as synthetic rows.
-const ORDINARY_SOURCES = new Set(['bridge-echo', 'realtime_voice']);
 
 function excerpt(text: string) {
   const clean = text.trim();
@@ -30,7 +28,10 @@ function excerpt(text: string) {
     : `${chars.slice(0, EXCERPT_CHARS).join('')}…`;
 }
 
-export function quickRecap(messages: readonly Message[]) {
+export function quickRecap(
+  messages: readonly Message[],
+  formatAttachments?: (count: number) => string,
+) {
   let request: string | undefined;
   let reply: AssistantMessage | undefined;
   let tool: ACPToolCall | undefined;
@@ -43,13 +44,35 @@ export function quickRecap(messages: readonly Message[]) {
       }
     }
     if (row.role !== 'user' && row.role !== 'assistant') continue;
-    if (row.source && !ORDINARY_SOURCES.has(row.source)) continue;
-    if (row.agentMessage || row.author || !row.content.trim()) continue;
+    const localMention =
+      row.role === 'user' &&
+      row.agentMessage?.kind === 'agent_mention' &&
+      !row.agentMessage.sentTo &&
+      !row.agentMessage.remoteTarget &&
+      !row.author;
+    if (
+      row.source &&
+      !ORDINARY_RECAP_SOURCES.has(row.source) &&
+      !(localMention && row.source === 'agent_mention')
+    ) {
+      continue;
+    }
+    if (row.author) continue;
+    if (row.agentMessage && !localMention) continue;
     if (row.role === 'user') {
-      request = excerpt(row.content);
+      const text = excerpt(row.content);
+      if (text) {
+        request = text;
+      } else {
+        const attachments =
+          (row.images?.length ?? 0) + (row.files?.length ?? 0);
+        if (!attachments) continue;
+        request = formatAttachments?.(attachments) ?? '';
+      }
       break;
     }
-    if (row.role === 'assistant' && !row.isStreaming && !row.parentToolCallId) {
+    if (!row.content.trim()) continue;
+    if (!row.isStreaming && !row.parentToolCallId) {
       reply ??= row;
     }
   }
@@ -59,7 +82,9 @@ export function quickRecap(messages: readonly Message[]) {
 function RecapBody(props: QuickRecapProps) {
   const { t } = useI18n();
   const messages = useSyncExternalStore(props.subscribe, props.getMessages);
-  const { request, reply, tool } = quickRecap(messages);
+  const { request, reply, tool } = quickRecap(messages, (count) =>
+    t('composerMobile.attachments', { count }),
+  );
   const away =
     props.replyOnReturn &&
     reply?.sourceRecordIds?.length === 1 &&
