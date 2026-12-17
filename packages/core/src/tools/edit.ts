@@ -452,7 +452,7 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
         // Trying to edit a nonexistent file (and old_string is not empty)
         error = {
           display: `File not found. Cannot apply edit. Use an empty old_string to create a new file.`,
-          raw: `File not found: ${params.file_path}`,
+          raw: `File not found: ${params.file_path}. Use an empty old_string to create a new file.`,
           type: ToolErrorType.FILE_NOT_FOUND,
         };
       }
@@ -1181,6 +1181,8 @@ export class EditTool
       `Replaces exact text in a file. Read the file's current contents with ${ReadFileTool.Name} before replacing text. Use an absolute path and pass literal old and new text, preserving whitespace and indentation.
 
 By default, include enough context for one exact match. No match is an error. Multiple matches are an error unless \`replace_all\` is true, which replaces every occurrence.
+
+An empty \`old_string\` creates a new file with \`new_string\` as its content; it fails if the file already exists.
 
 The user may modify \`new_string\`. The response reports any such change.`,
       Kind.Edit,
