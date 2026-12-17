@@ -81,6 +81,7 @@ import {
   ManagedExternalPublication,
   EXTERNAL_PUBLICATION_ROUTES,
 } from './managed-external-publication.js';
+import { acquireSessionScannerWorkerLifecycle } from '../utils/session-scanner-worker-lifecycle.js';
 
 const MANAGED_RUNTIME_WORKER_BOOT_LIMIT_BYTES = 32 * 1024;
 const MANAGED_RUNTIME_WORKER_BOOT_TIMEOUT_MS = 30_000;
@@ -252,7 +253,14 @@ export async function startManagedRuntimeAttestationWorker(
   ) {
     if (!containerMode || capturePublisher || remotePublishers || sshRuntime)
       throw new Error(INVALID_BOOT_MESSAGE);
-    return startManagedCsiFileWorker(bootDocument);
+    const releaseScannerWorkerMode = acquireSessionScannerWorkerLifecycle();
+    try {
+      const handle = await startManagedCsiFileWorker(bootDocument);
+      return attachScannerWorkerCleanup(handle, releaseScannerWorkerMode);
+    } catch (error) {
+      await releaseScannerWorkerMode().catch(() => {});
+      throw error;
+    }
   }
   const resolved =
     bootDocument.version === 3
@@ -449,124 +457,165 @@ export async function startManagedRuntimeAttestationWorker(
     registerManagedUserShellRoutes(app, boot, terminals);
   }
 
+  const releaseScannerWorkerMode = acquireSessionScannerWorkerLifecycle();
   try {
-    await new Promise<void>((resolve, reject) => {
-      const onError = (error: Error) => {
-        server.off('listening', onListening);
-        reject(error);
-      };
-      const onListening = () => {
-        server.off('error', onError);
-        resolve();
-      };
-      server.once('error', onError);
-      server.once('listening', onListening);
-      server.listen(
-        containerMode ? 43190 : 0,
-        containerMode ? '0.0.0.0' : '127.0.0.1',
-      );
-    });
-  } catch (error) {
-    if (publication) {
-      await executor.close();
-      await publication.close();
-      throw new Error(INVALID_BOOT_MESSAGE);
-    }
-    return closeCsiMountAfterError(csiMount, error);
-  }
-
-  const address = server.address() as AddressInfo | null;
-  if (!address) {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    return closeCsiMountAfterError(
-      csiMount,
-      new Error('Managed Runtime worker listener is unavailable.'),
-    );
-  }
-  const publicationServer = publication
-    ? createServer(
-        ownedManagedRuntimeRouteGate(
-          (() => {
-            const publicationApp = express();
-            publicationApp.disable('x-powered-by');
-            publication.register(publicationApp, executor);
-            return publicationApp;
-          })(),
-          EXTERNAL_PUBLICATION_ROUTES,
-        ),
-      )
-    : undefined;
-  if (publicationServer) {
-    publicationServer.maxHeadersCount = 32;
-    publicationServer.headersTimeout = 5_000;
-    publicationServer.requestTimeout = 5_000;
-    publicationServer.keepAliveTimeout = 1_000;
     try {
       await new Promise<void>((resolve, reject) => {
-        publicationServer.once('error', reject);
-        publicationServer.listen(43191, '0.0.0.0', resolve);
+        const onError = (error: Error) => {
+          server.off('listening', onListening);
+          reject(error);
+        };
+        const onListening = () => {
+          server.off('error', onError);
+          resolve();
+        };
+        server.once('error', onError);
+        server.once('listening', onListening);
+        server.listen(
+          containerMode ? 43190 : 0,
+          containerMode ? '0.0.0.0' : '127.0.0.1',
+        );
       });
-    } catch {
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-      await executor.close();
-      await publication?.close();
-      throw new Error(INVALID_BOOT_MESSAGE);
+    } catch (error) {
+      if (publication) {
+        await executor.close();
+        await publication.close();
+        throw new Error(INVALID_BOOT_MESSAGE);
+      }
+      return await closeCsiMountAfterError(csiMount, error);
     }
-  }
-  const ready =
-    boot.version === 2
-      ? createManagedContextReady(boot, address.port)
-      : Object.freeze({
-          type: 'ready',
-          version: 1,
-          runtimeInstanceId: boot.runtimeInstanceId,
-          runtimeIncarnation: boot.runtimeIncarnation,
-          leaseId: boot.leaseId,
-          epoch: boot.epoch,
-          url: `http://127.0.0.1:${address.port}`,
-        } satisfies ManagedRuntimeWorkerReady);
-  let closing: Promise<void> | undefined;
 
+    const address = server.address() as AddressInfo | null;
+    if (!address) {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      return await closeCsiMountAfterError(
+        csiMount,
+        new Error('Managed Runtime worker listener is unavailable.'),
+      );
+    }
+    const publicationServer = publication
+      ? createServer(
+          ownedManagedRuntimeRouteGate(
+            (() => {
+              const publicationApp = express();
+              publicationApp.disable('x-powered-by');
+              publication.register(publicationApp, executor);
+              return publicationApp;
+            })(),
+            EXTERNAL_PUBLICATION_ROUTES,
+          ),
+        )
+      : undefined;
+    if (publicationServer) {
+      publicationServer.maxHeadersCount = 32;
+      publicationServer.headersTimeout = 5_000;
+      publicationServer.requestTimeout = 5_000;
+      publicationServer.keepAliveTimeout = 1_000;
+      try {
+        await new Promise<void>((resolve, reject) => {
+          publicationServer.once('error', reject);
+          publicationServer.listen(43191, '0.0.0.0', resolve);
+        });
+      } catch {
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        await executor.close();
+        await publication?.close();
+        throw new Error(INVALID_BOOT_MESSAGE);
+      }
+    }
+    const ready =
+      boot.version === 2
+        ? createManagedContextReady(boot, address.port)
+        : Object.freeze({
+            type: 'ready',
+            version: 1,
+            runtimeInstanceId: boot.runtimeInstanceId,
+            runtimeIncarnation: boot.runtimeIncarnation,
+            leaseId: boot.leaseId,
+            epoch: boot.epoch,
+            url: `http://127.0.0.1:${address.port}`,
+          } satisfies ManagedRuntimeWorkerReady);
+    let closing: Promise<void> | undefined;
+
+    return {
+      ready: publicationServer
+        ? {
+            ...ready,
+            publication: {
+              url: `http://127.0.0.1:${(publicationServer.address() as AddressInfo).port}`,
+              paths: EXTERNAL_PUBLICATION_ROUTES.map((route) => route.path),
+            },
+          }
+        : ready,
+      close: () => {
+        closing ??= (async () => {
+          const errors: unknown[] = [];
+          terminals?.dispose();
+          try {
+            await executor.close();
+          } catch (error) {
+            errors.push(error);
+          }
+          const cleanup = await Promise.allSettled([
+            new Promise<void>((resolve, reject) => {
+              server.close((error) => (error ? reject(error) : resolve()));
+              server.closeAllConnections();
+            }),
+            csiMount?.close(),
+            publication?.close(),
+            publicationServer &&
+              new Promise<void>((resolve, reject) => {
+                publicationServer.close((error) =>
+                  error ? reject(error) : resolve(),
+                );
+                publicationServer.closeAllConnections();
+              }),
+            releaseScannerWorkerMode(),
+          ]);
+          errors.push(
+            ...cleanup.flatMap((result) =>
+              result.status === 'rejected' ? [result.reason] : [],
+            ),
+          );
+          if (errors.length === 1) throw errors[0];
+          if (errors.length > 1)
+            throw new AggregateError(
+              errors,
+              errors[0] instanceof Error
+                ? errors[0].message
+                : 'Managed Runtime worker shutdown failed.',
+              { cause: errors[0] },
+            );
+        })();
+        return closing;
+      },
+    };
+  } catch (error) {
+    await releaseScannerWorkerMode().catch(() => {});
+    throw error;
+  }
+}
+
+function attachScannerWorkerCleanup<
+  T extends { readonly close: () => Promise<void> },
+>(handle: T, releaseScannerWorkerMode: () => Promise<void>): T {
+  let closing: Promise<void> | undefined;
   return {
-    ready: publicationServer
-      ? {
-          ...ready,
-          publication: {
-            url: `http://127.0.0.1:${(publicationServer.address() as AddressInfo).port}`,
-            paths: EXTERNAL_PUBLICATION_ROUTES.map((route) => route.path),
-          },
-        }
-      : ready,
+    ...handle,
     close: () => {
       closing ??= (async () => {
         const errors: unknown[] = [];
-        terminals?.dispose();
         try {
-          await executor.close();
+          await handle.close();
         } catch (error) {
           errors.push(error);
         }
-        const cleanup = await Promise.allSettled([
-          new Promise<void>((resolve, reject) => {
-            server.close((error) => (error ? reject(error) : resolve()));
-            server.closeAllConnections();
-          }),
-          csiMount?.close(),
-          publication?.close(),
-          publicationServer &&
-            new Promise<void>((resolve, reject) => {
-              publicationServer.close((error) =>
-                error ? reject(error) : resolve(),
-              );
-              publicationServer.closeAllConnections();
-            }),
-        ]);
-        errors.push(
-          ...cleanup.flatMap((result) =>
-            result.status === 'rejected' ? [result.reason] : [],
-          ),
-        );
+        try {
+          await releaseScannerWorkerMode();
+        } catch (error) {
+          errors.push(error);
+        }
         if (errors.length === 1) throw errors[0];
         if (errors.length > 1)
           throw new AggregateError(
