@@ -118,8 +118,7 @@ export function sortRecentSessions(
       ([keyA, a], [keyB, b]) =>
         b.time - a.time ||
         b.height - a.height ||
-        (sortBy === 'createdAt' &&
-          a.entry.session.sessionId.localeCompare(b.entry.session.sessionId)) ||
+        a.entry.session.sessionId.localeCompare(b.entry.session.sessionId) ||
         keyA.localeCompare(keyB),
     )
     .map(([, item]) => item.entry)

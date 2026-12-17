@@ -146,6 +146,17 @@ it('breaks equal time and height ties by session id regardless of arrival order'
   ]);
 });
 
+it('breaks recent cross-workspace equal-time ties by session id', () => {
+  const sorted = sortRecentSessions(
+    [
+      { workspaceCwd: '/z', session: row('a', { updatedAt: fresh }) },
+      { workspaceCwd: '/a', session: row('z', { updatedAt: fresh }) },
+    ],
+    'updatedAt',
+  );
+  expect(sorted.map((entry) => entry.session.sessionId)).toEqual(['a', 'z']);
+});
+
 it('breaks live equal time and height ties by session id', async () => {
   const sessions = [
     row('zz-peer', { updatedAt: fresh }),

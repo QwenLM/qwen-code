@@ -535,3 +535,15 @@ it('groups and orders recency rows by turn start while preserving explicit updat
       .entries[0].session.sessionId,
   ).toBe('old');
 });
+
+it('breaks cross-workspace updatedAt ties by session id', () => {
+  const groups = groupActivityDateSessions(
+    [entry('a', '/z', on(0)), entry('z', '/a', on(0))],
+    'updatedAt',
+    NOW.getTime(),
+  );
+  expect(groups[0]!.entries.map((item) => item.session.sessionId)).toEqual([
+    'a',
+    'z',
+  ]);
+});
