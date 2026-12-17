@@ -532,7 +532,15 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,160,349 injected JS bytes on Node 22.23.4 x64 (component CSS 1,994,589);
 // the FORBIDDEN_DOCUMENT_INPUTS guard passes. Both sides' ledger rows are kept,
 // so re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_160_349;
+// Merging main 4286663ed994 (26 commits up to #20942, including the
+// auto-compaction settings entry #18904, daemon issue navigation #20966,
+// model-picker follow-ups #21009/#21011/#21020, managed creation pins #20972,
+// and serve/CLI refactors) on top of the e2631c33d809 row measures 2,159,103
+// injected JS bytes on Node 22.23.4 x64 (component CSS 1,994,529); the
+// FORBIDDEN_DOCUMENT_INPUTS guard passes. The decrease is main's transcript
+// tree-shaking of welcome/model keys in #18904 partly offset by new keys. Both
+// sides' ledger rows are kept, so re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_159_103;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

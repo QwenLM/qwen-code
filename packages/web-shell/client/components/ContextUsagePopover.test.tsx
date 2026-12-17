@@ -21,6 +21,7 @@ const advance = (ms: number) =>
 async function mount({
   shadowPortal = false,
   withDetails = true,
+  withCompactionSettings = false,
   withSnapshot = true,
   readOnly = false,
   known,
@@ -29,6 +30,7 @@ async function mount({
 }: {
   shadowPortal?: boolean;
   withDetails?: boolean;
+  withCompactionSettings?: boolean;
   withSnapshot?: boolean;
   readOnly?: boolean;
   known?: boolean;
@@ -50,6 +52,7 @@ async function mount({
   const triggerRef = createRef<HTMLButtonElement>();
   const snapshot = vi.fn();
   const details = vi.fn();
+  const compactionSettings = vi.fn();
   const compress = vi.fn().mockResolvedValue(undefined);
   const ancestorClick = vi.fn();
   let controls: ContextCompressionControls = {
@@ -73,6 +76,9 @@ async function mount({
                 known={known}
                 controls={readOnly ? undefined : controls}
                 onOpenDetails={withDetails ? details : undefined}
+                onOpenCompactionSettings={
+                  withCompactionSettings ? compactionSettings : undefined
+                }
                 onShowSnapshot={
                   !readOnly && withSnapshot ? snapshot : undefined
                 }
@@ -97,6 +103,7 @@ async function mount({
     draft,
     snapshot,
     details,
+    compactionSettings,
     compress,
     ancestorClick,
     triggerRef,
@@ -174,7 +181,9 @@ describe('ContextUsagePopover', () => {
     expect(h.card).not.toBeNull();
     expect(h.portal.contains(h.card)).toBe(true);
     expect(h.card!.textContent).toContain('0.0%');
-    expect(h.card!.querySelector('dl')?.textContent).toContain('1,000 tokens');
+    expect(h.card!.querySelector('dl')?.textContent).toContain(
+      `${(1_000).toLocaleString()} tokens`,
+    );
     expect(h.card!.querySelectorAll('button')).toHaveLength(0);
     await act(async () => h.trigger.click());
     expect(h.card).toBeNull();
@@ -211,7 +220,9 @@ describe('ContextUsagePopover', () => {
     expect(h.card).toBeNull();
     await advance(1);
     expect(h.card?.getAttribute('role')).toBe('dialog');
-    expect(h.card?.textContent).toContain('Remaining40,000 tokens');
+    expect(h.card?.textContent).toContain(
+      `Remaining${(40_000).toLocaleString()} tokens`,
+    );
     expect(h.card?.querySelector('[role="status"], [role="alert"]')).toBeNull();
     expect(document.activeElement).toBe(h.draft);
     pointer(h.trigger, 'pointerout', document.body);
@@ -808,10 +819,16 @@ describe('ContextUsagePopover', () => {
   );
 
   it('loops both Tab boundaries inside a shadow portal', async () => {
-    const h = await mount({ shadowPortal: true });
+    const h = await mount({ shadowPortal: true, withCompactionSettings: true });
     await act(async () => h.trigger.focus());
     key(h.trigger, 'ArrowDown');
     const buttons = Array.from(h.card!.querySelectorAll('button'));
+    expect(Array.from(buttons, (button) => button.textContent)).toEqual([
+      'Compress context',
+      'Compaction settings',
+      'View details',
+      'View snapshot',
+    ]);
     const first = buttons[0]!;
     const last = buttons[buttons.length - 1]!;
     expect(last.textContent).toBe('View snapshot');
@@ -843,6 +860,44 @@ describe('ContextUsagePopover', () => {
     await advance(350);
     expect(h.card).toBeNull();
     expect(document.activeElement).toBe(h.trigger);
+  });
+
+  it('enters compaction settings by keyboard when it is the only action', async () => {
+    const h = await mount({
+      withCompactionSettings: true,
+      withDetails: false,
+      readOnly: true,
+    });
+    await act(async () => h.trigger.focus());
+    key(h.trigger, 'Escape');
+    await advance(200);
+    expect(h.card).toBeNull();
+    key(h.trigger, 'ArrowDown');
+    await advance(1);
+    expect(document.activeElement?.textContent).toBe('Compaction settings');
+    await act(async () =>
+      (document.activeElement as HTMLButtonElement).click(),
+    );
+    expect(h.compactionSettings).toHaveBeenCalledOnce();
+    await advance(350);
+    expect(h.card).toBeNull();
+    expect(document.activeElement).toBe(h.trigger);
+  });
+
+  it('opens compaction settings from the popover and closes it', async () => {
+    const h = await mount({ withCompactionSettings: true });
+    await act(async () => h.trigger.focus());
+    const button = Array.from(h.card!.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Compaction settings',
+    )!;
+    await act(async () => button.click());
+    await advance(350);
+    expect(h.compactionSettings).toHaveBeenCalledOnce();
+    expect(h.card).toBeNull();
+    expect(h.details).not.toHaveBeenCalled();
+    expect(h.compress).not.toHaveBeenCalled();
+    expect(h.snapshot).not.toHaveBeenCalled();
+    expect(h.ancestorClick).not.toHaveBeenCalled();
   });
 
   it('opens details and snapshot from popover actions independently', async () => {
