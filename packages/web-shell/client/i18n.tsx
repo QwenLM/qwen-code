@@ -1084,7 +1084,6 @@ const EN: Messages = {
   'timeline.noActivity': 'No activity',
   'timeline.sessionTimeline': 'Session timeline',
   'timeline.outline': 'Conversation outline',
-  'turn.failedCalls': actionCount('failed call'),
   'timeline.turnPrefix': (v) => `Turn ${v?.index ?? 0}`,
   'timeline.chapter': 'Conversation chapter',
   'timeline.chapterTurns': (v) => {

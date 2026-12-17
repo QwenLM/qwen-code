@@ -52,9 +52,12 @@ import {
   LANGUAGE_SETTING_KEY,
   themeSettingToWebShellTheme,
   useTheme,
+  useThemePresets,
   webShellThemeToSettingValue,
   type WebShellTheme,
 } from '../../themeContext';
+import { AppearanceSettings } from '../../themes/AppearanceSettings';
+import { BrowserAppearanceContext } from '../../themes/useBrowserAppearance';
 import {
   ModelManagementSection,
   WorkspaceModelSettings,
@@ -246,7 +249,10 @@ function formatSettingCategory(category: string, t: Translator): string {
 export function formatSettingLabel(
   setting: DaemonSettingDescriptor,
   t: Translator,
+  appearance = false,
 ): string {
+  if (appearance && setting.key === THEME_SETTING_KEY)
+    return t('appearance.shared');
   return translateSettingText(
     t,
     `settings.label.${setting.key}`,
@@ -257,7 +263,10 @@ export function formatSettingLabel(
 function formatSettingDescription(
   setting: DaemonSettingDescriptor,
   t: Translator,
+  appearance = false,
 ): string | undefined {
+  if (appearance && setting.key === THEME_SETTING_KEY)
+    return t('appearance.sharedHint');
   if (!setting.description) return undefined;
   return translateSettingText(
     t,
@@ -355,6 +364,7 @@ interface CategoryGroup {
 }
 
 const LOCAL_SETTING_IDS = {
+  appearance: 'builtin:appearance',
   careMode: 'builtin:care-mode',
   chatWidth: 'builtin:chat-width',
   fontSize: 'builtin:font-size',
@@ -784,6 +794,10 @@ export function SettingsMessage({
   const settingsId = useId();
   const { language: selectedLanguage, t } = useI18n();
   const selectedTheme = useTheme();
+  const localAppearance = useContext(BrowserAppearanceContext) !== null;
+  const hasAppearance =
+    Boolean(useThemePresets().onThemePresetChange) &&
+    isItemVisible('builtin:appearance', presentation);
   const arrowKeyHistory = useContext(ArrowKeyHistoryContext);
   const notifications = useBrowserNotificationSettings();
   const refreshNotificationPermission = notifications?.refreshPermission;
@@ -887,6 +901,8 @@ export function SettingsMessage({
         { type: 'local', localKey: 'chatWidth' },
         { type: 'local', localKey: 'fontSize' },
       ];
+      if (hasAppearance)
+        localItems.unshift({ type: 'local', localKey: 'appearance' });
       if (hasArrowKeyHistory) {
         localItems.push({ type: 'local', localKey: 'arrowKeyHistory' });
       }
@@ -1037,6 +1053,7 @@ export function SettingsMessage({
       liveSetup,
       settings,
       t,
+      hasAppearance,
       hasArrowKeyHistory,
       hasNotifications,
       hasModelManagement,
@@ -1370,7 +1387,11 @@ export function SettingsMessage({
           } catch {
             // reload failure is non-fatal — the override was already removed
           }
-          if (key === THEME_SETTING_KEY && scope === 'user') {
+          if (
+            !localAppearance &&
+            key === THEME_SETTING_KEY &&
+            scope === 'user'
+          ) {
             const effective = refreshed?.settings.find(
               (setting) => setting.key === THEME_SETTING_KEY,
             )?.values.effective;
@@ -1392,6 +1413,7 @@ export function SettingsMessage({
     [
       clearFieldError,
       finishKeyWork,
+      localAppearance,
       onThemeChange,
       reload,
       scope,
@@ -1458,8 +1480,9 @@ export function SettingsMessage({
               item.setting,
               normalizedQuery,
               t,
-              formatSettingLabel,
-              formatSettingDescription,
+              (setting, t) => formatSettingLabel(setting, t, hasAppearance),
+              (setting, t) =>
+                formatSettingDescription(setting, t, hasAppearance),
               formatSettingOption,
             )
           ) {
@@ -1490,6 +1513,7 @@ export function SettingsMessage({
     return matched;
   }, [
     categories,
+    hasAppearance,
     isFiltering,
     liveSetup,
     modifiedOnly,
@@ -1611,14 +1635,16 @@ export function SettingsMessage({
           handleSetValue(
             THEME_SETTING_KEY,
             webShellThemeToSettingValue(theme),
-            scope === 'user' ? () => onThemeChange(theme) : undefined,
+            !localAppearance && scope === 'user'
+              ? () => onThemeChange(theme)
+              : undefined,
           );
         },
         WEB_SHELL_THEMES.map((theme) => ({
           value: theme,
-          label: t(`theme.${theme}`),
+          label: hasAppearance ? t('appearance.' + theme) : t(`theme.${theme}`),
         })),
-        formatSettingLabel(setting, t),
+        formatSettingLabel(setting, t, hasAppearance),
         disabled,
       );
     }
@@ -1800,6 +1826,14 @@ export function SettingsMessage({
     const separator = index > 0 && (
       <Separator className="mx-5 w-auto max-md:mx-4" />
     );
+    if (item.type === 'local' && item.localKey === 'appearance') {
+      return (
+        <div key={item.localKey}>
+          {separator}
+          <AppearanceSettings />
+        </div>
+      );
+    }
     if (item.type === 'local' && item.localKey === 'careMode') {
       return (
         <div key={item.localKey}>
@@ -2011,8 +2045,8 @@ export function SettingsMessage({
     }
 
     const setting = item.setting;
-    const label = formatSettingLabel(setting, t);
-    const description = formatSettingDescription(setting, t);
+    const label = formatSettingLabel(setting, t, hasAppearance);
+    const description = formatSettingDescription(setting, t, hasAppearance);
     const tightenHint =
       scope === 'workspace' && isTightenOnlySetting(setting)
         ? t('settings.tightenOnlyHint')
