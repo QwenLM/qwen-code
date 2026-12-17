@@ -825,6 +825,7 @@ import {
   createAndAttachSessionForPrompt,
   isDaemonApprovalMode,
 } from './utils/sessionPreparation';
+import { createFirstPromptPostCreateController } from './utils/first-prompt-fast-path';
 import {
   createPendingWelcomePrompt,
   resolveActivePendingWelcomePrompt,
@@ -13699,7 +13700,6 @@ export function App({
       };
       const promise = (async () => {
         let allocatedSessionId: string | undefined;
-        let daemonAppliedManualTitle: string | undefined;
         let preparedSession: Awaited<
           ReturnType<typeof createAndAttachSessionForPrompt>
         >;
@@ -13812,6 +13812,18 @@ export function App({
           !reasoningEffort &&
           draftProviders?.workspaceCwd === catalogWorkspaceCwd &&
           draftProviders?.current?.modelId === modelId;
+        const postCreate = createFirstPromptPostCreateController({
+          pendingManualTitle,
+          pendingManualTitleRef,
+          initialTitle,
+          catalogWorkspaceCwd,
+          isStandaloneContext: creationSessionContext?.kind === 'standalone',
+          externalOnSessionCreated: onSessionCreatedRef.current,
+          sessionActions,
+          sessionCatalogController,
+          reloadStandaloneSessions: () =>
+            setStandaloneSessionsReloadToken((value) => value + 1),
+        });
         try {
           // An explicit pick can equal the agent default but differ from the
           // new-thread policy. Do not collapse that choice into an omission.
@@ -13828,19 +13840,6 @@ export function App({
             startupModel && creationSessionContext?.kind !== 'standalone'
               ? { modelServiceId: startupModel }
               : undefined;
-          const requestedManualTitle =
-            pendingManualTitle &&
-            pendingManualTitleRef.current === pendingManualTitle
-              ? pendingManualTitle.displayName
-              : undefined;
-          const requestedDisplayName = requestedManualTitle ?? initialTitle;
-          const requestedTitleSource: 'manual' | 'auto' | undefined =
-            requestedManualTitle !== undefined
-              ? 'manual'
-              : initialTitle !== undefined
-                ? 'auto'
-                : undefined;
-          const externalOnSessionCreated = onSessionCreatedRef.current;
           preparedSession = await createAndAttachSessionForPrompt({
             sessionActions,
             modelId: startupConfig || useWorkspaceDefault ? undefined : modelId,
@@ -13861,73 +13860,7 @@ export function App({
                 ? { name: gitModeIntentRef.current.name }
                 : undefined,
             sessionSourceType: sessionSourceTypeRef.current,
-            ...(requestedDisplayName !== undefined
-              ? {
-                  displayName: requestedDisplayName,
-                  titleSource: requestedTitleSource,
-                }
-              : {}),
-            ...(externalOnSessionCreated
-              ? {
-                  onSessionCreated: async (sessionId) => {
-                    await externalOnSessionCreated(sessionId);
-                  },
-                }
-              : {}),
-            onSessionMetadataFallback: (
-              sessionId,
-              detachedSession,
-              createdSession,
-            ) => {
-              const appliedDisplayName =
-                typeof createdSession.displayName === 'string' &&
-                createdSession.displayName.trim().length > 0
-                  ? createdSession.displayName
-                  : undefined;
-              if (
-                pendingManualTitle &&
-                pendingManualTitleRef.current === pendingManualTitle
-              ) {
-                if (appliedDisplayName !== undefined) {
-                  daemonAppliedManualTitle = appliedDisplayName;
-                } else {
-                  // Older daemon or standalone create did not fold displayName:
-                  // start the rename without awaiting so it never blocks
-                  // attachSession() or the first prompt.
-                  const rename = (displayName: string) =>
-                    detachedSession
-                      ? detachedSession.updateMetadata({ displayName })
-                      : createdSession.updateMetadata
-                        ? createdSession.updateMetadata({ displayName })
-                        : sessionActions.renameSession(displayName);
-                  void rename(pendingManualTitle.displayName)
-                    .then(() => {
-                      if (catalogWorkspaceCwd) {
-                        sessionCatalogController.renamed(
-                          catalogWorkspaceCwd,
-                          sessionId,
-                          pendingManualTitle.displayName,
-                        );
-                      }
-                    })
-                    .catch(() => {
-                      if (
-                        pendingManualTitleRef.current === pendingManualTitle
-                      ) {
-                        pendingManualTitleRef.current = undefined;
-                      }
-                    });
-                }
-              } else if (
-                initialTitle &&
-                appliedDisplayName === undefined &&
-                createdSession.updateMetadata
-              ) {
-                void createdSession
-                  .updateMetadata({ initialDisplayName: initialTitle })
-                  .catch(() => {});
-              }
-            },
+            ...postCreate.createSessionOptions,
             onSessionAllocated: (sessionId) => {
               draftMaterializedSessionIdRef.current = sessionId;
               composerMaterializedSessionRef.current = sessionId;
@@ -14041,27 +13974,8 @@ export function App({
           finishPreparation();
           throw new DOMException('The composer changed', 'AbortError');
         }
-        let postCreateFlushed = false;
-        const flushPostCreateEffects = () => {
-          if (postCreateFlushed || !allocatedSessionId) return;
-          postCreateFlushed = true;
-          const sessionId = allocatedSessionId;
-          if (daemonAppliedManualTitle !== undefined && catalogWorkspaceCwd) {
-            sessionCatalogController.renamed(
-              catalogWorkspaceCwd,
-              sessionId,
-              daemonAppliedManualTitle,
-            );
-          }
-          if (catalogWorkspaceCwd) {
-            sessionCatalogController.sessionCreated(
-              catalogWorkspaceCwd,
-              sessionId,
-            );
-          } else if (creationSessionContext?.kind === 'standalone') {
-            setStandaloneSessionsReloadToken((value) => value + 1);
-          }
-        };
+        const flushPostCreateEffects =
+          postCreate.createFlush(allocatedSessionId);
         if (!options?.deferPostCreateEffects) {
           flushPostCreateEffects();
         }

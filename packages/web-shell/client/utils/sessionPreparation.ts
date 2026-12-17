@@ -15,7 +15,7 @@ import { isAbortError } from './errorDetail.js';
 
 const SESSION_CREATED_CALLBACK_TIMEOUT_MS = 30_000;
 
-type CreatedPromptSession = {
+export type CreatedPromptSession = {
   sessionId: string;
   worktree?: { slug: string; path: string; branch: string };
   branch?: { name: string; baseBranch: string };

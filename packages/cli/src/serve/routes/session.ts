@@ -169,6 +169,7 @@ import {
   parseSessionRestoreFields,
   parseSubSessionWorkspace,
 } from './session-request-parsers.js';
+import { applyInitialSessionDisplayName } from './session-initial-display-name.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import type { LoadAdmissionSnapshot } from '../load-admission.js';
 import {
@@ -3442,38 +3443,12 @@ export function registerSessionRoutes(
         inFlightBranchWorkspaces.delete(workspaceCwd);
       }
 
-      if (initialDisplayName && !session.attached) {
-        try {
-          const effective = runtime.bridge.updateSessionMetadata(
-            session.sessionId,
-            {
-              displayName: initialDisplayName.displayName,
-              titleSource: initialDisplayName.titleSource,
-            },
-            session.clientId !== undefined
-              ? { clientId: session.clientId }
-              : undefined,
-          );
-          if (effective.displayName !== undefined) {
-            session.displayName = effective.displayName;
-          }
-          invalidateSessionLists(runtime, ['active'], {
-            sessionIds: [session.sessionId],
-          });
-        } catch (titleError) {
-          daemonLog?.warn(
-            'failed to apply initial displayName on session create',
-            {
-              route: 'POST /session',
-              sessionId: session.sessionId,
-              error:
-                titleError instanceof Error
-                  ? titleError.message
-                  : String(titleError),
-            },
-          );
-        }
-      }
+      applyInitialSessionDisplayName(
+        runtime,
+        session,
+        initialDisplayName,
+        daemonLog,
+      );
 
       res.status(200).json(session);
     } catch (err) {
