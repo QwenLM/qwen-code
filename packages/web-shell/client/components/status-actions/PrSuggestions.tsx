@@ -33,6 +33,7 @@ export interface PrSuggestionOptions {
   language: WebShellLanguage;
   watch: AutofixPrContextValue | null;
   compact: boolean;
+  preparing?: boolean;
   submit: EditorHandle['selectFollowupChip'];
   clear: () => void;
 }
@@ -121,25 +122,27 @@ export function usePrSuggestions(
         label: `PR #${target.number}: ${text.labels[kind]}`,
         prompt: prPrompt(text, kind, target.url),
       }));
-    const select = (label: string) => {
+    const select = (label: string, edited?: string) => {
       const action = actions.find((item) => item.label === label);
-      if (!action || Date.now() >= expires) return;
-      submit(action.prompt, () => {
+      if (!action || Date.now() >= expires) return false;
+      return submit(edited ?? action.prompt, () => {
         const value = action.kind === 'analyze' ? `analysis:${key}` : key;
         setHandled((previous) => new Map(previous).set(owner, value));
         clear();
       });
     };
-    const labels = actions.map((action) => action.label);
+    const render = (suggestions: typeof actions) => (
+      <FollowupSuggestions
+        key={owner + key}
+        disabled={options.preparing}
+        suggestions={suggestions}
+        onSelect={select}
+      />
+    );
     return {
       expires,
-      tail: (
-        <FollowupSuggestions
-          suggestions={compact ? labels.slice(0, 2) : labels}
-          onSelect={select}
-        />
-      ),
-      details: <FollowupSuggestions suggestions={labels} onSelect={select} />,
+      tail: render(compact ? actions.slice(0, 2) : actions),
+      details: render(actions),
     };
   }
 }

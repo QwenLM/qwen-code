@@ -803,6 +803,14 @@ describe('SessionOverviewPanel', () => {
     expect(statusFilterButton('Idle').textContent).toContain('0');
   });
 
+  it('distinguishes a status filter with no matches from first use', () => {
+    sessionsState.sessions = [];
+    render();
+    act(() => click(statusFilterButton('Needs attention')));
+    const empty = container!.querySelector('[data-slot="data-table-empty"]');
+    expect(empty?.textContent).toBe('No matching sessions');
+  });
+
   it('renders an empty state when there are no sessions', () => {
     render();
     const empty = container!.querySelector('[data-slot="data-table-empty"]');
