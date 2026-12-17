@@ -9728,6 +9728,7 @@ export function App({
       hasLiveSessionSnapshot,
     ],
   );
+  const [taskSnapshotAt, setTaskSnapshotAt] = useState(0);
   const sessionTasks = useBackgroundTasks(
     connection.sessionId,
     taskActivityKey,
@@ -9737,6 +9738,7 @@ export function App({
     workflowsEnabled,
     sessionScheduledTasks.syncSessionTasks,
     scheduledTaskActivityKey,
+    setTaskSnapshotAt,
   );
   // Bumped after a `/send` so its chip shows without waiting for the event.
   const [subSessionTasksRefresh, setSubSessionTasksRefresh] = useState(0);
@@ -15184,6 +15186,9 @@ export function App({
         label: getModelDisplayName(m.label || m.id),
         ...(m.description ? { description: m.description } : {}),
         ...(m.reasoningPreview ? { reasoningPreview: m.reasoningPreview } : {}),
+        ...(m.authType ? { authType: m.authType } : {}),
+        ...(m.baseUrl ? { baseUrl: m.baseUrl } : {}),
+        ...(m.envKey ? { envKey: m.envKey } : {}),
       })),
     [connection.models],
   );
@@ -30977,6 +30982,9 @@ export function App({
                             <ComposerTaskChips
                               ref={composerTaskChipsRef}
                               tasks={composerChipTasks}
+                              taskSnapshotAt={
+                                connection.status === 'connected' ? taskSnapshotAt : 0
+                              }
                               // Headerless embeds have no environment panel to
                               // list background agents, and keep them out of
                               // their task surfaces.

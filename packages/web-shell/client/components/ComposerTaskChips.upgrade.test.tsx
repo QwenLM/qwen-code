@@ -104,15 +104,19 @@ describe('ComposerTaskChips upgraded single-task & quick-stop surfaces', () => {
   it('shows description, live ticking runtime, aria-describedby full text, and background-idle cue for a single shell', () => {
     vi.useFakeTimers();
     vi.setSystemTime(10_000 + 2 * 3_600_000 + 41 * 60_000);
+    const task = makeShell({ runtimeMs: 2 * 3_600_000 + 41 * 60_000 });
+    const renderChips = () =>
+      mount(
+        <ComposerTaskChips
+          tasks={[task]}
+          includeAgents
+          mainPromptIdle
+          onSelectTask={vi.fn()}
+          taskSnapshotAt={Date.now()}
+        />,
+      );
 
-    mount(
-      <ComposerTaskChips
-        tasks={[makeShell()]}
-        includeAgents
-        mainPromptIdle
-        onSelectTask={vi.fn()}
-      />,
-    );
+    renderChips();
 
     const chip = container!.querySelector<HTMLButtonElement>(
       '[data-kind="shell"]',
@@ -139,10 +143,11 @@ describe('ComposerTaskChips upgraded single-task & quick-stop surfaces', () => {
       }).textContent,
     ).toContain('Watch PR #20346 CI');
 
-    // Advance clock by 1 minute and confirm live timer updates smoothly.
+    // Advance clock by 1 minute with a fresh snapshot and confirm live timer updates smoothly.
     act(() => {
       vi.advanceTimersByTime(60_000);
     });
+    renderChips();
     expect(
       container!.querySelector('[data-testid="composer-task-duration"]')
         ?.textContent,
@@ -160,11 +165,13 @@ describe('ComposerTaskChips upgraded single-task & quick-stop surfaces', () => {
             description: '',
             command:
               'set -euo pipefail\nexport PATH="/opt/node/bin:$PATH"\nnode ~/.qwen/scripts/gh-pr-watch.mjs 20346',
+            runtimeMs: 35_000,
           }),
         ]}
         includeAgents
         mainPromptIdle
         onSelectTask={vi.fn()}
+        taskSnapshotAt={Date.now()}
       />,
       'zh-CN',
     );
@@ -802,6 +809,7 @@ describe('ComposerTaskChips upgraded single-task & quick-stop surfaces', () => {
         tasks={[makeShell({ description: hostile })]}
         includeAgents
         onSelectTask={vi.fn()}
+        taskSnapshotAt={Date.now()}
       />,
     );
     const chip = container!.querySelector<HTMLButtonElement>(

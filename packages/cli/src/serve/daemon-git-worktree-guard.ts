@@ -25,7 +25,7 @@ import type {
   ExternalToolGuardPrepareRequest,
   ExternalToolGuardPrepareResult,
 } from '@qwen-code/acp-bridge/bridgeOptions';
-import { readSshWorkspace } from './ssh-workspace-store.js';
+import { readSshWorkspace } from '@qwen-code/serve/support/serve/ssh-workspace-store.js';
 
 // Git subcommands allowed even when relocated outside the session working
 // directory. Limited to subcommands verified to neither write files nor

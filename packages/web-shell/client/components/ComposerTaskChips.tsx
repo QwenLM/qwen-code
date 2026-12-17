@@ -50,6 +50,7 @@ import {
 } from './composer/composerTaskHelpers';
 import { formatRuntime } from '../utils/formatRuntime';
 import { sanitizeControlChars } from './messages/toolFormatting';
+import { useLiveRuntimeMs } from './tasks/task-runtime-format';
 import styles from './ComposerTaskChips.module.css';
 
 export interface ComposerTaskChipsHandle {
@@ -70,6 +71,7 @@ export function useCancelComposerTask(
 
 export interface ComposerTaskChipsProps {
   tasks: readonly ComposerChipTask[];
+  taskSnapshotAt?: number;
   /** Whether background agents get a chip (hosts without agent surfaces opt out). */
   includeAgents: boolean;
   /** Select a task; direct single-chip activation also allows collapsing it. */
@@ -149,6 +151,37 @@ function isMoving(task: ComposerChipTask): boolean {
   return task.status === 'running' || task.status === 'pausing';
 }
 
+function ShellChipLabel({
+  task,
+  receivedAt,
+  count,
+}: {
+  task: Extract<ComposerChipTask, { kind: 'shell' }>;
+  receivedAt?: number;
+  count: string;
+}) {
+  const { liveRuntimeMs, now } = useLiveRuntimeMs(
+    task.id,
+    true,
+    task.runtimeMs,
+  );
+  if (!receivedAt || now - receivedAt >= 10_000)
+    return <span className={styles.chipLabel}>{count}</span>;
+  const name = sanitizeControlChars(explainDisplayLabel(taskLabel(task)));
+  return (
+    <>
+      <span className="sr-only">{count}: </span>
+      <bdi className={styles.chipLabel}>{name}</bdi>
+      <bdi className={styles.elapsed}>
+        {' · '}
+        <span data-testid="composer-task-duration">
+          {formatRuntime(liveRuntimeMs)}
+        </span>
+      </bdi>
+    </>
+  );
+}
+
 function TaskStatus({ task, now }: { task: ComposerChipTask; now: number }) {
   const { t } = useI18n();
   if (task.kind === 'remote-run') {
@@ -183,6 +216,7 @@ export const ComposerTaskChips = forwardRef<
 >(function ComposerTaskChips(
   {
     tasks,
+    taskSnapshotAt,
     includeAgents,
     onSelectTask,
     isTaskOpen,
@@ -918,28 +952,46 @@ export const ComposerTaskChips = forwardRef<
               {isSingleLocal && singleSummary ? (
                 <>
                   {isSingleBackground && (
-                    <span
-                      className={
-                        backgroundIdleSingle
-                          ? `${styles.bgIdleTag} ${styles.bgIdleTagHighlighted}`
-                          : styles.bgIdleTag
-                      }
-                      data-testid="composer-task-bg-idle-tag"
-                      data-idle={backgroundIdleSingle ? 'true' : 'false'}
-                    >
-                      {t('bgStatus.composer.backgroundIdleTag')}
-                    </span>
+                    <>
+                      <span
+                        className={
+                          backgroundIdleSingle
+                            ? `${styles.bgIdleTag} ${styles.bgIdleTagHighlighted}`
+                            : styles.bgIdleTag
+                        }
+                        data-testid="composer-task-bg-idle-tag"
+                        data-idle={backgroundIdleSingle ? 'true' : 'false'}
+                      >
+                        {t('bgStatus.composer.backgroundIdleTag')}
+                      </span>{' '}
+                    </>
                   )}
-                  <span className={styles.chipLabel} dir="auto">
-                    {singleSummary}
-                  </span>
-                  {singleDuration && (
-                    <span
-                      className={styles.elapsed}
-                      data-testid="composer-task-duration"
-                    >
-                      {singleDuration}
-                    </span>
+                  {single?.kind === 'shell' ? (
+                    single.status === 'running' ? (
+                      <ShellChipLabel
+                        task={single}
+                        receivedAt={taskSnapshotAt}
+                        count={groupLabel(group)}
+                      />
+                    ) : (
+                      <span className={styles.chipLabel}>
+                        {groupLabel(group)}
+                      </span>
+                    )
+                  ) : (
+                    <>
+                      <span className={styles.chipLabel} dir="auto">
+                        {singleSummary}
+                      </span>
+                      {singleDuration && (
+                        <span
+                          className={styles.elapsed}
+                          data-testid="composer-task-duration"
+                        >
+                          {singleDuration}
+                        </span>
+                      )}
+                    </>
                   )}
                 </>
               ) : (
