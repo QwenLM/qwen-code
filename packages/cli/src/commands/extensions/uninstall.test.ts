@@ -52,16 +52,16 @@ vi.mock('@qwen-code/qwen-code-core', async () => ({
   })),
 }));
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mockWriteStdoutLine,
   writeStderrLine: mockWriteStderrLine,
 }));
 
-vi.mock('../../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: mockLoadSettings,
 }));
 
-vi.mock('../../config/trustedFolders.js', () => ({
+vi.mock('@qwen-code/settings/config/trustedFolders.js', () => ({
   isWorkspaceTrusted: vi.fn(() => ({ isTrusted: true })),
 }));
 

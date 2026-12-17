@@ -103,7 +103,7 @@ vi.mock('@qwen-code/qwen-code-core', () => {
 
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
 
-vi.mock('../../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: mockWriteStderrLine,
   writeStderrLineSafe: mockWriteStderrLine,
 }));
@@ -113,11 +113,11 @@ import {
   loadSettings,
   resetHomeEnvBootstrapForTesting,
   SettingScope,
-} from '../../../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import {
   resetTrustedFoldersForTesting,
   TRUSTED_FOLDERS_FILENAME,
-} from '../../../config/trustedFolders.js';
+} from '@qwen-code/settings/config/trustedFolders.js';
 import { WorkspaceVoiceError } from '../../../services/voice-service.js';
 import { WorkspaceSettingsPartialPersistError } from '../types.js';
 import type {

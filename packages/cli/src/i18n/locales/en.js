@@ -1809,6 +1809,8 @@ export default {
     'Could not compress chat history because the compression summary was truncated.',
   'Could not compress chat history due to an API error.':
     'Could not compress chat history due to an API error.',
+  'Could not compress chat history due to an API error: {{detail}}.':
+    'Could not compress chat history due to an API error: {{detail}}.',
   'Could not compress chat history because it is too large for the context window.':
     'Could not compress chat history because it is too large for the context window.',
   // ============================================================================
@@ -3181,4 +3183,8 @@ export default {
   'Jump to bottom (ctrl+End)': 'Jump to bottom (ctrl+End)',
   'Copied {{count}} chars': 'Copied {{count}} chars',
   'Copied 1 char': 'Copied 1 char',
+  'Memories are advisory context, not enforced rules. Use /permissions for rules that must be enforced.':
+    'Memories are advisory context, not enforced rules. Use /permissions for rules that must be enforced.',
+  'advisory context only; use /permissions for enforced rules':
+    'advisory context only; use /permissions for enforced rules',
 };

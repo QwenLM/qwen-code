@@ -3986,9 +3986,9 @@ describe('WebShellSidebar workspace removal', () => {
     expect(menuItemLabels()).toEqual(['Copy path', 'Remove workspace']);
   });
 
-  it('never offers removal on the primary workspace menu', () => {
+  it('shows a disabled removal item with reason on the primary workspace menu', () => {
     // Even if a daemon reported the bound workspace as removable, the row
-    // must not offer to remove the runtime the connection lives in.
+    // must keep removal disabled and explain why.
     renderSidebar({
       workspaces: capabilities.workspaces.map((entry) =>
         entry.id === 'primary' ? { ...entry, removable: true } : entry,
@@ -4002,8 +4002,17 @@ describe('WebShellSidebar workspace removal', () => {
     expect(labels).toContain('Copy path');
     expect(labels).toContain('New session');
     expect(labels).toContain('Reload runtime');
-    expect(labels).not.toContain('Remove workspace');
     expect(labels).not.toContain('Rename…');
+    const removeItem = document.body.querySelector<HTMLElement>(
+      '[aria-label^="Remove workspace: /tmp/project"]',
+    );
+    expect(removeItem).not.toBeNull();
+    expect(removeItem?.getAttribute('aria-disabled')).toBe('true');
+    expect(removeItem?.textContent).toContain(
+      'Primary workspace cannot be removed',
+    );
+    act(() => click(removeItem!));
+    expect(workspaceActions.removeWorkspace).not.toHaveBeenCalled();
   });
 
   it('offers rename only on dynamic-registration daemons and saves through the registry', async () => {
@@ -4782,6 +4791,23 @@ describe('WebShellSidebar workspace removal', () => {
     expect(onSelectWorkspace).toHaveBeenCalledWith(undefined);
     expect(invalidateSessionCatalog).toHaveBeenCalledWith('/tmp/danger');
     expect(workspace.refreshCapabilities).toHaveBeenCalled();
+  });
+
+  it('surfaces a stale discovery record warning after removal', async () => {
+    const onError = vi.fn();
+    workspaceActions.removeWorkspace.mockResolvedValueOnce({
+      removed: true,
+      discoveryRecordWarning: true,
+    });
+    renderSidebar({ onError });
+    openRemoval('/tmp/other');
+
+    await act(async () => click(dialogButton('Remove workspace')));
+
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      expect.any(Error),
+      'The workspace was removed, but the daemon could not update its discovery record. `qwen daemon restart` may still replay it until the record is writable.',
+    );
   });
 
   it('shows activity and blocks force for the current session workspace', async () => {

@@ -1730,6 +1730,8 @@ export default {
     '由于压缩摘要被截断，无法压缩聊天历史。',
   'Could not compress chat history due to an API error.':
     '由于 API 错误，无法压缩聊天历史。',
+  'Could not compress chat history due to an API error: {{detail}}.':
+    '由于 API 错误，无法压缩聊天历史：{{detail}}。',
   'Could not compress chat history because it is too large for the context window.':
     '聊天历史过大，超出上下文窗口，无法压缩。',
   // ============================================================================
@@ -3039,4 +3041,8 @@ export default {
   'Jump to bottom (ctrl+End)': '跳到底部（Ctrl+End）',
   'Copied {{count}} chars': '已复制 {{count}} 个字符',
   'Copied 1 char': '已复制 1 个字符',
+  'Memories are advisory context, not enforced rules. Use /permissions for rules that must be enforced.':
+    '记忆仅为建议性上下文，并非强制规则。必须强制执行的规则请使用 /permissions。',
+  'advisory context only; use /permissions for enforced rules':
+    '仅为建议性上下文；强制规则请使用 /permissions',
 };

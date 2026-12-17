@@ -4,6 +4,26 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { DaemonWorkspaceProvidersStatus } from '@qwen-code/sdk/daemon';
+import type { DaemonReasoningControls } from '../daemon/session/types';
+
+export function isUnconfiguredWorkspace(
+  providers: DaemonWorkspaceProvidersStatus | undefined,
+  cwd: string | undefined,
+): boolean {
+  if (!providers?.initialized || providers.workspaceCwd !== cwd) return false;
+  // A fresh daemon reports the discontinued OAuth placeholder as its model.
+  return (
+    !providers.errors?.length &&
+    !providers.current?.authType &&
+    (!providers.current?.modelId ||
+      providers.current.modelId === 'coder-model') &&
+    providers.providers.every(
+      (provider) => provider.status === 'ok' && !provider.current,
+    )
+  );
+}
+
 /**
  * Model IDs hidden from the composer's model picker — internal / duplicate
  * entries that must not be user-selectable. Shared by the main chat composer
@@ -60,6 +80,8 @@ export function isStandaloneModelPickerUnavailable(input: {
 export interface ComposerModelOption {
   id: string;
   label?: string;
+  description?: string;
+  reasoningPreview?: DaemonReasoningControls;
   tooltip?: string;
   disabled?: boolean;
 }
@@ -69,7 +91,12 @@ export interface ComposerModelOption {
  * Available ids win. Empty, hidden, and duplicate injected ids are skipped.
  */
 export function appendUnavailableComposerModels(
-  available: readonly { id: string; label?: string }[],
+  available: readonly {
+    id: string;
+    label?: string;
+    description?: string;
+    reasoningPreview?: DaemonReasoningControls;
+  }[],
   unavailable?: readonly { id: string; label?: string; tooltip?: string }[],
 ): ComposerModelOption[] {
   const seen = new Set<string>();
@@ -77,7 +104,14 @@ export function appendUnavailableComposerModels(
   for (const model of available) {
     if (!model.id || seen.has(model.id)) continue;
     seen.add(model.id);
-    merged.push({ id: model.id, label: model.label });
+    merged.push({
+      id: model.id,
+      label: model.label,
+      ...(model.description ? { description: model.description } : {}),
+      ...(model.reasoningPreview
+        ? { reasoningPreview: model.reasoningPreview }
+        : {}),
+    });
   }
   for (const model of unavailable ?? []) {
     const id = model.id.trim();

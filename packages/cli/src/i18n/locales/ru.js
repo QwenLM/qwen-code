@@ -1171,6 +1171,8 @@ export default {
     'Не удалось сжать историю чата, потому что сводка сжатия была усечена.',
   'Could not compress chat history due to an API error.':
     'Не удалось сжать историю чата из-за ошибки API.',
+  'Could not compress chat history due to an API error: {{detail}}.':
+    'Не удалось сжать историю чата из-за ошибки API: {{detail}}.',
   'Could not compress chat history because it is too large for the context window.':
     'Не удалось сжать историю чата: она слишком велика для контекстного окна.',
   // ============================================================================
@@ -3219,4 +3221,8 @@ export default {
   'Jump to bottom (ctrl+End)': 'Перейти вниз (Ctrl+End)',
   'Copied {{count}} chars': 'Скопировано символов: {{count}}',
   'Copied 1 char': 'Скопировано символов: 1',
+  'Memories are advisory context, not enforced rules. Use /permissions for rules that must be enforced.':
+    'Записи памяти — это рекомендательный контекст, а не обязательные правила. Для правил, которые должны строго соблюдаться, используйте /permissions.',
+  'advisory context only; use /permissions for enforced rules':
+    'только рекомендательный контекст; для обязательных правил используйте /permissions',
 };

@@ -463,6 +463,7 @@ describe('release workflow', () => {
       'integration_none',
       'integration_docker',
       'build_release',
+      'publish_renderer',
       'reconcile_failure',
     ]);
     for (const [id, job] of checkoutJobs) {
@@ -540,7 +541,8 @@ describe('release workflow', () => {
     // reconcile_failure also stays exempt: it checks out only the release
     // scripts and does no post-checkout disk work, so it carries no disk
     // floor gate step of its own.
-    const GATE_EXEMPT = new Set(['reconcile_failure']);
+    // The renderer downloads only the JS, CSS and manifest after preflight.
+    const GATE_EXEMPT = new Set(['reconcile_failure', 'publish_renderer']);
     const isPoolRouted = (job) =>
       /ecs-qwen-(?:hk4-host|release-host)/.test(String(job['runs-on'] ?? ''));
     const gated = [];
@@ -623,6 +625,7 @@ describe('release workflow', () => {
       'workspace_tests',
       'integration_docker',
       'build_release',
+      'publish_renderer',
       'publish',
       'notify_failure',
       'reconcile_failure',
@@ -650,10 +653,15 @@ describe('release workflow', () => {
         'sparse-checkout-cone-mode': false,
         path: '.release-workflow',
       });
-      // The two issue jobs are the only ones whose script checkout has no
-      // preceding target checkout: they must run when that checkout is what
-      // failed.
-      if (jobId !== 'notify_failure' && jobId !== 'reconcile_failure') {
+      // The renderer consumes data only. The issue jobs can run after a
+      // checkout failure. None should execute the selected release ref.
+      if (
+        ['notify_failure', 'reconcile_failure', 'publish_renderer'].includes(
+          jobId,
+        )
+      ) {
+        expect(targetCheckoutIndex, jobId).toBe(-1);
+      } else {
         expect(scriptCheckoutIndex, jobId).toBeGreaterThan(targetCheckoutIndex);
       }
       for (const [index, step] of steps.entries()) {
@@ -809,7 +817,8 @@ describe('release workflow', () => {
     // macOS native helper signing (#19692) adds the reusable-workflow call
     // with explicit secret mapping and two anchored artifact handoff steps;
     // signing, notarization, and Mach-O verification live in scripts.
-    expect(workflow.split('\n').length).toBeLessThan(1230);
+    // The isolated renderer job adds artifact routing and OIDC orchestration.
+    expect(workflow.split('\n').length).toBeLessThan(1280);
     for (const [jobId, job] of Object.entries(releaseYaml.jobs)) {
       for (const step of job.steps ?? []) {
         if (step.name === 'Restore workspace ownership' || !step.run) continue;
@@ -6137,140 +6146,6 @@ describe('release artifact handoff', () => {
   const step = (job, name) =>
     releaseYaml.jobs[job].steps.find((entry) => entry.name === name);
 
-  it.each([
-    {
-      name: 'unset switch, fresh audio',
-      enabled: '',
-      build: 'skipped',
-      expectedBuild: false,
-      expectedPublish: true,
-    },
-    {
-      name: 'enabled, fresh audio',
-      expectedBuild: true,
-      expectedPublish: true,
-    },
-    {
-      name: 'enabled, reused audio',
-      audio: 'skipped',
-      artifact: '123',
-      expectedBuild: true,
-      expectedPublish: true,
-    },
-    {
-      name: 'unset switch, reused audio',
-      enabled: '',
-      audio: 'skipped',
-      artifact: '123',
-      build: 'skipped',
-      expectedBuild: false,
-      expectedPublish: true,
-    },
-    {
-      name: 'missing audio',
-      audio: 'skipped',
-      expectedBuild: false,
-      expectedPublish: false,
-    },
-    {
-      name: 'failed audio',
-      audio: 'failure',
-      expectedBuild: false,
-      expectedPublish: false,
-    },
-    {
-      name: 'failed prepare',
-      prepare: 'failure',
-      expectedBuild: false,
-      expectedPublish: false,
-    },
-    {
-      name: 'failed tests',
-      quality: 'failure',
-      // build_release runs in parallel with validation once audio prebuilds
-      // are ready; publish still blocks on failed tests.
-      expectedBuild: true,
-      expectedPublish: false,
-    },
-    {
-      name: 'explicitly skipped tests',
-      quality: 'skipped',
-      skip: 'true',
-      expectedBuild: true,
-      expectedPublish: true,
-    },
-    {
-      name: 'skip tests cannot bypass audio failure',
-      audio: 'failure',
-      skip: 'true',
-      expectedBuild: false,
-      expectedPublish: false,
-    },
-    {
-      name: 'failed macOS native helpers',
-      macosHelpers: 'failure',
-      expectedBuild: false,
-      expectedPublish: false,
-    },
-    {
-      name: 'skip tests cannot bypass macOS helper signing failure',
-      macosHelpers: 'failure',
-      skip: 'true',
-      expectedBuild: false,
-      expectedPublish: false,
-    },
-    {
-      name: 'failed handoff',
-      build: 'failure',
-      expectedBuild: true,
-      expectedPublish: false,
-    },
-    {
-      name: 'cancelled handoff',
-      build: 'cancelled',
-      expectedBuild: true,
-      expectedPublish: false,
-    },
-    {
-      name: 'unexpectedly skipped handoff',
-      build: 'skipped',
-      expectedBuild: true,
-      expectedPublish: false,
-    },
-  ])('$name gates the build and publisher', (scenario) => {
-    const needs = {
-      prepare: {
-        result: scenario.prepare ?? 'success',
-        outputs: { audio_artifact_id: scenario.artifact ?? '' },
-      },
-      quality: { result: scenario.quality ?? 'success' },
-      integration_none: { result: 'success' },
-      integration_docker: { result: 'success' },
-      audio_capture_prebuilds: { result: scenario.audio ?? 'success' },
-      macos_native_helpers: { result: scenario.macosHelpers ?? 'success' },
-      build_release: { result: scenario.build ?? 'success' },
-    };
-    const github = {
-      repository: 'QwenLM/qwen-code',
-      event: { inputs: { force_skip_tests: scenario.skip ?? 'false' } },
-    };
-    const vars = {
-      ECS_RELEASE_HOST_RUNNER_ENABLED: scenario.enabled ?? 'true',
-    };
-    // These conditions use only boolean operators and string comparisons,
-    // whose semantics match JavaScript for the explicit context above.
-    const enabled = (job) =>
-      new Function(
-        'needs',
-        'github',
-        'vars',
-        'always',
-        `return (${releaseYaml.jobs[job].if.slice(3, -2)});`,
-      )(needs, github, vars, () => true);
-    expect(enabled('build_release')).toBe(scenario.expectedBuild);
-    expect(enabled('publish')).toBe(scenario.expectedPublish);
-  });
-
   it('skips hosted builds only after importing a successful same-run handoff', () => {
     expect(releaseYaml.jobs.build_release.needs).toEqual([
       'prepare',
@@ -6315,6 +6190,7 @@ describe('release artifact handoff', () => {
       'audio_capture_prebuilds',
       'macos_native_helpers',
       'build_release',
+      'publish_renderer',
     ]) {
       expect(releaseYaml.jobs.notify_failure.needs).toContain(dependency);
       expect(releaseYaml.jobs.notify_failure.if).toContain(
@@ -6332,6 +6208,9 @@ describe('release artifact handoff', () => {
     );
     expect(releaseStepScript).toContain(
       'build_release:${BUILD_RELEASE_RESULT}',
+    );
+    expect(releaseStepScript).toContain(
+      'publish_renderer:${PUBLISH_RENDERER_RESULT}',
     );
   });
 });

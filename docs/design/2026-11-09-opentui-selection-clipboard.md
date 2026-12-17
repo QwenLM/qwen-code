@@ -230,7 +230,7 @@ The new user-facing strings are:
 - `packages/cli/src/ui/opentui/opentui-app-shell.tsx`
 - `packages/settings/src/config/settingsSchema.ts` and
   `settings-schema-opentui.ts` (new)
-- `packages/cli/src/config/shared-env-keys.ts` (exclude `QWEN_NODE_BINARY` /
+- `packages/settings/src/config/shared-env-keys.ts` (exclude `QWEN_NODE_BINARY` /
   `NVM_BIN` from project env)
 - `packages/cli/src/serve/routes/workspace-settings.ts` (`TUI_ONLY_SETTINGS`)
 - `packages/vscode-ide-companion/schemas/settings.schema.json` (generated)

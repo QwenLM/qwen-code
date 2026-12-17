@@ -193,7 +193,7 @@ OpenTUI renderer 不读取它：
 - `packages/cli/src/ui/opentui/input-prompt.tsx`
 - `packages/cli/src/ui/opentui/opentui-app-shell.tsx`
 - `packages/settings/src/config/settingsSchema.ts` 与 `settings-schema-opentui.ts`（新增）
-- `packages/cli/src/config/shared-env-keys.ts`（禁止项目 env 设置
+- `packages/settings/src/config/shared-env-keys.ts`（禁止项目 env 设置
   `QWEN_NODE_BINARY` / `NVM_BIN`）
 - `packages/cli/src/serve/routes/workspace-settings.ts`（`TUI_ONLY_SETTINGS`）
 - `packages/vscode-ide-companion/schemas/settings.schema.json`（生成）

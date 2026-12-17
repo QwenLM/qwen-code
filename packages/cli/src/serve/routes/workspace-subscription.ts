@@ -18,15 +18,15 @@ import { ModelRegistry } from '@qwen-code/qwen-code-core/models/modelRegistry.js
 import {
   getSubscriptionModelConfig,
   buildSubscriptionModelProviders,
-} from '../../config/subscription-model-persistence.js';
+} from '@qwen-code/serve/support/config/subscription-model-persistence.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import {
   SettingScope,
   loadSettings,
   type LoadedSettings,
-} from '../../config/settings.js';
-import { getPersistScopeForModelSelection } from '../../config/modelProvidersScope.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+} from '@qwen-code/settings/config/settings.js';
+import { getPersistScopeForModelSelection } from '@qwen-code/settings/config/modelProvidersScope.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import {
   createBuildWorkspaceCtx,
@@ -122,6 +122,7 @@ export function registerWorkspaceSubscriptionRoutes(
           skipLoadEnvironment: true,
           skipWorkspaceSettings: workspaceCwd === undefined,
           workspaceTrusted: true,
+          preserveInvalidWorkspaceSettings: true,
         });
       try {
         assertActive();

@@ -104,6 +104,7 @@ import {
   resolveContentGeneratorConfigWithSources,
 } from '../core/contentGenerator.js';
 import { tokenLimit } from '../core/tokenLimits.js';
+import { applyLocalServerContextWindowProbe } from '../providers/model-discovery.js';
 import {
   getRuntimeContentGenerator,
   isTopLevelSession,
@@ -155,6 +156,7 @@ import {
   type SendSdkMcpMessage,
 } from '../tools/mcp-client.js';
 import { setMemoryFilename } from '../utils/memory-constants.js';
+import type { SessionAutomaticMemoryPolicy } from '../memory/automatic-memory-policy.js';
 import { canUseRipgrep } from '../utils/ripgrepUtils.js';
 import { recordStartupEvent } from '../utils/startupEventSink.js';
 import { ToolRegistry, type ToolFactory } from '../tools/tool-registry.js';
@@ -218,7 +220,6 @@ import {
   resetDenialState,
 } from '../permissions/denialTracking.js';
 import { parseRule } from '../permissions/rule-parser.js';
-import { clearSessionCommits } from '../permissions/destructive-commands.js';
 import { SubagentManager } from '../subagents/subagent-manager.js';
 import type { SubagentConfig } from '../subagents/types.js';
 import { BackgroundTaskRegistry } from '../agents/background-tasks.js';
@@ -350,6 +351,7 @@ import {
 } from '../utils/sessionIdContext.js';
 import { Storage } from './storage.js';
 import { SESSION_RECENCY_SUFFIX } from '../services/session-recency.js';
+import { SESSION_CWD_SIDECAR_SUFFIX } from '../services/session-cwd-sidecar.js';
 import {
   ChatRecordingService,
   type ChatRecordingFailureEvent,
@@ -611,7 +613,10 @@ import {
   type ResolvedModelConfig,
   type RuntimeModelSnapshot,
 } from '../models/index.js';
-import type { ModelSwitchOptions } from '../models/modelsConfig.js';
+import type {
+  ModelBaseUrlOverrideLayers,
+  ModelSwitchOptions,
+} from '../models/modelsConfig.js';
 import { resolveModelId } from '../utils/modelId.js';
 import type { WebSearchSettings } from '../tools/web-search.js';
 import type { ClaudeMarketplaceConfig } from '../extension/claude-converter.js';
@@ -1128,7 +1133,7 @@ export interface ConfigParameters {
    * `'full'` renders name + description (default for direct Config construction,
    * preserving existing behavior); `'names'` renders names only, with
    * descriptions discovered on demand via the Skill tool's `query` parameter.
-   * Sourced from `settings.skills.listing` (product default `'names'`).
+   * Sourced from `settings.skills.listing` (product default `'full'`).
    */
   skillListingMode?: 'full' | 'names';
   /**
@@ -1508,6 +1513,7 @@ export interface ConfigParameters {
    * This is used to produce per-field source badges in the UI.
    */
   generationConfigSources?: ContentGeneratorConfigSources;
+  baseUrlOverrideLayers?: ModelBaseUrlOverrideLayers;
   cliVersion?: string;
   loadMemoryFromIncludeDirectories?: boolean;
   importFormat?: 'tree' | 'flat';
@@ -1600,6 +1606,7 @@ export interface ConfigParameters {
   worktree?: WorktreeSettings;
   /** Enable managed auto-memory background extraction and dream. Defaults to true. */
   enableManagedAutoMemory?: boolean;
+  automaticMemory?: SessionAutomaticMemoryPolicy;
   /** Enable managed auto-dream consolidation separately from extraction. Defaults to true. */
   enableManagedAutoDream?: boolean;
   /**
@@ -3171,6 +3178,7 @@ export class Config {
   private readonly plansDirectoryConfigured: boolean;
   private readonly defaultFileEncoding: FileEncodingType | undefined;
   private readonly enableManagedAutoMemory: boolean;
+  private automaticMemoryPolicy: SessionAutomaticMemoryPolicy;
   private readonly enableManagedAutoDream: boolean;
   private readonly enableTeamMemory: boolean;
   private readonly enableTeamMemorySync: boolean;
@@ -3760,6 +3768,7 @@ export class Config {
       },
       generationConfigSources: params.generationConfigSources,
       initialRegistryBaseUrl: params.initialModelRegistryBaseUrl,
+      baseUrlOverrideLayers: params.baseUrlOverrideLayers,
       onModelChange: this.handleModelChange.bind(this),
     });
     this.initialResolvedAuthType = this.modelsConfig.getCurrentAuthType();
@@ -3859,6 +3868,7 @@ export class Config {
       proxy: this.proxy,
     });
     this.enableManagedAutoMemory = params.enableManagedAutoMemory ?? true;
+    this.automaticMemoryPolicy = params.automaticMemory ?? 'default';
     this.enableManagedAutoDream = params.enableManagedAutoDream ?? true;
     this.enableTeamMemory = params.enableTeamMemory ?? false;
     this.enableTeamMemorySync = params.enableTeamMemorySync ?? false;
@@ -4079,6 +4089,7 @@ export class Config {
           : undefined,
       );
       await this.bindSessionExecutionEngine();
+      await this.bindSessionAutomaticMemory();
       // Overlap ACP's binary health check with resource I/O in this request.
       if (
         this.getExperimentalZedIntegration() &&
@@ -4163,6 +4174,15 @@ export class Config {
     // A Managed Session log records its owner itself, before its header.
     if (this.managedSession) return;
     await this.chatRecordingService?.recordExecutionEngine(engine);
+  }
+
+  private async bindSessionAutomaticMemory(): Promise<void> {
+    if (this.sessionRestoreProjectionSource || this.sessionData) {
+      if (this.chatRecordingService?.getSessionAutomaticMemory() === 'off')
+        this.automaticMemoryPolicy = 'off';
+    } else if (this.automaticMemoryPolicy === 'off') {
+      await this.chatRecordingService?.recordSessionAutomaticMemory('off');
+    }
   }
 
   private async initializeInternal(
@@ -5391,7 +5411,11 @@ export class Config {
     return (
       this.getContentGeneratorConfig()?.contextWindowSize ??
       this.modelsConfig.getGenerationConfig().contextWindowSize ??
-      tokenLimit(this.getModel(), 'input')
+      tokenLimit(this.getModel(), 'input', {
+        baseUrl:
+          this.getContentGeneratorConfig()?.baseUrl ??
+          this.modelsConfig.getGenerationConfig().baseUrl,
+      })
     );
   }
 
@@ -5544,6 +5568,10 @@ export class Config {
     );
     this.captureLatestReasoning();
     this.baseLlmClient?.clearPerModelGeneratorCache();
+  }
+
+  setBaseUrlOverrideLayers(layers?: ModelBaseUrlOverrideLayers): void {
+    this.modelsConfig.updateBaseUrlOverrideLayers(layers);
   }
 
   getReasoningSnapshot(): ReasoningSnapshot {
@@ -5834,6 +5862,12 @@ export class Config {
     );
     const newContentGeneratorConfig = config;
     const requestModel = getRequestModel(newContentGeneratorConfig);
+    await applyLocalServerContextWindowProbe(
+      newContentGeneratorConfig,
+      sources,
+      authMethod,
+      requestModel,
+    );
     const deepSeekRoute =
       getBuiltinDeepSeekReasoning({
         ...priorGeneration,
@@ -6847,7 +6881,11 @@ export class Config {
   getModelPreferenceContextLimit(): number {
     return (
       this.modelPreferenceDefaults?.contextWindowSize ??
-      tokenLimit(stripRuntimeSnapshotPrefix(this.getModel()), 'input')
+      tokenLimit(stripRuntimeSnapshotPrefix(this.getModel()), 'input', {
+        baseUrl:
+          this.getContentGeneratorConfig()?.baseUrl ??
+          this.modelsConfig.getGenerationConfig().baseUrl,
+      })
     );
   }
 
@@ -6910,7 +6948,9 @@ export class Config {
       const contextWindow = preference?.contextWindow;
       const contextLimit =
         defaults.contextWindowSize ??
-        tokenLimit(stripRuntimeSnapshotPrefix(config.model), 'input');
+        tokenLimit(stripRuntimeSnapshotPrefix(config.model), 'input', {
+          baseUrl: config.baseUrl,
+        });
       config.contextWindowSize = defaults.contextWindowSize;
       sources['contextWindowSize'] = defaults.contextWindowSource;
       if (
@@ -8010,6 +8050,7 @@ export class Config {
       `${this.sessionId}.artifacts.json`,
       `${this.sessionId}.goal.json`,
       `${this.sessionId}.attribution.json`,
+      `${this.sessionId}${SESSION_CWD_SIDECAR_SUFFIX}`,
     ].map((fileName) => ({
       from: path.join(oldStorage.getProjectDir(), 'chats', fileName),
       to: path.join(newStorage.getProjectDir(), 'chats', fileName),
@@ -8187,6 +8228,13 @@ export class Config {
     }
     this.targetDir = expected;
     this.cwd = expected;
+    const recorder = this.chatRecordingService;
+    if (
+      recorder &&
+      typeof recorder.writeWorkingDirectoryMarker === 'function'
+    ) {
+      recorder.writeWorkingDirectoryMarker(expected);
+    }
     await this.hookSystem?.refreshFileWatchingForWorkingDirectory();
     resetPreloadedContentGenerator(this.contentGenerator);
     await this.refreshCurrentRuntimeStatus(expected);
@@ -9756,11 +9804,13 @@ export class Config {
 
   /** Managed-memory policy for the system prompt, without legacy indexes. */
   getAutoMemoryPrompt(): string {
+    if (this.automaticMemoryPolicy === 'off') return '';
     return this.autoMemoryPrompt;
   }
 
   /** Latest legacy catalog; scoped maintenance configs suppress it. */
   getAutoMemoryContext(): string {
+    if (this.automaticMemoryPolicy === 'off') return '';
     // Scoped maintenance configs override the policy getter to suppress session
     // memory. Respect that override rather than inheriting the parent's catalog.
     return this.memoryRecallMode === 'legacy' && this.getAutoMemoryPrompt()
@@ -10271,31 +10321,6 @@ export class Config {
     // Any deliberate mode change invalidates the AUTO denialTracking signal.
     if (fromMode !== mode) {
       this.autoModeDenialState = resetDenialState();
-      // ...and the session-commit registry behind the AUTO-mode
-      // `git commit --amend` exemption, per its contract ("cleared on session
-      // end or mode switch"): exemptions must not carry across a boundary
-      // where the user re-decides how much the agent may do unattended.
-      // Clearing is fail-closed. Gated on a real transition so a no-op re-set,
-      // which several callers do, cannot drop registrations still in use.
-      // Root Config only, like the workflow-revision stamp above: a derived
-      // overlay's `setApprovalMode` delegates here, and a subagent flipping
-      // its own mode is child-local, not a decision about the root session's
-      // autonomy. Clearing there cost the root a false "not made by the agent
-      // in this session" block on its own commit.
-      //
-      // PLAN is excluded on both legs for the same reason. `enter_plan_mode`
-      // is model-callable from AUTO and `exit_plan_mode` restores it, so the
-      // round trip is two real transitions that end in the posture it started
-      // in — and PLAN cannot execute a commit, so the excursion cannot add an
-      // exemption either. Clearing on it bought nothing and cost the agent a
-      // false block on its own commit, with no escape from inside AUTO.
-      if (
-        !isDerivedConfig(this) &&
-        mode !== ApprovalMode.PLAN &&
-        fromMode !== ApprovalMode.PLAN
-      ) {
-        clearSessionCommits();
-      }
     }
     this.approvalMode = mode;
     if (mode !== ApprovalMode.PLAN) this.planExecutionMode = undefined;
@@ -12124,7 +12149,7 @@ export class Config {
     return run;
   }
 
-  private canToggleDisableAllHooks(): boolean {
+  canToggleDisableAllHooks(): boolean {
     return !(
       this.shellExecutionSandbox ||
       this.getBareMode() ||
@@ -12168,8 +12193,20 @@ export class Config {
     return this.stopHookBlockingCap;
   }
 
+  getAutomaticMemoryPolicy(): SessionAutomaticMemoryPolicy {
+    return this.automaticMemoryPolicy;
+  }
+  getEffectiveAutomaticMemory(): 'on' | 'off' {
+    return this.isManagedMemoryAvailable() && this.getManagedAutoMemoryEnabled()
+      ? 'on'
+      : 'off';
+  }
+  private isAutoMemoryOff(): boolean {
+    return !!this.shellExecutionSandbox || this.automaticMemoryPolicy === 'off';
+  }
+
   getManagedAutoMemoryEnabled(): boolean {
-    if (this.shellExecutionSandbox) return false;
+    if (this.isAutoMemoryOff()) return false;
     return (
       this.enableManagedAutoMemory && !this.getBareMode() && !this.isSafeMode()
     );
@@ -12181,7 +12218,7 @@ export class Config {
    * for tests / power users ('0' forces off, '1' forces on).
    */
   getTeamMemoryEnabled(): boolean {
-    if (this.shellExecutionSandbox) return false;
+    if (this.isAutoMemoryOff()) return false;
     if (this.getBareMode() || this.provisionalWorkspace) {
       return false;
     }
@@ -12202,7 +12239,7 @@ export class Config {
    * Off by default since it mutates the repo and pushes. Inert in bare mode.
    */
   getTeamMemorySyncEnabled(): boolean {
-    if (this.shellExecutionSandbox) return false;
+    if (this.isAutoMemoryOff()) return false;
     if (this.getBareMode() || this.provisionalWorkspace) {
       return false;
     }
@@ -12230,7 +12267,7 @@ export class Config {
    * consolidation for the life of the process.
    */
   getStructuredMemoryRecallEnabled(): boolean {
-    if (this.shellExecutionSandbox) return false;
+    if (this.isAutoMemoryOff()) return false;
     if (this.getBareMode() || this.isSafeMode()) return false;
     const override = process.env['QWEN_CODE_MEMORY_STRUCTURED_RECALL'];
     if (override === '0') {
@@ -12243,12 +12280,12 @@ export class Config {
   }
 
   isManagedMemoryAvailable(): boolean {
-    if (this.shellExecutionSandbox) return false;
+    if (this.isAutoMemoryOff()) return false;
     return this.enableManagedAutoMemory && !this.getBareMode();
   }
 
   getManagedAutoDreamEnabled(): boolean {
-    if (this.shellExecutionSandbox) return false;
+    if (this.isAutoMemoryOff()) return false;
     return (
       this.enableManagedAutoDream && !this.getBareMode() && !this.isSafeMode()
     );

@@ -1761,6 +1761,8 @@ export default {
     'تعذّر ضغط سجل المحادثة لأن حجمه يتجاوز نافذة السياق.',
   'Could not compress chat history due to an API error.':
     'تعذر ضغط سجل المحادثة بسبب خطأ في واجهة API.',
+  'Could not compress chat history due to an API error: {{detail}}.':
+    'تعذر ضغط سجل المحادثة بسبب خطأ في واجهة API: {{detail}}.',
 
   // ============================================================================
   // Commands - Directory
@@ -3120,4 +3122,8 @@ export default {
   'Space or d to toggle · Esc to go back': 'مسافة أو d للتبديل · Esc للرجوع',
   'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
     'لإضافة الخطافات أو تعديلها، عدّل settings.json مباشرة أو اطلب من Qwen Code.',
+  'Memories are advisory context, not enforced rules. Use /permissions for rules that must be enforced.':
+    'الذكريات سياق استشاري فقط وليست قواعد ملزمة. استخدم /permissions للقواعد التي يجب فرضها.',
+  'advisory context only; use /permissions for enforced rules':
+    'سياق استشاري فقط؛ استخدم /permissions للقواعد الملزمة',
 };

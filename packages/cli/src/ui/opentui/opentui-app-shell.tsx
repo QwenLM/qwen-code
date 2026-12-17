@@ -1692,9 +1692,14 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
         // stream (live-session), so text queued mid-turn expands too.
         if (isExitInProgress() || sessionId !== config.getSessionId())
           return false;
+        const submittedPrompt =
+          options !== undefined &&
+          ('submittedPrompt' in options || options.hasUnknownInput === true)
+            ? options.submittedPrompt
+            : query || undefined;
         return onSubmitPrompt(query, imagePaths, {
           ...options,
-          submittedPrompt: options?.submittedPrompt ?? (query || undefined),
+          submittedPrompt,
         });
       }
       return applyOutcome(settlement.outcome);
@@ -1812,7 +1817,11 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
             const accepted = onSubmitPrompt(entry.text, entry.imagePaths, {
               ...entry.options,
               submittedPrompt:
-                entry.options?.submittedPrompt ?? (entry.text || undefined),
+                entry.options !== undefined &&
+                ('submittedPrompt' in entry.options ||
+                  entry.options.hasUnknownInput === true)
+                  ? entry.options.submittedPrompt
+                  : entry.text || undefined,
             });
             if (!accepted) {
               deferredCommandsRef.current.unshift(...pending.slice(i));

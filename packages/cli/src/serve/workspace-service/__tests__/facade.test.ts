@@ -109,7 +109,7 @@ vi.mock('@qwen-code/qwen-code-core', async () => {
 
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
 
-vi.mock('../../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: mockWriteStderrLine,
   writeStderrLineSafe: mockWriteStderrLine,
 }));
@@ -123,17 +123,17 @@ import {
 import {
   resetHomeEnvBootstrapForTesting,
   SETTINGS_DIRECTORY_NAME,
-} from '../../../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import {
   onTrustedFoldersChanged,
   resetTrustedFoldersForTesting,
   TRUSTED_FOLDERS_FILENAME,
   TrustLevel,
-} from '../../../config/trustedFolders.js';
+} from '@qwen-code/settings/config/trustedFolders.js';
 import {
   evaluateDaemonWorkspaceTrust,
   readDaemonTrustPolicySnapshot,
-} from '../../../config/daemon-trust-policy.js';
+} from '@qwen-code/serve/support/config/daemon-trust-policy.js';
 import {
   WorkspacePermissionRulesSessionRequiredError,
   WorkspaceTrustGrantIneffectiveError,
@@ -441,6 +441,30 @@ describe('createDaemonWorkspaceService', () => {
           const status = await svc.getWorkspaceHooksStatus(makeCtx());
 
           expect(status.pendingApproval).toBeUndefined();
+        });
+      });
+
+      it('leaves a malformed workspace settings file intact on read-only polls', async () => {
+        await withIsolatedWorkspace(async ({ workspace }) => {
+          const settingsPath = path.join(workspace, '.qwen', 'settings.json');
+          const malformed = '{"hooks": {"PreToolUse": [},';
+          await fs.mkdir(path.dirname(settingsPath), { recursive: true });
+          await fs.writeFile(settingsPath, malformed, 'utf8');
+          const svc = createDaemonWorkspaceService(
+            makeDeps({
+              boundWorkspace: workspace,
+              isWorkspaceTrusted: () => true,
+            }),
+          );
+
+          await Promise.allSettled([
+            svc.getWorkspaceHooksStatus(makeCtx()),
+            svc.getWorkspaceTrustStatus(makeCtx()),
+            svc.getWorkspacePermissionsStatus(makeCtx()),
+            svc.getWorkspaceVoiceStatus(makeCtx()),
+          ]);
+
+          expect(await fs.readFile(settingsPath, 'utf8')).toBe(malformed);
         });
       });
 

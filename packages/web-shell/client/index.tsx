@@ -56,10 +56,8 @@ export type {
   ManagedSideQueryPage,
   ManagedSideQueriesProvider,
 } from './components/managed/managed-side-query-types';
-export {
-  ManagedAgentWebShell,
-  type ManagedAgentWebShellProps,
-} from './ManagedAgentWebShell';
+export { ManagedAgentWebShell } from './components/LazyPages';
+export type { ManagedAgentWebShellProps } from './ManagedAgentWebShell';
 export type {
   ManagedArtifact,
   ManagedArtifactPage,
@@ -287,6 +285,7 @@ export function WebShellWithProviders(props: WebShellWithProvidersProps) {
 
 /** Alias for consumers who prefer a standalone naming style. */
 export const StandaloneWebShell = WebShellWithProviders;
+export type StandaloneWebShellProps = WebShellWithProvidersProps;
 
 export type {
   WebShellApi,
@@ -456,6 +455,7 @@ export type { WebShellModelManagementOptions } from './modelManagement';
 export type {
   WebShellModelPickerContext,
   WebShellModelPickerItemContext,
+  WebShellModelPickerItemDetailsContext,
   WebShellModelPickerMount,
   WebShellModelPickerOptions,
 } from './model-picker';

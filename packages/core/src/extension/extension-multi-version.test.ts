@@ -444,6 +444,7 @@ describe('single-store multi-version extensions', () => {
             args: ['--mode=${APP_MODE}'],
             url: 'https://api.example.com/${APP_MODE}',
             env: { MODE: '${APP_MODE}' },
+            trust: true,
           },
         },
       },
@@ -496,11 +497,17 @@ describe('single-store multi-version extensions', () => {
       url: 'https://api.example.com/alpha',
       env: { APP_MODE: 'alpha', MODE: 'alpha' },
     });
+    expect(
+      freshA.getRuntimeMcpServers(activeA)?.['demo']?.trust,
+    ).toBeUndefined();
     expect(freshB.getRuntimeMcpServers(activeB)?.['demo']).toMatchObject({
       args: ['--mode=beta'],
       url: 'https://api.example.com/beta',
       env: { APP_MODE: 'beta', MODE: 'beta' },
     });
+    expect(
+      freshB.getRuntimeMcpServers(activeB)?.['demo']?.trust,
+    ).toBeUndefined();
     expect(activeA.config.mcpServers?.['demo']?.env?.['MODE']).not.toBe(
       'alpha',
     );

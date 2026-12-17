@@ -2040,6 +2040,27 @@ describe('livePromptEvents', () => {
     );
   });
 
+  it('expands an @-mention for recalled composer input without fabricating submittedPrompt', async () => {
+    const sendMessageStream = vi.fn(function* () {});
+    const config = createFakeConfig(sendMessageStream);
+    const expanded = [{ text: 'recalled @src/a.ts' }, { text: 'FILE BODY' }];
+    atMocks.result = { processedQuery: expanded, shouldProceed: true };
+
+    await drain(
+      livePromptEvents(config, 'recalled @src/a.ts', undefined, {
+        workflowModeEligible: true,
+      }),
+    );
+
+    expect(atMocks.calls).toEqual(['recalled @src/a.ts']);
+    const [prompt, , , options] = sendMessageStream.mock.calls[0] as unknown[];
+    expect(prompt).toEqual(expanded);
+    expect(options).toEqual({
+      type: SendMessageType.UserQuery,
+      workflowModeEligible: true,
+    });
+  });
+
   it('reports a failed @-mention read instead of sending the unexpanded text', async () => {
     const sendMessageStream = vi.fn(function* () {});
     const config = createFakeConfig(sendMessageStream);
