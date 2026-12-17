@@ -136,6 +136,8 @@ export function createRemoteOAuthRuntime(
     trustedBrowserOrigin: options.config.publicOrigin,
     verifyCookieHeader: (cookieHeader) =>
       sessionStore.verifyCookieHeader(cookieHeader),
+    registerSessionConnection: (sessionId, onRevoke) =>
+      sessionStore.registerSessionConnection(sessionId, onRevoke),
   };
 
   const runtime: RemoteOAuthRuntime = {

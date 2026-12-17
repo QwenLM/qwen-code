@@ -24,6 +24,7 @@ import type {
   AuthenticatedBrowserSession,
   OAuthBrowserSessionRecord,
   OAuthBrowserSessionView,
+  OAuthSessionRevokeListener,
   VerifiedOAuthIdentity,
 } from './types.js';
 
@@ -165,6 +166,11 @@ export class RemoteOAuthSessionStore {
   readonly #pending = new Map<string, PendingOAuthTransaction>();
   /** sessionHash -> session record (only SHA-256 hashes, never raw cookies) */
   readonly #sessions = new Map<string, OAuthBrowserSessionRecord>();
+  /** public session id -> active connection revoke listeners */
+  readonly #revokeListeners = new Map<
+    string,
+    Set<OAuthSessionRevokeListener>
+  >();
   #lastPersistedAt = 0;
 
   constructor(options: RemoteOAuthSessionStoreOptions) {
@@ -261,19 +267,24 @@ export class RemoteOAuthSessionStore {
     userAgent?: string,
   ): { cookieValue: string; session: OAuthBrowserSessionRecord } {
     const now = this.#now();
-    this.#pruneSessions(now);
+    this.#notifySessionsRevoked(this.#pruneSessions(now));
 
     while (this.#sessions.size >= this.#maxSessions) {
       let oldestHash: string | undefined;
+      let oldestId: string | undefined;
       let oldestSeen = Number.POSITIVE_INFINITY;
       for (const [hash, record] of this.#sessions) {
         if (record.lastSeenAt < oldestSeen) {
           oldestSeen = record.lastSeenAt;
           oldestHash = hash;
+          oldestId = record.id;
         }
       }
       if (oldestHash === undefined) break;
       this.#sessions.delete(oldestHash);
+      if (oldestId !== undefined) {
+        this.#notifySessionRevoked(oldestId);
+      }
     }
 
     const cookieValue = randomBytes(32).toString('base64url');
@@ -324,6 +335,7 @@ export class RemoteOAuthSessionStore {
 
     if (matched.expiresAt <= now || matched.idleExpiresAt <= now) {
       this.#sessions.delete(matched.sessionHash);
+      this.#notifySessionRevoked(matched.id);
       this.#persistToDisk(true);
       return undefined;
     }
@@ -353,7 +365,9 @@ export class RemoteOAuthSessionStore {
 
   listSessions(currentSessionId?: string): OAuthBrowserSessionView[] {
     const now = this.#now();
-    if (this.#pruneSessions(now)) {
+    const pruned = this.#pruneSessions(now);
+    if (pruned.length > 0) {
+      this.#notifySessionsRevoked(pruned);
       this.#persistToDisk(true);
     }
     return Array.from(this.#sessions.values())
@@ -375,10 +389,33 @@ export class RemoteOAuthSessionStore {
       }));
   }
 
+  registerSessionConnection(
+    sessionId: string,
+    onRevoke: OAuthSessionRevokeListener,
+  ): () => void {
+    let listeners = this.#revokeListeners.get(sessionId);
+    if (!listeners) {
+      listeners = new Set();
+      this.#revokeListeners.set(sessionId, listeners);
+    }
+    const entry = listeners;
+    entry.add(onRevoke);
+    let unregistered = false;
+    return () => {
+      if (unregistered) return;
+      unregistered = true;
+      entry.delete(onRevoke);
+      if (entry.size === 0 && this.#revokeListeners.get(sessionId) === entry) {
+        this.#revokeListeners.delete(sessionId);
+      }
+    };
+  }
+
   revokeById(publicId: string): boolean {
     for (const [hash, record] of this.#sessions) {
       if (record.id === publicId) {
         this.#sessions.delete(hash);
+        this.#notifySessionRevoked(record.id);
         this.#persistToDisk(true);
         return true;
       }
@@ -387,18 +424,38 @@ export class RemoteOAuthSessionStore {
   }
 
   revokeAll(exceptPublicId?: string): number {
-    let removed = 0;
+    const removedIds: string[] = [];
     for (const [hash, record] of this.#sessions) {
       if (exceptPublicId !== undefined && record.id === exceptPublicId) {
         continue;
       }
       this.#sessions.delete(hash);
-      removed++;
+      removedIds.push(record.id);
     }
-    if (removed > 0) {
+    this.#notifySessionsRevoked(removedIds);
+    if (removedIds.length > 0) {
       this.#persistToDisk(true);
     }
-    return removed;
+    return removedIds.length;
+  }
+
+  #notifySessionRevoked(sessionId: string): void {
+    const listeners = this.#revokeListeners.get(sessionId);
+    if (!listeners) return;
+    this.#revokeListeners.delete(sessionId);
+    for (const listener of [...listeners]) {
+      try {
+        listener();
+      } catch {
+        // A failing connection teardown must not block other connections.
+      }
+    }
+  }
+
+  #notifySessionsRevoked(sessionIds: readonly string[]): void {
+    for (const sessionId of sessionIds) {
+      this.#notifySessionRevoked(sessionId);
+    }
   }
 
   #prunePending(now: number): void {
@@ -409,15 +466,15 @@ export class RemoteOAuthSessionStore {
     }
   }
 
-  #pruneSessions(now: number): boolean {
-    let changed = false;
+  #pruneSessions(now: number): string[] {
+    const removedIds: string[] = [];
     for (const [hash, record] of this.#sessions) {
       if (record.expiresAt <= now || record.idleExpiresAt <= now) {
         this.#sessions.delete(hash);
-        changed = true;
+        removedIds.push(record.id);
       }
     }
-    return changed;
+    return removedIds;
   }
 
   #loadFromDisk(): void {

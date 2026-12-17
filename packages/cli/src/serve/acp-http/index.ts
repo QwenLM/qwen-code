@@ -8,7 +8,7 @@ import type { IncomingMessage } from 'node:http';
 import { TLSSocket } from 'node:tls';
 import type { Duplex } from 'node:stream';
 import type { Application, Request, Response } from 'express';
-import { WebSocketServer, type WebSocket } from 'ws';
+import { WebSocket, WebSocketServer } from 'ws';
 import type { HttpAcpBridge } from '@qwen-code/acp-bridge/bridgeTypes';
 import { RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
@@ -33,6 +33,7 @@ import {
 import type { WorkspaceFileSystemFactory } from '../fs/index.js';
 import { resolveAcpHttpEnabled } from '../acp-http-enabled.js';
 import type { DeviceFlowRegistry } from '../auth/device-flow.js';
+import type { AuthenticatedBrowserSession } from '../remote-oauth/types.js';
 import {
   originIsExplicitlyAllowed,
   type ParsedAllowOriginPatterns,
@@ -1855,6 +1856,7 @@ export function mountAcpHttp(
       // the subprotocol path would be a way around the scoping that
       // `bearerAuth` enforces for plain HTTP.
       let desktopRelayClaim: DesktopRelayCredentialClaim | undefined;
+      let browserSession: AuthenticatedBrowserSession | undefined;
       if (!upgradeCredentials.isOpen(upgradeListenerIdentity)) {
         // Accept the token from `Authorization` (non-browser clients) or the
         // `qwen-bearer.*` subprotocol (browsers, which can't set Authorization
@@ -1879,12 +1881,11 @@ export function mountAcpHttp(
             );
           }
         } else if (!authenticated && !presented && isSameOriginForCookie) {
-          authenticated = Boolean(
-            upgradeCredentials.verifyBrowserSession?.(
-              req.headers.cookie,
-              upgradeListenerIdentity,
-            ),
+          browserSession = upgradeCredentials.verifyBrowserSession?.(
+            req.headers.cookie,
+            upgradeListenerIdentity,
           );
+          authenticated = Boolean(browserSession);
         }
         if (!authenticated) {
           logReject('auth-mismatch');
@@ -1899,9 +1900,47 @@ export function mountAcpHttp(
         return;
       }
 
+      let browserSessionWs: WebSocket | undefined;
+      let browserSessionRevoked = false;
+      let unregisterBrowserSessionConnection: (() => void) | undefined;
+      if (browserSession) {
+        unregisterBrowserSessionConnection =
+          upgradeCredentials.registerBrowserSessionConnection?.(
+            browserSession.id,
+            () => {
+              browserSessionRevoked = true;
+              const ws = browserSessionWs;
+              if (!ws) {
+                socket.destroy();
+                return;
+              }
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.close(4401, 'Session revoked');
+              } else if (ws.readyState === WebSocket.CONNECTING) {
+                socket.destroy();
+              }
+            },
+            upgradeListenerIdentity,
+          );
+        if (unregisterBrowserSessionConnection) {
+          socket.once('close', unregisterBrowserSessionConnection);
+        }
+      }
+      const bindBrowserSessionWs = (ws: WebSocket): void => {
+        if (!browserSession) return;
+        browserSessionWs = ws;
+        if (unregisterBrowserSessionConnection) {
+          ws.once('close', unregisterBrowserSessionConnection);
+        }
+        if (browserSessionRevoked) {
+          ws.close(4401, 'Session revoked');
+        }
+      };
+
       // ── /cdp branch: hand the upgraded socket to the CDP-tunnel glue ──
       if (isCdpPath) {
         wss!.handleUpgrade(req, socket, head, (ws: WebSocket) => {
+          bindBrowserSessionWs(ws);
           if (disposed) {
             ws.close(1012, 'Server shutting down');
             return;
@@ -1950,6 +1989,7 @@ export function mountAcpHttp(
           return;
         }
         wss!.handleUpgrade(req, socket, head, (ws: WebSocket) => {
+          bindBrowserSessionWs(ws);
           if (disposed) {
             ws.close(1012, 'Server shutting down');
             return;
@@ -2063,6 +2103,7 @@ export function mountAcpHttp(
       }
 
       wss!.handleUpgrade(req, socket, head, (ws: WebSocket) => {
+        bindBrowserSessionWs(ws);
         if (disposed) {
           ws.close(1012, 'Server shutting down');
           return;
