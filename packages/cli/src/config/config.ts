@@ -2796,12 +2796,12 @@ export async function loadCliConfig(
   config.setExternalAgentExecutor({
     create: (params) =>
       params.spec.kind === 'codex'
-        ? import('../external-agents/codex-subagent-executor.js').then(
-            (module) => module.codexExternalAgentExecutor.create(params),
-          )
-        : import('../external-agents/acp-subagent-executor.js').then((module) =>
-            module.acpExternalAgentExecutor.create(params),
-          ),
+        ? import(
+            '@qwen-code/serve/support/external-agents/codex-subagent-executor.js'
+          ).then((module) => module.codexExternalAgentExecutor.create(params))
+        : import(
+            '@qwen-code/serve/support/external-agents/acp-subagent-executor.js'
+          ).then((module) => module.acpExternalAgentExecutor.create(params)),
   });
 
   if (lspEnabled) {
