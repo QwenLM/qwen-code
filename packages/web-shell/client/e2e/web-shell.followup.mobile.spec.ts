@@ -112,6 +112,30 @@ test.describe('desktop single suggestion', () => {
     hasTouch: false,
     viewport: { width: 1280, height: 800 },
   });
+  test('hidden desktop hints do not intercept navigation or global shortcuts', async ({
+    page,
+  }, testInfo) => {
+    const scenario = createWebShellDaemonScenario();
+    const daemon = await installScenario(page, scenario, testInfo);
+    await gotoHarness(page, scenario, daemon, 'simple');
+    const editor = page.locator('.cm-content');
+    const hint = editor.locator('.cm-followup-ghost');
+    await editor.focus();
+    await pushSuggestion(daemon, scenario.sessionId);
+    await expect(hint).toBeVisible();
+    await page.keyboard.type('run');
+    await editor.press('ArrowLeft');
+    await expect(hint).toHaveCount(0);
+    await editor.press('ArrowRight');
+    await expect(hint).toHaveText(' the tests');
+    await editor.press('Shift+ArrowLeft');
+    await expect(hint).toHaveCount(0);
+    await editor.evaluate((el) => el.blur());
+    await page.keyboard.press('Tab');
+    await expect(editor).toHaveText('run');
+    expect(daemon.promptRequests()).toHaveLength(0);
+  });
+
   for (const action of [
     'Tab',
     'ArrowRight',
@@ -583,7 +607,7 @@ test('@smoke mobile right key accepts the visible suggestion', async ({
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('@smoke mobile right key label and accept stay in sync on a typed prefix', async ({
+test('@smoke mobile right key only moves on a typed prefix', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -593,14 +617,23 @@ test('@smoke mobile right key label and accept stay in sync on a typed prefix', 
   await pushSuggestion(daemon, scenario.sessionId);
   await expect(page.locator(FOLLOWUP_BAR)).toBeVisible();
   await textarea.fill('run');
-  // The chip hides on a non-empty draft, but the right key still accepts the
-  // completion, so its label must announce the accept, not caret movement.
   await expect(page.locator(FOLLOWUP_BAR)).toHaveCount(0);
   const rightKey = page.locator('[data-web-shell-mobile-caret-right]');
-  await expect(rightKey).toHaveAttribute('aria-label', 'Accept suggestion');
+  await expect(rightKey).toHaveAttribute('aria-label', 'Move cursor right');
+  await expect(rightKey).toHaveAttribute('title', 'Move cursor right');
   await rightKey.tap();
-  await expect(textarea).toHaveValue(SUGGESTION);
-  expect(daemon.promptRequests()).toHaveLength(0);
+  await expect(textarea).toHaveValue('run');
+  await textarea.evaluate((el: HTMLTextAreaElement) =>
+    el.setSelectionRange(1, 1),
+  );
+  await rightKey.tap();
+  await expect(textarea).toHaveJSProperty('selectionStart', 2);
+  await page.locator(COMPOSER_SUBMIT).tap();
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  expectPromptBodyToContainText(
+    firstRequestBody(daemon.promptRequests()),
+    'run',
+  );
 });
 
 // Give each emoji a fresh page: refilling after a slash tap can disturb WebKit's caret.
@@ -1000,7 +1033,7 @@ test('mobile caret keys yield to an active IME composition', async ({
   expect(before.value).toBe('abnicd');
   await expect(
     page.locator('[data-web-shell-mobile-caret-right]'),
-  ).toHaveAttribute('aria-label', 'Accept suggestion');
+  ).toHaveAttribute('aria-label', 'Move cursor right');
   await page.locator('[data-web-shell-mobile-caret-up]').tap();
   await page.locator('[data-web-shell-mobile-caret-right]').tap();
   await page.locator('[data-web-shell-mobile-insert-slash]').tap();
