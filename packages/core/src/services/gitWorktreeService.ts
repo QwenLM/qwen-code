@@ -48,13 +48,24 @@ import {
   type WorktreeGitLockDetails,
 } from './git-index-lock.js';
 
+import {
+  STANDBY_WORKTREE_PREFIX,
+  isStandbyWorktreeName,
+  parseGitConfigHooksPath,
+  readLocalGitHooksPathFast,
+} from './git-worktree-hooks-fastpath.js';
+
 export {
   DISPOSABLE_IGNORED_ROOTS,
   DISPOSABLE_IGNORED_SUBPATHS,
+  STANDBY_WORKTREE_PREFIX,
   WORKTREE_GIT_LOCKED_CODE,
   disposableSubpathsUnderIgnoredDir,
   isCollapsedIgnoredDirOnlyDisposable,
   isDisposableIgnoredEntry,
+  isStandbyWorktreeName,
+  parseGitConfigHooksPath,
+  readLocalGitHooksPathFast,
   type WorktreeGitLockDetails,
 };
 
@@ -2994,7 +3005,7 @@ export class GitWorktreeService {
       const worktrees: WorktreeInfo[] = [];
 
       for (const entry of entries) {
-        if (entry.isDirectory()) {
+        if (entry.isDirectory() && !isStandbyWorktreeName(entry.name)) {
           const worktreePath = path.join(worktreesDir, entry.name);
 
           // Read the actual branch from the worktree
@@ -4084,110 +4095,25 @@ export class GitWorktreeService {
       let carriedPaths: string[] | undefined;
       let carriedEntries: CarriedEntry[] | undefined;
       if (options?.carryDirtyState === true) {
-        const captureService =
-          options.dirtyStateSource !== undefined &&
-          options.dirtyStateSource !== this.sourceRepoPath
-            ? new GitWorktreeService(options.dirtyStateSource)
-            : this;
-        const dirtyState = await captureService.captureDirtyState();
-        if (dirtyState.captureError !== null) {
-          // Capturing the tracked overlay failed. An empty carry here is NOT
-          // a clean source: refuse and remove the worktree rather than
-          // relocate the session without the user's tracked edits. Scoped to
-          // carry-requesting callers — setupWorktrees ignores captureError
-          // and keeps its fail-open degrade.
+        const carryOutcome = await this.carryDirtyStateToWorktree(
+          worktreePath,
+          {
+            slug,
+            dirtyStateSource: options.dirtyStateSource,
+            maxCarriedPathsBytes: options.maxCarriedPathsBytes,
+          },
+        );
+        if (!carryOutcome.success) {
           await this.removeWorktree(worktreePath).catch(() => undefined);
           if (customExcludeRuleAdded) {
             await this.removeCustomWorktreeExcludeRule(slug).catch(
               () => undefined,
             );
           }
-          if (dirtyState.unmergedIndex) {
-            // An in-progress merge/rebase (unmerged index) is a state the
-            // user can clear, not a daemon fault: surface a typed refusal the
-            // route maps to a readable 409 instead of a 500 (R12-1).
-            return {
-              success: false,
-              code: 'worktree_merge_in_progress',
-              error:
-                'The workspace has an in-progress merge or rebase (unmerged files). ' +
-                'Resolve or abort it before starting a worktree session.',
-            };
-          }
-          if (dirtyState.gitLock !== null) {
-            return buildWorktreeGitLockedRefusal(dirtyState.gitLock);
-          }
-          // A genuine environment fault (read-only git dir, unwritable objects)
-          // keeps the hard refusal so a session is never relocated without
-          // the user's tracked edits.
-          return {
-            success: false,
-            error: `Failed to capture the source checkout's dirty state: ${dirtyState.captureError}`,
-          };
+          return carryOutcome;
         }
-        const overlay = [
-          ...dirtyState.trackedFiles,
-          ...dirtyState.removedPaths,
-          ...dirtyState.untrackedFiles,
-        ];
-        // Byte length, not character count: the journal is written as
-        // UTF-8 and its cap is in bytes, so non-ASCII paths must be
-        // measured the way the reader will refuse them. Only journal-backed
-        // callers set a bound; the handoff and POST /session carry any size.
-        const bound = options.maxCarriedPathsBytes;
-        if (
-          bound !== undefined &&
-          Buffer.byteLength(JSON.stringify(overlay), 'utf8') > bound
-        ) {
-          // Too large to persist in the preparation journal: skip the
-          // carry rather than create a worktree no rollback can reap.
-          debugLogger.warn(
-            `createUserWorktree: dirty overlay too large to record for ${slug} ` +
-              `(${overlay.length} paths); starting from committed state`,
-          );
-        } else {
-          let createdUntracked: string[];
-          try {
-            createdUntracked = await this.applyDirtyState(
-              worktreePath,
-              dirtyState,
-            );
-          } catch (error) {
-            if (error instanceof WorktreeDirtyCarryConflictError) {
-              // The worktree was restored to committed state; remove it so
-              // a failed carry leaves no checkout behind, and fail closed
-              // rather than relocate the session without the user's work.
-              await this.removeWorktree(worktreePath).catch(() => undefined);
-              if (customExcludeRuleAdded) {
-                await this.removeCustomWorktreeExcludeRule(slug).catch(
-                  () => undefined,
-                );
-              }
-              return { success: false, error: error.message };
-            }
-            throw error;
-          }
-          // Record only what the carry actually applied: every tracked path
-          // (the apply succeeded) plus the paths applyDirtyState created or
-          // explicitly removed (untracked copies and file→directory deletions).
-          // A skipped untracked entry (pre-existing destination or escaping
-          // ancestor symlink) is not part of the overlay the rollback exempts.
-          carriedPaths = [...dirtyState.trackedFiles, ...createdUntracked];
-          // Content identities for the managed-session gate. A failure here
-          // leaves carriedEntries absent (the gate then treats the overlay as
-          // work and snapshots it) without affecting the prepared rollback,
-          // which exempts by path in its never-attached context.
-          carriedEntries = await computeCarriedIdentities(
-            worktreePath,
-            carriedPaths,
-          ).catch((error) => {
-            debugLogger.warn(
-              `createUserWorktree: carried identity computation failed for ${slug}; ` +
-                `the reaper will snapshot the overlay: ${error}`,
-            );
-            return undefined;
-          });
-        }
+        carriedPaths = carryOutcome.carriedPaths;
+        carriedEntries = carryOutcome.carriedEntries;
       }
 
       const worktree: WorktreeInfo = {
@@ -4675,8 +4601,89 @@ export class GitWorktreeService {
    * directly to avoid even that, but the read runs once per worktree
    * creation so the extra ~14ms isn't worth the file-parsing complexity).
    */
-  private async configureHooksPath(worktreePath: string): Promise<void> {
-    // .husky/ is the convention for JS projects; check it first.
+  async carryDirtyStateToWorktree(
+    worktreePath: string,
+    options: {
+      slug: string;
+      dirtyStateSource?: string;
+      maxCarriedPathsBytes?: number;
+    },
+  ): Promise<
+    | {
+        success: true;
+        carriedPaths?: string[];
+        carriedEntries?: CarriedEntry[];
+      }
+    | {
+        success: false;
+        error: string;
+        code?: CreateWorktreeResult['code'];
+        gitLock?: CreateWorktreeResult['gitLock'];
+      }
+  > {
+    const captureService =
+      options.dirtyStateSource !== undefined &&
+      options.dirtyStateSource !== this.sourceRepoPath
+        ? new GitWorktreeService(options.dirtyStateSource)
+        : this;
+    const dirtyState = await captureService.captureDirtyState();
+    if (dirtyState.captureError !== null) {
+      if (dirtyState.unmergedIndex) {
+        return {
+          success: false,
+          code: 'worktree_merge_in_progress',
+          error:
+            'The workspace has an in-progress merge or rebase (unmerged files). ' +
+            'Resolve or abort it before starting a worktree session.',
+        };
+      }
+      if (dirtyState.gitLock !== null) {
+        return buildWorktreeGitLockedRefusal(dirtyState.gitLock);
+      }
+      return {
+        success: false,
+        error: `Failed to capture the source checkout's dirty state: ${dirtyState.captureError}`,
+      };
+    }
+    const overlay = [
+      ...dirtyState.trackedFiles,
+      ...dirtyState.removedPaths,
+      ...dirtyState.untrackedFiles,
+    ];
+    const bound = options.maxCarriedPathsBytes;
+    if (
+      bound !== undefined &&
+      Buffer.byteLength(JSON.stringify(overlay), 'utf8') > bound
+    ) {
+      debugLogger.warn(
+        `createUserWorktree: dirty overlay too large to record for ${options.slug} (${overlay.length} paths); starting from committed state`,
+      );
+      return { success: true };
+    }
+    let createdUntracked: string[];
+    try {
+      createdUntracked = await this.applyDirtyState(worktreePath, dirtyState);
+    } catch (error) {
+      if (error instanceof WorktreeDirtyCarryConflictError) {
+        return { success: false, error: error.message };
+      }
+      throw error;
+    }
+    const carriedPaths = [...dirtyState.trackedFiles, ...createdUntracked];
+    const carriedEntries = await computeCarriedIdentities(
+      worktreePath,
+      carriedPaths,
+    ).catch((error) => {
+      debugLogger.warn(
+        `createUserWorktree: carried identity computation failed for ${options.slug}; the reaper will snapshot the overlay: ${error}`,
+      );
+      return undefined;
+    });
+    return { success: true, carriedPaths, carriedEntries };
+  }
+
+  async configureHooksPath(worktreePath: string): Promise<void> {
+    const fastRead = await readLocalGitHooksPathFast(worktreePath);
     const huskyPath = path.join(this.sourceRepoPath, '.husky');
     let hooksPath: string | null = null;
     try {
@@ -4690,20 +4697,17 @@ export class GitWorktreeService {
       }
     }
 
-    // Fall back to the canonical hooks dir. Construct `<sourceRepoPath>/.git/hooks`
-    // assumes `.git` is a directory — but when Qwen itself is launched
-    // from a linked worktree, `.git` is a FILE pointing at the real
-    // gitdir, and the constructed path ENOTDIRs. Use `git rev-parse
-    // --git-common-dir` to get the canonical hooks parent regardless
-    // of worktree/non-worktree shape. (PR #4174 review #3259975237.)
     if (!hooksPath) {
       try {
-        const commonDir = (
-          await (await this.getGit()).raw(['rev-parse', '--git-common-dir'])
-        ).trim();
-        const resolvedCommonDir = path.isAbsolute(commonDir)
-          ? commonDir
-          : path.resolve(this.sourceRepoPath, commonDir);
+        let resolvedCommonDir = fastRead.commonDir;
+        if (!resolvedCommonDir) {
+          const commonDir = (
+            await (await this.getGit()).raw(['rev-parse', '--git-common-dir'])
+          ).trim();
+          resolvedCommonDir = path.isAbsolute(commonDir)
+            ? commonDir
+            : path.resolve(this.sourceRepoPath, commonDir);
+        }
         const candidate = path.join(resolvedCommonDir, 'hooks');
         await fs.stat(candidate);
         hooksPath = candidate;
@@ -4717,33 +4721,34 @@ export class GitWorktreeService {
     }
     if (!hooksPath) return;
 
+    if (fastRead.value !== null && fastRead.value !== '') {
+      if (fastRead.value !== hooksPath) {
+        debugLogger.debug(
+          `configureHooksPath: preserving existing core.hooksPath=${fastRead.value} (Qwen would have set it to ${hooksPath})`,
+        );
+      }
+      return;
+    }
+
     const { simpleGit } = await loadSimpleGit();
     const worktreeGit = simpleGit(worktreePath, {
       unsafe: { allowUnsafeHooksPath: true },
     });
     let existing = '';
-    try {
-      // Saves the write subprocess when value already matches. The probe
-      // read is also a subprocess — claude-code skips even that via
-      // parseGitConfigValue, but the read runs once per worktree
-      // creation so the extra ~14ms isn't worth the file-parser tax.
-      existing = (
-        await worktreeGit.raw(['config', '--local', 'core.hooksPath'])
-      ).trim();
-    } catch {
-      // Key not set — empty string means "proceed with the write".
+    if (fastRead.value === null) {
+      try {
+        existing = (
+          await worktreeGit.raw(['config', '--local', 'core.hooksPath'])
+        ).trim();
+      } catch {
+        // Key not set — empty string means "proceed with the write".
+      }
     }
-    // Only write when the key is unset. A non-empty existing value is
-    // either inherited (system / global / local config from the user
-    // or from a previous Qwen run) or an explicit user policy override
-    // — in both cases overwriting silently replaces the user's choice.
-    // (PR #4174 review #3259975242.)
     if (existing === '') {
       await worktreeGit.raw(['config', 'core.hooksPath', hooksPath]);
     } else if (existing !== hooksPath) {
       debugLogger.debug(
-        `configureHooksPath: preserving existing core.hooksPath=${existing} ` +
-          `(Qwen would have set it to ${hooksPath})`,
+        `configureHooksPath: preserving existing core.hooksPath=${existing} (Qwen would have set it to ${hooksPath})`,
       );
     }
   }
@@ -4772,7 +4777,7 @@ export class GitWorktreeService {
    *
    * Mirrors claude-code's `symlinkDirectories` helper (utils/worktree.ts).
    */
-  private async symlinkConfiguredDirectories(
+  async symlinkConfiguredDirectories(
     worktreePath: string,
     configured: readonly string[],
   ): Promise<void> {
@@ -5094,7 +5099,7 @@ export class GitWorktreeService {
    * root, so the rule is computed relative to the repository top — a
    * service rooted at a subdirectory ignores its own `.qwen/worktrees`.
    */
-  private async ensureWorktreesGitignored(slug?: string): Promise<boolean> {
+  async ensureWorktreesGitignored(slug?: string): Promise<boolean> {
     try {
       const result = await this.ensureWorktreesExcludeRule(slug);
       if (this.userWorktreeRoot.isDefault) {

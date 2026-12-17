@@ -8429,6 +8429,11 @@ async function runQwenServeImpl(
             ] as
               | ((workspaceCwd: string) => Promise<void> | undefined)
               | undefined;
+            const stopWorktreeStandbyPoolsForWorkspace = app?.locals?.[
+              'stopWorktreeStandbyPoolsForWorkspace'
+            ] as
+              | ((workspaceCwd: string) => Promise<void> | undefined)
+              | undefined;
             const stopScheduledTaskKeepaliveForWorkspace = app?.locals?.[
               'stopScheduledTaskKeepaliveForWorkspace'
             ] as
@@ -8444,6 +8449,16 @@ async function runQwenServeImpl(
             } catch (err) {
               daemonLog.error(
                 'workspace git-state cleanup error',
+                err instanceof Error ? err : null,
+              );
+            }
+            try {
+              await stopWorktreeStandbyPoolsForWorkspace?.(
+                runtimeToDrain.workspaceCwd,
+              );
+            } catch (err) {
+              daemonLog.error(
+                'workspace worktree-standby cleanup error',
                 err instanceof Error ? err : null,
               );
             }

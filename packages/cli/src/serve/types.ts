@@ -572,6 +572,11 @@ export interface ServeOptions {
   /** Forward the experimental LSP opt-in to spawned ACP children. */
   experimentalLsp?: boolean;
   /**
+   * Max pre-warmed standby git worktrees kept per trusted workspace (default 1
+   * for resident daemon runs; 0 disables background pre-warming).
+   */
+  worktreeStandbyPoolSize?: number;
+  /**
    * When true, load/resume re-hangs a trailing unanswered ask_user_question.
    * Default false. Forwarded to spawned ACP children.
    */
