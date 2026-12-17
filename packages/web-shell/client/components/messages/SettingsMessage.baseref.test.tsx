@@ -59,7 +59,9 @@ describe('SettingsMessage worktree.defaultForNewSessions row', () => {
       initialCategory: 'General',
     });
 
-    expect(container.textContent).toContain('Default new sessions to worktree');
+    expect(container.textContent).toContain(
+      'Use a worktree by default for new sessions',
+    );
     expect(container.querySelector('button[role="switch"]')).not.toBeNull();
   });
 });
