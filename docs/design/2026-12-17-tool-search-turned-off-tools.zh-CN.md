@@ -73,9 +73,8 @@ tool_call write_file
   的其他所有已关掉的内置工具。没有被请求的名字已关掉、或会话没有权限管理器时，
   返回空。
 - `describeTurnedOffTools(tools)` 生成下面的文本。其他工具的列表最多列八个名字，
-  后接 `and N more`。这个上限在 `--bare` 下有用：它的 core tools 名单只保留
-  `read_file`、`edit`、`notebook_edit` 和 `run_shell_command`，其他 core 工具全部
-  被关掉。
+  后接 `and N more`。当一份很短的 core tools 名单（`tools.core` 或
+  `--core-tools`）关掉了大部分 core 工具时，这个上限就有用了。
 
 `ToolRegistry.findTurnedOffTools(names)` 用注册表自己的 config 和已注册名字调用
 这个查找，所以 `tool_search` 和 `tool_call` 凭各自已有的东西就能给出同样的回答。

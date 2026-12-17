@@ -89,9 +89,8 @@ functions:
   no requested name is turned off or the session has no permission manager.
 - `describeTurnedOffTools(tools)` renders the text below. The list of other
   tools holds at most eight names, followed by `and N more`. The cap matters
-  under `--bare`, whose core tools list keeps only `read_file`, `edit`,
-  `notebook_edit` and `run_shell_command`, so every other core tool is turned
-  off.
+  when a short core tools list (`tools.core` or `--core-tools`) turns off most
+  core tools.
 
 `ToolRegistry.findTurnedOffTools(names)` calls the lookup with the registry's
 config and registered names, so `tool_search` and `tool_call` give the same
