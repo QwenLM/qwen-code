@@ -1,0 +1,140 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { I18nProvider } from '../../i18n';
+import { SubmitPrReviewDialog } from './SubmitPrReviewDialog';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+const HEAD_SHA = '1234567890abcdef1234567890abcdef12345678';
+
+let container: HTMLDivElement;
+let root: Root;
+
+function mountDialog(props: {
+  onSubmitReview?: ReturnType<typeof vi.fn>;
+  onCompleted?: ReturnType<typeof vi.fn>;
+  onOpenChange?: ReturnType<typeof vi.fn>;
+}) {
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  const onSubmitReview =
+    props.onSubmitReview ??
+    vi.fn().mockResolvedValue({
+      reviewed: true,
+      reviewId: '99',
+      state: 'APPROVED',
+      commitSha: HEAD_SHA,
+    });
+  const onCompleted = props.onCompleted ?? vi.fn();
+  const onOpenChange = props.onOpenChange ?? vi.fn();
+
+  act(() => {
+    root.render(
+      <I18nProvider language="en">
+        <SubmitPrReviewDialog
+          open={true}
+          onOpenChange={onOpenChange}
+          prNumber={42}
+          headSha={HEAD_SHA}
+          onSubmitReview={onSubmitReview}
+          onCompleted={onCompleted}
+        />
+      </I18nProvider>,
+    );
+  });
+
+  return { onSubmitReview, onCompleted, onOpenChange };
+}
+
+afterEach(() => {
+  act(() => {
+    root?.unmount();
+  });
+  container?.remove();
+});
+
+describe('SubmitPrReviewDialog', () => {
+  it('submits APPROVE with pinned expectedHeadSha and optional body', async () => {
+    const { onSubmitReview, onCompleted, onOpenChange } = mountDialog({});
+
+    const dialog = document.body.querySelector(
+      '[data-web-shell-submit-pr-review-dialog="42"]',
+    );
+    expect(dialog?.textContent).toContain('1234567');
+
+    const submitBtn = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-review-submit"]',
+    );
+    expect(submitBtn?.disabled).toBe(false);
+
+    await act(async () => {
+      submitBtn!.click();
+      await Promise.resolve();
+    });
+
+    expect(onSubmitReview).toHaveBeenCalledWith({
+      event: 'APPROVE',
+      expectedHeadSha: HEAD_SHA,
+    });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(onCompleted).toHaveBeenCalledTimes(1);
+  });
+
+  it('requires a body for REQUEST_CHANGES and shows server errors inline', async () => {
+    const onSubmitReview = vi
+      .fn()
+      .mockRejectedValue(new Error('head_mismatch: PR updated'));
+    const { onCompleted } = mountDialog({ onSubmitReview });
+
+    const reqChangesBtn = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-review-event-request_changes"]',
+    );
+    act(() => {
+      reqChangesBtn!.click();
+    });
+
+    const submitBtn = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-review-submit"]',
+    );
+    expect(submitBtn?.disabled).toBe(true);
+
+    const textarea = document.body.querySelector<HTMLTextAreaElement>(
+      '[data-testid="pr-review-body-input"]',
+    );
+    expect(textarea).not.toBeNull();
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        'value',
+      )?.set;
+      setter?.call(textarea, 'Please fix edge case.');
+      textarea!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(submitBtn?.disabled).toBe(false);
+
+    await act(async () => {
+      submitBtn!.click();
+      await Promise.resolve();
+    });
+
+    expect(onSubmitReview).toHaveBeenCalledWith({
+      event: 'REQUEST_CHANGES',
+      expectedHeadSha: HEAD_SHA,
+      body: 'Please fix edge case.',
+    });
+    expect(onCompleted).not.toHaveBeenCalled();
+    expect(
+      document.body.querySelector('[data-testid="pr-review-error"]')
+        ?.textContent,
+    ).toContain('head_mismatch');
+  });
+});

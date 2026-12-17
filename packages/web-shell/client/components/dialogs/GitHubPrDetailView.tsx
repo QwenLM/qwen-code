@@ -22,16 +22,18 @@ import {
   XIcon,
 } from 'lucide-react';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
-import type {
-  DaemonGitHubPullRequest,
-  DaemonGitHubPullRequestFile,
-  DaemonGitHubPullRequestFiles,
+import {
+  WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
+  type DaemonGitHubPullRequest,
+  type DaemonGitHubPullRequestFile,
+  type DaemonGitHubPullRequestFiles,
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { getDaemonErrorCode } from '../../daemon/session/session-context';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { timeAgo } from '../../utils/timeAgo';
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
+import { PrDecisionConsole } from './PrDecisionConsole';
 import styles from './GitHubPrDetailView.module.css';
 
 function daemonErrorMessage(err: unknown): string | null {
@@ -99,6 +101,7 @@ export interface GitHubPrDetailViewProps {
   now: number;
   onBack: () => void;
   onActionTriggered?: () => void;
+  onDecisionMutated?: () => void;
   /** Extension slot reserved for follow-up PR mutation actions (e.g. #20346). */
   extraActions?: ReactNode;
   /** Extension slot reserved for follow-up detail panels (e.g. #20282). */
@@ -113,10 +116,15 @@ export function GitHubPrDetailView({
   now,
   onBack,
   onActionTriggered,
+  onDecisionMutated,
   extraActions,
   extraSections,
 }: GitHubPrDetailViewProps) {
-  const { client } = useWorkspace();
+  const { client, capabilities } = useWorkspace();
+  const decisionSupported =
+    capabilities?.features?.includes(
+      WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
+    ) === true;
   const { t, language } = useI18n();
   const openExternalLink = useExternalLinkOpener();
   const backButtonRef = useRef<HTMLButtonElement>(null);
@@ -328,6 +336,17 @@ export function GitHubPrDetailView({
           <span>{checksBadge.label}</span>
         </span>
       </div>
+
+      {decisionSupported && (
+        <PrDecisionConsole
+          pr={pr}
+          workspaceCwd={workspaceCwd}
+          gitCwd={gitCwd}
+          gitSessionId={gitSessionId}
+          now={now}
+          onDecisionMutated={onDecisionMutated}
+        />
+      )}
 
       <section
         className={styles.filesSection}
