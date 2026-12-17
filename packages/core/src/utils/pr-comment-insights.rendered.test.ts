@@ -1113,4 +1113,18 @@ describe('extractCommentExcerpt rendered semantics', () => {
       ),
     ).toBe('Start');
   });
+
+  it('treats </br> as a line break and ignores <br> in comments or attributes', () => {
+    expect(extractCommentExcerpt('Hello </br> world')).toBe('Hello');
+    expect(extractCommentExcerpt('Hello <br> world')).toBe('Hello');
+    expect(
+      extractCommentExcerpt('Hello <span title="<br>">x</span> world'),
+    ).toBe('Hello x world');
+    expect(
+      extractCommentExcerpt('Hello <span title="<br/>">x</span> world'),
+    ).toBe('Hello x world');
+    expect(extractCommentExcerpt('Hello <!-- <br> --> world')).toBe(
+      'Hello world',
+    );
+  });
 });

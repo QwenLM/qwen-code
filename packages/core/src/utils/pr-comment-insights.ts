@@ -1310,6 +1310,14 @@ interface InlineDetailsContext {
   openBlockTags?: string[];
 }
 
+function hasBrLineBreak(raw: string): boolean {
+  const result = BR_TAG_RE.test(
+    maskNonContent(raw, { htmlOnly: true, dropMasked: true }),
+  );
+  BR_TAG_RE.lastIndex = 0;
+  return result;
+}
+
 function shouldBreakInlineBlockTag(
   raw: string,
   openBlockTags: string[],
@@ -1324,7 +1332,7 @@ function shouldBreakInlineBlockTag(
     const isClosing = tag.startsWith('</');
     if (name === 'details' || name === 'summary') continue;
     if (name === 'br') {
-      if (!isClosing) shouldBreak = true;
+      shouldBreak = true;
       continue;
     }
     if (!BLOCK_HTML_TAG_SET.has(name)) continue;
@@ -1732,8 +1740,7 @@ function extractInlineTokensText(
             }
           }
         }
-        const lineBreak = BR_TAG_RE.test(visibleRaw);
-        BR_TAG_RE.lastIndex = 0;
+        const lineBreak = hasBrLineBreak(visibleRaw);
         if (
           lineBreak ||
           (blockBoundaries
@@ -1847,8 +1854,7 @@ function extractInlineTokensText(
         break;
       case 'html': {
         const htmlRaw = (token as Tokens.HTML).raw;
-        const lineBreak = BR_TAG_RE.test(htmlRaw);
-        BR_TAG_RE.lastIndex = 0;
+        const lineBreak = hasBrLineBreak(htmlRaw);
         if (
           lineBreak ||
           (blockBoundaries
