@@ -231,39 +231,32 @@ describe('session input-history write ordering', () => {
     );
   });
 
-  it('awaits prompt history persistence before POST /session/:id/prompt returns 202', async () => {
+  it('returns 202 from POST /session/:id/prompt without waiting for prompt history persistence', async () => {
     const { app, sessionId } = makeHarness();
     const called = createDeferred();
     const gate = createDeferred();
     historyGate.onCall = called.resolve;
     historyGate.gate = gate.promise;
 
-    let responded = false;
-    const pendingResponse = request(app)
-      .post(`/session/${sessionId}/prompt`)
-      .send({ prompt: [{ type: 'text', text: 'prompt before 202' }] })
-      .then((res) => {
-        responded = true;
-        return res;
-      });
-
+    let res: request.Response;
     try {
+      res = await request(app)
+        .post(`/session/${sessionId}/prompt`)
+        .send({ prompt: [{ type: 'text', text: 'prompt before 202' }] });
       await called.promise;
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(responded).toBe(false);
+      expect(res.status).toBe(202);
+      expect(res.body).toMatchObject({ promptId: expect.any(String) });
     } finally {
       gate.resolve();
-      await pendingResponse.catch(() => {});
     }
-    const res = await pendingResponse;
-    expect(res.status).toBe(202);
-    expect(res.body).toMatchObject({ promptId: expect.any(String) });
 
-    const persisted = await request(app).get(
-      '/workspace/input-history?kind=prompt',
-    );
-    expect(persisted.status).toBe(200);
-    expect(persisted.body.entries).toEqual(['prompt before 202']);
+    await vi.waitFor(async () => {
+      const persisted = await request(app).get(
+        '/workspace/input-history?kind=prompt',
+      );
+      expect(persisted.status).toBe(200);
+      expect(persisted.body.entries).toEqual(['prompt before 202']);
+    });
   });
 
   it('still answers 202 and logs warn when prompt history persistence fails', async () => {
@@ -275,13 +268,15 @@ describe('session input-history write ordering', () => {
       .send({ prompt: [{ type: 'text', text: 'best effort prompt' }] });
     expect(res.status).toBe(202);
     expect(res.body).toMatchObject({ promptId: expect.any(String) });
-    expect(warn).toHaveBeenCalledWith(
-      'failed to record workspace input history',
-      expect.objectContaining({
-        sessionId,
-        kind: 'prompt',
-        error: 'simulated prompt disk failure',
-      }),
-    );
+    await vi.waitFor(() => {
+      expect(warn).toHaveBeenCalledWith(
+        'failed to record workspace input history',
+        expect.objectContaining({
+          sessionId,
+          kind: 'prompt',
+          error: 'simulated prompt disk failure',
+        }),
+      );
+    });
   });
 });
