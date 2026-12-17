@@ -17,6 +17,7 @@ import {
 } from 'react';
 import {
   ArchiveIcon,
+  BotIcon,
   ArrowLeftIcon,
   CheckCheckIcon,
   CheckIcon,
@@ -116,6 +117,7 @@ import type {
   EventInboxSideSessionHost,
   EventInboxTab,
 } from './event-inbox-types';
+import { InboxAgent, useInboxAgent } from './InboxAgent';
 import styles from './EventInboxPanel.module.css';
 
 const LIST_POLL_MS = 3_000;
@@ -185,6 +187,9 @@ export function EventInboxPanel({
   const connectionRef = useRef(connection);
   connectionRef.current = connection;
   const workspace = useWorkspace();
+  const agent = useInboxAgent(workspace.client);
+  const [agentOpen, setAgentOpen] = useState(false);
+  const showingAgent = Boolean(agent && agentOpen);
   const actions = useActions();
   const sessionCatalogController = useSessionCatalogController(
     workspace.client,
@@ -900,6 +905,7 @@ export function EventInboxPanel({
   // Capture phase lets the panel claim Escape before App's bubble-phase
   // full-view panel Escape listener tears down the entire workbench.
   useEffect(() => {
+    if (showingAgent) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (
         event.isComposing ||
@@ -939,6 +945,7 @@ export function EventInboxPanel({
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [
+    showingAgent,
     handleDoneAndNext,
     navigation.nextId,
     navigation.previousId,
@@ -1045,11 +1052,20 @@ export function EventInboxPanel({
   return (
     <div
       ref={rootRef}
-      className={styles.root}
+      className={`${styles.root} ${showingAgent ? styles.agentOpen : ''}`}
       data-web-shell-event-inbox="true"
       data-layout={isNarrow ? 'narrow' : 'wide'}
       data-testid="event-inbox-workbench"
     >
+      {agent && agentOpen && (
+        <InboxAgent
+          client={workspace.client}
+          initial={agent}
+          workspaces={registeredWorkspaces}
+          narrow={isNarrow}
+          onClose={() => setAgentOpen(false)}
+        />
+      )}
       <div
         className={`${styles.leftColumn} ${isNarrow ? styles.leftColumnFull : ''}`}
         style={isNarrow ? undefined : { flexBasis: `${splitRatio * 100}%` }}
@@ -1087,6 +1103,18 @@ export function EventInboxPanel({
           </div>
 
           <div className={styles.inboxHeaderActions}>
+            {agent && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={t('eventInbox.agent.title')}
+                title={t('eventInbox.agent.title')}
+                onClick={() => setAgentOpen(true)}
+              >
+                <BotIcon size={16} aria-hidden="true" />
+              </Button>
+            )}
             {ackableVisibleCount > 0 ? (
               <Button
                 type="button"

@@ -1,5 +1,6 @@
 import { expect, test } from './utils/test';
 import {
+  assistantTextEvent,
   createWebShellDaemonScenario,
   installMockDaemon,
 } from './utils/mockDaemon';
@@ -94,6 +95,9 @@ test('desktop wide Event Inbox navigates from sidebar, opens right split pane, c
     baseURL: String(testInfo.project.use.baseURL),
   });
 
+  await page.route('**/daemon/inbox/agent', (route) =>
+    route.fulfill({ json: { models: [], messages: [] } }),
+  );
   await page.goto('/');
   const directNavButton = page.getByRole('button', {
     name: 'Event Inbox',
@@ -220,7 +224,15 @@ test('narrow mobile Event Inbox opens in-panel overlay and preserves search stat
     baseURL: String(testInfo.project.use.baseURL),
   });
 
+  await page.route('**/daemon/inbox/agent', (route) =>
+    route.fulfill({ status: 404 }),
+  );
+  const discovery = page.waitForResponse('**/daemon/inbox/agent');
   await page.goto('/event-inbox');
+  expect((await discovery).status()).toBe(404);
+  await expect(page.getByRole('button', { name: 'Inbox Agent' })).toHaveCount(
+    0,
+  );
   await expect(page.getByTestId('event-inbox-workbench')).toBeVisible();
   await expect(page.getByTestId('event-inbox-workbench')).toHaveAttribute(
     'data-layout',
@@ -243,3 +255,133 @@ test('narrow mobile Event Inbox opens in-panel overlay and preserves search stat
   await expect(search).toHaveValue('20433');
   await expect(page.getByTestId('event-inbox-card')).toHaveCount(1);
 });
+
+for (const width of [390, 1360]) {
+  test(`Inbox Agent ${width}: manual triage, scoped read-only source and back @smoke`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width, height: 844 });
+    await installMockDaemon(
+      page,
+      createWebShellDaemonScenario({
+        workspaceCwd,
+        sessionId: 'idle-session',
+        sessions: createBaseSessions(),
+        capabilities: {
+          workspaces: [
+            { id: 'project', cwd: workspaceCwd, trusted: true, primary: true },
+          ],
+        },
+      }),
+      { baseURL: String(testInfo.project.use.baseURL) },
+    );
+    const requests: unknown[] = [];
+    const source = {
+      id: 'source',
+      version: 'v1',
+      kind: 'failure',
+      workspaceId: 'project',
+      sessionId: 'error-session',
+      summary: 'Parser failure',
+      occurredAt: Date.now(),
+    };
+    await page.route('**/daemon/inbox/agent', (route) => {
+      if (route.request().method() === 'GET')
+        return route.fulfill({
+          json: {
+            models: [
+              { id: 'a', label: 'First' },
+              { id: 'b', label: 'Second' },
+            ],
+            messages: [{ role: 'assistant', text: 'Earlier analysis' }],
+          },
+        });
+      requests.push(route.request().postDataJSON());
+      if (requests.length === 2) return route.fulfill({ status: 503 });
+      return route.fulfill({
+        json: {
+          answer:
+            requests.length === 1
+              ? '<button>Approve</button>'
+              : 'Follow-up result',
+          groups: ['info', 'watch', 'human'].map((disposition) => ({
+            title: `Group ${disposition}`,
+            reason: 'Check the source',
+            disposition,
+            eventIds:
+              disposition === 'human' ? ['source', 'missing', 'other'] : [],
+          })),
+          events: [
+            source,
+            {
+              ...source,
+              id: 'other',
+              workspaceId: 'removed',
+              summary: 'Unavailable session',
+            },
+          ],
+        },
+      });
+    });
+    await page.route(
+      '**/workspaces/project/session/error-session/transcript?*',
+      (route) =>
+        route.fulfill({
+          json: {
+            events: [assistantTextEvent('Original session content')],
+            hasMore: false,
+          },
+        }),
+    );
+    await page.goto('/event-inbox');
+    const search = page.getByTestId('event-inbox-search');
+    await search.fill('20433');
+    const open = page.getByRole('button', { name: 'Inbox Agent' });
+    await open.click();
+    const agent = page.getByRole('region', { name: 'Inbox Agent' });
+    await expect(agent).toContainText('all authorized workspaces');
+    await expect(agent).toContainText('Earlier analysis');
+    const analyze = agent.getByRole('button', { name: 'Analyze' });
+    await expect(analyze).toBeDisabled();
+    await agent.getByRole('combobox').selectOption('b');
+    expect(requests).toEqual([]);
+    await analyze.click();
+    await expect(agent).toContainText('<button>Approve</button>');
+    await expect(agent.getByRole('button', { name: 'Approve' })).toHaveCount(0);
+    await expect(agent.locator('h3')).toHaveText([
+      'Needs human attention',
+      'Watch',
+      'For information',
+    ]);
+    await expect(
+      agent.getByRole('button', { name: /Unavailable session/ }),
+    ).toBeDisabled();
+    await expect(search).toBeHidden();
+    await testInfo.attach(`inbox-agent-${width}`, {
+      body: await page.screenshot(),
+      contentType: 'image/png',
+    });
+    await agent.getByRole('button', { name: /Parser failure/ }).click();
+    await expect(agent.getByText('Original session content')).toBeVisible();
+    await expect(page).toHaveURL(/\/event-inbox$/);
+    await agent.getByTestId('inbox-source-back').click();
+    const question = agent.getByRole('textbox');
+    await question.fill('Why?');
+    const ask = agent.getByRole('button', { name: 'Ask' });
+    await ask.click();
+    await expect(agent.getByRole('alert')).toContainText('Analysis failed');
+    await expect(question).toHaveValue('Why?');
+    await ask.click();
+    await expect(agent).toContainText('Follow-up result');
+    expect(requests).toEqual([
+      { modelServiceId: 'b' },
+      { modelServiceId: 'b', question: 'Why?' },
+      { modelServiceId: 'b', question: 'Why?' },
+    ]);
+    await agent.getByRole('button', { name: 'Back' }).click();
+    await expect(search).toHaveValue('20433');
+    await expect(page.getByTestId('event-inbox-card')).toHaveCount(1);
+    await open.click();
+    await expect(agent).toContainText('Follow-up result');
+  });
+}
