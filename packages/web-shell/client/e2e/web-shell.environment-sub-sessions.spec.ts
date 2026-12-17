@@ -1,12 +1,17 @@
 import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
-import type { DaemonSessionSubSessionTaskStatus } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionShellTaskStatus,
+  DaemonSessionSubSessionTaskStatus,
+} from '@qwen-code/sdk/daemon';
 import { test, expect, type Page, type TestInfo } from './utils/test';
 import {
   DEFAULT_DAEMON_CAPABILITIES_FEATURES,
+  assistantTextEvent,
   createWebShellDaemonScenario,
   installMockDaemon,
   replayCompleteEvent,
+  toolCallEvent,
   turnCompleteEvent,
   userTextEvent,
 } from './utils/mockDaemon';
@@ -181,4 +186,237 @@ test('the section title is translated', async ({ page }, testInfo) => {
 
   mkdirSync(EVIDENCE_DIR, { recursive: true });
   await panel.screenshot({ path: resolve(EVIDENCE_DIR, 'panel-zh-CN.png') });
+});
+
+async function mountFleetSession(
+  page: Page,
+  testInfo: TestInfo,
+  options: {
+    subSessions: DaemonSessionSubSessionTaskStatus[];
+    tasks?: DaemonSessionShellTaskStatus[];
+    viewport?: { width: number; height: number };
+    theme?: 'dark' | 'light';
+  },
+): Promise<{ sessionId: string }> {
+  if (options.viewport) {
+    await page.setViewportSize(options.viewport);
+  }
+  const events = [
+    userTextEvent('Fan out the sub-session work across slices.', { id: 1 }),
+    ...(options.tasks?.length
+      ? [
+          toolCallEvent(
+            'shell-call',
+            'run_shell_command',
+            { command: options.tasks[0]!.command, is_background: true },
+            { id: 2 },
+          ),
+        ]
+      : []),
+    assistantTextEvent(
+      'All sub-session slices are dispatched. I will synthesize the results once they settle.',
+      { id: 3 },
+    ),
+    turnCompleteEvent('fan-out', { id: 4 }),
+  ];
+  const scenario = createWebShellDaemonScenario({
+    capabilities: {
+      features: [
+        ...DEFAULT_DAEMON_CAPABILITIES_FEATURES,
+        'session_sub_session_send',
+      ],
+    },
+    workflowTasks: options.tasks,
+    events,
+  });
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  await page.route(
+    (url) => url.pathname.endsWith(`/session/${scenario.sessionId}/tasks`),
+    async (route) => {
+      const includeSubSessions = route
+        .request()
+        .url()
+        .includes('includeSubSessions=true');
+      await route.fulfill({
+        json: {
+          v: 1,
+          sessionId: scenario.sessionId,
+          now: Date.now(),
+          tasks: options.tasks ?? [],
+          ...(includeSubSessions ? { subSessions: options.subSessions } : {}),
+        },
+      });
+    },
+  );
+  await page.goto(
+    `/session/${scenario.sessionId}?theme=${options.theme ?? 'dark'}`,
+  );
+  await daemon.sse.waitForConnection(scenario.sessionId);
+  await daemon.sendEvent(
+    replayCompleteEvent({
+      sessionId: scenario.sessionId,
+      replayedCount: events.length,
+    }),
+  );
+  return { sessionId: scenario.sessionId };
+}
+
+test('unifies active sub-session fleet into the bottom composer chips with popover actions and no top banner @smoke', async ({
+  page,
+}, testInfo) => {
+  const evidenceOut = process.env['SUB_SESSION_FLEET_EVIDENCE_DIR'];
+  await mountFleetSession(page, testInfo, {
+    subSessions: launches,
+    viewport: { width: 1280, height: 820 },
+  });
+
+  await expect(page.getByTestId('sub-session-fleet-banner')).toHaveCount(0);
+
+  const sessionChip = page
+    .getByTestId('composer-task-chips')
+    .locator('button[data-kind="session"][data-fleet="true"]');
+  await expect(sessionChip).toBeVisible();
+  await expect(sessionChip).toHaveText('1 sub-session waiting (1/5)');
+
+  await sessionChip.click();
+  const list = page.getByTestId('composer-task-list');
+  await expect(list).toBeVisible();
+  await expect(list).toContainText('Sub-session fleet (1/5)');
+  await expect(list.getByRole('progressbar')).toHaveAttribute(
+    'aria-valuenow',
+    '1',
+  );
+  await expect(list.getByTestId('composer-task-row')).toHaveCount(5);
+  await expect(list.getByTestId('composer-fleet-stop')).toHaveCount(2);
+
+  if (evidenceOut) {
+    mkdirSync(evidenceOut, { recursive: true });
+    await page.screenshot({
+      path: resolve(evidenceOut, 'after-desktop-expanded.png'),
+    });
+  }
+
+  await list.getByTestId('composer-fleet-open-panel').click();
+  await expect(list).toHaveCount(0);
+  await expect(page.getByTestId('environment-panel')).toBeVisible();
+});
+
+test('keeps mobile top area clear and expands sub-session fleet popover cleanly on 390px viewport @smoke', async ({
+  page,
+}, testInfo) => {
+  const evidenceOut = process.env['SUB_SESSION_FLEET_EVIDENCE_DIR'];
+  const now = Date.now();
+  const tenLaunches: DaemonSessionSubSessionTaskStatus[] = [
+    ...Array.from({ length: 5 }, (_, index) =>
+      launch({
+        id: `slice-run-${index + 1}`,
+        sessionId: `slice-run-${index + 1}`,
+        label: `Slice S${index + 1} implementation`,
+        status: 'running',
+        workspaceCwd:
+          index === 1 ? '/tmp/qwen-other-repo' : '/tmp/qwen-web-shell-e2e',
+        daemonLink: index === 4 ? 'devbox' : undefined,
+        startTime: now - (index + 1) * 45_000,
+        runtimeMs: (index + 1) * 45_000,
+      }),
+    ),
+    ...Array.from({ length: 5 }, (_, index) =>
+      launch({
+        id: `slice-cancel-${index + 1}`,
+        sessionId: `slice-cancel-${index + 1}`,
+        label: `Old attempt ${index + 1}`,
+        status: 'cancelled',
+        endTime: now - 120_000,
+      }),
+    ),
+  ];
+  const shell: DaemonSessionShellTaskStatus = {
+    kind: 'shell',
+    id: 'shell-watch',
+    label: 'npm run test:watch',
+    description: 'npm run test:watch',
+    command: 'npm run test:watch',
+    cwd: '/tmp/qwen-web-shell-e2e',
+    status: 'running',
+    startTime: now - 25_000,
+    runtimeMs: 25_000,
+  };
+
+  await mountFleetSession(page, testInfo, {
+    subSessions: tenLaunches,
+    tasks: [shell],
+    viewport: { width: 390, height: 844 },
+    theme: 'light',
+  });
+
+  await expect(page.getByTestId('sub-session-fleet-banner')).toHaveCount(0);
+
+  const chips = page.getByTestId('composer-task-chips');
+  const sessionChip = chips.locator(
+    'button[data-kind="session"][data-fleet="true"]',
+  );
+  await expect(sessionChip).toBeVisible();
+  await expect(sessionChip).toHaveText('5 sub-sessions (0/10)');
+  await expect(chips.locator('button[data-kind="shell"]')).toHaveText(
+    '1 shell',
+  );
+
+  if (evidenceOut) {
+    mkdirSync(evidenceOut, { recursive: true });
+    await page.screenshot({
+      path: resolve(evidenceOut, 'after-mobile-collapsed.png'),
+    });
+  }
+
+  await sessionChip.click();
+  const list = page.getByTestId('composer-task-list');
+  await expect(list).toBeVisible();
+  await expect(list).toContainText('Sub-session fleet (0/10)');
+
+  const overflow = await list.evaluate((el) => ({
+    scrollWidth: el.scrollWidth,
+    clientWidth: el.clientWidth,
+  }));
+  expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.clientWidth + 1);
+
+  const rowGeometry = await list.evaluate((el) => {
+    const rows = Array.from(
+      el.querySelectorAll<HTMLElement>('[data-testid="composer-task-row"]'),
+    );
+    return rows.map((row) => {
+      const r = row.getBoundingClientRect();
+      const open = row
+        .querySelector<HTMLElement>('[data-testid="composer-task-open"]')
+        ?.getBoundingClientRect();
+      const stop = row
+        .querySelector<HTMLElement>('[data-testid="composer-fleet-stop"]')
+        ?.getBoundingClientRect();
+      return {
+        top: r.top,
+        bottom: r.bottom,
+        openTop: open?.top ?? null,
+        stopTop: stop?.top ?? null,
+        stopBottom: stop?.bottom ?? null,
+      };
+    });
+  });
+  for (let i = 1; i < rowGeometry.length; i += 1) {
+    expect(rowGeometry[i]!.top).toBeGreaterThanOrEqual(
+      rowGeometry[i - 1]!.bottom - 1,
+    );
+  }
+  for (const row of rowGeometry) {
+    if (row.stopTop !== null && row.openTop !== null) {
+      expect(Math.abs(row.stopTop - row.openTop)).toBeLessThan(8);
+      expect(row.stopBottom!).toBeLessThanOrEqual(row.bottom + 1);
+    }
+  }
+
+  if (evidenceOut) {
+    await page.screenshot({
+      path: resolve(evidenceOut, 'after-mobile-expanded.png'),
+    });
+  }
 });

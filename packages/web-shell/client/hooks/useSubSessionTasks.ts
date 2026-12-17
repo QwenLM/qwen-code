@@ -331,12 +331,11 @@ export function useEnvironmentSubSessions(deps: {
         onCancelSubSession,
         cancellingSubSessionIds: cancellingIds,
       },
-      banner: {
+      fleet: {
         sessionKey: connection.sessionId,
         subSessions: tasks,
         baseWorkspaceCwd: workspaceCwd,
         catalogSummaries,
-        onOpenSubSession,
         onCancelSubSession,
         cancellingSubSessionIds: cancellingIds,
         onOpenPanel,

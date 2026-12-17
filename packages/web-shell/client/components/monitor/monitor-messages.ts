@@ -109,9 +109,23 @@ export const MONITOR_MESSAGES_EN: Messages = {
   'subSessionFleet.stopFailed': 'Failed to stop sub-session.',
   'subSessionFleet.banner.title': (v) =>
     `Sub-session fleet (${num(v, 'completed')}/${num(v, 'total')})`,
-  'subSessionFleet.banner.expand': 'Expand fleet details',
-  'subSessionFleet.banner.collapse': 'Collapse fleet banner',
   'subSessionFleet.banner.openPanel': 'Fleet panel',
+  'subSessionFleet.chip.running': (v) =>
+    num(v, 'running') === 1
+      ? `1 sub-session (${num(v, 'completed')}/${num(v, 'total')})`
+      : `${num(v, 'running')} sub-sessions (${num(v, 'completed')}/${num(v, 'total')})`,
+  'subSessionFleet.chip.runningFailed': (v) =>
+    num(v, 'running') === 1
+      ? `1 sub-session · ${num(v, 'failed')} failed (${num(v, 'completed')}/${num(v, 'total')})`
+      : `${num(v, 'running')} sub-sessions · ${num(v, 'failed')} failed (${num(v, 'completed')}/${num(v, 'total')})`,
+  'subSessionFleet.chip.waiting': (v) =>
+    num(v, 'waiting') === 1
+      ? `1 sub-session waiting (${num(v, 'completed')}/${num(v, 'total')})`
+      : `${num(v, 'waiting')} sub-sessions waiting (${num(v, 'completed')}/${num(v, 'total')})`,
+  'subSessionFleet.chip.failed': (v) =>
+    num(v, 'failed') === 1
+      ? `1 sub-session failed (${num(v, 'completed')}/${num(v, 'total')})`
+      : `${num(v, 'failed')} sub-sessions failed (${num(v, 'completed')}/${num(v, 'total')})`,
 };
 
 export const MONITOR_MESSAGES_ZH: Messages = {
@@ -205,9 +219,15 @@ export const MONITOR_MESSAGES_ZH: Messages = {
   'subSessionFleet.stopFailed': '停止子会话失败。',
   'subSessionFleet.banner.title': (v) =>
     `子任务集群 (${num(v, 'completed')}/${num(v, 'total')})`,
-  'subSessionFleet.banner.expand': '展开子任务集群详情',
-  'subSessionFleet.banner.collapse': '收起子任务集群提示条',
   'subSessionFleet.banner.openPanel': '集群面板',
+  'subSessionFleet.chip.running': (v) =>
+    `${num(v, 'running')} 个子会话 (${num(v, 'completed')}/${num(v, 'total')})`,
+  'subSessionFleet.chip.runningFailed': (v) =>
+    `${num(v, 'running')} 个子会话 · ${num(v, 'failed')} 失败 (${num(v, 'completed')}/${num(v, 'total')})`,
+  'subSessionFleet.chip.waiting': (v) =>
+    `${num(v, 'waiting')} 个子会话待处理 (${num(v, 'completed')}/${num(v, 'total')})`,
+  'subSessionFleet.chip.failed': (v) =>
+    `${num(v, 'failed')} 个子会话失败 (${num(v, 'completed')}/${num(v, 'total')})`,
 };
 
 export const MONITOR_MESSAGES_ZH_TW: Messages = {
@@ -302,9 +322,15 @@ export const MONITOR_MESSAGES_ZH_TW: Messages = {
   'subSessionFleet.stopFailed': '停止子工作階段失敗。',
   'subSessionFleet.banner.title': (v) =>
     `子任務群集 (${num(v, 'completed')}/${num(v, 'total')})`,
-  'subSessionFleet.banner.expand': '展開子任務群集詳情',
-  'subSessionFleet.banner.collapse': '收合子任務群集提示列',
   'subSessionFleet.banner.openPanel': '群集面板',
+  'subSessionFleet.chip.running': (v) =>
+    `${num(v, 'running')} 個子工作階段 (${num(v, 'completed')}/${num(v, 'total')})`,
+  'subSessionFleet.chip.runningFailed': (v) =>
+    `${num(v, 'running')} 個子工作階段 · ${num(v, 'failed')} 失敗 (${num(v, 'completed')}/${num(v, 'total')})`,
+  'subSessionFleet.chip.waiting': (v) =>
+    `${num(v, 'waiting')} 個子工作階段待處理 (${num(v, 'completed')}/${num(v, 'total')})`,
+  'subSessionFleet.chip.failed': (v) =>
+    `${num(v, 'failed')} 個子工作階段失敗 (${num(v, 'completed')}/${num(v, 'total')})`,
 };
 
 export const MONITOR_MESSAGES_RU: Messages = {
@@ -400,9 +426,15 @@ export const MONITOR_MESSAGES_RU: Messages = {
   'subSessionFleet.stopFailed': 'Не удалось остановить подсессию.',
   'subSessionFleet.banner.title': (v) =>
     `Подсессии (${num(v, 'completed')}/${num(v, 'total')})`,
-  'subSessionFleet.banner.expand': 'Развернуть список подсессий',
-  'subSessionFleet.banner.collapse': 'Свернуть панель подсессий',
   'subSessionFleet.banner.openPanel': 'Панель подсессий',
+  'subSessionFleet.chip.running': (v) =>
+    `Подсессии: ${num(v, 'running')} (${num(v, 'completed')}/${num(v, 'total')})`,
+  'subSessionFleet.chip.runningFailed': (v) =>
+    `Подсессии: ${num(v, 'running')} · ошибок ${num(v, 'failed')} (${num(v, 'completed')}/${num(v, 'total')})`,
+  'subSessionFleet.chip.waiting': (v) =>
+    `Подсессии: ждут ${num(v, 'waiting')} (${num(v, 'completed')}/${num(v, 'total')})`,
+  'subSessionFleet.chip.failed': (v) =>
+    `Подсессии: ошибок ${num(v, 'failed')} (${num(v, 'completed')}/${num(v, 'total')})`,
 };
 
 export const MONITOR_MESSAGES_AR: Messages = {
@@ -497,7 +529,13 @@ export const MONITOR_MESSAGES_AR: Messages = {
   'subSessionFleet.stopFailed': 'تعذّر إيقاف الجلسة الفرعية.',
   'subSessionFleet.banner.title': (v) =>
     `الجلسات الفرعية (${num(v, 'completed')}/${num(v, 'total')})`,
-  'subSessionFleet.banner.expand': 'توسيع تفاصيل الجلسات الفرعية',
-  'subSessionFleet.banner.collapse': 'طيّ شريط الجلسات الفرعية',
   'subSessionFleet.banner.openPanel': 'لوحة الأسطول',
+  'subSessionFleet.chip.running': (v) =>
+    `جلسات فرعية: ${num(v, 'running')} (${num(v, 'completed')}/${num(v, 'total')})`,
+  'subSessionFleet.chip.runningFailed': (v) =>
+    `${num(v, 'running')} فرعية · فشل ${num(v, 'failed')} (${num(v, 'completed')}/${num(v, 'total')})`,
+  'subSessionFleet.chip.waiting': (v) =>
+    `بانتظارك ${num(v, 'waiting')} فرعية (${num(v, 'completed')}/${num(v, 'total')})`,
+  'subSessionFleet.chip.failed': (v) =>
+    `فشل ${num(v, 'failed')} فرعية (${num(v, 'completed')}/${num(v, 'total')})`,
 };

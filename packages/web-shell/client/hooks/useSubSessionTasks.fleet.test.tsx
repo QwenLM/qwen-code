@@ -256,8 +256,8 @@ describe('useEnvironmentSubSessions fleet wiring', () => {
     expect(harness.subscribeWorkspacePages).toHaveBeenCalledTimes(1);
     expect(harness.unsubscribeMock).not.toHaveBeenCalled();
 
-    // Banner panel opener persists + opens
-    ref.current!.banner.onOpenPanel?.();
+    // Fleet panel opener persists + opens
+    ref.current!.fleet.onOpenPanel?.();
     expect(persistOpen).toHaveBeenCalledWith(true);
     expect(setOpen).toHaveBeenCalledWith(true);
 
@@ -312,9 +312,9 @@ describe('useEnvironmentSubSessions fleet wiring', () => {
     expect(ref.current!.props.cancellingSubSessionIds?.has('child-local')).toBe(
       true,
     );
-    expect(
-      ref.current!.banner.cancellingSubSessionIds?.has('child-local'),
-    ).toBe(true);
+    expect(ref.current!.fleet.cancellingSubSessionIds?.has('child-local')).toBe(
+      true,
+    );
     const getTasksBeforeResolve = harness.getTasksMock.mock.calls.length;
 
     currentTasks = [{ ...localTask, status: 'completed' }, remoteTask];

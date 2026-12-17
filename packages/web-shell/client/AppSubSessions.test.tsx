@@ -466,7 +466,7 @@ describe('App sub-sessions in the environment panel', () => {
     unmount();
   });
 
-  it('mounts the collapsible sub-session fleet banner above the transcript for an active fleet', async () => {
+  it('routes active sub-session fleet state to the bottom composer task chips without mounting a top banner', async () => {
     listed([
       launch({ id: 'child-1', sessionId: 'child-1', status: 'running' }),
       launch({ id: 'child-2', sessionId: 'child-2', status: 'running' }),
@@ -476,21 +476,38 @@ describe('App sub-sessions in the environment panel', () => {
     });
     await flush();
 
-    const banner = container.querySelector<HTMLElement>(
-      '[data-testid="sub-session-fleet-banner"]',
-    );
-    expect(banner).not.toBeNull();
-    expect(banner?.getAttribute('data-expanded')).toBe('false');
-    act(() => {
-      banner!
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="sub-session-fleet-banner-toggle"]',
-        )!
-        .click();
-    });
     expect(
-      container.querySelector('[data-testid="sub-session-fleet-banner-list"]'),
-    ).not.toBeNull();
+      container.querySelector('[data-testid="sub-session-fleet-banner"]'),
+    ).toBeNull();
+    expect(testState.latestTaskChipsSubSessionFleet).toMatchObject({
+      sessionKey: 'session-1',
+      subSessions: [
+        expect.objectContaining({ id: 'child-1', sessionId: 'child-1' }),
+        expect.objectContaining({ id: 'child-2', sessionId: 'child-2' }),
+      ],
+    });
+    expect(typeof testState.latestTaskChipsSubSessionFleet?.onOpenPanel).toBe(
+      'function',
+    );
+    unmount();
+  });
+
+  it('omits the fleet panel opener on bottom chips when the environment panel cannot show sub-sessions', async () => {
+    listed([
+      launch({ id: 'child-1', sessionId: 'child-1', status: 'running' }),
+      launch({ id: 'child-2', sessionId: 'child-2', status: 'running' }),
+    ]);
+    const { unmount } = renderApp({
+      header: { items: ['title'] },
+    });
+    await flush();
+
+    expect(testState.latestTaskChipsSubSessionFleet?.subSessions).toHaveLength(
+      2,
+    );
+    expect(
+      testState.latestTaskChipsSubSessionFleet?.onOpenPanel,
+    ).toBeUndefined();
     unmount();
   });
 });

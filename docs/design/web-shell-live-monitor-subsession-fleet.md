@@ -43,9 +43,11 @@ Web Shell surfaces leave two blind spots:
   (`completed / running / waiting / failed`), status filters, optional branch
   and PR quick signals resolved from already-cached catalog summaries (zero
   extra HTTP fetches), inline jump, and inline stop for local running children.
-- Add a lightweight, collapsible top banner/badge (`SubSessionFleetBanner`) in
-  active parent chat views whenever the session owns 2 or more sub-sessions with
-  running, waiting, or failed work.
+- Unify active sub-session fleet progress and quick actions into the bottom
+  composer task chip row (`ComposerTaskChips`) whenever the session owns 2 or
+  more sub-sessions with running, waiting, or failed work, avoiding a separate
+  top banner that duplicates the bottom session chip and consumes vertical
+  transcript space on mobile.
 - Stay strictly frontend-only (`packages/web-shell`) and strictly orthogonal to
   concurrent slices and in-flight PRs.
 
@@ -156,7 +158,7 @@ Web Shell surfaces leave two blind spots:
 - Preserves input ordering within the same priority bucket so existing
   `EnvironmentPanel` contracts remain intact.
 
-#### Panel & Banner (`SubSessionFleetPanel.tsx`, `SubSessionFleetBanner.tsx`)
+#### Panel & Bottom Composer Fleet Surface (`SubSessionFleetPanel.tsx`, `ComposerTaskChips.tsx`)
 
 - `EnvironmentPanel.tsx` delegates its `subSessions` section body to
   `SubSessionFleetPanel`.
@@ -168,11 +170,13 @@ Web Shell surfaces leave two blind spots:
   optional branch/PR quick signals, and renders a sibling inline stop button
   (never nested inside the opener button) for local running/waiting launches
   (`!task.daemonLink`).
-- `SubSessionFleetBanner` renders above the active chat body when
-  `shouldShowBanner` is true. It shows aggregate progress and counts, lets the
-  user collapse to a compact badge or expand an inline quick-jump/stop list on
-  desktop and mobile, and provides a one-tap button to open the full right
-  environment panel.
+- Instead of mounting a separate top banner above the transcript, `ComposerTaskChips`
+  upgrades its bottom `session` chip into a compact sub-session fleet chip
+  whenever `shouldShowBanner` is true (showing waiting, running, or failed counts
+  alongside `(completed/total)` progress). Expanding the chip opens the shared
+  popover above the composer with a segmented progress bar, priority-sorted rows
+  (location tag, PR quick signal, inline stop for local running/waiting launches),
+  and a one-tap `Fleet panel` button to open the full right environment panel.
 
 ### 3. Independent i18n Module & Transcript Bundle Protection
 
@@ -220,7 +224,7 @@ Web Shell surfaces leave two blind spots:
 - **Test file size gate (> 1000 lines warning / > 2500 lines block)**: Split
   unit and DOM tests into focused topic files (`live-monitor-model.test.ts`,
   `LiveMonitorGrid.test.tsx`, `sub-session-fleet-model.test.ts`,
-  `SubSessionFleetPanel.test.tsx`, `SubSessionFleetBanner.test.tsx`,
+  `SubSessionFleetPanel.test.tsx`, `ComposerTaskChips.fleet.test.tsx`,
   `monitor-messages.test.ts`), each well under 1000 lines.
 
 ## Validation Plan & Acceptance Criteria
@@ -232,10 +236,10 @@ Web Shell surfaces leave two blind spots:
      subscription (`subscribeEvents` call count === 0), priority ordering, view
      switching, inline cancel, lineage focus, split handoff (≤ 6), and
      non-English (`zh-CN`) rendering.
-   - `SubSessionFleetPanel` & `SubSessionFleetBanner`: progress bar counts,
+   - `SubSessionFleetPanel` & `ComposerTaskChips` fleet mode: progress bar counts,
      status filters, branch/PR display, inline jump & cancel, remote
-     `daemonLink` cancel omission, collapsible banner toggling, and preserved
-     `EnvironmentPanel` regression suite.
+     `daemonLink` cancel omission, bottom chip progress/state rendering and
+     popover toggling, and preserved `EnvironmentPanel` regression suite.
    - `monitor-messages`: exact key parity across all 5 locales, non-English
      translation checks, English singular counts, `zh-TW` glyph gate, transcript
      stub parity, and pinned `TRANSCRIPT_STUBS` registration.
