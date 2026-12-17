@@ -1125,6 +1125,14 @@ sidecar runtime token. It exits `1` when the report carries errors or when every
 requested category was skipped, and prints `Daemon cleanup incomplete (every
 category was skipped)` in that case rather than claiming a completed reclaim.
 
+### `GET /daemon/inbox/agent` and `POST /daemon/inbox/agent`
+
+Process-global, primary daemon operator only. Both methods require the runtime credential (or trusted primary loopback in open mode). Responses are `no-store`. GET returns `{ models: { id: string, label: string }[], messages: { role: 'user' | 'assistant', text: string }[] }` without contacting a model. Dialogue is volatile and shared by clients of this operator, not workspace session history.
+
+POST only on explicit user request. Send JSON `{ modelServiceId: string, question?: string }` (configured ID up to 256 UTF-16 units, question up to 2000). The daemon supplies current authorized events; clients cannot supply events, history or actions. Analysis sends event summaries and follow-up context to the selected model without tools. Changing model or losing evidence invalidates context. Success returns `{ answer: string, groups: { title: string, reason: string, disposition: 'human' | 'watch' | 'info', eventIds: string[] }[], events: InboxEvent[] }`. Each event has string `id`, `version`, `kind`, `summary`, optional string `workspaceId`, `sessionId`, and numeric `occurredAt` (Unix milliseconds). Treat groups as advice, not commands.
+
+Invalid input or model returns 400, stale evidence 409, concurrent analysis 429, analysis failure 502, unavailable state 503 and deadline expiry 504. Retry manually with a fresh snapshot; the ordinary inbox remains available independently.
+
 ### `GET /daemon/status`
 
 Read-only operator diagnostics. Unlike `/health`, this is a normal daemon API:

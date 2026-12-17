@@ -1,0 +1,17 @@
+# Inbox Agent HTTP integration
+
+[English](inbox-agent-http.md) | [简体中文](inbox-agent-http.zh-CN.md)
+
+## Problem and scope
+
+The Web Shell inbox requires manual triage. Phase one adds explicit, read-only analysis and follow-ups, not polling, dispatch, approval or changes to workspace sessions.
+
+## Design
+
+Mount `/daemon/inbox/agent` in the normal daemon on the primary listener behind the runtime credential gate. The route is process-global: a single workspace credential must not grant access to the combined ledger. GET lists models and valid in-memory dialogue without inference. POST accepts only a configured model service ID and an optional question, never client events or history. Use the server ledger, triage validator and isolated tool-free conversation. Return groups with the exact event snapshot used for analysis.
+
+Allow one turn at a time, cap input and abort on timeout or disconnect. Invalidate history when its authorized evidence or model changes. Recheck before delivery and fail closed on stale evidence; the client can still use the manual inbox. Do not echo provider errors or cache responses.
+
+## Acceptance and open questions
+
+Exercise authentication, malformed and overlapping requests, cancellation, scope and model changes in route tests. In an isolated packaged daemon verify desktop and narrow Web Shell requests reach a local model stub only on demand, follow-ups work and unavailable analysis leaves manual operation intact. No automatic actions or persistent dialogue in this phase. No open protocol decisions.
