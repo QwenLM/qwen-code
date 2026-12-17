@@ -344,6 +344,7 @@ describe('ChatEditor model route health UI', () => {
       'button[aria-expanded]',
     )!;
     expect(metric.textContent).toBe('7.5 tok/s');
+    expect(metric.getAttribute('aria-label')).toContain('7.5 tok/s');
     act(() => metric.click());
     expect(host.textContent).toContain('Source: Model Provider');
     expect(host.textContent).toContain('TTFT');

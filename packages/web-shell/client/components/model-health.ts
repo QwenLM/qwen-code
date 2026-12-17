@@ -269,6 +269,23 @@ const STATUS_RANK: Record<WebShellModelRouteHealthStatus, number> = {
   unhealthy: 3,
 };
 
+export function sortModelsByHealthFlat<
+  T extends {
+    id: string;
+    disabled?: boolean;
+    section?: string;
+    flat?: boolean;
+  },
+>(
+  items: readonly T[],
+  healthById: ReadonlyMap<string, WebShellModelRouteHealth> | undefined,
+): Array<T & { flat: boolean }> {
+  return compareModelsByHealth(items, healthById).map((item) => ({
+    ...item,
+    flat: true,
+  }));
+}
+
 export function compareModelsByHealth<
   T extends { id: string; disabled?: boolean },
 >(

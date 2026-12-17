@@ -10,6 +10,7 @@ import {
   formatModelHealthCompact,
   formatModelHealthMetric,
   formatModelHealthTooltip,
+  sortModelsByHealthFlat,
   type WebShellModelRouteHealth,
 } from './model-health';
 
@@ -163,5 +164,21 @@ describe('model-health formatting and sorting', () => {
       'failing-403',
       'disabled-model',
     ]);
+
+    const sectioned = sortModelsByHealthFlat(
+      [
+        { id: 'healthy-medium', section: 'model.favorites' },
+        { id: 'healthy-fastest', section: 'model.section' },
+      ],
+      healthById,
+    );
+    expect(sectioned.map((item) => item.id)).toEqual([
+      'healthy-fastest',
+      'healthy-medium',
+    ]);
+    expect(sectioned.every((item) => item.flat)).toBe(true);
+    expect(
+      sectioned.find((item) => item.id === 'healthy-medium')?.section,
+    ).toBe('model.favorites');
   });
 });

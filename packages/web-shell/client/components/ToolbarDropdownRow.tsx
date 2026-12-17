@@ -287,7 +287,7 @@ export function ToolbarDropdownRow({
         <button
           type="button"
           aria-expanded={expanded}
-          aria-label={buildModelRowTitle(item.label, activeHealth, language)}
+          aria-label={`${activeHealthSummary} — ${buildModelRowTitle(item.label, activeHealth, language)}`}
           onClick={() => setExpanded(!expanded)}
         >
           <ModelHealthMetaRow health={activeHealth} language={language} />

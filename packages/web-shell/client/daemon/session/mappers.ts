@@ -176,6 +176,13 @@ export function mapSessionContextModels(
       const reasoningPreview = mapReasoningControls(
         meta?.['configOptions'] ?? model?.['configOptions'],
       );
+      const preferenceKey =
+        getString(meta, 'preferenceKey') ?? getString(model, 'preferenceKey');
+      const registryRouteKey =
+        getString(meta, 'registryRouteKey') ??
+        getString(model, 'registryRouteKey');
+      const endpointHost =
+        getString(meta, 'endpointHost') ?? getString(model, 'endpointHost');
       models.push({
         id: modelId,
         baseModelId:
@@ -197,6 +204,9 @@ export function mapSessionContextModels(
         ...(getString(meta, 'envKey') !== undefined
           ? { envKey: getString(meta, 'envKey') }
           : {}),
+        ...(preferenceKey ? { preferenceKey } : {}),
+        ...(registryRouteKey ? { registryRouteKey } : {}),
+        ...(endpointHost ? { endpointHost } : {}),
         ...(typeof meta?.['isRuntime'] === 'boolean'
           ? { isRuntime: meta['isRuntime'] }
           : {}),
@@ -355,24 +365,48 @@ export function mergeModelMetadata(
   }
   const byId = new Map<string, DaemonModelInfo>();
   for (const candidate of fallbackModels) {
-    if (!candidate.reasoningPreview && !candidate.description) continue;
+    if (
+      !candidate.reasoningPreview &&
+      !candidate.description &&
+      !candidate.preferenceKey &&
+      !candidate.registryRouteKey &&
+      !candidate.endpointHost
+    ) {
+      continue;
+    }
     const existing = byId.get(candidate.id);
     if (!existing) {
       byId.set(candidate.id, candidate);
       continue;
     }
-    if (!existing.reasoningPreview && candidate.reasoningPreview) {
-      byId.set(candidate.id, {
-        ...existing,
-        reasoningPreview: candidate.reasoningPreview,
-      });
+    const nextReasoningPreview =
+      existing.reasoningPreview ?? candidate.reasoningPreview;
+    const nextDescription = existing.description ?? candidate.description;
+    const nextPreferenceKey = existing.preferenceKey ?? candidate.preferenceKey;
+    const nextRegistryRouteKey =
+      existing.registryRouteKey ?? candidate.registryRouteKey;
+    const nextEndpointHost = existing.endpointHost ?? candidate.endpointHost;
+    if (
+      nextReasoningPreview === existing.reasoningPreview &&
+      nextDescription === existing.description &&
+      nextPreferenceKey === existing.preferenceKey &&
+      nextRegistryRouteKey === existing.registryRouteKey &&
+      nextEndpointHost === existing.endpointHost
+    ) {
+      continue;
     }
-    if (!existing.description && candidate.description) {
-      byId.set(candidate.id, {
-        ...byId.get(candidate.id)!,
-        description: candidate.description,
-      });
-    }
+    byId.set(candidate.id, {
+      ...existing,
+      ...(nextReasoningPreview
+        ? { reasoningPreview: nextReasoningPreview }
+        : {}),
+      ...(nextDescription ? { description: nextDescription } : {}),
+      ...(nextPreferenceKey ? { preferenceKey: nextPreferenceKey } : {}),
+      ...(nextRegistryRouteKey
+        ? { registryRouteKey: nextRegistryRouteKey }
+        : {}),
+      ...(nextEndpointHost ? { endpointHost: nextEndpointHost } : {}),
+    });
   }
   if (byId.size === 0) return models;
   return models.map((model) => {
@@ -381,9 +415,16 @@ export function mergeModelMetadata(
     const description = model.description ?? fallback.description;
     const reasoningPreview =
       model.reasoningPreview ?? fallback.reasoningPreview;
+    const preferenceKey = model.preferenceKey ?? fallback.preferenceKey;
+    const registryRouteKey =
+      model.registryRouteKey ?? fallback.registryRouteKey;
+    const endpointHost = model.endpointHost ?? fallback.endpointHost;
     if (
       description === model.description &&
-      reasoningPreview === model.reasoningPreview
+      reasoningPreview === model.reasoningPreview &&
+      preferenceKey === model.preferenceKey &&
+      registryRouteKey === model.registryRouteKey &&
+      endpointHost === model.endpointHost
     ) {
       return model;
     }
@@ -391,6 +432,9 @@ export function mergeModelMetadata(
       ...model,
       ...(description ? { description } : {}),
       ...(reasoningPreview ? { reasoningPreview } : {}),
+      ...(preferenceKey ? { preferenceKey } : {}),
+      ...(registryRouteKey ? { registryRouteKey } : {}),
+      ...(endpointHost ? { endpointHost } : {}),
     };
   });
 }

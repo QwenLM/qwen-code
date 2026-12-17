@@ -14,10 +14,10 @@ import {
 import { ChevronDownIcon, SearchIcon } from 'lucide-react';
 import { Input } from './ui/input';
 import {
-  compareModelsByHealth,
   formatModelHealthCompact,
   formatModelHealthMetric,
   formatModelHealthTooltip,
+  sortModelsByHealthFlat,
   type ModelPickerSortMode,
   type WebShellModelRouteHealth,
   type WebShellModelRouteHealthStatus,
@@ -26,7 +26,13 @@ import { getModelHealthMessages } from './model-health-messages';
 import styles from './ChatEditor.module.css';
 
 export function useModelHealthPickerState<
-  T extends { id: string; disabled?: boolean; description?: string },
+  T extends {
+    id: string;
+    disabled?: boolean;
+    description?: string;
+    section?: string;
+    flat?: boolean;
+  },
 >(
   items: readonly T[],
   filteredItems: readonly T[],
@@ -41,7 +47,7 @@ export function useModelHealthPickerState<
   );
   const visibleItems =
     hasModelHealth && sortMode === 'health'
-      ? compareModelsByHealth(filteredItems, modelHealthById)
+      ? sortModelsByHealthFlat(filteredItems, modelHealthById)
       : filteredItems;
   const toggleSortMode = () =>
     setSortMode((prev) => (prev === 'default' ? 'health' : 'default'));
