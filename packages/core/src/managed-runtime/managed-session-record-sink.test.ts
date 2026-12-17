@@ -586,28 +586,31 @@ describe('managed session record sink', () => {
     await harness.close();
   });
 
-  it.each(['memory_catalog_snapshot', 'permission_context_snapshot'] as const)(
+  it.each([
+    [
+      'memory_catalog_snapshot',
+      {
+        text: 'full catalog',
+        partMetadata: { 'qwen-code:memory-catalog-snapshot': true },
+      },
+    ],
+    [
+      'permission_context_snapshot',
+      {
+        text: 'effective permissions',
+        partMetadata: { 'qwen-code:permission-context': 'default' },
+      },
+    ],
+    ['startup_context', { text: '<system-reminder>startup</system-reminder>' }],
+    ['context_reminder', { text: '<system-reminder>added</system-reminder>' }],
+  ] as const)(
     'round-trips %s through the managed projection',
-    async (subtype) => {
+    async (subtype, part) => {
       const harness = await createHarness();
       const snapshot = record({
         type: 'system',
         subtype,
-        message: {
-          role: 'user',
-          parts: [
-            {
-              text:
-                subtype === 'memory_catalog_snapshot'
-                  ? 'full catalog'
-                  : 'effective permissions',
-              partMetadata:
-                subtype === 'memory_catalog_snapshot'
-                  ? { 'qwen-code:memory-catalog-snapshot': true }
-                  : { 'qwen-code:permission-context': 'default' },
-            },
-          ],
-        },
+        message: { role: 'user', parts: [part] },
       });
       await harness.sink.write(snapshot);
       expect(await harness.sink.project()).toEqual([snapshot]);

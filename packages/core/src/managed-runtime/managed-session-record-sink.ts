@@ -40,6 +40,8 @@ const CARRIED_SYSTEM_SUBTYPES = new Set([
   'microcompaction',
   'memory_catalog_snapshot',
   'permission_context_snapshot',
+  'startup_context',
+  'context_reminder',
   'slash_command',
   'at_command',
   'ui_telemetry',

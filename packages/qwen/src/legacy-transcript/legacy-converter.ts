@@ -27,6 +27,8 @@ const ATTACHMENT_SYSTEM_SUBTYPES = new Set([
   'at_command',
   'memory_catalog_snapshot',
   'permission_context_snapshot',
+  'startup_context',
+  'context_reminder',
   'omni_recall',
 ]);
 
