@@ -21,6 +21,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from '../ui/dialog';
+import {
+  hasOpenOverlay,
+  isImeComposingEscape,
+  isTopInBand,
+  overlayStack,
+  registerOverlay,
+} from '../overlays/overlay-stack';
 import styles from './DialogShell.module.css';
 
 type DialogSize = 'sm' | 'md' | 'lg' | 'xl' | 'auto';
@@ -73,13 +80,11 @@ function getFocusable(container: HTMLElement | null): HTMLElement[] {
   );
 }
 
-const shellStack: object[] = [];
-
 export const DialogShellIdContext = createContext<object | null>(null);
 
 export function isTopDialogShellId(shellId: object | null): boolean {
   if (shellId === null) return true;
-  return shellStack[shellStack.length - 1] === shellId;
+  return isTopInBand('modal', shellId);
 }
 
 export function DialogShell({
@@ -123,47 +128,30 @@ export function DialogShell({
   );
   const backdropPressStartedRef = useRef(false);
   const backdropPressEndedRef = useRef(false);
+  const dismissibleRef = useRef(dismissible);
+  dismissibleRef.current = dismissible;
   const shellIdRef = useRef<object | null>(null);
   if (shellIdRef.current === null) shellIdRef.current = {};
 
   useEffect(() => {
+    overlayStack.update(shellIdRef.current!, { dismissOnEscape: dismissible });
+  }, [dismissible]);
+
+  useEffect(() => {
     const shellId = shellIdRef.current!;
-    shellStack.push(shellId);
+    const unregisterOverlay = registerOverlay({
+      id: shellId,
+      band: 'modal',
+      dismissOnEscape: dismissibleRef.current,
+      preserveImeEscape: true,
+    });
     // Captured at mount: the caller's restore target (e.g. the row menu
     // trigger) is already set by the gesture that opened this dialog.
     const restoreTarget = modalRestoreFocusRef?.current ?? null;
-    const preserveImeEscape = (event: KeyboardEvent) => {
-      if (
-        event.key !== 'Escape' ||
-        (!event.isComposing && event.keyCode !== 229) ||
-        !isTopDialogShellId(shellId)
-      ) {
-        return;
-      }
-      // Radix handles Escape on document capture and otherwise prevents the
-      // native IME cancellation. Mask it only for Radix, then restore it before
-      // the event continues to the focused input.
-      Object.defineProperty(event, 'key', {
-        configurable: true,
-        value: 'Process',
-      });
-      document.addEventListener(
-        'keydown',
-        (currentEvent) => {
-          if (currentEvent === event) Reflect.deleteProperty(event, 'key');
-        },
-        { capture: true, once: true },
-      );
-    };
-    window.addEventListener('keydown', preserveImeEscape, { capture: true });
 
     return () => {
-      window.removeEventListener('keydown', preserveImeEscape, {
-        capture: true,
-      });
-      const index = shellStack.indexOf(shellId);
-      if (index >= 0) shellStack.splice(index, 1);
-      if (shellStack.length === 0) {
+      unregisterOverlay();
+      if (!hasOpenOverlay('modal')) {
         // Prefer the caller's explicit restore target over whatever happened
         // to be focused at mount, which for a menu-handoff dialog is the
         // about-to-unmount menu item.
@@ -240,7 +228,7 @@ export function DialogShell({
           onInteractOutside={(event) => event.preventDefault()}
           onEscapeKeyDown={(event) => {
             if (event.defaultPrevented) return;
-            if (event.isComposing || event.keyCode === 229) {
+            if (isImeComposingEscape(event)) {
               return;
             }
             if (!isTopDialogShellId(shellIdRef.current)) {
