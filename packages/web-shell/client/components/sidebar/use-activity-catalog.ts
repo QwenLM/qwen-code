@@ -6,6 +6,7 @@ import {
   type SessionCatalogQuery,
 } from '../../session-catalog/session-catalog-store';
 import type { ActivityEntry } from './activity-model';
+import type { SessionSort } from './SessionSortMenu';
 import {
   ActivityPreviewTooLargeError,
   isTranscriptTooLargeError,
@@ -73,7 +74,9 @@ interface ActivityCatalogOptions {
   enabled: boolean;
   open: boolean;
   liveStateEnabled: boolean;
-  sortBy?: 'createdAt' | 'recencyAt';
+  sortBy?: SessionSort;
+  groupByParent?: boolean;
+  sourceType?: string;
   currentKey?: string;
   onArchivedCurrent: (entry: ActivityEntry) => void;
 }
@@ -85,12 +88,19 @@ export function useActivityCatalog({
   open,
   liveStateEnabled,
   sortBy,
+  groupByParent,
+  sourceType,
   currentKey,
   onArchivedCurrent,
 }: ActivityCatalogOptions) {
   const store = useMemo(() => getSessionCatalogStore(client), [client]);
   const workspaceScope = JSON.stringify([...workspaceCwds].sort());
-  const scope = JSON.stringify([workspaceScope, sortBy]);
+  const scope = JSON.stringify([
+    workspaceScope,
+    sortBy,
+    groupByParent,
+    sourceType,
+  ]);
   const owner = useMemo(() => ({ client, scope }), [client, scope]);
   const latest = useRef({ owner, currentKey, onArchivedCurrent });
   latest.current = { owner, currentKey, onArchivedCurrent };
@@ -102,12 +112,14 @@ export function useActivityCatalog({
         options: {
           archiveState: 'active',
           ...(sortBy ? { sortBy } : {}),
+          ...(groupByParent ? { groupByParent: true } : {}),
+          ...(sourceType ? { sourceType } : {}),
           view: 'organized',
           group: 'all',
           pageSize: 100,
         },
       })),
-    [workspaceScope, sortBy],
+    [workspaceScope, sortBy, groupByParent, sourceType],
   );
   const [pages, setPages] = useState<{
     client: DaemonClient;
