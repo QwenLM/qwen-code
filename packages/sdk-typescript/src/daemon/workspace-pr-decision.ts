@@ -88,6 +88,10 @@ function assertPositivePrNumber(prNumber: number): void {
   }
 }
 
+function encodeWorkspaceSelector(workspaceSelector: string): string {
+  return encodeURIComponent(workspaceSelector);
+}
+
 export async function fetchWorkspaceGitHubPrDecision(
   client: Pick<DaemonClient, 'workspaceJsonRequest'>,
   workspaceSelector: string,
@@ -96,7 +100,7 @@ export async function fetchWorkspaceGitHubPrDecision(
 ): Promise<DaemonGitHubPrDecisionResponse> {
   assertPositivePrNumber(prNumber);
   const body = await client.workspaceJsonRequest<unknown>(
-    workspaceSelector,
+    encodeWorkspaceSelector(workspaceSelector),
     withSelectorParams(`/github/prs/${prNumber}/decision`, options),
     'GET /workspaces/:workspace/github/prs/:number/decision',
     {
@@ -122,7 +126,7 @@ export async function submitWorkspaceGitHubPrReview(
 ): Promise<DaemonWorkspacePrReviewResult> {
   assertPositivePrNumber(prNumber);
   const body = await client.workspaceJsonRequest<unknown>(
-    workspaceSelector,
+    encodeWorkspaceSelector(workspaceSelector),
     withSelectorParams(`/github/prs/${prNumber}/review`, selector),
     'POST /workspaces/:workspace/github/prs/:number/review',
     {
@@ -148,7 +152,7 @@ export async function changeWorkspaceGitHubPrState(
 ): Promise<DaemonWorkspacePrStateResult> {
   assertPositivePrNumber(prNumber);
   const body = await client.workspaceJsonRequest<unknown>(
-    workspaceSelector,
+    encodeWorkspaceSelector(workspaceSelector),
     withSelectorParams(`/github/prs/${prNumber}/state`, selector),
     'POST /workspaces/:workspace/github/prs/:number/state',
     {
@@ -174,7 +178,7 @@ export async function updateWorkspaceGitHubPrLabels(
 ): Promise<DaemonWorkspacePrLabelsResult> {
   assertPositivePrNumber(prNumber);
   const body = await client.workspaceJsonRequest<unknown>(
-    workspaceSelector,
+    encodeWorkspaceSelector(workspaceSelector),
     withSelectorParams(`/github/prs/${prNumber}/labels`, selector),
     'POST /workspaces/:workspace/github/prs/:number/labels',
     {
@@ -200,7 +204,7 @@ export async function rerunWorkspaceGitHubPrFailedChecks(
 ): Promise<DaemonWorkspacePrRerunResult> {
   assertPositivePrNumber(prNumber);
   const body = await client.workspaceJsonRequest<unknown>(
-    workspaceSelector,
+    encodeWorkspaceSelector(workspaceSelector),
     withSelectorParams(`/github/prs/${prNumber}/rerun-failed-checks`, selector),
     'POST /workspaces/:workspace/github/prs/:number/rerun-failed-checks',
     {
@@ -225,7 +229,7 @@ export async function getWorkspaceGitHubPrMergeInfo(
 ): Promise<DaemonSessionPrMergeInfo> {
   assertPositivePrNumber(prNumber);
   const body = await client.workspaceJsonRequest<unknown>(
-    workspaceSelector,
+    encodeWorkspaceSelector(workspaceSelector),
     withSelectorParams(`/github/prs/${prNumber}/merge-info`, selector),
     'GET /workspaces/:workspace/github/prs/:number/merge-info',
     {
@@ -248,7 +252,7 @@ export async function mergeWorkspaceGitHubPr(
 ): Promise<DaemonSessionPrMergeResult> {
   assertPositivePrNumber(prNumber);
   const body = await client.workspaceJsonRequest<unknown>(
-    workspaceSelector,
+    encodeWorkspaceSelector(workspaceSelector),
     withSelectorParams(`/github/prs/${prNumber}/merge`, selector),
     'POST /workspaces/:workspace/github/prs/:number/merge',
     {
@@ -288,7 +292,7 @@ export async function enableWorkspaceGitHubPrAutoMerge(
 ): Promise<DaemonSessionPrEnableAutoMergeResult> {
   assertPositivePrNumber(prNumber);
   const body = await client.workspaceJsonRequest<unknown>(
-    workspaceSelector,
+    encodeWorkspaceSelector(workspaceSelector),
     withSelectorParams(`/github/prs/${prNumber}/auto-merge`, selector),
     'POST /workspaces/:workspace/github/prs/:number/auto-merge',
     {
@@ -327,7 +331,7 @@ export async function disableWorkspaceGitHubPrAutoMerge(
 ): Promise<DaemonSessionPrDisableAutoMergeResult> {
   assertPositivePrNumber(prNumber);
   const body = await client.workspaceJsonRequest<unknown>(
-    workspaceSelector,
+    encodeWorkspaceSelector(workspaceSelector),
     withSelectorParams(`/github/prs/${prNumber}/auto-merge/disable`, selector),
     'POST /workspaces/:workspace/github/prs/:number/auto-merge/disable',
     {
@@ -359,7 +363,7 @@ export async function updateWorkspaceGitHubPrBranch(
 ): Promise<DaemonSessionPrUpdateBranchResult> {
   assertPositivePrNumber(prNumber);
   const body = await client.workspaceJsonRequest<unknown>(
-    workspaceSelector,
+    encodeWorkspaceSelector(workspaceSelector),
     withSelectorParams(`/github/prs/${prNumber}/update-branch`, selector),
     'POST /workspaces/:workspace/github/prs/:number/update-branch',
     {
@@ -388,7 +392,7 @@ export async function listWorkspaceGitHubPrBlockingReviews(
 ): Promise<DaemonSessionPrBlockingReviewsResult> {
   assertPositivePrNumber(prNumber);
   const body = await client.workspaceJsonRequest<unknown>(
-    workspaceSelector,
+    encodeWorkspaceSelector(workspaceSelector),
     withSelectorParams(`/github/prs/${prNumber}/blocking-reviews`, selector),
     'GET /workspaces/:workspace/github/prs/:number/blocking-reviews',
     {
@@ -415,7 +419,7 @@ export async function dismissWorkspaceGitHubPrReview(
     throw new Error('PR reviewId must be a positive numeric string');
   }
   const body = await client.workspaceJsonRequest<unknown>(
-    workspaceSelector,
+    encodeWorkspaceSelector(workspaceSelector),
     withSelectorParams(
       `/github/prs/${prNumber}/reviews/${encodeURIComponent(reviewId)}/dismiss`,
       selector,

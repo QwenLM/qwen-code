@@ -1308,7 +1308,8 @@ const GH_AUTOMATION_REPORTS_QUERY = `query($owner: String!, $repo: String!, $num
                     conclusion
                     detailsUrl
                     completedAt
-                    output { title summary }
+                    title
+                    summary
                     checkSuite {
                       app { name }
                       commit { oid }
@@ -1454,8 +1455,12 @@ function parsePrAutomationReportsResponse(
       checkSuite && isPlainObject(checkSuite['commit'])
         ? checkSuite['commit']
         : undefined;
-    const title = output ? stringField(output['title']) : undefined;
-    const summary = output ? stringField(output['summary']) : undefined;
+    const title =
+      stringField(node['title']) ??
+      (output ? stringField(output['title']) : undefined);
+    const summary =
+      stringField(node['summary']) ??
+      (output ? stringField(output['summary']) : undefined);
     const status = stringField(node['status']);
     const conclusion = stringField(node['conclusion']);
     const detailsUrl = stringField(node['detailsUrl']);

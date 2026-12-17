@@ -69,6 +69,7 @@ export interface PrDecisionConsoleProps {
   gitSessionId?: string;
   now: number;
   onDecisionMutated?: () => void;
+  onDecisionLoaded?: (decision: DaemonGitHubPrDecision) => void;
 }
 
 const WRITE_PERMISSIONS = new Set<DaemonGitHubRepoPermission>([
@@ -165,6 +166,7 @@ export function PrDecisionConsole({
   gitSessionId,
   now,
   onDecisionMutated,
+  onDecisionLoaded,
 }: PrDecisionConsoleProps) {
   const { client, capabilities } = useWorkspace();
   const { t, language } = useI18n();
@@ -202,6 +204,8 @@ export function PrDecisionConsole({
   clientRef.current = client;
   const onDecisionMutatedRef = useRef(onDecisionMutated);
   onDecisionMutatedRef.current = onDecisionMutated;
+  const onDecisionLoadedRef = useRef(onDecisionLoaded);
+  onDecisionLoadedRef.current = onDecisionLoaded;
 
   const selector = useMemo(
     () => ({
@@ -237,6 +241,7 @@ export function PrDecisionConsole({
         );
         if (controller.signal.aborted || loadGenRef.current !== gen) return;
         setResponse(data);
+        onDecisionLoadedRef.current?.(data.decision);
         setChecksOpen((prev) =>
           prev === null
             ? data.decision.checks.failingCount > 0 ||
@@ -643,22 +648,17 @@ export function PrDecisionConsole({
                       <span
                         className={`${styles.pill} ${reportToneClass(report.status)}`}
                       >
-                        {t(`prDecision.reports.status.${report.status}`)}
+                        {report.isStale && report.headSha
+                          ? t('prDecision.reports.staleCommit', {
+                              sha: report.headSha.slice(0, 7),
+                            })
+                          : t(`prDecision.reports.status.${report.status}`)}
                       </span>
                       <strong>{report.name}</strong>
                       {report.verdict && (
                         <code className={styles.monoCode}>
                           {report.verdict}
                         </code>
-                      )}
-                      {report.isStale && report.headSha && (
-                        <span
-                          className={`${styles.pill} ${styles.pillWarning}`}
-                        >
-                          {t('prDecision.reports.staleCommit', {
-                            sha: report.headSha.slice(0, 7),
-                          })}
-                        </span>
                       )}
                     </div>
                     <div className={styles.pillRow}>

@@ -351,7 +351,7 @@ describe('PrDecisionConsole', () => {
     await flush();
 
     expect(workspaceJsonRequest).toHaveBeenCalledWith(
-      '/repo',
+      '%2Frepo',
       '/github/prs/108/rerun-failed-checks',
       'POST /workspaces/:workspace/github/prs/:number/rerun-failed-checks',
       expect.objectContaining({
@@ -399,7 +399,7 @@ describe('PrDecisionConsole', () => {
     await flush();
 
     expect(workspaceJsonRequest).toHaveBeenCalledWith(
-      '/repo',
+      '%2Frepo',
       '/github/prs/108/state',
       'POST /workspaces/:workspace/github/prs/:number/state',
       expect.objectContaining({

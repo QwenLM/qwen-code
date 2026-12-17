@@ -962,10 +962,8 @@ describe('fetchGitHubPrAutomationReports', () => {
                               conclusion: 'SUCCESS',
                               detailsUrl: 'https://github.com/o/r/runs/9',
                               completedAt: '2026-12-17T10:00:00Z',
-                              output: {
-                                title: 'Build passed',
-                                summary: 'All good',
-                              },
+                              title: 'Build passed',
+                              summary: 'All good',
                               checkSuite: {
                                 app: { name: 'GitHub Actions' },
                                 commit: { oid: FULL_SHA },
@@ -981,7 +979,8 @@ describe('fetchGitHubPrAutomationReports', () => {
                               name: 'no-output',
                               status: 'COMPLETED',
                               conclusion: 'SUCCESS',
-                              output: null,
+                              title: null,
+                              summary: null,
                             },
                           ],
                         },
@@ -1031,6 +1030,7 @@ describe('fetchGitHubPrAutomationReports', () => {
     expect(call.args.some((arg) => arg.includes('statusCheckRollup'))).toBe(
       true,
     );
+    expect(call.args.some((arg) => arg.includes('output {'))).toBe(false);
     expect(call.args.some((arg) => arg.includes('comments(last: 100)'))).toBe(
       true,
     );

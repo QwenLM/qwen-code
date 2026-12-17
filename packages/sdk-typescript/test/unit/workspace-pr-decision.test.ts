@@ -74,14 +74,19 @@ describe('workspace-pr-decision SDK helpers', () => {
       ],
     });
 
-    const result = await fetchWorkspaceGitHubPrDecision(client, 'primary', 42, {
-      refresh: true,
-      repo: 'org/repo',
-    });
+    const result = await fetchWorkspaceGitHubPrDecision(
+      client,
+      '/tmp/org/my repo',
+      42,
+      {
+        refresh: true,
+        repo: 'org/repo',
+      },
+    );
     expect(result.decision.number).toBe(42);
     expect(result.automationReports).toHaveLength(1);
     expect(client.workspaceJsonRequest).toHaveBeenCalledWith(
-      'primary',
+      '%2Ftmp%2Forg%2Fmy%20repo',
       '/github/prs/42/decision?refresh=1&repo=org%2Frepo',
       'GET /workspaces/:workspace/github/prs/:number/decision',
       { mode: 'rest' },

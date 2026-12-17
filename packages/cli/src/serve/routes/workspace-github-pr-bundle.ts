@@ -58,9 +58,11 @@ export function registerWorkspaceGitHubPrRoutesBundle(
     cache: decisionCache,
     fetchAutomationReports: async (decision, runtime, signal, opts) => {
       const rootKey = findGitRoot(runtime.workspaceCwd) ?? runtime.workspaceCwd;
-      const cacheKey = `${rootKey}\u0000${decision.number}\u0000${decision.headSha ?? ''}`;
+      const cacheKey = `${rootKey}\u0000${decision.url}\u0000${decision.headSha ?? ''}`;
       const now = Date.now();
-      if (!opts?.refresh) {
+      if (opts?.refresh) {
+        reportCache.delete(cacheKey);
+      } else {
         const cached = reportCache.get(cacheKey);
         if (cached && now - cached.storedAt < REPORT_CACHE_TTL_MS) {
           return cached.reports;
