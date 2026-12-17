@@ -334,34 +334,25 @@ public class JdbcManagedActionStore
             } else {
                 require(decision.isNull());
             }
+            Long decidedAt = "decided".equals(state) && event.path("occurredAt").isIntegralNumber()
+                    ? event.path("occurredAt").asLong() : null;
             if (previous == null) {
-                jdbc.update("INSERT INTO ma_session_record (tenant_id, workspace_id, session_id, record_kind, domain, record_id, action_id, revision, action_version, state, options_json, prompt_id, gmt_create, first_sequence) VALUES (?, ?, ?, 'ACTION', 'action', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                jdbc.update("INSERT INTO ma_session_record (tenant_id, workspace_id, session_id, record_kind, domain, record_id, action_id, revision, action_version, state, options_json, prompt_id, gmt_create, settled_at, first_sequence) VALUES (?, ?, ?, 'ACTION', 'action', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         tenantId, workspaceId, sessionId, id, id,
                         event.path("sequence").asLong(), options.path("inputRevision").asLong(),
-                        state, options.toString(), options.path("turnId").asText(), options.path("createdAt").asLong(), event.path("sequence").asLong());
+                        state, options.toString(), options.path("turnId").asText(), options.path("createdAt").asLong(), decidedAt, event.path("sequence").asLong());
             } else {
-                jdbc.update("UPDATE ma_session_record SET state = ?, decision_receipt_id = ?,"
-                                + " decision_digest = ?, revision = ? WHERE tenant_id = ? AND session_id = ?"
-                                + " AND record_kind = 'ACTION' AND action_id = ?",
-                        state, receipt, digest, event.path("sequence").asLong(), tenantId, sessionId, id);
+                jdbc.update("UPDATE ma_session_record SET state = ?, decision_receipt_id = ?, decision_digest = ?, revision = ?, settled_at = COALESCE(settled_at, ?) WHERE tenant_id = ? AND session_id = ? AND record_kind = 'ACTION' AND action_id = ?",
+                        state, receipt, digest, event.path("sequence").asLong(), decidedAt, tenantId, sessionId, id);
+            }
+            if ("decided".equals(state)) {
+                ActionApprovalWaitTiming.recordDecidedApprovalWait(jdbc, tenantId, sessionId, options, event);
             }
             replaceActionReferences(tenantId, workspaceId, sessionId, id,
                     event.path("sequence").asLong(), ref, options, decision);
-            if (jdbc.queryForObject(
-                            "SELECT COUNT(*) FROM ma_session WHERE tenant_id = ? AND"
-                                    + " session_id = ? AND session_kind = 'PUBLIC'",
-                            Integer.class,
-                            tenantId,
-                            sessionId)
-                    == 1) {
-                sessions.appendPublicEventIfAbsent(
-                        tenantId,
-                        sessionId,
-                        null,
-                        "action.updated",
-                        Map.of("actionId", id, "state", state),
-                        false,
-                        "action:" + id + ":" + event.path("sequence").asLong());
+            if (jdbc.queryForObject("SELECT COUNT(*) FROM ma_session WHERE tenant_id = ? AND session_id = ? AND session_kind = 'PUBLIC'", Integer.class, tenantId, sessionId) == 1) {
+                sessions.appendPublicEventIfAbsent(tenantId, sessionId, null, "action.updated",
+                        Map.of("actionId", id, "state", state), false, "action:" + id + ":" + event.path("sequence").asLong());
             }
         }
     }

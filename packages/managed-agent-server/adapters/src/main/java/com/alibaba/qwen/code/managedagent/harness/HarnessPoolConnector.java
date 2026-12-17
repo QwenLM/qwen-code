@@ -12,6 +12,7 @@ import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseTimingCollector;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessAttachmentLostFailure;
@@ -313,7 +314,9 @@ public class HarnessPoolConnector implements HarnessConnector {
             }
         } finally {
             long endAt = claimFoundAt >= 0 ? claimFoundAt : System.nanoTime();
-            metrics.recordTurnClaimWait(outcome, Math.max(0L, endAt - startedAt));
+            long waitNanos = Math.max(0L, endAt - startedAt);
+            metrics.recordTurnClaimWait(outcome, waitNanos);
+            TurnPhaseTimingCollector.recordClaimWaitMs(TimeUnit.NANOSECONDS.toMillis(waitNanos));
         }
         return claimed == null ? null
                 : new Selected(claimed, channel(claimed), poolCall(tenant, session, claimed));

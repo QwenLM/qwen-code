@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.contracts.harness.HolderRequestCredent
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseTimingCollector;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Holder;
@@ -380,7 +381,9 @@ final class HarnessRequestChannel extends HttpClient {
                     long queueWaitNanos = Math.max(0L, finishedAt - enqueuedAt);
                     metrics.recordHarnessExchangeQueueWait(canonicalRoute, failOutcome, queueWaitNanos);
                     span.setAttribute(ATTR_QUEUE_OUTCOME, failOutcome);
-                    span.setAttribute(ATTR_QUEUE_WAIT_MS, toMillis(queueWaitNanos));
+                    long queueWaitMillis = toMillis(queueWaitNanos);
+                    span.setAttribute(ATTR_QUEUE_WAIT_MS, queueWaitMillis);
+                    TurnPhaseTimingCollector.recordHarnessExchange(queueWaitMillis, null);
                 } else if (wait.outcome().delivered()) {
                     recordExchangeDurations(span, canonicalRoute, wait.outcome(), "delivered", failOutcome,
                             enqueuedAt, observedDeliveredAt[0], finishedAt);
@@ -401,19 +404,26 @@ final class HarnessRequestChannel extends HttpClient {
     private void recordExchangeDurations(ManagedTracer.SpanHandle span, String route, Outcome outcome,
             String queueOutcome, String executionOutcome, long enqueuedAt, long observedDeliveredAt, long finishedAt) {
         span.setAttribute(ATTR_QUEUE_OUTCOME, queueOutcome);
+        Long recordedQueueWaitMs = null;
         if (outcome.queueWaitMillis() != null) {
             long queueWaitMillis = Math.max(0L, outcome.queueWaitMillis());
             metrics.recordHarnessExchangeQueueWait(route, queueOutcome, TimeUnit.MILLISECONDS.toNanos(queueWaitMillis));
             span.setAttribute(ATTR_QUEUE_WAIT_MS, queueWaitMillis);
+            recordedQueueWaitMs = queueWaitMillis;
         } else if (observedDeliveredAt >= 0) {
             long queueWaitNanos = Math.max(0L, observedDeliveredAt - enqueuedAt);
             metrics.recordHarnessExchangeQueueWait(route, queueOutcome, queueWaitNanos);
-            span.setAttribute(ATTR_QUEUE_WAIT_MS, toMillis(queueWaitNanos));
+            long queueWaitMillis = toMillis(queueWaitNanos);
+            span.setAttribute(ATTR_QUEUE_WAIT_MS, queueWaitMillis);
+            recordedQueueWaitMs = queueWaitMillis;
         } else if (executionOutcome == null) {
             long queueWaitNanos = Math.max(0L, finishedAt - enqueuedAt);
             metrics.recordHarnessExchangeQueueWait(route, queueOutcome, queueWaitNanos);
-            span.setAttribute(ATTR_QUEUE_WAIT_MS, toMillis(queueWaitNanos));
+            long queueWaitMillis = toMillis(queueWaitNanos);
+            span.setAttribute(ATTR_QUEUE_WAIT_MS, queueWaitMillis);
+            recordedQueueWaitMs = queueWaitMillis;
         }
+        Long recordedExecutionMs = null;
         if (executionOutcome != null) {
             span.setAttribute(ATTR_EXECUTION_OUTCOME, executionOutcome);
             if (outcome.executionMillis() != null) {
@@ -421,14 +431,20 @@ final class HarnessRequestChannel extends HttpClient {
                 metrics.recordHarnessExchangeExecution(route, executionOutcome,
                         TimeUnit.MILLISECONDS.toNanos(executionMillis));
                 span.setAttribute(ATTR_EXECUTION_MS, executionMillis);
+                recordedExecutionMs = executionMillis;
             } else if (observedDeliveredAt >= 0) {
                 long executionNanos = Math.max(0L, finishedAt - observedDeliveredAt);
                 metrics.recordHarnessExchangeExecution(route, executionOutcome, executionNanos);
-                span.setAttribute(ATTR_EXECUTION_MS, toMillis(executionNanos));
+                long executionMillis = toMillis(executionNanos);
+                span.setAttribute(ATTR_EXECUTION_MS, executionMillis);
+                recordedExecutionMs = executionMillis;
             } else {
-                metrics.recordHarnessExchangeExecution(route, executionOutcome, Math.max(0L, finishedAt - enqueuedAt));
+                long fallbackNanos = Math.max(0L, finishedAt - enqueuedAt);
+                metrics.recordHarnessExchangeExecution(route, executionOutcome, fallbackNanos);
+                recordedExecutionMs = toMillis(fallbackNanos);
             }
         }
+        TurnPhaseTimingCollector.recordHarnessExchange(recordedQueueWaitMs, recordedExecutionMs);
     }
 
     private static long toMillis(long nanos) {

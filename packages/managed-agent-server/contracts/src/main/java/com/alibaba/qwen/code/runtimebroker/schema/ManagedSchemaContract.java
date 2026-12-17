@@ -4,6 +4,12 @@ import java.util.Set;
 
 /** Closed persistence domains of the fresh Managed Agent schema. */
 public final class ManagedSchemaContract {
+    /** Trace-only sanitized phase-timings column added to {@code ma_turn} and {@code ma_tool_execution} in V2. */
+    public static final String COLUMN_PHASE_TIMINGS_JSON = "phase_timings_json";
+
+    /** Maximum length in characters/UTF-8 bytes for {@link #COLUMN_PHASE_TIMINGS_JSON}. */
+    public static final int PHASE_TIMINGS_JSON_MAX_LENGTH = 1024;
+
     public static final Set<String> TABLES =
             Set.of(
                     "ma_session",

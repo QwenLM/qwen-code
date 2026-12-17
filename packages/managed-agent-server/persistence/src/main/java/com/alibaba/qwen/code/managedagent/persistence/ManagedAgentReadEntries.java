@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseDiagnostics;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalSelection;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellLifecycleOperation;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelContext;
@@ -41,10 +42,12 @@ class ManagedAgentReadEntries {
     private final AgentTurnExecution turnExecution;
     private final AgentTurnHandOff turnHandOff;
     private final AgentStoreRows storeRows;
+    private final AgentTurnPhaseTimings turnPhaseTimings;
 
     ManagedAgentReadEntries(AgentSessionCommands sessionCommands, AgentSessionQueries sessionQueries,
             AgentEventJournal eventJournal, AgentMessageProjection messageProjection,
-            AgentTurnExecution turnExecution, AgentTurnHandOff turnHandOff, AgentStoreRows storeRows) {
+            AgentTurnExecution turnExecution, AgentTurnHandOff turnHandOff, AgentStoreRows storeRows,
+            AgentTurnPhaseTimings turnPhaseTimings) {
         this.sessionCommands = sessionCommands;
         this.sessionQueries = sessionQueries;
         this.eventJournal = eventJournal;
@@ -52,6 +55,11 @@ class ManagedAgentReadEntries {
         this.turnExecution = turnExecution;
         this.turnHandOff = turnHandOff;
         this.storeRows = storeRows;
+        this.turnPhaseTimings = turnPhaseTimings;
+    }
+
+    AgentTurnPhaseTimings turnPhaseTimings() {
+        return turnPhaseTimings;
     }
 
     ActionParkingMetrics actionParkingMetrics() {
@@ -250,5 +258,20 @@ class ManagedAgentReadEntries {
 
     public boolean isHarnessSettledPrompt(String tenantId, String sessionId, String promptId) {
         return turnExecution.isHarnessSettledPrompt(tenantId, sessionId, promptId);
+    }
+
+    public Optional<TurnPhaseDiagnostics> findTurnPhaseDiagnostics(
+            String tenantId, String sessionId, String turnId) {
+        return turnPhaseTimings.findTurnPhaseDiagnostics(tenantId, sessionId, turnId);
+    }
+
+    public List<TurnPhaseDiagnostics> listTurnPhaseDiagnostics(
+            String tenantId, String sessionId) {
+        return turnPhaseTimings.listTurnPhaseDiagnostics(tenantId, sessionId);
+    }
+
+    public List<TurnPhaseDiagnostics> findTurnPhaseDiagnosticsByPromptIds(
+            String tenantId, String sessionId, Collection<String> promptIds) {
+        return turnPhaseTimings.findTurnPhaseDiagnosticsByPromptIds(tenantId, sessionId, promptIds);
     }
 }

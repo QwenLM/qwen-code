@@ -12,6 +12,8 @@ import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseTimingCollector;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseTimings;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessAttachmentLostFailure;
@@ -357,9 +359,29 @@ public class HarnessCoordinator {
         private String errorCode;
         private boolean terminal;
         private boolean error;
+        private TurnPhaseTimingCollector.Scope timingScope;
+        private TurnPhaseTimings lastFlushedTimings;
     }
 
     private final ThreadLocal<DispatchSpanState> dispatchSpanState = new ThreadLocal<>();
+
+    private void flushPhaseTimings(String tenantId, String sessionId, String turnId) {
+        DispatchSpanState state = dispatchSpanState.get();
+        if (state == null || state.timingScope == null) {
+            return;
+        }
+        TurnPhaseTimings snapshot = state.timingScope.snapshot();
+        if (snapshot.isEmpty() || snapshot.equals(state.lastFlushedTimings)) {
+            return;
+        }
+        try {
+            store.mergeTurnPhaseTimings(tenantId, sessionId, turnId, snapshot);
+            state.lastFlushedTimings = snapshot;
+        } catch (RuntimeException error) {
+            LOG.debug("Best-effort Turn phase timings write skipped tenant={} session={} turn={}",
+                    tenantId, sessionId, turnId, error);
+        }
+    }
 
     private void recordDispatchState(String outcome, String errorCode, boolean terminal, boolean error) {
         DispatchSpanState state = dispatchSpanState.get();
@@ -393,6 +415,9 @@ public class HarnessCoordinator {
         AtomicBoolean recoveryPath = new AtomicBoolean();
         Throwable failure = null;
         DispatchSpanState state = new DispatchSpanState();
+        TurnPhaseTimingCollector.Scope timingScope = TurnPhaseTimingCollector.open();
+        state.timingScope = timingScope;
+        TurnPhaseTimingCollector.recordDispatchAttempts(claimed.retryCount() + 1);
         dispatchSpanState.set(state);
         try {
             try {
@@ -569,6 +594,8 @@ public class HarnessCoordinator {
             keepLease = transientFailure(claimed,
                     submissionAttempted.get(), error, false);
         } finally {
+            flushPhaseTimings(tenantId, sessionId, turnId);
+            timingScope.close();
             dispatchSpanState.remove();
             boolean isTerminal = state.outcome != null ? state.terminal : keepLease;
             String resolvedOutcome = state.outcome != null
@@ -1213,6 +1240,7 @@ public class HarnessCoordinator {
 
     private boolean consumeStream(TurnRecord turn, String bootId,
             SourceStream stream, AtomicBoolean leaseLost) {
+        flushPhaseTimings(turn.tenantId(), turn.sessionId(), turn.turnId());
         int capacity = Math.max(128, batchMaxEvents * 2);
         BlockingQueue<StreamItem> incoming =
                 new ArrayBlockingQueue<>(capacity);
@@ -1468,6 +1496,10 @@ public class HarnessCoordinator {
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Managed Runtime preparation was interrupted", error);
+        } finally {
+            long provisionMs = TimeUnit.NANOSECONDS.toMillis(
+                    Math.max(0L, System.nanoTime() - started));
+            TurnPhaseTimingCollector.recordEnvironmentProvisionMs(provisionMs);
         }
     }
 

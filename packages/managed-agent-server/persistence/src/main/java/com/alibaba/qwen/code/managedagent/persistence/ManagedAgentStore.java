@@ -9,6 +9,7 @@ import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStor
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore.TaskCancelOutcome;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseTimings;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
@@ -121,7 +122,8 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
 
     private ManagedAgentStore(ManagedStoreAssembly assembly) {
         super(assembly.sessionCommands(), assembly.sessionQueries(), assembly.eventJournal(),
-                assembly.messageProjection(), assembly.turnExecution(), assembly.turnHandOff(), assembly.storeRows());
+                assembly.messageProjection(), assembly.turnExecution(), assembly.turnHandOff(),
+                assembly.storeRows(), assembly.turnPhaseTimings());
         this.eventJournal = assembly.eventJournal();
         this.messageProjection = assembly.messageProjection();
         this.sessionPolicies = assembly.sessionPolicies();
@@ -860,30 +862,28 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     }
 
     @Transactional
-    public void appendPublicEventIfAbsent(String tenantId, String sessionId,
-            String turnId, String type, Map<String, Object> data,
-            boolean terminal, String sourceKey) {
+    public void appendPublicEventIfAbsent(String tenantId, String sessionId, String turnId, String type, Map<String, Object> data, boolean terminal, String sourceKey) {
         eventJournal.appendPublicEventIfAbsent(tenantId, sessionId, turnId, type, data, terminal, sourceKey);
     }
 
     @Transactional
-    public void appendLiveSessionEventIfAbsent(String tenantId,
-            String sessionId, String type, Map<String, Object> data,
-            String sourceKey) {
+    public void appendLiveSessionEventIfAbsent(String tenantId, String sessionId, String type, Map<String, Object> data, String sourceKey) {
         eventJournal.appendLiveSessionEventIfAbsent(tenantId, sessionId, type, data, sourceKey);
     }
 
-    public static ContextBinding readBinding(ResultSet result)
-            throws SQLException {
+    public static ContextBinding readBinding(ResultSet result) throws SQLException {
         return AgentStoreRows.readBinding(result);
     }
 
     @Override
     @Transactional
-    public Admission insertSessionCommand(String tenantId, String operation,
-            String idempotencyKey, String requestDigest, String agentId,
-            String requestedRevision, String title,
-            List<Map<String, Object>> input, String payloadDigest) {
+    public void mergeTurnPhaseTimings(String tenantId, String sessionId, String turnId, TurnPhaseTimings timings) {
+        turnPhaseTimings().mergeTurnPhaseTimings(tenantId, sessionId, turnId, timings);
+    }
+
+    @Override
+    @Transactional
+    public Admission insertSessionCommand(String tenantId, String operation, String idempotencyKey, String requestDigest, String agentId, String requestedRevision, String title, List<Map<String, Object>> input, String payloadDigest) {
         return AgentStateStore.super.insertSessionCommand(tenantId, operation, idempotencyKey, requestDigest, agentId, requestedRevision, title, input, payloadDigest);
     }
 }
