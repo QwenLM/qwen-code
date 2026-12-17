@@ -109,6 +109,11 @@ function makeReport(): DaemonStatusReport {
           bufferedSessionFrames: 1,
           pendingDeliveryFrames: 2,
         },
+        {
+          connectionIdPrefix: 'conn-pending-only',
+          workspaceCwd: '/work/secondary',
+          pendingDeliveryFrames: 3,
+        },
       ],
       workspace: {},
       auth: { supportedDeviceFlowProviders: [], pendingDeviceFlowCount: 0 },
@@ -147,8 +152,10 @@ describe('formatDaemonDiagnosticsSummary sharding and quarantine additions', () 
     expect(output).toContain('ACP mounts (1):');
     expect(output).toContain('activeAcpChildren=2');
     expect(output).toContain('preAttachGuardFailures=5');
-    expect(output).toContain('Buffered ACP connections (1):');
+    expect(output).toContain('Buffered ACP connections (2):');
     expect(output).toContain('conn-backlog');
     expect(output).toContain('bufferedConnectionFrames=4');
+    expect(output).toContain('conn-pending-only');
+    expect(output).toContain('pendingDeliveryFrames=3');
   });
 });

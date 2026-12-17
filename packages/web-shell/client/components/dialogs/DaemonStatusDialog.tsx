@@ -1425,7 +1425,8 @@ function DaemonStatusDialogInner({
         fullLoaded={fullReport?.full !== undefined}
       />
     ) : undefined;
-  const fullDiagnosticsReady = Boolean(fullReport?.full);
+  const fullDiagnosticsReady =
+    Boolean(fullReport?.full) && fullTargetMatchesSelection;
   const fullDiagnosticsLoading = full.loading;
   useEffect(() => {
     if (!pendingSectionScroll) return;
@@ -1440,6 +1441,14 @@ function DaemonStatusDialogInner({
       finishNavigation();
       return;
     }
+    if (
+      pendingSectionScroll.tab === 'diagnostics' &&
+      pendingSectionScroll.section !== 'logs' &&
+      !fullDiagnosticsReady &&
+      fullDiagnosticsLoading
+    ) {
+      return;
+    }
     const root = dialogRef.current;
     if (!root) {
       finishNavigation();
@@ -1449,13 +1458,6 @@ function DaemonStatusDialogInner({
       `[data-daemon-section="${pendingSectionScroll.section}"]`,
     );
     if (!target) {
-      if (
-        pendingSectionScroll.tab === 'diagnostics' &&
-        !fullDiagnosticsReady &&
-        fullDiagnosticsLoading
-      ) {
-        return;
-      }
       finishNavigation();
       return;
     }

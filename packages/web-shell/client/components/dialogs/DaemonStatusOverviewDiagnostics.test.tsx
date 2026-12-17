@@ -154,6 +154,21 @@ describe('daemon status quarantine and admission diagnostics', () => {
     expect(text).toContain('3');
   });
 
+  it('omits committed ACP children when null or absent', () => {
+    const runtimeMemory = {
+      registeredWorkspaces: 2,
+      activeAcpChildren: 1,
+      committedAcpChildren: null,
+    } as unknown as NonNullable<DaemonStatusReport['runtime']['memory']>;
+    render(
+      <MemoryPressureCard
+        processMemory={summaryReport.runtime.process}
+        runtimeMemory={runtimeMemory}
+      />,
+    );
+    expect(container.textContent ?? '').not.toContain('Committed ACP children');
+  });
+
   it('shows maxSessionsPerChild in Limits when the daemon reports it', () => {
     const limits = {
       ...makeDaemonStatusReport(summaryReport).limits,

@@ -222,5 +222,20 @@ describe('useDaemonStatusReport', () => {
       root.render(<Full />);
     });
     expect(loadDaemonStatus).toHaveBeenCalledWith('full');
+
+    loadDaemonStatus.mockClear();
+    loadDaemonStatus.mockResolvedValue({ v: 1, detail: 'summary' });
+    function Summary({ workspaceId }: { workspaceId?: string }) {
+      useDaemonStatusReport({
+        autoLoad: true,
+        detail: 'summary',
+        workspaceId,
+      });
+      return null;
+    }
+    await act(async () => {
+      root.render(<Summary workspaceId="ws-secondary" />);
+    });
+    expect(loadDaemonStatus).toHaveBeenCalledWith('summary');
   });
 });

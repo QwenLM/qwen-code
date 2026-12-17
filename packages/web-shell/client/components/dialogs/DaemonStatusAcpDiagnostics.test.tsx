@@ -133,6 +133,14 @@ describe('DaemonStatusAcpDiagnosticsCard', () => {
           connectionIdPrefix: 'conn-9',
           bufferedConnectionFrames: 1,
         },
+        {
+          connectionIdPrefix: 'conn-session-only',
+          bufferedSessionFrames: 3,
+        },
+        {
+          connectionIdPrefix: 'conn-pending-only',
+          pendingDeliveryFrames: 2,
+        },
       ],
     });
     render(<DaemonStatusAcpDiagnosticsCard report={report} />);
@@ -140,8 +148,14 @@ describe('DaemonStatusAcpDiagnosticsCard', () => {
     expect(text).toContain('ACP mounts & sharding');
     expect(text).toContain('ACP connections');
     expect(text).not.toContain('Active ACP children');
+    expect(text).not.toContain('No ACP mounts reported');
     expect(container.querySelector('[data-daemon-acp-mounts]')).toBeNull();
     expect(text).toContain('conn-9');
+    expect(text).toContain('conn-session-only');
+    expect(text).toContain('conn-pending-only');
+    expect(
+      container.querySelectorAll('[data-daemon-acp-backlog-connection]').length,
+    ).toBe(3);
   });
 
   it('renders nothing without a full report section', () => {
