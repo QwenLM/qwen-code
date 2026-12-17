@@ -154,6 +154,8 @@ import {
   collectConfiguredProviderHealthTargets,
   registerDaemonModelHealthRoutes,
 } from './routes/daemon-model-health.js';
+import type { DaemonInbox } from './inbox/collector.js';
+import { registerInboxAgentRoutes } from './routes/inbox-agent.js';
 import { registerAutofixPrSessionStartRoutes } from './routes/autofix-pr-session-start.js';
 import { createHealthRoutes } from './routes/health.js';
 import { registerWorkspaceAuthRoutes } from './routes/workspace-auth.js';
@@ -483,7 +485,7 @@ import type {
 } from '@qwen-code/acp-bridge/childHeapPolicy';
 import type { ProcessRegistry } from '@qwen-code/acp-bridge/processRegistry';
 import {
-  createIdleAcpReclaimer,
+  createIdleAcpReclamation,
   type IdleAcpReclaimer,
 } from './idle-acp-reclamation.js';
 import { readWorkspaceActivity } from './workspace-activity.js';
@@ -1025,6 +1027,7 @@ export function createServeApp(
     );
   }
   const app = express();
+  const enableInbox = deps.serveAppLifecycle !== undefined;
   const serveAppLifecycle = installServeAppLifecycle(
     app,
     deps.serveAppLifecycle,
@@ -3021,6 +3024,7 @@ export function createServeApp(
     restartForUpdate: deps.restartForUpdate,
     mutate,
     serveAppLifecycle,
+    startInbox: enableInbox,
     opts,
     boundWorkspace: primaryBoundWorkspace,
     bridge: primaryBridge,
@@ -3077,6 +3081,24 @@ export function createServeApp(
         }
       }),
   });
+
+  const inbox = app.locals['daemonInbox'] as DaemonInbox | undefined;
+  if (inbox) {
+    registerInboxAgentRoutes(app, {
+      runtimeToken: opts.token,
+      strictGate: mutate({ strict: true }),
+      events: inbox.current,
+      registry: workspaceRegistry,
+      config: () => {
+        const { modelProviders, providerProtocol } = loadLiveSettings();
+        return {
+          modelProviders,
+          providerProtocol,
+          env: deps.modelSelectionBaseEnv ?? daemonEnvAtBoot,
+        };
+      },
+    });
+  }
 
   if (conversationRuntimeManager) {
     app.use('/capabilities', (_req, _res, next) => {
@@ -3962,6 +3984,9 @@ export function createServeApp(
 
   registerSessionCatalogRoutes(app, workspaceRegistry);
   registerAutofixPrSessionStartRoutes(app, {
+    strictSupported: () =>
+      deps.getAutofixFleetAuditHooks?.()?.getAuditSnapshot?.()
+        ?.strictSupported === true,
     workspaceRegistry,
     archiveCoordinator,
     mutate,
@@ -4863,7 +4888,7 @@ export function createServeApp(
       )
   );
   if (deps.managedChildProcesses) {
-    reclaimIdleAcp = createIdleAcpReclaimer({
+    const idleReclamation = createIdleAcpReclamation({
       registry: workspaceRegistry,
       processes: deps.managedChildProcesses.registry,
       policy: deps.managedChildProcesses.policy,
@@ -4884,7 +4909,9 @@ export function createServeApp(
         );
       },
     });
+    reclaimIdleAcp = idleReclamation.reclaim;
     app.locals['reclaimIdleAcp'] = reclaimIdleAcp;
+    app.locals['sweepIdleAcp'] = idleReclamation.sweep;
   }
 
   // Resolve both socket services against the live ACP mount, never stale.

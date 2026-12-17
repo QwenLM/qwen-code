@@ -2354,6 +2354,7 @@ export type RuntimeMcpServerAddResult =
       transport: string;
       replaced: boolean;
       shadowedSettings: boolean;
+      shadowedLiveSettings?: boolean;
       toolCount: number;
       originatorClientId: string;
     }
@@ -3744,6 +3745,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     name: string,
     config: Record<string, unknown>,
     originatorClientId?: string,
+    options?: { firstParty?: boolean },
   ): Promise<RuntimeMcpServerAddResult>;
 
   /** Remove a runtime MCP server from one live session only. */
@@ -3751,6 +3753,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     sessionId: string,
     name: string,
     originatorClientId?: string,
+    options?: { firstParty?: boolean },
   ): Promise<RuntimeMcpServerRemoveResult>;
 
   manageMcpServer(
