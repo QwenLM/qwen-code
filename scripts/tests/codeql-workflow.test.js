@@ -63,7 +63,8 @@ describe('CodeQL workflow failure reporting', () => {
     // matrix key into the default category when `category` is unset, so adding
     // any key here would fork the primary Security tab category.
     expect(Object.keys(primary).sort()).toEqual(['language', 'timeout']);
-    expect(typeof primary.timeout).toBe('number');
+    expect(yml.jobs.codeql['timeout-minutes']).toBe('${{ matrix.timeout }}');
+    expect(primary.timeout).toBe(240);
 
     expect(splitLegs.map((entry) => entry.name)).toEqual([
       'harness',
