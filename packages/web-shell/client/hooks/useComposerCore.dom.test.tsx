@@ -5574,16 +5574,12 @@ describe('composer draft attachment races', () => {
   });
 });
 
-function pressEnter() {
-  container!.querySelector('.cm-content')!.dispatchEvent(
-    new KeyboardEvent('keydown', {
-      key: 'Enter',
-      code: 'Enter',
-      bubbles: true,
-      cancelable: true,
-    }),
-  );
+function pressEditorKey(key: string, isComposing = false) {
+  const init = { key, code: key, isComposing, bubbles: true, cancelable: true };
+  const editor = container!.querySelector('.cm-content')!;
+  editor.dispatchEvent(new KeyboardEvent('keydown', init));
 }
+const pressEnter = () => pressEditorKey('Enter');
 
 describe('useComposerCore follow-up submission', () => {
   const followupState = {
@@ -5591,6 +5587,39 @@ describe('useComposerCore follow-up submission', () => {
     shownAt: 0,
     suggestion: 'inspect the orders table',
   };
+
+  it.each(['Tab', 'ArrowRight'])(
+    '%s accepts only a visible remainder',
+    async (key) => {
+      const onAcceptFollowup = vi.fn();
+      const suggestion = '/review changes';
+      await mount({
+        followupState: { ...followupState, suggestion },
+        onAcceptFollowup,
+        commands: [],
+        allowEmptySlashMenu: true,
+      });
+      const view = latest!.viewRef.current!;
+      const press = (ime = false) => act(() => pressEditorKey(key, ime));
+      act(() => latest!.insertText('/review'));
+      expect(latest!.slashMenu).not.toBeNull();
+      press();
+      act(() => latest!.closeSlashMenu());
+      press(true);
+      for (const head of [2, 7]) {
+        act(() => view.dispatch({ selection: { anchor: 2, head } }));
+        press();
+        expect(view.state.doc.toString()).toBe('/review');
+      }
+      act(() => latest!.setText(suggestion));
+      press();
+      expect(onAcceptFollowup).not.toHaveBeenCalled();
+      act(() => latest!.setText(''));
+      press();
+      expect(onAcceptFollowup).toHaveBeenCalledOnce();
+      expect(view.state.doc.toString()).toBe(suggestion);
+    },
+  );
 
   it.each([
     { name: 'photo.png', type: 'image/png', text: '', method: 'Enter' },
