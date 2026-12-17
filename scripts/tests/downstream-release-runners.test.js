@@ -393,13 +393,14 @@ describe('audio release slots', () => {
   });
 
   it.skipIf(process.platform === 'win32')(
-    'pulls the digest-pinned Linux build image via mirrors with retry and runner-aware order',
+    'pulls the digest-pinned Linux build image via GHCR and mirrors with retry and runner-aware order',
     () => {
       const digest =
         'sha256:2d178f2785b96dfbf62a416ca2e40f50e30150b4ff3320d706f0d96e90600eb3';
-      const gcr = `mirror.gcr.io/library/node:22.22.3-bookworm@${digest}`;
-      const ecr = `public.ecr.aws/docker/library/node:22.22.3-bookworm@${digest}`;
-      const hub = `node:22.22.3-bookworm@${digest}`;
+      const ghcr = `ghcr.io/qwenlm/qwen-code-mirror/node@${digest}`;
+      const gcr = `mirror.gcr.io/library/node@${digest}`;
+      const ecr = `public.ecr.aws/docker/library/node@${digest}`;
+      const hub = `node@${digest}`;
       const container = audio.jobs.build.steps.find(
         (s) => s.name === 'Build Linux prebuild',
       );
@@ -472,7 +473,7 @@ case "\${1:-}" in
       fi
       /bin/sleep 30
     fi
-    if [ "$fail_pass_one" = '1' ] && [ "$count" -le 3 ]; then
+    if [ "$fail_pass_one" = '1' ] && [ "$count" -le 4 ]; then
       echo "429 Too Many Requests" >&2
       exit 125
     fi
@@ -522,36 +523,37 @@ printf 'sleep %s\\n' "$*" >> ${JSON.stringify(logFile)}
         }
       };
 
-      // Hosted runners try mirror.gcr.io first, falling back to public.ecr.aws, then Docker Hub.
-      const hostedMirror = runStep({ runnerEnv: 'github-hosted' });
-      expect(hostedMirror.status).toBe(0);
-      expect(hostedMirror.calls.filter((c) => c.startsWith('pull '))).toEqual([
-        `pull ${gcr}`,
+      // Hosted runners try our GHCR mirror first, then mirror.gcr.io -> public.ecr.aws -> Docker Hub.
+      const hostedGhcr = runStep({ runnerEnv: 'github-hosted' });
+      expect(hostedGhcr.status).toBe(0);
+      expect(hostedGhcr.calls.filter((c) => c.startsWith('pull '))).toEqual([
+        `pull ${ghcr}`,
       ]);
-      expect(hostedMirror.calls.find((c) => c.startsWith('run '))).toContain(
-        gcr,
+      expect(hostedGhcr.calls.find((c) => c.startsWith('run '))).toContain(
+        ghcr,
       );
 
-      const hostedEcrFallback = runStep({
+      // Before the GHCR mirror is seeded (or if unavailable), hosted runners fall back transparently.
+      const hostedGcrFallback = runStep({
         runnerEnv: 'github-hosted',
-        failPulls: [gcr],
+        failPulls: [ghcr],
       });
-      expect(hostedEcrFallback.status).toBe(0);
+      expect(hostedGcrFallback.status).toBe(0);
       expect(
-        hostedEcrFallback.calls.filter((c) => c.startsWith('pull ')),
-      ).toEqual([`pull ${gcr}`, `pull ${ecr}`]);
+        hostedGcrFallback.calls.filter((c) => c.startsWith('pull ')),
+      ).toEqual([`pull ${ghcr}`, `pull ${gcr}`]);
       expect(
-        hostedEcrFallback.calls.find((c) => c.startsWith('run ')),
-      ).toContain(ecr);
+        hostedGcrFallback.calls.find((c) => c.startsWith('run ')),
+      ).toContain(gcr);
 
       const hostedHubFallback = runStep({
         runnerEnv: 'github-hosted',
-        failPulls: [gcr, ecr],
+        failPulls: [ghcr, gcr, ecr],
       });
       expect(hostedHubFallback.status).toBe(0);
       expect(
         hostedHubFallback.calls.filter((c) => c.startsWith('pull ')),
-      ).toEqual([`pull ${gcr}`, `pull ${ecr}`, `pull ${hub}`]);
+      ).toEqual([`pull ${ghcr}`, `pull ${gcr}`, `pull ${ecr}`, `pull ${hub}`]);
       expect(
         hostedHubFallback.calls.find((c) => c.startsWith('run ')),
       ).toContain(hub);
@@ -568,12 +570,12 @@ printf 'sleep %s\\n' "$*" >> ${JSON.stringify(logFile)}
 
       const selfHostedFallback = runStep({
         runnerEnv: 'self-hosted',
-        failPulls: [hub, ecr],
+        failPulls: [hub, ghcr, ecr],
       });
       expect(selfHostedFallback.status).toBe(0);
       expect(
         selfHostedFallback.calls.filter((c) => c.startsWith('pull ')),
-      ).toEqual([`pull ${hub}`, `pull ${ecr}`, `pull ${gcr}`]);
+      ).toEqual([`pull ${hub}`, `pull ${ghcr}`, `pull ${ecr}`, `pull ${gcr}`]);
       expect(
         selfHostedFallback.calls.find((c) => c.startsWith('run ')),
       ).toContain(gcr);
@@ -600,13 +602,19 @@ printf 'sleep %s\\n' "$*" >> ${JSON.stringify(logFile)}
         transientRetry.calls.filter((c) => c.startsWith('sleep ')),
       ).toEqual(['sleep 5']);
       expect(transientRetry.calls.filter((c) => c.startsWith('pull '))).toEqual(
-        [`pull ${gcr}`, `pull ${ecr}`, `pull ${hub}`, `pull ${gcr}`],
+        [
+          `pull ${ghcr}`,
+          `pull ${gcr}`,
+          `pull ${ecr}`,
+          `pull ${hub}`,
+          `pull ${ghcr}`,
+        ],
       );
 
       // Exhausting all registries across both attempts fails loudly without invoking docker run.
       const allFail = runStep({
         runnerEnv: 'github-hosted',
-        failPulls: [gcr, ecr, hub],
+        failPulls: [ghcr, gcr, ecr, hub],
       });
       expect(allFail.status).not.toBe(0);
       expect(allFail.stdout).toContain('::error::');
@@ -615,14 +623,14 @@ printf 'sleep %s\\n' "$*" >> ${JSON.stringify(logFile)}
       // A hung mirror pull times out after 300s and fails over to the next mirror.
       const hungMirrorPull = runStep({
         runnerEnv: 'github-hosted',
-        hangPulls: [gcr],
+        hangPulls: [ghcr],
       });
       expect(hungMirrorPull.status).toBe(0);
       expect(hungMirrorPull.calls.filter((c) => c.startsWith('pull '))).toEqual(
-        [`pull ${gcr}`, `pull ${ecr}`],
+        [`pull ${ghcr}`, `pull ${gcr}`],
       );
       expect(hungMirrorPull.calls.find((c) => c.startsWith('run '))).toContain(
-        ecr,
+        gcr,
       );
 
       // A wedged Docker daemon during inspect fails fast on exit 124 without pulling or running.
