@@ -15386,7 +15386,11 @@ describe('runQwenServe runtime startup failures', () => {
       throw new Error('keepalive dispose failed');
     });
     const stopWorkspaceGitState = vi.fn();
-    const stopSubSession = vi.fn();
+    let releaseSubSessionStop!: () => void;
+    const subSessionStopGate = new Promise<void>((resolve) => {
+      releaseSubSessionStop = resolve;
+    });
+    const stopSubSession = vi.fn(() => subSessionStopGate);
     const disposeEventLoopMonitor = vi.fn();
     vi.spyOn(loopLag, 'startEventLoopLagMonitor').mockReturnValueOnce({
       snapshot: () => ({
@@ -15472,9 +15476,15 @@ describe('runQwenServe runtime startup failures', () => {
     );
     expect(stopScheduledTaskKeepalive).toHaveBeenCalledOnce();
     expect(stopWorkspaceGitState).toHaveBeenCalledOnce();
-    expect(stopSubSession).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(stopSubSession).toHaveBeenCalledOnce(), {
+      timeout: 1_000,
+    });
+    expect(bridge.shutdown).not.toHaveBeenCalled();
+    releaseSubSessionStop();
+    await vi.waitFor(() => expect(bridge.shutdown).toHaveBeenCalledOnce(), {
+      timeout: 1_000,
+    });
     expect(disposeEventLoopMonitor).toHaveBeenCalledOnce();
-    expect(bridge.shutdown).toHaveBeenCalledOnce();
     await expect(handle.runtimeReady).rejects.toThrow(
       'Daemon runtime stopped before mounting.',
     );

@@ -118,11 +118,59 @@ jobs:
       - name: 'Build Linux prebuild'
         if: "${{ startsWith(matrix.os, 'ubuntu') }}"
         working-directory: '.'
+        env:
+          RUNNER_ENVIRONMENT: '${{ runner.environment }}'
         shell: 'bash'
         run: |-
+          set -euo pipefail
+          image_tag='node:22.22.3-bookworm'
+          image_digest='sha256:2d178f2785b96dfbf62a416ca2e40f50e30150b4ff3320d706f0d96e90600eb3'
+          if [ "${RUNNER_ENVIRONMENT:-}" = 'self-hosted' ]; then
+            candidates=(
+              "${image_tag}@${image_digest}"
+              "public.ecr.aws/docker/library/${image_tag}@${image_digest}"
+              "mirror.gcr.io/library/${image_tag}@${image_digest}"
+            )
+          else
+            candidates=(
+              "mirror.gcr.io/library/${image_tag}@${image_digest}"
+              "public.ecr.aws/docker/library/${image_tag}@${image_digest}"
+              "${image_tag}@${image_digest}"
+            )
+          fi
+          image=''
+          for ref in "${candidates[@]}"; do
+            inspect_status=0
+            timeout 60 docker image inspect "$ref" >/dev/null 2>&1 || inspect_status=$?
+            if [ "$inspect_status" -eq 0 ]; then
+              image="$ref"
+              break
+            fi
+            if [ "$inspect_status" -eq 124 ]; then
+              echo "::error::docker image inspect timed out after 60s on ${RUNNER_NAME:-this runner}; Docker daemon appears unresponsive"
+              exit 1
+            fi
+          done
+          if [ -z "$image" ]; then
+            for attempt in 1 2; do
+              for ref in "${candidates[@]}"; do
+                if timeout 300 docker pull "$ref"; then
+                  image="$ref"
+                  break 2
+                fi
+              done
+              if [ "$attempt" -lt 2 ]; then
+                sleep 5
+              fi
+            done
+          fi
+          if [ -z "$image" ]; then
+            echo "::error::Failed to pull ${image_tag}@${image_digest} from all configured registries"
+            exit 1
+          fi
           docker run --rm --user "$(id -u):$(id -g)" \
             -e HOME=/tmp -e COREPACK_HOME=/tmp/corepack \
-            -v "$PWD:/build" -w /build node:22.22.3-bookworm \
+            -v "$PWD:/build" -w /build "$image" \
             bash -euc '
               if [ -f pnpm-lock.yaml ]; then
                 corepack pnpm --filter @qwen-code/audio-capture install --frozen-lockfile --ignore-scripts --reporter=append-only
