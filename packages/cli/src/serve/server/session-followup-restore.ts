@@ -47,11 +47,9 @@ function isNonForegroundUserRecord(record: Record<string, unknown>): boolean {
   if (typeof subtype === 'string' && subtype.length > 0) {
     return true;
   }
-  const source = record['messageSource'];
-  if (typeof source === 'string' && source !== 'user' && source !== 'default') {
-    return true;
-  }
-  return record['isBackgroundTurn'] === true;
+  return (
+    record['backgroundTurn'] !== undefined || record['isSidechain'] === true
+  );
 }
 
 async function readTranscriptTailLines(

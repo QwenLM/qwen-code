@@ -90,6 +90,21 @@ describe('session-followup-restore', () => {
         subtype: 'ui_telemetry',
         systemPayload: { uiEvent: { kind: 'request' } },
       },
+      {
+        type: 'user',
+        subtype: 'notification',
+        message: { parts: [{ text: 'Background task finished' }] },
+      },
+      {
+        type: 'user',
+        backgroundTurn: { turnId: 'bg-1' },
+        message: { parts: [{ text: 'Background notification turn' }] },
+      },
+      {
+        type: 'user',
+        isSidechain: true,
+        message: { parts: [{ text: 'Sidechain prompt' }] },
+      },
     ]);
     writeSessionFollowupSidecar(
       sessionFollowupSidecarPathForTranscript(transcriptPath),
