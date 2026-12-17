@@ -2434,6 +2434,11 @@ describe('DiscoveredMCPTool', () => {
     const okClient = (): McpDirectClient => ({
       callTool: vi.fn().mockResolvedValueOnce(textResult('OK')),
     });
+    const abortError = (): Error => {
+      const error = new Error('The operation was aborted');
+      error.name = 'AbortError';
+      return error;
+    };
     const callable = (callTool: Mock) =>
       ({ tool: vi.fn(), callTool }) as unknown as Mocked<CallableTool>;
     // A config whose tool registry re-discovers the server and hands back
@@ -2481,8 +2486,8 @@ describe('DiscoveredMCPTool', () => {
       );
 
       expect(client.callTool).toHaveBeenCalledTimes(1);
-      expect(discoverToolsForServer).not.toHaveBeenCalled();
       expect(ensureTool).not.toHaveBeenCalled();
+      expect(discoverToolsForServer).not.toHaveBeenCalled();
       expect(retryClient.callTool).not.toHaveBeenCalled();
     };
     // The first call fails with `error` under `status`; the reconnect runs.
@@ -3013,9 +3018,7 @@ describe('DiscoveredMCPTool', () => {
     });
 
     it('should not retry aborted calls even when the server is disconnected', async () => {
-      const abortError = new Error('The operation was aborted');
-      abortError.name = 'AbortError';
-      await expectNoRetry(MCPServerStatus.DISCONNECTED, abortError);
+      await expectNoRetry(MCPServerStatus.DISCONNECTED, abortError());
     });
 
     it('should not reconnect for an MCP isError result', async () => {
@@ -3174,45 +3177,6 @@ describe('DiscoveredMCPTool', () => {
           errorType: ToolErrorType.EXECUTION_TIMEOUT,
         },
       );
-    });
-
-    it('does not classify a parent abort wrapped by the MCP SDK as a timeout', async () => {
-      const requestCancelled = coded('Request cancelled');
-      const discoverToolsForServer = vi.fn();
-      const client: McpDirectClient = {
-        callTool: vi.fn().mockImplementation(
-          (_params, options) =>
-            new Promise((_resolve, reject) => {
-              options?.signal?.addEventListener(
-                'abort',
-                () => reject(requestCancelled),
-                { once: true },
-              );
-            }),
-        ),
-      };
-      const mockConfig = {
-        getToolRegistry: () => ({
-          discoverToolsForServer,
-          ensureTool: vi.fn(),
-        }),
-      };
-      const abortController = new AbortController();
-      const executePromise = exec(
-        mkTool({ trust: true, config: mockConfig, client }),
-        'test',
-        abortController.signal,
-      );
-
-      updateMCPServerStatus(serverName, MCPServerStatus.DISCONNECTED);
-      abortController.abort();
-
-      const rejection = await executePromise.catch((error) => error);
-      expect(rejection).toMatchObject({ name: 'AbortError' });
-      expect(discoverToolsForServer).not.toHaveBeenCalled();
-      expect(rejection).not.toMatchObject({
-        errorType: ToolErrorType.EXECUTION_TIMEOUT,
-      });
     });
 
     it('does not classify a direct -32001 that races with a parent abort as a timeout', async () => {

@@ -35,7 +35,10 @@ import { DiscoveredMCPTool } from './mcp-tool.js';
 import type { McpToolAnnotations } from './mcp-tool.js';
 import { SdkControlClientTransport } from './sdk-control-client-transport.js';
 import {
+  markMCPServerTeardownIntent,
+  markMCPConnectionTeardownIntent,
   MCPServerStatus,
+  recordMCPConnectionStatus,
   recordMCPServerLastError,
   updateMCPServerStatus,
 } from './mcp-status.js';
@@ -574,6 +577,8 @@ export class McpClient {
   private transport: Transport | undefined;
   private status: MCPServerStatus = MCPServerStatus.DISCONNECTED;
   private isDisconnecting = false;
+  /** Identifies the current connect attempt; stop and restart supersede older work. */
+  private connectGeneration = 0;
   /**
    * captures the most recent error
    * delivered to the SDK Client's `onerror` callback. The pool entry's
@@ -589,6 +594,8 @@ export class McpClient {
    * consumer post-disconnect.
    */
   private lastTransportError?: Error;
+  /** Whether `lastTransportError` is only the generic transport-close marker. */
+  private lastTransportErrorIsSynthetic = false;
   private instructions: string | undefined;
   private unlistenDirectories?: Unsubscribe;
 
@@ -601,7 +608,11 @@ export class McpClient {
     private readonly debugMode: boolean,
     private readonly sendSdkMcpMessage?: SendSdkMcpMessage,
   ) {
-    this.client = createMcpClient(
+    this.client = this.createSdkClient();
+  }
+
+  private createSdkClient(): Client {
+    return createMcpClient(
       `qwen-cli-mcp-client-${this.serverName}`,
       this.serverConfig,
     );
@@ -611,10 +622,19 @@ export class McpClient {
    * Connects to the MCP server.
    */
   async connect(): Promise<void> {
+    const generation = ++this.connectGeneration;
+    const previousClient = this.client;
+    // The SDK client binds capabilities and transport handlers to one
+    // transport. A delayed close from an older lifetime must not leave the
+    // shared client attached while a newer connection is initialized.
+    const sdkClient =
+      generation === 1 ? previousClient : this.createSdkClient();
+    this.client = sdkClient;
     this.isDisconnecting = false;
     this.unlistenDirectories?.();
     this.unlistenDirectories = undefined;
-    invocationContextClients.delete(this.client);
+    invocationContextClients.delete(previousClient);
+    invocationContextClients.delete(sdkClient);
     clearMcpOAuthRequirement(this.serverName, this.serverConfig);
     // clear stale upstream error from
     // any prior connect/disconnect cycle. The silent-drop reader
@@ -622,20 +642,72 @@ export class McpClient {
     // synthetic marker — but a stale error from a previous incarnation
     // would mis-attribute a fresh transport drop to an old cause.
     this.lastTransportError = undefined;
+    this.lastTransportErrorIsSynthetic = false;
     this.updateStatus(MCPServerStatus.CONNECTING);
     // This attempt's transport, held locally: `this.transport` still points at
     // the previous incarnation when the factory itself throws, which would
     // decorate a fresh configuration error with an old crash's stderr tail.
     let attemptTransport: Transport | undefined;
     try {
-      attemptTransport = await this.createTransport();
-      this.transport = attemptTransport;
+      const creating = this.createTransport();
+      let transport: Transport;
+      try {
+        transport = await creating;
+      } catch (error) {
+        // The factory failed before the stop below would have been reached.
+        // A stop that ran meanwhile already wrote the status this catch
+        // would rewrite, so leave the failure to it.
+        if (generation !== this.connectGeneration || this.isDisconnecting) {
+          return;
+        }
+        throw error;
+      }
+      attemptTransport = transport;
+      // The factory handed back a transport after a stop that had none to
+      // close. It is unowned: close it here rather than let it reach the
+      // SDK, which would start a server nobody will stop.
+      if (generation !== this.connectGeneration || this.isDisconnecting) {
+        await closeTransportQuietly(transport, this.serverName);
+        return;
+      }
+      this.transport = transport;
+      let transportClosed = false;
+      const previousOnClose = transport.onclose;
+      transport.onclose = () => {
+        transportClosed = true;
+        try {
+          previousOnClose?.();
+        } finally {
+          // A peer can close cleanly without emitting `onerror`. Capture the
+          // transport lifetime here so an old close cannot mark a newer one
+          // disconnected.
+          if (
+            generation === this.connectGeneration &&
+            !this.isDisconnecting &&
+            this.status !== MCPServerStatus.DISCONNECTED
+          ) {
+            // A close during connect is enriched by the connect catch, which
+            // still has the attempt's stderr ring and the original error.
+            if (this.status === MCPServerStatus.CONNECTED) {
+              if (!this.lastTransportError) {
+                this.lastTransportError = new Error('MCP transport closed');
+                this.lastTransportErrorIsSynthetic = true;
+              }
+            }
+            this.updateStatus(MCPServerStatus.DISCONNECTED);
+          }
+        }
+      };
 
-      this.client.onerror = (error) => {
+      sdkClient.onerror = (error) => {
         // Legacy Streamable HTTP can wrap a JSON-RPC -32601 response in a
         // transport error. Discovery treats that response as an absent
         // optional method, so it must not poison the healthy connection.
-        if (this.isDisconnecting || isBenignMcpMethodNotFound(error)) {
+        if (
+          generation !== this.connectGeneration ||
+          this.isDisconnecting ||
+          isBenignMcpMethodNotFound(error)
+        ) {
           return;
         }
         const enriched = enrichErrorWithStderr(
@@ -650,6 +722,7 @@ export class McpClient {
         // it ahead of `updateStatus` guarantees the field is populated
         // by the time the listener fires.
         this.lastTransportError = enriched.error;
+        this.lastTransportErrorIsSynthetic = false;
         if (this.publishesMcpStatus) {
           recordMCPServerLastError(this.serverName, enriched.message);
         }
@@ -665,18 +738,32 @@ export class McpClient {
       };
 
       this.unlistenDirectories = bindWorkspaceRoots(
-        this.client,
+        sdkClient,
         this.workspaceContext,
       );
 
-      await this.client.connect(this.transport, {
+      await sdkClient.connect(transport, {
         timeout: this.serverConfig.timeout,
       });
-      this.instructions = this.client.getInstructions();
-      bindInvocationContextPolicy(this.client, this.transport);
+      // A stop or newer connect ended the lifetime this transport belongs to.
+      if (generation !== this.connectGeneration || this.isDisconnecting) {
+        return;
+      }
+      if (transportClosed) {
+        throw new Error(
+          `MCP transport for '${this.serverName}' closed during connect.`,
+        );
+      }
+      this.instructions = sdkClient.getInstructions();
+      bindInvocationContextPolicy(sdkClient, transport);
 
       this.updateStatus(MCPServerStatus.CONNECTED);
     } catch (error) {
+      // Preserve the original rejection without letting stale work alter the
+      // status, roots listener, or error of a newer connection.
+      if (generation !== this.connectGeneration || this.isDisconnecting) {
+        throw error;
+      }
       this.unlistenDirectories?.();
       this.unlistenDirectories = undefined;
       this.instructions = undefined;
@@ -714,6 +801,7 @@ export class McpClient {
         // same attempt; keep it rather than flattening it to the connect error.
         if (!this.lastTransportError) {
           this.lastTransportError = enriched.error;
+          this.lastTransportErrorIsSynthetic = false;
         }
         if (this.publishesMcpStatus) {
           recordMCPServerLastError(this.serverName, enriched.message);
@@ -761,6 +849,7 @@ export class McpClient {
     // (operators saw unexpected permission prompts) and include/
     // exclude filters were ignored. Now `discoverAndReturn` defaults
     // to applying filters; pool callers explicitly opt out.
+    const generation = this.connectGeneration;
     const { tools, prompts, resources } = await this.discoverAndReturn(
       cliConfig,
       {
@@ -768,6 +857,7 @@ export class McpClient {
         discoveryStartedAt: opts?.discoveryStartedAt,
       },
     );
+    this.assertCurrentDiscovery(generation);
     for (const tool of tools) {
       this.toolRegistry.registerTool(tool);
     }
@@ -799,6 +889,18 @@ export class McpClient {
       for (const resource of resources) {
         resourceRegistry.registerResource(resource);
       }
+    }
+  }
+
+  private assertCurrentDiscovery(generation: number): void {
+    if (
+      generation !== this.connectGeneration ||
+      this.isDisconnecting ||
+      this.status !== MCPServerStatus.CONNECTED
+    ) {
+      throw new Error(
+        `MCP discovery for '${this.serverName}' was superseded or disconnected.`,
+      );
     }
   }
 
@@ -845,6 +947,7 @@ export class McpClient {
     if (this.status !== MCPServerStatus.CONNECTED) {
       throw new Error('Client is not connected.');
     }
+    const generation = this.connectGeneration;
 
     try {
       // Prompts, resources, and tools are independent reads with no data
@@ -867,6 +970,7 @@ export class McpClient {
           { applyConfigFilters: opts?.applyConfigFilters ?? true },
         ),
       ]);
+      this.assertCurrentDiscovery(generation);
       const tools = applyListingAppResourceUi(toolDiscovery.tools, resources);
 
       if (
@@ -880,17 +984,22 @@ export class McpClient {
 
       return { tools, prompts, resources };
     } catch (error) {
+      if (generation !== this.connectGeneration || this.isDisconnecting) {
+        throw error;
+      }
       // Same carrier as `connect()`'s catch: the manager swallows this error
       // for best-effort discovery; keep the cause retrievable for status
       // consumers (issue #9944). Gated like the status write so a server
       // removed mid-discovery doesn't get an orphan cause entry resurrected.
-      if (!this.isDisconnecting && this.publishesMcpStatus) {
+      if (this.publishesMcpStatus) {
         // The empty-discovery summary must not overwrite the specific cause the
         // transport already reported for this episode (a remote transport that
         // 500s every read records it via `onerror`, then all reads return []).
         const keepsTransportCause =
-          getErrorMessage(error) === DISCOVERY_EMPTY_SENTINEL &&
-          this.lastTransportError !== undefined;
+          this.lastTransportError !== undefined &&
+          (getErrorMessage(error) === DISCOVERY_EMPTY_SENTINEL ||
+            (this.status !== MCPServerStatus.CONNECTED &&
+              !this.lastTransportErrorIsSynthetic));
         if (!keepsTransportCause) {
           recordMCPServerLastError(
             this.serverName,
@@ -912,6 +1021,18 @@ export class McpClient {
   }
 
   /**
+   * Records the owner's stop before either the pool's process sweep or the
+   * transport publishes a disconnect. Keep the mark on this connection even
+   * when it also publishes by name, because a sibling can clear that marker.
+   */
+  markTeardownIntent(): void {
+    if (this.publishesMcpStatus) {
+      markMCPServerTeardownIntent(this.serverName);
+    }
+    markMCPConnectionTeardownIntent(this.client);
+  }
+
+  /**
    * Disconnects from the MCP server.
    *
    * For a session-scoped client the intentional DISCONNECTED status update
@@ -919,23 +1040,37 @@ export class McpClient {
    * `status !== CONNECTED` and the Footer's MCP health pill subscribes to the
    * registry. Going through `updateStatus()` would have it swallowed by the
    * `isDisconnecting` guard whose only purpose is to suppress LATE writes
-   * from a stale `connect()` catch. We therefore write the local field and
-   * the global registry directly, then flip `isDisconnecting = true` to
-   * shut down propagation from any in-flight `connect()` / `discover()`
-   * whose catch will fire after the transport has been torn down.
+   * from a stale `connect()` catch. We therefore write local and global
+   * status directly while the disconnect guard suppresses late propagation.
    */
-  async disconnect(): Promise<void> {
-    // Set the local status BEFORE flipping `isDisconnecting`. A concurrent
-    // `discover()` reading `this.status` would otherwise see the stale
-    // CONNECTED value and try to register tools that we're about to drop.
+  async disconnect(opts: { deliberate?: boolean } = {}): Promise<void> {
+    // Default true: `disconnect()` is the owner's own stop. Failed-acquire
+    // cleanup and an unsolicited pool drop pass `false`, since neither is an
+    // owner request to keep this connection stopped (issue #12160).
+    const deliberate = opts.deliberate ?? true;
+    // Invalidate both pending transport allocation and SDK connection work.
+    const generation = ++this.connectGeneration;
+    const sdkClient = this.client;
+    const transport = this.transport;
+    const unlistenDirectories = this.unlistenDirectories;
+    this.unlistenDirectories = undefined;
+    // Set both fields before notifying listeners. A listener can start a new
+    // connect synchronously; the old stop must not overwrite its state.
     this.status = MCPServerStatus.DISCONNECTED;
-    if (this.publishesMcpStatus) {
+    this.isDisconnecting = true;
+    if (deliberate) this.markTeardownIntent();
+    // Keep the per-connection truth even for an agent-scoped registry, without
+    // publishing its same-named server into the shared status map.
+    recordMCPConnectionStatus(sdkClient, MCPServerStatus.DISCONNECTED);
+    if (
+      this.publishesMcpStatus &&
+      generation === this.connectGeneration &&
+      this.status === MCPServerStatus.DISCONNECTED
+    ) {
       updateMCPServerStatus(this.serverName, MCPServerStatus.DISCONNECTED);
     }
-    this.isDisconnecting = true;
-    this.unlistenDirectories?.();
-    this.unlistenDirectories = undefined;
-    if (this.transport) {
+    unlistenDirectories?.();
+    if (transport) {
       // Streamable HTTP only: the SDK's `transport.close()` aborts local
       // state but leaves the server-side session alive. Per spec, a client
       // that no longer needs a session SHOULD terminate it explicitly
@@ -947,7 +1082,7 @@ export class McpClient {
       // multi-session servers accumulate orphaned sessions. Best-effort —
       // a dead/unreachable server must not block teardown. Must run BEFORE
       // `close()` aborts the transport's request machinery.
-      const streamableTransport = this.transport as {
+      const streamableTransport = transport as {
         terminateSession?: () => Promise<void>;
       };
       if (typeof streamableTransport.terminateSession === 'function') {
@@ -972,10 +1107,13 @@ export class McpClient {
           );
         }
       }
-      await this.transport.close();
+      await transport.close();
     }
-    this.client.close();
-    this.instructions = undefined;
+    // A concurrent reconnect owns the current SDK client and instructions.
+    if (generation === this.connectGeneration) {
+      sdkClient.close();
+      this.instructions = undefined;
+    }
   }
 
   /**
@@ -983,6 +1121,11 @@ export class McpClient {
    */
   getStatus(): MCPServerStatus {
     return this.status;
+  }
+
+  /** The identity shared with tools bound to this SDK connection. */
+  getConnectionIdentity(): object {
+    return this.client;
   }
 
   /**
@@ -1060,13 +1203,24 @@ export class McpClient {
   }
 
   private updateStatus(status: MCPServerStatus): void {
+    const generation = this.connectGeneration;
     this.status = status;
+    // Record the per-connection truth alongside the name-keyed write: the
+    // registry is shared by every connection for a name, so an abort repair
+    // holding this client must be able to tell its own transport's drop from
+    // a sibling's.
+    recordMCPConnectionStatus(this.client, status);
     // Once disconnect has begun, don't propagate further status changes to
     // the global registry. An in-flight `connect()` whose catch block fires
     // after `disableMcpServer` has already removed the entry would otherwise
     // silently resurrect the server and the Footer's MCP health pill would
     // continue to count it as offline.
-    if (this.isDisconnecting || !this.publishesMcpStatus) {
+    if (
+      this.isDisconnecting ||
+      !this.publishesMcpStatus ||
+      generation !== this.connectGeneration ||
+      this.status !== status
+    ) {
       return;
     }
     updateMCPServerStatus(this.serverName, status);
@@ -1078,6 +1232,25 @@ export class McpClient {
       this.serverConfig,
       this.debugMode,
       this.sendSdkMcpMessage,
+    );
+  }
+}
+
+/**
+ * Closes a transport the caller has just produced but will not use. A
+ * transport is created before it is handed to the SDK `connect()`, so one
+ * abandoned at that point has no owner and its stdio child (if any) would
+ * outlive the client. Best-effort: a close failure must not mask the stop.
+ */
+async function closeTransportQuietly(
+  transport: Transport,
+  serverName: string,
+): Promise<void> {
+  try {
+    await transport.close();
+  } catch (error) {
+    debugLogger.debug(
+      `Could not close the transport for server '${serverName}' after a stop (continuing): ${getErrorMessage(error)}`,
     );
   }
 }
@@ -1677,6 +1850,7 @@ export async function connectAndDiscover(
       ).message;
       recordMCPServerLastError(mcpServerName, message);
       onErrorRecordedCause = true;
+      recordMCPConnectionStatus(mcpClient!, MCPServerStatus.DISCONNECTED);
       debugLogger.error(`MCP ERROR (${mcpServerName}):`, message);
       updateMCPServerStatus(mcpServerName, MCPServerStatus.DISCONNECTED);
     };
@@ -1711,6 +1885,7 @@ export async function connectAndDiscover(
     }
 
     // If we found anything, the server is connected
+    recordMCPConnectionStatus(mcpClient, MCPServerStatus.CONNECTED);
     updateMCPServerStatus(mcpServerName, MCPServerStatus.CONNECTED);
     // A successful connect proves authentication works now — clear the sticky
     // 401 marker so later unrelated outages aren't mislabeled as auth failures.
@@ -1748,6 +1923,9 @@ export async function connectAndDiscover(
     debugLogger.error(
       `Error connecting to MCP server '${mcpServerName}': ${message}`,
     );
+    if (mcpClient) {
+      recordMCPConnectionStatus(mcpClient, MCPServerStatus.DISCONNECTED);
+    }
     updateMCPServerStatus(mcpServerName, MCPServerStatus.DISCONNECTED);
   }
 }

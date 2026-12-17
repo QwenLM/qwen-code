@@ -158,7 +158,21 @@ export function passesSessionPromptFilter(
  *     `/mcp disable`, session close, or `disconnected` event from pool
  */
 export class SessionMcpView {
+  private static readonly registryOwners = new WeakMap<
+    ToolRegistry,
+    Map<string, SessionMcpView>
+  >();
   private metadataKey: string;
+  private readonly abortRepairToken?: object;
+
+  private claimRegistrations(): void {
+    let owners = SessionMcpView.registryOwners.get(this.sessionToolRegistry);
+    if (!owners) {
+      owners = new Map();
+      SessionMcpView.registryOwners.set(this.sessionToolRegistry, owners);
+    }
+    owners.set(this.serverName, this);
+  }
 
   /**
    * @param sessionToolRegistry The session-owned ToolRegistry; receives
@@ -187,6 +201,9 @@ export class SessionMcpView {
     // Capture the key independently of the caller-owned config object. Runtime
     // settings reconciliation may mutate that object in place.
     this.metadataKey = mcpSessionMetadataKey(cfg);
+    this.abortRepairToken = sessionToolRegistry
+      .getMcpClientManager?.()
+      ?.captureAbortRepairToken?.(serverName);
   }
 
   /**
@@ -196,6 +213,7 @@ export class SessionMcpView {
    * the new set, so a server that hot-removes a tool propagates correctly.
    */
   applyTools(snapshot: readonly DiscoveredMCPTool[]): void {
+    this.claimRegistrations();
     this.sessionToolRegistry.removeMcpToolsByServer(this.serverName);
     // Precompute filter Sets once per pass so the per-tool
     // predicate is O(1). Pre-fix `passesSessionFilter` re-scanned the
@@ -210,13 +228,12 @@ export class SessionMcpView {
       if (!compiledFilterAccepts(filter, tool.serverToolName)) {
         continue;
       }
-      // Per-session metadata copy. The shared snapshot must not bake in the
-      // first subscriber's trust or eager-loading choice. The helper returns
-      // the same instance when both values already match, so the common case
-      // pays zero allocation.
+      // Per-session metadata and recovery must use the owner of this view,
+      // rather than the bootstrap Config that built the shared snapshot.
       const sessionTool = tool.withSessionConfig(
         this.cfg.trust,
         this.cfg.alwaysLoadTools === true,
+        this.sessionToolRegistry.getSessionConfig(),
       );
       try {
         this.sessionToolRegistry.registerTool(sessionTool);
@@ -255,6 +272,7 @@ export class SessionMcpView {
    * prior generation are dropped via `removePromptsByServer`.
    */
   applyPrompts(snapshot: readonly DiscoveredMCPPrompt[]): void {
+    this.claimRegistrations();
     this.sessionPromptRegistry.removePromptsByServer(this.serverName);
     // Same Set precompute as applyTools.
     const filter = compileNameFilter(
@@ -310,6 +328,7 @@ export class SessionMcpView {
     if (snapshot.length === 0) {
       return;
     }
+    this.claimRegistrations();
     this.sessionResourceRegistry.removeResourcesByServer(this.serverName);
     for (const resource of snapshot) {
       try {
@@ -345,6 +364,31 @@ export class SessionMcpView {
     return changed;
   }
 
+  /** Capture a weak, session-scoped recovery for a failed shared transport. */
+  captureAbortRecovery(): () => Promise<void> {
+    const registryRef = new WeakRef(this.sessionToolRegistry);
+    const token = this.abortRepairToken;
+    const serverName = this.serverName;
+    return async () => {
+      const registry = registryRef.deref();
+      const manager = registry?.getMcpClientManager?.();
+      if (
+        !registry ||
+        !token ||
+        !manager?.isAbortRepairTokenCurrent?.(serverName, token)
+      ) {
+        return;
+      }
+      // Repair only this server: a full discovery could reconnect another
+      // server that the session explicitly disconnected.
+      await manager.recoverPooledServerAfterAbort(
+        serverName,
+        registry.getSessionConfig(),
+        token,
+      );
+    };
+  }
+
   /**
    * Tear down this view's registrations. Called on:
    *   - Session close (full teardown via pool's `releaseSession`)
@@ -355,7 +399,22 @@ export class SessionMcpView {
    * Safe to call multiple times (delegates to idempotent
    * `removeMcpToolsByServer` / `removePromptsByServer`).
    */
-  teardown(): void {
+  teardown(options?: { preserveAbortRepair?: boolean }): void {
+    const manager = this.sessionToolRegistry.getMcpClientManager?.();
+    const owners = SessionMcpView.registryOwners.get(this.sessionToolRegistry);
+    // A late teardown from an older view must not remove a successor's tools.
+    const currentOwner = owners?.get(this.serverName);
+    if (currentOwner && currentOwner !== this) return;
+    owners?.delete(this.serverName);
+    // A user/session release must retire that owner's pending repair even if
+    // another session keeps the shared connection alive. A transport failure
+    // is different: it drops the view before that repair can reattach it.
+    if (!options?.preserveAbortRepair && this.abortRepairToken) {
+      manager?.invalidateAbortRepairToken?.(
+        this.serverName,
+        this.abortRepairToken,
+      );
+    }
     this.sessionToolRegistry.removeMcpToolsByServer(this.serverName);
     this.sessionPromptRegistry.removePromptsByServer(this.serverName);
     this.sessionResourceRegistry.removeResourcesByServer(this.serverName);

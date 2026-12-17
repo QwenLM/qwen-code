@@ -300,6 +300,11 @@ export class ToolRegistry {
     });
   }
 
+  /** Return the configuration that owns this session's registry. */
+  getSessionConfig(): Config {
+    return this.config;
+  }
+
   // Stable declaration order keeps the serialized tools block independent of
   // async registration history (MCP discovery, reconnects, deferred reveals).
   private static compareToolsByDeclarationName(

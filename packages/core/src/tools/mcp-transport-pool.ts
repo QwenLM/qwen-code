@@ -108,6 +108,13 @@ export class McpTransportPool {
   private readonly spawnInFlight = new Map<ConnectionId, Promise<PoolEntry>>();
   /** Reverse index for O(refs) `releaseSession`. */
   private readonly sessionToEntries = new Map<string, Set<ConnectionId>>();
+  // Entries disappear on failure before a session can be released. Keep weak
+  // owner references until session release so that late release still cancels
+  // that session's pending abort repairs without retaining its registry.
+  private readonly sessionOwners = new Map<
+    string,
+    Set<WeakRef<ToolRegistry>>
+  >();
   /**
    * Drain mutex: when `drainAll` is in progress, new
    * acquires reject so they don't latch onto entries that are about
@@ -148,6 +155,29 @@ export class McpTransportPool {
       entryOptions: options.entryOptions ?? defaultPoolEntryOptions,
       budget: options.budget,
     };
+  }
+
+  private rememberSessionOwner(
+    sessionId: string,
+    registry: ToolRegistry,
+  ): void {
+    const owners = this.sessionOwners.get(sessionId) ?? new Set();
+    let found = false;
+    for (const ref of owners) {
+      const owner = ref.deref();
+      if (!owner) owners.delete(ref);
+      if (owner === registry) found = true;
+    }
+    if (!found) owners.add(new WeakRef(registry));
+    this.sessionOwners.set(sessionId, owners);
+  }
+
+  private forgetSessionOwners(sessionId: string): void {
+    const owners = this.sessionOwners.get(sessionId);
+    this.sessionOwners.delete(sessionId);
+    for (const ref of owners ?? []) {
+      ref.deref()?.getMcpClientManager?.()?.invalidateAbortRepairTokens?.();
+    }
   }
 
   /**
@@ -220,6 +250,7 @@ export class McpTransportPool {
         `McpTransportPool is draining; refusing acquire for ${serverName} (session ${sessionId})`,
       );
     }
+    this.rememberSessionOwner(sessionId, sessionToolRegistry);
 
     // For pooled transports, fast-path attach to an existing entry
     // — that entry's prior reservation already covers the slot, no
@@ -522,6 +553,7 @@ export class McpTransportPool {
    * `acpAgent.killSession` to ensure no leaked refs.
    */
   releaseSession(sessionId: string): void {
+    this.forgetSessionOwners(sessionId);
     const ids = this.sessionToEntries.get(sessionId);
     if (!ids) return;
     // Snapshot the set since detach mutates state.
@@ -720,6 +752,9 @@ export class McpTransportPool {
     // attempting to attach mid-drain doesn't end up holding a handle
     // to an entry that's about to be force-closed.
     this.draining = true;
+    for (const sessionId of this.sessionOwners.keys()) {
+      this.forgetSessionOwners(sessionId);
+    }
     const deadline = Date.now() + timeoutMs;
 
     // Wait for in-flight spawn promises to settle BEFORE taking the
@@ -1099,17 +1134,18 @@ export class McpTransportPool {
       // try/catch because the entry is in an inconsistent state
       // (state machine never reached `active`); errors are
       // non-actionable here.
+      // `failed_acquire`: a discarded acquire is not an owner stop.
+      // Certifying one would mint the name-wide teardown marker and veto
+      // recovery for a live sibling connection under the same name
+      // (issue #12160). The shutdown is the only disconnect on this path —
+      // sweeping here and calling `client.disconnect()` again below would
+      // close the transport twice.
       try {
-        await entry.forceShutdown('manual');
+        await entry.forceShutdown('failed_acquire');
       } catch {
         /* best effort — entry never reached active state */
       }
       this.entries.delete(id);
-      try {
-        await client.disconnect();
-      } catch {
-        /* best effort */
-      }
       throw err;
     }
   }
@@ -1329,8 +1365,17 @@ export class McpTransportPool {
       // `addMCPStatusChangeListener`, and only `forceShutdown`
       // removes it. Pre-fix every unpooled connect/discover failure
       // leaked one listener permanently.
+
+      // A completion after the owner stopped leaves the client
+      // DISCONNECTED, so `discoverAndReturn` rejects at its status guard
+      // before the post-await cancellation branch can classify this as a
+      // cancelled acquire. Capture the cancellation state before the
+      // cleanup below deletes the entry, and report it as cancellation so
+      // callers do not see a generic "not connected" for a stopped attempt.
+      const cancelled =
+        this.draining || !this.entries.has(id) || entry.isTerminated();
       try {
-        await entry.forceShutdown('manual');
+        await entry.forceShutdown('failed_acquire');
       } catch {
         /* best effort — entry never reached active state */
       }
@@ -1343,10 +1388,19 @@ export class McpTransportPool {
       // `entries.set` itself, which is impossible today but defends
       // against future restructuring).
       this.indexDetach(sessionId, id);
-      try {
-        await client.disconnect();
-      } catch {
-        /* best effort */
+      // The `failed_acquire` shutdown above is the only disconnect on this
+      // path; discarding the acquire must not certify an owner stop, for the
+      // same reason as the pooled path (issue #12160).
+      if (cancelled) {
+        try {
+          view.teardown();
+        } catch {
+          /* best effort — view may already be torn down */
+        }
+        throw new Error(
+          `McpTransportPool is draining or unpooled ${id} was cancelled`,
+          { cause: err },
+        );
       }
       throw err;
     }

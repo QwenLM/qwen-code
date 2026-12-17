@@ -3443,36 +3443,21 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
     const closableClient = (transport: Obj, extra: Obj = {}) =>
       mockStdioClient({ close: vi.fn(), ...extra }, transport);
 
-    it('a stale status update from an in-flight connect cannot resurrect a removed server', async () => {
-      // Race scenario from PR review: `disableMcpServer` removes the entry,
-      // but `McpClient.connect()`'s catch block could still fire afterwards
-      // and call `updateStatus(DISCONNECTED)`. The `isDisconnecting` guard
-      // inside `McpClient.updateStatus` must prevent that resurrection.
-      closableClient(
+    it('a stop during transport creation cannot resurrect a removed server', async () => {
+      // Stop before transport creation finishes. The SDK connect must never
+      // start, and the late transport must not restore a removed status.
+      const sdkClient = closableClient(
         { close: vi.fn() },
         { connect: vi.fn().mockRejectedValue(new Error('connect failed')) },
       );
       const client = newClient('racy-server');
-
-      // Kick off connect() but don't await it; it will reject and run its
-      // catch block which calls updateStatus(DISCONNECTED).
       const connectPromise = client.connect();
 
-      // Simulate the disable path running before connect's catch fires.
       await client.disconnect();
       removeMCPServerStatus('racy-server');
-
-      // Now let the rejected connect propagate.
-      await expect(connectPromise).rejects.toThrow('connect failed');
-
-      // The entry must remain absent — no resurrection.
+      await expect(connectPromise).resolves.toBeUndefined();
+      expect(sdkClient.connect).not.toHaveBeenCalled();
       expect(getAllMCPServerStatuses().has('racy-server')).toBe(false);
-      // Same invariant for the failure-cause map: the status write is
-      // suppressed by the `isDisconnecting` guard, and the lastError record
-      // in connect()'s catch must be gated the same way — otherwise the
-      // doomed in-flight connect resurrects an orphan cause entry that
-      // `removeMCPServerStatus` already dropped (persisting until process
-      // exit and misattributing to a later re-added incarnation).
       expect(getMCPServerLastError('racy-server')).toBeUndefined();
     });
 
