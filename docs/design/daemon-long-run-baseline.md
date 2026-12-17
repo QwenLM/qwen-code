@@ -115,8 +115,10 @@ silent degradation that cause unplanned restarts or host exhaustion within days:
     `daemon-<port>.json` only when the recorded PID is not current, is dead
     (`ESRCH`; `EPERM` treated as alive), mtime exceeds the grace window, and any
     recorded `pidNamespace` matches this process's namespace.
-  - `cleanupStaleUpdateLeases`: removes dead-PID `updates/npm/*/leases/*.json`
-    without touching `active.json` or `versions/`.
+  - `cleanupStaleUpdateLeases`: validates `updatesDir` roots and ancestors
+    against the managed qwen root with `fs-safety`, skipping symlinked
+    `updates/npm` or `updates` paths; removes dead-PID
+    `updates/npm/*/leases/*.json` without touching `active.json` or `versions/`.
   - `cleanupOldRunLogDirs`: removes aged `logs/runs/*` directories while
     preserving the target of `logs/latest`, skipping symlinks, and protecting
     directories whose `-p<pid>` harness suffix names a live process.

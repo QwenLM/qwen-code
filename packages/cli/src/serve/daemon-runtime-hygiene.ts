@@ -276,6 +276,7 @@ export async function cleanupStaleDaemonDiscoveryFiles(
 
 export interface CleanupStaleUpdateLeasesOptions {
   updatesDir: string;
+  managedRoot?: string;
   currentPid?: number;
   minAgeMs?: number;
   isPidAlive?: (pid: number) => boolean;
@@ -297,6 +298,21 @@ export async function cleanupStaleUpdateLeases(
   const isPidAlive = options.isPidAlive ?? defaultIsPidAlive;
   const now = options.now ?? Date.now;
   const dryRun = options.dryRun === true;
+
+  if (options.managedRoot) {
+    const realManagedRoot = await safeRealpath(options.managedRoot);
+    const outcome = await verifyNoSymlinkAncestors(
+      options.managedRoot,
+      realManagedRoot,
+      options.updatesDir,
+    );
+    if (outcome === 'missing') return result;
+    if (outcome !== 'ok') {
+      result.skipped++;
+      if (outcome === 'error') result.completed = false;
+      return result;
+    }
+  }
 
   let launchers: string[];
   try {

@@ -254,6 +254,7 @@ async function runRuntimeHygieneSweeps(
       async () => {
         const r = await cleanupStaleUpdateLeases({
           updatesDir: join(qwenDir, 'updates', 'npm'),
+          managedRoot: qwenDir,
           currentPid: process.pid,
           signal,
         });

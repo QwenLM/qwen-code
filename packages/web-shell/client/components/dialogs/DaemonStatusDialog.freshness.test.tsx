@@ -469,21 +469,29 @@ describe('DaemonStatusDialog disk-space freshness arbitration', () => {
     expect(text).not.toContain(stalePermissions.message);
   });
 
-  it('replaces a cached host-resource row that the fresher summary re-derives', () => {
-    const staleFd = {
-      code: 'daemon_fd_high',
+  it.each([
+    'daemon_fd_high',
+    'daemon_fd_critical',
+    'daemon_inotify_high',
+    'daemon_inotify_critical',
+    'daemon_process_tree_memory_high',
+    'daemon_process_tree_memory_critical',
+    'daemon_acp_rpc_timeouts_high',
+  ])('replaces a cached %s row that the fresher summary re-derives', (code) => {
+    const staleIssue = {
+      code,
       severity: 'warning',
-      message: 'stale fd pressure row',
+      message: `stale ${code} pressure row`,
     };
-    const freshFd = {
-      code: 'daemon_fd_high',
+    const freshIssue = {
+      code,
       severity: 'warning',
-      message: 'fresh fd pressure row',
+      message: `fresh ${code} pressure row`,
     };
     fullState = {
       report: {
         ...fullWithCriticalDisk('2026-12-11T08:00:00.000Z'),
-        issues: [criticalDiskIssue, staleFd],
+        issues: [criticalDiskIssue, staleIssue],
       },
       loading: false,
       error: undefined,
@@ -496,7 +504,7 @@ describe('DaemonStatusDialog disk-space freshness arbitration', () => {
           sampledAtMs: 0,
           mounts: [],
         }),
-        issues: [freshFd],
+        issues: [freshIssue],
       },
       loading: false,
       error: undefined,
@@ -505,8 +513,8 @@ describe('DaemonStatusDialog disk-space freshness arbitration', () => {
     mountDialog();
 
     const text = container!.textContent ?? '';
-    expect(text).toContain(freshFd.message);
-    expect(text).not.toContain(staleFd.message);
+    expect(text).toContain(freshIssue.message);
+    expect(text).not.toContain(staleIssue.message);
   });
 
   it('suppresses the cached warning row when an incomplete tick resolves the same severity', () => {

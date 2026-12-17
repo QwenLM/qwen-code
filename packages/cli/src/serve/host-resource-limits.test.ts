@@ -489,6 +489,45 @@ describe('createHostResourceLimitsMonitor', () => {
     });
   });
 
+  it('rejects a /proc/self/cgroup path that escapes the cgroup mount', async () => {
+    const files = new Map<string, string>([
+      [
+        '/proc/self/limits',
+        'Max open files            1024              1024               files\n',
+      ],
+      ['/proc/sys/fs/inotify/max_user_watches', '8192\n'],
+      [
+        '/proc/100/status',
+        'Name:\tnode\nPPid:\t1\nUid:\t1000\t1000\t1000\t1000\nVmRSS:\t47185920 kB\n',
+      ],
+      ['/proc/meminfo', 'MemTotal:       104857600 kB\n'],
+      ['/proc/self/cgroup', '0::/../escape\n'],
+      ['/sys/fs/escape/memory.max', String(10 * 1024 ** 3)],
+      ['/sys/fs/cgroup/memory.max', String(50 * 1024 ** 3)],
+    ]);
+    const monitor = createHostResourceLimitsMonitor({
+      autoStart: false,
+      platform: 'linux',
+      now: () => 2_000,
+      getPid: () => 100,
+      getUid: () => 1000,
+      readDir: async (dir) => {
+        if (dir === '/proc') return ['100'];
+        if (dir === '/proc/self/fd') return ['0'];
+        return [];
+      },
+      readFile: async (file) => {
+        const value = files.get(file);
+        if (value === undefined) throw new Error('ENOENT');
+        return value;
+      },
+      getUserInotifyWatches: () => 10,
+    });
+
+    const snap = await monitor.refresh();
+    expect(snap.processTree.totalBytes).toBe(50 * 1024 ** 3);
+  });
+
   it('pre-filters non-inotify descriptors via readLink before opening fdinfo', async () => {
     const fdinfoReads: string[] = [];
     const dirs = new Map<string, string[]>([

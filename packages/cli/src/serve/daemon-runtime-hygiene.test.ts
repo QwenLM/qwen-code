@@ -292,6 +292,72 @@ describe('daemon-runtime-hygiene', () => {
     expect(fs.existsSync(versionFile)).toBe(true);
   });
 
+  it('skips symlinked updates roots and ancestors when managedRoot is provided', async () => {
+    const rootLease = path.join(
+      rootDir,
+      'outside-npm',
+      'launcher-a',
+      'leases',
+      '1001-deadbeef.json',
+    );
+    writeFileWithAge(
+      rootLease,
+      2 * HOUR_MS,
+      JSON.stringify({ version: '0.29.0', pid: 1001 }),
+    );
+    const updatesDir = path.join(rootDir, 'updates', 'npm');
+    fs.mkdirSync(path.dirname(updatesDir), { recursive: true });
+    fs.symlinkSync(path.join(rootDir, 'outside-npm'), updatesDir);
+
+    const rootResult = await cleanupStaleUpdateLeases({
+      managedRoot: rootDir,
+      updatesDir,
+      currentPid: 5555,
+      minAgeMs: HOUR_MS,
+      isPidAlive: () => false,
+    });
+    expect(rootResult.completed).toBe(true);
+    expect(rootResult.removed).toBe(0);
+    expect(rootResult.scanned).toBe(0);
+    expect(rootResult.skipped).toBe(1);
+    expect(fs.existsSync(rootLease)).toBe(true);
+
+    fs.rmSync(path.join(rootDir, 'updates'), {
+      recursive: true,
+      force: true,
+    });
+    const ancestorLease = path.join(
+      rootDir,
+      'outside-updates',
+      'npm',
+      'launcher-b',
+      'leases',
+      '1002-deadbeef.json',
+    );
+    writeFileWithAge(
+      ancestorLease,
+      2 * HOUR_MS,
+      JSON.stringify({ version: '0.29.0', pid: 1002 }),
+    );
+    fs.symlinkSync(
+      path.join(rootDir, 'outside-updates'),
+      path.join(rootDir, 'updates'),
+    );
+
+    const ancestorResult = await cleanupStaleUpdateLeases({
+      managedRoot: rootDir,
+      updatesDir: path.join(rootDir, 'updates', 'npm'),
+      currentPid: 5555,
+      minAgeMs: HOUR_MS,
+      isPidAlive: () => false,
+    });
+    expect(ancestorResult.completed).toBe(true);
+    expect(ancestorResult.removed).toBe(0);
+    expect(ancestorResult.scanned).toBe(0);
+    expect(ancestorResult.skipped).toBe(1);
+    expect(fs.existsSync(ancestorLease)).toBe(true);
+  });
+
   it('cleans old run-log directories while protecting the latest link target', async () => {
     const logsDir = path.join(rootDir, 'logs');
     const runsDir = path.join(logsDir, 'runs');
