@@ -5,8 +5,9 @@
  */
 
 // Mobile new-session usability: header context chips, bottom sheets, draft
-// handoff, and the session-header New chat action. Runs under the
-// `mobile-chromium` (Pixel 7) and `mobile-webkit` (iPhone 13) projects.
+// handoff, and drawer New session flow without a redundant session-header
+// button. Runs under the `mobile-chromium` (Pixel 7) and `mobile-webkit`
+// (iPhone 13) projects.
 
 import type { Locator } from '@playwright/test';
 import { expect, test, type Page, type TestInfo } from './utils/test';
@@ -87,7 +88,7 @@ test('workspace sheet leaves focus in the dialog its own row opened @smoke', asy
     .toBe(true);
 });
 
-test('narrow mobile new-session header context, bottom sheets, draft handoff, and session header New chat @smoke', async ({
+test('narrow mobile new-session header context, bottom sheets, draft handoff, and clean session header @smoke', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -257,19 +258,17 @@ test('narrow mobile new-session header context, bottom sheets, draft handoff, an
   await expect(modeSheet).toHaveCount(0);
 
   // Send the prompt to create a populated session, then verify the empty-state
-  // header context bar disappears and the direct New chat header button
-  // (>= 44x44) leaves readable room for the title and starts a new session.
+  // header context bar disappears, no duplicate new-session icon crowds the
+  // session header, the title gets full trailing room up to the More button,
+  // and starting a new session via the drawer returns to the empty-state bar.
   await page.locator('[data-web-shell-composer-submit]').tap();
-  const headerNewBtn = page.getByTestId('chat-header-new-session');
-  await expect(headerNewBtn).toBeVisible({ timeout: 10_000 });
-  await expect(headerContext).toHaveCount(0);
-  const newBtnBox = (await headerNewBtn.boundingBox())!;
-  expect(newBtnBox.width).toBeGreaterThanOrEqual(44);
-  expect(newBtnBox.height).toBeGreaterThanOrEqual(44);
-  // The slot keeps its width even when the title is null, so assert the text
-  // itself is present and laid out, then that the slot still leaves readable
-  // room and does not run under the button. A long title is EXPECTED to
-  // ellipsize at 390px, so truncation itself is not a failure.
+  await expect(headerContext).toHaveCount(0, { timeout: 10_000 });
+  await expect(page.getByTestId('chat-header-new-session')).toHaveCount(0);
+  const moreBtn = page.getByTestId('chat-header-more-actions');
+  await expect(moreBtn).toBeVisible({ timeout: 10_000 });
+  const moreBtnBox = (await moreBtn.boundingBox())!;
+  expect(moreBtnBox.width).toBeGreaterThanOrEqual(44);
+  expect(moreBtnBox.height).toBeGreaterThanOrEqual(44);
   const title = await page
     .getByTestId('chat-context-header')
     .locator('[class*="content"]')
@@ -288,12 +287,34 @@ test('narrow mobile new-session header context, bottom sheets, draft handoff, an
     });
   expect(title.text.length).toBeGreaterThan(0);
   expect(title.textWidth).toBeGreaterThan(0);
-  expect(title.clientWidth).toBeGreaterThanOrEqual(60);
-  expect(title.slotRight).toBeLessThanOrEqual(newBtnBox.x + 1);
+  expect(title.clientWidth).toBeGreaterThanOrEqual(100);
+  expect(title.slotRight).toBeLessThanOrEqual(moreBtnBox.x + 1);
+  // Empty location wrapper must not steal horizontal space between title and actions.
+  const locationFootprint = await page
+    .getByTestId('chat-context-header')
+    .evaluate((header) => {
+      const loc = header.querySelector('[data-testid="chat-header-location"]');
+      if (!loc) return 0;
+      const style = getComputedStyle(loc);
+      if (style.display === 'none') return 0;
+      const rect = loc.getBoundingClientRect();
+      return (
+        rect.width +
+        (parseFloat(style.marginLeft) || 0) +
+        (parseFloat(style.marginRight) || 0)
+      );
+    });
+  expect(locationFootprint).toBe(0);
+  expect(moreBtnBox.x - title.slotRight).toBeLessThanOrEqual(2);
   await page.screenshot({
-    path: testInfo.outputPath('mobile-session-header-new-chat-390.png'),
+    path: testInfo.outputPath('mobile-session-header-390.png'),
   });
-  await headerNewBtn.tap();
+  await page.getByRole('button', { name: 'Toggle menu' }).tap();
+  const drawerNewBtn = page
+    .getByRole('button', { name: 'New session', exact: true })
+    .first();
+  await expect(drawerNewBtn).toBeVisible();
+  expect((await drawerNewBtn.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await drawerNewBtn.tap();
   await expect(headerContext).toBeVisible({ timeout: 10_000 });
-  await expect(headerNewBtn).toHaveCount(0);
 });
