@@ -27,10 +27,19 @@ import { formatAuxModelSelectorForDisplay } from '../utils/aux-model-selector.js
 
 const DEFAULT_OPENAI_API_KEY = 'OPENAI_API_KEY';
 const INFERENCE_TIMEOUT_MS = 60_000;
+const DNS_ALLOW_CACHE_TTL_MS = 30_000;
+const DNS_ALLOW_CACHE_MAX_ENTRIES = 64;
 const MIN_KEYTERM_ECHO_TOKENS = 8;
 const MIN_ABSOLUTE_KEYTERM_ECHO_TOKENS = 10;
 const MIN_KEYTERM_SET_ECHO_RATIO = 0.3;
+const MIN_WRAPPED_ECHO_KEYSET_SIZE = 16;
+const MIN_WRAPPED_ECHO_UNIQUE_TOKENS = 12;
+const MIN_WRAPPED_ECHO_UNIQUE_RATIO = 0.45;
+const WAV_HEADER_MIN_BYTES = 44;
+const MIN_SILENT_WAV_DATA_BYTES = 16_000;
+const SILENT_WAV_MAX_PEAK = 32;
 const debugLogger = createDebugLogger('VOICE_TRANSCRIBER');
+const voiceDnsAllowCache = new Map<string, number>();
 const BLOCKED_TRANSITION_IPV6_ADDRESSES = new BlockList();
 for (const [address, prefix] of [
   ['64:ff9b:1::', 48],
@@ -393,6 +402,41 @@ async function defaultLookupHost(
   return dnsLookup(hostname, { all: true });
 }
 
+export function clearVoiceDnsCacheForTesting(): void {
+  voiceDnsAllowCache.clear();
+}
+
+function isCachedAllowedVoiceDns(cacheKey: string, now: number): boolean {
+  const expiresAt = voiceDnsAllowCache.get(cacheKey);
+  if (expiresAt === undefined) {
+    return false;
+  }
+  if (expiresAt <= now) {
+    voiceDnsAllowCache.delete(cacheKey);
+    return false;
+  }
+  return true;
+}
+
+function recordAllowedVoiceDns(cacheKey: string, now: number): void {
+  if (voiceDnsAllowCache.has(cacheKey)) {
+    voiceDnsAllowCache.delete(cacheKey);
+  } else if (voiceDnsAllowCache.size >= DNS_ALLOW_CACHE_MAX_ENTRIES) {
+    for (const [key, expiresAt] of voiceDnsAllowCache) {
+      if (expiresAt <= now) {
+        voiceDnsAllowCache.delete(key);
+      }
+    }
+    if (voiceDnsAllowCache.size >= DNS_ALLOW_CACHE_MAX_ENTRIES) {
+      const oldestKey = voiceDnsAllowCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        voiceDnsAllowCache.delete(oldestKey);
+      }
+    }
+  }
+  voiceDnsAllowCache.set(cacheKey, now + DNS_ALLOW_CACHE_TTL_MS);
+}
+
 export async function assertVoiceBaseUrlNetworkAllowed(
   voiceConfig: VoiceTranscriptionConfig,
   lookupHost?: VoiceHostLookup,
@@ -415,12 +459,19 @@ export async function assertVoiceBaseUrlNetworkAllowed(
     }
     return;
   }
+  if (abortSignal?.aborted) {
+    throw abortSignal.reason instanceof Error
+      ? abortSignal.reason
+      : new Error('Voice request was aborted.');
+  }
+  const useCache = lookupHost === undefined;
+  const cacheKey = `${hostname}|${voiceConfig.allowInsecureBaseUrl ? '1' : '0'}`;
+  if (useCache && isCachedAllowedVoiceDns(cacheKey, Date.now())) {
+    return;
+  }
   let result: { address: string } | Array<{ address: string }>;
   let onAbort: (() => void) | undefined;
   try {
-    if (abortSignal?.aborted) {
-      throw abortSignal.reason;
-    }
     const lookup = (lookupHost ?? defaultLookupHost)(hostname);
     result = abortSignal
       ? await Promise.race([
@@ -445,6 +496,11 @@ export async function assertVoiceBaseUrlNetworkAllowed(
     if (onAbort) abortSignal?.removeEventListener('abort', onAbort);
   }
   const records = Array.isArray(result) ? result : [result];
+  if (records.length === 0) {
+    throw new Error(
+      `Voice model '${voiceConfig.model}': DNS lookup failed for ${hostname}. Cannot verify network safety.`,
+    );
+  }
   if (
     records.some(
       (record) =>
@@ -463,6 +519,9 @@ export async function assertVoiceBaseUrlNetworkAllowed(
           ? `Voice model '${voiceConfig.model}' resolved to an address that is always blocked (metadata, link-local, or transition range), even when the baseUrl is listed in security.allowedInsecureVoiceBaseUrls.`
           : `Voice model '${voiceConfig.model}' resolved to a private-network address.`,
     );
+  }
+  if (useCache) {
+    recordAllowedVoiceDns(cacheKey, Date.now());
   }
 }
 
@@ -696,22 +755,120 @@ export function isKeytermEcho(
     return false;
   }
   const keyset = new Set(tokenize(keytermsContext));
-  const overlap = tokens.filter((t) => keyset.has(t)).length;
+  if (keyset.size === 0) {
+    return false;
+  }
+  let overlap = 0;
+  const matchedUnique = new Set<string>();
+  for (const token of tokens) {
+    if (keyset.has(token)) {
+      overlap++;
+      matchedUnique.add(token);
+    }
+  }
   const transcriptRatio = overlap / tokens.length;
   const keytermRatio = overlap / keyset.size;
-  const isEcho =
+  const uniqueMatched = matchedUnique.size;
+  const uniqueKeytermRatio = uniqueMatched / keyset.size;
+  const isDirectEcho =
     overlap >= MIN_KEYTERM_ECHO_TOKENS &&
     transcriptRatio >= 0.9 &&
     (keytermRatio >= MIN_KEYTERM_SET_ECHO_RATIO ||
       overlap >= MIN_ABSOLUTE_KEYTERM_ECHO_TOKENS);
+  const isWrappedEcho =
+    keyset.size >= MIN_WRAPPED_ECHO_KEYSET_SIZE &&
+    uniqueMatched >= MIN_WRAPPED_ECHO_UNIQUE_TOKENS &&
+    uniqueKeytermRatio >= MIN_WRAPPED_ECHO_UNIQUE_RATIO;
+  const isEcho = isDirectEcho || isWrappedEcho;
   if (isEcho) {
-    const branch =
-      keytermRatio >= MIN_KEYTERM_SET_ECHO_RATIO ? 'ratio' : 'absolute';
+    const branch = isDirectEcho
+      ? keytermRatio >= MIN_KEYTERM_SET_ECHO_RATIO
+        ? 'ratio'
+        : 'absolute'
+      : 'wrapped';
     debugLogger.debug(
-      `[voice] dropped likely keyterm echo (${branch}): overlap=${overlap} keysetSize=${keyset.size} transcriptRatio=${transcriptRatio.toFixed(2)} keytermRatio=${keytermRatio.toFixed(2)} text="${transcript}"`,
+      `[voice] dropped likely keyterm echo (${branch}): overlap=${overlap} uniqueMatched=${uniqueMatched} keysetSize=${keyset.size} transcriptRatio=${transcriptRatio.toFixed(2)} keytermRatio=${keytermRatio.toFixed(2)} uniqueKeytermRatio=${uniqueKeytermRatio.toFixed(2)} text="${transcript}"`,
     );
   }
   return isEcho;
+}
+
+function readAsciiFourCC(data: Uint8Array, offset: number): string {
+  return String.fromCharCode(
+    data[offset]!,
+    data[offset + 1]!,
+    data[offset + 2]!,
+    data[offset + 3]!,
+  );
+}
+
+function isSilentPcm16Wav(audio: RecordedVoiceAudio): boolean {
+  const mediaType = audio.mimeType.split(';', 1)[0]?.trim().toLowerCase();
+  if (mediaType !== 'audio/wav') {
+    return false;
+  }
+  const { data } = audio;
+  if (data.byteLength < WAV_HEADER_MIN_BYTES + MIN_SILENT_WAV_DATA_BYTES) {
+    return false;
+  }
+  if (
+    readAsciiFourCC(data, 0) !== 'RIFF' ||
+    readAsciiFourCC(data, 8) !== 'WAVE'
+  ) {
+    return false;
+  }
+
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  let hasValidPcm16Fmt = false;
+  let dataOffset = -1;
+  let dataSize = 0;
+
+  let offset = 12;
+  while (offset + 8 <= data.byteLength) {
+    const chunkId = readAsciiFourCC(data, offset);
+    const chunkSize = view.getUint32(offset + 4, true);
+    const chunkDataOffset = offset + 8;
+    if (chunkDataOffset + chunkSize > data.byteLength) {
+      return false;
+    }
+    if (chunkId === 'fmt ') {
+      if (chunkSize < 16) {
+        return false;
+      }
+      const audioFormat = view.getUint16(chunkDataOffset, true);
+      const bitsPerSample = view.getUint16(chunkDataOffset + 14, true);
+      if (audioFormat !== 1 || bitsPerSample !== 16) {
+        return false;
+      }
+      hasValidPcm16Fmt = true;
+    } else if (chunkId === 'data') {
+      if (dataOffset !== -1) {
+        return false;
+      }
+      dataOffset = chunkDataOffset;
+      dataSize = chunkSize;
+    }
+    offset = chunkDataOffset + chunkSize + (chunkSize & 1);
+  }
+
+  if (
+    !hasValidPcm16Fmt ||
+    dataOffset === -1 ||
+    dataSize < MIN_SILENT_WAV_DATA_BYTES ||
+    dataSize % 2 !== 0
+  ) {
+    return false;
+  }
+
+  const dataEnd = dataOffset + dataSize;
+  for (let pos = dataOffset; pos < dataEnd; pos += 2) {
+    const sample = view.getInt16(pos, true);
+    const abs = sample < 0 ? -sample : sample;
+    if (abs > SILENT_WAV_MAX_PEAK) {
+      return false;
+    }
+  }
+  return true;
 }
 
 // Qwen-ASR caps each audio file at 10 MB / 5 minutes. Our 16 kHz mono 16-bit WAV
@@ -783,6 +940,12 @@ async function transcribeViaQwenAsr(
     throw new Error(
       'Recording is too long for transcription (max ~5 minutes / 10 MB). Try a shorter dictation.',
     );
+  }
+  if (isSilentPcm16Wav(audio)) {
+    debugLogger.debug(
+      `[voice] skipped transcription for silent PCM16 WAV (${audio.data.byteLength} bytes)`,
+    );
+    return '';
   }
   const dataUrl = `data:${audio.mimeType};base64,${Buffer.from(audio.data).toString('base64')}`;
 

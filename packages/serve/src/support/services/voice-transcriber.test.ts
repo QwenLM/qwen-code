@@ -13,6 +13,7 @@ import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 import {
   assertVoiceBaseUrlNetworkAllowed,
+  clearVoiceDnsCacheForTesting,
   isStreamingVoiceModel,
   isKeytermEcho,
   resolveVoiceStreamConfig,
@@ -20,6 +21,14 @@ import {
   resolveVoiceTransport,
   transcribeVoiceAudio,
 } from './voice-transcriber.js';
+
+const { dnsLookupMock } = vi.hoisted(() => ({
+  dnsLookupMock: vi.fn(),
+}));
+
+vi.mock('node:dns/promises', () => ({
+  lookup: dnsLookupMock,
+}));
 
 function createConfig(models: ReturnType<Config['getAllConfiguredModels']>) {
   return {
@@ -49,8 +58,51 @@ async function lookupPublicHost(): Promise<{ address: string }> {
   return { address: '8.8.8.8' };
 }
 
+function createPcm16Wav(
+  dataBytes: number,
+  options?: {
+    peakSample?: number;
+    audioFormat?: number;
+    bitsPerSample?: number;
+    truncateBytes?: number;
+  },
+): Uint8Array {
+  const audioFormat = options?.audioFormat ?? 1;
+  const bitsPerSample = options?.bitsPerSample ?? 16;
+  const totalBytes = 44 + dataBytes;
+  const buffer = new ArrayBuffer(totalBytes);
+  const bytes = new Uint8Array(buffer);
+  const view = new DataView(buffer);
+  const writeFourCC = (offset: number, value: string) => {
+    for (let i = 0; i < 4; i++) {
+      bytes[offset + i] = value.charCodeAt(i);
+    }
+  };
+  writeFourCC(0, 'RIFF');
+  view.setUint32(4, totalBytes - 8, true);
+  writeFourCC(8, 'WAVE');
+  writeFourCC(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, audioFormat, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, 16_000, true);
+  view.setUint32(28, 32_000, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, bitsPerSample, true);
+  writeFourCC(36, 'data');
+  view.setUint32(40, dataBytes, true);
+  if (options?.peakSample !== undefined && dataBytes >= 2) {
+    view.setInt16(44 + Math.floor(dataBytes / 4) * 2, options.peakSample, true);
+  }
+  return options?.truncateBytes
+    ? bytes.subarray(0, totalBytes - options.truncateBytes)
+    : bytes;
+}
+
 describe('voice-transcriber', () => {
   beforeEach(() => {
+    dnsLookupMock.mockReset();
+    clearVoiceDnsCacheForTesting();
     vi.stubEnv('OPENAI_API_KEY', '');
     // Without this, tests that resolve through process.env read the machine's
     // real DASHSCOPE_API_KEY (the documented standard setup) and fail.
@@ -58,6 +110,8 @@ describe('voice-transcriber', () => {
   });
 
   afterEach(() => {
+    clearVoiceDnsCacheForTesting();
+    vi.useRealTimers();
     vi.unstubAllEnvs();
   });
 
@@ -1841,5 +1895,291 @@ describe('voice-transcriber', () => {
     );
 
     expect(text).toBe('');
+  });
+
+  it('caches allowed default DNS lookups for 30s, isolates allowInsecureBaseUrl, and evicts past capacity', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-18T00:00:00Z'));
+    dnsLookupMock.mockResolvedValue([{ address: '8.8.8.8' }]);
+
+    const publicCfg = {
+      model: 'qwen3-asr-flash',
+      baseUrl: 'https://asr-cache.example/v1',
+    };
+    await assertVoiceBaseUrlNetworkAllowed(publicCfg);
+    vi.advanceTimersByTime(29_999);
+    await assertVoiceBaseUrlNetworkAllowed(publicCfg);
+    expect(dnsLookupMock).toHaveBeenCalledTimes(1);
+    expect(dnsLookupMock).toHaveBeenCalledWith('asr-cache.example', {
+      all: true,
+    });
+
+    vi.advanceTimersByTime(1);
+    await assertVoiceBaseUrlNetworkAllowed(publicCfg);
+    expect(dnsLookupMock).toHaveBeenCalledTimes(2);
+
+    // allowInsecureBaseUrl=true and false must not share a cache slot.
+    clearVoiceDnsCacheForTesting();
+    dnsLookupMock.mockReset();
+    dnsLookupMock.mockResolvedValue([{ address: '10.23.45.67' }]);
+    await assertVoiceBaseUrlNetworkAllowed({
+      model: 'qwen3-asr-flash',
+      baseUrl: 'http://internal-cache.example/v1',
+      allowInsecureBaseUrl: true,
+    });
+    await expect(
+      assertVoiceBaseUrlNetworkAllowed({
+        model: 'qwen3-asr-flash',
+        baseUrl: 'https://internal-cache.example/v1',
+      }),
+    ).rejects.toThrow(/private-network address/);
+    expect(dnsLookupMock).toHaveBeenCalledTimes(2);
+
+    // Capacity bound (64 entries): inserting a 65th host evicts the oldest.
+    clearVoiceDnsCacheForTesting();
+    dnsLookupMock.mockReset();
+    dnsLookupMock.mockResolvedValue([{ address: '8.8.8.8' }]);
+    for (let i = 0; i < 65; i++) {
+      await assertVoiceBaseUrlNetworkAllowed({
+        model: 'qwen3-asr-flash',
+        baseUrl: `https://host-${i}.example/v1`,
+      });
+    }
+    await assertVoiceBaseUrlNetworkAllowed({
+      model: 'qwen3-asr-flash',
+      baseUrl: 'https://host-0.example/v1',
+    });
+    expect(dnsLookupMock).toHaveBeenCalledTimes(66);
+  });
+
+  it('never caches DNS failures, blocked addresses, or aborts, and bypasses cache for custom lookupHost', async () => {
+    const cfg = {
+      model: 'qwen3-asr-flash',
+      baseUrl: 'https://rebinding.example/v1',
+    };
+
+    dnsLookupMock.mockRejectedValueOnce(new Error('EAI_AGAIN'));
+    await expect(assertVoiceBaseUrlNetworkAllowed(cfg)).rejects.toThrow(
+      /DNS lookup failed/,
+    );
+    dnsLookupMock.mockResolvedValueOnce([{ address: '10.0.0.1' }]);
+    await expect(assertVoiceBaseUrlNetworkAllowed(cfg)).rejects.toThrow(
+      /private-network address/,
+    );
+    dnsLookupMock.mockResolvedValueOnce([{ address: '169.254.169.254' }]);
+    await expect(assertVoiceBaseUrlNetworkAllowed(cfg)).rejects.toThrow(
+      /private-network address/,
+    );
+    const controller = new AbortController();
+    dnsLookupMock.mockImplementationOnce(() => new Promise(() => undefined));
+    const abortedCheck = assertVoiceBaseUrlNetworkAllowed(
+      cfg,
+      undefined,
+      controller.signal,
+    );
+    controller.abort(new Error('aborted lookup'));
+    await expect(abortedCheck).rejects.toThrow('aborted lookup');
+
+    dnsLookupMock.mockResolvedValueOnce([{ address: '8.8.8.8' }]);
+    await assertVoiceBaseUrlNetworkAllowed(cfg);
+    expect(dnsLookupMock).toHaveBeenCalledTimes(5);
+
+    // Custom lookupHost bypasses the populated default cache.
+    const customLookup = vi.fn().mockResolvedValue({ address: '10.0.0.8' });
+    await expect(
+      assertVoiceBaseUrlNetworkAllowed(cfg, customLookup),
+    ).rejects.toThrow(/private-network address/);
+    expect(customLookup).toHaveBeenCalledTimes(1);
+
+    // Custom lookupHost success does not populate the default cache.
+    clearVoiceDnsCacheForTesting();
+    dnsLookupMock.mockReset();
+    dnsLookupMock.mockResolvedValue([{ address: '8.8.8.8' }]);
+    await assertVoiceBaseUrlNetworkAllowed(cfg, async () => ({
+      address: '8.8.8.8',
+    }));
+    await assertVoiceBaseUrlNetworkAllowed(cfg);
+    expect(dnsLookupMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops code-wrapped keyterm hallucinations while keeping normal technical speech', () => {
+    const globalKeyterms = [
+      'Qwen',
+      'MCP',
+      'grep',
+      'regex',
+      'localhost',
+      'codebase',
+      'TypeScript',
+      'JavaScript',
+      'JSON',
+      'YAML',
+      'OAuth',
+      'webhook',
+      'gRPC',
+      'dotfiles',
+      'subagent',
+      'worktree',
+      'stdout',
+      'stderr',
+      'async',
+      'await',
+      'API',
+      'CLI',
+      'npm',
+      'pnpm',
+      'commit',
+      'rebase',
+      'refactor',
+      'endpoint',
+      'middleware',
+      'schema',
+      'tokenizer',
+    ].join(' ');
+
+    const wrappedCodeHallucination = [
+      "export const getMCPGrepRegex = () => ['localhost', 'codebase'];",
+      "const dotfiles = ['TypeScript', 'JavaScript', 'JSON', 'YAML', 'OAuth'];",
+      "const subagentWorktree = ['subagent', 'worktree'];",
+      "const stdout = ['stdout', 'stderr'];",
+      "const tools = ['async', 'await', 'API', 'CLI', 'npm', 'pnpm'];",
+      "const gitFlow = ['commit', 'rebase', 'refactor', 'endpoint', 'middleware', 'schema'];",
+      "const tokenizer = ['tokenizer'];",
+    ].join('\n');
+    expect(isKeytermEcho(wrappedCodeHallucination, globalKeyterms)).toBe(true);
+
+    // Normal longer technical dictation with 6-7 keyterms must pass through.
+    const normalSpeech =
+      'Please refactor the TypeScript middleware endpoint to handle async OAuth schema validation and then commit the changes to this worktree.';
+    expect(isKeytermEcho(normalSpeech, globalKeyterms)).toBe(false);
+
+    // Repeating one keyterm many times does not satisfy unique keyterm coverage.
+    expect(
+      isKeytermEcho('async '.repeat(20) + 'please check this', globalKeyterms),
+    ).toBe(false);
+
+    // Independent pins for each wrapped-echo conjunct (transcriptRatio < 0.9):
+    // 1. keyset.size < 16 (15 terms, 12 matched, ratio 0.80)
+    const smallKeyset = Array.from({ length: 15 }, (_, i) => `term${i}`).join(
+      ' ',
+    );
+    const twelveMatchedWithFiller =
+      Array.from({ length: 12 }, (_, i) => `term${i}`).join(' ') +
+      ' extra filler words here';
+    expect(isKeytermEcho(twelveMatchedWithFiller, smallKeyset)).toBe(false);
+
+    // 2. uniqueMatched < 12 (20 terms, 11 matched, ratio 0.55 >= 0.45)
+    const mediumKeyset = Array.from({ length: 20 }, (_, i) => `term${i}`).join(
+      ' ',
+    );
+    const elevenMatchedWithFiller =
+      Array.from({ length: 11 }, (_, i) => `term${i}`).join(' ') +
+      ' extra filler words here';
+    expect(isKeytermEcho(elevenMatchedWithFiller, mediumKeyset)).toBe(false);
+
+    // 3. uniqueKeytermRatio < 0.45 (31 terms, 13 matched >= 12, ratio ~0.42)
+    const belowRatio =
+      'We updated grep regex json yaml oauth webhook grpc dotfiles subagent worktree stdout stderr async in the migration guide today.';
+    expect(isKeytermEcho(belowRatio, globalKeyterms)).toBe(false);
+  });
+
+  it('short-circuits silent PCM 16-bit WAV audio >=0.5s without calling fetch', async () => {
+    const fetchFn = vi.fn();
+    const onEgress = vi.fn();
+    const args = {
+      config: createConfig([
+        {
+          id: 'qwen3-asr-flash',
+          label: 'Qwen ASR',
+          authType: AuthType.USE_OPENAI,
+          baseUrl: 'https://dashscope.example/v1',
+          envKey: 'DASHSCOPE_API_KEY',
+        },
+      ]),
+      settings: createSettings({ DASHSCOPE_API_KEY: 'sk-test' }),
+      voiceModel: 'qwen3-asr-flash',
+      lookupHost: lookupPublicHost,
+      fetchFn,
+      onEgress,
+    };
+
+    // Pure zeros and sub-threshold floor (|peak| <= 32), including MIME params.
+    await expect(
+      transcribeVoiceAudio(
+        { data: createPcm16Wav(16_000), mimeType: 'audio/wav' },
+        args,
+      ),
+    ).resolves.toBe('');
+    await expect(
+      transcribeVoiceAudio(
+        {
+          data: createPcm16Wav(16_000, { peakSample: -32 }),
+          mimeType: 'audio/wav; codecs=pcm',
+        },
+        args,
+      ),
+    ).resolves.toBe('');
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(onEgress).not.toHaveBeenCalled();
+  });
+
+  it('still calls fetch for quiet speech above peak 32 or non-qualifying WAV inputs', async () => {
+    const fetchFn = vi.fn().mockResolvedValue({
+      ok: true,
+      json: vi
+        .fn()
+        .mockResolvedValue({ choices: [{ message: { content: 'spoken' } }] }),
+    });
+    const args = {
+      config: createConfig([
+        {
+          id: 'qwen3-asr-flash',
+          label: 'Qwen ASR',
+          authType: AuthType.USE_OPENAI,
+          baseUrl: 'https://dashscope.example/v1',
+          envKey: 'DASHSCOPE_API_KEY',
+        },
+      ]),
+      settings: createSettings({ DASHSCOPE_API_KEY: 'sk-test' }),
+      voiceModel: 'qwen3-asr-flash',
+      lookupHost: lookupPublicHost,
+      fetchFn,
+    };
+
+    const cases: Array<{ data: Uint8Array; mimeType: string }> = [
+      // Quiet speech just above threshold (+33 and -33).
+      {
+        data: createPcm16Wav(16_000, { peakSample: 33 }),
+        mimeType: 'audio/wav',
+      },
+      {
+        data: createPcm16Wav(16_000, { peakSample: -33 }),
+        mimeType: 'audio/wav',
+      },
+      // Shorter than 0.5s (< 16000 data bytes).
+      { data: createPcm16Wav(15_998), mimeType: 'audio/wav' },
+      // Non-WAV mime type.
+      { data: createPcm16Wav(16_000), mimeType: 'audio/webm' },
+      // Non-PCM format (IEEE float = 3).
+      {
+        data: createPcm16Wav(16_000, { audioFormat: 3 }),
+        mimeType: 'audio/wav',
+      },
+      // Non-16-bit PCM (8-bit).
+      {
+        data: createPcm16Wav(16_000, { bitsPerSample: 8 }),
+        mimeType: 'audio/wav',
+      },
+      // Truncated WAV data chunk.
+      {
+        data: createPcm16Wav(16_000, { truncateBytes: 10 }),
+        mimeType: 'audio/wav',
+      },
+    ];
+
+    for (const audio of cases) {
+      await expect(transcribeVoiceAudio(audio, args)).resolves.toBe('spoken');
+    }
+    expect(fetchFn).toHaveBeenCalledTimes(cases.length);
   });
 });
