@@ -592,15 +592,10 @@ describe('DaemonWorkspaceProvider', () => {
   });
 
   it('refreshes branding after saves and resets, ignoring superseded responses', async () => {
-    let resolveSave!: (brand: unknown) => void;
+    const save = Promise.withResolvers<unknown>();
     sdkMocks.brand
       .mockResolvedValueOnce({ name: 'Original' })
-      .mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            resolveSave = resolve;
-          }),
-      )
+      .mockReturnValueOnce(save.promise)
       .mockResolvedValueOnce({});
     let context!: DaemonWorkspaceContextValue;
     function Harness() {
@@ -609,18 +604,15 @@ describe('DaemonWorkspaceProvider', () => {
     }
     await renderWithProvider(<Harness />);
     await act(async () => {
-      await context.actions.setWorkspaceSetting('user', 'ui.hideTips', true);
-      await context.actions.setWorkspaceSetting(
-        'user',
-        'ui.brand.name',
-        'Next',
-      );
+      const { setWorkspaceSetting } = context.actions;
+      await setWorkspaceSetting('user', 'ui.hideTips', true);
+      await setWorkspaceSetting('user', 'ui.brand.name', 'Next');
     });
     expect(sdkMocks.brand).toHaveBeenCalledTimes(2);
     expect(context.brand).toEqual({ name: 'Original' });
     await act(async () => {
       await context.actions.unsetWorkspaceSetting('user', 'ui.brand.name');
-      resolveSave({ name: 'Next' });
+      save.resolve({ name: 'Next' });
     });
     expect(sdkMocks.brand).toHaveBeenCalledTimes(3);
     expect(context.brand).toEqual({});
