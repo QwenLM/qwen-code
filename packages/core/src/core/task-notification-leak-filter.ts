@@ -127,7 +127,9 @@ export class TaskNotificationLeakFilter {
   private emittedLineTail = '';
 
   // Mid-line buffering for `<task-notification...>` after prose on the same line.
-  private inlineSpaceBuf = '';
+  // Whitespace before the opener is deliberately not buffered: holding it would
+  // re-chunk every delta that ends in a space. A mid-line strip therefore leaves
+  // that space behind, which Markdown does not render.
   private inlineTagBuf = '';
 
   private holding: 'full' | 'orphan' | null = null;
@@ -144,7 +146,6 @@ export class TaskNotificationLeakFilter {
       this.pendingCr ||
       this.pendingGap.length > 0 ||
       this.pendingRoleLine.length > 0 ||
-      this.inlineSpaceBuf.length > 0 ||
       this.inlineTagBuf.length > 0 ||
       (this.lineHead !== null && this.lineHead.length > 0)
     );
@@ -179,10 +180,9 @@ export class TaskNotificationLeakFilter {
     return this.emitRaw(out);
   }
 
-  private flushInlineBuffers(): string {
-    if (!this.inlineSpaceBuf && !this.inlineTagBuf) return '';
-    const text = this.inlineSpaceBuf + this.inlineTagBuf;
-    this.inlineSpaceBuf = '';
+  private flushInlineTag(): string {
+    if (!this.inlineTagBuf) return '';
+    const text = this.inlineTagBuf;
     this.inlineTagBuf = '';
     this.markdownContext.feed(text);
     this.noteEmittedLineText(text);
@@ -348,8 +348,7 @@ export class TaskNotificationLeakFilter {
   private flushLineHead(): string {
     const roleOut = this.flushPendingRoleLine();
     const head = this.lineHead ?? '';
-    const inlineTail = this.inlineSpaceBuf + this.inlineTagBuf;
-    this.inlineSpaceBuf = '';
+    const inlineTail = this.inlineTagBuf;
     this.inlineTagBuf = '';
     const out = roleOut + this.pendingGap + head + inlineTail;
     this.pendingGap = '';
@@ -378,12 +377,9 @@ export class TaskNotificationLeakFilter {
       const ch = queue[i]!;
 
       if (ch === '\n') {
-        const endsCr =
-          this.inlineTagBuf.endsWith('\r') ||
-          (!this.inlineTagBuf && this.inlineSpaceBuf.endsWith('\r'));
-        if (this.inlineTagBuf || this.inlineSpaceBuf) {
-          const flushed = this.inlineSpaceBuf + this.inlineTagBuf;
-          this.inlineSpaceBuf = '';
+        const endsCr = this.inlineTagBuf.endsWith('\r');
+        if (this.inlineTagBuf) {
+          const flushed = this.inlineTagBuf;
           this.inlineTagBuf = '';
           const body = endsCr ? flushed.slice(0, -1) : flushed;
           if (body) {
@@ -402,7 +398,7 @@ export class TaskNotificationLeakFilter {
       }
 
       if (ch === '\r' && queue[i + 1] === '\n') {
-        out += this.flushInlineBuffers();
+        out += this.flushInlineTag();
         this.markdownContext.feed('\n');
         this.pendingGap = '\r\n';
         this.lineHead = '';
@@ -416,8 +412,7 @@ export class TaskNotificationLeakFilter {
       if (this.inlineTagBuf) {
         this.inlineTagBuf += ch;
         if (ch === '>' && MID_LINE_OPEN_RE.test(this.inlineTagBuf)) {
-          this.pendingGap = this.inlineSpaceBuf;
-          this.inlineSpaceBuf = '';
+          this.pendingGap = '';
           this.holding = 'full';
           this.holdingMidLine = true;
           this.holdBuf = this.inlineTagBuf;
@@ -434,7 +429,7 @@ export class TaskNotificationLeakFilter {
           i++;
           continue;
         }
-        out += this.flushInlineBuffers();
+        out += this.flushInlineTag();
         i++;
         continue;
       }
@@ -445,31 +440,14 @@ export class TaskNotificationLeakFilter {
         !this.lineIsIndented &&
         !this.markdownContext.isMidLineInLiteralContext();
 
-      if (canDetectMidLine) {
-        if (ch === ' ' || ch === '\t') {
-          if (this.inlineSpaceBuf.length < MAX_LINE_HEAD_CHARS) {
-            this.inlineSpaceBuf += ch;
-            i++;
-            continue;
-          }
-          out += this.flushInlineBuffers();
-          this.markdownContext.feed(ch);
-          out += this.emitRaw(ch);
-          i++;
-          continue;
-        }
-        if (
-          ch === '<' &&
-          !(this.inlineSpaceBuf === '' && this.markdownContext.isEscaped)
-        ) {
-          this.inlineTagBuf = '<';
-          i++;
-          continue;
-        }
+      if (canDetectMidLine && ch === '<' && !this.markdownContext.isEscaped) {
+        this.inlineTagBuf = '<';
+        i++;
+        continue;
       }
 
       // Ordinary pass-through character: batch contiguous plain chars for speed.
-      out += this.flushInlineBuffers();
+      out += this.flushInlineTag();
       const start = i;
       i++;
       while (i < queue.length) {
@@ -533,7 +511,6 @@ export class TaskNotificationLeakFilter {
         if (
           this.dropGapOnEof &&
           !this.pendingRoleLine &&
-          !this.inlineSpaceBuf &&
           !this.inlineTagBuf &&
           !(this.lineHead && this.lineHead.length > 0)
         ) {

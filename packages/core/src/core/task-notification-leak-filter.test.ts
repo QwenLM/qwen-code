@@ -283,10 +283,12 @@ describe('TaskNotificationLeakFilter', () => {
   });
 
   it('strips mid-line <task-notification> openers after prose without leaving a dangling opener', () => {
+    // Whitespace ahead of a mid-line opener stays emitted: holding it back to
+    // retract it on a strip would re-chunk every delta ending in a space.
     const cases: Array<[string, string]> = [
       [
         'Done. <task-notification>\n<status>completed</status>\n</task-notification>',
-        'Done.',
+        'Done. ',
       ],
       [
         'Done.<task-notification>\n<status>completed</status>\n</task-notification>',
@@ -294,11 +296,11 @@ describe('TaskNotificationLeakFilter', () => {
       ],
       [
         'Done. <task-notification>\n<status>completed</status>\n</task-notification>\nNext step.',
-        'Done.\nNext step.',
+        'Done. \nNext step.',
       ],
       [
         'Updated `app.ts` <task-notification>\n<status>completed</status>\n</task-notification>',
-        'Updated `app.ts`',
+        'Updated `app.ts` ',
       ],
     ];
     for (const [input, expected] of cases) {
@@ -338,6 +340,16 @@ describe('TaskNotificationLeakFilter', () => {
         stripped: true,
       });
     }
+  });
+
+  it('releases a chunk that ends in whitespace instead of holding it for the next delta', () => {
+    // Consumers forward each `accept` return as one streamed delta verbatim, so
+    // withholding a trailing space re-chunks ordinary prose mid-stream.
+    const filter = new TaskNotificationLeakFilter();
+    expect(filter.accept('Answer ')).toBe('Answer ');
+    expect(filter.hasPending).toBe(false);
+    expect(filter.accept('1')).toBe('1');
+    expect(filter.finish()).toBe('');
   });
 
   it('preserves notification-shaped examples inside CommonMark raw HTML blocks and resumes stripping afterward', () => {
