@@ -30291,6 +30291,7 @@ export function App({
               <div
                 className={[
                   styles.chatViewWrap,
+                  !careMode && styles.compactCodeHeaders,
                   approvalOverlayActive && mainView === 'chat'
                     ? styles.chatViewWithApproval
                     : undefined,
