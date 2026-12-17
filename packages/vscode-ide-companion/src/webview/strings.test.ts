@@ -23,7 +23,7 @@ const TRADITIONAL_GLYPHS_THE_CLI_PACK_OMITS = new Set(['餐', '光', '抓', '身
 async function packCharacters(locale: 'zh' | 'zh-TW'): Promise<Set<string>> {
   const file = resolve(
     import.meta.dirname,
-    `../../../cli/src/i18n/locales/${locale}.js`,
+    `../../../serve/src/support/i18n/locales/${locale}.js`,
   );
   const { default: pack } = (await import(pathToFileURL(file).href)) as {
     default: Record<string, string | string[]>;

@@ -97,6 +97,13 @@ import {
   readSessionAttributionSidecarAsync,
   sessionAttributionSidecarPath,
 } from './session-attribution-sidecar.js';
+import { collectReplayUiTelemetryEvents } from './session-telemetry-sidecar.js';
+import {
+  mergePageTelemetry,
+  mergeReplayTelemetry,
+  readActiveTelemetry,
+  readProjectedHookTurn,
+} from './session-transcript-telemetry.js';
 import {
   assertTranscriptSnapshotIndexable,
   withTranscriptAutoCompact,
@@ -234,7 +241,6 @@ import {
   buildHookTurnAggregate,
   clearTurnProjectionCache,
   createTurnIndexPreview,
-  getCachedProjectionHookTurn,
   getCachedTurnProjection,
   getTurnProjectionCacheStatsForTest,
   isAssistantPreviewCandidate,
@@ -242,7 +248,6 @@ import {
   navigationKindForRecord,
   putCachedTurnProjection,
   resolveCompactTurnProjectionSnapshot,
-  setCachedProjectionHookTurn,
   setTurnProjectionModeHookForTest,
   writePersistedTurnHookProjection,
   type CachedHookTurnAggregate,
@@ -5708,33 +5713,33 @@ export class SessionTranscriptReader {
 
     let turn: CachedHookTurnAggregate | undefined;
     if (projection) {
-      turn = getCachedProjectionHookTurn<CachedHookTurnAggregate>(
+      turn = await readProjectedHookTurn(
+        this.storage,
+        sessionId,
         projection,
         promptId,
+        estimateHookTurnBytes,
+        (onRecord) =>
+          forEachAggregatedRecordFromSegments(
+            projection.filePath,
+            projection.hookRecordsByPromptId.get(promptId) ?? [],
+            onRecord,
+            options.signal,
+          ),
+        () =>
+          getCachedIndex({
+            filePath: projection.filePath,
+            fileIdentity: projection.fileIdentity,
+            snapshotSize: projection.snapshotSize,
+            lastUpdated: projection.lastUpdated,
+            runtimeBaseDir: this.storage.getRuntimeBaseDir(),
+            allowPersistedIndexCache: this.allowPersistedIndexCache,
+            signal: options.signal,
+          }).catch((error) => {
+            if (error instanceof EmptySessionTranscriptError) return undefined;
+            throw error;
+          }),
       );
-      if (!turn) {
-        const hookItems = projection.hookRecordsByPromptId.get(promptId) ?? [];
-        turn = await buildHookTurnAggregate({
-          sessionId,
-          promptId,
-          initialPartial: !projection.sourceReadComplete || projection.hasGaps,
-          hasTurnPromptId: () => projection.turnPromptIds.has(promptId),
-          forEachRecord: (onRecord) =>
-            forEachAggregatedRecordFromSegments(
-              projection.filePath,
-              hookItems,
-              onRecord,
-              options.signal,
-            ),
-        });
-        if (!turn) return undefined;
-        setCachedProjectionHookTurn(
-          projection,
-          promptId,
-          turn,
-          estimateHookTurnBytes(turn),
-        );
-      }
     } else if (index) {
       if (indexHasManagedHeader(index)) {
         return {
@@ -5745,6 +5750,12 @@ export class SessionTranscriptReader {
           coverage: 'unsupported',
         };
       }
+      const { sidecar: sidecarHooks } = await readActiveTelemetry(
+        this.storage,
+        sessionId,
+        index,
+        promptId,
+      );
       const cacheKey = makeCacheKey(
         index.filePath,
         index.fileIdentity,
@@ -5753,7 +5764,9 @@ export class SessionTranscriptReader {
       );
       const cached = indexCache.get(cacheKey);
       turn =
-        cached?.value === index ? cached.hookTurns?.get(promptId) : undefined;
+        sidecarHooks.length === 0 && cached?.value === index
+          ? cached.hookTurns?.get(promptId)
+          : undefined;
       if (!turn) {
         turn = await buildHookTurnAggregate({
           sessionId,
@@ -5774,9 +5787,11 @@ export class SessionTranscriptReader {
               ),
               onRecord,
             ),
+          extraRecords: sidecarHooks,
         });
         if (!turn) return undefined;
         if (
+          sidecarHooks.length === 0 &&
           cached?.value === index &&
           indexCache.get(cacheKey) === cached &&
           !cached.hookTurns?.has(promptId)
@@ -6263,6 +6278,8 @@ export class SessionTranscriptReader {
           .map((uuid) => replayRecordsByUuid.get(uuid))
           .filter((record): record is ChatRecord => record !== undefined)
       : [];
+    const { deletedTelemetry, sidecar, anchorRecordId } =
+      await mergeReplayTelemetry(this.storage, sessionId, index, replayRecords);
     const replayGoalRecords = replaySelection
       ? goalRecords.filter((record) => replayGoalSet.has(record.uuid))
       : [];
@@ -6287,8 +6304,8 @@ export class SessionTranscriptReader {
         records: replayRecords,
         gaps: index.gaps,
         hasMore: replaySelection.hasMore,
-        ...(replaySelection.hasMore && replayRecords[0]
-          ? { anchorRecordId: replayRecords[0].uuid }
+        ...(replaySelection.hasMore && anchorRecordId
+          ? { anchorRecordId }
           : {}),
         ...(replayBranchPoints
           ? { branchPointsByAssistantUuid: replayBranchPoints }
@@ -6315,11 +6332,7 @@ export class SessionTranscriptReader {
     const restoredFileHistory = fileHistory.finish();
     const artifactSnapshot = artifacts.finish();
     const completedToolCallIds = apiHistory.getCompletedToolCallIds();
-    const deletedTelemetry: TelemetryDeletionIds = {};
-    for (const field of TELEMETRY_DELETION_FIELDS) {
-      const ids = index.deletedTelemetry?.[field];
-      if (ids) deletedTelemetry[field] = [...ids];
-    }
+    uiTelemetryEvents.push(...collectReplayUiTelemetryEvents(sidecar));
     const runtime: SessionRuntimeResumeState = {
       apiHistory: apiHistory.finish(),
       ...(completedToolCallIds.length > 0 ? { completedToolCallIds } : {}),
@@ -6778,6 +6791,18 @@ export class SessionTranscriptReader {
     }
     recordRestoreSelectionAttributes(index, selectedReadSet, replaySet);
 
+    const anchorRecordId =
+      replayRecords.length > 0
+        ? (
+            await mergeReplayTelemetry(
+              this.storage,
+              sessionId,
+              index,
+              replayRecords,
+            )
+          ).anchorRecordId
+        : undefined;
+
     let replay: SessionRestoreReplayPage | undefined;
     if (replaySelection) {
       const goalState = goalStateUuid
@@ -6788,8 +6813,8 @@ export class SessionTranscriptReader {
         records: replayRecords,
         gaps: index.gaps,
         hasMore: replaySelection.hasMore,
-        ...(replaySelection.hasMore && replayRecords[0]
-          ? { anchorRecordId: replayRecords[0].uuid }
+        ...(replaySelection.hasMore && anchorRecordId
+          ? { anchorRecordId }
           : {}),
         ...(replayBranchPoints
           ? { branchPointsByAssistantUuid: replayBranchPoints }
@@ -7134,7 +7159,12 @@ export class SessionTranscriptReader {
         forEachAggregatedRecord(index, [...uuids], onRecord),
     });
     ({ pageStartPosition, nextPosition } = restoredPage);
-    const records = restoredPage.records;
+    const records = await mergePageTelemetry(
+      this.storage,
+      sessionId,
+      index,
+      restoredPage.records,
+    );
     const pageBranchPoints = branchPointsForRecords(index, records);
     const backwardGoalState =
       direction === 'backward' || options.atRecordId !== undefined

@@ -924,6 +924,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_list',
   'session_last_user_prompt_sort',
   'session_recency_sort',
+  'session_parent_activity_sort',
   'session_created_at_sort',
   'session_archived_at_sort',
   'session_catalog_batch',
@@ -3893,6 +3894,7 @@ describe('createServeApp', () => {
         memoryTasks: mode === 'memoryTasks' ? 1 : 0,
       });
       try {
+        expect(app.locals['sweepIdleAcp']).toBeTypeOf('function');
         await (app.locals['reclaimIdleAcp'] as IdleAcpReclaimer)(
           'another-workspace',
         );
@@ -5293,6 +5295,7 @@ describe('createServeApp', () => {
       '/plugins',
       '/channels',
       '/channel-events',
+      '/event-inbox',
       '/live',
       '/scheduled-tasks',
       '/pr-watches',

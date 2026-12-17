@@ -132,6 +132,8 @@ describe('activity controller', () => {
       open,
       liveStateEnabled,
       sortBy,
+      groupByParent: true,
+      sourceType: 'default',
       currentKey,
       onArchivedCurrent,
     });
@@ -231,6 +233,12 @@ describe('activity controller', () => {
       undefined,
       'a',
     ]);
+    for (const query of fixtures.queries) {
+      expect(query.options).toMatchObject({
+        groupByParent: true,
+        sourceType: 'default',
+      });
+    }
     expect(fixtures.queries.map((query) => query.options.sortBy)).toEqual([
       'createdAt',
       'createdAt',

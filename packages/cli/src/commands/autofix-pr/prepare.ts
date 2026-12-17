@@ -410,6 +410,7 @@ function report(state: AutofixPrState, extra: Record<string, unknown>): void {
       authorCanPush: state.authorCanPush ?? false,
       resolvedWorkspaceMode: state.inPlace ? 'in_place' : 'worktree',
       ...(state.autonomous === true ? { autonomous: true } : {}),
+      ...(state.strict === true ? { strict: true } : {}),
       ...extra,
     }),
   );
@@ -509,6 +510,7 @@ export interface PrepareArgs {
   /** Tri-state (`--autonomous` / `--no-autonomous`): `true` records, `false`
    * clears, `undefined` keeps a resumed watch's flag; requires `authorCanPush === true`. */
   autonomous?: boolean;
+  strict?: boolean;
 }
 
 interface PrefetchedPrepareContext {
@@ -855,6 +857,7 @@ function runInPlacePrepare(
         ...(args.watch || current.inPlaceWatch || current.watch
           ? { inPlaceWatch: true as const }
           : {}),
+        ...(args.strict === true ? { strict: true } : {}),
         ...(wantsAutonomous(args, canPush, current)
           ? { autonomous: true as const }
           : {}),
@@ -973,6 +976,7 @@ function runInPlacePrepare(
       worktreePath: checkout,
       inPlace: true,
       ...(args.watch ? { inPlaceWatch: true as const } : {}),
+      ...(args.strict === true ? { strict: true } : {}),
       ...(wantsAutonomous(args, canPush, null)
         ? { autonomous: true as const }
         : {}),
@@ -1200,6 +1204,7 @@ export function runPrepare(args: PrepareArgs): void {
           sessionId: currentSessionId(),
           authorCanPush: canPush,
           ...remotes,
+          ...(args.strict === true ? { strict: true } : {}),
           ...(wantsAutonomous(args, canPush, current)
             ? { autonomous: true as const }
             : {}),
@@ -1391,6 +1396,9 @@ export function runPrepare(args: PrepareArgs): void {
       baseRefName: pr.baseRefName,
       branch: paths.branch,
       worktreePath: paths.worktreePath,
+      ...(args.strict === true || existing?.strict === true
+        ? { strict: true }
+        : {}),
       ...(wantsAutonomous(args, canPush, existing)
         ? { autonomous: true as const }
         : {}),
@@ -1518,6 +1526,11 @@ export const prepareCommand: CommandModule = {
         describe:
           'With --in-place or --auto-workspace: record that the start consented to scheduled rounds (required by schedule for in-place watches)',
       })
+      .option('strict', {
+        type: 'boolean',
+        describe:
+          'Require full-PR audits and real-environment verification without changing approval mode',
+      })
       .option('autonomous', {
         type: 'boolean',
         describe:
@@ -1535,6 +1548,7 @@ export const prepareCommand: CommandModule = {
       inPlace: Boolean(argv['inPlace']),
       autoWorkspace: Boolean(argv['autoWorkspace']),
       watch: Boolean(argv['watch']),
+      strict: argv['strict'] === true,
       autonomous:
         typeof autonomousArg === 'boolean' ? autonomousArg : undefined,
     });

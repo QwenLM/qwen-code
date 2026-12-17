@@ -1490,6 +1490,84 @@ try {
     'rebuilt scan-pr-commands default threads diverges from --threads 1',
   );
 
+  // scan-posted-comments parity: candidate framing, escaped-key escape hatch,
+  // oversized skip with consumed accounting, offset start, and partial tail.
+  const postedFiles = [
+    JSON.stringify({ type: 'ui_telemetry', note: 'plain prose' }),
+    JSON.stringify({
+      type: 'assistant',
+      message: { parts: [{ functionCall: { id: 'a' } }] },
+    }),
+    JSON.stringify({
+      type: 'user',
+      message: { parts: [{ functionCall: { id: 'b' } }] },
+    }).replace('"functionCall"', '"\\u0066unctionCall"'),
+    JSON.stringify({
+      type: 'tool_result',
+      message: { parts: [{ functionResponse: { id: 'a' } }] },
+    }),
+    `{"type":"ui_telemetry","pad":"${'x'.repeat(1200)}","functionCall":1}`,
+    JSON.stringify({ type: 'ui_telemetry', note: 'after oversized' }),
+  ];
+  const postedBody = `${postedFiles.join('\n')}\n`;
+  const postedPath = path.join(tmp, 'posted-comments.jsonl');
+  fs.writeFileSync(postedPath, `${postedBody}{"partial":`);
+  const runPosted = (bin, offset) =>
+    runHelper(
+      bin,
+      [
+        'scan-posted-comments',
+        postedPath,
+        '--offset',
+        String(offset),
+        '--max-line-bytes',
+        '1024',
+      ],
+      { encoding: 'utf8', timeout: helperTimeout },
+    );
+  const postedCommitted = runPosted(committed, 0);
+  const postedRebuilt = runPosted(rebuilt, 0);
+  assert.equal(
+    postedCommitted,
+    postedRebuilt,
+    'committed and rebuilt scan-posted-comments outputs differ',
+  );
+  const parsePosted = (raw) => {
+    const frames = raw
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l));
+    assert.equal(frames[0]?.version, 1);
+    assert.equal(frames[0]?.type, 'header');
+    assert.equal(frames[frames.length - 1]?.type, 'done');
+    return {
+      lines: frames.filter((f) => f.type === 'line').map((f) => f.text),
+      consumed: frames[frames.length - 1]?.consumed,
+    };
+  };
+  const postedParsed = parsePosted(postedCommitted);
+  assert.equal(postedParsed.consumed, Buffer.byteLength(postedBody));
+  assert.equal(postedParsed.lines.length, 3);
+  assert.ok(postedParsed.lines[0].includes('functionCall'));
+  assert.ok(postedParsed.lines[1].includes('\\u0066unctionCall'));
+  assert.ok(postedParsed.lines[2].includes('functionResponse'));
+  assert.ok(
+    postedParsed.lines.every((line) => !line.includes('functionCall":1')),
+    'oversized record must not be emitted',
+  );
+  const postedOffset = Buffer.byteLength(`${postedFiles[0]}\n`);
+  const postedCommittedOffset = runPosted(committed, postedOffset);
+  const postedRebuiltOffset = runPosted(rebuilt, postedOffset);
+  assert.equal(
+    postedCommittedOffset,
+    postedRebuiltOffset,
+    'committed and rebuilt scan-posted-comments offset outputs differ',
+  );
+  assert.deepEqual(parsePosted(postedCommittedOffset), {
+    lines: postedParsed.lines,
+    consumed: postedParsed.consumed - postedOffset,
+  });
+
   // project-export parity: active-chain projection, internal-system exclusion
   // (including microcompaction and the has-message conjunct), parent stitching,
   // index-0 retention, payload/message retention, the full header shape, and every
