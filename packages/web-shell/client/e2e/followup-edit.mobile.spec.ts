@@ -60,6 +60,28 @@ async function openFollowupList(
   return daemon;
 }
 
+test('dismiss the collapsed group without sending or clearing the draft @smoke', async ({
+  page,
+}, info) => {
+  const daemon = await openFollowupList(page, info, 'dismiss-followup', [
+    'Review '.repeat(10),
+    'Read notes',
+  ]);
+  const editor = page.locator('textarea[data-web-shell-composer-editor]');
+  await editor.fill('保留草稿');
+  const dismiss = page.locator('[data-web-shell-followup-dismiss]');
+  await expect(dismiss).toBeVisible();
+  expect((await dismiss.boundingBox())?.width).toBeGreaterThanOrEqual(43.9);
+  expect(
+    (await page.locator('[data-web-shell-followup-chips]').boundingBox())
+      ?.height,
+  ).toBeLessThan(45);
+  await dismiss.tap();
+  await expect(page.locator('[data-web-shell-followup-chips]')).toHaveCount(0);
+  await expect(editor).toHaveValue('保留草稿');
+  expect(daemon.promptRequests()).toHaveLength(0);
+});
+
 test('touch preview sends only the edited model suggestion @smoke', async ({
   page,
 }, info) => {

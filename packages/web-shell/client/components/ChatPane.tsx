@@ -972,6 +972,7 @@ export function ChatPane({
       disabled: tailDisabled,
       editorRef,
       onCommitFollowup: clearFollowup,
+      onDismiss: onDismissFollowup,
     });
   const artifactsByTurn = useMemo(
     () =>

@@ -4,7 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { ArrowUpRightIcon, ChevronDownIcon, ChevronUpIcon } from 'lucide-react';
+import {
+  ArrowUpRightIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  X,
+} from 'lucide-react';
 import { useState, useSyncExternalStore } from 'react';
 import { useI18n } from '../i18n';
 import type { WebShellLanguage } from '../i18n-language';
@@ -71,6 +76,7 @@ export interface FollowupSuggestionListProps {
   readonly source: unknown;
   readonly collapsible: boolean;
   readonly disabled: boolean;
+  readonly onDismiss?: () => void;
   readonly onSelect: (label: string, edited?: string) => boolean;
 }
 
@@ -80,8 +86,9 @@ export function FollowupSuggestionList({
   collapsible,
   disabled,
   onSelect,
+  onDismiss,
 }: FollowupSuggestionListProps) {
-  const { language } = useI18n();
+  const { language, t } = useI18n();
   const copy = labels[language];
   const coarsePointer = useSyncExternalStore(
     subscribeCoarsePointer,
@@ -112,7 +119,15 @@ export function FollowupSuggestionList({
               onSelect(text);
             }}
           >
-            <span className="line-clamp-2 min-w-0 break-words">{text}</span>
+            <span
+              className={
+                canCollapse && !expanded
+                  ? 'min-w-0 truncate'
+                  : 'line-clamp-2 min-w-0 break-words'
+              }
+            >
+              {text}
+            </span>
             <ArrowUpRightIcon
               size={16}
               strokeWidth={1.8}
@@ -155,6 +170,25 @@ export function FollowupSuggestionList({
                   </span>
                 </>
               )}
+            </Button>
+          )}
+          {index === 0 && onDismiss && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              disabled={disabled}
+              data-web-shell-followup-dismiss
+              aria-label={t('composerMobile.dismissFollowup')}
+              title={t('composerMobile.dismissFollowup')}
+              className="rounded-full text-muted-foreground pointer-coarse:size-[44px]"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={(event) => {
+                event.stopPropagation();
+                onDismiss();
+              }}
+            >
+              <X aria-hidden="true" />
             </Button>
           )}
         </li>

@@ -26627,6 +26627,7 @@ export function App({
       disabled: tailDisabled,
       editorRef,
       onCommitFollowup: clearFollowup,
+      onDismiss: onDismissFollowup,
     });
   const transcriptTail = useAsyncUserQuestionTail({
     blocks: getLatestBlocks(),

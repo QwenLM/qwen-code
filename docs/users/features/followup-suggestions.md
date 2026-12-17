@@ -56,7 +56,7 @@ Phones and tablets use the plain-textarea composer with touch-specific suggestio
 - Tap the chip's dismiss button to ignore the suggestion; dismissing never pulls focus into the input or raises the keyboard.
 - Send never fills or sends a prediction, even for slash commands. Tap the single chip or use the editing row’s → key to fill a suggestion, then review the draft before sending. A fully typed command still works as usual.
 - The chip hides as soon as you start typing.
-- Multi-option groups on touch do not become an inline ghost; the list below the reply keeps the complete set of options.
+- On touch, a group of suggestions initially shows the first option below the reply. Use the chevron to see the rest, or the × to dismiss the entire group without sending. The pencil opens the full prompt even when its label is truncated.
 - The input keeps its ordinary placeholder while the chip is shown, so the suggestion text appears only once; desktop still shows it as placeholder and ghost text. In the full-screen expanded editor the suggestion appears as that textarea's placeholder while your draft is empty.
 - In the advanced touch layout the editing row also offers cursor keys: up/down move between the lines you see on screen (including soft-wrapped lines), keep your column across short lines, and scroll long drafts to keep the cursor visible; right moves one whole character — never splitting an emoji — or accepts the visible suggestion when there is still text to add, exactly like desktop Right Arrow; a slash key inserts `/` without leaving the letter keyboard. They pause while an IME composition is active.
 

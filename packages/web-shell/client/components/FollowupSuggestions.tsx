@@ -26,6 +26,7 @@ export interface FollowupSuggestionsProps {
     | readonly string[]
     | readonly { label: string; prompt: string }[];
   readonly disabled?: boolean;
+  readonly onDismiss?: () => void;
   readonly onSelect: (label: string, edited?: string) => boolean | void;
 }
 
@@ -38,6 +39,7 @@ export interface FollowupSuggestionsProps {
 export const FollowupSuggestions = memo(function FollowupSuggestions({
   suggestions,
   disabled = false,
+  onDismiss,
   onSelect,
 }: FollowupSuggestionsProps) {
   const { t } = useI18n();
@@ -95,6 +97,7 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
         source={suggestions}
         collapsible={typeof suggestions[0] === 'string'}
         disabled={disabled}
+        onDismiss={onDismiss}
         onSelect={select}
       />
     </div>
@@ -107,6 +110,7 @@ export interface UseFollowupTranscriptTailOptions {
   readonly suggestions: readonly string[] | undefined;
   readonly hidden?: boolean;
   readonly disabled?: boolean;
+  readonly onDismiss?: () => void;
   readonly editorRef: RefObject<EditorHandle | null>;
   readonly onCommitFollowup: () => void;
 }
@@ -123,6 +127,7 @@ export function useFollowupTranscriptTail({
   suggestions,
   hidden = false,
   disabled = false,
+  onDismiss,
   editorRef,
   onCommitFollowup,
 }: UseFollowupTranscriptTailOptions): {
@@ -154,10 +159,18 @@ export function useFollowupTranscriptTail({
         <FollowupSuggestions
           suggestions={suggestions ?? []}
           disabled={effectiveDisabled}
+          onDismiss={onDismiss}
           onSelect={onSelect}
         />
       </>
     );
-  }, [leadingTail, hasFollowups, suggestions, effectiveDisabled, onSelect]);
+  }, [
+    leadingTail,
+    hasFollowups,
+    suggestions,
+    effectiveDisabled,
+    onSelect,
+    onDismiss,
+  ]);
   return { tailContent, tailKey: leadingTailKey };
 }
