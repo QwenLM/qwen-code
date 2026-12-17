@@ -1060,10 +1060,13 @@ export async function buildDaemonStatusResponse(
       if (children === 0) continue;
       const snapshot = runtime.bridge.getChildResourceSnapshot?.();
       if (!snapshot) continue;
-      childRssBytesTotal += snapshot.rssBytes;
       // Capped by the same count `activeAcpChildCount` added for this runtime.
       const sampled = Math.min(children, snapshot.children ?? 1);
-      childRssSampled += sampled;
+      // Invalid readings must not count toward coverage or poison the sum.
+      if (Number.isFinite(snapshot.rssBytes) && snapshot.rssBytes >= 0) {
+        childRssBytesTotal += snapshot.rssBytes;
+        childRssSampled += sampled;
+      }
       // Absent on bridges predating the field; such a child still counts
       // toward the sum, it just cannot say how old its reading is.
       if (snapshot.ageMs !== undefined) {

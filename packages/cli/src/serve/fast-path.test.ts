@@ -1019,6 +1019,18 @@ describe('serve fast path argument parsing', () => {
     );
   });
 
+  it('parses --idle-acp-reclaim-after-ms value in both flag forms', () => {
+    for (const args of [
+      ['--idle-acp-reclaim-after-ms', '345000'],
+      ['--idle-acp-reclaim-after-ms=345000'],
+    ]) {
+      expect(parseServeFastPathArgs(['serve', ...args])).toMatchObject({
+        kind: 'serve',
+        options: { idleAcpReclaimAfterMs: 345_000 },
+      });
+    }
+  });
+
   it('parses --memory-pressure-mode and falls back on an unknown value', () => {
     for (const argv of [
       ['serve', '--memory-pressure-mode', 'off'],

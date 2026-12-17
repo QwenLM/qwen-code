@@ -335,6 +335,14 @@ describe('proactive idle ACP channel sweep', () => {
     expect(b.bridge.reclaimIdleChannel).toHaveBeenCalledTimes(1);
   });
 
+  it('treats a channel at exactly minIdleMs as idle', async () => {
+    const { a, b, c, sweep } = setup('observe');
+    vi.mocked(b.bridge.getIdleChannelCandidate!).mockReturnValue(undefined);
+    vi.mocked(c.bridge.getIdleChannelCandidate!).mockReturnValue(undefined);
+    await expect(sweep({ minIdleMs: 1_990, now: 2_000 })).resolves.toBe(1);
+    expect(a.bridge.reclaimIdleChannel).toHaveBeenCalledTimes(1);
+  });
+
   it('continues sweeping later idle candidates when one candidate rejects', async () => {
     const { a, b, c, sweep } = setup('observe');
     vi.mocked(a.bridge.reclaimIdleChannel!).mockRejectedValue(
@@ -351,6 +359,12 @@ describe('resolveIdleAcpReclaimAfterMs', () => {
   it('uses the default, honors disable, and never undercuts an explicit channel timeout', () => {
     expect(resolveIdleAcpReclaimAfterMs({})).toBe(300_000);
     expect(resolveIdleAcpReclaimAfterMs({ configuredAfterMs: 0 })).toBe(0);
+    expect(
+      resolveIdleAcpReclaimAfterMs({
+        configuredAfterMs: 0,
+        channelIdleTimeoutMs: 900_000,
+      }),
+    ).toBe(0);
     expect(resolveIdleAcpReclaimAfterMs({ configuredAfterMs: 120_000 })).toBe(
       120_000,
     );

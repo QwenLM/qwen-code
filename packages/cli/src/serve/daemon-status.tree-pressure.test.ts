@@ -110,4 +110,62 @@ describe('daemon status tree memory pressure', () => {
       coverageComplete: false,
     });
   });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, -50 * 1024 * 1024])(
+    'excludes invalid child RSS %s from coverage and treePressure',
+    async (rssBytes) => {
+      const bridge = bridgeWith(() => ({ rssBytes, children: 1 }));
+      const runtimes = [
+        { workspaceId: 'w', workspaceCwd: '/work/status', bridge },
+      ];
+      const options = makeOptions();
+      options.bridge = bridge;
+      options.workspaceRegistry = {
+        primary: { workspaceCwd: '/work/status', bridge },
+        list: () => runtimes,
+        listManaged: () => runtimes,
+        listEntries: () => [{}],
+      } as unknown as BuildDaemonStatusOptions['workspaceRegistry'];
+      options.opts.daemonMemoryBudget = resolveDaemonMemoryBudget({
+        availableMemoryMb: 1024,
+        availableMemorySource: 'constrained',
+      });
+
+      const response = await buildDaemonStatusResponse('summary', options);
+      const memory = response.runtime.memory!;
+      expect(memory.children).toMatchObject({ rssBytes: 0, sampled: 0 });
+      expect(memory.treePressure).toBeUndefined();
+      expect(memory.activeAcpChildren).toBe(1);
+    },
+  );
+
+  it('keeps a valid zero child RSS reading as sampled coverage', async () => {
+    const bridge = bridgeWith(() => ({ rssBytes: 0, children: 1 }));
+    const runtimes = [
+      { workspaceId: 'w', workspaceCwd: '/work/status', bridge },
+    ];
+    const options = makeOptions();
+    options.bridge = bridge;
+    options.workspaceRegistry = {
+      primary: { workspaceCwd: '/work/status', bridge },
+      list: () => runtimes,
+      listManaged: () => runtimes,
+      listEntries: () => [{}],
+    } as unknown as BuildDaemonStatusOptions['workspaceRegistry'];
+    options.opts.daemonMemoryBudget = resolveDaemonMemoryBudget({
+      availableMemoryMb: 1024,
+      availableMemorySource: 'host',
+    });
+
+    const response = await buildDaemonStatusResponse('summary', options);
+    const memory = response.runtime.memory!;
+    expect(memory.children).toMatchObject({ rssBytes: 0, sampled: 1 });
+    expect(memory.treePressure).toMatchObject({
+      childrenSampled: 1,
+      activeAcpChildren: 1,
+      childrenRssBytes: 0,
+      treeRssBytes: memory.pressure.rssBytes,
+      coverageComplete: true,
+    });
+  });
 });

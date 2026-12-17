@@ -322,6 +322,29 @@ describe('summarizeManagedChildMemory', () => {
     ).toEqual({ rssBytes: 300, sampled: 2, activeAcpChildren: 4 });
   });
 
+  it('caps sampled contributors by live channels as well as reported children', () => {
+    expect(
+      summarizeManagedChildMemory([
+        {
+          bridge: {
+            liveChannelCount: 1,
+            getChildResourceSnapshot: () => ({ rssBytes: 10, children: 3 }),
+          },
+        },
+      ]),
+    ).toEqual({ rssBytes: 10, sampled: 1, activeAcpChildren: 1 });
+    expect(
+      summarizeManagedChildMemory([
+        {
+          bridge: {
+            liveChannelCount: 3,
+            getChildResourceSnapshot: () => ({ rssBytes: 10, children: 2 }),
+          },
+        },
+      ]),
+    ).toEqual({ rssBytes: 10, sampled: 2, activeAcpChildren: 3 });
+  });
+
   it('treats a snapshot without children as one contributor', () => {
     expect(
       summarizeManagedChildMemory([
