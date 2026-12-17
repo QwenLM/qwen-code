@@ -1181,6 +1181,27 @@ describe('SessionTranscriptReader', () => {
       'session-transcript-cursor-key',
     );
 
+  it('keeps rejected input visible but out of full and indexed model history', async () => {
+    const rejected = { ...record('u1', null, 'blocked'), promptId: 'p1' };
+    const next = { ...record('u2', 'r1', '1+1'), promptId: 'p2' };
+    await writeRecords([
+      rejected,
+      sys('r1', 'u1', 'input_rejected', undefined, { promptId: 'p1' }),
+      next,
+      sys('r2', 'u2', 'input_rejected', undefined, { promptId: 'p1' }),
+    ]);
+    const service = svc();
+    const loaded = await service.loadSession(sessionId);
+    const history = buildApiHistoryFromConversation(loaded!.conversation);
+    expect(history.map(getApiHistoryPromptId)).toEqual(['p2']);
+    const restored = await service.readRestoreProjection(sessionId, all(false));
+    expect(restored?.runtime.apiHistory).toEqual(history);
+    expect(restored?.runtime.recording.rejectedPromptIds).toEqual(['p1']);
+    expect(restored?.replay?.records).toContainEqual(
+      expect.objectContaining({ uuid: 'u1', message: rejected.message }),
+    );
+  });
+
   it.each([false, true])(
     'restores completed slash commands consistently with compression=%s',
     async (compressed) => {

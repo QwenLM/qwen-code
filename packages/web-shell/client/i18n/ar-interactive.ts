@@ -1274,9 +1274,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'contextUsage.unattributed': 'غير منسوب',
   'contextUsage.noSession':
     'لا توجد جلسة نشطة بعد. أرسل رسالتك الأولى قبل عرض استخدام السياق.',
-  'contextUsage.accessibleUsage': (v) =>
-    `تم استخدام ${v?.['used'] ?? 0} من أصل ${v?.['total'] ?? 0} رمز`,
-  'contextUsage.viewInConversation': 'انقر لعرض التفصيل في المحادثة.',
   'daemon.title': 'حالة الخدمة الخلفية',
   'daemon.connection.title': 'الاتصالات',
   'daemon.connection.target': 'الهدف الحالي',
@@ -1629,6 +1626,16 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'editor.historyCancel': 'إلغاء',
   'editor.historyDeletePrompt': 'هل تريد إزالة هذا الإدخال من السجل؟',
   'editor.historyDeleteConfirm': 'إزالة',
+  'editor.longSessionHintShort': 'جرّب محادثة جديدة',
+  'editor.longSessionHint':
+    'المحادثة طويلة. قد تحصل على نتائج أفضل في محادثة جديدة.',
+  'editor.continuationTitle':
+    'متابعة المهمة في محادثة جديدة مع الإشارة إلى هذه المحادثة',
+  'editor.continuationPrompt': 'اقرأ المحادثة السابقة ثم تابع من حيث توقفنا.',
+  'editor.continuationUnavailable':
+    'تعذرت قراءة المحادثة السابقة. أعد المحاولة أو أزل الإشارة.',
+  'editor.continuationAttachments':
+    'يمكن نقل النص ومراجع الملفات فقط. راجع المرفقات الأخرى أولا.',
   'editor.newSessionSuggestionTitle': 'يبدو هذا موضوعًا جديدًا',
   'editor.newSessionSuggestionStart': 'إرسال في جلسة جديدة',
   'editor.btwSuggestionTitle': 'يبدو هذا سؤالًا جانبيًا',
