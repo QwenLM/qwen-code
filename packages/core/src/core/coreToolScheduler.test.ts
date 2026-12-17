@@ -13185,6 +13185,32 @@ describe('CoreToolScheduler telemetry spans', () => {
     expectSanitizedFailure(spanRecord, 'Tool execution failed', 'tool_error');
   });
 
+  it.each<[ToolErrorType, string, string]>([
+    [
+      ToolErrorType.EXECUTION_DENIED,
+      'permission_denied',
+      'Permission denied for tool',
+    ],
+    [ToolErrorType.EXECUTION_TIMEOUT, 'timeout', 'Tool execution timed out'],
+  ])(
+    'classifies a thrown %s without changing approval',
+    async (type, kind, message) => {
+      const { spanRecord, call } = await runSingleTool({
+        execute: vi
+          .fn()
+          .mockRejectedValue(
+            new StructuredToolError('sensitive /secret', type),
+          ),
+      });
+
+      expectSettled(call, 'error', 'error');
+      expectSanitizedFailure(spanRecord, message, kind);
+      expect(spanRecord.spanAttributes['tool.approval.outcome']).toBe(
+        'auto_approved',
+      );
+    },
+  );
+
   it('marks thrown tool exceptions with a sanitized failure kind', async () => {
     const { spanRecord, call } = await runSingleTool({
       throws: 'sensitive /secret/path',
