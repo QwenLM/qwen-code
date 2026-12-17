@@ -947,6 +947,7 @@ describe('runStatus', () => {
     const p7 = write(7, {
       preparedAt: '2026-10-20T00:00:00.000Z',
       autonomous: true,
+      strict: true,
     });
     writeGateCursor(p7.gatePath, {
       version: 1,
@@ -993,6 +994,7 @@ describe('runStatus', () => {
     });
 
     expect(asyncSnap.cacheable).toBe(true);
+    expect(asyncSnap.outcome.watches[0]?.strict).toBe(true);
     expect(asyncSnap.outcome.watches).toEqual(syncOutcome.watches);
     expect(asyncSnap.outcome.unreadable).toEqual(syncOutcome.unreadable);
     expect(asyncSnap.watchTimeInputs).toHaveLength(1);

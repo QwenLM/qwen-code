@@ -21,7 +21,7 @@ vi.mock('./theme.js', () => ({
   validateTheme: (...args: unknown[]) => mockValidateTheme(...args),
 }));
 
-vi.mock('../i18n/index.js', () => ({
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
   initializeI18n: (...args: unknown[]) => mockInitializeI18n(...args),
   resolveLanguageSetting: (settingsLang?: string) =>
     process.env['QWEN_CODE_LANG'] || settingsLang || 'auto',

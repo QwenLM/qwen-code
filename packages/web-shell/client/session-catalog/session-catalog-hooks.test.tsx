@@ -162,6 +162,7 @@ describe('session catalog hooks', () => {
         autoLoad: true,
         pageSize: 25,
         archiveState: 'active',
+        groupByParent: true,
         sourceType: 'default',
       });
       return (
@@ -180,6 +181,7 @@ describe('session catalog hooks', () => {
     expect(legacy).toHaveBeenCalledWith('/primary', {
       pageSize: 25,
       archiveState: 'active',
+      groupByParent: true,
       sourceType: 'default',
     });
     expect(container.textContent).toBe('primary:next:true:true');
