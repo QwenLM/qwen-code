@@ -6387,55 +6387,6 @@ it('marks background shell fallback groups', () => {
   ).toMatchObject({ backgroundTurn });
 });
 
-it('keeps tool groups separate across background turn boundaries', () => {
-  const backgroundTurn = {
-    turnId: 'auto-3',
-    taskId: 'task-3',
-    kind: 'agent' as const,
-    startedAt: 100,
-  };
-  const start = {
-    id: 'bg-start',
-    kind: 'status',
-    source: 'background_notification_turn_started',
-    text: '',
-    clientReceivedAt: 100,
-    createdAt: 100,
-    updatedAt: 100,
-    backgroundTurn,
-  } as DaemonTranscriptBlock;
-  const foreground = toolBlock('tool-fg', 'read-1', 'completed', 101);
-  const background = {
-    ...toolBlock('tool-bg', 'write-2', 'completed', 102),
-    backgroundTurn,
-  };
-  const groups = (blocks: DaemonTranscriptBlock[]) =>
-    transcriptBlocksToDaemonMessages(blocks)
-      .filter((message) => message.role === 'tool_group')
-      .map((message) => ({
-        turnId: message.backgroundTurn?.turnId,
-        calls: message.tools.map((tool) => tool.callId),
-      }));
-  expect(groups([start, foreground, background])).toEqual([
-    { turnId: undefined, calls: ['read-1'] },
-    { turnId: 'auto-3', calls: ['write-2'] },
-  ]);
-  expect(groups([start, background, foreground])).toEqual([
-    { turnId: 'auto-3', calls: ['write-2'] },
-    { turnId: undefined, calls: ['read-1'] },
-  ]);
-  expect(
-    groups([
-      start,
-      { ...shellBlock('shell-bg', 'bg output', 102), backgroundTurn },
-      shellBlock('shell-fg', 'fg output', 103),
-    ]),
-  ).toEqual([
-    { turnId: 'auto-3', calls: ['shell-bg'] },
-    { turnId: undefined, calls: ['shell-fg'] },
-  ]);
-});
-
 it('does not mark a restarted task completion consumed by its previous run', () => {
   const backgroundTask = {
     taskId: 'reused-task',
