@@ -1,0 +1,372 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { isInternalPromptId } from '../utils/internalPromptIds.js';
+import {
+  subagentIdentityContext,
+  subagentNameContext,
+} from '../utils/subagentNameContext.js';
+import {
+  computeCriticalPathDurations,
+  MAX_CRITICAL_PATH_DEPTH,
+  type CriticalPath,
+  type IncompleteReason,
+  type TurnCriticalPathReport,
+} from './turn-critical-path.js';
+
+export const TURN_TIMING_TTL_MS = 30 * 60 * 1000;
+const TURN_TIMING_SWEEP_INTERVAL_MS = 5 * 60 * 1000;
+
+export type TurnTimingStatus = 'ok' | 'error' | 'cancelled';
+
+export type TurnTimingOwnerKind = 'host' | 'client';
+
+export type TurnMilestoneName = 'ttft' | 'firstVisibleText' | 'firstToolStart';
+
+export interface TurnTimingMilestones {
+  readonly ttftMs?: number;
+  readonly firstVisibleTextMs?: number;
+  readonly firstToolStartMs?: number;
+}
+
+export interface TurnTimingSnapshot {
+  readonly promptId: string;
+  readonly status: TurnTimingStatus;
+  readonly startedAtEpochMs: number;
+  readonly report: TurnCriticalPathReport;
+  readonly milestones: TurnTimingMilestones;
+}
+
+export interface StartTurnTimingOptions {
+  readonly ownerKind?: TurnTimingOwnerKind;
+  readonly now?: () => number;
+  readonly epochNow?: () => number;
+  readonly maxDepth?: number;
+  readonly includeInternal?: boolean;
+}
+
+export interface FinishTurnTimingOptions {
+  readonly expectedOwner?: TurnTimingTracker;
+  readonly at?: number;
+}
+
+export interface WithTurnTimingOptions<T> extends StartTurnTimingOptions {
+  readonly getOutcome?: (result: T) => TurnTimingStatus;
+}
+
+const defaultNow = (): number => performance.now();
+const defaultEpochNow = (): number => Date.now();
+
+function normalizeTimestamp(value: number, fallback: number): number {
+  return Number.isFinite(value) ? value : fallback;
+}
+
+/**
+ * Per-turn timing state machine independent of OTel SDK initialization.
+ * Tracks monotonic start/end timestamps, critical-path nodes, fixed monotonic
+ * milestones, and freezes its report exactly once on terminal settlement.
+ */
+export class TurnTimingTracker {
+  readonly promptId: string;
+  readonly ownerKind: TurnTimingOwnerKind;
+  readonly startedAt: number;
+  readonly startedAtEpochMs: number;
+  readonly maxDepth: number;
+
+  private readonly now: () => number;
+  private path: CriticalPath = null;
+  private lastActivityAt: number;
+  private readonly incompleteReasons = new Set<IncompleteReason>();
+  private readonly milestones: {
+    ttftMs?: number;
+    firstVisibleTextMs?: number;
+    firstToolStartMs?: number;
+  } = {};
+  private finalized: TurnTimingSnapshot | undefined;
+
+  constructor(promptId: string, options: StartTurnTimingOptions = {}) {
+    this.promptId = promptId;
+    this.ownerKind = options.ownerKind ?? 'client';
+    this.now = options.now ?? defaultNow;
+    const epochNow = options.epochNow ?? defaultEpochNow;
+    this.startedAt = normalizeTimestamp(this.now(), 0);
+    this.startedAtEpochMs = normalizeTimestamp(epochNow(), 0);
+    this.lastActivityAt = this.startedAt;
+    this.maxDepth =
+      options.maxDepth !== undefined &&
+      Number.isInteger(options.maxDepth) &&
+      options.maxDepth >= 1
+        ? options.maxDepth
+        : MAX_CRITICAL_PATH_DEPTH;
+  }
+
+  isFinalized(): boolean {
+    return this.finalized !== undefined;
+  }
+
+  getFinalizedSnapshot(): TurnTimingSnapshot | undefined {
+    return this.finalized;
+  }
+
+  getLastActivityAt(): number {
+    return this.lastActivityAt;
+  }
+
+  touch(at: number = this.now()): void {
+    if (this.finalized !== undefined || !Number.isFinite(at)) return;
+    if (at > this.lastActivityAt) {
+      this.lastActivityAt = at;
+    }
+  }
+
+  markIncomplete(reason: IncompleteReason): void {
+    if (this.finalized !== undefined) return;
+    this.incompleteReasons.add(reason);
+  }
+
+  markMilestone(name: TurnMilestoneName, at: number = this.now()): void {
+    if (this.finalized !== undefined || !Number.isFinite(at)) return;
+    const key =
+      name === 'ttft'
+        ? 'ttftMs'
+        : name === 'firstVisibleText'
+          ? 'firstVisibleTextMs'
+          : 'firstToolStartMs';
+    if (this.milestones[key] !== undefined) return;
+    const elapsedMs = Math.trunc(Math.max(0, at - this.startedAt));
+    this.milestones[key] = elapsedMs;
+    this.touch(at);
+  }
+
+  finish(
+    status: TurnTimingStatus,
+    at: number = this.now(),
+  ): TurnTimingSnapshot {
+    if (this.finalized !== undefined) {
+      return this.finalized;
+    }
+    const floorAt = Math.max(
+      this.startedAt,
+      this.lastActivityAt,
+      this.path?.end ?? this.startedAt,
+    );
+    const endedAt = Number.isFinite(at) ? Math.max(floorAt, at) : floorAt;
+    const durationMs = Math.trunc(Math.max(0, endedAt - this.startedAt));
+
+    const report: TurnCriticalPathReport =
+      this.incompleteReasons.size > 0
+        ? {
+            status: 'incomplete',
+            durationMs,
+            reasons: [...this.incompleteReasons],
+          }
+        : {
+            status: 'complete',
+            durations: computeCriticalPathDurations(
+              this.path,
+              this.startedAt,
+              endedAt,
+            ),
+          };
+
+    const milestones: TurnTimingMilestones = {
+      ...(this.milestones.ttftMs !== undefined
+        ? { ttftMs: this.milestones.ttftMs }
+        : {}),
+      ...(this.milestones.firstVisibleTextMs !== undefined
+        ? { firstVisibleTextMs: this.milestones.firstVisibleTextMs }
+        : {}),
+      ...(this.milestones.firstToolStartMs !== undefined
+        ? { firstToolStartMs: this.milestones.firstToolStartMs }
+        : {}),
+    };
+
+    this.finalized = {
+      promptId: this.promptId,
+      status,
+      startedAtEpochMs: this.startedAtEpochMs,
+      report,
+      milestones,
+    };
+    return this.finalized;
+  }
+}
+
+const activeTurnTimings = new Map<string, TurnTimingTracker>();
+let cleanupInterval: ReturnType<typeof setInterval> | undefined;
+
+function stopCleanupIntervalIfIdle(): void {
+  if (activeTurnTimings.size === 0 && cleanupInterval !== undefined) {
+    clearInterval(cleanupInterval);
+    cleanupInterval = undefined;
+  }
+}
+
+function ensureCleanupInterval(): void {
+  if (cleanupInterval !== undefined) return;
+  cleanupInterval = setInterval(() => {
+    sweepExpiredTurnTimings();
+  }, TURN_TIMING_SWEEP_INTERVAL_MS);
+  if (typeof cleanupInterval.unref === 'function') {
+    cleanupInterval.unref();
+  }
+}
+
+/**
+ * Evicts any leaked tracker whose last activity is older than `ttlMs`.
+ */
+export function sweepExpiredTurnTimings(
+  now: number = defaultNow(),
+  ttlMs: number = TURN_TIMING_TTL_MS,
+): readonly TurnTimingSnapshot[] {
+  if (!Number.isFinite(now) || !Number.isFinite(ttlMs) || ttlMs < 0) {
+    return [];
+  }
+  const snapshots: TurnTimingSnapshot[] = [];
+  for (const [promptId, tracker] of [...activeTurnTimings.entries()]) {
+    if (now - tracker.getLastActivityAt() > ttlMs) {
+      activeTurnTimings.delete(promptId);
+      tracker.markIncomplete('forced_teardown');
+      snapshots.push(tracker.finish('cancelled', now));
+    }
+  }
+  stopCleanupIntervalIfIdle();
+  return snapshots;
+}
+
+/**
+ * Starts and registers a turn timing tracker for `promptId`.
+ * Returns `undefined` for empty/internal/subagent prompts.
+ * When a host-owned tracker is already active for `promptId`, a client-owned
+ * start preserves and returns the existing host tracker without replacing it.
+ */
+export function startTurnTiming(
+  promptId: string | undefined,
+  options: StartTurnTimingOptions = {},
+): TurnTimingTracker | undefined {
+  if (!promptId) return undefined;
+  if (
+    !options.includeInternal &&
+    (isInternalPromptId(promptId) ||
+      subagentIdentityContext.getStore() !== undefined ||
+      subagentNameContext.getStore() !== undefined)
+  ) {
+    return undefined;
+  }
+
+  const ownerKind = options.ownerKind ?? 'client';
+  const existing = activeTurnTimings.get(promptId);
+  if (existing) {
+    if (existing.ownerKind === 'host' && ownerKind === 'client') {
+      existing.touch();
+      return existing;
+    }
+    activeTurnTimings.delete(promptId);
+    existing.markIncomplete('forced_teardown');
+    existing.finish('cancelled');
+  }
+
+  const tracker = new TurnTimingTracker(promptId, { ...options, ownerKind });
+  activeTurnTimings.set(promptId, tracker);
+  ensureCleanupInterval();
+  return tracker;
+}
+
+export function getActiveTurnTiming(
+  promptId: string | undefined,
+): TurnTimingTracker | undefined {
+  if (!promptId) return undefined;
+  return activeTurnTimings.get(promptId);
+}
+
+/**
+ * Finalizes and unregisters the active tracker for `promptId`.
+ * When `expectedOwner` is supplied, mismatches are ignored so a stale turn
+ * cannot close a newer tracker registered under the same `promptId`.
+ */
+export function finishTurnTiming(
+  promptId: string | undefined,
+  status: TurnTimingStatus,
+  options?: FinishTurnTimingOptions,
+): TurnTimingSnapshot | undefined {
+  if (!promptId) return undefined;
+  const tracker = activeTurnTimings.get(promptId);
+  if (!tracker) return undefined;
+  if (options?.expectedOwner && tracker !== options.expectedOwner) {
+    return undefined;
+  }
+  activeTurnTimings.delete(promptId);
+  stopCleanupIntervalIfIdle();
+  return tracker.finish(status, options?.at);
+}
+
+/**
+ * Settles a previously started tracker once `promise` resolves or rejects.
+ * Useful when wrapping large existing async blocks without re-indenting them.
+ */
+export async function settleTurnTimingPromise<T>(
+  promptId: string | undefined,
+  tracker: TurnTimingTracker | undefined,
+  promise: Promise<T>,
+  getOutcome?: (result: T) => TurnTimingStatus,
+): Promise<T> {
+  try {
+    const result = await promise;
+    if (tracker) {
+      finishTurnTiming(promptId, getOutcome ? getOutcome(result) : 'ok', {
+        expectedOwner: tracker,
+      });
+    }
+    return result;
+  } catch (error) {
+    if (tracker) {
+      finishTurnTiming(promptId, 'error', { expectedOwner: tracker });
+    }
+    throw error;
+  }
+}
+
+/**
+ * Runs an async turn body under a host-owned tracker and settles it exactly
+ * once across normal completion, cancellation, and thrown errors.
+ */
+export async function withTurnTiming<T>(
+  promptId: string | undefined,
+  fn: (tracker: TurnTimingTracker | undefined) => Promise<T>,
+  options: WithTurnTimingOptions<T> = {},
+): Promise<T> {
+  const tracker = startTurnTiming(promptId, {
+    ...options,
+    ownerKind: options.ownerKind ?? 'host',
+  });
+  return settleTurnTimingPromise(
+    promptId,
+    tracker,
+    Promise.resolve().then(() => fn(tracker)),
+    options.getOutcome,
+  );
+}
+
+/**
+ * Finalizes all active turn trackers during process shutdown.
+ */
+export function endAllTurnTimings(
+  status: TurnTimingStatus = 'cancelled',
+): readonly TurnTimingSnapshot[] {
+  const snapshots: TurnTimingSnapshot[] = [];
+  for (const [promptId, tracker] of [...activeTurnTimings.entries()]) {
+    activeTurnTimings.delete(promptId);
+    tracker.markIncomplete('forced_teardown');
+    snapshots.push(tracker.finish(status));
+  }
+  stopCleanupIntervalIfIdle();
+  return snapshots;
+}
+
+export function clearTurnTimingsForTesting(): void {
+  activeTurnTimings.clear();
+  stopCleanupIntervalIfIdle();
+}

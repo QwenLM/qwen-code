@@ -363,6 +363,10 @@ import {
   MANAGED_RUNTIME_OUTCOME_UNKNOWN,
   ManagedRuntimeOutcomeUnknownError,
 } from '@qwen-code/qwen-code-core/services/execution-environment.js';
+import {
+  settleTurnTimingPromise,
+  startTurnTiming,
+} from '@qwen-code/qwen-code-core/core/turn-timing-tracker.js';
 import { applyPermissionRequestHookUpdates } from '@qwen-code/qwen-code-core/core/permission-helpers.js';
 import {
   canUsePortableApproval,
@@ -7278,7 +7282,8 @@ export class Session implements SessionContext {
               historyPromptId: responseCapture.turnId,
             }),
           );
-        return await withInteractionSpan(
+        const turnTiming = startTurnTiming(promptId, { ownerKind: 'host' });
+        const promptInteractionPromise = withInteractionSpan(
           this.config,
           {
             promptId,
@@ -9059,6 +9064,12 @@ export class Session implements SessionContext {
           },
           (result: { stopReason: PromptResponse['stopReason'] }) =>
             result.stopReason === 'cancelled' ? 'cancelled' : 'ok',
+        );
+        return await settleTurnTimingPromise(
+          promptId,
+          turnTiming,
+          promptInteractionPromise,
+          (result) => (result.stopReason === 'cancelled' ? 'cancelled' : 'ok'),
         );
       },
     ).finally(() => {
@@ -13402,7 +13413,8 @@ export class Session implements SessionContext {
             : {}),
           agentOutput: new AgentOutputMessageCapture(this.config),
         };
-        await withInteractionSpan(
+        const cronTurnTiming = startTurnTiming(promptId, { ownerKind: 'host' });
+        const cronInteractionPromise = withInteractionSpan(
           this.config,
           {
             promptId,
@@ -13895,6 +13907,13 @@ export class Session implements SessionContext {
               );
             }
           },
+          () =>
+            ac.signal.aborted ? 'cancelled' : cronHadError ? 'error' : 'ok',
+        );
+        await settleTurnTimingPromise(
+          promptId,
+          cronTurnTiming,
+          cronInteractionPromise,
           () =>
             ac.signal.aborted ? 'cancelled' : cronHadError ? 'error' : 'ok',
         );

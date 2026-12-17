@@ -2,7 +2,7 @@
 
 [English](turn-critical-path-timing.md) | [简体中文](turn-critical-path-timing.zh-CN.md)
 
-状态：**S1 纯逻辑内核已实现**（`packages/core/src/core/turn-critical-path.ts` 与单元测试）；**S2–S5** 生产接线与 **S6** 可选单会话持久化/统计增强为后续切片计划。
+状态：**S1 纯逻辑内核与 S2 独立于 OTel 的生命周期接线已实现**（`packages/core/src/core/turn-critical-path.ts`、`packages/core/src/core/turn-timing-tracker.ts`，以及 `client.ts`、`sdk.ts`、`Session.ts`、`nonInteractiveCli.ts`、`use-llm-stream.ts`、`live-session.ts` 生命周期挂点）；**S3–S5** 埋点/透出与 **S6** 可选单会话持久化/统计增强为后续切片计划。
 
 ## 1. 问题背景与现状
 
@@ -51,7 +51,7 @@
   - `markExecutionStart()` 每批次仅触发一次 `onFirstToolExecutionStart`。
   - `finish()` 幂等且自动关闭残留括号；只要存在未完成调用或调用了 `markIncomplete(reason)`，`complete()` 即返回 `{ complete: false, reasons }`。
 
-### 3.2 Turn 追踪器与生命周期接线（S2 — 计划）
+### 3.2 Turn 追踪器与生命周期接线（S2 — 已实现）
 
 - 按 `promptId` 建立独立于 `isTelemetrySdkInitialized()` 的 `TurnTimingTracker` 注册表，配备 30 分钟 TTL 清理与 shutdown 收口（`endAllTurnTimings()`）。
 - **Host-owned 表面**（ACP `Session.ts:7281` / `:13405`，以及可选 Hosted Harness）在 `withInteractionSpan` 同层用 `withTurnTiming(promptId, fn)` 包裹整条提示词。
@@ -87,7 +87,7 @@
 | 切片             | 范围                                                                          | 主要文件                                                                                                                                                     | 验证口径                                                                                                                                                                                                                                                                               |
 | ---------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **S1（已实现）** | 纯 `CriticalPath` + `ToolBatchTiming` 内核与双语设计文档                      | `packages/core/src/core/turn-critical-path.ts`、`turn-critical-path.test.ts`、`docs/design/turn-critical-path-timing.{md,zh-CN.md}`                          | 单元测试覆盖 8 类别拆解、重叠夹紧、子窗口裁剪、共享前缀、流式隐藏与拖尾、缺依赖 `unknown`、`maxDepth` 折叠、截断误差上界、并发批取最晚支、`userWait > autoReview > tools`、串行子批屏障、并发槽排队间隙、里程碑 latch、幂等性与不完整报告；通过 `npm run build && npm run typecheck`。 |
-| **S2（计划）**   | 独立于 OTel 的 `TurnTimingTracker` 注册表与 Turn 生命周期接线                 | `turn-timing-tracker.ts`、`client.ts`、`Session.ts`、`nonInteractiveCli.ts`、`use-llm-stream.ts`、`live-session.ts`                                          | 在 OTel 关闭下验证 ACP/Headless/TUI 完整闭环、单次冻结幂等、`maxRounds: 1` 多轮归并、子代理与内部提示隔离、TTL 清理。                                                                                                                                                                  |
+| **S2（已实现）** | 独立于 OTel 的 `TurnTimingTracker` 注册表与 Turn 生命周期接线                 | `turn-timing-tracker.ts`、`sdk.ts`、`client.ts`、`Session.ts`、`nonInteractiveCli.ts`、`use-llm-stream.ts`、`live-session.ts`                                | 在 OTel 关闭下验证 ACP/Headless/TUI 完整闭环、单次冻结幂等、`maxRounds: 1` 多轮归并、子代理与内部提示隔离、TTL 清理。                                                                                                                                                                  |
 | **S3（计划）**   | `sampling`、`compaction`、`retryBackoff` 与模型里程碑                         | `llm-chat.ts`、`agent-loop.ts`、`turn.ts`                                                                                                                    | 假流测试覆盖正常采样、HTTP/内容/流中断重试、abort/`skipDelay` 同步关闭、请求前与 reactive 压缩不污染 `sampling` 与 `ttftMs`。                                                                                                                                                          |
 | **S4（计划）**   | 双工具引擎接线（`CoreToolScheduler` + ACP `Session.ts`）与 `firstToolStartMs` | `turn-timing-tool-hooks.ts`、`coreToolScheduler.ts`、`Session.ts`、`streaming-tool-dispatch.ts`                                                              | 双引擎测试覆盖并发工具拖尾、分区屏障、`autoReview`、`userWait`、Code Mode 不完整标记、既有耗时指标零回归。                                                                                                                                                                             |
 | **S5（计划）**   | OTel 指标与 ACP `_meta` → `acp-bridge` → `DaemonMetricsRing`                  | `telemetry/turn-timing.ts`、`daemon-tracing.ts`、`Session.ts`、`session-control-plane.ts`、`run-qwen-serve.ts`、`daemon-metrics-ring.ts`、`daemon-status.ts` | mock meter 断言、SSE `turn_complete` 不变契约测试、`_meta` 非法载荷拒绝测试、`DaemonMetricsRing` 窗口聚合测试。                                                                                                                                                                        |

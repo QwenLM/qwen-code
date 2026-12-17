@@ -26,6 +26,7 @@ import { createDebugLogger } from '../utils/debugLogger.js';
 import { createSessionRootContext } from './tracer.js';
 import { getCurrentSessionId, setSessionContext } from './session-context.js';
 import { setShellTracePropagation } from './trace-context.js';
+import { endAllTurnTimings } from '../core/turn-timing-tracker.js';
 import { endAllInteractionSpans } from './session-tracing.js';
 import { emitSessionEnd, emitSessionStart } from './session-events.js';
 
@@ -155,6 +156,7 @@ export function refreshSessionContext(sessionId: string): void {
 }
 
 export function shutdownTelemetry(): Promise<void> {
+  endAllTurnTimings('cancelled');
   if (telemetryShutdownPromise) {
     return telemetryShutdownPromise;
   }
