@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { Application, Request, Response } from 'express';
 import { describe, expect, it, vi } from 'vitest';
 import supertest from 'supertest';
@@ -436,6 +439,61 @@ describe('GET /daemon/status lightweight metrics query option', () => {
     const invalid = await poll({ metrics: 'invalid' });
     expect(invalid.statusCode).toBe(400);
     expect(invalid.body).toMatchObject({ code: 'invalid_metrics' });
+  });
+});
+
+describe('GET /daemon/inbox through the real serve app', () => {
+  it('requires authentication and returns the same redacted snapshot as the internal reader', async () => {
+    const base = makeOptions();
+    const token = 'inbox-test-token';
+    const root = await mkdtemp(join(tmpdir(), 'daemon-inbox-http-'));
+    vi.stubEnv('QWEN_RUNTIME_DIR', root);
+    const app = createServeApp(
+      { ...base.opts, port: 31234, token },
+      undefined,
+      {
+        boundWorkspace: WORKSPACE,
+        primaryWorkspaceTrusted: true,
+        bridge: Object.assign(base.bridge, {
+          listWorkspaceSessions: () => [
+            {
+              sessionId: 'inbox-session',
+              workspaceCwd: WORKSPACE,
+              createdAt: '2026-12-01',
+              clientCount: 0,
+              hasActivePrompt: false,
+              hasTurnError: true,
+              turnError: { message: 'secret' },
+            },
+          ],
+        }),
+        workspace: base.workspace,
+        deviceFlowRegistry: base.deviceFlowRegistry,
+      },
+    );
+    try {
+      const read = () =>
+        supertest(app).get('/daemon/inbox').set('Host', '127.0.0.1:31234');
+      expect((await read()).status).toBe(401);
+      const response = await read().set('Authorization', `Bearer ${token}`);
+      expect(response.status).toBe(200);
+      expect(response.headers['cache-control']).toBe('no-store');
+      const inbox = app.locals[
+        'daemonInbox'
+      ] as import('./inbox/collector.js').DaemonInbox;
+      expect(response.body.events).toEqual(inbox.current());
+      expect(response.body.events).toContainEqual(
+        expect.objectContaining({
+          kind: 'turn_errored',
+          sessionId: 'inbox-session',
+        }),
+      );
+      expect(response.text).not.toContain('secret');
+    } finally {
+      await getServeAppLifecycle(app).close();
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });
 

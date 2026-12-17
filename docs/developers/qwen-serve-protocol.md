@@ -1057,6 +1057,14 @@ minutes cannot have its payload pulled out from under it.
 Clicking the button in the ready state explicitly restarts the entire daemon
 and interrupts its active sessions.
 
+### `GET /daemon/inbox`
+
+Process-global, primary listener only, regular daemon (not hosted harness). Uses the daemon authentication policy and primary runtime credential (`401` for missing/invalid authentication when required, `403 inbox_connection_unsupported` for unsupported connections). No parameters. Raw REST only, no capability tag.
+
+`200 { events: InboxEvent[] }` returns at most 1000 current events, newest observation first, with `Cache-Control: no-store`. Each event has opaque string `id` and `version`, string `kind` and bounded redacted `summary`, Unix millisecond `occurredAt`, and, for session events, `workspaceId` and `sessionId`. Kinds: `permission_requested`, `question_asked`, `turn_errored`, `sub_session_failed`, `turn_completed`, `sub_session_completed`, `pr_attention`, `pr_ready_to_merge`, `pr_merged_cleanup`, `daemon_issue`.
+
+Only active trusted public workspaces are visible. This sampled snapshot can miss short turns and retain last-known signals for unloaded sessions or unavailable sources. PR observations follow existing refreshes. At capacity a new identity is omitted until a slot opens or the oldest event reaches 24 hours. Storage is best effort; absence is not proof of resolution. Revalidate before acting.
+
 ### `GET /daemon/cleanup` and `POST /daemon/cleanup`
 
 Authenticated operator control of the daemon's background disk reclaim,

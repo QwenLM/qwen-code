@@ -9110,6 +9110,11 @@ async function runQwenServeImpl(
           })();
           sessionPrRefreshTimer = mod.startSessionPrRefreshTimer({
             workspaceRegistry,
+            observePrs: (
+              app.locals['daemonInbox'] as
+                | import('./inbox/collector.js').DaemonInbox
+                | undefined
+            )?.observePrs,
             daemonLog,
             trackBackgroundTask: (name) => inFlightTracker.trackTask(name),
             getArchiveCoordinator: () =>
