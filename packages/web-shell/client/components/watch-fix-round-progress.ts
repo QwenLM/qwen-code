@@ -407,7 +407,9 @@ export function isFoldableWatchFixTool(
   if (isToolAttentionFailed(tool)) return false;
   if (
     getMcpAppDisplay(tool.rawOutput) !== undefined ||
-    tool.generatedUiToolCallId
+    (tool.generatedUiToolCallId !== undefined &&
+      tool.generatedUiToolCallId !== tool.callId &&
+      tool.generatedUiToolCallId !== tool.toolCallId)
   ) {
     return false;
   }

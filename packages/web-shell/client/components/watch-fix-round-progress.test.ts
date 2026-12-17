@@ -730,4 +730,21 @@ describe('applyWatchFixRoundProgress — folding safety & mutual exclusion', () 
     expect(summary.chips).toContainEqual({ kind: 'needs_human', count: 1 });
     expect(summary.chips).toContainEqual({ kind: 'watching' });
   });
+
+  it('still folds orchestration tools when production transcriptToMessages stamps generatedUiToolCallId equal to callId', () => {
+    const toolWithOwnId = makeAutofixTool(
+      'c-prod-1',
+      'round-begin',
+      { action: 'fix', eventCount: 1 },
+      { generatedUiToolCallId: 'c-prod-1' },
+    );
+    const toolWithExternalUi = makeAutofixTool(
+      'c-prod-2',
+      'round-finish',
+      { phase: 'done', pushed: true, sha: '12345678', replied: false },
+      { generatedUiToolCallId: 'external-ui-card-9' },
+    );
+    expect(isFoldableWatchFixTool(toolWithOwnId)).toBe(true);
+    expect(isFoldableWatchFixTool(toolWithExternalUi)).toBe(false);
+  });
 });
