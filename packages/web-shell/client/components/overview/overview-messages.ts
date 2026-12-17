@@ -126,6 +126,8 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
   'sessionsOverview.sidePaneError': 'Failed to render session',
   'sessionsOverview.sidePaneArchivedNotice': 'This session was archived.',
   'sessionsOverview.sidePaneQueueDone': 'Current queue is clear.',
+  'sessionsOverview.staleRetainedNotice':
+    'Showing last loaded sessions; data may be out of date.',
   'sessionsOverview.fleet.providerFilterLabel': 'Filter by session source',
   'sessionsOverview.fleet.provider.all': 'All',
   'sessionsOverview.fleet.provider.local': 'Local',
@@ -339,6 +341,8 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.sidePaneError': '会话渲染失败',
   'sessionsOverview.sidePaneArchivedNotice': '该会话已归档。',
   'sessionsOverview.sidePaneQueueDone': '当前队列已处理完',
+  'sessionsOverview.staleRetainedNotice':
+    '当前显示的是上次加载的会话，数据可能已过期。',
   'sessionsOverview.fleet.providerFilterLabel': '按会话来源筛选',
   'sessionsOverview.fleet.provider.all': '全部',
   'sessionsOverview.fleet.provider.local': '本地',
@@ -547,6 +551,8 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sessionsOverview.sidePaneError': '工作階段算繪失敗',
   'sessionsOverview.sidePaneArchivedNotice': '此工作階段已封存。',
   'sessionsOverview.sidePaneQueueDone': '目前佇列已處理完成',
+  'sessionsOverview.staleRetainedNotice':
+    '目前顯示的是上次載入的工作階段，資料可能已過期。',
   'sessionsOverview.fleet.providerFilterLabel': '依工作階段來源篩選',
   'sessionsOverview.fleet.provider.all': '全部',
   'sessionsOverview.fleet.provider.local': '本機',
@@ -757,6 +763,8 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
   'sessionsOverview.sidePaneError': 'Не удалось отобразить сессию',
   'sessionsOverview.sidePaneArchivedNotice': 'Эта сессия архивирована.',
   'sessionsOverview.sidePaneQueueDone': 'Текущая очередь обработана.',
+  'sessionsOverview.staleRetainedNotice':
+    'Показаны последние загруженные сессии; данные могут быть устаревшими.',
   'sessionsOverview.fleet.providerFilterLabel': 'Фильтр по источнику сессий',
   'sessionsOverview.fleet.provider.all': 'Все',
   'sessionsOverview.fleet.provider.local': 'Локальные',
@@ -998,6 +1006,8 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
   'sessionsOverview.sidePaneError': 'تعذر عرض الجلسة',
   'sessionsOverview.sidePaneArchivedNotice': 'تمت أرشفة هذه الجلسة.',
   'sessionsOverview.sidePaneQueueDone': 'تمت معالجة القائمة الحالية بالكامل.',
+  'sessionsOverview.staleRetainedNotice':
+    'تُعرض الجلسات المحمّلة آخر مرة؛ قد تكون البيانات قديمة.',
   'sessionsOverview.fleet.providerFilterLabel': 'تصفية حسب مصدر الجلسة',
   'sessionsOverview.fleet.provider.all': 'الكل',
   'sessionsOverview.fleet.provider.local': 'محلي',

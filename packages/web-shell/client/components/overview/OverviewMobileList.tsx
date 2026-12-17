@@ -70,6 +70,7 @@ import {
   formatPrSummaryLabel,
   OverviewGroupBadges,
 } from './OverviewProgressBadges';
+import { useStableMobileRowOrder } from './use-stable-mobile-row-order';
 import styles from './OverviewMobileList.module.css';
 
 // Stay above dialogs while open, then drop behind modal dialogs and release
@@ -224,6 +225,7 @@ export function OverviewMobileList({
 }: OverviewMobileListProps) {
   const { t } = useI18n();
   const rows = table.getRowModel().rows;
+  const { orderedRows, listRef } = useStableMobileRowOrder(rows);
   const [actionMenuIdentity, setActionMenuIdentity] = useState<string | null>(
     null,
   );
@@ -565,6 +567,7 @@ export function OverviewMobileList({
         </div>
       ) : (
         <ul
+          ref={listRef}
           className={styles.list}
           data-web-shell-overview-mobile-list
           onMouseDownCapture={(event) => {
@@ -579,7 +582,7 @@ export function OverviewMobileList({
             }
           }}
         >
-          {rows.map((row) => {
+          {orderedRows.map((row) => {
             const {
               card,
               depth,

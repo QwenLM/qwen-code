@@ -189,6 +189,7 @@ import {
   OverviewMobileToolbar,
 } from './overview/OverviewMobileToolbar';
 import { useOverviewModels } from './overview/use-overview-models';
+import { useOverviewResumeRefresh } from './overview/use-overview-resume-refresh';
 import styles from './SessionOverviewPanel.module.css';
 
 export { deriveSessionCards, type SessionCard, type SessionCardStatus };
@@ -450,15 +451,18 @@ function SessionOverviewPanelInner({
   const scopedCoveredByLiveState =
     isWorkspaceCoveredByLiveState(scopedWorkspaceCwd);
 
-  const { sessions, loading, error, reload } = useScopedSessions(workspaceCwd, {
-    autoLoad: true,
-    pollIntervalMs: scopedCoveredByLiveState ? undefined : LIST_POLL_MS,
-    pageSize: SESSION_LIST_PAGE_SIZE,
-    archiveState: 'active',
-    ...(organizationEnabled
-      ? { view: 'organized' as const, group: 'all' }
-      : {}),
-  });
+  const { sessions, loading, error, reload, stale } = useScopedSessions(
+    workspaceCwd,
+    {
+      autoLoad: true,
+      pollIntervalMs: scopedCoveredByLiveState ? undefined : LIST_POLL_MS,
+      pageSize: SESSION_LIST_PAGE_SIZE,
+      archiveState: 'active',
+      ...(organizationEnabled
+        ? { view: 'organized' as const, group: 'all' }
+        : {}),
+    },
+  );
   const shouldPollOtherWorkspace = useCallback(
     (cwd: string) => !isWorkspaceCoveredByLiveState(cwd),
     [isWorkspaceCoveredByLiveState],
@@ -1183,6 +1187,8 @@ function SessionOverviewPanelInner({
       managedEnabled ? reloadManaged() : Promise.resolve(),
     ]).finally(() => setRefreshing(false));
   }, [managedEnabled, refreshing, reloadData, reloadManaged]);
+
+  useOverviewResumeRefresh({ enabled: available, onResume: refresh });
 
   // Route each batch through its owning client: workspace-qualified routes
   // per secondary workspace, the standalone client routes for no-workspace
@@ -3045,6 +3051,20 @@ function SessionOverviewPanelInner({
           {t('sessionsOverview.loadFailed')}: {error.message}
         </div>
       )}
+      {stale &&
+        cards.length > 0 &&
+        !loading &&
+        !refreshing &&
+        !error &&
+        managed.providerFilter !== 'managed' && (
+          <div
+            className={styles.notice}
+            role="status"
+            data-web-shell-overview-stale-notice
+          >
+            {t('sessionsOverview.staleRetainedNotice')}
+          </div>
+        )}
       {managed.enabled && managed.providerFilter !== 'local' && (
         <ManagedFleetPendingQueue
           items={managed.fleet.snapshot.pendingQueue}
