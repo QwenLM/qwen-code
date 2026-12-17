@@ -34,6 +34,7 @@ export type WatchFleetMode = 'auto' | 'ask';
 export interface WatchFleetPreferences {
   mode: WatchFleetMode;
   auditOnStart: boolean;
+  strict?: boolean;
 }
 
 export const WATCH_FLEET_PREFS_STORAGE_KEY =
@@ -69,7 +70,11 @@ export function loadWatchFleetPreferences(
     }
     const mode: WatchFleetMode = parsed['mode'] === 'ask' ? 'ask' : 'auto';
     const auditOnStart = parsed['auditOnStart'] === true;
-    return { mode, auditOnStart };
+    return {
+      mode,
+      auditOnStart,
+      ...(parsed['strict'] === true ? { strict: true } : {}),
+    };
   } catch {
     return { ...DEFAULT_WATCH_FLEET_PREFERENCES };
   }
@@ -86,6 +91,7 @@ export function saveWatchFleetPreferences(
       JSON.stringify({
         mode: prefs.mode === 'ask' ? 'ask' : 'auto',
         auditOnStart: prefs.auditOnStart === true,
+        ...(prefs.strict === true ? { strict: true } : {}),
       }),
     );
   } catch {
@@ -133,6 +139,7 @@ export interface AutofixPrFleetItem {
 }
 
 export interface AutofixPrFleetSnapshot {
+  strictSupported?: boolean;
   paused: boolean;
   running: number;
   maxConcurrent: number;
@@ -315,6 +322,9 @@ export function parseAutofixPrFleetSnapshot(
     queued,
     items,
     ...(updatedAt ? { updatedAt } : {}),
+    ...(typeof rec['strictSupported'] === 'boolean'
+      ? { strictSupported: rec['strictSupported'] }
+      : {}),
     ...auditExtensions,
   };
 }
@@ -487,7 +497,8 @@ export function classifyPrDecisionBucket(input: {
   } = input;
   const phase = watchEntry?.phase;
   const fleetState = fleetItem?.state;
-  const effectiveHeadSha = headSha ?? watchEntry?.watch.headSha;
+  const effectiveHeadSha =
+    activity?.headSha ?? headSha ?? watchEntry?.watch.headSha;
   const applicableAudit = getApplicableAuditEntry(auditEntry, effectiveHeadSha);
 
   const needsHumanCount = Math.max(
@@ -535,10 +546,19 @@ export function classifyPrDecisionBucket(input: {
   const isDraft =
     activity?.isDraft === true ||
     normalizeLower(activity?.mergeStateStatus) === 'draft';
-  const auditBlocksReadyToMerge = isAuditBlockingReadyToMerge(
-    applicableAudit,
-    effectiveHeadSha,
-  );
+  const strict =
+    watchEntry?.watch.strict === true ||
+    watchEntry?.strictInOtherClone === true ||
+    auditEntry?.strict === true;
+  const headMismatch =
+    strict &&
+    [headSha, watchEntry?.watch.headSha].some(
+      (sha) => sha && normalizeLower(sha) !== normalizeLower(effectiveHeadSha),
+    );
+  const auditBlocksReadyToMerge =
+    (strict && watchEntry?.cloneHeadMismatch === true) ||
+    headMismatch ||
+    isAuditBlockingReadyToMerge(auditEntry, effectiveHeadSha, strict);
 
   if (
     !auditBlocksReadyToMerge &&
@@ -599,13 +619,16 @@ export function classifyOpenPrFleet(
       input.activity?.mergeable,
       input.activity?.mergeStateStatus,
     );
-    const effectiveHeadSha = input.headSha ?? input.watchEntry?.watch.headSha;
+    const effectiveHeadSha =
+      input.activity?.headSha ??
+      input.headSha ??
+      input.watchEntry?.watch.headSha;
     const bucket = classifyPrDecisionBucket({
       activity: input.activity,
       watchEntry: input.watchEntry,
       fleetItem: input.fleetItem,
       auditEntry: input.auditEntry,
-      headSha: effectiveHeadSha,
+      headSha: input.headSha,
       pendingStart: input.pendingStart,
       localQueued: input.localQueued,
     });
