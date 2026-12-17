@@ -1576,6 +1576,7 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
     `لا توجد إعدادات مخصّصة في نطاق ${v?.scope ?? ''}.`,
   'settings.value.on': 'مفعّل',
   'settings.value.off': 'معطّل',
+  'settings.value.unset': 'غير معيّن',
   'settings.action.edit': 'تعديل',
   'settings.action.select': 'اختيار',
   'settings.action.save': 'حفظ',

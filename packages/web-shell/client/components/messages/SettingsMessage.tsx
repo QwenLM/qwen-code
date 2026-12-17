@@ -609,6 +609,8 @@ function SettingInput({
       if (draft !== currentValue) setDraft(currentValue);
       return;
     }
+    // Keep in sync with MAX_BRAND_NAME_LENGTH and EDITABLE_LOGO in
+    // packages/cli/src/services/web-shell-brand.ts; the daemon re-validates.
     if (name === 'ui.brand.name' && nextValue.length > 80) {
       onValidationError(t('settings.invalidBrandName'));
       return;
