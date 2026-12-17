@@ -615,6 +615,7 @@ export function reconcileEventInbox(
   for (const entry of [...newlyResolved, ...prev.resolvedItems]) {
     if (
       !byId.has(entry.item.id) &&
+      !nextRawActiveById[entry.item.id] &&
       (entry.reason === 'auto_resolved' || isEventAcked(entry.item, ackMap))
     ) {
       byId.set(entry.item.id, entry);

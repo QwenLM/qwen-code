@@ -1015,6 +1015,7 @@ export function createServeApp(
     );
   }
   const app = express();
+  const enableInbox = deps.serveAppLifecycle !== undefined;
   const serveAppLifecycle = installServeAppLifecycle(
     app,
     deps.serveAppLifecycle,
@@ -3011,6 +3012,7 @@ export function createServeApp(
     restartForUpdate: deps.restartForUpdate,
     mutate,
     serveAppLifecycle,
+    startInbox: enableInbox,
     opts,
     boundWorkspace: primaryBoundWorkspace,
     bridge: primaryBridge,

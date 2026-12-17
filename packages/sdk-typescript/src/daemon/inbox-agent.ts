@@ -28,6 +28,8 @@ export interface DaemonInboxAnalysis {
     eventIds: string[];
   }>;
   events: DaemonInboxEvent[];
+  /** True when the server started this answer without prior conversation context. */
+  reset?: boolean;
 }
 
 export function validateInboxState(value: unknown): DaemonInboxAgentState {
@@ -52,6 +54,7 @@ export function validateInboxAnalysis(value: unknown): DaemonInboxAnalysis {
   const result = value as DaemonInboxAnalysis;
   if (
     typeof result?.answer !== 'string' ||
+    (result.reset !== undefined && typeof result.reset !== 'boolean') ||
     !Array.isArray(result.groups) ||
     !result.groups.every(
       (g) =>

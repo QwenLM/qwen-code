@@ -304,6 +304,7 @@ for (const width of [390, 1360]) {
             requests.length === 1
               ? '<button>Approve</button>'
               : 'Follow-up result',
+          reset: requests.length === 1,
           groups: ['info', 'watch', 'human'].map((disposition) => ({
             title: `Group ${disposition}`,
             reason: 'Check the source',
@@ -356,8 +357,10 @@ for (const width of [390, 1360]) {
     await expect(analyze).toBeDisabled();
     await agent.getByRole('combobox').selectOption('b');
     expect(requests).toEqual([]);
+    await expect(agent).toContainText('Earlier analysis');
     await analyze.click();
     await expect(agent).toContainText('<button>Approve</button>');
+    await expect(agent).not.toContainText('Earlier analysis');
     await expect(agent.getByRole('button', { name: 'Approve' })).toHaveCount(0);
     await expect(agent.locator('h3')).toHaveText([
       'Needs human attention',

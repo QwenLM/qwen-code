@@ -128,17 +128,20 @@ describe('Inbox Agent HTTP', () => {
     const { request, analyze, events, env } = await start();
     expect(
       await (await request({ ...input, question: 'first' })).json(),
-    ).toEqual({ ...answer, events: [event] });
+    ).toEqual({ ...answer, events: [event], reset: true });
     const messages = [
       { role: 'user', text: 'first' },
       { role: 'assistant', text: answer.answer },
     ];
     expect((await (await request()).json()).messages).toEqual(messages);
-    await request({ ...input, question: 'why' });
+    const follow = await (await request({ ...input, question: 'why' })).json();
+    expect(follow.reset).toBe(false);
     expect(analyze.mock.calls[1][1].slice(0, -1)).toEqual(
       messages.map(({ role, text }) => ({ role, content: text })),
     );
-    await request({ modelServiceId: 'beta(openai)' });
+    expect(
+      (await (await request({ modelServiceId: 'beta(openai)' })).json()).reset,
+    ).toBe(true);
     expect(analyze.mock.calls[2][1]).toHaveLength(1);
     env.TEST_TOKEN = 'new';
     expect((await (await request()).json()).messages).toEqual([]);
@@ -181,6 +184,28 @@ describe('Inbox Agent HTTP', () => {
     vi.useRealTimers();
     expect((await pending).status).toBe(504);
     expect((await (await request()).json()).messages).toEqual([]);
+  });
+  it('preserves prior conversation history when a follow-up times out', async () => {
+    const { request, analyze } = await start();
+    await request({ ...input, question: 'first' });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const started = new Promise<AbortSignal>((resolve) => {
+      analyze.mockImplementationOnce(async (_route, _messages, signal) => {
+        resolve(signal);
+        await once(signal, 'abort');
+        return JSON.stringify(answer);
+      });
+    });
+    const pending = request({ ...input, question: 'second' });
+    const signal = await started;
+    vi.advanceTimersByTime(60000);
+    expect(signal.aborted).toBe(true);
+    vi.useRealTimers();
+    expect((await pending).status).toBe(504);
+    expect((await (await request()).json()).messages).toEqual([
+      { role: 'user', text: 'first' },
+      { role: 'assistant', text: answer.answer },
+    ]);
   });
   it('rejects overlapping requests and aborts on client disconnect', async () => {
     const { request, analyze } = await start();

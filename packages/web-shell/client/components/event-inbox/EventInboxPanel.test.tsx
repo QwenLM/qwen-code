@@ -796,11 +796,19 @@ describe('EventInboxPanel', () => {
     await waitFor(() => {
       expect(screen.getByTestId('event-inbox-narrow-overlay')).toBeTruthy();
     });
+    const listPane = screen.getByTestId('event-inbox-list-pane');
+    expect(listPane.hasAttribute('inert')).toBe(true);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(
+        screen.getByTestId('event-inbox-narrow-overlay'),
+      );
+    });
 
     fireEvent.click(screen.getByTestId('event-inbox-side-back'));
     await waitFor(() => {
       expect(screen.queryByTestId('event-inbox-narrow-overlay')).toBeNull();
     });
+    expect(listPane.hasAttribute('inert')).toBe(false);
     // Search state stayed intact because inbox stayed mounted underneath.
     expect(
       (screen.getByTestId('event-inbox-search') as HTMLInputElement).value,

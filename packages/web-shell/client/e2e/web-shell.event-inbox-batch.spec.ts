@@ -77,6 +77,7 @@ test('Event Inbox confirms filtered cleanup and retries only failed sessions @sm
   await expect(byId('card')).toHaveCount(3);
   await expect(byId('batch')).toBeVisible({ timeout: 4000 });
   await byId('batch').click();
+  await expect(byId('merged')).toContainText('Archive merged sessions in view');
   await byId('merged').click();
   await expect(page.getByRole('alertdialog')).toContainText('match-one');
   await expect(page.getByRole('alertdialog')).not.toContainText('match-busy');
@@ -129,6 +130,7 @@ test('Event Inbox confirms filtered cleanup and retries only failed sessions @sm
   ]);
   await card('match-busy').getByTestId('event-inbox-check').click();
   await byId('batch').click();
+  await expect(byId('selected-ack')).toContainText('Mark selected events done');
   await byId('selected-ack').click();
   await expect(byId('card')).toHaveCount(2);
   const deletes: unknown[] = [];

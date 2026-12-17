@@ -46,9 +46,6 @@ export function useInboxAgent(client: DaemonClient, scope: string | undefined) {
     return undefined;
   return {
     ...state.data,
-    clear() {
-      setState({ scope, client, data: { ...state.data, messages: [] } });
-    },
     append(messages: DaemonInboxAgentState['messages']) {
       setState({
         scope,
@@ -57,6 +54,13 @@ export function useInboxAgent(client: DaemonClient, scope: string | undefined) {
           ...state.data,
           messages: [...state.data.messages.slice(-10), ...messages],
         },
+      });
+    },
+    replace(messages: DaemonInboxAgentState['messages']) {
+      setState({
+        scope,
+        client,
+        data: { ...state.data, messages: messages.slice(-12) },
       });
     },
   };
@@ -110,10 +114,12 @@ export function InboxAgent({
         controller.signal,
       );
       if (controller.signal.aborted) return;
-      initial.append([
-        { role: 'user', text: text || t('eventInbox.agent.analyze') },
-        { role: 'assistant', text: reply.answer },
-      ]);
+      const turn = [
+        { role: 'user' as const, text: text || t('eventInbox.agent.analyze') },
+        { role: 'assistant' as const, text: reply.answer },
+      ];
+      if (reply.reset) initial.replace(turn);
+      else initial.append(turn);
       setQuestion('');
       setSource(undefined);
       setResult(reply);
@@ -162,7 +168,7 @@ export function InboxAgent({
             size="icon-sm"
             aria-label={t('common.back')}
             ref={backButton}
-            onClick={onClose}
+            onClick={back}
           >
             <ArrowLeftIcon size={16} />
           </Button>
@@ -236,7 +242,6 @@ export function InboxAgent({
           value={model}
           disabled={busy}
           onChange={(event) => {
-            initial.clear();
             setResult(undefined);
             setSource(undefined);
             setFailed(false);

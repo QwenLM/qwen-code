@@ -9,7 +9,7 @@ import { DaemonClient } from '../../src/daemon/DaemonClient.js';
 
 it('uses authenticated daemon REST for discovery and explicit analysis', async () => {
   const state = { models: [{ id: 'm', label: 'Model' }], messages: [] };
-  const reply = { answer: 'Review', groups: [], events: [] };
+  const reply = { answer: 'Review', groups: [], events: [], reset: true };
   const fetch = vi
     .fn<typeof globalThis.fetch>()
     .mockResolvedValueOnce(Response.json(state))
@@ -53,11 +53,22 @@ it('rejects malformed history and ambiguous event references', async () => {
       }),
     )
     .mockResolvedValueOnce(
-      Response.json({ answer: 'ok', groups: [], events: [event, event] }),
+      Response.json({
+        answer: 'ok',
+        groups: [],
+        events: [event, event],
+        reset: true,
+      }),
     );
   const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
   await expect(client.getInboxAgent()).rejects.toThrow(
     'Invalid inbox agent state',
+  );
+  await expect(client.analyzeInbox({ modelServiceId: 'm' })).rejects.toThrow(
+    'Invalid inbox analysis',
+  );
+  fetch.mockResolvedValueOnce(
+    Response.json({ answer: 'ok', groups: [], events: [], reset: 'yes' }),
   );
   await expect(client.analyzeInbox({ modelServiceId: 'm' })).rejects.toThrow(
     'Invalid inbox analysis',

@@ -149,6 +149,7 @@ export function registerInboxAgentRoutes(
         }
         if (history?.modelServiceId !== modelServiceId) history = undefined;
         const previous = history;
+        const reset = previous === undefined;
         const messages = previous?.messages ?? [];
         const current = () =>
           snapshot().evidence === evidence && history === previous;
@@ -188,9 +189,13 @@ export function registerInboxAgentRoutes(
               { role: 'assistant', text: result.answer },
             ],
           };
-        res.json({ answer: result.answer, groups: result.groups, events });
+        res.json({
+          answer: result.answer,
+          groups: result.groups,
+          events,
+          reset,
+        });
       } catch {
-        history = undefined;
         if (!signal.aborted)
           res.status(502).json({ error: 'Inbox analysis unavailable' });
       } finally {

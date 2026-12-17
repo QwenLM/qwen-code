@@ -841,9 +841,10 @@ export function EventInboxPanel({
   useEffect(() => {
     if (showingAgent) return;
     const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.composedPath()[0] ?? event.target;
       if (
         event.isComposing ||
-        isEditableOrModalFocus(event.target) ||
+        isEditableOrModalFocus(target) ||
         hasOpenOverlayOverPanel(portalRoot)
       ) {
         return;
@@ -976,6 +977,10 @@ export function EventInboxPanel({
   );
 
   const showSideOverlay = isNarrow && selectedItem !== undefined;
+  const narrowOverlayRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (showSideOverlay) narrowOverlayRef.current?.focus();
+  }, [showSideOverlay]);
 
   return (
     <div
@@ -998,6 +1003,7 @@ export function EventInboxPanel({
         className={`${styles.leftColumn} ${isNarrow ? styles.leftColumnFull : ''}`}
         style={isNarrow ? undefined : { flexBasis: `${splitRatio * 100}%` }}
         aria-hidden={showSideOverlay || undefined}
+        inert={showSideOverlay || undefined}
         data-testid="event-inbox-list-pane"
       >
         <header className={styles.inboxHeader}>
@@ -1172,7 +1178,6 @@ export function EventInboxPanel({
               sessions={sessionsByIdentity}
               cwds={pollableLiveStateWorkspaceCwds.filter(
                 (cwd) =>
-                  visibleWorkspaces &&
                   (cwd === scopedWorkspaceCwd || includeOtherWorkspaces) &&
                   (workspaceFilter === ALL_WORKSPACES_FILTER ||
                     workspaceFilter === cwd),
@@ -1515,7 +1520,9 @@ export function EventInboxPanel({
 
       {showSideOverlay && selectedItem ? (
         <div
-          className={styles.narrowOverlay}
+          ref={narrowOverlayRef}
+          tabIndex={-1}
+          className={`${styles.narrowOverlay} outline-none`}
           data-testid="event-inbox-narrow-overlay"
         >
           <EventInboxSidePane

@@ -22,7 +22,10 @@ import {
 import type { LoadAdmissionSnapshot } from './load-admission.js';
 import { registerDaemonStatusRoutes } from './routes/daemon-status.js';
 import { createServeApp } from './server.js';
-import { getServeAppLifecycle } from './serve-app-lifecycle.js';
+import {
+  getServeAppLifecycle,
+  ServeAppLifecycleController,
+} from './serve-app-lifecycle.js';
 import type { WorkspaceRegistry } from './workspace-registry.js';
 import type { DaemonWorkspaceService } from './workspace-service/index.js';
 
@@ -469,6 +472,7 @@ describe('GET /daemon/inbox through the real serve app', () => {
         }),
         workspace: base.workspace,
         deviceFlowRegistry: base.deviceFlowRegistry,
+        serveAppLifecycle: new ServeAppLifecycleController(),
       },
     );
     try {

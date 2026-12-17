@@ -43,6 +43,11 @@ const labels = {
   delete: 'sidebar.delete',
   restore: 'sessionsOverview.restoreWorktree',
 } as const;
+const selectedLabels = {
+  archive: 'eventInbox.archiveSelected',
+  release: 'eventInbox.releaseSelected',
+  cancel: 'eventInbox.stopSelected',
+} as const;
 
 export function InboxBatchMenu({
   busy,
@@ -70,9 +75,9 @@ export function InboxBatchMenu({
   const entry = (action: 'archive' | 'release' | 'cancel') => {
     const merged = !selecting && action === 'archive';
     const cards = targets(items, action, merged);
+    if (!cards.length) return null;
     return (
       <DropdownMenuItem
-        disabled={!cards.length}
         data-testid={`event-inbox-${merged ? 'merged' : action}`}
         onSelect={() =>
           onPlan({
@@ -87,7 +92,7 @@ export function InboxBatchMenu({
           ? t('eventInbox.archiveMerged')
           : !selecting
             ? t('eventInbox.releaseIdle')
-            : t(labels[action])}{' '}
+            : t(selectedLabels[action])}{' '}
         ({cards.length})
       </DropdownMenuItem>
     );
@@ -103,7 +108,7 @@ export function InboxBatchMenu({
           aria-label={t('sessionsOverview.actions')}
         >
           <ListChecksIcon />
-          {selecting && items.length}
+          {selecting && items.length > 0 ? items.length : null}
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-max max-w-[85vw]">
@@ -113,13 +118,12 @@ export function InboxBatchMenu({
         {entry('archive')}
         {entry('release')}
         {selecting && entry('cancel')}
-        {selecting && (
+        {selecting && ackable.length > 0 && (
           <DropdownMenuItem
             data-testid="event-inbox-selected-ack"
-            disabled={!ackable.length}
             onSelect={() => onAck(ackable)}
           >
-            {t('eventInbox.side.ack')} ({ackable.length})
+            {t('eventInbox.ackSelected')} ({ackable.length})
           </DropdownMenuItem>
         )}
       </DropdownMenuContent>

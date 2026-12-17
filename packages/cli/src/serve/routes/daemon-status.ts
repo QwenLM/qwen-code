@@ -84,6 +84,7 @@ export function registerDaemonStatusRoutes(
   app: Application,
   deps: RegisterDaemonStatusRoutesDeps & {
     serveAppLifecycle?: ServeAppLifecycleController;
+    startInbox?: boolean;
   },
 ): void {
   const statusOptions = (healthOnly: boolean) => ({
@@ -99,7 +100,7 @@ export function registerDaemonStatusRoutes(
       summarizeNativeScannerHealth(inspectSessionScannerHealth())!
         .nativeScanner,
   });
-  if (deps.serveAppLifecycle) {
+  if (deps.serveAppLifecycle && deps.startInbox) {
     const inbox = startInbox(
       deps.workspaceRegistry,
       Storage.getRuntimeBaseDir(),

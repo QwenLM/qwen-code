@@ -171,6 +171,10 @@ export function InboxRecovery(props: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const previousRevision = useRef(revision);
+  const scopeKey = `${filter}\0${cwds.join('\0')}`;
+  useEffect(() => {
+    setError(undefined);
+  }, [scopeKey]);
   useEffect(() => {
     if (previousRevision.current === revision) return;
     previousRevision.current = revision;
