@@ -1874,4 +1874,76 @@ describe('worktree retention startup initialDelayMs backoff', () => {
       await reg.stop();
     }
   });
+
+  it('restarts the recurring interval when a startup deadline elapses after a dynamic delay-0 registration', async () => {
+    vi.useFakeTimers();
+    const runtimeA = makeFakeRuntime('/tmp/backoff-align-a', true);
+    const runtimeD = makeFakeRuntime('/tmp/backoff-align-d', false);
+    const registry = createWorkspaceRegistry([runtimeA, runtimeD]);
+    const coordinator = new SessionArchiveCoordinator();
+    const discoverScopes = vi.fn(async () => ({
+      scopes: [makeScope(runtimeA), makeScope(runtimeD)],
+      logSignature: 'backoff-align',
+    }));
+    const sweepA = vi.fn(async () => ({
+      skipped: [],
+      issues: [],
+      prunedSnapshots: false,
+    }));
+    const sweepD = vi.fn(async () => ({
+      skipped: [],
+      issues: [],
+      prunedSnapshots: false,
+    }));
+    const registration = (
+      runtime: ReturnType<typeof makeFakeRuntime>,
+      runSweep: typeof sweepA,
+    ) => ({
+      runtime,
+      coordinator,
+      intervalMs: 500,
+      failureBackoff: new Map(),
+      stopped: false,
+      activePromise: undefined,
+      lastSnapshotPruneAt: 0,
+      isEnabled: () => true,
+      runSweep,
+    });
+    const regA = registerWorkspaceRetention(
+      registry,
+      registration(runtimeA, sweepA),
+      { discoverScopes, snapshotPruneIntervalMs: 60_000 },
+      { initialDelayMs: 500 },
+    );
+    await vi.advanceTimersByTimeAsync(10);
+    const regD = registerWorkspaceRetention(
+      registry,
+      registration(runtimeD, sweepD),
+      { discoverScopes, snapshotPruneIntervalMs: 60_000 },
+      { initialDelayMs: 0 },
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sweepD).toHaveBeenCalledTimes(1);
+      expect(sweepA).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(490);
+      expect(sweepA).toHaveBeenCalledTimes(1);
+      expect(sweepD).toHaveBeenCalledTimes(1);
+
+      // The dynamic registration's original interval tick would land 10ms
+      // later; aligning the timer to the elapsed startup deadline keeps the
+      // startup-swept workspace from being swept again immediately.
+      await vi.advanceTimersByTimeAsync(10);
+      expect(sweepA).toHaveBeenCalledTimes(1);
+      expect(sweepD).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(490);
+      expect(sweepA).toHaveBeenCalledTimes(2);
+      expect(sweepD).toHaveBeenCalledTimes(2);
+    } finally {
+      await regA.stop();
+      await regD.stop();
+    }
+  });
 });

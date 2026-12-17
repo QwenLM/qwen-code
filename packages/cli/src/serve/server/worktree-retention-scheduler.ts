@@ -171,7 +171,18 @@ function syncInitialDelayTimer<
       () => {
         targetScheduler.initialDelayTimerAt = undefined;
         targetScheduler.initialDelayTimer = undefined;
-        reconcileSchedulerTimer(targetScheduler);
+        const now = Date.now();
+        let elapsedDelayedRegistration = false;
+        for (const reg of targetScheduler.registrations) {
+          const notBefore = targetScheduler.notBeforeByReg.get(reg);
+          if (notBefore !== undefined && notBefore <= now) {
+            elapsedDelayedRegistration = true;
+            break;
+          }
+        }
+        reconcileSchedulerTimer(targetScheduler, {
+          restartInterval: elapsedDelayedRegistration,
+        });
         scheduleSchedulerCycle(targetScheduler, { coalesceIfBusy: true });
         syncInitialDelayTimer(targetScheduler);
       },
@@ -184,7 +195,10 @@ function syncInitialDelayTimer<
 function reconcileSchedulerTimer<
   TScope extends RetentionScopeDescriptor,
   TBackoff,
->(scheduler: SharedRetentionScheduler<TScope, TBackoff>): void {
+>(
+  scheduler: SharedRetentionScheduler<TScope, TBackoff>,
+  options: { restartInterval?: boolean } = {},
+): void {
   if (scheduler.registrations.size === 0) {
     clearInitialDelayTimer(scheduler);
     scheduler.startupSweptRegs.clear();
@@ -215,7 +229,8 @@ function reconcileSchedulerTimer<
   }
   if (
     scheduler.timer === undefined ||
-    minInterval !== scheduler.effectiveIntervalMs
+    minInterval !== scheduler.effectiveIntervalMs ||
+    options.restartInterval === true
   ) {
     if (scheduler.timer !== undefined) {
       clearInterval(scheduler.timer);

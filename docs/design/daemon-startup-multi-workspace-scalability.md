@@ -225,6 +225,12 @@ construction + lazy heavy subcomponents + shared on-demand reaper** instead:
       (e.g., `POST /workspaces` after startup), only that registration becomes
       immediately eligible and runs; existing startup registrations keep their
       `notBefore` deadline untouched and are not pulled into an early sweep.
+    - When the startup delay timer fires and at least one delayed
+      registration's deadline has elapsed, `reconcileSchedulerTimer()` restarts
+      the shared recurring interval timer. This keeps a dynamically added
+      delay-0 registration's earlier 30s interval tick from clearing the
+      startup sweep guard and re-sweeping startup workspaces immediately after
+      their backoff sweeps.
     - `triggerWorktreeRetentionSweep` / `triggerWorktreeRetentionSweepForCoordinator`
       (e.g., manual/archive trigger) clears `notBefore` across all registrations
       on the registry, cancels `initialDelayTimer` (preventing a stray duplicate
