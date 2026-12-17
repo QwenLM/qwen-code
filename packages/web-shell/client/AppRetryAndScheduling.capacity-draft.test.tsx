@@ -63,6 +63,46 @@ describe('App capacity recovery draft restoration', () => {
     expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
   });
 
+  it('does not restore the draft into another session when canceling capacity recovery', async () => {
+    mockConnection.sessionId = undefined;
+    mockRuntimeStopChoice();
+    mockSessionActions.createSession.mockRejectedValueOnce(
+      new DaemonHttpError(
+        503,
+        { code: 'acp_child_capacity_exhausted' },
+        'capacity reached',
+      ),
+    );
+    const { rerender } = renderApp({ language: 'en' });
+    await flush();
+    const commit = vi.fn(() => {
+      testState.prompt = '';
+    });
+    act(() => {
+      testState.latestChatEditorProps?.onSubmit(
+        'hello capacity',
+        undefined,
+        undefined,
+        commit,
+        { isCurrentDraft: () => true },
+      );
+    });
+    await flush();
+    const cancel = [...document.querySelectorAll('button')].find(
+      (node) => node.textContent === 'cancel',
+    );
+    expect(cancel).toBeDefined();
+    act(() => {
+      mockConnection.sessionId = 'other-session';
+      rerender({ language: 'en' });
+    });
+    await act(async () => {
+      cancel!.click();
+    });
+    await flush();
+    expect(testState.prompt).toBe('');
+  });
+
   it('does not restore the draft when canceling after capacity recovery resumed', async () => {
     mockConnection.sessionId = undefined;
     mockRuntimeStopChoice();
