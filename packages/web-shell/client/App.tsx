@@ -25912,6 +25912,7 @@ export function App({
         [...additionalSlashCommands],
       ),
       t,
+      { allowCompressInstructions: !backendCompressContext },
     )
       .filter(
         (command) =>
@@ -25951,6 +25952,7 @@ export function App({
   }, [
     additionalSlashCommands,
     subscriptionAvailable,
+    backendCompressContext,
     resolvedBackendCaps,
     modelManagementPolicy.allowAdd,
     connection.commands,
@@ -29226,6 +29228,7 @@ export function App({
                             : undefined
                         }
                         onOpenSession={handleOpenSessionFromOverview}
+                        onOpenWorktrees={gitDiffWorkspaceCwd && gitWorktreesSupported ? handleOpenWorktrees : undefined}
                         currentSessionId={connection.sessionId ?? undefined}
                         managedLocalOpsEnabled={
                           managedAgentProvider !== undefined || undefined

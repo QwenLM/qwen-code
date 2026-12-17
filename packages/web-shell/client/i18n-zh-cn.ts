@@ -11,6 +11,7 @@ import { MESSAGE_DELETION_MESSAGES_ZH } from './components/message-deletion-mess
 import { TRAJECTORY_EXECUTION_MESSAGES_ZH } from './trajectory/execution-messages.js';
 import { FILES_MESSAGES_ZH } from './components/artifacts/files-messages.js';
 import { TOKEN_USAGE_MESSAGES_ZH } from './components/artifacts/token-usage-messages.js';
+import { CONTEXT_COMPRESSION_MODES_MESSAGES_ZH } from './components/composer/context-compression-modes-messages.js';
 import { CHANNEL_EVENTS_MESSAGES_ZH } from './components/channels/channel-events-messages.js';
 import { TRAJECTORY_FILTER_MESSAGES_ZH } from './trajectory/filter-messages.js';
 import { TRAJECTORY_WINDOW_MESSAGES_ZH } from './trajectory/window-messages.js';
@@ -32,6 +33,7 @@ import { WORKSPACE_PAGINATION_MESSAGES_ZH } from './components/sidebar/workspace
 import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-status-controls-messages.js';
 import { OAUTH_SESSION_MESSAGES_ZH } from './components/oauth-session-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
+import { DAEMON_CLEANUP_MESSAGES_ZH } from './components/dialogs/daemon-cleanup-messages.js';
 import { FONT_SCALE_MESSAGES_ZH } from './typography/font-scale-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_ZH } from './components/dialogs/workspace-hooks-messages.js';
 import { CARE_MODE_MESSAGES_ZH } from './care-mode/care-mode-messages.js';
@@ -4315,6 +4317,7 @@ export const ZH: Messages = {
   'contextUsage.unavailable': '当前会话无法读取上下文使用情况。',
   'contextUsage.unknown': '当前会话尚无已观测的上下文占用数据。',
   ...TOKEN_USAGE_MESSAGES_ZH,
+  ...CONTEXT_COMPRESSION_MODES_MESSAGES_ZH,
   ...CHANNEL_EVENTS_MESSAGES_ZH,
   'trajectory.title': '轨迹',
   'trajectory.description': '查看时间和 token',
@@ -5657,6 +5660,7 @@ export const ZH: Messages = {
   ...DAEMON_STATUS_CONTROLS_MESSAGES_ZH,
   ...OAUTH_SESSION_MESSAGES_ZH,
   ...DAEMON_STATUS_MESSAGES_ZH,
+  ...DAEMON_CLEANUP_MESSAGES_ZH,
   ...FONT_SCALE_MESSAGES_ZH,
   ...WORKSPACE_HOOKS_MESSAGES_ZH,
   ...CARE_MODE_MESSAGES_ZH,
