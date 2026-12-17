@@ -222,13 +222,15 @@ export function ChannelAlias({
               scheduleSafetyRef.current();
             }}
             onKeyDown={(event) => {
-              event.stopPropagation();
               if (
                 event.nativeEvent.isComposing ||
                 event.nativeEvent.keyCode === 229
               ) {
+                event.stopPropagation();
                 return;
               }
+              if (event.key === 'Tab') return;
+              event.stopPropagation();
               if (event.key === 'Enter') {
                 event.preventDefault();
                 restoreFocusRef.current = true;

@@ -32,7 +32,7 @@ function Picker({
   routes,
 }: {
   scope?: string;
-  available?: typeof models;
+  available?: Array<{ id: string; label: string; channelKey?: string }>;
   disabled?: boolean;
   routes?: ReadonlyMap<string, string>;
 }) {
@@ -405,6 +405,14 @@ describe('model shortcuts', () => {
       { id: 'duplicate', baseUrl: 'https://first.example/v1' },
     ]);
     expect(first.get('duplicate')).toBe(single.get('duplicate'));
+  });
+  it('names a favorite action by the channel alias and short key', () => {
+    const channelKey = 'a'.repeat(64);
+    localStorage.setItem(`qwen.modelAlias.v1.${channelKey}`, 'Studio');
+    render(key, [{ id: 'first', label: 'Same', channelKey }]);
+    expect(stars()[0].getAttribute('aria-label')).toContain(
+      'Same Studio #aaaaaaaa',
+    );
   });
   it('preserves extra host metadata on catalog items', () => {
     const decorated = [

@@ -1,16 +1,16 @@
-import { expect, test } from './utils/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
   replayCompleteEvent,
+  type WebShellDaemonScenario,
 } from './utils/mockDaemon';
 
-test('selects the next channel route on the first touch tap while saving a fresh alias @smoke', async ({
-  page,
-}, testInfo) => {
-  const alphaKey = 'c'.repeat(64);
-  const betaKey = 'd'.repeat(64);
-  const scenario = createWebShellDaemonScenario({
+function channelScenario(
+  alphaKey: string,
+  betaKey: string,
+): WebShellDaemonScenario {
+  return createWebShellDaemonScenario({
     currentModel: 'model-a',
     state: {
       models: {
@@ -18,12 +18,12 @@ test('selects the next channel route on the first touch tap while saving a fresh
         availableModels: [
           {
             modelId: 'model-a',
-            name: 'Alpha Model',
+            name: 'Studio',
             _meta: { channelKey: alphaKey },
           },
           {
             modelId: 'model-b',
-            name: 'Beta Model',
+            name: 'Studio',
             _meta: { channelKey: betaKey },
           },
         ],
@@ -40,7 +40,7 @@ test('selects the next channel route on the first touch tap while saving a fresh
             {
               modelId: 'model-a',
               baseModelId: 'model-a',
-              name: 'Alpha Model',
+              name: 'Studio',
               contextLimit: 131_072,
               isCurrent: true,
               isRuntime: false,
@@ -49,7 +49,7 @@ test('selects the next channel route on the first touch tap while saving a fresh
             {
               modelId: 'model-b',
               baseModelId: 'model-b',
-              name: 'Beta Model',
+              name: 'Studio',
               contextLimit: 131_072,
               isCurrent: false,
               isRuntime: false,
@@ -60,6 +60,13 @@ test('selects the next channel route on the first touch tap while saving a fresh
       ],
     },
   });
+}
+
+async function openSheet(
+  page: Page,
+  testInfo: TestInfo,
+  scenario: WebShellDaemonScenario,
+) {
   const daemon = await installMockDaemon(page, scenario, {
     baseURL: String(testInfo.project.use.baseURL),
   });
@@ -73,10 +80,22 @@ test('selects the next channel route on the first touch tap while saving a fresh
   await modelButton.tap();
   const sheet = page.locator('[data-web-shell-model-sheet]');
   await expect(sheet).toBeVisible();
+  return sheet;
+}
+
+test('selects the next same-name channel on the first touch tap while saving a fresh alias @smoke', async ({
+  page,
+}, testInfo) => {
+  const alphaKey = 'c'.repeat(64);
+  const betaKey = 'd'.repeat(64);
+  const scenario = channelScenario(alphaKey, betaKey);
+  const sheet = await openSheet(page, testInfo, scenario);
   const alpha = sheet.locator('[data-model-id="model-a"]:visible');
   const beta = sheet.locator('[data-model-id="model-b"]:visible');
   await expect(alpha).toBeVisible();
   await expect(beta).toBeVisible();
+  await expect(alpha).toHaveAccessibleName(/Studio #cccccccc/);
+  await expect(beta).toHaveAccessibleName(/Studio #dddddddd/);
   await alpha.locator('xpath=../../button[@data-channel-alias]').tap();
   const input = page.locator('[data-channel-input]');
   await expect(input).toBeVisible();
@@ -89,4 +108,18 @@ test('selects the next channel route on the first touch tap while saving a fresh
       `qwen.modelAlias.v1.${alphaKey}`,
     ),
   ).toBe('TouchBlue');
+  await expect(alpha).toContainText('TouchBlue');
+});
+
+test('keeps the modal focus loop while editing a channel alias @smoke', async ({
+  page,
+}, testInfo) => {
+  const scenario = channelScenario('e'.repeat(64), 'f'.repeat(64));
+  const sheet = await openSheet(page, testInfo, scenario);
+  const alpha = sheet.locator('[data-model-id="model-a"]:visible');
+  await expect(alpha).toBeVisible();
+  await alpha.locator('xpath=../../button[@data-channel-alias]').tap();
+  await expect(page.locator('[data-channel-input]')).toBeVisible();
+  await page.keyboard.press('Shift+Tab');
+  await expect(page.locator('[data-web-shell-model-sheet-done]')).toBeFocused();
 });

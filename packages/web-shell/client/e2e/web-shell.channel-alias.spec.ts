@@ -2,9 +2,10 @@ import { expect, test } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
+  replayCompleteEvent,
 } from './utils/mockDaemon';
 
-test('selects the next channel route on the first click while saving a fresh alias @smoke', async ({
+test('selects the next same-name channel on the first click while saving a fresh alias @smoke', async ({
   page,
 }, testInfo) => {
   const alphaKey = 'a'.repeat(64);
@@ -17,12 +18,12 @@ test('selects the next channel route on the first click while saving a fresh ali
         availableModels: [
           {
             modelId: 'model-a',
-            name: 'Alpha Model',
+            name: 'Studio',
             _meta: { channelKey: alphaKey },
           },
           {
             modelId: 'model-b',
-            name: 'Beta Model',
+            name: 'Studio',
             _meta: { channelKey: betaKey },
           },
         ],
@@ -39,7 +40,7 @@ test('selects the next channel route on the first click while saving a fresh ali
             {
               modelId: 'model-a',
               baseModelId: 'model-a',
-              name: 'Alpha Model',
+              name: 'Studio',
               contextLimit: 131_072,
               isCurrent: true,
               isRuntime: false,
@@ -48,7 +49,7 @@ test('selects the next channel route on the first click while saving a fresh ali
             {
               modelId: 'model-b',
               baseModelId: 'model-b',
-              name: 'Beta Model',
+              name: 'Studio',
               contextLimit: 131_072,
               isCurrent: false,
               isRuntime: false,
@@ -59,10 +60,14 @@ test('selects the next channel route on the first click while saving a fresh ali
       ],
     },
   });
-  await installMockDaemon(page, scenario, {
+  const daemon = await installMockDaemon(page, scenario, {
     baseURL: String(testInfo.project.use.baseURL),
   });
-  await page.goto('/');
+  await page.goto(`/session/${encodeURIComponent(scenario.sessionId)}`);
+  await daemon.sse.waitForConnection(scenario.sessionId);
+  await daemon.sendEvent(
+    replayCompleteEvent({ sessionId: scenario.sessionId }),
+  );
   await expect(
     page.locator('[data-web-shell-root]:not([data-web-shell-gate])'),
   ).toBeVisible();
@@ -71,19 +76,27 @@ test('selects the next channel route on the first click while saving a fresh ali
   const beta = page.locator('[data-model-id="model-b"]');
   await expect(alpha).toBeVisible();
   await expect(beta).toBeVisible();
+  await expect(alpha).toContainText('Studio #aaaaaaaa');
+  await expect(beta).toContainText('Studio #bbbbbbbb');
+  await expect(alpha).toHaveAccessibleName(/Studio #aaaaaaaa/);
+  await expect(beta).toHaveAccessibleName(/Studio #bbbbbbbb/);
+  await expect(
+    page.locator('[data-model-favorite]:visible').first(),
+  ).toHaveAccessibleName(/Studio #aaaaaaaa/);
   await alpha.locator('xpath=../../button[@data-channel-alias]').click();
   const input = page.locator('[data-channel-input]');
   await expect(input).toBeVisible();
   await input.fill('Blue2');
   const box = await beta.boundingBox();
   await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2);
-  await expect(page.locator('[data-web-shell-model-button]')).toContainText(
-    'Beta Model',
-  );
+  await expect.poll(() => scenario.currentModel).toBe('model-b');
   expect(
     await page.evaluate(
       (key) => localStorage.getItem(key),
       `qwen.modelAlias.v1.${alphaKey}`,
     ),
   ).toBe('Blue2');
+  await page.locator('[data-web-shell-model-button]').click();
+  await expect(alpha).toContainText('Blue2');
+  await expect(alpha).toHaveAccessibleName(/Studio #aaaaaaaa Blue2/);
 });

@@ -3090,7 +3090,7 @@ export const ChatEditor = memo(
             className={styles.dropdownItem}
             data-web-shell-recent-model={id}
             aria-label={
-              effort === 'none'
+              effort === 'none' && !channelKey
                 ? `${label} · ${t('reasoning.thinkingOff')}`
                 : undefined
             }
@@ -3104,6 +3104,9 @@ export const ChatEditor = memo(
                 <span className={styles.dropdownItemLabel}>{label}</span>
               )}
             </span>
+            {effort === 'none' && channelKey && (
+              <span className="sr-only">{t('reasoning.thinkingOff')}</span>
+            )}
             {effort !== 'none' && (
               <span className="text-muted-foreground">
                 {effort === 'default'

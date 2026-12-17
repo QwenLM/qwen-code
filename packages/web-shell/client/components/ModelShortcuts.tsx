@@ -1,6 +1,7 @@
 import { Star } from 'lucide-react';
 import { Fragment, type ReactNode } from 'react';
 import { useI18n } from '../i18n';
+import { channelAliasFor, validChannelKey } from '../utils/model-channel';
 import type { ModelShortcutItem } from './model-shortcuts';
 import { Button } from './ui/button';
 import styles from './ChatEditor.module.css';
@@ -19,7 +20,11 @@ export function ModelShortcutRow({
   const { t } = useI18n();
   if (!item.section) return children;
   const pinned = item.section === 'model.favorites';
-  const name = item.accessibleName ?? item.label;
+  const channelKey = validChannelKey(item.channelKey);
+  const alias = channelKey ? channelAliasFor(channelKey) : '';
+  const name = channelKey
+    ? `${item.label} ${alias ? `${alias} ` : ''}#${channelKey.slice(0, 8)}`
+    : (item.accessibleName ?? item.label);
   const label = `${t(pinned ? 'model.unpin' : 'model.pin')}: ${name}`;
   return (
     <>

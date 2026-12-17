@@ -867,6 +867,68 @@ it('keeps the draft open when a deferred storage write fails', async () => {
   }
 });
 
+it('lets Tab leave the alias input while handling Enter and Escape locally', async () => {
+  await loadLanguage('en');
+  const key = '0'.repeat(64);
+  localStorage.clear();
+  const wrapper = document.createElement('div');
+  const host = document.createElement('div');
+  wrapper.append(host);
+  document.body.append(wrapper);
+  const bubbled: string[] = [];
+  wrapper.addEventListener('keydown', (event) => {
+    if (event instanceof KeyboardEvent) bubbled.push(event.key);
+  });
+  const root = createRoot(host);
+  try {
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <ChannelAlias channelKey={key}>
+            <ModelChannel channelKey={key} label="Demo" />
+          </ChannelAlias>
+        </I18nProvider>,
+      ),
+    );
+    act(() =>
+      host.querySelector<HTMLButtonElement>('[data-channel-alias]')!.click(),
+    );
+    const input = host.querySelector<HTMLInputElement>('[data-channel-input]')!;
+    act(() => input.focus());
+    act(() => {
+      const legacy = new KeyboardEvent('keydown', {
+        key: 'Tab',
+        bubbles: true,
+      });
+      Object.defineProperty(legacy, 'keyCode', { value: 229 });
+      const composing = new KeyboardEvent('keydown', {
+        key: 'Tab',
+        bubbles: true,
+      });
+      Object.defineProperty(composing, 'isComposing', { value: true });
+      input.dispatchEvent(legacy);
+      input.dispatchEvent(composing);
+    });
+    expect(bubbled).toEqual([]);
+    expect(host.querySelector('[data-channel-input]')).toBe(input);
+    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBeNull();
+    act(() => {
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }),
+      );
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    expect(bubbled).toEqual(['Tab']);
+    expect(host.querySelector('[data-channel-input]')).toBeNull();
+  } finally {
+    act(() => root.unmount());
+    wrapper.remove();
+    localStorage.clear();
+  }
+});
+
 it('keeps the draft open when storage rejects an alias write', async () => {
   await loadLanguage('en');
   const key = 'f'.repeat(64);
