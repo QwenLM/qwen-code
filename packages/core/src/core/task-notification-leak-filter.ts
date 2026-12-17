@@ -19,13 +19,23 @@ const MAX_LINE_HEAD_CHARS = 128;
 // ponytail: only match 0-3 leading spaces so 4-space CommonMark indented code
 // blocks and blockquote (`>`) examples are preserved without a Markdown parser.
 const FULL_OPEN_RE = /^ {0,3}(?:user)?<task-notification(?:\s[^>]*)?>/i;
-const ORPHAN_START_RE =
-  /^ {0,3}<(\/?)(task-id|tool-use-id|kind|status|event-count|summary|command|cwd|pid|exit-code|remaining|all-terminal|result|result-truncated|output-tail|output-file|usage|total_tokens|subagent_tokens|tool_uses|duration_ms|follow-up|failures|reported-failures|recovery|diagnostics|session-link|daemon|message|teammate|workspace|plan-approval-request|agent-id|event|untrusted_objective)(?:\s[^>]*)?>/i;
+const NOTIFICATION_FIELDS =
+  'task-id|tool-use-id|kind|status|event-count|summary|command|cwd|pid|exit-code|remaining|all-terminal|result|result-truncated|output-tail|output-file|usage|total_tokens|subagent_tokens|tool_uses|duration_ms|follow-up|failures|reported-failures|recovery|diagnostics|session-link|daemon|message|teammate|workspace|plan-approval-request|agent-id|event|untrusted_objective';
+const ORPHAN_START_RE = new RegExp(
+  `^ {0,3}<(\\/?)(${NOTIFICATION_FIELDS})(?:\\s[^>]*)?>`,
+  'i',
+);
 const CLOSE_TAG_RE = /<\/task-notification>[ \t]*(?:\r?\n|$)/i;
 const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 // A `user`-prefixed opening tag also matches prose that merely mentions it,
 // unlike a bare `<task-notification>`.
 const USER_ROLE_OPEN_RE = /^ {0,3}user</i;
+// Every in-tree producer writes a notification field before a fenced body, so
+// a held field is what separates a real envelope from prose about one.
+const ENVELOPE_FIELD_RE = new RegExp(
+  `<(?!\\/)(${NOTIFICATION_FIELDS})[\\s>/]`,
+  'i',
+);
 
 function applyTickRun(openTicks: number, run: number): number {
   if (run === 0) return openTicks;
@@ -92,6 +102,17 @@ function findUnclosedOrphanTag(line: string): string | null {
   if (!m || m[1] === '/') return null;
   const tag = m[2].toLowerCase();
   return new RegExp(`</${tag}>`, 'i').test(line) ? null : tag;
+}
+
+// Prose about the tag carries text after it and no notification field.
+function isRoleMention(line: string): boolean {
+  if (!USER_ROLE_OPEN_RE.test(line)) return false;
+  const open = FULL_OPEN_RE.exec(line);
+  return (
+    open !== null &&
+    line.slice(open[0].length).trim() !== '' &&
+    !ENVELOPE_FIELD_RE.test(line)
+  );
 }
 
 /**
@@ -255,9 +276,21 @@ export class TaskNotificationLeakFilter {
         continue;
       }
 
-      // A fence inside such a hold proves it was prose, not an envelope:
-      // release it so fence tracking protects the example (#20807).
-      if (USER_ROLE_OPEN_RE.test(this.holdBuf) && opensFence(line)) {
+      // Prose that only mentions the tag is not an envelope: release its line
+      // before a later closing tag can swallow the prose after it.
+      if (this.holdLineStart === 0 && nl !== -1 && isRoleMention(line)) {
+        const remainder = this.holdBuf.slice(lineEnd);
+        this.holdBuf = this.holdBuf.slice(0, lineEnd);
+        return { out: out + this.failOpenHold(true), remainder };
+      }
+
+      // A fence in a role-prefixed hold that has seen no field is a fenced
+      // example rather than an envelope: release it (#20807).
+      if (
+        USER_ROLE_OPEN_RE.test(this.holdBuf) &&
+        opensFence(line) &&
+        !ENVELOPE_FIELD_RE.test(this.holdBuf.slice(0, this.holdLineStart))
+      ) {
         const remainder = this.holdBuf.slice(lineEnd);
         this.holdBuf = this.holdBuf.slice(0, lineEnd);
         return { out: out + this.failOpenHold(true), remainder };

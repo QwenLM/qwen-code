@@ -98,6 +98,38 @@ describe('TaskNotificationLeakFilter', () => {
     const expected = { output: 'Still working.\n', stripped: true };
     expect(run([text])).toEqual(expected);
     expect(run(byChar(text))).toEqual(expected);
+
+    const uppercase = text.replace('user<', 'USER<');
+    expect(run([uppercase])).toEqual(expected);
+    expect(run(byChar(uppercase))).toEqual(expected);
+  });
+
+  it('strips a user-prefixed envelope whose body contains a code fence', () => {
+    // Producers escape XML metacharacters but keep backticks and newlines, so
+    // a fenced result, summary or output tail is ordinary envelope content.
+    const bodies = [
+      '<task-id>example</task-id>\n<result>Here is the code:\n' +
+        '```ts\nconst x = 1;\n```\n</result>\n',
+      '<task-id>example</task-id>\n<summary>Output:\n' +
+        '~~~sh\nnpm test\n~~~\n</summary>\n',
+      '<output-tail>log\n```txt\nline\n```\n</output-tail>\n',
+    ];
+    for (const body of bodies) {
+      const text = `Still working.\n\nuser<task-notification>\n${body}</task-notification>`;
+      const expected = { output: 'Still working.\n', stripped: true };
+      expect(run([text])).toEqual(expected);
+      expect(run(byChar(text))).toEqual(expected);
+    }
+
+    // Single-line envelope form: the fields share the opening line.
+    const singleLine =
+      'Done.\nuser<task-notification><task-id>sub-1</task-id>' +
+      '<result>see:\n```ts\nconst y = 2;\n```\nend</result></task-notification>';
+    expect(run([singleLine])).toEqual({ output: 'Done.', stripped: true });
+    expect(run(byChar(singleLine))).toEqual({
+      output: 'Done.',
+      stripped: true,
+    });
   });
 
   it('preserves prose and indentation continuing after a stripped block', () => {
@@ -151,6 +183,12 @@ describe('TaskNotificationLeakFilter', () => {
       '```xml\nuser<task-notification>\n</task-notification>\n```',
       'user<task-notification> is an opening tag.\n\n```xml\n<task-notification>\n</task-notification>\n```',
       'user<task-notification>\n\n```xml\n</task-notification>\n```',
+      'USER<task-notification> is an opening tag.\n\n```xml\n</task-notification>\n```',
+      'user<task-notification>\n\n~~~xml\n</task-notification>\n~~~',
+      // A mention keeps the prose between it and an unrelated closing tag.
+      'user<task-notification> is an opening tag.\n\nSome prose here.\n</task-notification>\nTail.',
+      'user<task-notification> is an opening tag.\n\n`inline\n</task-notification>\n` end.',
+      'user<task-notification> is an opening tag.\n\n    indented\n</task-notification>\nTail.',
       '```xml\n<task-notification>\n<status>completed</status>\n</task-notification>\n```',
       '~~~xml\n</status>\n<summary>Done.</summary>\n</task-notification>\n~~~',
       'Literal `snippet\n<task-notification>\n<status>completed</status>\n</task-notification>\n` end.',
