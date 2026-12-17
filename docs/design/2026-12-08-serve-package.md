@@ -173,6 +173,10 @@ cut along that line:
   the re-export: an open pull request's edit to the module conflicts there
   instead of following the move, and its author carries the edit to the new
   path.
+- A module that only tests import outside serve, and that open pull requests
+  edit, leaves no re-export: the move points those tests at the new path, and
+  git carries the pull requests' edits along the rename. On 2026-12-17 eight
+  open pull requests edited `i18n/mustTranslateKeys.ts`, which moved this way.
 - A `vi.mock` names the module's real location. A mock of a re-export file does
   not reach code that imports the real module: that code runs the real
   implementation, and a test that mocked it only to keep side effects out still
@@ -188,6 +192,9 @@ cut along that line:
   repository root, and its interpreter is `process.execPath` from both places.
   A module that reads the nearest `package.json`, as `utils/package.ts` does,
   would read the new package's manifest, so it does not move unchanged.
+  `i18n/index.ts` finds its built-in locales beside itself and moves unchanged
+  with them: the package build copies them beside serve's compiled module, and
+  the bundle and the npm package take them from the new path.
 - No collecting entry point under `packages/serve/src/support`, so the static
   closure of the serve fast path does not grow.
 - Moved code and its tests import core from the module that defines a symbol,
