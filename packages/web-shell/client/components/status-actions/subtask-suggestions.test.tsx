@@ -78,6 +78,13 @@ it('excludes remote tasks at the same path and distinguishes duplicate labels', 
     completedTasks: ['Docs (one)'],
     failedTasks: ['Docs (two)'],
   });
+  const literal = task({ id: 'three', label: 'Docs (two)' });
+  expect(
+    kinds([local, failed, literal]).find(({ kind }) => kind === 'retry'),
+  ).toMatchObject({
+    completedTasks: ['Docs (one)', 'Docs (two)'],
+    failedTasks: ['Docs (two) #2'],
+  });
 });
 
 it('offers analysis and retry only for reliable partial failures', () => {

@@ -122,7 +122,13 @@ export function statusActions(
     }
     for (const [index, task] of scopedTasks.entries()) {
       const label = labels[index];
-      const name = duplicates.has(label) ? `${label} (${task.id})` : label;
+      let name = label;
+      if (duplicates.has(label)) {
+        const base = `${label} (${task.id})`;
+        name = base;
+        for (let n = 2; seen.has(name); n++) name = `${base} #${n}`;
+        seen.add(name);
+      }
       const end = task.endTime ?? 0;
       if (task.lostContact || !fresh(end) || end < task.startTime) {
         settled = false;
