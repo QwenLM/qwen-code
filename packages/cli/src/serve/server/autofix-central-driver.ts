@@ -49,6 +49,7 @@ export type AutofixCentralEventReason =
   | 'head_change'
   | 'review_change'
   | 'state_change'
+  | 'merge_queue_removed'
   | 'audit_findings';
 
 export interface AutofixCentralEvent {
@@ -1132,8 +1133,19 @@ export class AutofixCentralDriver {
     const delivered = (key: string) =>
       this.deliveredFingerprints.has(`${scope}\u0000${key}`);
     for (const entry of pending) {
+      // Informational check states do not start automated repair rounds:
+      // approval-gated workflows wait on a human maintainer rather than code
+      // fixes, and green/no-checks transitions have nothing to repair.
+      if (
+        entry.type === 'checks_awaiting_approval' ||
+        entry.type === 'checks_passed' ||
+        entry.type === 'no_checks'
+      ) {
+        suppressedPendingKeys.add(entry.key);
+        continue;
+      }
       if (delivered(entry.key)) handledPendingKeys.add(entry.key);
-      else batch.push(entry);
+      else batch.push({ ...entry, type: entry.type });
     }
 
     // Detect substantive review / unresolved-thread changes for open PRs
@@ -1203,7 +1215,10 @@ export class AutofixCentralDriver {
         (result.status === 'started' || result.status === 'queued');
       if (permanent) rememberReviewCursor = true;
       for (const entry of pending) {
-        if (!handledPendingKeys.has(entry.key)) {
+        if (
+          !handledPendingKeys.has(entry.key) &&
+          !suppressedPendingKeys.has(entry.key)
+        ) {
           (permanent ? suppressedPendingKeys : deferredPendingKeys).add(
             entry.key,
           );
