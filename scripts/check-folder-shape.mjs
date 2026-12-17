@@ -6,43 +6,30 @@
 
 /**
  * Diff-scoped production directory-shape guard (breadth & kebab-case prefix
- * families).
- *
- * Complements `scripts/ts-file-size-ratchet.mjs` (which guards individual file
- * line counts) without duplicating line-count checks:
- *   - Directory breadth (diff-scoped to directories with net-added production
- *     TS/TSX files):
- *       * > 40 files (`SOFT_DIR_FILES`): advisory warning.
- *       * > 60 files (`HARD_DIR_FILES`): advisory warning by default, or
- *         blocking error with `--strict` (bypassed by `large-file-approved`).
- *   - Prefix-family clustering (for newly added files in net-added
- *     directories):
- *       * `<prefix>.ts(x)` + >= 3 `<prefix>-*.ts(x)`, or >= 4
- *         `<prefix>-*.ts(x)` (excluding generic prefixes such as `use`, `get`,
- *         `set`, `index`) emits an advisory suggestion to group into
- *         `<prefix>/`.
- *   - `--report`: read-only full-repo directory breadth and prefix-family
- *     summary.
- *
- * Dependency-free (`node:*` builtins + `./ts-file-size-ratchet.mjs`).
+ * families). Complements `scripts/ts-file-size-ratchet.mjs` without duplicating
+ * line-count checks. Dependency-free (`node:*` + `./ts-file-size-ratchet.mjs`).
+ * See docs/design/2026-12-17-folder-shape-guardrail.md.
  */
 
-import { execFile } from 'node:child_process';
-import { appendFileSync, existsSync, readdirSync, realpathSync } from 'node:fs';
-import { basename, dirname, join, relative, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { promisify } from 'node:util';
+import { appendFileSync, existsSync, readdirSync } from 'node:fs';
+import { join, posix, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   BYPASS_LABEL,
+  CI_DIFF_REQUIRED_EVENTS,
+  PARTIAL,
   SOURCE_ROOTS,
+  WALK_SKIP_DIRS,
+  ZERO_SHA_RE,
   curlJson,
+  escapeAnnotation,
+  escapeAnnotationProp,
   hasBypassLabel,
+  isMainModule,
   isMeasuredProductionFile,
-  parseNameStatus,
-  toPosixPath,
+  makeGitRunner,
+  withMergeBaseDiff,
 } from './ts-file-size-ratchet.mjs';
-
-const execFileAsync = promisify(execFile);
 
 export { BYPASS_LABEL, SOURCE_ROOTS, isMeasuredProductionFile };
 
@@ -66,114 +53,118 @@ export const GENERIC_PREFIXES = new Set([
   'base',
 ]);
 
-const WALK_SKIP_DIRS = new Set([
-  'node_modules',
-  'dist',
-  '__tests__',
-  '__mocks__',
-  '__fixtures__',
-  '__snapshots__',
-  '__e2e__',
-  'fixtures',
-  'mocks',
-  'test-utils',
-  'testUtils',
-  'generated',
-  'locales',
-]);
-
-const PARTIAL = [
-  '-c',
-  'extensions.partialClone=origin',
-  '-c',
-  'remote.origin.promisor=true',
-];
-
-const ZERO_SHA_RE = /^0+$/;
-const KEBAB_PREFIX_RE = /^[a-z][a-z0-9]*$/;
+// Minimum two characters so single-letter prefixes (`a-foo.ts`) are ignored.
+const KEBAB_PREFIX_RE = /^[a-z][a-z0-9]+$/;
+const KEBAB_SEGMENT_RE = /^[a-z0-9]+$/;
 const TS_EXT_RE = /\.(?:ts|tsx)$/;
-const CI_DIFF_REQUIRED_EVENTS = new Set([
-  'pull_request',
-  'merge_group',
-  'push',
-]);
 
-function fileStem(filePath) {
-  return basename(toPosixPath(filePath)).replace(TS_EXT_RE, '');
+const fromFsPath = (p) => (sep === '\\' ? p.replace(/\\/g, '/') : p);
+const fileStem = (p) => posix.basename(p).replace(TS_EXT_RE, '');
+const repoDirOf = (p) => posix.dirname(p) || '.';
+
+function directoryTokens(dirPathOrName) {
+  if (!dirPathOrName) return [];
+  const parts = dirPathOrName.split('/').filter(Boolean);
+  let target = parts.at(-1) ?? '';
+  if (target === 'src' && parts.length >= 2) target = parts.at(-2);
+  return target
+    .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
+    .toLowerCase()
+    .split(/[-_.]+/)
+    .filter(Boolean);
 }
 
-function repoDirOf(filePath) {
-  const d = toPosixPath(dirname(toPosixPath(filePath)));
-  return d === '' ? '.' : d;
+function matchesDirectoryContext(prefix, tokens) {
+  const stemMatch = (a, b) =>
+    a === b ||
+    b === `${a}s` ||
+    b === `${a}es` ||
+    (a.endsWith('y') && b === `${a.slice(0, -1)}ies`);
+  return tokens.some((t) => stemMatch(prefix, t) || stemMatch(t, prefix));
+}
+
+function commonKebabPrefix(members, basePrefix) {
+  const splitStems = members.map((p) => fileStem(p).split('-'));
+  let shared = splitStems[0];
+  for (let i = 1; i < splitStems.length; i++) {
+    let k = 0;
+    while (k < shared.length && shared[k] === splitStems[i][k]) k++;
+    shared = shared.slice(0, k);
+  }
+  const clean = [basePrefix];
+  for (let i = 1; i < shared.length && KEBAB_SEGMENT_RE.test(shared[i]); i++) {
+    clean.push(shared[i]);
+  }
+  return clean.join('-');
 }
 
 export function extractKebabPrefix(filePath) {
   const stem = fileStem(filePath);
   const dash = stem.indexOf('-');
-  if (dash <= 0 || dash === stem.length - 1) return null;
+  if (dash <= 0 || dash === stem.length - 1 || stem[dash + 1] === '-') {
+    return null;
+  }
   const prefix = stem.slice(0, dash);
-  if (!KEBAB_PREFIX_RE.test(prefix)) return null;
-  if (GENERIC_PREFIXES.has(prefix)) return null;
-  return prefix;
+  return KEBAB_PREFIX_RE.test(prefix) && !GENERIC_PREFIXES.has(prefix)
+    ? prefix
+    : null;
 }
 
-/**
- * Detects kebab-case prefix families in a single directory's production files.
- * When `addedFiles` is supplied, only families touched by an added file (as a
- * `<prefix>-*` sibling or `<prefix>` anchor) are returned. When `dirName` is
- * supplied, prefixes matching the directory's own name are skipped to avoid
- * suggesting redundant nested `<name>/<name>/` folders.
- */
-export function detectPrefixFamilies(files, { addedFiles, dirName } = {}) {
-  const sortedFiles = [...new Set(files.map(toPosixPath))].sort();
+export function detectPrefixFamilies(
+  files,
+  { addedFiles, dirName, dirPath } = {},
+) {
+  const dirTokens = directoryTokens(dirPath ?? dirName);
   const anchorsByStem = new Map();
   const siblingsByPrefix = new Map();
 
-  for (const filePath of sortedFiles) {
+  for (const filePath of [...new Set(files)].sort()) {
     const stem = fileStem(filePath);
     if (KEBAB_PREFIX_RE.test(stem) && !GENERIC_PREFIXES.has(stem)) {
-      let anchors = anchorsByStem.get(stem);
-      if (!anchors) {
-        anchors = [];
-        anchorsByStem.set(stem, anchors);
-      }
+      const anchors = anchorsByStem.get(stem) ?? [];
       anchors.push(filePath);
+      anchorsByStem.set(stem, anchors);
     }
-
     const prefix = extractKebabPrefix(filePath);
-    if (!prefix || prefix === dirName) continue;
-    let siblings = siblingsByPrefix.get(prefix);
-    if (!siblings) {
-      siblings = [];
-      siblingsByPrefix.set(prefix, siblings);
-    }
+    if (!prefix || matchesDirectoryContext(prefix, dirTokens)) continue;
+    const siblings = siblingsByPrefix.get(prefix) ?? [];
     siblings.push(filePath);
+    siblingsByPrefix.set(prefix, siblings);
   }
 
-  let addedSet = null;
-  if (addedFiles) {
-    addedSet = new Set(addedFiles.map(toPosixPath));
-  }
-
+  const addedSet = addedFiles ? new Set(addedFiles) : null;
   const families = [];
-  for (const [prefix, siblings] of siblingsByPrefix) {
-    const anchors = anchorsByStem.get(prefix) ?? [];
-    const anchored = anchors.length > 0;
+
+  for (const [basePrefix, rawSiblings] of siblingsByPrefix) {
+    const baseAnchors = anchorsByStem.get(basePrefix) ?? [];
+    const baseThreshold =
+      baseAnchors.length > 0
+        ? ANCHORED_PREFIX_MIN_SIBLINGS
+        : UNANCHORED_PREFIX_MIN_SIBLINGS;
+    if (rawSiblings.length < baseThreshold) continue;
+
+    const members = [...baseAnchors, ...rawSiblings].sort();
+    const prefix = commonKebabPrefix(members, basePrefix);
+    if (prefix !== basePrefix && matchesDirectoryContext(prefix, dirTokens)) {
+      continue;
+    }
+
+    const anchored = members.some((m) => fileStem(m) === prefix);
+    const siblingsCount = members.filter((m) =>
+      fileStem(m).startsWith(`${prefix}-`),
+    ).length;
     const threshold = anchored
       ? ANCHORED_PREFIX_MIN_SIBLINGS
       : UNANCHORED_PREFIX_MIN_SIBLINGS;
-    if (siblings.length < threshold) continue;
+    if (siblingsCount < threshold) continue;
 
-    const members = [...anchors, ...siblings].sort();
-    const addedMembers = addedSet
-      ? members.filter((member) => addedSet.has(member))
-      : [];
+    const addedMembers = addedSet ? members.filter((m) => addedSet.has(m)) : [];
     if (addedSet && addedMembers.length === 0) continue;
 
     families.push({
       prefix,
       anchored,
-      siblingsCount: siblings.length,
+      siblingsCount,
       totalCount: members.length,
       members,
       addedMembers,
@@ -181,73 +172,49 @@ export function detectPrefixFamilies(files, { addedFiles, dirName } = {}) {
     });
   }
 
-  families.sort(
+  return families.sort(
     (a, b) => b.totalCount - a.totalCount || a.prefix.localeCompare(b.prefix),
   );
-  return families;
 }
 
-/**
- * Evaluates net-added directories against breadth limits and prefix-family
- * clustering rules.
- */
 export function evaluateFolderShape(changedDirs) {
   const hard = [];
   const soft = [];
   const prefixFamilies = [];
   const green = [];
 
-  const sortedDirs = [...changedDirs].sort((a, b) =>
-    toPosixPath(a.dir).localeCompare(toPosixPath(b.dir)),
-  );
-
-  for (const entry of sortedDirs) {
-    const dir = toPosixPath(entry.dir);
-    const addedFiles = [...new Set((entry.addedFiles ?? []).map(toPosixPath))]
-      .filter((filePath) => isMeasuredProductionFile(filePath))
+  for (const entry of [...changedDirs].sort((a, b) =>
+    a.dir.localeCompare(b.dir),
+  )) {
+    const { dir } = entry;
+    const addedFiles = [...new Set(entry.addedFiles ?? [])]
+      .filter(isMeasuredProductionFile)
       .sort();
-    const deletedFiles = [
-      ...new Set((entry.deletedFiles ?? []).map(toPosixPath)),
-    ]
-      .filter((filePath) => isMeasuredProductionFile(filePath))
-      .sort();
-
+    const deletedFiles = [...new Set(entry.deletedFiles ?? [])].filter(
+      isMeasuredProductionFile,
+    );
     const netAdded = addedFiles.length - deletedFiles.length;
     if (netAdded <= 0) continue;
 
-    const filesAfter = [...new Set((entry.filesAfter ?? []).map(toPosixPath))]
-      .filter((filePath) => isMeasuredProductionFile(filePath))
+    const filesAfter = [...new Set(entry.filesAfter ?? [])]
+      .filter(isMeasuredProductionFile)
       .sort();
     const fileCount = filesAfter.length;
     const sampleFile = addedFiles[0] ?? filesAfter[0] ?? dir;
-
     let hasFinding = false;
 
     if (fileCount > HARD_DIR_FILES) {
-      hard.push({
-        dir,
-        fileCount,
-        netAdded,
-        addedFiles,
-        sampleFile,
-      });
+      hard.push({ dir, fileCount, netAdded, addedFiles, sampleFile });
       hasFinding = true;
     } else if (fileCount > SOFT_DIR_FILES) {
-      soft.push({
-        dir,
-        fileCount,
-        netAdded,
-        addedFiles,
-        sampleFile,
-      });
+      soft.push({ dir, fileCount, netAdded, addedFiles, sampleFile });
       hasFinding = true;
     }
 
-    const families = detectPrefixFamilies(filesAfter, {
+    for (const family of detectPrefixFamilies(filesAfter, {
       addedFiles,
-      dirName: basename(dir),
-    });
-    for (const family of families) {
+      dirPath: dir,
+    })) {
       prefixFamilies.push({
         dir,
         ...family,
@@ -256,26 +223,58 @@ export function evaluateFolderShape(changedDirs) {
       hasFinding = true;
     }
 
-    if (!hasFinding) {
-      green.push({ dir, fileCount, netAdded });
-    }
+    if (!hasFinding) green.push({ dir, fileCount, netAdded });
   }
 
   return { hard, soft, prefixFamilies, green };
 }
 
+/**
+ * Parses `git diff --name-status -z` output, handling 3-field `R*`/`C*`
+ * records without losing phase and preserving literal backslashes on POSIX.
+ */
+export function parseNameStatusZ(text) {
+  const statuses = new Map();
+  const parts = text.split('\0');
+  const record = (filePath, next) => {
+    const prev = statuses.get(filePath);
+    statuses.set(
+      filePath,
+      (prev === 'A' && next === 'D') || (prev === 'D' && next === 'A')
+        ? 'M'
+        : next,
+    );
+  };
+
+  for (let i = 0; i < parts.length; ) {
+    const raw = parts[i];
+    if (!raw) {
+      i++;
+      continue;
+    }
+    const code = raw[0];
+    if (code === 'R' || code === 'C') {
+      if (code === 'R' && parts[i + 1]) record(parts[i + 1], 'D');
+      if (parts[i + 2]) record(parts[i + 2], 'A');
+      i += 3;
+    } else {
+      if (parts[i + 1]) record(parts[i + 1], code);
+      i += 2;
+    }
+  }
+  return statuses;
+}
+
+/** Keeps regular-file blobs (`100644`/`100755`); excludes `120000` symlinks. */
 export function parseLsTreeZ(text) {
   const files = [];
   for (const entry of text.split('\0')) {
-    if (!entry) continue;
     const tab = entry.indexOf('\t');
     if (tab <= 0) continue;
-    const meta = entry.slice(0, tab).split(' ');
-    if (meta[1] !== 'blob') continue;
-    const filePath = toPosixPath(entry.slice(tab + 1));
-    if (isMeasuredProductionFile(filePath)) {
-      files.push(filePath);
-    }
+    const [mode, type] = entry.slice(0, tab).split(' ');
+    if (type !== 'blob' || (mode !== '100644' && mode !== '100755')) continue;
+    const filePath = entry.slice(tab + 1);
+    if (isMeasuredProductionFile(filePath)) files.push(filePath);
   }
   return files;
 }
@@ -293,15 +292,12 @@ export function scanProductionDirectories(
       if (entry.isDirectory()) {
         walk(fullPath);
       } else if (entry.isFile()) {
-        const rel = toPosixPath(relative(repoRoot, fullPath));
+        const rel = fromFsPath(relative(repoRoot, fullPath));
         if (!isMeasuredProductionFile(rel)) continue;
         const dirKey = repoDirOf(rel);
-        let list = byDir.get(dirKey);
-        if (!list) {
-          list = [];
-          byDir.set(dirKey, list);
-        }
+        const list = byDir.get(dirKey) ?? [];
         list.push(rel);
+        byDir.set(dirKey, list);
       }
     }
   }
@@ -314,14 +310,11 @@ export function scanProductionDirectories(
     walk(absRoot);
   }
 
-  for (const list of byDir.values()) {
-    list.sort();
-  }
+  for (const list of byDir.values()) list.sort();
   return byDir;
 }
 
 export function buildRepoReport(byDir) {
-  const totalDirs = byDir.size;
   let totalFiles = 0;
   const wideDirs = [];
   const prefixFamilies = [];
@@ -335,9 +328,7 @@ export function buildRepoReport(byDir) {
         severity: files.length > HARD_DIR_FILES ? 'hard' : 'soft',
       });
     }
-    for (const family of detectPrefixFamilies(files, {
-      dirName: basename(dir),
-    })) {
+    for (const family of detectPrefixFamilies(files, { dirPath: dir })) {
       prefixFamilies.push({ dir, ...family });
     }
   }
@@ -353,7 +344,7 @@ export function buildRepoReport(byDir) {
   );
 
   return {
-    totalDirs,
+    totalDirs: byDir.size,
     totalFiles,
     softLimit: SOFT_DIR_FILES,
     hardLimit: HARD_DIR_FILES,
@@ -362,15 +353,21 @@ export function buildRepoReport(byDir) {
   };
 }
 
-function escapeAnnotation(value) {
-  return String(value)
-    .replace(/%/g, '%25')
-    .replace(/\r/g, '%0D')
-    .replace(/\n/g, '%0A');
-}
-
-function escapeAnnotationProp(value) {
-  return escapeAnnotation(value).replace(/:/g, '%3A').replace(/,/g, '%2C');
+export function formatMarkdownCodeCell(value) {
+  const safe = String(value)
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n')
+    .replace(/\|/g, '\\|');
+  let maxRun = 0;
+  for (const m of safe.matchAll(/`+/g)) {
+    if (m[0].length > maxRun) maxRun = m[0].length;
+  }
+  const fence = '`'.repeat(maxRun + 1);
+  const needsPad =
+    safe.startsWith('`') ||
+    safe.endsWith('`') ||
+    (safe.startsWith(' ') && safe.endsWith(' ') && safe.trim().length > 0);
+  return needsPad ? `${fence} ${safe} ${fence}` : `${fence}${safe}${fence}`;
 }
 
 export function renderAnnotations(
@@ -378,7 +375,6 @@ export function renderAnnotations(
   { strict = false, bypassed = false } = {},
 ) {
   const lines = [];
-
   for (const item of result.hard) {
     const blocking = strict && !bypassed;
     const level = blocking ? 'error' : 'warning';
@@ -388,22 +384,22 @@ export function renderAnnotations(
         : blocking
           ? 'Production directory breadth limit'
           : 'Wide production directory';
-    const detail = `Directory '${item.dir}' grew by +${item.netAdded} production file(s) to ${item.fileCount} files (hard limit ${HARD_DIR_FILES}).`;
     const suffix =
       strict && bypassed
         ? ` Bypassed by label '${BYPASS_LABEL}'.`
         : blocking
           ? ` Group related modules into a focused subfolder (or apply the '${BYPASS_LABEL}' label if justified).`
           : ' Consider grouping related modules into a focused subfolder.';
+    const msg = `Directory '${item.dir}' grew by +${item.netAdded} production file(s) to ${item.fileCount} files (hard limit ${HARD_DIR_FILES}).${suffix}`;
     lines.push(
-      `::${level} file=${escapeAnnotationProp(item.sampleFile)},line=1,title=${escapeAnnotationProp(title)}::${escapeAnnotation(detail + suffix)}`,
+      `::${level} file=${escapeAnnotationProp(item.sampleFile)},line=1,title=${escapeAnnotationProp(title)}::${escapeAnnotation(msg)}`,
     );
   }
 
   for (const item of result.soft) {
-    const detail = `Directory '${item.dir}' grew by +${item.netAdded} production file(s) to ${item.fileCount} files (soft target ${SOFT_DIR_FILES}, hard limit ${HARD_DIR_FILES}). Consider grouping related modules into a focused subfolder.`;
+    const msg = `Directory '${item.dir}' grew by +${item.netAdded} production file(s) to ${item.fileCount} files (soft target ${SOFT_DIR_FILES}, hard limit ${HARD_DIR_FILES}). Consider grouping related modules into a focused subfolder.`;
     lines.push(
-      `::warning file=${escapeAnnotationProp(item.sampleFile)},line=1,title=Wide production directory::${escapeAnnotation(detail)}`,
+      `::warning file=${escapeAnnotationProp(item.sampleFile)},line=1,title=Wide production directory::${escapeAnnotation(msg)}`,
     );
   }
 
@@ -411,12 +407,11 @@ export function renderAnnotations(
     const pattern = item.anchored
       ? `${item.prefix}.ts(x) + ${item.siblingsCount} ${item.prefix}-*.ts(x)`
       : `${item.siblingsCount} ${item.prefix}-*.ts(x)`;
-    const detail = `Directory '${item.dir}' has a '${item.prefix}' prefix family (${pattern}, ${item.totalCount} files total). Consider grouping these modules under '${item.dir}/${item.suggestion}'.`;
+    const msg = `Directory '${item.dir}' has a '${item.prefix}' prefix family (${pattern}, ${item.totalCount} files total). Consider grouping these modules under '${item.dir}/${item.suggestion}'.`;
     lines.push(
-      `::warning file=${escapeAnnotationProp(item.sampleFile)},line=1,title=Prefix-family clustering::${escapeAnnotation(detail)}`,
+      `::warning file=${escapeAnnotationProp(item.sampleFile)},line=1,title=Prefix-family clustering::${escapeAnnotation(msg)}`,
     );
   }
-
   return lines;
 }
 
@@ -436,15 +431,15 @@ export function renderSummary(
     ...result.hard.map((item) => {
       const status =
         strict && bypassed ? 'Bypassed' : strict ? 'Blocked' : 'Advisory';
-      return `| ${status} | \`${item.dir}/\` | ${item.fileCount} files (+${item.netAdded}) | Group related modules into a subfolder (hard limit ${HARD_DIR_FILES}) |`;
+      return `| ${status} | ${formatMarkdownCodeCell(`${item.dir}/`)} | ${item.fileCount} files (+${item.netAdded}) | Group related modules into a subfolder (hard limit ${HARD_DIR_FILES}) |`;
     }),
     ...result.soft.map(
       (item) =>
-        `| Advisory | \`${item.dir}/\` | ${item.fileCount} files (+${item.netAdded}) | Consider grouping into a subfolder (soft target ${SOFT_DIR_FILES}) |`,
+        `| Advisory | ${formatMarkdownCodeCell(`${item.dir}/`)} | ${item.fileCount} files (+${item.netAdded}) | Consider grouping into a subfolder (soft target ${SOFT_DIR_FILES}) |`,
     ),
     ...result.prefixFamilies.map(
       (item) =>
-        `| Advisory | \`${item.dir}/${item.prefix}-*\` | ${item.totalCount} files | Consider moving into \`${item.dir}/${item.suggestion}\` |`,
+        `| Advisory | ${formatMarkdownCodeCell(`${item.dir}/${item.prefix}-*`)} | ${item.totalCount} files | Consider moving into ${formatMarkdownCodeCell(`${item.dir}/${item.suggestion}`)} |`,
     ),
   ];
 
@@ -457,18 +452,14 @@ export function renderSummary(
     '',
   ];
 
-  if (strict && result.hard.length > 0 && bypassed) {
+  if (strict && result.hard.length > 0) {
     lines.push(
-      `Hard directory-breadth findings were bypassed because this PR carries the \`${BYPASS_LABEL}\` label.`,
-      '',
-    );
-  } else if (strict && result.hard.length > 0) {
-    lines.push(
-      `Do not keep adding production files to directories above ${HARD_DIR_FILES} files. Group related modules into a subfolder, or have a maintainer add the \`${BYPASS_LABEL}\` label.`,
+      bypassed
+        ? `Hard directory-breadth findings were bypassed because this PR carries the \`${BYPASS_LABEL}\` label.`
+        : `Do not keep adding production files to directories above ${HARD_DIR_FILES} files. Group related modules into a subfolder, or have a maintainer add the \`${BYPASS_LABEL}\` label.`,
       '',
     );
   }
-
   return lines.join('\n');
 }
 
@@ -477,7 +468,6 @@ export function renderReport(report) {
   const lines = [
     `Scanned ${report.totalFiles} production TS/TSX files across ${report.totalDirs} directories (${report.wideDirs.length} above ${report.softLimit} files, ${hardCount} above ${report.hardLimit} files, ${report.prefixFamilies.length} prefix families):`,
   ];
-
   if (report.wideDirs.length > 0) {
     lines.push('', 'Wide directories:');
     for (const item of report.wideDirs) {
@@ -487,7 +477,6 @@ export function renderReport(report) {
       );
     }
   }
-
   if (report.prefixFamilies.length > 0) {
     lines.push('', 'Prefix families (top 30):');
     for (const item of report.prefixFamilies.slice(0, 30)) {
@@ -496,33 +485,25 @@ export function renderReport(report) {
       );
     }
   }
-
   return lines.join('\n');
-}
-
-function makeGitRunner(repoRoot) {
-  return async (...args) => {
-    const { stdout } = await execFileAsync('git', args, {
-      cwd: repoRoot,
-      maxBuffer: 64 * 1024 * 1024,
-      timeout: 120_000,
-    });
-    return stdout;
-  };
 }
 
 function makeDiskDirLister(repoRoot) {
   return (dir) => {
-    const absDir = dir === '.' ? repoRoot : join(repoRoot, dir);
-    if (!existsSync(absDir)) return [];
+    let entries;
+    try {
+      entries = readdirSync(dir === '.' ? repoRoot : join(repoRoot, dir), {
+        withFileTypes: true,
+      });
+    } catch (error) {
+      if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return [];
+      throw error;
+    }
     const files = [];
-    for (const entry of readdirSync(absDir, { withFileTypes: true })) {
+    for (const entry of entries) {
       if (!entry.isFile()) continue;
       const rel = dir === '.' ? entry.name : `${dir}/${entry.name}`;
-      const normalized = toPosixPath(rel);
-      if (isMeasuredProductionFile(normalized)) {
-        files.push(normalized);
-      }
+      if (isMeasuredProductionFile(rel)) files.push(rel);
     }
     return files;
   };
@@ -545,8 +526,7 @@ function makeRevisionDirLister(runGit, revision) {
 
 function collectNetAddedDirectories(statuses, extraAdded = []) {
   const byDir = new Map();
-
-  const ensureDir = (dir) => {
+  const bucketFor = (dir) => {
     let bucket = byDir.get(dir);
     if (!bucket) {
       bucket = { dir, addedFiles: [], deletedFiles: [] };
@@ -557,14 +537,14 @@ function collectNetAddedDirectories(statuses, extraAdded = []) {
 
   for (const [filePath, status] of statuses) {
     if (!isMeasuredProductionFile(filePath)) continue;
-    if (status === 'A') {
-      ensureDir(repoDirOf(filePath)).addedFiles.push(filePath);
-    } else if (status === 'D') {
-      ensureDir(repoDirOf(filePath)).deletedFiles.push(filePath);
+    if (status === 'A')
+      bucketFor(repoDirOf(filePath)).addedFiles.push(filePath);
+    else if (status === 'D') {
+      bucketFor(repoDirOf(filePath)).deletedFiles.push(filePath);
     }
   }
 
-  for (const filePath of extraAdded) {
+  for (const filePath of new Set(extraAdded)) {
     if (!isMeasuredProductionFile(filePath)) continue;
     const status = statuses.get(filePath);
     if (status === 'D') {
@@ -574,13 +554,24 @@ function collectNetAddedDirectories(statuses, extraAdded = []) {
       }
       continue;
     }
-    if (status) continue;
-    ensureDir(repoDirOf(filePath)).addedFiles.push(filePath);
+    if (!status) bucketFor(repoDirOf(filePath)).addedFiles.push(filePath);
   }
 
   return [...byDir.values()].filter(
     (entry) => entry.addedFiles.length > entry.deletedFiles.length,
   );
+}
+
+async function resolveChangedDirectories(netAddedDirs, listDirFiles) {
+  const changedDirs = [];
+  for (const entry of netAddedDirs) {
+    const filesAfter = await listDirFiles(entry.dir);
+    const afterSet = new Set(filesAfter);
+    const addedFiles = entry.addedFiles.filter((p) => afterSet.has(p));
+    if (addedFiles.length <= entry.deletedFiles.length) continue;
+    changedDirs.push({ ...entry, addedFiles, filesAfter });
+  }
+  return changedDirs;
 }
 
 export async function measureDiff({
@@ -591,148 +582,78 @@ export async function measureDiff({
   headSha = 'HEAD',
   listDirFiles = makeRevisionDirLister(runGit, headSha),
 }) {
-  let mergeBase;
-  let partial = false;
-
-  if (fetchJson && repo) {
-    const compare = await fetchJson(
-      `/repos/${repo}/compare/${baseSha}...${headSha}?per_page=1`,
-    );
-    mergeBase = compare?.merge_base_commit?.sha;
-    if (!mergeBase) {
-      throw new Error(
-        `compare API returned no merge base between ${baseSha} and ${headSha}`,
+  return withMergeBaseDiff(
+    { runGit, fetchJson, repo, baseSha, headSha },
+    async ({ mergeBase, runDiff }) => {
+      const statuses = parseNameStatusZ(
+        await runDiff(
+          '--name-status',
+          '--no-renames',
+          '-z',
+          mergeBase,
+          headSha,
+        ),
       );
-    }
-  } else {
-    try {
-      mergeBase = (await runGit('merge-base', baseSha, headSha)).trim();
-    } catch {
-      // handled below
-    }
-    if (!mergeBase) {
-      throw new Error(
-        `could not resolve merge base between ${baseSha} and ${headSha}`,
-      );
-    }
-  }
-
-  try {
-    await runGit('cat-file', '-e', `${mergeBase}^{commit}`);
-  } catch {
-    const fetch = ['fetch', '--no-tags', '--depth=1'];
-    try {
-      await runGit(
-        ...PARTIAL,
-        ...fetch,
-        '--filter=blob:none',
-        'origin',
-        mergeBase,
-      );
-      partial = true;
-    } catch {
-      await runGit(...fetch, 'origin', mergeBase);
-    }
-  }
-
-  const runDiff = async (...diffArgs) => {
-    if (partial) return runGit(...PARTIAL, 'diff', ...diffArgs);
-    try {
-      return await runGit('diff', ...diffArgs);
-    } catch {
-      partial = true;
-      return runGit(...PARTIAL, 'diff', ...diffArgs);
-    }
-  };
-
-  try {
-    const nameStatusText = await runDiff(
-      '--name-status',
-      '--no-renames',
-      '-z',
-      mergeBase,
-      headSha,
-    );
-    const statuses = parseNameStatus(nameStatusText);
-    const netAddedDirs = collectNetAddedDirectories(statuses);
-    if (netAddedDirs.length === 0) {
-      return { mergeBase, result: evaluateFolderShape([]) };
-    }
-
-    const changedDirs = [];
-    for (const entry of netAddedDirs) {
-      changedDirs.push({
-        ...entry,
-        filesAfter: await listDirFiles(entry.dir),
-      });
-    }
-
-    return { mergeBase, result: evaluateFolderShape(changedDirs) };
-  } finally {
-    if (partial) {
-      await runGit(
-        'config',
-        '--unset',
-        'remote.origin.partialclonefilter',
-      ).catch(() => {});
-    }
-  }
+      const netAddedDirs = collectNetAddedDirectories(statuses);
+      const changedDirs =
+        netAddedDirs.length > 0
+          ? await resolveChangedDirectories(netAddedDirs, listDirFiles)
+          : [];
+      return { mergeBase, result: evaluateFolderShape(changedDirs) };
+    },
+  );
 }
 
 export async function measureWorkingTree({ runGit, listDirFiles }) {
   const mergeBase = (await runGit('rev-parse', 'HEAD')).trim();
-  const nameStatusText = await runGit(
-    'diff',
-    '--name-status',
-    '--no-renames',
-    '-z',
-    'HEAD',
+  const statuses = parseNameStatusZ(
+    await runGit('diff', '--name-status', '--no-renames', '-z', 'HEAD'),
   );
-  const statuses = parseNameStatus(nameStatusText);
-
-  const untrackedText = await runGit(
-    'ls-files',
-    '--others',
-    '--exclude-standard',
-    '-z',
-  );
-  const untracked = untrackedText
+  const untracked = (
+    await runGit('ls-files', '--others', '--exclude-standard', '-z')
+  )
     .split('\0')
-    .filter(Boolean)
-    .map(toPosixPath)
-    .filter((filePath) => isMeasuredProductionFile(filePath));
+    .filter((p) => p && isMeasuredProductionFile(p));
 
   const netAddedDirs = collectNetAddedDirectories(statuses, untracked);
-  if (netAddedDirs.length === 0) {
-    return { mergeBase, result: evaluateFolderShape([]) };
-  }
-
-  const changedDirs = [];
-  for (const entry of netAddedDirs) {
-    changedDirs.push({
-      ...entry,
-      filesAfter: await listDirFiles(entry.dir),
-    });
-  }
-
+  const changedDirs =
+    netAddedDirs.length > 0
+      ? await resolveChangedDirectories(netAddedDirs, listDirFiles)
+      : [];
   return { mergeBase, result: evaluateFolderShape(changedDirs) };
 }
 
 function parseCliArgs(argv) {
-  let base;
-  let head;
-  let json = false;
-  let report = false;
-  let strict = false;
+  const opts = {
+    base: undefined,
+    head: undefined,
+    json: false,
+    report: false,
+    strict: false,
+  };
+  const readVal = (flag, val) => {
+    if (!val || val.startsWith('-')) {
+      throw new Error(`missing value for ${flag}`);
+    }
+    return val;
+  };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === '--json') json = true;
-    else if (arg === '--report') report = true;
-    else if (arg === '--strict') strict = true;
-    else if (arg === '--base' && argv[i + 1]) base = argv[++i];
-    else if (arg === '--head' && argv[i + 1]) head = argv[++i];
+    if (arg === '--json') opts.json = true;
+    else if (arg === '--report') opts.report = true;
+    else if (arg === '--strict') opts.strict = true;
+    else if (arg === '--base') opts.base = readVal('--base', argv[++i]);
+    else if (arg.startsWith('--base=')) {
+      opts.base = readVal('--base', arg.slice(7));
+    } else if (arg === '--head') {
+      opts.head = readVal('--head', argv[++i]);
+    } else if (arg.startsWith('--head=')) {
+      opts.head = readVal('--head', arg.slice(7));
+    } else {
+      throw new Error(`unknown argument: ${arg}`);
+    }
   }
-  return { base, head, json, report, strict };
+  return opts;
 }
 
 export async function main({
@@ -745,17 +666,31 @@ export async function main({
   measureWorkingTreeFn = measureWorkingTree,
   fetchJsonFn,
 } = {}) {
-  const args = parseCliArgs(argv);
+  let args;
+  try {
+    args = parseCliArgs(argv);
+  } catch (error) {
+    console.log(
+      `::error::Folder shape check: ${escapeAnnotation(error?.message ?? error)}`,
+    );
+    process.exitCode = 1;
+    return;
+  }
 
   if (args.report) {
     const report = buildRepoReport(scanProductionDirectories(repoRoot));
-    if (args.json) {
-      console.log(JSON.stringify(report, null, 2));
-    } else {
-      console.log(renderReport(report));
-    }
+    console.log(
+      args.json ? JSON.stringify(report, null, 2) : renderReport(report),
+    );
     return;
   }
+
+  const failOrWarn = (message) => {
+    const level = args.strict ? 'error' : 'warning';
+    const tail = args.strict ? 'failing the check' : 'skipping advisory check';
+    console.log(`::${level}::${escapeAnnotation(message)}; ${tail}`);
+    if (args.strict) process.exitCode = 1;
+  };
 
   const baseSha = args.base || env.BASE_SHA || '';
   const headSha = args.head || env.HEAD_SHA || 'HEAD';
@@ -768,21 +703,10 @@ export async function main({
     );
     return;
   }
-
   if (!baseSha && isCi && CI_DIFF_REQUIRED_EVENTS.has(eventName)) {
-    if (args.strict) {
-      console.log(
-        `::error::Folder shape check: BASE_SHA missing for ${eventName}; failing the check`,
-      );
-      process.exitCode = 1;
-    } else {
-      console.log(
-        `::warning::Folder shape check: BASE_SHA missing for ${eventName}; skipping advisory check`,
-      );
-    }
+    failOrWarn(`Folder shape check: BASE_SHA missing for ${eventName}`);
     return;
   }
-
   if (!baseSha && isCi) {
     console.log(
       `Folder shape check skipped (no BASE_SHA for event '${eventName || 'unknown'}').`,
@@ -807,16 +731,7 @@ export async function main({
       : await measureWorkingTreeFn({ runGit, listDirFiles });
   } catch (error) {
     const reason = String(error?.message ?? error).split('\n')[0];
-    if (args.strict) {
-      console.log(
-        `::error::Folder shape check could not run (${reason}); failing the check`,
-      );
-      process.exitCode = 1;
-    } else {
-      console.log(
-        `::warning::Folder shape check could not run (${reason}); skipping advisory check`,
-      );
-    }
+    failOrWarn(`Folder shape check could not run (${reason})`);
     return;
   }
 
@@ -836,7 +751,9 @@ export async function main({
         prNumber: env.PR_NUMBER,
       });
     } catch (error) {
-      const reason = String(error?.message ?? error).split('\n')[0];
+      const reason = escapeAnnotation(
+        String(error?.message ?? error).split('\n')[0],
+      );
       console.log(
         `::warning::Folder shape check: could not check PR labels (${reason})`,
       );
@@ -878,17 +795,6 @@ export async function main({
   }
 }
 
-function isMainModule() {
-  if (!process.argv[1]) return false;
-  let invokedPath;
-  try {
-    invokedPath = realpathSync(process.argv[1]);
-  } catch {
-    invokedPath = resolve(process.argv[1]);
-  }
-  return pathToFileURL(invokedPath).href === import.meta.url;
-}
-
-if (isMainModule()) {
+if (isMainModule(import.meta.url)) {
   await main();
 }

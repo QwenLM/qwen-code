@@ -1981,12 +1981,12 @@ ${run}`;
     // next main push (#16958 item 3). It does NOT take docs_only — a
     // documentation-only change contains nothing ESLint opens. Both widened
     // gates still contain the `ci_profile == 'full'` substring, so both stay
-    // in FULL_PAYLOAD above; only the literals differ. The TypeScript size
-    // check excludes Java-only changes, which use the full lint profile. It is
-    // also the one payload step deliberately narrowed to `pull_request`: it
-    // budgets growth per PR, `PR_NUMBER` (its only bypass source) exists on no
-    // other event, and a post-merge push spanning two compliant PRs would add
-    // their budgets together and redden main with no way to clear it.
+    // in FULL_PAYLOAD above; only the literals differ. The TypeScript size and
+    // folder-shape checks exclude Java-only changes, which use the full lint
+    // profile, and both are deliberately narrowed to `pull_request`: they
+    // budget growth per PR, `PR_NUMBER` (their only bypass source) exists on
+    // no other event, and a post-merge push spanning two compliant PRs would
+    // add their budgets together and redden main with no way to clear it.
     const FULL_GATE =
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}";
     const PRETTIER_GATE =
