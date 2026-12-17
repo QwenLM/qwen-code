@@ -308,6 +308,43 @@ describe('ArtifactPanel sub-session tab', () => {
     expect(stopButton(container)?.disabled).toBe(false);
   });
 
+  it('keeps the active child pending when the other child settles first', async () => {
+    const first = deferred();
+    const second = deferred();
+    mockWorkspace.client.cancel.mockImplementation((sessionId: string) =>
+      sessionId === 'child-1' ? first.promise : second.promise,
+    );
+    const { root, container } = mountPanel();
+    const tasks = [subSessionTask('child-1'), subSessionTask('child-2')];
+
+    act(() => {
+      root.render(subSessionPanel(tasks, { activeSessionId: 'child-1' }));
+    });
+    act(() => stopButton(container)?.click());
+    act(() => {
+      root.render(subSessionPanel(tasks, { activeSessionId: 'child-2' }));
+    });
+    act(() => stopButton(container)?.click());
+    act(() => {
+      root.render(subSessionPanel(tasks, { activeSessionId: 'child-1' }));
+    });
+    expect(stopButton(container)?.disabled).toBe(true);
+
+    await act(async () => {
+      second.resolve();
+      await second.promise;
+      await Promise.resolve();
+    });
+    expect(stopButton(container)?.disabled).toBe(true);
+
+    await act(async () => {
+      first.resolve();
+      await first.promise;
+      await Promise.resolve();
+    });
+    expect(stopButton(container)?.disabled).toBe(false);
+  });
+
   it('does not offer Stop for settled, interrupted, or unknown tasks', () => {
     const { root, container } = mountPanel();
 

@@ -4663,6 +4663,7 @@ describe('ChatPane daemon keep-alive (#9487)', () => {
     // the daemon still has an active prompt, so cancel genuinely works.
     expect(testid('pane-running')!.textContent).toBe('true');
     expect(status!.getAttribute('data-has-cancel')).toBe('true');
+    expect(status!.getAttribute('data-cancel-hint')).toBe('true');
   });
 
   it('forwards backgroundTurn label and kind to StreamingStatus', () => {

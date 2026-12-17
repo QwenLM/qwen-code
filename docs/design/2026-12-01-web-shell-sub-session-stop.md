@@ -33,7 +33,7 @@ Non-goals:
 
 ## Design
 
-`App.tsx` passes `subSessions.currentTasks` through `artifactPanelSharedProps`. `ArtifactPanel.tsx` uses `useSubSessionStop` to match a local `session` tab (`kind === 'session'` with no `remote` target) by `sessionId`, not by completion task id, because one child session can have multiple follow-up task ids. Tasks with a `daemonLink` are skipped because their `sessionId` belongs to that linked daemon, not the page client.
+`App.tsx` passes the retained `subSessions.tasks` snapshot through `artifactPanelSharedProps`, not `currentTasks`, which is `undefined` while a tasks refresh is in flight and would unmount the Stop button. `ArtifactPanel.tsx` uses `useSubSessionStop` to match a local `session` tab (`kind === 'session'` with no `remote` target) by `sessionId`, not by completion task id, because one child session can have multiple follow-up task ids. Tasks with a `daemonLink` are skipped because their `sessionId` belongs to that linked daemon, not the page client.
 
 When a matching task has `status === 'running'`, the header shows the shared `Button` labeled with the existing `tasks.action.stop` text. Waiting for a permission or question does not hide the button because the task is still running.
 

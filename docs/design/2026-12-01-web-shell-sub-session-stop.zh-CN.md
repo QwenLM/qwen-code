@@ -33,7 +33,7 @@
 
 ## 设计
 
-`App.tsx` 通过 `artifactPanelSharedProps` 传递 `subSessions.currentTasks`。`ArtifactPanel.tsx` 使用 `useSubSessionStop` 只按 `sessionId` 匹配本地 `session` 标签页（`kind === 'session'` 且没有 `remote` 目标），而不是按完成通知的 task id 匹配，因为同一子会话可以具有多个后续任务 id。带 `daemonLink` 的任务会被跳过，因为其 `sessionId` 属于所链接的 daemon，而不属于当前页面 client。
+`App.tsx` 通过 `artifactPanelSharedProps` 传递保留的 `subSessions.tasks` 快照，而不是刷新请求在飞时为 `undefined` 的 `currentTasks`（那会卸载 Stop 按钮）。`ArtifactPanel.tsx` 使用 `useSubSessionStop` 只按 `sessionId` 匹配本地 `session` 标签页（`kind === 'session'` 且没有 `remote` 目标），而不是按完成通知的 task id 匹配，因为同一子会话可以具有多个后续任务 id。带 `daemonLink` 的任务会被跳过，因为其 `sessionId` 属于所链接的 daemon，而不属于当前页面 client。
 
 当匹配任务的 `status === 'running'` 时，头部显示使用既有 `tasks.action.stop` 文案的共享 `Button`。等待权限或问题不会隐藏按钮，因为任务仍在运行。
 
