@@ -11,7 +11,7 @@ import {
   REASONING_SELECTION_PERSISTED_KEY_META_KEY,
   REASONING_SELECTION_PERSISTED_SCOPE_META_KEY,
   SEED_REASONING_DEFAULT_META_KEY,
-} from '../../acp-integration/model-configuration.js';
+} from '@qwen-code/serve/support/acp-integration/model-configuration.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 
 function canPersistReasoning(
