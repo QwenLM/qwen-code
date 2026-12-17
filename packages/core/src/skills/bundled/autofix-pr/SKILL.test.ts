@@ -868,6 +868,20 @@ describe('bundled autofix-pr skill', () => {
     );
   });
 
+  it('carries Strict into the fix brief without promising independent audits', () => {
+    const { config, body } = loadSkill();
+    expect(config.description).toContain('[--strict]');
+    expect(body).toContain('`strict: true` to `prepare`');
+    expect(body).toContain('`serve.autofixPr.audit.enabled`');
+    expect(body).toContain(
+      'treat it as `verified: false`, report the gap and skip push',
+    );
+    const brief = body.split('```markdown')[1]?.split('```')[0] ?? '';
+    expect(brief).toContain('Strict: <strict>');
+    expect(brief).toContain('mutation tests');
+    expect(brief).toMatch(/Missing prerequisites[^`]+`verified: false`/);
+  });
+
   it('documents --auto-workspace, --autonomous, and --audit-on-start with external-author red lines', () => {
     const { config, body } = loadSkill();
     expect(config.description).toContain('[--auto-workspace]');

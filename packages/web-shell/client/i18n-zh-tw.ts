@@ -24,6 +24,7 @@ import { OVERVIEW_MESSAGES_ZH_TW } from './components/overview/overview-messages
 import { TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW } from './components/transcript-too-large-messages.js';
 import { READ_ALOUD_MESSAGES_ZH_TW } from './read-aloud/messages.js';
 import { EVENT_INBOX_MESSAGES_ZH_TW } from './components/event-inbox/event-inbox-messages.js';
+import { CHANNELS_HUB_MESSAGES_ZH_TW } from './components/channels/channels-hub-messages.js';
 import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { CONTEXT_COMPRESSION_MODES_MESSAGES_ZH_TW } from './components/composer/context-compression-modes-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_ZH_TW } from './components/sidebar/workspace-pagination-messages.js';
@@ -6832,9 +6833,18 @@ export const ZH_TW: Record<string, MessageValue> = {
     '一個 PR 要達到多少輪評審之後，評審才可以追加一段提示性文字，說明看起來成問題的是改動的方向而不是當前補丁本身。它只在 diff 自評審首次測量以來也膨脹了數倍時出現，且從不出現在 Approve 上。它僅是披露：不新增發現、不改變結論、不阻塞任何事——它存在的原因是每條發現都錨定在當前 diff 的某一行上，所以評審能報告某個方向在哪裡漏，卻永遠說不出換個方向能一次性消除所有這些漏洞。保持 0 表示用內建的 5 輪閾值；調大讓這段文字更晚出現；設得非常大則徹底關閉。非正整數的值會被忽略。僅在 User、System、SystemDefaults 作用域生效；Workspace 作用域的值會被忽略，倉庫無法為其評審者設定評審策略。',
   'settings.label.ui.theme': '主題',
   'settings.description.ui.theme': '介面的顏色主題。',
+  'settings.invalidBrandName': '品牌名稱最多 80 個字元。',
+  'settings.invalidBrandLogoPath':
+    '請使用 brand/team.svg 格式。檔名以英文字母或數字開頭，僅限英文字母、數字、連字號和底線。',
+  'settings.label.ui.brand.name': '品牌名稱',
+  'settings.description.ui.brand.name':
+    'Web Shell 顯示的名稱，最多 80 個字元。清空即可還原預設名稱。',
+  'settings.label.ui.brand.logoPath': '品牌 Logo',
+  'settings.description.ui.brand.logoPath':
+    '輸入路徑，例如 brand/team.svg。僅支援不超過 32 KiB 的 SVG 檔案，須直接放在伺服器上使用者設定檔旁的 brand/ 資料夾中。清空即可還原預設 Logo。',
   'settings.label.ui.allowedApprovalModes': 'Web Shell 審批模式',
   'settings.description.ui.allowedApprovalModes':
-    'Web Shell 提供的執行審批模式。未配置時顯示 default、auto-edit、auto 和 yolo；空列表不提供任何選項。宿主 allowedApprovalModes 優先於此設定。僅控制展示，不改變當前模式或強制約束後端權限。僅在 User、System、SystemDefaults 作用域生效；Workspace 作用域的值會被忽略併產生警告。請直接編輯 settings.json。',
+    'Web Shell 預設提供 default、auto-edit、auto 和 yolo。空清單（[]）會隱藏所有選項。主機設定優先，工作區設定會被忽略。僅控制顯示哪些選項，不會變更目前的模式或後端權限。',
   'settings.label.ui.hideTips': '隱藏提示',
   'settings.description.ui.hideTips': '隱藏介面中的幫助提示。',
   'settings.label.ui.enableWelcomeBack': '顯示歡迎回來對話方塊',
@@ -6890,9 +6900,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.label.modelFallbacks': '模型回退',
   'settings.description.modelFallbacks':
     '主模型遇到容量錯誤（429/503/529）時按序嘗試的回退模型 ID 列表（逗號分隔，最多 3 個）。例如“qwen-plus,qwen-turbo”。可用 CLI --fallback-model 設定。',
-  'settings.label.model.reasoningEffort': '推理強度',
+  'settings.label.model.reasoningEffort': '預設推理強度',
   'settings.description.model.reasoningEffort':
-    '推理型模型的思考強度，對所有服務商生效。用 /effort 設定。各服務商會把它對映並收斂到當前模型支援的範圍（例如 Gemini 最高到“high”；Anthropic 會裁掉模型不支援的檔位）。留空則使用模型/服務商預設值。',
+    '僅適用於未個別儲存推理強度的模型。服務供應商會將其對應到支援的等級。未設定時使用模型或服務供應商的預設值。',
   'settings.option.model.reasoningEffort.low': '低',
   'settings.option.model.reasoningEffort.medium': '中',
   'settings.option.model.reasoningEffort.high': '高',
@@ -7026,6 +7036,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.label.omni.enabled': '啟用 Omni 媒體投遞',
   'settings.description.omni.enabled':
     '啟用 omni 媒體管線。用 @ 引用的媒體檔案（影片、圖片、音訊）以及 @https:// URL 提供的媒體會被識別（ffprobe）、以內容定址儲存在 .qwen/omni/objects/ 下，經 DashScope 臨時上傳通道上傳，並以 oss:// URL 投遞，而不是內聯 base64。僅對 DashScope 相容端點生效。也可透過 QWEN_CODE_ENABLE_OMNI=1 啟用。',
+  'settings.label.worktree.defaultForNewSessions': '新會話預設使用 Worktree',
+  'settings.description.worktree.defaultForNewSessions':
+    '在受信任的 Git 工作區中，Web Shell 預設會在傳送第一則訊息時建立隔離的工作樹。關閉後預設使用目前的分支。不影響手動選取的模式或背景服務 API。',
   'settings.label.worktree.root': 'Worktree 根目錄',
   'settings.description.worktree.root':
     '建立通用 CLI worktree 與 Web Shell 會話 worktree 的倉庫內相對目錄（預設 .qwen/worktrees）。必須位於倉庫內部，拒絕絕對路徑、.. 穿越、.git 以及直接設為 .qwen。不影響 Arena worktree（agents.arena.worktreeBaseDir）。',
@@ -7466,6 +7479,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...OVERVIEW_MESSAGES_ZH_TW,
   ...READ_ALOUD_MESSAGES_ZH_TW,
   ...EVENT_INBOX_MESSAGES_ZH_TW,
+  ...CHANNELS_HUB_MESSAGES_ZH_TW,
   ...SESSION_STACK_MESSAGES_ZH_TW,
   ...CONTEXT_COMPRESSION_MODES_MESSAGES_ZH_TW,
   ...FONT_SCALE_MESSAGES_ZH_TW,

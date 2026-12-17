@@ -756,6 +756,7 @@ describe('AutofixPrActionButton', () => {
         preferences: { mode: 'auto', auditOnStart: false },
         setMode: vi.fn(),
         setAuditOnStart: vi.fn(),
+        setStrict: vi.fn(),
         snapshot: {
           paused: false,
           running: 1,

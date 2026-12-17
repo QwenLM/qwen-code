@@ -156,14 +156,24 @@ export function AutofixPrWatchDetails({
             ? {
                 label: t('autofixPrWatches.resume'),
                 onClick: () =>
-                  act(() =>
-                    ctx.startInSession({
+                  act(async () => {
+                    if (ctx.fleet?.preferences.strict) {
+                      await ctx.fleet.startWatchNonPreemptive({
+                        prUrl: activeWatch.url,
+                        prNumber: activeWatch.pr,
+                        sessionId: activeWatch.session,
+                        workspaceCwd: cwd,
+                        fallbackPrompt: resumeCommand(activeWatch),
+                      });
+                      return;
+                    }
+                    await ctx.startInSession({
                       prompt: resumeCommand(activeWatch),
                       sessionId: activeWatch.session,
                       workspaceCwd: cwd,
                       failureFallback: t('autofixPrWatches.resumeFailed'),
-                    }),
-                  ),
+                    });
+                  }),
               }
             : undefined
         }
