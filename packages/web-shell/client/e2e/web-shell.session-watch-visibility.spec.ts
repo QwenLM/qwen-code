@@ -5,6 +5,19 @@ import {
   replayCompleteEvent,
 } from './utils/mockDaemon';
 
+async function resolveColorToken(host: Locator, token: string) {
+  return host.evaluate((el, cssVar) => {
+    const probe = document.createElement('span');
+    probe.style.color = `var(${cssVar})`;
+    el.appendChild(probe);
+    try {
+      return getComputedStyle(probe).color;
+    } finally {
+      probe.remove();
+    }
+  }, token);
+}
+
 async function expectCompactWatch(summary: Locator, rtl = false) {
   const dot = summary.locator('[data-pr-attention-dot]');
   const pr = summary.locator(':scope > svg');
@@ -204,7 +217,8 @@ for (const mobile of [false, true]) {
       await expect(badge).toHaveAccessibleName(/Watching/i);
       await expect(signal).toBeInViewport();
       expect((await signal.boundingBox())!.width).toBeLessThanOrEqual(13);
-      await expect(signal).toHaveCSS('color', 'oklch(0.708 0 0)');
+      const mutedColor = await resolveColorToken(badge, '--muted-foreground');
+      await expect(signal).toHaveCSS('color', mutedColor);
       const fixingBadge = page
         .locator('aside [data-web-shell-pr-badge]:visible')
         .filter({ hasText: '#12347' })
@@ -214,7 +228,12 @@ for (const mobile of [false, true]) {
       );
       await expect(fixingSignal.locator('span')).toBeHidden();
       expect((await fixingSignal.boundingBox())!.width).toBeLessThanOrEqual(13);
-      await expect(fixingSignal).toHaveCSS('color', 'rgb(103, 133, 255)');
+      const fixingColor = await resolveColorToken(
+        fixingBadge,
+        '--agent-blue-500',
+      );
+      expect(mutedColor).not.toBe(fixingColor);
+      await expect(fixingSignal).toHaveCSS('color', fixingColor);
       await expect(
         page
           .locator(`aside [data-web-shell-pr-badge] ${marker} span:visible`)
@@ -556,4 +575,118 @@ test.describe('narrow touch multi-state and locale fit', () => {
       }
     });
   }
+});
+
+test.describe('Event Inbox compact PR badge watch scoping', () => {
+  test.use({ viewport: { width: 1360, height: 860 } });
+
+  test('keeps visible Watch labels in Event Inbox cards and side pane', async ({
+    page,
+    baseURL,
+  }) => {
+    const workspaceCwd = '/tmp/event-inbox-watch-scoping';
+    const observedAt = new Date().toISOString();
+    const prUrl = 'https://github.com/example/repo/pull/20433';
+    const scenario = createWebShellDaemonScenario({
+      workspaceCwd,
+      sessionId: 'baseline-session',
+      displayName: 'Baseline chat',
+      sessions: [
+        {
+          sessionId: 'pr-watch-inbox-session',
+          displayName: 'PR #20433 CI triage',
+          hasActivePrompt: false,
+          workspaceCwd,
+          clientCount: 1,
+          updatedAt: observedAt,
+          prs: [
+            {
+              number: 20433,
+              url: prUrl,
+              state: 'open',
+              activity: {
+                observedAt,
+                checks: 'failing',
+                failingChecksTotal: 1,
+              },
+            },
+          ],
+        },
+        {
+          sessionId: 'baseline-session',
+          displayName: 'Baseline chat',
+          hasActivePrompt: false,
+          workspaceCwd,
+          clientCount: 1,
+          updatedAt: observedAt,
+        },
+      ],
+      capabilities: {
+        features: [
+          'session_events',
+          'session_source_metadata',
+          'workspace_session_live_state',
+          'session_archive',
+          'workspace_session_metadata',
+          'workspace_qualified_rest_core',
+          'autofix_pr_watches',
+        ],
+      },
+    });
+    await installMockDaemon(page, scenario, { baseURL: String(baseURL) });
+    await page.route('**/autofix-pr/watches', (route) =>
+      route.fulfill({
+        json: {
+          available: true,
+          root: workspaceCwd,
+          watches: [
+            {
+              pr: 20433,
+              repo: 'example/repo',
+              host: 'github.com',
+              url: prUrl,
+              session: 'pr-watch-inbox-session',
+              stopped: null,
+              ended: null,
+              checkedRecently: true,
+              lastCheck: observedAt,
+              watch: { every: 2, reply: true, instructions: '' },
+              needsHuman: [],
+              fix: null,
+            },
+          ],
+        },
+      }),
+    );
+
+    await page.goto('/event-inbox?lang=en');
+    await expect(page.getByTestId('event-inbox-workbench')).toBeVisible();
+
+    const card = page
+      .locator(
+        '[data-testid="event-inbox-card"][data-event-kind="pr_attention"]',
+      )
+      .first();
+    await expect(card).toBeVisible();
+    const cardWatchLabel = card.locator(
+      '[data-web-shell-pr-badge] [data-autofix-pr-badge-state="watching"] > span',
+    );
+    await expect(cardWatchLabel).toBeVisible();
+    await expect(cardWatchLabel).toHaveText('Watch');
+    expect((await cardWatchLabel.boundingBox())!.width).toBeGreaterThanOrEqual(
+      20,
+    );
+
+    await card.click();
+    const sidePane = page.getByTestId('event-inbox-side-pane');
+    await expect(sidePane).toBeVisible();
+    const sidePaneWatchLabel = sidePane.locator(
+      '[data-web-shell-pr-badge] [data-autofix-pr-badge-state="watching"] > span',
+    );
+    await expect(sidePaneWatchLabel).toBeVisible();
+    await expect(sidePaneWatchLabel).toHaveText('Watch');
+    expect(
+      (await sidePaneWatchLabel.boundingBox())!.width,
+    ).toBeGreaterThanOrEqual(20);
+  });
 });

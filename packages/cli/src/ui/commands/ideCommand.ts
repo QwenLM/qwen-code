@@ -124,7 +124,9 @@ async function setIdeModeAndSyncConnection(
   value: boolean,
 ): Promise<void> {
   config.setIdeMode(value);
-  const ideClient = await IdeClient.getInstance();
+  const ideClient = await IdeClient.getInstance({
+    sandboxed: Boolean(config.getShellExecutionSandbox?.()),
+  });
   if (value) {
     await ideClient.connect();
     logIdeConnection(config, new IdeConnectionEvent(IdeConnectionType.SESSION));
@@ -140,8 +142,10 @@ async function setIdeModeAndSyncConnection(
  * widening these modes requires widening that gate too, otherwise the command
  * would be admitted by `filterCommandsForMode` but never built.
  */
-export const ideCommand = async (): Promise<SlashCommand> => {
-  const ideClient = await IdeClient.getInstance();
+export const ideCommand = async (config?: Config): Promise<SlashCommand> => {
+  const ideClient = await IdeClient.getInstance({
+    sandboxed: Boolean(config?.getShellExecutionSandbox?.()),
+  });
   const currentIDE = ideClient.getCurrentIde();
   if (!currentIDE) {
     return {
@@ -201,8 +205,9 @@ export const ideCommand = async (): Promise<SlashCommand> => {
     kind: CommandKind.BUILT_IN,
     supportedModes: ['interactive'] as const,
     action: async (context) => {
-      const installer = getIdeInstaller(currentIDE);
-      const isSandBox = !!process.env['SANDBOX'];
+      const isSandBox =
+        !!process.env['SANDBOX'] ||
+        Boolean(context.services.config?.getShellExecutionSandbox?.());
       if (isSandBox) {
         context.ui.addItem(
           {
@@ -213,6 +218,7 @@ export const ideCommand = async (): Promise<SlashCommand> => {
         );
         return;
       }
+      const installer = getIdeInstaller(currentIDE);
       if (!installer) {
         const ideName = ideClient.getDetectedIdeDisplayName();
         context.ui.addItem(

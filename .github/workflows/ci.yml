@@ -2145,6 +2145,7 @@ jobs:
               '') return 1 ;;
               *$'\n'*) return 2 ;;
             esac
+            [ "${merge_base}" != "${LINT_BASE_SHA}" ] || return 0
             [ "$(git rev-parse --is-shallow-repository)" = 'true' ] || return 0
             shallow="$(git rev-parse --git-path shallow)"
             above="$(git rev-list "${merge_base}..HEAD" "${merge_base}..${LINT_BASE_SHA}")" || return 1
