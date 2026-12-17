@@ -2,7 +2,7 @@
 
 [English](2026-12-17-acp-tree-memory-pressure-and-idle-reclaim.md) | [简体中文](2026-12-17-acp-tree-memory-pressure-and-idle-reclaim.zh-CN.md)
 
-状态：已在本地实现（2026-12-17），尚未推送。基线：`a74776e471e944fd448f194f02a8f933cd35b725`（`origin/main`）。
+状态：已在 PR #21008 实现（分支 `perf/issue-8051-acp-tree-pressure-idle-reclaim`）。设计基线：`a74776e471e944fd448f194f02a8f933cd35b725`。
 
 ## 1. 问题背景
 

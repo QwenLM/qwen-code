@@ -2,7 +2,7 @@
 
 [English](2026-12-17-acp-tree-memory-pressure-and-idle-reclaim.md) | [简体中文](2026-12-17-acp-tree-memory-pressure-and-idle-reclaim.zh-CN.md)
 
-Status: Implemented locally (2026-12-17), not pushed. Baseline: `a74776e471e944fd448f194f02a8f933cd35b725` (`origin/main`).
+Status: Implemented in PR #21008 (branch `perf/issue-8051-acp-tree-pressure-idle-reclaim`). Design baseline: `a74776e471e944fd448f194f02a8f933cd35b725`.
 
 ## 1. Problem Statement
 
