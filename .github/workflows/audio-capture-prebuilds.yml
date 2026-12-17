@@ -140,15 +140,21 @@ jobs:
           fi
           image=''
           for ref in "${candidates[@]}"; do
-            if docker image inspect "$ref" >/dev/null 2>&1; then
+            inspect_status=0
+            timeout 60 docker image inspect "$ref" >/dev/null 2>&1 || inspect_status=$?
+            if [ "$inspect_status" -eq 0 ]; then
               image="$ref"
               break
+            fi
+            if [ "$inspect_status" -eq 124 ]; then
+              echo "::error::docker image inspect timed out after 60s on ${RUNNER_NAME:-this runner}; Docker daemon appears unresponsive"
+              exit 1
             fi
           done
           if [ -z "$image" ]; then
             for attempt in 1 2; do
               for ref in "${candidates[@]}"; do
-                if docker pull "$ref"; then
+                if timeout 300 docker pull "$ref"; then
                   image="$ref"
                   break 2
                 fi
