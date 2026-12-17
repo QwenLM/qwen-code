@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID, X509Certificate } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { createServer as createSecureServer } from 'node:https';
@@ -39,6 +39,13 @@ export interface RemoteAccessOptions {
   origins?: string[];
 }
 
+interface RemoteAccessCertificate {
+  subject: string;
+  issuer: string;
+  fingerprintSha256: string;
+  validTo: string;
+}
+
 interface ActiveEntrance {
   server: Server;
   sockets: Set<Socket>;
@@ -48,6 +55,25 @@ interface ActiveEntrance {
   token: string;
   generation: string;
   origins: string[];
+  certificate?: RemoteAccessCertificate;
+}
+
+function compactDistinguishedName(name: string): string {
+  return name
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join(', ');
+}
+
+function parseCertificate(cert: Buffer): RemoteAccessCertificate {
+  const parsed = new X509Certificate(cert);
+  return {
+    subject: compactDistinguishedName(parsed.subject),
+    issuer: compactDistinguishedName(parsed.issuer),
+    fingerprintSha256: parsed.fingerprint256,
+    validTo: parsed.validTo,
+  };
 }
 
 const LOCAL_ORIGINS = ['http://127.0.0.1:*', 'http://localhost:*'];
@@ -146,6 +172,7 @@ export class RemoteAccessService {
             generation: active.generation,
             origins: active.origins,
             encrypted: Boolean(this.deps.tlsPaths),
+            ...(active.certificate ? { certificate: active.certificate } : {}),
           }
         : {}),
     };
@@ -189,9 +216,10 @@ export class RemoteAccessService {
         this.#recordRejectedOrigin(origin);
       };
       const tls = this.deps.tlsPaths;
+      const tlsCert = tls ? readFileSync(tls.cert) : undefined;
       const server = tls
         ? createSecureServer(
-            { cert: readFileSync(tls.cert), key: readFileSync(tls.key) },
+            { cert: tlsCert!, key: readFileSync(tls.key) },
             this.deps.app,
           )
         : createServer(this.deps.app);
@@ -213,6 +241,7 @@ export class RemoteAccessService {
       this.deps.credentials.setRemoteToken(token);
       try {
         this.deps.attachWebSocket(server);
+        const certificate = tlsCert ? parseCertificate(tlsCert) : undefined;
         await new Promise<void>((resolve, reject) => {
           server.once('error', reject);
           server.listen(port, address, () => {
@@ -242,6 +271,7 @@ export class RemoteAccessService {
               token,
               generation: randomUUID(),
               origins,
+              ...(certificate ? { certificate } : {}),
             };
             resolve();
           });

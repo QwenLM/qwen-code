@@ -47,10 +47,10 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
 });
-const mount = () =>
+const mount = (language: 'en' | 'zh-CN' = 'en') =>
   act(async () =>
     root.render(
-      <I18nProvider language="en">
+      <I18nProvider language={language}>
         <RemoteAccessSettingsCard />
       </I18nProvider>,
     ),
@@ -255,6 +255,72 @@ it('does not duplicate a blocked origin already present in the origins draft', a
   expect(JSON.parse(request.mock.calls[1][1].body)).toEqual({
     origins: ['https://existing.example', 'https://page.example'],
   });
+});
+
+const certificate = {
+  subject: 'CN=localhost',
+  issuer: 'CN=qwen test root CA',
+  fingerprintSha256:
+    '9A:F5:3B:DD:43:85:15:67:E3:DD:2B:20:8C:98:F7:E1:66:9A:BC:AB:A9:9E:29:83:D8:CD:EE:21:3D:21:87:6D',
+  validTo: 'Jun  6 02:22:19 2126 GMT',
+};
+
+const remount = async (language: 'en' | 'zh-CN') => {
+  act(() => root.unmount());
+  container.replaceChildren();
+  root = createRoot(container);
+  await mount(language);
+};
+
+it('shows compact certificate metadata and trust guidance for HTTPS', async () => {
+  request.mockResolvedValueOnce(
+    Response.json({ ...on, encrypted: true, certificate }),
+  );
+  await mount();
+  const text = container.textContent ?? '';
+  expect(text).toContain('This endpoint uses HTTPS');
+  expect(text).toContain('Subject:');
+  expect(text).toContain('CN=localhost');
+  expect(text).toContain('Issuer:');
+  expect(text).toContain('CN=qwen test root CA');
+  expect(text).toContain('SHA-256 fingerprint:');
+  expect(text).toContain(certificate.fingerprintSha256);
+  expect(text).toContain('Valid until:');
+  expect(text).toContain(certificate.validTo);
+  expect(text).toContain('issuing root CA');
+  expect(text).toContain('rootCA.pem');
+  expect(text).toContain('trusted HTTPS proxy');
+
+  request.mockResolvedValueOnce(
+    Response.json({ ...on, encrypted: true, certificate }),
+  );
+  await remount('zh-CN');
+  const zhText = container.textContent ?? '';
+  expect(zhText).toContain('该入口使用 HTTPS');
+  expect(zhText).toContain('签发者');
+  expect(zhText).toContain('CN=qwen test root CA');
+  expect(zhText).toContain('SHA-256 指纹');
+  expect(zhText).toContain(certificate.fingerprintSha256);
+  expect(zhText).toContain('有效期至');
+  expect(zhText).toContain(certificate.validTo);
+  expect(zhText).toContain('rootCA.pem');
+  expect(zhText).toContain('受信任的 HTTPS 代理');
+});
+
+it('falls back to the encrypted hint without certificate metadata and hides it on HTTP', async () => {
+  request.mockResolvedValueOnce(Response.json({ ...on, encrypted: true }));
+  await mount();
+  expect(container.textContent).toContain('This endpoint uses HTTPS');
+  expect(container.textContent).not.toContain('SHA-256 fingerprint');
+  expect(container.textContent).not.toContain('rootCA.pem');
+
+  request.mockResolvedValueOnce(
+    Response.json({ ...on, encrypted: false, certificate }),
+  );
+  await remount('en');
+  expect(container.textContent).toContain('HTTP is unencrypted');
+  expect(container.textContent).not.toContain('SHA-256 fingerprint');
+  expect(container.textContent).not.toContain('rootCA.pem');
 });
 
 it('hides blocked origins when inactive, unmanaged, or empty', async () => {

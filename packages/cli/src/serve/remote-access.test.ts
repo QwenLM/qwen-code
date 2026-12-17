@@ -6,8 +6,12 @@
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import express from 'express';
+import { X509Certificate } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
+import { request as httpsRequest } from 'node:https';
 import * as os from 'node:os';
+import { join } from 'node:path';
 import { RemoteAccessService } from './remote-access.js';
 import { CredentialStore } from './local-control/credentials.js';
 import {
@@ -29,6 +33,46 @@ let service: RemoteAccessService;
 let local: string;
 const session = { id: 'existing-session', progress: 0 };
 
+async function startHarness(tlsPaths?: { cert: string; key: string }) {
+  const app = express();
+  const credentials = new CredentialStore();
+  const server = createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as { port: number }).port;
+  const localUrl = `http://127.0.0.1:${port}`;
+  app.use(hostAllowlist('127.0.0.1', () => port));
+  app.use(
+    allowOriginCors(new MutableOriginAllowlist(parseAllowOriginPatterns([]))),
+  );
+  app.use(bearerAuth(credentials));
+  app.use(express.json());
+  app.get('/session', (_req, res) => res.json(session));
+  const remote = new RemoteAccessService({
+    app,
+    credentials,
+    getPort: () => port,
+    attachWebSocket: () => {},
+    detachWebSocket: () => {},
+    ...(tlsPaths ? { tlsPaths } : {}),
+  });
+  registerRemoteAccessRoutes(app, {
+    service: remote,
+    primaryHostname: '127.0.0.1',
+    trustedLoopbackMode: true,
+    mutate: () => (_req, _res, next) => next(),
+  });
+  return { server, service: remote, local: localUrl };
+}
+
+async function closeHarness(harness: {
+  server: Server;
+  service: RemoteAccessService;
+}) {
+  await harness.service.dispose();
+  harness.server.closeAllConnections();
+  await new Promise<void>((resolve) => harness.server.close(() => resolve()));
+}
+
 beforeEach(async () => {
   vi.mocked(os.networkInterfaces).mockReturnValue({
     test: [
@@ -42,32 +86,7 @@ beforeEach(async () => {
       },
     ],
   });
-  const app = express();
-  const credentials = new CredentialStore();
-  primary = createServer(app);
-  await new Promise<void>((resolve) => primary.listen(0, '127.0.0.1', resolve));
-  const port = (primary.address() as { port: number }).port;
-  local = `http://127.0.0.1:${port}`;
-  app.use(hostAllowlist('127.0.0.1', () => port));
-  app.use(
-    allowOriginCors(new MutableOriginAllowlist(parseAllowOriginPatterns([]))),
-  );
-  app.use(bearerAuth(credentials));
-  app.use(express.json());
-  app.get('/session', (_req, res) => res.json(session));
-  service = new RemoteAccessService({
-    app,
-    credentials,
-    getPort: () => port,
-    attachWebSocket: () => {},
-    detachWebSocket: () => {},
-  });
-  registerRemoteAccessRoutes(app, {
-    service,
-    primaryHostname: '127.0.0.1',
-    trustedLoopbackMode: true,
-    mutate: () => (_req, _res, next) => next(),
-  });
+  ({ server: primary, service, local } = await startHarness());
 });
 
 afterEach(async () => {
@@ -82,6 +101,37 @@ async function manage(action: string, body: object = {}) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
+  });
+}
+
+function httpsJson(
+  url: string,
+  headers: Record<string, string>,
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  return new Promise((resolve, reject) => {
+    const req = httpsRequest(
+      url,
+      { headers, rejectUnauthorized: false },
+      (res) => {
+        let raw = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk: string) => {
+          raw += chunk;
+        });
+        res.on('end', () => {
+          try {
+            resolve({
+              status: res.statusCode ?? 0,
+              body: JSON.parse(raw) as Record<string, unknown>,
+            });
+          } catch (error) {
+            reject(error);
+          }
+        });
+      },
+    );
+    req.on('error', reject);
+    req.end();
   });
 }
 
@@ -305,6 +355,66 @@ it('keeps at most eight rejected origins and evicts the least recently seen one'
   expect(rejected.find((entry) => entry.origin === origin(0))?.count).toBe(2);
 });
 
+it('exposes parsed certificate metadata for TLS listeners and keeps the trimmed non-manager response', async () => {
+  const dir = mkdtempSync(join(os.tmpdir(), 'qwen-remote-tls-'));
+  const cert = join(dir, 'cert.pem');
+  const key = join(dir, 'key.pem');
+  writeFileSync(cert, TEST_TLS_CERT);
+  writeFileSync(key, TEST_TLS_KEY);
+  const harness = await startHarness({ cert, key });
+  try {
+    const enabled = await (
+      await fetch(`${harness.local}/remote-access/enable`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ address: '127.0.0.1', port: 0 }),
+      })
+    ).json();
+    expect(enabled.active).toBe(true);
+    expect(enabled.encrypted).toBe(true);
+    expect(enabled.url).toMatch(/^https:\/\/127\.0\.0\.1:\d+$/);
+    const parsed = new X509Certificate(TEST_TLS_CERT);
+    expect(enabled.certificate).toEqual({
+      subject: 'CN=localhost',
+      issuer: 'CN=localhost',
+      fingerprintSha256: parsed.fingerprint256,
+      validTo: parsed.validTo,
+    });
+    expect(harness.service.status().certificate).toEqual(enabled.certificate);
+
+    const { token } = await (
+      await fetch(`${harness.local}/remote-access/reveal`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      })
+    ).json();
+    const remote = await httpsJson(`${enabled.url}/remote-access`, {
+      Origin: 'http://localhost:5273',
+      Authorization: `Bearer ${token}`,
+    });
+    expect(remote.status).toBe(200);
+    expect(remote.body).toEqual({
+      active: true,
+      canManage: false,
+      externallyConfigured: false,
+    });
+    expect('certificate' in remote.body).toBe(false);
+    expect('rejectedOrigins' in remote.body).toBe(false);
+  } finally {
+    await closeHarness(harness);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('omits certificate metadata when TLS is not configured', async () => {
+  const enabled = await (await manage('enable', { port: 0 })).json();
+  expect(enabled.active).toBe(true);
+  expect(enabled.encrypted).toBe(false);
+  expect('certificate' in enabled).toBe(false);
+  expect('certificate' in service.status()).toBe(false);
+});
+
 it('orders rejected origins by lastSeenAt and expires them after 30 minutes', async () => {
   let now = 1_700_000_000_000;
   vi.spyOn(Date, 'now').mockImplementation(() => now);
@@ -337,3 +447,56 @@ it('orders rejected origins by lastSeenAt and expires them after 30 minutes', as
   now = 1_700_000_002_000 + ttl;
   expect(service.status().rejectedOrigins).toEqual([]);
 });
+
+// Long-lived self-signed cert (CN=localhost, SAN IP:127.0.0.1) used only
+// to exercise the HTTPS listener path. Not a real secret.
+const TEST_TLS_CERT = `-----BEGIN CERTIFICATE-----
+MIIDJzCCAg+gAwIBAgIUfuVC8Ulq3HIg+1tf36JrjAa6dr4wDQYJKoZIhvcNAQEL
+BQAwFDESMBAGA1UEAwwJbG9jYWxob3N0MCAXDTI2MDYzMDAyMjIxOVoYDzIxMjYw
+NjA2MDIyMjE5WjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwggEiMA0GCSqGSIb3DQEB
+AQUAA4IBDwAwggEKAoIBAQCnEk5caJsr2ShJwi4bkAMr1/IzzueiUFbnnqs3XpaB
+ANxpIZxi8WN1gf8MoAOioZteH51Q2nz8Zb2MVHoDMH3zx4V36VcXUaeR+/wZbFRN
+94NlzYCXPnzPH+Mw/vle1PTM/boPON8F4ATGJZkzmGT8+M5CqDCW4isHlpGvbn0T
+SdmqnmzihNBdaREVVkGJYa7JSFcgRth52+wTAOIM8e8HC1VTMw1OhXDAus6ro7z+
+u5XKGpG+JfsCpimNPYzNOPSkIr/QmxuaMq7kmYwT9J1Gyw9cQQj8vcipyLq6q3Hz
+iMhxUXbWp7moi4e6CzxLKyPrWwhuh+3SXqIYshAYRsKNAgMBAAGjbzBtMB0GA1Ud
+DgQWBBSM8bvfq77vXg5fsuhYGXsLuKjqxzAfBgNVHSMEGDAWgBSM8bvfq77vXg5f
+suhYGXsLuKjqxzAPBgNVHRMBAf8EBTADAQH/MBoGA1UdEQQTMBGHBH8AAAGCCWxv
+Y2FsaG9zdDANBgkqhkiG9w0BAQsFAAOCAQEAGUBgaBYEO119e28j61PTijfhw7mV
+Q8AxlUjlv+HHx+IAPR+E8w7jiS97oxvFSIkmbV+FAQOWwTE+oNvrL5qSFlG7cI60
+wj+Jxwxr+/SShV5Jm7JlynAGxOvOZ1mfxzyGrlm5cg4hoRvcoWAtB/qtiIyFIz/s
+fDAdZiFXRoTaZnpyPWA6iydf3mc0ZOastHib+mlFb+aedKz9by/f2Z1CY6RfckEj
+20c9Mar85RYkVtVTIWNSwItASmQVBaoXsXK33y4C0P1NmPoYBzyPSXsOlmIZXui5
+WYj2mrPe2DL5gCeNUxMhmzgv0bgoYiksHmdyNjRmO5AQlcdjX/7CHg0zEQ==
+-----END CERTIFICATE-----
+`;
+
+const TEST_TLS_KEY = `-----BEGIN PRIVATE KEY-----
+MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCnEk5caJsr2ShJ
+wi4bkAMr1/IzzueiUFbnnqs3XpaBANxpIZxi8WN1gf8MoAOioZteH51Q2nz8Zb2M
+VHoDMH3zx4V36VcXUaeR+/wZbFRN94NlzYCXPnzPH+Mw/vle1PTM/boPON8F4ATG
+JZkzmGT8+M5CqDCW4isHlpGvbn0TSdmqnmzihNBdaREVVkGJYa7JSFcgRth52+wT
+AOIM8e8HC1VTMw1OhXDAus6ro7z+u5XKGpG+JfsCpimNPYzNOPSkIr/QmxuaMq7k
+mYwT9J1Gyw9cQQj8vcipyLq6q3HziMhxUXbWp7moi4e6CzxLKyPrWwhuh+3SXqIY
+shAYRsKNAgMBAAECggEAQW/tG0qphEog+orAznDgnRqOtfYTScLX1w6RlzVIE60H
+p3HPs/1B7HOHNyWxZtCPbxVI47NAAwfCbyVjSL6EhqgeQbI2N173GDmvKzH/7y3D
+3GraM+L4tZOSw80KVTdpzqSObInk6IMuu4FceRX2cBLvjrIbne1l1yoFU8Yd3SCM
+t8J46vMys7Rh4yR0iOl1hFeLYj8KolTdp6uNYTxaHMt363G7/TcJYRqjrLkpBpXJ
+dJiP58a3WulvVKVHBjZYVmHLlkvla7LQ9tPRsk0gUQfzNpLzl6oBacrNrRv1F7Oe
+keYqt+Kpy9HhZIHt57ahwKmjhjrfIUpyQadF/me0rQKBgQDVbLV6VngGjMSCPQOQ
+VZcAMFZ+y1fgaHeVZwuFeRlCEHBDDmw5eWdUdUQNIRckpqf0IlU39aP/cLgjNZ0W
+nmxfUwhdgEMam2aHZ/8eqrOl0HTa+F5PWz8NPLKsQ970vPb1XCsoEtDVXEsMqK+s
+4h+zjRzy6lLy2cWvYZrDr/KwywKBgQDIZmitKO0MIJOWeqwI3MQvbBXCz9aEIG+3
+0ISQreD/7Z/IEcwrMpDD+z1sOj9OUO2GFflECdhtqo416cv3uo8LLABxuzsYOgug
+ZPgW9oPKVRLfqc43/n0JMtIvS+Na/7C/nCNwcZZZU91V+VG4+1rexINQybnCRbQw
+cBZLcX8nBwKBgQDMdZhl2vChVbnsCwee/l/qjmROk/9bvLjTKCSheaH46Eaj9u03
+IlcbUjwfV9QUCJReDYYWVf0GebXuBS64vIyVxbX93SJsGvPeRILjniT8dPd9zvKK
+k5+TztJctaiiTWVJKUMu4NevjvtW5UNnHDnCiS1yiYltnbMEkTzyu1yEgQKBgAYk
+pYbRX1rk0MFnJ0jqQ5VUkeIz7taEDAiterLYsbIGvcQrT3/vf+KSHBLqQjCLaIyY
+tdhxGNJbzRo3/YmtjV8BTU4vOCOI+/xBvB0wF2AndXmnweuTgI+8oBbVE7YhanCl
+P6zdvocke/97shailemISqI6XNhovJpThUtwwj4XAoGATwSvzX0VLRpoWwDl30oi
+hxyfpb0iCzGik49j/oL+ZB5C8F8AdBpza8eTXJAeAVP7L5nvWffMgvcXs5sGMF7e
+ARaOwZHpfsTw4Aq74yAWUKXumVGFXQpZMRj/QWgQEItTYF7rJVARIssv5miDbHvW
+1Qm2tDpPnmCd1BedIYWCnHA=
+-----END PRIVATE KEY-----
+`;

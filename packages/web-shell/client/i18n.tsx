@@ -228,6 +228,12 @@ const EN: Messages = {
     'HTTP is unencrypted. Use this address on a trusted network; HTTPS pages require an HTTPS endpoint.',
   'remoteAccess.encrypted':
     'This endpoint uses HTTPS. The client must trust its certificate.',
+  'remoteAccess.certificateSubject': 'Subject',
+  'remoteAccess.certificateIssuer': 'Issuer',
+  'remoteAccess.certificateFingerprint': 'SHA-256 fingerprint',
+  'remoteAccess.certificateValidTo': 'Valid until',
+  'remoteAccess.certificateTrust':
+    'For a private CA certificate, trust its issuing root CA on the browser machine (for example mkcert’s rootCA.pem), accept the certificate once when opening this address, or front the daemon with a trusted HTTPS proxy.',
   'remoteAccess.advanced': 'Advanced connection settings',
   'remoteAccess.port': 'Port (blank uses the current server port)',
   'remoteAccess.origins': 'Additional page origins (one per line)',
@@ -5490,6 +5496,12 @@ const ZH: Messages = {
   'remoteAccess.http':
     'HTTP 未加密，请在可信网络使用；HTTPS 页面需要连接 HTTPS 入口。',
   'remoteAccess.encrypted': '该入口使用 HTTPS，客户端需信任其证书。',
+  'remoteAccess.certificateSubject': '主体',
+  'remoteAccess.certificateIssuer': '签发者',
+  'remoteAccess.certificateFingerprint': 'SHA-256 指纹',
+  'remoteAccess.certificateValidTo': '有效期至',
+  'remoteAccess.certificateTrust':
+    '私有 CA 证书需在浏览器所在机器信任签发根 CA（例如 mkcert 的 rootCA.pem），或直接打开一次该地址接受证书，或用受信任的 HTTPS 代理前置 daemon。',
   'remoteAccess.advanced': '高级连接设置',
   'remoteAccess.port': '端口（留空沿用当前服务器端口）',
   'remoteAccess.origins': '额外页面来源（每行一个）',

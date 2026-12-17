@@ -28,6 +28,12 @@ interface RemoteAccessStatus {
   port?: number;
   generation?: string;
   encrypted?: boolean;
+  certificate?: {
+    subject: string;
+    issuer: string;
+    fingerprintSha256: string;
+    validTo: string;
+  };
   origins?: string[];
   rejectedOrigins?: Array<{
     origin: string;
@@ -387,6 +393,45 @@ export function RemoteAccessSettingsCard() {
               status.encrypted ? 'remoteAccess.encrypted' : 'remoteAccess.http',
             )}
           </p>
+          {status.encrypted && status.certificate && (
+            <div className="flex flex-col gap-1 rounded-md border border-border p-2 text-xs text-muted-foreground">
+              <dl className="flex flex-col gap-1">
+                <div className="flex gap-2">
+                  <dt className="shrink-0">
+                    {t('remoteAccess.certificateSubject')}:
+                  </dt>
+                  <dd className="min-w-0 break-all">
+                    {status.certificate.subject}
+                  </dd>
+                </div>
+                <div className="flex gap-2">
+                  <dt className="shrink-0">
+                    {t('remoteAccess.certificateIssuer')}:
+                  </dt>
+                  <dd className="min-w-0 break-all">
+                    {status.certificate.issuer}
+                  </dd>
+                </div>
+                <div className="flex gap-2">
+                  <dt className="shrink-0">
+                    {t('remoteAccess.certificateFingerprint')}:
+                  </dt>
+                  <dd className="min-w-0 break-all font-mono">
+                    {status.certificate.fingerprintSha256}
+                  </dd>
+                </div>
+                <div className="flex gap-2">
+                  <dt className="shrink-0">
+                    {t('remoteAccess.certificateValidTo')}:
+                  </dt>
+                  <dd className="min-w-0 break-all">
+                    {status.certificate.validTo}
+                  </dd>
+                </div>
+              </dl>
+              <p>{t('remoteAccess.certificateTrust')}</p>
+            </div>
+          )}
         </div>
       )}
       {canManage && (

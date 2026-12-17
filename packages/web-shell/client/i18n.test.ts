@@ -583,6 +583,27 @@ describe('web-shell i18n catalog', () => {
     );
     expect(getTranslator('ru')('remoteAccess.allowOrigin')).toBe('Allow');
   });
+
+  it('keeps the TLS certificate metadata and trust guidance in both locales', () => {
+    const en = getTranslator('en');
+    const zh = getTranslator('zh-CN');
+    for (const key of [
+      'remoteAccess.certificateSubject',
+      'remoteAccess.certificateIssuer',
+      'remoteAccess.certificateFingerprint',
+      'remoteAccess.certificateValidTo',
+      'remoteAccess.certificateTrust',
+    ]) {
+      expect(en(key)).not.toBe(key);
+      expect(zh(key)).not.toBe(key);
+      expect(zh(key)).not.toBe(en(key));
+    }
+    expect(en('remoteAccess.certificateTrust')).toContain('rootCA.pem');
+    expect(zh('remoteAccess.certificateTrust')).toContain('rootCA.pem');
+    expect(getTranslator('ru')('remoteAccess.certificateFingerprint')).toBe(
+      'SHA-256 fingerprint',
+    );
+  });
 });
 
 // #13391: ru ships a PARTIAL catalog covering the Goal card and the Goals
