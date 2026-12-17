@@ -4062,8 +4062,6 @@ export const ZH: Messages = {
   'reasoning.effort.high': '高',
   'reasoning.effort.xhigh': '极高',
   'reasoning.effort.max': '最高',
-  'reasoning.effort.hint':
-    '开启后模型会先进行深度思考再作答；选择「关闭」可加快响应。',
   'reasoning.updateFailed': '更新思考选项失败',
   'model.setFast': '设置 Fast Model',
   'model.setVoice': '设置语音模型',
