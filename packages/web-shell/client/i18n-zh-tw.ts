@@ -24,6 +24,7 @@ import { OVERVIEW_MESSAGES_ZH_TW } from './components/overview/overview-messages
 import { TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW } from './components/transcript-too-large-messages.js';
 import { READ_ALOUD_MESSAGES_ZH_TW } from './read-aloud/messages.js';
 import { EVENT_INBOX_MESSAGES_ZH_TW } from './components/event-inbox/event-inbox-messages.js';
+import { CHANNELS_HUB_MESSAGES_ZH_TW } from './components/channels/channels-hub-messages.js';
 import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { CONTEXT_COMPRESSION_MODES_MESSAGES_ZH_TW } from './components/composer/context-compression-modes-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_ZH_TW } from './components/sidebar/workspace-pagination-messages.js';
@@ -7494,6 +7495,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...OVERVIEW_MESSAGES_ZH_TW,
   ...READ_ALOUD_MESSAGES_ZH_TW,
   ...EVENT_INBOX_MESSAGES_ZH_TW,
+  ...CHANNELS_HUB_MESSAGES_ZH_TW,
   ...SESSION_STACK_MESSAGES_ZH_TW,
   ...CONTEXT_COMPRESSION_MODES_MESSAGES_ZH_TW,
   ...FONT_SCALE_MESSAGES_ZH_TW,

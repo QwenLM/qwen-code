@@ -90,6 +90,25 @@ describe('pending check snapshots', () => {
     pendingChecksTotal: 3,
   };
 
+  it('keeps persisted Strict proof scoped to its original HEAD on refresh', () => {
+    const audit = {
+      phase: 'clean' as const,
+      strict: true,
+      auditedHeadSha: previous.headSha,
+      openEndedCleanRounds: 2,
+      totalRounds: 4,
+      realEnv: { status: 'passed' as const, evidence: 'HTTP 200' },
+    };
+    const next = detectPrTransitions(
+      identity,
+      { ...previous, audit },
+      obs({ headSha: 'b'.repeat(40) }),
+      T1,
+    );
+    expect(next.state.audit).toEqual(audit);
+    expect(next.state.headSha).not.toBe(audit.auditedHeadSha);
+  });
+
   it('clears pending fields only for an authoritative non-pending observation', () => {
     const cleared = detectPrTransitions(
       identity,

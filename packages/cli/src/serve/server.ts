@@ -3934,6 +3934,9 @@ export function createServeApp(
 
   registerSessionCatalogRoutes(app, workspaceRegistry);
   registerAutofixPrSessionStartRoutes(app, {
+    strictSupported: () =>
+      deps.getAutofixFleetAuditHooks?.()?.getAuditSnapshot?.()
+        ?.strictSupported === true,
     workspaceRegistry,
     archiveCoordinator,
     mutate,
