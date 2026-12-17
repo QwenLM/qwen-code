@@ -54,6 +54,7 @@ import { SHELL_OUTPUT_ZH } from './components/messages/tools/shell-output-messag
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_ZH } from './components/tasks/task-observability-messages.js';
 import { EVENT_INBOX_MESSAGES_ZH } from './components/event-inbox/event-inbox-messages.js';
+import { CHANNELS_HUB_MESSAGES_ZH } from './components/channels/channels-hub-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_ZH } from './components/workspaces/workspace-removal-messages.js';
 import { MANAGED_MCP_MESSAGES_ZH } from './components/managed/managed-mcp-messages.js';
 import type { Messages, MessageValue } from './i18n.js';
@@ -363,8 +364,6 @@ export const ZH: Messages = {
   'managed.discarded': '已丢弃本次请求。草稿已放回输入框。',
   'managed.newRequired': '请新建任务后发送消息。',
   'managed.truncated': '[详情已截断]',
-  'managed.userShell.timedOut': '已超时',
-  'managed.userShell.exitCode': (v) => `退出码：${v?.code}`,
   'managed.actions.title': '待处理请求',
   'managed.actions.root': '当前会话',
   'managed.actions.child': (v) => `子会话 · ${v?.session}`,
@@ -3304,6 +3303,17 @@ export const ZH: Messages = {
   'shell.result.empty': '无输出',
   'shell.result.unavailable': '无法获取此工具调用的输出。',
   'shell.result.exited': (v) => `退出码 ${v?.code}`,
+  'shell.card.aborted': '已中止',
+  'shell.card.timedOut': '已超时',
+  'shell.card.failed': '失败',
+  'shell.card.exitCode': (v) => `退出码 ${v?.code}`,
+  'shell.card.rerun': '重新运行',
+  'shell.card.edit': '编辑命令',
+  'shell.card.stop': '停止',
+  'shell.card.openTerminal': '在终端中打开',
+  'shell.card.expand': '展开全部',
+  'shell.card.collapse': '收起',
+  'shell.card.copyOutput': '复制输出',
   'turnCalls.open': '查看工具调用',
   'turnCalls.title': '工具调用',
   'turnCalls.count': (v) => `共 ${v?.count ?? 0} 次工具调用`,
@@ -5687,5 +5697,6 @@ export const ZH: Messages = {
   ...LIVE_COMMAND_MESSAGES['zh-CN'],
   ...TASK_OBSERVABILITY_MESSAGES_ZH,
   ...EVENT_INBOX_MESSAGES_ZH,
+  ...CHANNELS_HUB_MESSAGES_ZH,
   ...WORKSPACE_REMOVAL_MESSAGES_ZH,
 };

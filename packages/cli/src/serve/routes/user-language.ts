@@ -9,11 +9,14 @@ import {
   loadSettings,
   SettingScope,
 } from '@qwen-code/settings/config/settings.js';
-import { getCurrentLanguage, setLanguageAsync } from '../../i18n/index.js';
+import {
+  getCurrentLanguage,
+  setLanguageAsync,
+} from '@qwen-code/serve/support/i18n/index.js';
 import {
   resolveOutputLanguageOrPreserveAuto,
   updateOutputLanguageFile,
-} from '../../i18n/languageUtils.js';
+} from '@qwen-code/serve/support/i18n/languageUtils.js';
 import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';

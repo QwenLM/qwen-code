@@ -48,6 +48,7 @@ import { SHELL_OUTPUT_EN } from './components/messages/tools/shell-output-messag
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_EN } from './components/tasks/task-observability-messages.js';
 import { EVENT_INBOX_MESSAGES_EN } from './components/event-inbox/event-inbox-messages.js';
+import { CHANNELS_HUB_MESSAGES_EN } from './components/channels/channels-hub-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_EN } from './components/workspaces/workspace-removal-messages.js';
 import { MANAGED_MCP_MESSAGES_EN } from './components/managed/managed-mcp-messages.js';
 import { OAUTH_SESSION_MESSAGES_EN } from './components/oauth-session-messages.js';
@@ -374,8 +375,6 @@ const EN: Messages = {
   'managed.discarded': 'Request discarded. The draft is back in the composer.',
   'managed.newRequired': 'Start a new task to send another message.',
   'managed.truncated': '[Details truncated]',
-  'managed.userShell.timedOut': 'Timed out',
-  'managed.userShell.exitCode': (v) => `Exit code: ${v?.code}`,
   'managed.actions.title': 'Pending requests',
   'managed.actions.root': 'This session',
   'managed.actions.child': (v) => `Child session · ${v?.session}`,
@@ -3459,6 +3458,17 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'shell.result.empty': 'No output',
   'shell.result.unavailable': 'Output is unavailable for this tool call.',
   'shell.result.exited': (v) => `Exited with code ${v?.code}`,
+  'shell.card.aborted': 'Aborted',
+  'shell.card.timedOut': 'Timed out',
+  'shell.card.failed': 'Failed',
+  'shell.card.exitCode': (v) => `exit ${v?.code}`,
+  'shell.card.rerun': 'Run again',
+  'shell.card.edit': 'Edit command',
+  'shell.card.stop': 'Stop',
+  'shell.card.openTerminal': 'Open in terminal',
+  'shell.card.expand': 'Show all',
+  'shell.card.collapse': 'Show less',
+  'shell.card.copyOutput': 'Copy output',
   'turnCalls.open': 'View tool calls',
   'turnCalls.title': 'Tool calls',
   'turnCalls.count': (v) => `${v?.count ?? 0} tool calls`,
@@ -6009,6 +6019,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...LIVE_COMMAND_MESSAGES.en,
   ...TASK_OBSERVABILITY_MESSAGES_EN,
   ...EVENT_INBOX_MESSAGES_EN,
+  ...CHANNELS_HUB_MESSAGES_EN,
   ...WORKSPACE_REMOVAL_MESSAGES_EN,
 };
 

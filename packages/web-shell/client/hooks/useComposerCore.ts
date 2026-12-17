@@ -783,6 +783,7 @@ export interface EditorHandle extends WebShellComposerApi {
   hasAttachments(): boolean;
   hasInput(): boolean;
   isShellMode(): boolean;
+  editShellCommand(command: string): void;
   retryLast(): void;
   /**
    * Submit a follow-up chip's text with no attachments. `commitAccepted` runs
@@ -3698,6 +3699,8 @@ export function useComposerCore(
       inputHistoryTarget.workspaceId === undefined) ||
       shellHistoryStorageKey ===
         getShellHistoryStorageKey(inputHistoryTarget.workspaceCwd));
+  const shellRemoteHistoryEnabledRef = useRef(shellRemoteHistoryEnabled);
+  shellRemoteHistoryEnabledRef.current = shellRemoteHistoryEnabled;
   const promptHistory = useInputHistory(
     promptHistoryStorageKey,
     promptHistoryFallbackStorageKey,
@@ -4237,18 +4240,43 @@ export function useComposerCore(
       shellModeRef.current === shellModeAtSubmit &&
       (sharedDraftRef.current?.session.pendingBatches ??
         imageIngestionLaneRef.current.pendingBatches) === 0;
-    const isCurrentDraft = (options?: { allowSessionAssignment?: boolean }) =>
-      isComposerUnchanged() &&
-      (composerIdentityRef.current.sessionId === submissionIdentity.sessionId ||
+    let committed = false;
+    const isCommittedDraftCleared = () =>
+      committed &&
+      viewRef.current === view &&
+      (view ? view.state.doc.length === 0 : mobileTextRef.current === '') &&
+      composerTagsRef.current.length === 0 &&
+      pastedImagesRef.current.length === 0 &&
+      pastedFilesRef.current.length === 0 &&
+      restoredInputAnnotationsRef.current.length === 0 &&
+      shellModeRef.current === shellModeAtSubmit &&
+      (sharedDraftRef.current?.session.pendingBatches ??
+        imageIngestionLaneRef.current.pendingBatches) === 0;
+    const isCurrentDraft = (options?: { allowSessionAssignment?: boolean }) => {
+      const draftMatches =
+        (isComposerUnchanged() &&
+          pastedImagesRef.current === pastedImagesAtSubmit &&
+          pastedFilesRef.current === pastedFilesAtSubmit) ||
+        isCommittedDraftCleared();
+      const sessionMatches =
+        composerIdentityRef.current.sessionId ===
+          submissionIdentity.sessionId ||
         (options?.allowSessionAssignment === true &&
           submissionIdentity.sessionId === undefined &&
           draftAssignment.assignedSessionId !== undefined &&
           composerIdentityRef.current.sessionId ===
-            draftAssignment.assignedSessionId)) &&
-      composerIdentityRef.current.promptHistoryStorageKey ===
-        submissionIdentity.promptHistoryStorageKey &&
-      pastedImagesRef.current === pastedImagesAtSubmit &&
-      pastedFilesRef.current === pastedFilesAtSubmit;
+            draftAssignment.assignedSessionId);
+      const promptHistoryMatches =
+        composerIdentityRef.current.promptHistoryStorageKey ===
+          submissionIdentity.promptHistoryStorageKey ||
+        (options?.allowSessionAssignment === true &&
+          committed &&
+          submissionIdentity.sessionId === undefined &&
+          draftAssignment.assignedSessionId !== undefined &&
+          composerIdentityRef.current.sessionId ===
+            draftAssignment.assignedSessionId);
+      return draftMatches && sessionMatches && promptHistoryMatches;
+    };
     const draftAssignment: ComposerDraftAssignment = {
       storageKey: submissionIdentity.draftStorageKey,
       editsAtSubmit: submissionIdentity.draftStorageKey
@@ -4275,7 +4303,6 @@ export function useComposerCore(
           draftSessionAssignmentRef.current = undefined;
       }
     };
-    let committed = false;
     const commitAccepted = () => {
       if (committed) return;
       committed = true;
@@ -6234,32 +6261,44 @@ export function useComposerCore(
     return viewRef.current?.state.doc.toString() ?? '';
   }, [isTouchComposer]);
 
-  const saveCurrentDraftToHistory = useCallback(() => {
-    if (!composerMountedRef.current || shellModeRef.current) return;
-    const text = getText().trim();
-    if (!text) return;
-    historyActionsRef.current.push(text, {
-      keepLocalOnRemoteMiss: true,
-      recordUsage: false,
-    });
+  const saveDraftToHistory = useCallback(
+    (kind: 'prompt' | 'shell') => {
+      if (!composerMountedRef.current) return;
+      const text = getText().trim();
+      if (!text) return;
+      const history =
+        kind === 'shell'
+          ? shellHistoryActionsRef.current
+          : historyActionsRef.current;
+      history.push(text, {
+        keepLocalOnRemoteMiss: true,
+        recordUsage: false,
+      });
 
-    if (
-      !remoteHistoryEnabledRef.current ||
-      text.length > MAX_INPUT_HISTORY_ENTRY_CHARS
-    ) {
-      return;
-    }
-    const target = inputHistoryTargetRef.current;
-    const recordInputHistory =
-      workspaceRef.current?.actions?.recordInputHistory;
-    if (!target || typeof recordInputHistory !== 'function') return;
-    void recordInputHistory({
-      kind: 'prompt',
-      entry: text,
-      workspaceId: target.workspaceId,
-      recordUsage: false,
-    }).catch(() => {});
-  }, [getText]);
+      const remoteEnabled =
+        kind === 'shell'
+          ? shellRemoteHistoryEnabledRef.current
+          : remoteHistoryEnabledRef.current;
+      if (!remoteEnabled || text.length > MAX_INPUT_HISTORY_ENTRY_CHARS) {
+        return;
+      }
+      const target = inputHistoryTargetRef.current;
+      const recordInputHistory =
+        workspaceRef.current?.actions?.recordInputHistory;
+      if (!target || typeof recordInputHistory !== 'function') return;
+      void recordInputHistory({
+        kind,
+        entry: text,
+        workspaceId: target.workspaceId,
+        recordUsage: false,
+      }).catch(() => {});
+    },
+    [getText],
+  );
+
+  const saveCurrentDraftToHistory = useCallback(() => {
+    saveDraftToHistory(shellModeRef.current ? 'shell' : 'prompt');
+  }, [saveDraftToHistory]);
 
   const setText = useCallback(
     (text: string) => {
@@ -7126,6 +7165,17 @@ export function useComposerCore(
     },
     [draftAttachmentStore],
   );
+  const editShellCommand = useCallback(
+    (command: string) => {
+      saveDraftToHistory(shellModeRef.current ? 'shell' : 'prompt');
+      clear();
+      const shellMode = shellModeEnabledRef.current;
+      if (shellMode) setShellMode(true);
+      setText(shellMode ? command : `!${command}`);
+    },
+    [clear, saveDraftToHistory, setShellMode, setText],
+  );
+
   const handle = useMemo<EditorHandle>(() => {
     return {
       clearText,
@@ -7154,6 +7204,7 @@ export function useComposerCore(
         return { text, files: tags };
       },
       isShellMode: () => shellModeRef.current,
+      editShellCommand,
       setText,
       saveCurrentDraftToHistory,
       addTags,
@@ -7174,6 +7225,7 @@ export function useComposerCore(
     carryDraftToWorkspace,
     clear,
     clearText,
+    editShellCommand,
     focus,
     getText,
     hasAttachments,

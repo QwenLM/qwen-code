@@ -590,7 +590,15 @@ export function copyBundleAssets({ root = defaultRoot } = {}) {
   // Copy builtin locales so bundled dist/cli.js can load UI translations at runtime.
   // Published packages already include these via prepare-package.js; bundle output
   // should mirror that behavior for local `node dist/cli.js` runs.
-  const localesDir = join(root, 'packages', 'cli', 'src', 'i18n', 'locales');
+  const localesDir = join(
+    root,
+    'packages',
+    'serve',
+    'src',
+    'support',
+    'i18n',
+    'locales',
+  );
   if (existsSync(localesDir)) {
     const destLocalesDir = join(distDir, 'locales');
     copyRecursiveSync(localesDir, destLocalesDir);

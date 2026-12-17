@@ -2609,13 +2609,7 @@
    is selected, not only inside the picker. Hover tiles the generic rule above
    on specificity and would otherwise drop the warning color. */
 .toolBtn.modeToolBtnDanger,
-.toolBtn.modeToolBtnDanger .toolBtnText {
-  color: var(--destructive);
-}
-
-.toolBtn.modeToolBtnDanger:not(:disabled):not([data-disabled]):hover,
-.toolBtn.modeToolBtnDanger:not(:disabled):not([data-disabled]):hover
-  .toolBtnText {
+.toolBtn.modeToolBtnDanger:not(:disabled):not([data-disabled]):hover {
   color: var(--destructive);
 }
 
@@ -3077,7 +3071,7 @@
 }
 
 .editorShell[data-web-shell-composer-variant='default']
-  :is(.modeToolBtn:not(.modeToolBtnDanger), .modelToolBtn)
+  .modelToolBtn
   .toolBtnText,
 .editorShell[data-web-shell-composer-variant='default']
   :is(.modeToolBtn:not(.modeToolBtnDanger), .modelToolBtn).toolBtnCompact {
@@ -3746,8 +3740,8 @@
 
 .editorShell[data-web-shell-mobile-composer]
   .dropdownWrapper:not(.dropdownWrapperCompact),
-.editorShell[data-web-shell-mobile-composer] .modelToolBtn:not(.toolBtnCompact),
-.editorShell[data-web-shell-mobile-composer] .modeToolBtn:not(.toolBtnCompact) {
+.editorShell[data-web-shell-mobile-composer]
+  .modelToolBtn:not(.toolBtnCompact) {
   min-width: 0;
   max-width: 100%;
   flex: 0 1 auto;
@@ -3918,7 +3912,7 @@
 
 .editorShell[data-web-shell-mobile-composer]
   .mobileControlsRow
-  :is(.modeToolBtn, .modelToolBtn):not(.toolBtnCompact) {
+  .modelToolBtn:not(.toolBtnCompact) {
   width: auto;
   min-width: 44px;
   max-width: 100%;
