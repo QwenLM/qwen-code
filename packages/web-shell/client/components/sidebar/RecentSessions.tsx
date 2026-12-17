@@ -23,7 +23,7 @@ import {
 } from './workspaceExpansion';
 import { SessionList } from './SessionList';
 import type { SessionSort } from './SessionSortMenu';
-import { sessionFamilyRows, sessionSortTime } from './session-family-time';
+import { sessionFamilyEntries } from './session-family-time';
 import styles from './WebShellSidebar.module.css';
 
 const LIMIT = 20;
@@ -81,36 +81,48 @@ export function sortRecentSessions(
   entries: RecentSessionEntry[],
   sortBy?: SessionSort,
 ) {
-  const unique = new Map<string, RecentSessionEntry>();
+  const unique = new Map<
+    string,
+    { entry: RecentSessionEntry; time: number; height: number }
+  >();
   const candidates = entries.filter(({ session }) =>
     isRecentSession(session, true),
   );
-  const rows = sessionFamilyRows(
+  const resolved = sessionFamilyEntries(
     candidates.map(({ session, workspaceCwd }) =>
       workspaceCwd === undefined ? session : { ...session, workspaceCwd },
     ),
     sortBy,
   );
   for (const [index, entry] of candidates.entries()) {
-    const session = rows[index]!;
-    if (session.parentSessionId) continue;
-    unique.set(JSON.stringify([entry.workspaceCwd, session.sessionId]), {
-      ...entry,
-      session: { ...entry.session, groupSortAt: session.groupSortAt },
+    const result = resolved[index]!;
+    if (result.session.parentSessionId) continue;
+    const sessionKey = JSON.stringify([
+      entry.workspaceCwd,
+      result.session.sessionId,
+    ]);
+    unique.set(sessionKey, {
+      entry: {
+        ...entry,
+        session: {
+          ...entry.session,
+          groupSortAt: result.session.groupSortAt,
+        },
+      },
+      time: result.time,
+      height: result.height,
     });
   }
-  const activity = (session: DaemonSessionSummary) =>
-    sessionSortTime(session, sortBy);
-  return [...unique.values()]
+  return [...unique.entries()]
     .sort(
-      (a, b) =>
-        activity(b.session) - activity(a.session) ||
+      ([keyA, a], [keyB, b]) =>
+        b.time - a.time ||
+        b.height - a.height ||
         (sortBy === 'createdAt' &&
-          a.session.sessionId.localeCompare(b.session.sessionId)) ||
-        JSON.stringify([a.workspaceCwd, a.session.sessionId]).localeCompare(
-          JSON.stringify([b.workspaceCwd, b.session.sessionId]),
-        ),
+          a.entry.session.sessionId.localeCompare(b.entry.session.sessionId)) ||
+        keyA.localeCompare(keyB),
     )
+    .map(([, item]) => item.entry)
     .slice(0, LIMIT);
 }
 

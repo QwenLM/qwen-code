@@ -40,7 +40,7 @@ export function familySortKeys(
     }
     const parent = row.parentSessionId && nodes.get(row.parentSessionId);
     if (!parent) continue;
-    if (key.activityTime >= parent.key.activityTime) {
+    if (!row.isPinned && key.activityTime >= parent.key.activityTime) {
       parent.key.familyHeight =
         key.activityTime > parent.key.activityTime
           ? key.familyHeight + 1

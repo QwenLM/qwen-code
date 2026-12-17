@@ -922,6 +922,12 @@ function getCompactSessionLabel(session: DaemonSessionSummary): string {
     .trimEnd()}...`;
 }
 
+function getSessionCreatedTime(session: DaemonSessionSummary): number {
+  if (!session.createdAt) return 0;
+  const time = Date.parse(session.createdAt);
+  return Number.isFinite(time) ? time : 0;
+}
+
 function getDefaultGroupColor(
   colorOptions: DaemonSessionGroupPresetColor[],
 ): DaemonSessionGroupPresetColor {
@@ -6339,13 +6345,40 @@ export function WebShellSidebar({
       pinnedSectionIdentities.has(getIdentityForSession(session)),
     [getIdentityForSession, pinnedSectionIdentities],
   );
-  const filteredSessions = useMemo(
-    () =>
+  const filteredSessions = useMemo(() => {
+    const unpinnedSessions =
       selectedSessionSource === 'channel'
         ? sourceScopedSessions
-        : sourceScopedSessions.filter((session) => !session.isPinned),
-    [sourceScopedSessions, selectedSessionSource],
-  );
+        : sourceScopedSessions.filter((session) => !session.isPinned);
+    const nextSessions = unpinnedSessions.slice();
+    if (
+      organizationEnabled ||
+      groupByParent ||
+      sessionSort !== 'updatedAt' ||
+      sourceScopedSessions.some(
+        (session) => session.parentSessionId || session.groupSortAt,
+      )
+    ) {
+      return nextSessions;
+    }
+    const createdTimeById = new Map(
+      nextSessions.map((session) => [
+        session.sessionId,
+        getSessionCreatedTime(session),
+      ]),
+    );
+    return nextSessions.sort(
+      (a, b) =>
+        (createdTimeById.get(b.sessionId) ?? 0) -
+        (createdTimeById.get(a.sessionId) ?? 0),
+    );
+  }, [
+    sessionSort,
+    organizationEnabled,
+    groupByParent,
+    sourceScopedSessions,
+    selectedSessionSource,
+  ]);
 
   const isSessionUnread = useCallback(
     (s: DaemonSessionSummary) =>

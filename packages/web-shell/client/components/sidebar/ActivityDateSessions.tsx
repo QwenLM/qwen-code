@@ -3,7 +3,7 @@ import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { SIDEBAR_SESSION_PREVIEW_LIMIT } from '../../constants/sessions';
 import { useI18n } from '../../i18n';
 import type { ActivityEntry } from './activity-model';
-import { sessionFamilyRows, sessionSortTime } from './session-family-time';
+import { sessionFamilyEntries, sessionSortTime } from './session-family-time';
 import { SessionGroupSection } from './SessionGroupSection';
 import { SessionList } from './SessionList';
 import type { SessionSort } from './SessionSortMenu';
@@ -43,20 +43,28 @@ export function groupActivityDateSessions(
   last30Start.setHours(0, 0, 0, 0);
   const last30StartKey = localDateKey(last30Start);
   const groups = new Map<ActivityDateGroupId, ActivityEntry[]>();
-  const rows = sessionFamilyRows(
+  const resolved = sessionFamilyEntries(
     entries.map((entry) => entry.session),
     sortBy,
   );
   const sorted = entries
-    .map((entry, index) => ({ ...entry, session: rows[index]! }))
+    .map((entry, index) => {
+      const result = resolved[index]!;
+      return {
+        entry: { ...entry, session: result.session },
+        time: result.time,
+        height: result.height,
+      };
+    })
     .sort(
       (a, b) =>
-        sessionSortTime(b.session, sortBy) -
-          sessionSortTime(a.session, sortBy) ||
+        b.time - a.time ||
+        b.height - a.height ||
         (sortBy === 'createdAt' &&
-          a.session.sessionId.localeCompare(b.session.sessionId)) ||
-        a.key.localeCompare(b.key),
-    );
+          a.entry.session.sessionId.localeCompare(b.entry.session.sessionId)) ||
+        a.entry.key.localeCompare(b.entry.key),
+    )
+    .map((item) => item.entry);
   for (const entry of sorted) {
     const activityKey = localDateKey(
       new Date(

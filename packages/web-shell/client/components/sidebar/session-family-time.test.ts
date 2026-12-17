@@ -98,7 +98,46 @@ it('ignores archived, missing and foreign links and terminates on cycles', () =>
   expect(sessionSortStamp(rows.find((s) => s.sessionId === 'parent')!)).toBe(
     old,
   );
-  expect(rows.find((s) => s.sessionId === 'a')!.groupSortAt).toBe(middle);
+  expect(rows.find((s) => s.sessionId === 'a')!.groupSortAt).toBeUndefined();
+  expect(rows.find((s) => s.sessionId === 'b')!.groupSortAt).toBeUndefined();
+});
+
+it('keeps an equal-time parent ahead of a peer with a smaller session id', () => {
+  const sorted = sortRecentSessions([
+    { workspaceCwd: '/a', session: row('a-peer', { updatedAt: fresh }) },
+    { workspaceCwd: '/a', session: row('z-parent') },
+    {
+      workspaceCwd: '/a',
+      session: row('b-child', {
+        updatedAt: fresh,
+        parentSessionId: 'z-parent',
+      }),
+    },
+  ]);
+  expect(sorted.map((entry) => entry.session.sessionId)).toEqual([
+    'z-parent',
+    'a-peer',
+  ]);
+});
+
+it('does not let a pinned child promote its parent', () => {
+  const parent = row('parent');
+  const ordered = orderSessionFamilies(
+    [
+      parent,
+      row('pinned-child', {
+        isPinned: true,
+        updatedAt: fresh,
+        parentSessionId: 'parent',
+      }),
+      row('peer', { updatedAt: middle }),
+    ],
+    'updatedAt',
+  );
+  expect(sessionSortStamp(parent)).toBe(old);
+  expect(ordered.find((s) => s.sessionId === 'parent')!.groupSortAt).toBe(
+    undefined,
+  );
 });
 
 it('merges recent families before hiding children and keeps workspace scopes distinct', () => {
@@ -157,11 +196,11 @@ it.each(['updatedAt', 'recencyAt'] as const)(
       const updated = store.getSnapshot(target).page!.sessions;
       expect(updated.map((s) => s.sessionId)).toEqual([
         'pin',
-        'child',
         'parent',
+        'child',
         'peer',
       ]);
-      expect(updated[2]).toMatchObject({ groupSortAt: fresh, [sortBy]: old });
+      expect(updated[1]).toMatchObject({ groupSortAt: fresh, [sortBy]: old });
       expect(sessions[2]!.groupSortAt).toBeUndefined();
     } finally {
       store.dispose();

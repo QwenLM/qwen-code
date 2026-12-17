@@ -160,6 +160,29 @@ describe('session recency async cache', () => {
     },
   );
 
+  it('does not promote an unpinned parent from a pinned child', async () => {
+    const parent = summary(1);
+    const peer = summary(2);
+    const child = {
+      ...summary(3),
+      parentSessionId: parent.sessionId,
+      isPinned: true,
+    };
+    const { bridge } = bridgeFor([parent, peer, child]);
+    const page = await listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      { groupByParent: true, size: 50, sourceType: 'default' },
+      { runtimeBaseDir, mergeLive: true },
+    );
+    expect(page.sessions.map((row) => row.sessionId)).toEqual([
+      child.sessionId,
+      peer.sessionId,
+      parent.sessionId,
+    ]);
+    expect(page.sessions[2]!.groupSortAt).toBeUndefined();
+  });
+
   it('keeps archived parents at their own time', async () => {
     const parent = summary(1);
     const child = summary(2);

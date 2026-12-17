@@ -97,10 +97,10 @@ describe('groupActivityDateSessions', () => {
     expect(
       groups.map(({ id, entries }) => [id, entries.map((item) => item.key)]),
     ).toEqual([
-      ['today', ['["/one","child"]', '["/one","parent"]']],
+      ['today', ['["/one","parent"]', '["/one","child"]']],
       ['older', ['["/two","parent"]']],
     ]);
-    expect(groups[0]!.entries[1]!.session.groupSortAt).toBe(on(0));
+    expect(groups[0]!.entries[0]!.session.groupSortAt).toBe(on(0));
   });
 
   it('buckets a promoted parent by the family prompt rather than an unrelated update', () => {

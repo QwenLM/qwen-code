@@ -202,6 +202,61 @@ describe('WebShellSidebar session tree enhancements', () => {
     },
   );
 
+  it('uses a server-derived family time when the child is not on the loaded page', async () => {
+    const features = {
+      qwenCodeVersion: '1.2.3',
+      features: ['session_parent_activity_sort'],
+    };
+    connection.capabilities = features;
+    workspace.capabilities = features;
+    localStorage.setItem('web-shell:session-layout', 'detailed');
+    const ago = (minutes: number) =>
+      new Date(Date.now() - minutes * 60_000).toISOString();
+    active.sessions = [
+      makeSession('peer', { displayName: 'Peer row', updatedAt: ago(10) }),
+      makeSession('parent', {
+        displayName: 'Parent row',
+        updatedAt: ago(20),
+        groupSortAt: ago(2),
+      }),
+    ];
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+    const parent = rowOf('Parent row')!;
+    expect(
+      parent.compareDocumentPosition(rowOf('Peer row')!) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(parent.querySelector('time')?.textContent).toBe('2 min ago');
+  });
+
+  it('keeps legacy raw creation order when no family relation exists', async () => {
+    connection.capabilities = flatCapabilities;
+    workspace.capabilities = flatCapabilities;
+    const ago = (minutes: number) =>
+      new Date(Date.now() - minutes * 60_000).toISOString();
+    active.sessions = [
+      makeSession('updated-old', {
+        displayName: 'Updated old',
+        createdAt: ago(60),
+        updatedAt: ago(1),
+      }),
+      makeSession('created-newer', {
+        displayName: 'Created newer',
+        createdAt: ago(2),
+        updatedAt: ago(2),
+      }),
+    ];
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+    expect(
+      rowOf('Created newer')!.compareDocumentPosition(rowOf('Updated old')!) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
   it('shows a visible child count badge and rolls up collapsed child status until expanded', async () => {
     connection.capabilities = flatCapabilities;
     workspace.capabilities = flatCapabilities;

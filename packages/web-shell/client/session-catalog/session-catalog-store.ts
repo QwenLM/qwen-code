@@ -10,10 +10,7 @@ import type {
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 
-import {
-  sessionFamilyRows,
-  sessionSortTime,
-} from '../components/sidebar/session-family-time.js';
+import { sessionFamilyEntries } from '../components/sidebar/session-family-time.js';
 
 export type SessionCatalogRouteKind = 'legacy' | 'qualified';
 
@@ -176,14 +173,13 @@ function compareSessionsByActivity(
   a: DaemonSessionSummary,
   b: DaemonSessionSummary,
   sortBy?: 'updatedAt' | 'recencyAt',
-  groupByParent = false,
 ): number {
   if (organized) {
     const byPinned = Number(b.isPinned === true) - Number(a.isPinned === true);
     if (byPinned !== 0) return byPinned;
   }
-  const time = groupByParent ? sessionSortTime : getSessionActivityTime;
-  const byTime = time(b, sortBy) - time(a, sortBy);
+  const byTime =
+    getSessionActivityTime(b, sortBy) - getSessionActivityTime(a, sortBy);
   if (byTime !== 0) return byTime;
   return a.sessionId.localeCompare(b.sessionId);
 }
@@ -1336,16 +1332,23 @@ export class SessionCatalogStore {
           sortBy === 'updatedAt' ||
           sortBy === 'recencyAt')
       ) {
-        if (groupByParent) sessions = sessionFamilyRows(sessions, sortBy);
-        sessions.sort((a, b) =>
-          compareSessionsByActivity(
-            view === 'organized',
-            a,
-            b,
-            sortBy,
-            groupByParent,
-          ),
-        );
+        if (groupByParent) {
+          sessions = sessionFamilyEntries(sessions, sortBy)
+            .sort((a, b) => {
+              if (view === 'organized') {
+                const byPinned =
+                  Number(b.session.isPinned === true) -
+                  Number(a.session.isPinned === true);
+                if (byPinned !== 0) return byPinned;
+              }
+              return b.time - a.time || b.height - a.height;
+            })
+            .map((entry) => entry.session);
+        } else {
+          sessions.sort((a, b) =>
+            compareSessionsByActivity(view === 'organized', a, b, sortBy),
+          );
+        }
       }
       this.setSnapshot(entry, {
         ...entry.snapshot,

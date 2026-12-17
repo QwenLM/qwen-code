@@ -6,6 +6,12 @@ export type SessionSort =
   | 'lastUserPromptAt'
   | 'createdAt';
 
+export interface SessionFamilyEntry<T extends DaemonSessionSummary> {
+  session: T;
+  time: number;
+  height: number;
+}
+
 function ownTime(session: DaemonSessionSummary, sortBy: SessionSort) {
   if (sortBy === 'lastUserPromptAt') {
     const time = Date.parse(session.lastUserPromptAt ?? '');
@@ -30,46 +36,100 @@ export function sessionSortTime(
     : own;
 }
 
-export function sessionFamilyRows<T extends DaemonSessionSummary>(
+export function sessionFamilyEntries<T extends DaemonSessionSummary>(
   sessions: T[],
   sortBy: SessionSort = 'updatedAt',
   filtered = false,
-): T[] {
-  if (sortBy === 'createdAt') return sessions;
+): SessionFamilyEntry<T>[] {
+  if (sortBy === 'createdAt') {
+    return sessions.map((session) => ({
+      session,
+      time: ownTime(session, sortBy),
+      height: 0,
+    }));
+  }
   const key = (session: DaemonSessionSummary, id = session.sessionId) =>
     JSON.stringify([
       session.sourceType === 'standalone',
       session.workspaceCwd,
       id,
     ]);
-  const active = new Map<string, DaemonSessionSummary>();
-  for (const session of sessions) {
-    if (!session.isArchived) active.set(key(session), session);
+  interface Node {
+    session: DaemonSessionSummary;
+    time: number;
+    height: number;
+    remaining: number;
   }
-  const times = new Map<DaemonSessionSummary, number>();
-  for (const session of active.values()) {
-    // Local filters can exclude descendants counted by the server.
-    const time = filtered
-      ? ownTime(session, sortBy)
-      : sessionSortTime(session, sortBy);
-    let current: DaemonSessionSummary | undefined = session;
-    // An equal or newer value already propagated up this path, including cycles.
-    while (current && time > (times.get(current) ?? -Infinity)) {
-      times.set(current, time);
-      current = current.parentSessionId
-        ? active.get(key(current, current.parentSessionId))
-        : undefined;
+  const nodes = new Map<DaemonSessionSummary, Node>();
+  const byKey = new Map<string, Node>();
+  for (const session of sessions) {
+    if (session.isArchived) continue;
+    const node: Node = {
+      session,
+      time: filtered
+        ? ownTime(session, sortBy)
+        : sessionSortTime(session, sortBy),
+      height: 0,
+      remaining: 0,
+    };
+    nodes.set(session, node);
+    byKey.set(key(session), node);
+  }
+  for (const session of sessions) {
+    if (session.isArchived || !session.parentSessionId) continue;
+    const parent = byKey.get(key(session, session.parentSessionId));
+    if (parent) parent.remaining++;
+  }
+  const ready: Node[] = [];
+  for (const node of nodes.values()) if (node.remaining === 0) ready.push(node);
+  for (let index = 0; index < ready.length; index++) {
+    const node = ready[index]!;
+    if (!node.session.parentSessionId) continue;
+    const parent = byKey.get(key(node.session, node.session.parentSessionId));
+    if (!parent) continue;
+    if (!node.session.isPinned && node.time >= parent.time) {
+      parent.height =
+        node.time > parent.time
+          ? node.height + 1
+          : Math.max(parent.height, node.height + 1);
+      parent.time = node.time;
     }
+    if (--parent.remaining === 0) ready.push(parent);
   }
   return sessions.map((session) => {
-    const time = times.get(session);
-    if (time === undefined) return session;
-    if (time > ownTime(session, sortBy))
-      return { ...session, groupSortAt: new Date(time).toISOString() };
-    return session.groupSortAt
-      ? { ...session, groupSortAt: undefined }
-      : session;
+    if (session.isArchived) {
+      return { session, time: ownTime(session, sortBy), height: 0 };
+    }
+    const node = nodes.get(session);
+    if (!node || node.remaining > 0) {
+      const own = ownTime(session, sortBy);
+      return {
+        session: session.groupSortAt
+          ? { ...session, groupSortAt: undefined }
+          : session,
+        time: own,
+        height: 0,
+      };
+    }
+    const own = ownTime(session, sortBy);
+    const next =
+      node.time > own
+        ? { ...session, groupSortAt: new Date(node.time).toISOString() }
+        : session.groupSortAt
+          ? { ...session, groupSortAt: undefined }
+          : session;
+    return { session: next, time: node.time, height: node.height };
   });
+}
+
+export function sessionFamilyRows<T extends DaemonSessionSummary>(
+  sessions: T[],
+  sortBy: SessionSort = 'updatedAt',
+  filtered = false,
+): T[] {
+  return sessionFamilyEntries(sessions, sortBy, filtered).map(
+    (entry) => entry.session,
+  );
 }
 
 export function orderSessionFamilies<T extends DaemonSessionSummary>(
@@ -82,9 +142,11 @@ export function orderSessionFamilies<T extends DaemonSessionSummary>(
     !sessions.some((s) => s.parentSessionId || s.groupSortAt)
   )
     return sessions;
-  return sessionFamilyRows(sessions, sortBy, filtered).sort(
-    (a, b) =>
-      Number(!!b.isPinned) - Number(!!a.isPinned) ||
-      sessionSortTime(b, sortBy) - sessionSortTime(a, sortBy),
-  );
+  return sessionFamilyEntries(sessions, sortBy, filtered)
+    .sort(
+      (a, b) =>
+        Number(!!b.session.isPinned) - Number(!!a.session.isPinned) ||
+        b.time - a.time,
+    )
+    .map((entry) => entry.session);
 }
