@@ -34,7 +34,7 @@ import {
   HostedWorkspaceBroker,
   HostedWorkspaceBrokerRejection,
 } from './hosted-workspace-broker.js';
-import * as stdio from '../utils/stdioHelpers.js';
+import * as stdio from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
 describe('Hosted Harness tool approvals', () => {
   useToolApprovals();

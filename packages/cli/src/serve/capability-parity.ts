@@ -110,6 +110,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     'no question-time sorting in Managed',
   ),
   session_recency_sort: LEGACY_ONLY('no turn-recency sorting in Managed'),
+  session_parent_activity_sort: LEGACY_ONLY(
+    'no parent activity sort in Managed',
+  ),
   session_created_at_sort: LEGACY_ONLY('no creation-time sorting in Managed'),
   session_archived_at_sort: LEGACY_ONLY(
     'no archived-time or alphabetical sorting in Managed',
@@ -130,6 +133,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_references: LEGACY_ONLY('references local persisted sessions'),
   session_retire_if_idle: NO_MANAGED_EQUIVALENT(
     'source-native retirement is available only on trusted local daemon sessions',
+  ),
+  session_transcript_compact: LEGACY_ONLY(
+    'Managed journals are authority-owned; only legacy transcripts are compacted',
   ),
   turn_skill_session_effects_check: NO_MANAGED_EQUIVALENT(
     'Checks the captured native skill files before prompt enqueue',
@@ -487,6 +493,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     standing: 'managed',
     evidence: 'surface:SIDE_QUERY_CREATE',
   },
+  session_recap_cached: NO_MANAGED_EQUIVALENT(
+    'Managed does not advertise content-versioned automatic recap reuse',
+  ),
   session_title_suggestion: NO_MANAGED_EQUIVALENT(
     'no Managed session title suggestion route',
   ),
@@ -663,6 +672,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     'no Managed live-state snapshot',
   ),
   restart_recovery: NO_MANAGED_EQUIVALENT(
+    'no Managed restart recovery surface',
+  ),
+  restart_recovery_dismiss: NO_MANAGED_EQUIVALENT(
     'no Managed restart recovery surface',
   ),
   workspace_session_metadata: NO_MANAGED_EQUIVALENT(

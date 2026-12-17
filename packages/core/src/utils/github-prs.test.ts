@@ -515,7 +515,7 @@ describe('aggregateChecks', () => {
       ],
       'pending',
     ],
-    [[{ __typename: 'CheckRun', conclusion: 'ACTION_REQUIRED' }], 'failing'],
+    [[{ __typename: 'CheckRun', conclusion: 'ACTION_REQUIRED' }], 'pending'],
     [[{ __typename: 'CheckRun', conclusion: 'STARTUP_FAILURE' }], 'failing'],
     [
       [
@@ -1266,6 +1266,7 @@ describe('parseGhPrView', () => {
       checks: 'passing',
       failingChecks: [],
       pendingChecks: [],
+      checkEntries: [{ name: 'lint', status: 'success' }],
     });
   });
 
@@ -1323,14 +1324,10 @@ describe('parseGhPrView', () => {
       ],
     });
     expect(view.checks).toBe('failing');
-    expect(view.failingChecks).toEqual([
-      'zeta',
-      'ci/legacy',
-      'Nightly / zeta',
-      'alpha',
-    ]);
+    expect(view.failingChecks).toEqual(['zeta', 'ci/legacy', 'alpha']);
+    expect(view.awaitingApprovalChecks).toEqual(['Nightly / zeta']);
     // Nameless failures still count towards failingChecksTotal even when unnamed.
-    expect(view.failingChecksTotal).toBe(7);
+    expect(view.failingChecksTotal).toBe(6);
     expect(view.pendingChecks).toEqual(['e2e']);
 
     // Nameless failures alone still fail the head, with nothing to name, and
@@ -3235,6 +3232,36 @@ describe('GitHub PR comment activity', () => {
       createdAt: '2026-12-01T11:45:00Z',
       author: 'dev',
     });
+  });
+
+  it('maps reviewDecision and preserves an explicit null decision', () => {
+    const withDecision = (reviewDecision: unknown) =>
+      parseGhPrCommentActivity(
+        JSON.stringify({
+          data: {
+            repository: {
+              pullRequest: {
+                reviewDecision,
+                comments: { nodes: [] },
+                reviews: { nodes: [] },
+              },
+            },
+          },
+        }),
+      );
+
+    expect(withDecision('CHANGES_REQUESTED')).toEqual({
+      reviewDecision: 'changes_requested',
+    });
+    expect(withDecision('APPROVED')).toEqual({ reviewDecision: 'approved' });
+    expect(withDecision('REVIEW_REQUIRED')).toEqual({
+      reviewDecision: 'review_required',
+    });
+    expect(withDecision(null)).toEqual({ reviewDecision: null });
+    expect(withDecision('UNKNOWN_VALUE')).toEqual({ reviewDecision: null });
+    expect(parseGhPrCommentActivity(JSON.stringify(envelope([], [])))).toEqual(
+      {},
+    );
   });
 
   it('ignores pending reviews, empty approvals, and malformed nodes', () => {

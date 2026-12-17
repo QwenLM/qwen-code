@@ -93,7 +93,7 @@ import { WorkspaceVoiceStatusCache } from '../voice/voice-status-cache.js';
 import {
   writeStderrLine,
   writeStderrLineSafe,
-} from '../../utils/stdioHelpers.js';
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   enrichWorkspaceHooksStatus,
   sanitizeChildHooksStatus,

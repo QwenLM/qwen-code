@@ -1393,8 +1393,9 @@ export const AppContainer = (props: AppContainerProps) => {
     });
 
     registerCleanup(async () => {
-      if (config.getShellExecutionSandbox?.()) return;
-      const ideClient = await IdeClient.getInstance();
+      const sandboxed = Boolean(config.getShellExecutionSandbox?.());
+      if (sandboxed && !config.getIdeMode()) return;
+      const ideClient = await IdeClient.getInstance({ sandboxed });
       await ideClient.disconnect();
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps

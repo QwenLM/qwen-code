@@ -9,7 +9,10 @@ import { createHash } from 'node:crypto';
 import { closeSync, openSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { writeStderrLine, writeStdoutLine } from '../utils/stdioHelpers.js';
+import {
+  writeStderrLine,
+  writeStdoutLine,
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { parseAllowOriginPatterns } from './auth.js';
 import {
   HOSTED_HARNESS_HEALTH_FILENAME,
@@ -38,12 +41,14 @@ import {
   validateAndCanonicalizeWorkspaceInput,
   type RunHandle,
 } from './run-qwen-serve.js';
+import { validateDistinctNonNestedWorkspaces } from './serve-option-validation.js';
 import { loadServingTlsFiles } from './serving-tls-options.js';
 import { resolveWebShellDir } from './web-shell-resolver.js';
 import {
   loadManagedLocalModels,
   type ManagedLocalModel,
 } from './managed-local-models.js';
+import { ensureManagedLocalAssetManifestPaths } from './managed-local-assets-bridge.js';
 
 export type { ManagedLocalApprovalMode, ManagedLocalServeOptions };
 
@@ -67,6 +72,7 @@ export function managedLocalJavaEnvironment(
   runtime: ManagedLocalRuntime,
   models: readonly ManagedLocalModel[] = [],
   approvalMode: ManagedLocalApprovalMode = 'default',
+  assetManifestPaths?: { mcpManifestPath: string; hookManifestPath: string },
 ): NodeJS.ProcessEnv {
   const resolvedApprovalMode = parseManagedLocalApprovalMode(approvalMode);
   const environment = Object.fromEntries(
@@ -149,6 +155,12 @@ export function managedLocalJavaEnvironment(
     QWEN_MANAGED_AGENT_NODE_EXECUTABLE: process.execPath,
     QWEN_MANAGED_AGENT_RUNTIME_WORKER_ENTRY: runtime.cliEntry,
     QWEN_HOME: path.join(directory, 'worker-home'),
+    ...(assetManifestPaths
+      ? {
+          QWEN_MANAGED_MCP_CONFIG: assetManifestPaths.mcpManifestPath,
+          QWEN_MANAGED_HOOK_CONFIG: assetManifestPaths.hookManifestPath,
+        }
+      : {}),
   };
 }
 
@@ -202,15 +214,16 @@ export async function runManagedLocalServe(
     parseAllowOriginPatterns(options.allowOrigins);
   }
   loadServingTlsFiles(validated.tlsCert, validated.tlsKey);
-  // Fail fast on a relative/nonexistent workspace before paying a full private
-  // stack boot (runtime resolution, state open, Java+Harness spawn, readiness).
-  // runQwenServe still canonicalizes and rejects duplicate/nested entries.
+  // Fail fast on relative, nonexistent, duplicate, or nested workspaces before
+  // paying a full private stack boot (runtime resolution, state open,
+  // Java+Harness spawn, readiness).
   const workspaceEntries = Array.isArray(validated.workspace)
     ? validated.workspace
     : [validated.workspace];
-  for (const entry of workspaceEntries) {
-    validateAndCanonicalizeWorkspaceInput(entry);
-  }
+  const canonicalWorkspaces = workspaceEntries.map((entry) =>
+    validateAndCanonicalizeWorkspaceInput(entry),
+  );
+  validateDistinctNonNestedWorkspaces(canonicalWorkspaces);
   const runtime = await resolveManagedLocalRuntime();
   const webShellDir = resolveWebShellDir();
   if (!webShellDir)
@@ -317,6 +330,8 @@ export async function runManagedLocalServe(
 
   try {
     const { models, defaultModelId } = loadManagedLocalModels();
+    const assetManifestPaths =
+      await ensureManagedLocalAssetManifestPaths(directory);
     if (state.javaPort === options.port) {
       throw new Error(
         'Public --port conflicts with a persisted private service port. Choose another public port.',
@@ -383,6 +398,7 @@ export async function runManagedLocalServe(
         runtime,
         models,
         approvalMode,
+        assetManifestPaths,
       ),
       false,
     );
@@ -508,8 +524,8 @@ export async function runManagedLocalServe(
           actorId,
           productScope: `local:${state.installationId}`,
           agentId: 'qwen-code',
-          modelPresets,
           dataDirectory: directory,
+          modelPresets,
           localOps: {
             startedAt,
             javaPid: serverChild.pid,

@@ -158,6 +158,22 @@ afterEach(async () => {
 });
 
 describe('recordListedPrStates terminal write skipping', () => {
+  it('feeds the checked active sidecar and committed change without another listing', async () => {
+    const { runtime } = await createFixture([{ number: 42 }]);
+    githubMocks.fetchGitHubPullRequests.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [listedPr(42, 'merged')],
+    });
+    const observePrs = vi.fn();
+    await refreshWorkspaceSessionPrStates(runtime, undefined, { observePrs });
+    expect(observePrs).toHaveBeenNthCalledWith(1, runtime, SESSION_ID, [
+      expect.objectContaining({ state: 'open' }),
+    ]);
+    expect(observePrs).toHaveBeenNthCalledWith(2, runtime, SESSION_ID, [
+      expect.objectContaining({ state: 'merged' }),
+    ]);
+    expect(githubMocks.fetchGitHubPullRequests).toHaveBeenCalledTimes(1);
+  });
   it('skips rewrites for already-merged and already-closed PRs while still writing open PRs and reporting listedKeys', async () => {
     const { runtime, watchDir } = await createFixture([
       { number: 42, state: 'merged' },
@@ -303,6 +319,49 @@ describe('recordListedPrStates terminal write skipping', () => {
       now: () => Date.parse(T2),
     });
     expect(writeSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not queue evaluator events from an open-PR listing refresh', async () => {
+    const { runtime, watchDir } = await createFixture([
+      { number: 42, state: 'open' },
+    ]);
+    const sha = 'a'.repeat(40);
+    await writePrWatchState(watchDir, prIdentity(42), {
+      pr: prIdentity(42),
+      state: 'open',
+      observedAt: T0,
+      headSha: sha,
+      checks: 'none',
+      evalState: {
+        startedAt: T0,
+        headSha: sha,
+        failedChecks: [],
+        passed: false,
+        passedChecks: [],
+        checksPending: true,
+        checksAwaitedSince: T0,
+        conflicting: false,
+      },
+    });
+    githubMocks.fetchGitHubPullRequests.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [listedPr(42, 'open')],
+    });
+
+    await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      prWatch: {
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: ALLOWED_HOSTS,
+        events: new Set(['no_checks', 'checks_passed']),
+      },
+      now: () => Date.parse(T2),
+    });
+    const after = await readPrWatchState(watchDir, prIdentity(42));
+    expect(after.kind).toBe('state');
+    if (after.kind !== 'state') throw new Error('unreachable');
+    expect(after.state.pending).toBeUndefined();
+    expect(after.state.evalState?.checksAwaitedSince).toBe(T0);
   });
 
   it('retires an explicit slim-only suppression stem once, but ignores wildcard suppression on unchanged terminal files', async () => {

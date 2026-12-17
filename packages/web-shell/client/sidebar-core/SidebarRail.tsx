@@ -168,6 +168,7 @@ export function SidebarNavigationSheet({
   daemonStatus,
   versionLabel,
   themeControl,
+  promoteLive = false,
   entries,
   home,
   settingsActive,
@@ -187,6 +188,7 @@ export function SidebarNavigationSheet({
   daemonStatus?: ReactNode;
   versionLabel?: string;
   themeControl?: SidebarFooterThemeControl | null;
+  promoteLive?: boolean;
 }) {
   const { t } = useI18n();
   const railStripCount =
@@ -206,17 +208,34 @@ export function SidebarNavigationSheet({
       remaining.delete(key);
       return entry ? [entry] : [];
     });
-  const work = [
-    take('home', 'sessions'),
-    take('event-inbox', 'monitor'),
-    take('goals', 'artifacts'),
-  ];
+  const livePromoted = Boolean(promoteLive && remaining.has('live'));
+  const work = livePromoted
+    ? [
+        take('home', 'sessions'),
+        take('live', 'event-inbox'),
+        take('monitor', 'goals'),
+        take('artifacts'),
+      ]
+    : [
+        take('home', 'sessions'),
+        take('event-inbox', 'monitor'),
+        take('goals', 'artifacts'),
+      ];
   const automation = [take('scheduledTasks', 'prWatches'), take('workflows')];
-  const tools = [
-    take('channels', 'channel-events'),
-    take('live', 'plugins'),
-    take('agents'),
-  ];
+  const toolPairs: string[][] = [];
+  if (remaining.has('channel-events')) {
+    toolPairs.push(['channels', 'channel-events']);
+    if (livePromoted) {
+      toolPairs.push(['plugins', 'agents']);
+    } else {
+      toolPairs.push(['live', 'plugins'], ['agents']);
+    }
+  } else if (livePromoted) {
+    toolPairs.push(['channels', 'plugins'], ['agents']);
+  } else {
+    toolPairs.push(['channels', 'live'], ['plugins', 'agents']);
+  }
+  const tools = toolPairs.map((keys) => take(...keys));
   for (const entry of remaining.values()) work.push([entry]);
   return (
     <>
