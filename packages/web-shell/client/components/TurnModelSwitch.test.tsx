@@ -15,6 +15,7 @@ import { buildRecoveryModels } from './recoveryModels';
 const state = vi.hoisted(() => ({
   current: true,
   sessionId: 'a',
+  workspaceCwd: '/demo',
   currentModel: 'alpha',
   resume: vi.fn(),
   recovery: {
@@ -35,6 +36,7 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useConnection: () => ({
     status: 'connected',
     sessionId: state.sessionId,
+    workspaceCwd: state.workspaceCwd,
     clientId: 'tab',
     currentModel: state.currentModel,
     context: { sessionId: state.sessionId, recovery: state.recovery },
@@ -289,6 +291,7 @@ describe('session-only recovery', () => {
   beforeEach(() => {
     state.current = true;
     state.sessionId = 'a';
+    state.workspaceCwd = '/demo';
     state.currentModel = 'alpha';
     state.recovery.kind = 'interrupted_prompt';
     state.recovery.canContinue = true;
@@ -422,6 +425,7 @@ describe('session-only recovery', () => {
       '[data-testid="turn-model-switch-trigger"]',
     )!;
     expect(trigger.getAttribute('aria-label')).toBe('换模型继续');
+    expect(trigger.getAttribute('title')).toBe('换模型继续');
     expect(trigger.textContent).toBe('');
     expect(document.querySelector('[data-dropdown-label]')?.textContent).toBe(
       '换模型继续',
@@ -444,6 +448,20 @@ describe('session-only recovery', () => {
     });
     expect(retry).not.toHaveBeenCalled();
     expect(refresh).toHaveBeenCalledOnce();
+  });
+  it('clears a failed switch alert when the workspace changes', async () => {
+    client.sessionStatus.mockResolvedValueOnce({
+      ...idle,
+      hasActivePrompt: true,
+    });
+    const item = render(true);
+    await act(async () => item.click());
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe(
+      '当前会话暂时无法切换模型，请稍后重试。',
+    );
+    state.workspaceCwd = '/other';
+    render(true);
+    expect(document.querySelector('[role="alert"]')).toBeNull();
   });
   it('cancels before switching when cancellation confirmation declines', async () => {
     vi.mocked(window.confirm)
