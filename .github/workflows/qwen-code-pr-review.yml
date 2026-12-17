@@ -206,6 +206,7 @@ jobs:
           echo "bot_login=${{ vars.REVIEW_BOT_LOGIN || 'qwen-code-review-bot' }}" >> "$GITHUB_OUTPUT"
 
   review-trust:
+    needs: ['authorize']
     # Trust resolution only gates a review request, so it runs on the triggers
     # that can start review-pr — never on a review verdict someone (or the
     # bot) posts. On a `pull_request_review` event GitHub runs THIS workflow
@@ -217,7 +218,11 @@ jobs:
     # branches), and keep this filter a superset: a review-pr whose trust
     # job was skipped never runs.
     if: |-
+      always() &&
       !cancelled() &&
+      (needs.authorize.result == 'success' ||
+       (github.event_name == 'workflow_dispatch' &&
+        needs.authorize.result == 'skipped')) &&
       (github.event_name == 'workflow_dispatch' ||
        (github.event_name == 'pull_request_target' &&
         github.event.pull_request.state == 'open' &&
@@ -252,6 +257,7 @@ jobs:
         env:
           GH_TOKEN: '${{ github.token }}'
           GITHUB_EVENT_JSON: '${{ toJSON(github.event) }}'
+          VERIFIED_WRITE_PERMISSION: '${{ needs.authorize.outputs.verified_write_permission }}'
         run: |-
           config_dir="$(mktemp -d "${RUNNER_TEMP:?}/review-trust-gh.XXXXXX")"
           trap 'rm -rf "$config_dir"' EXIT
@@ -2183,7 +2189,7 @@ jobs:
             PROMPT="${PROMPT} --effort medium"
           elif [ "$REVIEW_MODE" = "comment" ]; then
             if [ "$UNTRUSTED_PR" = "true" ]; then
-              FORK_DRAFT_PROMPT=" After composing a verified review and before cleanup, save a JSON draft at ${TMPDIR:-/tmp}/review.json with exactly three keys: the fetched commit_id, the drafted comments array, and the compose-review input as state. Omit the event and body fields. Give each inline comment path, line and body. For a range set start_line smaller than line, and set side and start_side to RIGHT. The trusted publisher owns submission, so do not invoke submit or write to GitHub."
+              FORK_DRAFT_PROMPT=" Before drafting the comments array and composing the final review, resolve every finding's anchor against the captured diff with qwen review resolve-anchors (using the anchors file from review findings --to-anchors and the plan's diffPath): use each resolved line (and start_line with side and start_side set to RIGHT when startLine differs from line), move any unmatched Critical into state.bodyCriticals, discard any unmatched Suggestion and add it to state.suggestionsDiscarded, and do not pre-stamp new current-round IDs onto freshly drafted comments (carry prior-round IDs only). After composing a verified review and before cleanup, save a JSON draft at ${TMPDIR:-/tmp}/review.json with exactly three keys: the fetched commit_id, the drafted comments array, and the compose-review input as state. Omit the event and body fields. Give each inline comment path, line and body. For a range set start_line smaller than line, and set side and start_side to RIGHT. The trusted publisher owns submission, so do not invoke submit or write to GitHub."
             else
               PROMPT="${PROMPT} --comment"
             fi

@@ -127,7 +127,7 @@ class ManagedStoreDecompositionTest {
                 findDeliverableTaskCancels/1:- findParkedOperations/1:- settleParkedOperation/3::REQUIRED:DEFAULT:false
                 turnInputAcceptance/3:-
                 settleTaskCancel/7::REQUIRED:DEFAULT:false hasExecutionRegistryFacts/2:- sessionsWithExecutionRegistryFacts/2:-
-                findOperation/3:- findDeliverableOperations/2:- claimOperation/5::REQUIRED:DEFAULT:false
+                findOperation/3:- findDeliverableOperations/1:- claimOperation/5::REQUIRED:DEFAULT:false
                 completeOperation/6::REQUIRED:DEFAULT:false failOperation/6::REQUIRED:DEFAULT:false renewLifecycleOperation/6::REQUIRED:DEFAULT:false
                 blockLifecycleOperation/7::REQUIRED:DEFAULT:false blockLifecycleOperation/8::REQUIRED:DEFAULT:false retryOperation/6::REQUIRED:DEFAULT:false
                 retryOperation/7::REQUIRED:DEFAULT:false markOperationAnswered/5::REQUIRED:DEFAULT:false replayCommand/4:-
@@ -144,10 +144,10 @@ class ManagedStoreDecompositionTest {
                 findMessageCoveredSequences/2:- findReplayWindow/2:- findReplayFloorTargets/1:-
                 advanceReplayFloor/3::REQUIRED:DEFAULT:false findMaterializationTargets/1:- materializeNextBatch/3::REQUIRED:READ_COMMITTED:false
                 deferMaterializationTarget/2::REQUIRED:READ_COMMITTED:false findDispatchable/1:- findRuntimeRecoveryParked/1:- databaseNow/0:- findLeasedTurn/3:- isHarnessSettledPrompt/3:-
-                claimTurn/5::REQUIRED:READ_COMMITTED:false renewTurn/5::REQUIRED:READ_COMMITTED:false releaseTurnLease/4::REQUIRED:READ_COMMITTED:false
+                claimTurn/5::REQUIRED:READ_COMMITTED:false renewTurn/5:- releaseTurnLease/4:-
                 markTurnRecoveryBlocked/6::REQUIRED:DEFAULT:false markTurnFailureRecovery/5::REQUIRED:DEFAULT:false requestRecoveryRecheck/3::REQUIRED:DEFAULT:false
                 parkTurnForRuntimeRecovery/6::REQUIRED:DEFAULT:false parkTurnForAction/4::REQUIRED:DEFAULT:false deferTurnRetry/5::REQUIRED:DEFAULT:false scheduleTurnRetry/6::REQUIRED:DEFAULT:false
-                bindHarness/5::REQUIRED:DEFAULT:false bindSessionHarness/3::REQUIRED:DEFAULT:false bindRecoveredHarness/6::REQUIRED:DEFAULT:false markSubmissionAttempted/4::REQUIRED:DEFAULT:false
+                bindHarness/5::REQUIRED:DEFAULT:false bindSessionHarness/3::REQUIRED:DEFAULT:false bindRecoveredHarness/6::REQUIRED:DEFAULT:false markSubmissionAttempted/4:-
                 withdrawSubmissionAttempted/4::REQUIRED:DEFAULT:false recordAdmission/6::REQUIRED:DEFAULT:false recordAdmissionHandOff/8::REQUIRED:DEFAULT:false adoptIngestAdmission/8::REQUIRED:DEFAULT:false recordStreamHandOff/7::REQUIRED:DEFAULT:false findPullHeldCancels/1:- paceHeldCancel/4::REQUIRED:DEFAULT:false recordRecoveryAdmission/8::REQUIRED:DEFAULT:false
                 retractContinuationOutput/6::REQUIRED:DEFAULT:false retractHarnessTurnOutput/7::REQUIRED:DEFAULT:false retractHarnessTurnOutput/10::REQUIRED:DEFAULT:false retractHarnessTurnOutput/11::REQUIRED:DEFAULT:false
                 recordHarnessEvents/6::REQUIRED:DEFAULT:false cancelUnadmittedTurn/4::REQUIRED:DEFAULT:false cancelBeforeAdmission/4::REQUIRED:DEFAULT:false
@@ -161,6 +161,7 @@ class ManagedStoreDecompositionTest {
                 lockBoundedResult/1:- namedRootDeadlock/1:- authorizeOrdinary/4::REQUIRED:DEFAULT:false
                 authorizeOrdinaryReadOnly/4:- ordinaryClaimFindsNothing/4:- authorizeOrdinaryStatus/4::REQUIRED:DEFAULT:false creatorActor/2:-
                 approvalSelection/4:- usesDataSource/1:- lockSnapshotWriter/4:-
+                requireCredential/4:- lockRecoveryImageWriter/6:-
                 lockPublicationWriter/6:- lockPublicationWriter/8:- acquireWriter/4::NOT_SUPPORTED:DEFAULT:false acquireWriter/5::NOT_SUPPORTED:DEFAULT:false
                 renewWriter/4::REQUIRED:DEFAULT:false renewWriter/5::REQUIRED:DEFAULT:false sealWriter/4::REQUIRED:DEFAULT:false
                 sealWriter/5::REQUIRED:DEFAULT:false quiesceOwnership/4::REQUIRED:DEFAULT:false releaseOwnership/4::REQUIRED:DEFAULT:false

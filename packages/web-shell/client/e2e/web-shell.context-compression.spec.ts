@@ -105,8 +105,8 @@ for (const theme of ['light', 'dark']) {
     });
     const ring = page.locator('[data-web-shell-context-usage]');
     await expect(ring).toHaveAttribute('aria-label', '64.0% context used');
-    // The ring opens the details panel, so the transcript snapshot this
-    // scenario asserts on comes from the slash command instead.
+    // The transcript snapshot this scenario asserts on comes from the slash
+    // command, while the popover exposes the details panel entry.
     const snapshotEditor = page.locator(
       '[data-web-shell-composer-surface] .cm-content[contenteditable="true"]',
     );
@@ -177,18 +177,34 @@ for (const theme of ['light', 'dark']) {
       name: 'Compress context',
       exact: true,
     });
-    const secondAction = hover.getByRole('button', {
+    const settingsAction = hover.getByRole('button', {
+      name: 'Compaction settings',
+      exact: true,
+    });
+    const detailsAction = hover.getByRole('button', {
       name: 'View details',
+      exact: true,
+    });
+    const thirdAction = hover.getByRole('button', {
+      name: '+ Add focus instructions (optional)',
       exact: true,
     });
     await expect(firstAction).toBeFocused();
     await firstAction.press('Tab');
-    await expect(secondAction).toBeFocused();
-    await secondAction.press('Tab');
+    await expect(settingsAction).toBeFocused();
+    await settingsAction.press('Tab');
+    await expect(detailsAction).toBeFocused();
+    await detailsAction.press('Tab');
+    await expect(thirdAction).toBeFocused();
+    await thirdAction.press('Tab');
     await expect(firstAction).toBeFocused();
     await firstAction.press('Shift+Tab');
-    await expect(secondAction).toBeFocused();
-    await secondAction.press('Shift+Tab');
+    await expect(thirdAction).toBeFocused();
+    await thirdAction.press('Shift+Tab');
+    await expect(detailsAction).toBeFocused();
+    await detailsAction.press('Shift+Tab');
+    await expect(settingsAction).toBeFocused();
+    await settingsAction.press('Shift+Tab');
     await expect(firstAction).toBeFocused();
     expect(
       daemon.requests.filter((request) =>
@@ -203,7 +219,10 @@ for (const theme of ['light', 'dark']) {
     await ring.focus();
     await ring.press('ArrowDown');
     await firstAction.press('Tab');
-    await secondAction.press('Enter');
+    await expect(settingsAction).toBeFocused();
+    await settingsAction.press('Tab');
+    await expect(detailsAction).toBeFocused();
+    await detailsAction.press('Enter');
     await expect(hover).not.toBeVisible();
     await expect(ring).toBeFocused();
     await expect(
@@ -213,7 +232,7 @@ for (const theme of ['light', 'dark']) {
     ).toHaveCount(1);
     const panel = page.locator('[class*="panel"][aria-busy]');
     const feedbackColor =
-      theme === 'dark' ? 'rgb(160, 160, 160)' : 'rgb(95, 98, 89)';
+      theme === 'dark' ? 'rgb(188, 192, 202)' : 'rgb(80, 87, 101)';
     const errorColor =
       theme === 'dark' ? 'rgb(252, 129, 129)' : 'rgb(192, 54, 44)';
     const compress = panel.getByRole('button', {
@@ -244,9 +263,11 @@ for (const theme of ['light', 'dark']) {
     await hoverCompress.press('Enter');
     await expect(hover).toBeFocused();
     await page.keyboard.press('Shift+Tab');
-    await expect(secondAction).toBeFocused();
+    await expect(detailsAction).toBeFocused();
     await page.keyboard.press('Tab');
-    await expect(secondAction).toBeFocused();
+    await expect(settingsAction).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(detailsAction).toBeFocused();
     await hover.focus();
     await page.keyboard.press('Enter');
     await expect(page.locator('body')).not.toHaveAttribute(
@@ -293,7 +314,7 @@ for (const theme of ['light', 'dark']) {
     await expect(hover).toContainText(
       'Compression completed. Context usage refreshed.',
     );
-    await expect(panel).toContainText('Remaining 80.0k');
+    await expect(panel).toContainText('Until auto-compression 70.0k');
     await expect(historical.locator('[class*="percentage"]')).toHaveText(
       '64.0%',
     );
@@ -356,7 +377,7 @@ for (const theme of ['light', 'dark']) {
     readFails = false;
     await panel.getByRole('button', { name: 'Refresh', exact: true }).click();
     await expect(ring).toHaveAttribute('aria-label', '15.0% context used');
-    await expect(panel).toContainText('Remaining 85.0k');
+    await expect(panel).toContainText('Until auto-compression 75.0k');
     expect(submitted).toHaveLength(3);
     await expect(historical.locator('[class*="percentage"]')).toHaveText(
       '64.0%',

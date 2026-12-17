@@ -5,10 +5,8 @@
  */
 
 import type { SandboxConfig } from '@qwen-code/qwen-code-core';
-import {
-  FatalSandboxError,
-  stripAnsiAndControl,
-} from '@qwen-code/qwen-code-core';
+import { FatalSandboxError } from '@qwen-code/qwen-code-core/utils/errors.js';
+import { stripAnsiAndControl } from '@qwen-code/qwen-code-core/utils/textUtils.js';
 import commandExists from 'command-exists';
 import { spawnSync } from 'node:child_process';
 import * as os from 'node:os';

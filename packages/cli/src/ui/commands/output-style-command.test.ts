@@ -25,10 +25,18 @@ const mockedT = vi.mocked(t);
 
 // The catalog is read from disk; substitute a fixed one so the test never
 // depends on the developer's own ~/.qwen/output-styles.
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return { ...actual, loadOutputStyleCatalog: vi.fn() };
+vi.mock('@qwen-code/qwen-code-core', async () => {
+  const { isSystemMdActive, resolveMainSessionOutputStyle } = await import(
+    '@qwen-code/qwen-code-core/core/prompts.js'
+  );
+  return {
+    ...(await import('@qwen-code/qwen-code-core/core/output-styles.js')),
+    ...(await import('@qwen-code/qwen-code-core/utils/debugLogger.js')),
+    ...(await import('@qwen-code/qwen-code-core/core/output-style-files.js')),
+    isSystemMdActive,
+    resolveMainSessionOutputStyle,
+    loadOutputStyleCatalog: vi.fn(),
+  };
 });
 const mockedLoadCatalog = vi.mocked(loadOutputStyleCatalog);
 

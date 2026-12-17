@@ -67,6 +67,7 @@ export interface SidebarFooterProps {
   /** Host navigation/status buttons between the theme toggle and custom items. */
   actions?: ReactNode;
   customItems: readonly SidebarFooterCustomItem[];
+  pairFileControls?: boolean;
   localFilesSlot?: ReactNode;
   desktopRelaySlot?: ReactNode;
   /** Rendered in the plain layout only; the rail places it in its own footer. */
@@ -92,6 +93,7 @@ export function SidebarFooter({
   themeControl,
   actions,
   customItems,
+  pairFileControls,
   localFilesSlot,
   desktopRelaySlot,
   collapseControl,
@@ -163,8 +165,17 @@ export function SidebarFooter({
             {railLayout && <span>{item.label}</span>}
           </button>
         ))}
-        {localFilesSlot}
-        {desktopRelaySlot}
+        {pairFileControls ? (
+          <div className={styles.navigationPair}>
+            {localFilesSlot}
+            {desktopRelaySlot}
+          </div>
+        ) : (
+          <>
+            {localFilesSlot}
+            {desktopRelaySlot}
+          </>
+        )}
         {!railLayout && collapseControl}
       </div>
     </div>

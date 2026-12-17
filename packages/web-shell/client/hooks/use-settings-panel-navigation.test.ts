@@ -62,4 +62,22 @@ describe('dispatchSettingsSubDialog catalog refresh', () => {
       'settings',
     );
   });
+
+  it('opens the compaction model dialog for compactionModel and respects presentation exclusion', () => {
+    const deps = makeDeps('/work/secondary');
+    dispatchSettingsSubDialog('compactionModel', 'user', deps);
+    expect(deps.settingsDialogKeyRef.current).toBe('compactionModel');
+    expect(deps.setModelSettingWorkspaceCwd).toHaveBeenCalledWith(
+      '/work/secondary',
+    );
+    expect(deps.setModelSettingScope).toHaveBeenCalledWith('user');
+    expect(deps.setModelDialogMode).toHaveBeenCalledWith('compaction');
+
+    const excludedDeps = {
+      ...makeDeps('/work/secondary'),
+      presentation: { excludeItems: ['setting:compaction-model' as const] },
+    };
+    dispatchSettingsSubDialog('compactionModel', 'workspace', excludedDeps);
+    expect(excludedDeps.setModelDialogMode).not.toHaveBeenCalled();
+  });
 });

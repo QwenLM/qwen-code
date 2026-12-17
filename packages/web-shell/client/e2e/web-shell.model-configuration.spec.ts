@@ -121,7 +121,14 @@ async function openModelSettings(
         description: 'Custom provider',
         protocol: 'openai',
         protocolOptions: ['openai', 'anthropic', 'gemini'],
-        steps: ['protocol', 'baseUrl', 'apiKey', 'models', 'advancedConfig'],
+        steps: [
+          'protocol',
+          'wireApi',
+          'baseUrl',
+          'apiKey',
+          'models',
+          'advancedConfig',
+        ],
         showAdvancedConfig: true,
       },
     ],
@@ -236,6 +243,9 @@ async function openModelSettings(
     await page
       .getByRole('button', { name: 'Toggle menu', exact: true })
       .click();
+    await page
+      .getByRole('button', { name: 'Main navigation', exact: true })
+      .click();
   }
   await page
     .getByRole('button', { name: 'Settings', exact: true })
@@ -293,22 +303,28 @@ async function openAdvancedConfiguration(page: Page, testInfo: TestInfo) {
 
 async function enterCustomConnection(page: Page) {
   await page.getByRole('button', { name: /Custom providers/ }).click();
-  await page
-    .getByRole('button', { name: /Standard OpenAI API format/ })
-    .click();
+  await expect(
+    page.getByRole('combobox', { name: 'API format' }),
+  ).toContainText('Chat Completions');
   await page
     .getByLabel('Base URL', { exact: true })
     .fill('https://models.example/v1');
-  await page.getByRole('button', { name: 'next', exact: true }).click();
   await page.getByLabel('API Key', { exact: true }).fill('test-only-api-key');
-  await page.getByRole('button', { name: 'next', exact: true }).click();
   await page
     .getByLabel('Model IDs', { exact: true })
     .fill('test-model, second-model, test-model');
-  await page.getByRole('button', { name: 'next', exact: true }).click();
-  await expect(
-    page.getByLabel('Context window', { exact: true }),
-  ).toBeVisible();
+  const context = page.getByLabel('Context window', { exact: true });
+  await expect(context).toBeHidden();
+  await page
+    .getByRole('button', { name: 'Advanced Config (optional)', exact: true })
+    .click();
+  await expect(context).toBeVisible();
+}
+
+async function reviewConfiguration(page: Page) {
+  await page
+    .getByRole('button', { name: 'Review configuration', exact: true })
+    .click();
 }
 
 for (const viewport of [
@@ -348,17 +364,21 @@ for (const viewport of [
       path: testInfo.outputPath('advanced.png'),
       fullPage: true,
     });
+    await reviewConfiguration(page);
+    await expect(
+      page.getByRole('button', { name: 'Save', exact: true }),
+    ).toBeVisible();
     await page.getByRole('button', { name: 'previous', exact: true }).click();
     await expect(page.getByLabel('Model IDs', { exact: true })).toHaveValue(
       'test-model, second-model, test-model',
     );
-    await page.getByRole('button', { name: 'next', exact: true }).click();
+    await expect(context).toBeVisible();
     await expect(context).toHaveValue('131072');
     await expect(maxTokens).toHaveValue('8192');
     await expect(
       page.getByRole('switch', { name: 'Enable thinking', exact: true }),
     ).toBeChecked();
-    await page.getByRole('button', { name: 'next', exact: true }).click();
+    await reviewConfiguration(page);
     await expect(page.getByText('131072', { exact: true })).toBeVisible();
     await expect(page.getByText('8192', { exact: true })).toBeVisible();
     await expect(
@@ -409,6 +429,7 @@ for (const viewport of [
         {
           providerId: 'custom-openai-compatible',
           protocol: 'openai',
+          wireApi: 'chat-completions',
           baseUrl: 'https://models.example/v1',
           apiKey: 'test-only-api-key',
           modelIds: ['test-model', 'second-model'],
@@ -437,7 +458,7 @@ test('keeps invalid values editable and preserves defaults on a failed save', as
   for (const input of [context, maxTokens]) {
     for (const value of ['0', '-1', '1.5', 'abc', '10000001']) {
       await input.fill(value);
-      await page.getByRole('button', { name: 'next', exact: true }).click();
+      await reviewConfiguration(page);
       await expect(input).toHaveValue(value);
       await expect(input).toHaveAttribute('aria-invalid', 'true');
       await expect(
@@ -451,7 +472,7 @@ test('keeps invalid values editable and preserves defaults on a failed save', as
     .check();
   await page.getByRole('checkbox', { name: 'Image', exact: true }).uncheck();
   await page.getByRole('checkbox', { name: 'Video', exact: true }).uncheck();
-  await page.getByRole('button', { name: 'next', exact: true }).click();
+  await reviewConfiguration(page);
   await expect(
     page.getByText('Select at least one input type or turn off modality.', {
       exact: true,
@@ -460,7 +481,7 @@ test('keeps invalid values editable and preserves defaults on a failed save', as
   await page
     .getByRole('switch', { name: 'Enable modality', exact: true })
     .uncheck();
-  await page.getByRole('button', { name: 'next', exact: true }).click();
+  await reviewConfiguration(page);
 
   const requests: DaemonAuthProviderInstallRequest[] = [];
   await page.route('**/workspace/auth/provider', async (route) => {
@@ -499,9 +520,10 @@ test('keeps invalid values editable and preserves defaults on a failed save', as
   await expect(
     page.getByRole('switch', { name: 'Enable modality', exact: true }),
   ).not.toBeChecked();
-  await page.getByRole('button', { name: 'next', exact: true }).click();
+  await reviewConfiguration(page);
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect.poll(() => requests.length).toBe(2);
+  expect(requests[0]).toHaveProperty('wireApi', 'chat-completions');
   expect(requests[0]).toHaveProperty('advancedConfig', {
     replaceExisting: true,
   });
@@ -530,9 +552,7 @@ test('starts a fresh provider configuration with default limits and capabilities
   await page
     .getByRole('option', { name: 'Image generation', exact: true })
     .click();
-  for (let index = 0; index < 5; index += 1) {
-    await page.getByRole('button', { name: 'previous', exact: true }).click();
-  }
+  await page.getByRole('button', { name: 'previous', exact: true }).click();
   await enterCustomConnection(page);
   await expect(
     page.getByRole('combobox', { name: 'Model purpose' }),
@@ -567,9 +587,12 @@ test('starts a fresh provider configuration with default limits and capabilities
 });
 
 function roleSetting(page: Page, name: string) {
-  return page.getByRole('group').filter({
-    has: page.locator('[data-slot="field-label"]').filter({ hasText: name }),
-  });
+  return page
+    .getByRole('group')
+    .filter({
+      has: page.locator('[data-slot="field-label"]').filter({ hasText: name }),
+    })
+    .locator('button:not([data-reset-setting])');
 }
 
 test('retries role configurations after closing and reopening a failed picker', async ({
@@ -590,14 +613,14 @@ test('retries role configurations after closing and reopening a failed picker', 
   });
   // Advisor Model is user-only and hidden on the Workspace tab.
   await page.getByRole('tab', { name: 'User', exact: true }).click();
-  await roleSetting(page, 'Advisor Model').getByRole('button').click();
+  await roleSetting(page, 'Advisor Model').click();
   const picker = page.getByRole('listbox', { name: 'Set Advisor Model' });
   await expect(picker.getByRole('alert')).toContainText(
     'Temporary model configuration failure',
   );
   await page.keyboard.press('Escape');
   await expect(picker).toHaveCount(0);
-  await roleSetting(page, 'Advisor Model').getByRole('button').click();
+  await roleSetting(page, 'Advisor Model').click();
   await expect(
     picker.getByRole('option', {
       name: /Configured (Test Model|Second Endpoint)/,
@@ -613,7 +636,7 @@ test('selects Advisor defaults, endpoint-specific image routes, and voice-only A
   // Advisor Model is user-only; configure it on the User tab, then return to
   // the Workspace tab for workspace-scoped Image/Voice model picks.
   await page.getByRole('tab', { name: 'User', exact: true }).click();
-  await roleSetting(page, 'Advisor Model').getByRole('button').click();
+  await roleSetting(page, 'Advisor Model').click();
   const advisor = page.getByRole('listbox', { name: 'Set Advisor Model' });
   await expect(
     advisor.getByRole('option', {
@@ -637,7 +660,7 @@ test('selects Advisor defaults, endpoint-specific image routes, and voice-only A
       key: 'advisorModel',
       value: 'openai:configured-test-model\0https://second.example/v1',
     });
-  await roleSetting(page, 'Advisor Model').getByRole('button').click();
+  await roleSetting(page, 'Advisor Model').click();
   await advisor.getByRole('option', { name: /Use main model/ }).click();
   await expect
     .poll(() =>
@@ -655,7 +678,7 @@ test('selects Advisor defaults, endpoint-specific image routes, and voice-only A
     });
 
   await page.getByRole('tab', { name: 'Workspace', exact: true }).click();
-  await roleSetting(page, 'Image Model').getByRole('button').click();
+  await roleSetting(page, 'Image Model').click();
   const images = page.getByRole('listbox', { name: 'Set Image Model' });
   await expect(
     images.getByRole('option', { name: /Image endpoint/ }),
@@ -675,7 +698,7 @@ test('selects Advisor defaults, endpoint-specific image routes, and voice-only A
       key: 'imageModel',
       value: 'openai:image-model\0https://images-two.example/v1',
     });
-  await roleSetting(page, 'Image Model').getByRole('button').click();
+  await roleSetting(page, 'Image Model').click();
   await expect(
     images.getByRole('option', { name: /Image endpoint two/ }),
   ).toHaveAttribute('aria-selected', 'true');
@@ -695,7 +718,7 @@ test('selects Advisor defaults, endpoint-specific image routes, and voice-only A
       value: '',
     });
 
-  await roleSetting(page, 'Voice Model').getByRole('button').click();
+  await roleSetting(page, 'Voice Model').click();
   const voices = page.getByRole('listbox', { name: 'Set Voice Model' });
   await expect(voices.getByRole('option')).toHaveCount(2);
   await voices
@@ -737,9 +760,7 @@ for (const [purpose, label, modelId] of [
       .getByRole('button', { name: '+ Add Model', exact: true })
       .click();
     await enterCustomConnection(page);
-    await page.getByRole('button', { name: 'previous', exact: true }).click();
     await page.getByLabel('Model IDs', { exact: true }).fill(modelId);
-    await page.getByRole('button', { name: 'next', exact: true }).click();
     await page.getByRole('combobox', { name: 'Model purpose' }).click();
     await page.getByRole('option', { name: label, exact: true }).click();
     await expect(
@@ -749,7 +770,7 @@ for (const [purpose, label, modelId] of [
       page.getByLabel('Maximum output tokens', { exact: true }),
     ).toHaveCount(0);
     await page.getByLabel('Context window', { exact: true }).fill('32768');
-    await page.getByRole('button', { name: 'next', exact: true }).click();
+    await reviewConfiguration(page);
     const dialog = page.getByRole('dialog', { name: 'Connect a Provider' });
     await expect(dialog.getByText(label, { exact: true })).toBeVisible();
     const requests: DaemonAuthProviderInstallRequest[] = [];
@@ -774,6 +795,7 @@ for (const [purpose, label, modelId] of [
         {
           providerId: 'custom-openai-compatible',
           protocol: 'openai',
+          wireApi: 'chat-completions',
           baseUrl: 'https://models.example/v1',
           apiKey: 'test-only-api-key',
           modelIds: [modelId],

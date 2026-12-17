@@ -44,7 +44,7 @@ import {
 } from './hosted-workspace-broker.js';
 import { hostedRuntimeSessionId } from './hosted-workspace-tool-turn.js';
 import { HOSTED_TOOL_APPROVAL_POLICY } from './hosted-tool-approval.js';
-import * as stdio from '../utils/stdioHelpers.js';
+import * as stdio from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { HostedMonitorWakeScheduler } from './hosted-monitor-wake.js';
 import { createMonitorWakeRunTurn } from './hosted-monitor-wake-turn.js';
 

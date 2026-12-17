@@ -15,7 +15,7 @@ import {
 } from 'vitest';
 import yargs from 'yargs';
 import { join } from 'node:path';
-import { atomicWriteFileSync } from '@qwen-code/qwen-code-core';
+import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import {
   deadlineOption,
   parseArgsCommand,
@@ -34,7 +34,7 @@ import {
 import {
   writeStdoutLine,
   writeStderrLineSafe,
-} from '../../utils/stdioHelpers.js';
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { arePermissionBitsEnforced } from '../../test-utils/permission-bits.js';
 
 // The handler reads the raw string from fd 0 (`--stdin`) and writes the
@@ -84,18 +84,23 @@ vi.mock('node:fs', async (importOriginal) => {
   return { ...mock, default: mock };
 });
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    atomicWriteFileSync: vi.fn((path: unknown, data: unknown) => {
-      fsState.written.set(String(path), String(data));
-    }),
-  };
-});
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/atomicFileWrite.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/utils/atomicFileWrite.js')
+      >();
+    return {
+      ...actual,
+      atomicWriteFileSync: vi.fn((path: unknown, data: unknown) => {
+        fsState.written.set(String(path), String(data));
+      }),
+    };
+  },
+);
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: vi.fn(),
   writeStderrLineSafe: vi.fn(),
 }));
@@ -106,9 +111,11 @@ vi.mock('../../utils/stdioHelpers.js', () => ({
 const reviewSettingsMock = vi.hoisted(() =>
   vi.fn((): Record<string, unknown> => ({})),
 );
-vi.mock('../../config/settings.js', async (importOriginal) => {
+vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import('../../config/settings.js')>();
+    await importOriginal<
+      typeof import('@qwen-code/settings/config/settings.js')
+    >();
   return {
     ...actual,
     // The production call carries `{ skipWorkspaceSettings: true }` — these

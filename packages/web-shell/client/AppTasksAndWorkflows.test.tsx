@@ -1886,6 +1886,64 @@ describe('App session callbacks', () => {
     expect(mockStore.appendLocalUserMessage).not.toHaveBeenCalled();
   });
 
+  it('opens Settings on the Context category from the composer compaction shortcut', async () => {
+    testState.settings = [
+      {
+        key: 'context.autoCompactThreshold',
+        type: 'number',
+        label: 'Auto-compaction threshold',
+        category: 'Context',
+        requiresRestart: false,
+        default: 0.85,
+        values: { effective: 0.85 },
+      },
+    ];
+    const { rerender } = renderApp({
+      settings: { excludeItems: ['setting:auto-compact-threshold'] },
+    });
+    await flush();
+    expect(
+      testState.latestChatEditorProps?.onOpenCompactionSettings,
+    ).toBeUndefined();
+    rerender({ settings: { includeItems: ['setting:fast-model'] } });
+    await flush();
+    expect(
+      testState.latestChatEditorProps?.onOpenCompactionSettings,
+    ).toBeUndefined();
+    rerender({ settings: {} });
+    await flush();
+
+    expect(
+      testState.latestChatEditorProps?.onOpenCompactionSettings,
+    ).toBeTypeOf('function');
+    await act(async () => {
+      testState.latestChatEditorProps?.onOpenCompactionSettings?.();
+    });
+    await flush();
+
+    expect(testState.latestSettingsInitialCategory).toBe('Context');
+  });
+
+  it('hides the compaction shortcut when the daemon does not expose the threshold setting', async () => {
+    testState.settings = [
+      {
+        key: 'context.fileFilter1',
+        type: 'string',
+        label: 'Context file filter 1',
+        category: 'Context',
+        requiresRestart: false,
+        default: '',
+        values: { effective: '' },
+      },
+    ];
+    renderApp({ settings: {} });
+    await flush();
+    expect(testState.latestChatEditorProps).toBeTruthy();
+    expect(
+      testState.latestChatEditorProps?.onOpenCompactionSettings,
+    ).toBeUndefined();
+  });
+
   it('opens the details panel from a transcript context card', async () => {
     mockSessionActions.getContextUsage.mockResolvedValue({
       ...paneContextFixture,
@@ -2170,6 +2228,13 @@ describe('App session callbacks', () => {
     };
     testState.backgroundTasks = [shell];
     testState.streamingState = 'responding';
+    mockConnection.backgroundTurn = {
+      turnId: 'turn-peer-1',
+      taskId: 'task-peer-1',
+      kind: 'peer',
+      startedAt: 10,
+      label: 'Message from another session (qwen-code-9f): done',
+    };
 
     const { container } = renderApp({
       header: { items: ['title', 'environment', 'rightPanel'] },
@@ -2199,9 +2264,12 @@ describe('App session callbacks', () => {
     expect(
       row!.querySelector('[data-testid="composer-task-chips"]'),
     ).not.toBeNull();
-    expect(
-      row!.querySelector('[data-testid="streaming-status"]'),
-    ).not.toBeNull();
+    const streaming = row!.querySelector('[data-testid="streaming-status"]');
+    expect(streaming).not.toBeNull();
+    expect(streaming!.getAttribute('data-background-kind')).toBe('peer');
+    expect(streaming!.getAttribute('data-background-label')).toBe(
+      'Message from another session (qwen-code-9f): done',
+    );
   });
 
   it('keeps background agents out of the chips in headerless embeds', () => {

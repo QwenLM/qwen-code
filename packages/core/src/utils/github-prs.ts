@@ -465,7 +465,7 @@ export function resolveGhBinary(
  * install path names the host's HOME, so it must never leave the process. The
  * bare name carries no layout and needs no field.
  */
-function fallbackBinaryField(
+export function fallbackBinaryField(
   env: Readonly<Record<string, string | undefined>>,
   gitRoot: string,
 ): { binary?: string } {
@@ -477,11 +477,15 @@ function fallbackBinaryField(
 export const GITHUB_PR_ERROR_MESSAGE_MAX = 512;
 
 export const GITHUB_PR_LIST_LIMIT = 30;
+export const MAX_PR_LIST_LIMIT = 100;
+export const MAX_PR_LIST_SEARCH_LENGTH = 256;
+
+export type GitHubPullRequestListState = 'open' | 'closed' | 'merged' | 'all';
 
 const GH_PR_LIST_FIELDS =
-  'number,title,url,author,headRefName,isDraft,reviewDecision,statusCheckRollup,updatedAt,state';
+  'number,title,url,author,headRefName,baseRefName,isDraft,reviewDecision,statusCheckRollup,updatedAt,state';
 
-const GH_PR_LIST_FIELDS_SLIM = 'number,url,headRefName,state';
+const GH_PR_LIST_FIELDS_SLIM = 'number,url,headRefName,baseRefName,state';
 
 export type GitHubPullRequestState = 'open' | 'draft' | 'merged' | 'closed';
 
@@ -503,6 +507,11 @@ export interface GitHubPullRequest {
   /** Author login, or empty when the account was deleted. */
   author: string;
   headRefName: string;
+  /**
+   * The branch the PR targets — the upstream a stacked PR builds on. Absent
+   * when gh reports none (a deleted base, or a field set that predates it).
+   */
+  baseRefName?: string;
   state: GitHubPullRequestState;
   reviewDecision: GitHubPullRequestReviewDecision | null;
   /** Aggregated CI rollup — the raw per-check array stays on the daemon. */
@@ -519,6 +528,7 @@ export type FetchGitHubPullRequestsResult =
       kind: 'failed';
       message: string;
       gitRoot: string;
+      reason?: 'invalid_query';
       /**
        * The gh binary this failure ran. Present only when resolution fell back
        * to an absolute install: that exact value is the one a client body must
@@ -986,6 +996,7 @@ interface GhPrListEntry {
   url?: string;
   author?: { login?: string } | null;
   headRefName?: string;
+  baseRefName?: string;
   isDraft?: boolean;
   state?: string;
   reviewDecision?: string | null;
@@ -1016,6 +1027,7 @@ function mapEntry(entry: GhPrListEntry): GitHubPullRequest | null {
     url: entry.url ?? '',
     author: entry.author?.login ?? '',
     headRefName: entry.headRefName ?? '',
+    ...(entry.baseRefName ? { baseRefName: entry.baseRefName } : {}),
     state,
     reviewDecision: mapReviewDecision(entry.reviewDecision),
     checks: aggregateChecks(entry.statusCheckRollup),
@@ -1038,12 +1050,16 @@ export function parseGhPrList(stdout: string): GitHubPullRequest[] {
 export interface FetchGitHubPullRequestsOptions {
   /** Bound on the returned list; defaults to {@link GITHUB_PR_LIST_LIMIT}. */
   limit?: number;
-  /** `open` (default, glanceable panel) or `all` (merged/closed heads too). */
-  state?: 'open' | 'all';
+  /** `open` (default, glanceable panel), `closed`, `merged`, or `all`. */
+  state?: GitHubPullRequestListState;
+  /** Author filter: `@me` or a valid GitHub login. */
+  author?: string;
+  /** GitHub PR search query passed via `--search=<value>`. */
+  search?: string;
   /**
-   * Request only number/url/headRefName/state. The panel's CI rollup field
-   * makes large `--state all` queries hit GitHub GraphQL server timeouts
-   * (504); branch-mapping consumers like PR backfill don't need it.
+   * Request only number/url/headRefName/baseRefName/state. The panel's CI
+   * rollup field makes large `--state all` queries hit GitHub GraphQL server
+   * timeouts (504); branch-mapping consumers like PR backfill don't need it.
    */
   slim?: boolean;
   /**
@@ -1055,6 +1071,55 @@ export interface FetchGitHubPullRequestsOptions {
   repo?: string;
   /** Cancels the in-flight `gh` subprocess and waits for it to be reaped. */
   signal?: AbortSignal;
+}
+
+const GITHUB_PR_LIST_STATES = new Set(['open', 'closed', 'merged', 'all']);
+const GITHUB_LOGIN_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+
+export function isValidGitHubPrListState(
+  value: string,
+): value is GitHubPullRequestListState {
+  return GITHUB_PR_LIST_STATES.has(value);
+}
+
+export function isValidGitHubPrAuthor(value: string): boolean {
+  return value === '@me' || GITHUB_LOGIN_PATTERN.test(value);
+}
+
+export function isValidGitHubPrSearch(value: string): boolean {
+  if (value.length > MAX_PR_LIST_SEARCH_LENGTH) return false;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return false;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 && !trimmed.startsWith('-');
+}
+
+export function validateGitHubPrListOptions(
+  options?: FetchGitHubPullRequestsOptions,
+): string | null {
+  if (!options) return null;
+  if (options.state !== undefined && !isValidGitHubPrListState(options.state)) {
+    return 'invalid pull request state filter';
+  }
+  if (options.author !== undefined && !isValidGitHubPrAuthor(options.author)) {
+    return 'invalid pull request author filter';
+  }
+  if (options.search !== undefined && !isValidGitHubPrSearch(options.search)) {
+    return 'invalid pull request search filter';
+  }
+  if (options.limit !== undefined) {
+    const maxLimit = options.slim ? 1000 : MAX_PR_LIST_LIMIT;
+    if (
+      !Number.isInteger(options.limit) ||
+      options.limit < 1 ||
+      options.limit > maxLimit
+    ) {
+      return `invalid pull request limit (expected integer 1..${maxLimit})`;
+    }
+  }
+  return null;
 }
 
 /**
@@ -1167,7 +1232,7 @@ export function isGitHubRateLimitMessage(message: string): boolean {
  * discarding stdout on non-zero exits (needed for batched `gh api graphql`
  * partial-error responses, where `gh` exits 1 while still printing JSON data).
  */
-async function runGhRaw(
+export async function runGhRaw(
   args: readonly string[],
   cwd: string,
   env: Readonly<Record<string, string | undefined>> | undefined,
@@ -1192,7 +1257,7 @@ async function runGhRaw(
  * and ghErrorMessage reports gh's diagnostic from it instead of Node's
  * "Command failed: <argv>" message.
  */
-async function runGh(
+export async function runGh(
   args: readonly string[],
   cwd: string,
   env: Readonly<Record<string, string | undefined>> | undefined,
@@ -1215,9 +1280,10 @@ function runGhPrList(
   env?: Readonly<Record<string, string | undefined>>,
   options: FetchGitHubPullRequestsOptions = {},
 ): Promise<string> {
+  const maxLimit = options.slim ? 1000 : MAX_PR_LIST_LIMIT;
   const limit = Math.min(
     Math.max(options.limit ?? GITHUB_PR_LIST_LIMIT, 1),
-    1000,
+    maxLimit,
   );
   const args = [
     'pr',
@@ -1229,6 +1295,10 @@ function runGhPrList(
     '--json',
     options.slim ? GH_PR_LIST_FIELDS_SLIM : GH_PR_LIST_FIELDS,
   ];
+  if (options.author !== undefined) args.push('--author', options.author);
+  if (options.search !== undefined) {
+    args.push(`--search=${options.search.trim()}`);
+  }
   if (options.repo !== undefined) args.push('--repo', options.repo);
   return runGh(args, gitRoot, env, GH_TIMEOUT_MS, options.signal);
 }
@@ -1284,6 +1354,15 @@ export async function fetchGitHubPullRequests(
   env?: Readonly<Record<string, string | undefined>>,
   options?: FetchGitHubPullRequestsOptions,
 ): Promise<FetchGitHubPullRequestsResult> {
+  const invalidQuery = validateGitHubPrListOptions(options);
+  if (invalidQuery !== null) {
+    return {
+      kind: 'failed',
+      reason: 'invalid_query',
+      message: invalidQuery,
+      gitRoot: findGitRoot(cwd) ?? cwd,
+    };
+  }
   const repo = options?.repo;
   if (repo !== undefined && !isSafeGhRepoArg(repo)) {
     return {
@@ -1324,7 +1403,7 @@ export async function fetchGitHubPullRequests(
 // ── View one PR ────────────────────────────────────────────
 
 const GH_PR_VIEW_FIELDS =
-  'url,title,headRefOid,mergeable,mergeStateStatus,isDraft,reviewDecision,state,statusCheckRollup';
+  'url,title,headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,isDraft,reviewDecision,state,statusCheckRollup';
 
 /** Upper bound on the failing check names a view reports. */
 export const GITHUB_PR_VIEW_FAILING_CHECKS_MAX = 20;
@@ -1334,6 +1413,45 @@ export const GITHUB_PR_VIEW_PENDING_CHECKS_MAX = 20;
 export type GitHubPullRequestMergeable = 'mergeable' | 'conflicting';
 export type GitHubPullRequestMergeStateStatus = SessionPrMergeStateStatus;
 
+/**
+ * Unambiguous, same-repo GitHub Actions check-run failure extracted from
+ * `gh pr view --json statusCheckRollup`. `runAttempt` is intentionally absent
+ * here because the rollup does not carry it; callers resolve and verify it via
+ * {@link fetchGitHubActionsJobFailure}.
+ */
+export interface GitHubPullRequestActionsFailure {
+  headSha: string;
+  /** Canonical endpoint `host[:port]` shared by the PR URL and `detailsUrl`. */
+  host: string;
+  /** `owner/repo` shared by the PR URL and `detailsUrl`. */
+  repo: string;
+  runId: number;
+  jobId: number;
+  workflowName: string;
+  checkName: string;
+  /** Uppercase failing conclusion from the rollup (e.g. `FAILURE`, `TIMED_OUT`). */
+  conclusion: string;
+}
+
+/**
+ * Verified single GitHub Actions failure identity after checking the Actions
+ * job REST payload for repo/host/head/run/job/workflow/check and real
+ * `runAttempt`. Matches `PrCiFailure`.
+ */
+export interface VerifiedGitHubActionsFailure {
+  headSha: string;
+  runId: number;
+  runAttempt: number;
+  workflowName: string;
+  checkName: string;
+}
+
+export type FetchGitHubActionsJobFailureResult =
+  | { kind: 'ok'; failure: VerifiedGitHubActionsFailure }
+  | { kind: 'ambiguous'; reason: string }
+  | { kind: 'cli_unavailable'; binary?: string }
+  | { kind: 'failed'; message: string; binary?: string };
+
 /** One PR as `gh pr view <url>` reports it, for the daemon's PR-state watch. */
 export interface GitHubPullRequestView {
   /** The canonical URL `gh` returned (it follows renames and transfers). */
@@ -1342,6 +1460,13 @@ export interface GitHubPullRequestView {
   title: string;
   /** `headRefOid`: the PR head commit. */
   headSha: string;
+  /**
+   * The PR's head and base branches. Absent when gh reports none, or on a
+   * payload that predates the fields. The base is the upstream a stacked PR
+   * builds on.
+   */
+  headRefName?: string;
+  baseRefName?: string;
   /** Draft PRs are `open` for watch lifecycle transitions; `isDraft` carries draft status for UI. */
   state: SessionPrState;
   /** Present when GitHub reports `isDraft`; absent on legacy fixtures. */
@@ -1370,6 +1495,12 @@ export interface GitHubPullRequestView {
   pendingChecks?: string[];
   /** Total distinct pending rollup entries when greater than `pendingChecks.length`. */
   pendingChecksTotal?: number;
+  /**
+   * Present only when `statusCheckRollup` has exactly one failing latest entry,
+   * no malformed entries were dropped, and that entry is a completed same-repo
+   * GitHub Actions check run with safe positive run and job IDs.
+   */
+  singleActionsFailure?: GitHubPullRequestActionsFailure;
 }
 
 /**
@@ -1405,6 +1536,8 @@ interface GhPrViewEntry {
   url?: unknown;
   title?: unknown;
   headRefOid?: unknown;
+  headRefName?: unknown;
+  baseRefName?: unknown;
   isDraft?: unknown;
   mergeable?: unknown;
   mergeStateStatus?: unknown;
@@ -1461,6 +1594,138 @@ function isOptionalString(value: unknown): boolean {
   return value === undefined || value === null || typeof value === 'string';
 }
 
+const HEAD_SHA_PATTERN = /^[a-f0-9]{40}$/i;
+const SAFE_OWNER_REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const ACTIONS_JOB_PATH_PATTERN =
+  /^\/([\w.-]+)\/([\w.-]+)\/actions\/runs\/([1-9]\d*)\/job\/([1-9]\d*)$/;
+const ACTIONS_API_RESOURCE_PATH_PATTERN =
+  /^(?:\/api\/v3)?\/repos\/([\w.-]+)\/([\w.-]+)\/actions\/(jobs|runs)\/([1-9]\d*)$/;
+const MAX_ACTIONS_IDENTITY_TEXT_LENGTH = 1024;
+
+function isSafeOwnerRepo(repo: string): boolean {
+  if (!SAFE_OWNER_REPO_PATTERN.test(repo) || repo.startsWith('-')) return false;
+  const [owner, name] = repo.split('/');
+  return owner !== '.' && owner !== '..' && name !== '.' && name !== '..';
+}
+
+function parsePositiveSafeId(raw: string): number | undefined {
+  const value = Number(raw);
+  return Number.isSafeInteger(value) && value > 0 && String(value) === raw
+    ? value
+    : undefined;
+}
+
+function parseActionsJobWebUrl(raw: unknown):
+  | {
+      protocol: 'http:' | 'https:';
+      host: string;
+      repo: string;
+      runId: number;
+      jobId: number;
+    }
+  | undefined {
+  if (typeof raw !== 'string') return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return undefined;
+  }
+  if (
+    (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+    parsed.username ||
+    parsed.password
+  ) {
+    return undefined;
+  }
+  const match = ACTIONS_JOB_PATH_PATTERN.exec(parsed.pathname);
+  if (!match) return undefined;
+  const repo = `${match[1]}/${match[2]}`;
+  if (!isSafeOwnerRepo(repo)) return undefined;
+  const runId = parsePositiveSafeId(match[3]!);
+  const jobId = parsePositiveSafeId(match[4]!);
+  if (runId === undefined || jobId === undefined) return undefined;
+  return {
+    protocol: parsed.protocol,
+    host: canonicalGhRepoHost(parsed.host),
+    repo,
+    runId,
+    jobId,
+  };
+}
+
+function extractSingleActionsFailure(
+  viewUrl: string,
+  headSha: string,
+  latestRollup: readonly GitHubCheckRollupEntry[],
+  droppedAny: boolean,
+): GitHubPullRequestActionsFailure | undefined {
+  if (droppedAny || !HEAD_SHA_PATTERN.test(headSha)) return undefined;
+  const failing = latestRollup.filter(isFailingRollupEntry);
+  if (failing.length !== 1) return undefined;
+  const item = failing[0]!;
+  if (item.__typename !== 'CheckRun') return undefined;
+  const check = item as GhCheckRun;
+  const status =
+    typeof check.status === 'string' ? check.status.toUpperCase() : '';
+  const conclusion = checkRunConclusion(check);
+  if (
+    status !== 'COMPLETED' ||
+    conclusion === undefined ||
+    !FAILING_CHECK_RUN_CONCLUSIONS.has(conclusion)
+  ) {
+    return undefined;
+  }
+  if (
+    typeof check.workflowName !== 'string' ||
+    check.workflowName.trim().length === 0 ||
+    check.workflowName.length > MAX_ACTIONS_IDENTITY_TEXT_LENGTH ||
+    typeof check.name !== 'string' ||
+    check.name.trim().length === 0 ||
+    check.name.length > MAX_ACTIONS_IDENTITY_TEXT_LENGTH
+  ) {
+    return undefined;
+  }
+  const canonicalPrUrl = pullRequestViewUrl(viewUrl);
+  if (!canonicalPrUrl) return undefined;
+  const prParsed = new URL(canonicalPrUrl);
+  const prMatch = PULL_REQUEST_URL_PATH.exec(prParsed.pathname);
+  if (!prMatch) return undefined;
+  const prHost = canonicalGhRepoHost(prParsed.host);
+  const prRepo = `${prMatch[1]}/${prMatch[2]}`;
+  if (!isSafeOwnerRepo(prRepo)) return undefined;
+  const details = parseActionsJobWebUrl(check.detailsUrl);
+  if (
+    !details ||
+    details.protocol !== prParsed.protocol ||
+    details.host !== prHost ||
+    details.repo.toLowerCase() !== prRepo.toLowerCase()
+  ) {
+    return undefined;
+  }
+  return {
+    headSha,
+    host: prHost,
+    repo: prRepo,
+    runId: details.runId,
+    jobId: details.jobId,
+    workflowName: check.workflowName,
+    checkName: check.name,
+    conclusion,
+  };
+}
+
+/**
+ * A branch ref as gh reports it. An empty or non-string value is not a ref:
+ * GitHub reports one for a deleted branch, and treating it as a name would
+ * make every such PR match every other one. The persisted bound and
+ * control-character gate live in the sidecar validator, which declines the
+ * write instead of storing a hostile name.
+ */
+function ghRefName(value: unknown): string | undefined {
+  return typeof value === 'string' && value !== '' ? value : undefined;
+}
+
 function parseGhPrViewEntry(entry: GhPrViewEntry): GitHubPullRequestView {
   if (typeof entry.url !== 'string' || entry.url === '') {
     throw new Error('unexpected gh output: missing url');
@@ -1485,8 +1750,11 @@ function parseGhPrViewEntry(entry: GhPrViewEntry): GitHubPullRequestView {
   // Entries gh would never print — not an object, or a state or conclusion
   // that is neither a string, null nor absent — are dropped rather than
   // failing the whole view.
-  const rollup = Array.isArray(entry.statusCheckRollup)
-    ? (entry.statusCheckRollup as Array<GhCheckRun | GhStatusContext>).filter(
+  const rawRollup = Array.isArray(entry.statusCheckRollup)
+    ? entry.statusCheckRollup
+    : undefined;
+  const rollup = rawRollup
+    ? (rawRollup as Array<GhCheckRun | GhStatusContext>).filter(
         (item) =>
           item !== null &&
           typeof item === 'object' &&
@@ -1498,6 +1766,10 @@ function parseGhPrViewEntry(entry: GhPrViewEntry): GitHubPullRequestView {
           isOptionalString((item as GhCheckRun).conclusion),
       )
     : undefined;
+  const droppedAny =
+    rawRollup !== undefined &&
+    rollup !== undefined &&
+    rollup.length !== rawRollup.length;
   const latestRollup = rollup ? latestRollupEntries(rollup) : [];
   const failingChecks: string[] = [];
   const seenFailing = new Set<string>();
@@ -1534,6 +1806,12 @@ function parseGhPrViewEntry(entry: GhPrViewEntry): GitHubPullRequestView {
       failingChecksTotal += 1;
     }
   }
+  const singleActionsFailure = extractSingleActionsFailure(
+    entry.url,
+    entry.headRefOid,
+    latestRollup,
+    droppedAny,
+  );
   const view: GitHubPullRequestView = {
     url: entry.url,
     title: typeof entry.title === 'string' ? entry.title : '',
@@ -1548,6 +1826,7 @@ function parseGhPrViewEntry(entry: GhPrViewEntry): GitHubPullRequestView {
     ...(pendingChecksTotal > pendingChecks.length
       ? { pendingChecksTotal }
       : {}),
+    ...(singleActionsFailure ? { singleActionsFailure } : {}),
   };
   // UNKNOWN (still computing) and anything unrecognised map to absent, so a
   // caller never overwrites a known value with a guess.
@@ -1556,6 +1835,10 @@ function parseGhPrViewEntry(entry: GhPrViewEntry): GitHubPullRequestView {
   if (mergeable === 'MERGEABLE') view.mergeable = 'mergeable';
   else if (mergeable === 'CONFLICTING') view.mergeable = 'conflicting';
   if (typeof entry.isDraft === 'boolean') view.isDraft = entry.isDraft;
+  const headRefName = ghRefName(entry.headRefName);
+  if (headRefName !== undefined) view.headRefName = headRefName;
+  const baseRefName = ghRefName(entry.baseRefName);
+  if (baseRefName !== undefined) view.baseRefName = baseRefName;
   const mergeStateStatus = mapMergeStateStatus(entry.mergeStateStatus);
   if (mergeStateStatus !== null) view.mergeStateStatus = mergeStateStatus;
   const reviewDecision = mapReviewDecision(entry.reviewDecision);
@@ -1581,17 +1864,24 @@ export function parseGhPrView(stdout: string): GitHubPullRequestView {
 const PULL_REQUEST_URL_PATH =
   /^\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:\/|\.diff$|\.patch$|$)/;
 
+export interface ParsedPullRequestViewUrl {
+  host: string;
+  hostname: string;
+  hasPort: boolean;
+  owner: string;
+  repo: string;
+  number: number;
+  canonicalUrl: string;
+}
+
 /**
- * The URL to hand `gh pr view`: `<scheme>//<host>/<owner>/<repo>/pull/<n>`
- * rebuilt from the parsed input, or undefined when the input is not an
- * http(s) pull request URL. Rebuilding drops credentials, a query, a
- * fragment, any tab path or `.diff` / `.patch` suffix and leading zeros of
- * the number, and anything
- * outside the accepted spellings — an issue URL, `/PULL/7` or `/pull/0`
- * (which `gh` would take as a branch name), a percent-encoded name — never
- * reaches it.
+ * Parse an http(s) pull request URL into validated components and its rebuilt
+ * `<scheme>//<host>/<owner>/<repo>/pull/<n>` form, or undefined when the input
+ * is not a valid pull request URL.
  */
-export function pullRequestViewUrl(url: string): string | undefined {
+export function parsePullRequestViewUrlParts(
+  url: string,
+): ParsedPullRequestViewUrl | undefined {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -1605,11 +1895,36 @@ export function pullRequestViewUrl(url: string): string | undefined {
   const number = match ? Number(match[3]) : Number.NaN;
   if (!match || !Number.isSafeInteger(number) || number < 1) return undefined;
   const [, owner, repo] = match;
-  return `${parsed.protocol}//${parsed.host}/${owner}/${repo}/pull/${number}`;
+  if (owner === '.' || owner === '..' || repo === '.' || repo === '..') {
+    return undefined;
+  }
+  return {
+    host: parsed.host,
+    hostname: parsed.hostname,
+    hasPort: parsed.port.length > 0,
+    owner: owner!,
+    repo: repo!,
+    number,
+    canonicalUrl: `${parsed.protocol}//${parsed.host}/${owner}/${repo}/pull/${number}`,
+  };
+}
+
+/**
+ * The URL to hand `gh pr view`: `<scheme>//<host>/<owner>/<repo>/pull/<n>`
+ * rebuilt from the parsed input, or undefined when the input is not an
+ * http(s) pull request URL. Rebuilding drops credentials, a query, a
+ * fragment, any tab path or `.diff` / `.patch` suffix and leading zeros of
+ * the number, and anything
+ * outside the accepted spellings — an issue URL, `/PULL/7` or `/pull/0`
+ * (which `gh` would take as a branch name), a percent-encoded name — never
+ * reaches it.
+ */
+export function pullRequestViewUrl(url: string): string | undefined {
+  return parsePullRequestViewUrlParts(url)?.canonicalUrl;
 }
 
 /** Why `cwd` cannot host a `gh pr view`, or undefined when it can. */
-function viewWorkingDirectoryProblem(
+export function viewWorkingDirectoryProblem(
   cwd: string,
 ): { reason: 'cwd_missing' | 'cwd_unusable'; message: string } | undefined {
   let isDirectory: boolean;
@@ -1725,6 +2040,269 @@ export async function fetchGitHubPullRequestView(
   }
 }
 
+// ── Verify one GitHub Actions job failure ──────────────────
+
+function parseBareEndpointHost(host: string): URL | undefined {
+  if (!host || host.startsWith('-') || canonicalGhRepoHost(host) !== host) {
+    return undefined;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(`https://${host}`);
+  } catch {
+    return undefined;
+  }
+  if (
+    parsed.username ||
+    parsed.password ||
+    parsed.pathname !== '/' ||
+    parsed.search ||
+    parsed.hash
+  ) {
+    return undefined;
+  }
+  return parsed;
+}
+
+function isValidActionsJobCandidate(
+  candidate: GitHubPullRequestActionsFailure,
+): boolean {
+  return (
+    HEAD_SHA_PATTERN.test(candidate.headSha) &&
+    parseBareEndpointHost(candidate.host) !== undefined &&
+    isSafeOwnerRepo(candidate.repo) &&
+    Number.isSafeInteger(candidate.runId) &&
+    candidate.runId > 0 &&
+    Number.isSafeInteger(candidate.jobId) &&
+    candidate.jobId > 0 &&
+    typeof candidate.workflowName === 'string' &&
+    candidate.workflowName.trim().length > 0 &&
+    candidate.workflowName.length <= MAX_ACTIONS_IDENTITY_TEXT_LENGTH &&
+    typeof candidate.checkName === 'string' &&
+    candidate.checkName.trim().length > 0 &&
+    candidate.checkName.length <= MAX_ACTIONS_IDENTITY_TEXT_LENGTH &&
+    FAILING_CHECK_RUN_CONCLUSIONS.has(candidate.conclusion)
+  );
+}
+
+function matchesActionsApiRepoResource(
+  raw: unknown,
+  expectedHost: string,
+  expectedRepo: string,
+  kind: 'jobs' | 'runs',
+  expectedId: number,
+): boolean {
+  if (typeof raw !== 'string') return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (
+    (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+    parsed.username ||
+    parsed.password
+  ) {
+    return false;
+  }
+  const parsedHost = canonicalGhRepoHost(parsed.host);
+  const hostOk =
+    parsedHost === expectedHost ||
+    (expectedHost === 'github.com' && parsedHost === 'api.github.com') ||
+    (/^[^./:]+\.ghe\.com$/i.test(expectedHost) &&
+      parsedHost === `api.${expectedHost}`);
+  if (!hostOk) return false;
+  const match = ACTIONS_API_RESOURCE_PATH_PATTERN.exec(parsed.pathname);
+  if (!match) return false;
+  const repo = `${match[1]}/${match[2]}`;
+  const id = parsePositiveSafeId(match[4]!);
+  return (
+    repo.toLowerCase() === expectedRepo.toLowerCase() &&
+    match[3] === kind &&
+    id === expectedId
+  );
+}
+
+/**
+ * Parse and cross-verify a `GET repos/<owner>/<repo>/actions/jobs/<jobId>`
+ * payload against the rollup candidate. Never guesses `runAttempt` or ignores
+ * mismatches: any missing or conflicting field returns `ambiguous` so callers
+ * omit `ciFailure` and preserve both deliveries.
+ */
+export function parseGhActionsJobFailure(
+  stdout: string,
+  candidate: GitHubPullRequestActionsFailure,
+):
+  | { kind: 'ok'; failure: VerifiedGitHubActionsFailure }
+  | { kind: 'ambiguous'; reason: string } {
+  if (!isValidActionsJobCandidate(candidate)) {
+    return { kind: 'ambiguous', reason: 'invalid Actions failure candidate' };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return { kind: 'ambiguous', reason: 'unparsable Actions job JSON' };
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return {
+      kind: 'ambiguous',
+      reason: 'Actions job payload is not an object',
+    };
+  }
+  const job = parsed as Record<string, unknown>;
+  if (typeof job['id'] !== 'number' || job['id'] !== candidate.jobId) {
+    return { kind: 'ambiguous', reason: 'Actions job id mismatch' };
+  }
+  if (typeof job['run_id'] !== 'number' || job['run_id'] !== candidate.runId) {
+    return { kind: 'ambiguous', reason: 'Actions job run_id mismatch' };
+  }
+  const runAttempt = job['run_attempt'];
+  if (
+    typeof runAttempt !== 'number' ||
+    !Number.isSafeInteger(runAttempt) ||
+    runAttempt <= 0
+  ) {
+    return {
+      kind: 'ambiguous',
+      reason: 'missing or invalid Actions run_attempt',
+    };
+  }
+  const headSha = job['head_sha'];
+  if (
+    typeof headSha !== 'string' ||
+    !HEAD_SHA_PATTERN.test(headSha) ||
+    headSha.toLowerCase() !== candidate.headSha.toLowerCase()
+  ) {
+    return { kind: 'ambiguous', reason: 'Actions job head_sha mismatch' };
+  }
+  const status =
+    typeof job['status'] === 'string' ? job['status'].toUpperCase() : '';
+  const conclusion =
+    typeof job['conclusion'] === 'string'
+      ? job['conclusion'].toUpperCase()
+      : '';
+  if (
+    status !== 'COMPLETED' ||
+    !FAILING_CHECK_RUN_CONCLUSIONS.has(conclusion) ||
+    conclusion !== candidate.conclusion
+  ) {
+    return {
+      kind: 'ambiguous',
+      reason: 'Actions job status or conclusion mismatch',
+    };
+  }
+  if (typeof job['name'] !== 'string' || job['name'] !== candidate.checkName) {
+    return { kind: 'ambiguous', reason: 'Actions job name mismatch' };
+  }
+  if (
+    typeof job['workflow_name'] !== 'string' ||
+    job['workflow_name'] !== candidate.workflowName
+  ) {
+    return { kind: 'ambiguous', reason: 'Actions job workflow_name mismatch' };
+  }
+  const htmlJob = parseActionsJobWebUrl(job['html_url']);
+  if (
+    !htmlJob ||
+    htmlJob.host !== candidate.host ||
+    htmlJob.repo.toLowerCase() !== candidate.repo.toLowerCase() ||
+    htmlJob.runId !== candidate.runId ||
+    htmlJob.jobId !== candidate.jobId
+  ) {
+    return { kind: 'ambiguous', reason: 'Actions job html_url mismatch' };
+  }
+  if (
+    job['url'] !== undefined &&
+    job['url'] !== null &&
+    !matchesActionsApiRepoResource(
+      job['url'],
+      candidate.host,
+      candidate.repo,
+      'jobs',
+      candidate.jobId,
+    )
+  ) {
+    return { kind: 'ambiguous', reason: 'Actions job url mismatch' };
+  }
+  if (
+    job['run_url'] !== undefined &&
+    job['run_url'] !== null &&
+    !matchesActionsApiRepoResource(
+      job['run_url'],
+      candidate.host,
+      candidate.repo,
+      'runs',
+      candidate.runId,
+    )
+  ) {
+    return { kind: 'ambiguous', reason: 'Actions job run_url mismatch' };
+  }
+  return {
+    kind: 'ok',
+    failure: {
+      headSha: candidate.headSha,
+      runId: candidate.runId,
+      runAttempt,
+      workflowName: candidate.workflowName,
+      checkName: candidate.checkName,
+    },
+  };
+}
+
+/**
+ * Bounded `gh api repos/<owner>/<repo>/actions/jobs/<jobId>` lookup for a
+ * single new GitHub Actions failure candidate, verifying repo/host/head/run/
+ * job/workflow/check and obtaining the exact `runAttempt`.
+ */
+export async function fetchGitHubActionsJobFailure(
+  candidate: GitHubPullRequestActionsFailure,
+  cwd: string,
+  env?: Readonly<Record<string, string | undefined>>,
+  options?: { signal?: AbortSignal },
+): Promise<FetchGitHubActionsJobFailureResult> {
+  if (!isValidActionsJobCandidate(candidate)) {
+    return { kind: 'ambiguous', reason: 'invalid Actions failure candidate' };
+  }
+  const parsedHost = parseBareEndpointHost(candidate.host);
+  if (!parsedHost) {
+    return { kind: 'ambiguous', reason: 'invalid Actions failure host' };
+  }
+  const cwdProblem = viewWorkingDirectoryProblem(cwd);
+  if (cwdProblem !== undefined) {
+    return { kind: 'failed', message: cwdProblem.message };
+  }
+  const hasPort = parsedHost.port.length > 0;
+  const hostArgs = hasPort ? [] : ['--hostname', parsedHost.hostname];
+  const childEnv = hasPort
+    ? { ...(env ?? process.env), GH_HOST: parsedHost.host }
+    : env;
+  const endpoint = `repos/${candidate.repo}/actions/jobs/${candidate.jobId}`;
+  let stdout: string;
+  try {
+    stdout = await runGh(
+      ['api', ...hostArgs, endpoint],
+      cwd,
+      childEnv,
+      GH_TIMEOUT_MS,
+      options?.signal,
+    );
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return {
+        kind: 'cli_unavailable',
+        ...fallbackBinaryField(ghEnv(childEnv), cwd),
+      };
+    }
+    return {
+      kind: 'failed',
+      message: ghErrorMessage(error, 'gh api'),
+      ...fallbackBinaryField(ghEnv(childEnv), cwd),
+    };
+  }
+  return parseGhActionsJobFailure(stdout, candidate);
+}
+
 // ── Batched GraphQL PR observation ─────────────────────────
 
 /**
@@ -1775,6 +2353,8 @@ const GH_PR_VIEW_BATCH_FRAGMENT = `fragment PrViewFields on PullRequest {
   url
   title
   headRefOid
+  headRefName
+  baseRefName
   mergeable
   mergeStateStatus
   isDraft
@@ -2423,6 +3003,8 @@ export interface GitHubPullRequestCommentActivity {
   unresolvedReviewThreads?: number;
   /** True when unresolvedReviewThreads > 0 and earlier review threads exist outside the window. */
   unresolvedReviewThreadsTruncated?: true;
+  /** True whenever earlier review threads exist outside the last-100 window, even if all visible threads are resolved. */
+  reviewThreadsHasPreviousPage?: true;
   /** Active approving reviewer logins from `latestOpinionatedReviews(last: 20)`, newest first; empty when none. */
   approvedBy?: string[];
 }
@@ -2549,6 +3131,7 @@ function parseGhPrCommentActivityRecord(
   const threadsContainer = record['reviewThreads'];
   let unresolvedReviewThreads: number | undefined;
   let unresolvedReviewThreadsTruncated: true | undefined;
+  let reviewThreadsHasPreviousPage: true | undefined;
   if (
     threadsContainer !== null &&
     typeof threadsContainer === 'object' &&
@@ -2581,12 +3164,14 @@ function parseGhPrCommentActivityRecord(
         'pageInfo'
       ];
       if (
-        count > 0 &&
         pageInfo !== null &&
         typeof pageInfo === 'object' &&
         (pageInfo as Record<string, unknown>)['hasPreviousPage'] === true
       ) {
-        unresolvedReviewThreadsTruncated = true;
+        reviewThreadsHasPreviousPage = true;
+        if (count > 0) {
+          unresolvedReviewThreadsTruncated = true;
+        }
       }
     }
   }
@@ -2654,6 +3239,9 @@ function parseGhPrCommentActivityRecord(
       : {}),
     ...(unresolvedReviewThreadsTruncated
       ? { unresolvedReviewThreadsTruncated: true }
+      : {}),
+    ...(reviewThreadsHasPreviousPage
+      ? { reviewThreadsHasPreviousPage: true }
       : {}),
     ...(approvedBy !== undefined ? { approvedBy } : {}),
   };
@@ -2787,6 +3375,7 @@ export interface CreateGitHubPullRequestOptions {
   body?: string;
   base?: string;
   head?: string;
+  draft?: boolean;
 }
 
 export type CreateGitHubPullRequestResult =
@@ -2813,8 +3402,15 @@ function runGhPrCreate(
   args.push('--body', opts.body ?? '');
   if (opts.base) args.push('--base', opts.base);
   if (opts.head) args.push('--head', opts.head);
+  if (opts.draft === true) args.push('--draft');
   return runGh(args, gitRoot, env, GH_CREATE_TIMEOUT_MS);
 }
+
+export {
+  GITHUB_PR_TEMPLATE_CANDIDATES,
+  GITHUB_PR_TEMPLATE_MAX_BYTES,
+  readGitHubPullRequestTemplate,
+} from './github-pr-template.js';
 
 /**
  * Create a pull request via `gh pr create`. Returns the PR URL on success.

@@ -14,6 +14,7 @@ import type { ReactNode } from 'react';
 export interface SidebarNavEntry {
   key: string;
   label: string;
+  displayLabel?: string;
   active: boolean;
   disabled?: boolean;
   testId?: string;

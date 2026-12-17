@@ -63,8 +63,40 @@ case "$RPC_RETRY" in
 esac
 # The main lane's workspaces: the CLI, serve, and core suites.
 main_workspaces=('@qwen-code/qwen-code' '@qwen-code/serve' '@qwen-code/qwen-code-core')
-# The heap cap `npm run test:ci:workspaces` gives each workspace suite.
-workspace_node_options='--max-old-space-size=3072'
+# Self-hosted egress-proxy runners export NODE_USE_ENV_PROXY=1, causing Node 22
+# to emit `[UNDICI-EHPA]` on stderr for every child process and breaking suites
+# that assert exact stderr. Suppress only that experimental warning across all
+# lanes while avoiding duplication on nested invocations.
+raw_node_options="${NODE_OPTIONS:-}"
+base_node_options="$raw_node_options"
+case " ${base_node_options} " in
+  *" --disable-warning=UNDICI-EHPA "*) ;;
+  *) base_node_options="${base_node_options:+${base_node_options} }--disable-warning=UNDICI-EHPA" ;;
+esac
+# The heap cap `npm run test:ci:workspaces` gives each workspace suite. Keep
+# that cap authoritative and drop preload carriers from inherited options so a
+# runner's NODE_OPTIONS cannot replace the heap limit or inject preloads.
+ambient_node_options=()
+if [ -n "${raw_node_options}" ]; then
+  read -r -a inherited_options <<< "${raw_node_options}" || true
+  skip_next=false
+  for option in "${inherited_options[@]}"; do
+    if [ "${skip_next}" = true ]; then
+      skip_next=false
+      continue
+    fi
+    case "${option}" in
+      --max-old-space-size=* | --require=* | --import=* | --loader=* | --experimental-loader=* | -r=* | --disable-warning=UNDICI-EHPA) ;;
+      --max-old-space-size | --require | --import | --loader | --experimental-loader | -r) skip_next=true ;;
+      -r?*) ;;
+      *) ambient_node_options+=("${option}") ;;
+    esac
+  done
+fi
+workspace_node_options='--max-old-space-size=3072 --disable-warning=UNDICI-EHPA'
+if ((${#ambient_node_options[@]} > 0)); then
+  workspace_node_options="${ambient_node_options[*]} ${workspace_node_options}"
+fi
 
 # Half a Vitest worker cap, at least 1; 2 where the cap is unset or not a count.
 half_cap() {
@@ -88,15 +120,33 @@ side_threads="$(half_cap "${VITEST_MAX_THREADS:-}")"
 # clock. Making that guard correct would mean threading the step's real start in
 # from ci.yml, more new surface than the one truncation it would avoid.
 #
-# Run one suite command and re-run it once when its own log proves the run was
-# all-green and the only failure was the RPC budget. Used for
-# `npm run test:scripts:unit`, a single suite whose whole log is its own report;
-# the workspace lanes use run_lane_suites below, which has to tell one
-# workspace's report from another's.
-#
-# The first attempt is teed because the decision needs the text. The retry is
-# not: nothing reads its status but the lane's, so it streams straight through
-# exactly as this suite did before there was a retry.
+# An isolated retry uses half the lane's normal worker cap to relieve pressure
+# on the Vitest coordinator. A second retry needs fresh evidence: a passing
+# workspace is done, and a different failure must stand even with budget left.
+retry_rpc_suite() {
+  local log="$1" forks threads attempt started
+  local -a result
+  shift
+  forks="$(half_cap "${VITEST_MAX_FORKS:-}")"
+  threads="$(half_cap "${VITEST_MAX_THREADS:-}")"
+  for ((attempt = 1; attempt <= RPC_RETRY; attempt++)); do
+    echo "::warning::Every test passed but Vitest reported the worker RPC timeout as an unhandled error; re-running this suite (attempt ${attempt} of ${RPC_RETRY}, forks=${forks}, threads=${threads})."
+    started=$SECONDS
+    VITEST_MAX_FORKS="$forks" VITEST_MAX_THREADS="$threads" "$@" 2>&1 | tee "$log"
+    result=("${PIPESTATUS[@]}")
+    if [ "${GITHUB_JOB:-}" = test ] && [ -z "${VITEST:-}" ]; then
+      echo "::notice title=CI RPC retry seconds::$((SECONDS - started))"
+    fi
+    [ "${result[1]}" -eq 0 ] || return 1
+    if [ "${result[0]}" -eq 0 ] || [ "$attempt" -eq "$RPC_RETRY" ] ||
+      ! rpc_only_failure_text "${result[0]}" < "$log"; then
+      return "${result[0]}"
+    fi
+  done
+}
+
+# The scripts suite has one report. Workspace batches need run_lane_suites
+# below to separate each workspace's evidence before starting a retry.
 run_suite() {
   local log rc
   log="$(mktemp "${TMPDIR:-/tmp}/unit-lane-suite.XXXXXX")" || {
@@ -107,15 +157,8 @@ run_suite() {
   rc="${PIPESTATUS[0]}"
   if [ "$rc" -ne 0 ] && [ "$RPC_RETRY" -gt 0 ] &&
     rpc_only_failure_text "$rc" < "$log"; then
-    local attempt
-    for ((attempt = 1; attempt <= RPC_RETRY; attempt++)); do
-      echo "::warning::Every test passed but Vitest reported the worker RPC timeout as an unhandled error; re-running this suite (attempt ${attempt} of ${RPC_RETRY})."
-      rm -f "$log"
-      "$@"
-      rc=$?
-      [ "$rc" -eq 0 ] && return 0
-    done
-    return "$rc"
+    retry_rpc_suite "$log" "$@"
+    rc=$?
   fi
   rm -f "$log"
   return "$rc"
@@ -227,20 +270,15 @@ run_lane_suites() {
     rm -f "$log"
     return "$rc"
   fi
-  rm -f "$log"
-  echo "::warning::Every test passed but Vitest reported the worker RPC timeout as an unhandled error; re-running the affected workspace suites once."
-  local status=0 attempt round
-  for ((round = 1; round <= RPC_RETRY; round++)); do
-    status=0
-    for name in "${retryable[@]}"; do
-      npm run test:ci "--workspace=${name}" -- "${suite_args[@]}"
-      attempt=$?
-      if [ "$attempt" -ne 0 ] && [ "$status" -eq 0 ]; then
-        status="$attempt"
-      fi
-    done
-    [ "$status" -eq 0 ] && break
+  local status=0 attempt
+  for name in "${retryable[@]}"; do
+    retry_rpc_suite "$log" npm run test:ci "--workspace=${name}" -- "${suite_args[@]}"
+    attempt=$?
+    if [ "$attempt" -ne 0 ] && [ "$status" -eq 0 ]; then
+      status="$attempt"
+    fi
   done
+  rm -f "$log"
   # A workspace whose failure was not the transport was not re-run; its
   # failure is the lane's verdict even when every retry passed.
   if [ "$unproven" -eq 1 ] && [ "$status" -eq 0 ]; then
@@ -305,6 +343,65 @@ rpc_only_failure_text() {
 
 suite_args=("$@")
 
+# The trusted base selected packages/web-shell: run its audited downstream unit
+# test closure (web-shell, vscode-ide-companion, CLI export/manifest tests, and
+# web-shell/web-templates contract script tests) across both Linux shards with
+# normal failure propagation and RPC retry handling.
+#
+# The classifier's manifest audit only sees package dependencies, so the
+# closure also names the suites that reach `packages/web-shell/client/`
+# sources through a relative path at runtime: the CLI cross-package parity
+# tests and the core repo-wide envelope consumer scan.
+if [ "${QWEN_CI_WORKSPACE:-}" = 'packages/web-shell' ]; then
+  rc=0
+  NODE_OPTIONS="$workspace_node_options" run_lane_suites \
+    --workspace=packages/web-shell \
+    --workspace=packages/vscode-ide-companion || rc=$?
+  NODE_OPTIONS="$workspace_node_options" run_suite \
+    npm run test:ci --workspace=packages/cli -- \
+    src/ui/utils/export/formatters/html.test.ts \
+    src/commands/review/lib/manifest-repository-context.committed.test.ts \
+    src/commands/channel/session-scope-parity.test.ts \
+    src/serve/routes/autofix-pr-watches.test.ts \
+    src/serve/routes/weixin-auth.test.ts \
+    src/serve/routes/workspace-settings-i18n.test.ts \
+    src/serve/routes/workspace-settings.test.ts \
+    "${suite_args[@]}"
+  cli_rc=$?
+  if [ "$rc" -eq 0 ] && [ "$cli_rc" -ne 0 ]; then
+    rc=$cli_rc
+  fi
+  NODE_OPTIONS="$workspace_node_options" run_suite \
+    npm run test:ci --workspace=packages/core -- \
+    src/managed-runtime/managed-event-envelope.test.ts \
+    "${suite_args[@]}"
+  core_rc=$?
+  if [ "$rc" -eq 0 ] && [ "$core_rc" -ne 0 ]; then
+    rc=$core_rc
+  fi
+  scripts_args=("${suite_args[@]}")
+  if [ "${GITHUB_JOB:-}" = test ] && [ -z "${VITEST:-}" ]; then
+    scripts_args+=(--reporter=default --reporter=junit --outputFile.junit=scripts/tests/junit.xml)
+  fi
+  NODE_OPTIONS="$base_node_options" run_suite npm run test:scripts:unit -- \
+    scripts/tests/export-transcript-document-template.test.js \
+    scripts/tests/transcript-css-entry-filter.test.js \
+    scripts/tests/export-html-import-meta-guard.test.js \
+    scripts/tests/usage-trend-retention-parity.test.ts \
+    scripts/tests/web-terminal-build.test.ts \
+    scripts/tests/web-shell-publish-artifacts.test.js \
+    "${scripts_args[@]}"
+  scripts_rc=$?
+  if [ "$rc" -eq 0 ] && [ "$scripts_rc" -ne 0 ]; then
+    rc=$scripts_rc
+  fi
+  if [ "$rc" -eq 0 ] && [ "${GITHUB_JOB:-}" = test ] && [ -z "${VITEST:-}" ]; then
+    timeout 10s python3 -I scripts/ci/weekly-report.py --slow-tests ||
+      echo '::warning::Could not collect slow test timings.'
+  fi
+  exit "$rc"
+fi
+
 # The trusted base selected one standalone package. Both shards still run,
 # including the existing workspace-specific failure and RPC retry handling.
 if [ -n "${QWEN_CI_WORKSPACE:-}" ]; then
@@ -366,10 +463,13 @@ unset SIDE_LANE_LOG
   standalone_rc=0
   # A sharded run skips it on every shard but one.
   if [ -z "${QWEN_CI_SKIP_STANDALONE_RUNTIMES:-}" ]; then
-    npm run test:standalone:runtimes:ci
+    NODE_OPTIONS="$base_node_options" npm run test:standalone:runtimes:ci
     standalone_rc=$?
   fi
-  VITEST_MAX_FORKS="$side_forks" VITEST_MAX_THREADS="$side_threads" \
+  if [ "${GITHUB_JOB:-}" = test ] && [ -z "${VITEST:-}" ]; then
+    suite_args+=(--reporter=default --reporter=junit --outputFile.junit=scripts/tests/junit.xml)
+  fi
+  NODE_OPTIONS="$base_node_options" VITEST_MAX_FORKS="$side_forks" VITEST_MAX_THREADS="$side_threads" \
     run_suite npm run test:scripts:unit -- "${suite_args[@]}"
   scripts_rc=$?
   for lane_rc in "$workspaces_rc" "$standalone_rc" "$scripts_rc"; do
@@ -392,5 +492,10 @@ echo "Side lane exited with ${side_rc}."
 rm -f "$side_log"
 if [ "$rc" -eq 0 ]; then
   rc=$side_rc
+fi
+# Unit tests also invoke this script with a stub npm, inside Vitest.
+if [ "$rc" -eq 0 ] && [ "${GITHUB_JOB:-}" = test ] && [ -z "${VITEST:-}" ]; then
+  timeout 10s python3 -I scripts/ci/weekly-report.py --slow-tests ||
+    echo '::warning::Could not collect slow test timings.'
 fi
 exit "$rc"

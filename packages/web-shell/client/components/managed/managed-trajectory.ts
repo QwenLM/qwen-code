@@ -29,7 +29,12 @@ import type {
   ManagedAgentSessionEvent,
   ManagedAgentSessionSummary,
   ManagedAgentSessionTranscript,
+  ManagedDiagnosticStats,
 } from './managed-agent-provider';
+import {
+  planManagedRequestTimingInsertions,
+  readManagedTrajectoryStats,
+} from './managed-trajectory-stats';
 
 type Schemas = components['schemas'];
 
@@ -46,14 +51,14 @@ export interface ManagedTrajectoryCapabilities {
   live: boolean;
   /** Tool execution timing may be joined from activity measurements. */
   toolTiming: boolean;
+  /** Session model statistics may be joined from `session-stats/query`. */
+  modelStats: boolean;
 }
 
 /**
  * Capability declarations for the panel entry. S3 gates on these instead of
  * `managedMode` checks; `history`/`live` alone suffice to show the trajectory
- * while the timing surface degrades per the coverage reads. Session-level
- * usage belongs to the usage panel, which reads the diagnostics projection
- * itself.
+ * while the timing surface degrades per the coverage reads.
  */
 export function managedTrajectoryCapabilities(
   provider: ManagedAgentProvider,
@@ -65,6 +70,8 @@ export function managedTrajectoryCapabilities(
     live: typeof provider.subscribeEvents === 'function',
     toolTiming:
       diagnostics && typeof provider.diagnostics?.listActivity === 'function',
+    modelStats:
+      diagnostics && typeof provider.diagnostics?.getStatistics === 'function',
   };
 }
 
@@ -76,8 +83,13 @@ export interface ManagedTrajectoryOptions {
    * failed transcript page.
    */
   toolTiming?: boolean;
-  /** Max activity pages walked per transcript page. Defaults to 4. */
-  activityPageBudget?: number;
+  /**
+   * Join recorded model request timing from `diagnostics.getStatistics`.
+   * Defaults to true when `provider.diagnostics.getStatistics` is exposed.
+   */
+  modelStats?: boolean;
+  /** Invoked with the latest stats envelope read alongside a transcript page. */
+  onStatsRead?: (stats: ManagedDiagnosticStats | undefined) => void;
 }
 
 export interface ManagedTrajectoryBootstrap {
@@ -183,12 +195,27 @@ function toolFrame(
   kind: 'tool_call' | 'tool_call_update',
   status: string,
   event: ManagedAgentSessionEvent,
+  resolvedToolName?: string,
 ): DaemonEvent[] {
   const data = isRecord(event.data) ? event.data : {};
   const toolCallId = data['toolCallId'];
   if (typeof toolCallId !== 'string' || toolCallId.length === 0) return [];
-  const toolName = data['toolName'];
+  const rawToolName = data['toolName'];
+  const rawName = data['name'];
   const title = data['title'];
+  const titleOnly =
+    (typeof rawName !== 'string' || rawName.length === 0) &&
+    typeof title === 'string' &&
+    title.length > 0 &&
+    (typeof rawToolName !== 'string' ||
+      rawToolName.length === 0 ||
+      rawToolName === title);
+  const toolName =
+    titleOnly && resolvedToolName
+      ? resolvedToolName
+      : typeof rawToolName === 'string' && rawToolName.length > 0
+        ? rawToolName
+        : resolvedToolName;
   return [
     sessionUpdateFrame(
       event.sessionId,
@@ -211,7 +238,14 @@ function toolFrame(
  * and lifecycle/context events produce no frames: turn boundaries derive from
  * user rows, and those surfaces belong to other slices.
  */
-function managedEventFrames(event: ManagedAgentSessionEvent): DaemonEvent[] {
+function managedEventFrames(
+  event: ManagedAgentSessionEvent,
+  resolvedToolNames?: ReadonlyMap<string, string>,
+): DaemonEvent[] {
+  const resolvedToolName = (() => {
+    const id = callIdOf(event);
+    return id ? resolvedToolNames?.get(id) : undefined;
+  })();
   switch (event.type) {
     case 'accepted': {
       const data = isRecord(event.data) ? event.data : {};
@@ -256,14 +290,20 @@ function managedEventFrames(event: ManagedAgentSessionEvent): DaemonEvent[] {
     case 'assistant_thought':
       return textFrames('agent_thought_chunk', event);
     case 'tool_requested':
-      return toolFrame('tool_call', 'pending', event);
+      return toolFrame('tool_call', 'pending', event, resolvedToolName);
     case 'tool_started':
-      return toolFrame('tool_call_update', 'in_progress', event);
+      return toolFrame(
+        'tool_call_update',
+        'in_progress',
+        event,
+        resolvedToolName,
+      );
     case 'tool_completed':
       return toolFrame(
         'tool_call_update',
         terminalToolStatus(isRecord(event.data) ? event.data : {}),
         event,
+        resolvedToolName,
       );
     default:
       return [];
@@ -296,8 +336,15 @@ function toolStatusOf(
 
 interface ToolTiming {
   durationMs: number;
+  startedAt?: number;
   toolName: string;
   toolStatus?: 'success' | 'error' | 'cancelled';
+}
+
+function recordedTimestamp(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+    ? value
+    : undefined;
 }
 
 /**
@@ -314,6 +361,7 @@ async function readToolTimings(
   request: ManagedAgentRequestOptions,
   callIds: ReadonlySet<string>,
   budget: number,
+  fallbackStarts?: ReadonlyMap<string, number>,
 ): Promise<Map<string, ToolTiming>> {
   const timings = new Map<string, ToolTiming>();
   const seen = new Set<string>();
@@ -335,12 +383,15 @@ async function readToolTimings(
         seen.add(callId);
         if (timings.has(callId)) continue;
         const measurements = item.measurements;
-        if (measurements?.availability !== 'available') continue;
+        if (measurements == null) continue;
         const durationMs = measuredDurationMs(measurements.executionDurationMs);
         if (durationMs === undefined) continue;
         const toolStatus = toolStatusOf(item.execution);
+        const startedAt =
+          recordedTimestamp(item.requestedAt) ?? fallbackStarts?.get(callId);
         timings.set(callId, {
           durationMs,
+          ...(startedAt !== undefined ? { startedAt } : {}),
           toolName: item.toolName,
           ...(toolStatus !== undefined ? { toolStatus } : {}),
         });
@@ -361,6 +412,10 @@ async function readManagedTrajectoryPage(
   opts: { direction?: 'backward'; limit?: number; cursor?: string },
   request: ManagedAgentRequestOptions,
   options: ManagedTrajectoryOptions,
+  pageBounds?: {
+    newerPageMinAt?: number;
+    onOlderPageCursor?: (cursor: string, pageMinAt: number) => void;
+  },
 ): Promise<ManagedTrajectoryBootstrap> {
   const limit = Math.max(
     1,
@@ -379,64 +434,159 @@ async function readManagedTrajectoryPage(
   } catch (error) {
     throw transcriptReadError(error);
   }
-  const events: DaemonEvent[] = [];
-  const lastFrameByCallId = new Map<string, number>();
   const callIds = new Set<string>();
-  for (const event of transcript.events) {
-    const frames = managedEventFrames(event);
-    if (frames.length === 0) continue;
-    const callId = callIdOf(event);
-    if (callId !== undefined) {
-      callIds.add(callId);
-      lastFrameByCallId.set(callId, events.length + frames.length - 1);
+  const firstAtByCallId = new Map<string, number>();
+  for (const ev of transcript.events) {
+    const callId = callIdOf(ev);
+    if (callId === undefined) continue;
+    callIds.add(callId);
+    const ts = recordedTimestamp(ev.at);
+    if (ts !== undefined) {
+      const prev = firstAtByCallId.get(callId);
+      if (prev === undefined || ts < prev) firstAtByCallId.set(callId, ts);
     }
-    events.push(...frames);
   }
   const toolTiming =
     options.toolTiming ??
     typeof provider.diagnostics?.listActivity === 'function';
-  if (toolTiming && callIds.size > 0) {
-    const timings = await readToolTimings(
-      provider,
-      sessionId,
-      request,
-      callIds,
-      Math.max(1, options.activityPageBudget ?? DEFAULT_ACTIVITY_PAGE_BUDGET),
-    );
-    // Insert after each tool's last frame so the timing lands where the
-    // measurement's call settled; buildTrajectory pairs it by callId.
-    const insertions = [...lastFrameByCallId.entries()]
-      .filter(([callId]) => timings.has(callId))
-      .sort((left, right) => right[1] - left[1]);
-    for (const [callId, index] of insertions) {
-      const timing = timings.get(callId)!;
-      events.splice(index + 1, 0, {
-        v: 1,
-        type: 'session_update',
-        data: {
+  const modelStats =
+    options.modelStats ??
+    typeof provider.diagnostics?.getStatistics === 'function';
+  const [timings, stats] = await Promise.all([
+    toolTiming && callIds.size > 0
+      ? readToolTimings(
+          provider,
           sessionId,
-          update: {
-            sessionUpdate: 'agent_message_chunk',
-            content: { type: 'text', text: '' },
-            _meta: {
-              timing: {
-                kind: 'tool',
-                callId,
-                durationMs: timing.durationMs,
-                toolName: timing.toolName,
-                ...(timing.toolStatus !== undefined
-                  ? { toolStatus: timing.toolStatus }
-                  : {}),
+          request,
+          callIds,
+          DEFAULT_ACTIVITY_PAGE_BUDGET,
+          firstAtByCallId,
+        )
+      : Promise.resolve(new Map<string, ToolTiming>()),
+    modelStats
+      ? readManagedTrajectoryStats(provider, sessionId, request)
+      : Promise.resolve(undefined),
+  ]);
+  if (modelStats) options.onStatsRead?.(stats);
+
+  const resolvedToolNames = new Map<string, string>();
+  for (const [callId, timing] of timings) {
+    if (timing.toolName) resolvedToolNames.set(callId, timing.toolName);
+  }
+
+  const events: DaemonEvent[] = [];
+  const lastFrameByCallId = new Map<string, number>();
+  const emittedIndexByTranscriptIndex = new Map<number, number>();
+  let minFrameEventAt: number | undefined;
+  for (let i = 0; i < transcript.events.length; i += 1) {
+    const ev = transcript.events[i]!;
+    const frames = managedEventFrames(ev, resolvedToolNames);
+    if (frames.length === 0) continue;
+    const lastIndex = events.length + frames.length - 1;
+    emittedIndexByTranscriptIndex.set(i, lastIndex);
+    const at = ev.at;
+    if (typeof at === 'number' && Number.isFinite(at) && at > 0) {
+      minFrameEventAt =
+        minFrameEventAt === undefined ? at : Math.min(minFrameEventAt, at);
+    }
+    const callId = callIdOf(ev);
+    if (callId !== undefined) {
+      lastFrameByCallId.set(callId, lastIndex);
+    }
+    events.push(...frames);
+  }
+
+  // The provider keeps only the cursor; the server hands one out exactly
+  // when an older page exists, so its presence is the hasMore answer.
+  const hasMore = transcript.olderCursor != null;
+  if (
+    hasMore &&
+    transcript.olderCursor != null &&
+    minFrameEventAt !== undefined
+  ) {
+    pageBounds?.onOlderPageCursor?.(transcript.olderCursor, minFrameEventAt);
+  }
+
+  // Plan both tool timing and model request insertions against original event
+  // indices, then splice from highest index down so indices never drift.
+  const plannedInsertions: Array<{
+    afterIndex: number;
+    order: number;
+    frames: readonly DaemonEvent[];
+  }> = [];
+
+  for (const [callId, index] of lastFrameByCallId.entries()) {
+    const timing = timings.get(callId);
+    if (!timing) continue;
+    plannedInsertions.push({
+      afterIndex: index,
+      order: 1,
+      frames: [
+        {
+          v: 1,
+          type: 'session_update',
+          data: {
+            sessionId,
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: '' },
+              _meta: {
+                timing: {
+                  kind: 'tool',
+                  callId,
+                  durationMs: timing.durationMs,
+                  ...(timing.startedAt !== undefined
+                    ? { startedAt: timing.startedAt }
+                    : {}),
+                  toolName: timing.toolName,
+                  ...(timing.toolStatus !== undefined
+                    ? { toolStatus: timing.toolStatus }
+                    : {}),
+                },
               },
             },
           },
         },
-      });
-    }
+      ],
+    });
   }
-  // The provider keeps only the cursor; the server hands one out exactly
-  // when an older page exists, so its presence is the hasMore answer.
-  const hasMore = transcript.olderCursor != null;
+
+  const requestInsertions = planManagedRequestTimingInsertions(
+    sessionId,
+    stats,
+    transcript.events,
+    emittedIndexByTranscriptIndex,
+    {
+      isLatestPage: opts.cursor === undefined,
+      hasMore,
+      ...(pageBounds?.newerPageMinAt !== undefined
+        ? { newerPageMinAt: pageBounds.newerPageMinAt }
+        : {}),
+    },
+  );
+  for (const insertion of requestInsertions) {
+    plannedInsertions.push({
+      afterIndex: insertion.afterEventIndex,
+      order: 0,
+      frames: insertion.frames,
+    });
+  }
+
+  // Group by afterIndex descending; within the same afterIndex preserve
+  // request-before-tool order and chronological order among requests.
+  const byIndex = new Map<number, DaemonEvent[]>();
+  plannedInsertions.sort(
+    (a, b) => a.afterIndex - b.afterIndex || a.order - b.order,
+  );
+  for (const entry of plannedInsertions) {
+    const bucket = byIndex.get(entry.afterIndex);
+    if (bucket) bucket.push(...entry.frames);
+    else byIndex.set(entry.afterIndex, [...entry.frames]);
+  }
+  for (const index of [...byIndex.keys()].sort((a, b) => b - a)) {
+    events.splice(index + 1, 0, ...byIndex.get(index)!);
+  }
+
   return {
     page: {
       events,
@@ -484,14 +634,30 @@ export function createManagedTrajectoryTranscriptClient(
   request: ManagedAgentRequestOptions,
   options: ManagedTrajectoryOptions = {},
 ): TrajectoryTranscriptClient {
+  const newerMinBySession = new Map<string, Map<string, number>>();
   return {
     async getSessionTranscriptPage(sessionId, opts) {
+      const newerPageMinAt =
+        opts.cursor !== undefined
+          ? newerMinBySession.get(sessionId)?.get(opts.cursor)
+          : undefined;
       const { page } = await readManagedTrajectoryPage(
         provider,
         sessionId,
         opts,
         request,
         options,
+        {
+          ...(newerPageMinAt !== undefined ? { newerPageMinAt } : {}),
+          onOlderPageCursor: (cursor, pageMinAt) => {
+            let bounds = newerMinBySession.get(sessionId);
+            if (!bounds) {
+              bounds = new Map();
+              newerMinBySession.set(sessionId, bounds);
+            }
+            bounds.set(cursor, pageMinAt);
+          },
+        },
       );
       return page;
     },
@@ -537,6 +703,14 @@ function toolLifecycleFrame(
  * granularity, so request lifecycle frames would be fabricated. Tool
  * settlement needs the measured duration and is handled by the feed below.
  */
+function liveToolName(data: Record<string, unknown>): string | undefined {
+  const toolName = data['toolName'];
+  if (typeof toolName === 'string' && toolName.length > 0) return toolName;
+  const title = data['title'];
+  if (typeof title === 'string' && title.length > 0) return title;
+  return undefined;
+}
+
 export function managedTrajectoryLiveFrames(
   event: ManagedAgentSessionEvent,
 ): DaemonEvent[] {
@@ -552,14 +726,8 @@ export function managedTrajectoryLiveFrames(
   if (event.type !== 'tool_started') return [];
   const data = isRecord(event.data) ? event.data : {};
   const callId = data['toolCallId'];
-  const toolName = data['toolName'];
-  if (
-    typeof callId !== 'string' ||
-    callId.length === 0 ||
-    typeof toolName !== 'string' ||
-    toolName.length === 0
-  )
-    return [];
+  const toolName = liveToolName(data);
+  if (typeof callId !== 'string' || callId.length === 0 || !toolName) return [];
   return [
     toolLifecycleFrame(
       event.sessionId,
@@ -578,6 +746,15 @@ export function managedTrajectoryLiveFrames(
   ];
 }
 
+export interface ManagedTrajectoryTurnSettledInfo {
+  /**
+   * True when at least one started live tool overlay settled without a
+   * measured activity duration, so the caller should reset the live store's
+   * running overlays instead of leaving them stuck as running.
+   */
+  readonly resetLiveOverlays: boolean;
+}
+
 export interface ManagedTrajectoryLiveFeedOptions {
   request: ManagedAgentRequestOptions;
   /** Coverage sequence from the bootstrap read; older frames are deduped. */
@@ -586,8 +763,12 @@ export interface ManagedTrajectoryLiveFeedOptions {
    * Called after a turn settles and its tool overlays were settled from one
    * bounded activity read. S3 refreshes the trajectory window here.
    */
-  onTurnSettled?(): void;
-  onAlive?(): void;
+  onTurnSettled?(info?: ManagedTrajectoryTurnSettledInfo): void;
+  /**
+   * Declared timing capability of the selected session; when false the
+   * settlement path skips its activity read (R1-17).
+   */
+  toolTiming?: boolean | (() => boolean);
 }
 
 const SETTLED_TYPES = new Set(['completed', 'failed', 'cancelled']);
@@ -647,9 +828,17 @@ export function createManagedTrajectoryLiveFeed(
       >();
       const pending = new Map<string, number>();
 
-      const settleTurn = async () => {
+      const settleTurn = async (turnSettledAt: number): Promise<boolean> => {
         const calls = [...pending.entries()];
         pending.clear();
+        // Also collect any started tools that never saw a separate
+        // tool_completed event before turn settlement so they cannot stay
+        // stuck as running overlays.
+        for (const [callId] of started.entries()) {
+          if (!calls.some(([id]) => id === callId)) {
+            calls.push([callId, turnSettledAt]);
+          }
+        }
         // Consume the observed starts regardless of the read outcome: a call
         // completed in this feed is not completed again by a well-formed
         // stream, and retaining starts across failed reads would leak one
@@ -664,7 +853,14 @@ export function createManagedTrajectoryLiveFeed(
           started.delete(callId);
         }
         const listActivity = provider.diagnostics?.listActivity;
-        if (calls.length === 0 || !listActivity) return;
+        if (calls.length === 0 || !listActivity) {
+          return starts.size > 0;
+        }
+        const timing =
+          typeof options.toolTiming === 'function'
+            ? options.toolTiming()
+            : options.toolTiming;
+        if (timing === false) return starts.size > 0;
         let answer: Schemas['ManagedDiagnosticActivityPage'];
         try {
           answer = await listActivity(sessionId, {
@@ -674,9 +870,10 @@ export function createManagedTrajectoryLiveFeed(
             limit: ACTIVITY_PAGE_SIZE,
           });
         } catch {
-          return; // Overlay settles through the window refresh instead.
+          return starts.size > 0; // Caller clears running overlays while refreshing window.
         }
-        if (answer.kind !== 'tools') return;
+        if (answer.kind !== 'tools') return starts.size > 0;
+        let settledCount = 0;
         for (const [callId, endedAt] of calls) {
           const start = starts.get(callId);
           if (!start) continue;
@@ -684,13 +881,14 @@ export function createManagedTrajectoryLiveFeed(
             (candidate) => candidate.functionCallId === callId,
           );
           const measurements = item?.measurements;
-          if (!item || measurements?.availability !== 'available') continue;
+          if (!item || measurements == null) continue;
           const durationMs = measuredDurationMs(
             measurements.executionDurationMs,
           );
           const outcome = toolStatusOf(item.execution);
           if (durationMs === undefined || outcome === undefined) continue;
           if (endedAt < start.startedAt) continue;
+          settledCount += 1;
           // No sequence id: a synthetic settlement frame must not enter the
           // store's Last-Event-ID dedupe.
           push(
@@ -708,6 +906,7 @@ export function createManagedTrajectoryLiveFeed(
             }),
           );
         }
+        return settledCount < starts.size;
       };
 
       void (async () => {
@@ -718,7 +917,6 @@ export function createManagedTrajectoryLiveFeed(
             lastEventId: options.lastEventId,
             onEstablished: () =>
               push({ v: 1, type: 'replay_complete', data: {} }),
-            ...(options.onAlive ? { onAlive: options.onAlive } : {}),
           })) {
             if (event.type === 'stream_gap') {
               push({
@@ -734,8 +932,8 @@ export function createManagedTrajectoryLiveFeed(
             const callId = callIdOf(event);
             if (event.type === 'tool_started' && callId !== undefined) {
               const data = isRecord(event.data) ? event.data : {};
-              const toolName = data['toolName'];
-              if (typeof toolName === 'string' && toolName.length > 0) {
+              const toolName = liveToolName(data);
+              if (toolName) {
                 started.set(callId, { startedAt: event.at, toolName });
               }
             } else if (
@@ -744,8 +942,8 @@ export function createManagedTrajectoryLiveFeed(
             ) {
               pending.set(callId, event.at);
             } else if (SETTLED_TYPES.has(event.type)) {
-              await settleTurn();
-              options.onTurnSettled?.();
+              const resetLiveOverlays = await settleTurn(event.at);
+              options.onTurnSettled?.({ resetLiveOverlays });
             }
           }
           finish();
@@ -772,47 +970,5 @@ export function createManagedTrajectoryLiveFeed(
         },
       };
     },
-  };
-}
-
-export type ManagedTrajectoryToolCoverage = Pick<
-  Schemas['ManagedActivityToolsPage'],
-  | 'availability'
-  | 'coverageReasons'
-  | 'coverageStartSequence'
-  | 'coveredThroughSequence'
-  | 'startedAt'
->;
-
-/**
- * Coverage envelope of the tool activity projection from a bounded read, so
- * the panel can name what the timing column does not cover. `undefined` when
- * the provider has no activity list, the read fails, or the answer is not a
- * tools page — the same degradation the sibling reads apply.
- */
-export async function readManagedTrajectoryToolCoverage(
-  provider: ManagedAgentProvider,
-  sessionId: string,
-  request: ManagedAgentRequestOptions,
-): Promise<ManagedTrajectoryToolCoverage | undefined> {
-  const listActivity = provider.diagnostics?.listActivity;
-  if (!listActivity) return undefined;
-  let page: Schemas['ManagedDiagnosticActivityPage'];
-  try {
-    page = await listActivity(sessionId, {
-      ...request,
-      kind: 'tools',
-      limit: 1,
-    });
-  } catch {
-    return undefined;
-  }
-  if (page.kind !== 'tools') return undefined;
-  return {
-    availability: page.availability,
-    coverageReasons: page.coverageReasons,
-    coverageStartSequence: page.coverageStartSequence,
-    coveredThroughSequence: page.coveredThroughSequence,
-    startedAt: page.startedAt,
   };
 }

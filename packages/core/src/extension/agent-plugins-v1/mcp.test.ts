@@ -56,6 +56,36 @@ describe('Agent Plugins v1 MCP', () => {
     dataRoot = pluginDataRoot,
   ) => loadAgentPluginMcpServers(pluginRoot, dataRoot, options);
 
+  it('requires MCP to target the same release as the plugin', async () => {
+    const servers = {
+      plain: http('https://plain.example.com'),
+      remote: {
+        ...http('https://example.com'),
+        extensions: { 'org.example': { enabled: true } },
+      },
+      invalid: {
+        ...http('https://example.com'),
+        extensions: { 'org.example': null },
+      },
+    };
+    const draft = () =>
+      loadAgentPluginMcpServers(pluginRoot, pluginDataRoot, {
+        schemaVersion: '1.1.0',
+      });
+    writeMcp(servers);
+    expect(await draft()).toEqual({});
+    writeMcp(servers, {
+      extra: {
+        $schema: 'https://agent-plugins.org/schemas/1.1.0/mcp.schema.json',
+      },
+    });
+    expect(await load()).toEqual({});
+    expect(await draft()).toEqual({
+      plain: loadedHttp('https://plain.example.com'),
+      remote: loadedHttp('https://example.com'),
+    });
+  });
+
   it('maps valid stdio and Streamable HTTP entries independently', async () => {
     const resolvedPluginRoot = fs.realpathSync.native(pluginRoot);
     const resolvedDataRoot = path.join(

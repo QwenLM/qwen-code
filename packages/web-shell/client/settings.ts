@@ -32,8 +32,12 @@ const SETTING_KEYS = {
   'setting:sidebar-pr-watches': 'ui.sidebar.showPrWatches',
   'setting:sidebar-goals': 'ui.sidebar.showGoals',
   'setting:sidebar-artifacts': 'ui.sidebar.showArtifacts',
+  'setting:sidebar-resource-strip': 'ui.sidebar.showResourceStrip',
   'setting:usage-statistics': 'privacy.usageStatisticsEnabled',
+  'setting:new-session-model': 'serve.newSessionModel',
+  'setting:sub-session-model': 'serve.subSessionModel',
   'setting:fast-model': 'fastModel',
+  'setting:compaction-model': 'compactionModel',
   'setting:advisor-model': 'advisorModel',
   'setting:advisor-session-call-limit': 'advisorMaxUses',
   'setting:vision-model': 'visionModel',
@@ -42,6 +46,7 @@ const SETTING_KEYS = {
   'setting:respect-git-ignore': 'context.fileFiltering.respectGitIgnore',
   'setting:respect-qwen-ignore': 'context.fileFiltering.respectQwenIgnore',
   'setting:fuzzy-file-search': 'context.fileFiltering.enableFuzzySearch',
+  'setting:auto-compact-threshold': 'context.autoCompactThreshold',
   'setting:code-mode-only': 'tools.mode',
   'setting:web-search': 'tools.webSearch.enabled',
   'setting:web-search-model': 'tools.webSearch.model',
@@ -82,10 +87,16 @@ const SETTING_KEYS = {
   'setting:image-model': 'imageModel',
 } as const;
 
+export const SESSION_RECAP_SETTING_KEY = SETTING_KEYS['setting:session-recap'];
+
 const BUILTIN_IDS = [
   'builtin:chat-width',
+  'builtin:font-size',
+  'builtin:appearance',
+  'builtin:care-mode',
   'builtin:arrow-key-history',
   'builtin:browser-notifications',
+  'builtin:read-aloud',
   'builtin:live-setup',
   'builtin:local-control',
   'builtin:connections',
