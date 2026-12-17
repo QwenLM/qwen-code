@@ -323,6 +323,8 @@ import { useAppManagedWorkspaceImport } from './components/managed/LocalWorkspac
 import { getWorkflowModeMessages } from './components/workflow-mode-messages';
 import {
   mapRestoredInputAnnotationsAfterTextChange,
+  resolveComposerSubmission,
+  type ContinuationDraft,
   type ComposerSubmitCommit,
   type ComposerSubmitMetadata,
   type EditorHandle,
@@ -802,6 +804,12 @@ import {
 } from './utils/modelEncoding';
 import { appendOrDeferLocalUserMessage } from './utils/localCommandQueue';
 import { useQueuedPrompts } from './hooks/useQueuedPrompts';
+import {
+  useContinuationDraft,
+  useLongSessionReminder,
+  canReadContinuation,
+} from './hooks/useLongSessionReminder';
+import { SessionSuggestion } from './components/SessionSuggestion';
 import { useNewSessionSuggestion } from './hooks/useNewSessionSuggestion';
 import {
   shellTaskPanelTitle,
@@ -10240,6 +10248,12 @@ export function App({
       editorRef.current?.insertText(suggestion);
     },
   });
+  const visibleReminderRef = useRef<(() => void) | undefined>(undefined);
+  const { continuationDraft, setContinuation } = useContinuationDraft(
+    workspace.client,
+    composerWorkspaceCwd,
+    connection.sessionId,
+  );
   const [hasComposerAttachments, setHasComposerAttachments] = useState<
     boolean | null
   >(null);
@@ -14502,8 +14516,10 @@ export function App({
       const submitBefore = opts?.skipSubmitBefore
         ? undefined
         : onSubmitBeforeRef.current;
+      const source =
+        continuationDraft && text.includes(continuationDraft.reference.id);
       const hasAsyncPreflight = Boolean(
-        prepare || submitBefore || opts?.beforeAdmission,
+        prepare || submitBefore || opts?.beforeAdmission || source,
       );
       const admissionSource = {
         owner: sessionOwnerGuard.capture(),
@@ -14555,6 +14571,16 @@ export function App({
       if (hasAsyncPreflight) {
         startPreparing();
         try {
+          if (source) {
+            const available = await canReadContinuation(continuationDraft);
+            if (!admissionSourceIsCurrent()) {
+              restoreCancelledSubmitState();
+              return;
+            }
+            if (!available) {
+              throw new Error(t('editor.continuationUnavailable'));
+            }
+          }
           if (prepare) {
             const prepared = await prepare({
               sessionId: admissionSource.sessionId,
@@ -15097,6 +15123,7 @@ export function App({
     },
     [
       beginPromptPreparation,
+      continuationDraft,
       clearFollowup,
       dismissAutoRecap,
       pushToast,
@@ -16639,7 +16666,9 @@ export function App({
     workspaceSettings.find(
       (setting) => setting.key === 'ui.showResponseTokensPerSecond',
     )?.values.effective === true;
+  // A continuation needs the current checkout, including uncommitted edits.
   const defaultWorktreeForNewSessions =
+    !continuationDraft &&
     workspaceSettings.find(
       (setting) => setting.key === 'worktree.defaultForNewSessions',
     )?.values.effective === true;
@@ -18428,6 +18457,7 @@ export function App({
          * prompt sees it even while the clear is still in flight.
          */
         gitIntent?: SessionGitIntent;
+        continuation?: ContinuationDraft;
         carryManualTitle?: string;
       },
     ) => {
@@ -18568,6 +18598,7 @@ export function App({
       const targetWorkspaceCwd =
         nextContext?.kind === 'workspace' ? nextContext.cwd : undefined;
       const previousPendingContext = pendingSessionContextRef.current;
+      setContinuation(opts?.continuation);
       if (!opts?.keepView && !opts?.keepPanel)
         navigationRef.current?.beginSessionNavigation();
       setPendingSessionContext(nextContext);
@@ -18649,6 +18680,7 @@ export function App({
           sessionOpenInvocationRef.current === invocation &&
           pendingSessionContextRef.current === nextContext
         ) {
+          setContinuation(undefined);
           navigationRef.current?.cancelSessionNavigation();
           setPendingSessionContext(previousPendingContext);
         }
@@ -18669,6 +18701,7 @@ export function App({
       refreshWorkspaceBrand,
       refreshWorkspaceCapabilities,
       scheduleChatFocus,
+      setContinuation,
       setPendingSessionContext,
       sessionActions,
       showChat,
@@ -22518,12 +22551,14 @@ export function App({
 
   const handleSubmit = useCallback(
     (
-      text: string,
+      submittedText: string,
       images?: PromptImage[],
       files?: PromptFile[],
       commitComposerAccepted?: ComposerSubmitCommit,
       metadata?: ComposerSubmitMetadata,
     ) => {
+      const submission = resolveComposerSubmission(submittedText, metadata);
+      const { text, promptAnnotations } = submission;
       if (sessionWriteBlockedRef.current) return false;
       if (connectionRef.current.runtimeStopped) {
         pushToast('warning', t('capacityChoice.stopped'));
@@ -22579,31 +22614,41 @@ export function App({
         streamingStateRef.current !== 'idle' ||
         sessionHasActivePromptRef.current;
       const commandBlocked = sessionActive || goalBlocked;
+      const hasCommandAttachments =
+        (images?.length ?? 0) > 0 ||
+        (files?.length ?? 0) > 0 ||
+        (metadata?.inputAnnotations?.some(
+          ({ reference }) =>
+            !metadata?.continuationCommand ||
+            reference?.id !== metadata.continuationCommand.referenceId,
+        ) ??
+          false);
       const enqueueBlockedCommand = (commandText: string) => {
         if (goalBlocked) return blockCommand();
+        const prompt = submission.prefix + commandText;
         return enqueuePrompt(
-          commandText,
+          prompt,
           images,
           files,
           undefined,
           commitComposerAccepted,
-          metadata?.inputAnnotations,
-          text,
+          promptAnnotations(prompt),
+          submittedText,
         );
       };
       const submitPromptFromEditor = (
-        promptText: string,
+        bodyText: string,
         promptImages: PromptImage[] | undefined,
         promptFiles: PromptFile[] | undefined,
         errorMessage: string,
         opts?: {
           optimisticUserMessage?: boolean;
           retry?: boolean;
-          inputAnnotations?: DaemonInputAnnotation[];
           trackSendFailure?: boolean;
         },
       ) => {
         if (!daemonAvailableRef.current) return false;
+        const promptText = submission.prefix + bodyText;
         const admissionAttachment = {
           current: sessionOwnerGuard.capture(),
         };
@@ -22620,6 +22665,7 @@ export function App({
               getComposerWorkspaceCwd() === admissionOwner.workspaceCwd));
         const { trackSendFailure = false, ...sendOptions } = opts ?? {};
         const startedWithoutSession = !connectionRef.current.sessionId;
+        const acknowledgeReminder = visibleReminderRef.current;
         const deferComposerCommit =
           Boolean(prepareSubmitRef.current || onSubmitBeforeRef.current) ||
           createSessionPromiseRef.current !== null;
@@ -22627,7 +22673,7 @@ export function App({
           startedWithoutSession || deferComposerCommit;
         let optimisticUserMessage: OptimisticUserMessage | undefined;
         let submittedPromptText = promptText;
-        let submittedInputAnnotations = sendOptions.inputAnnotations;
+        let submittedInputAnnotations = promptAnnotations(promptText);
         let submittedExtraBlocks: PromptContentBlock[] | undefined;
         let admitted = false;
         let admissionStarted = false;
@@ -22643,9 +22689,10 @@ export function App({
             promptImages,
             promptFiles,
             {
-              submittedPrompt: text,
+              submittedPrompt: submittedText,
               ownerRef: admissionAttachment,
               ...sendOptions,
+              inputAnnotations: submittedInputAnnotations,
               idempotencyKey: submissionIdempotencyKey,
               clearComposerOnPromptStart:
                 !recovering && clearComposerOnPromptStart,
@@ -22654,7 +22701,6 @@ export function App({
                     ...(submittedExtraBlocks
                       ? { extraBlocks: submittedExtraBlocks }
                       : {}),
-                    inputAnnotations: submittedInputAnnotations,
                     skipPrepareSubmit: true,
                     skipSubmitBefore: true,
                     onSessionAllocated,
@@ -22689,6 +22735,7 @@ export function App({
               },
               onAdmitted: () => {
                 admitted = true;
+                acknowledgeReminder?.();
                 if (recovering) commitComposerAccepted?.();
               },
               ...(trackSendFailure
@@ -22823,7 +22870,6 @@ export function App({
               images,
               files,
               'Failed to send hidden slash command',
-              { inputAnnotations: metadata?.inputAnnotations },
             );
           }
           if (cmd === 'help') {
@@ -22866,11 +22912,7 @@ export function App({
               commands: connectionRef.current.commands,
             })
           ) {
-            if (
-              (images?.length ?? 0) > 0 ||
-              (files?.length ?? 0) > 0 ||
-              (metadata?.inputAnnotations?.length ?? 0) > 0
-            ) {
+            if (hasCommandAttachments) {
               pushToast('error', t('prCommand.attachmentsUnsupported'));
               return false;
             }
@@ -22931,9 +22973,7 @@ export function App({
           if (cmd === 'goal') {
             return handleGoalSlashCommand(
               text,
-              (images?.length ?? 0) > 0 ||
-                (files?.length ?? 0) > 0 ||
-                (metadata?.inputAnnotations?.length ?? 0) > 0,
+              hasCommandAttachments,
               commitComposerAccepted,
             );
           }
@@ -23139,7 +23179,6 @@ export function App({
                 images,
                 files,
                 `Failed to send /model --${auxSlashAction.mode}`,
-                { inputAnnotations: metadata?.inputAnnotations },
               );
             }
             if (modelArg === '--voice') {
@@ -23298,7 +23337,6 @@ export function App({
                   images,
                   files,
                   'Failed to send plan prompt',
-                  { inputAnnotations: metadata?.inputAnnotations },
                 );
               return true;
             }
@@ -23320,10 +23358,11 @@ export function App({
                   sessionWriteBlockGenerationRef.current ===
                     writeBlockGeneration
                 ) {
-                  return sendPrompt(prompt, images, files, {
-                    submittedPrompt: text,
+                  const planPrompt = submission.prefix + prompt;
+                  return sendPrompt(planPrompt, images, files, {
+                    submittedPrompt: submittedText,
                     clearComposerOnPromptStart: true,
-                    inputAnnotations: metadata?.inputAnnotations,
+                    inputAnnotations: promptAnnotations(planPrompt),
                   });
                 }
               })
@@ -23383,7 +23422,6 @@ export function App({
                 images,
                 files,
                 'Failed to send /skills command',
-                { inputAnnotations: metadata?.inputAnnotations },
               );
             }
             return true;
@@ -23652,7 +23690,6 @@ export function App({
                 images,
                 files,
                 'Failed to send /rename command',
-                { inputAnnotations: metadata?.inputAnnotations },
               );
             }
             const displayName = renameArg.displayName;
@@ -23994,9 +24031,6 @@ export function App({
           images,
           files,
           'Failed to send command',
-          {
-            inputAnnotations: metadata?.inputAnnotations,
-          },
         );
       } else if (!daemonAvailableRef.current) {
         // Local slash commands above stay reachable during an outage; only
@@ -24108,7 +24142,6 @@ export function App({
           files,
           'Failed to send message',
           {
-            inputAnnotations: metadata?.inputAnnotations,
             trackSendFailure: true,
           },
         );
@@ -24463,6 +24496,33 @@ export function App({
     transcriptHistoryComplete,
     hasQueuedPrompts,
   ]);
+
+  const userShellActions = useMemo(
+    () => ({
+      ...(connection.clientId ? { clientId: connection.clientId } : {}),
+      onRerunCommand: (command: string) => {
+        handleSubmitRef.current(`!${command}`, undefined, undefined, () => {});
+      },
+      onEditCommand: (command: string) => {
+        expandMobileComposerIfCollapsed();
+        const editor = editorRef.current;
+        editor?.editShellCommand(command);
+        editor?.focus();
+      },
+      onCancelCommand: (command?: string, executionId?: string) =>
+        executionId !== undefined
+          ? sessionActions.cancelShellCommand?.(command, executionId)
+          : sessionActions.cancelShellCommand?.(command),
+      ...(webTerminalAvailable ? { onOpenTerminal: openTerminalTab } : {}),
+    }),
+    [
+      connection.clientId,
+      expandMobileComposerIfCollapsed,
+      openTerminalTab,
+      sessionActions,
+      webTerminalAvailable,
+    ],
+  );
 
   const handleFocusTaskChips = useCallback((): boolean => {
     if (interactionBlocked) return false;
@@ -26385,9 +26445,12 @@ export function App({
   const submitComposerInput = useCallback(
     (...args: Parameters<typeof handleEditorSubmit>) => {
       if (sessionWriteBlockedRef.current) return false;
-      const [text] = args;
+      const [submittedText, , , , metadata] = args;
+      const command = metadata?.continuationCommand;
+      const text = command?.text ?? submittedText;
       if (
         !collaborationAvailable ||
+        command?.text.startsWith('!') ||
         (/^\/send(?:\s|$)/i.test(text) &&
           (sendCommandAvailable ||
             getSendWorkspace(text.slice('/send'.length)) === null))
@@ -26442,6 +26505,24 @@ export function App({
     recoveryLock,
     () => sessionActions.refreshModels(undefined, { reloadProviders: false }),
   );
+  const {
+    activeSession: activeHeaderPrSession,
+    headerSession: headerPrSession,
+    openable: headerPrOpenable,
+  } = useHeaderPrSession({
+    summary: currentSessionSummary,
+    autofixPr: autofixPrContextValue,
+    sessionId: connection.sessionId,
+    hasActivePrompt: sessionHasActivePrompt,
+    mainView,
+    isChatEmptyState,
+    sessionPrHeaderItemVisible,
+    compactShell,
+    sidebarEnabled: sidebarOptions.enabled,
+    sidebarCollapsed: sidebarCollapsedEffective,
+    sidebarRailLayout: sidebarRailEnabled,
+    sidebarPage,
+  });
   const { leadingTail, prDetails, hasStatusActions } = useStatusTail({
     prOptions:
       sessionIsStandalone ||
@@ -26451,7 +26532,15 @@ export function App({
         : {
             language: selectedLanguage,
             watch: autofixPrContextValue,
-            compact: compactShell,
+            // Keep every action in the tail when the header details surface
+            // cannot render; only truncate when that sheet holds the full list.
+            compact:
+              compactShell &&
+              !!headerPrSession &&
+              chatHeaderEnabled &&
+              !renderChatHeader &&
+              !managedMode &&
+              !activePanel,
             preparing:
               isPreparingPrompt && connected && !sessionHasActivePrompt,
             submit: (prompt, commit) =>
@@ -26480,6 +26569,35 @@ export function App({
     editorRef,
     expand: expandMobileComposerIfCollapsed,
   });
+  const longSession = useLongSessionReminder({
+    connection,
+    workspace,
+    editorRef,
+    builtinAtProviders,
+    t,
+    cwd: composerWorkspaceCwd,
+    title: sessionDisplayName,
+    blocked:
+      tailDisabled ||
+      !!newSessionSuggestion ||
+      managedMode ||
+      !!sessionWorktree ||
+      !workspaceContextActive ||
+      worktreeResolvedSessionId !== connection.sessionId ||
+      sessionHasActivePrompt ||
+      streamingState !== 'idle' ||
+      isPreparingPrompt ||
+      queuedPrompts.length > 0 ||
+      sessionAgentRuns.anyLive,
+    onUnsupported: () => pushToast('info', t('editor.continuationAttachments')),
+    createNewSession,
+    connectionRef,
+    sessionOpenInvocationRef,
+    appMountedRef,
+    workspaceClientRef,
+    onSessionIdChange,
+  });
+  visibleReminderRef.current = longSession?.dismiss;
   const hidePredictions =
     hasStatusActions ||
     approvalOverlayActive ||
@@ -27404,24 +27522,6 @@ export function App({
     ],
   );
 
-  const {
-    activeSession: activeHeaderPrSession,
-    headerSession: headerPrSession,
-    openable: headerPrOpenable,
-  } = useHeaderPrSession({
-    summary: currentSessionSummary,
-    autofixPr: autofixPrContextValue,
-    sessionId: connection.sessionId,
-    hasActivePrompt: sessionHasActivePrompt,
-    mainView,
-    isChatEmptyState,
-    sessionPrHeaderItemVisible,
-    compactShell,
-    sidebarEnabled: sidebarOptions.enabled,
-    sidebarCollapsed: sidebarCollapsedEffective,
-    sidebarRailLayout: sidebarRailEnabled,
-    sidebarPage,
-  });
   const getHeaderPrRefreshAction = useHostSessionPrRefreshFactory({
     workspaces,
     workspaceCapabilities: workspace.capabilities,
@@ -30193,6 +30293,7 @@ export function App({
               <div
                 className={[
                   styles.chatViewWrap,
+                  !careMode && styles.compactCodeHeaders,
                   approvalOverlayActive && mainView === 'chat'
                     ? styles.chatViewWithApproval
                     : undefined,
@@ -30401,6 +30502,7 @@ export function App({
                                 failedPromptMessageId={visibleFailedPromptBlock?.id}
                                 failedPromptStatus={visibleFailedPromptBlock ? failedPrompt?.reason : undefined}
                                 onRetryFailedPrompt={handleFailedPromptRetry}
+                                userShellActions={userShellActions}
                                 onEditUserMessage={
                                   userMessageEditing
                                     ? beginUserMessageEdit
@@ -30939,51 +31041,15 @@ export function App({
                                 }
                               />
                             )
-                          ) : newSessionSuggestion ? (
-                            <div
-                              className={styles.composerActionTip}
-                              role="status"
-                              data-testid={
-                                newSessionSuggestion.suggestion === 'btw'
-                                  ? 'btw-suggestion'
-                                  : 'new-session-suggestion'
-                              }
-                            >
-                              <span
-                                className={styles.composerActionTipIcon}
-                                aria-hidden="true"
-                              >
-                                ✦
-                              </span>
-                              <span className={styles.composerActionTipText}>
-                                {newSessionSuggestion.suggestion === 'btw'
-                                  ? t('editor.btwSuggestionTitle')
-                                  : t('editor.newSessionSuggestionTitle')}
-                              </span>
-                              <div className={styles.composerActionTipActions}>
-                                <button
-                                  type="button"
-                                  className={`${styles.composerActionTipButton} ${styles.composerActionTipButtonPrimary}`}
-                                  data-testid={
-                                    newSessionSuggestion.suggestion === 'btw'
-                                      ? 'btw-suggestion-send'
-                                      : 'new-session-suggestion-start'
-                                  }
-                                  onMouseDown={(event) =>
-                                    event.preventDefault()
-                                  }
-                                  onClick={
-                                    newSessionSuggestion.suggestion === 'btw'
-                                      ? handleAcceptBtwSuggestion
-                                      : handleAcceptNewSessionSuggestion
-                                  }
-                                >
-                                  {newSessionSuggestion.suggestion === 'btw'
-                                    ? t('editor.btwSuggestionSend')
-                                    : t('editor.newSessionSuggestionStart')}
-                                </button>
-                              </div>
-                            </div>
+                          ) : newSessionSuggestion || longSession ? (
+                            <SessionSuggestion
+                              suggestion={newSessionSuggestion?.suggestion}
+                              reminder={longSession}
+                              narrow={isNarrowMobileViewport}
+                              onBtw={handleAcceptBtwSuggestion}
+                              onNewSession={handleAcceptNewSessionSuggestion}
+                              t={t}
+                            />
                           ) : escapeHintVisible && streamingState === 'idle' ? (
                             <div className={styles.escClearStatus} role="status">
                               {t('editor.escClearHint')}
@@ -31117,6 +31183,7 @@ export function App({
                             ? { disableLegacyHistoryFallback: true }
                             : {}),
                           addMenuScopeKey: composerMenuScopeKey,
+                          continuationDraft,
                           liveVoicePortalContainer:
                             collapsedComposerVoice.liveVoicePortalContainer,
                           collapsedVoice: collapsedComposerVoice.composerBridge,

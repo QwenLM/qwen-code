@@ -180,6 +180,7 @@ export interface DaemonConnectionState {
   finishedBackgroundTurnId?: string;
   /** Local monotonic time; orders background events against live-state requests. */
   backgroundTurnObservedAt?: number;
+  contextSummaryCount?: number;
   /** Current context-window occupancy, used with contextWindow for percentages. */
   tokenCount?: number;
   contextWindow?: number;
@@ -949,6 +950,7 @@ export interface DaemonSessionActions {
     opts?: PendingPromptActionOptions,
   ): Promise<DaemonRemovePendingPromptResult>;
   sendShellCommand(command: string): Promise<DaemonShellCommandResult>;
+  cancelShellCommand?(command?: string, executionId?: string): void;
   getTasks(opts?: GetTasksActionOptions): Promise<DaemonSessionTasksStatus>;
   getTaskRuntime(
     taskId: string,
@@ -1068,6 +1070,8 @@ export interface DaemonWorkspaceEventSignals {
 export interface ActivePrompt {
   controller: AbortController;
   promptId?: string;
+  command?: string;
+  executionId?: string;
   deferDetach?: (
     session: DaemonSessionClient,
     detach: () => Promise<void>,

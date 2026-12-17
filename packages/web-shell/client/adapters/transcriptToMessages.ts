@@ -1307,6 +1307,34 @@ export function transcriptBlocksToDaemonMessages(
           command: shellBlock.command,
           output: shellBlock.text,
           ...(shellBlock.cwd ? { cwd: shellBlock.cwd } : {}),
+          ...(shellBlock.status ? { status: shellBlock.status } : {}),
+          ...(shellBlock.exitCode !== undefined
+            ? { exitCode: shellBlock.exitCode }
+            : {}),
+          ...(shellBlock.signal !== undefined
+            ? { signal: shellBlock.signal }
+            : {}),
+          ...(shellBlock.aborted !== undefined
+            ? { aborted: shellBlock.aborted }
+            : {}),
+          ...(shellBlock.timedOut !== undefined
+            ? { timedOut: shellBlock.timedOut }
+            : {}),
+          ...(shellBlock.truncated !== undefined
+            ? { truncated: shellBlock.truncated }
+            : {}),
+          ...(shellBlock.error !== undefined
+            ? { error: shellBlock.error }
+            : {}),
+          ...(shellBlock.originatorClientId !== undefined
+            ? { originatorClientId: shellBlock.originatorClientId }
+            : {}),
+          ...(shellBlock.executionId !== undefined
+            ? { executionId: shellBlock.executionId }
+            : {}),
+          ...(shellBlock.durationMs !== undefined
+            ? { durationMs: shellBlock.durationMs }
+            : {}),
           timestamp: blockTime,
         });
         needsNewContentMessage = true;

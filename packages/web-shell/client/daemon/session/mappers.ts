@@ -566,8 +566,16 @@ export function updateConnectionFromDaemonEvent(
     if (
       update?.['sessionUpdate'] === 'session_info_update' &&
       meta?.['parentToolCallId'] === undefined
-    )
+    ) {
       recordChannelSample(getRecord(meta?.['modelChannel']));
+      const count = getNumber(meta, 'contextSummaryCount');
+      if (count !== undefined && Number.isSafeInteger(count) && count >= 0) {
+        setConnection((current) => ({
+          ...current,
+          contextSummaryCount: count,
+        }));
+      }
+    }
     const backgroundTurn = parseDaemonBackgroundTurn(meta?.['backgroundTurn']);
     if (
       backgroundTurn &&

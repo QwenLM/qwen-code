@@ -5413,6 +5413,9 @@ export class Session implements SessionContext {
     this.config
       .getChatRecordingService()
       ?.setRecencyRecordedCallback?.(undefined);
+    this.config
+      .getChatRecordingService()
+      ?.setSummaryCountChangedCallback?.(undefined);
     this.config.getChatRecordingService()?.setTitleRecordedCallback(undefined);
     this.config.getSessionService().setSessionPrBoundCallback(undefined);
     this.config.getSessionService().setSessionGoalChangedCallback(undefined);
@@ -14115,6 +14118,22 @@ export class Session implements SessionContext {
             sessionId,
             timestamp: timestamp ?? null,
           })
+          .catch(() => undefined);
+      });
+
+    this.config
+      .getChatRecordingService()
+      ?.setSummaryCountChangedCallback?.((contextSummaryCount) => {
+        void this.messageEmitter
+          .runNonCoalesced(() =>
+            this.client.sessionUpdate({
+              sessionId: this.getId(),
+              update: {
+                sessionUpdate: 'session_info_update',
+                _meta: { contextSummaryCount },
+              },
+            }),
+          )
           .catch(() => undefined);
       });
 
