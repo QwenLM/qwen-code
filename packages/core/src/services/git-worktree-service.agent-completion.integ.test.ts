@@ -198,18 +198,21 @@ describe('GitWorktreeService.hasAgentWorktreeChanges', () => {
     await expect(service.hasAgentWorktreeChanges(wt)).resolves.toBe(true);
   });
 
-  it('keeps an untracked report that resembles a marker transfer', async () => {
-    const report = '.qwen-session.report.tmp';
-    await fs.writeFile(path.join(repo, '.gitignore'), `!${report}\n`);
-    git(repo, 'commit', '-qam', 'keep report visible');
-    const wt = await createWorktree();
-    await fs.writeFile(path.join(wt, report), 'report');
-    expect(status(wt)).toBe(`?? ${report}\0`);
-    await expect(service.hasAgentWorktreeChanges(wt)).resolves.toBe(true);
-    await expect(worktreeHasWork(wt)).resolves.toBe(true);
-  });
+  it.each(['report', 'cafe', 'abcdef1234567'])(
+    'keeps an untracked .qwen-session.%s.tmp that resembles a marker transfer',
+    async (suffix) => {
+      const report = `.qwen-session.${suffix}.tmp`;
+      await fs.writeFile(path.join(repo, '.gitignore'), `!${report}\n`);
+      git(repo, 'commit', '-qam', 'keep report visible');
+      const wt = await createWorktree();
+      await fs.writeFile(path.join(wt, report), 'report');
+      expect(status(wt)).toBe(`?? ${report}\0`);
+      await expect(service.hasAgentWorktreeChanges(wt)).resolves.toBe(true);
+      await expect(worktreeHasWork(wt)).resolves.toBe(true);
+    },
+  );
 
-  it.each(['.qwen-session', '.qwen-session.debeef.tmp'])(
+  it.each(['.qwen-session', '.qwen-session.abcdef123456.tmp'])(
     'waives untracked %s without waiving other untracked files',
     async (marker) => {
       const wt = await createWorktree();

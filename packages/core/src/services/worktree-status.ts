@@ -32,9 +32,9 @@ const execFileAsync = promisify(execFile);
 export const WORKTREE_SESSION_FILE = '.qwen-session';
 
 /** The info/exclude wildcard also matches user files. Marker transfers
- * use a hexadecimal suffix. */
+ * encode six random bytes as 12 lowercase hex digits. */
 export const WORKTREE_SESSION_TMP_PATTERN = new RegExp(
-  `^${WORKTREE_SESSION_FILE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.[0-9a-f]+\\.tmp$`,
+  `^${WORKTREE_SESSION_FILE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.[0-9a-f]{12}\\.tmp$`,
 );
 
 function agentWorktreeGitEnv() {

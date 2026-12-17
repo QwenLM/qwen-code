@@ -2239,9 +2239,15 @@ describe('worktreeHasWork — carried overlay exemption (R9-6)', () => {
     const result = await service.createUserWorktree('r96-tmppattern', 'main');
     expect(result.success).toBe(true);
     const wt = result.worktree!.path;
-    await fs.writeFile(path.join(wt, '.qwen-session.abc123.tmp'), 'partial\n');
+    await fs.writeFile(
+      path.join(wt, '.qwen-session.abc123abc123.tmp'),
+      'partial\n',
+    );
     await expect(worktreeHasWork(wt)).resolves.toBe(false);
-    await fs.writeFile(path.join(wt, '.qwen-session.abc123.txt'), 'late\n');
+    await fs.writeFile(
+      path.join(wt, '.qwen-session.abc123abc123.txt'),
+      'late\n',
+    );
     await expect(worktreeHasWork(wt)).resolves.toBe(true);
   });
 
