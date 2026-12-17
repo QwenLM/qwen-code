@@ -7299,7 +7299,9 @@ export function createSessionControlPlane(
     }
     if (Array.isArray(state.configOptions)) {
       state.configOptions = state.configOptions.map((option) =>
-        option.id === 'mode' ? { ...option, currentValue: mode } : option,
+        option.id === 'mode' && option.type === 'select'
+          ? { ...option, currentValue: mode }
+          : option,
       );
     }
   };
@@ -9263,7 +9265,7 @@ export function createSessionControlPlane(
         );
       }
       // Mark this id as in-flight restore BEFORE the ACP
-      // `loadSession`/`unstable_resumeSession` call. Restore-time
+      // `loadSession`/`resumeSession` call. Restore-time
       // guardrail events arriving during that ACP call hit
       // `bufferEarlyEvent` BEFORE the post-restore
       // `createSessionEntry -> drainEarlyEvents` clears the tombstone,
@@ -9383,9 +9385,7 @@ export function createSessionControlPlane(
                   : {}),
               },
             });
-            return await restoreChannel.connection.unstable_resumeSession(
-              request,
-            );
+            return await restoreChannel.connection.resumeSession(request);
           },
         );
         const observedRestore = raceChannelUnavailable(
