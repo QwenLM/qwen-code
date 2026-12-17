@@ -166,10 +166,12 @@ qwen serve --managed --managed-data-dir /absolute/private/data --open
 ```
 
 目录必须位于所有项目 Git 工作树外（`--managed-data-dir` 支持展开开头的
-`~/`）。如果主目录本身（`~/.git`）或非软链接的 `~/.qwen`（`~/.qwen/.git`）存在
-Git 元数据（例如 dotfiles 仓库），其下未被 Git 跟踪的数据目录会被放行，并自动
-写入私有 `.gitignore`（`*`）且通过 `GIT_CEILING_DIRECTORIES` 阻断子目录向上
-发现仓库；已被跟踪的数据目录及项目仓库仍会拒绝。每次只允许一个启动器使用，Java 还会持有独占
+`~/`），不能是主目录或 Qwen 主目录本身，不能位于 `.git` 元数据目录内，且不得
+包含平台路径列表分隔符（POSIX 为 `:`，Windows 为 `;`）。如果主目录本身
+（`~/.git`）或非软链接的 `~/.qwen`（`~/.qwen/.git`）存在 Git 元数据（例如
+dotfiles 仓库），其下未被 Git 跟踪的数据目录会被放行，并自动写入私有
+`.gitignore`（`*`）且通过 `GIT_CEILING_DIRECTORIES` 阻断子目录向上发现仓库；
+已被跟踪的数据目录及项目仓库仍会拒绝。每次只允许一个启动器使用，Java 还会持有独占
 数据库文件锁。私有服务端口和凭据跨重启保持稳定。私有端口被其他应用占用时会
 拒绝启动；应使用新的数据目录或停止冲突服务，不要直接修改持久事实。
 

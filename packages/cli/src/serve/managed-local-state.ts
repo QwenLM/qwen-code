@@ -37,24 +37,11 @@ import {
 const MANAGED_LOCAL_GITIGNORE_CONTENT =
   '# Managed local private data — do not commit\n*\n';
 
-function execGitLsFiles(
-  gitRoot: string,
-  gitPathSpec: string,
-  env: NodeJS.ProcessEnv,
-): Promise<string> {
+function execGit(args: string[], env: NodeJS.ProcessEnv): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
       'git',
-      [
-        '-c',
-        'core.fsmonitor=false',
-        '-C',
-        gitRoot,
-        'ls-files',
-        '-z',
-        '--',
-        gitPathSpec,
-      ],
+      ['-c', 'core.fsmonitor=false', ...args],
       {
         env,
         timeout: 5_000,
@@ -164,13 +151,6 @@ export interface ManagedLocalStateHandle {
   release(): Promise<void>;
 }
 
-function canonicalPathEquals(a: string, b: string): boolean {
-  if (process.platform === 'win32' || process.platform === 'darwin') {
-    return a.toLowerCase() === b.toLowerCase();
-  }
-  return a === b;
-}
-
 export function resolveManagedLocalDataDirectory(directory: string): string {
   if (
     directory === '~' ||
@@ -267,21 +247,50 @@ async function resolveAllowedAmbientGitRoots(): Promise<string[]> {
   return allowed;
 }
 
+async function isReservedDataRoot(canonical: string): Promise<boolean> {
+  const rawHome = os.homedir();
+  if (!rawHome) return false;
+  let canonicalHome: string;
+  try {
+    canonicalHome = await realpath(rawHome);
+  } catch {
+    return false;
+  }
+  if (canonical === canonicalHome) return true;
+  const defaultHomeQwenDir = path.join(canonicalHome, '.qwen');
+  if (canonical === defaultHomeQwenDir) return true;
+  try {
+    return canonical === (await realpath(path.join(rawHome, '.qwen')));
+  } catch {
+    return false;
+  }
+}
+
+function trackedFilesError(
+  canonical: string,
+  gitRoot: string,
+  gitPathSpec: string,
+  scope: 'index' | 'HEAD',
+): string {
+  const trackedIn = scope === 'HEAD' ? ' in HEAD' : '';
+  return `Managed data directory "${canonical}" contains files tracked by "${path.join(gitRoot, '.git')}"${trackedIn}. Remove them from Git tracking and commit the removal (for example, git -C "${gitRoot}" rm -r --cached -- "${gitPathSpec}" && git -C "${gitRoot}" commit -m "Untrack managed local data") or use --managed-data-dir outside that repository.`;
+}
+
+function unverifiedGitDataError(
+  canonical: string,
+  gitRoot: string,
+  error: unknown,
+): string {
+  return `Managed data directory "${canonical}" is under "${path.join(gitRoot, '.git')}" and could not be verified as untracked (${error instanceof Error ? error.message : String(error)}). Use --managed-data-dir outside the repository.`;
+}
+
 async function assertUntrackedInGitAncestor(
   gitRoot: string,
   canonical: string,
 ): Promise<void> {
+  // validateGitAncestors only passes strict ancestors discovered by
+  // findGitAncestors.
   const relativePath = path.relative(gitRoot, canonical);
-  if (
-    !relativePath ||
-    relativePath === '..' ||
-    relativePath.startsWith(`..${path.sep}`) ||
-    path.isAbsolute(relativePath)
-  ) {
-    throw new Error(
-      `Managed data directory "${canonical}" must be outside every Git worktree (found "${path.join(gitRoot, '.git')}"). Use --managed-data-dir outside the project.`,
-    );
-  }
   const gitPathSpec = relativePath.split(path.sep).join('/');
   const parentOfGitRoot = path.dirname(gitRoot);
   const pathEnv = process.env['PATH'];
@@ -300,7 +309,10 @@ async function assertUntrackedInGitAncestor(
   };
   let stdout: string;
   try {
-    stdout = await execGitLsFiles(gitRoot, gitPathSpec, env);
+    stdout = await execGit(
+      ['-C', gitRoot, 'ls-files', '-z', '--', gitPathSpec],
+      env,
+    );
   } catch (error) {
     const execError = error as Omit<NodeJS.ErrnoException, 'code'> & {
       code?: number | string;
@@ -308,7 +320,7 @@ async function assertUntrackedInGitAncestor(
     };
     if (execError.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
       throw new Error(
-        `Managed data directory "${canonical}" contains files tracked by "${path.join(gitRoot, '.git')}". Remove them from Git tracking (for example, git -C "${gitRoot}" rm -r --cached -- "${gitPathSpec}") or use --managed-data-dir outside that repository.`,
+        trackedFilesError(canonical, gitRoot, gitPathSpec, 'index'),
       );
     }
     if (
@@ -322,41 +334,99 @@ async function assertUntrackedInGitAncestor(
       try {
         const dotGit = await lstat(path.join(gitRoot, '.git'));
         if (dotGit.isDirectory() && !dotGit.isSymbolicLink()) {
-          try {
-            await access(path.join(gitRoot, '.git', 'index'));
-          } catch (indexError) {
-            if ((indexError as NodeJS.ErrnoException).code === 'ENOENT') {
-              return;
-            }
-          }
+          const indexMissing = await lstat(
+            path.join(gitRoot, '.git', 'index'),
+          ).then(
+            () => false,
+            (indexError: NodeJS.ErrnoException) => indexError.code === 'ENOENT',
+          );
+          const headMissing = await lstat(
+            path.join(gitRoot, '.git', 'HEAD'),
+          ).then(
+            () => false,
+            (headError: NodeJS.ErrnoException) => headError.code === 'ENOENT',
+          );
+          if (indexMissing && headMissing) return;
         }
       } catch {
         /* fall through to fail closed */
       }
     }
-    throw new Error(
-      `Managed data directory "${canonical}" is under "${path.join(gitRoot, '.git')}" and could not be verified as untracked (${error instanceof Error ? error.message : String(error)}). Use --managed-data-dir outside the repository.`,
-    );
+    throw new Error(unverifiedGitDataError(canonical, gitRoot, error));
   }
   if (stdout.length > 0) {
     throw new Error(
-      `Managed data directory "${canonical}" contains files tracked by "${path.join(gitRoot, '.git')}". Remove them from Git tracking (for example, git -C "${gitRoot}" rm -r --cached -- "${gitPathSpec}") or use --managed-data-dir outside that repository.`,
+      trackedFilesError(canonical, gitRoot, gitPathSpec, 'index'),
     );
+  }
+  let headStdout: string;
+  try {
+    headStdout = await execGit(
+      [
+        '-C',
+        gitRoot,
+        'ls-tree',
+        '-r',
+        '--name-only',
+        '-z',
+        'HEAD',
+        '--',
+        gitPathSpec,
+      ],
+      env,
+    );
+  } catch (error) {
+    const execError = error as Omit<NodeJS.ErrnoException, 'code'> & {
+      code?: number | string;
+      stderr?: string;
+    };
+    if (execError.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+      throw new Error(
+        trackedFilesError(canonical, gitRoot, gitPathSpec, 'HEAD'),
+      );
+    }
+    if (
+      execError.code === 128 &&
+      typeof execError.stderr === 'string' &&
+      (/not a git repository/iu.test(execError.stderr) ||
+        /Not a valid object name HEAD|required a single commit/iu.test(
+          execError.stderr,
+        ))
+    ) {
+      return;
+    }
+    throw new Error(unverifiedGitDataError(canonical, gitRoot, error));
+  }
+  if (headStdout.length > 0) {
+    throw new Error(trackedFilesError(canonical, gitRoot, gitPathSpec, 'HEAD'));
   }
 }
 
 async function validateGitAncestors(canonical: string): Promise<string[]> {
+  if (canonical.split(/[\\/]+/u).some((segment) => segment === '.git')) {
+    throw new Error(
+      `Managed data directory "${canonical}" cannot be inside a .git metadata directory. Use --managed-data-dir outside the repository metadata.`,
+    );
+  }
+  if (canonical.includes(path.delimiter)) {
+    throw new Error(
+      `Managed data directory "${canonical}" cannot contain "${path.delimiter}" because GIT_CEILING_DIRECTORIES uses it as the path list separator. Use a different --managed-data-dir.`,
+    );
+  }
   const gitAncestors = await findGitAncestors(canonical);
+  if (await isReservedDataRoot(canonical)) {
+    throw new Error(
+      `Managed data directory "${canonical}" must be outside every Git worktree and cannot be the home or Qwen home directory itself. Use --managed-data-dir outside the project.`,
+    );
+  }
   if (gitAncestors.length === 0) {
     return [];
   }
   const allowedAmbientRoots = await resolveAllowedAmbientGitRoots();
   for (const gitRoot of gitAncestors) {
     const isAllowedContainer =
-      !canonicalPathEquals(canonical, gitRoot) &&
-      allowedAmbientRoots.some((allowed) =>
-        canonicalPathEquals(allowed, gitRoot),
-      );
+      canonical !== gitRoot &&
+      allowedAmbientRoots.some((allowed) => allowed === gitRoot);
     if (!isAllowedContainer) {
       throw new Error(
         `Managed data directory "${canonical}" must be outside every Git worktree (found "${path.join(gitRoot, '.git')}"). Use --managed-data-dir outside the project.`,
@@ -413,7 +483,7 @@ export async function openManagedLocalState(
   if ((await lstat(requested)).isSymbolicLink())
     throw new Error('Managed data directory cannot be a symbolic link.');
   const canonical = await realpath(requested);
-  if (!canonicalPathEquals(canonical, preCreateCanonical)) {
+  if (canonical !== preCreateCanonical) {
     ambientGitAncestors = await validateGitAncestors(canonical);
   }
   const existing = await readdir(canonical);

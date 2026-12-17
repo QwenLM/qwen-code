@@ -73,12 +73,11 @@ function withGitCeilingDirectories(
   const entries: string[] = [];
   const seen = new Set<string>();
   const add = (value: string) => {
-    const trimmed = value.trim();
-    if (!trimmed || trimmed.includes(path.delimiter) || seen.has(trimmed)) {
+    if (!value || seen.has(value)) {
       return;
     }
-    seen.add(trimmed);
-    entries.push(trimmed);
+    seen.add(value);
+    entries.push(value);
   };
   if (existing) {
     for (const entry of existing.split(path.delimiter)) {
@@ -86,6 +85,11 @@ function withGitCeilingDirectories(
     }
   }
   for (const directory of directories) {
+    if (directory.includes(path.delimiter)) {
+      throw new Error(
+        `Managed data directory "${directory}" cannot contain "${path.delimiter}" because GIT_CEILING_DIRECTORIES uses it as the path list separator. Use a different --managed-data-dir.`,
+      );
+    }
     add(directory);
   }
   return entries.length > 0 ? entries.join(path.delimiter) : undefined;

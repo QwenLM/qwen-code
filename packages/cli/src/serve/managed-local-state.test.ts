@@ -281,6 +281,62 @@ describe.skipIf(process.platform === 'win32')(
       ).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
+    it('rejects home and Qwen home roots as data directories and .git metadata paths', async () => {
+      const plainHome = path.join(temporary, 'home-reserved-plain');
+      await mkdir(plainHome, { recursive: true });
+      vi.stubEnv('HOME', plainHome);
+      vi.stubEnv('QWEN_HOME', '');
+      await expect(
+        openManagedLocalState('~', { cliVersion: '0.30.5' }),
+      ).rejects.toThrow('cannot be the home or Qwen home directory itself');
+      await expect(
+        stat(path.join(plainHome, 'state.json')),
+      ).rejects.toMatchObject({ code: 'ENOENT' });
+      await mkdir(path.join(plainHome, '.qwen'), { recursive: true });
+      await expect(
+        openManagedLocalState('~/.qwen', { cliVersion: '0.30.5' }),
+      ).rejects.toThrow('cannot be the home or Qwen home directory itself');
+
+      const fakeHome = path.join(temporary, 'home-reserved-git');
+      await mkdir(fakeHome, { recursive: true });
+      await runGit(fakeHome, ['init', '-q']);
+      await mkdir(path.join(fakeHome, '.qwen'), { recursive: true });
+      vi.stubEnv('HOME', fakeHome);
+      await expect(
+        openManagedLocalState('~/.qwen', { cliVersion: '0.30.5' }),
+      ).rejects.toThrow('cannot be the home or Qwen home directory itself');
+      await expect(
+        openManagedLocalState(path.join(fakeHome, '.git', 'managed-local'), {
+          cliVersion: '0.30.5',
+        }),
+      ).rejects.toThrow('cannot be inside a .git metadata directory');
+      await runGit(path.join(fakeHome, '.qwen'), ['init', '-q']);
+      await expect(
+        openManagedLocalState(
+          path.join(fakeHome, '.qwen', '.git', 'managed-local'),
+          { cliVersion: '0.30.5' },
+        ),
+      ).rejects.toThrow('cannot be inside a .git metadata directory');
+
+      const backupOpened = await openManagedLocalState(
+        path.join(fakeHome, '.git-backup'),
+        { cliVersion: '0.30.5' },
+      );
+      await backupOpened.release();
+    });
+
+    it('rejects a data directory containing the GIT_CEILING_DIRECTORIES path list delimiter', async () => {
+      const fakeHome = path.join(temporary, 'home-delimiter');
+      await mkdir(fakeHome, { recursive: true });
+      vi.stubEnv('HOME', fakeHome);
+      vi.stubEnv('QWEN_HOME', '');
+      const target = path.join(fakeHome, `.qwen${path.delimiter}backup`);
+      await expect(
+        openManagedLocalState(target, { cliVersion: '0.30.5' }),
+      ).rejects.toThrow('cannot contain');
+      await expect(stat(target)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
     it('allows untracked default and tilde data directories under an ambient $HOME/.git and isolates them with .gitignore', async () => {
       const fakeHome = path.join(temporary, 'home-with-git');
       await mkdir(fakeHome, { recursive: true });
@@ -365,25 +421,6 @@ describe.skipIf(process.platform === 'win32')(
         await defaultOpened.release();
       }
 
-      // Tampering with .gitignore to re-include state.json is repaired on reopen.
-      const gitignorePath = path.join(
-        fakeHome,
-        '.qwen',
-        'managed-local',
-        '.gitignore',
-      );
-      await writeFile(gitignorePath, '*\n!state.json\n', { mode: 0o600 });
-      const reopened = await openManagedLocalState(undefined, {
-        cliVersion: '0.30.5',
-      });
-      try {
-        expect(await readFile(gitignorePath, 'utf8')).not.toContain(
-          '!state.json',
-        );
-      } finally {
-        await reopened.release();
-      }
-
       // Explicit ~/.qwen-managed-local also succeeds under $HOME/.git.
       const explicitOpened = await openManagedLocalState(
         '~/.qwen-managed-local',
@@ -415,12 +452,144 @@ describe.skipIf(process.platform === 'win32')(
       await expect(stat(path.join(nestedRepo, 'data'))).rejects.toMatchObject({
         code: 'ENOENT',
       });
+    });
 
-      // Tracking files inside the data directory in $HOME/.git is rejected.
+    it('repairs a tampered .gitignore on reopen under ambient $HOME/.git', async () => {
+      const fakeHome = path.join(temporary, 'home-gitignore-tamper');
+      await mkdir(fakeHome, { recursive: true });
+      await runGit(fakeHome, ['init', '-q']);
+      vi.stubEnv('HOME', fakeHome);
+      vi.stubEnv('QWEN_HOME', '');
+      const first = await openManagedLocalState(undefined, {
+        cliVersion: '0.30.5',
+      });
+      const gitignorePath = path.join(first.directory, '.gitignore');
+      await first.release();
+      await writeFile(gitignorePath, '*\n!state.json\n', { mode: 0o600 });
+      const reopened = await openManagedLocalState(undefined, {
+        cliVersion: '0.30.5',
+      });
+      try {
+        const repaired = await readFile(gitignorePath, 'utf8');
+        expect(repaired).not.toContain('!state.json');
+        expect(repaired).toContain('\n*\n');
+      } finally {
+        await reopened.release();
+      }
+    });
+
+    it('rejects index- and HEAD-tracked files until removal is committed', async () => {
+      const fakeHome = path.join(temporary, 'home-git-tracked');
+      await mkdir(fakeHome, { recursive: true });
+      await runGit(fakeHome, ['init', '-q']);
+      vi.stubEnv('HOME', fakeHome);
+      vi.stubEnv('QWEN_HOME', '');
+      const opened = await openManagedLocalState(undefined, {
+        cliVersion: '0.30.5',
+      });
+      await opened.release();
+
       await runGit(fakeHome, ['add', '-f', '.qwen/managed-local/state.json']);
       await expect(
         openManagedLocalState(undefined, { cliVersion: '0.30.5' }),
       ).rejects.toThrow('contains files tracked by');
+
+      await runGit(fakeHome, [
+        '-c',
+        'user.name=Test',
+        '-c',
+        'user.email=test@example.com',
+        'commit',
+        '-q',
+        '-m',
+        'Track managed data',
+      ]);
+      await runGit(fakeHome, [
+        'rm',
+        '-r',
+        '--cached',
+        '--',
+        '.qwen/managed-local',
+      ]);
+      const headTrackedError = await openManagedLocalState(undefined, {
+        cliVersion: '0.30.5',
+      }).then(
+        () => undefined,
+        (error: unknown) => error as Error,
+      );
+      expect(headTrackedError?.message).toContain('contains files tracked by');
+      expect(headTrackedError?.message).toContain(' in HEAD');
+      expect(headTrackedError?.message).toContain(
+        'commit -m "Untrack managed local data"',
+      );
+
+      await runGit(fakeHome, [
+        '-c',
+        'user.name=Test',
+        '-c',
+        'user.email=test@example.com',
+        'commit',
+        '-q',
+        '-m',
+        'Untrack managed local data',
+      ]);
+      const recovered = await openManagedLocalState(undefined, {
+        cliVersion: '0.30.5',
+      });
+      await recovered.release();
+    });
+
+    it('rejects HEAD-tracked data when the Git index is missing', async () => {
+      const fakeHome = path.join(temporary, 'home-git-missing-index');
+      await mkdir(fakeHome, { recursive: true });
+      await runGit(fakeHome, ['init', '-q']);
+      vi.stubEnv('HOME', fakeHome);
+      vi.stubEnv('QWEN_HOME', '');
+      const opened = await openManagedLocalState(undefined, {
+        cliVersion: '0.30.5',
+      });
+      await opened.release();
+      await runGit(fakeHome, ['add', '-f', '.qwen/managed-local/state.json']);
+      await runGit(fakeHome, [
+        '-c',
+        'user.name=Test',
+        '-c',
+        'user.email=test@example.com',
+        'commit',
+        '-q',
+        '-m',
+        'Track managed data',
+      ]);
+      await rm(path.join(fakeHome, '.git', 'index'), { force: true });
+      await expect(
+        openManagedLocalState(undefined, { cliVersion: '0.30.5' }),
+      ).rejects.toThrow('contains files tracked by');
+    });
+
+    it('fails closed when git is unavailable and .git has HEAD or index', async () => {
+      const emptyBin = path.join(temporary, 'empty-bin');
+      await mkdir(emptyBin, { recursive: true });
+      vi.stubEnv('PATH', emptyBin);
+      vi.stubEnv('QWEN_HOME', '');
+
+      const emptyHome = path.join(temporary, 'home-empty-git-no-git');
+      await mkdir(path.join(emptyHome, '.git'), { recursive: true });
+      vi.stubEnv('HOME', emptyHome);
+      const opened = await openManagedLocalState(undefined, {
+        cliVersion: '0.30.5',
+      });
+      await opened.release();
+
+      const headHome = path.join(temporary, 'home-head-git-no-git');
+      await mkdir(path.join(headHome, '.git'), { recursive: true });
+      await writeFile(
+        path.join(headHome, '.git', 'HEAD'),
+        'ref: refs/heads/main\n',
+      );
+      vi.stubEnv('HOME', headHome);
+      await expect(
+        openManagedLocalState(undefined, { cliVersion: '0.30.5' }),
+      ).rejects.toThrow('could not be verified as untracked');
     });
 
     it('allows untracked default data under a real ~/.qwen/.git but refuses symlinked ~/.qwen repos and project QWEN_HOME', async () => {

@@ -48,9 +48,9 @@ const GIT_REPOSITORY_SELECTOR_ENV_VARS = [
   'GIT_ALTERNATE_OBJECT_DIRECTORIES',
   'GIT_NAMESPACE',
   'GIT_PREFIX',
-  'GIT_CEILING_DIRECTORIES',
   'GIT_DISCOVERY_ACROSS_FILESYSTEM',
 ] as const;
+const GIT_CEILING_DIRECTORIES_ENV = 'GIT_CEILING_DIRECTORIES';
 
 export interface GitMetadataProbeOptions {
   signal?: AbortSignal;
@@ -328,18 +328,54 @@ interface GitMarker {
   markerKind: 'directory' | 'file';
 }
 
+function splitGitCeilingDirectories(): string[] {
+  const raw = process.env[GIT_CEILING_DIRECTORIES_ENV];
+  if (!raw) return [];
+  return raw.split(path.delimiter).filter(Boolean);
+}
+
+async function loadGitCeilingDirectories(): Promise<Set<string>> {
+  const ceilings = new Set<string>();
+  for (const entry of splitGitCeilingDirectories()) {
+    const resolved = path.resolve(entry);
+    ceilings.add(resolved);
+    try {
+      ceilings.add(await realpath(resolved));
+    } catch {
+      /* missing or inaccessible ceiling entry */
+    }
+  }
+  return ceilings;
+}
+
+function loadGitCeilingDirectoriesSync(): Set<string> {
+  const ceilings = new Set<string>();
+  for (const entry of splitGitCeilingDirectories()) {
+    const resolved = path.resolve(entry);
+    ceilings.add(resolved);
+    try {
+      ceilings.add(fs.realpathSync(resolved));
+    } catch {
+      /* missing or inaccessible ceiling entry */
+    }
+  }
+  return ceilings;
+}
+
 // Git discovers ancestors of the physical cwd, not of its symlink alias.
 async function locateGitMarker(
   directory: string,
   signal: AbortSignal,
   throwOnError: boolean,
 ): Promise<GitMarker | null> {
+  const ceilings = await loadGitCeilingDirectories();
   let currentDir = await canonicalizePath(path.resolve(directory), throwOnError);
   while (true) {
     signal.throwIfAborted();
     const markerPath = path.join(currentDir, '.git');
     const markerKind = await classifyGitMarker(markerPath, throwOnError);
     if (markerKind) return { root: currentDir, markerPath, markerKind };
+    if (ceilings.has(currentDir)) return null;
     const parentDir = path.dirname(currentDir);
     if (parentDir === currentDir) return null;
     currentDir = parentDir;
@@ -690,6 +726,7 @@ export async function readGitHead(
  */
 export function isGitRepository(directory: string): boolean {
   try {
+    const ceilings = loadGitCeilingDirectoriesSync();
     let currentDir = path.resolve(directory);
 
     while (true) {
@@ -698,6 +735,10 @@ export function isGitRepository(directory: string): boolean {
       // Check if .git exists (either as directory or file for worktrees)
       if (fs.existsSync(gitDir)) {
         return true;
+      }
+
+      if (ceilings.has(currentDir)) {
+        break;
       }
 
       const parentDir = path.dirname(currentDir);
@@ -724,6 +765,7 @@ export function isGitRepository(directory: string): boolean {
  */
 export function findGitRoot(directory: string): string | null {
   try {
+    const ceilings = loadGitCeilingDirectoriesSync();
     let currentDir = path.resolve(directory);
 
     while (true) {
@@ -731,6 +773,10 @@ export function findGitRoot(directory: string): string | null {
 
       if (fs.existsSync(gitDir)) {
         return currentDir;
+      }
+
+      if (ceilings.has(currentDir)) {
+        break;
       }
 
       const parentDir = path.dirname(currentDir);
