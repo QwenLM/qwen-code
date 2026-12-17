@@ -98,7 +98,11 @@ import {
 } from '@qwen-code/acp-bridge/channelSharding';
 import { MAX_CHANNEL_CONTROL_WORKSPACES } from '@qwen-code/acp-bridge/channelControlTimeouts';
 import { assertChannelControlWorkspaceCapacity } from './channel-control-capacity.js';
-import type { IdleAcpReclaimer } from './idle-acp-reclamation.js';
+import {
+  resolveIdleAcpReclaimAfterMs,
+  type IdleAcpChannelSweeper,
+  type IdleAcpReclaimer,
+} from './idle-acp-reclamation.js';
 import type {
   NdJsonMessageObservation,
   NdJsonQueueSaturationInfo,
@@ -214,7 +218,10 @@ import {
   isSessionPrRefreshEnabledByEnv,
   SERVE_CAPABILITY_REGISTRY,
 } from './capabilities.js';
-import { reclaimDetachedSessionsUnderMemoryPressure } from './daemon-memory-pressure.js';
+import {
+  reclaimDetachedSessionsUnderMemoryPressure,
+  summarizeManagedChildMemory,
+} from './daemon-memory-pressure.js';
 import {
   getGitAvailability,
   primeGitAvailability,
@@ -7291,6 +7298,7 @@ async function runQwenServeImpl(
     // window reports 0 rejects instead of the entire since-start backlog as a
     // y-axis-flattening spike.
     let prevRateRejected: number | undefined;
+    let lastIdleAcpSweepAt = -Infinity;
     const metricsSamplerTimer = setInterval(() => {
       const nowMs = Date.now();
       // Read the window lag BEFORE the try: a tick that throws is exactly when
@@ -7299,12 +7307,26 @@ async function runQwenServeImpl(
       const eventLoopLagP99Ms = metricsLoopDelay.percentile(99) / 1_000_000;
       try {
         const mem = process.memoryUsage();
+        // Aggregate cached child resources once per tick across the deduplicated
+        // process-holding set for tree pressure, reclamation, and metrics.
+        // Connections + rate limiter live on `app` (the createServeApp const
+        // just below); read via `createdAppRef.current` so an early tick
+        // after a failed createServeApp cannot hit `app`'s temporal dead zone.
+        const currentApp = createdAppRef.current;
+        const managedRuntimes = dedupeManagedRuntimesByBridge(
+          workspaceRegistry.listManaged(),
+        );
+        const child = aggregateManagedChildResources(managedRuntimes);
+        let memoryPressureTriggered = false;
         if (opts.daemonMemoryBudget !== undefined) {
-          reclaimDetachedSessionsUnderMemoryPressure({
+          memoryPressureTriggered = reclaimDetachedSessionsUnderMemoryPressure({
             memoryPressureMode: opts.memoryPressureMode,
             availableMemoryMb: opts.daemonMemoryBudget.availableMemoryMb,
             rssBytes: mem.rss,
             heapUsedBytes: mem.heapUsed,
+            availableMemorySource:
+              opts.daemonMemoryBudget.availableMemorySource,
+            children: summarizeManagedChildMemory(managedRuntimes),
             runtimes: workspaceRegistry.listManaged(),
             onError: (workspaceId, error) => {
               daemonLog.warn('Detached session reclamation failed', {
@@ -7312,6 +7334,27 @@ async function runQwenServeImpl(
                 error: error instanceof Error ? error.message : String(error),
               });
             },
+          });
+        }
+        const sweepAfterMs = resolveIdleAcpReclaimAfterMs({
+          configuredAfterMs: opts.idleAcpReclaimAfterMs,
+          channelIdleTimeoutMs: opts.channelIdleTimeoutMs,
+        });
+        const idleSweeper = currentApp?.locals?.['sweepIdleAcp'] as
+          | IdleAcpChannelSweeper
+          | undefined;
+        if (
+          idleSweeper &&
+          sweepAfterMs > 0 &&
+          (memoryPressureTriggered || nowMs - lastIdleAcpSweepAt >= 30_000)
+        ) {
+          lastIdleAcpSweepAt = nowMs;
+          void idleSweeper({
+            minIdleMs: memoryPressureTriggered ? 0 : sweepAfterMs,
+          }).catch((err) => {
+            daemonLog.warn('Idle ACP channel sweep failed', {
+              error: err instanceof Error ? err.message : String(err),
+            });
           });
         }
         // CPU%: computeCpuPercent returns 0 (and we leave the baseline
@@ -7328,10 +7371,6 @@ async function runQwenServeImpl(
           prevCpu = cpu;
           prevCpuAt = nowMs;
         }
-        // Connections + rate limiter live on `app` (the createServeApp const
-        // just below); read via `createdAppRef.current` so an early tick
-        // after a failed createServeApp cannot hit `app`'s temporal dead zone.
-        const currentApp = createdAppRef.current;
         const acp = (
           currentApp?.locals?.['acpHandle'] as AcpHttpHandle | undefined
         )?.getSnapshot();
@@ -7344,18 +7383,6 @@ async function runQwenServeImpl(
             ? 0
             : Math.max(0, rejectedTotal - prevRateRejected);
         prevRateRejected = rejectedTotal;
-        // ACP child resource: read this tick's cached snapshot synchronously
-        // and kick an async refresh for the next tick, keeping the sampler
-        // sync. Optional-chained: an injected bridge (RunQwenServeDeps.bridge)
-        // built against the older contract may not implement these hooks.
-        // Aggregate across EVERY managed workspace runtime using the same
-        // deduplicated `listManaged()` process-holding set as
-        // `runtime.memory.children`, so work running in non-primary workspaces
-        // is reflected on the daemon metrics charts instead of reading 0.
-        const managedRuntimes = dedupeManagedRuntimesByBridge(
-          workspaceRegistry.listManaged(),
-        );
-        const child = aggregateManagedChildResources(managedRuntimes);
         // Only poll the child's resources when someone is watching: the
         // staleness guard already drops the reading to 0 when idle, so gating
         // avoids a 5s RPC round-trip (pipe + child CPU) for a chart nobody has
@@ -8979,8 +9006,6 @@ async function runQwenServeImpl(
                   workspaceRegistry,
                   getCentralDriver: () =>
                     resolvePrWatchDeps()?.autofixCentralDriver,
-                  getWatchDir: () => resolvePrWatchDeps()?.watch.watchDir,
-                  getLocks: () => resolvePrWatchDeps()?.watch.locks,
                 });
               createPrWatchDeps = depsMod.createPrWatchDeps;
               releaseOwnedPrWatch = storeMod.releaseOwnedPrWatch;
@@ -8990,6 +9015,8 @@ async function runQwenServeImpl(
                 depsMod.resolveGithubChannelWatchHost;
               prWatchSources = {
                 workspaceRegistry,
+                strictVerifier: opts.strictVerifier,
+                strictVerifierEnv: daemonRuntimeBaseEnv,
                 wakeDormant: sessionPrWatchConfig.wakeDormant,
                 language: sessionPrWatchLanguage,
                 archiveCoordinator: () =>
@@ -9135,6 +9162,11 @@ async function runQwenServeImpl(
           })();
           sessionPrRefreshTimer = mod.startSessionPrRefreshTimer({
             workspaceRegistry,
+            observePrs: (
+              app.locals['daemonInbox'] as
+                | import('./inbox/collector.js').DaemonInbox
+                | undefined
+            )?.observePrs,
             daemonLog,
             trackBackgroundTask: (name) => inFlightTracker.trackTask(name),
             getArchiveCoordinator: () =>

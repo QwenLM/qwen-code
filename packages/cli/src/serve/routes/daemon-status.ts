@@ -6,6 +6,10 @@
 
 import { inspectSessionScannerHealth } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import type { Application } from 'express';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { createPrimaryRuntimeCredentialGate } from '../auth.js';
+import { startInbox } from '../inbox/collector.js';
+import type { ServeAppLifecycleController } from '../serve-app-lifecycle.js';
 import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { AcpHttpHandle } from '../acp-http/index.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
@@ -80,8 +84,53 @@ interface RegisterDaemonStatusRoutesDeps {
 
 export function registerDaemonStatusRoutes(
   app: Application,
-  deps: RegisterDaemonStatusRoutesDeps,
+  deps: RegisterDaemonStatusRoutesDeps & {
+    serveAppLifecycle?: ServeAppLifecycleController;
+    startInbox?: boolean;
+  },
 ): void {
+  const statusOptions = (healthOnly: boolean) => ({
+    ...deps,
+    acpHandle: deps.getAcpHandle(),
+    rateLimiter: deps.getRateLimiter(),
+    features: healthOnly ? [] : deps.currentServeFeatures(),
+    protocolVersions: getServeProtocolVersions(),
+    supportedDeviceFlowProviders: healthOnly
+      ? []
+      : deps.getSupportedDeviceFlowProviders(),
+    getNativeScannerHealth: () =>
+      summarizeNativeScannerHealth(inspectSessionScannerHealth())!
+        .nativeScanner,
+  });
+  if (deps.serveAppLifecycle && deps.startInbox) {
+    const inbox = startInbox(
+      deps.workspaceRegistry,
+      Storage.getRuntimeBaseDir(),
+      deps.opts.port,
+      async () =>
+        (
+          await buildDaemonStatusResponse('health', {
+            ...statusOptions(true),
+            includeMetrics: false,
+          })
+        ).issues,
+      () => deps.daemonLog?.warn('Failed to persist daemon inbox'),
+    );
+    deps.serveAppLifecycle.addAppDrain(inbox.stop);
+    app.locals['daemonInbox'] = inbox;
+    const allowed = createPrimaryRuntimeCredentialGate(deps.opts.token);
+    app.get('/daemon/inbox', (req, res) => {
+      if (!allowed(req)) {
+        res.status(403).json({
+          code: 'inbox_connection_unsupported',
+          error: 'Primary runtime credential required',
+        });
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ events: inbox.current() });
+    });
+  }
   app.get('/daemon/status', async (req, res) => {
     const parsedQuery = parseDaemonStatusQuery(req.query);
     if (!parsedQuery.ok) {
@@ -94,46 +143,9 @@ export function registerDaemonStatusRoutes(
     try {
       res.status(200).json(
         await buildDaemonStatusResponse(parsedQuery.detail, {
-          opts: deps.opts,
-          boundWorkspace: deps.boundWorkspace,
-          bridge: deps.bridge,
-          workspaceRegistry: deps.workspaceRegistry,
-          workspace: deps.workspace,
-          daemonLog: deps.daemonLog,
-          startup: deps.startup,
-          qwenCodeVersion: deps.qwenCodeVersion,
-          acpHandle: deps.getAcpHandle(),
-          rateLimiter: deps.getRateLimiter(),
-          getRestSseActive: deps.getRestSseActive,
-          getStreamOccupancy: deps.getStreamOccupancy,
-          features: deps.currentServeFeatures(),
-          protocolVersions: getServeProtocolVersions(),
-          supportedDeviceFlowProviders: deps.getSupportedDeviceFlowProviders(),
-          deviceFlowRegistry: deps.deviceFlowRegistry,
-          sessionShellCommandEnabled: deps.sessionShellCommandEnabled,
-          oauthEnabled: deps.oauthEnabled,
-          getChannelWorkerSnapshot: deps.getChannelWorkerSnapshot,
-          getChannelWorkerSnapshots: deps.getChannelWorkerSnapshots,
-          getChannelRestoreFailures: deps.getChannelRestoreFailures,
-          maxChannelControlWorkspaces: deps.maxChannelControlWorkspaces,
-          getPerfSnapshot: deps.getPerfSnapshot,
-          getMetricsSeries: deps.getMetricsSeries,
-          getSlowRoutes: deps.getSlowRoutes,
+          ...statusOptions(parsedQuery.detail === 'health'),
           includeMetrics: parsedQuery.includeMetrics,
           metricsSince: parsedQuery.metricsSince,
-          getTotalSessionAdmissionSnapshot:
-            deps.getTotalSessionAdmissionSnapshot,
-          getLoadAdmissionSnapshot: deps.getLoadAdmissionSnapshot,
-          getHostMemorySnapshot: deps.getHostMemorySnapshot,
-          getDiskSpaceSnapshot: deps.getDiskSpaceSnapshot,
-          getHostResourceLimitsSnapshot: deps.getHostResourceLimitsSnapshot,
-          getChildHeapPolicySnapshot: deps.getChildHeapPolicySnapshot,
-          getCommittedAcpChildCount: deps.getCommittedAcpChildCount,
-          childAdmissionEnforced: deps.childAdmissionEnforced,
-          getNativeScannerHealth: () =>
-            summarizeNativeScannerHealth(inspectSessionScannerHealth())!
-              .nativeScanner,
-          getCleanupSnapshot: deps.getCleanupSnapshot,
         }),
       );
     } catch (err) {

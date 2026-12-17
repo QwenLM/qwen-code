@@ -159,6 +159,7 @@ export function registerDaemonControlRoutes(
   registerDaemonStatusRoutes(app, {
     ...statusDeps,
     getCleanupSnapshot: handle.getCleanupSnapshot,
+    serveAppLifecycle,
   });
 
   serveAppLifecycle.addAppDrain(handle.stop);

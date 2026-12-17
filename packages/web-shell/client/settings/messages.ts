@@ -59,6 +59,27 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'appearance.reset': 'Restore current theme',
   'appearance.inherit': 'Use default color mode',
   'appearance.care': 'Care mode overrides custom colors for better contrast.',
+  'settings.invalidBrandName': 'Use at most 80 characters.',
+  'settings.invalidBrandLogoPath':
+    'Use brand/team.svg format. Start the filename with a letter or digit and use only A–Z, a–z, 0–9, - or _.',
+  'settings.label.ui.brand.name': 'Brand name',
+  'settings.description.ui.brand.name':
+    'Name shown in Web Shell (up to 80 characters). Clear to restore the default name.',
+  'settings.label.ui.brand.logoPath': 'Brand logo',
+  'settings.description.ui.brand.logoPath':
+    'Enter a path such as brand/team.svg. The SVG file (up to 32 KiB) must be directly in the brand/ folder beside the user settings file on the server. Clear to restore the default logo.',
+  'settings.label.ui.allowedApprovalModes': 'Web Shell approval modes',
+  'settings.description.ui.allowedApprovalModes':
+    'By default, Web Shell offers default, auto-edit, auto and yolo. An empty list ([]) hides all choices. Host settings take precedence; workspace settings are ignored. This only affects the choices shown, not the current mode or backend permissions.',
+  'settings.label.model.reasoningEffort': 'Default reasoning effort',
+  'settings.description.model.reasoningEffort':
+    'Applies to models without a saved effort level. Each provider maps it to a supported level. Leave unset to use the model or provider default.',
+  'settings.label.worktree.defaultForNewSessions':
+    'Use a worktree by default for new sessions',
+  'settings.description.worktree.defaultForNewSessions':
+    'In trusted Git workspaces, Web Shell defaults to creating an isolated worktree when you send the first message. Turn off to use the current branch by default. This does not affect explicit selections or the daemon API.',
+  'settings.label.ui.hideTips': 'Hide tips',
+  'settings.description.ui.hideTips': 'Hide helpful tips in the interface.',
   'settings.label.general.outputLanguage': 'Language: Model output',
   'settings.description.general.outputLanguage':
     'Language the model replies in. Leave empty to follow your input language (auto). Changes rewrite the session’s output-language.md and apply to the running session.',
@@ -619,9 +640,18 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
     '一个 PR 要达到多少轮评审之后，评审才可以追加一段提示性文字，说明看起来成问题的是改动的方向而不是当前补丁本身。它只在 diff 自评审首次测量以来也膨胀了数倍时出现，且从不出现在 Approve 上。它仅是披露：不新增发现、不改变结论、不阻塞任何事——它存在的原因是每条发现都锚定在当前 diff 的某一行上，所以评审能报告某个方向在哪里漏，却永远说不出换个方向能一次性消除所有这些漏洞。保持 0 表示用内置的 5 轮阈值；调大让这段文字更晚出现；设得非常大则彻底关闭。非正整数的值会被忽略。仅在 User、System、SystemDefaults 作用域生效；Workspace 作用域的值会被忽略，仓库无法为其评审者设定评审策略。',
   'settings.label.ui.theme': '主题',
   'settings.description.ui.theme': '界面的颜色主题。',
+  'settings.invalidBrandName': '品牌名称最多 80 个字符。',
+  'settings.invalidBrandLogoPath':
+    '请使用 brand/team.svg 格式。文件名以英文字母或数字开头，仅限英文字母、数字、短横线和下划线。',
+  'settings.label.ui.brand.name': '品牌名称',
+  'settings.description.ui.brand.name':
+    'Web Shell 显示的名称，最多 80 个字符。清空可恢复默认名称。',
+  'settings.label.ui.brand.logoPath': '品牌 Logo',
+  'settings.description.ui.brand.logoPath':
+    '填写路径，例如 brand/team.svg。仅支持不超过 32 KiB 的 SVG 文件，须直接放在服务器上用户配置文件旁的 brand/ 目录中。清空可恢复默认 Logo。',
   'settings.label.ui.allowedApprovalModes': 'Web Shell 审批模式',
   'settings.description.ui.allowedApprovalModes':
-    'Web Shell 提供的执行审批模式。未配置时显示 default、auto-edit、auto 和 yolo；空列表不提供任何选项。宿主 allowedApprovalModes 优先于此设置。仅控制展示，不改变当前模式或强制约束后端权限。仅在 User、System、SystemDefaults 作用域生效；Workspace 作用域的值会被忽略并产生警告。请直接编辑 settings.json。',
+    'Web Shell 默认提供 default、auto-edit、auto 和 yolo。空列表（[]）隐藏所有选项。宿主设置优先，工作区设置会被忽略。仅控制显示哪些选项，不改变当前模式或后端权限。',
   'settings.label.ui.hideTips': '隐藏提示',
   'settings.description.ui.hideTips': '隐藏界面中的帮助提示。',
   'settings.label.ui.enableWelcomeBack': '显示欢迎回来对话框',
@@ -684,9 +714,9 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.modelFallbacks': '模型回退',
   'settings.description.modelFallbacks':
     '主模型遇到容量错误（429/503/529）时按序尝试的回退模型 ID 列表（逗号分隔，最多 3 个）。例如“qwen-plus,qwen-turbo”。可用 CLI --fallback-model 设置。',
-  'settings.label.model.reasoningEffort': '推理强度',
+  'settings.label.model.reasoningEffort': '默认推理强度',
   'settings.description.model.reasoningEffort':
-    '推理型模型的思考强度，对所有服务商生效。用 /effort 设置。各服务商会把它映射并收敛到当前模型支持的范围（例如 Gemini 最高到“high”；Anthropic 会裁掉模型不支持的档位）。留空则使用模型/服务商默认值。',
+    '仅适用于未单独保存推理强度的模型。服务商会将其映射到支持的档位。未设置时使用模型或服务商的默认值。',
   'settings.option.model.reasoningEffort.low': '低',
   'settings.option.model.reasoningEffort.medium': '中',
   'settings.option.model.reasoningEffort.high': '高',
@@ -828,7 +858,7 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
     '启用后，Arena worktree 和会话状态文件会在会话结束或主智能体退出后保留。',
   'settings.label.worktree.defaultForNewSessions': '新会话默认使用 Worktree',
   'settings.description.worktree.defaultForNewSessions':
-    '开启（默认）时，受信任 Git workspace 中的新 Web Shell 会话默认进入隔离 worktree：composer 缺省为 Worktree 模式，首条消息发送时创建 worktree。设为 false 则缺省使用当前分支。仅影响 Web Shell composer 的缺省值；显式模式选择与 daemon API 不变。',
+    '在受信任的 Git 工作区中，Web Shell 默认在发送首条消息时创建隔离的工作树。关闭后默认使用当前分支。不影响手动选择的模式或守护进程 API。',
   'settings.label.worktree.root': 'Worktree 根目录',
   'settings.description.worktree.root':
     '创建通用 CLI worktree 与 Web Shell 会话 worktree 的仓库内相对目录（默认 .qwen/worktrees）。必须位于仓库内部，拒绝绝对路径、.. 穿越、.git 以及直接设为 .qwen。不影响 Arena worktree（agents.arena.worktreeBaseDir）。',
@@ -1201,9 +1231,18 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'После скольких раундов ревью PR можно добавить пояснение, что проблема скорее в направлении изменений, а не в текущем патче. Оно появляется, только если diff с первой оценки ревью тоже вырос в несколько раз, и никогда на Approve. Это только раскрытие: не добавляет находок, не меняет вывод, ничего не блокирует — оно есть потому, что каждая находка якорится на строке текущего diff, поэтому ревью может сказать, где направление даёт течь, но не может сказать, что другой подход закрыл бы все эти дыры сразу. 0 оставляет встроенный порог в 5 раундов; больше — текст позже; очень большое значение выключает его. Неположительные значения игнорируются. Действует только в областях User, System, SystemDefaults; значение Workspace игнорируется, репозиторий не задаёт политику ревьюера.',
   'settings.label.ui.theme': 'Тема',
   'settings.description.ui.theme': 'Цветовая тема интерфейса.',
+  'settings.invalidBrandName': 'Не более 80 символов.',
+  'settings.invalidBrandLogoPath':
+    'Используйте формат brand/team.svg. Имя должно начинаться с буквы или цифры и содержать только A–Z, a–z, 0–9, - или _.',
+  'settings.label.ui.brand.name': 'Название бренда',
+  'settings.description.ui.brand.name':
+    'Название в Web Shell (до 80 символов). Очистите поле, чтобы вернуть название по умолчанию.',
+  'settings.label.ui.brand.logoPath': 'Логотип бренда',
+  'settings.description.ui.brand.logoPath':
+    'Укажите путь, например brand/team.svg. Файл SVG размером до 32 KiB должен находиться непосредственно в папке brand/ рядом с файлом пользовательских настроек на сервере. Очистите поле, чтобы вернуть логотип по умолчанию.',
   'settings.label.ui.allowedApprovalModes': 'Режимы одобрения Web Shell',
   'settings.description.ui.allowedApprovalModes':
-    'Режимы одобрения выполнения, которые предлагает Web Shell. Если не задано, показываются default, auto-edit, auto и yolo; пустой список не даёт вариантов. Хостовый allowedApprovalModes важнее этой настройки. Влияет только на отображение, не меняет текущий режим и не навязывает права бэкенда. Действует только в областях User, System, SystemDefaults; значение Workspace игнорируется с предупреждением. Правите settings.json напрямую.',
+    'По умолчанию Web Shell предлагает default, auto-edit, auto и yolo. Пустой список ([]) скрывает все варианты. Настройки хоста имеют приоритет, настройки рабочей области игнорируются. Меняется только список вариантов, а не текущий режим или права на сервере.',
   'settings.label.ui.hideTips': 'Скрывать подсказки',
   'settings.description.ui.hideTips': 'Скрывать подсказки в интерфейсе.',
   'settings.label.ui.enableWelcomeBack': 'Показывать диалог «с возвращением»',
@@ -1260,9 +1299,9 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.label.modelFallbacks': 'Резервные модели',
   'settings.description.modelFallbacks':
     'Список ID резервных моделей (через запятую, до 3), которые пробуются по порядку при ошибках ёмкости основной (429/503/529). Например «qwen-plus,qwen-turbo». Можно задать CLI --fallback-model.',
-  'settings.label.model.reasoningEffort': 'Сила рассуждения',
+  'settings.label.model.reasoningEffort': 'Глубина рассуждений по умолчанию',
   'settings.description.model.reasoningEffort':
-    'Сила размышления reasoning-моделей, действует для всех провайдеров. Задаётся через /effort. Провайдеры отображают её на диапазон текущей модели (Gemini — до «high»; Anthropic отрезает неподдерживаемые ступени). Пустое значение — значение по умолчанию модели/провайдера.',
+    'Для моделей без сохранённого уровня. Провайдер сопоставляет значение с поддерживаемым уровнем. Если не задано, используется значение по умолчанию для модели или провайдера.',
   'settings.option.model.reasoningEffort.low': 'Низкая',
   'settings.option.model.reasoningEffort.medium': 'Средняя',
   'settings.option.model.reasoningEffort.high': 'Высокая',
@@ -1420,7 +1459,7 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.label.worktree.defaultForNewSessions':
     'Новые сессии по умолчанию в Worktree',
   'settings.description.worktree.defaultForNewSessions':
-    'Если включено (по умолчанию), новые сессии Web Shell в доверенном Git workspace по умолчанию идут в изолированный worktree: композер по умолчанию в режиме Worktree, worktree создаётся при отправке первого сообщения. false — по умолчанию текущая ветка. Меняет только умолчание композера Web Shell; явный выбор режима и API daemon не затрагиваются.',
+    'В доверенных рабочих областях Git при отправке первого сообщения Web Shell по умолчанию создаёт отдельное рабочее дерево. Отключите, чтобы по умолчанию использовать текущую ветку. Не влияет на ручной выбор режима и API демона.',
   'settings.label.worktree.root': 'Корневой каталог worktree',
   'settings.description.worktree.root':
     'Относительный каталог внутри репозитория для общих worktree CLI и сессионных worktree Web Shell (по умолчанию .qwen/worktrees). Должен оставаться внутри репозитория: абсолютные пути, .., .git и напрямую .qwen отклоняются. Не влияет на Arena (agents.arena.worktreeBaseDir).',
@@ -1537,6 +1576,7 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
     `لا توجد إعدادات مخصّصة في نطاق ${v?.scope ?? ''}.`,
   'settings.value.on': 'مفعّل',
   'settings.value.off': 'معطّل',
+  'settings.value.unset': 'غير معيّن',
   'settings.action.edit': 'تعديل',
   'settings.action.select': 'اختيار',
   'settings.action.save': 'حفظ',
@@ -1736,9 +1776,22 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
     'عدد جولات المراجعة قبل السماح بإضافة ملاحظة حول اتجاه التغيير نفسه بدلاً من الرقعة الحالية.',
   'settings.label.ui.theme': 'السمة',
   'settings.description.ui.theme': 'سمة الألوان لواجهة المستخدم.',
+  'settings.invalidBrandName': 'الحد الأقصى 80 حرفًا.',
+  'settings.invalidBrandLogoPath':
+    'استخدم تنسيق brand/team.svg. ابدأ اسم الملف بحرف لاتيني أو رقم، واستخدم فقط A–Z وa–z و0–9 و- و_.',
+  'settings.label.ui.brand.name': 'اسم العلامة التجارية',
+  'settings.description.ui.brand.name':
+    'الاسم المعروض في Web Shell (حتى 80 حرفًا). أفرغ الحقل لاستعادة الاسم الافتراضي.',
+  'settings.label.ui.brand.logoPath': 'شعار العلامة التجارية',
+  'settings.description.ui.brand.logoPath':
+    'أدخل مسارًا مثل brand/team.svg. يجب أن يكون ملف SVG بحجم لا يتجاوز 32 KiB وأن يوضع مباشرة في مجلد brand/ بجوار ملف إعدادات المستخدم على الخادم. أفرغ الحقل لاستعادة الشعار الافتراضي.',
   'settings.label.ui.allowedApprovalModes': 'أوضاع الموافقة في Web Shell',
   'settings.description.ui.allowedApprovalModes':
-    'أوضاع الموافقة المعروضة في Web Shell. إبقاء القائمة فارغة لا يعرض خيارات، ويلتزم المضيف بما يسمح به.',
+    'يعرض Web Shell افتراضيًا الأوضاع default وauto-edit وauto وyolo. تخفي القائمة الفارغة ([]) كل الخيارات. لإعدادات المضيف الأولوية وتُتجاهل إعدادات مساحة العمل. يقتصر التأثير على الخيارات المعروضة ولا يتغير الوضع الحالي أو صلاحيات الخادم.',
+  'settings.label.worktree.defaultForNewSessions':
+    'استخدام شجرة عمل افتراضيًا للجلسات الجديدة',
+  'settings.description.worktree.defaultForNewSessions':
+    'في مساحات عمل Git الموثوقة، ينشئ Web Shell افتراضيًا شجرة عمل معزولة عند إرسال الرسالة الأولى. عطّل هذا الخيار لاستخدام الفرع الحالي افتراضيًا. لا يؤثر ذلك في اختيار الوضع يدويًا أو في واجهة برمجة تطبيقات الخدمة الخلفية.',
   'settings.label.ui.hideTips': 'إخفاء النصائح',
   'settings.description.ui.hideTips': 'إخفاء تلميحات المساعدة من الواجهة.',
   'settings.label.ui.enableWelcomeBack': 'إظهار نافذة الترحيب بالعودة',
@@ -1793,9 +1846,9 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.label.modelFallbacks': 'نماذج الاحتياط',
   'settings.description.modelFallbacks':
     'قائمة معرّفات النماذج الاحتياطية مفصولة بفواصل (حتى 3) عند مواجهة أخطاء السعة في النموذج الرئيسي.',
-  'settings.label.model.reasoningEffort': 'جهد الاستدلال',
+  'settings.label.model.reasoningEffort': 'جهد الاستدلال الافتراضي',
   'settings.description.model.reasoningEffort':
-    'مستوى جهد التفكير للنماذج الداعمة للاستدلال. اضبطه عبر /effort.',
+    'ينطبق على النماذج التي لم يُحفظ لها مستوى جهد خاص. يطابق كل مزوّد القيمة مع مستوى يدعمه. اتركه دون ضبط لاستخدام القيمة الافتراضية للنموذج أو المزوّد.',
   'settings.option.model.reasoningEffort.low': 'منخفض',
   'settings.option.model.reasoningEffort.medium': 'متوسط',
   'settings.option.model.reasoningEffort.high': 'مرتفع',

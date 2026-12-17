@@ -16,7 +16,7 @@ import {
 import { MCPManagementDialog } from './MCPManagementDialog.js';
 import { renderWithProviders } from '../../../test-utils/render.js';
 
-vi.mock('../../../config/mcpApprovals.js', () => ({
+vi.mock('@qwen-code/serve/support/config/mcpApprovals.js', () => ({
   loadMcpApprovals: vi.fn(() => ({
     getState: vi.fn(() => 'approved'),
   })),
