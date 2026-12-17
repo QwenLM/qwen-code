@@ -258,7 +258,9 @@ that accepts it; the fallback is not universally silent (section 8).
   (`docs/users/configuration/settings.md:197`).
 - **Live switching preserves model scope.** Qwen OAuth hot switches update
   both the value and source on the existing live configuration, including
-  transitions between `false`, `true`, and `undefined`.
+  transitions between `false`, `true`, and `undefined`. Returning to a
+  runtime model restores that model's own value and source, or clears both
+  when it never set one.
 - **No changes to `isOfficialOpenAIEndpoint` or `buildResponseFormat`**
   (`prefix-caching.ts:34-47`, `pipeline.ts:1621-1648`).
 - **No new provider class, no hostname check, no retry logic.**
@@ -332,6 +334,29 @@ the results below were measured on the follow-up delivered in `0dd772e47a`:
   the documented test-script fallback. These results do not establish live
   endpoint or end-to-end CLI behavior.
 
+Review follow-up, 2026-12-16. The opt-out tests moved out of
+`pipeline.test.ts` and `config.test.ts` into focused sibling files, so the
+commands and line numbers above describe the suites as they were on those
+dates. Use this command for the current layout:
+
+```bash
+cd packages/core && npx vitest run \
+  src/core/openaiContentGenerator/pipeline.test.ts \
+  src/core/openaiContentGenerator/pipeline.forced-tool-choice.test.ts \
+  src/core/baseLlmClient.test.ts \
+  src/models/content-generator-config.test.ts \
+  src/models/modelConfigResolver.test.ts \
+  src/models/modelsConfig.forced-tool-choice.test.ts \
+  src/config/config.forced-tool-choice.test.ts
+```
+
+- It passes 758 tests, and the CLI settings suite passes 61.
+- Bypassing the opt-out branch fails two cases in
+  `pipeline.forced-tool-choice.test.ts`.
+- Returning from a registry model to a runtime model used to keep the registry
+  model's value or source. The four cases in
+  `modelsConfig.forced-tool-choice.test.ts` failed before the fix and now pass.
+
 ## 10. Acceptance criteria
 
 - [x] An entry with `generationConfig.supportsForcedToolChoice: false` ships
@@ -343,6 +368,8 @@ the results below were measured on the follow-up delivered in `0dd772e47a`:
       it after provider resolution.
 - [x] Qwen OAuth hot switches update the existing live config and its source
       for transitions between `false`, `true`, and `undefined`.
+- [x] Returning to a runtime model does not keep the previous model's value or
+      source.
 - [ ] `generateJson` recovers a JSON object from prose via
       `parseLooseJsonObject` and returns `{}` when nothing parses. Unit tests
       are green; live `fm serve` prose recovery has not been observed and the

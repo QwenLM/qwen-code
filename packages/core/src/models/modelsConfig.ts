@@ -1628,6 +1628,18 @@ export class ModelsConfig {
           runtimeModelSnapshot.generationConfig,
         );
       }
+      // A snapshot omits fields that were never set, so the assign above would
+      // keep the previous model's opt-out, which must not leak across models.
+      this._generationConfig.supportsForcedToolChoice =
+        runtimeModelSnapshot.generationConfig?.supportsForcedToolChoice;
+      const forcedToolChoiceSource =
+        runtimeModelSnapshot.sources['supportsForcedToolChoice'];
+      if (forcedToolChoiceSource) {
+        this.generationConfigSources['supportsForcedToolChoice'] =
+          forcedToolChoiceSource;
+      } else {
+        delete this.generationConfigSources['supportsForcedToolChoice'];
+      }
 
       const requiresRefresh = isAuthTypeChange;
 

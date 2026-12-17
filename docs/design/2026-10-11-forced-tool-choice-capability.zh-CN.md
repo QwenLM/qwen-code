@@ -234,7 +234,9 @@ guard 抑制 `tool_choice` 后，请求仍携带 `respond_in_schema` 工具。�
   （`modelProviders[].generationConfig`），与其他面向 provider 模型的
   请求塑形字段的声明方式一致（`docs/users/configuration/settings.md:197`）。
 - **运行时切换保留模型作用域。** Qwen OAuth 热切换会在现有的活配置对象上
-  更新取值及来源，包括 `false`、`true` 与 `undefined` 之间的转换。
+  更新取值及来源，包括 `false`、`true` 与 `undefined` 之间的转换。切回
+  Runtime Model 时会恢复该模型自己的取值与来源；若它从未设置过，则两者
+  都会清除。
 - **不修改 `isOfficialOpenAIEndpoint` 与 `buildResponseFormat`**
   （`prefix-caching.ts:34-47`、`pipeline.ts:1621-1648`）。
 - **不新增 provider 类，不做主机名检查，不加重试逻辑。**
@@ -298,6 +300,27 @@ guard 抑制 `tool_choice` 后，请求仍携带 `respond_in_schema` 工具。�
 - 全局 `qwen` CLI 不可用，因此模型切换复现采用文档规定的测试脚本替代
   路径。这些结果不能证明真实端点或端到端 CLI 行为。
 
+2026-12-16 审查跟进。退出相关的测试已从 `pipeline.test.ts` 与
+`config.test.ts` 移到独立的同级文件，因此上面的命令和行号描述的是当时的
+测试文件。当前布局请使用以下命令：
+
+```bash
+cd packages/core && npx vitest run \
+  src/core/openaiContentGenerator/pipeline.test.ts \
+  src/core/openaiContentGenerator/pipeline.forced-tool-choice.test.ts \
+  src/core/baseLlmClient.test.ts \
+  src/models/content-generator-config.test.ts \
+  src/models/modelConfigResolver.test.ts \
+  src/models/modelsConfig.forced-tool-choice.test.ts \
+  src/config/config.forced-tool-choice.test.ts
+```
+
+- 该命令共 758 个测试通过，CLI settings 套件 61 个测试通过。
+- 绕过退出分支会使 `pipeline.forced-tool-choice.test.ts` 中的两个用例失败。
+- 此前从注册表模型切回 Runtime Model 时，会保留注册表模型的取值或来源。
+  `modelsConfig.forced-tool-choice.test.ts` 中的四个用例在修复前失败，
+  修复后均通过。
+
 ## 10. 验收标准
 
 - [x] 带有 `generationConfig.supportsForcedToolChoice: false` 的条目在
@@ -307,6 +330,7 @@ guard 抑制 `tool_choice` 后，请求仍携带 `respond_in_schema` 工具。�
       `contentGeneratorConfig` 流动，且 provider 解析后来源追踪仍保留它。
 - [x] Qwen OAuth 热切换会在 `false`、`true` 与 `undefined` 之间转换时更新
       现有的活配置对象及其来源。
+- [x] 切回 Runtime Model 时不会保留上一个模型的取值或来源。
 - [ ] `generateJson` 可通过 `parseLooseJsonObject` 从散文恢复 JSON 对象，
       解析失败时返回 `{}`。单元测试已全绿；实机 `fm serve` 的散文恢复
       尚未观测，报告者应复验。
