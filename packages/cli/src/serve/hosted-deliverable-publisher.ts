@@ -235,7 +235,9 @@ export function checkHostedRecordArtifactInput(raw: Record<string, unknown>): {
   let workspacePath: string | undefined;
   if (typeof workspacePathRaw === 'string' && workspacePathRaw.trim()) {
     try {
-      workspacePath = normalizeWorkspaceRelativePath(workspacePathRaw.trim());
+      workspacePath = normalizeWorkspaceRelativePath(
+        workspacePathRaw.trim().replaceAll('\\', '/'),
+      );
     } catch (cause) {
       if (!(cause instanceof InvalidWorkspaceRelativePathError)) throw cause;
       return {

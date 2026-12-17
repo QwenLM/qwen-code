@@ -197,16 +197,17 @@ public class JdbcWorkspaceLifecycleStore
                 + " WHERE tenant_id = ? AND harness_session_id = ? AND head_kind = 'MANAGED_SESSION'"
                 + JdbcLockClauses.share(jdbc),
                 tenant, session);
-        if (!heads.isEmpty()) {
-            var head = heads.getFirst();
-            if (tenant.equals(head.get("tenant_id")) && session.equals(head.get("session_id"))
-                    && "DELETED".equals(head.get("state"))
-                    && ((Number) head.get("compacted_through_revision")).longValue()
-                            >= ((Number) head.get("journal_revision")).longValue()) {
-                return;
-            }
+        if (heads.isEmpty()) {
+            return;
         }
-        requireIdleJournal(jdbc, json, tenant, session, false, false, null, LockMode.SHARE);
+        var head = heads.getFirst();
+        if (tenant.equals(head.get("tenant_id")) && session.equals(head.get("session_id"))
+                && "DELETED".equals(head.get("state"))
+                && ((Number) head.get("compacted_through_revision")).longValue()
+                        >= ((Number) head.get("journal_revision")).longValue()) {
+            return;
+        }
+        requireIdleJournalWithHead(jdbc, json, tenant, session, head, false, false, null, LockMode.SHARE);
     }
 
     public static Set<String> requireIdleJournal(JdbcTemplate jdbc, ObjectMapper json, String tenant, String session, boolean allowCleanup, boolean v2, JdbcJournalPacks packs) {
@@ -223,11 +224,16 @@ public class JdbcWorkspaceLifecycleStore
         if (heads.isEmpty()) {
             return Set.of();
         }
-        if (!tenant.equals(heads.getFirst().get("tenant_id")) || !session.equals(heads.getFirst().get("session_id"))
-                || ((Number) heads.getFirst().get("compacted_through_revision")).longValue() != 0) {
+        return requireIdleJournalWithHead(jdbc, json, tenant, session, heads.getFirst(), allowCleanup, v2, packs, lock);
+    }
+
+    private static Set<String> requireIdleJournalWithHead(JdbcTemplate jdbc, ObjectMapper json, String tenant, String session,
+            Map<String, Object> head, boolean allowCleanup, boolean v2, JdbcJournalPacks packs, LockMode lock) {
+        if (!tenant.equals(head.get("tenant_id")) || !session.equals(head.get("session_id"))
+                || ((Number) head.get("compacted_through_revision")).longValue() != 0) {
             throw WorkspaceLifecycleStore.blocked("workspace_lifecycle_journal_unverified");
         }
-        long headRevision = ((Number) heads.getFirst().get("journal_revision")).longValue();
+        long headRevision = ((Number) head.get("journal_revision")).longValue();
         // The head row locked above is the per-Session fence: writers append
         // revisions only behind it, so the ordered scan first runs without a
         // lock of its own, and a lifecycle settle does not pin every revision

@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
@@ -337,6 +338,10 @@ public final class SessionResourceCollectionCollector {
     }
 
     private String blocker(String tenant, String session, long now, Map<String, Object> head) {
+        return blocker(tenant, session, now, head, false);
+    }
+
+    private String blocker(String tenant, String session, long now, Map<String, Object> head, boolean lockRecovery) {
         var roots =
                 jdbc.query(
                         "SELECT retired_at, is_recovery_protected FROM ma_session WHERE tenant_id = ?"
@@ -395,7 +400,7 @@ public final class SessionResourceCollectionCollector {
         // A recovery capture or verification reads a retired Session's bytes through
         // WorkspaceRecoveryReader without a read lease, so only a live operation state can
         // observe that reader; the session rows are never deleted and cannot key the check.
-        return recoveryInFlight(tenant, session, false) ? "recovery_active" : null;
+        return recoveryInFlight(tenant, session, lockRecovery) ? "recovery_active" : null;
     }
 
     private boolean hasExternalStorage(String tenant, String session) {
@@ -424,7 +429,7 @@ public final class SessionResourceCollectionCollector {
                             + " o.operation_ref = w.operation_ref WHERE w.tenant_id = ? AND"
                             + " w.session_id = ? AND w.work_kind = 'SESSION' AND o.operation_kind ="
                             + " 'WORKSPACE_RECOVERY' AND o.state IN ('CAPTURING', 'VERIFYING')"
-                            + " LIMIT 1" + (locking ? " FOR UPDATE" : ""),
+                            + " LIMIT 1" + (locking ? JdbcLockClauses.share(jdbc) : ""),
                 (row, index) -> row.getString(1), tenant, session).isEmpty();
     }
 
@@ -451,8 +456,7 @@ public final class SessionResourceCollectionCollector {
         // blocker() ran in claim()'s already-committed transaction; a recovery registered in the
         // claim→page gap is invisible to a plain re-read under REPEATABLE READ, so re-check with a
         // locking read before dropping bytes that have no other copy.
-        if (blocker(claim.tenant(), claim.session(), now, head) != null
-                || recoveryInFlight(claim.tenant(), claim.session(), true)) {
+        if (blocker(claim.tenant(), claim.session(), now, head, true) != null) {
             return PageOutcome.rejected();
         }
         if (ManagedSessionRetirementStore.deleteOwnerBatch(jdbc, claim.tenant(), claim.session(), PAGE_ROWS)
@@ -628,14 +632,13 @@ public final class SessionResourceCollectionCollector {
                         != claim.generation()
                 || (row.get("claim_until") == null
                         || ((Number) row.get("claim_until_epoch")).longValue() <= now)
-                || blocker(claim.tenant(), claim.session(), now, head) != null
-                || recoveryInFlight(claim.tenant(), claim.session(), true)) {
+                || blocker(claim.tenant(), claim.session(), now, head, true) != null) {
             return DeliverableDeleteStep.BLOCKED;
         }
         List<String> present = jdbc.queryForList(
                 "SELECT object_key FROM ma_session_deliverable WHERE tenant_id = ?"
                         + " AND session_id = ? AND deliverable_id = ? AND object_key = ?"
-                        + " FOR UPDATE",
+                        + JdbcLockClauses.share(jdbc),
                 String.class, claim.tenant(), claim.session(),
                 item.deliverableId(), item.objectKey());
         jdbc.update(
@@ -647,7 +650,7 @@ public final class SessionResourceCollectionCollector {
     }
 
     private Boolean completeDeliverableObjectDelete(Claim claim, DeliverableObject item) {
-        var head = ToolPublicationRetentionStore.lockSessionHeadWithoutGuard(
+        ToolPublicationRetentionStore.lockSessionHeadWithoutGuard(
                 jdbc, claim.tenant(), claim.session());
         // Bytes were already deleted from object storage; always remove the row matching object_key
         // so no row can remain pointing to deleted bytes even if recovery started concurrently.
@@ -671,9 +674,7 @@ public final class SessionResourceCollectionCollector {
                 || ToolPublicationRetentionStore.number(row, "claim_generation")
                         != claim.generation()
                 || (row.get("claim_until") == null
-                        || ((Number) row.get("claim_until_epoch")).longValue() <= now)
-                || blocker(claim.tenant(), claim.session(), now, head) != null
-                || recoveryInFlight(claim.tenant(), claim.session(), true)) {
+                        || ((Number) row.get("claim_until_epoch")).longValue() <= now)) {
             return false;
         }
         jdbc.update(

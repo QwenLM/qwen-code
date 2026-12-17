@@ -81,6 +81,7 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
     private final Duration startupTimeout;
     private final RuntimeBindingRepository bindings;
     protected final RuntimeTransport transport;
+    private final boolean ownsTransport;
     private volatile ManagedTracer tracer = ManagedTracer.NOOP;
     private final ExecutorService executor = Executors.newThreadPerTaskExecutor(
             Thread.ofVirtual().name("runtime-external-", 0).factory());
@@ -91,26 +92,32 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
     private long reclaimEpoch;
 
     public ExternalRuntimeProvisioner(ExternalRuntimeClient client, String providerId, Duration startupTimeout) {
-        this(client, providerId, startupTimeout, new HttpRuntimeTransport(), null);
+        this(client, providerId, startupTimeout, new HttpRuntimeTransport(), null, true);
     }
 
     public ExternalRuntimeProvisioner(ExternalRuntimeClient client, String providerId, Duration startupTimeout,
             RuntimeTransport transport) {
-        this(client, providerId, startupTimeout, transport, null);
+        this(client, providerId, startupTimeout, transport, null, false);
     }
 
     public ExternalRuntimeProvisioner(ExternalRuntimeClient client, String providerId, Duration startupTimeout,
             RuntimeBindingRepository bindings) {
-        this(client, providerId, startupTimeout, new HttpRuntimeTransport(), bindings);
+        this(client, providerId, startupTimeout, new HttpRuntimeTransport(), bindings, true);
     }
 
     public ExternalRuntimeProvisioner(ExternalRuntimeClient client, String providerId, Duration startupTimeout,
             RuntimeTransport transport, RuntimeBindingRepository bindings) {
+        this(client, providerId, startupTimeout, transport, bindings, false);
+    }
+
+    ExternalRuntimeProvisioner(ExternalRuntimeClient client, String providerId, Duration startupTimeout,
+            RuntimeTransport transport, RuntimeBindingRepository bindings, boolean ownsTransport) {
         if (client == null || transport == null || startupTimeout == null || startupTimeout.isNegative()
                 || startupTimeout.isZero()) {
             throw new IllegalArgumentException("Client, transport and positive startup timeout are required");
         }
         this.transport = transport;
+        this.ownsTransport = ownsTransport;
         this.client = client;
         this.providerId = BrokerValues.requireId(providerId, "providerId");
         this.startupTimeout = startupTimeout;
@@ -417,6 +424,9 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
         synchronized (placements) {
             placements.clear();
             placementsByLease.clear();
+        }
+        if (ownsTransport && transport instanceof HttpRuntimeTransport http) {
+            http.close();
         }
     }
 

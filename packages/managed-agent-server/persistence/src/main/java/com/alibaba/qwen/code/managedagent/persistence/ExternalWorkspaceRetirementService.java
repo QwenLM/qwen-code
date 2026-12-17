@@ -11,6 +11,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalWorkspaceRecoveryGateway;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -219,11 +220,11 @@ public final class ExternalWorkspaceRetirementService {
                 throw blocked();
             }
             require(current.getVersion() == request.expectedVersion());
-            requireOriginal(request, current);
+            var registered = requireOriginal(request, current);
             require(identity.equals(identity(request, current)));
             verifyProof(identity, proof);
             // placement、Workspace、Session/head 和 binding 的原生锁覆盖整个检查与提交，不留新准入空窗。
-            requireIdle(request, ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST.equals(
+            requireIdle(request, registered, ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST.equals(
                     current.getRequest().getScope().getCapabilityDigest()));
             // The live provision/recovery lease on the binding itself is the
             // one refusal requireIdle does not cover; it must answer 409 like
@@ -306,7 +307,8 @@ public final class ExternalWorkspaceRetirementService {
         return binding;
     }
 
-    private void requireOriginal(Request request, RuntimeBindingRecord binding) {
+    private ExternalStorageRegistry.RegisteredExternalStorage requireOriginal(
+            Request request, RuntimeBindingRecord binding) {
         require(binding != null
                 && WorkspaceExecutionProfile.isExternalWorkspaceRetirementRequest(
                         binding.getRequest()));
@@ -322,6 +324,7 @@ public final class ExternalWorkspaceRetirementService {
         broker.validateExternalTerminalOriginal(binding);
         var registered = storage.find(request.tenantId(), request.workspaceId()).orElseThrow(ExternalWorkspaceRetirementService::blocked);
         require(registered.ephemeral() && request.tenantId().equals(registered.ephemeralTenantId()));
+        return registered;
     }
 
     private Identity identity(Request request, RuntimeBindingRecord binding) {
@@ -330,7 +333,8 @@ public final class ExternalWorkspaceRetirementService {
                 binding.getProvisionSeed().getProvisionRequestId(), (String) binding.getResourceHandle().getValue().get("identity"));
     }
 
-    private void requireIdle(Request request, boolean historicalExtensionWorker) {
+    private void requireIdle(Request request, ExternalStorageRegistry.RegisteredExternalStorage registered,
+            boolean historicalExtensionWorker) {
         String shareLock = JdbcLockClauses.share(jdbc);
         requireNoOtherBinding(request, request.bindingId());
         var members = jdbc.query("SELECT session_id, session_kind, status, tool_profile, workspace_generation,"
@@ -399,7 +403,7 @@ public final class ExternalWorkspaceRetirementService {
                     + "'READY','SUCCEEDED','RETURNED','SUPPRESSED','REMOVED')"
                     + " AND NOT (operation_kind IN ('CHILD_SESSION_START','CHILD_SESSION_CLOSE')"
                     + " AND state IN ('done','orphaned','unknown'))"
-                    + " AND NOT (operation_kind = 'CHANNEL_INGRESS' AND state = 'admitted') LIMIT 1 FOR UPDATE",
+                    + " AND NOT (operation_kind = 'CHANNEL_INGRESS' AND state = 'admitted') LIMIT 1" + shareLock,
                     request.tenantId(), session);
         }
         // 孤立 head 不能当作没有成员；常规 Hosted 写入在同一 placement guard 后串行提交。
@@ -412,7 +416,6 @@ public final class ExternalWorkspaceRetirementService {
         empty("SELECT r.binding_id FROM ma_tool_execution r JOIN ma_runtime_binding b ON b.binding_id = r.binding_id"
                 + " WHERE b.tenant_id = ? AND b.workspace_id = ? AND r.execution_state NOT IN ('SETTLED', 'ABANDONED')"
                 + " LIMIT 1" + shareLock, request.tenantId(), request.workspaceId());
-        var registered = storage.find(request.tenantId(), request.workspaceId()).orElseThrow(ExternalWorkspaceRetirementService::blocked);
         var owners = WorkspaceOperations.rows(jdbc, "SELECT holder_id, binding_id, runtime_generation, runtime_session_id,"
                 + " maintenance_id, maintenance_generation FROM ma_storage_owner WHERE physical_id = ? FOR UPDATE",
                 com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(registered.ownerKey()));

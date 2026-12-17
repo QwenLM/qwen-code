@@ -77,8 +77,19 @@ interface VerifiedMaterialized {
   readonly statDigest: string;
 }
 
+const MAX_VERIFIED_ARCHIVES = 512;
+const MAX_VERIFIED_TEMPLATES = 256;
 const MAX_VERIFIED_MATERIALIZED = 512;
 const RACY_STAT_WINDOW_NS = 100_000_000n;
+
+function setLru<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
+  map.delete(key);
+  if (map.size >= limit) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
 
 export class ManagedExtensionCache {
   private readonly verifiedArchives = new Map<string, ArchiveFingerprint>();
@@ -210,6 +221,12 @@ export class ManagedExtensionCache {
     if (cached && sameFingerprint(cached.archive, archiveFp)) {
       try {
         if ((await fs.lstat(cached.dir)).isDirectory()) {
+          setLru(
+            this.verifiedTemplates,
+            digest,
+            cached,
+            MAX_VERIFIED_TEMPLATES,
+          );
           return cached;
         }
       } catch {
@@ -226,7 +243,7 @@ export class ManagedExtensionCache {
     this.templateInFlight.set(digest, promise);
     try {
       const resolved = await promise;
-      this.verifiedTemplates.set(digest, resolved);
+      setLru(this.verifiedTemplates, digest, resolved, MAX_VERIFIED_TEMPLATES);
       return resolved;
     } finally {
       if (this.templateInFlight.get(digest) === promise) {
@@ -328,7 +345,14 @@ export class ManagedExtensionCache {
     const archive = this.archivePath(digest);
     const fp = await this.statArchive(archive);
     if (!fp) throw new Error('Cached package archive unavailable.');
-    if (sameFingerprint(this.verifiedArchives.get(digest), fp)) {
+    const cachedArchive = this.verifiedArchives.get(digest);
+    if (sameFingerprint(cachedArchive, fp)) {
+      setLru(
+        this.verifiedArchives,
+        digest,
+        cachedArchive!,
+        MAX_VERIFIED_ARCHIVES,
+      );
       return fp;
     }
     await this.hashAndValidateArchive(archive, digest);
@@ -336,7 +360,7 @@ export class ManagedExtensionCache {
     if (!after || !sameFingerprint(fp, after)) {
       throw new Error('Cached package archive changed during verification.');
     }
-    this.verifiedArchives.set(digest, after);
+    setLru(this.verifiedArchives, digest, after, MAX_VERIFIED_ARCHIVES);
     return after;
   }
 
@@ -400,6 +424,7 @@ export class ManagedExtensionCache {
       return;
     } catch {
       this.verifiedMaterialized.delete(directory);
+      this.verifiedTemplates.delete(digest);
       // Only explicit preparation repairs assets; ordinary tool reads only verify.
     }
     const fresh = await this.materialize(digest);
@@ -426,6 +451,10 @@ export class ManagedExtensionCache {
     }
   }
 
+  evictMaterialized(directory: string): void {
+    this.verifiedMaterialized.delete(directory);
+  }
+
   async verifyMaterialized(digest: string, directory: string): Promise<void> {
     this.assertDigest(digest);
     if (
@@ -443,25 +472,27 @@ export class ManagedExtensionCache {
       cached.integrity === expected &&
       cached.statDigest === statDigest
     ) {
+      setLru(
+        this.verifiedMaterialized,
+        directory,
+        cached,
+        MAX_VERIFIED_MATERIALIZED,
+      );
       return;
     }
     if ((await this.treeDigest(directory)) !== expected) {
       this.verifiedMaterialized.delete(directory);
+      this.verifiedTemplates.delete(digest);
       throw new Error('Extension package assets drifted.');
     }
     const nowNs = BigInt(Date.now()) * 1_000_000n;
     if (nowNs - maxTimestampNs >= RACY_STAT_WINDOW_NS) {
-      if (
-        this.verifiedMaterialized.size >= MAX_VERIFIED_MATERIALIZED &&
-        !this.verifiedMaterialized.has(directory)
-      ) {
-        const oldest = this.verifiedMaterialized.keys().next().value;
-        if (oldest !== undefined) this.verifiedMaterialized.delete(oldest);
-      }
-      this.verifiedMaterialized.set(directory, {
-        integrity: expected,
-        statDigest,
-      });
+      setLru(
+        this.verifiedMaterialized,
+        directory,
+        { integrity: expected, statDigest },
+        MAX_VERIFIED_MATERIALIZED,
+      );
     }
   }
 

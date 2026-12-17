@@ -13,6 +13,11 @@ public interface WorkspacePhysicalTransport extends RuntimeTransport {
     public interface ExtensionPreparation {
         CompletionStage<Map<String, Object>> prepare(RuntimeBindingRecord runtime, String harnessSessionId,
                 Map<String, Object> operation);
+
+        /** Clears cached package-presence assumptions for a lease; returns true if any active entry existed. */
+        default boolean invalidateConfirmedDigests(String leaseId) {
+            return false;
+        }
     }
 
     void configureExtensionPreparation(ExtensionPreparation preparation);

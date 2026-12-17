@@ -255,4 +255,23 @@ class ExtensionArchiveDeliveryTest {
             lease.close();
         }
     }
+
+    @Test
+    void invalidateConfirmedDigestsForcesReprobeAfterWorkerCacheLoss() throws Exception {
+        configurePreparation("workspace");
+        when(packages.resolvePinMetadata("tenant", "workspace", pin))
+                .thenReturn(new ExtensionPackages.PinMetadata(descriptor, Map.of()));
+        when(transport.probeExtensionPackages(eq(binding), any(), eq(false)))
+                .thenReturn(CompletableFuture.completedFuture(java.util.Set.of(pin.packageDigest())));
+
+        prepare().toCompletableFuture().join();
+        prepare().toCompletableFuture().join();
+        verify(transport, org.mockito.Mockito.times(1)).probeExtensionPackages(eq(binding), any(), eq(false));
+
+        assertThat(preparation.get().invalidateConfirmedDigests(binding.getLease().getLeaseId())).isTrue();
+        assertThat(preparation.get().invalidateConfirmedDigests(binding.getLease().getLeaseId())).isFalse();
+
+        prepare().toCompletableFuture().join();
+        verify(transport, org.mockito.Mockito.times(2)).probeExtensionPackages(eq(binding), any(), eq(false));
+    }
 }

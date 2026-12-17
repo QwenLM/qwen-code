@@ -107,4 +107,8 @@ public interface RuntimeWarmer {
     /** Records extension package digests already verified on a prewarmed Worker binding. */
     public default void recordPrewarmedDigests(RuntimeBindingRecord binding, Collection<String> digests) {
     }
+
+    /** Clears cached package-presence assumptions for a restarted or retired Worker lease. */
+    public default void invalidateConfirmedDigests(String leaseId) {
+    }
 }

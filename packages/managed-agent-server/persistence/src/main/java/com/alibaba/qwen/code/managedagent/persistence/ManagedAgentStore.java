@@ -808,6 +808,13 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
         eventJournal.appendPublicEventIfAbsent(tenantId, sessionId, turnId, type, data, terminal, sourceKey);
     }
 
+    @Override
+    @Transactional
+    public void appendPublicEventsIfAbsent(String tenantId, String sessionId,
+            List<com.alibaba.qwen.code.managedagent.contracts.session.EventProjectionStore.PublicEventWrite> entries) {
+        eventJournal.appendPublicEventsIfAbsent(tenantId, sessionId, entries);
+    }
+
     @Transactional
     public void appendLiveSessionEventIfAbsent(String tenantId,
             String sessionId, String type, Map<String, Object> data,

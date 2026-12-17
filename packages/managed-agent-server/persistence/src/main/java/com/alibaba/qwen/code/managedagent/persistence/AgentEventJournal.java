@@ -288,6 +288,21 @@ final class AgentEventJournal {
         }
     }
 
+    void appendPublicEventsIfAbsent(String tenantId, String sessionId,
+            List<com.alibaba.qwen.code.managedagent.contracts.session.EventProjectionStore.PublicEventWrite> entries) {
+        if (entries == null || entries.isEmpty()) {
+            return;
+        }
+        storeRows.requireSessionForUpdate(tenantId, sessionId);
+        long now = clock.millis();
+        for (var entry : entries) {
+            if (!hasSourceEvent(tenantId, sessionId, entry.sourceKey())) {
+                appendEvent(tenantId, sessionId, entry.turnId(), entry.type(), entry.data(),
+                        entry.terminal(), entry.sourceKey(), now);
+            }
+        }
+    }
+
     void appendLiveSessionEventIfAbsent(String tenantId,
             String sessionId, String type, Map<String, Object> data,
             String sourceKey) {

@@ -125,10 +125,21 @@ public class JdbcExtensionPackageRepository implements ExtensionPackageRepositor
         return existingOperation(tenant, actor, workspace, operationId, requestDigest, access);
     }
 
+    @Override
     public void prepareSourceImport(String tenant, String actor, String workspace, String operationId,
             String requestDigest, SourceImport command, Access access) {
-        transaction.executeWithoutResult(status -> {
+        prepareSourceImportOrFindSettled(tenant, actor, workspace, operationId, requestDigest, command, access);
+    }
+
+    @Override
+    public Operation prepareSourceImportOrFindSettled(String tenant, String actor, String workspace,
+            String operationId, String requestDigest, SourceImport command, Access access) {
+        return transaction.execute(status -> {
             lockWorkspace(tenant, actor, workspace, access);
+            Operation existingOp = existingOperation(tenant, actor, workspace, operationId, requestDigest, write -> {});
+            if (existingOp != null && "settled".equals(existingOp.state())) {
+                return existingOp;
+            }
             var existing = jdbc.queryForList("SELECT request_digest FROM ma_extension_source_import"
                             + " WHERE tenant_id = ? AND workspace_id = ? AND operation_id = ?",
                     String.class, tenant, workspace, operationId);
@@ -136,11 +147,12 @@ public class JdbcExtensionPackageRepository implements ExtensionPackageRepositor
                 if (!requestDigest.equals(existing.getFirst())) {
                     throw new ManagedAgentException(409, "idempotency_conflict", "The source import key was used for another request.");
                 }
-                return;
+                return existingOp;
             }
             jdbc.update("INSERT INTO ma_extension_source_import (tenant_id, workspace_id, actor_id, operation_id,"
                             + " request_digest, request_json, gmt_create) VALUES (?, ?, ?, ?, ?, ?, " + ManagedSchemaTime.SQL_NOW + ")",
                     tenant, workspace, actor, operationId, requestDigest, encode(command));
+            return existingOp;
         });
     }
 

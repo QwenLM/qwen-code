@@ -214,10 +214,16 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
     }
 
     public void invalidateAttestationCache(String leaseId) {
-        if (leaseId == null || attestationCache.isEmpty()) {
+        if (leaseId == null) {
             return;
         }
-        attestationCache.entrySet().removeIf(entry -> leaseId.equals(entry.getValue().leaseId()));
+        if (!attestationCache.isEmpty()) {
+            attestationCache.entrySet().removeIf(entry -> leaseId.equals(entry.getValue().leaseId()));
+        }
+        ExtensionPreparation preparation = this.extensionPreparation;
+        if (preparation != null) {
+            preparation.invalidateConfirmedDigests(leaseId);
+        }
     }
 
     public void withPrivateRoot(java.util.function.Supplier<Map<String, Object>> recipe) {
@@ -250,8 +256,9 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
             ContextBinding binding, Map<String, Object> operation) {
         ManagedExtensionProtocol.validateOperation(operation);
         Map<String, Object> immutable = BrokerValues.immutableMap(operation);
+        boolean isPrepare = "extension-prepare".equals(immutable.get("kind"));
         CompletionStage<Map<String, Object>> prepared;
-        if ("extension-prepare".equals(immutable.get("kind"))) {
+        if (isPrepare) {
             if (extensionPreparation == null) {
                 return CompletableFuture.failedFuture(new RuntimeBrokerException(501,
                         "managed_extension_unavailable", "Managed extension package preparation is unavailable.", false));
@@ -267,10 +274,35 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                 "workspaceGeneration", Long.toString(binding.getWorkspaceGeneration()), "storageId", binding.getStorageId(),
                 "cwdRelative", binding.getCwdRelative(), "contextConfigRef", binding.getContextConfigRef(),
                 "contextRevision", Long.toString(binding.getContextRevision()));
-        return prepared.thenCompose(privateOperation -> post(runtime.getLease(), ManagedExtensionProtocol.PATH,
+        CompletionStage<byte[]> response = prepared.thenCompose(privateOperation -> post(runtime.getLease(),
+                ManagedExtensionProtocol.PATH,
                 encodeToolRequest(Map.of("protocolVersion", 1, "sessionKey", sessionKey, "contextBinding", context,
-                        "operation", privateOperation), ManagedExtensionProtocol.REQUEST_LIMIT), ManagedExtensionProtocol.RESPONSE_LIMIT))
-                .thenApply(bytes -> ManagedExtensionProtocol.response(bytes, scope, harnessSessionId, immutable));
+                        "operation", privateOperation), ManagedExtensionProtocol.REQUEST_LIMIT),
+                ManagedExtensionProtocol.RESPONSE_LIMIT));
+        if (isPrepare) {
+            ExtensionPreparation preparation = this.extensionPreparation;
+            String leaseId = runtime.getLease() == null ? null : runtime.getLease().getLeaseId();
+            response = response.handle((bytes, failure) -> {
+                if (failure == null) {
+                    return CompletableFuture.completedFuture(bytes);
+                }
+                Throwable cause = failure instanceof CompletionException wrapped && wrapped.getCause() != null
+                        ? wrapped.getCause() : failure;
+                if (cause instanceof RuntimeBrokerException brokerError
+                        && brokerError.getStatusCode() == 409
+                        && "managed_extension_configuration_unavailable".equals(brokerError.getCode())
+                        && leaseId != null && preparation.invalidateConfirmedDigests(leaseId)) {
+                    return preparation.prepare(runtime, harnessSessionId, immutable)
+                            .thenCompose(privateOperation -> post(runtime.getLease(), ManagedExtensionProtocol.PATH,
+                                    encodeToolRequest(Map.of("protocolVersion", 1, "sessionKey", sessionKey,
+                                            "contextBinding", context, "operation", privateOperation),
+                                            ManagedExtensionProtocol.REQUEST_LIMIT),
+                                    ManagedExtensionProtocol.RESPONSE_LIMIT));
+                }
+                return CompletableFuture.<byte[]>failedFuture(cause);
+            }).thenCompose(stage -> stage);
+        }
+        return response.thenApply(bytes -> ManagedExtensionProtocol.response(bytes, scope, harnessSessionId, immutable));
     }
 
     public CompletionStage<Map<String, Object>> extensionStop(RuntimeLease lease, String retirementId) {

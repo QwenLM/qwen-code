@@ -40,13 +40,21 @@ public final class ExternalRuntimeProviderFactory implements RuntimeProviderFact
         ExternalRuntimeClient client = dependencies.externalRuntime().orElseGet(() -> new ExternalHttpRuntimeClient(
                 URI.create(broker.getExternalProviderUrl()), broker.getExternalProviderToken(),
                 broker.getExternalRequestTimeout()));
-        var externalTransport = dependencies.externalRuntimeTransport()
-                .orElseGet(() -> transport instanceof HttpRuntimeTransport http ? http : new HttpRuntimeTransport());
+        RuntimeTransport externalTransport;
+        boolean ownsTransport = false;
+        if (dependencies.externalRuntimeTransport().isPresent()) {
+            externalTransport = dependencies.externalRuntimeTransport().get();
+        } else if (transport instanceof HttpRuntimeTransport http) {
+            externalTransport = http;
+        } else {
+            externalTransport = new HttpRuntimeTransport();
+            ownsTransport = true;
+        }
         return workspace
                 ? new ExternalWorkspaceProvisioner(client, storage, broker.getExternalProviderId(),
-                        broker.getExternalStartupTimeout(), externalTransport, extensionCache, bindings)
+                        broker.getExternalStartupTimeout(), externalTransport, extensionCache, bindings, ownsTransport)
                 : new ExternalRuntimeProvisioner(client, broker.getExternalProviderId(),
-                        broker.getExternalStartupTimeout(), externalTransport, bindings);
+                        broker.getExternalStartupTimeout(), externalTransport, bindings, ownsTransport);
     }
 
     private static RuntimeBindingRepository optionalBindings(RuntimeProviderDependencies dependencies) {

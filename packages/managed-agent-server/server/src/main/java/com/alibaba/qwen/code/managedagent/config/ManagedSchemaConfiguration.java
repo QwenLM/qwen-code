@@ -2,6 +2,8 @@ package com.alibaba.qwen.code.managedagent.config;
 
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.MigrationInfo;
 import org.flywaydb.core.api.MigrationInfoService;
@@ -128,7 +130,31 @@ public class ManagedSchemaConfiguration {
             }
             flyway.migrate();
             ManagedSchema.validate(source, scripts, expectedTables);
+            if (expectedTables.contains("ma_storage")
+                    && ManagedSchema.compareVersionStrings(latestVersion, "3") >= 0) {
+                backfillExternalStorageAliasPathHashes(source);
+            }
         };
+    }
+
+    private static void backfillExternalStorageAliasPathHashes(DataSource source) {
+        JdbcTemplate jdbc = new ManagedSchemaJdbcTemplate(source);
+        List<java.util.Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT tenant_id, storage_id, registration_json FROM ma_storage"
+                        + " WHERE storage_kind = 'EXTERNAL' AND alias_path_hash IS NULL");
+        for (java.util.Map<String, Object> row : rows) {
+            String encoded = (String) row.get("registration_json");
+            if (encoded == null) {
+                continue;
+            }
+            ExternalStorageRegistry.RegisteredExternalStorage registration =
+                    ExternalStorageRegistry.decodeRegistration(encoded);
+            String aliasPathHash = ManagedSchemaKeys.key("external-storage-alias-path/1", registration.aliasPath());
+            jdbc.update(
+                    "UPDATE ma_storage SET alias_path_hash = ?"
+                            + " WHERE tenant_id = ? AND storage_id = ? AND alias_path_hash IS NULL",
+                    aliasPathHash, row.get("tenant_id"), row.get("storage_id"));
+        }
     }
 
     private static void validatePreMigrationCatalog(

@@ -230,4 +230,112 @@ describe('hosted-streaming-fallback', () => {
     expect(generator.generateContentStream).toHaveBeenCalledTimes(1);
     expect(result).toEqual({ shouldBlock: false });
   });
+
+  it('preserves thoughtSignature and skips fallback on context-length 400 errors', async () => {
+    const signedStreamGenerator: ContentGenerator = {
+      generateContent: vi
+        .fn()
+        .mockRejectedValue(streamError(400, 'invalid_request')),
+      generateContentStream: vi.fn().mockResolvedValue(
+        mockStream([
+          {
+            candidates: [
+              {
+                content: {
+                  role: 'model',
+                  parts: [{ text: 'step 1', thought: true }],
+                },
+              },
+            ],
+          },
+          {
+            candidates: [
+              {
+                content: {
+                  role: 'model',
+                  parts: [
+                    {
+                      text: '',
+                      thought: true,
+                      thoughtSignature: 'sig-abc',
+                    } as never,
+                  ],
+                },
+              },
+            ],
+          },
+        ]),
+      ),
+      embedContent: vi.fn(),
+    };
+    const signedResult = await generateContentWithStreamFallback(
+      signedStreamGenerator,
+      { model: 'm', contents: [] },
+      'p1',
+    );
+    expect(signedResult.candidates?.[0]?.content?.parts).toEqual([
+      { text: 'step 1', thought: true },
+      { text: '', thought: true, thoughtSignature: 'sig-abc' },
+    ]);
+
+    const contextLenGenerator: ContentGenerator = {
+      generateContent: vi
+        .fn()
+        .mockRejectedValue(
+          streamError(
+            400,
+            'This model maximum context length is 128000 tokens',
+          ),
+        ),
+      generateContentStream: vi.fn(),
+      embedContent: vi.fn(),
+    };
+    await expect(
+      generateContentWithStreamFallback(
+        contextLenGenerator,
+        { model: 'm', contents: [] },
+        'p2',
+      ),
+    ).rejects.toThrow('maximum context length');
+    expect(contextLenGenerator.generateContentStream).not.toHaveBeenCalled();
+  });
+
+  it('honors abortSignal mid-stream and guards undefined generator/client on proxy', async () => {
+    const controller = new AbortController();
+    const stream = (async function* () {
+      yield {
+        candidates: [{ content: { role: 'model', parts: [{ text: 'a' }] } }],
+      } as GenerateContentResponse;
+      controller.abort();
+      yield {
+        candidates: [{ content: { role: 'model', parts: [{ text: 'b' }] } }],
+      } as GenerateContentResponse;
+    })();
+    const generator: ContentGenerator = {
+      generateContent: vi
+        .fn()
+        .mockRejectedValue(streamError(400, 'invalid_request')),
+      generateContentStream: vi.fn().mockResolvedValue(stream),
+      embedContent: vi.fn(),
+    };
+    await expect(
+      generateContentWithStreamFallback(
+        generator,
+        {
+          model: 'm',
+          contents: [],
+          config: { abortSignal: controller.signal },
+        },
+        'p3',
+      ),
+    ).rejects.toThrow();
+
+    const emptyConfig = {
+      getContentGenerator: () => undefined,
+      getBaseLlmClient: () => undefined,
+    } as unknown as Config;
+    const wrapped = withHostedStreamingFallback(emptyConfig);
+    expect(wrapped.getContentGenerator()).toBeUndefined();
+    expect(wrapped.getBaseLlmClient()).toBeUndefined();
+  });
 });

@@ -81,6 +81,14 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
         this.attributionMapper = DeliverableRowMappers::mapAttribution;
     }
 
+    private record RawUpsertResult(
+            RawDeliverable raw,
+            List<TurnAttributionRecord> knownAttributions,
+            String eventType,
+            String obsoleteObjectKey,
+            EventProjectionStore.PublicEventWrite event) {
+    }
+
     @Override
     public List<UpsertResult> recordBatch(String tenantId, String sessionId,
             String turnId, List<UpsertCommand> commands) {
@@ -91,16 +99,7 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
         ordered.sort(Comparator.comparing(UpsertCommand::dedupeKey));
         return executeWithRetry(() -> writeTx.execute(status -> {
             lockLiveSession(tenantId, sessionId);
-            long now = clock.millis();
-            List<UpsertResult> results = new ArrayList<>(ordered.size());
-            for (UpsertCommand command : ordered) {
-                UpsertResult applied = applyUpsert(tenantId, sessionId, turnId,
-                        command, now);
-                if (applied != null) {
-                    results.add(applied);
-                }
-            }
-            return List.copyOf(results);
+            return executeBatchInTx(tenantId, sessionId, turnId, ordered, clock.millis());
         }));
     }
 
@@ -122,18 +121,46 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
             if (ordered.isEmpty()) {
                 return new InternalRecordResult(resolvedTurnId, List.of());
             }
-            long now = clock.millis();
-            List<UpsertResult> results = new ArrayList<>(ordered.size());
-            for (UpsertCommand command : ordered) {
-                UpsertResult applied = applyUpsert(tenantId, sessionId,
-                        resolvedTurnId, command, now);
-                if (applied != null) {
-                    results.add(applied);
+            return new InternalRecordResult(resolvedTurnId,
+                    executeBatchInTx(tenantId, sessionId, resolvedTurnId, ordered, clock.millis()));
+        }));
+    }
+
+    private List<UpsertResult> executeBatchInTx(String tenantId, String sessionId,
+            String turnId, List<UpsertCommand> ordered, long now) {
+        List<RawUpsertResult> rawResults = new ArrayList<>(ordered.size());
+        List<EventProjectionStore.PublicEventWrite> pendingEvents = new ArrayList<>(ordered.size());
+        java.util.Set<String> idsToLoad = new java.util.LinkedHashSet<>();
+        for (UpsertCommand command : ordered) {
+            RawUpsertResult applied = applyUpsert(tenantId, sessionId, turnId, command, now);
+            if (applied != null) {
+                rawResults.add(applied);
+                if (applied.event() != null) {
+                    pendingEvents.add(applied.event());
+                }
+                if (applied.knownAttributions() == null) {
+                    idsToLoad.add(applied.raw().deliverableId());
                 }
             }
-            return new InternalRecordResult(resolvedTurnId,
-                    List.copyOf(results));
-        }));
+        }
+        if (pendingEvents.size() == 1) {
+            var single = pendingEvents.getFirst();
+            events.appendPublicEventIfAbsent(tenantId, sessionId, single.turnId(), single.type(),
+                    single.data(), single.terminal(), single.sourceKey());
+        } else if (pendingEvents.size() > 1) {
+            events.appendPublicEventsIfAbsent(tenantId, sessionId, pendingEvents);
+        }
+        Map<String, List<TurnAttributionRecord>> loadedAttributions = idsToLoad.isEmpty()
+                ? Map.of() : loadAttributions(tenantId, sessionId, List.copyOf(idsToLoad));
+        List<UpsertResult> results = new ArrayList<>(rawResults.size());
+        for (RawUpsertResult item : rawResults) {
+            List<TurnAttributionRecord> attributions = item.knownAttributions() != null
+                    ? item.knownAttributions()
+                    : loadedAttributions.getOrDefault(item.raw().deliverableId(), List.of());
+            results.add(new UpsertResult(item.raw().withAttributions(attributions),
+                    item.eventType(), item.obsoleteObjectKey()));
+        }
+        return List.copyOf(results);
     }
 
     @Override
@@ -355,7 +382,7 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
         return count != null && count > 0;
     }
 
-    private UpsertResult applyUpsert(String tenantId, String sessionId,
+    private RawUpsertResult applyUpsert(String tenantId, String sessionId,
             String turnId, UpsertCommand command, long now) {
         Optional<RawDeliverable> existingOpt = findByDedupeKey(tenantId,
                 sessionId, command.dedupeKey());
@@ -394,7 +421,7 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
             }
             Map<String, Object> storedMetadata = metadataJson == null
                     ? null : new LinkedHashMap<>(command.metadata());
-            DeliverableRecord created = new DeliverableRecord(
+            RawDeliverable createdRaw = new RawDeliverable(
                     tenantId, sessionId, command.deliverableId(),
                     command.dedupeKey(), command.kind(), command.storage(),
                     command.source(), "available", command.contentStatus(),
@@ -402,14 +429,12 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
                     command.workspacePath(), command.managedId(), command.url(),
                     command.mimeType(), command.sizeBytes(), null, null,
                     storedMetadata, 1L, turnId, command.toolName(),
-                    command.toolCallId(), command.hookEventName(), now, now, 0L,
-                    attributions);
-            String sourceKey = "deliverable:" + created.deliverableId()
+                    command.toolCallId(), command.hookEventName(), now, now, 0L);
+            String sourceKey = "deliverable:" + createdRaw.deliverableId()
                     + ":rev:1:created";
-            events.appendPublicEventIfAbsent(tenantId, sessionId, turnId,
-                    "artifact.created",
-                    eventPayload("created", created), false, sourceKey);
-            return new UpsertResult(created, "artifact.created", null);
+            var event = new EventProjectionStore.PublicEventWrite(turnId, "artifact.created",
+                    eventPayload("created", createdRaw.withAttributions(attributions)), false, sourceKey);
+            return new RawUpsertResult(createdRaw, attributions, "artifact.created", null, event);
         }
 
         RawDeliverable existing = existingOpt.get();
@@ -448,21 +473,18 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
             }
             Map<String, Object> storedMetadata = metadataJson == null
                     ? null : new LinkedHashMap<>(command.metadata());
-            DeliverableRecord restored = withLoadedAttributions(tenantId, sessionId,
-                    existing.withRestored(command.kind(), command.storage(),
-                            command.source(), command.contentStatus(), command.title(),
-                            command.description(), command.workspacePath(),
-                            command.managedId(), command.url(), command.mimeType(),
-                            command.sizeBytes(), storedMetadata, nextRevision, turnId,
-                            command.toolName(), command.toolCallId(),
-                            command.hookEventName(), now));
-            String sourceKey = "deliverable:" + restored.deliverableId()
+            RawDeliverable restoredRaw = existing.withRestored(command.kind(), command.storage(),
+                    command.source(), command.contentStatus(), command.title(),
+                    command.description(), command.workspacePath(),
+                    command.managedId(), command.url(), command.mimeType(),
+                    command.sizeBytes(), storedMetadata, nextRevision, turnId,
+                    command.toolName(), command.toolCallId(),
+                    command.hookEventName(), now);
+            String sourceKey = "deliverable:" + restoredRaw.deliverableId()
                     + ":rev:" + nextRevision + ":created";
-            events.appendPublicEventIfAbsent(tenantId, sessionId, turnId,
-                    "artifact.created",
-                    eventPayload("created", restored), false, sourceKey);
-            return new UpsertResult(restored, "artifact.created",
-                    existing.objectKey());
+            var event = new EventProjectionStore.PublicEventWrite(turnId, "artifact.created",
+                    eventPayload("created", restoredRaw.withAttributions(List.of())), false, sourceKey);
+            return new RawUpsertResult(restoredRaw, null, "artifact.created", existing.objectKey(), event);
         }
 
         String nextTitle = command.updateOnly()
@@ -491,16 +513,12 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
 
         if (!materialChanged) {
             if (turnId == null) {
-                DeliverableRecord unchanged = withLoadedAttributions(tenantId,
-                        sessionId, existing);
-                return new UpsertResult(unchanged, null, null);
+                return new RawUpsertResult(existing, null, null, null, null);
             }
             Optional<String> existingAction = findTurnAttributionAction(tenantId,
                     sessionId, existing.deliverableId(), turnId);
             if (existingAction.isPresent() && Objects.equals(existing.latestTurnId(), turnId)) {
-                DeliverableRecord unchanged = withLoadedAttributions(tenantId,
-                        sessionId, existing);
-                return new UpsertResult(unchanged, null, null);
+                return new RawUpsertResult(existing, null, null, null, null);
             }
             int updated = jdbc.update(
                     "UPDATE ma_session_deliverable SET latest_turn_id = ?,"
@@ -515,14 +533,12 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
             upsertTurnAttributionWithExisting(tenantId, sessionId, existing.deliverableId(),
                     turnId, existingAction, "referenced", existing.revision(), command.source(),
                     command.toolName(), command.toolCallId(), command.hookEventName(), now);
-            DeliverableRecord referenced = withLoadedAttributions(tenantId, sessionId,
-                    existing.withReferenced(turnId, now));
-            String sourceKey = "deliverable:" + referenced.deliverableId()
+            RawDeliverable referencedRaw = existing.withReferenced(turnId, now);
+            String sourceKey = "deliverable:" + referencedRaw.deliverableId()
                     + ":rev:" + existing.revision() + ":ref:" + turnId;
-            events.appendPublicEventIfAbsent(tenantId, sessionId, turnId,
-                    "artifact.updated",
-                    eventPayload("referenced", referenced), false, sourceKey);
-            return new UpsertResult(referenced, "artifact.updated", null);
+            var event = new EventProjectionStore.PublicEventWrite(turnId, "artifact.updated",
+                    eventPayload("referenced", referencedRaw.withAttributions(List.of())), false, sourceKey);
+            return new RawUpsertResult(referencedRaw, null, "artifact.updated", null, event);
         }
 
         long nextRevision = existing.revision() + 1;
@@ -562,19 +578,17 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
         }
         Map<String, Object> storedMetadata = metadataJson == null
                 ? null : new LinkedHashMap<>(nextMetadata);
-        DeliverableRecord changed = withLoadedAttributions(tenantId, sessionId,
-                existing.withUpdated(nextKind, command.source(), nextContentStatus,
-                        nextTitle, nextDescription, nextMimeType, nextSizeBytes,
-                        nextSha256, nextObjectKey, storedMetadata, nextRevision,
-                        nextTurnId, nextToolName, nextToolCallId, nextHookEventName,
-                        now));
-        String sourceKey = "deliverable:" + changed.deliverableId()
+        RawDeliverable changedRaw = existing.withUpdated(nextKind, command.source(), nextContentStatus,
+                nextTitle, nextDescription, nextMimeType, nextSizeBytes,
+                nextSha256, nextObjectKey, storedMetadata, nextRevision,
+                nextTurnId, nextToolName, nextToolCallId, nextHookEventName,
+                now);
+        String sourceKey = "deliverable:" + changedRaw.deliverableId()
                 + ":rev:" + nextRevision + ":updated";
         String obsoleteObjectKey = clearingObject ? existing.objectKey() : null;
-        events.appendPublicEventIfAbsent(tenantId, sessionId, turnId,
-                "artifact.updated",
-                eventPayload("updated", changed), false, sourceKey);
-        return new UpsertResult(changed, "artifact.updated", obsoleteObjectKey);
+        var event = new EventProjectionStore.PublicEventWrite(turnId, "artifact.updated",
+                eventPayload("updated", changedRaw.withAttributions(List.of())), false, sourceKey);
+        return new RawUpsertResult(changedRaw, null, "artifact.updated", obsoleteObjectKey, event);
     }
 
     private void upsertTurnAttribution(String tenantId, String sessionId,
@@ -759,32 +773,8 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
 
     private Map<String, List<TurnAttributionRecord>> loadAttributions(
             String tenantId, String sessionId, List<String> deliverableIds) {
-        if (deliverableIds.isEmpty()) {
-            return Map.of();
-        }
-        String placeholders = String.join(", ",
-                Collections.nCopies(deliverableIds.size(), "?"));
-        List<Object> args = new ArrayList<>(deliverableIds.size() + 2);
-        args.add(tenantId);
-        args.add(sessionId);
-        args.addAll(deliverableIds);
-        List<TurnAttributionRow> rows = jdbc.query(
-                "SELECT " + ManagedSchemaProjection.SESSION_DELIVERABLE_TURN.columns()
-                        + " FROM ma_session_deliverable_turn"
-                        + " WHERE tenant_id = ? AND session_id = ?"
-                        + " AND deliverable_id IN (" + placeholders + ")"
-                        + " ORDER BY occurred_at ASC, id ASC",
-                attributionMapper, args.toArray());
-        Map<String, List<TurnAttributionRecord>> grouped = new LinkedHashMap<>();
-        for (TurnAttributionRow row : rows) {
-            grouped.computeIfAbsent(row.deliverableId(), ignored -> new ArrayList<>())
-                    .add(row.record());
-        }
-        grouped.replaceAll((id, list) -> list.size() > MAX_TURN_ATTRIBUTIONS
-                ? List.copyOf(list.subList(list.size() - MAX_TURN_ATTRIBUTIONS,
-                        list.size()))
-                : List.copyOf(list));
-        return grouped;
+        return DeliverableRowMappers.loadAttributions(jdbc, attributionMapper,
+                tenantId, sessionId, deliverableIds, MAX_TURN_ATTRIBUTIONS);
     }
 
     private String writeMetadata(Map<String, Object> metadata) {

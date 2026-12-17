@@ -825,4 +825,31 @@ describe('content-only component degradation', () => {
     const remaining = await fs.readdir(sessionsDir).catch(() => []);
     expect(remaining).toEqual([]);
   });
+
+  it('repairs drifted materialized template directories during restoreMaterialized', async () => {
+    const deps = dependencies();
+    const runtime = new ManagedExtensionRuntime(deps);
+    const archive = await packageArchive('template-repair');
+    await runtime.cache.upload(archive.digest, Readable.from(archive.bytes));
+    const dir1 = await runtime.cache.materialize(archive.digest);
+
+    // Corrupt BOTH the session clone and the cached template directory on disk.
+    await fs.writeFile(path.join(dir1, 'qwen-extension.json'), 'corrupted');
+    const templateDir = path.join(
+      runtime.cache.directory,
+      'materialized',
+      archive.digest,
+    );
+    await fs.writeFile(
+      path.join(templateDir, 'qwen-extension.json'),
+      'corrupted-template',
+    );
+
+    await expect(
+      runtime.cache.restoreMaterialized(archive.digest, dir1),
+    ).resolves.toBeUndefined();
+    await expect(
+      runtime.cache.verifyMaterialized(archive.digest, dir1),
+    ).resolves.toBeUndefined();
+  });
 });
