@@ -48,6 +48,7 @@ import { WORKTREE_LOCK_MESSAGES_RU } from './components/dialogs/worktree-lock-me
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_RU } from './components/tasks/task-observability-messages.js';
 import { EVENT_INBOX_MESSAGES_RU } from './components/event-inbox/event-inbox-messages.js';
+import { CHANNELS_HUB_MESSAGES_RU } from './components/channels/channels-hub-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_RU } from './components/workspaces/workspace-removal-messages.js';
 import { MANAGED_MCP_MESSAGES_RU } from './components/managed/managed-mcp-messages.js';
 // The Russian catalog is split so `--mode transcript` can stub these
@@ -115,5 +116,6 @@ export const RU: Messages = {
   ...LIVE_COMMAND_MESSAGES.ru,
   ...TASK_OBSERVABILITY_MESSAGES_RU,
   ...EVENT_INBOX_MESSAGES_RU,
+  ...CHANNELS_HUB_MESSAGES_RU,
   ...WORKSPACE_REMOVAL_MESSAGES_RU,
 };
