@@ -260,6 +260,7 @@ import {
   type TranscriptIndexBuildModeEvent,
   type TranscriptReadStreamBytesEvent,
 } from './session-transcript-reader.js';
+import { setSessionTranscriptMaxIndexBytesForTest } from './session-transcript-compactor.js';
 import {
   decodePromptUuidBloom,
   promptUuidBloomMayContain,
@@ -1021,6 +1022,34 @@ describe('SessionTranscriptReader', () => {
     const first = await reader.readPage(sessionId, { limit: 1 });
     return { filePath, reader, first, state: first.nextCursorState! };
   }
+
+  it('heals an over-cap transcript on readPage and indexes the replaced file', async () => {
+    const cap = 64 * 1024;
+    setSessionTranscriptMaxIndexBytesForTest(cap);
+    try {
+      const snap = { type: 'attribution-snapshot', pad: 'x'.repeat(cap) };
+      const filePath = await writeRecords([
+        record('u1', null, 'prompt'),
+        sys('att-1', 'u1', 'attribution_snapshot', { snapshot: snap }),
+        record('a1', 'att-1', 'answer'),
+      ]);
+      expect((await fs.stat(filePath)).size).toBeGreaterThan(cap);
+      const page = await newReader().readPage(sessionId, {
+        limit: 20,
+        includeCurrentCursor: true,
+      });
+      expect(uuids(page.records)).toEqual(['u1', 'a1']);
+      const after = await fs.stat(filePath);
+      expect(after.size).toBeLessThan(cap);
+      expect(page.currentCursorState).toMatchObject({
+        fileIdentity: { dev: after.dev, ino: after.ino },
+        snapshotSize: after.size,
+        lastUpdated: new Date(after.mtimeMs).toISOString(),
+      });
+    } finally {
+      setSessionTranscriptMaxIndexBytesForTest(undefined);
+    }
+  });
 
   /**
    * Follows `beforeRecordId` anchors (the client's pagination shape) from

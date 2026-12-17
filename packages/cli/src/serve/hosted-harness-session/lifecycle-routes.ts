@@ -25,7 +25,7 @@ import { isDeepStrictEqual } from 'node:util';
 import {
   sanitizeDaemonLogLine,
   writeStderrLineSafe,
-} from '../../utils/stdioHelpers.js';
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { readHostedAgentInstructions } from '../hosted-agent-definition.js';
 import {
   HostedCompressionRefusal,
