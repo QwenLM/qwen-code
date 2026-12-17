@@ -629,7 +629,8 @@ export const RU_PART4: Record<
   'rewind.loading': 'Загрузка снимков для отката...',
   'rewind.promptFallback': (v) => `Prompt ${v?.id ?? ''}`,
   'rewind.rewinding': 'Откат...',
-  'rewind.subtitle': 'Откатывается только диалог. Файлы не изменяются.',
+  'rewind.subtitle':
+    'Диалог откатывается. Файлы не изменяются, если не отмечено «Откатить изменения файлов».',
   'rewind.title': 'Откатить диалог',
   'rewind.toHere': 'Откатить к моменту перед этим сообщением',
   'rewind.targetUnavailable': 'У этого сообщения нет точки отката.',

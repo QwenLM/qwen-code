@@ -3530,7 +3530,7 @@ export const ZH: Messages = {
   'rewind.loading': '正在加载可回退的 prompt...',
   'rewind.promptFallback': (v) => `Prompt ${v?.id ?? ''}`,
   'rewind.rewinding': '回退中...',
-  'rewind.subtitle': '仅回退会话，不涉及文件。',
+  'rewind.subtitle': '回退会话。除非勾选「回退文件改动」，否则不改动文件。',
   'rewind.title': '回退会话',
   'rewind.toHere': '回退到这条消息之前',
   'rewind.targetUnavailable': '这条消息没有可回退的节点。',

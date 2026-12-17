@@ -3148,7 +3148,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'rewind.loading': 'جارٍ تحميل لقطات الإرجاع...',
   'rewind.promptFallback': (v) => `الموجه ${v?.['id'] ?? ''}`,
   'rewind.rewinding': 'جارٍ الإرجاع...',
-  'rewind.subtitle': 'يتم إرجاع المحادثة فقط. لن تتغير الملفات.',
+  'rewind.subtitle':
+    'يتم إرجاع المحادثة. لا تتغير الملفات ما لم يتم تحديد «إرجاع تغييرات الملفات».',
   'rewind.title': 'إرجاع المحادثة',
   'rewind.toHere': 'الإرجاع إلى ما قبل هذه الرسالة',
   'rewind.targetUnavailable': 'لا تملك هذه الرسالة نقطة إرجاع.',

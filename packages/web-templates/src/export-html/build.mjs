@@ -395,13 +395,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // inputs unchanged and FORBIDDEN_DOCUMENT_INPUTS passes). Re-track with the
 // same 713 / 1,713 margins.
 // Rewind-to-here on user messages (#19980: the action-row button, its two
-// `rewind.*` keys and the opt-in file revert's four `rewind.revertFiles*`
-// keys in the catalogs the document entry inlines) adds 1,653 injected JS
-// bytes: 2,159,767 against 2,161,420 on main 86f60437 without and with the
-// change, both rebuilt here on Node 22.20 (third-party inputs unchanged and
-// FORBIDDEN_DOCUMENT_INPUTS passes). Re-track by that difference with the
-// same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_161_158;
+// `rewind.*` keys, the opt-in file revert's four `rewind.revertFiles*` keys
+// and the longer `rewind.subtitle`, in the catalogs the document entry
+// inlines) adds 1,734 injected JS bytes: 2,159,767 against 2,161,501 on main
+// 86f60437 without and with the change, both rebuilt here on Node 22.20
+// (third-party inputs unchanged and FORBIDDEN_DOCUMENT_INPUTS passes).
+// Re-track by that difference with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_161_239;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

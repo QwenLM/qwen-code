@@ -3705,7 +3705,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'rewind.loading': 'Loading rewind snapshots...',
   'rewind.promptFallback': (v) => `Prompt ${v?.id ?? ''}`,
   'rewind.rewinding': 'Rewinding...',
-  'rewind.subtitle': 'Only the conversation is rewound. Files are not changed.',
+  'rewind.subtitle':
+    'The conversation is rewound. Files are not changed unless “Revert file changes” is checked.',
   'rewind.title': 'Rewind Conversation',
   'rewind.toHere': 'Rewind to before this message',
   'rewind.targetUnavailable': 'This message has no rewind point.',
