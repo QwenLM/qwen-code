@@ -6260,7 +6260,11 @@ export class DaemonClient {
   async shellCommand(
     sessionId: string,
     command: string,
-    opts?: { signal?: AbortSignal; clientId?: string },
+    opts?: {
+      signal?: AbortSignal;
+      clientId?: string;
+      executionId?: string;
+    },
   ): Promise<DaemonShellCommandResult> {
     const res = await this.transport.fetch(
       `${this.baseUrl}/session/${urlEncode(sessionId)}/shell`,
@@ -6270,7 +6274,10 @@ export class DaemonClient {
           { 'Content-Type': 'application/json' },
           opts?.clientId,
         ),
-        body: JSON.stringify({ command }),
+        body: JSON.stringify({
+          command,
+          ...(opts?.executionId ? { executionId: opts.executionId } : {}),
+        }),
         signal: opts?.signal,
       },
     );

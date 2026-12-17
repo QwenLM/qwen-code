@@ -15518,12 +15518,14 @@ describe('CoreToolScheduler telemetry spans', () => {
     // Tool span finalized with TOOL_FAILURE_KIND_TOOL_EXCEPTION.
     const toolSpan = findSpan('tool.mockEditTool');
     expect(toolSpan?.ended).toBe(true);
-    expect(toolSpan?.spanAttributes['tool.failure_kind']).toBe(
-      'tool_exception',
-    );
+    expect(toolSpan?.spanAttributes).toMatchObject({
+      'tool.failure_kind': 'tool_exception',
+      'tool.approval.outcome': 'error',
+      'tool.approval.source': 'system',
+    });
   });
 
-  it('keeps the error type a confirmation callback throws', async () => {
+  it('records a denial thrown by a confirmation callback on the call and its span', async () => {
     const { scheduler, onAllToolCallsComplete } = await scheduleUntilApproval(
       'structured-1',
       'prompt-structured',
@@ -15548,7 +15550,32 @@ describe('CoreToolScheduler telemetry spans', () => {
     const [call] = lastBatch(onAllToolCallsComplete) as CompletedToolCall[];
     expect(call.status).toBe('error');
     expect(call.response.errorType).toBe(ToolErrorType.EXECUTION_DENIED);
+    expect(findSpan('tool.mockEditTool')?.spanAttributes).toMatchObject({
+      'tool.failure_kind': 'permission_denied',
+      'tool.approval.outcome': 'denied',
+      'tool.approval.source': 'policy',
+    });
   });
+
+  it.each([
+    [ToolErrorType.EXECUTION_DENIED, 'permission_denied', 'denied', 'policy'],
+    [
+      ToolErrorType.EDIT_REQUIRES_PRIOR_READ,
+      'tool_exception',
+      'error',
+      'system',
+    ],
+  ])(
+    'ends the span of an %s thrown while building a confirmation as %s',
+    async (errorType, failureKind, outcome, source) => {
+      const tool = structuredErrorOnConfirmationTool(errorType);
+      await expectToolSpanFailureKind(tool, 'build-1', 'p', {}, failureKind);
+      expect(findSpan(`tool.${tool.name}`)?.spanAttributes).toMatchObject({
+        'tool.approval.outcome': outcome,
+        'tool.approval.source': source,
+      });
+    },
+  );
 
   it('PM hard-deny path emits failure_kind=permission_denied (#4321)', async () => {
     // _schedule line ~1444: the finalPermission === 'deny' branch must set
@@ -15586,6 +15613,9 @@ describe('CoreToolScheduler telemetry spans', () => {
     const completed = onAllToolCallsComplete.mock.calls[0][0];
     expect(completed[0].status).toBe('error');
     expect(completed[0].response.approvalRequired).toBe(true);
+    expect(completed[0].response.error?.message).toContain(
+      "was not run: it needs the user's confirmation, which this non-interactive run cannot ask for, so calling it again will be declined the same way. Tell the user what you could not do.",
+    );
   });
 
   it('PermissionRequest hook deny path emits failure_kind=permission_hook_denied (#4321)', async () => {

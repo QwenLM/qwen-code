@@ -2836,6 +2836,8 @@ export function ChatPane({
                     }
                     askUserFreeTextLabel={askUserFreeTextLabel}
                     transcriptProps={{
+                      // Panes have no shell dispatch of their own; omit shell
+                      // card actions rather than routing `!cmd` into a prompt.
                       sessionViewportComponent: DaemonTranscriptViewport,
                       sourceSessionId: connection.sessionId,
                       historyBoundary: transcriptHistory.boundary,

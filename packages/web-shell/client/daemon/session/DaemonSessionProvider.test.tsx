@@ -4933,6 +4933,36 @@ describe('DaemonSessionProvider', () => {
     );
   });
 
+  it.each([
+    ['session-1', undefined, 12],
+    ['session-b', undefined, undefined],
+    ['session-1', '/other-workspace', undefined],
+  ] as const)('summary count for %s (%s)', async (id, cwd, expected) => {
+    sdkMocks.sessions.push(
+      createMockSession({
+        context: async () => ({
+          ...sessionContextWithModels('session-1'),
+          state: { _meta: { contextSummaryCount: 12 } },
+        }),
+      }),
+      createMockSession({ sessionId: id, workspaceCwd: cwd }),
+    );
+    let actions: DaemonSessionActions | undefined;
+    let count: number | undefined;
+    function Harness() {
+      actions = useDaemonActions();
+      count = useDaemonConnection().contextSummaryCount;
+      return null;
+    }
+    await renderWithProvider(<Harness />, { autoConnect: true });
+    let load!: Promise<void>;
+    act(() => {
+      load = requireActions(actions).loadSession(id, { workspaceCwd: cwd });
+    });
+    await act(() => load);
+    expect(count).toBe(expected);
+  });
+
   it('uses session context models over workspace provider defaults', async () => {
     sdkMocks.workspaceProviders.mockResolvedValue({
       v: 1,
@@ -9866,7 +9896,7 @@ describe('DaemonSessionProvider', () => {
       autoConnect: true,
       reconnectDelayMs: 1,
       maxReconnectDelayMs: 1,
-      historyPageSize: 40,
+      historyPageSize: 100,
     });
     expect(sdkMocks.getSessionTranscriptPage).toHaveBeenCalledTimes(1);
     expect(session.getTranscriptPage).not.toHaveBeenCalled();
@@ -9894,7 +9924,7 @@ describe('DaemonSessionProvider', () => {
       session.sessionId,
       {
         beforeRecordId: 'record-retained',
-        limit: 40,
+        limit: 100,
         clientId: session.clientId,
       },
     );

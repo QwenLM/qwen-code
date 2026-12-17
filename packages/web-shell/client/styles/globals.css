@@ -4,7 +4,7 @@
 @import 'tw-animate-css';
 @import 'shadcn/tailwind.css';
 
-@custom-variant dark (&:is(.dark *));
+@custom-variant dark (&:is(:where([data-web-shell-root], [data-web-shell-portal-root]).dark *));
 
 @theme inline {
   --color-background: var(--background);
@@ -149,6 +149,14 @@
   )
   *::-webkit-scrollbar-thumb:hover {
   background: var(--scrollbar-thumb-hover);
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-ui-font]
+  :is(button, select, [role='menu'], [role='option'], [role='menuitem']) {
+  font-family: var(--font-ui);
 }
 
 /*
