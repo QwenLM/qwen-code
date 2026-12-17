@@ -33,7 +33,7 @@
 
 `TranscriptViewport` 根据 DOM 与导航 snapshot 计算跟随区间，以 `follow?: { start: number; end: number; current: number }` 传给 `GlobalTurnNavigation`。
 
-行到序号的映射：反转 snapshot 的 `locations` 映射（`turnId → blockId`），再由 index page 得到 `turnId → ordinal`（`blockOrdinal`）；provisional 轮次映射为 `totalTurns + index`。`turnOrdinal` 随后按顺序遍历 `messages`，为每个 block 赋予其所属轮次的序号，因此即使轮次的提示行已离开虚拟列表的 overscan，已挂载的输出行仍保留其轮次。若某条用户消息的 block 不在 `blockOrdinal` 中，它开始的是索引尚未知晓的轮次；该轮次的 block 被标记为未知，不会沿用上一轮次的序号。每个已渲染 transcript 行带有 `data-source-block-ids`；行的序号取其 block id 中最小的 `turnOrdinal` 值。`blockOrdinal` 只直接用于找出轮次的提示行。没有序号的行自上而下继承上一个已映射行的序号；位于首个已映射行之前的行属于其前一个轮次（`first - 1`，下限为 0）。这与内嵌时间轴把当前 turn id 传播到同一轮次各行的做法一致。
+行到序号的映射：反转 snapshot 的 `locations` 映射（`turnId → blockId`），再由 index page 得到 `turnId → ordinal`（`blockOrdinal`）；provisional 轮次映射为 `totalTurns + index`。`turnOrdinal` 随后按顺序遍历 `messages`，为每个 block 赋予其所属轮次的序号，因此即使轮次的提示行已离开虚拟列表的 overscan，已挂载的输出行仍保留其轮次。若 block 不在 `blockOrdinal` 中，`isUnindexedTurnHead` 仅在用户提示含有文本或附件时才开始未知轮次。本地命令回显、智能体消息和目标行仍属于上一轮次。未知轮次的 block 没有序号。每个已渲染 transcript 行带有 `data-source-block-ids`；行的序号取其 block id 中最小的 `turnOrdinal` 值。`blockOrdinal` 只直接用于找出轮次的提示行。没有序号的行自上而下继承上一个已映射行的序号；位于首个已映射行之前的行属于其前一个轮次（`first - 1`，下限为 0）。这与内嵌时间轴把当前 turn id 传播到同一轮次各行的做法一致。
 
 跟随区间在以下时机重算：
 
@@ -49,7 +49,7 @@
 
 ## 约束
 
-- 序号映射只在 snapshot 发布（事件驱动）时重建，绝不在滚动帧内重建；滚动处理器只遍历已渲染的行。
+- 发布新 snapshot 时重建 `blockOrdinal`。该映射或 `messages` 变化时重建 `turnOrdinal`。滚动处理器只遍历已渲染的行。
 - jsdom 单测必须能在无布局条件下驱动映射，因此行到序号的推导放在纯函数里。
 
 ## 风险

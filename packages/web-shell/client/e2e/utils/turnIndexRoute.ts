@@ -21,18 +21,36 @@ const MAX_LIMIT = 500;
  * and a 400 for a `start` without the `snapshot` of the page it continues.
  */
 export function fulfillTurnIndex(route: Route, url: URL, mock: TurnIndexMock) {
-  const rawLimit = url.searchParams.get('limit');
-  if (rawLimit !== null && !/^\d+$/.test(rawLimit)) {
+  const limits = url.searchParams.getAll('limit');
+  const rawLimit = limits[0];
+  if (
+    limits.length > 1 ||
+    (rawLimit !== undefined && !/^\d+$/.test(rawLimit))
+  ) {
     return route.fulfill({
       status: 400,
       json: { error: '`limit` must be a positive integer' },
     });
   }
-  const limit = rawLimit === null ? DEFAULT_LIMIT : Number(rawLimit);
+  const limit = rawLimit === undefined ? DEFAULT_LIMIT : Number(rawLimit);
   if (limit < 1 || limit > MAX_LIMIT) {
     return route.fulfill({
       status: 400,
       json: { error: `\`limit\` must be between 1 and ${MAX_LIMIT}` },
+    });
+  }
+  const snapshots = url.searchParams.getAll('snapshot');
+  const snapshot = snapshots[0];
+  if (snapshots.length > 1 || (snapshot !== undefined && !snapshot.trim())) {
+    return route.fulfill({
+      status: 400,
+      json: { error: '`snapshot` must be a non-empty string' },
+    });
+  }
+  if (snapshot && new TextEncoder().encode(snapshot).length > 64 * 1024) {
+    return route.fulfill({
+      status: 400,
+      json: { error: '`snapshot` exceeds the maximum size' },
     });
   }
   const starts = url.searchParams.getAll('start');
@@ -56,7 +74,7 @@ export function fulfillTurnIndex(route: Route, url: URL, mock: TurnIndexMock) {
       json: { error: '`start` must be a non-negative safe integer' },
     });
   }
-  if (rawStart !== undefined && !url.searchParams.has('snapshot')) {
+  if (rawStart !== undefined && snapshot === undefined) {
     return route.fulfill({
       status: 400,
       json: { error: '`start` requires `snapshot`' },

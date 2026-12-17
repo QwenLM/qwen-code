@@ -2,6 +2,7 @@
 import { act, forwardRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { TranscriptViewportProps } from './TranscriptViewport';
 import type { Message } from '../adapters/types';
 import type { MessageListHandle, MessageListProps } from './MessageList';
 
@@ -131,6 +132,7 @@ let root: Root | undefined;
 let container: HTMLDivElement | undefined;
 
 beforeEach(() => {
+  observed.rows = [];
   observed.navigation = navigation();
   observed.railVisible = false;
   observed.loading = false;
@@ -162,21 +164,21 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function renderViewport(props: Partial<MessageListProps> = {}, pinned = true) {
+function renderViewport(props: Partial<TranscriptViewportProps> = {}) {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
-  updateViewport(props, pinned);
+  updateViewport(props);
   flushFrame();
 }
 
-function updateViewport(props: Partial<MessageListProps> = {}, pinned = true) {
+function updateViewport(props: Partial<TranscriptViewportProps> = {}) {
   act(() =>
     root!.render(
       <TranscriptViewport
         messages={messages}
         pendingApproval={null}
-        pinnedPrompt={pinned}
+        pinnedPrompt
         sessionViewportComponent={DaemonTranscriptViewport}
         {...props}
       />,
@@ -227,6 +229,17 @@ describe('TranscriptViewport pinned prompt', () => {
     act(() => {
       list.dispatchEvent(new Event('scroll'));
     });
+    flushFrame();
+    expect(pinnedText()).toBe('Second prompt');
+  });
+
+  it('recomputes the label when the index loads without a scroll or resize', () => {
+    observed.navigation = navigation({ locations: new Map() });
+    observed.rows = [{ id: 'output-1a', top: -10, bottom: 300 }];
+    renderViewport();
+    expect(pinnedText()).toBeUndefined();
+    observed.navigation = navigation();
+    updateViewport();
     flushFrame();
     expect(pinnedText()).toBe('Second prompt');
   });
@@ -584,9 +597,12 @@ describe('TranscriptViewport pinned prompt', () => {
     expect(pinnedText()).toBeUndefined();
   });
 
-  it('renders nothing in a pane that does not opt in', () => {
-    observed.rows = [{ id: 'output-1a', top: -10, bottom: 300 }];
-    renderViewport({}, false);
-    expect(pinnedText()).toBeUndefined();
-  });
+  it.each([undefined, false])(
+    'does not pin with pinnedPrompt=%s',
+    (pinnedPrompt) => {
+      observed.rows = [{ id: 'output-1a', top: -10, bottom: 300 }];
+      renderViewport({ pinnedPrompt });
+      expect(pinnedText()).toBeUndefined();
+    },
+  );
 });

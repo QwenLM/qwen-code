@@ -58,10 +58,10 @@ const UNKNOWN_TURN = -1;
  * there. A local command echo never reaches the index. An agent's @-mention
  * or message and a goal row are user-role rows inside a turn. A prompt with
  * no text and no attachment is not a turn either. These rows keep the turn
- * before them. A `!command` echo has the `user_shell` role, so it does too.
+ * before them. Shell echoes use the user role and shell output uses `user_shell`.
  */
 function isUnindexedTurnHead(message: Message): boolean {
-  if (message.role !== 'user') return false;
+  if (message.role !== 'user' || message.source === 'user-shell') return false;
   if (message.agentMessage || message.localCommandId) return false;
   if (!isTurnCallsPrompt(message.source, message.content)) return false;
   return (

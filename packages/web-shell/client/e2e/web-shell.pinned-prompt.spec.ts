@@ -19,6 +19,16 @@ const label = (turn: number) =>
 function recordEvent(record: number) {
   const turn = Math.floor(record / PER_TURN);
   const output = record % PER_TURN;
+  // The daemon emits a user-role echo before shell output. It must not
+  // hide the label while reading the last answer of turn 6.
+  if (turn === 6 && output === OUTPUTS - 1) {
+    return {
+      v: 1 as const,
+      id: record + 10,
+      type: 'user_shell_command' as const,
+      data: { command: 'pwd', cwd: '/workspace' },
+    };
+  }
   const kind =
     output === 0
       ? 'user_message_chunk'
@@ -205,11 +215,12 @@ test('stays out of row sizing, scroll position and hit testing', async ({
     .toBe(true);
   const shown = previous;
   // Hiding the overlay is the control: nothing in the list may move.
-  await pinned(page).evaluate((element) => {
+  const overlay = pinned(page).locator('..');
+  await overlay.evaluate((element) => {
     element.style.display = 'none';
   });
   expect(await measure()).toEqual(shown);
-  await pinned(page).evaluate((element) => {
+  await overlay.evaluate((element) => {
     element.style.display = '';
   });
 
@@ -248,4 +259,6 @@ test('takes one line on a small viewport', async ({ page, baseURL }) => {
   await expect
     .poll(async () => (await pinned(page).boundingBox())?.height ?? 0)
     .toBeGreaterThan(30);
+  // Two 18px lines plus vertical padding and borders.
+  expect((await pinned(page).boundingBox())!.height).toBeLessThanOrEqual(46);
 });

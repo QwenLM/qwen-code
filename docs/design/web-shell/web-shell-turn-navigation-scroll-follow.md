@@ -64,9 +64,10 @@ is inverted, and index pages give `turnId → ordinal` (`blockOrdinal`).
 Provisional turns map to `totalTurns + index`. `turnOrdinal` then walks
 `messages` in order and gives every block the ordinal of the turn it belongs
 to, so a mounted output row keeps its turn after the turn's prompt row has
-left the virtualizer's overscan. A user message whose block is not in
-`blockOrdinal` starts a turn the index does not know yet; its blocks are
-marked unknown and do not take the previous turn's ordinal. Each rendered
+left the virtualizer's overscan. For a block missing from `blockOrdinal`,
+`isUnindexedTurnHead` starts an unknown turn only for a user prompt with
+text or attachments. Local command echoes, agent messages and goal rows
+stay in the previous turn. Blocks in an unknown turn have no ordinal. Each rendered
 transcript row carries `data-source-block-ids`; a row's ordinal is the
 smallest `turnOrdinal` value among its block ids. `blockOrdinal` is used
 directly only to find the prompt row of a turn. Rows with no ordinal inherit
@@ -111,8 +112,8 @@ for the visible ticks, which fills `locations`, and follow resumes.
 
 ## Constraints
 
-- The ordinal map is rebuilt only when the snapshot publishes (event-driven),
-  never per scroll frame; scroll handlers only walk the rendered rows.
+- A new navigation snapshot rebuilds `blockOrdinal`. A change to that map or
+  to `messages` rebuilds `turnOrdinal`. Scroll handlers only walk rendered rows.
 - jsdom unit tests must be able to drive the mapping without layout, so the
   row-to-ordinal derivation lives in a pure helper.
 

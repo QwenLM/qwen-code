@@ -6029,6 +6029,38 @@ describe('createDaemonSessionActions', () => {
     expect(getConnection().goalState?.goal).toBeNull();
   });
 
+  it.each(['sendPrompt', 'submitPrompt'] as const)(
+    'uses the persisted label for an image-only turn through %s',
+    async (method) => {
+      const session = createMockSession('session-a');
+      const onPromptAdmitted = vi.fn();
+      const { actions } = createActionsHarness({
+        session,
+        onPromptAdmitted,
+        connection: {
+          status: 'connected',
+          workspaceCwd: '/workspace',
+          capabilities: {
+            v: 1,
+            mode: 'http-bridge',
+            features: ['session_attachments'],
+            modelServices: [],
+          },
+        },
+      });
+      const pending = actions[method]('', {
+        images: [{ data: 'AQID', mimeType: 'image/png' }],
+      });
+      await vi.waitFor(() => expect(onPromptAdmitted).toHaveBeenCalledOnce());
+      if (method === 'sendPrompt') await actions.cancel();
+      await pending;
+      expect(onPromptAdmitted).toHaveBeenCalledWith(
+        session,
+        expect.objectContaining({ label: 'Prompt' }),
+      );
+    },
+  );
+
   it('uploads prompt images and submits attachment references instead of base64', async () => {
     const onAdmissionStarted = vi.fn();
     const session = createMockSession('session-a');
