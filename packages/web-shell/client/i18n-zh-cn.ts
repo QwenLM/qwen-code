@@ -11,6 +11,7 @@ import { MESSAGE_DELETION_MESSAGES_ZH } from './components/message-deletion-mess
 import { TRAJECTORY_EXECUTION_MESSAGES_ZH } from './trajectory/execution-messages.js';
 import { FILES_MESSAGES_ZH } from './components/artifacts/files-messages.js';
 import { TOKEN_USAGE_MESSAGES_ZH } from './components/artifacts/token-usage-messages.js';
+import { CONTEXT_COMPRESSION_MODES_MESSAGES_ZH } from './components/composer/context-compression-modes-messages.js';
 import { CHANNEL_EVENTS_MESSAGES_ZH } from './components/channels/channel-events-messages.js';
 import { TRAJECTORY_FILTER_MESSAGES_ZH } from './trajectory/filter-messages.js';
 import { TRAJECTORY_WINDOW_MESSAGES_ZH } from './trajectory/window-messages.js';
@@ -1492,6 +1493,8 @@ export const ZH: Messages = {
   'restartRecovery.hide': '收起',
   'restartRecovery.continue': '继续',
   'restartRecovery.continueAll': '全部继续',
+  'restartRecovery.dismiss': '忽略',
+  'restartRecovery.dismissAll': '全部忽略',
   'restartRecovery.confirmToolTurn': '确认并继续',
   'restartRecovery.toolTurnHint':
     '任务在工具调用中中断；继续会先把未完成的调用标记为失败，再由模型接续。',
@@ -1501,8 +1504,11 @@ export const ZH: Messages = {
   'restartRecovery.cancellationNeedsConversation': '请打开会话确认这次取消。',
   'restartRecovery.notContinuable': '该任务已不再等待恢复。',
   'restartRecovery.failed': '无法继续',
+  'restartRecovery.dismissFailed': '无法忽略',
   'restartRecovery.batchStopped':
     'Daemon 未回复；前面的会话可能已在运行，请先确认会话状态再重试。',
+  'restartRecovery.dismissBatchStopped':
+    'Daemon 未回复；前面的忽略操作可能已生效，请刷新后再重试。',
   'restartRecovery.loadFailed': '无法读取中断任务',
   'restartRecovery.retry': '重试',
   'restartRecovery.truncated':
@@ -4311,6 +4317,7 @@ export const ZH: Messages = {
   'contextUsage.unavailable': '当前会话无法读取上下文使用情况。',
   'contextUsage.unknown': '当前会话尚无已观测的上下文占用数据。',
   ...TOKEN_USAGE_MESSAGES_ZH,
+  ...CONTEXT_COMPRESSION_MODES_MESSAGES_ZH,
   ...CHANNEL_EVENTS_MESSAGES_ZH,
   'trajectory.title': '轨迹',
   'trajectory.description': '查看时间和 token',
