@@ -408,6 +408,26 @@ const SETTINGS_SCHEMA = {
           'Per-workspace cap on concurrent live sessions. New spawn requests beyond this return 503; attaching to an existing session still works. Set to 0 to disable. Honored from user, system, and system-defaults settings only — a workspace settings file must not raise a daemon-wide resource cap; qwen serve --max-sessions wins when passed.',
         showInDialog: false,
       },
+      newSessionModel: {
+        type: 'string',
+        label: 'New session model',
+        category: 'Model',
+        requiresRestart: false,
+        default: 'default' as string,
+        description:
+          'Default model channel for new Web Shell workspace threads without a model selection.',
+        showInDialog: false,
+      },
+      subSessionModel: {
+        type: 'string',
+        label: 'Sub-session model',
+        category: 'Model',
+        requiresRestart: false,
+        default: 'default' as string,
+        description:
+          'Model channel for new delegated sub-sessions without an explicit model (create_sub_session and Web Shell sends).',
+        showInDialog: false,
+      },
       maxSubSessionDepth: {
         type: 'integer',
         label: 'Max Sub-Session Depth',
@@ -2604,10 +2624,13 @@ const SETTINGS_SCHEMA = {
         type: 'number',
         label: 'Auto-Compact Threshold',
         category: 'Context',
-        requiresRestart: false,
+        requiresRestart: true,
         default: undefined as number | undefined,
+        // Match the published JSON schema when validating settings writes.
+        minimum: 0.01,
+        maximum: 1,
         description:
-          'Target fraction of the context window at which auto-compaction triggers (greater than 0, up to 1). Acts as a ceiling on the trigger: on large windows this is the effective trigger (~85%); on smaller windows compaction may fire earlier to leave room to summarize. Default is 0.85 (85%).',
+          'Upper bound for automatic context compaction, from 1% (0.01) to 100% (1). The default is 85% (0.85). Smaller context windows may compact earlier to leave room for the summary.',
         showInDialog: false,
         jsonSchemaOverride: {
           type: 'number',
