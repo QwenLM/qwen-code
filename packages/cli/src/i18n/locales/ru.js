@@ -1171,6 +1171,8 @@ export default {
     'Не удалось сжать историю чата, потому что сводка сжатия была усечена.',
   'Could not compress chat history due to an API error.':
     'Не удалось сжать историю чата из-за ошибки API.',
+  'Could not compress chat history due to an API error: {{detail}}.':
+    'Не удалось сжать историю чата из-за ошибки API: {{detail}}.',
   'Could not compress chat history because it is too large for the context window.':
     'Не удалось сжать историю чата: она слишком велика для контекстного окна.',
   // ============================================================================
