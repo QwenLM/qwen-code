@@ -618,6 +618,85 @@ describe('SessionOverviewPanel mobile selection mode integration', () => {
     };
   }
 
+  it('enters selection mode with the whole group when Select group is tapped in normal mode', async () => {
+    matchMediaController = installMatchMediaMock(true);
+    installGroupedSessions();
+    renderPanel();
+    await flushAsync();
+
+    expect(
+      q(container!, '[data-web-shell-overview-mobile-selection-bar]'),
+    ).toBeNull();
+    const selectGroup = mobileRowByTitle('Parent session').querySelector(
+      'button[aria-label="Select group: Parent session"]',
+    );
+    expect(selectGroup).not.toBeNull();
+    actClick(selectGroup!);
+
+    expect(
+      q(container!, '[data-web-shell-overview-mobile-toolbar]'),
+    ).toBeNull();
+    expect(
+      q(container!, '[data-web-shell-overview-mobile-selection-bar]'),
+    ).not.toBeNull();
+    expect(
+      q(container!, '[data-web-shell-overview-mobile-selection-count]')
+        ?.textContent,
+    ).toBe('Selected 3');
+    expect(
+      q(container!, '[data-web-shell-overview-mobile-selection-hidden]')
+        ?.textContent,
+    ).toBe('2 collapsed');
+    expect(
+      q(container!, '[data-web-shell-overview-mobile-batch-bar]'),
+    ).not.toBeNull();
+  });
+
+  it('carries desktop row selections into explicit mobile selection mode after resizing', async () => {
+    matchMediaController = installMatchMediaMock(false);
+    sessionsState = {
+      loading: false,
+      sessions: [
+        makeSession('alpha', {
+          displayName: 'Alpha',
+          updatedAt: '2026-12-17T10:00:00.000Z',
+        }),
+        makeSession('beta', {
+          displayName: 'Beta',
+          updatedAt: '2026-12-17T09:00:00.000Z',
+        }),
+      ],
+    };
+    renderPanel();
+    await flushAsync();
+
+    const desktopCheckbox = Array.from(
+      container!.querySelectorAll('[role="checkbox"]'),
+    ).find((element) => element.getAttribute('aria-label')?.includes('Alpha'));
+    expect(desktopCheckbox).not.toBeNull();
+    actClick(desktopCheckbox!);
+
+    act(() => matchMediaController!.setMobile(true));
+    expect(
+      q(container!, '[data-web-shell-overview-mobile-selection-bar]'),
+    ).not.toBeNull();
+    expect(
+      q(container!, '[data-web-shell-overview-mobile-selection-count]')
+        ?.textContent,
+    ).toBe('Selected 1');
+    expect(
+      q(container!, '[data-web-shell-overview-mobile-batch-bar]'),
+    ).not.toBeNull();
+
+    act(() => matchMediaController!.setMobile(false));
+    expect(
+      q(container!, '[data-web-shell-session-footer]')?.textContent,
+    ).toContain('1');
+    expect(
+      q(container!, '[data-web-shell-overview-mobile-batch-bar]'),
+    ).toBeNull();
+  });
+
   it('hides row checkboxes by default, enters explicit selection mode with select-all/collapsed count, and clears selection on cancel or resize', async () => {
     matchMediaController = installMatchMediaMock(true);
     installGroupedSessions();

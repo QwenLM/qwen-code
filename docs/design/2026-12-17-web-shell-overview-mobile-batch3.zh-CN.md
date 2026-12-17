@@ -36,6 +36,7 @@
   - 仅在用户修改筛选、分组或 `pageSize` 时重置回 `1`。
   - live 更新导致 `displayRows.length` 缩小时只 clamp 不重置回 `1`，避免已展开的列表突然缩回首页。
   - 覆盖层打开期间监听 `sideSession.activeIdentity`：若当前激活会话的索引 `i` 超出已加载数量，按 `requiredPagesForRowIndex(i, pageSize)` 自动扩展 `loadedPages`，保证返回总览时目标行已在 DOM 中。
+  - 重置与范围扩展在 layout effect 中完成，筛选变化或分组展开不会先绘制过度展开或被裁切的帧；在已加载窗口内展开分组会把 `loadedPages` 扩充到覆盖其子行，而超出已加载窗口的展开分组不会触发自动加载。
 
 ### 3.2 列表尾部控件与页脚分离
 
@@ -49,10 +50,11 @@
 - `OverviewFilterSheet` 在 `showLocalViewSections` 下且传入 `pageSize`、`pageSizes`、`onPageSizeChange` 时，新增 `pageSize` 分段区（`10 / 50 / 100`）。
 - 切换每批数量会调用 `writeOverviewPageSize(next)` 并把 `pagination` 置为 `{ pageIndex: 0, pageSize: next }`，同步重置移动端 `loadedPages` 为 `1` 且与桌面偏好一致。
 - `pageSize` 不计入 `countActiveOverviewFilters`，点击「重置」时保持不变。
+- 在 SubSessions 标签页，移动端筛选面板隐藏会话专属区段（状态、模型、分组、排序、每页数量），底部按钮显示「完成」；活动筛选徽标只统计适用的筛选。
 
 ### 3.4 文件体积控制
 
-- 将分页持久化抽入 `use-mobile-load-more.ts`，并将 `useMobileSelectionMode` 抽入 `OverviewMobileSelectionBar.tsx`，使 `SessionOverviewPanel.tsx` 相对基线 `6da4f8700606` 的净增保持在 +74 行（低于 +80 告警线）。
+- 将分页持久化抽入 `use-mobile-load-more.ts`、将 `useMobileSelectionMode` 抽入 `OverviewMobileSelectionBar.tsx`，并将 standalone 会话加载抽入 `use-standalone-overview-sessions.ts`，使 `SessionOverviewPanel.tsx` 保持在仓库的 +80 行净增告警线之下。
 
 ## 4. 约束与兼容性
 

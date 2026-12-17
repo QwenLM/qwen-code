@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useRef, useState } from 'react';
+import { useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import type { SortingState } from '@tanstack/react-table';
 import {
   ActivityIcon,
@@ -95,9 +95,13 @@ export interface OverviewMobileToolbarProps {
   readonly statusFilter: SessionOverviewFilter;
   readonly onStatusFilterChange: (filter: SessionOverviewFilter) => void;
   readonly filterCounts: Record<SessionOverviewFilter, number>;
+  readonly resultCount?: number;
+  readonly triageFilter?: string | null;
+  readonly onClearTriageFilter?: () => void;
+  readonly showSessionSections?: boolean;
   readonly workspaceOptions: readonly OverviewWorkspaceFilterOption[];
   readonly excludedWorkspaceCwds: ReadonlySet<string>;
-  readonly onExcludedWorkspaceCwdsChange: (next: Set<string>) => void;
+  readonly onExcludedWorkspaceCwdsChange: Dispatch<SetStateAction<Set<string>>>;
   readonly modelFilter?: OverviewMobileModelFilter;
   readonly groupByParent: boolean;
   readonly onGroupByParentChange: (enabled: boolean) => void;
@@ -126,6 +130,10 @@ export function OverviewMobileToolbar({
   statusFilter,
   onStatusFilterChange,
   filterCounts,
+  resultCount,
+  triageFilter = null,
+  onClearTriageFilter,
+  showSessionSections = true,
   workspaceOptions,
   excludedWorkspaceCwds,
   onExcludedWorkspaceCwdsChange,
@@ -154,20 +162,22 @@ export function OverviewMobileToolbar({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeFilterCount = countActiveOverviewFilters({
-    statusFilter,
+    statusFilter: showSessionSections ? statusFilter : 'all',
+    triageFilter: showSessionSections ? triageFilter : null,
     excludedWorkspaceCount: excludedWorkspaceCwds.size,
     model: modelFilter?.model ?? '',
     channel: modelFilter?.channel ?? '',
     groupByParent,
     sorting,
     workspaceFilterApplicable: !isManagedOnly && workspaceOptions.length > 1,
-    modelFilterApplicable: !isManagedOnly && Boolean(modelFilter),
-    localViewControlsApplicable: !isManagedOnly,
+    modelFilterApplicable:
+      showSessionSections && !isManagedOnly && Boolean(modelFilter),
+    localViewControlsApplicable: showSessionSections && !isManagedOnly,
   });
 
   const isSecondaryStatusActive =
     !PRIMARY_MOBILE_STATUS_FILTERS.includes(statusFilter);
-  const filteredCount = filterCounts[statusFilter];
+  const filteredCount = resultCount ?? filterCounts[statusFilter];
 
   const openSheet = (section: 'default' | 'status') => {
     setFocusSection(section);
@@ -373,6 +383,9 @@ export function OverviewMobileToolbar({
         onStatusFilterChange={onStatusFilterChange}
         filterCounts={filterCounts}
         filteredCount={filteredCount}
+        triageFilter={triageFilter}
+        onClearTriageFilter={onClearTriageFilter}
+        showSessionSections={showSessionSections}
         workspaceOptions={workspaceOptions}
         excludedWorkspaceCwds={excludedWorkspaceCwds}
         onExcludedWorkspaceCwdsChange={onExcludedWorkspaceCwdsChange}

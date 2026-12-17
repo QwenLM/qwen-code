@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { Dispatch, SetStateAction } from 'react';
 import { FunnelIcon, RefreshCwIcon, SearchIcon } from 'lucide-react';
 import { useI18n, type WebShellLanguage } from '../../i18n';
 import {
@@ -34,7 +35,7 @@ export interface OverviewDesktopToolbarProps {
   readonly onWorkspaceFilterOpenChange: (open: boolean) => void;
   readonly workspaceFilterLabel: string;
   readonly excludedWorkspaceCwds: ReadonlySet<string>;
-  readonly onExcludedWorkspaceCwdsChange: (next: Set<string>) => void;
+  readonly onExcludedWorkspaceCwdsChange: Dispatch<SetStateAction<Set<string>>>;
   readonly resourceHeadroom?: DaemonResourceHeadroom;
   readonly language: WebShellLanguage;
   readonly onInspectDaemonResource?: (
@@ -141,10 +142,12 @@ export function OverviewDesktopToolbar({
                       id={id}
                       checked={!excludedWorkspaceCwds.has(option.cwd)}
                       onCheckedChange={(checked) => {
-                        const next = new Set(excludedWorkspaceCwds);
-                        if (checked === true) next.delete(option.cwd);
-                        else next.add(option.cwd);
-                        onExcludedWorkspaceCwdsChange(next);
+                        onExcludedWorkspaceCwdsChange((current) => {
+                          const next = new Set(current);
+                          if (checked === true) next.delete(option.cwd);
+                          else next.add(option.cwd);
+                          return next;
+                        });
                       }}
                     />
                     <span className="min-w-0 flex-1 truncate">

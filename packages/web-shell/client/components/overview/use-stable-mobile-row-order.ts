@@ -52,6 +52,7 @@ export function useStableMobileRowOrder<T extends { id: string }>(
 ): {
   orderedRows: readonly T[];
   listRef: RefObject<HTMLUListElement | null>;
+  releaseOrderFreeze: () => void;
 } {
   const listRef = useRef<HTMLUListElement | null>(null);
   const rowsRef = useRef(rows);
@@ -79,6 +80,15 @@ export function useStableMobileRowOrder<T extends { id: string }>(
       frozenIdsRef.current = null;
       setFrozenOrderIds(null);
     }, OVERVIEW_ROW_ORDER_SETTLE_MS);
+  }, []);
+
+  const releaseOrderFreeze = useCallback(() => {
+    if (settleTimerRef.current !== null) {
+      window.clearTimeout(settleTimerRef.current);
+      settleTimerRef.current = null;
+    }
+    frozenIdsRef.current = null;
+    setFrozenOrderIds(null);
   }, []);
 
   useEffect(
@@ -124,5 +134,5 @@ export function useStableMobileRowOrder<T extends { id: string }>(
     [rows, frozenOrderIds],
   );
 
-  return { orderedRows, listRef };
+  return { orderedRows, listRef, releaseOrderFreeze };
 }

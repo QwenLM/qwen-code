@@ -11,7 +11,7 @@ export const OVERVIEW_RESUME_MIN_INTERVAL_MS = 15_000;
 
 export interface UseOverviewResumeRefreshOptions {
   enabled: boolean;
-  onResume: () => void;
+  onResume: () => void | boolean;
   hiddenThresholdMs?: number;
   minIntervalMs?: number;
 }
@@ -31,12 +31,23 @@ export function useOverviewResumeRefresh({
     if (!enabled || typeof document === 'undefined') return undefined;
     let hiddenAt: number | null = null;
     let lastResumeAt: number | null = null;
+    let pendingOnline = false;
 
-    const maybeResume = () => {
+    const maybeResume = (): boolean => {
       const now = Date.now();
-      if (lastResumeAt !== null && now - lastResumeAt < minIntervalMs) return;
+      if (lastResumeAt !== null && now - lastResumeAt < minIntervalMs) {
+        return false;
+      }
+      const started = onResumeRef.current();
+      if (started === false) return false;
       lastResumeAt = now;
-      onResumeRef.current();
+      return true;
+    };
+
+    const consumePendingOnline = () => {
+      if (!pendingOnline) return;
+      pendingOnline = false;
+      maybeResume();
     };
 
     const handleVisibilityChange = () => {
@@ -44,18 +55,30 @@ export function useOverviewResumeRefresh({
         if (hiddenAt === null) hiddenAt = Date.now();
         return;
       }
-      if (hiddenAt === null) return;
+      if (hiddenAt === null) {
+        consumePendingOnline();
+        return;
+      }
       const elapsed = Date.now() - hiddenAt;
       hiddenAt = null;
-      if (elapsed < hiddenThresholdMs) return;
+      const hadPendingOnline = pendingOnline;
+      pendingOnline = false;
+      if (elapsed < hiddenThresholdMs && !hadPendingOnline) return;
       maybeResume();
     };
 
     const handlePageShow = (event: PageTransitionEvent) => {
-      if (event.persisted) maybeResume();
+      if (!event.persisted) return;
+      pendingOnline = false;
+      maybeResume();
     };
 
     const handleOnline = () => {
+      if (document.hidden) {
+        pendingOnline = true;
+        return;
+      }
+      pendingOnline = false;
       maybeResume();
     };
 

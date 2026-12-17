@@ -164,6 +164,25 @@ describe('OverviewTriageSummary', () => {
     expect(otherReasonProps.onFilterChange).toHaveBeenCalledWith('prAttention');
   });
 
+  it('keeps the active reason chip visible at zero so the filter remains clearable', () => {
+    const props = renderSummary({
+      activeFilter: 'error',
+      summary: {
+        total: 0,
+        counts: { question: 0, approval: 0, error: 0, prAttention: 0 },
+      },
+    });
+    const chip = byAttr<HTMLButtonElement>(
+      container,
+      '[data-web-shell-overview-triage-filter="error"]',
+    );
+    expect(chip).not.toBeNull();
+    expect(chip!.textContent).toBe('Errors0');
+    expect(chip!.getAttribute('aria-pressed')).toBe('true');
+    act(() => chip!.click());
+    expect(props.onFilterChange).toHaveBeenCalledWith(null);
+  });
+
   it('keeps only the all button when nothing is actionable', () => {
     renderSummary({
       summary: {

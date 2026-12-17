@@ -53,7 +53,8 @@ describe('stabilizeRowOrder', () => {
 });
 
 function OrderHarness({ rows }: { rows: readonly TestRow[] }) {
-  const { orderedRows, listRef } = useStableMobileRowOrder(rows);
+  const { orderedRows, listRef, releaseOrderFreeze } =
+    useStableMobileRowOrder(rows);
   return (
     <div data-testid="scroller">
       <ul ref={listRef} data-testid="list">
@@ -63,6 +64,9 @@ function OrderHarness({ rows }: { rows: readonly TestRow[] }) {
           </li>
         ))}
       </ul>
+      <button type="button" data-testid="release" onClick={releaseOrderFreeze}>
+        release
+      </button>
     </div>
   );
 }
@@ -164,6 +168,20 @@ describe('useStableMobileRowOrder', () => {
 
     advance(OVERVIEW_ROW_ORDER_SETTLE_MS);
     expect(renderedIds()).toEqual(['b', 'a']);
+  });
+
+  it('releaseOrderFreeze applies the latest structural row order immediately', () => {
+    renderRows([row('parent'), row('after')]);
+    dispatch(listElement(), new Event('pointerdown'));
+
+    renderRows([row('parent'), row('child'), row('after')]);
+    expect(renderedIds()).toEqual(['parent', 'after', 'child']);
+
+    const release = container.querySelector('[data-testid="release"]')!;
+    dispatch(release, new MouseEvent('click', { bubbles: true }));
+    expect(renderedIds()).toEqual(['parent', 'child', 'after']);
+    advance(OVERVIEW_ROW_ORDER_SETTLE_MS);
+    expect(renderedIds()).toEqual(['parent', 'child', 'after']);
   });
 
   it('ignores scroll events from elements that do not contain the list', () => {

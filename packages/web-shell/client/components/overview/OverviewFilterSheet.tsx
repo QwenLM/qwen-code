@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useId, useRef } from 'react';
+import { useId, useRef, type Dispatch, type SetStateAction } from 'react';
 import type { SortingState } from '@tanstack/react-table';
 import { XIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
@@ -42,6 +42,7 @@ export interface OverviewActiveFilterState {
   readonly workspaceFilterApplicable?: boolean;
   readonly modelFilterApplicable?: boolean;
   readonly localViewControlsApplicable?: boolean;
+  readonly triageFilter?: string | null;
 }
 
 export function countActiveOverviewFilters({
@@ -54,9 +55,11 @@ export function countActiveOverviewFilters({
   workspaceFilterApplicable = true,
   modelFilterApplicable = true,
   localViewControlsApplicable = true,
+  triageFilter = null,
 }: OverviewActiveFilterState): number {
   let count = 0;
   if (statusFilter !== 'all') count += 1;
+  if (triageFilter !== null) count += 1;
   if (workspaceFilterApplicable && excludedWorkspaceCount > 0) count += 1;
   if (modelFilterApplicable && model !== '') count += 1;
   if (modelFilterApplicable && channel !== '') count += 1;
@@ -111,7 +114,10 @@ export interface OverviewFilterSheetProps {
   readonly filteredCount: number;
   readonly workspaceOptions: readonly OverviewWorkspaceFilterOption[];
   readonly excludedWorkspaceCwds: ReadonlySet<string>;
-  readonly onExcludedWorkspaceCwdsChange: (next: Set<string>) => void;
+  readonly onExcludedWorkspaceCwdsChange: Dispatch<SetStateAction<Set<string>>>;
+  readonly triageFilter?: string | null;
+  readonly onClearTriageFilter?: () => void;
+  readonly showSessionSections?: boolean;
   readonly modelFilter?: OverviewMobileModelFilter;
   readonly groupByParent: boolean;
   readonly onGroupByParentChange: (enabled: boolean) => void;
@@ -134,6 +140,9 @@ export function OverviewFilterSheet({
   workspaceOptions,
   excludedWorkspaceCwds,
   onExcludedWorkspaceCwdsChange,
+  triageFilter = null,
+  onClearTriageFilter,
+  showSessionSections = true,
   modelFilter,
   groupByParent,
   onGroupByParentChange,
@@ -151,11 +160,13 @@ export function OverviewFilterSheet({
   const statusSectionRef = useRef<HTMLElement | null>(null);
 
   const showWorkspaceSection = !isManagedOnly && workspaceOptions.length > 1;
-  const showModelSection = !isManagedOnly && Boolean(modelFilter);
-  const showLocalViewSections = !isManagedOnly;
+  const showModelSection =
+    showSessionSections && !isManagedOnly && Boolean(modelFilter);
+  const showLocalViewSections = showSessionSections && !isManagedOnly;
 
   const activeFilterCount = countActiveOverviewFilters({
-    statusFilter,
+    statusFilter: showSessionSections ? statusFilter : 'all',
+    triageFilter: showSessionSections ? triageFilter : null,
     excludedWorkspaceCount: excludedWorkspaceCwds.size,
     model: modelFilter?.model ?? '',
     channel: modelFilter?.channel ?? '',
@@ -167,11 +178,14 @@ export function OverviewFilterSheet({
   });
 
   const handleReset = () => {
-    if (statusFilter !== 'all') onStatusFilterChange('all');
+    if (showSessionSections) {
+      if (statusFilter !== 'all') onStatusFilterChange('all');
+      if (triageFilter) onClearTriageFilter?.();
+    }
+    if (showWorkspaceSection && excludedWorkspaceCwds.size > 0) {
+      onExcludedWorkspaceCwdsChange(new Set());
+    }
     if (showLocalViewSections) {
-      if (excludedWorkspaceCwds.size > 0) {
-        onExcludedWorkspaceCwdsChange(new Set());
-      }
       if (modelFilter && modelFilter.model !== '') modelFilter.onModel('');
       if (modelFilter && modelFilter.channel !== '') modelFilter.onChannel('');
       if (groupByParent) onGroupByParentChange(false);
@@ -277,41 +291,43 @@ export function OverviewFilterSheet({
           data-vaul-no-drag
           data-web-shell-overview-filter-sheet-body
         >
-          <section
-            ref={statusSectionRef}
-            tabIndex={-1}
-            className={styles.sheetSection}
-            aria-label={t('sessionsOverview.mobile.sectionStatus')}
-            data-web-shell-overview-sheet-section="status"
-          >
-            <h3 className={styles.sheetSectionTitle}>
-              {t('sessionsOverview.mobile.sectionStatus')}
-            </h3>
-            <div
-              className={styles.statusGrid}
-              role="group"
-              aria-label={t('sessionsOverview.statusFilter')}
+          {showSessionSections && (
+            <section
+              ref={statusSectionRef}
+              tabIndex={-1}
+              className={styles.sheetSection}
+              aria-label={t('sessionsOverview.mobile.sectionStatus')}
+              data-web-shell-overview-sheet-section="status"
             >
-              {STATUS_FILTERS.map((filter) => (
-                <Button
-                  key={filter}
-                  type="button"
-                  variant={statusFilter === filter ? 'secondary' : 'outline'}
-                  className={styles.statusOptionButton}
-                  aria-pressed={statusFilter === filter}
-                  data-web-shell-overview-sheet-status={filter}
-                  onClick={() => onStatusFilterChange(filter)}
-                >
-                  <span className={styles.statusOptionLabel}>
-                    {t(`sessionsOverview.filter.${filter}`)}
-                  </span>
-                  <span className={styles.quickFilterCount}>
-                    {filterCounts[filter]}
-                  </span>
-                </Button>
-              ))}
-            </div>
-          </section>
+              <h3 className={styles.sheetSectionTitle}>
+                {t('sessionsOverview.mobile.sectionStatus')}
+              </h3>
+              <div
+                className={styles.statusGrid}
+                role="group"
+                aria-label={t('sessionsOverview.statusFilter')}
+              >
+                {STATUS_FILTERS.map((filter) => (
+                  <Button
+                    key={filter}
+                    type="button"
+                    variant={statusFilter === filter ? 'secondary' : 'outline'}
+                    className={styles.statusOptionButton}
+                    aria-pressed={statusFilter === filter}
+                    data-web-shell-overview-sheet-status={filter}
+                    onClick={() => onStatusFilterChange(filter)}
+                  >
+                    <span className={styles.statusOptionLabel}>
+                      {t(`sessionsOverview.filter.${filter}`)}
+                    </span>
+                    <span className={styles.quickFilterCount}>
+                      {filterCounts[filter]}
+                    </span>
+                  </Button>
+                ))}
+              </div>
+            </section>
+          )}
 
           {showWorkspaceSection && (
             <section
@@ -354,10 +370,12 @@ export function OverviewFilterSheet({
                         id={id}
                         checked={!excludedWorkspaceCwds.has(option.cwd)}
                         onCheckedChange={(checked) => {
-                          const next = new Set(excludedWorkspaceCwds);
-                          if (checked === true) next.delete(option.cwd);
-                          else next.add(option.cwd);
-                          onExcludedWorkspaceCwdsChange(next);
+                          onExcludedWorkspaceCwdsChange((current) => {
+                            const next = new Set(current);
+                            if (checked === true) next.delete(option.cwd);
+                            else next.add(option.cwd);
+                            return next;
+                          });
                         }}
                       />
                       <span className={styles.workspaceLabel}>
@@ -543,9 +561,11 @@ export function OverviewFilterSheet({
             data-web-shell-overview-filter-apply
             onClick={() => onOpenChange(false)}
           >
-            {t('sessionsOverview.mobile.showSessions', {
-              count: filteredCount,
-            })}
+            {showSessionSections
+              ? t('sessionsOverview.mobile.showSessions', {
+                  count: filteredCount,
+                })
+              : t('common.done')}
           </Button>
         </div>
       </DrawerContent>

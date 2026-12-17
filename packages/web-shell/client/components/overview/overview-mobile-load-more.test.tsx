@@ -17,6 +17,7 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import { I18nProvider, type WebShellLanguage } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
+import type { OverviewDisplayRow } from './overview-model';
 import { OverviewFilterSheet } from './OverviewFilterSheet';
 import { OverviewMobileLoadMore } from './OverviewMobileLoadMore';
 import { OVERVIEW_NARROW_MEDIA_QUERY } from './OverviewMobileToolbar';
@@ -26,6 +27,7 @@ import {
   OVERVIEW_PAGE_SIZES,
   readOverviewPageSize,
   requiredPagesForRowIndex,
+  useMobileLoadMore,
   writeOverviewPageSize,
 } from './use-mobile-load-more';
 
@@ -465,7 +467,182 @@ describe('OverviewFilterSheet page size setting', () => {
   });
 });
 
+function makeDisplayRow(
+  id: string,
+  overrides: Partial<Omit<OverviewDisplayRow, 'card'>> = {},
+): OverviewDisplayRow {
+  return {
+    card: {
+      sessionId: id,
+      workspaceCwd: '/ws-primary',
+      label: id,
+      status: 'idle',
+      updatedAt: '2026-12-17T09:00:00.000Z',
+      isCurrent: false,
+      isLive: false,
+      hasActivePrompt: false,
+      pendingPromptCount: 0,
+      hasRunningBackgroundTasks: false,
+      hasPrNeedsAction: false,
+      hasPrMergedPendingCleanup: false,
+    },
+    depth: 0,
+    isGroupParent: false,
+    isExpanded: false,
+    isOrphanChild: false,
+    ...overrides,
+  };
+}
+
+const NO_EXCLUDED_WORKSPACES = new Set<string>();
+
+function LoadMoreHarness({
+  rows,
+  searchQuery = '',
+}: {
+  rows: OverviewDisplayRow[];
+  searchQuery?: string;
+}) {
+  const { visibleCount, loadMore } = useMobileLoadMore({
+    enabled: true,
+    displayRows: rows,
+    pageSize: 10,
+    activeIdentity: null,
+    excludedWorkspaceCwds: NO_EXCLUDED_WORKSPACES,
+    groupByParent: true,
+    searchQuery,
+    statusFilter: 'all',
+    triageFilter: null,
+    model: '',
+    channel: '',
+  });
+  return (
+    <button type="button" data-testid="load-more-visible" onClick={loadMore}>
+      {visibleCount}
+    </button>
+  );
+}
+
+describe('useMobileLoadMore expanded groups', () => {
+  it('covers expanded children within the loaded window without auto-loading distant groups', () => {
+    const rows = [
+      ...Array.from({ length: 19 }, (_, index) => makeDisplayRow(`r${index}`)),
+      makeDisplayRow('parent', { isGroupParent: true, isExpanded: true }),
+      makeDisplayRow('child-1', { depth: 1 }),
+      makeDisplayRow('child-2', { depth: 1 }),
+    ];
+    mount(<LoadMoreHarness rows={rows} />);
+    const button = () =>
+      q<HTMLButtonElement>(container!, '[data-testid="load-more-visible"]')!;
+    expect(button().textContent).toBe('10');
+
+    click(button());
+    expect(button().textContent).toBe('22');
+  });
+
+  it('applies filter resets before evaluating expanded-group bounds', () => {
+    const initialRows = Array.from({ length: 35 }, (_, index) =>
+      makeDisplayRow(`r${index}`),
+    );
+    mount(<LoadMoreHarness rows={initialRows} />);
+    const button = () =>
+      q<HTMLButtonElement>(container!, '[data-testid="load-more-visible"]')!;
+    click(button());
+    click(button());
+    expect(button().textContent).toBe('30');
+
+    const filteredRows = [
+      ...Array.from({ length: 15 }, (_, index) => makeDisplayRow(`f${index}`)),
+      makeDisplayRow('parent', { isGroupParent: true, isExpanded: true }),
+      makeDisplayRow('child', { depth: 1 }),
+    ];
+    mount(<LoadMoreHarness rows={filteredRows} searchQuery="filtered" />);
+    expect(button().textContent).toBe('10');
+  });
+});
+
 describe('SessionOverviewPanel mobile load-more integration', () => {
+  it('loads enough rows to show expanded group children at the page boundary', async () => {
+    writeOverviewPageSize(10);
+    matchMediaMock = installMatchMediaMock(true);
+    sessionsState = {
+      loading: false,
+      sessions: makeSessions(12).map((session) =>
+        session.sessionId === 'sess-12'
+          ? { ...session, parentSessionId: 'sess-10' }
+          : session,
+      ),
+    };
+    mount(<SessionOverviewPanel onOpenSession={vi.fn()} />);
+    await flushAsync();
+
+    expect(
+      container!.querySelectorAll('[data-web-shell-overview-mobile-row]'),
+    ).toHaveLength(10);
+
+    click(q(container!, '[data-web-shell-overview-mobile-filter-trigger]')!);
+    click(q(portalRoot!, '[data-web-shell-overview-sheet-group="parent"]')!);
+    click(q(portalRoot!, '[data-web-shell-overview-filter-apply]')!);
+
+    const parentRow = Array.from(
+      container!.querySelectorAll('[data-web-shell-overview-mobile-row]'),
+    ).find(
+      (row) =>
+        q(row, '[data-web-shell-session-title]')?.textContent?.trim() ===
+        'Session 10',
+    );
+    expect(parentRow).not.toBeUndefined();
+    click(q(parentRow!, '[data-web-shell-overview-group-expand]')!);
+
+    const titles = Array.from(
+      container!.querySelectorAll('[data-web-shell-overview-mobile-row]'),
+    ).map(
+      (row) =>
+        q(row, '[data-web-shell-session-title]')?.textContent?.trim() ?? '',
+    );
+    expect(titles).toHaveLength(12);
+    expect(titles).toContain('Session 12');
+  });
+
+  it('clears a mobile triage filter when the viewport widens to desktop', async () => {
+    matchMediaMock = installMatchMediaMock(true);
+    sessionsState = {
+      loading: false,
+      sessions: [
+        {
+          ...makeSessions(1)[0]!,
+          sessionId: 'question-1',
+          displayName: 'Question session',
+          isWaitingForUserQuestion: true,
+        },
+        {
+          ...makeSessions(1)[0]!,
+          sessionId: 'plain-1',
+          displayName: 'Plain session',
+          updatedAt: '2026-12-17T11:00:00.000Z',
+        },
+      ],
+    };
+    mount(<SessionOverviewPanel onOpenSession={vi.fn()} />);
+    await flushAsync();
+
+    click(q(container!, '[data-web-shell-overview-triage-filter="question"]')!);
+    const mobileTitles = () =>
+      Array.from(
+        container!.querySelectorAll('[data-web-shell-overview-mobile-row]'),
+      ).map(
+        (row) =>
+          q(row, '[data-web-shell-session-title]')?.textContent?.trim() ?? '',
+      );
+    expect(mobileTitles()).toEqual(['Question session']);
+
+    act(() => matchMediaMock!.setNarrow(false));
+    expect(q(container!, '[data-web-shell-overview-triage]')).toBeNull();
+    expect(
+      container!.querySelectorAll('[data-web-shell-session-title]'),
+    ).toHaveLength(2);
+  });
+
   it('uses progressive load-more on narrow viewports, hides the desktop footer, preserves loaded range across live updates, and restores desktop pagination on resize', async () => {
     writeOverviewPageSize(10);
     matchMediaMock = installMatchMediaMock(true);

@@ -15,6 +15,8 @@ import {
   XIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { useWebShellPortalRoot } from '../../portalRoot';
+import { hasOpenModalSurface } from '../../utils/dom';
 import { MAX_SPLIT_PANES } from '../../utils/splitUrl';
 import { Button } from '../ui/button';
 import { Drawer, DrawerContent, DrawerTitle } from '../ui/drawer';
@@ -64,8 +66,10 @@ export function OverviewMobileBatchBar({
   onOpenSplit,
 }: OverviewMobileBatchBarProps) {
   const { t } = useI18n();
+  const portalRoot = useWebShellPortalRoot();
   const [moreOpen, setMoreOpen] = useState(false);
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const moreButtonRef = useRef<HTMLButtonElement | null>(null);
   const pendingActionRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
@@ -160,6 +164,7 @@ export function OverviewMobileBatchBar({
           <div className={styles.modelSlot}>{modelControls}</div>
         )}
         <Button
+          ref={moreButtonRef}
           type="button"
           variant="outline"
           className={styles.moreButton}
@@ -193,7 +198,12 @@ export function OverviewMobileBatchBar({
             event.preventDefault();
             contentRef.current?.focus({ preventScroll: true });
           }}
-          onCloseAutoFocus={(event) => event.preventDefault()}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            if (!hasOpenModalSurface(portalRoot)) {
+              moreButtonRef.current?.focus({ preventScroll: true });
+            }
+          }}
         >
           <div className={styles.sheetHeader}>
             <DrawerTitle className={styles.sheetTitle}>

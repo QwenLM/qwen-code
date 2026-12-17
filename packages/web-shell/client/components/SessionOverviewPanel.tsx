@@ -13,7 +13,6 @@ import {
   useDaemonAvailability,
   useDaemonAvailabilityController,
 } from '../daemon/availability-context.js';
-import { isDaemonUnavailableError } from '../daemon/availability.js';
 import {
   useCallback,
   useContext,
@@ -32,10 +31,8 @@ import {
   type DaemonProductSessionContext,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
-  STANDALONE_SESSIONS_CAPABILITY,
   type DaemonSessionGroupPresetColor,
   type DaemonSessionSummary,
-  type DaemonStandaloneSessionSummary,
   type DaemonSessionClient,
   type SessionMetadataResult,
 } from '@qwen-code/sdk/daemon';
@@ -67,6 +64,7 @@ import {
   useReactTable,
 } from '@tanstack/react-table';
 import { useI18n } from '../i18n';
+import { useWebShellPortalRoot } from '../portalRoot';
 import { McpAppGeneratedUiOwnerContext } from '../mcpAppHostContext';
 import { SessionPrBadge } from './SessionPrBadge';
 import { formatRelativeTime } from '../utils/formatRelativeTime';
@@ -80,7 +78,6 @@ import {
   useSessionCatalogController,
   useWorkspaceLiveStateCoverage,
 } from '../session-catalog/session-catalog-hooks';
-import { rememberSessionDisplayNames } from '../session-catalog/session-catalog-store';
 import { hasLiveWork } from '../session-catalog/session-live-work';
 import { getDaemonToken } from '../config/daemon';
 import {
@@ -196,6 +193,7 @@ import {
 } from './overview/OverviewMobileToolbar';
 import { useOverviewModels } from './overview/use-overview-models';
 import { useOverviewResumeRefresh } from './overview/use-overview-resume-refresh';
+import { useStandaloneOverviewSessions } from './overview/use-standalone-overview-sessions';
 import { OverviewSidePanelToggle } from './overview/OverviewSideSessionPane';
 import {
   SubSessionsOverview,
@@ -213,10 +211,6 @@ export { deriveSessionCards, type SessionCard, type SessionCardStatus };
 const LIST_POLL_MS = 3000;
 const STANDALONE_IDLE_POLL_MS = 15000;
 const STATUS_POLL_MS = 10000;
-// The standalone route accepts up to 100 entries per page; 50 matches the
-// sidebar's standalone walk so both views fetch the same page shape.
-const STANDALONE_SESSIONS_PAGE_SIZE = 50;
-
 function cx(...classes: Array<string | false | undefined>): string {
   return classes.filter(Boolean).join(' ');
 }
@@ -441,6 +435,19 @@ function SessionOverviewPanelInner({
   const scopedCoveredByLiveState =
     isWorkspaceCoveredByLiveState(scopedWorkspaceCwd);
 
+  const portalRoot = useWebShellPortalRoot();
+  const restoreMobileBatchMoreFocus = useCallback(
+    (event: Event) => {
+      const selector = '[data-web-shell-overview-mobile-batch-more]';
+      const target =
+        portalRoot?.querySelector<HTMLElement>(selector) ??
+        document.querySelector<HTMLElement>(selector);
+      if (!target) return;
+      event.preventDefault();
+      target.focus({ preventScroll: true });
+    },
+    [portalRoot],
+  );
   const { sessions, loading, error, reload, stale } = useScopedSessions(
     workspaceCwd,
     {
@@ -460,135 +467,27 @@ function SessionOverviewPanelInner({
   // Fold in the live sessions of the daemon's other workspaces (empty on a
   // single-workspace daemon), so the overview is mission control for every
   // workspace, not just the primary one.
-  const { sessions: otherSessions, reload: reloadOther } =
-    useOtherWorkspaceSessions(
-      includeOtherWorkspaces && !workspaceCwd,
-      LIST_POLL_MS,
-      shouldPollOtherWorkspace,
-    );
+  const {
+    sessions: otherSessions,
+    reload: reloadOther,
+    stale: otherWorkspaceStale,
+  } = useOtherWorkspaceSessions(
+    includeOtherWorkspaces && !workspaceCwd,
+    LIST_POLL_MS,
+    shouldPollOtherWorkspace,
+  );
   const available = useDaemonAvailability() === 'available';
   const availability = useDaemonAvailabilityController();
-  // Standalone (no-workspace) sessions never appear in any workspace catalog,
-  // so without this the overview would miss every conversation the user has
-  // outside a workspace. Gated on the capability: daemons without the route
-  // must not get the request at all. A host-locked shell (workspaceCwd set)
-  // is confined to that workspace, so the process-global standalone catalog
-  // stays hidden there too — the same !workspaceCwd scope the
-  // other-workspace fold above honours.
-  const standaloneFeatures = connection.capabilities?.features;
-  const standaloneSessionsSupported =
-    !workspaceCwd &&
-    standaloneFeatures?.includes(STANDALONE_SESSIONS_CAPABILITY) === true;
-  const [standaloneSessions, setStandaloneSessions] = useState<
-    DaemonStandaloneSessionSummary[]
-  >([]);
-  // A re-run or unmount supersedes an in-flight walk: its pages must not
-  // land after the effect they belonged to is gone.
-  const standalonePollGenerationRef = useRef(0);
-  const standaloneWalkGenerationRef = useRef<number | null>(null);
-  // One full paginated walk, shared by the poll interval and post-mutation
-  // refreshes. A partial walk would hide the tail of the list for a whole
-  // poll interval, and an in-flight walk is never overlapped within the same
-  // generation, so a stale page set cannot overwrite a newer one.
-  const reloadStandalone = useCallback(async () => {
-    if (!standaloneSessionsSupported) {
-      setStandaloneSessions((prev) => (prev.length === 0 ? prev : []));
-      return;
-    }
-    if (
-      !available ||
-      (availability && availability.getSnapshot() !== 'available')
-    ) {
-      return;
-    }
-    const generation = standalonePollGenerationRef.current;
-    if (standaloneWalkGenerationRef.current === generation) return;
-    standaloneWalkGenerationRef.current = generation;
-    const collected: DaemonStandaloneSessionSummary[] = [];
-    let cursor: string | undefined;
-    try {
-      do {
-        const page = await workspace.client.listStandaloneSessionsPage({
-          archiveState: 'active',
-          pageSize: STANDALONE_SESSIONS_PAGE_SIZE,
-          ...(cursor ? { cursor } : {}),
-        });
-        if (standalonePollGenerationRef.current !== generation) return;
-        collected.push(...page.sessions);
-        cursor = page.nextCursor;
-      } while (cursor);
-      if (standalonePollGenerationRef.current === generation) {
-        rememberSessionDisplayNames(workspace.client, collected);
-        setStandaloneSessions(collected);
-      }
-    } catch (error) {
-      if (
-        standalonePollGenerationRef.current === generation &&
-        !isDaemonUnavailableError(error) &&
-        (!availability || availability.getSnapshot() === 'available')
-      ) {
-        console.warn(
-          '[web-shell] overview standalone sessions list failed:',
-          error,
-        );
-      }
-    } finally {
-      if (standaloneWalkGenerationRef.current === generation) {
-        standaloneWalkGenerationRef.current = null;
-      }
-    }
-  }, [availability, available, standaloneSessionsSupported, workspace.client]);
-  useEffect(() => {
-    if (!standaloneSessionsSupported) {
-      standalonePollGenerationRef.current += 1;
-      setStandaloneSessions([]);
-      return;
-    }
-    if (!available) return;
-    standalonePollGenerationRef.current += 1;
-    void reloadStandalone();
-    return () => {
-      standalonePollGenerationRef.current += 1;
-    };
-  }, [available, reloadStandalone, standaloneSessionsSupported]);
-  const hasActiveStandaloneSessions = useMemo(
-    () =>
-      standaloneSessions.some(
-        (entry) =>
-          entry.isWaitingForPermission === true ||
-          entry.isWaitingForUserQuestion === true ||
-          hasLiveWork(entry),
-      ),
-    [standaloneSessions],
-  );
-  const standalonePollMs = hasActiveStandaloneSessions
-    ? LIST_POLL_MS
-    : STANDALONE_IDLE_POLL_MS;
-  useEffect(() => {
-    if (!standaloneSessionsSupported || !available) return;
-    // Live-state does not cover standalone sessions, so this poll is their
-    // refresh path: fast while a standalone session is active or waiting for
-    // input, slower while idle, paused while hidden, and woken immediately on
-    // visibility return.
-    const timer = window.setInterval(() => {
-      if (document.hidden) return;
-      void reloadStandalone();
-    }, standalonePollMs);
-    const onVisibilityChange = () => {
-      if (document.hidden) return;
-      void reloadStandalone();
-    };
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-    };
-  }, [
-    available,
-    reloadStandalone,
-    standalonePollMs,
-    standaloneSessionsSupported,
-  ]);
+  const { standaloneSessions, standaloneStale, reloadStandalone } =
+    useStandaloneOverviewSessions({
+      workspaceCwd,
+      features: connection.capabilities?.features,
+      available,
+      availability,
+      client: workspace.client,
+      activePollMs: LIST_POLL_MS,
+      idlePollMs: STANDALONE_IDLE_POLL_MS,
+    });
   const mergedSessions = useMemo(() => {
     // Deduplicate on the row identity (workspaceCwd + sessionId): a session
     // can surface in more than one of the lists, and duplicate row ids would
@@ -851,6 +750,7 @@ function SessionOverviewPanelInner({
     enabled: managedEnabled,
     reload: reloadManaged,
     filterCounts,
+    managedCount,
   } = managed;
   // The managed-only tab hides the local queue, so a side pane pinned to a
   // local row would keep navigating rows the user cannot see.
@@ -859,6 +759,8 @@ function SessionOverviewPanelInner({
   }, [managed.providerFilter, closeSideSession]);
   const overviewView =
     managed.providerFilter === 'managed' ? 'sessions' : overviewViewState;
+  const localSessionsView =
+    overviewView === 'sessions' && managed.providerFilter !== 'managed';
   useEffect(() => {
     if (managed.providerFilter === 'managed') setOverviewViewState('sessions');
   }, [managed.providerFilter]);
@@ -887,6 +789,11 @@ function SessionOverviewPanelInner({
     setTriageFilter(next);
     if (next !== null) setStatusFilter('all');
   };
+  useLayoutEffect(() => {
+    if (!isNarrowOverview || !localSessionsView) {
+      setTriageFilter((current) => (current === null ? current : null));
+    }
+  }, [isNarrowOverview, localSessionsView]);
   const toggleGroupByParent = useCallback(() => {
     setGroupByParent((prev) => {
       const next = !prev;
@@ -1178,7 +1085,7 @@ function SessionOverviewPanelInner({
     ],
   );
   const refresh = useCallback(() => {
-    if (refreshing) return;
+    if (refreshing) return false;
     setActionError(null);
     setRefreshing(true);
     setOverviewRefreshVersion((version) => version + 1);
@@ -1186,6 +1093,7 @@ function SessionOverviewPanelInner({
       reloadData(),
       managedEnabled ? reloadManaged() : Promise.resolve(),
     ]).finally(() => setRefreshing(false));
+    return true;
   }, [managedEnabled, refreshing, reloadData, reloadManaged]);
 
   useOverviewResumeRefresh({ enabled: available, onResume: refresh });
@@ -2676,7 +2584,7 @@ function SessionOverviewPanelInner({
 
   const useMobileList = isNarrowOverview && !sideSession.sideBySideActive;
   const mobileLoadMore = useMobileLoadMore({
-    enabled: useMobileList,
+    enabled: useMobileList && managed.providerFilter !== 'managed',
     displayRows,
     pageSize: pagination.pageSize,
     activeIdentity: sideSession.sideOpen ? sideSession.activeIdentity : null,
@@ -2767,8 +2675,12 @@ function SessionOverviewPanelInner({
   const cancellableSelectedCards = selectedCards.filter(canCancelCard);
   const releasableSelectedCards = selectedCards.filter(canReleaseCard);
   const splitIds = selectedCards.map((card) => card.sessionId);
+  const mobileSelectionAllowed =
+    useMobileList &&
+    overviewView === 'sessions' &&
+    managed.providerFilter !== 'managed';
   const mobileSelection = useMobileSelectionMode({
-    useMobileList: useMobileList && overviewView === 'sessions',
+    useMobileList: mobileSelectionAllowed,
     displayRows,
     filteredCards,
     selectedCards,
@@ -2977,10 +2889,23 @@ function SessionOverviewPanelInner({
             refreshing={refreshing}
             onRefresh={refresh}
             onEnterSelectionMode={
-              useMobileList && overviewView === 'sessions'
+              mobileSelectionAllowed
                 ? mobileSelection.enterSelectionMode
                 : undefined
             }
+            resultCount={
+              localSessionsView && triageFilter !== null
+                ? filteredCards.length +
+                  (managed.providerFilter === 'all' ? managedCount : 0)
+                : undefined
+            }
+            triageFilter={localSessionsView ? triageFilter : null}
+            onClearTriageFilter={
+              localSessionsView
+                ? () => handleTriageFilterChange(null)
+                : undefined
+            }
+            showSessionSections={overviewView === 'sessions'}
             resourceHeadroom={resourceHeadroom}
             language={language}
             onInspectDaemonResource={onInspectDaemonResource}
@@ -3090,7 +3015,7 @@ function SessionOverviewPanelInner({
           {t('sessionsOverview.loadFailed')}: {error.message}
         </div>
       )}
-      {stale &&
+      {(stale || otherWorkspaceStale || standaloneStale) &&
         cards.length > 0 &&
         !loading &&
         !refreshing &&
@@ -3198,6 +3123,9 @@ function SessionOverviewPanelInner({
                     canExportCard={canExportCard}
                     onOpenSession={openSession}
                     onToggleGroupExpanded={toggleGroupExpanded}
+                    onEnterGroupSelection={
+                      mobileSelection.enterSelectionModeWithSelection
+                    }
                     onRestoreWorktree={restoreWorktree}
                     onStartRename={startRename}
                     onStartBindPr={startBindPr}
@@ -3446,7 +3374,7 @@ function SessionOverviewPanelInner({
           if (!open) setArchiveTarget(null);
         }}
       >
-        <AlertDialogContent>
+        <AlertDialogContent onCloseAutoFocus={restoreMobileBatchMoreFocus}>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {archiveTarget && archiveTarget.length > 1
@@ -3484,7 +3412,7 @@ function SessionOverviewPanelInner({
           if (!open) setDeleteTarget(null);
         }}
       >
-        <AlertDialogContent>
+        <AlertDialogContent onCloseAutoFocus={restoreMobileBatchMoreFocus}>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {deleteTarget && deleteTarget.length > 1
@@ -3523,7 +3451,7 @@ function SessionOverviewPanelInner({
           if (!open) setControlTarget(null);
         }}
       >
-        <AlertDialogContent>
+        <AlertDialogContent onCloseAutoFocus={restoreMobileBatchMoreFocus}>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {controlTarget?.mutation === 'cancel'

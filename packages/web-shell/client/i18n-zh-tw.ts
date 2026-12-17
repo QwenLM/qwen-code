@@ -1326,6 +1326,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'common.add': '新增',
   'common.cancel': '取消',
   'common.close': '關閉',
+  'common.done': '完成',
   'common.fullscreen': '全屏',
   'common.exitFullscreen': '退出全屏',
   'common.continue': '繼續',

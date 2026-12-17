@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { getSessionIdentity, type OverviewDisplayRow } from './overview-model';
 
 export const OVERVIEW_DEFAULT_PAGE_SIZE = 50;
@@ -102,13 +102,19 @@ export function useMobileLoadMore({
   channel,
 }: UseMobileLoadMoreOptions): UseMobileLoadMoreResult {
   const [loadedPages, setLoadedPages] = useState(1);
+  const effectiveLoadedPagesRef = useRef(1);
   const hasMountedRef = useRef(false);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    effectiveLoadedPagesRef.current = loadedPages;
+  });
+
+  useLayoutEffect(() => {
     if (!hasMountedRef.current) {
       hasMountedRef.current = true;
       return;
     }
+    effectiveLoadedPagesRef.current = 1;
     setLoadedPages((current) => (current === 1 ? current : 1));
   }, [
     excludedWorkspaceCwds,
@@ -121,21 +127,56 @@ export function useMobileLoadMore({
     pageSize,
   ]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const safePageSize = Math.max(1, Math.floor(pageSize));
     const maxPages = Math.max(1, Math.ceil(displayRows.length / safePageSize));
+    effectiveLoadedPagesRef.current = Math.min(
+      Math.max(1, Math.floor(effectiveLoadedPagesRef.current)),
+      maxPages,
+    );
     setLoadedPages((current) => (current <= maxPages ? current : maxPages));
   }, [displayRows.length, pageSize]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!enabled || !activeIdentity) return;
     const activeIndex = displayRows.findIndex(
       (row) => getSessionIdentity(row.card) === activeIdentity,
     );
     if (activeIndex < 0) return;
     const needed = requiredPagesForRowIndex(activeIndex, pageSize);
-    setLoadedPages((current) => (current >= needed ? current : needed));
+    if (needed > effectiveLoadedPagesRef.current) {
+      effectiveLoadedPagesRef.current = needed;
+      setLoadedPages((current) => (current >= needed ? current : needed));
+    }
   }, [activeIdentity, displayRows, enabled, pageSize]);
+
+  useLayoutEffect(() => {
+    if (!enabled) return;
+    const safePageSize = Math.max(1, Math.floor(pageSize));
+    const loadedVisibleCount = Math.min(
+      displayRows.length,
+      Math.max(1, Math.floor(effectiveLoadedPagesRef.current)) * safePageSize,
+    );
+    let lastRequiredIndex = -1;
+    for (let index = 0; index < loadedVisibleCount; index += 1) {
+      const row = displayRows[index]!;
+      if (row.depth !== 0 || !row.isExpanded) continue;
+      let end = index;
+      while (
+        end + 1 < displayRows.length &&
+        (displayRows[end + 1]?.depth ?? 0) > 0
+      ) {
+        end += 1;
+      }
+      if (end > lastRequiredIndex) lastRequiredIndex = end;
+    }
+    if (lastRequiredIndex < 0) return;
+    const needed = requiredPagesForRowIndex(lastRequiredIndex, pageSize);
+    if (needed > effectiveLoadedPagesRef.current) {
+      effectiveLoadedPagesRef.current = needed;
+      setLoadedPages((current) => (current >= needed ? current : needed));
+    }
+  }, [displayRows, enabled, loadedPages, pageSize]);
 
   const range = useMemo(
     () => computeMobileLoadedRange(displayRows.length, pageSize, loadedPages),

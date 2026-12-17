@@ -600,6 +600,19 @@ test('adapts parent/child grouping with 44px disclosure and single-line aggregat
     .filter({ hasText: 'Mobile session 10 with' })
     .first();
   await expect(childRow).toBeVisible();
+  const expandedOrder = await panel
+    .locator(
+      '[data-web-shell-overview-mobile-row] [data-web-shell-session-title]',
+    )
+    .allTextContents();
+  const parentOrderIndex = expandedOrder.findIndex((text) =>
+    text.includes('Mobile session 9 with'),
+  );
+  const childOrderIndex = expandedOrder.findIndex((text) =>
+    text.includes('Mobile session 10 with'),
+  );
+  expect(parentOrderIndex).toBeGreaterThanOrEqual(0);
+  expect(childOrderIndex).toBe(parentOrderIndex + 1);
   await expect(
     childRow.locator('[data-web-shell-overview-child-row="true"]'),
   ).toBeVisible();

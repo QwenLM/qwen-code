@@ -49,8 +49,8 @@ export function OverviewTriageSummary({
       </button>
       {OVERVIEW_TRIAGE_REASON_ORDER.map((reason) => {
         const count = summary.counts[reason];
-        if (count <= 0) return null;
         const active = activeFilter === reason;
+        if (count <= 0 && !active) return null;
         return (
           <button
             key={reason}

@@ -36,6 +36,7 @@ One desktop remnant still occupied the bottom of normal mobile mode: the paginat
   - Resets back to `1` only when user-driven filters, grouping, or `pageSize` change.
   - Clamps (without resetting to `1`) when live updates shrink `displayRows.length`, so an expanded mobile list does not collapse back to page 1.
   - Watches `sideSession.activeIdentity` while the overlay is open: if the active session sits at index `i` past the currently loaded count, `loadedPages` expands via `requiredPagesForRowIndex(i, pageSize)` so that returning to the overview finds the target row in the DOM.
+  - Resets and range expansion run in layout effects so a filter change or group expansion never paints an over-expanded or clipped frame; expanding a group whose parent is inside the loaded window raises `loadedPages` to include its children, while expanded groups beyond the loaded window do not trigger auto-loading.
 
 ### 3.2 List tail control and footer separation
 
@@ -49,10 +50,11 @@ One desktop remnant still occupied the bottom of normal mobile mode: the paginat
 - `OverviewFilterSheet` adds a `pageSize` segmented section (`10 / 50 / 100`) under `showLocalViewSections` when `pageSize`, `pageSizes`, and `onPageSizeChange` are provided.
 - Changing batch size calls `writeOverviewPageSize(next)` and updates `pagination` to `{ pageIndex: 0, pageSize: next }`, which resets mobile `loadedPages` to `1` and keeps desktop preferences synchronized.
 - `pageSize` is excluded from `countActiveOverviewFilters` and unaffected by the filter sheet’s “Reset” button.
+- On the SubSessions tab the mobile filter sheet hides session-only sections (status, model, grouping, sorting, page size) and labels its footer button Done; the active badge counts only applicable filters.
 
 ### 3.4 File-size discipline
 
-- Moving pagination persistence into `use-mobile-load-more.ts` and extracting `useMobileSelectionMode` into `OverviewMobileSelectionBar.tsx` keeps `SessionOverviewPanel.tsx` at +74 net lines relative to base `6da4f8700606` (below the repository’s +80 advisory threshold).
+- Moving pagination persistence into `use-mobile-load-more.ts`, extracting `useMobileSelectionMode` into `OverviewMobileSelectionBar.tsx`, and extracting standalone session loading into `use-standalone-overview-sessions.ts` keeps `SessionOverviewPanel.tsx` below the repository’s +80 net-line advisory threshold.
 
 ## 4. Constraints and Compatibility
 

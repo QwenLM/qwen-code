@@ -651,6 +651,67 @@ describe('OverviewMobileToolbar & OverviewFilterSheet', () => {
     ).toBe('Show 12 sessions');
   });
 
+  it('counts triage filters as active, clears them on reset, and shows the live result count', () => {
+    const props = renderToolbar({
+      statusFilter: 'all',
+      triageFilter: 'error',
+      onClearTriageFilter: vi.fn(),
+      resultCount: 2,
+    });
+    const trigger = byAttr(
+      container,
+      '[data-web-shell-overview-mobile-filter-trigger]',
+    )!;
+    expect(
+      byAttr(trigger, '[data-web-shell-overview-mobile-filter-count]')
+        ?.textContent,
+    ).toBe('1');
+    clickSel(container, '[data-web-shell-overview-mobile-filter-trigger]');
+    const sheet = byAttr(portalRoot, '[data-web-shell-overview-filter-sheet]');
+    const reset = byAttr<HTMLButtonElement>(
+      sheet,
+      '[data-web-shell-overview-filter-reset]',
+    );
+    expect(reset.disabled).toBe(false);
+    clickSel(sheet, '[data-web-shell-overview-filter-reset]');
+    expect(props.onClearTriageFilter).toHaveBeenCalledTimes(1);
+    expect(
+      byAttr(sheet, '[data-web-shell-overview-filter-apply]').textContent,
+    ).toBe('Show 2 sessions');
+  });
+
+  it('hides session-only filter sections in SubSessions view and labels the footer Done', () => {
+    renderToolbar({
+      showSessionSections: false,
+      statusFilter: 'running',
+      triageFilter: 'error',
+      onClearTriageFilter: vi.fn(),
+    });
+    expect(
+      byAttr(container, '[data-web-shell-overview-mobile-filter-count]'),
+    ).toBeNull();
+    clickSel(container, '[data-web-shell-overview-mobile-filter-trigger]');
+    const sheet = byAttr(portalRoot, '[data-web-shell-overview-filter-sheet]');
+    expect(
+      byAttr(sheet, '[data-web-shell-overview-sheet-section="workspace"]'),
+    ).not.toBeNull();
+    const hiddenSections = [
+      'status',
+      'model',
+      'grouping',
+      'sorting',
+      'pageSize',
+    ];
+    for (const hidden of hiddenSections) {
+      expect(
+        byAttr(sheet, `[data-web-shell-overview-sheet-section="${hidden}"]`),
+      ).toBeNull();
+    }
+    expect(
+      byAttr(sheet, '[data-web-shell-overview-filter-apply]').textContent,
+    ).toBe('Done');
+  });
+
   it('focuses the status section when opened from More and avoids redundant filter writes on view-only reset', () => {
     const props = renderToolbar({
       statusFilter: 'all',

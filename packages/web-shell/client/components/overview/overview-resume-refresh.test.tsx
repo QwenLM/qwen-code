@@ -191,6 +191,44 @@ describe('useOverviewResumeRefresh', () => {
     expect(onResume).toHaveBeenCalledTimes(2);
   });
 
+  it('defers hidden online events until the document becomes visible again', () => {
+    const onResume = vi.fn();
+    render({ enabled: true, onResume });
+    changeVisibility(true);
+    dispatchWindow(new Event('online'));
+    expect(onResume).not.toHaveBeenCalled();
+    changeVisibility(false);
+    expect(onResume).toHaveBeenCalledTimes(1);
+  });
+
+  it('consumes a hidden online marker even when the attempt is refused', () => {
+    const onResume = vi.fn().mockReturnValue(false);
+    render({ enabled: true, onResume });
+    changeVisibility(true);
+    dispatchWindow(new Event('online'));
+    changeVisibility(false);
+    expect(onResume).toHaveBeenCalledTimes(1);
+
+    changeVisibility(true);
+    changeVisibility(false);
+    expect(onResume).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not consume the throttle window when resume is refused as busy', () => {
+    const onResume = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
+    render({ enabled: true, onResume });
+
+    dispatchWindow(new Event('online'));
+    expect(onResume).toHaveBeenCalledTimes(1);
+    dispatchWindow(new Event('online'));
+    expect(onResume).toHaveBeenCalledTimes(2);
+    dispatchWindow(new Event('online'));
+    expect(onResume).toHaveBeenCalledTimes(2);
+    advance(OVERVIEW_RESUME_MIN_INTERVAL_MS);
+    dispatchWindow(new Event('online'));
+    expect(onResume).toHaveBeenCalledTimes(3);
+  });
+
   it('does not listen while disabled, and removes listeners when disabled or unmounted', () => {
     const onResume = vi.fn();
     const removeDocumentListener = vi.spyOn(document, 'removeEventListener');

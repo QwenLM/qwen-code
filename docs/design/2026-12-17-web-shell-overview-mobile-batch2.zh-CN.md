@@ -41,11 +41,11 @@
 - 纯逻辑模块 `overview/overview-triage.ts` 定义按优先级排列的 `OverviewTriageReason = 'question' | 'approval' | 'error' | 'prAttention'`（`OVERVIEW_TRIAGE_REASON_ORDER`）。每个会话最多归入一类：`askUserQuestion` → `question`，`needsApproval` → `approval`，`error` → `error`，`hasPrNeedsAction` → `prAttention`；正常 running、background、idle 与仅 merged pending cleanup 的会话被排除。
 - `deriveOverviewTriage(cards)` 返回 `total`（唯一待处理会话数）、各原因 `counts` 与 `items`；`matchesOverviewTriage` 与 `sortCardsForTriage`（稳定、不修改入参）驱动筛选与默认排序。待处理模式激活且用户未选时间排序时，可处理行按原因优先级排序；显式选择最新/最旧排序时仍尊重时间排序。
 - `OverviewTriageSummary` 在移动端（`<768px`、本地 provider 视图）列表上方渲染单行横向可滑摘要条，仅在 `total > 0` 或已有待处理筛选激活时显示，无待办时不占纵向空间。按钮最小 44×44px、`touch-action: manipulation`，字号经 `--web-shell-font-scale` 缩放且 ≥12px。
-- “待处理 N”胶囊切换全部可处理会话；原因胶囊仅显示非零计数并切换对应原因。进入待处理模式会把 `statusFilter` 设为 `all`；更改任意状态筛选会清空 `triageFilter`。`triageFilter` 纳入用户驱动筛选重置（分页、详情、选择），且 `filteredCards` 流入显示行与侧边会话队列导航，处理后的会话自然离开待处理队列。
+- “待处理 N”胶囊切换全部可处理会话；原因胶囊仅显示非零计数并切换对应原因，但当前激活的原因在计数归零后仍保留显示以便取消。进入待处理模式会把 `statusFilter` 设为 `all`；更改任意状态筛选会清空 `triageFilter`，视口恢复桌面宽度或离开本地 Sessions 视图时同样清空。移动端筛选面板把 `triageFilter` 计入活动筛选徽标、在重置时清空它并展示实时筛选结果数。`triageFilter` 纳入用户驱动筛选重置（分页、详情、选择），且 `filteredCards` 流入显示行与侧边会话队列导航，处理后的会话自然离开待处理队列。
 
 ### 3.2 S6：显式选择模式与紧凑批量栏
 
-- 移动端行默认不渲染复选框。`OverviewMobileToolbar` 新增 44×44px 选择模式按钮；进入选择模式会清空旧选择；离开移动布局或取消会清空选择并退出模式。
+- 移动端行默认不渲染复选框。`OverviewMobileToolbar` 新增 44×44px 选择模式按钮；进入选择模式会清空旧选择；离开移动布局或取消会清空选择并退出模式。若变为移动端视口时已有选中项（例如从桌面缩窄），面板会携带这些选中项进入选择模式，缩回桌面后仍保留这些选中项。
 - 选择模式下工具栏槽位被 `OverviewMobileSelectionBar` 替换（不叠高）：取消按钮、已选计数、已选会话不在 `displayRows` 中时的折叠隐藏提示（如“含 1 个折叠项”）、以及作用于 `filteredCards` 的全选/取消全选。行显示复选框，点击整行/标题切换选中且不打开会话，隐藏行操作 `⋯`，分组展开按钮仍只展开/折叠。
 - `OverviewMobileBatchBar` 为带底部安全区留白的 sticky 底栏，提供停止（沿用既有可取消资格与部分计数语义）、模型切换（复用 `OverviewModelControls` 的 `switchOnly` 节点，从列表上方移动到批量栏；桌面内联控件不变）、以及更多 `⋯` 打开的底部抽屉（释放资源、归档、删除、新标签打开、分屏打开，均沿用资格与 `batchBusy` 禁用）。
 - 批量抽屉中会打开确认框的动作使用 pending action 交接：先关闭抽屉（关闭动画中降低 z-index 与 pointer-events）并在下一 tick 触发确认动作，避免关闭中的抽屉挡住对话框。移动端选择期间隐藏旧页脚（含分页与批量按钮）；退出选择后恢复。
@@ -54,14 +54,14 @@
 
 - 分组展开按钮通过 `size-11` 与 CSS 达到 44×44px 渲染盒，并以块级负 margin 尽量保持普通行密度，同时标题仍可独立点击。
 - 移动端聚合徽标与信号行采用 `flex-wrap: nowrap` + 横向溢出滚动，使含多类聚合信号的组行不会折出多行；桌面 `OverviewGroupBadges` 渲染保持不变。
-- “选择整组”不再依赖 `modelEnabled`，只要存在 `groupMembers` 就渲染，仍合并选择全部组员；子会话缩进上限保持第 1/2 层 12px/20px。
+- “选择整组”不再依赖 `modelEnabled`，只要存在 `groupMembers` 就渲染，仍合并选择全部组员；移动端在未处于选择模式时点击它会直接携带该组进入选择模式。子会话缩进上限保持第 1/2 层 12px/20px。
 - Stack 分组不在本基线范围；筛选面板的分组选项保持数组结构，便于后续追加 Stack 选项。
 
 ### 3.4 S8：移动列表顺序稳定、恢复刷新与陈旧提示
 
-- `useStableMobileRowOrder`（`use-stable-mobile-row-order.ts`）与纯函数 `stabilizeRowOrder` 在用户触摸/指针按住列表或滚动可滚祖先期间冻结行身份顺序：保留仍存在的行并使用最新 row 对象（内容实时更新），新行追加末尾，消失行立即移除；最后一次交互后 `600ms` 解除冻结并应用最新顺序；卸载时清理监听与计时器。
-- `useOverviewResumeRefresh` 在文档隐藏至少 `30s` 后恢复可见、BFCache `pageshow` 且 `persisted === true`、以及 `online` 时触发面板既有 `refresh()`；调用按 `15s` 节流，纯可见 visibilitychange 与首次挂载不触发，最新回调通过 ref 读取。既有 catalog store/live-state 可见性唤醒保持不动。
-- 面板消费 `useScopedSessions().stale`，在保留的旧数据处于陈旧且无进行中请求/错误时（本地视图中 `stale && cards.length > 0 && !loading && !refreshing && !error`）显示紧凑 `role="status"` 提示（`data-web-shell-overview-stale-notice`），不与既有 `loadFailed` 提示堆叠，也不新增常驻更新时间计数。
+- `useStableMobileRowOrder`（`use-stable-mobile-row-order.ts`）与纯函数 `stabilizeRowOrder` 在用户触摸/指针按住列表或滚动可滚祖先期间冻结行身份顺序：保留仍存在的行并使用最新 row 对象（内容实时更新），新行追加末尾，消失行立即移除；最后一次交互后 `600ms` 解除冻结并应用最新顺序；分组展开/折叠会先解除冻结，使新插入的子行立即出现在父行下方；在已加载页边界展开分组会扩充 `loadedPages` 以覆盖其子行，超出已加载窗口的展开分组不会触发自动加载；卸载时清理监听与计时器。
+- `useOverviewResumeRefresh` 在文档隐藏至少 `30s` 后恢复可见、BFCache `pageshow` 且 `persisted === true`、以及 `online` 时触发面板既有 `refresh()`（文档隐藏时的 `online` 会延迟到文档恢复可见后处理，因忙碌被拒绝的刷新不消耗节流窗口）；调用按 `15s` 节流，纯可见 visibilitychange 与首次挂载不触发，最新回调通过 ref 读取。既有 catalog store/live-state 可见性唤醒保持不动。
+- 面板合并 `useScopedSessions()`、其他工作区 catalog 快照与保留的 standalone 会话的陈旧状态，在任一保留来源陈旧且无进行中请求/错误时（本地视图中 `stale && cards.length > 0 && !loading && !refreshing && !error`）显示紧凑 `role="status"` 提示（`data-web-shell-overview-stale-notice`），不与既有 `loadFailed` 提示堆叠，也不新增常驻更新时间计数。
 - 为保持在仓库生产文件体积告警预算内，将 `OverviewDesktopToolbar`、`OverviewEmptyMessage` 与 `OverviewStaleNotice` 从 `SessionOverviewPanel.tsx` 抽出（DOM/行为不变），使其相对 `6da4f8700606` 的净增降到 +72 行（低于 +80 告警线；文件仍在 5,000 行硬上限之下）。
 
 ## 4. 约束与兼容性

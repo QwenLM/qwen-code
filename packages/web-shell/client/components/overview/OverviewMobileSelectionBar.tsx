@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import type { RowSelectionState } from '@tanstack/react-table';
 import { XIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
@@ -34,18 +41,42 @@ export function useMobileSelectionMode({
   readonly clearLocalSelection: () => void;
 }) {
   const [selectionMode, setSelectionMode] = useState(false);
+  const autoEnteredSelectionRef = useRef(false);
   const activeSelectionMode = useMobileList && selectionMode;
   const exitSelectionMode = useCallback(() => {
+    autoEnteredSelectionRef.current = false;
     setSelectionMode(false);
     clearLocalSelection();
   }, [clearLocalSelection]);
   useEffect(() => {
-    if (!useMobileList && selectionMode) exitSelectionMode();
+    if (!useMobileList && selectionMode) {
+      if (autoEnteredSelectionRef.current) {
+        autoEnteredSelectionRef.current = false;
+        setSelectionMode(false);
+        return;
+      }
+      exitSelectionMode();
+    }
   }, [exitSelectionMode, selectionMode, useMobileList]);
   const enterSelectionMode = useCallback(() => {
+    autoEnteredSelectionRef.current = false;
     clearLocalSelection();
     setSelectionMode(true);
   }, [clearLocalSelection]);
+  const enterSelectionModeWithSelection = useCallback(
+    (selection: RowSelectionState) => {
+      autoEnteredSelectionRef.current = false;
+      setRowSelection(selection);
+      setSelectionMode(true);
+    },
+    [setRowSelection],
+  );
+  useLayoutEffect(() => {
+    if (useMobileList && !selectionMode && selectedIdentityCount > 0) {
+      autoEnteredSelectionRef.current = true;
+      setSelectionMode(true);
+    }
+  }, [selectedIdentityCount, selectionMode, useMobileList]);
   const displayIdentities = useMemo(
     () => new Set(displayRows.map((row) => getSessionIdentity(row.card))),
     [displayRows],
@@ -65,6 +96,7 @@ export function useMobileSelectionMode({
   return {
     activeSelectionMode,
     enterSelectionMode,
+    enterSelectionModeWithSelection,
     exitSelectionMode,
     hiddenSelectedCount,
     allFilteredSelected,

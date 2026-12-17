@@ -238,6 +238,60 @@ afterEach(async () => {
   root = null;
 });
 
+describe('OverviewMobileList grouping expansion order', () => {
+  it('inserts expanded children directly under their parent even after pointerdown froze the order', () => {
+    const parent = makeCard('p', {
+      updatedAt: '2026-12-17T10:00:00.000Z',
+    });
+    const child = makeCard('c', {
+      parentSessionId: 'p',
+      updatedAt: '2026-12-17T08:00:00.000Z',
+    });
+    const other = makeCard('o', {
+      updatedAt: '2026-12-17T09:00:00.000Z',
+    });
+    function ExpandingHarness() {
+      const [expanded, setExpanded] = React.useState(false);
+      const rows = buildOverviewDisplayRows([parent, child, other], {
+        groupByParent: true,
+        expandedParentIds: expanded
+          ? new Set([getSessionIdentity(parent)])
+          : new Set(),
+      });
+      return (
+        <MobileListHarness
+          data={rows}
+          listProps={{
+            onToggleGroupExpanded: () => setExpanded((current) => !current),
+          }}
+        />
+      );
+    }
+    mount(<ExpandingHarness />);
+    const titles = () =>
+      mobileRows().map(
+        (row) =>
+          q(row, '[data-web-shell-session-title]')?.textContent?.trim() ?? '',
+      );
+    expect(titles()).toEqual(['Session p', 'Session o']);
+
+    act(() => {
+      mobileRows()[0]!.dispatchEvent(
+        new Event('pointerdown', { bubbles: true }),
+      );
+    });
+    act(() => {
+      q(
+        mobileRows()[0]!,
+        '[data-web-shell-overview-group-expand]',
+      )!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true }),
+      );
+    });
+    expect(titles()).toEqual(['Session p', 'Session c', 'Session o']);
+  });
+});
+
 describe('OverviewMobileList grouping touch targets and signal row contracts', () => {
   it('defines a 44px expand hit box with compact vertical margins and a single-line scrollable signal row in CSS', () => {
     const expand = cssRule('.groupExpandButton');

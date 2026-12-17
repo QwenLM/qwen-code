@@ -11,7 +11,10 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import type { Table as TanStackTable } from '@tanstack/react-table';
+import type {
+  RowSelectionState,
+  Table as TanStackTable,
+} from '@tanstack/react-table';
 import type {
   DaemonSessionGroupPresetColor,
   DaemonWorkspaceCapability,
@@ -179,6 +182,7 @@ export interface OverviewMobileListProps {
   canExportCard: (card: SessionCard) => boolean;
   onOpenSession: (card: SessionCard) => void;
   onToggleGroupExpanded: (identity: string) => void;
+  onEnterGroupSelection?: (selection: RowSelectionState) => void;
   onRestoreWorktree: (card: SessionCard) => void;
   onStartRename: (card: SessionCard) => void;
   onStartBindPr: (card: SessionCard) => void;
@@ -220,6 +224,7 @@ export function OverviewMobileList({
   canExportCard,
   onOpenSession,
   onToggleGroupExpanded,
+  onEnterGroupSelection,
   onRestoreWorktree,
   onStartRename,
   onStartBindPr,
@@ -235,7 +240,8 @@ export function OverviewMobileList({
     typeof table.getPrePaginationRowModel === 'function'
       ? table.getPrePaginationRowModel().rows.slice(0, visibleLimit)
       : table.getRowModel().rows;
-  const { orderedRows, listRef } = useStableMobileRowOrder(rows);
+  const { orderedRows, listRef, releaseOrderFreeze } =
+    useStableMobileRowOrder(rows);
   const [actionMenuIdentity, setActionMenuIdentity] = useState<string | null>(
     null,
   );
@@ -702,6 +708,7 @@ export function OverviewMobileList({
                             data-web-shell-overview-group-expand
                             onClick={(event) => {
                               event.stopPropagation();
+                              releaseOrderFreeze();
                               onToggleGroupExpanded(identity);
                             }}
                           >
@@ -1105,14 +1112,19 @@ export function OverviewMobileList({
                             aria-label={`${t('sessionsOverview.selectGroup')}: ${card.label}`}
                             onClick={(event) => {
                               event.stopPropagation();
+                              const selection = Object.fromEntries(
+                                groupMembers.map((member) => [
+                                  getSessionIdentity(member),
+                                  true,
+                                ]),
+                              );
+                              if (!selectionMode && onEnterGroupSelection) {
+                                onEnterGroupSelection(selection);
+                                return;
+                              }
                               table.setRowSelection((prev) => ({
                                 ...prev,
-                                ...Object.fromEntries(
-                                  groupMembers.map((member) => [
-                                    getSessionIdentity(member),
-                                    true,
-                                  ]),
-                                ),
+                                ...selection,
                               }));
                             }}
                           >
@@ -1232,9 +1244,6 @@ export function OverviewMobileList({
           onOpenAutoFocus={(event) => {
             event.preventDefault();
             detailsContentRef.current?.focus({ preventScroll: true });
-          }}
-          onPointerDownOutside={() => {
-            detailsReturnFocusRef.current = false;
           }}
           onInteractOutside={(event) => {
             if (
