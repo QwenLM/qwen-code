@@ -197,7 +197,13 @@ The default private data directory is `<Qwen home>/managed-local`, normally
 qwen serve --managed --managed-data-dir /absolute/private/data --open
 ```
 
-The directory must be outside every Git worktree. One launcher may use it at
+The directory must be outside every project Git worktree (`~/` paths are
+expanded against your home directory). If your home directory itself (`~/.git`)
+or a non-symlink `~/.qwen` (`~/.qwen/.git`) contains Git metadata—for example a
+dotfiles repository—an untracked data directory beneath it is allowed and
+automatically isolated with a private `.gitignore` (`*`) and
+`GIT_CEILING_DIRECTORIES`; tracked data directories and project repositories
+remain rejected. One launcher may use it at
 a time; Java also holds an exclusive database file lock. Private service ports
 and credentials remain stable across restarts. A private port occupied by
 another application causes startup to fail; choose a different fresh data

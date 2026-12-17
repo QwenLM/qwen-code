@@ -4,19 +4,42 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFile } from 'node:child_process';
 import {
+  chmod,
+  mkdir,
   mkdtemp,
   readFile,
+  realpath,
   rm,
   stat,
-  writeFile,
-  chmod,
   symlink,
+  writeFile,
 } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { openManagedLocalState } from './managed-local-state.js';
+import { promisify } from 'node:util';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  openManagedLocalState,
+  resolveManagedLocalDataDirectory,
+} from './managed-local-state.js';
+import { managedLocalJavaEnvironment } from './managed-local-serve.js';
+
+const execFileAsync = promisify(execFile);
+
+async function runGit(cwd: string, args: string[]): Promise<string> {
+  const { stdout } = await execFileAsync('git', ['-C', cwd, ...args], {
+    env: {
+      PATH: process.env['PATH'],
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_TERMINAL_PROMPT: '0',
+      LC_ALL: 'C',
+    },
+  });
+  return stdout;
+}
 
 describe.skipIf(process.platform === 'win32')(
   'Managed local persistent state',
@@ -26,6 +49,7 @@ describe.skipIf(process.platform === 'win32')(
       temporary = await mkdtemp(path.join(os.tmpdir(), 'managed-local-state-'));
     });
     afterEach(async () => {
+      vi.unstubAllEnvs();
       await rm(temporary, { recursive: true, force: true });
     });
 
@@ -205,6 +229,294 @@ describe.skipIf(process.platform === 'win32')(
       expect(rebuilt.storageBackup.backupReason).toBe('runtime-change');
       expect(rebuilt.storageBackup.backupPath).toBeDefined();
       await rebuilt.release();
+    });
+
+    it('expands leading tilde paths against HOME instead of resolving them inside cwd', async () => {
+      const fakeHome = path.join(temporary, 'home');
+      await mkdir(fakeHome, { recursive: true });
+      vi.stubEnv('HOME', fakeHome);
+      const canonicalHome = await realpath(fakeHome);
+
+      expect(resolveManagedLocalDataDirectory('~/.qwen-managed-local')).toBe(
+        path.join(fakeHome, '.qwen-managed-local'),
+      );
+      const opened = await openManagedLocalState('~/.qwen-managed-local', {
+        cliVersion: '0.30.5',
+      });
+      try {
+        expect(opened.directory).toBe(
+          path.join(canonicalHome, '.qwen-managed-local'),
+        );
+        expect(opened.ambientGitAncestors).toEqual([]);
+      } finally {
+        await opened.release();
+      }
+    });
+
+    it('rejects project Git worktrees before creating the target directory and reports the hit .git path', async () => {
+      const project = path.join(temporary, 'project');
+      await mkdir(project, { recursive: true });
+      await runGit(project, ['init', '-q']);
+      const canonicalProject = await realpath(project);
+      const nestedTarget = path.join(project, 'nested', 'managed-data');
+
+      await expect(
+        openManagedLocalState(nestedTarget, { cliVersion: '0.30.5' }),
+      ).rejects.toThrow(
+        `Managed data directory "${path.join(canonicalProject, 'nested', 'managed-data')}" must be outside every Git worktree (found "${path.join(canonicalProject, '.git')}").`,
+      );
+      await expect(stat(path.join(project, 'nested'))).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+
+      const parentLink = path.join(temporary, 'link-to-project');
+      await symlink(project, parentLink);
+      await expect(
+        openManagedLocalState(path.join(parentLink, 'linked-sub'), {
+          cliVersion: '0.30.5',
+        }),
+      ).rejects.toThrow(path.join(canonicalProject, '.git'));
+      await expect(
+        stat(path.join(project, 'linked-sub')),
+      ).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    it('allows untracked default and tilde data directories under an ambient $HOME/.git and isolates them with .gitignore', async () => {
+      const fakeHome = path.join(temporary, 'home-with-git');
+      await mkdir(fakeHome, { recursive: true });
+      await runGit(fakeHome, ['init', '-q']);
+      await writeFile(path.join(fakeHome, '.gitignore'), '!.qwen/**\n!*\n');
+      vi.stubEnv('HOME', fakeHome);
+      vi.stubEnv('QWEN_HOME', '');
+      const canonicalHome = await realpath(fakeHome);
+
+      const defaultOpened = await openManagedLocalState(undefined, {
+        cliVersion: '0.30.5',
+      });
+      try {
+        expect(defaultOpened.directory).toBe(
+          path.join(canonicalHome, '.qwen', 'managed-local'),
+        );
+        expect(defaultOpened.ambientGitAncestors).toEqual([canonicalHome]);
+        const gitignorePath = path.join(defaultOpened.directory, '.gitignore');
+        expect((await stat(gitignorePath)).mode & 0o777).toBe(0o600);
+        expect(await readFile(gitignorePath, 'utf8')).toContain('\n*\n');
+
+        await runGit(fakeHome, ['add', '-A']);
+        expect(
+          await runGit(fakeHome, ['ls-files', '--', '.qwen/managed-local']),
+        ).toBe('');
+
+        // Real git discovery under managed workspaces stops at GIT_CEILING_DIRECTORIES
+        // instead of climbing out to $HOME/.git, while nested project repos still work.
+        const javaEnv = managedLocalJavaEnvironment(
+          defaultOpened.state,
+          defaultOpened.directory,
+          {
+            java: '/package/jre/bin/java',
+            serverJar: '/package/server.jar',
+            cliEntry: '/package/cli.js',
+          },
+        );
+        const workspaceChild = path.join(
+          defaultOpened.directory,
+          'workspaces',
+          'ws-1',
+        );
+        await mkdir(workspaceChild, { recursive: true });
+        await expect(
+          execFileAsync(
+            'git',
+            ['-C', workspaceChild, 'rev-parse', '--show-toplevel'],
+            {
+              env: {
+                PATH: process.env['PATH'],
+                GIT_CEILING_DIRECTORIES: javaEnv['GIT_CEILING_DIRECTORIES'],
+                GIT_CONFIG_NOSYSTEM: '1',
+                GIT_CONFIG_GLOBAL: '/dev/null',
+                GIT_TERMINAL_PROMPT: '0',
+                LC_ALL: 'C',
+              },
+            },
+          ),
+        ).rejects.toThrow(/not a git repository/u);
+
+        const nestedProjectSubdir = path.join(fakeHome, 'git', 'app', 'src');
+        await mkdir(nestedProjectSubdir, { recursive: true });
+        await runGit(path.join(fakeHome, 'git', 'app'), ['init', '-q']);
+        const { stdout: projectTop } = await execFileAsync(
+          'git',
+          ['-C', nestedProjectSubdir, 'rev-parse', '--show-toplevel'],
+          {
+            env: {
+              PATH: process.env['PATH'],
+              GIT_CEILING_DIRECTORIES: javaEnv['GIT_CEILING_DIRECTORIES'],
+              GIT_CONFIG_NOSYSTEM: '1',
+              GIT_CONFIG_GLOBAL: '/dev/null',
+              GIT_TERMINAL_PROMPT: '0',
+              LC_ALL: 'C',
+            },
+          },
+        );
+        expect(await realpath(projectTop.trim())).toBe(
+          await realpath(path.join(fakeHome, 'git', 'app')),
+        );
+      } finally {
+        await defaultOpened.release();
+      }
+
+      // Tampering with .gitignore to re-include state.json is repaired on reopen.
+      const gitignorePath = path.join(
+        fakeHome,
+        '.qwen',
+        'managed-local',
+        '.gitignore',
+      );
+      await writeFile(gitignorePath, '*\n!state.json\n', { mode: 0o600 });
+      const reopened = await openManagedLocalState(undefined, {
+        cliVersion: '0.30.5',
+      });
+      try {
+        expect(await readFile(gitignorePath, 'utf8')).not.toContain(
+          '!state.json',
+        );
+      } finally {
+        await reopened.release();
+      }
+
+      // Explicit ~/.qwen-managed-local also succeeds under $HOME/.git.
+      const explicitOpened = await openManagedLocalState(
+        '~/.qwen-managed-local',
+        { cliVersion: '0.30.5' },
+      );
+      try {
+        expect(explicitOpened.directory).toBe(
+          path.join(canonicalHome, '.qwen-managed-local'),
+        );
+        expect(explicitOpened.ambientGitAncestors).toEqual([canonicalHome]);
+      } finally {
+        await explicitOpened.release();
+      }
+
+      // Exact $HOME root and nested project repositories under $HOME/.git remain rejected.
+      await expect(
+        openManagedLocalState('~', { cliVersion: '0.30.5' }),
+      ).rejects.toThrow('outside every Git worktree');
+
+      const nestedRepo = path.join(fakeHome, 'git', 'qwen-code');
+      await mkdir(nestedRepo, { recursive: true });
+      await runGit(nestedRepo, ['init', '-q']);
+      const canonicalNestedRepo = await realpath(nestedRepo);
+      await expect(
+        openManagedLocalState(path.join(nestedRepo, 'data'), {
+          cliVersion: '0.30.5',
+        }),
+      ).rejects.toThrow(path.join(canonicalNestedRepo, '.git'));
+      await expect(stat(path.join(nestedRepo, 'data'))).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+
+      // Tracking files inside the data directory in $HOME/.git is rejected.
+      await runGit(fakeHome, ['add', '-f', '.qwen/managed-local/state.json']);
+      await expect(
+        openManagedLocalState(undefined, { cliVersion: '0.30.5' }),
+      ).rejects.toThrow('contains files tracked by');
+    });
+
+    it('allows untracked default data under a real ~/.qwen/.git but refuses symlinked ~/.qwen repos and project QWEN_HOME', async () => {
+      const fakeHome = path.join(temporary, 'home-qwen-git');
+      const realQwen = path.join(fakeHome, '.qwen');
+      await mkdir(realQwen, { recursive: true });
+      await runGit(realQwen, ['init', '-q']);
+      vi.stubEnv('HOME', fakeHome);
+      vi.stubEnv('QWEN_HOME', '');
+      const canonicalRealQwen = await realpath(realQwen);
+
+      const opened = await openManagedLocalState(undefined, {
+        cliVersion: '0.30.5',
+      });
+      try {
+        expect(opened.directory).toBe(
+          path.join(canonicalRealQwen, 'managed-local'),
+        );
+        expect(opened.ambientGitAncestors).toEqual([canonicalRealQwen]);
+        expect(
+          await readFile(path.join(opened.directory, '.gitignore'), 'utf8'),
+        ).toContain('\n*\n');
+      } finally {
+        await opened.release();
+      }
+
+      // Symlinking ~/.qwen into an external dotfiles repository is still rejected.
+      const symlinkHome = path.join(temporary, 'home-symlink-qwen');
+      const externalRepo = path.join(temporary, 'dotfiles-qwen');
+      await mkdir(symlinkHome, { recursive: true });
+      await mkdir(externalRepo, { recursive: true });
+      await runGit(externalRepo, ['init', '-q']);
+      await symlink(externalRepo, path.join(symlinkHome, '.qwen'));
+      vi.stubEnv('HOME', symlinkHome);
+      await expect(
+        openManagedLocalState(undefined, { cliVersion: '0.30.5' }),
+      ).rejects.toThrow('outside every Git worktree');
+
+      // Pointing QWEN_HOME at a project repository is also rejected.
+      const projectRepo = path.join(temporary, 'project-qwen-home');
+      await mkdir(projectRepo, { recursive: true });
+      await runGit(projectRepo, ['init', '-q']);
+      vi.stubEnv('QWEN_HOME', projectRepo);
+      await expect(
+        openManagedLocalState(undefined, { cliVersion: '0.30.5' }),
+      ).rejects.toThrow('outside every Git worktree');
+    });
+
+    it('refuses a symlink .gitignore inside an ambient-Git data directory', async () => {
+      const fakeHome = path.join(temporary, 'home-symlink-gitignore');
+      await mkdir(fakeHome, { recursive: true });
+      await runGit(fakeHome, ['init', '-q']);
+      vi.stubEnv('HOME', fakeHome);
+      vi.stubEnv('QWEN_HOME', '');
+
+      const first = await openManagedLocalState(undefined, {
+        cliVersion: '0.30.5',
+      });
+      await first.release();
+      const targetFile = path.join(temporary, 'outside-ignore');
+      await writeFile(targetFile, '*\n');
+      const gitignorePath = path.join(first.directory, '.gitignore');
+      await rm(gitignorePath);
+      await symlink(targetFile, gitignorePath);
+
+      await expect(
+        openManagedLocalState(undefined, { cliVersion: '0.30.5' }),
+      ).rejects.toThrow('Managed .gitignore must be a private regular file.');
+    });
+
+    it('handles an empty non-repository $HOME/.git and rejects a dangling symlink parent', async () => {
+      const fakeHome = path.join(temporary, 'home-empty-dotgit');
+      await mkdir(path.join(fakeHome, '.git'), { recursive: true });
+      vi.stubEnv('HOME', fakeHome);
+      vi.stubEnv('QWEN_HOME', '');
+      const canonicalHome = await realpath(fakeHome);
+
+      const opened = await openManagedLocalState(undefined, {
+        cliVersion: '0.30.5',
+      });
+      try {
+        expect(opened.ambientGitAncestors).toEqual([canonicalHome]);
+        expect(
+          await readFile(path.join(opened.directory, '.gitignore'), 'utf8'),
+        ).toContain('\n*\n');
+      } finally {
+        await opened.release();
+      }
+
+      const danglingLink = path.join(temporary, 'dangling-parent');
+      await symlink(path.join(temporary, 'nonexistent-target'), danglingLink);
+      await expect(
+        openManagedLocalState(path.join(danglingLink, 'managed-data'), {
+          cliVersion: '0.30.5',
+        }),
+      ).rejects.toMatchObject({ code: 'ENOENT' });
     });
   },
 );

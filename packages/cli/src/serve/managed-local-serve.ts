@@ -66,6 +66,31 @@ export function resolveManagedLocalTenantId(
   return state.installationId;
 }
 
+function withGitCeilingDirectories(
+  existing: string | undefined,
+  ...directories: string[]
+): string | undefined {
+  const entries: string[] = [];
+  const seen = new Set<string>();
+  const add = (value: string) => {
+    const trimmed = value.trim();
+    if (!trimmed || trimmed.includes(path.delimiter) || seen.has(trimmed)) {
+      return;
+    }
+    seen.add(trimmed);
+    entries.push(trimmed);
+  };
+  if (existing) {
+    for (const entry of existing.split(path.delimiter)) {
+      add(entry);
+    }
+  }
+  for (const directory of directories) {
+    add(directory);
+  }
+  return entries.length > 0 ? entries.join(path.delimiter) : undefined;
+}
+
 export function managedLocalJavaEnvironment(
   state: ManagedLocalState,
   directory: string,
@@ -95,8 +120,15 @@ export function managedLocalJavaEnvironment(
       );
     }),
   );
+  const gitCeilingDirectories = withGitCeilingDirectories(
+    environment['GIT_CEILING_DIRECTORIES'],
+    directory,
+  );
   return {
     ...environment,
+    ...(gitCeilingDirectories
+      ? { GIT_CEILING_DIRECTORIES: gitCeilingDirectories }
+      : {}),
     SPRING_APPLICATION_JSON: JSON.stringify({
       'server.address': '127.0.0.1',
       'server.port': String(state.javaPort),
@@ -228,7 +260,7 @@ export async function runManagedLocalServe(
   const webShellDir = resolveWebShellDir();
   if (!webShellDir)
     throw new Error('The Managed distribution requires built WebShell assets.');
-  const local = await openManagedLocalState(options.dataDirectory, {
+  const local = await openManagedLocalState(validated.dataDirectory, {
     serverJarPath: runtime.serverJar,
   });
   const { state, directory } = local;
@@ -338,6 +370,11 @@ export async function runManagedLocalServe(
       );
     }
     writeStdoutLine(`Starting Managed local services. Data: ${directory}`);
+    if (local.ambientGitAncestors?.length) {
+      writeStdoutLine(
+        `Detected ambient Git metadata at ${local.ambientGitAncestors.map((root) => path.join(root, '.git')).join(', ')}; isolated Managed data with .gitignore and GIT_CEILING_DIRECTORIES.`,
+      );
+    }
     if (local.storageBackup?.backupCreated && local.storageBackup.backupPath) {
       writeStdoutLine(
         `Created pre-upgrade H2 backup: ${local.storageBackup.backupPath}`,
@@ -355,6 +392,11 @@ export async function runManagedLocalServe(
       HOSTED_HARNESS_HEALTH_FILENAME,
     );
     rmSync(harnessHealthFile, { force: true });
+    const harnessBaseEnv: NodeJS.ProcessEnv = { ...process.env };
+    const harnessGitCeilingDirectories = withGitCeilingDirectories(
+      harnessBaseEnv['GIT_CEILING_DIRECTORIES'],
+      directory,
+    );
     const harnessChild = start(
       'harness',
       process.execPath,
@@ -369,7 +411,10 @@ export async function runManagedLocalServe(
         harnessDir,
       ],
       {
-        ...process.env,
+        ...harnessBaseEnv,
+        ...(harnessGitCeilingDirectories
+          ? { GIT_CEILING_DIRECTORIES: harnessGitCeilingDirectories }
+          : {}),
         OTEL_SERVICE_NAME:
           process.env['QWEN_HOSTED_HARNESS_OTEL_SERVICE_NAME'] ??
           (process.env['OTEL_SERVICE_NAME']

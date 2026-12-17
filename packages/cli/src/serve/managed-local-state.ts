@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
   access,
@@ -14,8 +15,10 @@ import {
   readdir,
   realpath,
   rename,
+  rm,
   writeFile,
 } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { createServer } from 'node:net';
 import lockfile from 'proper-lockfile';
@@ -30,6 +33,44 @@ import {
   type ManagedLocalStorageDiagnosis,
   type ManagedLocalStorageMeta,
 } from './managed-local-storage-doctor.js';
+
+const MANAGED_LOCAL_GITIGNORE_CONTENT =
+  '# Managed local private data — do not commit\n*\n';
+
+function execGitLsFiles(
+  gitRoot: string,
+  gitPathSpec: string,
+  env: NodeJS.ProcessEnv,
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      'git',
+      [
+        '-c',
+        'core.fsmonitor=false',
+        '-C',
+        gitRoot,
+        'ls-files',
+        '-z',
+        '--',
+        gitPathSpec,
+      ],
+      {
+        env,
+        timeout: 5_000,
+        maxBuffer: 64 * 1024,
+      },
+      (error, stdout, stderr) => {
+        if (error) {
+          Object.assign(error, { stderr });
+          reject(error);
+          return;
+        }
+        resolve(stdout);
+      },
+    );
+  });
+}
 
 export interface ManagedLocalState {
   schemaVersion: 1;
@@ -113,6 +154,7 @@ export interface ManagedLocalStateHandle {
   directory: string;
   state: ManagedLocalState;
   storageBackup: ManagedLocalStartupStorageResult;
+  ambientGitAncestors: readonly string[];
   markStartupReady(): Promise<ManagedLocalStorageMeta>;
   diagnoseJavaFailure(
     logPath: string,
@@ -122,28 +164,257 @@ export interface ManagedLocalStateHandle {
   release(): Promise<void>;
 }
 
+function canonicalPathEquals(a: string, b: string): boolean {
+  if (process.platform === 'win32' || process.platform === 'darwin') {
+    return a.toLowerCase() === b.toLowerCase();
+  }
+  return a === b;
+}
+
+export function resolveManagedLocalDataDirectory(directory: string): string {
+  if (
+    directory === '~' ||
+    directory.startsWith('~/') ||
+    directory.startsWith('~\\')
+  ) {
+    const homeDir = os.homedir();
+    if (homeDir) {
+      const relativeSegments =
+        directory === '~'
+          ? []
+          : directory
+              .slice(2)
+              .split(/[/\\]+/u)
+              .filter(Boolean);
+      return path.resolve(path.join(homeDir, ...relativeSegments));
+    }
+  }
+  return path.resolve(directory);
+}
+
+async function canonicalizeBeforeCreate(requested: string): Promise<string> {
+  const missingSegments: string[] = [];
+  let cursor = requested;
+  for (;;) {
+    let info;
+    try {
+      info = await lstat(cursor);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        throw error;
+      }
+      const parent = path.dirname(cursor);
+      if (parent === cursor) {
+        return requested;
+      }
+      missingSegments.push(path.basename(cursor));
+      cursor = parent;
+      continue;
+    }
+    if (missingSegments.length === 0) {
+      if (info.isSymbolicLink()) {
+        throw new Error('Managed data directory cannot be a symbolic link.');
+      }
+      if (!info.isDirectory()) {
+        throw new Error('Managed data directory must be a directory.');
+      }
+    }
+    const canonicalPrefix = await realpath(cursor);
+    return missingSegments.length === 0
+      ? canonicalPrefix
+      : path.join(canonicalPrefix, ...missingSegments.reverse());
+  }
+}
+
+async function findGitAncestors(canonical: string): Promise<string[]> {
+  const roots: string[] = [];
+  for (let ancestor = canonical; ; ancestor = path.dirname(ancestor)) {
+    try {
+      await access(path.join(ancestor, '.git'));
+      roots.push(ancestor);
+    } catch {
+      /* absent */
+    }
+    const parent = path.dirname(ancestor);
+    if (parent === ancestor) break;
+  }
+  return roots;
+}
+
+async function resolveAllowedAmbientGitRoots(): Promise<string[]> {
+  const rawHome = os.homedir();
+  if (!rawHome) return [];
+  let canonicalHome: string;
+  try {
+    canonicalHome = await realpath(rawHome);
+  } catch {
+    return [];
+  }
+  if (path.dirname(canonicalHome) === canonicalHome) {
+    return [];
+  }
+  const allowed = [canonicalHome];
+  const defaultHomeQwenDir = path.join(canonicalHome, '.qwen');
+  try {
+    const info = await lstat(defaultHomeQwenDir);
+    if (!info.isSymbolicLink() && info.isDirectory()) {
+      allowed.push(await realpath(defaultHomeQwenDir));
+    }
+  } catch {
+    /* ~/.qwen absent or inaccessible */
+  }
+  return allowed;
+}
+
+async function assertUntrackedInGitAncestor(
+  gitRoot: string,
+  canonical: string,
+): Promise<void> {
+  const relativePath = path.relative(gitRoot, canonical);
+  if (
+    !relativePath ||
+    relativePath === '..' ||
+    relativePath.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(relativePath)
+  ) {
+    throw new Error(
+      `Managed data directory "${canonical}" must be outside every Git worktree (found "${path.join(gitRoot, '.git')}"). Use --managed-data-dir outside the project.`,
+    );
+  }
+  const gitPathSpec = relativePath.split(path.sep).join('/');
+  const parentOfGitRoot = path.dirname(gitRoot);
+  const pathEnv = process.env['PATH'];
+  const env: NodeJS.ProcessEnv = {
+    ...(pathEnv ? { PATH: pathEnv } : {}),
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+    GIT_ATTR_NOSYSTEM: '1',
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_OPTIONAL_LOCKS: '0',
+    GIT_LITERAL_PATHSPECS: '1',
+    LC_ALL: 'C',
+    ...(parentOfGitRoot !== gitRoot
+      ? { GIT_CEILING_DIRECTORIES: parentOfGitRoot }
+      : {}),
+  };
+  let stdout: string;
+  try {
+    stdout = await execGitLsFiles(gitRoot, gitPathSpec, env);
+  } catch (error) {
+    const execError = error as Omit<NodeJS.ErrnoException, 'code'> & {
+      code?: number | string;
+      stderr?: string;
+    };
+    if (execError.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+      throw new Error(
+        `Managed data directory "${canonical}" contains files tracked by "${path.join(gitRoot, '.git')}". Remove them from Git tracking (for example, git -C "${gitRoot}" rm -r --cached -- "${gitPathSpec}") or use --managed-data-dir outside that repository.`,
+      );
+    }
+    if (
+      execError.code === 128 &&
+      typeof execError.stderr === 'string' &&
+      /not a git repository/iu.test(execError.stderr)
+    ) {
+      return;
+    }
+    if (execError.code === 'ENOENT') {
+      try {
+        const dotGit = await lstat(path.join(gitRoot, '.git'));
+        if (dotGit.isDirectory() && !dotGit.isSymbolicLink()) {
+          try {
+            await access(path.join(gitRoot, '.git', 'index'));
+          } catch (indexError) {
+            if ((indexError as NodeJS.ErrnoException).code === 'ENOENT') {
+              return;
+            }
+          }
+        }
+      } catch {
+        /* fall through to fail closed */
+      }
+    }
+    throw new Error(
+      `Managed data directory "${canonical}" is under "${path.join(gitRoot, '.git')}" and could not be verified as untracked (${error instanceof Error ? error.message : String(error)}). Use --managed-data-dir outside the repository.`,
+    );
+  }
+  if (stdout.length > 0) {
+    throw new Error(
+      `Managed data directory "${canonical}" contains files tracked by "${path.join(gitRoot, '.git')}". Remove them from Git tracking (for example, git -C "${gitRoot}" rm -r --cached -- "${gitPathSpec}") or use --managed-data-dir outside that repository.`,
+    );
+  }
+}
+
+async function validateGitAncestors(canonical: string): Promise<string[]> {
+  const gitAncestors = await findGitAncestors(canonical);
+  if (gitAncestors.length === 0) {
+    return [];
+  }
+  const allowedAmbientRoots = await resolveAllowedAmbientGitRoots();
+  for (const gitRoot of gitAncestors) {
+    const isAllowedContainer =
+      !canonicalPathEquals(canonical, gitRoot) &&
+      allowedAmbientRoots.some((allowed) =>
+        canonicalPathEquals(allowed, gitRoot),
+      );
+    if (!isAllowedContainer) {
+      throw new Error(
+        `Managed data directory "${canonical}" must be outside every Git worktree (found "${path.join(gitRoot, '.git')}"). Use --managed-data-dir outside the project.`,
+      );
+    }
+  }
+  for (const gitRoot of gitAncestors) {
+    await assertUntrackedInGitAncestor(gitRoot, canonical);
+  }
+  return gitAncestors;
+}
+
+async function ensureManagedLocalGitignore(canonical: string): Promise<void> {
+  const gitignorePath = path.join(canonical, '.gitignore');
+  const expectedBytes = Buffer.byteLength(MANAGED_LOCAL_GITIGNORE_CONTENT);
+  try {
+    const metadata = await lstat(gitignorePath);
+    if (!metadata.isFile() || metadata.isSymbolicLink()) {
+      throw new Error('Managed .gitignore must be a private regular file.');
+    }
+    if (metadata.size === expectedBytes) {
+      const existing = await readFile(gitignorePath, 'utf8');
+      if (existing === MANAGED_LOCAL_GITIGNORE_CONTENT) {
+        await chmod(gitignorePath, 0o600);
+        return;
+      }
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      throw error;
+    }
+  }
+  const temporary = path.join(canonical, `.gitignore-${randomUUID()}.tmp`);
+  try {
+    await writeFile(temporary, MANAGED_LOCAL_GITIGNORE_CONTENT, {
+      mode: 0o600,
+      flag: 'wx',
+    });
+    await rename(temporary, gitignorePath);
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
 export async function openManagedLocalState(
   directory = path.join(Storage.getGlobalQwenDir(), 'managed-local'),
   options?: OpenManagedLocalStateOptions,
 ): Promise<ManagedLocalStateHandle> {
-  const requested = path.resolve(directory);
+  const requested = resolveManagedLocalDataDirectory(directory);
+  const preCreateCanonical = await canonicalizeBeforeCreate(requested);
+  let ambientGitAncestors = await validateGitAncestors(preCreateCanonical);
   await mkdir(requested, { recursive: true, mode: 0o700 });
   if ((await lstat(requested)).isSymbolicLink())
     throw new Error('Managed data directory cannot be a symbolic link.');
   const canonical = await realpath(requested);
-  for (let ancestor = canonical; ; ancestor = path.dirname(ancestor)) {
-    let inGit = false;
-    try {
-      await access(path.join(ancestor, '.git'));
-      inGit = true;
-    } catch {
-      /* absent */
-    }
-    if (inGit)
-      throw new Error(
-        'Managed data must be outside every Git worktree. Use --managed-data-dir outside the project.',
-      );
-    if (path.dirname(ancestor) === ancestor) break;
+  if (!canonicalPathEquals(canonical, preCreateCanonical)) {
+    ambientGitAncestors = await validateGitAncestors(canonical);
   }
   const existing = await readdir(canonical);
   if (
@@ -217,6 +488,9 @@ export async function openManagedLocalState(
       });
       await rename(temporary, file);
     }
+    if (ambientGitAncestors.length > 0) {
+      await ensureManagedLocalGitignore(canonical);
+    }
     for (const child of [
       'database',
       'runtime',
@@ -250,6 +524,7 @@ export async function openManagedLocalState(
       directory: canonical,
       state,
       storageBackup,
+      ambientGitAncestors,
       markStartupReady: () =>
         recordManagedLocalStorageReady(canonical, {
           cliVersion,
