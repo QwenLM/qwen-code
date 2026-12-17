@@ -36,6 +36,10 @@
       "types": "./dist/status.d.ts",
       "import": "./dist/status.js"
     },
+    "./modelHistoryDisplayName": {
+      "types": "./dist/modelHistoryDisplayName.d.ts",
+      "import": "./dist/modelHistoryDisplayName.js"
+    },
     "./externalToolGuard": {
       "types": "./dist/externalToolGuard.d.ts",
       "import": "./dist/externalToolGuard.js"

@@ -114,7 +114,7 @@ export function applyModelRefreshToConnection(
   if (!isCurrent(current)) return current;
   if (
     current.context?.sessionId === sessionId &&
-    getModelStateOrder(current.context.state.models) > modelReadOrder
+    getModelStateOrder(current.context.state.models) >= modelReadOrder
   ) {
     const preserved = mapSessionContextModels(current.context);
     const preservedState = current.context.state.models as

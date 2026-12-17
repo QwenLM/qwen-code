@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { HistoryIcon } from 'lucide-react';
+import { isSafeModelHistoryName } from '@qwen-code/acp-bridge/modelHistoryDisplayName';
 import type { DaemonConnectionState } from '../daemon/session/types';
 import { useI18n } from '../i18n';
 import type {
@@ -8,23 +9,8 @@ import type {
 } from './managed/managed-agent-provider';
 import { Button } from './ui/button';
 
-type Entry = { id?: string; name?: string; at?: number };
+type Entry = { id?: string; at?: number };
 type Controls = { disabled?: boolean; onBack: (id: string) => void };
-
-function isSafeModelName(name: string): boolean {
-  return (
-    /^[\w.:-][\w./:+-]{0,127}$/.test(name) &&
-    !name.includes('//') &&
-    !name.includes('@') &&
-    !/^(?:https?|ftp|file|wss?|ssh|git)(?:[+.-][a-z0-9.-]+)*:/i.test(name) &&
-    !/^[a-z][a-z0-9+.-]*:[^:]*\//i.test(name) &&
-    !/^[a-z][a-z0-9+.-]*:[^:]*\.[a-z][a-z0-9-]*(?:$|[^a-z0-9-])/i.test(name) &&
-    !/^[a-z][a-z0-9+.-]*:[a-z][a-z0-9+.-]*:/i.test(name) &&
-    !/^[^/]+:\d+(?:\/|$)/.test(name) &&
-    !/(?:^|[^\d])\d{1,3}(?:\.\d{1,3}){3}(?:[^\d]|$)/.test(name) &&
-    !/^[0-9a-f]*:[0-9a-f:]*:[0-9a-f]*$/i.test(name)
-  );
-}
 
 function SessionModelHistory({
   rows,
@@ -33,7 +19,7 @@ function SessionModelHistory({
   onBack,
 }: Controls & {
   rows: Entry[];
-  models: readonly { id: string }[];
+  models: readonly { id: string; label?: string }[];
 }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
@@ -45,9 +31,13 @@ function SessionModelHistory({
     target &&
     target !== current.id &&
     models.filter((model) => model.id === target).length === 1;
-  const names = rows.map(({ name }) =>
-    name && isSafeModelName(name) ? name : t('model.unknown'),
-  );
+  const names = rows.map(({ id }) => {
+    const matches = id
+      ? models.filter((model) => model.id === id)
+      : ([] as { id: string; label?: string }[]);
+    const label = matches.length === 1 ? matches[0].label?.trim() : undefined;
+    return label && isSafeModelHistoryName(label) ? label : t('model.unknown');
+  });
   const labels = rows.map(({ id }, index) => {
     const name = names[index];
     const peers = [
@@ -121,7 +111,7 @@ export function DaemonModelHistory({
   ...controls
 }: Controls & {
   connection: DaemonConnectionState;
-  models: readonly { id: string }[];
+  models: readonly { id: string; label?: string }[];
 }) {
   const { context, sessionId, currentModel } = connection;
   if (
@@ -139,10 +129,9 @@ export function DaemonModelHistory({
   const rows: Entry[] = [];
   for (const item of history.slice(-20)) {
     if (!item || typeof item !== 'object') return null;
-    const { id, name, at } = item as Record<string, unknown>;
+    const { id, at } = item as Record<string, unknown>;
     rows.push({
       id: typeof id === 'string' ? id : undefined,
-      name: typeof name === 'string' ? name : undefined,
       at: typeof at === 'string' ? Date.parse(at) : undefined,
     });
   }
@@ -160,7 +149,7 @@ export function ManagedModelHistory({
   sessionId: string;
   events: readonly ManagedAgentSessionEvent[];
   selection?: ManagedModelSelection;
-  models?: readonly { modelId: string }[];
+  models?: readonly { modelId: string; label: string }[];
 }) {
   const [observed, setObserved] = useState<ManagedModelSelection[]>([]);
   useEffect(() => {
@@ -174,7 +163,7 @@ export function ManagedModelHistory({
   const revisions = useMemo(() => {
     const result = new Map<number, Entry>();
     for (const { modelId, revision } of observed)
-      result.set(revision, { id: modelId, name: modelId });
+      result.set(revision, { id: modelId });
     for (const event of events) {
       if (event.sessionId !== sessionId || event.type !== 'context_changed')
         continue;
@@ -189,7 +178,7 @@ export function ManagedModelHistory({
         revision > selection.revision - 20 &&
         typeof id === 'string'
       )
-        result.set(revision, { id, name: id, at: event.at });
+        result.set(revision, { id, at: event.at });
     }
     return result;
   }, [sessionId, observed, events, selection]);
@@ -209,7 +198,7 @@ export function ManagedModelHistory({
     <SessionModelHistory
       {...controls}
       rows={rows}
-      models={models.map(({ modelId }) => ({ id: modelId }))}
+      models={models.map(({ modelId, label }) => ({ id: modelId, label }))}
     />
   );
 }

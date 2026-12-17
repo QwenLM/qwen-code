@@ -17,22 +17,10 @@ import {
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { selectSubscriptionModel } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import { RequestError } from '@agentclientprotocol/sdk';
+import { isSafeModelHistoryName } from '@qwen-code/acp-bridge/modelHistoryDisplayName';
 import { pickAuthMethodsForAuthRequired } from './authMethods.js';
 
-export function isSafeModelHistoryName(name: string): boolean {
-  return (
-    /^[\w.:-][\w./:+-]{0,127}$/.test(name) &&
-    !name.includes('//') &&
-    !name.includes('@') &&
-    !/^(?:https?|ftp|file|wss?|ssh|git)(?:[+.-][a-z0-9.-]+)*:/i.test(name) &&
-    !/^[a-z][a-z0-9+.-]*:[^:]*\//i.test(name) &&
-    !/^[a-z][a-z0-9+.-]*:[^:]*\.[a-z][a-z0-9-]*(?:$|[^a-z0-9-])/i.test(name) &&
-    !/^[a-z][a-z0-9+.-]*:[a-z][a-z0-9+.-]*:/i.test(name) &&
-    !/^[^/]+:\d+(?:\/|$)/.test(name) &&
-    !/(?:^|[^\d])\d{1,3}(?:\.\d{1,3}){3}(?:[^\d]|$)/.test(name) &&
-    !/^[0-9a-f]*:[0-9a-f:]*:[0-9a-f]*$/i.test(name)
-  );
-}
+export { isSafeModelHistoryName };
 
 export function projectModelHistory(
   history: ReadonlyArray<SessionModelRecordPayload & { at?: string }>,
@@ -40,6 +28,7 @@ export function projectModelHistory(
     modelId: string;
     model: {
       id: string;
+      label?: string;
       authType: string;
       isRuntimeModel?: boolean;
       registryBaseUrl?: string | null;
@@ -54,9 +43,10 @@ export function projectModelHistory(
         Boolean(model.isRuntimeModel) === Boolean(isRuntime) &&
         (isRuntime || (model.registryBaseUrl ?? '') === (baseUrl ?? '')),
     );
+    const label = matches.length === 1 ? matches[0].model.label?.trim() : '';
     return {
       at,
-      name: isSafeModelHistoryName(modelId) ? modelId : undefined,
+      name: label && isSafeModelHistoryName(label) ? label : undefined,
       id: matches.length === 1 ? matches[0].modelId : undefined,
     };
   });

@@ -271,6 +271,10 @@ describe('model catalog refresh races', () => {
       currentModelId: 'new-model',
       availableModels: [{ modelId: 'new-model' }],
     };
+    const statusModels = {
+      currentModelId: 'new-model',
+      availableModels: [{ modelId: 'status-model' }],
+    };
     h.replaceConnection({
       ...h.getConnection(),
       currentModel: 'new-model',
@@ -288,7 +292,7 @@ describe('model catalog refresh races', () => {
         ...h.context,
         state: {
           ...h.context.state,
-          models: { currentModelId: 'old-model', availableModels: [] },
+          models: statusModels,
         },
       },
       providers: {
@@ -297,14 +301,15 @@ describe('model catalog refresh races', () => {
         initialized: true,
         providers: [],
       } as unknown as DaemonWorkspaceProvidersStatus,
-      refreshed: { models: [], currentModel: 'old-model' },
+      refreshed: { models: [], currentModel: 'new-model' },
       models: { models: [] },
-      currentModel: 'old-model',
+      currentModel: 'new-model',
       priorModelMutation: 0,
       modelMutationGeneration: 0,
       modelReadOrder: 5,
     });
     expect(result.context?.state.models).toBe(selectedModels);
+    expect(result.context?.state.models).not.toBe(statusModels);
   });
 
   it('keeps merged provider metadata when an older refresh is ignored', () => {
@@ -362,5 +367,34 @@ describe('model catalog refresh races', () => {
       id: 'new-model',
       description: 'Provider description',
     });
+  });
+
+  it('keeps workflow mode ready when a stale setModel context is ignored', async () => {
+    const h = createModelRefreshHarness();
+    h.replaceConnection({
+      ...h.getConnection(),
+      workflowModeStatus: 'ready',
+      workflowMode: { requested: false, available: true, effective: false },
+    });
+    const pendingSetContext = createDeferred<DaemonSessionContextStatus>();
+    h.session.context.mockReturnValueOnce(pendingSetContext.promise);
+    const setPromise = h.actions.setModel('new-model');
+    await vi.waitFor(() => expect(h.session.context).toHaveBeenCalledOnce());
+    const refreshModels = {
+      currentModelId: 'new-model',
+      availableModels: [{ modelId: 'new-model' }],
+    };
+    h.session.context.mockResolvedValueOnce({
+      ...h.context,
+      state: { ...h.context.state, models: refreshModels },
+    });
+    await h.actions.refreshModels();
+    expect(h.getConnection().workflowModeStatus).toBe('ready');
+    pendingSetContext.resolve({
+      ...h.context,
+      state: { ...h.context.state, models: refreshModels },
+    });
+    await setPromise;
+    expect(h.getConnection().workflowModeStatus).toBe('ready');
   });
 });

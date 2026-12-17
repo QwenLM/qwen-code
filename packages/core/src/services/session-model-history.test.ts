@@ -3,6 +3,7 @@ import type { ChatRecord } from './chatRecordingService.js';
 import {
   appendModelHistory,
   filterModelHistoryForRewind,
+  isValidSessionModelPayload,
   type ModelHistoryEntry,
 } from './session-model-history.js';
 
@@ -64,6 +65,37 @@ describe('session model history projection', () => {
     expect(history).toHaveLength(20);
     expect(history[0]?.modelId).toBe('model-5');
     expect(history.at(-1)?.modelId).toBe('model-24');
+  });
+
+  it('rejects malformed optional payload fields', () => {
+    expect(
+      isValidSessionModelPayload({
+        modelId: 'qwen3-coder-plus',
+        authType: 'openai',
+      }),
+    ).toBe(true);
+    expect(
+      isValidSessionModelPayload({
+        modelId: 'qwen3-coder-plus',
+        authType: 'openai',
+        isRuntime: 'false',
+      }),
+    ).toBe(false);
+    expect(
+      isValidSessionModelPayload({
+        modelId: 'qwen3-coder-plus',
+        authType: 'openai',
+        baseUrl: 1,
+      }),
+    ).toBe(false);
+    expect(
+      isValidSessionModelPayload({
+        modelId: 'qwen3-coder-plus',
+        authType: 'openai',
+        baseUrl: 'https://one.test',
+        isRuntime: true,
+      }),
+    ).toBe(true);
   });
 
   it('filters rewind bindings by turn count or known dropped record uuids', () => {

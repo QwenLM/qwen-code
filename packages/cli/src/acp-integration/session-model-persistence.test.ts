@@ -71,38 +71,57 @@ describe('session-model-persistence', () => {
     ).toBeUndefined();
   });
 
-  it('shows route and tag separators but strips address-like model names', () => {
+  it('shows route and tag separators but strips address-like catalog labels', () => {
+    const modelIds = [
+      'openai/gpt-4o',
+      'qwen2.5:7b',
+      'model:v1.5',
+      'qwen:2.5',
+      'http://secret.example/v1',
+      'http:/secret.example/v1',
+      'git+https:secret.example/v1',
+      'http+unix:/tmp/socket',
+      'jar:file:/secret',
+      'git-ssh:secret.example/v1',
+      'http.v2:secret.example/v1',
+      'webdav:secret.example/v1',
+      'custom+thing:secret.example/v1',
+      'jar:file:secret',
+      'git-ssh:secret.example',
+      'http.v2:secret.example',
+      'git-ssh:secret',
+      'http.v2:secret',
+      'webdav:secret.example',
+      'webdav:secret',
+      'custom+thing:secret',
+      'custom+thing:secret.example',
+      'jar:secret.example',
+      'protox:host.local',
+      'unknownscheme:example.com',
+      '//host/share',
+      '10.0.0.1',
+      '10.0.0.1/v1',
+      '2001:db8::abcd',
+      'my.registry.example/v1',
+      'host.docker.internal/v1',
+      'api.secret.example',
+      'models.example.com',
+      'metadata.google.internal',
+      'secret.example',
+      'api.secret.example.com/v1',
+      'webdav:localhost',
+      'unknownscheme:localhost',
+      'webdav:secret.example_host',
+      'webdav:secret.example+more',
+      '127.1',
+      'registry.internal/v1/chat/completions',
+    ];
     const history = projectModelHistory(
-      [
-        { modelId: 'openai/gpt-4o', authType: 'openai' },
-        { modelId: 'qwen2.5:7b', authType: 'openai' },
-        { modelId: 'model:v1.5', authType: 'openai' },
-        { modelId: 'qwen:2.5', authType: 'openai' },
-        { modelId: 'http://secret.example/v1', authType: 'openai' },
-        { modelId: 'http:/secret.example/v1', authType: 'openai' },
-        { modelId: 'git+https:secret.example/v1', authType: 'openai' },
-        { modelId: 'http+unix:/tmp/socket', authType: 'openai' },
-        { modelId: 'jar:file:/secret', authType: 'openai' },
-        { modelId: 'git-ssh:secret.example/v1', authType: 'openai' },
-        { modelId: 'http.v2:secret.example/v1', authType: 'openai' },
-        { modelId: 'webdav:secret.example/v1', authType: 'openai' },
-        { modelId: 'custom+thing:secret.example/v1', authType: 'openai' },
-        { modelId: 'jar:file:secret', authType: 'openai' },
-        { modelId: 'git-ssh:secret.example', authType: 'openai' },
-        { modelId: 'http.v2:secret.example', authType: 'openai' },
-        { modelId: 'git-ssh:secret', authType: 'openai' },
-        { modelId: 'http.v2:secret', authType: 'openai' },
-        { modelId: 'webdav:secret.example', authType: 'openai' },
-        { modelId: 'custom+thing:secret.example', authType: 'openai' },
-        { modelId: 'jar:secret.example', authType: 'openai' },
-        { modelId: 'protox:host.local', authType: 'openai' },
-        { modelId: 'unknownscheme:example.com', authType: 'openai' },
-        { modelId: '//host/share', authType: 'openai' },
-        { modelId: '10.0.0.1', authType: 'openai' },
-        { modelId: '10.0.0.1/v1', authType: 'openai' },
-        { modelId: '2001:db8::abcd', authType: 'openai' },
-      ],
-      [],
+      modelIds.map((modelId) => ({ modelId, authType: 'openai' })),
+      modelIds.map((modelId) => ({
+        modelId: `${modelId}(openai)`,
+        model: { id: modelId, authType: 'openai', label: modelId },
+      })),
     );
     expect(history.slice(0, 4).map((row) => row.name)).toEqual([
       'openai/gpt-4o',
@@ -113,6 +132,22 @@ describe('session-model-persistence', () => {
     expect(history.slice(4).map((row) => row.name)).toEqual(
       Array.from({ length: history.length - 4 }, () => undefined),
     );
+  });
+
+  it('omits names when no catalog selector matches uniquely', () => {
+    const history = projectModelHistory(
+      [
+        { modelId: 'openai/gpt-4o', authType: 'openai' },
+        { modelId: 'qwen2.5:7b', authType: 'openai' },
+        { modelId: 'my.registry.example/v1', authType: 'openai' },
+      ],
+      [],
+    );
+    expect(history.map((row) => row.name)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
   });
 
   it('records through ChatRecordingService', async () => {

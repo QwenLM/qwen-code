@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
 import { Storage } from '../config/storage.js';
 import { ApprovalMode } from '../config/approval-mode.js';
@@ -118,7 +118,7 @@ describe('session model history recording', () => {
       (record) => record.subtype === 'session_model',
     );
     expect(modelRecords).toHaveLength(4);
-    expect(modelRecords.at(-1)?.parentUuid).toBeDefined();
+    expect(typeof modelRecords.at(-1)?.parentUuid).toBe('string');
     expect(modelRecords.at(-1)?.systemPayload).toEqual({
       modelId: 'model-c',
       authType: 'openai',
@@ -170,6 +170,35 @@ describe('session model history recording', () => {
     });
     expect(restored).toBe(true);
     expect(recorder.getModelHistory().map((row) => row.modelId)).toEqual([
+      'model-b',
+    ]);
+  });
+
+  it('rolls back model history when a first switch write fails', async () => {
+    const config = makeConfig();
+    const recorder = new ChatRecordingService(config, undefined, false);
+    const append = vi.spyOn(
+      recorder as unknown as {
+        appendRecordStrict: (...args: unknown[]) => Promise<void>;
+      },
+      'appendRecordStrict',
+    );
+    append.mockRejectedValueOnce(new Error('disk full'));
+    await expect(
+      recorder.recordSessionModel(
+        { modelId: 'model-b', authType: 'openai' },
+        { modelId: 'model-a', authType: 'openai' },
+      ),
+    ).resolves.toBe(false);
+    expect(recorder.getModelHistory()).toEqual([]);
+    await expect(
+      recorder.recordSessionModel(
+        { modelId: 'model-b', authType: 'openai' },
+        { modelId: 'model-a', authType: 'openai' },
+      ),
+    ).resolves.toBe(true);
+    expect(recorder.getModelHistory().map((row) => row.modelId)).toEqual([
+      'model-a',
       'model-b',
     ]);
   });

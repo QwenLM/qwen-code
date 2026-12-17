@@ -2811,7 +2811,9 @@ export function createDaemonSessionActions({
                     current,
                     acceptedContext.state.configOptions ?? [],
                   )
-                : { workflowModeStatus: 'unknown' as const }),
+                : context
+                  ? {}
+                  : { workflowModeStatus: 'unknown' as const }),
               context: acceptedContext
                 ? {
                     ...acceptedContext,

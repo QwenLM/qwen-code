@@ -12,7 +12,11 @@ export function isValidSessionModelPayload(
     typeof candidate?.modelId === 'string' &&
     Boolean(candidate.modelId.trim()) &&
     typeof candidate.authType === 'string' &&
-    Boolean(candidate.authType.trim())
+    Boolean(candidate.authType.trim()) &&
+    (candidate.baseUrl === undefined ||
+      typeof candidate.baseUrl === 'string') &&
+    (candidate.isRuntime === undefined ||
+      typeof candidate.isRuntime === 'boolean')
   );
 }
 
