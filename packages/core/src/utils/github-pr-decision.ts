@@ -58,7 +58,6 @@ const DECISION_GRAPHQL_MESSAGE_MAX = 300;
 const FAILING_CHECK_RUN_CONCLUSIONS = new Set([
   'FAILURE',
   'TIMED_OUT',
-  'ACTION_REQUIRED',
   'STARTUP_FAILURE',
 ]);
 const IGNORED_CHECK_RUN_CONCLUSIONS = new Set(['CANCELLED', 'STALE']);
@@ -653,6 +652,13 @@ function isFailingRollupEntry(entry: DecisionRollupEntry): boolean {
   );
 }
 
+function isApprovalRequiredRollupEntry(entry: DecisionRollupEntry): boolean {
+  return (
+    entry.__typename === 'CheckRun' &&
+    checkRunConclusion(entry) === 'ACTION_REQUIRED'
+  );
+}
+
 function isNonDecisiveRollupEntry(entry: DecisionRollupEntry): boolean {
   const conclusion = checkRunConclusion(entry);
   return (
@@ -913,6 +919,10 @@ function aggregateDecisionChecks(
   let sawPending = false;
   for (const entry of entries) {
     if (isFailingRollupEntry(entry)) return 'failing';
+    if (isApprovalRequiredRollupEntry(entry)) {
+      sawPending = true;
+      continue;
+    }
     if (entry.__typename === 'StatusContext') {
       if (statusContextState(entry) === 'SUCCESS') {
         sawPassing = true;
@@ -1059,6 +1069,12 @@ function classifySelectedEntry(entry: DecisionRollupEntry): {
     return {
       status: 'failing',
       ...(rawConclusion ? { conclusion: rawConclusion } : {}),
+    };
+  }
+  if (isApprovalRequiredRollupEntry(entry)) {
+    return {
+      status: 'pending',
+      conclusion: rawConclusion ?? 'ACTION_REQUIRED',
     };
   }
   if (isPendingRollupEntry(entry)) {

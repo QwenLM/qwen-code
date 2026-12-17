@@ -792,6 +792,19 @@ describe('validatePrAutomationReportRule and compilePrAutomationReportRules', ()
       '(?:(a|aa))+',
       '(a{0}b|b)+',
       '(a{00}b|b)+',
+      'a+a+a+a+a+a+b',
+      'a?a?a?a?a?a?b',
+      '(?:a+a+a+a+a+b)',
+      'a+a{1}a+a{1}a+b',
+      'a+(?:)a+(?:)a+b',
+      'a+()a+()a+b',
+      'a+(?=)a+(?=)a+b',
+      'a+(?:a)a+(?:a)a+b',
+      'a+b*a+b*a+c',
+      'a+b?a+b?c',
+      'a?b?a?b?c',
+      'a+a{0}a+b',
+      'a+b{0}a+b',
     ]) {
       const result = validatePrAutomationReportRule({
         ...base,
@@ -808,9 +821,11 @@ describe('validatePrAutomationReportRule and compilePrAutomationReportRules', ()
     ).toBe(true);
     for (const safe of [
       '(?:\\d{4}-){3}([a-z]+)',
-      '(?:foo|bar)+([a-z]+)',
-      '(a|b)+([a-z]+)',
-      '(?:ab|cd)+([a-z]+)',
+      '^((?:foo|bar)+)$',
+      '^((a|b)+)$',
+      '^((?:ab|cd)+)$',
+      '^(a+b?c)$',
+      '^(a+b+c)$',
     ]) {
       expect(
         validatePrAutomationReportRule({ ...base, verdictPattern: safe }).ok,

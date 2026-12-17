@@ -578,9 +578,9 @@ export function registerWorkspaceGitHubPrActionsRoutes(
             env: runtime.env.effectiveEnv,
             signal,
           });
+          deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
           if (signal.aborted || res.writableEnded || res.destroyed) return;
           if (outcome.kind === 'error') {
-            deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
             sendMappedActionFailure(
               res,
               runtime,
@@ -591,7 +591,6 @@ export function registerWorkspaceGitHubPrActionsRoutes(
             );
             return;
           }
-          deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
           if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           res.status(200).json({
             reviewed: true,
@@ -650,9 +649,9 @@ export function registerWorkspaceGitHubPrActionsRoutes(
             env: runtime.env.effectiveEnv,
             signal,
           });
+          deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
           if (signal.aborted || res.writableEnded || res.destroyed) return;
           if (outcome.kind === 'error') {
-            deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
             sendMappedActionFailure(
               res,
               runtime,
@@ -663,7 +662,6 @@ export function registerWorkspaceGitHubPrActionsRoutes(
             );
             return;
           }
-          deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
           if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           res.status(200).json({
             action: outcome.action,
@@ -772,9 +770,9 @@ export function registerWorkspaceGitHubPrActionsRoutes(
             env: runtime.env.effectiveEnv,
             signal,
           });
+          deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
           if (signal.aborted || res.writableEnded || res.destroyed) return;
           if (outcome.kind === 'error') {
-            deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
             sendMappedActionFailure(
               res,
               runtime,
@@ -785,7 +783,6 @@ export function registerWorkspaceGitHubPrActionsRoutes(
             );
             return;
           }
-          deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
           if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           res.status(200).json({
             added: outcome.added,
@@ -883,9 +880,9 @@ export function registerWorkspaceGitHubPrActionsRoutes(
             env: runtime.env.effectiveEnv,
             signal,
           });
+          deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
           if (signal.aborted || res.writableEnded || res.destroyed) return;
           if (outcome.kind === 'error') {
-            deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
             sendMappedActionFailure(
               res,
               runtime,
@@ -896,7 +893,6 @@ export function registerWorkspaceGitHubPrActionsRoutes(
             );
             return;
           }
-          deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
           if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           res.status(200).json({
             headSha: outcome.headSha,
@@ -994,9 +990,9 @@ export function registerWorkspaceGitHubPrActionsRoutes(
             env: runtime.env.effectiveEnv,
             signal,
           });
+          deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
           if (signal.aborted || res.writableEnded || res.destroyed) return;
           if (outcome.kind === 'error') {
-            deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
             sendMappedActionFailure(
               res,
               runtime,
@@ -1007,7 +1003,6 @@ export function registerWorkspaceGitHubPrActionsRoutes(
             );
             return;
           }
-          deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
           if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           res.status(200).json({
             merged: true,
@@ -1052,9 +1047,9 @@ export function registerWorkspaceGitHubPrActionsRoutes(
             env: runtime.env.effectiveEnv,
             signal,
           });
+          deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
           if (signal.aborted || res.writableEnded || res.destroyed) return;
           if (outcome.kind === 'error') {
-            deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
             sendMappedActionFailure(
               res,
               runtime,
@@ -1065,7 +1060,6 @@ export function registerWorkspaceGitHubPrActionsRoutes(
             );
             return;
           }
-          deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
           if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           res.status(200).json({
             autoMergeEnabled: true,
@@ -1112,9 +1106,9 @@ export function registerWorkspaceGitHubPrActionsRoutes(
             env: runtime.env.effectiveEnv,
             signal,
           });
+          deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
           if (signal.aborted || res.writableEnded || res.destroyed) return;
           if (outcome.kind === 'error') {
-            deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
             sendMappedActionFailure(
               res,
               runtime,
@@ -1125,7 +1119,6 @@ export function registerWorkspaceGitHubPrActionsRoutes(
             );
             return;
           }
-          deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
           if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           res.status(200).json({ autoMergeDisabled: true });
         },
@@ -1178,9 +1171,9 @@ export function registerWorkspaceGitHubPrActionsRoutes(
             env: runtime.env.effectiveEnv,
             signal,
           });
+          deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
           if (signal.aborted || res.writableEnded || res.destroyed) return;
           if (outcome.kind === 'error') {
-            deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
             sendMappedActionFailure(
               res,
               runtime,
@@ -1191,7 +1184,6 @@ export function registerWorkspaceGitHubPrActionsRoutes(
             );
             return;
           }
-          deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
           if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           res.status(200).json({
             updated: true,
@@ -1310,9 +1302,9 @@ export function registerWorkspaceGitHubPrActionsRoutes(
             env: runtime.env.effectiveEnv,
             signal,
           });
+          deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
           if (signal.aborted || res.writableEnded || res.destroyed) return;
           if (outcome.kind === 'error') {
-            deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
             sendMappedActionFailure(
               res,
               runtime,
@@ -1323,7 +1315,6 @@ export function registerWorkspaceGitHubPrActionsRoutes(
             );
             return;
           }
-          deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
           if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           res.status(200).json({
             dismissed: true,

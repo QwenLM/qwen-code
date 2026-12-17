@@ -38,7 +38,10 @@
   gap: 4px;
   padding: 2px 8px;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   line-height: 1.4;
   max-width: 100%;
@@ -76,7 +79,10 @@
 
 .monoCode {
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-2xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
   padding: 1px 6px;
   border-radius: 4px;
   background: var(--subtle-bg, rgba(128, 128, 128, 0.14));
@@ -105,7 +111,10 @@
   background: transparent;
   color: var(--foreground);
   font: inherit;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
@@ -154,7 +163,10 @@
   gap: 8px;
   padding: 8px 10px;
   border-radius: 6px;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
@@ -209,7 +221,10 @@
 
 .reportSummary {
   margin: 0;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.45;
   color: var(--muted-foreground);
   overflow-wrap: anywhere;
@@ -221,7 +236,10 @@
   border-radius: 6px;
   background: var(--subtle-bg, rgba(128, 128, 128, 0.08));
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-2xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -237,7 +255,10 @@
   padding: 2px 8px;
   border-radius: 999px;
   border: 1px solid var(--border, rgba(128, 128, 128, 0.3));
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   background: var(--background);
   color: var(--foreground);
   max-width: 100%;
@@ -286,7 +307,10 @@
   background: var(--background);
   color: var(--foreground);
   font: inherit;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .sectionBox {
@@ -308,7 +332,10 @@
   background: transparent;
   color: var(--foreground);
   font: inherit;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   cursor: pointer;
   text-align: start;
@@ -319,7 +346,10 @@
 }
 
 .sectionMeta {
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 400;
   color: var(--muted-foreground);
   overflow-wrap: anywhere;
@@ -327,7 +357,10 @@
 
 .checksNotice {
   padding: 0 12px 8px;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
   overflow-wrap: anywhere;
 }
@@ -348,7 +381,10 @@
   padding: 6px 8px;
   border-radius: 6px;
   background: var(--subtle-bg, rgba(128, 128, 128, 0.06));
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   min-width: 0;
 }
 
@@ -367,7 +403,10 @@
 
 .checkWorkflow {
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-2xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .inlineLink {
@@ -378,7 +417,10 @@
   padding: 0 6px;
   border-radius: 4px;
   color: var(--primary, #3b82f6);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   text-decoration: none;
   white-space: nowrap;
   flex-shrink: 0;
@@ -395,7 +437,10 @@
   padding: 8px 10px;
   border-radius: 6px;
   background: var(--subtle-bg, rgba(128, 128, 128, 0.06));
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   min-width: 0;
 }
 
@@ -406,7 +451,10 @@
   flex-wrap: wrap;
   gap: 6px;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-2xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .commentBody {

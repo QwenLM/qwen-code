@@ -43,7 +43,7 @@ import {
   type DaemonGitHubPrDecisionResponse,
 } from './workspace-pr-decision-types.js';
 
-const WORKSPACE_PR_ACTION_TIMEOUT_MS = 60_000;
+const WORKSPACE_PR_ACTION_TIMEOUT_MS = 90_000;
 const WORKSPACE_PR_READ_TIMEOUT_MS = 200_000;
 const WORKSPACE_PR_RERUN_TIMEOUT_MS = 800_000;
 const WORKSPACE_PR_LABELS_TIMEOUT_MS = 1_000_000;

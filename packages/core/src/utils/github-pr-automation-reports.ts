@@ -259,6 +259,7 @@ interface QuantifierScan {
   unbounded: boolean;
   repeats: boolean;
   variable: boolean;
+  min: number;
   nextIndex: number;
 }
 
@@ -274,6 +275,7 @@ function readQuantifier(pattern: string, index: number): QuantifierScan {
       unbounded: true,
       repeats: true,
       variable: true,
+      min: ch === '*' ? 0 : 1,
       nextIndex: skipLazyModifier(pattern, index + 1),
     };
   }
@@ -283,6 +285,7 @@ function readQuantifier(pattern: string, index: number): QuantifierScan {
       unbounded: false,
       repeats: false,
       variable: true,
+      min: 0,
       nextIndex: skipLazyModifier(pattern, index + 1),
     };
   }
@@ -301,6 +304,7 @@ function readQuantifier(pattern: string, index: number): QuantifierScan {
         unbounded,
         repeats: unbounded || maxRepeat > 1,
         variable: unbounded || minRepeat !== maxRepeat,
+        min: minRepeat,
         nextIndex: skipLazyModifier(pattern, index + match[0].length),
       };
     }
@@ -310,6 +314,7 @@ function readQuantifier(pattern: string, index: number): QuantifierScan {
     unbounded: false,
     repeats: false,
     variable: false,
+    min: 1,
     nextIndex: index,
   };
 }
@@ -409,29 +414,123 @@ function hasAmbiguousAlternation(groupContent: string): boolean {
  * repeated groups with ambiguous alternation (`(a|aa)+`), while allowing
  * clearly disjoint repeated alternations such as `(?:foo|bar)+`.
  */
+interface RegexScanFrame {
+  contentStart: number;
+  hasVariableRepeat: boolean;
+  hasAlternation: boolean;
+  hasAmbiguousAlternation: boolean;
+  lastVariableAtomSet: Set<string> | undefined | null;
+  pendingPreviousVariableSet: Set<string> | undefined | null;
+  pendingAtomSet: Set<string> | undefined;
+  hasPendingAtom: boolean;
+  previousVariableAtomSetBeforeGroup: Set<string> | undefined | null;
+}
+
+function setsOverlap(a: Set<string>, b: Set<string>): boolean {
+  for (const ch of a) {
+    if (b.has(ch)) return true;
+  }
+  return false;
+}
+
+function createRegexScanFrame(
+  contentStart: number,
+  previousVariableAtomSetBeforeGroup: Set<string> | undefined | null = null,
+): RegexScanFrame {
+  return {
+    contentStart,
+    hasVariableRepeat: false,
+    hasAlternation: false,
+    hasAmbiguousAlternation: false,
+    lastVariableAtomSet: null,
+    pendingPreviousVariableSet: null,
+    pendingAtomSet: undefined,
+    hasPendingAtom: false,
+    previousVariableAtomSetBeforeGroup,
+  };
+}
+
+function clearPendingRegexAtom(frame: RegexScanFrame): void {
+  frame.pendingPreviousVariableSet = null;
+  frame.pendingAtomSet = undefined;
+  frame.hasPendingAtom = false;
+}
+
+function mergeAtomSets(
+  a: Set<string> | undefined,
+  b: Set<string> | undefined,
+): Set<string> | undefined {
+  if (!a || !b) return undefined;
+  return new Set([...a, ...b]);
+}
+
+function settleFixedRegexAtom(
+  frame: RegexScanFrame,
+  atomSet: Set<string> | undefined,
+  previousVariableSet: Set<string> | undefined | null,
+  minRepetition: number,
+): void {
+  if (minRepetition === 0) {
+    frame.lastVariableAtomSet = previousVariableSet;
+  } else if (previousVariableSet !== null) {
+    const disjoint =
+      previousVariableSet !== undefined &&
+      atomSet !== undefined &&
+      !setsOverlap(previousVariableSet, atomSet);
+    frame.lastVariableAtomSet = disjoint ? null : previousVariableSet;
+  } else {
+    frame.lastVariableAtomSet = null;
+  }
+  clearPendingRegexAtom(frame);
+}
+
+function finalizePendingRegexAtom(frame: RegexScanFrame): void {
+  if (!frame.hasPendingAtom) return;
+  settleFixedRegexAtom(
+    frame,
+    frame.pendingAtomSet,
+    frame.pendingPreviousVariableSet,
+    1,
+  );
+}
+
+function startRegexAtom(
+  frame: RegexScanFrame,
+  atomSet: Set<string> | undefined,
+): void {
+  frame.pendingPreviousVariableSet = frame.lastVariableAtomSet;
+  frame.pendingAtomSet = atomSet;
+  frame.lastVariableAtomSet = null;
+  frame.hasPendingAtom = true;
+}
+
+function resetRegexAdjacency(frame: RegexScanFrame): void {
+  frame.lastVariableAtomSet = null;
+  clearPendingRegexAtom(frame);
+}
+
 function isUnsafeRegexPattern(pattern: string): boolean {
-  const stack: Array<{
-    contentStart: number;
-    hasVariableRepeat: boolean;
-    hasAlternation: boolean;
-    hasAmbiguousAlternation: boolean;
-  }> = [
-    {
-      contentStart: 0,
-      hasVariableRepeat: false,
-      hasAlternation: false,
-      hasAmbiguousAlternation: false,
-    },
-  ];
+  const stack: RegexScanFrame[] = [createRegexScanFrame(0)];
   const top = () => stack[stack.length - 1]!;
   let i = 0;
   while (i < pattern.length) {
     const ch = pattern[i];
+    const quantifierHere = readQuantifier(pattern, i);
+    if (!quantifierHere.found) {
+      finalizePendingRegexAtom(top());
+    }
     if (ch === '\\') {
+      const escaped = pattern[i + 1];
+      const atomSet =
+        escaped && !/[0-9A-Za-z]/.test(escaped)
+          ? new Set([escaped])
+          : undefined;
+      startRegexAtom(top(), atomSet);
       i += 2;
       continue;
     }
     if (ch === '[') {
+      startRegexAtom(top(), undefined);
       i += 1;
       if (pattern[i] === '^') i += 1;
       if (pattern[i] === ']') i += 1;
@@ -469,30 +568,25 @@ function isUnsafeRegexPattern(pattern: string): boolean {
           contentStart = i + 2;
         }
       }
-      stack.push({
-        contentStart,
-        hasVariableRepeat: false,
-        hasAlternation: false,
-        hasAmbiguousAlternation: false,
-      });
+      const parent = top();
+      const previousVariableAtomSetBeforeGroup = parent.lastVariableAtomSet;
+      resetRegexAdjacency(parent);
+      stack.push(
+        createRegexScanFrame(contentStart, previousVariableAtomSetBeforeGroup),
+      );
       i = contentStart;
       continue;
     }
     if (ch === '|') {
-      top().hasAlternation = true;
+      const frame = top();
+      frame.hasAlternation = true;
+      resetRegexAdjacency(frame);
       i += 1;
       continue;
     }
     if (ch === ')') {
-      const frame =
-        stack.length > 1
-          ? stack.pop()!
-          : {
-              contentStart: 0,
-              hasVariableRepeat: false,
-              hasAlternation: false,
-              hasAmbiguousAlternation: false,
-            };
+      const frame: RegexScanFrame =
+        stack.length > 1 ? stack.pop()! : createRegexScanFrame(0);
       const quantifier = readQuantifier(pattern, i + 1);
       const ambiguousAlternation =
         frame.hasAmbiguousAlternation ||
@@ -507,6 +601,21 @@ function isUnsafeRegexPattern(pattern: string): boolean {
       }
       if (stack.length > 0) {
         const parent = top();
+        const groupVariable =
+          (quantifier.found && quantifier.variable) || frame.hasVariableRepeat;
+        const previousVariableSet = frame.previousVariableAtomSetBeforeGroup;
+        if (groupVariable) {
+          if (previousVariableSet !== null) return true;
+          parent.lastVariableAtomSet = undefined;
+          clearPendingRegexAtom(parent);
+        } else {
+          settleFixedRegexAtom(
+            parent,
+            undefined,
+            previousVariableSet,
+            quantifier.found ? quantifier.min : 1,
+          );
+        }
         if (
           frame.hasVariableRepeat ||
           (quantifier.found && quantifier.variable)
@@ -519,12 +628,51 @@ function isUnsafeRegexPattern(pattern: string): boolean {
       i = quantifier.nextIndex;
       continue;
     }
-    const quantifier = readQuantifier(pattern, i);
-    if (quantifier.found) {
-      if (quantifier.variable) top().hasVariableRepeat = true;
-      i = quantifier.nextIndex;
+    if (ch === '^' || ch === '$') {
+      resetRegexAdjacency(top());
+      i += 1;
       continue;
     }
+    if (quantifierHere.found) {
+      const frame = top();
+      if (frame.hasPendingAtom) {
+        const previousVariableSet = frame.pendingPreviousVariableSet;
+        const atomSet = frame.pendingAtomSet;
+        if (quantifierHere.variable) {
+          if (previousVariableSet !== null) {
+            const disjoint =
+              previousVariableSet !== undefined &&
+              atomSet !== undefined &&
+              !setsOverlap(previousVariableSet, atomSet);
+            if (!disjoint) return true;
+            frame.lastVariableAtomSet =
+              quantifierHere.min === 0
+                ? mergeAtomSets(previousVariableSet, atomSet)
+                : atomSet;
+          } else {
+            frame.lastVariableAtomSet = atomSet;
+          }
+          frame.hasVariableRepeat = true;
+          clearPendingRegexAtom(frame);
+        } else {
+          settleFixedRegexAtom(
+            frame,
+            atomSet,
+            previousVariableSet,
+            quantifierHere.min,
+          );
+        }
+      }
+      i = quantifierHere.nextIndex;
+      continue;
+    }
+    const atomSet =
+      ch === '.'
+        ? undefined
+        : !'\\^$*+?()[]{}|'.includes(ch)
+          ? new Set([ch])
+          : undefined;
+    startRegexAtom(top(), atomSet);
     i += 1;
   }
   return false;

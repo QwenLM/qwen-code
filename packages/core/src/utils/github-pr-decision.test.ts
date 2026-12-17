@@ -495,6 +495,42 @@ describe('github-pr-decision', () => {
       });
     });
 
+    it('treats approval-required check runs as pending instead of failing', () => {
+      const decision = parseDecision(
+        decisionPayload({
+          pullRequest: {
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    oid: HEAD_SHA,
+                    statusCheckRollup: {
+                      contexts: {
+                        pageInfo: { hasNextPage: false },
+                        nodes: [
+                          checkRun({
+                            name: 'Approval gate',
+                            conclusion: 'ACTION_REQUIRED',
+                          }),
+                        ],
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        }),
+      );
+      expect(decision.checks.overall).toBe('pending');
+      expect(decision.checks.failingCount).toBe(0);
+      expect(decision.checks.pendingCount).toBe(1);
+      expect(decision.checks.items[0]).toMatchObject({
+        status: 'pending',
+        conclusion: 'ACTION_REQUIRED',
+      });
+    });
+
     it('lets an undated pending rerun with a newer Actions job id supersede a dated failure', () => {
       const decision = parseDecision(
         decisionPayload({
