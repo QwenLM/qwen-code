@@ -53,10 +53,9 @@ export const updateCommand: SlashCommand = {
       return {
         type: 'message' as const,
         messageType: 'error' as const,
-        content: t(
-          'Failed to check for updates ({{reason}}). Please check your network or registry configuration.',
-          { reason: describeUpdateCheckFailure(updateCheck.error) },
-        ),
+        content: t('Failed to check for updates ({{reason}}).', {
+          reason: describeUpdateCheckFailure(updateCheck.error),
+        }),
       };
     }
 

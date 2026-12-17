@@ -102,7 +102,7 @@ describe('updateBeforeRelaunch', () => {
       true,
     );
     expect(writeStderrLine).toHaveBeenCalledWith(
-      'Failed to check for updates (registry error). Please check your network or registry configuration.',
+      'Failed to check for updates (registry error).',
     );
   });
 

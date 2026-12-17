@@ -406,8 +406,7 @@ describe('updateCommand', () => {
     expect(result).toEqual({
       type: 'message',
       messageType: 'error',
-      content:
-        'Failed to check for updates (registry error). Please check your network or registry configuration.',
+      content: 'Failed to check for updates (registry error).',
     });
     expect(getInstallationInfo).not.toHaveBeenCalled();
   });
