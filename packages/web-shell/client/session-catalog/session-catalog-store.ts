@@ -9,6 +9,18 @@ import type {
   DaemonSessionListPageOptions,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
+import {
+  applyOptimisticCreatedSessionToPage,
+  buildOptimisticCreatedSession,
+  selectOptimisticCreatedEntries,
+  SESSION_CATALOG_CREATED_SYNC_DEBOUNCE_MS,
+  type OptimisticCreatedSessionInput,
+} from './session-catalog-optimistic.js';
+
+export {
+  SESSION_CATALOG_CREATED_SYNC_DEBOUNCE_MS,
+  type OptimisticCreatedSessionInput,
+};
 
 export type SessionCatalogRouteKind = 'legacy' | 'qualified';
 
@@ -118,19 +130,6 @@ const PRIORITY: Record<RequestPriority, number> = {
 export const SESSION_CATALOG_ERROR_RETRY_MS = 30_000;
 export const SESSION_CATALOG_RETENTION_MS = 30_000;
 export const SESSION_CATALOG_TRAILING_REFRESH_MS = 2_000;
-export const SESSION_CATALOG_CREATED_SYNC_DEBOUNCE_MS = 350;
-
-export interface OptimisticCreatedSessionInput {
-  displayName?: string;
-  worktree?: DaemonSessionSummary['worktree'];
-  branch?: DaemonSessionSummary['branch'];
-  createdAt?: string;
-  updatedAt?: string;
-  clientCount?: number;
-  hasActivePrompt?: boolean;
-  sourceType?: DaemonSessionSummary['sourceType'];
-  parentSessionId?: string;
-}
 
 const EMPTY_SNAPSHOT: SessionCatalogSnapshot = {
   loading: false,
@@ -1567,20 +1566,12 @@ export class SessionCatalogStore {
     return true;
   }
 
-  /**
-   * Optimistically inserts (or merges) a freshly created session into loaded
-   * first-page catalog entries for `workspaceCwd` so the sidebar renders the
-   * new session immediately without waiting for a full `/sessions` rescan.
-   */
   insertCreatedSession(
     workspaceCwd: string,
     sessionId: string,
     metadata?: OptimisticCreatedSessionInput,
   ): boolean {
     if (!workspaceCwd || !sessionId) return false;
-    const nowIso = new Date().toISOString();
-    const createdAt = metadata?.createdAt ?? nowIso;
-    const updatedAt = metadata?.updatedAt ?? createdAt;
     const pendingTitle = this.pendingSessionTitles
       .get(workspaceCwd)
       ?.get(sessionId);
@@ -1588,103 +1579,33 @@ export class SessionCatalogStore {
     if (displayName) {
       this.rememberSessionDisplayName(sessionId, displayName, workspaceCwd);
     }
-    const optimistic: DaemonSessionSummary = {
-      sessionId,
+    const optimistic = buildOptimisticCreatedSession(
       workspaceCwd,
-      ...(displayName ? { displayName } : {}),
-      ...(metadata?.worktree ? { worktree: metadata.worktree } : {}),
-      ...(metadata?.branch ? { branch: metadata.branch } : {}),
-      createdAt,
-      updatedAt,
-      recencyAt: updatedAt,
-      clientCount: metadata?.clientCount ?? 1,
-      hasActivePrompt: metadata?.hasActivePrompt ?? false,
-      ...(metadata?.sourceType ? { sourceType: metadata.sourceType } : {}),
-      ...(metadata?.parentSessionId
-        ? { parentSessionId: metadata.parentSessionId }
-        : {}),
-    };
-
-    const matching = [...this.entries.values()]
-      .filter((entry) => {
-        if (entry.query.workspaceCwd !== workspaceCwd || !entry.snapshot.page) {
-          return false;
-        }
-        const opts = entry.query.options;
-        if (opts?.cursor !== undefined) return false;
-        if (opts?.archiveState === 'archived') return false;
-        if (opts?.group !== undefined) return false;
-        if (opts?.sourceId !== undefined) return false;
-        if (
-          opts?.parentSessionId !== undefined &&
-          optimistic.parentSessionId !== opts.parentSessionId
-        ) {
-          return false;
-        }
-        if (
-          opts?.sourceType !== undefined &&
-          optimistic.sourceType !== opts.sourceType
-        ) {
-          return false;
-        }
-        return true;
-      })
-      .sort((a, b) => (a.lastCommittedSeq ?? 0) - (b.lastCommittedSeq ?? 0));
-
+      sessionId,
+      displayName,
+      metadata,
+    );
+    const matching = selectOptimisticCreatedEntries(
+      this.entries.values(),
+      workspaceCwd,
+      optimistic,
+    );
     if (matching.length === 0) return false;
-
     for (const entry of matching) {
       const page = entry.snapshot.page;
       if (!page) continue;
-      const existingIndex = page.sessions.findIndex(
-        (session) =>
-          session.workspaceCwd === workspaceCwd &&
-          session.sessionId === sessionId,
-      );
-      let sessions: DaemonSessionSummary[];
-      if (existingIndex >= 0) {
-        sessions = page.sessions.map((session, index) =>
-          index === existingIndex
-            ? {
-                ...session,
-                ...(displayName ? { displayName } : {}),
-                ...(metadata?.worktree ? { worktree: metadata.worktree } : {}),
-                ...(metadata?.branch ? { branch: metadata.branch } : {}),
-                ...(metadata?.createdAt
-                  ? { createdAt: metadata.createdAt }
-                  : {}),
-                ...(metadata?.updatedAt
-                  ? {
-                      updatedAt: metadata.updatedAt,
-                      recencyAt: metadata.updatedAt,
-                    }
-                  : {}),
-                ...(metadata?.hasActivePrompt !== undefined
-                  ? { hasActivePrompt: metadata.hasActivePrompt }
-                  : {}),
-              }
-            : session,
-        );
-      } else {
-        const firstUnpinned = page.sessions.findIndex(
-          (session) => !session.pinnedAt,
-        );
-        const insertAt =
-          firstUnpinned === -1 ? page.sessions.length : firstUnpinned;
-        sessions = [
-          ...page.sessions.slice(0, insertAt),
-          optimistic,
-          ...page.sessions.slice(insertAt),
-        ];
-        const pageSize = entry.query.options?.pageSize;
-        if (pageSize !== undefined && sessions.length > pageSize) {
-          sessions = sessions.slice(0, pageSize);
-        }
-      }
       entry.lastCommittedSeq = ++this.commitSeq;
       this.setSnapshot(entry, {
         ...entry.snapshot,
-        page: { ...page, sessions },
+        page: applyOptimisticCreatedSessionToPage(
+          page,
+          workspaceCwd,
+          sessionId,
+          optimistic,
+          displayName,
+          metadata,
+          entry.query.options?.pageSize,
+        ),
       });
     }
     this.notifyWorkspacePageListeners(workspaceCwd);

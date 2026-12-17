@@ -137,7 +137,8 @@ import {
   getPersistedClientId,
   persistStableClientId,
 } from './clientLifecycle.js';
-import { dedupInFlight, isFreshEmptySessionClient } from './in-flight-dedup.js';
+import * as dedup from './in-flight-dedup.js';
+import { resolveCreatedSessionFreshPatch } from './fresh-session-state.js';
 import {
   daemonClientSessionContext,
   getDaemonErrorCode,
@@ -3367,10 +3368,10 @@ export function createDaemonSessionActions({
         }
         sessionRef.current = nextSession;
         skipNextCleanupDetachSessionRef.current = nextSession;
-        const freshEmpty = isFreshEmptySessionClient(nextSession, true);
-        if (freshEmpty) {
-          markFreshEmptySession?.(nextSession);
-        }
+        const freshPatch = resolveCreatedSessionFreshPatch(
+          nextSession,
+          markFreshEmptySession,
+        );
         setConnection((current) => {
           const base =
             createdSessionContext.kind === 'workspace'
@@ -3388,10 +3389,7 @@ export function createDaemonSessionActions({
             backgroundTurn: undefined,
             finishedBackgroundTurnId: undefined,
             backgroundTurnObservedAt: undefined,
-            goalState: freshEmpty
-              ? { v: 2, goal: null, activity: 'idle' }
-              : undefined,
-            freshEmptySession: freshEmpty ? true : undefined,
+            ...freshPatch,
             ...(nextSession.clientId ? { clientId: nextSession.clientId } : {}),
             workspaceCwd:
               createdSessionContext.kind === 'workspace'
@@ -3642,9 +3640,7 @@ export function createDaemonSessionActions({
       const { models } = getConnection();
       try {
         const context = await withActionTimeout(
-          opts?.silent
-            ? dedupInFlight(session, 'silentContext', () => session.context())
-            : session.context(),
+          dedup.fetchSessionContextDeduped(session, opts?.silent),
           'Load context timed out',
         );
         setConnection((current) => {
@@ -4079,9 +4075,7 @@ export function createDaemonSessionActions({
       // missing or unreachable session must never surface a user-facing notice.
       const session = sessionRef.current;
       if (!session) throw new Error('Daemon session is not connected');
-      return await dedupInFlight(session, 'attachments', () =>
-        session.listAttachments(),
-      );
+      return await dedup.fetchSessionAttachmentsDeduped(session);
     },
 
     async removeAttachment(attachmentId, opts) {
@@ -4223,11 +4217,7 @@ export function createDaemonSessionActions({
       const session = sessionRef.current;
       if (!session) return undefined;
       try {
-        return opts?.signal
-          ? await session.getMidTurnMessages(opts)
-          : await dedupInFlight(session, 'midTurnMessages', () =>
-              session.getMidTurnMessages(opts),
-            );
+        return await dedup.fetchSessionMidTurnMessagesDeduped(session, opts);
       } catch (err) {
         if (!(err instanceof DOMException && err.name === 'AbortError')) {
           console.debug(
@@ -4326,17 +4316,9 @@ export function createDaemonSessionActions({
     async getTasks(opts) {
       const session = sessionRef.current;
       if (!session) throw new Error('Daemon session is not connected');
-      const taskRequest = {
-        ...(opts?.includeSubSessions ? { includeSubSessions: true } : {}),
-        ...(opts?.includeSubSessions && opts.includeRemoteSubSessions
-          ? { includeRemoteSubSessions: true }
-          : {}),
-        ...(opts?.includeMonitorEvents ? { includeMonitorEvents: true } : {}),
-      };
-      const tasksKey = `tasks:${taskRequest.includeSubSessions ? '1' : '0'}:${taskRequest.includeRemoteSubSessions ? '1' : '0'}:${taskRequest.includeMonitorEvents ? '1' : '0'}`;
       try {
         return await withActionTimeout(
-          dedupInFlight(session, tasksKey, () => session.tasks(taskRequest)),
+          dedup.fetchSessionTasksDeduped(session, opts),
           'Get tasks timed out',
         );
       } catch (error) {
@@ -4382,9 +4364,7 @@ export function createDaemonSessionActions({
       if (!session) throw new Error('Daemon session is not connected');
       try {
         return await withActionTimeout(
-          dedupInFlight(session, 'workflowTasks', () =>
-            session.workflowTasks(),
-          ),
+          dedup.fetchSessionWorkflowTasksDeduped(session),
           'Get tasks timed out',
         );
       } catch (error) {
@@ -4626,7 +4606,7 @@ export function createDaemonSessionActions({
       if (!session) throw new Error('Daemon session is not connected');
       try {
         return await withActionTimeout(
-          dedupInFlight(session, 'stats', () => session.stats()),
+          dedup.fetchSessionStatsFromSessionDeduped(session),
           'Load stats timed out',
         );
       } catch (error) {
@@ -4646,7 +4626,7 @@ export function createDaemonSessionActions({
       const session = sessionRef.current;
       if (!session) throw new Error('Daemon session is not connected');
       return withActionTimeout(
-        dedupInFlight(session, 'sources', () => session.listSources()),
+        dedup.fetchSessionSourcesDeduped(session),
         'Load sources timed out',
       );
     },
@@ -4674,7 +4654,7 @@ export function createDaemonSessionActions({
       const session = sessionRef.current;
       if (!session) throw new Error('Daemon session is not connected');
       return withActionTimeout(
-        dedupInFlight(session, 'artifacts', () => session.artifacts()),
+        dedup.fetchSessionArtifactsDeduped(session),
         'Load artifacts timed out',
       );
     },

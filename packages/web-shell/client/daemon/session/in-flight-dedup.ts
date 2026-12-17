@@ -86,6 +86,75 @@ export function fetchTurnIndexPageDeduped(
   return dedupInFlight(owner, key, () => fetcher(options));
 }
 
+export function fetchSessionContextDeduped(
+  session: DaemonSessionClient,
+  silent: boolean | undefined,
+): ReturnType<DaemonSessionClient['context']> {
+  return silent
+    ? dedupInFlight(session, 'silentContext', () => session.context())
+    : session.context();
+}
+
+export function fetchSessionMidTurnMessagesDeduped(
+  session: DaemonSessionClient,
+  opts?: { signal?: AbortSignal },
+): ReturnType<DaemonSessionClient['getMidTurnMessages']> {
+  return opts?.signal
+    ? session.getMidTurnMessages(opts)
+    : dedupInFlight(session, 'midTurnMessages', () =>
+        session.getMidTurnMessages(opts),
+      );
+}
+
+export function fetchSessionTasksDeduped(
+  session: DaemonSessionClient,
+  opts?: {
+    includeSubSessions?: boolean;
+    includeRemoteSubSessions?: boolean;
+    includeMonitorEvents?: boolean;
+  },
+): ReturnType<DaemonSessionClient['tasks']> {
+  const taskRequest = {
+    ...(opts?.includeSubSessions ? { includeSubSessions: true } : {}),
+    ...(opts?.includeSubSessions && opts.includeRemoteSubSessions
+      ? { includeRemoteSubSessions: true }
+      : {}),
+    ...(opts?.includeMonitorEvents ? { includeMonitorEvents: true } : {}),
+  };
+  const key = `tasks:${taskRequest.includeSubSessions ? '1' : '0'}:${taskRequest.includeRemoteSubSessions ? '1' : '0'}:${taskRequest.includeMonitorEvents ? '1' : '0'}`;
+  return dedupInFlight(session, key, () => session.tasks(taskRequest));
+}
+
+export function fetchSessionAttachmentsDeduped(
+  session: DaemonSessionClient,
+): ReturnType<DaemonSessionClient['listAttachments']> {
+  return dedupInFlight(session, 'attachments', () => session.listAttachments());
+}
+
+export function fetchSessionWorkflowTasksDeduped(
+  session: DaemonSessionClient,
+): ReturnType<DaemonSessionClient['workflowTasks']> {
+  return dedupInFlight(session, 'workflowTasks', () => session.workflowTasks());
+}
+
+export function fetchSessionStatsFromSessionDeduped(
+  session: DaemonSessionClient,
+): ReturnType<DaemonSessionClient['stats']> {
+  return dedupInFlight(session, 'stats', () => session.stats());
+}
+
+export function fetchSessionSourcesDeduped(
+  session: DaemonSessionClient,
+): ReturnType<DaemonSessionClient['listSources']> {
+  return dedupInFlight(session, 'sources', () => session.listSources());
+}
+
+export function fetchSessionArtifactsDeduped(
+  session: DaemonSessionClient,
+): ReturnType<DaemonSessionClient['artifacts']> {
+  return dedupInFlight(session, 'artifacts', () => session.artifacts());
+}
+
 /**
  * Returns true only when `session` was freshly created by this client with
  * strictly empty history and no in-flight work (`attached === false`).

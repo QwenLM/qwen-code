@@ -749,8 +749,7 @@ import { useSubscriptionLogout } from './hooks/useSubscriptionLogout';
 import type { SessionSource } from '@qwen-code/sdk/daemon';
 import { useSessionArtifacts } from './hooks/useSessionArtifacts';
 import { useSessionArtifactsChange } from './hooks/useSessionArtifactsChange';
-import { fetchSessionStatsDeduped } from './daemon/session/in-flight-dedup.js';
-import { getSessionCatalogStore } from './session-catalog/session-catalog-store';
+import * as freshHelpers from './utils/fresh-session-helpers';
 import { useShallowMemo, useStableArray } from './hooks/useShallowMemo';
 import {
   I18nProvider,
@@ -5701,18 +5700,12 @@ export function App({
     connection.capabilities?.features.includes(
       SESSION_ATTACHMENT_LIST_FEATURE,
     ) === true;
-  const freshAttachmentNonceBaselineRef = useRef<{
-    sessionKey: string | undefined;
-    nonce: number;
-  } | null>(null);
-  if (
-    freshAttachmentNonceBaselineRef.current?.sessionKey !== logicalSessionKey
-  ) {
-    freshAttachmentNonceBaselineRef.current = {
-      sessionKey: logicalSessionKey,
-      nonce: attachmentRefreshNonce,
-    };
-  }
+  const skipFreshAttachmentRefresh = freshHelpers.useFreshAttachmentSkip(
+    logicalSessionKey,
+    attachmentRefreshNonce,
+    connection.freshEmptySession,
+    attachmentActivityKey,
+  );
   useEffect(() => {
     if (!daemonAvailable) {
       if (logicalSessionKey) {
@@ -5738,13 +5731,7 @@ export function App({
       setSessionAttachmentsError(undefined);
       return;
     }
-    if (
-      !attachmentsSupported ||
-      (connection.freshEmptySession === true &&
-        attachmentRefreshNonce ===
-          freshAttachmentNonceBaselineRef.current?.nonce &&
-        !attachmentActivityKey)
-    ) {
+    if (!attachmentsSupported || skipFreshAttachmentRefresh) {
       setSessionAttachmentsError(undefined);
       attachmentRetryCountRef.current.delete(logicalSessionKey);
       setBoundedMapEntry(
@@ -5840,7 +5827,7 @@ export function App({
     };
   }, [
     connection.capabilities,
-    connection.freshEmptySession,
+    skipFreshAttachmentRefresh,
     connection.sessionId,
     connection.loadingTranscript,
     connection.status,
@@ -7117,7 +7104,7 @@ export function App({
   // action does.
   const loadComposerUsageStats = useCallback(
     (sessionId: string) =>
-      fetchSessionStatsDeduped(workspace.client, sessionId),
+      freshHelpers.fetchSessionStatsDeduped(workspace.client, sessionId),
     [workspace.client],
   );
   const openComposerUsagePanel = useCallback(() => {
@@ -13926,37 +13913,17 @@ export function App({
                   .catch(() => {});
               }
               if (catalogWorkspaceCwd) {
-                const seedDisplayName =
-                  pendingManualTitle?.displayName ??
-                  detachedSession?.session?.displayName ??
-                  initialTitle;
-                const seedWorktree =
-                  createdSession.worktree ?? detachedSession?.session?.worktree;
-                const seedBranch =
-                  createdSession.branch ?? detachedSession?.session?.branch;
-                const seedCreatedAt = detachedSession?.session?.createdAt;
-                if (
-                  seedDisplayName ||
-                  seedWorktree ||
-                  seedBranch ||
-                  seedCreatedAt
-                ) {
-                  try {
-                    getSessionCatalogStore(
-                      workspace.client,
-                    ).insertCreatedSession(catalogWorkspaceCwd, sessionId, {
-                      displayName: seedDisplayName,
-                      worktree: seedWorktree,
-                      branch: seedBranch,
-                      createdAt: seedCreatedAt,
-                    });
-                  } catch {
-                    // Best-effort optimistic seed; sessionCreated still reconciles.
-                  }
-                }
-                sessionCatalogController.sessionCreated(
+                freshHelpers.recordCreatedSessionInCatalog(
+                  workspace.client,
+                  sessionCatalogController,
                   catalogWorkspaceCwd,
                   sessionId,
+                  {
+                    pendingManualTitle,
+                    initialTitle,
+                    detachedSession,
+                    createdSession,
+                  },
                 );
               } else if (creationSessionContext?.kind === 'standalone') {
                 setStandaloneSessionsReloadToken((value) => value + 1);
@@ -31537,8 +31504,7 @@ export function App({
                         !isChatEmptyState &&
                         connection.status === 'connected' &&
                         connection.sessionId &&
-                        (!connection.freshEmptySession ||
-                          (connection.tokenCount ?? 0) > 0) && (
+                        freshHelpers.showFreshComposerUsage(connection) && (
                           <ComposerUsageStats
                             sessionId={connection.sessionId}
                             loadStats={loadComposerUsageStats}
