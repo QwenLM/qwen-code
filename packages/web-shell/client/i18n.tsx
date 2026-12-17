@@ -1806,11 +1806,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'contextUsage.ofUsed': '% of used tokens',
   'contextUsage.tokens': 'tokens',
   'contextUsage.used': 'Used',
-  'contextUsage.accessibleUsage': (v) =>
-    `${v?.used} of ${v?.total} tokens used`,
   'contextUsage.viewDetails': 'View details',
-  'contextUsage.viewInConversation':
-    'Click to view the breakdown in the conversation.',
   'daemon.title': 'Daemon Status',
   'daemon.connection.title': 'Connections',
   'daemon.connection.target': 'Current target',
@@ -4270,7 +4266,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'model.recent': 'Recently used',
   'model.pin': 'Add to favorites',
   'model.unpin': 'Remove from favorites',
-  'model.shortcuts': 'Model shortcuts',
   'model.section': 'Model',
   'model.search': 'Search models',
   'reasoning.options': 'Options',

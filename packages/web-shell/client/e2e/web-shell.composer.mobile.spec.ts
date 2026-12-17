@@ -513,6 +513,10 @@ test('model sheet rows and search field stay touch-sized, including on a tablet 
   );
   await expect(slider).toBeEnabled();
   await expect(status).toHaveText('High');
+  const currentRowEffort = list.locator(
+    `[data-model-id="${scenario.currentModel}"] [data-web-shell-model-row-effort]`,
+  );
+  await expect(currentRowEffort).toHaveText('High');
   expect((await sliderWrap.boundingBox())!.height).toBeGreaterThanOrEqual(44);
 
   // Tapping the leftmost Off stop sets value 'none' and keeps the sheet open.
@@ -525,6 +529,7 @@ test('model sheet rows and search field stay touch-sized, including on a tablet 
   });
   await expect(sheet).toBeVisible();
   await expect(status).toHaveText('Thinking Off');
+  await expect(currentRowEffort).toHaveCount(0);
   await expect(offStop).toHaveAttribute('aria-pressed', 'true');
   await expect(effortRows).toHaveCount(3);
   await expect(controls.locator('[data-web-shell-effort="low"]')).toBeEnabled();

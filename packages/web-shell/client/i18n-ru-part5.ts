@@ -213,7 +213,6 @@ export const RU_PART5: Record<
   'model.recent': 'Недавние',
   'model.pin': 'Добавить в избранное',
   'model.unpin': 'Удалить из избранного',
-  'model.shortcuts': 'Быстрый выбор модели',
   'model.section': 'Модель',
   'model.search': 'Поиск моделей',
   'reasoning.options': 'Параметры',

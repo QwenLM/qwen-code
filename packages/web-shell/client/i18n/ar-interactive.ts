@@ -1274,9 +1274,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'contextUsage.unattributed': 'غير منسوب',
   'contextUsage.noSession':
     'لا توجد جلسة نشطة بعد. أرسل رسالتك الأولى قبل عرض استخدام السياق.',
-  'contextUsage.accessibleUsage': (v) =>
-    `تم استخدام ${v?.['used'] ?? 0} من أصل ${v?.['total'] ?? 0} رمز`,
-  'contextUsage.viewInConversation': 'انقر لعرض التفصيل في المحادثة.',
   'daemon.title': 'حالة الخدمة الخلفية',
   'daemon.connection.title': 'الاتصالات',
   'daemon.connection.target': 'الهدف الحالي',
@@ -3632,7 +3629,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'model.recent': 'المستخدمة مؤخرًا',
   'model.pin': 'إضافة إلى المفضلة',
   'model.unpin': 'إزالة من المفضلة',
-  'model.shortcuts': 'اختصارات النماذج',
   'model.section': 'النموذج',
   'model.search': 'البحث عن النماذج',
   'reasoning.options': 'الخيارات',
