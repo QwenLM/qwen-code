@@ -377,6 +377,8 @@ export const RU_PART2: Record<
   'restartRecovery.hide': 'Скрыть',
   'restartRecovery.continue': 'Продолжить',
   'restartRecovery.continueAll': 'Продолжить все',
+  'restartRecovery.dismiss': 'Пропустить',
+  'restartRecovery.dismissAll': 'Пропустить все',
   'restartRecovery.confirmToolTurn': 'Подтвердить и продолжить',
   'restartRecovery.toolTurnHint':
     'Задача прервана во время вызова инструмента. Продолжение сначала закроет незавершённый вызов как ошибку.',
@@ -387,8 +389,11 @@ export const RU_PART2: Record<
     'Откройте разговор, чтобы подтвердить отмену.',
   'restartRecovery.notContinuable': 'Задача больше не ждёт восстановления.',
   'restartRecovery.failed': 'Не удалось продолжить',
+  'restartRecovery.dismissFailed': 'Не удалось пропустить',
   'restartRecovery.batchStopped':
     'Нет ответа daemon. Предыдущие сессии могут уже выполняться; проверьте их состояние перед повторной попыткой.',
+  'restartRecovery.dismissBatchStopped':
+    'Нет ответа daemon. Предыдущие пропуски могли уже сохраниться; обновите список перед повторной попыткой.',
   'restartRecovery.loadFailed': 'Не удалось прочитать прерванные задачи',
   'restartRecovery.retry': 'Повторить',
   'restartRecovery.truncated':

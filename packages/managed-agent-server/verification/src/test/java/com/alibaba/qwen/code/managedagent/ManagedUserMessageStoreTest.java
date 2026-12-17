@@ -15,6 +15,7 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedUserMessageStor
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
+import com.alibaba.qwen.code.managedagent.persistence.StoreLockTrace;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Command;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Message;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Snapshot;
@@ -32,6 +33,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -125,23 +127,58 @@ class ManagedUserMessageStoreTest {
 
     @Test
     void queueCommandsLockTheirSessionBeforeReconcilingTurns() {
+        var trace = traceSession();
+        var transaction = new TransactionTemplate(new DataSourceTransactionManager(trace));
+        trace.clear();
+        transaction.executeWithoutResult(status -> tracedStore(trace).command(TENANT, ACTOR, session, "trace", submit("trace")));
+        trace.assertSessionBeforeTurn(TENANT, session);
+        // The submit reads the Session's context revision and tool profile with its lock.
+        assertThat(trace.successful(TENANT, session)).filteredOn(event -> event.sql().startsWith("select ")
+                        && event.sql().contains(" from ma_session where "))
+                .singleElement().satisfies(event -> assertThat(event.sql()).contains("for update"));
+    }
+
+    @Test
+    void queueQueriesOpenATransactionOnlyToReconcile() throws Exception {
+        // The store under test is not proxied, so pin that the bean's query method starts no transaction either.
+        assertThat(new AnnotationTransactionAttributeSource().getTransactionAttribute(JdbcManagedUserMessageStore.class
+                .getMethod("queryMessages", String.class, String.class, String.class), JdbcManagedUserMessageStore.class))
+                .isNull();
+        var trace = traceSession();
+        var traced = tracedStore(trace);
+        traced.command(TENANT, ACTOR, session, "trace", submit("trace"));
+        trace.clear();
+        assertThat(traced.queryMessages(TENANT, ACTOR, session).messages()).singleElement();
+        assertThat(trace.events()).noneMatch(event -> event.phase() == StoreLockTrace.Phase.BEGIN);
+
+        new ManagedSchemaJdbcTemplate(trace).update(
+                "UPDATE ma_user_message SET state = 'claimed' WHERE tenant_id = ? AND session_id = ?", TENANT, session);
+        trace.clear();
+        assertThat(traced.queryMessages(TENANT, ACTOR, session).messages()).singleElement()
+                .satisfies(message -> assertThat(message.state()).isEqualTo("claimed"));
+        assertThat(trace.events()).filteredOn(event -> event.phase() == StoreLockTrace.Phase.BEGIN)
+                .hasSize(1);
+        assertThat(trace.successful(TENANT, session)).filteredOn(event -> event.sql().contains("for update"))
+                .singleElement().satisfies(event -> assertThat(event.autoCommit()).isFalse());
+    }
+
+    private StoreLockTrace traceSession() {
         var source = new org.springframework.jdbc.datasource.DriverManagerDataSource(
                 "jdbc:h2:mem:queue-lock-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", "");
         com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema.initialize(source);
-        var trace = new com.alibaba.qwen.code.managedagent.persistence.StoreLockTrace(source);
-        var tracedJdbc = new com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate(trace);
-        tracedJdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, status, gmt_create, gmt_modified)"
+        var trace = new StoreLockTrace(source);
+        new ManagedSchemaJdbcTemplate(trace).update(
+                "INSERT INTO ma_session (tenant_id, session_id, agent_id, status, gmt_create, gmt_modified)"
                 + " VALUES (?, ?, 'agent', 'ACTIVE', 0, 0)", TENANT, session);
+        return trace;
+    }
+
+    private JdbcManagedUserMessageStore tracedStore(StoreLockTrace trace) {
         var queueAgents = mock(ManagedAgentService.class);
         when(queueAgents.supportsUserMessageQueue()).thenReturn(true);
         when(queueAgents.userMessageInput(anyList())).thenAnswer(call -> agents.userMessageInput(call.getArgument(0)));
-        var traced = com.alibaba.qwen.code.managedagent.VerificationFixtures.configure(
-                new JdbcManagedUserMessageStore(tracedJdbc, json, digests, queueAgents));
-        var transaction = new org.springframework.transaction.support.TransactionTemplate(
-                new org.springframework.jdbc.datasource.DataSourceTransactionManager(trace));
-        trace.clear();
-        transaction.executeWithoutResult(status -> traced.command(TENANT, ACTOR, session, "trace", submit("trace")));
-        trace.assertSessionBeforeTurn(TENANT, session);
+        return com.alibaba.qwen.code.managedagent.VerificationFixtures.configure(new JdbcManagedUserMessageStore(
+                new ManagedSchemaJdbcTemplate(trace), json, digests, queueAgents));
     }
 
     @Test
