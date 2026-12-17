@@ -103,8 +103,10 @@ function needsNumberTracking(content: string): boolean {
   // entire notebook with a reviver.
   const tokens = /\\.|"|[[:,]\s*(-?\d[\d.eE+-]*)/g;
   let inString = false;
-  for (const [token, source] of content.matchAll(tokens)) {
-    if (token === '"') inString = !inString;
+  let match: RegExpExecArray | null;
+  while ((match = tokens.exec(content)) !== null) {
+    if (match[0] === '"') inString = !inString;
+    const source = match[1];
     if (!inString && source && source !== String(Number(source))) return true;
   }
   return false;
