@@ -79,6 +79,7 @@ function makeRuntime(opts: {
 function makeApp(
   runtimes: WorkspaceRuntime[],
   extra: {
+    strictSupported?: () => boolean;
     dedupeWindowMs?: number;
     now?: () => number;
     dedupeStore?: SlidingStartDedupeStore;
@@ -229,6 +230,31 @@ describe('POST /workspaces/:workspace/sessions/:sessionId/autofix-pr/start & /se
     expect(sentPromptTexts(secondary.sendPrompt)).toEqual([
       '/autofix-pr https://github.com/o/r/pull/101 --auto-workspace --watch --autonomous',
       '/autofix-pr https://github.com/o/r/pull/102 --watch --audit-on-start -- focus on CI',
+    ]);
+  });
+
+  it('queues Strict independently of autonomy and rejects non-booleans', async () => {
+    const rt = makeRuntime({
+      workspaceId: 'ws-a',
+      workspaceCwd: '/repo/a',
+      primary: true,
+      trusted: true,
+      liveSessionIds: [SESSION_A],
+    });
+    let supported = false;
+    const { app } = makeApp([rt.runtime], { strictSupported: () => supported });
+    const start = (strict: unknown) =>
+      request(app).post(`/sessions/${SESSION_A}/autofix-pr/start`).send({
+        prUrl: 'https://github.com/o/r/pull/77',
+        strict,
+        instructions: 'check CI',
+      });
+    await start('true').expect(400);
+    await start(true).expect(501);
+    supported = true;
+    await start(true).expect(200);
+    expect(sentPromptTexts(rt.sendPrompt)).toEqual([
+      '/autofix-pr https://github.com/o/r/pull/77 --auto-workspace --watch --strict -- check CI',
     ]);
   });
 

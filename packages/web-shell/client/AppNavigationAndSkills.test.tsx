@@ -5069,6 +5069,7 @@ describe('App session callbacks', () => {
       undefined,
       undefined,
       '',
+      undefined,
     );
     expect(onSessionChange).toHaveBeenCalledWith({
       type: 'submit',

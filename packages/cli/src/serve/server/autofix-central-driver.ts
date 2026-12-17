@@ -11,6 +11,7 @@ import type {
 } from '../workspace-registry.js';
 import {
   AutofixConcurrencyGate,
+  type AutofixFleetCollisionGroupSummary,
   type AutofixGateEnqueueResult,
   type AutofixGateLease,
 } from './autofix-concurrency-gate.js';
@@ -20,8 +21,26 @@ import {
   type AutofixPostMergeCloseoutReport,
   type UnresolvedReviewThreadsFetchResult,
 } from './autofix-post-merge-closeout.js';
-import type { AutofixPrConfig } from './pr-watch-config.js';
-import type { PrWatchPendingEntry, PrWatchState } from './pr-watch-store.js';
+import type { AuditAvailableModelsSnapshot } from './autofix-audit-model-router.js';
+import {
+  AutofixPostFixAuditPipeline,
+  formatAuditFindingsFixPrompt,
+  type AuditSessionRunner,
+  type AutofixAuditEvent,
+  type AutofixAuditPipelineSnapshot,
+  type AutofixAuditScheduleTarget,
+  type ObserveAuditOutcome,
+} from './autofix-post-fix-audit.js';
+import {
+  DEFAULT_AUTOFIX_PR_AUDIT_CONFIG,
+  type AutofixPrConfig,
+} from './pr-watch-config.js';
+import type {
+  PrWatchAuditState,
+  PrWatchIdentity,
+  PrWatchPendingEntry,
+  PrWatchState,
+} from './pr-watch-store.js';
 import type { SessionArchiveCoordinator } from './session-archive.js';
 
 export type AutofixCentralEventReason =
@@ -29,7 +48,9 @@ export type AutofixCentralEventReason =
   | 'merge_conflict'
   | 'head_change'
   | 'review_change'
-  | 'state_change';
+  | 'state_change'
+  | 'merge_queue_removed'
+  | 'audit_findings';
 
 export interface AutofixCentralEvent {
   prKey: string;
@@ -43,6 +64,8 @@ export interface AutofixCentralEvent {
   reason: AutofixCentralEventReason;
   fingerprint: string;
   summary: string;
+  /** Optional pre-formatted bounded prompt for `audit_findings` repair rounds. */
+  auditFindingsPrompt?: string;
   headSha?: string;
   headRefName?: string;
   baseRefName?: string;
@@ -102,6 +125,15 @@ export interface AutofixCentralDriverDeps {
   }) => Promise<UnresolvedReviewThreadsFetchResult>;
   onCloseoutComplete?: (report: AutofixPostMergeCloseoutReport) => void;
   onSessionGone?: (sessionId: string, prKey: string) => void;
+  runReadOnlyAuditSession?: AuditSessionRunner;
+  listAuditAvailableModels?: (
+    runtime: WorkspaceRuntime,
+  ) => Promise<AuditAvailableModelsSnapshot | undefined>;
+  persistAuditState?: (
+    identity: PrWatchIdentity,
+    audit: PrWatchAuditState | undefined,
+  ) => Promise<void>;
+  onAuditEvent?: (event: AutofixAuditEvent) => void;
   now?: () => number;
   log?: (message: string) => void;
 }
@@ -127,6 +159,7 @@ export interface AutofixPrWatchStateRecipient {
 }
 
 export interface AutofixPrWatchStateObservation {
+  strict?: boolean;
   state: PrWatchState;
   recipient: AutofixPrWatchStateRecipient;
   pending: readonly PrWatchPendingEntry[];
@@ -284,6 +317,9 @@ function hasActionableReviewDelta(
 }
 
 export function formatAutofixCentralPrompt(event: AutofixCentralEvent): string {
+  if (event.reason === 'audit_findings' && event.auditFindingsPrompt) {
+    return event.auditFindingsPrompt;
+  }
   const lines = [
     `[Daemon Central PR Watch] Actionable update detected for ${event.prKey} (${event.prUrl}).`,
     `Reason: ${event.reason}`,
@@ -369,6 +405,7 @@ function rememberBounded<K, V>(
  */
 export class AutofixCentralDriver {
   readonly gate: AutofixConcurrencyGate;
+  private readonly auditPipeline: AutofixPostFixAuditPipeline;
   private readonly config: AutofixPrConfig;
   private readonly deps: AutofixCentralDriverDeps;
   private readonly now: () => number;
@@ -387,6 +424,15 @@ export class AutofixCentralDriver {
     Promise<AutofixPostMergeCloseoutReport | undefined>
   >();
   private readonly goneSessions = new Map<string, number>();
+  private readonly lastObserved = new Map<
+    string,
+    {
+      state: PrWatchState;
+      recipient: AutofixPrWatchStateRecipient;
+      strict?: boolean;
+    }
+  >();
+  private collisionGroupByPrKey = new Map<string, string>();
 
   constructor(deps: AutofixCentralDriverDeps) {
     this.deps = deps;
@@ -412,10 +458,106 @@ export class AutofixCentralDriver {
         },
       });
     this.gate.setCentralDriverEnabled(deps.config.centralDriver);
+    this.auditPipeline = new AutofixPostFixAuditPipeline({
+      config: deps.config.audit ?? DEFAULT_AUTOFIX_PR_AUDIT_CONFIG,
+      resolveWorkspaceRuntime: deps.resolveWorkspaceRuntime,
+      ...(deps.runReadOnlyAuditSession
+        ? { runReadOnlyAuditSession: deps.runReadOnlyAuditSession }
+        : {}),
+      ...(deps.listAuditAvailableModels
+        ? { listAvailableModels: deps.listAuditAvailableModels }
+        : {}),
+      ...(deps.persistAuditState
+        ? { persistAuditState: deps.persistAuditState }
+        : {}),
+      ...(deps.onAuditEvent ? { onAuditEvent: deps.onAuditEvent } : {}),
+      onFindingsFixRequest: (request) => {
+        const result = this.submitEvent({
+          prKey: request.prKey,
+          prNumber: request.identity.number,
+          prUrl: request.prUrl,
+          host: request.identity.host,
+          repo: request.identity.repo,
+          sessionId: request.sessionId,
+          workspaceCwd: request.workspaceCwd,
+          ...(request.worktreePath
+            ? { worktreePath: request.worktreePath }
+            : {}),
+          reason: 'audit_findings',
+          fingerprint: `audit_findings:${request.headSha}:r${request.round}`,
+          summary: request.summary,
+          auditFindingsPrompt: formatAuditFindingsFixPrompt(request),
+          headSha: request.headSha,
+          ...(request.headRefName ? { headRefName: request.headRefName } : {}),
+          ...(request.baseRefName ? { baseRefName: request.baseRefName } : {}),
+          prState: 'open',
+          detectedAt: new Date(this.now()).toISOString(),
+        });
+        if (
+          result.status === 'started' ||
+          result.status === 'queued' ||
+          result.status === 'deduplicated' ||
+          result.status === 'already_delivered'
+        ) {
+          return { accepted: true };
+        }
+        return {
+          accepted: false,
+          reason:
+            result.status === 'refused'
+              ? `${result.code}: ${result.message}`
+              : result.status,
+        };
+      },
+      now: this.now,
+      log: this.log,
+    });
   }
 
   isEnabled(): boolean {
     return this.config.centralDriver;
+  }
+
+  /** Read-only audit state for a single canonical `prKey` (for Fleet views). */
+  getAuditState(prKey: string): PrWatchAuditState | undefined {
+    return this.auditPipeline.getAuditState(prKey);
+  }
+
+  /** Read-only snapshot of post-fix audit pipeline status across watched PRs. */
+  getAuditSnapshot(): AutofixAuditPipelineSnapshot {
+    return this.auditPipeline.getSnapshot();
+  }
+
+  /** Latest observed watch state + recipient for a canonical `prKey`. */
+  getObservedPrWatch(prKey: string):
+    | {
+        state: PrWatchState;
+        recipient: AutofixPrWatchStateRecipient;
+        strict?: boolean;
+      }
+    | undefined {
+    return this.lastObserved.get(prKey);
+  }
+
+  /** Updates detected hotspot collision clusters on both driver and gate. */
+  updateHotspotCollisions(
+    groupKeyByPrKey: ReadonlyMap<string, string>,
+    collisionGroups: readonly AutofixFleetCollisionGroupSummary[],
+  ): void {
+    this.collisionGroupByPrKey = new Map(groupKeyByPrKey);
+    this.gate.setCollisionGroups(collisionGroups);
+  }
+
+  /** Requests an on-demand post-fix audit via the underlying audit pipeline. */
+  triggerManualAudit(
+    input: AutofixAuditScheduleTarget & { readonly force: boolean },
+  ): ObserveAuditOutcome {
+    return this.auditPipeline.triggerManualAudit(input);
+  }
+
+  /** Waits until all active/queued audits and persistence writes settle. */
+  waitForAuditIdle(): Promise<void> {
+    return this.auditPipeline.waitForIdle();
   }
 
   /** True while a session recently failed with a permanent-gone wake outcome. */
@@ -460,12 +602,14 @@ export class AutofixCentralDriver {
     },
     runner: (lease: AutofixGateLease) => Promise<void>,
   ): AutofixCentralSubmitResult {
+    const collisionGroupKey = this.collisionGroupByPrKey.get(request.prKey);
     const gateResult = this.gate.enqueue(
       {
         prKey: request.prKey,
         sessionId: request.sessionId,
         workspaceCwd: request.workspaceCwd,
         reason: request.reason,
+        ...(collisionGroupKey ? { collisionGroupKey } : {}),
       },
       runner,
     );
@@ -831,6 +975,8 @@ export class AutofixCentralDriver {
     );
 
     if (mergedState || hasMergedTransition) {
+      this.auditPipeline.cancelForPr(prKey, 'pr_merged');
+      this.lastObserved.delete(prKey);
       this.fireCloseout(state, recipient, prKey);
       this.reviewCursors.delete(prKey);
       if (!this.config.centralDriver) {
@@ -903,6 +1049,8 @@ export class AutofixCentralDriver {
     }
 
     if (state.state === 'closed') {
+      this.auditPipeline.cancelForPr(prKey, 'pr_closed');
+      this.lastObserved.delete(prKey);
       if (this.config.centralDriver) {
         for (const entry of pending) {
           suppressedPendingKeys.add(entry.key);
@@ -917,6 +1065,13 @@ export class AutofixCentralDriver {
       };
     }
 
+    rememberBounded(
+      this.lastObserved,
+      prKey,
+      { state, recipient, ...(observation.strict ? { strict: true } : {}) },
+      MAX_REVIEW_CURSORS,
+    );
+
     if (!this.config.centralDriver) {
       return {
         handledPendingKeys,
@@ -927,6 +1082,17 @@ export class AutofixCentralDriver {
     }
 
     for (const entry of pending) {
+      // Informational check states do not start automated repair rounds:
+      // approval-gated workflows wait on a human maintainer rather than code
+      // fixes, and green/no-checks transitions have nothing to repair.
+      if (
+        entry.type === 'checks_awaiting_approval' ||
+        entry.type === 'checks_passed' ||
+        entry.type === 'no_checks'
+      ) {
+        suppressedPendingKeys.add(entry.key);
+        continue;
+      }
       const result = this.submitEvent({
         prKey,
         prNumber: state.pr.number,
@@ -1031,6 +1197,30 @@ export class AutofixCentralDriver {
       );
     }
 
+    const gateSnapshot = this.gate.getSnapshot();
+    const hasRepairInGate =
+      gateSnapshot.running.some((entry) => entry.prKey === prKey) ||
+      gateSnapshot.queued.some((entry) => entry.prKey === prKey);
+    const hasActionablePending = pending.some(
+      (entry) =>
+        !handledPendingKeys.has(entry.key) &&
+        !suppressedPendingKeys.has(entry.key),
+    );
+    const hasActionableIssue =
+      hasRepairInGate ||
+      hasActionablePending ||
+      !rememberReviewCursor ||
+      reviewTriggered ||
+      state.checks === 'failing' ||
+      state.mergeable === 'conflicting';
+    this.auditPipeline.observePrState({
+      ...(observation.strict ? { strict: true } : {}),
+      prKey,
+      state,
+      recipient,
+      hasActionableIssue,
+    });
+
     return {
       handledPendingKeys,
       deferredPendingKeys,
@@ -1059,6 +1249,7 @@ export class AutofixCentralDriver {
   }
 
   dispose(): void {
+    this.auditPipeline.dispose();
     this.gate.dispose();
   }
 
@@ -1123,6 +1314,22 @@ export class AutofixCentralDriver {
         this.now(),
         MAX_DELIVERED_FINGERPRINTS,
       );
+
+      if (
+        event.reason === 'ci_failure' ||
+        event.reason === 'merge_conflict' ||
+        event.reason === 'review_change'
+      ) {
+        this.auditPipeline.recordRepairDispatched({
+          prKey: event.prKey,
+          identity: {
+            host: event.host,
+            repo: event.repo,
+            number: event.prNumber,
+          },
+          preFixHeadSha: event.headSha,
+        });
+      }
 
       // Detach the temporary wake client right after prompt admission so the
       // session returns to idle-reapable state as soon as this turn finishes.

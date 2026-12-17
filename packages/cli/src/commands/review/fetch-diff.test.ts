@@ -56,12 +56,12 @@ vi.mock('node:fs', async (importOriginal) => {
   return { ...mock, default: mock };
 });
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: writeStdoutLineMock,
   writeStderrLineSafe: vi.fn(),
 }));
 
-import { writeStderrLineSafe } from '../../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { fetchDiffCommand, runFetchDiff } from './fetch-diff.js';
 
 const OUT = '/tmp/diff.txt';

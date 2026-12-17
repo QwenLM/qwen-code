@@ -21,6 +21,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
   type SetStateAction,
@@ -182,6 +183,7 @@ import {
   mapSessionContextReasoning,
   mapSupportedCommands,
   mapWorkspaceSkills,
+  mergeModelMetadata,
   selectGoalStateFromRead,
   updateConnectionFromDaemonEvent,
 } from './mappers.js';
@@ -623,17 +625,28 @@ function mergeTranscriptHistoryBlocks(
     if (block.kind !== 'prompt_cancelled' || !block.promptId) return block;
     displayedCancelledPromptIds.add(block.promptId);
     const persisted = cancellations.get(block.promptId);
+    if (persisted?.kind !== 'prompt_cancelled') {
+      return block;
+    }
+    const nextElapsedMs = persisted.elapsedMs ?? block.elapsedMs;
+    const nextReason = persisted.reason ?? block.reason;
     if (
-      persisted?.kind !== 'prompt_cancelled' ||
+      nextElapsedMs === block.elapsedMs &&
+      nextReason === block.reason &&
       persisted.elapsedMs === undefined
     ) {
       return block;
     }
     return {
       ...block,
-      elapsedMs: persisted.elapsedMs,
-      serverTimestamp: persisted.serverTimestamp,
-      sourceRecordIds: persisted.sourceRecordIds,
+      ...(nextElapsedMs !== undefined ? { elapsedMs: nextElapsedMs } : {}),
+      ...(nextReason ? { reason: nextReason } : {}),
+      ...(persisted.serverTimestamp !== undefined
+        ? { serverTimestamp: persisted.serverTimestamp }
+        : {}),
+      ...(persisted.sourceRecordIds
+        ? { sourceRecordIds: persisted.sourceRecordIds }
+        : {}),
     };
   });
   return [
@@ -997,6 +1010,20 @@ const INITIAL_WORKSPACE_EVENT_SIGNALS: DaemonWorkspaceEventSignals = {
 };
 
 const UNHANDLED_SESSION = Symbol('unhandled session');
+
+function applyConnectionUpdate(
+  current: DaemonConnectionState,
+  update: SetStateAction<DaemonConnectionState>,
+): DaemonConnectionState {
+  const next = typeof update === 'function' ? update(current) : update;
+  if (next.contextSummaryCount === undefined) return next;
+  const sameSession =
+    next.sessionId === current.sessionId &&
+    (next.sessionContext === current.sessionContext ||
+      sessionContextKey(next.sessionContext) ===
+        sessionContextKey(current.sessionContext));
+  return sameSession ? next : { ...next, contextSummaryCount: undefined };
+}
 
 function clearNonWorkspaceSessionState(
   current: DaemonConnectionState,
@@ -1587,7 +1614,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   const [restoreSessionNonce, setRestoreSessionNonce] = useState(0);
   const [attachSessionNonce, setAttachSessionNonce] = useState(0);
   const [newSessionNonce, setNewSessionNonce] = useState(0);
-  const [connection, setConnection] = useState<DaemonConnectionState>({
+  const [connection, setConnection] = useReducer(applyConnectionUpdate, {
     capabilities: workspace?.capabilities,
     status: sessionContextResolutionError
       ? 'error'
@@ -1772,9 +1799,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   }
   const setConnectionSynchronous = useCallback(
     (update: SetStateAction<DaemonConnectionState>) => {
-      const next =
-        typeof update === 'function' ? update(connectionRef.current) : update;
-      connectionRef.current = next;
+      connectionRef.current = applyConnectionUpdate(
+        connectionRef.current,
+        update,
+      );
       setConnection(update);
     },
     [],
@@ -3978,7 +4006,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             const sessionModels =
               contextModelStatus &&
               (contextModelStatus.models.length > 0 || hasContextModelCatalog)
-                ? contextModelStatus.models
+                ? mergeModelMetadata(
+                    contextModelStatus.models,
+                    providerModelStatus.models,
+                  )
                 : providerModelStatus.models;
             const sessionCurrentModel =
               contextModelStatus?.currentModel ??
@@ -4076,6 +4107,13 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   modelCurrent && context !== undefined
                     ? mapSessionContextReasoning(context)
                     : current.reasoning,
+                contextSummaryCount:
+                  context?.sessionId === activeSession.sessionId &&
+                  current.contextSummaryCount === atLoad.contextSummaryCount &&
+                  typeof context.state._meta?.['contextSummaryCount'] ===
+                    'number'
+                    ? context.state._meta['contextSummaryCount']
+                    : current.contextSummaryCount,
                 contextWindow:
                   modelCurrent && current.contextWindow === atLoad.contextWindow
                     ? (sessionContextWindow ?? current.contextWindow)

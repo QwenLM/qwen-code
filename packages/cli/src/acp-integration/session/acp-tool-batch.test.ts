@@ -15,6 +15,7 @@ import { ToolRegistry } from '@qwen-code/qwen-code-core/tools/tool-registry.js';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { SendMessageType } from '@qwen-code/qwen-code-core/core/client.js';
 import { LlmEventType } from '@qwen-code/qwen-code-core/core/turn.js';
+import { ManagedRuntimeOutcomeUnknownError } from '@qwen-code/qwen-code-core/services/execution-environment.js';
 import { CANCEL_SETTLEMENT_CAP_MS } from '@qwen-code/qwen-code-core/event-bus/conversation.js';
 import type {
   AgentLoopToolExecutor,
@@ -31,6 +32,7 @@ import {
 } from '../../ui/hooks/shared-loop-round.js';
 import {
   deferredToolUpdateContext,
+  managedOutcomeUnknownError,
   runAcpToolBatch,
   startAcpSharedLoopRound,
   type AcpToolBatchHost,
@@ -54,6 +56,7 @@ type SchedulerOptions = {
   ) => void;
   isTrustedTool?: (tool: unknown) => boolean;
   readOnlyRefusalMessage?: string;
+  confirmationSource?: string;
   shouldEmitPermissionPromptTerminalSequence?: () => boolean;
   beforeHookContexts?: () => Promise<void>;
 };
@@ -1060,6 +1063,102 @@ describe('runAcpToolBatch', () => {
     ]);
   });
 
+  it.each([
+    ['the user refuses it', undefined, undefined],
+    ['a voting client declines it', 'agent_cancelled', undefined],
+    ['the daemon times it out', 'timeout', 'expired'],
+    ['the daemon closes its session', 'session_closed', 'aborted'],
+    ['the request fails', new Error('client went away'), 'error'],
+  ])(
+    'tells the scheduler why an approval ended when %s',
+    async (_case, answer, cancelReason) => {
+      if (answer instanceof Error) requestPermission.mockRejectedValue(answer);
+      else
+        requestPermission.mockResolvedValue({
+          outcome: { outcome: 'cancelled' },
+          ...(answer && {
+            _meta: { 'qwen.daemon.permissionCancelReason': answer },
+          }),
+        });
+      const onConfirm = vi.fn().mockResolvedValue(undefined);
+      batch.run = async () => {
+        batch.options.onToolCallsUpdate([
+          {
+            status: 'awaiting_approval',
+            request: write,
+            tool: { kind: 'edit' },
+            invocation,
+            confirmationDetails: editDetails(onConfirm),
+          },
+        ]);
+        await vi.waitFor(() => expect(onConfirm).toHaveBeenCalled());
+        return { parts: [] };
+      };
+
+      await runAcpToolBatch(host, {
+        requests: [write],
+        loop,
+        signal: new AbortController().signal,
+        duplicates: { handled: new Map(), responded: new Set() },
+      });
+
+      expect(batch.options.confirmationSource).toBe('user');
+      expect(onConfirm).toHaveBeenCalledWith(
+        ToolConfirmationOutcome.Cancel,
+        cancelReason
+          ? expect.objectContaining({ cancelReason })
+          : expect.not.objectContaining({ cancelReason: expect.anything() }),
+      );
+    },
+  );
+
+  it('tells the scheduler the system withdrew an approval whose plan went stale while it was asked', async () => {
+    const exitPlan: ToolCallRequestInfo = {
+      callId: 'call_exit',
+      name: 'exit_plan_mode',
+      args: {},
+      isClientInitiated: false,
+      prompt_id: 'prompt',
+    };
+    let stale = false;
+    host.todoPlanApproval = () => ({
+      revision: { planId: 'plan', sourceCallId: 'call_todo' },
+      generation: 1,
+    });
+    host.isTodoPlanApprovalStale = () => stale;
+    requestPermission.mockImplementation(async () => {
+      stale = true;
+      return { outcome: { outcome: 'selected', optionId: 'proceed_once' } };
+    });
+    const onConfirm = vi.fn().mockResolvedValue(undefined);
+    batch.run = async () => {
+      batch.options.onToolCallsUpdate([
+        {
+          status: 'awaiting_approval',
+          request: exitPlan,
+          tool: { kind: 'think' },
+          invocation,
+          confirmationDetails: editDetails(onConfirm),
+        },
+      ]);
+      await vi.waitFor(() => expect(onConfirm).toHaveBeenCalled());
+      return { parts: [] };
+    };
+
+    await runAcpToolBatch(host, {
+      requests: [exitPlan],
+      loop,
+      signal: new AbortController().signal,
+      duplicates: { handled: new Map(), responded: new Set() },
+    });
+
+    expect(onConfirm).toHaveBeenCalledWith(ToolConfirmationOutcome.Cancel, {
+      cancelMessage:
+        'Plan approval is stale because its Session Workflow revision changed. No action was taken.',
+      cancelReason: 'aborted',
+    });
+  });
+
   it('stops the batch at a call whose plan approval went stale before its launch', async () => {
     const exitPlan: ToolCallRequestInfo = {
       callId: 'call_exit',
@@ -1248,6 +1347,43 @@ describe('runAcpToolBatch', () => {
     );
   });
 
+  it('rethrows a failure that is not an unknown Managed outcome as it is', async () => {
+    const failure = new Error('scheduler failed');
+    batch.run = async () => {
+      throw failure;
+    };
+
+    await expect(
+      runAcpToolBatch(host, {
+        requests: [read],
+        loop,
+        signal: new AbortController().signal,
+        duplicates: { handled: new Map(), responded: new Set() },
+      }),
+    ).rejects.toBe(failure);
+  });
+
+  it('converts an unknown Managed outcome into a RequestError keeping errorKind', async () => {
+    batch.run = async () => {
+      throw new ManagedRuntimeOutcomeUnknownError('outcome unknown', {
+        cause: new Error('read ECONNRESET'),
+      });
+    };
+
+    await expect(
+      runAcpToolBatch(host, {
+        requests: [read],
+        loop,
+        signal: new AbortController().signal,
+        duplicates: { handled: new Map(), responded: new Set() },
+      }),
+    ).rejects.toMatchObject({
+      code: -32603,
+      message: 'outcome unknown (read ECONNRESET)',
+      data: { errorKind: 'managed_runtime_outcome_unknown' },
+    });
+  });
+
   it.each([
     ['local', true],
     ['managed', false],
@@ -1273,6 +1409,22 @@ describe('runAcpToolBatch', () => {
       expect(batch.options.beforeHookContexts !== undefined).toBe(waits);
     },
   );
+});
+
+describe('managedOutcomeUnknownError', () => {
+  it('keeps the message as it is when the outcome has no cause', () => {
+    const error = managedOutcomeUnknownError(
+      new ManagedRuntimeOutcomeUnknownError(
+        'A cancelled Runtime tool call did not settle.',
+      ),
+    );
+
+    expect(error).toMatchObject({
+      code: -32603,
+      message: 'A cancelled Runtime tool call did not settle.',
+      data: { errorKind: 'managed_runtime_outcome_unknown' },
+    });
+  });
 });
 
 describe('startAcpSharedLoopRound streaming tool dispatch gates', () => {

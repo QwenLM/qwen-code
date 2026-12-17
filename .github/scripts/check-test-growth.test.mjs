@@ -1,5 +1,14 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -209,6 +218,38 @@ test('hasBypassLabel checks live PR labels for large-test-approved', async () =>
     }),
     false,
   );
+
+  let retryAttempts = 0;
+  assert.equal(
+    await hasBypassLabel({
+      fetchJson: async (path) => {
+        assert.equal(path, '/repos/o/r/pulls/99');
+        retryAttempts += 1;
+        if (retryAttempts === 1) throw new Error('502 Bad Gateway');
+        return { labels: [{ name: BYPASS_LABEL }] };
+      },
+      repo: 'o/r',
+      prNumber: '99',
+      retryDelayMs: 0,
+    }),
+    true,
+  );
+  assert.equal(retryAttempts, 2);
+
+  let failingAttempts = 0;
+  await assert.rejects(
+    hasBypassLabel({
+      fetchJson: async () => {
+        failingAttempts += 1;
+        throw new Error(`503 attempt ${failingAttempts}`);
+      },
+      repo: 'o/r',
+      prNumber: '99',
+      retryDelayMs: 0,
+    }),
+    /503 attempt 2/,
+  );
+  assert.equal(failingAttempts, 2);
 });
 
 test('measures from the merge base across packages/, fetching it only when missing', async () => {
@@ -336,4 +377,197 @@ test('API errors never carry the token', async () => {
       return true;
     },
   );
+});
+
+function runCheckTestGrowthCli({
+  netTestLines,
+  compareFails = false,
+  prLabels = [],
+  labelFailuresBeforeSuccess = 0,
+}) {
+  const dir = mkdtempSync(join(tmpdir(), 'check-test-growth-main-'));
+  try {
+    const repo = join(dir, 'repo');
+    mkdirSync(join(repo, 'packages/core/src'), { recursive: true });
+
+    const gitEnv = {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_AUTHOR_NAME: 'test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'test',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+    };
+    const git = (...args) =>
+      execFileSync('git', args, {
+        cwd: repo,
+        encoding: 'utf8',
+        env: gitEnv,
+      }).trim();
+
+    git('init', '-b', 'main');
+    const testFile = join(repo, 'packages/core/src/a.test.ts');
+    writeFileSync(testFile, '// base\n');
+    git('add', '.');
+    git('-c', 'commit.gpgsign=false', 'commit', '-m', 'base');
+    const baseSha = git('rev-parse', 'HEAD');
+
+    const addedLines = Array.from(
+      { length: netTestLines },
+      (_, i) => `// line ${i + 1}`,
+    ).join('\n');
+    writeFileSync(testFile, `// base\n${addedLines}\n`);
+    git('add', '.');
+    git('-c', 'commit.gpgsign=false', 'commit', '-m', 'head');
+    const headSha = git('rev-parse', 'HEAD');
+
+    const bin = join(dir, 'bin');
+    mkdirSync(bin, { recursive: true });
+    const labelCountFile = join(dir, 'label-calls.txt');
+    writeFileSync(labelCountFile, '0');
+    const labelsJson = JSON.stringify({
+      labels: prLabels.map((name) => ({ name })),
+    });
+    const compareJson = JSON.stringify({
+      merge_base_commit: { sha: baseSha },
+    });
+
+    writeFileSync(
+      join(bin, 'curl'),
+      `#!/bin/sh
+for url do :; done
+case "$url" in
+  */compare/*)
+    if [ "${compareFails ? '1' : '0'}" = "1" ]; then
+      echo "curl: (22) The requested URL returned error: 502" >&2
+      exit 22
+    fi
+    printf '%s' '${compareJson}'
+    ;;
+  */pulls/*)
+    count=$(cat "${labelCountFile}")
+    count=$((count + 1))
+    printf '%s' "$count" > "${labelCountFile}"
+    if [ "$count" -le "${labelFailuresBeforeSuccess}" ]; then
+      echo "curl: (22) The requested URL returned error: 503" >&2
+      exit 22
+    fi
+    printf '%s' '${labelsJson}'
+    ;;
+  *)
+    echo "unexpected curl URL: $url" >&2
+    exit 22
+    ;;
+esac
+`,
+    );
+    chmodSync(join(bin, 'curl'), 0o755);
+
+    const stepSummary = join(dir, 'step-summary.md');
+    writeFileSync(stepSummary, '');
+
+    const result = spawnSync(
+      process.execPath,
+      [join(repoRoot, '.github/scripts/check-test-growth.mjs')],
+      {
+        cwd: repo,
+        encoding: 'utf8',
+        env: {
+          ...gitEnv,
+          PATH: `${bin}:${process.env.PATH}`,
+          GITHUB_TOKEN: 'test-token',
+          GITHUB_REPOSITORY: 'QwenLM/qwen-code',
+          BASE_SHA: baseSha,
+          HEAD_SHA: headSha,
+          PR_NUMBER: '20891',
+          GITHUB_STEP_SUMMARY: stepSummary,
+        },
+      },
+    );
+
+    return {
+      status: result.status,
+      stdout: result.stdout,
+      stderr: result.stderr,
+      summary: readFileSync(stepSummary, 'utf8'),
+      labelCalls: Number(readFileSync(labelCountFile, 'utf8')),
+    };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('CLI exits 1 above HARD_LIMIT_THRESHOLD without bypass label', () => {
+  const res = runCheckTestGrowthCli({
+    netTestLines: HARD_LIMIT_THRESHOLD + 1,
+  });
+  assert.equal(res.status, 1, res.stderr);
+  assert.equal(res.labelCalls, 1);
+  assert.match(res.stdout, /::error title=Test growth limit::/);
+  assert.match(res.summary, /above the 4,000-line hard limit/);
+});
+
+test('CLI exits 0 at HARD_LIMIT_THRESHOLD with advisory warning', () => {
+  const res = runCheckTestGrowthCli({
+    netTestLines: HARD_LIMIT_THRESHOLD,
+  });
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(res.labelCalls, 0);
+  assert.match(res.stdout, /::warning title=Test growth::/);
+  assert.doesNotMatch(res.stdout, /::error/);
+});
+
+test('CLI exits 0 above HARD_LIMIT_THRESHOLD when large-test-approved label is present', () => {
+  const res = runCheckTestGrowthCli({
+    netTestLines: HARD_LIMIT_THRESHOLD + 1,
+    prLabels: [BYPASS_LABEL],
+  });
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(res.labelCalls, 1);
+  assert.match(res.stdout, /::warning title=Test growth \(bypassed\)::/);
+  assert.match(
+    res.summary,
+    new RegExp(`bypassed by the \`${BYPASS_LABEL}\` label`),
+  );
+});
+
+test('CLI fails open and exits 0 when compare API fails', () => {
+  const res = runCheckTestGrowthCli({
+    netTestLines: HARD_LIMIT_THRESHOLD + 1,
+    compareFails: true,
+  });
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(res.labelCalls, 0);
+  assert.match(
+    res.stdout,
+    /::warning::test growth check could not run.*skipping it/,
+  );
+  assert.doesNotMatch(res.stdout, /test-token/);
+});
+
+test('CLI retries transient PR label lookup failure once before bypassing', () => {
+  const res = runCheckTestGrowthCli({
+    netTestLines: HARD_LIMIT_THRESHOLD + 1,
+    prLabels: [BYPASS_LABEL],
+    labelFailuresBeforeSuccess: 1,
+  });
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(res.labelCalls, 2);
+  assert.match(res.stdout, /::warning title=Test growth \(bypassed\)::/);
+});
+
+test('CLI fails closed with explicit error when PR label lookup keeps failing', () => {
+  const res = runCheckTestGrowthCli({
+    netTestLines: HARD_LIMIT_THRESHOLD + 1,
+    prLabels: [BYPASS_LABEL],
+    labelFailuresBeforeSuccess: 2,
+  });
+  assert.equal(res.status, 1, res.stderr);
+  assert.equal(res.labelCalls, 2);
+  assert.match(
+    res.stdout,
+    /::error::test growth: could not verify 'large-test-approved' label after retry.*failing closed/,
+  );
+  assert.match(res.stdout, /::error title=Test growth limit::/);
 });

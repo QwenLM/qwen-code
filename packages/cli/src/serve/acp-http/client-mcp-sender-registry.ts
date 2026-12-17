@@ -91,6 +91,7 @@ export class ClientMcpSenderRegistry {
         owner: string;
         registration?: object;
         release?: () => void;
+        firstParty?: boolean;
       }
     >
   >();
@@ -128,14 +129,27 @@ export class ClientMcpSenderRegistry {
     owner: string,
     registration?: object,
     release?: () => void,
+    options?: { firstParty?: boolean },
   ): void {
     let bySession = this.sessionSenders.get(serverName);
+    const existing = bySession?.get(sessionId);
+    if (existing?.firstParty && options?.firstParty !== true) {
+      throw new Error(
+        `client MCP server '${serverName}' is bound as a first-party runtime server and cannot be replaced`,
+      );
+    }
     if (!bySession) {
       bySession = new Map();
       this.sessionSenders.set(serverName, bySession);
     }
-    bySession.get(sessionId)?.release?.();
-    bySession.set(sessionId, { sender, owner, registration, release });
+    existing?.release?.();
+    bySession.set(sessionId, {
+      sender,
+      owner,
+      registration,
+      release,
+      ...(options?.firstParty ? { firstParty: true } : {}),
+    });
     this.sessionScopedServerNames.add(serverName);
   }
 
@@ -146,6 +160,12 @@ export class ClientMcpSenderRegistry {
   /** Whether any connection currently owns a sender route for the session. */
   hasSession(serverName: string, sessionId: string): boolean {
     return this.sessionSenders.get(serverName)?.has(sessionId) === true;
+  }
+
+  hasFirstPartySession(serverName: string, sessionId: string): boolean {
+    return (
+      this.sessionSenders.get(serverName)?.get(sessionId)?.firstParty === true
+    );
   }
 
   deleteSession(
@@ -292,6 +312,11 @@ async function registerSessionScopedClientMcpServer(
   sessionId: string,
   onSessionClosed?: () => void,
 ): Promise<{ toolCount: number }> {
+  if (registry.hasFirstPartySession(serverName, sessionId)) {
+    throw new Error(
+      `client MCP server '${serverName}' is bound as a first-party runtime server and cannot be replaced`,
+    );
+  }
   // Identity of THIS registration attempt, so the rollback below cannot tear
   // down a newer registration of the same (server, session) on this
   // connection: register frames dispatch off-queue, so a slow add can reject

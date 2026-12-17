@@ -639,7 +639,10 @@
   overflow: hidden;
   border: 0.5px solid var(--border);
   border-radius: var(--radius);
-  background: var(--secondary);
+  /* Light-only: the card must step against the --secondary code block it
+     wraps, otherwise the nested payload surface has no fill of its own.
+     Dark keeps --secondary via the fallback. */
+  background: var(--tool-card-bg, var(--secondary));
 }
 
 .expandedCardHeader {

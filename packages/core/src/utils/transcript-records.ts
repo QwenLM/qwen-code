@@ -42,6 +42,7 @@ export interface TranscriptRecordInput {
   readonly usageMetadata?: unknown;
   readonly toolCallResult?: unknown;
   readonly systemPayload?: unknown;
+  readonly externalRecordKey?: string;
   readonly forkedFrom?: {
     readonly sessionId: string;
     readonly messageUuid: string;
@@ -135,6 +136,7 @@ export const KNOWN_RECORD_SUBTYPES: ReadonlySet<string> = new Set([
   'microcompaction',
   'memory_catalog_snapshot',
   'permission_context_snapshot',
+  'input_rejected',
   'slash_command',
   'session_clear',
   'ui_telemetry',
