@@ -33,10 +33,7 @@ import type { IndividualToolCallDisplay } from '../../types.js';
 import { ConfigContext } from '../../contexts/ConfigContext.js';
 import { theme } from '../../semantic-colors.js';
 import { formatDuration, formatTokenCount } from '../../utils/formatters.js';
-import {
-  sanitizeMultilineForDisplay,
-  sanitizeTerminalLine,
-} from '../../utils/textUtils.js';
+import { sanitizeTerminalLine } from '../../utils/textUtils.js';
 import { TOOL_DISPLAY_BY_NAME } from '../../utils/tool-display-map.js';
 import { localizeToolDisplayName } from '../../../i18n/index.js';
 import { ICON } from '../../constants.js';
@@ -343,10 +340,11 @@ const AgentRow: React.FC<{ row: RowData; now: number }> = ({ row, now }) => {
   // charged (#17386).
   const safeName = sanitizeTerminalLine(row.name);
   const displayName = truncateMiddle(safeName, NAME_COL_WIDTH);
-  // sanitizeMultilineForDisplay: LLM-generated descriptions can carry bare
-  // C0 controls that escapeAnsiCtrlCodes passes through — matches the
-  // hardened dialog Progress rows and ToolMessage approval context.
-  const activity = sanitizeMultilineForDisplay(activityLabel(row));
+  // Same one-row sanitizer as the name cell: the activity label is
+  // model-authored too — activityLabel folds \n only in the description,
+  // so a literal \t (or a \n in an unmapped tool name) would still paint
+  // past the one line the layout charged.
+  const activity = sanitizeTerminalLine(activityLabel(row));
   const elapsed = elapsedLabel(row, now);
   const tokens =
     row.tokenCount && row.tokenCount > 0

@@ -182,22 +182,92 @@ describe('<InlineParallelAgentsDisplay />', () => {
     expect(frame).not.toContain('\t');
   });
 
+  it('flattens a model-supplied tab in the activity cell (R11-1)', () => {
+    // The activity label is model-authored too; the multiline sanitizer
+    // preserves \t by design, so the cell takes the same one-row sanitizer
+    // as the name cell — a literal tab measures as zero columns in ink
+    // while the terminal expands it to the next tab stop.
+    const registryConfig = (description: string) =>
+      makeRegistryConfig([
+        {
+          agentId: 'general-purpose-c1',
+          kind: 'agent',
+          recentActivities: [{ name: 'shell', description, at: 0 }],
+        } as Partial<AgentTask>,
+      ]).config;
+    const toolCalls = [
+      agentToolCall({
+        callId: 'c1',
+        subagentName: 'general-purpose',
+        taskDescription: 'Agent 1: Correctness',
+      }),
+    ];
+    const { lastFrame } = renderInline({
+      toolCalls,
+      config: registryConfig('a\tb'),
+    });
+    const frame = lastFrame() ?? '';
+    expect(frame).toContain('shell a b');
+    expect(frame).not.toContain('\t');
+    // The same row with the tab pre-flattened occupies the same one line.
+    const clean = renderInline({ toolCalls, config: registryConfig('a b') });
+    expect(frame.split('\n').length).toBe(
+      (clean.lastFrame() ?? '').split('\n').length,
+    );
+  });
+
+  it('flattens a newline in an unmapped activity tool name (R11-1)', () => {
+    // activityLabel folds newlines in the description but uses an unmapped
+    // tool name (no TOOL_DISPLAY_BY_NAME entry) verbatim, so the one-row
+    // flattening must happen at the cell like the tab case above.
+    const registryConfig = (name: string) =>
+      makeRegistryConfig([
+        {
+          agentId: 'general-purpose-c1',
+          kind: 'agent',
+          recentActivities: [{ name, description: 'x', at: 0 }],
+        } as Partial<AgentTask>,
+      ]).config;
+    const toolCalls = [
+      agentToolCall({
+        callId: 'c1',
+        subagentName: 'general-purpose',
+        taskDescription: 'Agent 1: Correctness',
+      }),
+    ];
+    const { lastFrame } = renderInline({
+      toolCalls,
+      config: registryConfig('evil\nname'),
+    });
+    const frame = lastFrame() ?? '';
+    expect(frame).toContain('evil name x');
+    const clean = renderInline({
+      toolCalls,
+      config: registryConfig('evil name'),
+    });
+    expect(frame.split('\n').length).toBe(
+      (clean.lastFrame() ?? '').split('\n').length,
+    );
+  });
+
   it('strips escape sequences and control bytes from the agent name', () => {
     // The name cell takes sanitizeTerminalLine, which removes ANSI/VT
     // sequences and the C0/C1 controls before it flattens. A swap back to a
     // sanitizer that keeps them would let a model-authored name drive the
-    // terminal: an OSC title, a BEL and a NUL here.
+    // terminal: an OSC title, a BEL and a NUL here. The OSC's own BEL
+    // terminator is consumed together with the sequence by strip-ansi, so
+    // the trailing BEL stands alone to exercise the bare-C0 filter.
     const hostile = agentToolCall({
       callId: 'c1',
       subagentName: 'general-purpose',
-      taskDescription: 'Agent 1: a\x1b]0;pwned\x07b\x00c',
+      taskDescription: 'Agent 1: a\x1b]0;pwned\x07b\x00c\x07d',
     });
     const { lastFrame } = renderInline({ toolCalls: [hostile] });
     const frame = lastFrame() ?? '';
     expect(frame).not.toContain('pwned');
     expect(frame).not.toContain('\x07');
     expect(frame).not.toContain('\x00');
-    expect(frame).toContain('Agent 1: abc');
+    expect(frame).toContain('Agent 1: abcd');
   });
 
   it('renders nothing for an empty toolCalls list', () => {
