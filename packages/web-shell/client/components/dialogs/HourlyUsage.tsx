@@ -166,7 +166,7 @@ export function HourlyUsage({ hourly }: { hourly: Hourly }) {
                     <span>{h.sessions.toLocaleString()}</span>
                     <span>
                       {h.inputTokens
-                        ? `${Math.round((h.cachedTokens / h.inputTokens) * 100)}%`
+                        ? `${Math.round(Math.max(0, Math.min(1, h.cachedTokens / h.inputTokens)) * 100)}%`
                         : '—'}
                     </span>
                   </>
