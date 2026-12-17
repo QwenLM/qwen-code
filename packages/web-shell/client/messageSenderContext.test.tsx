@@ -6,7 +6,10 @@ import {
   MessageSenderProvider,
   useMessageSender,
   useMessageSenderContextValue,
+  type SenderSessionOpener,
 } from './messageSenderContext';
+import { I18nProvider } from './i18n';
+import { UserMessage } from './components/messages/UserMessage';
 import type { OpenSessionRequest } from './subagentDetailsContext';
 
 (
@@ -14,6 +17,7 @@ import type { OpenSessionRequest } from './subagentDetailsContext';
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
 type SenderValue = ReturnType<typeof useMessageSender>;
+const CLIENT = {} as never;
 
 const mounted: Array<{ root: Root; container: HTMLElement }> = [];
 
@@ -46,12 +50,16 @@ function Host({
   openSessionPanel,
   onValue,
   currentSessionSummary,
+  canOpenSender,
+  catalogRevision,
+  onOpenSession,
+  children,
 }: {
   peekSenderTitle?: (
     client: never,
     sessionId: string,
     workspaceCwd: string,
-  ) => { displayName?: string } | undefined;
+  ) => { displayName?: string; parentSessionId?: string } | undefined;
   openSessionPanel?: (task: {
     sessionId: string;
     workspaceCwd: string;
@@ -59,18 +67,26 @@ function Host({
   }) => void;
   onValue: (value: SenderValue) => void;
   currentSessionSummary?: { sessionId?: string; parentSessionId?: string };
+  canOpenSender?: (request: OpenSessionRequest) => boolean;
+  catalogRevision?: number;
+  onOpenSession?: SenderSessionOpener;
+  children?: ReactNode;
 }) {
   const value = useMessageSenderContextValue({
     currentSessionSummary,
     sessionId: 'self',
     workspaceCwd: '/work/projA',
-    client: {} as never,
+    client: CLIENT,
     peekSenderTitle: peekSenderTitle as never,
     openSessionPanel,
+    canOpenSender,
+    catalogRevision,
+    onOpenSession,
   });
   return (
     <MessageSenderProvider value={value}>
       <Probe onValue={onValue} />
+      {children}
     </MessageSenderProvider>
   );
 }
@@ -135,5 +151,114 @@ describe('useMessageSenderContextValue', () => {
     );
     const value = captured[captured.length - 1];
     expect(value?.parentSessionId).toBeUndefined();
+  });
+
+  it('gates navigation through the host predicate and exposes it on the opener', () => {
+    const captured: SenderValue[] = [];
+    const openSessionPanel = vi.fn();
+    const canOpenSender = vi.fn(() => false);
+    render(
+      <Host
+        openSessionPanel={openSessionPanel}
+        canOpenSender={canOpenSender}
+        onValue={(value) => captured.push(value)}
+      />,
+    );
+    const value = captured[captured.length - 1];
+    const request: OpenSessionRequest = {
+      sessionId: 'sender',
+      workspaceCwd: '/work/projB',
+      title: 'Sender',
+    };
+    expect(value?.onOpenSession?.canOpen?.(request)).toBe(false);
+    value?.onOpenSession?.(request);
+    expect(openSessionPanel).not.toHaveBeenCalled();
+  });
+
+  it('hands a host-supplied opener through unchanged', () => {
+    const captured: SenderValue[] = [];
+    const opener = vi.fn() as SenderSessionOpener;
+    opener.canOpen = () => true;
+    render(
+      <Host onOpenSession={opener} onValue={(value) => captured.push(value)} />,
+    );
+    const value = captured[captured.length - 1];
+    expect(value?.onOpenSession).toBe(opener);
+    const request: OpenSessionRequest = { sessionId: 'sender' };
+    value?.onOpenSession?.(request);
+    expect(opener).toHaveBeenCalledWith(request);
+  });
+
+  it('falls back to the catalog-peek parent when the live summary is missing or stale', () => {
+    const captured: SenderValue[] = [];
+    const peekSenderTitle = vi.fn((_client: never, sid: string) =>
+      sid === 'self'
+        ? { displayName: 'Current', parentSessionId: 'parent-1' }
+        : { displayName: 'Caller' },
+    );
+    render(
+      <Host
+        peekSenderTitle={peekSenderTitle as never}
+        onValue={(value) => captured.push(value)}
+      />,
+    );
+    expect(captured[captured.length - 1]?.parentSessionId).toBe('parent-1');
+
+    render(
+      <Host
+        peekSenderTitle={peekSenderTitle as never}
+        currentSessionSummary={{
+          sessionId: 'other',
+          parentSessionId: 'stale-parent',
+        }}
+        onValue={(value) => captured.push(value)}
+      />,
+    );
+    expect(captured[captured.length - 1]?.parentSessionId).toBe('parent-1');
+  });
+
+  it('re-resolves sender titles when the exposed catalog revision advances', () => {
+    const captured: SenderValue[] = [];
+    let revision = 0;
+    const peekSenderTitle = vi.fn(() =>
+      revision === 0 ? undefined : { displayName: 'Resolved' },
+    );
+    const build = () => (
+      <I18nProvider language="en">
+        <Host
+          peekSenderTitle={peekSenderTitle as never}
+          catalogRevision={revision}
+          onValue={(value) => captured.push(value)}
+        >
+          <UserMessage
+            content="look"
+            sentFrom={{
+              type: 'source',
+              sessionId: 'abcdefgh12345678',
+              workspaceCwd: '/work/projA',
+            }}
+          />
+        </Host>
+      </I18nProvider>
+    );
+    const container = render(build());
+    const firstValue = captured[captured.length - 1];
+    expect(firstValue?.resolveSenderTitle?.('sender', '/work/projA')).toBe(
+      undefined,
+    );
+    expect(
+      container.querySelector('[data-web-shell-user-sent-from]')?.textContent,
+    ).toBe('From projA · abcdefgh');
+
+    revision = 1;
+    act(() => mounted[0]!.root.render(build()));
+    const nextValue = captured[captured.length - 1];
+    expect(nextValue).not.toBe(firstValue);
+    expect(nextValue?.resolveSenderTitle?.('sender', '/work/projA')).toBe(
+      'Resolved',
+    );
+    expect(
+      container.querySelector('[data-web-shell-user-sent-from]')?.textContent,
+    ).toBe('From projA · Resolved');
   });
 });

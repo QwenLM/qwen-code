@@ -174,6 +174,72 @@ describe('UserMessage sender marker', () => {
     ).toBe('DIV');
   });
 
+  it('keeps a host-refused sender static instead of opening it', () => {
+    const onOpenSession = Object.assign(vi.fn(), {
+      canOpen: () => false,
+    });
+    const container = render(
+      <I18nProvider language="en">
+        <MessageSenderProvider
+          value={{ workspaceCwd: '/work/projA', onOpenSession }}
+        >
+          <UserMessage
+            content="look"
+            sentFrom={{
+              type: 'source',
+              sessionId: 'caller',
+              workspaceCwd: '/work/projA',
+              title: 'Caller',
+            }}
+          />
+        </MessageSenderProvider>
+      </I18nProvider>,
+    );
+    const pill = container.querySelector('[data-web-shell-user-sent-from]');
+    expect(pill?.tagName).toBe('DIV');
+    expect(onOpenSession).not.toHaveBeenCalled();
+  });
+
+  it('leaves the sent-to target plain and never parent- or navigation-styled', () => {
+    const onOpenSession = vi.fn();
+    const container = render(
+      <I18nProvider language="en">
+        <MessageSenderProvider
+          value={{
+            parentSessionId: 'caller',
+            workspaceCwd: '/work/projA',
+            onOpenSession,
+          }}
+        >
+          <UserMessage
+            content="look"
+            sentFrom={{
+              type: 'source',
+              sessionId: 'caller',
+              workspaceCwd: '/work/projA',
+              title: 'Caller',
+              origin: 'user',
+            }}
+            sentTo={{
+              sessionId: 'caller',
+              workspaceCwd: '/work/projA',
+              title: 'Target',
+            }}
+          />
+        </MessageSenderProvider>
+      </I18nProvider>,
+    );
+    const from = container.querySelector('[data-web-shell-user-sent-from]')!;
+    const to = container.querySelector('[data-web-shell-user-sent-to]')!;
+    expect(from.tagName).toBe('BUTTON');
+    expect(from.querySelector('svg')).not.toBeNull();
+    expect(from.textContent).toContain('Sent by person');
+    expect(to.tagName).toBe('DIV');
+    expect(to.textContent).toBe('To projA · Target');
+    expect(to.querySelector('svg')).toBeNull();
+    expect(to.className).not.toBe(from.className);
+  });
+
   it('badges a person-forwarded message and tints the forwarded bubble', () => {
     const container = render(
       <I18nProvider language="en">

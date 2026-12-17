@@ -3,33 +3,34 @@ import { getTranslator } from './i18n';
 
 describe('web-shell sender lineage i18n', () => {
   it('localizes the sender lineage labels in every catalog', () => {
-    const locales = ['zh-CN', 'zh-TW', 'ru', 'ar'] as const;
-    const parameterized = [
+    const locales = ['en', 'zh-CN', 'zh-TW', 'ru', 'ar'] as const;
+    const withWorkspace = [
       'user.sentFrom',
       'user.sentTo',
-      'user.sentFromParent',
       'user.sentFromParentWorkspace',
     ] as const;
-    for (const key of parameterized) {
-      const en = getTranslator('en')(key, { session: 'S', workspace: 'W' });
-      expect(en).not.toBe(key);
-      expect(en).toContain('S');
-      for (const language of locales) {
-        const translated = getTranslator(language)(key, {
-          session: 'S',
-          workspace: 'W',
-        });
-        expect(translated).not.toBe(en);
-        expect(translated).toContain('S');
-      }
-    }
-    // The parent labels carry the workspace only in the cross-workspace form.
-    expect(
-      getTranslator('en')('user.sentFromParent', { session: 'S' }),
-    ).not.toContain('W');
-    const badgeEn = getTranslator('en')('user.sentFromByPerson');
-    expect(badgeEn).toBe('Sent by person');
     for (const language of locales) {
+      const t = getTranslator(language);
+      for (const key of withWorkspace) {
+        const label = t(key, { session: 'S', workspace: 'W' });
+        expect(label).not.toBe(key);
+        expect(label).toContain('S');
+        expect(label).toContain('W');
+      }
+      const parent = t('user.sentFromParent', {
+        session: 'S',
+        workspace: 'W',
+      });
+      expect(parent).not.toBe('user.sentFromParent');
+      expect(parent).toContain('S');
+      expect(parent).not.toContain('W');
+      expect(t('user.sentFromByPerson')).not.toBe('user.sentFromByPerson');
+    }
+    const english = getTranslator('en');
+    expect(english('user.sentFromParent', { session: 'S' })).not.toContain('W');
+    const badgeEn = english('user.sentFromByPerson');
+    expect(badgeEn).toBe('Sent by person');
+    for (const language of locales.slice(1)) {
       expect(getTranslator(language)('user.sentFromByPerson')).not.toBe(
         badgeEn,
       );

@@ -5019,6 +5019,16 @@ describe('following up a sub-session', () => {
       expectedApprovalMode: 'default',
       approvalModeBeforeStart: 'yolo',
     });
+    expect(b.promptMetas[1]).toEqual({
+      inputAnnotations: [
+        {
+          type: 'source',
+          sessionId: 'caller',
+          workspaceCwd: WS,
+          origin: 'agent',
+        },
+      ],
+    });
     expect(b.modeChanges).toEqual([]);
   });
 });

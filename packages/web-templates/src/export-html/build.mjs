@@ -397,10 +397,11 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // The parent-session sender marker (PR #20956) adds 2,245 bytes for the
 // sender line (lineage icon, pill markup and the user.sentFrom* catalogs);
 // the session-catalog lookup lives on the host and is injected as a context
-// resolver so the catalog store stays out of the transcript entry. Merging
-// onto that baseline measures 2,161,764 injected JS bytes (main's later
-// commits add 14); re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_161_764;
+// resolver so the catalog store stays out of the transcript entry. The
+// catalog-revision invalidation and host sender-navigation gate add 110 more
+// bytes (the gate itself is host-injected), measuring 2,161,874 injected JS
+// bytes; re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_161_874;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

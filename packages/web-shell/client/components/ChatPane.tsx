@@ -54,8 +54,12 @@ import {
 } from '@qwen-code/sdk/daemon';
 import type { ACPToolCall } from '../adapters/types';
 import { SubagentDetailsProvider } from '../subagentDetailsContext';
-import type { OpenSessionRequest } from '../subagentDetailsContext';
-import { MessageSenderProvider } from '../messageSenderContext';
+import {
+  MessageSenderProvider,
+  useMessageSenderContextValue,
+  type SenderSessionOpener,
+} from '../messageSenderContext';
+import { useSenderCatalogRevision } from '../useSenderCatalogRevision';
 import { peekSessionCatalogSummary } from '../session-catalog/session-catalog-store';
 import { MonitorDetailsProvider } from '../monitorDetailsContext';
 import { WorkflowDetailsProvider } from '../workflowDetailsContext';
@@ -354,7 +358,7 @@ export interface ChatPaneProps {
   onOpenGoals?: () => void;
   onRightPanelOpen?: (request: TurnOutputOpenRequest) => void;
   /** Open the session that sent a prompt (sender pill). Omitted → static pill. */
-  onOpenSession?: (request: OpenSessionRequest) => void;
+  onOpenSession?: SenderSessionOpener;
   onOpenMonitor?: (
     task: DaemonSessionMonitorTaskStatus,
     sessionId: string,
@@ -468,22 +472,16 @@ export function ChatPane({
   const actions = useActions();
   const sessionOwnerGuard = useDaemonSessionOwnerGuard();
   const workspace = useWorkspace();
-  const messageSenderContextValue = useMemo(
-    () => ({
-      parentSessionId: sessionSummary?.parentSessionId,
-      workspaceCwd: connection.workspaceCwd ?? workspaceCwd,
-      resolveSenderTitle: (sid: string, cwd: string) =>
-        peekSessionCatalogSummary(workspace.client, sid, cwd)?.displayName,
-      onOpenSession,
-    }),
-    [
-      connection.workspaceCwd,
-      onOpenSession,
-      sessionSummary?.parentSessionId,
-      workspace.client,
-      workspaceCwd,
-    ],
-  );
+  const senderCatalogRevision = useSenderCatalogRevision(workspace.client);
+  const messageSenderContextValue = useMessageSenderContextValue({
+    currentSessionSummary: sessionSummary,
+    sessionId: connection.sessionId,
+    workspaceCwd: connection.workspaceCwd ?? workspaceCwd,
+    client: workspace.client,
+    peekSenderTitle: peekSessionCatalogSummary,
+    onOpenSession,
+    catalogRevision: senderCatalogRevision,
+  });
   const paneSettingsCwd =
     connection.sessionContext?.kind === 'standalone'
       ? undefined

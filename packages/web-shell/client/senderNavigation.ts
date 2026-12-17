@@ -1,0 +1,93 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
+import {
+  resolveParentNavigationWorkspaceFacts,
+  type ParentNavigationContext,
+} from './components/sidebar/SessionTreeControls';
+import { canOpenParentWorkspace } from './components/sidebar/parent-workspace-gate';
+import { resolveSessionPrWorkspaceScope } from './components/sidebar/session-pr-refresh';
+
+/**
+ * The sender pill uses the header parent link's workspace scope and trust
+ * rules: a sender in an untrusted workspace, a locked-away workspace, or a
+ * foreign daemon path that is absent from the catalog (daemon-link) stays a
+ * static label.
+ */
+interface SenderNavigationHost {
+  currentSessionId?: string;
+  currentSessionSummary?: { sessionId?: string; workspaceCwd?: string };
+  currentWorkspaceCwd?: string;
+  workspaces?: readonly DaemonWorkspaceCapability[];
+  workspace?: ParentNavigationContext;
+  connection?: ParentNavigationContext & { sessionId?: string };
+  lockedWorkspaceCwd?: string;
+}
+
+export function createSenderNavigationGate(
+  currentSessionSummary: SenderNavigationHost['currentSessionSummary'],
+  workspaces: SenderNavigationHost['workspaces'],
+  workspace: SenderNavigationHost['workspace'],
+  connection: SenderNavigationHost['connection'],
+  lockedWorkspaceCwd: SenderNavigationHost['lockedWorkspaceCwd'],
+): (request: { workspaceCwd?: string }) => boolean {
+  return (request) =>
+    canOpenSenderSession({
+      currentSessionSummary,
+      workspaces,
+      workspace,
+      connection,
+      lockedWorkspaceCwd,
+      targetWorkspaceCwd: request.workspaceCwd,
+    });
+}
+
+export function canOpenSenderSession(
+  options: SenderNavigationHost & {
+    targetWorkspaceCwd: string | undefined;
+  },
+): boolean {
+  const targetCwd = options.targetWorkspaceCwd?.trim();
+  if (!targetCwd) return false;
+  const { workspaceCatalogAdvertised, primaryWorkspaceCwd } =
+    resolveParentNavigationWorkspaceFacts({
+      workspaces: options.workspaces,
+      workspace: options.workspace,
+      connection: options.connection,
+    });
+  const currentSessionId =
+    options.currentSessionId ?? options.connection?.sessionId;
+  const matchingSummary =
+    options.currentSessionSummary?.sessionId === currentSessionId
+      ? options.currentSessionSummary
+      : undefined;
+  const currentWorkspaceCwd = resolveSessionPrWorkspaceScope({
+    sessionWorkspaceCwd:
+      matchingSummary?.workspaceCwd ??
+      options.currentWorkspaceCwd ??
+      options.connection?.workspaceCwd,
+    workspaces: options.workspaces,
+    workspaceCatalogAdvertised,
+    primaryWorkspaceCwd,
+    lockedWorkspaceCwd: options.lockedWorkspaceCwd,
+    allowImplicitPrimaryFallback: true,
+  }).cwd;
+  const scope = resolveSessionPrWorkspaceScope({
+    sessionWorkspaceCwd: targetCwd,
+    workspaces: options.workspaces,
+    workspaceCatalogAdvertised,
+    primaryWorkspaceCwd,
+    lockedWorkspaceCwd: options.lockedWorkspaceCwd,
+    allowImplicitPrimaryFallback: true,
+  });
+  return canOpenParentWorkspace({
+    kind: scope.kind,
+    targetCwd,
+    lockedWorkspaceCwd: options.lockedWorkspaceCwd,
+    currentWorkspaceCwd,
+  });
+}

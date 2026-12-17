@@ -53,4 +53,30 @@ describe('daemon UI normalizer — sender origin', () => {
       throw new Error('Missing user message');
     expect(unknown.meta?.sourceAnnotation).not.toHaveProperty('origin');
   });
+
+  it('carries the agent sender origin', () => {
+    const [message] = normalizeDaemonEvent({
+      v: 1,
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'user_message_chunk',
+          content: { type: 'text', text: 'go' },
+          _meta: {
+            inputAnnotations: [
+              {
+                type: 'source',
+                sessionId: 'caller',
+                workspaceCwd: '/work/a',
+                origin: 'agent',
+              },
+            ],
+          },
+        },
+      },
+    });
+    if (message?.type !== 'user.text.delta')
+      throw new Error('Missing user message');
+    expect(message.meta?.sourceAnnotation).toMatchObject({ origin: 'agent' });
+  });
 });

@@ -3473,10 +3473,16 @@ export class BridgeClient implements Client {
         typeof params['titleSource'] === 'string'
           ? params['titleSource']
           : undefined;
-      // A manual rename held in memory outranks a late auto title, the same
-      // precedence the persist path enforces; applying it here would regress
-      // the live summary until the next catalog refresh.
-      if (titleSource !== 'manual' && entry.displayNameSource === 'manual') {
+      // A manual rename held in memory outranks a late background auto title,
+      // the same precedence the persist path enforces; applying it here would
+      // regress the live summary until the next catalog refresh. An explicit
+      // `/rename --auto` writes `titleSource: 'auto'` too, so the child marks
+      // it to keep that user action from being mistaken for a background one.
+      if (
+        titleSource !== 'manual' &&
+        entry.displayNameSource === 'manual' &&
+        params['explicitRename'] !== true
+      ) {
         return;
       }
       entry.displayName = title;

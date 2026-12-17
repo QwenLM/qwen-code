@@ -32,12 +32,14 @@ import {
 } from './sessionTree';
 import type { SessionStackInfo } from './session-stack';
 import { useSessionTree, type SessionTreeControllers } from './useSessionTree';
+import { resolveSessionPrWorkspaceScope } from './session-pr-refresh';
 import {
-  resolveSessionPrWorkspaceScope,
-  type SessionPrWorkspaceScope,
-} from './session-pr-refresh';
+  canOpenParentWorkspace,
+  type ParentWorkspaceScopeKind,
+} from './parent-workspace-gate';
 
-export type ParentWorkspaceScopeKind = SessionPrWorkspaceScope['kind'];
+export { canOpenParentWorkspace };
+export type { ParentWorkspaceScopeKind };
 
 /**
  * Workspace facts the chat header resolves parent navigation against. They are
@@ -60,7 +62,7 @@ type ParentNavigationCapabilities =
   | null
   | undefined;
 
-type ParentNavigationContext = {
+export type ParentNavigationContext = {
   capabilities?: ParentNavigationCapabilities;
   workspaceCwd?: string;
 };
@@ -99,16 +101,6 @@ export function resolveParentNavigationWorkspaceFacts(options: {
       connectionCapabilities?.workspaceCwd,
   };
 }
-
-const NAVIGABLE_KNOWN_SCOPE_KINDS: Record<
-  Exclude<ParentWorkspaceScopeKind, 'unknown'>,
-  boolean
-> = {
-  primary: true,
-  locked: true,
-  restricted: true,
-  untrusted: false,
-};
 
 type Translate = ReturnType<typeof useI18n>['t'];
 
@@ -392,28 +384,6 @@ export function resolveHeaderParentSession(
         parentInfo.artifactCount,
       ),
   };
-}
-
-/**
- * Parent navigation must agree across the chat header and the details
- * surfaces: both resolve the parent's workspace with
- * `resolveSessionPrWorkspaceScope` and gate it here — only a known, trusted
- * workspace is navigable, and a locked sidebar may not link out to another
- * workspace. An `unknown` scope means the cwd is absent from the advertised
- * catalog, so it is only navigable when it is the workspace the session
- * already runs in (the catalog-less primary case).
- */
-export function canOpenParentWorkspace(options: {
-  kind: ParentWorkspaceScopeKind;
-  targetCwd: string | undefined;
-  lockedWorkspaceCwd: string | undefined;
-  currentWorkspaceCwd: string | undefined;
-}): boolean {
-  const { kind, targetCwd, lockedWorkspaceCwd, currentWorkspaceCwd } = options;
-  if (!targetCwd) return false;
-  if (lockedWorkspaceCwd && targetCwd !== lockedWorkspaceCwd) return false;
-  if (kind === 'unknown') return targetCwd === currentWorkspaceCwd;
-  return NAVIGABLE_KNOWN_SCOPE_KINDS[kind];
 }
 
 export function useParentSessionDetails(options: {

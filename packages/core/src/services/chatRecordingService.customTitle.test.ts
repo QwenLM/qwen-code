@@ -315,6 +315,21 @@ describe('ChatRecordingService - recordCustomTitle', () => {
     expect(chatRecordingService.getCurrentCustomTitle()).toBe('second-title');
   });
 
+  it('marks an explicit auto rename on the title observer', async () => {
+    const callback = vi.fn();
+    chatRecordingService.setTitleRecordedCallback(callback);
+
+    await expect(
+      chatRecordingService.recordCustomTitle('Explicit auto', 'auto'),
+    ).resolves.toBe(true);
+    expect(callback).toHaveBeenCalledWith(
+      'Explicit auto',
+      'auto',
+      'test-session-id',
+      true,
+    );
+  });
+
   it('keeps durable success when the title observer throws', async () => {
     chatRecordingService.setTitleRecordedCallback(() => {
       throw new Error('observer failed');

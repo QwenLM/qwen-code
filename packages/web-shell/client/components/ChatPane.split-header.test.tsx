@@ -180,22 +180,34 @@ vi.mock('../monitorDetailsContext', async () => {
   };
 });
 
-vi.mock('./TranscriptViewport', () => ({
-  TranscriptViewport: forwardRef(function MockTranscriptViewport(
-    props: any,
-    ref: any,
-  ) {
-    useImperativeHandle(ref, () => ({
-      scrollToBottom: transcriptScrollToBottom,
-    }));
-    return (
-      <div data-testid="pane-messages">
-        {props.messages.length}
-        {props.tailContent}
-      </div>
-    );
-  }),
-}));
+vi.mock('./TranscriptViewport', async () => {
+  const { UserMessage } = await import('./messages/UserMessage');
+  return {
+    TranscriptViewport: forwardRef(function MockTranscriptViewport(
+      props: any,
+      ref: any,
+    ) {
+      useImperativeHandle(ref, () => ({
+        scrollToBottom: transcriptScrollToBottom,
+      }));
+      return (
+        <div data-testid="pane-messages">
+          {props.messages.length}
+          {props.messages.map((message: any) =>
+            message?.sentFrom ? (
+              <UserMessage
+                key={message.id}
+                content={message.content}
+                sentFrom={message.sentFrom}
+              />
+            ) : null,
+          )}
+          {props.tailContent}
+        </div>
+      );
+    }),
+  };
+});
 
 vi.mock('./StreamingStatus', () => ({
   StreamingStatus: () => null,
@@ -760,5 +772,42 @@ describe('ChatPane split header and reconnect', () => {
     expect(
       container!.querySelector('[data-testid="transcript-too-large-reopen"]'),
     ).not.toBeNull();
+  });
+
+  it('renders and opens sender markers inside the pane sender context', () => {
+    messagesState = [
+      {
+        id: 'm1',
+        role: 'user',
+        content: 'hi',
+        sentFrom: {
+          type: 'source',
+          sessionId: 'parent-1',
+          workspaceCwd: '/w',
+          title: 'Parent title',
+        },
+      },
+    ];
+    const onOpenSession = vi.fn();
+    render({
+      sessionSummary: {
+        sessionId: 'sess-1',
+        parentSessionId: 'parent-1',
+        workspaceCwd: '/w',
+      },
+      workspaceCwd: '/w',
+      onOpenSession,
+    });
+    const pill = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-user-sent-from]',
+    );
+    expect(pill?.tagName).toBe('BUTTON');
+    expect(pill?.textContent).toContain('Parent session · Parent title');
+    act(() => pill?.click());
+    expect(onOpenSession).toHaveBeenCalledWith({
+      sessionId: 'parent-1',
+      workspaceCwd: '/w',
+      title: 'Parent title',
+    });
   });
 });

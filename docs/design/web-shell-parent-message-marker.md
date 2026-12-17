@@ -63,13 +63,19 @@ unusable in practice:
 
 - `SessionEntry` gains `displayNameSource?: 'auto' | 'manual'`.
 - `initializeSessionTitle` sets `entry.displayName` and `displayNameSource`
-  synchronously (mirroring `updateSessionMetadata`), and publishes the metadata
-  event only when the entry still holds that auto title — a manual rename that
-  landed while the persist was in flight wins.
-- `updateSessionMetadata` records `displayNameSource` alongside `displayName`.
+  synchronously (mirroring `updateSessionMetadata`), reverts that optimistic
+  value when the child refuses the persist (`persisted !== true` or rejection),
+  and publishes the metadata event only when the entry still holds that auto
+  title — a manual rename or child title update that landed while the persist
+  was in flight wins.
+- `updateSessionMetadata` records `displayNameSource` only when the name
+  actually changes; a same-title PATCH is a no-op rather than an unpersisted
+  source flip.
 - The `qwen/notify/session/title-update` handler applies the child title to
-  `entry.displayName`, except that an `auto` title never overwrites a `manual`
-  one (the same precedence the persist path already enforces).
+  `entry.displayName`, except that a background `auto` title never overwrites
+  a `manual` one. Explicit in-process `/rename` and `/rename --auto` carry
+  `explicitRename: true` on the notification so their `auto`-sourced title is
+  still applied over a live manual name.
 - Session restore hydrates `entry.displayName`/`displayNameSource` from
   `SessionService.getSessionTitleInfo(sessionId)` when the entry has no name, so
   a restored session's summary reports its persisted title.
@@ -92,14 +98,16 @@ unusable in practice:
 
 ### Web Shell (`packages/web-shell/client`)
 
-- A new `MessageSenderContext` provides the current session's `parentSessionId`,
-  the viewer's `workspaceCwd`, a host-injected `resolveSenderTitle` lookup, and
-  an optional `onOpenSession` callback. `App` provides it around the main
-  message list and `ChatPane` around its surface (split view and embedded
-  panes), with the open callback threaded from `App` through `SplitView`. The
-  catalog lookup is injected as `peekSenderTitle` by those hosts so importing
-  the context never pulls the session catalog into the read-only transcript
-  bundle.
+- A new `MessageSenderContext` provides the current session's
+  `parentSessionId` (live summary, falling back to the catalog peek like the
+  header parent link), the viewer's `workspaceCwd`, a host-injected
+  `resolveSenderTitle` lookup, an optional `onOpenSession` callback, and a host
+  catalog revision input that invalidates the resolver after catalog hydration
+  or a rename. `App` provides it around the main message list and `ChatPane`
+  around its surface (split view and embedded panes), with the open callback
+  threaded from `App` through `SplitView`. The catalog lookup is injected as
+  `peekSenderTitle` by those hosts so importing the context never pulls the
+  session catalog into the read-only transcript bundle.
 - `UserMessage` resolves the sender title as: annotation `title` → host
   `resolveSenderTitle` (backed by the catalog's `peekSessionCatalogSummary`)
   → short session id. The "Untitled session" fallback is removed for
@@ -108,10 +116,15 @@ unusable in practice:
   parent label (workspace prefix only when the sender lives in another
   workspace); other senders keep the existing `user.sentFrom` wording with the
   resolved title.
-- The line renders as a pill with a lineage icon; when `onOpenSession` is
-  available it is a button that opens the sender session through the existing
-  session panel (the same lock/trust checks as the header parent link — no
-  `repliedHere` bypass).
+- The `sentFrom` line renders as a pill with a lineage icon; the `sentTo` line
+  stays plain text sharing only the resolved-title fallback. When the host
+  supplies `onOpenSession` and its workspace gate accepts the sender, the
+  `sentFrom` pill is a button that opens the sender session through the existing
+  session panel. The gate resolves the sender's workspace scope with the same
+  `resolveSessionPrWorkspaceScope` / `canOpenParentWorkspace` predicate as the
+  header parent link (no `repliedHere` bypass), so an untrusted workspace, a
+  locked-away workspace, or a daemon-link remote path absent from the catalog
+  stays a static label instead of opening a dead local session.
 - A bubble with `sentFrom` gets a bordered, lightly tinted treatment
   (`forwardedBubble`), distinct from locally typed messages and from the
   scheduled-task card.
@@ -126,13 +139,19 @@ unusable in practice:
   fixes all of them, while the UI fallback only covers display.
 - **Manual-over-auto precedence is kept in memory.** The persist path already
   refuses to overwrite a manual title; the in-memory field now follows the same
-  rule so a late auto notification cannot regress a rename.
+  rule so a late background auto notification cannot regress a rename. An
+  explicit `/rename` or `/rename --auto` is marked by the child and still
+  applies to a manually named session, so the guard never swallows a user
+  action.
 - **`origin` is optional and additive.** Old daemons, old transcripts, and old
   peers omit it; consumers treat absence as "unknown" and render no badge. No
   wire version bump is needed.
-- **The sender pill reuses the session panel.** `openSessionPanel` already
-  enforces the workspace lock; the pill passes no `repliedHere`, matching the
-  header parent link's semantics rather than the child-reply shortcut.
+- **The sender pill reuses the session panel behind the header workspace
+  gate.** `openSessionPanel` enforces the workspace lock; the sender gate adds
+  the trust/scope predicate the header parent link uses so foreign/remote
+  senders never load a wrong-daemon session. The pill passes no `repliedHere`,
+  matching the header parent link's semantics rather than the child-reply
+  shortcut.
 - **Catalog peek stays on the host.** `peekSessionCatalogSummary` is a
   synchronous cache read already used during render by the session tree; the
   host injects it as `peekSenderTitle` and the context exposes a
@@ -143,10 +162,13 @@ unusable in practice:
 
 ## Files affected
 
-- `packages/acp-bridge/src/session-control-plane.ts`, `bridgeClient.ts` (+ tests)
+- `packages/acp-bridge/src/session-control-plane.ts`, `bridgeClient.ts`,
+  `session-title-hydration.ts` (+ tests)
 - `packages/cli/src/serve/create-sub-session.ts`, `routes/daemon-link.ts` (+ tests)
 - `packages/sdk-protocol/src/ui/types.ts`, `ui/normalizer.ts` (+ tests)
 - `packages/web-shell/client/messageSenderContext.tsx` (new) / `.test.tsx` (new),
+  `senderNavigation.ts` (new), `useSenderCatalogRevision.ts` (new),
+  `components/sidebar/parent-workspace-gate.ts` (new),
   `components/messages/UserMessage.tsx` / `.module.css` / `.test.tsx`,
   `App.tsx`, `components/ChatPane.tsx`, `components/SplitView.tsx`,
   `i18n.tsx`, `i18n-zh-cn.ts`, `i18n-zh-tw.ts`, `i18n-ru-part6.ts`, `i18n-ar.ts`,
@@ -162,11 +184,15 @@ unusable in practice:
   leaves the entry unnamed rather than failing the restore.
 - `displayNameSource` is in-memory only; after a restart it is re-derived from
   the persisted title source.
-- The sender pill is a button only when the host provides `onOpenSession`;
-  embedded surfaces without the callback (e.g. the event-inbox side pane) render
-  a static pill. This is a deliberate scope boundary.
+- The sender pill is a button only when the host provides `onOpenSession` and
+  the sender's workspace passes the header parent link's scope/trust gate;
+  embedded surfaces without the callback (e.g. the event-inbox side pane),
+  untrusted or locked-away workspaces, and daemon-link remote paths render a
+  static pill. This is a deliberate scope boundary.
 - Catalog lookups depend on the sender being present in the loaded catalog page;
-  when it is not, the short-id fallback applies. No extra fetch is issued.
+  when it is not, the short-id fallback applies. No extra fetch is issued. The
+  host passes a catalog revision into the context so a pill that first rendered
+  the short id re-resolves once the catalog hydrates or the sender is renamed.
 
 ## Validation plan
 
@@ -188,8 +214,11 @@ unusable in practice:
 - Historical annotations without a title render the catalog title or the short
   id, never "Untitled session".
 - Parent senders are labeled as the parent session; the pill opens the sender
-  when the host allows navigation; a person-forwarded message shows the badge.
-- A manual rename is never overwritten in memory by a late auto title.
+  when the host allows navigation (and stays static for untrusted, locked-away,
+  or daemon-link remote senders); a person-forwarded message shows the badge.
+- A manual rename is never overwritten in memory by a late background auto
+  title, while an explicit `/rename` or `/rename --auto` still updates the
+  live summary.
 
 ## Open questions
 

@@ -25,6 +25,7 @@ function sourcedUserEvent(
   text: string,
   id: number,
   origin?: 'agent' | 'user',
+  options: { omitTitle?: boolean; sessionId?: string } = {},
 ): DaemonEvent {
   return {
     id,
@@ -39,9 +40,9 @@ function sourcedUserEvent(
           inputAnnotations: [
             {
               type: 'source',
-              sessionId: PARENT_SESSION_ID,
+              sessionId: options.sessionId ?? PARENT_SESSION_ID,
               workspaceCwd: '/tmp/qwen-web-shell-e2e',
-              title: 'Parent title',
+              ...(options.omitTitle ? {} : { title: 'Parent title' }),
               ...(origin ? { origin } : {}),
             },
           ],
@@ -69,7 +70,14 @@ async function replay(page: Page, info: TestInfo, events: DaemonEvent[]) {
   });
   // The status route reads the addressed entry from the session list; give the
   // current session a parent so the sender pill resolves the parent label.
-  scenario.sessions = childSummary(scenario);
+  scenario.sessions = [
+    ...childSummary(scenario),
+    {
+      sessionId: PARENT_SESSION_ID,
+      workspaceCwd: scenario.workspaceCwd,
+      displayName: 'Parent title',
+    },
+  ];
   const daemon = await installMockDaemon(page, scenario, {
     baseURL: String(info.project.use.baseURL),
   });
@@ -121,4 +129,30 @@ test('an agent dispatch carries no person badge @smoke', async ({
   const pill = page.locator('[data-web-shell-user-sent-from]');
   await expect(pill).toContainText('Parent session · Parent title');
   await expect(pill).not.toContainText('Sent by person');
+});
+
+test('title-less annotations resolve through the catalog, fall back to the short id, and open the sender @smoke', async ({
+  page,
+}, info) => {
+  await replay(page, info, [
+    sourcedUserEvent('Catalog dispatch', 1, 'agent', { omitTitle: true }),
+    assistantTextEvent('Working on it.', { id: 2 }),
+    turnCompleteEvent('one', { id: 3 }),
+    sourcedUserEvent('Unknown dispatch', 4, 'agent', {
+      omitTitle: true,
+      sessionId: 'abcdefgh12345678',
+    }),
+    assistantTextEvent('Done.', { id: 5 }),
+    turnCompleteEvent('two', { id: 6 }),
+  ]);
+
+  const pills = page.locator('[data-web-shell-user-sent-from]');
+  await expect(pills).toHaveCount(2);
+  await expect(pills.nth(0)).toContainText('Parent session · Parent title');
+  await expect(pills.nth(1)).toContainText(
+    'From qwen-web-shell-e2e · abcdefgh',
+  );
+  await expect(pills.nth(0)).toHaveRole('button');
+  await pills.nth(0).click();
+  await expect(page.getByTestId('session-panel')).toBeVisible();
 });

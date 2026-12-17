@@ -231,6 +231,8 @@ import {
   MessageSenderProvider,
   useMessageSenderContextValue,
 } from './messageSenderContext';
+import { createSenderNavigationGate } from './senderNavigation';
+import { useSenderCatalogRevision } from './useSenderCatalogRevision';
 import { TurnCallsProvider } from './turnCallsContext';
 import {
   useModelConfigurations,
@@ -7009,6 +7011,7 @@ export function App({
     },
     [getDefaultReviewPanelWidth, lockedWorkspaceCwd, pushToast, t],
   );
+  const senderCatalogRevision = useSenderCatalogRevision(workspace.client);
   const messageSenderContextValue = useMessageSenderContextValue({
     currentSessionSummary,
     sessionId: connection.sessionId,
@@ -7016,6 +7019,14 @@ export function App({
     client: workspace.client,
     peekSenderTitle: peekSessionCatalogSummary,
     openSessionPanel,
+    catalogRevision: senderCatalogRevision,
+    canOpenSender: createSenderNavigationGate(
+      currentSessionSummary,
+      workspaces,
+      workspace,
+      connection,
+      lockedWorkspaceCwd,
+    ),
   });
   const openImagePanel = useCallback(
     (src: string, alt?: string, source?: ImageTabSource) => {

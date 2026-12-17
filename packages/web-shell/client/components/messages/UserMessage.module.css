@@ -53,8 +53,20 @@
 }
 
 /* An agent's post in the session: named like an agent reply, but kept on the
-   message's own side. Rendered as a compact lineage pill. */
+   message's own side. */
 .sentFrom {
+  min-width: 0;
+  max-width: 100%;
+  margin-bottom: 4px;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: var(--web-shell-text-xs, 12px);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Incoming sender lineage: a compact pill that reads apart from local text. */
+.senderPill {
   display: flex;
   align-items: center;
   gap: 4px;

@@ -5,6 +5,7 @@
  */
 
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { hydrateRestoredTitle } from './session-title-hydration.js';
 import { getHeadCommit } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import {
   clearLiveSessionPromptTime,
@@ -9695,23 +9696,7 @@ export function createSessionControlPlane(
           state._meta['hasRunningBackgroundTasks'];
       }
       Object.assign(entry, extractAutomaticMemoryMeta(state._meta));
-      if (entry.displayName === undefined) {
-        // The child's load response carries no title; recover the persisted
-        // one so a restored session's summary (and any sub-session it
-        // dispatches) reports its real name. A read failure leaves it unnamed.
-        try {
-          const titleInfo = new SessionService(workspaceKey, {
-            runtimeBaseDir: opts.artifactSnapshotRuntimeBaseDir,
-          }).getSessionTitleInfo(req.sessionId);
-          if (titleInfo.title) {
-            entry.displayName = titleInfo.title;
-            entry.displayNameSource =
-              titleInfo.source === 'manual' ? 'manual' : 'auto';
-          }
-        } catch {
-          /* title stays unknown */
-        }
-      }
+      hydrateRestoredTitle(workspaceKey, req.sessionId, opts, entry);
       if (replayPartial === true) {
         entry.restoreReplayPartial = true;
       }
@@ -14038,6 +14023,19 @@ export function createSessionControlPlane(
       if (!entry) throw new SessionNotFoundError(sessionId);
       resolveTrustedClientId(entry, context?.clientId);
       if (entry.displayName === undefined) {
+        const previousDisplayName = entry.displayName;
+        const previousDisplayNameSource = entry.displayNameSource;
+        const revertOptimistic = () => {
+          if (
+            byId.get(sessionId) !== entry ||
+            entry.displayNameSource === 'manual' ||
+            entry.displayName !== displayName
+          ) {
+            return;
+          }
+          entry.displayName = previousDisplayName;
+          entry.displayNameSource = previousDisplayNameSource;
+        };
         // Mirror updateSessionMetadata: the live summary must report the title
         // immediately, not only after the child's async persist settles.
         entry.displayName = displayName;
@@ -14050,7 +14048,10 @@ export function createSessionControlPlane(
           })
           .then((result: unknown) => {
             const outcome = result as { persisted?: boolean } | undefined;
-            if (outcome?.persisted !== true) return;
+            if (outcome?.persisted !== true) {
+              revertOptimistic();
+              return;
+            }
             markSessionCatalogChanged();
             // A manual rename can already be visible while its write queues
             // behind the automatic title write.
@@ -14067,6 +14068,7 @@ export function createSessionControlPlane(
             });
           })
           .catch((error: unknown) => {
+            revertOptimistic();
             writeStderrLine(
               `qwen serve: failed to initialize displayName for ${sessionId}: ${String(error)}`,
             );
@@ -14135,9 +14137,9 @@ export function createSessionControlPlane(
         validateSessionDisplayName(metadata.displayName);
         const nextDisplayName = metadata.displayName || undefined;
         const titleSource = metadata.titleSource ?? 'manual';
-        entry.displayNameSource = nextDisplayName ? titleSource : undefined;
         if (entry.displayName !== nextDisplayName) {
           entry.displayName = nextDisplayName;
+          entry.displayNameSource = nextDisplayName ? titleSource : undefined;
           // The catalog exposes display names; an actual rename is a
           // static-metadata change. Mark before the SSE publish so the
           // revision never trails the client-visible event.

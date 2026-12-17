@@ -5312,6 +5312,7 @@ export class ChatRecordingService {
     customTitle: string,
     titleSource: TitleSource,
     sessionId: string,
+    explicitRename?: boolean,
   ) => void;
 
   setTitleRecordedCallback(
@@ -5320,6 +5321,7 @@ export class ChatRecordingService {
           customTitle: string,
           titleSource: TitleSource,
           sessionId: string,
+          explicitRename?: boolean,
         ) => void)
       | undefined,
   ): void {
@@ -5336,6 +5338,7 @@ export class ChatRecordingService {
         customTitle: string,
         titleSource: TitleSource,
         sessionId: string,
+        explicitRename?: boolean,
       ) => void)
     | undefined {
     return this.titleRecordedCallback;
@@ -5375,7 +5378,12 @@ export class ChatRecordingService {
     this.pendingExplicitTitleWrites++;
     this.autoTitleController?.abort();
     try {
-      return await this.persistCustomTitle(customTitle, titleSource, notify);
+      return await this.persistCustomTitle(
+        customTitle,
+        titleSource,
+        notify,
+        true,
+      );
     } finally {
       this.pendingExplicitTitleWrites--;
     }
@@ -5385,6 +5393,7 @@ export class ChatRecordingService {
     customTitle: string,
     titleSource: TitleSource,
     notify = true,
+    explicitRename = false,
   ): Promise<boolean> {
     this.pendingTitleWrites++;
     let persisted = false;
@@ -5407,11 +5416,20 @@ export class ChatRecordingService {
       this.currentTitleSource = titleSource;
       if (notify) {
         try {
-          this.titleRecordedCallback?.(
-            customTitle,
-            titleSource,
-            record.sessionId,
-          );
+          if (explicitRename && titleSource === 'auto') {
+            this.titleRecordedCallback?.(
+              customTitle,
+              titleSource,
+              record.sessionId,
+              true,
+            );
+          } else {
+            this.titleRecordedCallback?.(
+              customTitle,
+              titleSource,
+              record.sessionId,
+            );
+          }
         } catch {
           // Observer errors must never break title recording.
         }

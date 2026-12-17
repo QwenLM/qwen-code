@@ -377,30 +377,39 @@ function SenderLine({
       });
   const byPerson = kind === 'from' && annotation.origin === 'user';
   const onOpenSession = sender?.onOpenSession;
+  const request = {
+    sessionId: annotation.sessionId,
+    workspaceCwd: annotation.workspaceCwd,
+    title,
+  };
   const open =
-    kind === 'from' && onOpenSession
-      ? () =>
-          onOpenSession({
-            sessionId: annotation.sessionId,
-            workspaceCwd: annotation.workspaceCwd,
-            title,
-          })
+    kind === 'from' &&
+    onOpenSession &&
+    onOpenSession.canOpen?.(request) !== false
+      ? () => onOpenSession(request)
       : undefined;
-  const body = (
-    <>
-      <GitBranchIcon
-        size={12}
-        aria-hidden="true"
-        className={styles.sentFromIcon}
-      />
-      <span className={styles.sentFromLabel}>{label}</span>
-      {byPerson && (
-        <span className={styles.sentFromPersonBadge}>
-          {t('user.sentFromByPerson')}
-        </span>
-      )}
-    </>
-  );
+  const body =
+    kind === 'from' ? (
+      <>
+        <GitBranchIcon
+          size={12}
+          aria-hidden="true"
+          className={styles.sentFromIcon}
+        />
+        <span className={styles.sentFromLabel}>{label}</span>
+        {byPerson && (
+          <span className={styles.sentFromPersonBadge}>
+            {t('user.sentFromByPerson')}
+          </span>
+        )}
+      </>
+    ) : (
+      label
+    );
+  const className =
+    kind === 'from'
+      ? `${styles.senderPill}${open ? ` ${styles.sentFromButton}` : ''}`
+      : styles.sentFrom;
   const dataAttrs =
     kind === 'from'
       ? { 'data-web-shell-user-sent-from': '' }
@@ -408,7 +417,7 @@ function SenderLine({
   return open ? (
     <button
       type="button"
-      className={`${styles.sentFrom} ${styles.sentFromButton}`}
+      className={className}
       title={annotation.workspaceCwd}
       onClick={open}
       {...dataAttrs}
@@ -416,11 +425,7 @@ function SenderLine({
       {body}
     </button>
   ) : (
-    <div
-      className={styles.sentFrom}
-      title={annotation.workspaceCwd}
-      {...dataAttrs}
-    >
+    <div className={className} title={annotation.workspaceCwd} {...dataAttrs}>
       {body}
     </div>
   );

@@ -1994,8 +1994,12 @@ export const AppContainer = (props: AppContainerProps) => {
     // Chain with existing callback (e.g., Session's ACP notification)
     const existingCallback = chatRecordingService.getTitleRecordedCallback();
     chatRecordingService.setTitleRecordedCallback(
-      (customTitle, source, sessionId) => {
-        existingCallback?.(customTitle, source, sessionId);
+      (customTitle, source, sessionId, explicitRename) => {
+        if (explicitRename === undefined) {
+          existingCallback?.(customTitle, source, sessionId);
+        } else {
+          existingCallback?.(customTitle, source, sessionId, explicitRename);
+        }
         if (sessionId === config.getSessionId()) {
           setSessionName(customTitle);
         }

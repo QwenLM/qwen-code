@@ -5,8 +5,19 @@
  */
 
 import type { DaemonClient } from '@qwen-code/sdk/daemon';
-import { createContext, useContext, useMemo, type ReactNode } from 'react';
+import {
+  createContext,
+  useContext,
+  useMemo,
+  useRef,
+  type ReactNode,
+} from 'react';
 import type { OpenSessionRequest } from './subagentDetailsContext';
+
+export type SenderSessionOpener = ((request: OpenSessionRequest) => void) & {
+  /** Host navigation gate; a false answer keeps the sender label static. */
+  canOpen?: (request: OpenSessionRequest) => boolean;
+};
 
 /**
  * Ambient facts a user bubble needs to name and open the session that sent it:
@@ -23,16 +34,17 @@ export interface MessageSenderContextValue {
     sessionId: string,
     workspaceCwd: string,
   ) => string | undefined;
-  onOpenSession?: (request: OpenSessionRequest) => void;
+  onOpenSession?: SenderSessionOpener;
 }
 
 /**
  * Builds the sender context value for a host that can open a session in its
- * panel. Opening obeys the host's workspace lock (the panel callback decides),
- * so the sender link matches the header parent link — no `repliedHere` bypass.
- * Kept here so a host with a tight size budget (App.tsx) only calls one hook.
- * The catalog lookup is injected (`peekSenderTitle`) so importing this module
- * never pulls the session catalog into the read-only transcript bundle.
+ * panel. Opening obeys the host's workspace lock and trust gate through
+ * `canOpenSender` and the panel callback, so the sender link matches the
+ * header parent link — no `repliedHere` bypass. Kept here so a host with a
+ * tight size budget (App.tsx) only calls one hook. The catalog lookup is
+ * injected (`peekSenderTitle`) so importing this module never pulls the
+ * session catalog into the read-only transcript bundle.
  */
 export function useMessageSenderContextValue({
   currentSessionSummary,
@@ -41,6 +53,9 @@ export function useMessageSenderContextValue({
   client,
   peekSenderTitle,
   openSessionPanel,
+  onOpenSession: hostOnOpenSession,
+  canOpenSender,
+  catalogRevision,
 }: {
   currentSessionSummary?: {
     sessionId?: string;
@@ -53,53 +68,65 @@ export function useMessageSenderContextValue({
     client: DaemonClient,
     sessionId: string,
     workspaceCwd: string,
-  ) => { displayName?: string } | undefined;
+  ) => { displayName?: string; parentSessionId?: string } | undefined;
   openSessionPanel?: (task: {
     sessionId: string;
     workspaceCwd: string;
     label: string;
   }) => void;
+  onOpenSession?: SenderSessionOpener;
+  canOpenSender?: (request: OpenSessionRequest) => boolean;
+  catalogRevision?: number;
 }): MessageSenderContextValue {
-  const onOpenSession = useMemo(
-    () =>
-      openSessionPanel
-        ? (request: OpenSessionRequest) => {
-            const cwd = request.workspaceCwd ?? workspaceCwd;
-            if (!cwd) return;
-            openSessionPanel({
-              sessionId: request.sessionId,
-              workspaceCwd: cwd,
-              label: request.title,
-            });
-          }
-        : undefined,
-    [openSessionPanel, workspaceCwd],
-  );
+  const canOpenSenderRef = useRef(canOpenSender);
+  canOpenSenderRef.current = canOpenSender;
+  const hasCanOpenSender = canOpenSender !== undefined;
+  const onOpenSession = useMemo<SenderSessionOpener | undefined>(() => {
+    if (hostOnOpenSession) return hostOnOpenSession;
+    if (!openSessionPanel) return undefined;
+    const open = ((request: OpenSessionRequest) => {
+      const gate = canOpenSenderRef.current;
+      if (gate && !gate(request)) return;
+      const cwd = request.workspaceCwd ?? workspaceCwd;
+      if (!cwd) return;
+      openSessionPanel({
+        sessionId: request.sessionId,
+        workspaceCwd: cwd,
+        label: request.title,
+      });
+    }) as SenderSessionOpener;
+    if (hasCanOpenSender) {
+      open.canOpen = (request) => canOpenSenderRef.current?.(request) ?? true;
+    }
+    return open;
+  }, [hasCanOpenSender, hostOnOpenSession, openSessionPanel, workspaceCwd]);
   const resolveSenderTitle = useMemo(
     () =>
       client && peekSenderTitle
         ? (sid: string, cwd: string) =>
             peekSenderTitle(client, sid, cwd)?.displayName
         : undefined,
-    [client, peekSenderTitle],
+    // catalogRevision intentionally invalidates a lookup made before hydration
+    // or before a sender was renamed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [client, peekSenderTitle, catalogRevision],
   );
+  const cachedCurrent =
+    client && peekSenderTitle && sessionId && workspaceCwd
+      ? peekSenderTitle(client, sessionId, workspaceCwd)
+      : undefined;
+  const parentSessionId =
+    (currentSessionSummary && currentSessionSummary.sessionId === sessionId
+      ? currentSessionSummary.parentSessionId
+      : undefined) ?? cachedCurrent?.parentSessionId;
   return useMemo(
     () => ({
-      parentSessionId:
-        currentSessionSummary?.sessionId === sessionId
-          ? currentSessionSummary?.parentSessionId
-          : undefined,
+      parentSessionId,
       workspaceCwd,
       resolveSenderTitle,
       onOpenSession,
     }),
-    [
-      currentSessionSummary,
-      onOpenSession,
-      resolveSenderTitle,
-      sessionId,
-      workspaceCwd,
-    ],
+    [onOpenSession, parentSessionId, resolveSenderTitle, workspaceCwd],
   );
 }
 

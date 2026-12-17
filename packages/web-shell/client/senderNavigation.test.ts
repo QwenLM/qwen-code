@@ -1,0 +1,66 @@
+import { describe, expect, it } from 'vitest';
+import { canOpenSenderSession } from './senderNavigation';
+
+const workspaces = [
+  {
+    cwd: '/work/primary',
+    primary: true,
+    trusted: true,
+  },
+  {
+    cwd: '/work/foreign',
+    primary: false,
+    trusted: true,
+  },
+  {
+    cwd: '/work/untrusted',
+    primary: false,
+    trusted: false,
+  },
+] as never;
+
+describe('canOpenSenderSession', () => {
+  const host = {
+    currentSessionId: 'self',
+    currentSessionSummary: {
+      sessionId: 'self',
+      workspaceCwd: '/work/primary',
+    },
+    currentWorkspaceCwd: '/work/primary',
+    workspaces,
+  };
+
+  it('allows a sender in a trusted workspace and blocks an untrusted one', () => {
+    expect(
+      canOpenSenderSession({
+        ...host,
+        targetWorkspaceCwd: '/work/foreign',
+      }),
+    ).toBe(true);
+    expect(
+      canOpenSenderSession({
+        ...host,
+        targetWorkspaceCwd: '/work/untrusted',
+      }),
+    ).toBe(false);
+  });
+
+  it('blocks a foreign workspace when the sidebar is locked', () => {
+    expect(
+      canOpenSenderSession({
+        ...host,
+        lockedWorkspaceCwd: '/work/primary',
+        targetWorkspaceCwd: '/work/foreign',
+      }),
+    ).toBe(false);
+  });
+
+  it('blocks a daemon-link foreign path absent from the catalog', () => {
+    expect(
+      canOpenSenderSession({
+        ...host,
+        targetWorkspaceCwd: '/remote/daemon-link-workspace',
+      }),
+    ).toBe(false);
+  });
+});
