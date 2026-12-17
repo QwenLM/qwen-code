@@ -143,6 +143,7 @@ import {
   isCancellableCard,
   isCurrentSession,
   isLiveVoiceCard,
+  isStackBlockingCard,
   matchesOverviewFilter,
   openSessionContext,
   readOverviewGroupingPreference,
@@ -2215,6 +2216,34 @@ function SessionOverviewPanelInner({
                         t={t}
                       />
                     )}
+                    {card.stackImpact &&
+                      card.stackImpact.blockedUpstreamCount > 0 && (
+                        <Badge
+                          variant="outline"
+                          className="shrink-0 text-[10px] font-normal text-muted-foreground"
+                          data-web-shell-overview-waiting-upstream={
+                            card.stackImpact.blockedUpstreamCount
+                          }
+                        >
+                          {t('sessionsOverview.waitingUpstream')}
+                        </Badge>
+                      )}
+                    {card.stackImpact &&
+                      card.stackImpact.downstreamCount > 0 &&
+                      isStackBlockingCard(card) &&
+                      !(isGroupParent && groupKind === 'stack') && (
+                        <Badge
+                          variant="outline"
+                          className="shrink-0 text-[10px] font-normal text-muted-foreground"
+                          data-web-shell-overview-downstream-impact={
+                            card.stackImpact.downstreamCount
+                          }
+                        >
+                          {t('sessionsOverview.downstreamImpactCount', {
+                            count: card.stackImpact.downstreamCount,
+                          })}
+                        </Badge>
+                      )}
                     {isOrphanChild && (
                       <Badge
                         variant="outline"

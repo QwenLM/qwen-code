@@ -19,6 +19,7 @@ import {
   getSessionIdentity,
   isCancellableCard,
   isSessionLive,
+  isStackBlockingCard,
   matchesOverviewFilter,
   readGroupByParentPreference,
   readOverviewGroupingPreference,
@@ -416,6 +417,7 @@ describe('overview-model parent/child grouping', () => {
       merged: 0,
       mergeReady: 0,
       blocked: 2,
+      downstreamAffected: 0,
     });
     expect(collapsed[2]!.isOrphanChild).toBe(true);
 
@@ -622,6 +624,7 @@ describe('overview-model stack grouping', () => {
         running: 1,
         background: 0,
         prAttention: 0,
+        downstreamAffected: 1,
       },
     });
     expect(collapsed[0]!.groupMembers?.map((card) => card.sessionId)).toEqual([
@@ -720,6 +723,7 @@ describe('overview-model stack grouping', () => {
       merged: 1,
       mergeReady: 1,
       blocked: 1,
+      downstreamAffected: 0,
     });
 
     const parentCards = deriveSessionCards(
@@ -755,6 +759,129 @@ describe('overview-model stack grouping', () => {
       error: 1,
       prAttention: 1,
       blocked: 2,
+      downstreamAffected: 0,
+    });
+  });
+
+  it('derives upstream wait counts, downstream impact, and treats merged members as unblocked', () => {
+    const cards = deriveSessionCards(
+      [
+        makeSession('base', {
+          prs: [
+            makePr(1001, {
+              headRefName: 'f1',
+              baseRefName: 'main',
+              activity: {
+                observedAt: '2026-12-14T10:00:00Z',
+                checks: 'failing',
+              },
+            }),
+          ],
+        }),
+        makeSession('mid', {
+          prs: [makePr(1002, { headRefName: 'f2', baseRefName: 'f1' })],
+        }),
+        makeSession('top', {
+          hasTurnError: true,
+          prs: [makePr(1003, { headRefName: 'f3', baseRefName: 'f2' })],
+        }),
+        makeSession('tip', {
+          prs: [makePr(1004, { headRefName: 'f4', baseRefName: 'f3' })],
+        }),
+      ],
+      undefined,
+    );
+    const byId = new Map(cards.map((card) => [card.sessionId, card]));
+    expect(isStackBlockingCard(byId.get('base')!)).toBe(true);
+    expect(byId.get('base')?.stackImpact).toEqual({
+      blockedUpstreamCount: 0,
+      downstreamCount: 3,
+    });
+    expect(byId.get('mid')?.stackImpact).toEqual({
+      blockedUpstreamCount: 1,
+      downstreamCount: 2,
+    });
+    expect(byId.get('top')?.stackImpact).toEqual({
+      blockedUpstreamCount: 1,
+      downstreamCount: 1,
+    });
+    expect(byId.get('tip')?.stackImpact).toEqual({
+      blockedUpstreamCount: 2,
+      downstreamCount: 0,
+    });
+    const rows = buildOverviewDisplayRows(cards, {
+      groupByParent: false,
+      groupByStack: true,
+      expandedParentIds: new Set(),
+    });
+    expect(rows[0]!.card.sessionId).toBe('base');
+    expect(rows[0]!.childAggregate).toMatchObject({
+      blocked: 2,
+      downstreamAffected: 3,
+    });
+
+    const mergedCards = deriveSessionCards(
+      [
+        makeSession('m-base', {
+          hasTurnError: true,
+          prs: [
+            makePr(1011, {
+              state: 'merged',
+              headRefName: 'g1',
+              baseRefName: 'main',
+            }),
+          ],
+        }),
+        makeSession('m-tip', {
+          prs: [makePr(1012, { headRefName: 'g2', baseRefName: 'g1' })],
+        }),
+      ],
+      undefined,
+    );
+    const mergedById = new Map(
+      mergedCards.map((card) => [card.sessionId, card]),
+    );
+    expect(isStackBlockingCard(mergedById.get('m-base')!)).toBe(false);
+    expect(mergedById.get('m-tip')?.stackImpact).toEqual({
+      blockedUpstreamCount: 0,
+      downstreamCount: 0,
+    });
+
+    const partiallyMergedCards = deriveSessionCards(
+      [
+        makeSession('p-base', {
+          prs: [
+            makePr(1021, {
+              headRefName: 'h1',
+              baseRefName: 'main',
+              activity: {
+                observedAt: '2026-12-14T10:00:00Z',
+                checks: 'failing',
+              },
+            }),
+          ],
+        }),
+        makeSession('p-mid', {
+          prs: [makePr(1022, { headRefName: 'h2', baseRefName: 'h1' })],
+        }),
+        makeSession('p-top', {
+          prs: [
+            makePr(1023, {
+              state: 'merged',
+              headRefName: 'h3',
+              baseRefName: 'h2',
+            }),
+          ],
+        }),
+      ],
+      undefined,
+    );
+    const partiallyMergedById = new Map(
+      partiallyMergedCards.map((card) => [card.sessionId, card]),
+    );
+    expect(partiallyMergedById.get('p-base')?.stackImpact).toEqual({
+      blockedUpstreamCount: 0,
+      downstreamCount: 1,
     });
   });
 

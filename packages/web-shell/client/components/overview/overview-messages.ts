@@ -51,6 +51,9 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
     `${v?.['merged'] ?? 0}/${v?.['count'] ?? 0} merged`,
   'sessionsOverview.groupMergeReadyCount': (v) => `${v?.['count'] ?? 0} ready`,
   'sessionsOverview.groupBlockedCount': (v) => `${v?.['count'] ?? 0} blocked`,
+  'sessionsOverview.waitingUpstream': 'Waiting upstream',
+  'sessionsOverview.downstreamImpactCount': (v) =>
+    `${v?.['count'] ?? 0} downstream`,
   'sessionsOverview.stackOnly': 'Stack only',
   'sessionsOverview.stackOnlyHint': 'Show only sessions in a stack',
   'sessionsOverview.stackPosition': (v) =>
@@ -262,6 +265,9 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
     `${v?.['merged'] ?? 0}/${v?.['count'] ?? 0} 已合并`,
   'sessionsOverview.groupMergeReadyCount': (v) => `${v?.['count'] ?? 0} 可合并`,
   'sessionsOverview.groupBlockedCount': (v) => `${v?.['count'] ?? 0} 阻塞`,
+  'sessionsOverview.waitingUpstream': '等待上游',
+  'sessionsOverview.downstreamImpactCount': (v) =>
+    `影响 ${v?.['count'] ?? 0} 下游`,
   'sessionsOverview.stackOnly': '仅堆叠',
   'sessionsOverview.stackOnlyHint': '仅显示属于堆叠的会话',
   'sessionsOverview.stackPosition': (v) =>
@@ -462,6 +468,9 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
     `${v?.['merged'] ?? 0}/${v?.['count'] ?? 0} 已合併`,
   'sessionsOverview.groupMergeReadyCount': (v) => `${v?.['count'] ?? 0} 可合併`,
   'sessionsOverview.groupBlockedCount': (v) => `${v?.['count'] ?? 0} 阻塞`,
+  'sessionsOverview.waitingUpstream': '等待上游',
+  'sessionsOverview.downstreamImpactCount': (v) =>
+    `影響 ${v?.['count'] ?? 0} 下游`,
   'sessionsOverview.stackOnly': '僅堆疊',
   'sessionsOverview.stackOnlyHint': '僅顯示屬於堆疊的工作階段',
   'sessionsOverview.stackPosition': (v) =>
@@ -667,6 +676,8 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
     `${v?.['count'] ?? 0} готово к слиянию`,
   'sessionsOverview.groupBlockedCount': (v) =>
     `${v?.['count'] ?? 0} заблокировано`,
+  'sessionsOverview.waitingUpstream': 'Ждёт вышестоящую',
+  'sessionsOverview.downstreamImpactCount': (v) => `${v?.['count'] ?? 0} ниже`,
   'sessionsOverview.stackOnly': 'Только стек',
   'sessionsOverview.stackOnlyHint': 'Показывать только сессии в стеке',
   'sessionsOverview.stackPosition': (v) =>
@@ -882,6 +893,8 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
   'sessionsOverview.groupMergeReadyCount': (v) =>
     `${v?.['count'] ?? 0} جاهز للدمج`,
   'sessionsOverview.groupBlockedCount': (v) => `${v?.['count'] ?? 0} محظور`,
+  'sessionsOverview.waitingUpstream': 'بانتظار الأعلى',
+  'sessionsOverview.downstreamImpactCount': (v) => `${v?.['count'] ?? 0} لاحق`,
   'sessionsOverview.stackOnly': 'المكدس فقط',
   'sessionsOverview.stackOnlyHint': 'إظهار جلسات المكدس فقط',
   'sessionsOverview.stackPosition': (v) =>

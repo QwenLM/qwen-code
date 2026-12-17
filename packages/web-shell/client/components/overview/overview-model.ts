@@ -64,6 +64,13 @@ export interface OverviewPrSummary {
   mergedPendingCleanup: boolean;
 }
 
+export interface SessionStackImpact {
+  /** Upstream stack members with an active blocker (transitive; merged excluded). */
+  blockedUpstreamCount: number;
+  /** Non-merged downstream stack members after this member in the stack chain. */
+  downstreamCount: number;
+}
+
 export interface SessionCard {
   sessionId: string;
   label: string;
@@ -83,6 +90,8 @@ export interface SessionCard {
   parentSessionId?: string;
   /** Derived from the full session set before any overview filter runs. */
   stack?: SessionStackInfo;
+  /** Stack-wide blocker/downstream counts derived from the full card set. */
+  stackImpact?: SessionStackImpact;
   hasActivePrompt: boolean;
   hasRunningBackgroundTasks: boolean;
   pendingPromptCount: number;
@@ -440,12 +449,58 @@ export function deriveSessionCards(
       ...prDerived,
     };
   });
-  cards.sort((a, b) => {
+  const cardsWithImpact = attachStackImpacts(cards);
+  cardsWithImpact.sort((a, b) => {
     const byStatus = STATUS_PRIORITY[a.status] - STATUS_PRIORITY[b.status];
     if (byStatus !== 0) return byStatus;
     return (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '');
   });
-  return cards;
+  return cardsWithImpact;
+}
+
+function hasBlockingCondition(card: SessionCard): boolean {
+  return (
+    card.status === 'needsApproval' ||
+    card.status === 'askUserQuestion' ||
+    card.status === 'error' ||
+    card.hasPrNeedsAction
+  );
+}
+
+export function isStackBlockingCard(card: SessionCard): boolean {
+  return card.prSummary?.kind !== 'merged' && hasBlockingCondition(card);
+}
+
+function attachStackImpacts(cards: SessionCard[]): SessionCard[] {
+  const byId = new Map(cards.map((card) => [card.sessionId, card]));
+  return cards.map((card) => {
+    const stack = card.stack;
+    if (!stack) return card;
+    const index = stack.stackChain.indexOf(card.sessionId);
+    const upstreamIds =
+      index >= 0 ? stack.stackChain.slice(0, index) : stack.upstreamSessionIds;
+    const downstreamIds = index >= 0 ? stack.stackChain.slice(index + 1) : [];
+    let downstreamCount = 0;
+    for (const downstreamId of downstreamIds) {
+      const downstream = byId.get(downstreamId);
+      if (downstream && downstream.prSummary?.kind !== 'merged') {
+        downstreamCount += 1;
+      }
+    }
+    let blockedUpstreamCount = 0;
+    if (card.prSummary?.kind !== 'merged') {
+      for (const upstreamId of upstreamIds) {
+        const upstream = byId.get(upstreamId);
+        if (upstream && isStackBlockingCard(upstream)) {
+          blockedUpstreamCount += 1;
+        }
+      }
+    }
+    return {
+      ...card,
+      stackImpact: { blockedUpstreamCount, downstreamCount },
+    };
+  });
 }
 
 export interface OverviewChildAggregate {
@@ -459,6 +514,7 @@ export interface OverviewChildAggregate {
   merged: number;
   mergeReady: number;
   blocked: number;
+  downstreamAffected: number;
 }
 
 export type OverviewGroupKind = 'parent' | 'stack';
@@ -486,6 +542,7 @@ function createEmptyAggregate(): OverviewChildAggregate {
     merged: 0,
     mergeReady: 0,
     blocked: 0,
+    downstreamAffected: 0,
   };
 }
 
@@ -505,12 +562,15 @@ function accumulateAggregate(
   }
   if (card.hasRunningBackgroundTasks) aggregate.background += 1;
   if (card.hasPrNeedsAction) aggregate.prAttention += 1;
-  if (waitingOnUser || card.status === 'error' || card.hasPrNeedsAction) {
+  if (hasBlockingCondition(card)) {
     aggregate.blocked += 1;
   }
   aggregate.queued += card.pendingPromptCount;
   if (card.prSummary?.kind === 'merged') aggregate.merged += 1;
   if (card.prSummary?.kind === 'mergeReady') aggregate.mergeReady += 1;
+  if ((card.stackImpact?.blockedUpstreamCount ?? 0) > 0) {
+    aggregate.downstreamAffected += 1;
+  }
 }
 
 function scopedParentLookupKey(scopeKey: string, sessionId: string): string {

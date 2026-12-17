@@ -1143,6 +1143,128 @@ describe('SessionOverviewPanel mission-control filters, progress pills, and grou
     expect(text).toContain('1 PR 告警');
   });
 
+  it('marks upstream waits and downstream impact on stacked rows and stack groups', async () => {
+    sessionsState.sessions = [
+      makeSession('base', {
+        displayName: 'Base Task',
+        prs: [
+          {
+            number: 1001,
+            url: 'https://github.com/QwenLM/qwen-code/pull/1001',
+            state: 'open',
+            headRefName: 'feat/base',
+            baseRefName: 'main',
+            activity: {
+              observedAt: '2026-12-14T10:00:00Z',
+              checks: 'failing',
+              failingChecksTotal: 1,
+            },
+          },
+        ],
+      }),
+      makeSession('mid', {
+        displayName: 'Mid Task',
+        prs: [
+          {
+            number: 1002,
+            url: 'https://github.com/QwenLM/qwen-code/pull/1002',
+            state: 'open',
+            headRefName: 'feat/mid',
+            baseRefName: 'feat/base',
+          },
+        ],
+      }),
+      makeSession('top', {
+        displayName: 'Top Task',
+        prs: [
+          {
+            number: 1003,
+            url: 'https://github.com/QwenLM/qwen-code/pull/1003',
+            state: 'open',
+            headRefName: 'feat/top',
+            baseRefName: 'feat/mid',
+          },
+        ],
+      }),
+    ];
+
+    renderPanel('en');
+    await flushAsync();
+    const baseRow = rowByTitle('Base Task');
+    expect(
+      baseRow.querySelector('[data-web-shell-overview-downstream-impact="2"]')
+        ?.textContent,
+    ).toContain('2 downstream');
+    expect(
+      baseRow.querySelector('[data-web-shell-overview-waiting-upstream]'),
+    ).toBeNull();
+    expect(
+      rowByTitle('Mid Task').querySelector(
+        '[data-web-shell-overview-waiting-upstream="1"]',
+      )?.textContent,
+    ).toContain('Waiting upstream');
+    expect(
+      rowByTitle('Top Task').querySelector(
+        '[data-web-shell-overview-waiting-upstream="1"]',
+      )?.textContent,
+    ).toContain('Waiting upstream');
+
+    act(() =>
+      click(
+        container!.querySelector(
+          '[data-web-shell-overview-stack-group-toggle]',
+        )!,
+      ),
+    );
+    const stackRow = rowByTitle('Base Task');
+    expect(
+      stackRow.querySelector('[data-web-shell-overview-child-downstream="2"]')
+        ?.textContent,
+    ).toContain('2 downstream');
+    expect(
+      stackRow.querySelector('[data-web-shell-overview-downstream-impact]'),
+    ).toBeNull();
+  });
+
+  it('renders localized upstream waits and downstream impact in zh-CN', async () => {
+    sessionsState.sessions = [
+      makeSession('base-zh', {
+        displayName: '基础任务',
+        prs: [
+          {
+            number: 1011,
+            url: 'https://github.com/QwenLM/qwen-code/pull/1011',
+            state: 'open',
+            headRefName: 'feat/zh-base',
+            baseRefName: 'main',
+            activity: {
+              observedAt: '2026-12-14T10:00:00Z',
+              checks: 'failing',
+              failingChecksTotal: 1,
+            },
+          },
+        ],
+      }),
+      makeSession('top-zh', {
+        displayName: '下游任务',
+        prs: [
+          {
+            number: 1012,
+            url: 'https://github.com/QwenLM/qwen-code/pull/1012',
+            state: 'open',
+            headRefName: 'feat/zh-top',
+            baseRefName: 'feat/zh-base',
+          },
+        ],
+      }),
+    ];
+
+    renderPanel('zh-CN');
+    await flushAsync();
+    expect(rowByTitle('基础任务').textContent).toContain('影响 1 下游');
+    expect(rowByTitle('下游任务').textContent).toContain('等待上游');
+  });
+
   it('renders localized zh-CN mission-control labels, progress pills, and confirmation dialogs', async () => {
     sessionsState.sessions = [
       makeSession('s-err-zh', {

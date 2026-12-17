@@ -121,5 +121,6 @@ several badges and cross-check the members themselves.
 
 ## Follow-ups
 
-- S4: surface upstream blockers and downstream impact counts for triage.
+- S4: implemented in
+  [2026-12-17-session-overview-stack-impact.md](2026-12-17-session-overview-stack-impact.md).
 - S5: show stack context and navigation in the right-hand side session pane.

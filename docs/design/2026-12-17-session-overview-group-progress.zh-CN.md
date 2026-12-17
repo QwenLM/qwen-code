@@ -102,5 +102,7 @@ Session Overview 的分组根行只显示分类计数（待处理、报错、运
 
 ## 后续工作
 
-- S4：为分诊呈现上游阻塞与下游影响计数。
+- S4：已在
+  [2026-12-17-session-overview-stack-impact.zh-CN.md](2026-12-17-session-overview-stack-impact.zh-CN.md)
+  实现。
 - S5：在右侧会话面板中展示 Stack 上下文与导航。

@@ -348,6 +348,18 @@ export function OverviewGroupBadges({
           })}
         </span>
       )}
+      {aggregate.downstreamAffected > 0 && (
+        <span
+          className={cx(styles.progressPill, styles.progressPillWarning)}
+          data-web-shell-overview-child-downstream={
+            mobile ? undefined : aggregate.downstreamAffected
+          }
+        >
+          {t('sessionsOverview.downstreamImpactCount', {
+            count: aggregate.downstreamAffected,
+          })}
+        </span>
+      )}
       {aggregate.attention > 0 && (
         <span
           className={cx(styles.progressPill, styles.progressPillWarning)}
