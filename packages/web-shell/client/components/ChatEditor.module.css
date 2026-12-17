@@ -500,6 +500,27 @@
   gap: 0;
 }
 
+/* The anchored picker sits in a desktop window with room to spare, so size it
+   to the widest row instead of the floor: a dated suffix then stays on the same
+   line as the model it distinguishes. max-content counts the list's scrollbar
+   and each row's inline reasoning label, which the floor width did not. Names
+   past the cap still wrap below. Fallback values keep the cap active on the
+   first mount frame before Radix writes its available-space custom
+   properties. */
+:global(
+  [data-web-shell-toolbar-popover][data-web-shell-model-picker]:not(
+      [data-web-shell-compact-overlay]
+    )
+) {
+  width: max-content;
+  min-width: 280px;
+  max-width: min(
+    500px,
+    var(--radix-popover-content-available-width, 500px),
+    calc(100vw - 16px)
+  );
+}
+
 /* Dated snapshots can share a prefix longer than the picker width. */
 .dropdownCheck .dropdownItemLabel {
   overflow-wrap: anywhere;
@@ -2046,6 +2067,20 @@
 
 :global([data-web-shell-model-picker]) .dropdownCheck {
   max-height: 232px;
+}
+
+/* Same reasoning as the width above: the anchored list can show more of the
+   catalogue than the floor height fits, and Radix still caps it at the space
+   above the trigger. The fallback keeps the list constrained on the mount
+   frame when revealDesktopModel measures it before Radix sets the custom
+   property. */
+:global(
+    [data-web-shell-toolbar-popover][data-web-shell-model-picker]:not(
+        [data-web-shell-compact-overlay]
+      )
+  )
+  .dropdownCheck {
+  max-height: min(420px, var(--radix-popover-content-available-height, 420px));
 }
 
 .dropdownEmpty {
