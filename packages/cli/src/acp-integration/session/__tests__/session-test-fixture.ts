@@ -415,6 +415,7 @@ let mockChatRecordingService: {
   getRewindTurnIndex: ReturnType<typeof vi.fn>;
   getRewindDaemonPromptId: ReturnType<typeof vi.fn>;
   rewindRecording: ReturnType<typeof vi.fn>;
+  setSummaryCountChangedCallback: ReturnType<typeof vi.fn>;
   setTitleRecordedCallback: ReturnType<typeof vi.fn>;
   setLastUserPromptRecordedCallback: ReturnType<typeof vi.fn>;
   getBranchCheckpointCursor: ReturnType<typeof vi.fn>;
@@ -1242,6 +1243,7 @@ export function setupSessionTests() {
       ),
       getRewindDaemonPromptId: vi.fn(),
       rewindRecording: vi.fn(),
+      setSummaryCountChangedCallback: vi.fn(),
       setTitleRecordedCallback: vi.fn(),
       setLastUserPromptRecordedCallback: vi.fn(),
       getBranchCheckpointCursor: vi.fn().mockReturnValue({

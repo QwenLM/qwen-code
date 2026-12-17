@@ -8,7 +8,10 @@ import type { Content, GenerateContentConfig } from '@google/genai';
 import { isDeepStrictEqual } from 'node:util';
 import type { Config } from '../config/config.js';
 import { ApprovalMode } from '../config/config.js';
-import type { GenerateTextResult } from '../core/baseLlmClient.js';
+import {
+  isMainRouteSelector,
+  type GenerateTextResult,
+} from '../core/baseLlmClient.js';
 import { AuthType } from '../core/contentGenerator.js';
 import type { LlmChat } from '../core/llm-chat.js';
 import {
@@ -42,6 +45,12 @@ import {
   statedContextWindows,
 } from '../utils/contextLengthError.js';
 import { getRepetitiveToolCallsErrorInfo } from '../utils/errorParsing.js';
+import {
+  classifyRetryError,
+  toRetryDiagnostics,
+  type RetryErrorClassification,
+  type RetryErrorClassificationContext,
+} from '../utils/retryErrorClassification.js';
 import {
   resolveCompactionTuning,
   resolveSlimmingConfig,
@@ -107,6 +116,13 @@ export const COMPACTION_BUDGET_SAFETY_MARGIN = 1_024;
  * would take half of an 8K window and all of a 4K one.
  */
 export const MIN_COMPACTION_OUTPUT_TOKENS = 4_096;
+
+/**
+ * Bounded attempt budget for user-initiated (`/compress`) compaction so
+ * transient upstream throttling (429/5xx/socket blips) can recover instead of
+ * failing on the first error, while auto-compaction stays single-attempt.
+ */
+export const MANUAL_COMPACTION_MAX_ATTEMPTS = 3;
 
 function minCompactionOutputTokens(window: number): number {
   return Math.min(MIN_COMPACTION_OUTPUT_TOKENS, Math.floor(window / 4));
@@ -635,6 +651,83 @@ function endsInsideTag(summary: string): boolean {
   return /<\/?[A-Za-z_][\w.-]*$|<\/$/.test(summary.trimEnd());
 }
 
+/**
+ * Classifies a compaction side-query failure while unwrapping plain wrapper
+ * `Error`s (such as `BaseLlmClient.generateText`'s wrapper) so SDK status,
+ * provider, and transport metadata on `.cause` is preserved.
+ */
+function classifyCompactionError(
+  error: unknown,
+  context: RetryErrorClassificationContext,
+): RetryErrorClassification {
+  let current: unknown = error;
+  let fallback: RetryErrorClassification | undefined;
+  const seen = new Set<unknown>();
+  for (
+    let depth = 0;
+    depth < 4 && current !== undefined && !seen.has(current);
+    depth++
+  ) {
+    seen.add(current);
+    const classification = classifyRetryError(current, context);
+    if (
+      current instanceof Error &&
+      current.constructor === Error &&
+      current.cause !== undefined &&
+      !('status' in current) &&
+      !('statusCode' in current) &&
+      !('code' in current) &&
+      !('response' in current)
+    ) {
+      fallback ??= classification;
+      current = current.cause;
+      continue;
+    }
+    if (
+      classification.reason === 'unclassified' &&
+      fallback &&
+      fallback.reason !== 'unclassified'
+    ) {
+      return fallback;
+    }
+    return classification;
+  }
+  return fallback ?? classifyRetryError(error, context);
+}
+
+/**
+ * Formats an allowlisted, user-safe failure summary for
+ * `COMPRESSION_FAILED_API_ERROR` using `toRetryDiagnostics` so raw provider
+ * bodies never surface in UIs or persisted metadata.
+ */
+function formatCompressionApiErrorDetail(
+  error: unknown,
+  context: RetryErrorClassificationContext,
+): string | undefined {
+  const diagnostics = toRetryDiagnostics(
+    classifyCompactionError(error, context),
+  );
+  if (diagnostics.statusCode !== undefined) {
+    if (diagnostics.transportCode) {
+      return `HTTP ${diagnostics.statusCode} (${diagnostics.transportCode})`;
+    }
+    if (
+      diagnostics.reason !== 'http-status' &&
+      diagnostics.reason !== 'unclassified'
+    ) {
+      return `HTTP ${diagnostics.statusCode} (${diagnostics.reason})`;
+    }
+    return `HTTP ${diagnostics.statusCode}`;
+  }
+  if (diagnostics.transportCode) {
+    return diagnostics.transportCode;
+  }
+  if (diagnostics.reason !== 'unclassified') {
+    return diagnostics.reason;
+  }
+  return undefined;
+}
+
 export class ChatCompressionService {
   async compress(
     chat: LlmChat,
@@ -998,24 +1091,10 @@ export class ChatCompressionService {
     // side-query (issue #7960). Left unset when the side-query runs on the
     // main model, whose window `budgetWindow` then comes from below.
     let compactionModelWindow: number | undefined;
-    // Which route a selector is actually sent on: `runSideQuery` forwards it
-    // to the send layer, where `resolveForModel` hands back the main content
-    // generator on exactly these terms (baseLlmClient.ts:861-871) — the
-    // resolved model is the main one, a spelled authType is the main one, and
-    // the `\0` endpoint pin matches the main base URL. That normalization is
-    // the only thing that makes `openai:test-model` and `test-model` one
-    // route; comparing route keys never would, because
-    // `resolvedModelIdentity` passes the model half through verbatim.
-    const onMainRoute = (selector: string) => {
-      const [model, pin] = selector.split('\0');
-      const resolved = resolveModelId(model, buildModelIdContext(config));
-      return (
-        (resolved?.modelId ?? model) === config.getModel() &&
-        (!resolved?.authType ||
-          resolved.authType === contentGeneratorConfig.authType) &&
-        (pin === undefined || pin === contentGeneratorConfig.baseUrl)
-      );
-    };
+    // Which route a selector is actually sent on — the same predicate
+    // `resolveForModel`'s early return applies on the send layer.
+    const onMainRoute = (selector: string) =>
+      isMainRouteSelector(selector, config);
     // Only check the window when the side-query is not on the main route —
     // warning about the main model being "too small" is confusing when no
     // compaction model was explicitly configured, and an equivalent
@@ -1067,12 +1146,23 @@ export class ChatCompressionService {
     // The provider the side-query is sent on, whose convention says whether
     // its output count already holds the reasoning. A selector that names no
     // provider resolves within the main one.
+    const [compactionModelSelector, compactionModelEndpoint] =
+      effectiveCompactionModel.split('\0');
+    const compactionModelIdentity = sideQueryOnMainRoute
+      ? undefined
+      : resolveModelId(compactionModelSelector, buildModelIdContext(config));
     const compactionAuthType = sideQueryOnMainRoute
       ? contentGeneratorConfig.authType
-      : (resolveModelId(
-          effectiveCompactionModel.split('\0')[0],
-          buildModelIdContext(config),
-        )?.authType ?? contentGeneratorConfig.authType);
+      : (compactionModelIdentity?.authType ?? contentGeneratorConfig.authType);
+    let compactionRetryErrorCodes = contentGeneratorConfig.retryErrorCodes;
+    if (!sideQueryOnMainRoute && compactionAuthType) {
+      compactionRetryErrorCodes =
+        config.getResolvedModelConfig?.(
+          compactionAuthType,
+          compactionModelIdentity?.modelId ?? compactionModelSelector,
+          compactionModelEndpoint,
+        )?.generationConfig?.retryErrorCodes ?? compactionRetryErrorCodes;
+    }
     // The server-reported ceiling is scoped to the route that reported it
     // (#13876): it is evidence about the endpoint and model the rejected
     // request targeted, and nothing more. A per-turn model override, or a
@@ -1180,6 +1270,16 @@ export class ChatCompressionService {
       }
       return { kind: 'retry', history, sizing: { window, outputTokens } };
     };
+    const compactionErrorContext: RetryErrorClassificationContext = {
+      authType: compactionAuthType,
+      ...(compactionRetryErrorCodes
+        ? { extraRetryErrorCodes: compactionRetryErrorCodes }
+        : {}),
+    };
+    const compactionMaxAttempts =
+      compactTrigger === 'manual' ? MANUAL_COMPACTION_MAX_ATTEMPTS : 1;
+    const sharedMaxAttempts = Math.max(1, compactionMaxAttempts - 1);
+    let cacheSharingAttempted = false;
     const runColdCompression = (
       history: Content[],
       sizing: ColdRequestSizing,
@@ -1213,9 +1313,11 @@ export class ChatCompressionService {
         // The next request starts from the summary, so a cache marker on this
         // conversation would only pay to write the whole prompt.
         promptCacheSystemOnly: true,
-        // Best-effort: failures fall back to NOOP and the next turn re-triggers
-        // compression anyway, so don't burn 7 retries blocking the user mid-turn.
-        maxAttempts: 1,
+        // Auto-compaction stays single-attempt (best-effort; next turn retries).
+        // Manual /compress splits its bounded budget across cache-sharing and
+        // the cold fallback so the total never exceeds the manual limit.
+        maxAttempts: cacheSharingAttempted ? 1 : compactionMaxAttempts,
+        boundedRetries: true,
         systemInstruction,
         contents: [
           ...history,
@@ -1311,6 +1413,7 @@ export class ChatCompressionService {
       debugLogger.debug(`[compaction] skipping cache sharing: ${reason}`);
     }
     if (canShareCache) {
+      cacheSharingAttempted = true;
       try {
         const generationConfig = {
           ...chat.getGenerationConfig(),
@@ -1364,7 +1467,8 @@ export class ChatCompressionService {
           abortSignal,
           promptId,
           stream: true,
-          maxAttempts: 1,
+          maxAttempts: sharedMaxAttempts,
+          boundedRetries: true,
           promptCacheSharing: true,
         });
         if (!sharedResult.hadToolCall && hasStateSnapshot(sharedResult.text)) {
@@ -1391,6 +1495,30 @@ export class ChatCompressionService {
         if (getRepetitiveToolCallsErrorInfo(error).isRepetitiveToolCalls) {
           coldToolCallsFolded = true;
           coldInput = undefined;
+        }
+        if (
+          compactionMaxAttempts <= 1 &&
+          !isContextLengthExceededError(error)
+        ) {
+          const apiErrorDetail = formatCompressionApiErrorDetail(
+            error,
+            compactionErrorContext,
+          );
+          config
+            .getDebugLogger()
+            .warn(
+              `[chat-compression] cache-sharing request failed; single-attempt ` +
+                `compression will not fall back to a second request: ${String(error)}`,
+            );
+          return {
+            newHistory: null,
+            info: {
+              originalTokenCount: originalHistoryTokenCount,
+              newTokenCount: originalHistoryTokenCount,
+              compressionStatus: CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+              ...(apiErrorDetail !== undefined ? { apiErrorDetail } : {}),
+            },
+          };
         }
         config
           .getDebugLogger()
@@ -1556,6 +1684,9 @@ export class ChatCompressionService {
                 : { kind: 'none' };
           if (retry.kind !== 'retry') {
             const tooLarge = retry.kind === 'too-large';
+            const apiErrorDetail = tooLarge
+              ? undefined
+              : formatCompressionApiErrorDetail(error, compactionErrorContext);
             config
               .getDebugLogger()
               .warn(
@@ -1573,6 +1704,7 @@ export class ChatCompressionService {
                 compressionStatus: tooLarge
                   ? CompressionStatus.COMPRESSION_FAILED_INPUT_TOO_LARGE
                   : CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+                ...(apiErrorDetail !== undefined ? { apiErrorDetail } : {}),
               },
             };
           }

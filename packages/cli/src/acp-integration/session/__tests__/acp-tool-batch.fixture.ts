@@ -43,6 +43,7 @@ type SchedulerOptions = {
   beforeHookContexts?: () => Promise<void>;
   isTrustedTool?: (tool: unknown) => boolean;
   readOnlyRefusalMessage?: string;
+  confirmationSource?: string;
 };
 
 const batch = vi.hoisted(() => ({

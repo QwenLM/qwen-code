@@ -187,6 +187,7 @@ import {
   useSidebarSessionTree,
 } from './SessionTreeControls';
 import type { SessionStackInfo } from './session-stack';
+import type { ManagedWorkspaceImportSidebarActions } from '../managed/useLocalWorkspaceManagedImport';
 import { deriveSidebarStacks } from './session-stack-map';
 import { WorkspaceMenu, type WorkspaceMenuActions } from './WorkspaceMenu';
 import {
@@ -220,7 +221,11 @@ import { isLocalDaemon, isPageOriginDaemon } from '../../config/daemon';
 import { sessionMatchesSource as matchesSessionSource } from './sessionSearch';
 import { SessionSearchDialog } from './SessionSearchDialog';
 import { useLivePresence } from '../../live/live-presence';
-import { SessionPrBadge, orderSessionPrsForDisplay } from '../SessionPrBadge';
+import {
+  SessionPrBadge,
+  describeSessionWatch,
+  orderSessionPrsForDisplay,
+} from '../SessionPrBadge';
 import {
   isAutofixWatchStateReady,
   useAutofixPrOptional,
@@ -838,6 +843,7 @@ interface WebShellSidebarProps {
   creations?: SidebarCreations;
   sessionHeader?: ReactNode;
   managedWorkspaces?: ReactNode;
+  managedWorkspaceImport?: ManagedWorkspaceImportSidebarActions;
   managedSidebarSnapshot?: ManagedSidebarSnapshot;
   onManagedHostFiltersChange?: (filters: ManagedSidebarHostFilters) => void;
   canOpenSettings?: boolean;
@@ -1341,6 +1347,7 @@ export function WebShellSidebar({
   creations,
   sessionHeader,
   managedWorkspaces,
+  managedWorkspaceImport,
   managedSidebarSnapshot,
   onManagedHostFiltersChange,
   managedArchivedSessions,
@@ -1803,6 +1810,12 @@ export function WebShellSidebar({
       connection.capabilities?.features?.includes('workspace_github_prs'))
       ? onOpenGitPrs
       : undefined;
+  const liveVoiceEnabled = Boolean(
+    workspaceFeatures?.includes('realtime_voice') ||
+      workspaceFeatures?.includes('realtime_voice_web') ||
+      connection.capabilities?.features?.includes('realtime_voice') ||
+      connection.capabilities?.features?.includes('realtime_voice_web'),
+  );
   const registeredPrimaryWorkspace = workspaces.find((entry) => entry.primary);
   const branchWorkspaceCwd =
     registeredPrimaryWorkspace?.trusted &&
@@ -7174,6 +7187,7 @@ export function WebShellSidebar({
           prs={session.prs ?? []}
           sessionId={session.sessionId}
           compact
+          watchIconOnly
         />
       );
       // Completed goals render no marker, matching the Goals listings' filter.
@@ -7487,15 +7501,15 @@ export function WebShellSidebar({
       const running = hasLiveWork(session);
       const backgroundRunning =
         !session.hasActivePrompt && session.hasRunningBackgroundTasks;
-      // The status dot is prompt-gated, so a turn in flight hides the background
-      // dot. The busy marker must not be: it is the only place left that can
-      // still say this row is running background work.
-      const backgroundTasks = session.hasRunningBackgroundTasks === true;
+      const concurrentBackground =
+        session.hasActivePrompt && session.hasRunningBackgroundTasks;
       const busyLabel = backgroundRunning
         ? t('background.running')
-        : sessionWorkActive
-          ? t('sidebar.activeWork')
-          : t('sidebar.running');
+        : concurrentBackground
+          ? `${t('sidebar.running')} · ${t('background.running')}`
+          : sessionWorkActive
+            ? t('sidebar.activeWork')
+            : t('sidebar.running');
       const needsUserInput =
         !session.isWaitingForPermission && session.isWaitingForUserQuestion;
       const attention = session.isWaitingForPermission
@@ -7559,6 +7573,7 @@ export function WebShellSidebar({
           prs={session.prs ?? []}
           sessionId={session.sessionId}
           compact
+          watchIconOnly
           onActivate={
             useActionSheet &&
             touchActionSheetAvailable &&
@@ -7568,12 +7583,13 @@ export function WebShellSidebar({
           }
         />
       );
-      // The background dot ignores completedUnread, so that combination still
-      // has a left carrier and must not also spin on the right.
-      const leftShowsRunningStatus =
-        liveStarting ||
-        backgroundRunning ||
-        (!completedUnread && (session.hasActivePrompt || sessionWorkActive));
+      const showUnread =
+        completedUnread && !attention && !backgroundRunning && !liveStarting;
+      const dotLabel = showUnread
+        ? t('sidebar.completedUnread')
+        : running
+          ? busyLabel
+          : undefined;
       const details =
         detailed && !searchSnippet && !isEditing
           ? {
@@ -7655,66 +7671,51 @@ export function WebShellSidebar({
             }
           }}
           status={
-            <>
-              {liveStarting ? (
-                <LoaderCircleIcon
-                  className={styles.liveSessionSpinner}
-                  aria-label={t('live.state.starting')}
-                  data-live-starting-session
-                />
-              ) : null}
-              {!liveStarting && completedUnread && !backgroundRunning ? (
-                <span
-                  className={styles.sessionStatusDot}
-                  data-web-shell-session-completed-unread
-                  aria-hidden="true"
-                />
-              ) : null}
-              {!liveStarting && backgroundRunning && (
-                <span
-                  className={cx(
-                    styles.sessionStatusDot,
-                    styles.sessionBackgroundRunning,
-                  )}
-                  data-web-shell-session-background-running
-                  role="img"
-                  aria-label={t('background.running')}
-                  title={t('background.running')}
-                />
-              )}
-              {!liveStarting && session.hasActivePrompt && !completedUnread ? (
-                <span
-                  className={cx(
-                    styles.sessionStatusDot,
-                    styles.sessionStatusDotRunning,
-                  )}
-                  data-web-shell-session-running
-                  role={useActionSheet ? 'img' : undefined}
-                  aria-label={
-                    useActionSheet
-                      ? backgroundTasks && !backgroundRunning
-                        ? `${busyLabel} · ${t('background.running')}`
-                        : busyLabel
-                      : undefined
-                  }
-                  aria-hidden={useActionSheet ? undefined : true}
-                />
-              ) : !liveStarting &&
-                sessionWorkActive &&
-                !completedUnread &&
-                !backgroundRunning ? (
-                <span
-                  className={cx(
-                    styles.sessionStatusDot,
-                    styles.sessionStatusDotRunning,
-                  )}
-                  data-web-shell-session-active-work
-                  role={useActionSheet ? 'img' : undefined}
-                  aria-label={useActionSheet ? busyLabel : undefined}
-                  aria-hidden={useActionSheet ? undefined : true}
-                />
-              ) : null}
-            </>
+            liveStarting ? (
+              <LoaderCircleIcon
+                className={styles.liveSessionSpinner}
+                role="img"
+                aria-label={
+                  running
+                    ? `${t('live.state.starting')} · ${busyLabel}`
+                    : t('live.state.starting')
+                }
+                data-live-starting-session
+              />
+            ) : dotLabel || attention ? (
+              <span
+                className={cx(
+                  styles.sessionStatusDot,
+                  attention
+                    ? needsUserInput
+                      ? styles.sessionQuestionDot
+                      : styles.sessionApprovalDot
+                    : backgroundRunning
+                      ? styles.sessionBackgroundRunning
+                      : !showUnread && styles.sessionStatusDotRunning,
+                  (concurrentBackground ||
+                    (backgroundRunning && !!attention)) &&
+                    styles.sessionConcurrentBackground,
+                )}
+                data-web-shell-session-completed-unread={
+                  showUnread || undefined
+                }
+                data-web-shell-session-background-running={
+                  backgroundRunning || undefined
+                }
+                data-web-shell-session-running={
+                  (!showUnread && session.hasActivePrompt) || undefined
+                }
+                data-web-shell-session-active-work={
+                  (!showUnread && sessionWorkActive && !backgroundRunning) ||
+                  undefined
+                }
+                role={dotLabel ? 'img' : undefined}
+                aria-label={dotLabel}
+                aria-hidden={dotLabel ? undefined : true}
+                title={attention?.full ?? dotLabel}
+              />
+            ) : null
           }
         >
           {isEditing && showRename ? (
@@ -7747,12 +7748,8 @@ export function WebShellSidebar({
                 continuationLabel={t('sidebar.continuationNeeded')}
                 continuationShortLabel={t('sidebar.continuationNeededShort')}
                 running={running}
-                leftShowsRunningStatus={Boolean(leftShowsRunningStatus)}
-                backgroundTasks={backgroundTasks}
-                backgroundRunning={Boolean(backgroundRunning)}
-                liveStarting={liveStarting}
+                leftShowsRunningStatus={!showUnread}
                 busyLabel={busyLabel}
-                backgroundRunningLabel={t('background.running')}
                 gitIcon={gitIcon}
                 worktreeLabel={worktreeLabel}
                 stackMarker={stackMarker}
@@ -9199,8 +9196,6 @@ export function WebShellSidebar({
       onClick={() => openNavigation(onOpenDaemonStatus)}
     />
   );
-  const fontScaleInHomeFooter =
-    railLayout && !phoneNav && !homeHidden && footerItems.has('fontScale');
   const footerContent = (footer !== false || mobileOpen) && (
     <SidebarFooter
       railLayout={railLayout}
@@ -9233,7 +9228,7 @@ export function WebShellSidebar({
       themeControl={phoneNav ? null : themeControl}
       actions={
         <>
-          {footerItems.has('fontScale') && !fontScaleInHomeFooter && (
+          {footerItems.has('fontScale') && (
             <FontSizeQuickSwitcher
               compact={
                 !railLayout && !mobileOpen && (collapsed || footerCompact)
@@ -9425,6 +9420,12 @@ export function WebShellSidebar({
       ambiguousId,
     });
     const showGroup = items.some((item) => item.id === 'group');
+    const watch = describeSessionWatch(
+      autofixPrCtx,
+      session.prs ?? [],
+      t,
+      true,
+    );
 
     const selectedColor =
       session.color && SESSION_GROUP_COLORS.includes(session.color)
@@ -9440,6 +9441,7 @@ export function WebShellSidebar({
 
     return {
       ...resolved,
+      watchStatus: watch?.detail,
       stack: getSessionStackDetails(
         session,
         actionSheetTarget.stack,
@@ -9700,6 +9702,7 @@ export function WebShellSidebar({
           onRefreshPr={actionSheetModel?.onRefreshPr}
           prActions={actionSheetModel?.prActions}
           statusLabel={actionSheetModel?.statusLabel}
+          watchStatus={actionSheetModel?.watchStatus}
           suppressStatusDot={actionSheetModel?.suppressStatusDot}
           workspaceLabel={actionSheetModel?.workspaceLabel}
           parentSession={actionSheetModel?.parentSession}
@@ -10048,6 +10051,7 @@ export function WebShellSidebar({
             themeControl={themeControl}
             versionLabel={settingsVersion}
             daemonStatus={daemonStatus}
+            promoteLive={liveVoiceEnabled}
             entries={primaryNavEntries}
             mobileOpen={mobileOpen}
             settingsActive={activePage === 'settings'}
@@ -10658,6 +10662,16 @@ export function WebShellSidebar({
                   hidden={shouldHideManagedWorkspaces(workspaceFilter)}
                 >
                   <div ref={setManagedHostNode}>{managedWorkspaces}</div>
+                  {managedWorkspaceImport && (
+                    <button
+                      type="button"
+                      className="mx-2 mb-1.5 flex w-[calc(100%-1rem)] items-center justify-center gap-1.5 rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+                      data-testid="sidebar-managed-local-import-trigger"
+                      onClick={managedWorkspaceImport.onOpenDialog}
+                    >
+                      {t('managedImport.sidebar.openDialog')}
+                    </button>
+                  )}
                 </div>
               )}
               <div
@@ -11188,6 +11202,9 @@ export function WebShellSidebar({
                                               reloadWorkspaceRuntime(ws),
                                           }
                                         : {}),
+                                      ...managedWorkspaceImport?.getMenuAction(
+                                        ws,
+                                      ),
                                       ...removalAction,
                                     };
                                     const effectiveMenuActions =
@@ -11458,11 +11475,8 @@ export function WebShellSidebar({
               </button>
             </div>
           )}
-          {(fontScaleInHomeFooter || (railLayout && footerOptions?.render)) && (
-            <div className={styles.homeFooter}>
-              {fontScaleInHomeFooter && <FontSizeQuickSwitcher showLabel />}
-              {railLayout && footerOptions?.render?.()}
-            </div>
+          {railLayout && footerOptions?.render && (
+            <div className={styles.homeFooter}>{footerOptions.render()}</div>
           )}
         </SidebarSessionSurface>
         {!railLayout && footerContent}

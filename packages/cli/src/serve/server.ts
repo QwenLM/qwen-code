@@ -32,7 +32,7 @@ import { WebTerminalRegistry } from '@qwen-code/qwen-code-core/services/web-term
 import { hashDaemonWorkspace } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import type { DurableCronTask } from '@qwen-code/qwen-code-core';
 import type { DaemonLogger } from './daemon-logger.js';
-import type { DaemonTrustPolicySnapshot } from '../config/daemon-trust-policy.js';
+import type { DaemonTrustPolicySnapshot } from '@qwen-code/serve/support/config/daemon-trust-policy.js';
 import { resolveDaemonExportChannel } from '@qwen-code/settings/config/acp-channel-fallback.js';
 import type {
   DaemonMetricsBucket,
@@ -286,7 +286,7 @@ import {
   type SendBridgeError,
 } from './server/error-response.js';
 import { resolveBridgeFsFactory } from './server/fs-factory.js';
-import { readSshWorkspace } from './ssh-workspace-store.js';
+import { readSshWorkspace } from '@qwen-code/serve/support/serve/ssh-workspace-store.js';
 import {
   createBuildWorkspaceCtx,
   parseAndValidateWorkspaceClientId,
@@ -385,7 +385,10 @@ import {
   registerAutofixPrWatchesRoutes,
   registerWorkspaceQualifiedAutofixPrWatchesRoutes,
 } from './routes/autofix-pr-watches.js';
-import { registerAutofixPrFleetRoutes } from './routes/autofix-pr-fleet.js';
+import {
+  registerAutofixPrFleetRoutes,
+  type AutofixPrFleetAuditRouteHooks,
+} from './routes/autofix-pr-fleet.js';
 import type { AutofixPrFleetController } from './server/autofix-concurrency-gate.js';
 import { registerWorkspaceQualifiedGitWorktreeRoutes } from './routes/workspace-git-worktrees.js';
 import { registerWorkspaceLocalOpenRoutes } from './routes/workspace-local-open.js';
@@ -424,7 +427,10 @@ import {
   type parseChannelWebhookConfig,
 } from '../commands/channel/config-utils.js';
 import { loadChannelsConfig } from '../commands/channel/runtime.js';
-import { writeStderrLine, writeStderrLineSafe } from '../utils/stdioHelpers.js';
+import {
+  writeStderrLine,
+  writeStderrLineSafe,
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   loadSettings,
   SettingScope,
@@ -846,6 +852,7 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
     credential: LiveProviderCredential,
   ) => Promise<void>;
   autofixFleet?: AutofixPrFleetController;
+  getAutofixFleetAuditHooks?: () => AutofixPrFleetAuditRouteHooks | undefined;
 }
 
 /**
@@ -2783,6 +2790,7 @@ export function createServeApp(
         '/managed/acp',
         '/managed/local',
         '/managed/local/ops',
+        '/managed/local-assets',
         '/api/agent',
         '/v1/agents',
       ],
@@ -2794,7 +2802,17 @@ export function createServeApp(
         next();
       },
     );
-    mountManagedLocalWeb(app, deps.managedLocalWeb);
+    mountManagedLocalWeb(app, {
+      ...deps.managedLocalWeb,
+      resolveTrustedWorkspaceCwd: (cwd) => {
+        const entry = workspaceRegistry.getEntryByWorkspaceCwd(
+          path.resolve(cwd),
+        );
+        return entry?.state === 'active' && entry.current?.runtime.trusted
+          ? entry.current.runtime.workspaceCwd
+          : null;
+      },
+    });
     mountManagedLocalDiagnostics(app, deps.managedLocalWeb);
   }
 
@@ -3611,6 +3629,14 @@ export function createServeApp(
       boundWorkspace: primaryBoundWorkspace,
       env: primaryRuntimeEffectiveEnv,
       isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
+      policyEnvAvailable: () => {
+        const runtime = workspaceRegistry.primary;
+        return (
+          !runtime.routeFileSystemFactory?.sshWorkspace &&
+          runtime.provenance !== 'live-conversation' &&
+          runtime.env?.effectiveEnv !== undefined
+        );
+      },
       captureGenerationAssertion: capturePrimaryGenerationAssertion,
       mutate,
       safeBody,
@@ -4250,7 +4276,12 @@ export function createServeApp(
     captureGenerationAssertion: capturePrimaryGenerationAssertion,
   });
   if (deps.autofixFleet) {
-    registerAutofixPrFleetRoutes(app, { fleet: deps.autofixFleet });
+    registerAutofixPrFleetRoutes(app, {
+      fleet: deps.autofixFleet,
+      ...(deps.getAutofixFleetAuditHooks
+        ? { getAuditHooks: deps.getAutofixFleetAuditHooks }
+        : {}),
+    });
   }
 
   // Being joined as a runtime (`hosts/service`, `hosts/connect`) needs only

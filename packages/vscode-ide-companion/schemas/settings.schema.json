@@ -35,6 +35,23 @@
           "default": 128,
           "minimum": 0
         },
+        "newSessionModel": {
+          "description": "Default model channel for new Web Shell workspace threads without a model selection.",
+          "type": "string",
+          "default": "default"
+        },
+        "subSessionModel": {
+          "description": "Model channel for new delegated sub-sessions without an explicit model (create_sub_session and Web Shell sends).",
+          "type": "string",
+          "default": "default"
+        },
+        "maxSubSessionDepth": {
+          "description": "Maximum depth for new create_sub_session calls in the same project workspace. The first child is level 1. Workspace settings cannot override this limit.",
+          "type": "integer",
+          "default": 1,
+          "minimum": 1,
+          "maximum": 100
+        },
         "maxConcurrentSubSessionsPerCaller": {
           "description": "Per-session ceiling on concurrent in-flight sub-sessions spawned via the create_sub_session tool.",
           "type": "integer",
@@ -53,7 +70,7 @@
           "type": "object",
           "properties": {
             "events": {
-              "description": "Transition types to deliver: ci_failure, merge_conflict, head_change, state_change. Empty (the default) delivers nothing (UI observation still runs with the refresh timer). QWEN_SESSION_PR_WATCH_EVENTS overrides this as a comma-separated list; an unrecognized entry is dropped with a warning and the recognized members still apply. Files under a served project may not set either this key or its environment override.",
+              "description": "Transition types to deliver: ci_failure, merge_conflict, head_change, state_change, checks_passed, checks_awaiting_approval, no_checks, merge_queue_removed. Empty (the default) delivers nothing (UI observation still runs with the refresh timer). QWEN_SESSION_PR_WATCH_EVENTS overrides this as a comma-separated list; an unrecognized entry is dropped with a warning and the recognized members still apply. Files under a served project may not set either this key or its environment override.",
               "type": "array",
               "items": {
                 "type": "string"
@@ -1413,7 +1430,7 @@
           "type": "number",
           "minimum": 0.01,
           "maximum": 1,
-          "description": "Target fraction of the context window at which auto-compaction triggers (greater than 0, up to 1). Acts as a ceiling on the trigger: on large windows this is the effective trigger (~85%); on smaller windows compaction may fire earlier to leave room to summarize. Default is 0.85 (85%)."
+          "description": "Upper bound for automatic context compaction, from 1% (0.01) to 100% (1). The default is 85% (0.85). Smaller context windows may compact earlier to leave room for the summary."
         }
       }
     },

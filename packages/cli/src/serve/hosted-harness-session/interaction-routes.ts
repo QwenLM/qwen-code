@@ -38,7 +38,7 @@ import {
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import type { Application, Request, Response } from 'express';
 import { createHash } from 'node:crypto';
-import { writeStderrLineSafe } from '../../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   refreshHostedSkillGrants,
   resolveSubagentPolicyMaxApprovalMode,

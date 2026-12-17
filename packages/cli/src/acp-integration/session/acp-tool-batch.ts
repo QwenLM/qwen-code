@@ -82,6 +82,8 @@ import { SubAgentTracker } from './SubAgentTracker.js';
 import type { SessionContext } from './types.js';
 
 const debugLogger = createDebugLogger('ACP_TOOL_BATCH');
+const STALE_PLAN_APPROVAL_MESSAGE =
+  'Plan approval is stale because its Session Workflow revision changed. No action was taken.';
 export const deferredToolUpdateContext = new AsyncLocalStorage<true>();
 
 /**
@@ -348,9 +350,13 @@ export async function runAcpToolBatch(
     state: CallState,
     details: ToolCallConfirmationDetails,
     cancelMessage: string,
+    cancelReason: ToolConfirmationPayload['cancelReason'],
   ) => {
     state.cancelMessage = cancelMessage;
-    return details.onConfirm(ToolConfirmationOutcome.Cancel, { cancelMessage });
+    return details.onConfirm(ToolConfirmationOutcome.Cancel, {
+      cancelMessage,
+      ...(cancelReason && { cancelReason }),
+    });
   };
 
   const approve = async (call: WaitingToolCall, state: CallState) => {
@@ -426,17 +432,14 @@ export async function runAcpToolBatch(
           : `Permission request failed for "${request.name}": ${
               error instanceof Error ? error.message : String(error)
             }`,
+        'error',
       );
       return;
     }
     if (tools.signal.aborted) return;
     if (todoPlanApproval && host.isTodoPlanApprovalStale(todoPlanApproval)) {
       stopBatch();
-      await cancel(
-        state,
-        details,
-        'Plan approval is stale because its Session Workflow revision changed. No action was taken.',
-      );
+      await cancel(state, details, STALE_PLAN_APPROVAL_MESSAGE, 'aborted');
       return;
     }
     if (outcome === ToolConfirmationOutcome.Cancel) {
@@ -465,7 +468,16 @@ export async function runAcpToolBatch(
         unattended ?? rejectionReason,
         { isRejectionReason: !unattended },
       );
-      await cancel(state, details, error.message);
+      await cancel(
+        state,
+        details,
+        error.message,
+        cancelReason === 'timeout'
+          ? 'expired'
+          : cancelReason === 'session_closed'
+            ? 'aborted'
+            : undefined,
+      );
       return;
     }
     state.todoPlanApproval = todoPlanApproval;
@@ -812,12 +824,23 @@ export async function runAcpToolBatch(
         }),
         onToolResultFullTurnModel: options.onFullTurnModel,
         refuseToolCall: (request) => host.refuseToolCall(request),
+        // The invocation guard can wait after the launch check, so a plan
+        // approval is checked again once it allows the call.
+        cancelToolCall: (request) => {
+          const approval = states.get(request.callId)?.todoPlanApproval;
+          if (!approval || !host.isTodoPlanApprovalStale(approval)) {
+            return undefined;
+          }
+          stopBatch();
+          return STALE_PLAN_APPROVAL_MESSAGE;
+        },
         ...(host.isTrustedLiveTool && {
           isTrustedTool: (tool) => host.isTrustedLiveTool!(tool),
         }),
         ...(host.readOnlyRefusalMessage !== undefined && {
           readOnlyRefusalMessage: host.readOnlyRefusalMessage,
         }),
+        confirmationSource: 'user',
         shouldEmitPermissionPromptTerminalSequence: () => !closed,
       }),
       beforeToolLaunch: (request) => {

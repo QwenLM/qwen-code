@@ -1022,6 +1022,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_file_write',
   // Binary file upload (never overwrites; auto-numbers occupied names).
   'workspace_file_upload',
+  'session_transcript_compact',
   'workspace_file_delete',
   'workspace_directory_create',
   'workspace_directory_delete',
@@ -1051,8 +1052,9 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_input_history_metadata',
   'workspace_mcp_restart',
   // #4175 follow-up. Daemon hosts `POST /session/:id/recap` (wraps
-  // core's `generateSessionRecap` for one-sentence session summaries).
+  // core's `SessionRecapGenerator` for one-sentence session summaries).
   'session_recap',
+  'session_recap_cached',
   'session_title_suggestion',
   // `POST /session/:id/mod-row` asks the session's Mods for a row.
   'session_mod_rows',
@@ -1097,6 +1099,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_session_live_state',
   'workspace_session_live_state_batch',
   'restart_recovery',
+  'restart_recovery_dismiss',
   'workspace_session_metadata',
   'session_pr_actions',
   'session_pr_merge',
@@ -1204,6 +1207,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'workspace_trust' &&
       f !== 'workspace_mcp_restart' &&
       f !== 'session_recap' &&
+      f !== 'session_recap_cached' &&
       f !== 'session_title_suggestion' &&
       f !== 'session_mod_rows' &&
       f !== 'session_generation' &&
@@ -1243,6 +1247,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'workspace_session_live_state' &&
       f !== 'workspace_session_live_state_batch' &&
       f !== 'restart_recovery' &&
+      f !== 'restart_recovery_dismiss' &&
       f !== 'workspace_session_metadata' &&
       f !== 'session_worktree_persistence_v1' &&
       f !== 'session_worktree_reset_v1' &&
@@ -1278,6 +1283,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_input_history_metadata',
   'workspace_mcp_restart',
   'session_recap',
+  'session_recap_cached',
   'session_title_suggestion',
   'session_mod_rows',
   'session_generation',
@@ -1346,6 +1352,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_session_live_state',
   'workspace_session_live_state_batch',
   'restart_recovery',
+  'restart_recovery_dismiss',
   'workspace_session_metadata',
   'session_pr_refresh',
   'session_pr_actions',
@@ -1686,7 +1693,12 @@ interface FakeBridgeOpts {
     command: string,
     signal?: AbortSignal,
     context?: BridgeClientRequestContext,
-  ) => Promise<{ exitCode: number | null; output: string; aborted: boolean }>;
+  ) => Promise<{
+    exitCode: number | null;
+    output: string;
+    aborted: boolean;
+    timedOut: boolean;
+  }>;
   workspaceMemoryRememberImpl?: (request: {
     content: string;
     contextMode: 'workspace' | 'clean';
@@ -2729,6 +2741,7 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
       exitCode: 0,
       output: `$ ${command}`,
       aborted: false,
+      timedOut: false,
     }));
   const daemonStatusSnapshotImpl =
     opts.daemonStatusSnapshotImpl ??
@@ -32841,6 +32854,7 @@ describe('createServeApp', () => {
       });
       expect(bridge.generateSessionRecapCalls).toHaveLength(1);
       expect(bridge.generateSessionRecapCalls[0]?.sessionId).toBe('session-A');
+      expect(bridge.generateSessionRecapCalls[0]?.context).toBeUndefined();
     });
 
     it('200 with recap:null is a valid best-effort response', async () => {
@@ -32870,8 +32884,17 @@ describe('createServeApp', () => {
         .post('/session/session-A/recap')
         .set('Host', `127.0.0.1:${baseOpts.port}`)
         .set('X-Qwen-Client-Id', 'client-1')
-        .send();
+        .send({ trigger: 'automatic' });
       expect(bridge.generateSessionRecapCalls[0]?.context).toEqual({
+        clientId: 'client-1',
+        trigger: 'automatic',
+      });
+      await request(app)
+        .post('/session/session-A/recap')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .set('X-Qwen-Client-Id', 'client-1')
+        .send({ trigger: 'manual' });
+      expect(bridge.generateSessionRecapCalls[1]?.context).toEqual({
         clientId: 'client-1',
       });
     });
@@ -33717,6 +33740,7 @@ describe('createServeApp', () => {
         exitCode: 0,
         output: '$ pwd',
         aborted: false,
+        timedOut: false,
       });
       expect(bridge.shellCalls).toEqual([
         {
@@ -33726,6 +33750,29 @@ describe('createServeApp', () => {
           context: { clientId: 'client-1' },
         },
       ]);
+    });
+
+    it('forwards a validated executionId to the bridge context', async () => {
+      const bridge = fakeBridge();
+      const app = createServeApp(tokenOpts, undefined, { bridge });
+      const res = await auth(request(app).post('/session/session-A/shell'))
+        .set('X-Qwen-Client-Id', 'client-1')
+        .send({ command: 'pwd', executionId: 'shell-exec-1' });
+      expect(res.status).toBe(200);
+      expect(bridge.shellCalls[0]?.context).toEqual({
+        clientId: 'client-1',
+        shellExecutionId: 'shell-exec-1',
+      });
+    });
+    it('rejects malformed executionId before bridge dispatch', async () => {
+      const bridge = fakeBridge();
+      const app = createServeApp(tokenOpts, undefined, { bridge });
+      const res = await auth(request(app).post('/session/session-A/shell'))
+        .set('X-Qwen-Client-Id', 'client-1')
+        .send({ command: 'pwd', executionId: 'bad id' });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toContain('`executionId`');
+      expect(bridge.shellCalls).toHaveLength(0);
     });
 
     it('maps bridge InvalidClientIdError to the existing invalid_client_id response', async () => {

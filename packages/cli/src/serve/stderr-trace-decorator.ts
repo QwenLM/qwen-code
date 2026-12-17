@@ -6,7 +6,7 @@
 
 import { trace as otelTrace } from '@opentelemetry/api';
 import { setStderrLineDecorator as setSettingsStderrLineDecorator } from '@qwen-code/settings/utils/stderr-line.js';
-import { setStderrLineDecorator } from '../utils/stdioHelpers.js';
+import { setStderrLineDecorator } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
 /**
  * Prefixes the daemon's `writeStderrLineSafe` lines with the active span's

@@ -28,6 +28,7 @@ import {
   observeWorkspacePrBindings,
   prWatchIdentityFromUrl,
   runPrWatchObservationTick,
+  summarizePrWatchCommentSignal,
   PR_WATCH_RATE_LIMIT_BACKOFF_MS,
   PR_WATCH_TERMINAL_BACKOFF_MS,
   PR_WATCH_TRANSIENT_BACKOFF_BASE_MS,
@@ -328,7 +329,7 @@ describe('detectPrTransitions', () => {
       obs({ headSha: 'b'.repeat(40) }),
       T1,
     );
-    expect(types(next.transitions)).toEqual(['head_change']);
+    expect(types(next.transitions)).toEqual(['head_change', 'checks_passed']);
     expect(next.transitions[0].key).toContain('head_change');
     expect(next.transitions[0].summary).toContain('b'.repeat(40));
   });
@@ -510,7 +511,7 @@ describe('detectPrTransitions', () => {
       obs({ headSha: headA, checks: 'passing' }),
       T2,
     );
-    expect(s2.transitions).toEqual([]);
+    expect(types(s2.transitions)).toEqual(['checks_passed']);
     const s3 = detectPrTransitions(
       identity,
       s2.state,
@@ -726,6 +727,7 @@ describe('detectPrTransitions', () => {
         state,
         obs({ headSha: `${i}`.padStart(40, '0') }),
         at(i + 1),
+        new Set(['head_change']),
       ).state;
     }
     expect(state.pending).toHaveLength(PR_WATCH_PENDING_CAP);
@@ -760,6 +762,34 @@ describe('detectPrTransitions', () => {
     );
     expect(state.lastBoundAt).toBe(T0);
     expect(state.delivered).toEqual(previous.delivered);
+  });
+
+  it('filters CI noise and distinguishes known 0->1 from unknown->2', () => {
+    const step = (
+      p: PrWatchState | undefined,
+      o: Partial<PrWatchObservation>,
+      t: string,
+    ) => detectPrTransitions(identity, p, obs(o), t);
+    const s0 = step(undefined, {}, T0).state;
+    const n1 = step(s0, { checks: 'failing', failingChecks: ['route'] }, T1);
+    expect(n1.transitions).toEqual([]);
+    expect(n1.state.ciFired).toBeUndefined();
+    const n2 = step(
+      n1.state,
+      { checks: 'failing', failingChecks: ['route', 'CI / t'] },
+      T2,
+    );
+    expect(types(n2.transitions)).toEqual(['ci_failure']);
+    expect(n2.transitions[0]?.summary).toBe('CI failing: CI / t');
+    const z = step(undefined, { unresolvedReviewThreads: 0 }, T0).state;
+    const o = step(z, { unresolvedReviewThreads: 1 }, T1).state;
+    const u = step(undefined, { unresolvedReviewThreads: 2 }, T1).state;
+    expect(summarizePrWatchCommentSignal(z, o).zeroToPositiveTransition).toBe(
+      true,
+    );
+    expect(
+      summarizePrWatchCommentSignal(undefined, u).zeroToPositiveTransition,
+    ).toBe(false);
   });
 });
 
@@ -871,7 +901,10 @@ describe('observeWorkspacePrBindings', () => {
     const after = await readPrWatchState(dir, id);
     expect(after.kind).toBe('state');
     if (after.kind === 'state') {
-      expect(after.state.pending?.map((p) => p.type)).toEqual(['head_change']);
+      expect(after.state.pending?.map((p) => p.type)).toEqual([
+        'head_change',
+        'checks_passed',
+      ]);
     }
   });
 

@@ -677,6 +677,8 @@ export const SESSION_STARTUP_SUBSCRIPTION_MODEL_META_KEY =
   'qwen.session.startupSubscriptionModel';
 export const SESSION_MODEL_PERSIST_DEFAULT_META_KEY =
   'qwen.session.modelPersistDefault';
+export const SESSION_MODEL_SWITCH_ROUTE_META_KEY = 'qwenModelSwitchRoute';
+export const MODEL_SWITCH_GUARD_META_KEY = 'qwenModelSwitchGuard';
 
 export const CHANNEL_STARTUP_PROFILE_META_KEY =
   'qwen.daemon.channelStartupProfile';
@@ -700,6 +702,7 @@ export const ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM = 'onlyIfUnheld';
  *  longer buys nothing — an unanswered request is simply left for the next
  *  snapshot to settle. */
 export const ACTIVE_WORK_CLOSE_TIMEOUT_MS = 10_000;
+export const SHELL_COMMAND_TIMEOUT_MS = 120_000;
 
 /**
  * The child's drain budget for a `sessionClose` round trip: strictly under
@@ -1624,6 +1627,11 @@ export interface CloseSessionOpts {
 export interface BridgeClientRequestContext {
   /** Daemon-issued client id echoed through the HTTP transport header. */
   clientId?: string;
+  /**
+   * Caller-generated shell execution id for correlating a direct shell request
+   * with its event stream. Transport routes validate its shape before setting.
+   */
+  shellExecutionId?: string;
   /** Internal permission cleanup, not a user decline. Never read from wire input. */
   abandonedPermission?: true;
   /**
@@ -2104,6 +2112,18 @@ export interface BridgeSuggestSessionTitleOptions {
   signal?: AbortSignal;
 }
 
+export interface BridgeSessionRecapResult {
+  sessionId: string;
+  recap: string | null;
+  outcome?:
+    | 'success'
+    | 'insufficient_context'
+    | 'model_unavailable'
+    | 'generation_failed'
+    | 'cancelled';
+  contentVersion?: string;
+}
+
 export interface BridgeSessionTitleSuggestionResult {
   sessionId: string;
   title: string | null;
@@ -2332,6 +2352,7 @@ export type RuntimeMcpServerAddResult =
       transport: string;
       replaced: boolean;
       shadowedSettings: boolean;
+      shadowedLiveSettings?: boolean;
       toolCount: number;
       originatorClientId: string;
     }
@@ -3020,6 +3041,14 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     sessionId: string,
   ): Promise<ServeSessionContextStatus>;
 
+  /**
+   * Read context/config state after pending model changes settle and verify
+   * the snapshot matches the bridge's confirmed current model.
+   */
+  getConfirmedSessionContextStatus?(
+    sessionId: string,
+  ): Promise<ServeSessionContextStatus>;
+
   /** Capture a guard for a live approval-mode read used by the daemon. */
   captureSessionApprovalModeGuard(sessionId: string): () => void;
 
@@ -3360,7 +3389,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
   /**
    * Generate a one-sentence "where did I leave off" recap of a live
    * session. Forwards through `qwen/control/session/recap`, which
-   * invokes `generateSessionRecap` (`core/services/sessionRecap.ts`) in
+   * invokes `SessionRecapGenerator` (`core/services/sessionRecap.ts`) in
    * the ACP child against the per-session chat history.
    *
    * Best-effort: the helper returns `null` when history is too short or
@@ -3370,8 +3399,8 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    */
   generateSessionRecap(
     sessionId: string,
-    context?: BridgeClientRequestContext,
-  ): Promise<{ sessionId: string; recap: string | null }>;
+    context?: BridgeClientRequestContext & { trigger?: 'automatic' },
+  ): Promise<BridgeSessionRecapResult>;
 
   generateSessionChapterTitle?(
     sessionId: string,
@@ -3714,6 +3743,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     name: string,
     config: Record<string, unknown>,
     originatorClientId?: string,
+    options?: { firstParty?: boolean },
   ): Promise<RuntimeMcpServerAddResult>;
 
   /** Remove a runtime MCP server from one live session only. */
@@ -3721,6 +3751,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     sessionId: string,
     name: string,
     originatorClientId?: string,
+    options?: { firstParty?: boolean },
   ): Promise<RuntimeMcpServerRemoveResult>;
 
   manageMcpServer(
@@ -3967,6 +3998,7 @@ export interface ShellCommandResult {
   exitCode: number | null;
   output: string;
   aborted: boolean;
+  timedOut: boolean;
 }
 
 /** @deprecated Use `AcpSessionBridge` instead. */
