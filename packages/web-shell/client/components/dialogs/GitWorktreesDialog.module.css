@@ -118,6 +118,8 @@
   gap: 2px;
   padding: 8px 10px;
   border-bottom: 1px solid var(--border);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 64px;
 }
 
 .row:hover {

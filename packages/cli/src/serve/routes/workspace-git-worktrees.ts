@@ -55,6 +55,10 @@ import {
   resolveWorktreesOwnership,
   type WorktreeOwnershipInfo,
 } from './workspace-git-worktrees-ownership.js';
+import {
+  registerWorkspaceGitWorktreeStatusesRoute,
+  worktreeStatusWireFields,
+} from './workspace-git-worktrees-status-batch.js';
 
 /**
  * The reason written on the locks that shield other stale registrations for
@@ -567,27 +571,17 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
       const status = (await isReadableCheckout(entry))
         ? await getGitWorkingTreeStatus(entry.path, {
             env: runtime.env.effectiveEnv,
+            lightweight: true,
           })
         : null;
       runtime.generationGuard?.assertOpen();
-      res.status(200).json(
-        status
-          ? {
-              v: 1,
-              path: entry.path,
-              available: true,
-              branch: status.branch,
-              detached: status.detached,
-              hasHead: status.hasHead,
-              staged: status.staged,
-              unstaged: status.unstaged,
-              untracked: status.untracked,
-              conflicted: status.conflicted,
-              ahead: status.ahead,
-              behind: status.behind,
-            }
-          : { v: 1, path: entry.path, available: false },
-      );
+      res
+        .status(200)
+        .json(
+          status
+            ? { v: 1, ...worktreeStatusWireFields(entry.path, status) }
+            : { v: 1, path: entry.path, available: false },
+        );
     } catch (err) {
       if (sendGenerationClosedError(res, err)) return;
       // git's stderr names absolute host paths; the destructive route has
@@ -600,6 +594,12 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
         runtime.workspaceCwd,
       );
     }
+  });
+
+  registerWorkspaceGitWorktreeStatusesRoute(app, {
+    workspaceRegistry: deps.workspaceRegistry,
+    sendBridgeError: deps.sendBridgeError,
+    isReadableCheckout,
   });
 
   app.post(
