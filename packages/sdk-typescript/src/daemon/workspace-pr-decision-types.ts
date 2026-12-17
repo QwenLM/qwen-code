@@ -4,6 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  isDaemonPrAutomationReport,
+  type DaemonPrAutomationReport,
+} from './pr-automation-report-types.js';
 import type {
   DaemonSessionPrAutoMergeRequest,
   DaemonSessionPrBlockingReview,
@@ -104,7 +108,7 @@ export interface DaemonGitHubPrDecisionResponse {
   workspaceCwd: string;
   fetchedAt: number;
   decision: DaemonGitHubPrDecision;
-  automationReports?: unknown[];
+  automationReports?: DaemonPrAutomationReport[];
   automationReportsError?: string;
 }
 
@@ -356,7 +360,8 @@ export function isDaemonGitHubPrDecisionResponse(
   }
   if (
     value['automationReports'] !== undefined &&
-    !Array.isArray(value['automationReports'])
+    (!Array.isArray(value['automationReports']) ||
+      !value['automationReports'].every(isDaemonPrAutomationReport))
   ) {
     return false;
   }

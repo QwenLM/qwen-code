@@ -9,7 +9,7 @@ import {
   isDaemonPrAutomationReport,
   type DaemonPrAutomationReport,
   type DaemonPrAutomationReportRule,
-} from './pr-automation-report-types.js';
+} from '../../src/daemon/pr-automation-report-types.js';
 
 const VALID_REPORT: DaemonPrAutomationReport = {
   id: 'rule:review-bot',

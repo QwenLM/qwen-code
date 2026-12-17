@@ -300,6 +300,7 @@ export interface WorkspaceGitHubPrDecisionRouteDeps {
     decision: GitHubPullRequestDecision,
     runtime: WorkspaceRuntime,
     signal: AbortSignal,
+    options?: { refresh?: boolean },
   ) => Promise<unknown[] | undefined>;
   cache?: WorkspacePrDecisionCache;
   cacheTtlMs?: number;
@@ -446,11 +447,18 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
         let automationReportsError: string | undefined;
         if (deps.fetchAutomationReports) {
           try {
-            automationReports = await deps.fetchAutomationReports(
-              decision,
-              runtime,
-              abortScope.signal,
-            );
+            automationReports = refresh
+              ? await deps.fetchAutomationReports(
+                  decision,
+                  runtime,
+                  abortScope.signal,
+                  { refresh: true },
+                )
+              : await deps.fetchAutomationReports(
+                  decision,
+                  runtime,
+                  abortScope.signal,
+                );
           } catch (err) {
             if (
               abortScope.signal.aborted ||

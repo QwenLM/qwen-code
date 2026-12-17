@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import {
   WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
   isDaemonGitHubPrDecisionResponse,
-} from './workspace-pr-decision-types.js';
+} from '../../src/daemon/workspace-pr-decision-types.js';
 
 function validCheckItem(): Record<string, unknown> {
   return {
@@ -138,7 +138,16 @@ describe('workspace pr decision wire types', () => {
     expect(
       isDaemonGitHubPrDecisionResponse({
         ...validResponse(),
-        automationReports: [{ kind: 'verify', verdict: 'merge_ready' }],
+        automationReports: [
+          {
+            id: 'rule:verify',
+            name: 'Verification',
+            source: 'bot_comment',
+            status: 'passed',
+            verdict: 'merge-ready',
+            isStale: false,
+          },
+        ],
         automationReportsError: 'report failed',
       }),
     ).toBe(true);
@@ -242,6 +251,7 @@ describe('workspace pr decision wire types', () => {
       { ...base, decision: undefined },
       { ...base, automationReports: 'not-an-array' },
       { ...base, automationReports: {} },
+      { ...base, automationReports: [{ bad: true }] },
       { ...base, automationReportsError: 500 },
     ];
     for (const sample of invalid) {

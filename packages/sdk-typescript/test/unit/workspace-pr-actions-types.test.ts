@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import type {
   DaemonSessionPrMergeResult,
   DaemonSessionPrUpdateBranchResult,
-} from './workspace-pr-actions-types.js';
+} from '../../src/daemon/workspace-pr-actions-types.js';
 import {
   WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY,
   WORKSPACE_GITHUB_PR_LABELS_MAX,
@@ -18,7 +18,7 @@ import {
   isDaemonWorkspacePrRerunResult,
   isDaemonWorkspacePrReviewResult,
   isDaemonWorkspacePrStateResult,
-} from './workspace-pr-actions-types.js';
+} from '../../src/daemon/workspace-pr-actions-types.js';
 
 describe('workspace-pr-actions-types', () => {
   it('exports the workspace PR actions capability name', () => {

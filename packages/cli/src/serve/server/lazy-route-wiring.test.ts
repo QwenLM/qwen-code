@@ -22,7 +22,7 @@ import { registerA2ATransportRoutes } from '../routes/a2a.js';
 import { registerDaemonLinkRoutes } from '../routes/daemon-link.js';
 import { registerBrandRoutes } from '../routes/brand.js';
 import { registerWorkspaceQualifiedGitRemotesRoutes } from '../routes/workspace-git-remotes.js';
-import { registerWorkspaceQualifiedGitHubPrsRoutes } from '../routes/workspace-github-prs.js';
+import { registerWorkspaceGitHubPrRoutesBundle } from '../routes/workspace-github-pr-bundle.js';
 import {
   mountWorkspaceAgentsRoutes,
   mountWorkspaceQualifiedAgentsRoutes,
@@ -587,7 +587,7 @@ describe('createServeApp lazy-route wiring regressions', () => {
       {
         name: 'workspace-github-prs',
         routes: extractRoutes((r) =>
-          registerWorkspaceQualifiedGitHubPrsRoutes(r, {
+          registerWorkspaceGitHubPrRoutesBundle(r, {
             workspaceRegistry: stubRegistry,
             sendBridgeError: noopSendError as never,
             mutate: noopMutate as never,
