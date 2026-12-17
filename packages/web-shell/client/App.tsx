@@ -253,7 +253,10 @@ import {
   sessionTabId,
   type ComposerChipTask,
 } from './utils/composerTasks';
-import { useOpenRemoteSession } from './hooks/use-open-remote-session';
+import {
+  useOpenRemoteSession,
+  useOpenSubSessionInPanel,
+} from './hooks/use-open-remote-session';
 import { usePrWatchesNavigation } from './hooks/use-pr-watches-navigation';
 import {
   getScheduledTaskActivityKey,
@@ -9286,6 +9289,10 @@ export function App({
     },
     t,
   );
+  const openSubSessionInPanel = useOpenSubSessionInPanel(
+    openRemoteSession,
+    openSessionPanel,
+  );
   useLayoutEffect(() => {
     // Fullscreen hides the chat pane (display:none); measuring it there
     // reports 0 and would clamp the panel down to its minimum width.
@@ -11867,6 +11874,7 @@ export function App({
     syncFromSettingsRoute,
     handleSettingsNavigationChange,
     handleOpenLocalControlSettings,
+    handleOpenCompactionSettings,
     handleOpenDaemonStatus,
   } = useSettingsPanelNavigation({
     activePanel,
@@ -29440,6 +29448,7 @@ export function App({
                     ) : (
                       <SessionOverviewPanel
                         onOpenSession={handleOpenSessionFromOverview}
+                        onOpenSessionInPanel={openSubSessionInPanel}
                         // Split view cannot exist below the breakpoint; the
                         // panel hides the action when the prop is absent.
                         onOpenSplit={isLargeScreen ? openSplitView : undefined}
@@ -31260,6 +31269,18 @@ export function App({
                           contextUsageControls: connection.sessionId
                             ? contextUsageControls[connection.sessionId]
                             : undefined,
+                          onOpenCompactionSettings:
+                            settingsAvailable &&
+                            workspaceSettings.some(
+                              (setting) =>
+                                setting.key === 'context.autoCompactThreshold',
+                            ) &&
+                            isSettingVisible(
+                              'context.autoCompactThreshold',
+                              settingsPresentation,
+                            )
+                              ? handleOpenCompactionSettings
+                              : undefined,
                           onOpenContextUsage: contextUsageAvailable
                             ? openCurrentContextUsagePanel
                             : undefined,
