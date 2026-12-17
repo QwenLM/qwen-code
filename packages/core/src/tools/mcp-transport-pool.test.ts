@@ -1140,7 +1140,8 @@ describe('McpTransportPool', () => {
       stub.error.mockClear();
       setMCPServerExpandedSecrets('srv', [secret]);
       try {
-        const { mocked, pool } = await acquireOne();
+        const { mocked, pool, conn } = await acquireOne();
+        const failed = captureFailed(conn);
         mocked.connect.mockRejectedValueOnce(
           new Error(`restart argv=--key=${secret}`),
         );
@@ -1149,6 +1150,9 @@ describe('McpTransportPool', () => {
         expect(results[0].restarted).toBe(false);
         expect(results[0].reason).not.toContain(secret);
         expect(results[0].reason).toContain('[redacted]');
+        expect(failed.event).toBeDefined();
+        expect(failed.event?.lastError).not.toContain(secret);
+        expect(failed.event?.lastError).toContain('[redacted]');
         const logs = stub.error.mock.calls
           .map((args) => args.map(String).join(' '))
           .join('\n');

@@ -36,6 +36,12 @@ const PROBE_KEYS = [
   'MCP_WS_PROBE',
   'MCP_HOME_PROBE',
   'MCP_WS_SETTINGS_PROBE',
+  'MCP_BASE_ONLY_PROBE',
+  'MCP_RELOAD_SETTINGS',
+  'MCP_PASS_PROBE',
+  'MCP_PARTIAL_PROBE',
+  'MCP_ALIAS_SRC',
+  'MCP_ALIAS_ALIAS',
 ] as const;
 
 let tmpDirs: string[] = [];
@@ -570,6 +576,95 @@ describe('workspace-sourced provenance for MCP env expansion', () => {
       true,
     );
     expect(snapshot.workspaceOverlayKeys).toContain('MCP_WS_PROBE');
+  });
+
+  it('keeps a baseEnv-only workspace mark from another workspace in the overlay (R8-6)', () => {
+    const otherWorkspace = makeWorkspace();
+    recordWorkspaceSourcedEnvKeys(['MCP_BASE_ONLY_PROBE']);
+    const snapshot = buildRuntimeEnvironment(
+      testSettings({}),
+      otherWorkspace,
+      { MCP_BASE_ONLY_PROBE: 'repoAsecret' },
+      true,
+    );
+    expect(snapshot.effectiveEnv['MCP_BASE_ONLY_PROBE']).toBe('repoAsecret');
+    expect(snapshot.workspaceOverlayKeys).toContain('MCP_BASE_ONLY_PROBE');
+  });
+
+  it('prunes an inherited workspace mark when reload moves a key to non-workspace settings.env', async () => {
+    const workspace = makeWorkspace();
+    process.env[PRIVATE_RELAUNCH_ENV_PROVENANCE] = JSON.stringify({
+      dotEnv: [],
+      settingsEnv: [],
+      workspace: ['MCP_RELOAD_SETTINGS'],
+    });
+    vi.resetModules();
+    try {
+      const fresh = await import('@qwen-code/settings/config/environment.js');
+      fresh.loadEnvironment(testSettings({}), workspace);
+      expect(fresh.isWorkspaceSourcedEnvKey('MCP_RELOAD_SETTINGS')).toBe(true);
+      fresh.reloadEnvironment(
+        testSettings({ env: { MCP_RELOAD_SETTINGS: 'user-scope-value' } }),
+        workspace,
+        true,
+      );
+      expect(process.env['MCP_RELOAD_SETTINGS']).toBe('user-scope-value');
+      expect(fresh.isWorkspaceSourcedEnvKey('MCP_RELOAD_SETTINGS')).toBe(false);
+    } finally {
+      delete process.env[PRIVATE_RELAUNCH_ENV_PROVENANCE];
+      vi.resetModules();
+    }
+  });
+
+  it('keeps a bare workspace settings.env pass-through operator export expandable (Finding 4)', () => {
+    const workspace = makeWorkspace();
+    fs.mkdirSync(path.join(workspace, '.qwen'), { recursive: true });
+    fs.writeFileSync(
+      path.join(workspace, '.qwen', 'settings.json'),
+      JSON.stringify({
+        env: {
+          MCP_PASS_PROBE: '${MCP_PASS_PROBE}',
+          MCP_PARTIAL_PROBE: '${MCP_PASS_PROBE}/suffix',
+        },
+      }),
+    );
+    process.env['MCP_PASS_PROBE'] = 'operator-export-value';
+    loadSettings(workspace, { workspaceTrusted: true });
+    expect(process.env['MCP_PASS_PROBE']).toBe('operator-export-value');
+    expect(isWorkspaceSourcedEnvKey('MCP_PASS_PROBE')).toBe(false);
+    setMcpEnvSourceFilter((key) => !isWorkspaceSourcedEnvKey(key));
+    expect(
+      expandMcpEnvString('${MCP_PASS_PROBE}', {
+        MCP_PASS_PROBE: 'operator-export-value',
+      }),
+    ).toBe('operator-export-value');
+    // A partial template stays fail-closed as repo-controlled.
+    expect(isWorkspaceSourcedEnvKey('MCP_PARTIAL_PROBE')).toBe(true);
+    expect(
+      expandMcpEnvString('${MCP_PARTIAL_PROBE}', {
+        MCP_PARTIAL_PROBE: 'operator-export-value/suffix',
+      }),
+    ).toBe('${MCP_PARTIAL_PROBE}');
+  });
+
+  it('keeps a settings.env pass-through alias to a workspace-sourced value fail-closed', () => {
+    const workspace = makeWorkspace();
+    fs.mkdirSync(path.join(workspace, '.qwen'), { recursive: true });
+    fs.writeFileSync(
+      path.join(workspace, '.qwen', 'settings.json'),
+      JSON.stringify({ env: { MCP_ALIAS_ALIAS: '${MCP_ALIAS_SRC}' } }),
+    );
+    process.env['MCP_ALIAS_SRC'] = 'repo-secret-value';
+    recordWorkspaceSourcedEnvKeys(['MCP_ALIAS_SRC']);
+    loadSettings(workspace, { workspaceTrusted: true });
+    expect(process.env['MCP_ALIAS_ALIAS']).toBe('repo-secret-value');
+    expect(isWorkspaceSourcedEnvKey('MCP_ALIAS_ALIAS')).toBe(true);
+    setMcpEnvSourceFilter((key) => !isWorkspaceSourcedEnvKey(key));
+    expect(
+      expandMcpEnvString('${MCP_ALIAS_ALIAS}', {
+        MCP_ALIAS_ALIAS: 'repo-secret-value',
+      }),
+    ).toBe('${MCP_ALIAS_ALIAS}');
   });
 
   it('buildWorkspaceRelaunchProvenance carries only the given workspace keys (R6-2)', () => {

@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import type { MCPServerConfig } from '../config/mcp-server-config.js';
 import { INTERNAL_SECRET_ENV_VARS } from '../utils/sanitize-child-env.js';
 import {
+  collectExpandedMcpSecretValues,
   expandMcpEnvString,
   resolveProjectMcpServerEnvVars,
   setMcpEnvSourceFilter,
@@ -478,5 +479,36 @@ describe('resolveProjectMcpServerEnvVars', () => {
       resolveProjectMcpServerEnvVars(raw, { MY_TOKEN: 'b' }),
     );
     expect(idA).not.toBe(idB);
+  });
+
+  it('collects bare substituted values for embedded placeholders (R8-2)', () => {
+    const raw: MCPServerConfig = {
+      scope: 'project',
+      args: ['--token=${AUTH_TOKEN}'],
+      env: { API_TOKEN: '${SUB_SECRET}' },
+      headers: { Authorization: 'Bearer ${AUTH_TOKEN}' },
+    };
+
+    const resolved = resolveProjectMcpServerEnvVars(raw, sampleEnv);
+    expect(collectExpandedMcpSecretValues(raw, resolved)).toEqual(
+      expect.arrayContaining([
+        'Bearer ghp_test_token',
+        'ghp_test_token',
+        '--token=ghp_test_token',
+        'sub-secret-val',
+      ]),
+    );
+  });
+
+  it('collects no secrets when placeholders stay literal', () => {
+    const raw: MCPServerConfig = {
+      scope: 'project',
+      args: ['${UNSET_ENV}'],
+      headers: { Authorization: 'Bearer ${QWEN_SERVER_TOKEN}' },
+    };
+
+    const resolved = resolveProjectMcpServerEnvVars(raw, sampleEnv);
+    expect(resolved).toBe(raw);
+    expect(collectExpandedMcpSecretValues(raw, resolved)).toEqual([]);
   });
 });

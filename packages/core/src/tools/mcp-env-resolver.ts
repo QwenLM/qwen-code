@@ -57,6 +57,7 @@ function expandOnePlaceholder(
   content: string,
   whole: string,
   sourceEnv: NodeJS.ProcessEnv,
+  onSubstitute?: (value: string) => void,
 ): string {
   const match = PLACEHOLDER_GRAMMAR.exec(content);
   if (!match) {
@@ -78,12 +79,21 @@ function expandOnePlaceholder(
     : undefined;
 
   if (hasDefault) {
-    return typeof envValue === 'string' && envValue !== ''
-      ? envValue
-      : match[2];
+    const substituted =
+      typeof envValue === 'string' && envValue !== '' ? envValue : match[2];
+    if (substituted !== whole) {
+      onSubstitute?.(substituted);
+    }
+    return substituted;
   }
 
-  return typeof envValue === 'string' ? envValue : whole;
+  if (typeof envValue === 'string') {
+    if (envValue !== whole) {
+      onSubstitute?.(envValue);
+    }
+    return envValue;
+  }
+  return whole;
 }
 
 /**
@@ -115,6 +125,7 @@ function expandOnePlaceholder(
 export function expandMcpEnvString(
   value: string,
   env?: NodeJS.ProcessEnv,
+  onSubstitute?: (value: string) => void,
 ): string {
   if (!value || !value.includes('${')) {
     return value;
@@ -149,7 +160,7 @@ export function expandMcpEnvString(
 
     const whole = value.slice(start, j);
     const content = value.slice(start + 2, j - 1);
-    result += expandOnePlaceholder(content, whole, sourceEnv);
+    result += expandOnePlaceholder(content, whole, sourceEnv, onSubstitute);
     i = j;
   }
   return result;
@@ -158,13 +169,14 @@ export function expandMcpEnvString(
 function expandStringRecord(
   record: Record<string, string>,
   env?: NodeJS.ProcessEnv,
+  onSubstitute?: (value: string) => void,
 ): { value: Record<string, string>; changed: boolean } {
   let changed = false;
   const entries: Array<[string, string]> = [];
   for (const [key, rawValue] of Object.entries(record)) {
     const expanded =
       typeof rawValue === 'string'
-        ? expandMcpEnvString(rawValue, env)
+        ? expandMcpEnvString(rawValue, env, onSubstitute)
         : rawValue;
     if (expanded !== rawValue) {
       changed = true;
@@ -175,6 +187,11 @@ function expandStringRecord(
     ? { value: Object.fromEntries(entries), changed: true }
     : { value: record, changed: false };
 }
+
+// Substitution values captured at expansion time, keyed by the returned config
+// so collectExpandedMcpSecretValues can recover embedded values (e.g. the token
+// inside `Bearer ${TOKEN}`) without re-reading process.env later.
+const expandedSubstitutionSecrets = new WeakMap<MCPServerConfig, string[]>();
 
 /**
  * Expands environment variable placeholders in allowlisted execution/connection
@@ -206,10 +223,14 @@ export function resolveProjectMcpServerEnvVars(
   }
 
   let changed = false;
+  const substitutions = new Set<string>();
+  const collect = (value: string): void => {
+    if (value.length > 0) substitutions.add(value);
+  };
 
   const command =
     typeof config.command === 'string'
-      ? expandMcpEnvString(config.command, env)
+      ? expandMcpEnvString(config.command, env, collect)
       : config.command;
   if (command !== config.command) changed = true;
 
@@ -218,7 +239,7 @@ export function resolveProjectMcpServerEnvVars(
     let argsChanged = false;
     const nextArgs = config.args.map((arg) => {
       if (typeof arg !== 'string') return arg;
-      const expanded = expandMcpEnvString(arg, env);
+      const expanded = expandMcpEnvString(arg, env, collect);
       if (expanded !== arg) argsChanged = true;
       return expanded;
     });
@@ -230,7 +251,7 @@ export function resolveProjectMcpServerEnvVars(
 
   let serverEnv = config.env;
   if (config.env && typeof config.env === 'object') {
-    const res = expandStringRecord(config.env, env);
+    const res = expandStringRecord(config.env, env, collect);
     if (res.changed) {
       serverEnv = res.value;
       changed = true;
@@ -239,19 +260,19 @@ export function resolveProjectMcpServerEnvVars(
 
   const cwd =
     typeof config.cwd === 'string'
-      ? expandMcpEnvString(config.cwd, env)
+      ? expandMcpEnvString(config.cwd, env, collect)
       : config.cwd;
   if (cwd !== config.cwd) changed = true;
 
   const url =
     typeof config.url === 'string'
-      ? expandMcpEnvString(config.url, env)
+      ? expandMcpEnvString(config.url, env, collect)
       : config.url;
   if (url !== config.url) changed = true;
 
   const httpUrl =
     typeof config.httpUrl === 'string'
-      ? expandMcpEnvString(config.httpUrl, env)
+      ? expandMcpEnvString(config.httpUrl, env, collect)
       : config.httpUrl;
   if (httpUrl !== config.httpUrl) changed = true;
 
@@ -261,13 +282,13 @@ export function resolveProjectMcpServerEnvVars(
   // expand it alongside url/httpUrl to keep all connection URL fields consistent.
   const tcp =
     typeof config.tcp === 'string'
-      ? expandMcpEnvString(config.tcp, env)
+      ? expandMcpEnvString(config.tcp, env, collect)
       : config.tcp;
   if (tcp !== config.tcp) changed = true;
 
   let headers = config.headers;
   if (config.headers && typeof config.headers === 'object') {
-    const res = expandStringRecord(config.headers, env);
+    const res = expandStringRecord(config.headers, env, collect);
     if (res.changed) {
       headers = res.value;
       changed = true;
@@ -278,7 +299,7 @@ export function resolveProjectMcpServerEnvVars(
     return config;
   }
 
-  return {
+  const result = {
     ...config,
     ...(command !== undefined && { command }),
     ...(args !== undefined && { args }),
@@ -289,13 +310,19 @@ export function resolveProjectMcpServerEnvVars(
     ...(tcp !== undefined && { tcp }),
     ...(headers !== undefined && { headers }),
   };
+  if (substitutions.size > 0) {
+    expandedSubstitutionSecrets.set(result, [...substitutions]);
+  }
+  return result;
 }
 
 /**
  * Values post-approval expansion resolved into a server's execution /
  * connection fields. Only values that changed from the authored template are
  * secrets: record them so a failure message echoing the child's argv/env can be
- * scrubbed before any surface reads it.
+ * scrubbed before any surface reads it. `expanded` must be the object returned
+ * by `resolveProjectMcpServerEnvVars` for `original` so the per-substitution
+ * values (embedded placeholder tokens) captured at expansion time are included.
  */
 export function collectExpandedMcpSecretValues(
   original: MCPServerConfig,
@@ -328,6 +355,11 @@ export function collectExpandedMcpSecretValues(
         addIfChanged(beforeValue, value);
       }
     }
+  }
+  // Embedded placeholders (e.g. `Bearer ${TOKEN}`) must also register the bare
+  // substituted values so a child echoing only the token is still scrubbed.
+  for (const value of expandedSubstitutionSecrets.get(expanded) ?? []) {
+    secrets.add(value);
   }
   return [...secrets];
 }

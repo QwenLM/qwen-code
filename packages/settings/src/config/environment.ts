@@ -868,6 +868,14 @@ export function buildRuntimeEnvironment(
   const parsedEnvFiles = parseEnvFiles(envFilePaths, userLevelPaths);
   const effectiveEnv: NodeJS.ProcessEnv = { ...baseEnv };
   const workspaceOverlayKeySet = new Set<string>();
+  // A frozen daemon base env may carry another workspace's fast-path `.env`
+  // keys already marked workspace-sourced; keep them marked for this workspace
+  // so its children refuse them instead of expanding a repo-controlled value.
+  for (const key of Object.keys(baseEnv)) {
+    if (isWorkspaceSourcedEnvKey(key)) {
+      workspaceOverlayKeySet.add(key);
+    }
+  }
 
   if (baseEnv['CLOUD_SHELL'] === 'true') {
     const cloudShellFile = setUpCloudShellEnvironmentInEnv(

@@ -1783,7 +1783,24 @@ function readSettingsLayers(
     // kept by the no-override rule keeps expanding). Trusted only, since an
     // untrusted workspace's settings are stripped.
     if (isTrusted) {
-      recordWorkspaceSettingsEnv(workspaceSettings.env ?? {});
+      const rawWorkspaceEnv = workspaceOriginalSettings.env ?? {};
+      const workspaceEnvForRecording: Record<string, unknown> = {
+        ...(workspaceSettings.env ?? {}),
+      };
+      const bareEnvPlaceholder =
+        /^\s*\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))\s*$/;
+      for (const [key, rawValue] of Object.entries(rawWorkspaceEnv)) {
+        if (typeof rawValue !== 'string') continue;
+        const match = bareEnvPlaceholder.exec(rawValue);
+        const referenced = match?.[1] ?? match?.[2];
+        // A bare pass-through only forwards an operator value; skip recording
+        // it unless the referenced key is itself workspace-sourced (otherwise
+        // the workspace would launder its own value into an unmarked key).
+        if (referenced !== undefined && !isWorkspaceSourcedEnvKey(referenced)) {
+          delete workspaceEnvForRecording[key];
+        }
+      }
+      recordWorkspaceSettingsEnv(workspaceEnvForRecording);
     }
     // Repo-committed workspace `.env` / `settings.env` values are author-controlled
     // and must not decide an approved project MCP server's effective config (the

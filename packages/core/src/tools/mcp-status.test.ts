@@ -5,6 +5,11 @@
  */
 
 import { afterEach, describe, expect, it } from 'vitest';
+import type { MCPServerConfig } from '../config/mcp-server-config.js';
+import {
+  collectExpandedMcpSecretValues,
+  resolveProjectMcpServerEnvVars,
+} from './mcp-env-resolver.js';
 import {
   getMCPServerLastError,
   MCPServerStatus,
@@ -75,6 +80,27 @@ describe('mcp-status last-error carrier (issue #9944)', () => {
     setMCPServerExpandedSecrets(serverName, ['secret', 'secret-tail']);
     recordMCPServerLastError(serverName, 'stderr: secret-tail');
     expect(getMCPServerLastError(serverName)).toBe('stderr: [redacted]');
+  });
+
+  it('scrubs a bare token from an embedded placeholder expansion (R8-2)', () => {
+    const raw: MCPServerConfig = {
+      scope: 'project',
+      headers: { Authorization: 'Bearer ${TOKEN}' },
+    };
+    const resolved = resolveProjectMcpServerEnvVars(raw, {
+      TOKEN: 'ghp_SUPERSECRET123',
+    });
+    setMCPServerExpandedSecrets(
+      serverName,
+      collectExpandedMcpSecretValues(raw, resolved),
+    );
+    recordMCPServerLastError(
+      serverName,
+      'fatal invalid token ghp_SUPERSECRET123',
+    );
+    expect(getMCPServerLastError(serverName)).toBe(
+      'fatal invalid token [redacted]',
+    );
   });
 
   it('drops scrub values when the server is removed', () => {
