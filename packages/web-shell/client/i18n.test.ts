@@ -39,6 +39,8 @@ import {
   READ_ALOUD_MESSAGES_ZH,
   READ_ALOUD_MESSAGES_ZH_TW,
 } from './read-aloud/messages';
+import * as workspaceRemovalStub from './components/workspaces/workspace-removal-messages.transcript-stub';
+import { WORKSPACE_REMOVAL_MESSAGES_EN } from './components/workspaces/workspace-removal-messages';
 import { ZH } from './i18n-zh-cn';
 import { RU } from './i18n-ru';
 import { RU_PART3 } from './i18n-ru-part3';
@@ -442,19 +444,21 @@ describe('web-shell i18n catalog', () => {
     }
   });
 
-  it('keeps the daemon-status SSE admission label translated in zh and ru', () => {
+  it('keeps the daemon-status SSE admission label translated in every shipped locale', () => {
     // The status dialog renders this label in every shipped locale. The
-    // translator falls back to EN per key, so a deleted zh/ru entry would
+    // translator falls back to EN per key, so a deleted non-EN entry would
     // silently show English mid-surface — compare against en(key), not the
     // raw key (issue #17554 review R1-3).
     const key = 'daemon.transport.sseAdmission';
     const en = getTranslator('en')(key);
     expect(en).not.toBe(key);
-    for (const language of ['zh-CN', 'ru'] as const) {
+    for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
       const value = getTranslator(language)(key);
       expect(value).not.toBe(key);
       expect(value).not.toBe(en);
     }
+    expect(getTranslator('zh-TW')(key)).toBe('SSE 准入（佔用 / 上限）');
+    expect(getTranslator('ar')(key)).toBe('قبول SSE (المستخدم / الحد)');
   });
 
   it.each(WEB_SHELL_LANGUAGES)(
@@ -1607,6 +1611,31 @@ const SETTINGS_NAV_KEYS = [
   'settings.localControl.openInSettings',
 ] as const;
 
+const MODEL_SHORTCUT_KEYS = [
+  'model.favorites',
+  'model.recent',
+  'model.pin',
+  'model.unpin',
+  'model.shortcuts',
+] as const;
+
+describe('model shortcut catalog parity', () => {
+  it('carries the favorite and shortcut labels in every shipped catalog', () => {
+    for (const key of MODEL_SHORTCUT_KEYS) {
+      const en = getTranslator('en')(key);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+  });
+});
+
 describe('settings navigation catalog parity', () => {
   it('carries the Review category and Daemon cross-link labels in every shipped catalog', () => {
     for (const key of SETTINGS_NAV_KEYS) {
@@ -1676,9 +1705,14 @@ const ARCHIVED_PANEL_KEYS = [
   'sidebar.archiveTypeAll',
   'sidebar.archiveTypeLocal',
   'sidebar.archiveTypeCloud',
+  'sidebar.sortArchived',
   'sidebar.sortUpdated',
   'sidebar.sortCreated',
   'sidebar.sortAlphabetical',
+  'sidebar.archivedAtLabel',
+  'sidebar.updatedAtLabel',
+  'sidebar.createdAtLabel',
+  'sidebar.lastQuestionAtLabel',
   'sidebar.allWorkspaces',
   'sidebar.archivedCount',
   'sidebar.archivedCountMore',
@@ -1695,19 +1729,48 @@ describe('archived conversations catalog parity', () => {
     expect(archivedSessionsStub.ARCHIVED_SESSIONS_MESSAGES_EN).toEqual({});
     expect(archivedSessionsStub.ARCHIVED_SESSIONS_MESSAGES_ZH).toEqual({});
     expect(archivedSessionsStub.ARCHIVED_SESSIONS_MESSAGES_RU).toEqual({});
+    expect(archivedSessionsStub.ARCHIVED_SESSIONS_MESSAGES_AR).toEqual({});
     expect(prAttentionStub.PR_ATTENTION_MESSAGES_EN).toEqual({});
     expect(prAttentionStub.PR_ATTENTION_MESSAGES_ZH).toEqual({});
     expect(prAttentionStub.PR_ATTENTION_MESSAGES_RU).toEqual({});
+    expect(workspaceRemovalStub.WORKSPACE_REMOVAL_MESSAGES_EN).toEqual({});
+    expect(workspaceRemovalStub.WORKSPACE_REMOVAL_MESSAGES_ZH).toEqual({});
+    expect(workspaceRemovalStub.WORKSPACE_REMOVAL_MESSAGES_RU).toEqual({});
+    for (const key of Object.keys(WORKSPACE_REMOVAL_MESSAGES_EN) as Array<
+      keyof typeof WORKSPACE_REMOVAL_MESSAGES_EN
+    >) {
+      const en = getTranslator('en')(key);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
     for (const key of ARCHIVED_PANEL_KEYS) {
       const en = getTranslator('en')(key, { count: 2 });
       expect(en).not.toBe(key);
-      for (const language of ['zh-CN', 'zh-TW', 'ru'] as const) {
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
         const translated = getTranslator(language)(key, { count: 2 });
         expect(translated).not.toBe(key);
         expect(translated).not.toBe(en);
         if (language === 'zh-TW') {
           expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
         }
+      }
+    }
+    for (const key of [
+      'sidebar.archivedAtLabel',
+      'sidebar.updatedAtLabel',
+      'sidebar.createdAtLabel',
+      'sidebar.lastQuestionAtLabel',
+    ] as const) {
+      for (const language of ['en', 'zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const rendered = getTranslator(language)(key, { time: '2026-11-25' });
+        expect(rendered).toContain('2026-11-25');
       }
     }
   });
@@ -1732,6 +1795,7 @@ describe('PR attention catalog parity', () => {
       login: 'octocat',
       dismissed: 2,
       failed: 1,
+      method: 'Squash',
     };
     const varsB = {
       count: 99,
@@ -1742,6 +1806,7 @@ describe('PR attention catalog parity', () => {
       login: 'hubot',
       dismissed: 3,
       failed: 4,
+      method: 'Rebase',
     };
     const paramNames = [
       'count',
@@ -1752,6 +1817,7 @@ describe('PR attention catalog parity', () => {
       'login',
       'dismissed',
       'failed',
+      'method',
     ] as const;
     let interpolatedKeyCount = 0;
 
@@ -1786,8 +1852,8 @@ describe('PR attention catalog parity', () => {
         }
       }
     }
-    // Non-vacuity floor: all 30 parameterized PR attention & action keys were exercised.
-    expect(interpolatedKeyCount).toBe(30);
+    // Non-vacuity floor: all 34 parameterized PR attention & action keys were exercised.
+    expect(interpolatedKeyCount).toBe(34);
     expect(getTranslator('en')('sessionWatch.needsHuman', { count: 2 })).toBe(
       'Human 2',
     );

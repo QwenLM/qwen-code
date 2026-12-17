@@ -2686,11 +2686,21 @@ async function handleDaemonRoute(
         await badRequest(route, 'Invalid startupConfig.');
         return;
       }
-      if (
-        persistReasoningPreference === true &&
-        reasoningEffort !== undefined
-      ) {
-        persistMockStartupReasoning(scenario, modelServiceId, reasoningEffort);
+      applyScenarioCurrentModel(scenario, modelServiceId);
+      if (reasoningEffort !== undefined) {
+        if (Array.isArray(scenario.state.configOptions)) {
+          scenario.state.configOptions = updateReasoningConfigOptions(
+            scenario.state.configOptions,
+            reasoningEffort,
+          );
+        }
+        if (persistReasoningPreference === true) {
+          persistMockStartupReasoning(
+            scenario,
+            modelServiceId,
+            reasoningEffort,
+          );
+        }
       }
       startupResponse = {
         modelApplied: true,
@@ -3401,12 +3411,6 @@ function persistMockStartupReasoning(
 ): void {
   scenario.savedReasoningDefault =
     selection === 'default' ? undefined : selection;
-  if (Array.isArray(scenario.state.configOptions)) {
-    scenario.state.configOptions = updateReasoningConfigOptions(
-      scenario.state.configOptions,
-      selection,
-    );
-  }
   scenario.providers = {
     ...scenario.providers,
     providers: scenario.providers.providers.map((provider) => ({

@@ -4,9 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { Config, ContentGeneratorConfig } from '@qwen-code/qwen-code-core';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { AGENT_HOST_SESSION_SOURCE_TYPE } from '../../runtime/agent-session-source.js';
 import { SettingScope } from '../../config/settings.js';
 import { Session } from './Session.js';
 import {
@@ -60,13 +63,15 @@ describe('Session per-model reasoning switch and isolation', () => {
     session.setSessionReasoningSelection('xhigh');
 
     switchModelSpy.mockImplementationOnce(async (authType, nextModelId) => {
+      expect(setWorkspaceModelPreferences).toHaveBeenCalledTimes(1);
+      const [reloadedPreferences] = setWorkspaceModelPreferences.mock.calls[0]!;
       setTestAuthType(authType);
       setTestModel(nextModelId);
       activeKey = `openai/${nextModelId}`;
       live.model = nextModelId;
-      live.reasoning = { effort: 'low' };
+      live.reasoning = reloadedPreferences[activeKey]?.reasoning ?? false;
       rebuildable.model = nextModelId;
-      rebuildable.reasoning = { effort: 'low' };
+      rebuildable.reasoning = live.reasoning;
     });
 
     await session.setModel({
@@ -78,11 +83,17 @@ describe('Session per-model reasoning switch and isolation', () => {
       SettingScope.User,
       SettingScope.Workspace,
     ]);
+    expect(reloadAtomically.mock.invocationCallOrder[0]).toBeLessThan(
+      setWorkspaceModelPreferences.mock.invocationCallOrder[0]!,
+    );
     expect(setWorkspaceModelPreferences).toHaveBeenCalledWith(
       mockSettings.merged.model.preferences,
       undefined,
       true,
     );
+    expect(
+      setWorkspaceModelPreferences.mock.invocationCallOrder[0],
+    ).toBeLessThan(switchModelSpy.mock.invocationCallOrder[0]!);
     expect(session.getSessionReasoningSelection()).toBeUndefined();
     expect(live.reasoning).toEqual({ effort: 'low' });
   });
@@ -133,18 +144,44 @@ describe('Session per-model reasoning switch and isolation', () => {
     expect(session.getSessionReasoningSelection()).toBe('xhigh');
   });
 
-  it.each(['standalone', 'agent_host', 'ssh', 'untrusted'] as const)(
+  it.each([
+    'standalone',
+    AGENT_HOST_SESSION_SOURCE_TYPE,
+    'ssh',
+    'untrusted',
+  ] as const)(
     'does not persist per-model reasoning preference for %s sessions',
     (isolation) => {
       session.dispose();
-      Object.assign(mockSettings, { isTrusted: isolation !== 'untrusted' });
+      const suffix = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      Object.assign(mockSettings, {
+        isTrusted: isolation !== 'untrusted',
+        user: {
+          path: path.join(os.tmpdir(), `qwen-isolation-user-${suffix}.json`),
+          settings: {},
+          originalSettings: {},
+        },
+        workspace: {
+          path: path.join(
+            os.tmpdir(),
+            `qwen-isolation-workspace-${suffix}.json`,
+          ),
+          settings: {},
+          originalSettings: {},
+        },
+        forScope: vi.fn((scope: SettingScope) =>
+          scope === SettingScope.Workspace
+            ? mockSettings.workspace
+            : mockSettings.user,
+        ),
+      });
       if (isolation === 'standalone') {
         vi.mocked(mockConfig.getSessionSourceType).mockReturnValue(
           'standalone',
         );
-      } else if (isolation === 'agent_host') {
+      } else if (isolation === AGENT_HOST_SESSION_SOURCE_TYPE) {
         vi.mocked(mockConfig.getSessionSourceType).mockReturnValue(
-          'agent_host',
+          AGENT_HOST_SESSION_SOURCE_TYPE,
         );
       } else if (isolation === 'ssh') {
         Object.assign(mockConfig, {

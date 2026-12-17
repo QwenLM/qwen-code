@@ -533,6 +533,7 @@ import {
   resolveAcpModelOption,
 } from '../../utils/acpModelUtils.js';
 import { classifyApiError } from '../../utils/classify-api-error.js';
+import { assertGuardedModelSwitchRoute } from './model-switch-route.js';
 import { getPersistScopeForModelSelection } from '../../config/modelProvidersScope.js';
 import {
   persistSubscriptionModel,
@@ -547,6 +548,7 @@ import {
   type PersistReasoningPreferenceResult,
 } from './reasoning-preference-persistence.js';
 import { recordDaemonSessionModel } from '../session-model-persistence.js';
+import { disposeSessionRecap } from '../session-recap-ext.js';
 import {
   recordDaemonSessionApprovalMode,
   recordDaemonSessionApprovalModeFromConfig,
@@ -563,6 +565,7 @@ import {
   type ReasoningSelection,
 } from '../model-configuration.js';
 import { emitHookArtifactsNotification } from './session-hook-artifacts.js';
+import { applyPostToolUseResult } from './post-tool-use-result.js';
 import {
   buildExtensionMentionContext,
   EXTENSION_CONTEXT_BUDGET,
@@ -625,6 +628,7 @@ import {
 import { SubAgentTracker } from './SubAgentTracker.js';
 import {
   deferredToolUpdateContext,
+  managedOutcomeUnknownError,
   resetAcpToolRetryCounts,
   runAcpToolBatch,
   startAcpSharedLoopRound,
@@ -1100,20 +1104,6 @@ function recordDaemonLoopDetected(
     }
   }
   return true;
-}
-
-/**
- * A Managed session whose Runtime tool call ended without a known outcome:
- * the turn fails, and so does every later one.
- */
-function managedOutcomeUnknownError(error: Error): RequestError {
-  // The cause, such as the socket failure, is what tells an operator why.
-  const cause = error.cause instanceof Error ? error.cause.message : undefined;
-  return new RequestError(
-    -32603,
-    cause ? `${error.message} (${cause})` : error.message,
-    { errorKind: MANAGED_RUNTIME_OUTCOME_UNKNOWN },
-  );
 }
 
 /** The error a model stream reported, thrown as a failed send throws it. */
@@ -5311,6 +5301,7 @@ export class Session implements SessionContext {
   }
 
   dispose(): void {
+    disposeSessionRecap(this);
     this.disposed = true;
     this.closing = true;
     this.followupAbort?.abort();
@@ -6612,6 +6603,9 @@ export class Session implements SessionContext {
         throw new RequestError(error.rpcCode, error.message, {
           errorKind: error.errorKind,
         });
+      }
+      if (error instanceof ManagedRuntimeOutcomeUnknownError) {
+        throw managedOutcomeUnknownError(error);
       }
       rejectedByLoopProtection = isLoopDetectedTurnError(error);
       // Preserve error.cause (e.g. UND_ERR_SOCKET: other side closed) across
@@ -11332,6 +11326,7 @@ export class Session implements SessionContext {
       response._meta = {
         ...response._meta,
         'qwen.promptCancelled': {
+          reason: 'user',
           cancelledAt,
           elapsedMs: Math.max(
             0,
@@ -14444,6 +14439,7 @@ export class Session implements SessionContext {
       subtype: request.kind,
       payload: request.payload,
       timestamp: written.timestamp,
+      recordKey: request.recordKey,
     });
     if (update) {
       try {
@@ -14457,11 +14453,12 @@ export class Session implements SessionContext {
     // A send receipt can be written after its reply was accepted. The
     // reply already carries its context into the caller's model history.
     if (
-      request.kind !== 'agent_mention' ||
-      !request.payload.sentTo ||
-      !this.persistedBackgroundNotificationTaskIds.has(
-        request.recordKey.slice('send:'.length),
-      )
+      request.payload.includeInModelContext !== false &&
+      (request.kind !== 'agent_mention' ||
+        !request.payload.sentTo ||
+        !this.persistedBackgroundNotificationTaskIds.has(
+          request.recordKey.slice('send:'.length),
+        ))
     ) {
       this.pendingExternalAgentContext.set(
         request.recordKey,
@@ -15906,6 +15903,7 @@ export class Session implements SessionContext {
       );
     }
     const parsed = resolvedRoute ?? parseAcpModelOption(rawModelId);
+    assertGuardedModelSwitchRoute(params, resolvedRoute?.routeMeta);
     const previousAuthType = this.config.getAuthType?.();
     const previousModelId =
       this.config.getActiveRuntimeModelSnapshot?.()?.id ??
@@ -16183,6 +16181,29 @@ export class Session implements SessionContext {
     });
   }
 
+  notifyModelUpdated(): void {
+    const authType = this.config.getAuthType();
+    if (!authType) return;
+    const activeRuntimeSnapshot = this.config.getActiveRuntimeModelSnapshot?.();
+    const currentModelId = getCurrentAcpModelId(
+      buildAcpModelOptions(this.config.getAllConfiguredModels()),
+      activeRuntimeSnapshot?.id ?? this.config.getModel(),
+      activeRuntimeSnapshot?.authType ?? authType,
+      activeRuntimeSnapshot
+        ? undefined
+        : this.config.getCurrentModelRegistryBaseUrl?.(),
+    );
+    void this.client
+      .extNotification('qwen/notify/session/model-update', {
+        v: 1,
+        sessionId: this.sessionId,
+        currentModelId,
+      })
+      .catch((error) => {
+        debugLogger.debug('model-update extNotification failed', error);
+      });
+  }
+
   setSessionReasoningSelection(
     selection: ReasoningSelection | undefined,
   ): void {
@@ -16201,8 +16222,10 @@ export class Session implements SessionContext {
     );
   }
 
-  seedReasoningDefault(effort: ReasoningEffort): boolean {
-    if (!this.canBestEffortPersistReasoning()) return false;
+  seedReasoningDefault(
+    effort: ReasoningEffort,
+  ): PersistedReasoningScope | undefined {
+    if (!this.canBestEffortPersistReasoning()) return undefined;
     return seedLegacyReasoningDefault(this.config, this.settings, effort);
   }
 
@@ -16234,7 +16257,7 @@ export class Session implements SessionContext {
 
   persistReasoningSelection(
     selection: ReasoningSelection,
-  ): PersistedReasoningScope | undefined {
+  ): PersistReasoningPreferenceResult {
     if (this.requiresManagedConversationBinding) {
       throw RequestError.invalidParams(
         undefined,
@@ -16248,7 +16271,7 @@ export class Session implements SessionContext {
       bestEffort: false,
       defaultReasoning: this.getDefaultReasoningConfig(),
       toggleOnly: this.isCurrentModelToggleOnlyReasoning(),
-    }).scope;
+    });
   }
 
   private reconcileReasoningSelection(
@@ -20682,18 +20705,17 @@ export class Session implements SessionContext {
               });
             }
 
-            // Add additional context from PostToolUse hook if provided
-            if (postHookResult.additionalContext) {
-              // Append additional context to the tool response
-              const contextPart = { text: postHookResult.additionalContext };
-              responseParts.push(contextPart);
+            // Files the tool saved hold its original output.
+            if (postHookResult.updatedToolOutput !== undefined) {
+              settledPersistedOutputFiles = undefined;
             }
-            await emitHookArtifactsNotification(this.client, this.sessionId, {
-              hookEventName: 'PostToolUse',
-              toolName,
-              toolCallId: callId,
-              artifacts: postHookResult.artifacts,
-            });
+            responseParts = await applyPostToolUseResult(
+              this.client,
+              this.sessionId,
+              { toolName, modelFacingToolName, callId },
+              responseParts,
+              postHookResult,
+            );
           } else if (
             hooksEnabledForTool &&
             messageBusForTool &&

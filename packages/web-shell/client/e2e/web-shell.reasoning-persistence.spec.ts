@@ -122,8 +122,123 @@ test('remembers Welcome-selected effort across sessions when the daemon confirms
   await expect(modelButton).toHaveAccessibleName(/Medium/);
 });
 
-async function openReasoning(page: Page) {
+test('applies a startupConfig model and effort to mock state when it differs from the initial model @smoke', async ({
+  page,
+}, testInfo) => {
+  const currentModel = {
+    modelId: 'qwen3.8-max',
+    baseModelId: 'qwen3.8-max',
+    name: 'Qwen 3.8 Max',
+    contextLimit: 131_072,
+    isCurrent: true,
+    isRuntime: false,
+    configOptions: qwen38ReasoningConfigOptions('xhigh'),
+  };
+  const altModel = {
+    modelId: 'qwen-test-alt',
+    baseModelId: 'qwen-test-alt',
+    name: 'Qwen Test Alt',
+    contextLimit: 131_072,
+    isCurrent: false,
+    isRuntime: false,
+    configOptions: qwen38ReasoningConfigOptions('xhigh'),
+  };
+  const scenario = createWebShellDaemonScenario({
+    currentModel: 'qwen3.8-max',
+    capabilities: {
+      features: [
+        ...DEFAULT_DAEMON_CAPABILITIES_FEATURES,
+        'session_startup_config',
+      ],
+    },
+    state: {
+      configOptions: qwen38ReasoningConfigOptions('xhigh'),
+      models: {
+        currentModelId: 'qwen3.8-max',
+        availableModels: [
+          {
+            modelId: 'qwen3.8-max',
+            baseModelId: 'qwen3.8-max',
+            name: 'Qwen 3.8 Max',
+            contextLimit: 131_072,
+          },
+          {
+            modelId: 'qwen-test-alt',
+            baseModelId: 'qwen-test-alt',
+            name: 'Qwen Test Alt',
+            contextLimit: 131_072,
+          },
+        ],
+      },
+    },
+    providers: {
+      providers: [
+        {
+          kind: 'model_provider',
+          status: 'ok',
+          authType: 'qwen-oauth',
+          current: true,
+          models: [currentModel, altModel],
+        },
+      ],
+    },
+  });
+  const daemon = await installScenario(page, scenario, testInfo);
+
+  await page.goto('/');
+  await expect(
+    page.locator('[data-web-shell-root]:not([data-web-shell-gate])'),
+  ).toBeVisible();
+  const modelButton = page.locator('[data-web-shell-model-button]');
+  await modelButton.click();
+  const picker = page.locator('[data-web-shell-toolbar-popover]').first();
+  await picker.locator('[data-model-id="qwen-test-alt"]').click();
+  await expect(modelButton).toHaveAccessibleName(/Qwen Test Alt|qwen-test-alt/);
+
+  await modelButton.click();
+  await picker.locator('[data-model-id="qwen-test-alt"]').hover();
+  const controls = page.locator('[data-web-shell-model-reasoning]');
+  await expect(controls).toBeVisible();
+  await controls.locator('[data-web-shell-effort="medium"]').click();
+
+  await fillComposer(page, 'Create a session on the alternate model');
+  await page.locator('[data-web-shell-composer-submit]').click();
+  await expect
+    .poll(
+      () =>
+        daemon.requests.filter(
+          (request) => request.method === 'POST' && request.path === '/session',
+        ).length,
+    )
+    .toBe(1);
+  const createRequest = daemon.requests.find(
+    (request) => request.method === 'POST' && request.path === '/session',
+  )!;
+  expect(requestBodyRecord(createRequest)).toMatchObject({
+    startupConfig: {
+      modelServiceId: 'qwen-test-alt',
+      reasoningEffort: 'medium',
+    },
+    persistReasoningPreference: true,
+  });
+  const stateOption = (
+    scenario.state.configOptions as Array<{
+      id?: string;
+      currentValue?: string;
+    }>
+  ).find((option) => option.id === 'reasoning_effort');
+  expect(scenario.currentModel).toBe('qwen-test-alt');
+  expect(stateOption?.currentValue).toBe('medium');
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  await daemon.sendEvent(
+    turnCompleteEvent('welcome-alternate-model', { id: 1 }),
+  );
+});
+
+async function openReasoning(page: Page, modelId = 'qwen3.8-max') {
   await page.locator('[data-web-shell-model-button]').click();
+  const picker = page.locator('[data-web-shell-toolbar-popover]').first();
+  await picker.locator(`[data-model-id="${modelId}"]`).hover();
   await expect(page.locator('[data-web-shell-model-reasoning]')).toBeVisible();
 }
 

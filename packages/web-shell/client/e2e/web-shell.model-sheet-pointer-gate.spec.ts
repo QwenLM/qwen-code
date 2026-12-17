@@ -93,6 +93,9 @@ test('a narrow mouse-driven window gets the sheet without touch sizing @smoke', 
   const row = list.locator('[data-model-id]').first();
   await expect(row).toBeVisible();
   expect((await row.boundingBox())!.height).toBeLessThan(44);
+  const star = list.locator('[data-model-favorite]:visible').first();
+  await expect(star).toBeVisible();
+  expect((await star.boundingBox())!.height).toBeLessThan(44);
 
   const search = list.getByRole('searchbox', { name: 'Search models' });
   await expect(search).toBeVisible();
@@ -106,42 +109,50 @@ test('a narrow mouse-driven window gets the sheet without touch sizing @smoke', 
   ).toHaveCount(0);
 
   const controls = sheet.locator('[data-web-shell-model-reasoning]');
-  const effort = controls.locator('[data-web-shell-effort]').first();
-  await expect(effort).toBeVisible();
-  expect((await effort.boundingBox())!.height).toBeLessThan(44);
+  const slider = controls.locator('[data-web-shell-effort-range]');
+  const offStop = controls.locator('[data-web-shell-effort="none"]');
+  const lowStop = controls.locator('[data-web-shell-effort="low"]');
+  await expect(slider).toBeVisible();
+  expect(
+    (await controls.locator('[data-web-shell-effort-slider]').boundingBox())!
+      .height,
+  ).toBeLessThan(44);
+  expect((await offStop.boundingBox())!.height).toBeLessThan(44);
 
   const thinkingRow = controls.locator('[data-web-shell-thinking-row]');
   await expect(thinkingRow).toBeVisible();
   expect((await thinkingRow.boundingBox())!.height).toBeLessThan(44);
 
-  const thinking = controls.locator('[data-web-shell-thinking-toggle]');
-  const pad = await thinking.evaluate((node) =>
-    parseFloat(getComputedStyle(node, '::after').insetBlockStart),
-  );
-  // The primitive's own pad, not a threshold: a threshold would also pass a
-  // mutation that zeroes it.
-  expect(Math.abs(pad)).toBe(8);
-
-  const lastModel = list.locator('[data-model-id="qwen-8"]');
-  await lastModel.press('Enter');
+  const selectedModel = list.locator('[data-model-id="qwen-8"]');
+  await selectedModel.press('Enter');
   await expect.poll(() => daemon.modelRequests().length).toBe(1);
   await expect(
     sheet.locator('[data-web-shell-model-sheet-footer]'),
   ).toBeFocused();
   await expect(controls).toBeVisible();
   await page.keyboard.press('Tab');
-  await expect(thinking).toBeFocused();
+  await expect(slider).toBeFocused();
   await page.keyboard.press('Tab');
-  await expect(effort).toBeFocused();
+  await expect(offStop).toBeFocused();
   await page.keyboard.press('Shift+Tab');
-  await expect(thinking).toBeFocused();
+  await expect(slider).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  const lastModel = list.locator('[data-model-id]:visible').last();
+  const lastModelStar = lastModel
+    .locator('xpath=..')
+    .locator('[data-model-favorite]');
+  await expect(lastModelStar).toHaveCount(1);
+  await expect(lastModel).not.toHaveAttribute('data-model-id', 'qwen-8');
+  await expect(lastModelStar).toBeFocused();
   await page.keyboard.press('Shift+Tab');
   await expect(lastModel).toBeFocused();
-  await effort.press('Enter');
-  await expect(sheet).toBeHidden();
+  await lowStop.press('Enter');
+  await expect(sheet).toBeVisible();
   expect(daemon.configOptionRequests()[0]?.body).toEqual({
     configId: 'reasoning_effort',
     value: 'low',
     persistModelPreference: true,
   });
+  await done.click();
+  await expect(sheet).toBeHidden();
 });

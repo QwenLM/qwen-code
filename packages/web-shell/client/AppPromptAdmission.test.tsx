@@ -3838,6 +3838,7 @@ describe('App session callbacks', () => {
       undefined,
       undefined,
       'queued',
+      undefined,
     );
     expect(onSessionChange).toHaveBeenCalledWith({
       type: 'submit',
@@ -3892,6 +3893,7 @@ describe('App session callbacks', () => {
       inputAnnotations,
       undefined,
       'queued',
+      undefined,
     );
     expect(onSessionChange).toHaveBeenCalledWith({
       type: 'submit',

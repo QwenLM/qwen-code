@@ -41,7 +41,7 @@ import {
 import { SendMessageType } from '@qwen-code/qwen-code-core/core/client.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadCliConfig } from '../config/config.js';
-import * as stdioHelpers from '../utils/stdioHelpers.js';
+import * as stdioHelpers from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   HostedModelRoundLimitError,
   applyHostedPublicChildModelPin,
@@ -68,7 +68,7 @@ const state = vi.hoisted(() => ({
     };
   },
 }));
-vi.mock('../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: () => ({
     merged: { stopHookBlockingCap: state.getSettingsStopHookBlockingCap() },
     getSystemHooks: () => undefined,

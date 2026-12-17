@@ -142,6 +142,12 @@ export const REASONING_SELECTION_PERSISTED_META_KEY =
   'qwenCode/reasoningSelectionPersisted';
 export const REASONING_SELECTION_PERSISTED_SCOPE_META_KEY =
   'qwenCode/reasoningSelectionPersistedScope';
+export const REASONING_SELECTION_PERSISTED_KEY_META_KEY =
+  'qwenCode/reasoningSelectionPersistedKey';
+
+export type ReasoningSelectionPersistedKey =
+  | 'model.preferences'
+  | 'model.reasoningEffort';
 
 export interface ApplySessionStartupConfigOptions {
   persistReasoningPreference?: boolean;
@@ -364,4 +370,18 @@ export function assertStartupPlanModeApplied(
       session.sessionId,
     );
   }
+}
+
+export function modelIdFromConfigOptionResponse(response: {
+  configOptions?: unknown;
+}): string | undefined {
+  const options = response.configOptions as
+    | Array<{ id?: string; currentValue?: unknown }>
+    | undefined;
+  const current = options?.find(
+    (option) => option.id === 'model',
+  )?.currentValue;
+  return typeof current === 'string' && current.length > 0
+    ? current
+    : undefined;
 }

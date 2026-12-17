@@ -9,6 +9,7 @@ import type { Response } from 'express';
 import {
   PERSIST_MODEL_REASONING_PREFERENCE_META_KEY,
   PERSIST_REASONING_SELECTION_META_KEY,
+  REASONING_SELECTION_PERSISTED_KEY_META_KEY,
   REASONING_SELECTION_PERSISTED_SCOPE_META_KEY,
   SEED_REASONING_DEFAULT_META_KEY,
 } from '../../acp-integration/model-configuration.js';
@@ -163,6 +164,34 @@ describe('session-reasoning route helpers', () => {
       ).toBeNull();
       expect(mock.status).toHaveBeenCalledWith(400);
     }
+  });
+
+  it('defaults missing scope to user and propagating the persisted settings key', () => {
+    const missing = createRuntime({ trusted: true });
+    publishPersistedReasoningEvent(missing.runtime, {}, undefined);
+    expect(missing.publishWorkspaceEvent).toHaveBeenCalledWith({
+      type: 'settings_changed',
+      data: { key: 'model.preferences', value: undefined, scope: 'user' },
+    });
+
+    const legacy = createRuntime({ trusted: true });
+    publishPersistedReasoningEvent(
+      legacy.runtime,
+      {
+        [REASONING_SELECTION_PERSISTED_SCOPE_META_KEY]: 'workspace',
+        [REASONING_SELECTION_PERSISTED_KEY_META_KEY]: 'model.reasoningEffort',
+      },
+      'client-2',
+    );
+    expect(legacy.publishWorkspaceEvent).toHaveBeenCalledWith({
+      type: 'settings_changed',
+      data: {
+        key: 'model.reasoningEffort',
+        value: undefined,
+        scope: 'workspace',
+      },
+      originatorClientId: 'client-2',
+    });
   });
 
   it('publishes settings_changed only for trusted local workspaces and tolerates broadcast failure', () => {

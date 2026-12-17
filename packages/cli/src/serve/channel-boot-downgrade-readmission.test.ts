@@ -44,8 +44,8 @@ import type {
   HttpAcpBridge,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import * as coreTelemetryConfig from '@qwen-code/qwen-code-core/telemetry/config.js';
-import * as settingsRuntime from '../config/settings.js';
-import * as trustedFoldersRuntime from '../config/trustedFolders.js';
+import * as settingsRuntime from '@qwen-code/settings/config/settings.js';
+import * as trustedFoldersRuntime from '@qwen-code/settings/config/trustedFolders.js';
 import type {
   ChannelWorkerSnapshot,
   CreateChannelWorkerSupervisorOptions,

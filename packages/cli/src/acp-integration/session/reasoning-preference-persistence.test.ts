@@ -16,12 +16,16 @@ import {
 } from '../../config/settings.js';
 import {
   PERSIST_MODEL_REASONING_PREFERENCE_META_KEY,
+  PERSIST_REASONING_SELECTION_META_KEY,
+  REASONING_SELECTION_PERSISTED_KEY_META_KEY,
   REASONING_SELECTION_PERSISTED_META_KEY,
   REASONING_SELECTION_PERSISTED_SCOPE_META_KEY,
+  SEED_REASONING_DEFAULT_META_KEY,
 } from '../model-configuration.js';
 import {
   commitSessionReasoningPersistence,
   persistModelReasoningPreference,
+  seedLegacyReasoningDefault,
 } from './reasoning-preference-persistence.js';
 
 const mockDebugLogger = vi.hoisted(() => ({
@@ -475,6 +479,112 @@ describe('persistModelReasoningPreference', () => {
     );
   });
 
+  it('propagates strict lock/reload failures instead of swallowing them', () => {
+    const { settings, readUser } = createTempSettings();
+    vi.spyOn(settings, 'reloadScopesFromDiskAtomically').mockReturnValue(false);
+    const { config } = createMockConfig(MODEL_A);
+
+    expect(() =>
+      persistModelReasoningPreference({
+        config,
+        settings,
+        selection: 'high',
+        bestEffort: false,
+      }),
+    ).toThrow('Could not reload settings from disk for reasoning preference');
+    expect(readUser()).toEqual({});
+    expect(
+      persistModelReasoningPreference({
+        config,
+        settings,
+        selection: 'high',
+        bestEffort: true,
+      }),
+    ).toEqual({ persisted: false });
+  });
+
+  it('writes the legacy global key when the model has no preference route key', () => {
+    const { settings, readUser } = createTempSettings({
+      user: { model: { reasoningEffort: 'low' } },
+    });
+    const { config } = createMockConfig(undefined);
+
+    const high = persistModelReasoningPreference({
+      config,
+      settings,
+      selection: 'high',
+      bestEffort: true,
+    });
+    expect(high).toEqual({
+      persisted: true,
+      scope: 'user',
+      settingsKey: 'model.reasoningEffort',
+    });
+    expect(readUser()).toEqual({ model: { reasoningEffort: 'high' } });
+
+    const cleared = persistModelReasoningPreference({
+      config,
+      settings,
+      selection: 'default',
+      bestEffort: true,
+    });
+    expect(cleared).toEqual({
+      persisted: true,
+      scope: 'user',
+      settingsKey: 'model.reasoningEffort',
+    });
+    expect(readUser().model?.reasoningEffort).toBeUndefined();
+    expect(readUser().model?.preferences).toBeUndefined();
+  });
+
+  it('seeds the legacy default once and reports the written scope', () => {
+    const first = createTempSettings();
+    const { config } = createMockConfig(MODEL_A);
+    expect(seedLegacyReasoningDefault(config, first.settings, 'medium')).toBe(
+      'user',
+    );
+    expect(first.readUser()).toEqual({ model: { reasoningEffort: 'medium' } });
+    expect(seedLegacyReasoningDefault(config, first.settings, 'high')).toBe(
+      undefined,
+    );
+    expect(first.readUser()).toEqual({ model: { reasoningEffort: 'medium' } });
+
+    const existingDefault = createTempSettings({
+      user: { model: { generationConfig: { reasoning: false } } },
+    });
+    expect(
+      seedLegacyReasoningDefault(config, existingDefault.settings, 'high'),
+    ).toBeUndefined();
+    expect(existingDefault.readUser()).toEqual({
+      model: { generationConfig: { reasoning: false } },
+    });
+
+    const existingModelPreference = createTempSettings({
+      user: {
+        model: { preferences: { [MODEL_A]: { reasoning: { effort: 'low' } } } },
+      },
+    });
+    expect(
+      seedLegacyReasoningDefault(
+        config,
+        existingModelPreference.settings,
+        'high',
+      ),
+    ).toBeUndefined();
+    expect(existingModelPreference.readUser()).toEqual({
+      model: { preferences: { [MODEL_A]: { reasoning: { effort: 'low' } } } },
+    });
+
+    const failedReload = createTempSettings();
+    vi.spyOn(
+      failedReload.settings,
+      'reloadScopesFromDiskAtomically',
+    ).mockReturnValue(false);
+    expect(
+      seedLegacyReasoningDefault(config, failedReload.settings, 'high'),
+    ).toBeUndefined();
+  });
+
   it('commitSessionReasoningPersistence persists per-model preference and reports scope metadata', () => {
     const session = {
       persistReasoningSelection: vi.fn(),
@@ -482,7 +592,7 @@ describe('persistModelReasoningPreference', () => {
         persisted: true,
         scope: 'workspace' as const,
       })),
-      seedReasoningDefault: vi.fn(() => false),
+      seedReasoningDefault: vi.fn(() => undefined),
       setSessionReasoningSelection: vi.fn(),
     };
 
@@ -502,6 +612,82 @@ describe('persistModelReasoningPreference', () => {
       _meta: {
         [REASONING_SELECTION_PERSISTED_META_KEY]: true,
         [REASONING_SELECTION_PERSISTED_SCOPE_META_KEY]: 'workspace',
+      },
+    });
+  });
+
+  it('commitSessionReasoningPersistence gates seeding on tierSelected and reports legacy key', () => {
+    const session = {
+      persistReasoningSelection: vi.fn(),
+      persistModelReasoningPreference: vi.fn(() => ({
+        persisted: false as const,
+      })),
+      seedReasoningDefault: vi.fn(() => 'user' as const),
+      setSessionReasoningSelection: vi.fn(),
+    };
+    const meta = { [SEED_REASONING_DEFAULT_META_KEY]: true };
+
+    expect(
+      commitSessionReasoningPersistence({
+        session,
+        selected: 'none',
+        meta,
+        tierSelected: false,
+      }),
+    ).toEqual({ persisted: false });
+    expect(
+      commitSessionReasoningPersistence({
+        session,
+        selected: 'default',
+        meta,
+        tierSelected: false,
+      }),
+    ).toEqual({ persisted: false });
+    expect(session.seedReasoningDefault).not.toHaveBeenCalled();
+
+    expect(
+      commitSessionReasoningPersistence({
+        session,
+        selected: 'medium',
+        meta,
+        tierSelected: true,
+      }),
+    ).toEqual({
+      persisted: true,
+      _meta: {
+        [REASONING_SELECTION_PERSISTED_META_KEY]: true,
+        [REASONING_SELECTION_PERSISTED_SCOPE_META_KEY]: 'user',
+        [REASONING_SELECTION_PERSISTED_KEY_META_KEY]: 'model.reasoningEffort',
+      },
+    });
+    expect(session.seedReasoningDefault).toHaveBeenCalledWith('medium');
+  });
+
+  it('commitSessionReasoningPersistence reports the legacy key for strict persist', () => {
+    const session = {
+      persistReasoningSelection: vi.fn(() => ({
+        persisted: true as const,
+        scope: 'user' as const,
+        settingsKey: 'model.reasoningEffort' as const,
+      })),
+      persistModelReasoningPreference: vi.fn(),
+      seedReasoningDefault: vi.fn(),
+      setSessionReasoningSelection: vi.fn(),
+    };
+
+    expect(
+      commitSessionReasoningPersistence({
+        session,
+        selected: 'high',
+        meta: { [PERSIST_REASONING_SELECTION_META_KEY]: true },
+        tierSelected: true,
+      }),
+    ).toEqual({
+      persisted: true,
+      _meta: {
+        [REASONING_SELECTION_PERSISTED_META_KEY]: true,
+        [REASONING_SELECTION_PERSISTED_SCOPE_META_KEY]: 'user',
+        [REASONING_SELECTION_PERSISTED_KEY_META_KEY]: 'model.reasoningEffort',
       },
     });
   });

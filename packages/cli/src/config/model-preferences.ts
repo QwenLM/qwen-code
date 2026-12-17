@@ -12,14 +12,14 @@ import {
 import {
   getPersistScopeForModelSelection,
   getWritableScopes,
-} from './modelProvidersScope.js';
+} from '@qwen-code/settings/config/modelProvidersScope.js';
 import {
   applyScopedWritesWithRollback,
   getDefaultReasoningConfig,
   isReasoningSelectionPolicyLocked,
   planModelReasoningPreferenceWrites,
-} from './reasoning-preferences.js';
-import type { LoadedSettings } from './settings.js';
+} from '@qwen-code/settings/config/reasoning-preferences.js';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 
 export function saveModelPreference(
   config: Config,

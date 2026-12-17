@@ -679,6 +679,8 @@ export const SESSION_STARTUP_SUBSCRIPTION_MODEL_META_KEY =
   'qwen.session.startupSubscriptionModel';
 export const SESSION_MODEL_PERSIST_DEFAULT_META_KEY =
   'qwen.session.modelPersistDefault';
+export const SESSION_MODEL_SWITCH_ROUTE_META_KEY = 'qwenModelSwitchRoute';
+export const MODEL_SWITCH_GUARD_META_KEY = 'qwenModelSwitchGuard';
 
 export const CHANNEL_STARTUP_PROFILE_META_KEY =
   'qwen.daemon.channelStartupProfile';
@@ -1386,6 +1388,8 @@ export interface BridgeSessionSummary {
    */
   pendingInteractions?: BridgePendingInteraction[];
   isArchived?: boolean;
+  /** ISO 8601 timestamp when the session was archived; absent for active or pre-upgrade legacy archives. */
+  archivedAt?: string;
   isPinned?: boolean;
   pinnedAt?: string;
   groupId?: string | null;
@@ -2102,6 +2106,18 @@ export interface BridgeSuggestSessionTitleOptions {
   storageSessionId?: string;
   /** Caller cancellation signal (e.g. HTTP client disconnect). */
   signal?: AbortSignal;
+}
+
+export interface BridgeSessionRecapResult {
+  sessionId: string;
+  recap: string | null;
+  outcome?:
+    | 'success'
+    | 'insufficient_context'
+    | 'model_unavailable'
+    | 'generation_failed'
+    | 'cancelled';
+  contentVersion?: string;
 }
 
 export interface BridgeSessionTitleSuggestionResult {
@@ -3020,6 +3036,14 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     sessionId: string,
   ): Promise<ServeSessionContextStatus>;
 
+  /**
+   * Read context/config state after pending model changes settle and verify
+   * the snapshot matches the bridge's confirmed current model.
+   */
+  getConfirmedSessionContextStatus?(
+    sessionId: string,
+  ): Promise<ServeSessionContextStatus>;
+
   /** Capture a guard for a live approval-mode read used by the daemon. */
   captureSessionApprovalModeGuard(sessionId: string): () => void;
 
@@ -3360,7 +3384,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
   /**
    * Generate a one-sentence "where did I leave off" recap of a live
    * session. Forwards through `qwen/control/session/recap`, which
-   * invokes `generateSessionRecap` (`core/services/sessionRecap.ts`) in
+   * invokes `SessionRecapGenerator` (`core/services/sessionRecap.ts`) in
    * the ACP child against the per-session chat history.
    *
    * Best-effort: the helper returns `null` when history is too short or
@@ -3370,8 +3394,8 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    */
   generateSessionRecap(
     sessionId: string,
-    context?: BridgeClientRequestContext,
-  ): Promise<{ sessionId: string; recap: string | null }>;
+    context?: BridgeClientRequestContext & { trigger?: 'automatic' },
+  ): Promise<BridgeSessionRecapResult>;
 
   generateSessionChapterTitle?(
     sessionId: string,
@@ -3568,6 +3592,15 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     sessionId: string,
     context?: BridgeClientRequestContext,
   ): { requested: boolean };
+
+  /** Move a visible message across a target only in the requested direction. */
+  reorderMidTurnMessages(
+    sessionId: string,
+    messageId: string,
+    targetId: string,
+    position: 'before' | 'after',
+    context?: BridgeClientRequestContext,
+  ): { reordered: boolean };
 
   /** Remove a queued or promoted mid-turn message. */
   removeMidTurnMessage(

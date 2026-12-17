@@ -85,6 +85,7 @@ import {
   generateToolUseId,
   firePreToolUseHook,
   firePostToolUseHook,
+  postToolUseEndMeta,
   firePostToolUseFailureHook,
   firePostToolBatchHook,
   fireNotificationHook,
@@ -1618,6 +1619,12 @@ interface CoreToolSchedulerOptions {
    * fails the call as execution-denied.
    */
   refuseToolCall?: (request: ToolCallRequestInfo) => string | undefined;
+  /**
+   * The owner's last check of a call, after the invocation guard and before
+   * the call's approved permission updates apply. A message cancels the call
+   * as not started. Calls an `exec` script makes are checked too.
+   */
+  cancelToolCall?: (request: ToolCallRequestInfo) => string | undefined;
   /** Whether a resolved tool instance is trusted by the host without permission checks. */
   isTrustedTool?: (tool: AnyDeclarativeTool) => boolean;
   /**
@@ -6649,6 +6656,23 @@ export class CoreToolScheduler {
       }
     }
 
+    const cancelReason = this.schedulerOptions.cancelToolCall?.(
+      scheduledCall.request,
+    );
+    if (cancelReason !== undefined) {
+      const cancelledResponse = createCancelledResponse(
+        scheduledCall.request,
+        cancelReason,
+        'not_started',
+      );
+      observeSyntheticProducer(cancelledResponse);
+      this.setStatusInternal(callId, 'cancelled', cancelledResponse);
+      if (this.toolSpans.has(callId)) {
+        setToolSpanCancelled(span);
+      }
+      return;
+    }
+
     const hookPermissionUpdates =
       this.approvedHookPermissionUpdates.get(callId);
     if (hookPermissionUpdates) {
@@ -6750,6 +6774,7 @@ export class CoreToolScheduler {
         : Math.round(performance.now() - executionStartedAt);
     };
     let producerToolResult: ToolResult | null | undefined;
+    let hookReplacedOutput = false;
     let normalizedEmptyChars: number | undefined;
     let appliedOutputBudget:
       | { value: number; source: ToolOutputBudgetSource }
@@ -7071,8 +7096,11 @@ export class CoreToolScheduler {
         response: CoreToolCallResponseInfo,
         replacement = false,
       ) => {
+        // A hook's replacement is budgeted like any output, but the producer's
+        // size and recovery facts describe the output it replaced.
+        const producerReplaced = replacement || hookReplacedOutput;
         const rawSize =
-          replacement ||
+          producerReplaced ||
           producerToolResult?.rawOutputSize === null ||
           producerToolResult?.error !== undefined
             ? undefined
@@ -7097,7 +7125,8 @@ export class CoreToolScheduler {
                 : 'native',
             rawSize,
             truncated:
-              !replacement && producerToolResult?.truncatedByProducer === true
+              !producerReplaced &&
+              producerToolResult?.truncatedByProducer === true
                 ? true
                 : budgetReduced
                   ? true
@@ -7111,7 +7140,9 @@ export class CoreToolScheduler {
               : undefined,
           }),
           {
-            text: replacement ? undefined : producerToolResult?.recoveryText,
+            text: producerReplaced
+              ? undefined
+              : producerToolResult?.recoveryText,
             persistedOutputFiles: response.persistedOutputFiles,
           },
         );
@@ -7411,26 +7442,7 @@ export class CoreToolScheduler {
                     this.hookOwners.get(callId),
                   ),
               ),
-            (r) => {
-              if (r.waitInterrupted) return { waitInterrupted: true };
-              return r.hookError
-                ? {
-                    success: false,
-                    error: r.hookError,
-                    // Hook transport failures do NOT halt the post-execution
-                    // flow (firePostToolUseHook returns shouldStop:false with
-                    // a hookError). Mirror the PreToolUse fix so the span
-                    // matches runtime semantics (#4321 review-2 DeepSeek
-                    // Suggestion).
-                    shouldStop: false,
-                  }
-                : {
-                    success: true,
-                    shouldStop: r.shouldStop || r.endsTurn === true,
-                    hasAdditionalContext: !!r.additionalContext,
-                    blockType: r.shouldStop || r.endsTurn ? 'stop' : undefined,
-                  };
-            },
+            postToolUseEndMeta,
           );
           if (cancelIfFinished()) return;
           if (postHookResult.endsTurn) {
@@ -7442,12 +7454,8 @@ export class CoreToolScheduler {
 
           // Capture additional context from hook; appended after the
           // model-facing truncation below.
-          if (postHookResult.additionalContext) {
-            postToolUseAdditionalContext = postHookResult.additionalContext;
-          }
-          if (postHookResult.artifacts && postHookResult.artifacts.length > 0) {
-            postToolUseArtifacts = postHookResult.artifacts;
-          }
+          postToolUseAdditionalContext = postHookResult.additionalContext;
+          postToolUseArtifacts = postHookResult.artifacts;
 
           // Check if hook requested to stop execution
           if (postHookResult.shouldStop) {
@@ -7478,6 +7486,11 @@ export class CoreToolScheduler {
             );
             return;
           }
+          if (postHookResult.updatedToolOutput !== undefined) {
+            content = postHookResult.updatedToolOutput;
+            persistedOutputFiles = undefined;
+            hookReplacedOutput = true;
+          }
         }
 
         // Universal post-execution truncation gate — persists oversized
@@ -7486,7 +7499,7 @@ export class CoreToolScheduler {
           callId,
           toolName,
           content,
-          toolResult.outputBudgetApplied === true,
+          !hookReplacedOutput && toolResult.outputBudgetApplied === true,
           scheduledCall.request.prompt_id,
         );
         if (cancelIfFinished()) return;

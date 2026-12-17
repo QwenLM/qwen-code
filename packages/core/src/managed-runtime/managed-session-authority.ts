@@ -3664,7 +3664,7 @@ export class LocalManagedSessionAuthority {
       refs = [
         maintenance.requestRef,
         maintenance.candidateRef,
-        ...(maintenance.schemaVersion === 2 ? [maintenance.modelStatsRef] : []),
+        ...(maintenance.schemaVersion === 1 ? [] : [maintenance.modelStatsRef]),
       ];
     } else if (domain === 'team_task') {
       const task = parseTeamTask(record);

@@ -12,7 +12,7 @@ import type { Config, ContentGeneratorConfig } from '@qwen-code/qwen-code-core';
 import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import { copyModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import { getPersistScopeForModelSelection } from '../../config/modelProvidersScope.js';
+import { getPersistScopeForModelSelection } from '@qwen-code/settings/config/modelProvidersScope.js';
 import {
   applyScopedWritesWithRollback,
   isReasoningSelectionPolicyLocked,
@@ -20,15 +20,20 @@ import {
   planModelReasoningPreferenceWrites,
   writeScopedSetting,
   type PersistedReasoningScope,
-} from '../../config/reasoning-preferences.js';
-import { SettingScope, type LoadedSettings } from '../../config/settings.js';
+} from '@qwen-code/settings/config/reasoning-preferences.js';
+import {
+  SettingScope,
+  type LoadedSettings,
+} from '@qwen-code/settings/config/settings.js';
 import {
   PERSIST_MODEL_REASONING_PREFERENCE_META_KEY,
   PERSIST_REASONING_SELECTION_META_KEY,
+  REASONING_SELECTION_PERSISTED_KEY_META_KEY,
   REASONING_SELECTION_PERSISTED_META_KEY,
   REASONING_SELECTION_PERSISTED_SCOPE_META_KEY,
   SEED_REASONING_DEFAULT_META_KEY,
   type ReasoningSelection,
+  type ReasoningSelectionPersistedKey,
 } from '../model-configuration.js';
 
 export { persistLegacyGlobalReasoningSelection };
@@ -41,6 +46,7 @@ const LEGACY_REASONING_EFFORT_KEY = 'model.reasoningEffort';
 export interface PersistReasoningPreferenceResult {
   persisted: boolean;
   scope?: PersistedReasoningScope;
+  settingsKey?: ReasoningSelectionPersistedKey;
 }
 
 function syncConfigPreferences(config: Config, settings: LoadedSettings): void {
@@ -77,7 +83,7 @@ export function persistModelReasoningPreference(options: {
     const modelKey = config.getModelPreferenceKey?.({ includeInactive: true });
     if (!modelKey) {
       const scope = persistLegacyGlobalReasoningSelection(settings, selection);
-      return { persisted: true, scope };
+      return { persisted: true, scope, settingsKey: 'model.reasoningEffort' };
     }
     if (
       isReasoningSelectionPolicyLocked(
@@ -105,11 +111,7 @@ export function persistModelReasoningPreference(options: {
     return { persisted: true, scope };
   };
 
-  if (!bestEffort) {
-    return commit();
-  }
-
-  try {
+  const runWithSettingsLock = (): PersistReasoningPreferenceResult => {
     const userSettingsPath = settings.user.path;
     mkdirSync(path.dirname(userSettingsPath), { recursive: true });
     // Workspace daemons may share user settings across processes.
@@ -121,12 +123,22 @@ export function persistModelReasoningPreference(options: {
           SettingScope.Workspace,
         ])
       ) {
-        return { persisted: false };
+        throw new Error(
+          'Could not reload settings from disk for reasoning preference',
+        );
       }
       return commit();
     } finally {
       unlock();
     }
+  };
+
+  if (!bestEffort) {
+    return runWithSettingsLock();
+  }
+
+  try {
+    return runWithSettingsLock();
   } catch (error) {
     debugLogger.warn('Could not persist model reasoning preference:', error);
     return { persisted: false };
@@ -137,7 +149,7 @@ export function seedLegacyReasoningDefault(
   config: Config,
   settings: LoadedSettings,
   effort: ReasoningEffort,
-): boolean {
+): PersistedReasoningScope | undefined {
   try {
     const userSettingsPath = settings.user.path;
     mkdirSync(path.dirname(userSettingsPath), { recursive: true });
@@ -150,7 +162,7 @@ export function seedLegacyReasoningDefault(
           SettingScope.Workspace,
         ])
       ) {
-        return false;
+        return undefined;
       }
       const model = settings.merged.model;
       const modelKey = config.getModelPreferenceKey({
@@ -161,32 +173,30 @@ export function seedLegacyReasoningDefault(
         (model?.generationConfig && 'reasoning' in model.generationConfig) ||
         (modelKey && model?.preferences?.[modelKey]?.reasoning !== undefined)
       ) {
-        return false;
+        return undefined;
       }
-      writeScopedSetting(
-        settings,
-        getPersistScopeForModelSelection(settings),
-        LEGACY_REASONING_EFFORT_KEY,
-        effort,
-      );
-      return true;
+      const scope = getPersistScopeForModelSelection(settings);
+      writeScopedSetting(settings, scope, LEGACY_REASONING_EFFORT_KEY, effort);
+      return scope === SettingScope.Workspace ? 'workspace' : 'user';
     } finally {
       unlock();
     }
   } catch (error) {
     debugLogger.debug('Could not initialize the reasoning default:', error);
-    return false;
+    return undefined;
   }
 }
 
 export interface ReasoningPersistenceSession {
   persistReasoningSelection(
     selection: ReasoningSelection,
-  ): PersistedReasoningScope | undefined;
+  ): PersistReasoningPreferenceResult;
   persistModelReasoningPreference(
     selection: ReasoningSelection,
   ): PersistReasoningPreferenceResult;
-  seedReasoningDefault(effort: ReasoningEffort): boolean;
+  seedReasoningDefault(
+    effort: ReasoningEffort,
+  ): PersistedReasoningScope | undefined;
   setSessionReasoningSelection(selection: ReasoningSelection | undefined): void;
 }
 
@@ -199,8 +209,11 @@ export function commitSessionReasoningPersistence(options: {
   const { session, selected, meta, tierSelected } = options;
   const persist = meta?.[PERSIST_REASONING_SELECTION_META_KEY] === true;
   let persistedScope: PersistedReasoningScope | undefined;
+  let settingsKey: ReasoningSelectionPersistedKey | undefined;
   if (persist) {
-    persistedScope = session.persistReasoningSelection(selected);
+    const saved = session.persistReasoningSelection(selected);
+    persistedScope = saved?.scope;
+    settingsKey = saved?.settingsKey;
   }
   session.setSessionReasoningSelection(persist ? undefined : selected);
   let persisted = persist;
@@ -211,12 +224,17 @@ export function commitSessionReasoningPersistence(options: {
     const saved = session.persistModelReasoningPreference(selected);
     persisted = saved.persisted;
     persistedScope = saved.scope;
+    settingsKey = saved.settingsKey;
   } else if (
     !persisted &&
     tierSelected &&
     meta?.[SEED_REASONING_DEFAULT_META_KEY] === true
   ) {
-    persisted = session.seedReasoningDefault(selected as ReasoningEffort);
+    persistedScope = session.seedReasoningDefault(selected as ReasoningEffort);
+    if (persistedScope) {
+      persisted = true;
+      settingsKey = 'model.reasoningEffort';
+    }
   }
   if (!persisted) return { persisted: false };
   return {
@@ -225,6 +243,9 @@ export function commitSessionReasoningPersistence(options: {
       [REASONING_SELECTION_PERSISTED_META_KEY]: true,
       ...(persistedScope
         ? { [REASONING_SELECTION_PERSISTED_SCOPE_META_KEY]: persistedScope }
+        : {}),
+      ...(settingsKey === 'model.reasoningEffort'
+        ? { [REASONING_SELECTION_PERSISTED_KEY_META_KEY]: settingsKey }
         : {}),
     },
   };

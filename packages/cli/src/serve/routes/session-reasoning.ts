@@ -8,6 +8,7 @@ import type { Response } from 'express';
 import {
   PERSIST_MODEL_REASONING_PREFERENCE_META_KEY,
   PERSIST_REASONING_SELECTION_META_KEY,
+  REASONING_SELECTION_PERSISTED_KEY_META_KEY,
   REASONING_SELECTION_PERSISTED_SCOPE_META_KEY,
   SEED_REASONING_DEFAULT_META_KEY,
 } from '../../acp-integration/model-configuration.js';
@@ -83,10 +84,15 @@ export function publishPersistedReasoningEvent(
   if (!canPersistReasoning(runtime)) return;
   const rawScope = meta?.[REASONING_SELECTION_PERSISTED_SCOPE_META_KEY];
   const scope = rawScope === 'workspace' ? 'workspace' : 'user';
+  const key =
+    meta?.[REASONING_SELECTION_PERSISTED_KEY_META_KEY] ===
+    'model.reasoningEffort'
+      ? 'model.reasoningEffort'
+      : 'model.preferences';
   try {
     runtime.bridge.publishWorkspaceEvent({
       type: 'settings_changed',
-      data: { key: 'model.preferences', value: undefined, scope },
+      data: { key, value: undefined, scope },
       ...(clientId !== undefined ? { originatorClientId: clientId } : {}),
     });
   } catch {
