@@ -25,6 +25,7 @@ import { runGit, runGitCapture } from '../utils/git-branches.js';
 import { loadSimpleGit } from '../utils/load-simple-git.js';
 import { gitEnv, gitRemoteEnv } from '../utils/git-branches.js';
 import { initRepositoryWithMainBranch } from './gitInit.js';
+import { GitRepoLayout } from './git-repo-layout.js';
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { raceWithAbort } from '../utils/race-with-abort.js';
 import {
@@ -1958,6 +1959,8 @@ export interface GitWorktreeServiceOptions {
 export class GitWorktreeService {
   private sourceRepoPath: string;
   private gitPromise: Promise<SimpleGit> | undefined;
+  private readonly repoLayout: GitRepoLayout;
+  private repoTopLevelPromise: Promise<string | null> | undefined;
   private readonly customBaseDir?: string;
   private readonly userWorktreeRoot: ParsedWorktreeRoot;
 
@@ -1966,6 +1969,9 @@ export class GitWorktreeService {
     optionsOrCustomBaseDir?: string | GitWorktreeServiceOptions,
   ) {
     this.sourceRepoPath = path.resolve(sourceRepoPath);
+    this.repoLayout = new GitRepoLayout(this.sourceRepoPath, () =>
+      this.getGit(),
+    );
     if (typeof optionsOrCustomBaseDir === 'string') {
       this.customBaseDir = optionsOrCustomBaseDir;
       this.userWorktreeRoot = parseWorktreeRoot(undefined);
@@ -2046,6 +2052,19 @@ export class GitWorktreeService {
    * cwd is not inside a git repo (caller should error).
    */
   async getRepoTopLevel(): Promise<string | null> {
+    if (!this.repoTopLevelPromise) {
+      const pending = this.computeRepoTopLevel();
+      this.repoTopLevelPromise = pending;
+      void pending.then((top) => {
+        if (top === null && this.repoTopLevelPromise === pending) {
+          this.repoTopLevelPromise = undefined;
+        }
+      });
+    }
+    return this.repoTopLevelPromise;
+  }
+
+  private async computeRepoTopLevel(): Promise<string | null> {
     try {
       // `raw` rather than `revparse`: the latter trims the output, silently
       // mutating a path that legitimately carries leading/trailing whitespace
@@ -2323,9 +2342,14 @@ export class GitWorktreeService {
   }> {
     // NOTE: `git stash create` does NOT support --include-untracked;
     // untracked files are handled separately via file copy.
+    const layout = await this.repoLayout.get().catch(() => null);
+    const repoTop = await this.getRepoTopLevel().catch(() => null);
     const captured = await captureStashCreateSafe(
       this.sourceRepoPath,
       carryApplyErrorDetection,
+      layout
+        ? { knownIndexPath: layout.indexPath, knownRepoTop: repoTop }
+        : { knownRepoTop: repoTop },
     );
     const { stashCommit, captureError } = captured;
     let { gitLock } = captured;
@@ -2378,7 +2402,6 @@ export class GitWorktreeService {
     // cannot be resolved, skip the untracked overlay rather than pair
     // repo-relative paths with a subdirectory base (every copy would miss
     // and be swallowed); the tracked stash carry still applies.
-    const repoTop = await this.getRepoTopLevel().catch(() => null);
     let untrackedFiles: string[] = [];
     let removedPaths: string[] = [];
     if (repoTop === null) {
@@ -4013,12 +4036,16 @@ export class GitWorktreeService {
 
       const git = await raceWithAbort(signal, () => this.getGit());
       signal?.throwIfAborted();
-      const rawGitDir = await raceWithAbort(signal, () =>
-        git
-          .raw(['rev-parse', '--absolute-git-dir'])
-          .then((out) => out.trim())
-          .catch(() => ''),
-      );
+      const layout = await raceWithAbort(signal, () => this.repoLayout.get());
+      signal?.throwIfAborted();
+      const rawGitDir =
+        layout?.gitDir ??
+        (await raceWithAbort(signal, () =>
+          git
+            .raw(['rev-parse', '--absolute-git-dir'])
+            .then((out) => out.trim())
+            .catch(() => ''),
+        ));
       signal?.throwIfAborted();
       try {
         await assertWorktreeRootContainment(
@@ -4044,9 +4071,7 @@ export class GitWorktreeService {
         const preflightRefusal = await raceWithAbort(signal, () =>
           probeWorktreeCarryPreflightRefusal(dirtySource, {
             knownGitDir:
-              dirtySource === this.sourceRepoPath && rawGitDir
-                ? rawGitDir
-                : undefined,
+              dirtySource === this.sourceRepoPath ? rawGitDir : undefined,
           }),
         );
         if (preflightRefusal !== null) return preflightRefusal;
@@ -4699,15 +4724,8 @@ export class GitWorktreeService {
 
     if (!hooksPath) {
       try {
-        let resolvedCommonDir = fastRead.commonDir;
-        if (!resolvedCommonDir) {
-          const commonDir = (
-            await (await this.getGit()).raw(['rev-parse', '--git-common-dir'])
-          ).trim();
-          resolvedCommonDir = path.isAbsolute(commonDir)
-            ? commonDir
-            : path.resolve(this.sourceRepoPath, commonDir);
-        }
+        const resolvedCommonDir =
+          fastRead.commonDir ?? (await this.repoLayout.getCommonDir());
         const candidate = path.join(resolvedCommonDir, 'hooks');
         await fs.stat(candidate);
         hooksPath = candidate;
@@ -5130,11 +5148,7 @@ export class GitWorktreeService {
     rule: string;
     targetSegments: readonly string[];
   } | null> {
-    const git = await this.getGit();
-    const excludeRel = (
-      await git.raw(['rev-parse', '--git-path', 'info/exclude'])
-    ).trim();
-    const excludePath = path.resolve(this.sourceRepoPath, excludeRel);
+    const excludePath = await this.repoLayout.getExcludePath();
     const realRoot = await fs
       .realpath(this.sourceRepoPath)
       .catch(() => this.sourceRepoPath);
