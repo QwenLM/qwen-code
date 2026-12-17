@@ -30,6 +30,7 @@ import { daemonToolBlockToToolCall } from '../../adapters/transcriptToMessages';
 import type { TrajectoryLifecycleEntry } from '../../trajectory/project-trajectory-lifecycle';
 import type { TrajectoryExecutionRow } from '../../trajectory/project-trajectory-executions';
 import type { TrajectoryRow, TrajectoryTurn } from '../../trajectory/types';
+import { userShellStatusLabel } from '../../trajectory/userShellStatus';
 import { parallelGroup } from '../../trajectory/trajectory-links';
 import { compactTokens } from './TrajectorySummaryBar';
 import {
@@ -453,7 +454,16 @@ function rowContent(
       };
     case 'user_shell':
       return {
-        facts: [],
+        facts: [
+          ...(userShellStatusLabel(block.status, block.exitCode, t)
+            ? [
+                {
+                  label: t('trajectory.inspector.status'),
+                  value: userShellStatusLabel(block.status, block.exitCode, t)!,
+                },
+              ]
+            : []),
+        ],
         sections: [
           ...(block.command
             ? [
