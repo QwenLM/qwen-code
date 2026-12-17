@@ -172,6 +172,23 @@ class ToolPublicationStorageMySqlIT {
     }
 
     /**
+     * The receipt joins the journal commit to its own transaction, and a joined call keeps the outer
+     * isolation, so the commit stays READ COMMITTED (#18793) only if the receipt transaction is too.
+     */
+    @Test
+    void receiptCommitsTheJournalAtReadCommitted() throws Exception {
+        fixture(false);
+        var receipt = work("receipt", false);
+        journal.jdbc.execute("CREATE TABLE journal_isolation (isolation_level VARCHAR(32))");
+        journal.jdbc.execute("CREATE TRIGGER journal_isolation BEFORE INSERT ON ma_session_journal_tx FOR EACH ROW"
+                + " INSERT INTO journal_isolation SELECT ISOLATION_LEVEL FROM performance_schema.events_transactions_current"
+                + " WHERE THREAD_ID = PS_CURRENT_THREAD_ID()");
+        assertThat(receipt.call().path("decision").asText()).isEqualTo("blocked");
+        assertThat(journal.jdbc.queryForList("SELECT isolation_level FROM journal_isolation", String.class))
+                .containsExactly("READ COMMITTED");
+    }
+
+    /**
      * A retried admission that started before the earlier attempt committed must replay that attempt's
      * candidate: both attempts read the publication before queueing on the Session root.
      */
