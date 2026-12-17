@@ -25,7 +25,6 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type CSSProperties,
   type ComponentPropsWithoutRef,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -331,6 +330,7 @@ import {
   sessionBlocksDelete,
 } from '../../session-catalog/session-live-work';
 import { useWorkspaceSessionLiveState } from '../../session-catalog/workspace-session-live-state';
+import { useLiveSessionCommandsWake } from './use-live-session-commands-wake';
 import { StandaloneRecents } from './StandaloneRecents';
 import { RecentSessions } from './RecentSessions';
 import { ActivityDateSessions } from './ActivityDateSessions';
@@ -2876,28 +2876,7 @@ export function WebShellSidebar({
     () => getSessionCatalogStore(workspace.client),
     [workspace.client],
   );
-  const subscribeLiveCommands = useCallback(
-    (listener: () => void) => {
-      const unsubscribes = liveStateWorkspaceCwds.map((workspaceCwd) =>
-        sessionCatalogStore.subscribeLiveSessions(workspaceCwd, listener),
-      );
-      return () => {
-        for (const unsubscribe of unsubscribes) unsubscribe();
-      };
-    },
-    [liveStateWorkspaceCwds, sessionCatalogStore],
-  );
-  useSyncExternalStore(
-    subscribeLiveCommands,
-    () =>
-      liveStateWorkspaceCwds
-        .map(
-          (workspaceCwd) =>
-            `${workspaceCwd}:${sessionCatalogStore.getLiveSessionRevision(workspaceCwd) ?? ''}`,
-        )
-        .join('\u0000'),
-    () => '',
-  );
+  useLiveSessionCommandsWake(sessionCatalogStore, liveStateWorkspaceCwds);
   const secondaryActiveQueries = useMemo<SessionCatalogQuery[]>(
     () =>
       secondaryWorkspaceCwds.map((workspaceCwd) => ({
