@@ -453,6 +453,62 @@ describe('github-prs watch fingerprints & workflow supplements', () => {
       ]);
     }
 
+    // A completed job from an earlier attempt must not hide another job that
+    // is still in flight or an approval-gated run sharing the run key; only an
+    // existing pending/action-required entry suppresses the supplement.
+    const runKeyedBase: GitHubPullRequestCheckEntry[] = [
+      {
+        name: 'Queued Build',
+        status: 'success',
+        url: 'https://github.com/o/r/actions/runs/99/job/1',
+      },
+      {
+        name: 'CI',
+        status: 'success',
+        url: 'https://github.com/o/r/actions/runs/77/job/1',
+      },
+    ];
+    const runKeyedSupplements = {
+      approvalChecks: [
+        {
+          name: 'CI',
+          status: 'action-required' as const,
+          url: 'https://github.com/o/r/actions/runs/77',
+        },
+      ],
+      unfinishedChecks: [
+        {
+          name: 'Queued Build',
+          status: 'pending' as const,
+          url: 'https://github.com/o/r/actions/runs/99',
+        },
+      ],
+      approvalLookupFailed: false,
+    };
+    expect(
+      mergeWorkflowRunSupplements(runKeyedBase, runKeyedSupplements),
+    ).toEqual([
+      ...runKeyedBase,
+      ...runKeyedSupplements.unfinishedChecks,
+      ...runKeyedSupplements.approvalChecks,
+    ]);
+
+    const alreadyPendingBase: GitHubPullRequestCheckEntry[] = [
+      {
+        name: 'Queued Build',
+        status: 'pending',
+        url: 'https://github.com/o/r/actions/runs/99/job/1',
+      },
+      {
+        name: 'CI',
+        status: 'action-required',
+        url: 'https://github.com/o/r/actions/runs/77/job/1',
+      },
+    ];
+    expect(
+      mergeWorkflowRunSupplements(alreadyPendingBase, runKeyedSupplements),
+    ).toEqual(alreadyPendingBase);
+
     // Approval lookup failure produces a placeholder entry.
     mockExecFile.mockReset();
     mockExecFile.mockImplementation((_cmd, _args, _opts, cb) => {

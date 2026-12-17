@@ -15,6 +15,7 @@ import type {
   FetchGitHubWorkflowRunSupplementsResult,
   GitHubPullRequestView,
   GitHubPullRequestWatchFingerprint,
+  GitHubWorkflowRunSupplements,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import type { SessionPrBindingSummary } from '../routes/session-pr-bindings.js';
@@ -402,6 +403,183 @@ describe('pr-watch S2/S3: fingerprints, read planning, supplements & central sup
       expect(stored.state.pending?.map((p) => p.type)).toEqual([
         'checks_awaiting_approval',
       ]);
+    }
+  });
+
+  it('does not let comments-only reads postpone the cross-repo 30m detail reread', async () => {
+    const url = prUrl(22);
+    const sha = 'e'.repeat(40);
+    const view = makeView(22, {
+      headSha: sha,
+      checks: 'passing',
+      isCrossRepository: true,
+      headRepositoryOwner: 'contributor',
+      checkEntries: [{ name: 'ci', status: 'success', required: true }],
+    });
+    let currentFp = makeFingerprint(22, {
+      status: `OPEN MERGEABLE ${sha} SUCCESS:1  0`,
+      headSha: sha,
+    });
+    let approvalChecks: GitHubWorkflowRunSupplements['approvalChecks'] = [];
+    const viewBatch = vi.fn(
+      async () => new Map([[url, { kind: 'ok' as const, view }]]),
+    );
+    const commentBatch = vi.fn(
+      async () =>
+        new Map([
+          [
+            url,
+            {
+              kind: 'ok' as const,
+              unresolvedReviewThreads: 0,
+              approvedBy: [],
+            },
+          ],
+        ]),
+    );
+    const fpBatch = vi.fn(
+      async () =>
+        new Map([[url, { kind: 'ok' as const, fingerprint: currentFp }]]),
+    );
+    const supplements = vi.fn(
+      async (): Promise<FetchGitHubWorkflowRunSupplementsResult> => ({
+        kind: 'ok',
+        supplements: {
+          approvalChecks,
+          unfinishedChecks: [],
+          approvalLookupFailed: false,
+        },
+      }),
+    );
+    let clock = T0_MS;
+    const deps = {
+      watchDir,
+      locks,
+      allowedHosts: new Set(['github.com']),
+      events: new Set<PrTransitionType>(['checks_awaiting_approval']),
+      viewPullRequestsBatch: viewBatch,
+      viewCommentActivitiesBatch: commentBatch,
+      viewWatchFingerprintsBatch: fpBatch,
+      viewWorkflowRunSupplements: supplements,
+      now: () => clock,
+    };
+
+    await observeWorkspacePrBindings([binding(22)], deps);
+    expect(supplements).toHaveBeenCalledTimes(1);
+    viewBatch.mockClear();
+    commentBatch.mockClear();
+    fpBatch.mockClear();
+    supplements.mockClear();
+
+    // T0+25m: comment churn refreshes the comments clock only.
+    clock = T0_MS + 25 * 60_000;
+    currentFp = makeFingerprint(22, {
+      status: `OPEN MERGEABLE ${sha} SUCCESS:1  0`,
+      remarks: '2 2026-12-16T00:25:00Z 0  0',
+      headSha: sha,
+    });
+    await observeWorkspacePrBindings([binding(22)], deps);
+    expect(viewBatch).not.toHaveBeenCalled();
+    expect(commentBatch).toHaveBeenCalledTimes(1);
+    expect(supplements).not.toHaveBeenCalled();
+    const afterComments = await readPrWatchState(
+      watchDir,
+      prWatchIdentityFromUrl(url)!,
+    );
+    expect(afterComments.kind).toBe('state');
+    if (afterComments.kind === 'state') {
+      expect(afterComments.state.watchFingerprint?.observedAt).toBe(
+        new Date(clock).toISOString(),
+      );
+      expect(afterComments.state.detailObservedAt).toBe(T0);
+    }
+
+    // T0+31m: only 6m after the comment read, but 31m after the last full view.
+    commentBatch.mockClear();
+    supplements.mockClear();
+    approvalChecks = [
+      {
+        name: 'deploy-preview',
+        status: 'action-required',
+        url: 'https://github.com/o/r/actions/runs/888',
+      },
+    ];
+    clock = T0_MS + 31 * 60_000;
+    await observeWorkspacePrBindings([binding(22)], deps);
+    expect(viewBatch).toHaveBeenCalledTimes(1);
+    expect(commentBatch).not.toHaveBeenCalled();
+    expect(supplements).toHaveBeenCalledTimes(1);
+    const afterDetail = await readPrWatchState(
+      watchDir,
+      prWatchIdentityFromUrl(url)!,
+    );
+    expect(afterDetail.kind).toBe('state');
+    if (afterDetail.kind === 'state') {
+      expect(afterDetail.state.checks).toBe('pending');
+      expect(afterDetail.state.awaitingApprovalChecks).toEqual([
+        'deploy-preview',
+      ]);
+      expect(afterDetail.state.pending?.map((p) => p.type)).toEqual([
+        'checks_awaiting_approval',
+      ]);
+    }
+  });
+
+  it('fails closed with an approval lookup when a github.com view omits cross-repository metadata', async () => {
+    const url = prUrl(23);
+    const sha = 'c'.repeat(40);
+    const view = makeView(23, {
+      headSha: sha,
+      checks: 'passing',
+      isCrossRepository: undefined,
+    });
+    const viewBatch = vi.fn(
+      async () => new Map([[url, { kind: 'ok' as const, view }]]),
+    );
+    const supplements = vi.fn(
+      async (
+        _input: unknown,
+      ): Promise<FetchGitHubWorkflowRunSupplementsResult> => ({
+        kind: 'ok',
+        supplements: {
+          approvalChecks: [
+            {
+              name: 'Workflow approval status',
+              status: 'action-required',
+              placeholder: true,
+            },
+          ],
+          unfinishedChecks: [],
+          approvalLookupFailed: true,
+        },
+      }),
+    );
+    const deps = {
+      watchDir,
+      locks,
+      allowedHosts: new Set(['github.com']),
+      events: new Set<PrTransitionType>(['checks_awaiting_approval']),
+      viewPullRequestsBatch: viewBatch,
+      viewWorkflowRunSupplements: supplements,
+      now: () => T0_MS,
+    };
+
+    await observeWorkspacePrBindings([binding(23)], deps);
+    expect(supplements).toHaveBeenCalledTimes(1);
+    expect(supplements.mock.calls[0]?.[0]).toMatchObject({
+      checkApprovals: true,
+      isCrossRepository: true,
+      checkUnfinished: false,
+    });
+    const stored = await readPrWatchState(
+      watchDir,
+      prWatchIdentityFromUrl(url)!,
+    );
+    expect(stored.kind).toBe('state');
+    if (stored.kind === 'state') {
+      expect(stored.state.checks).toBe('pending');
+      expect(stored.state.evalState?.checksPending).toBe(true);
+      expect(stored.state.pending?.map((p) => p.type) ?? []).toEqual([]);
     }
   });
 

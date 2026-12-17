@@ -76,7 +76,7 @@
   - `status` 与 `remarks` 指纹均与落盘 `watchFingerprint` 一致；
   - 上次与本次指纹均非 `inFlight`（GitHub rollup 指纹覆盖不到审批门控或未起 job 的 workflow runs）；
   - `checksDue` 为 `false`（`checksPending !== undefined` 且 `checksAwaitedSince` 未满 15 分钟）；
-  - `remarksComplete` 为 `true` 且距 `watchFingerprint.observedAt` 未满 `PR_WATCH_FINGERPRINT_REREAD_MS`（30 分钟）。30 分钟安全重读会对开放 PR 同时刷新详情与评论。
+  - `remarksComplete` 为 `true` 且距 `watchFingerprint.observedAt` 未满 `PR_WATCH_FINGERPRINT_REREAD_MS`（30 分钟）。详情侧的 30 分钟安全重读以 `detailObservedAt`（而非评论时钟）计时，避免评论变动推迟详情重读；到期会对开放 PR 同时刷新详情与评论。
 - 仅 `status` 变化时只拉 `batchView` 不重拉评论；仅 `remarks` 变化且详情干净时只拉 `batchComments`，且评论活动查询携带 `reviewDecision`，使仅评论体产生的评审决定变化无需完整 view 即可持久化。
 - 在 30 分钟详情重读时，开放跨仓 PR 会重新执行工作流 run 补查，从而发现新增的审批门控或排队 run；稳定全绿的同仓 PR 仍保持零额外 REST 调用。
 - 安静的指纹跳过不占用完整 view 的分发额度；探测窗口（30 个目标）之外的目标留在轮转中等待下一 tick，而不会退化为完整 view。
@@ -85,7 +85,7 @@
 
 ## 4. 约束与风险
 
-- **共享 `gh` 身份配额**：REST 补全（`actions/runs`）按需触发——审批查询仅针对开放跨仓 PR；未完成 workflow run 查询针对 `checks === 'none'` / `checksPending !== false`、刚移动 head 或跨仓 PR 的 30 分钟安全重读（指纹跳过的安静 PR 零 REST 调用）。30 分钟安全重读会刷新跨仓详情以发现新增审批/排队 run，同时稳定全绿的同仓 PR 保持零额外 REST 调用。
+- **共享 `gh` 身份配额**：REST 补全（`actions/runs`）按需触发——审批查询针对开放跨仓 PR（或 cross-repository 元数据未知的降级 github.com 视图，走占位失败的 fail-closed 路径）；未完成 workflow run 查询针对 `checks === 'none'` / `checksPending !== false`、刚移动 head 或跨仓 PR 的 30 分钟安全重读（指纹跳过的安静 PR 零 REST 调用）。30 分钟安全重读会刷新跨仓详情以发现新增审批/排队 run，同时稳定全绿的同仓 PR 保持零额外 REST 调用。补全合并按 workflow run key 仅与既有 pending/action-required 条目去重，已完成 job 不会掩盖排队 job 或待审批 run。
 - **既有单测 mock 兼容性**：`observeWorkspacePrBindings` 仅在 `deps` 显式提供 `viewWatchFingerprintsBatch` / `viewWorkflowRunSupplements` 时启用（生产由 `pr-watch-deps.ts` 注入），因此只 stub 了 `viewPullRequest` / `viewPullRequestsBatch` 的既有单测行为不受破坏。
 - **`ACTION_REQUIRED` UI 行为变化**：将 `ACTION_REQUIRED` 从 `failing` 改为 `pending`（并暴露 `awaitingApprovalChecks`）后，仅含审批挂起检查的 PR 其 `aggregateChecks` 由 `'failing'` 变为 `'pending'`，这正是消除假红标与假 `ci_failure` 唤醒的预期改动。
 
@@ -94,5 +94,5 @@
 1. **纯评估器单测（`pr-watch-evaluator.test.ts`）**：覆盖静默基线、`checksPendingAtStart`、`placeholder` 未读防护、required vs advisory + `owedChecks`、`action-required` 保持与每 head 仅报一次、`CANCELLED` 不判失败、15 分钟 `no-checks` 超时与能力门控、冲突边沿、merge queue 踢出（忽略 `merged`、开前整秒下限、id 去重）以及 `endedWatch` 继承。
 2. **存储与配置单测（`pr-watch-store.test.ts`、`pr-watch-store.eval.test.ts`、`pr-watch-config.test.ts`）**：验证 `evalState`、`endedWatch`、`watchFingerprint`、`awaitingApprovalChecks` 与扩展后 `PR_TRANSITION_TYPES` 的持久化、边界校验与旧文件兼容性。
 3. **Core GitHub 单测（`github-prs.test.ts`）**：验证 `ACTION_REQUIRED` 映射为 `pending` + `awaitingApprovalChecks`（不进 `failingChecks`）、`CANCELLED` 仍被忽略、`isRequired` 与 `mergeQueueRemoval` 仅在 `github.com` 查询、GHES 省略与降级、`fetchGitHubWorkflowRunSupplements` 审批/占位/未完成 runs 补全，以及 `fetchGitHubPullRequestWatchFingerprintsBatch` 25 PR 单次批量查询与旧 GHES 降级。
-4. **观察与中央驱动单测（`pr-watch-observation*.test.ts`、`autofix-central-driver.test.ts`）**：验证 25 个安静 PR 仅发 1 次指纹查询而不发重 view/comment 查询、安静跳过不占用完整 view 额度也不对探测窗口外目标做完整 view、仅 status 变化跳过评论、仅 remarks 变化持久化 `reviewDecision`、30 分钟到期同时重读详情与评论并发现跨仓新增审批门控、stored `inFlight` 强制重读详情、同仓全绿 PR 零额外 REST 调用、新增事件按订阅触发，以及 `AutofixCentralDriver` 不为 `checks_awaiting_approval` / `checks_passed` / `no_checks` 起修复回合。
+4. **观察与中央驱动单测（`pr-watch-observation*.test.ts`、`autofix-central-driver.test.ts`）**：验证 25 个安静 PR 仅发 1 次指纹查询而不发重 view/comment 查询、安静跳过不占用完整 view 额度也不对探测窗口外目标做完整 view、仅 status 变化跳过评论、仅 remarks 变化持久化 `reviewDecision`、30 分钟到期同时重读详情与评论并发现跨仓新增审批门控（含评论变动后按 `detailObservedAt` 计时）、降级 github.com 视图通过审批查询 fail-closed、stored `inFlight` 强制重读详情、同仓全绿 PR 零额外 REST 调用、新增事件按订阅触发，以及 `AutofixCentralDriver` 不为 `checks_awaiting_approval` / `checks_passed` / `no_checks` 起修复回合。
 5. **构建与静态检查**：`npm run build`、`NODE_OPTIONS=--max-old-space-size=8192 npm run typecheck`、schema 同步检查，以及 `packages/core`、`packages/settings`、`packages/cli` 相关单测全绿。

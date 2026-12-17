@@ -3084,28 +3084,24 @@ export function mergeWorkflowRunSupplements(
   supplements: GitHubWorkflowRunSupplements,
 ): GitHubPullRequestCheckEntry[] {
   const out = baseEntries.map((entry) => ({ ...entry }));
-  const presentKeys = new Set<string>();
-  const finishedRunKeys = new Set<string>();
+  const pendingRunKeys = new Set<string>();
   const pendingNames = new Set<string>();
   for (const entry of out) {
-    const key = workflowRunIdentityKey(entry.url, entry.name);
-    presentKeys.add(key);
     if (entry.status === 'pending' || entry.status === 'action-required') {
+      pendingRunKeys.add(workflowRunIdentityKey(entry.url, entry.name));
       pendingNames.add(entry.name.toLowerCase());
-    } else {
-      finishedRunKeys.add(key);
     }
   }
 
   for (const run of supplements.unfinishedChecks) {
     const key = workflowRunIdentityKey(run.url, run.name);
     if (
-      presentKeys.has(key) ||
+      pendingRunKeys.has(key) ||
       (!run.url && pendingNames.has(run.name.toLowerCase()))
     ) {
       continue;
     }
-    presentKeys.add(key);
+    pendingRunKeys.add(key);
     pendingNames.add(run.name.toLowerCase());
     out.push({ ...run });
   }
@@ -3116,9 +3112,14 @@ export function mergeWorkflowRunSupplements(
       continue;
     }
     const key = workflowRunIdentityKey(approval.url, approval.name);
-    if (finishedRunKeys.has(key)) continue;
-    if (presentKeys.has(key)) continue;
-    presentKeys.add(key);
+    if (
+      pendingRunKeys.has(key) ||
+      (!approval.url && pendingNames.has(approval.name.toLowerCase()))
+    ) {
+      continue;
+    }
+    pendingRunKeys.add(key);
+    pendingNames.add(approval.name.toLowerCase());
     out.push({ ...approval });
   }
 

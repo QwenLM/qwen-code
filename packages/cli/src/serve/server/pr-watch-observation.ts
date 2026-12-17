@@ -1054,6 +1054,10 @@ export function planPrWatchRead(
   const rereadDue =
     !Number.isFinite(storedAtMs) ||
     nowMs - storedAtMs >= PR_WATCH_FINGERPRINT_REREAD_MS;
+  const detailAtMs = Date.parse(previous.detailObservedAt ?? stored.observedAt);
+  const detailRereadDue =
+    !Number.isFinite(detailAtMs) ||
+    nowMs - detailAtMs >= PR_WATCH_FINGERPRINT_REREAD_MS;
 
   const awaitedSince = previous.evalState?.checksAwaitedSince;
   const awaitedSinceMs =
@@ -1077,7 +1081,7 @@ export function planPrWatchRead(
     fingerprint.status !== stored.status ||
     stored.inFlight ||
     fingerprint.inFlight ||
-    (fingerprint.state === 'open' && rereadDue);
+    (fingerprint.state === 'open' && detailRereadDue);
 
   return { detail, comments };
 }
@@ -1645,7 +1649,15 @@ export async function observeWorkspacePrBindings(
     ) {
       return viewData;
     }
-    const checkApprovals = viewData.isCrossRepository === true;
+    const crossRepoUnknownOnGithub =
+      normalizeWatchHost(target.identity.host) === 'github.com' &&
+      viewData.isCrossRepository === undefined;
+    const checkApprovals =
+      viewData.isCrossRepository === true || crossRepoUnknownOnGithub;
+    const effectiveCrossRepository =
+      viewData.isCrossRepository === true || crossRepoUnknownOnGithub
+        ? true
+        : viewData.isCrossRepository;
     let headMoved = false;
     let crossRepoSafetyReread = false;
     if (viewData.checks === 'passing' || checkApprovals) {
@@ -1654,7 +1666,9 @@ export async function observeWorkspacePrBindings(
       const prevHead = prevState?.headSha;
       headMoved = prevHead !== undefined && prevHead !== viewData.headSha;
       if (checkApprovals) {
-        const storedAt = prevState?.watchFingerprint?.observedAt;
+        const storedAt =
+          prevState?.detailObservedAt ??
+          prevState?.watchFingerprint?.observedAt;
         const storedAtMs = storedAt ? Date.parse(storedAt) : Number.NaN;
         crossRepoSafetyReread =
           Number.isFinite(storedAtMs) &&
@@ -1682,8 +1696,8 @@ export async function observeWorkspacePrBindings(
               ...(viewData.headRepositoryOwner !== undefined
                 ? { headRepositoryOwner: viewData.headRepositoryOwner }
                 : {}),
-              ...(viewData.isCrossRepository !== undefined
-                ? { isCrossRepository: viewData.isCrossRepository }
+              ...(effectiveCrossRepository !== undefined
+                ? { isCrossRepository: effectiveCrossRepository }
                 : {}),
               checkApprovals,
               checkUnfinished,
@@ -1702,8 +1716,8 @@ export async function observeWorkspacePrBindings(
               ...(viewData.headRepositoryOwner !== undefined
                 ? { headRepositoryOwner: viewData.headRepositoryOwner }
                 : {}),
-              ...(viewData.isCrossRepository !== undefined
-                ? { isCrossRepository: viewData.isCrossRepository }
+              ...(effectiveCrossRepository !== undefined
+                ? { isCrossRepository: effectiveCrossRepository }
                 : {}),
               checkApprovals,
               checkUnfinished,
