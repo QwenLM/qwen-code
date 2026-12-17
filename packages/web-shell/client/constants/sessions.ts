@@ -31,11 +31,14 @@ export const SESSION_SUB_SESSION_SEND_DAEMON_FEATURE =
 export const WEB_SHELL_SESSION_SOURCE_TYPE = 'default';
 // The daemon's sources for workspace sub-sessions; they act like the above.
 const SUB_SESSION_SOURCE_TYPES = new Set(['sub_session', 'workspace_send']);
+export function isSubSessionSourceType(sourceType: string | undefined) {
+  return sourceType !== undefined && SUB_SESSION_SOURCE_TYPES.has(sourceType);
+}
 export function isWebShellSessionSource(sourceType: string | undefined) {
   return (
     sourceType === undefined ||
     sourceType === WEB_SHELL_SESSION_SOURCE_TYPE ||
-    SUB_SESSION_SOURCE_TYPES.has(sourceType)
+    isSubSessionSourceType(sourceType)
   );
 }
 // Bound controller sessions of a persistent scheduled task. They stay outside

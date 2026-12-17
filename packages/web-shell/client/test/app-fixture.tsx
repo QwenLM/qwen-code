@@ -648,6 +648,7 @@ const {
   const workspaceClient = {
     getRestartRecoveries: vi.fn(),
     continueRestartRecoveries: vi.fn(),
+    dismissRestartRecoveries: vi.fn(),
     sendToSubSession: vi.fn(),
     runtimeStopOptions: vi.fn(),
     liveSetupStatus: vi
