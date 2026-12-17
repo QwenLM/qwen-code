@@ -54,6 +54,7 @@ export function sessionListPageSuffix(
   );
   const query = new URLSearchParams({ size: String(pageSize) });
   if (options?.sortBy !== undefined) query.set('sortBy', options.sortBy);
+  if (options?.groupByParent) query.set('groupByParent', 'true');
   if (options?.cursor !== undefined) query.set('cursor', options.cursor);
   if (options?.archiveState !== undefined) {
     query.set('archiveState', options.archiveState);
