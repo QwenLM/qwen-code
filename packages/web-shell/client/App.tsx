@@ -22597,7 +22597,8 @@ export function App({
         (files?.length ?? 0) > 0 ||
         (metadata?.inputAnnotations?.some(
           ({ reference }) =>
-            reference.id !== metadata?.continuationCommand?.referenceId,
+            !metadata?.continuationCommand ||
+            reference?.id !== metadata.continuationCommand.referenceId,
         ) ??
           false);
       const enqueueBlockedCommand = (commandText: string) => {
