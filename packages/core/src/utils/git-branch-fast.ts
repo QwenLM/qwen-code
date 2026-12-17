@@ -504,7 +504,12 @@ export function readGitBranchFast(cwd: string): FastGitBranchResult {
   if (!cwd) {
     return { resolved: false };
   }
-  const resolvedCwd = path.resolve(cwd);
+  let resolvedCwd: string;
+  try {
+    resolvedCwd = fs.realpathSync.native(cwd);
+  } catch {
+    resolvedCwd = path.resolve(cwd);
+  }
   if (typeof resolvedCwd !== 'string' || resolvedCwd.length === 0) {
     return { resolved: false };
   }
@@ -542,13 +547,17 @@ export function readGitBranchFast(cwd: string): FastGitBranchResult {
     return { resolved: false };
   }
 
-  // Defer to `git` when a colliding ref file in a higher-precedence namespace
-  // could make `--abbrev-ref` emit `heads/<branch>`. Use regular-file checks
-  // so a tag namespace directory like `refs/tags/release/` (from tag
-  // `release/v1`) does not falsely force a subprocess fallback on branch
-  // `release`.
+  // Defer to `git` when a colliding ref file in a higher-precedence or
+  // rev-parse DWIM namespace could make `--abbrev-ref` emit `heads/<branch>`.
+  // Use regular-file checks so a namespace directory like `refs/tags/release/`
+  // (from tag `release/v1`) does not falsely force a subprocess fallback on
+  // branch `release`.
   if (
     isRegularFileSync(path.join(commonDir, 'refs', 'tags', branch)) ||
+    isRegularFileSync(path.join(commonDir, 'refs', 'remotes', branch)) ||
+    isRegularFileSync(
+      path.join(commonDir, 'refs', 'remotes', branch, 'HEAD'),
+    ) ||
     isRegularFileSync(path.join(commonDir, 'refs', branch)) ||
     (!branch.includes('/') && isRegularFileSync(path.join(gitDir, branch)))
   ) {
@@ -556,21 +565,32 @@ export function readGitBranchFast(cwd: string): FastGitBranchResult {
   }
 
   const tagRef = `refs/tags/${branch}`;
+  const remoteRef = `refs/remotes/${branch}`;
+  const remoteHeadRef = `refs/remotes/${branch}/HEAD`;
   const hasLooseBranch = isRegularFileSync(
     path.join(commonDir, 'refs', 'heads', branch),
   );
   if (hasLooseBranch) {
-    const packed = queryPackedRefsSync(commonDir, [tagRef]);
+    const packed = queryPackedRefsSync(commonDir, [
+      tagRef,
+      remoteRef,
+      remoteHeadRef,
+    ]);
     if (!packed) {
       return { resolved: false };
     }
-    if (packed.missing || packed.results[0] === false) {
+    if (packed.missing || packed.results.every((hit) => hit === false)) {
       return { resolved: true, branch };
     }
     return { resolved: false };
   }
 
-  const packed = queryPackedRefsSync(commonDir, [target, tagRef]);
+  const packed = queryPackedRefsSync(commonDir, [
+    target,
+    tagRef,
+    remoteRef,
+    remoteHeadRef,
+  ]);
   if (!packed) {
     return { resolved: false };
   }
@@ -578,11 +598,17 @@ export function readGitBranchFast(cwd: string): FastGitBranchResult {
     // Unborn branch: `git rev-parse --abbrev-ref HEAD` exits 128 -> undefined.
     return { resolved: true, branch: undefined };
   }
-  const [hasPackedBranch, hasPackedTag] = packed.results;
+  const [hasPackedBranch, hasPackedTag, hasPackedRemote, hasPackedRemoteHead] =
+    packed.results;
   if (hasPackedBranch === false) {
     return { resolved: true, branch: undefined };
   }
-  if (hasPackedBranch === true && hasPackedTag === false) {
+  if (
+    hasPackedBranch === true &&
+    hasPackedTag === false &&
+    hasPackedRemote === false &&
+    hasPackedRemoteHead === false
+  ) {
     return { resolved: true, branch };
   }
   return { resolved: false };

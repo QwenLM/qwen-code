@@ -206,4 +206,60 @@ describe('ChatRecordingService anchor tracking avoids duplicate JSON.stringify',
       TypeError,
     );
   });
+
+  it('matches exact JSON.stringify UTF-8 byte length across escape-heavy strings, control chars, lone surrogates, and keys', () => {
+    const cases: unknown[] = [
+      '',
+      'plain ascii',
+      'quote"and\\backslash',
+      'tabs\tnewlines\ncr\rbs\bff\f',
+      '\x00\x01\x1b[31mred\x1b[0m\x1f',
+      '\u0000'.repeat(6000),
+      '中文🚀emoji🎉',
+      'lone-high:\uD800-and-low:\uDC00-pair:\uD83D\uDE80',
+      {
+        'key"with\\escapes\n\x00\x1b': 'val"\x00\x1b[32mok\x1b[0m',
+        nested: ['\u0007', { a: 1, b: true, c: null, d: undefined }],
+      },
+    ];
+    for (const sample of cases) {
+      const actual = Buffer.byteLength(JSON.stringify(sample), 'utf8');
+      expect(estimateJsonUtf8Bytes(sample)).toBe(actual);
+    }
+  });
+
+  it('re-anchors within the 64 KiB tail window when records are dominated by 6x-escaped control characters', async () => {
+    await svc.recordCustomTitle('nul-escape-title');
+    await svc.flush();
+    vi.mocked(jsonl.writeLine).mockClear();
+
+    const writtenLines: string[] = [];
+    vi.mocked(jsonl.writeLine).mockImplementation(async (_file, data) => {
+      writtenLines.push(`${JSON.stringify(data)}\n`);
+    });
+
+    // Five records with 6,000 NUL chars each serialize to ~36 KiB per record
+    // (~180 KiB total), so each must trigger a custom_title re-anchor and keep
+    // the newest anchor well inside the 64 KiB tail read window.
+    const nulPayload = '\u0000'.repeat(6000);
+    for (let i = 0; i < 5; i++) {
+      svc.recordUserMessage([{ text: nulPayload }]);
+    }
+    await svc.flush();
+
+    let totalBytes = 0;
+    let lastAnchorEndBytes = 0;
+    let anchorCount = 0;
+    for (const line of writtenLines) {
+      totalBytes += Buffer.byteLength(line, 'utf8');
+      const parsed = JSON.parse(line) as ChatRecord;
+      if (parsed.type === 'system' && parsed.subtype === 'custom_title') {
+        anchorCount += 1;
+        lastAnchorEndBytes = totalBytes;
+      }
+    }
+
+    expect(anchorCount).toBe(5);
+    expect(totalBytes - lastAnchorEndBytes).toBeLessThan(64 * 1024);
+  });
 });

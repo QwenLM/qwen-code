@@ -46,6 +46,18 @@ function createHarness(options: HarnessOptions = {}) {
   }> = [];
   const mcpInstructions = new Map<string, string>();
 
+  const toolInstances = new Map<
+    string,
+    { name: string; description: string; parameterSchema: { v: number } }
+  >();
+  for (const name of toolNames) {
+    toolInstances.set(name, {
+      name,
+      description: `desc:${name}`,
+      parameterSchema: { v: 1 },
+    });
+  }
+
   let currentToolsRef: unknown =
     options.hasChatToolsRef === false
       ? undefined
@@ -72,7 +84,9 @@ function createHarness(options: HarnessOptions = {}) {
     getToolRegistry: () => ({
       getAllToolNames: () => [...toolNames],
       getTool: (name: string) =>
-        toolNames.has(name) && !unwarmedTools.has(name) ? { name } : undefined,
+        toolNames.has(name) && !unwarmedTools.has(name)
+          ? toolInstances.get(name)
+          : undefined,
       isToolDeclared: (name: string) => !hiddenTools.has(name),
       getDeferredToolSummary: () =>
         deferredTools.map((d) => ({ name: d.name, serverName: d.serverName })),
@@ -117,7 +131,25 @@ function createHarness(options: HarnessOptions = {}) {
     },
     addTool: (name: string, unwarmed = false) => {
       toolNames.add(name);
+      toolInstances.set(name, {
+        name,
+        description: `desc:${name}`,
+        parameterSchema: { v: 1 },
+      });
       if (unwarmed) unwarmedTools.add(name);
+    },
+    replaceToolInstance: (name: string, description: string) => {
+      toolInstances.set(name, {
+        name,
+        description,
+        parameterSchema: { v: 2 },
+      });
+    },
+    replaceToolSchemaInPlace: (name: string, version: number) => {
+      const existing = toolInstances.get(name);
+      if (existing) {
+        existing.parameterSchema = { v: version };
+      }
     },
     setDeferred: (name: string, revealed: boolean, serverName?: string) => {
       const existing = deferredTools.find((d) => d.name === name);
@@ -390,5 +422,38 @@ describe('turn-tools-sync dirty check', () => {
       asyncUserQuestionsArmed: true,
     });
     expect(sandbox.setTools).not.toHaveBeenCalled();
+  });
+
+  it('re-runs setTools when a registered tool instance or schema is replaced in place under the same name', async () => {
+    const h = createHarness();
+    h.setWaiter(async () => true);
+    await syncTurnToolsBeforePrompt(h.session, h.config, {
+      revealProposal: false,
+      asyncUserQuestionsArmed: true,
+    });
+    expect(h.setTools).toHaveBeenCalledTimes(1);
+
+    // Steady repeat skips.
+    await syncTurnToolsBeforePrompt(h.session, h.config, {
+      revealProposal: false,
+      asyncUserQuestionsArmed: true,
+    });
+    expect(h.setTools).toHaveBeenCalledTimes(1);
+
+    // Replacing tool instance (e.g. MCP server reconnect with same tool name) must refresh.
+    h.replaceToolInstance(ToolNames.ASK_USER_QUESTION, 'updated-instance');
+    await syncTurnToolsBeforePrompt(h.session, h.config, {
+      revealProposal: false,
+      asyncUserQuestionsArmed: true,
+    });
+    expect(h.setTools).toHaveBeenCalledTimes(2);
+
+    // Replacing parameterSchema on an existing tool instance must also refresh.
+    h.replaceToolSchemaInPlace(ToolNames.ASK_USER_QUESTION, 3);
+    await syncTurnToolsBeforePrompt(h.session, h.config, {
+      revealProposal: false,
+      asyncUserQuestionsArmed: true,
+    });
+    expect(h.setTools).toHaveBeenCalledTimes(3);
   });
 });

@@ -257,4 +257,51 @@ describe('readGitBranchFast / getGitBranch parity without spawning git', () => {
       }
     }
   });
+
+  it('matches git for symlinked subdirectory cwd and remote-ref branch-name collisions (loose and packed)', () => {
+    const repo = initCommittedRepo('main');
+    const subDir = path.join(repo, 'nested', 'sub');
+    fs.mkdirSync(subDir, { recursive: true });
+    const linkParent = makeTempDir('git-branch-fast-symlink-cwd-');
+
+    // 1. Symlinked subdirectory cwd outside the repository must still resolve `main`.
+    const linkDir = path.join(linkParent, 'link-to-sub');
+    fs.symlinkSync(subDir, linkDir, 'dir');
+    const oracleSymlink = oracleGitBranch(linkDir);
+    expect(oracleSymlink).toBe('main');
+    expect(readGitBranchFast(linkDir)).toEqual({
+      resolved: true,
+      branch: 'main',
+    });
+    expect(getGitBranch(linkDir)).toBe(oracleSymlink);
+
+    // 2. Branch colliding with loose `refs/remotes/origin/main` (DWIM rule 5).
+    const headSha = runGit(repo, 'rev-parse', 'HEAD');
+    runGit(repo, 'update-ref', 'refs/remotes/origin/main', headSha);
+    runGit(repo, 'checkout', '-b', 'origin/main');
+    const oracleRemoteLoose = oracleGitBranch(repo);
+    expect(oracleRemoteLoose).toBe('heads/origin/main');
+    expect(readGitBranchFast(repo)).toEqual({ resolved: false });
+    expect(getGitBranch(repo)).toBe(oracleRemoteLoose);
+
+    // 3. Same collision when refs are packed (`git pack-refs --all`).
+    runGit(repo, 'pack-refs', '--all');
+    expect(readGitBranchFast(repo)).toEqual({ resolved: false });
+    expect(getGitBranch(repo)).toBe(oracleRemoteLoose);
+
+    // 4. Branch colliding with `refs/remotes/origin/HEAD` (DWIM rule 6).
+    runGit(repo, 'checkout', 'main');
+    runGit(repo, 'branch', '-D', 'origin/main');
+    runGit(
+      repo,
+      'symbolic-ref',
+      'refs/remotes/origin/HEAD',
+      'refs/remotes/origin/main',
+    );
+    runGit(repo, 'checkout', '-b', 'origin');
+    const oracleRemoteHead = oracleGitBranch(repo);
+    expect(oracleRemoteHead).toBe('heads/origin');
+    expect(readGitBranchFast(repo)).toEqual({ resolved: false });
+    expect(getGitBranch(repo)).toBe(oracleRemoteHead);
+  });
 });

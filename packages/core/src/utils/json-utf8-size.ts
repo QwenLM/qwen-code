@@ -6,6 +6,55 @@
 
 const MAX_JSON_UTF8_ESTIMATE_DEPTH = 128;
 
+function jsonStringContentUtf8Bytes(value: string): number {
+  let bytes = 0;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code === 0x22 || code === 0x5c) {
+      bytes += 2;
+      continue;
+    }
+    if (
+      code === 0x08 ||
+      code === 0x09 ||
+      code === 0x0a ||
+      code === 0x0c ||
+      code === 0x0d
+    ) {
+      bytes += 2;
+      continue;
+    }
+    if (code <= 0x1f) {
+      bytes += 6;
+      continue;
+    }
+    if (code <= 0x7f) {
+      bytes += 1;
+      continue;
+    }
+    if (code <= 0x7ff) {
+      bytes += 2;
+      continue;
+    }
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+        continue;
+      }
+      bytes += 6;
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      bytes += 6;
+      continue;
+    }
+    bytes += 3;
+  }
+  return bytes;
+}
+
 function estimateJsonValueUtf8Bytes(
   value: unknown,
   seen: Set<object>,
@@ -19,7 +68,7 @@ function estimateJsonValueUtf8Bytes(
   }
   const kind = typeof value;
   if (kind === 'string') {
-    return Buffer.byteLength(value as string, 'utf8') + 2;
+    return jsonStringContentUtf8Bytes(value as string) + 2;
   }
   if (kind === 'number') {
     return Number.isFinite(value) ? String(value).length : 4;
@@ -67,7 +116,7 @@ function estimateJsonValueUtf8Bytes(
             continue;
           }
           total +=
-            (hasProp ? 1 : 0) + Buffer.byteLength(key, 'utf8') + 3 + size;
+            (hasProp ? 1 : 0) + jsonStringContentUtf8Bytes(key) + 3 + size;
           hasProp = true;
         }
       }

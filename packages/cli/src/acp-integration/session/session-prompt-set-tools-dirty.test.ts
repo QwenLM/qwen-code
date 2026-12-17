@@ -50,9 +50,19 @@ describe('Session.prompt turn-scoped setTools dirty check', () => {
       ToolNames.ASK_USER_QUESTION_ASYNC,
       ToolNames.WAIT_FOR_USER_INPUT,
     ];
+    const registeredTools = new Map(
+      registered.map((name) => [
+        name,
+        {
+          name,
+          description: `desc:${name}`,
+          parameterSchema: { type: 'object' },
+        },
+      ]),
+    );
     mockToolRegistry.getAllToolNames = vi.fn(() => registered);
-    mockToolRegistry.getTool = vi.fn((name: string) =>
-      registered.includes(name) ? ({ name } as never) : undefined,
+    mockToolRegistry.getTool = vi.fn(
+      (name: string) => registeredTools.get(name) as never,
     );
     Object.assign(mockToolRegistry, {
       getDeferredToolSummary: vi.fn(() => []),

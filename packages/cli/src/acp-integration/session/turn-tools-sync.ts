@@ -7,6 +7,12 @@
 import type { Config } from '@qwen-code/qwen-code-core';
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 
+interface RegistrySnapshot {
+  readonly fingerprint: string;
+  readonly toolRefs: readonly unknown[];
+  readonly toolParameterSchemaRefs: readonly unknown[];
+}
+
 interface CleanTurnToolsSnapshot {
   readonly dirty: false;
   readonly chat: object;
@@ -17,7 +23,7 @@ interface CleanTurnToolsSnapshot {
   readonly codeModeSessionActive: boolean;
   readonly memoryRecallMode: unknown;
   readonly model: unknown;
-  readonly registryFingerprint: string;
+  readonly registry: RegistrySnapshot;
 }
 
 interface DirtyTurnToolsSnapshot {
@@ -29,7 +35,7 @@ type TurnToolsSyncState = CleanTurnToolsSnapshot | DirtyTurnToolsSnapshot;
 
 const turnToolsSyncStates = new WeakMap<object, TurnToolsSyncState>();
 
-function computeRegistryFingerprint(config: Config): string | undefined {
+function computeRegistrySnapshot(config: Config): RegistrySnapshot | undefined {
   const toolRegistry = config.getToolRegistry?.();
   if (
     !toolRegistry ||
@@ -42,15 +48,26 @@ function computeRegistryFingerprint(config: Config): string | undefined {
   const allNames = toolRegistry.getAllToolNames();
   const hasIsToolDeclared = typeof toolRegistry.isToolDeclared === 'function';
   const toolEntries: string[] = [];
+  const toolRefs: unknown[] = [];
+  const toolParameterSchemaRefs: unknown[] = [];
   for (const name of allNames) {
     // Unwarmed lazy factory requires `setTools()` -> `warmAll()`.
-    if (toolRegistry.getTool(name) === undefined) {
+    const tool = toolRegistry.getTool(name);
+    if (tool === undefined) {
       return undefined;
     }
     const declared = hasIsToolDeclared
       ? toolRegistry.isToolDeclared(name)
       : true;
-    toolEntries.push(`${name}:${declared ? '1' : '0'}`);
+    const toolObj =
+      typeof tool === 'object' && tool !== null
+        ? (tool as { description?: unknown; parameterSchema?: unknown })
+        : undefined;
+    const description =
+      typeof toolObj?.description === 'string' ? toolObj.description : '';
+    toolEntries.push(`${name}:${declared ? '1' : '0'}:${description}`);
+    toolRefs.push(tool);
+    toolParameterSchemaRefs.push(toolObj?.parameterSchema);
   }
 
   const deferredParts: string[] = [];
@@ -73,11 +90,15 @@ function computeRegistryFingerprint(config: Config): string | undefined {
     }
   }
 
-  return [
-    toolEntries.join('\0'),
-    deferredParts.join('\0'),
-    mcpInstructionParts.join('\0'),
-  ].join('\x01');
+  return {
+    fingerprint: [
+      toolEntries.join('\0'),
+      deferredParts.join('\0'),
+      mcpInstructionParts.join('\0'),
+    ].join('\x01'),
+    toolRefs,
+    toolParameterSchemaRefs,
+  };
 }
 
 function captureCleanSnapshot(
@@ -97,8 +118,8 @@ function captureCleanSnapshot(
   if (toolsRef === undefined) {
     return undefined;
   }
-  const registryFingerprint = computeRegistryFingerprint(config);
-  if (registryFingerprint === undefined) {
+  const registry = computeRegistrySnapshot(config);
+  if (registry === undefined) {
     return undefined;
   }
   return {
@@ -111,8 +132,16 @@ function captureCleanSnapshot(
     codeModeSessionActive: Boolean(config.getCodeModeSession?.()),
     memoryRecallMode: config.getMemoryRecallMode?.(),
     model: config.getModel?.(),
-    registryFingerprint,
+    registry,
   };
+}
+
+function sameRefList(a: readonly unknown[], b: readonly unknown[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
 }
 
 function snapshotsMatch(
@@ -128,7 +157,12 @@ function snapshotsMatch(
     prev.codeModeSessionActive === next.codeModeSessionActive &&
     prev.memoryRecallMode === next.memoryRecallMode &&
     prev.model === next.model &&
-    prev.registryFingerprint === next.registryFingerprint
+    prev.registry.fingerprint === next.registry.fingerprint &&
+    sameRefList(prev.registry.toolRefs, next.registry.toolRefs) &&
+    sameRefList(
+      prev.registry.toolParameterSchemaRefs,
+      next.registry.toolParameterSchemaRefs,
+    )
   );
 }
 
