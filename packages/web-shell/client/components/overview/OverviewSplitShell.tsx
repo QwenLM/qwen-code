@@ -21,7 +21,11 @@ import type {
   DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
-import type { OverviewDisplayRow, SessionCard } from './overview-model';
+import {
+  getSessionIdentity,
+  type OverviewDisplayRow,
+  type SessionCard,
+} from './overview-model';
 import {
   buildSideSessionQueueAnchor,
   clampOverviewSplitRatio,
@@ -48,6 +52,8 @@ export interface OverviewSplitShellProps {
   capturedScrollTop?: number;
   /** Called with the list column's latest scrollTop when closing back to the resting layout. */
   onRestoreScrollTop?: (scrollTop: number) => void;
+  /** Called right after restoring scrollTop when closing from narrow overlay mode. */
+  onOverlayClose?: () => void;
   /** Notifies parent when desktop side-by-side compact layout toggles on/off. */
   onSideBySideChange?: (isSideBySide: boolean) => void;
   /** Render the left overview list; receives whether side-by-side compact mode is active. */
@@ -67,6 +73,7 @@ export function OverviewSplitShell({
   sideOpen,
   capturedScrollTop,
   onRestoreScrollTop,
+  onOverlayClose,
   onSideBySideChange,
   renderList,
   renderSidePane,
@@ -77,6 +84,7 @@ export function OverviewSplitShell({
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const lastListScrollTopRef = useRef(0);
   const wasSideOpenRef = useRef(false);
+  const wasOverlayRef = useRef(false);
   const [containerWidth, setContainerWidth] = useState<number>(() =>
     typeof window === 'undefined'
       ? OVERVIEW_SIDE_BY_SIDE_MIN_WIDTH
@@ -98,8 +106,13 @@ export function OverviewSplitShell({
   useLayoutEffect(() => {
     if (!sideOpen) {
       if (wasSideOpenRef.current) {
+        const closedFromOverlay = wasOverlayRef.current;
         wasSideOpenRef.current = false;
+        wasOverlayRef.current = false;
         onRestoreScrollTop?.(lastListScrollTopRef.current);
+        if (closedFromOverlay) {
+          onOverlayClose?.();
+        }
       }
       return;
     }
@@ -112,7 +125,7 @@ export function OverviewSplitShell({
         listCol.scrollTop = initialScroll;
       }
     }
-  }, [capturedScrollTop, onRestoreScrollTop, sideOpen]);
+  }, [capturedScrollTop, onOverlayClose, onRestoreScrollTop, sideOpen]);
 
   useLayoutEffect(() => {
     if (!sideOpen) return;
@@ -139,6 +152,7 @@ export function OverviewSplitShell({
   }, [isSideBySide, onSideBySideChange]);
 
   useLayoutEffect(() => {
+    wasOverlayRef.current = isOverlay;
     // Toggle via DOM attribute rather than a JSX prop so React 18 hosts do not
     // warn on the React 19 boolean `inert` prop.
     listColumnRef.current?.toggleAttribute('inert', isOverlay);
@@ -327,6 +341,77 @@ function areQueueAnchorsEqual(
   return true;
 }
 
+function findActiveTitleButtonIndex(panel: HTMLElement | null): number | null {
+  if (!panel) return null;
+  const buttons = panel.querySelectorAll<HTMLElement>(
+    '[data-web-shell-session-title]',
+  );
+  for (let i = 0; i < buttons.length; i += 1) {
+    if (buttons[i]!.getAttribute('aria-current') === 'true') {
+      return i;
+    }
+  }
+  return null;
+}
+
+function findReturnTargetRow(
+  panel: HTMLElement,
+  identity: string,
+  lastLabel: string | null,
+  lastRowIndex: number | null,
+): HTMLElement | null {
+  const rowCandidates = panel.querySelectorAll<HTMLElement>(
+    '[data-web-shell-overview-row-id]',
+  );
+  for (const candidate of rowCandidates) {
+    if (candidate.getAttribute('data-web-shell-overview-row-id') === identity) {
+      return candidate;
+    }
+  }
+
+  const currentEl = panel.querySelector<HTMLElement>('[aria-current="true"]');
+  if (currentEl) {
+    return (
+      currentEl.closest<HTMLElement>('[data-web-shell-overview-row-id], tr') ??
+      currentEl
+    );
+  }
+
+  if (lastRowIndex !== null) {
+    const buttons = panel.querySelectorAll<HTMLElement>(
+      '[data-web-shell-session-title]',
+    );
+    const button = buttons[lastRowIndex];
+    if (button && (lastLabel === null || button.textContent === lastLabel)) {
+      return button.closest<HTMLElement>('tr') ?? button;
+    }
+  }
+
+  return null;
+}
+
+function isElementVisibleInViewport(
+  element: HTMLElement,
+  viewport: HTMLElement | null,
+): boolean {
+  const elemRect = element.getBoundingClientRect();
+  if (elemRect.height <= 0) return false;
+  const winHeight = typeof window !== 'undefined' ? window.innerHeight : 0;
+  if (viewport) {
+    const viewRect = viewport.getBoundingClientRect();
+    if (viewRect.height > 0) {
+      const visibleTop = Math.max(viewRect.top, 0);
+      const visibleBottom =
+        winHeight > 0 ? Math.min(viewRect.bottom, winHeight) : viewRect.bottom;
+      return elemRect.top >= visibleTop && elemRect.bottom <= visibleBottom;
+    }
+  }
+  if (winHeight > 0) {
+    return elemRect.top >= 0 && elemRect.bottom <= winHeight;
+  }
+  return false;
+}
+
 export function OverviewWithSideSession({
   sideSession,
   host,
@@ -369,6 +454,37 @@ export function OverviewWithSideSession({
       ),
     [displayRows, activeIdentity, effectiveAnchor],
   );
+  const displayRowsRef = useRef(displayRows);
+  displayRowsRef.current = displayRows;
+  const openedIdentityRef = useRef<string | null>(null);
+  const lastActiveIdentityRef = useRef<string | null>(null);
+  const lastActiveLabelRef = useRef<string | null>(null);
+  const lastActiveRowIndexRef = useRef<number | null>(null);
+
+  useLayoutEffect(() => {
+    if (!sideSession.sideOpen || !sideSession.activeIdentity) {
+      openedIdentityRef.current = null;
+      lastActiveIdentityRef.current = null;
+      lastActiveLabelRef.current = null;
+      lastActiveRowIndexRef.current = null;
+      return;
+    }
+    if (openedIdentityRef.current === null) {
+      openedIdentityRef.current = sideSession.activeIdentity;
+    }
+    lastActiveIdentityRef.current = sideSession.activeIdentity;
+    lastActiveLabelRef.current = sideSession.activeCard?.label ?? null;
+    lastActiveRowIndexRef.current = findActiveTitleButtonIndex(
+      panelRef.current,
+    );
+  }, [
+    displayRows,
+    panelRef,
+    sideSession.activeCard?.label,
+    sideSession.activeIdentity,
+    sideSession.sideOpen,
+  ]);
+
   const handleRestoreScrollTop = useCallback(
     (scrollTop: number) => {
       const hostViewport = panelRef.current?.parentElement;
@@ -379,11 +495,40 @@ export function OverviewWithSideSession({
     [panelRef],
   );
 
+  const handleOverlayClose = useCallback(() => {
+    const panel = panelRef.current;
+    const openedIdentity = openedIdentityRef.current;
+    const lastIdentity = lastActiveIdentityRef.current;
+    if (!panel || !lastIdentity || lastIdentity === openedIdentity) {
+      return;
+    }
+    const stillInList = displayRowsRef.current.some(
+      (row) => getSessionIdentity(row.card) === lastIdentity,
+    );
+    if (!stillInList) {
+      return;
+    }
+    const targetRow = findReturnTargetRow(
+      panel,
+      lastIdentity,
+      lastActiveLabelRef.current,
+      lastActiveRowIndexRef.current,
+    );
+    if (!targetRow || typeof targetRow.scrollIntoView !== 'function') {
+      return;
+    }
+    const hostViewport = panel.parentElement;
+    if (!isElementVisibleInViewport(targetRow, hostViewport)) {
+      targetRow.scrollIntoView({ block: 'nearest' });
+    }
+  }, [panelRef]);
+
   return (
     <OverviewSplitShell
       sideOpen={sideSession.sideOpen}
       capturedScrollTop={sideSession.capturedScrollTop}
       onRestoreScrollTop={handleRestoreScrollTop}
+      onOverlayClose={handleOverlayClose}
       onSideBySideChange={sideSession.setSideBySideActive}
       renderList={() => children}
       renderSidePane={

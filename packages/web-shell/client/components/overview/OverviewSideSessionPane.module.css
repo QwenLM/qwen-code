@@ -97,6 +97,17 @@
   flex-shrink: 0;
 }
 
+.paneHeaderOverlay {
+  container-name: overview-overlay-header;
+  container-type: inline-size;
+  gap: 4px;
+  padding: 6px 8px;
+}
+
+.paneHeaderOverlay :global(button) {
+  touch-action: manipulation;
+}
+
 .paneIdentity {
   display: flex;
   flex-direction: column;
@@ -123,6 +134,13 @@
   color: var(--foreground);
 }
 
+.paneHeaderOverlay .paneTitle {
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+}
+
 .paneMeta {
   display: flex;
   align-items: center;
@@ -133,7 +151,52 @@
   color: var(--muted-foreground);
 }
 
+.paneMetaOverlay {
+  gap: 4px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+}
+
 .paneMetaText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.paneMetaWorkspace {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.paneMetaPr {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.paneMetaPr > :first-child {
+  margin-inline-start: 0;
+}
+
+.paneMetaSep {
+  flex-shrink: 0;
+}
+
+.paneMetaBranchGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 4 auto;
+  min-width: 0;
+}
+
+.paneMetaBranch {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -153,6 +216,21 @@
   font-variant-numeric: tabular-nums;
   padding-inline: 4px;
   white-space: nowrap;
+}
+
+.paneHeaderOverlay .queueCounter {
+  flex-shrink: 0;
+  padding-inline: 0;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+}
+
+@container overview-overlay-header (max-width: 520px) {
+  .paneMetaBranchGroup[data-secondary='true'] {
+    display: none;
+  }
 }
 
 .archivedBanner {
@@ -219,6 +297,10 @@
   .paneHeader :global(button) {
     min-height: 44px;
     min-width: 44px;
+  }
+
+  .paneHeaderOverlay .paneActions {
+    gap: 0;
   }
 
   .splitter {
