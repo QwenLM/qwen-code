@@ -317,6 +317,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/messages/HookStatistics.transcript-stub.tsx',
     ],
     [
+      './client/components/TurnSummaryTooltip.tsx',
+      './client/components/TurnSummaryTooltip.transcript-stub.tsx',
+    ],
+    [
       './client/components/message-deletion-messages.ts',
       './client/components/message-deletion-messages.transcript-stub.ts',
     ],
@@ -544,6 +548,14 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/event-inbox/event-inbox-messages.ts',
       './client/components/event-inbox/event-inbox-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/channels/channel-events-messages.ts',
+      './client/components/channels/channel-events-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/channels/channels-hub-messages.ts',
+      './client/components/channels/channels-hub-messages.transcript-stub.ts',
     ],
     ['./client/i18n-catalogs.ts', './client/i18n-catalogs.eager.ts'],
     ['./client/i18n-zh-tw.ts', './client/i18n-zh-tw.transcript-stub.ts'],

@@ -898,6 +898,7 @@ export function detectPrTransitions(
       repo: identity.repo,
       number: identity.number,
     },
+    ...(previous?.audit ? { audit: previous.audit } : {}),
     ...(previous?.lastBoundAt !== undefined
       ? { lastBoundAt: previous.lastBoundAt }
       : {}),
