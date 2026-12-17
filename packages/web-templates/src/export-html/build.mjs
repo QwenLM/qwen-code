@@ -503,7 +503,12 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // the 2,168,587 row above — the CJK plugin's delta (the 2,173,789 row was
 // measured before the #21108 Channels-hub transcript stubs). Re-track with
 // the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_171_690;
+// Merging main e5bff6465cfe (including #21015 Watch and Fix command
+// summarization and unchanged-check folding) onto the 4c2fcd2aeec5 row plus
+// this PR measures 2,172,242 injected JS bytes on Node 26.12.1 (component CSS
+// 2,010,460), +552 over the 2,171,690 row above. Re-track with the same
+// 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_172_242;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

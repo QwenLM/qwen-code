@@ -88,10 +88,16 @@ export function useMessageSenderContextValue({
     client && peekSenderTitle && sessionId && workspaceCwd
       ? peekSenderTitle(client, sessionId, workspaceCwd)
       : undefined;
+  const matchingSummary =
+    currentSessionSummary && currentSessionSummary.sessionId === sessionId
+      ? currentSessionSummary
+      : undefined;
   const parentSessionId =
-    (currentSessionSummary && currentSessionSummary.sessionId === sessionId
-      ? currentSessionSummary.parentSessionId
-      : undefined) ?? cachedCurrent?.parentSessionId;
+    matchingSummary?.parentSessionId ?? cachedCurrent?.parentSessionId;
+  // Mirrors the gate's fail-closed check so consumers re-render once the
+  // current session's lineage resolves, even when it has no parent.
+  const lineageResolved =
+    matchingSummary !== undefined || parentSessionId !== undefined;
   const parentSessionIdRef = useRef(parentSessionId);
   parentSessionIdRef.current = parentSessionId;
   const onOpenSession = useMemo<SenderSessionOpener | undefined>(() => {
@@ -132,7 +138,17 @@ export function useMessageSenderContextValue({
       resolveSenderTitle,
       onOpenSession,
     }),
-    [onOpenSession, parentSessionId, resolveSenderTitle, workspaceCwd],
+    // lineageResolved intentionally invalidates the context value once the
+    // current session's lineage resolves, even when parentSessionId stays
+    // undefined.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      lineageResolved,
+      onOpenSession,
+      parentSessionId,
+      resolveSenderTitle,
+      workspaceCwd,
+    ],
   );
 }
 

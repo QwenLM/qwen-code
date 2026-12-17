@@ -186,3 +186,155 @@ test('a daemon-link remote caller stays static even when its workspace path coll
   expect(await pill.evaluate((element) => element.tagName)).toBe('DIV');
   await expect(page.getByTestId('session-panel')).toHaveCount(0);
 });
+
+test('a daemon-link remote caller stays static while its lineage is unresolved on cold start @smoke', async ({
+  page,
+}, info) => {
+  const scenario = createWebShellDaemonScenario({
+    displayName: 'Child session',
+    events: [
+      sourcedUserEvent('Linked dispatch', 1, 'agent', {
+        sessionId: 'caller-1',
+      }),
+      assistantTextEvent('Working on it.', { id: 2 }),
+      turnCompleteEvent('one', { id: 3 }),
+    ],
+  });
+  scenario.sessions = [
+    ...childSummary(scenario, 'daemon-link:grant-1:caller-1'),
+    {
+      sessionId: PARENT_SESSION_ID,
+      workspaceCwd: scenario.workspaceCwd,
+      displayName: 'Parent title',
+    },
+  ];
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(info.project.use.baseURL),
+  });
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let statusHeld = 0;
+  let sessionsHeld = 0;
+  await page.route(/\/session\/[^/]+\/status(?:\?.*)?$/, async (route) => {
+    statusHeld += 1;
+    await held;
+    await route.fallback();
+  });
+  await page.route(
+    /\/(?:workspaces|workspace)\/[^/]+\/sessions(?:\?.*)?$/,
+    async (route) => {
+      sessionsHeld += 1;
+      await held;
+      await route.fallback();
+    },
+  );
+  await page.goto(`/session/${scenario.sessionId}?theme=dark&lang=en`);
+  const connection = await daemon.sse.waitForConnection(scenario.sessionId);
+  await daemon.sendEvent(
+    replayCompleteEvent({
+      sessionId: connection.sessionId,
+      replayedCount: scenario.events.length,
+    }),
+  );
+  await expect(page.getByText('Working on it.')).toBeVisible();
+  await expect
+    .poll(() => [statusHeld > 0, sessionsHeld > 0])
+    .toEqual([true, true]);
+
+  const pill = page.locator('[data-web-shell-user-sent-from]');
+  await expect(pill).toContainText('From qwen-web-shell-e2e · Parent title');
+  await expect(pill).toHaveJSProperty('tagName', 'DIV');
+  await expect(page.getByTestId('session-panel')).toHaveCount(0);
+
+  const statusSettled = page.waitForResponse((response) =>
+    /\/session\/[^/]+\/status(?:\?.*)?$/.test(response.url()),
+  );
+  const sessionsSettled = page.waitForResponse((response) =>
+    /\/(?:workspaces|workspace)\/[^/]+\/sessions(?:\?.*)?$/.test(
+      response.url(),
+    ),
+  );
+  release();
+  await Promise.all([statusSettled, sessionsSettled]);
+  await expect(pill).toHaveJSProperty('tagName', 'DIV');
+  await expect(page.getByTestId('session-panel')).toHaveCount(0);
+});
+
+test('a local sender becomes actionable once its lineage resolves after cold start @smoke', async ({
+  page,
+}, info) => {
+  const scenario = createWebShellDaemonScenario({
+    displayName: 'Current session',
+    events: [
+      sourcedUserEvent('Local dispatch', 1, 'agent'),
+      assistantTextEvent('Working on it.', { id: 2 }),
+      turnCompleteEvent('one', { id: 3 }),
+    ],
+  });
+  scenario.sessions = [
+    {
+      sessionId: scenario.sessionId,
+      workspaceCwd: scenario.workspaceCwd,
+      displayName: 'Current session',
+    },
+    {
+      sessionId: PARENT_SESSION_ID,
+      workspaceCwd: scenario.workspaceCwd,
+      displayName: 'Parent title',
+    },
+  ];
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(info.project.use.baseURL),
+  });
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let statusHeld = 0;
+  let sessionsHeld = 0;
+  await page.route(/\/session\/[^/]+\/status(?:\?.*)?$/, async (route) => {
+    statusHeld += 1;
+    await held;
+    await route.fallback();
+  });
+  await page.route(
+    /\/(?:workspaces|workspace)\/[^/]+\/sessions(?:\?.*)?$/,
+    async (route) => {
+      sessionsHeld += 1;
+      await held;
+      await route.fallback();
+    },
+  );
+  await page.goto(`/session/${scenario.sessionId}?theme=dark&lang=en`);
+  const connection = await daemon.sse.waitForConnection(scenario.sessionId);
+  await daemon.sendEvent(
+    replayCompleteEvent({
+      sessionId: connection.sessionId,
+      replayedCount: scenario.events.length,
+    }),
+  );
+  await expect(page.getByText('Working on it.')).toBeVisible();
+  await expect
+    .poll(() => [statusHeld > 0, sessionsHeld > 0])
+    .toEqual([true, true]);
+
+  const pill = page.locator('[data-web-shell-user-sent-from]');
+  await expect(pill).toContainText('From qwen-web-shell-e2e · Parent title');
+  await expect(pill).toHaveJSProperty('tagName', 'DIV');
+
+  const statusSettled = page.waitForResponse((response) =>
+    /\/session\/[^/]+\/status(?:\?.*)?$/.test(response.url()),
+  );
+  const sessionsSettled = page.waitForResponse((response) =>
+    /\/(?:workspaces|workspace)\/[^/]+\/sessions(?:\?.*)?$/.test(
+      response.url(),
+    ),
+  );
+  release();
+  await Promise.all([statusSettled, sessionsSettled]);
+  await expect(pill).toHaveJSProperty('tagName', 'BUTTON');
+  await pill.click();
+  await expect(page.getByTestId('session-panel')).toBeVisible();
+});

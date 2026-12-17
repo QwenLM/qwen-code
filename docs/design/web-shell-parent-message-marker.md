@@ -127,7 +127,9 @@ unusable in practice:
   stays a static label instead of opening a dead local session. The gate also
   receives the host-resolved parent lineage (live summary falling back to the
   catalog peek), so the daemon-link caller collision guard still holds while
-  the live summary is loading or stale.
+  the live summary is loading or stale. While both the live summary and the
+  catalog cache have not resolved the viewer's own lineage yet, the gate fails
+  closed and the pill stays static until one of them resolves.
 - A bubble with `sentFrom` gets a bordered, lightly tinted treatment
   (`forwardedBubble`), distinct from locally typed messages and from the
   scheduled-task card.
@@ -190,8 +192,9 @@ unusable in practice:
 - The sender pill is a button only when the host provides `onOpenSession` and
   the sender's workspace passes the header parent link's scope/trust gate;
   embedded surfaces without the callback (e.g. the event-inbox side pane),
-  untrusted or locked-away workspaces, and daemon-link remote paths render a
-  static pill. This is a deliberate scope boundary.
+  untrusted or locked-away workspaces, daemon-link remote paths, and a viewer
+  lineage that has not resolved yet render a static pill. This is a deliberate
+  scope boundary.
 - Catalog lookups depend on the sender being present in the loaded catalog page;
   when it is not, the short-id fallback applies. No extra fetch is issued. The
   host passes a catalog revision into the context so a pill that first rendered

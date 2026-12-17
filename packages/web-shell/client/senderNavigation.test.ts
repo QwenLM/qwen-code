@@ -120,4 +120,25 @@ describe('canOpenSenderSession', () => {
       }),
     ).toBe(false);
   });
+
+  it('fails closed until the current session lineage resolves', () => {
+    expect(
+      canOpenSenderSession({
+        ...host,
+        currentSessionSummary: undefined,
+        currentParentSessionId: undefined,
+        targetWorkspaceCwd: '/work/primary',
+        targetSessionId: 'caller-1',
+      }),
+    ).toBe(false);
+    expect(
+      canOpenSenderSession({
+        ...host,
+        currentSessionSummary: undefined,
+        currentParentSessionId: 'local-parent',
+        targetWorkspaceCwd: '/work/primary',
+        targetSessionId: 'caller-1',
+      }),
+    ).toBe(true);
+  });
 });

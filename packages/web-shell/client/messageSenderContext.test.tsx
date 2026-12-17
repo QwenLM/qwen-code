@@ -8,6 +8,7 @@ import {
   useMessageSenderContextValue,
   type SenderSessionOpener,
 } from './messageSenderContext';
+import { createSenderNavigationGate } from './senderNavigation';
 import { I18nProvider } from './i18n';
 import { UserMessage } from './components/messages/UserMessage';
 import type { OpenSessionRequest } from './subagentDetailsContext';
@@ -314,5 +315,113 @@ describe('useMessageSenderContextValue', () => {
     expect(
       container.querySelector('[data-web-shell-user-sent-from]')?.textContent,
     ).toBe('From projA · Resolved');
+  });
+
+  it('keeps a sender static through the real gate until the current lineage resolves', () => {
+    const workspaces = [
+      { cwd: '/work/projA', primary: true, trusted: true },
+    ] as never;
+    const connection = {
+      sessionId: 'self',
+      workspaceCwd: '/work/projA',
+    } as never;
+    const gateFor = (summary?: {
+      sessionId?: string;
+      parentSessionId?: string;
+    }) =>
+      createSenderNavigationGate(
+        summary as never,
+        workspaces,
+        undefined,
+        connection,
+        undefined,
+      );
+    const sentFrom = {
+      type: 'source' as const,
+      sessionId: 'caller-1',
+      workspaceCwd: '/work/projA',
+      title: 'Caller',
+    };
+    const captured: SenderValue[] = [];
+    const openSessionPanel = vi.fn();
+    const build = (summary?: {
+      sessionId?: string;
+      parentSessionId?: string;
+    }) => (
+      <I18nProvider language="en">
+        <Host
+          currentSessionSummary={summary}
+          openSessionPanel={openSessionPanel}
+          canOpenSender={gateFor(summary)}
+          onValue={(value) => captured.push(value)}
+        >
+          <UserMessage content="look" sentFrom={sentFrom} />
+        </Host>
+      </I18nProvider>
+    );
+    const container = render(build());
+    const coldPill = container.querySelector('[data-web-shell-user-sent-from]');
+    expect(coldPill?.tagName).toBe('DIV');
+    act(() => (coldPill as HTMLElement | null)?.click());
+    expect(openSessionPanel).not.toHaveBeenCalled();
+
+    const summary = { sessionId: 'self' };
+    act(() => mounted[0]!.root.render(build(summary)));
+    const resolvedPill = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-user-sent-from]',
+    );
+    expect(resolvedPill?.tagName).toBe('BUTTON');
+    act(() => resolvedPill?.click());
+    expect(openSessionPanel).toHaveBeenCalledWith({
+      sessionId: 'caller-1',
+      workspaceCwd: '/work/projA',
+      label: 'Caller',
+    });
+  });
+
+  it('keeps a daemon-link caller static through the real gate once the parent lineage resolves', () => {
+    const workspaces = [
+      { cwd: '/work/projA', primary: true, trusted: true },
+    ] as never;
+    const connection = {
+      sessionId: 'self',
+      workspaceCwd: '/work/projA',
+    } as never;
+    const summary = {
+      sessionId: 'self',
+      parentSessionId: 'daemon-link:grant-1:caller-1',
+    };
+    const captured: SenderValue[] = [];
+    const openSessionPanel = vi.fn();
+    const container = render(
+      <I18nProvider language="en">
+        <Host
+          currentSessionSummary={summary}
+          openSessionPanel={openSessionPanel}
+          canOpenSender={createSenderNavigationGate(
+            summary as never,
+            workspaces,
+            undefined,
+            connection,
+            undefined,
+          )}
+          onValue={(value) => captured.push(value)}
+        >
+          <UserMessage
+            content="look"
+            sentFrom={{
+              type: 'source',
+              sessionId: 'caller-1',
+              workspaceCwd: '/work/projA',
+              title: 'Caller',
+            }}
+          />
+        </Host>
+      </I18nProvider>,
+    );
+    const pill = container.querySelector('[data-web-shell-user-sent-from]');
+    expect(pill?.tagName).toBe('DIV');
+    act(() => (pill as HTMLElement | null)?.click());
+    expect(openSessionPanel).not.toHaveBeenCalled();
   });
 });

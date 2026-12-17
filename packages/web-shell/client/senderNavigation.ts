@@ -78,6 +78,11 @@ export function canOpenSenderSession(
     options.currentSessionSummary?.sessionId === currentSessionId
       ? options.currentSessionSummary
       : undefined;
+  // Fail closed until the current session's lineage resolves so a daemon-link
+  // caller cannot pass as a local sender on a colliding workspace path.
+  if (!matchingSummary && options.currentParentSessionId === undefined) {
+    return false;
+  }
   const parentSessionId =
     options.currentParentSessionId ?? matchingSummary?.parentSessionId;
   if (
