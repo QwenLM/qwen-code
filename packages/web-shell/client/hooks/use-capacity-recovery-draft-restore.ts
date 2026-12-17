@@ -20,7 +20,7 @@ export function useCapacityRecoveryDraftRestore(dismiss: () => void) {
     dismissRef.current();
     restore?.();
   }, []);
-  const schedule = useCallback((restore: () => void) => {
+  const schedule = useCallback((restore: (() => void) | undefined) => {
     restoreRef.current = restore;
   }, []);
   return useMemo(

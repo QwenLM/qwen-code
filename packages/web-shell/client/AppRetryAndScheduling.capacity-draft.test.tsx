@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+  deferred,
   flush,
   mockConnection,
   mockRuntimeStopChoice,
@@ -60,5 +61,68 @@ describe('App capacity recovery draft restoration', () => {
     ).toBeNull();
     expect(testState.prompt).toBe('hello capacity');
     expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it('does not restore the draft when canceling after capacity recovery resumed', async () => {
+    mockConnection.sessionId = undefined;
+    mockRuntimeStopChoice();
+    mockSessionActions.createSession.mockRejectedValueOnce(
+      new DaemonHttpError(
+        503,
+        { code: 'acp_child_capacity_exhausted' },
+        'capacity reached',
+      ),
+    );
+    const retryCreate = deferred<{ sessionId: string }>();
+    mockSessionActions.createSession.mockImplementationOnce(
+      () => retryCreate.promise,
+    );
+    renderApp({ language: 'en' });
+    await flush();
+    const commit = vi.fn(() => {
+      testState.prompt = '';
+    });
+    act(() => {
+      testState.latestChatEditorProps?.onSubmit(
+        'hello capacity',
+        undefined,
+        undefined,
+        commit,
+        { isCurrentDraft: () => true },
+      );
+    });
+    await flush();
+    await act(async () => {
+      (document.querySelector('[role="radio"]') as HTMLElement).click();
+    });
+    await act(async () => {
+      [...document.querySelectorAll('button')]
+        .find(
+          (node) => node.textContent === 'Stop these sessions and continue',
+        )!
+        .click();
+    });
+    await vi.waitFor(() => {
+      expect(mockSessionActions.createSession).toHaveBeenCalledTimes(2);
+    });
+
+    const cancel = [...document.querySelectorAll('button')].find(
+      (node) => node.textContent === 'cancel',
+    );
+    expect(cancel).toBeDefined();
+    await act(async () => {
+      cancel!.click();
+    });
+    await flush();
+    expect(testState.prompt).toBe('');
+
+    await act(async () => {
+      retryCreate.resolve({ sessionId: 'session-created' });
+      await retryCreate.promise;
+    });
+    await vi.waitFor(() => {
+      expect(mockSessionActions.sendPrompt).toHaveBeenCalledOnce();
+    });
+    expect(testState.prompt).toBe('');
   });
 });

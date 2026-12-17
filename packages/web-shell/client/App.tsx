@@ -22594,6 +22594,7 @@ export function App({
         let submittedExtraBlocks: PromptContentBlock[] | undefined;
         let admitted = false;
         let admissionStarted = false;
+        let earlyAllocatedSessionId: string | undefined;
         const earlyCommit = createEarlyPromptCommit({
           startedWithoutSession,
           deferred: deferComposerCommit,
@@ -22608,8 +22609,10 @@ export function App({
           getText: () => submittedPromptText,
           getInputAnnotations: () => submittedInputAnnotations,
           getEditor: () => editorRef.current,
-          ownerIsCurrent: () =>
-            composerSourceVersionRef.current === admissionOwner.sourceVersion,
+          owner: admissionOwner,
+          getCurrentSessionId: () => connectionRef.current.sessionId,
+          getCurrentSourceVersion: () => composerSourceVersionRef.current,
+          getAllocatedSessionId: () => earlyAllocatedSessionId,
         });
         const submissionIdempotencyKey = createPromptIdempotencyKey();
         const releaseUnusedImages = () =>
@@ -22640,7 +22643,6 @@ export function App({
                     inputAnnotations: submittedInputAnnotations,
                     skipPrepareSubmit: true,
                     skipSubmitBefore: true,
-                    onSessionAllocated,
                     beforeAdmission: async () => {
                       if (
                         !metadata?.isCurrentDraft?.({
@@ -22662,6 +22664,10 @@ export function App({
                 const extraBlocks = prepared.extraBlocks ?? [];
                 submittedExtraBlocks =
                   extraBlocks.length > 0 ? [...extraBlocks] : undefined;
+              },
+              onSessionAllocated: (sessionId: string) => {
+                earlyAllocatedSessionId = sessionId;
+                onSessionAllocated?.(sessionId);
               },
               commitComposerAccepted:
                 !recovering &&
@@ -22699,6 +22705,7 @@ export function App({
                 isCurrent: () =>
                   admissionOwnerIsCurrent() && metadata.isCurrentDraft!(),
                 resume: () => {
+                  capacityRecoveryDraft.schedule(undefined);
                   const retry = (
                     onSessionAllocated?: (sessionId: string) => void,
                   ) =>

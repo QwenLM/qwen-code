@@ -38,7 +38,10 @@ export function createEarlyPromptCommit(params: {
   getText: () => string;
   getInputAnnotations: () => DaemonInputAnnotation[] | undefined;
   getEditor: () => EarlyPromptDraftEditor | null | undefined;
-  ownerIsCurrent: () => boolean;
+  owner: { sessionId: string | undefined; sourceVersion: number };
+  getCurrentSessionId: () => string | undefined;
+  getCurrentSourceVersion: () => number;
+  getAllocatedSessionId: () => string | undefined;
 }): EarlyPromptCommit {
   const trimmed = params.text.trimStart();
   const committed =
@@ -55,8 +58,20 @@ export function createEarlyPromptCommit(params: {
     markPastedImagesSubmitted(params.images);
     params.commit?.();
   }
+  const ownerIsCurrent = () => {
+    if (params.getCurrentSourceVersion() !== params.owner.sourceVersion) {
+      return false;
+    }
+    const currentSessionId = params.getCurrentSessionId();
+    return (
+      currentSessionId === params.owner.sessionId ||
+      (params.owner.sessionId === undefined &&
+        (currentSessionId === undefined ||
+          currentSessionId === params.getAllocatedSessionId()))
+    );
+  };
   const restore = () => {
-    if (!params.ownerIsCurrent()) return;
+    if (!ownerIsCurrent()) return;
     const editor = params.getEditor();
     if (!editor || editor.hasInput()) return;
     const annotations = params.getInputAnnotations();
