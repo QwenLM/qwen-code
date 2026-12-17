@@ -22,9 +22,10 @@ const arenaManagerMocks = vi.hoisted(() => ({
   }>,
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
+vi.mock('@qwen-code/qwen-code-core', async () => {
+  const { stripStartupContext } = await import(
+    '@qwen-code/qwen-code-core/core/environmentContext.js'
+  );
 
   class MockArenaManager {
     emitter = new EventEmitter();
@@ -41,7 +42,14 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
   }
 
   return {
-    ...actual,
+    ...(await import(
+      '@qwen-code/qwen-code-core/agents/runtime/agent-types.js'
+    )),
+    ...(await import('@qwen-code/qwen-code-core/agents/arena/arena-events.js')),
+    ...(await import('@qwen-code/qwen-code-core/agents/arena/types.js')),
+    ...(await import('@qwen-code/qwen-code-core/utils/auth-type.js')),
+    ...(await import('@qwen-code/qwen-code-core/utils/debugLogger.js')),
+    stripStartupContext,
     ArenaManager: MockArenaManager,
   };
 });

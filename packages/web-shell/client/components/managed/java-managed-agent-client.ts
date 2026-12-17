@@ -117,10 +117,11 @@ export class JavaManagedAgentHttpError extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
-    message: string,
+    readonly serverMessage: string | undefined,
     readonly requestId?: string,
+    readonly traceId?: string,
   ) {
-    super(message);
+    super(serverMessage || `Managed Agent request failed (${status})`);
     this.name = 'JavaManagedAgentHttpError';
   }
 }
@@ -1469,8 +1470,9 @@ async function toHttpError(
   response: Response,
 ): Promise<JavaManagedAgentHttpError> {
   let code = `http_${response.status}`;
-  let message = `Managed Agent request failed (${response.status})`;
+  let message: string | undefined;
   let requestId = response.headers.get('x-request-id')?.trim() || undefined;
+  let traceId = response.headers.get('x-trace-id')?.trim() || undefined;
   try {
     const payload: unknown = await response.json();
     if (typeof payload === 'object' && payload !== null) {
@@ -1481,6 +1483,8 @@ async function toHttpError(
         if (typeof fields['message'] === 'string') message = fields['message'];
         if (typeof fields['request_id'] === 'string')
           requestId = fields['request_id'].trim() || undefined;
+        if (typeof fields['trace_id'] === 'string')
+          traceId = fields['trace_id'].trim() || undefined;
       }
     }
   } catch {
@@ -1491,5 +1495,6 @@ async function toHttpError(
     code,
     message,
     requestId,
+    traceId,
   );
 }

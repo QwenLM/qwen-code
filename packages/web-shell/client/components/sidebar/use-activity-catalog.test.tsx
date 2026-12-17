@@ -124,21 +124,24 @@ describe('activity controller', () => {
       getSessionTranscriptPage: vi.fn().mockResolvedValue({ events: [] }),
     })),
   } as unknown as DaemonClient;
-  function Harness() {
+  function Harness({ sortBy }: { sortBy?: 'createdAt' }) {
     controller = useActivityCatalog({
       client,
       workspaceCwds: ['/work'],
       enabled: true,
       open,
       liveStateEnabled,
+      sortBy,
+      groupByParent: true,
+      sourceType: 'default',
       currentKey,
       onArchivedCurrent,
     });
     return null;
   }
-  const render = async () => {
+  const render = async (sortBy?: 'createdAt') => {
     await act(async () => {
-      root.render(<Harness />);
+      root.render(<Harness sortBy={sortBy} />);
     });
   };
   beforeEach(() => {
@@ -225,23 +228,33 @@ describe('activity controller', () => {
       ['a', { loading: false, stale: false, page: { sessions: [] } }],
       ['b', { loading: false, stale: false, page: { sessions: [] } }],
     ]);
-    await render();
+    await render('createdAt');
     expect(fixtures.queries.map((query) => query.options.cursor)).toEqual([
       undefined,
       'a',
+    ]);
+    for (const query of fixtures.queries) {
+      expect(query.options).toMatchObject({
+        groupByParent: true,
+        sourceType: 'default',
+      });
+    }
+    expect(fixtures.queries.map((query) => query.options.sortBy)).toEqual([
+      'createdAt',
+      'createdAt',
     ]);
     fixtures.byCursor.set('', {
       loading: false,
       stale: false,
       page: { sessions: [], nextCursor: 'b' },
     });
-    await render();
+    await render('createdAt');
     expect(fixtures.queries.map((query) => query.options.cursor)).toEqual([
       undefined,
       'b',
     ]);
     open = false;
-    await render();
+    await render('createdAt');
     expect(fixtures.queries).toHaveLength(1);
   });
   it('polls root queries without polling healthy historical pages', async () => {

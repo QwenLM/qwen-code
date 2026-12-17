@@ -10,11 +10,7 @@
 
 import type { CommandModule } from 'yargs';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
-import {
-  ensureAuthenticated,
-  ghWithInput,
-  setGhHost,
-} from '../review/lib/gh.js';
+import { ensureLocalAuth, ghWithInput, setGhHost } from '../review/lib/gh.js';
 import {
   checkEvents,
   failedJobsOfRun,
@@ -71,7 +67,7 @@ function rerunLocked(
   assertWatching(state, task);
   assertNoFixInFlight(paths, prNumber);
   setGhHost(state.host);
-  ensureAuthenticated();
+  ensureLocalAuth();
   const { pr } = fetchPrData(state);
   if (pr.state !== 'OPEN') {
     throw new AutofixPrRefusal(

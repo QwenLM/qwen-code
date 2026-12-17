@@ -6,7 +6,7 @@
 
 import { describe, it, expect } from 'vitest';
 import * as vm from 'node:vm';
-import { REVIEW_BUILTIN_SUBAGENT_TYPE } from '@qwen-code/qwen-code-core';
+import { REVIEW_BUILTIN_SUBAGENT_TYPE } from '@qwen-code/qwen-code-core/subagents/builtin-agents.js';
 import {
   buildReviewWorkflowScript,
   FAN_OUT_BODY,

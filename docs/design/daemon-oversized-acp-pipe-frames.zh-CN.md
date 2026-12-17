@@ -170,10 +170,98 @@ ACP 管道帧跨越 Daemon 与子进程 `qwen --acp` 之间的单线程 stdio ND
   run 一直被隐藏直到文件被重写。永久跳过——非普通文件条目（包括符号链接或目录）、
   JSON 解析失败或 schema 不合法——单独计数（`listWorkflowSnapshotsInDirDetailed`
   返回 `readErrors` 与 `invalid`），**不**绕过缓存，避免长期存在的非法条目让
-  每次轮询都重新解析整个目录。读取前用 `lstat` 判断条目类型，而不是从 `ENOENT`
-  或 `EISDIR` 推断失败是否永久；普通文件在读取期间被删除仍是可重试错误。
-- Daemon 在 `sessionTasks` 往返**之后**才取样会话条目，因此该 RPC 进行中
-  `session/cd` 改变会话 cwd 时，本次轮询的本地历史读取使用更新后的 cwd。
+  每次轮询都重新解析整个目录。列表先以条目自身的 `lstat` 保留既有的非普通
+  文件永久分类，再以 `openNoFollow(..., { nonBlocking: true })` 打开可能的
+  常规文件，验证同一已打开句柄是常规文件并读取它。关闭是尽力而为，不能覆盖
+  已经确定的读取结果。`ELOOP` 与 `EUNVERIFIABLE` 拒绝均永久跳过；普通文件
+  在 open 之前被删除仍可重试。观察到父目录身份变化时同样以 `EAGAIN` 允许
+  重试，而不是把条目永久判为 invalid；恢复原父目录及条目后，即使签名未变，
+  也不会把这份短列表缓存成空历史。helper 必须补偿缺失的原生 `O_NOFOLLOW` 时，
+  inode-0 文件系统拒绝信任无法验证的身份：历史宁可略过这些快照，也不保留
+  无法安全归因的内容。解析结果的 `runId` 必须等于文件名去掉 `.json` 的部分：
+  另一 run 的合法 JSON 不能混入该目录历史，也不能占用其保留预算。
+  按单个 run ID 读取时也使用非阻塞 no-follow 打开并读取同一句柄，保留请求
+  run ID 一致性检查及拒绝时返回 `undefined` 的行为。单文件读取器还在 open
+  前后比较直接父目录的可验证身份，父目录被换成软链或其他目录时不能提供另一份
+  可读文件。在 open 之前被换成外部软链的快照不能用于重启。
+  目录签名同样对每个条目自身使用 `lstat`，因此改写已跳过软链的外部目标
+  不会使缓存失效，而替换该目录项本身仍可通过其自身元数据被观察到。
+  保留淘汰通过仓库已有的 `openNoFollow` 非阻塞 helper 打开候选，使用同一个
+  已打开句柄验证常规文件、读取并校验 JSON schema 与文件名对应的 run ID，
+  以及取得排序所需的 mtime；关闭失败不能替换已验证的候选结果，不再对候选
+  额外执行一次跟随路径的 `stat`。枚举目录之后才被替换成的外部快照软链
+  不能借由合法的 JSON 内容挤占本地保留预算。不可读、非常规或 schema
+  不合法的候选仍逐个跳过，不中止尽力而为的淘汰。补偿 fallback 无法验证
+  身份（例如 inode-0 卷）时，prune 可能保留超过上限的文件：这些候选留在
+  磁盘上，不能为强行淘汰而削弱 no-follow 或删除无法确认身份的文件。unlink
+  之前还会核对候选是否仍保持以 bigint 验证读取的 dev/inode 身份，避免较大
+  文件索引仅因 number 舍入而在两次 stat 间表现为不同身份。在 Linux 上，最终
+  候选、其兄弟 journal 目录和生成的 inline script 通过已验证父目录 descriptor 的
+  `/proc/self/fd/<fd>/...` 路径打开和删除，目录名在 descriptor 打开后被替换
+  也不会把删除重定向到 foreign 父目录。其他平台使用补偿性的父目录／候选身份
+  复核，不声称 Node 提供可移植的原子 `unlinkat(dirfd)`。任一侧拒绝验证都跳过
+  破坏性清理，安全地超过上限保留。过期 snapshot 临时文件的检查／删除和显式
+  单 run 历史删除，对 snapshot、journal 与 inline script 使用同一个受信目录
+  范围；递归删除 journal 仍受合法 run ID 判据约束。Linux 删除 inline 时会分别
+  通过固定父目录以 directory/no-follow 标志打开 `generated` 和 `inline`，不穿过
+  中间软链。journal/inline 淘汰与 resume 启动共用 fail-fast workflow mutation
+  claim：已经活跃的 run 会拒绝清理，竞争启动也会被拒入；普通过期 snapshot 淘汰
+  仍为 best-effort。该共享 active 谓词包含当前 claim 自身，因此 claim 内只复核
+  registry/starting 状态，外层读取持久化活跃标记。被 fail-fast 拒入的启动尚未
+  运行，不会反过来阻止该次过期清理。在缺少 `/proc/self/fd/<fd>` 的受限 Linux
+  命名空间中，删除路径会先探测该 procfs 入口并在不可用时关闭句柄、回退到与
+  其他平台相同的补偿式父目录／候选身份复检，避免静默空操作。快照写入
+  （`persistWorkflowSnapshot`）在 `mkdir` 前后同样拒绝软链 runs 根目录，
+  与 checkpoint、journal、读取、列表、删除和 prune 保持对称。prune 与显式
+  删除统一先删 journal 与 inline 脚本、仅在 inline 删除成功后才 unlink
+  `<runId>.json`，防止 inline 失败留下孤儿产物。journal/inline 清理前，
+  prune 与显式删除还要求该 run 的 checkpoint writer 已可证明退出（或不存在）；
+  checkpoint 不可读、同机 foreign writer 仍存活、或 writer 位于另一台主机，
+  都会阻止破坏性清理并将该候选整体（含 `<runId>.json`）安全保留在上限之上。
+  inline 父目录在任何 journal/snapshot 删除之前先 preflight，因此 inline 路径
+  被拒不会留下半删除的 run。整个 runs 目录已缺失时显式删除仍成功。
+  读取端的父目录检查只是有界观察，不是抵抗 ABA 恢复的祖先遍历。Linux 固定目录
+  也不会把身份验证和最终文件名的 rename/unlink 变成同一个原子操作。
+  只有真实读取错误才会绕过短列表缓存。
+- 中断重启的 checkpoint 读取保留原有 runDir 与 schema/run ID 检查，实际
+  读取也改用非阻塞 no-follow，在同一句柄上验证并读取文件。文件缺失、
+  非常规项、读取失败、身份不可验证或 checkpoint 不匹配继续返回
+  `undefined`；close 失败只记录，不覆盖已验证结果。因此换成外部软链的
+  checkpoint 不能为后续重启提供脚本。文件系统无法验证身份时，读取和 claim
+  一律 fail-closed，不信任该数据；这与没有 checkpoint 时的尽力可见性限制
+  相同，不声称所有文件系统都支持身份安全重启。普通 checkpoint 缺失保持
+  静默，其他读取拒绝连同 run id 记录日志，但仍返回 `undefined`。回放前缀
+  失效处理区分永久类型／身份／属主拒绝与瞬时读取失败：前者包装为
+  `WorkflowJournalWriteError` 时不再建议重试，保留原始 `cause` 与
+  `__wfRunFailure`；后者继续保留原有的存储重试建议。更早的静态软链守卫、
+  异用户属主检查和初次 `stat` 发现的非普通文件（包括 UNIX socket）也归入
+  永久拒绝。journal 的 `ensureExists` 创建步骤与 `append()` 均通过跨平台
+  非阻塞 no-follow 写入原语（`openNoFollowWrite`）打开并校验实际 descriptor
+  的常规文件类型，避免在无 `O_NOFOLLOW` 平台上跟随迟到软链、在 FIFO 上挂住
+  或对 socket 报告成功；`append()` 遇到永久类型／身份拒绝时立即抛出携带
+  `__wfRunFailure: true` 的 `WorkflowJournalWriteError`。
+- 恢复用 journal 的 JSONL 读取保留原先 root/runDir 守卫、missing/unreadable
+  区分、replay 构造和容错恢复，但内容改为通过非阻塞 no-follow 打开，在
+  同一句柄上验证常规文件并读取。open 前发生换链会被拒绝；open 后替换同
+  名目录项不能把已持有句柄重定向到外部缓存结果或 replay 计数。close 拒绝
+  仅记录而不覆盖已加载 replay；不可读 journal 也不会因尽力恢复而被解释成
+  空 replay。
+- workflow 目录的 `readdir` 失败在 Daemon 决策点报告，目录与 errno 写入
+  其既有日志。`listWorkflowSnapshotsInDirDetailed` 的可选原始错误回调会把
+  实际列表读取失败与签名扫描失败接入同一个逐 poll 的 reporter。每个桥接
+  读取器最多保留 64 个 `(目录, errno)` pair，而不只是每个目录最后一次
+  errno。已报告且未恢复的同一 pair 不重复告警，不同 pair 仍各自报告；
+  超过上限时优先淘汰最早项。空目录、列表读取完成或缓存命中成功后，清除
+  该目录已记录的全部 pair；目录缺失时同样清除且保持静默。不能仅因签名扫描
+  成功就重新武装实际列表读取中尚未恢复的错误。普通的
+  `ENOENT`/`ENOTDIR` 缺目录场景保持静默，不为这类 daemon 级读取承诺
+  会话本地 error log。
+- Daemon 在 `sessionTasks` 往返**之前**捕获会话条目，并在请求完成后
+  使用该条目。RPC 进行中 `session/cd` 原地改变 cwd 时，本次轮询的
+  本地历史读取使用更新后的 cwd。若 close 删除条目，或相同 ID 的会话
+  重建替换了该条目，本次请求仍使用自己的会话条目，不能采用另一个
+  会话的 workspace。未注册 ID 在 RPC 之前即被拒绝；迟到的注册不会
+  成为该失败请求的 workspace 来源。
 - 子进程每次轮询最多上报 `MAX_REPORTED_WORKFLOW_TOMBSTONES`（64）条删除墓碑，
   且按删除序号（而非 Map 插入顺序——重跑后再删会保持原位置）取最近的一批，
   只有它们可能与目录读取竞争。会话会保留历史上所有删除 id，

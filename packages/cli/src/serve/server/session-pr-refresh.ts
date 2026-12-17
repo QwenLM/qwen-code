@@ -14,18 +14,26 @@
 import type { BoundPromptLanguage } from '@qwen-code/channel-base';
 import { existsSync } from 'node:fs';
 import {
-  fetchGitHubPullRequestIssues,
-  fetchGitHubPullRequests,
-  isGhRepoUnresolvedMessage,
   readSessionPrsDetailed,
   sameSessionPrActivity,
   toSessionPrInfo,
   updateSessionPrStates,
-  type FetchGitHubPullRequestIssuesResult,
-  type FetchGitHubPullRequestsResult,
-  type SessionPrActivity,
-  type SessionPrIssue,
-  type SessionPrState,
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import {
+  fetchGitHubPullRequestIssues,
+  isGhRepoUnresolvedMessage,
+} from '@qwen-code/qwen-code-core/utils/github-pr-issues.js';
+import {
+  fetchGitHubPullRequests,
+  fetchAttributionRepoKeys,
+  terminateAndReapActiveGhSubprocesses,
+} from '@qwen-code/qwen-code-core/utils/github-prs.js';
+import type {
+  FetchGitHubPullRequestIssuesResult,
+  FetchGitHubPullRequestsResult,
+  SessionPrActivity,
+  SessionPrIssue,
+  SessionPrState,
 } from '@qwen-code/qwen-code-core';
 import {
   AONE_MAX_MR_VIEW_CALLS_PER_RUN,
@@ -50,10 +58,6 @@ import {
   pullRequestRepoSelector,
   samePullRequest,
 } from './session-pr-url.js';
-import {
-  fetchAttributionRepoKeys,
-  terminateAndReapActiveGhSubprocesses,
-} from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import {
   claimPrWatchOwnership,
@@ -120,6 +124,7 @@ export type SessionPrArchiveLane = Pick<
 >;
 
 export interface SessionPrRefreshOptions {
+  observePrs?: import('../inbox/collector.js').DaemonInbox['observePrs'];
   /**
    * Serialises each sidecar commit with archive/delete of the same session.
    * Omitted only by callers that own no coordinator (tests); the daemon
@@ -404,6 +409,7 @@ async function recordListedPrStates(
                     state,
                     headSha: base.headSha,
                     checks: base.checks ?? 'none',
+                    partial: true,
                   },
                   observedAt,
                   events,
@@ -421,6 +427,22 @@ async function recordListedPrStates(
             log(
               `PR watch: pending overflow for ${identity.repo}#${identity.number}; dropping the oldest entries (cap ${PR_WATCH_PENDING_CAP})`,
             );
+          }
+          // Already-terminal files whose state did not change do not need
+          // per-tick rewrites: `merged` skips ordinary observation, `closed`
+          // stays covered by `listedKeys`, and the initial terminal write
+          // already advanced `observedAt` past any earlier slow view.
+          if (
+            existing.kind === 'state' &&
+            existing.state.state === state &&
+            state !== 'open' &&
+            existing.state.observedAt !== undefined &&
+            (detection?.transitions.length ?? 0) === 0 &&
+            (base.pending?.length ?? 0) <= PR_WATCH_PENDING_CAP &&
+            (base.headSha !== undefined ||
+              !prWatch.suppressTransitionFiles?.has(stem))
+          ) {
+            return;
           }
           await writePrWatchState(prWatch.watchDir, identity, {
             ...base,
@@ -507,6 +529,8 @@ function activityFromWatchState(
 interface WatchBindingProjection {
   state?: SessionPrState;
   activity?: SessionPrActivity;
+  headRefName?: string;
+  baseRefName?: string;
 }
 
 /**
@@ -581,6 +605,14 @@ async function watchProjectionForBinding(
       return {
         ...(read.state.state !== undefined ? { state: read.state.state } : {}),
         ...(activity ? { activity } : {}),
+        // Branch refs outlive the open state: a merged PR's base still names
+        // the upstream its stacked children were built on.
+        ...(read.state.headRefName !== undefined
+          ? { headRefName: read.state.headRefName }
+          : {}),
+        ...(read.state.baseRefName !== undefined
+          ? { baseRefName: read.state.baseRefName }
+          : {}),
       };
     },
   );
@@ -739,6 +771,7 @@ export async function refreshWorkspaceSessionPrStates(
   const pendingNumbers: Array<{
     sessionId: string;
     prPath: string;
+    active: boolean;
     numbers: number[];
     /** Every stored URL per pending number — the Aone refreshability filter. */
     urls: Map<number, string[]>;
@@ -802,6 +835,8 @@ export async function refreshWorkspaceSessionPrStates(
         archiveState,
       );
       const prs = sidecar.prs;
+      if (archiveState === 'active')
+        options.observePrs?.(runtime, sessionId, prs.map(toSessionPrInfo));
       scanned += 1;
       const pending = prs.filter(
         // Only merged is terminal: closed PRs can be reopened, so they
@@ -831,6 +866,7 @@ export async function refreshWorkspaceSessionPrStates(
         pendingNumbers.push({
           sessionId,
           prPath,
+          active: archiveState === 'active',
           numbers: pending.map((p) => p.number),
           urls,
           issueEntries,
@@ -847,7 +883,13 @@ export async function refreshWorkspaceSessionPrStates(
   // never supply this workspace's state or issues.
   const numberToFetch = new Map<
     number,
-    { state?: SessionPrState; url: string; issues?: SessionPrIssue[] }
+    {
+      state?: SessionPrState;
+      url: string;
+      issues?: SessionPrIssue[];
+      headRefName?: string;
+      baseRefName?: string;
+    }
   >();
   // Once true, a merged binding lacking a snapshot that no lookup resolved
   // gets a converging empty one, so it leaves the sweep instead of
@@ -1062,6 +1104,8 @@ export async function refreshWorkspaceSessionPrStates(
           numberToFetch.set(pr.number, {
             state: pr.state === 'draft' ? 'open' : pr.state,
             url: pr.url,
+            ...(pr.headRefName ? { headRefName: pr.headRefName } : {}),
+            ...(pr.baseRefName ? { baseRefName: pr.baseRefName } : {}),
           });
         }
         const sample = result.pullRequests[0]?.url;
@@ -1308,6 +1352,8 @@ export async function refreshWorkspaceSessionPrStates(
         url: string;
         issues?: SessionPrIssue[];
         activity?: SessionPrActivity;
+        headRefName?: string;
+        baseRefName?: string;
       }
     >();
     for (const number of target.numbers) {
@@ -1325,6 +1371,8 @@ export async function refreshWorkspaceSessionPrStates(
         url: string;
         issues?: SessionPrIssue[];
         activity?: SessionPrActivity;
+        headRefName?: string;
+        baseRefName?: string;
       };
     }> = [];
     for (const entry of target.issueEntries) {
@@ -1350,6 +1398,16 @@ export async function refreshWorkspaceSessionPrStates(
             ? watchProjection?.activity
             : undefined;
         states.set(entry.number, {
+          // The listing is the fresher source and wins where it carries refs;
+          // a beyond-window PR resolved only by closing-issues has none, so
+          // the watch snapshot fills the gap. Spreading `fetched` last keeps
+          // that priority without a per-field conditional.
+          ...(watchProjection?.headRefName
+            ? { headRefName: watchProjection.headRefName }
+            : {}),
+          ...(watchProjection?.baseRefName
+            ? { baseRefName: watchProjection.baseRefName }
+            : {}),
           ...fetched,
           url: entry.url,
           ...(resolvedState !== undefined ? { state: resolvedState } : {}),
@@ -1423,6 +1481,12 @@ export async function refreshWorkspaceSessionPrStates(
             ...(isOpen && watchProjection.activity
               ? { activity: watchProjection.activity }
               : {}),
+            ...(watchProjection.headRefName
+              ? { headRefName: watchProjection.headRefName }
+              : {}),
+            ...(watchProjection.baseRefName
+              ? { baseRefName: watchProjection.baseRefName }
+              : {}),
           };
           const occupied = states.get(entry.number);
           if (occupied && !samePullRequest(occupied.url, entry.url)) {
@@ -1458,6 +1522,17 @@ export async function refreshWorkspaceSessionPrStates(
           new Map([[extra.number, extra.entry]]),
           commitOpts,
         );
+      }
+      if (count && target.active && options.observePrs) {
+        const committed = await readSessionPrsDetailed(target.prPath).catch(
+          () => undefined,
+        );
+        if (committed?.status === 'ok')
+          options.observePrs(
+            runtime,
+            target.sessionId,
+            committed.prs.map(toSessionPrInfo),
+          );
       }
       return count;
     };
@@ -1726,6 +1801,12 @@ export async function refreshBoundSessionPr(
             url: binding.url,
             state: nextState,
             activity: nextState === 'open' ? projection.activity : null,
+            ...(projection.headRefName
+              ? { headRefName: projection.headRefName }
+              : {}),
+            ...(projection.baseRefName
+              ? { baseRefName: projection.baseRefName }
+              : {}),
           },
         ],
       ]),
@@ -1783,6 +1864,7 @@ export async function refreshBoundSessionPr(
  * Returns undefined when disabled via `QWEN_SESSION_PR_REFRESH_MINUTES=0`.
  */
 export function startSessionPrRefreshTimer(deps: {
+  observePrs?: SessionPrRefreshOptions['observePrs'];
   workspaceRegistry: WorkspaceRegistry;
   daemonLog?: DaemonLogger;
   env?: Readonly<Record<string, string | undefined>>;
@@ -2107,6 +2189,7 @@ export function startSessionPrRefreshTimer(deps: {
             undefined,
             {
               archiveCoordinator,
+              observePrs: deps.observePrs,
               sweepStart,
               repoSweepStart:
                 fallbackRepoOffsets.get(runtime.workspaceCwd) ?? 0,
@@ -2388,8 +2471,9 @@ export function startSessionPrRefreshTimer(deps: {
      * absent — a complete-looking scan would delete the watch file of a PR
      * whose only binder lives there. Partial suppresses that unbound-delete
      * branch only: the stale age-out still runs, but its window is seven days
-     * while the full tick refreshes `lastBoundAt` every interval, so it cannot
-     * fire for a workspace the tick still sees.
+     * while a bound file's `lastBoundAt` is refreshed within one tick of
+     * `PR_WATCH_LAST_BOUND_REFRESH_MS` (6 hours, 1/28 of the horizon) on the
+     * full tick, so it cannot fire for a workspace the tick still sees.
      */
     async drainNow(workspaceCwd: string, sessionId?: string): Promise<void> {
       // Prompt drain stays gated by explicit subscription (`getPrDrainDeps`

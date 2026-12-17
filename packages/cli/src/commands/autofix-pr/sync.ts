@@ -73,6 +73,12 @@ export interface SyncOutcome {
   /** A background fix whose session ended before its round went on: its
    * marker is gone, and the round discards what the worktree holds. */
   abandonedFix?: { startedAt: string | null };
+  /** A submodule fetch was cut short by the sync's own budget or the caller's
+   * deadline, leaving the worktree not clean. */
+  timedOut?: true;
+  /** The worktree's HEAD was already the new PR head before sync ran (an
+   * earlier push whose answer was lost, or someone pushed the same commit). */
+  alreadyOnRemote?: true;
 }
 
 /**
@@ -83,6 +89,7 @@ export function runSync(
   prNumber: number,
   discard = false,
   task?: string,
+  deadlineMs?: number,
 ): SyncOutcome {
   const root = resolveWatchRoot(prNumber);
   const paths = autofixPrPaths(root, prNumber);
@@ -93,7 +100,14 @@ export function runSync(
     assertNoFixInFlight(paths, prNumber);
     // Removed once the sync answered: one that fails keeps it for the
     // next, which then reports it.
-    const outcome = syncLocked(paths, prNumber, discard, root, task);
+    const outcome = syncLocked(
+      paths,
+      prNumber,
+      discard,
+      root,
+      task,
+      deadlineMs,
+    );
     const abandonedFix = clearAbandonedFix(paths);
     return abandonedFix ? { ...outcome, abandonedFix } : outcome;
   });
@@ -105,6 +119,7 @@ function syncLocked(
   discard: boolean,
   root: string,
   task: string | undefined,
+  deadlineMs?: number,
 ): SyncOutcome {
   const state = requireState(paths.statePath, prNumber);
   assertWatching(state, task);
@@ -226,6 +241,8 @@ function syncLocked(
 
   let dropped: number | undefined;
   let discardedChanges = false;
+  let rewroteHistory = false;
+  let submoduleTimedOut = false;
   if (discard) {
     // Whatever git can still read of it: a worktree it cannot read is
     // reset all the same, and judged again below.
@@ -242,7 +259,9 @@ function syncLocked(
     // `-ff`: an untracked nested repository would survive one `-f`, and
     // keep the worktree from ever being clean again.
     git('-C', worktree, 'clean', '-ffdq');
-    alignSubmodules(worktree);
+    submoduleTimedOut =
+      alignSubmodules(worktree, false, undefined, deadlineMs) ||
+      submoduleTimedOut;
     if (own > 0) dropped = own;
     if (dirtyOrUnreadable(worktree)) {
       if (moved || current !== state) {
@@ -252,11 +271,13 @@ function syncLocked(
         synced: false,
         headSha: prHead,
         moved,
+        ...(submoduleTimedOut ? { timedOut: true as const } : {}),
         reason: `${worktree} is still not clean after discarding (a submodule git could not reset?); remove it with \`qwen autofix-pr cleanup ${prNumber} --force\` and prepare the watch again`,
       };
     }
   } else if (!isAncestor(worktree, known, prHead)) {
     // The author rewrote the history the watch knew.
+    rewroteHistory = true;
     if (inPlace) {
       // The user's branch is theirs to reconcile: no reset, ever.
       return {
@@ -281,7 +302,9 @@ function syncLocked(
       '--no-recurse-submodules',
       prHead,
     );
-    alignSubmodules(worktree);
+    submoduleTimedOut =
+      alignSubmodules(worktree, false, undefined, deadlineMs) ||
+      submoduleTimedOut;
     if (own > 0) dropped = own;
   } else if (head !== prHead && !isAncestor(worktree, prHead, head)) {
     if (!isAncestor(worktree, head, prHead)) {
@@ -372,7 +395,13 @@ function syncLocked(
     // In the user's checkout a submodule holding work is left alone, and
     // one whose target commit would overwrite an ignored file is reported.
     const collisions: string[] = [];
-    alignSubmodules(worktree, inPlace, inPlace ? collisions : undefined);
+    submoduleTimedOut =
+      alignSubmodules(
+        worktree,
+        inPlace,
+        inPlace ? collisions : undefined,
+        deadlineMs,
+      ) || submoduleTimedOut;
     if (collisions.length > 0) {
       return {
         synced: false,
@@ -389,7 +418,13 @@ function syncLocked(
     // checked for uncommitted changes on this path, so a submodule holding
     // work of its own is left for the check below.
     const collisions: string[] = [];
-    alignSubmodules(worktree, true, inPlace ? collisions : undefined);
+    submoduleTimedOut =
+      alignSubmodules(
+        worktree,
+        true,
+        inPlace ? collisions : undefined,
+        deadlineMs,
+      ) || submoduleTimedOut;
     if (collisions.length > 0) {
       return {
         synced: false,
@@ -413,11 +448,14 @@ function syncLocked(
       headSha: prHead,
       moved,
       ...(dropped === undefined ? {} : { dropped }),
+      ...(submoduleTimedOut ? { timedOut: true as const } : {}),
       reason: inPlace
         ? `${worktree} is not clean at ${prHead.slice(0, 12)}: it has uncommitted or untracked files, or a submodule holding work or one whose recorded commit could not be fetched; commit or stash what it holds, or fetch the submodule's commit yourself`
         : `${worktree} is not clean at ${prHead.slice(0, 12)}: it has uncommitted or untracked files, or a submodule git could not move; run \`qwen autofix-pr sync ${prNumber} --discard\``,
     };
   }
+  const alreadyOnRemote =
+    !discard && !rewroteHistory && moved && head === prHead;
   return {
     synced: true,
     headSha: prHead,
@@ -425,6 +463,7 @@ function syncLocked(
     ...(dropped === undefined ? {} : { dropped }),
     ...(discardedChanges ? { discardedChanges: true as const } : {}),
     ...(!discard && dropped === undefined && own > 0 ? { unpushed: own } : {}),
+    ...(alreadyOnRemote ? { alreadyOnRemote: true as const } : {}),
   };
 }
 
@@ -438,6 +477,8 @@ interface Alignment {
   /** Leave a submodule that holds work a reset would lose. */
   keepWork: boolean;
   deadline: number;
+  /** True when at least one submodule fetch was skipped or killed on time. */
+  timedOut: boolean;
   /** When present (an in-place watch), ignored-file collisions are
    * collected here and the submodule is left untouched instead of reset. */
   collisions?: string[];
@@ -456,17 +497,20 @@ function alignSubmodules(
   repository: string,
   keepWork = false,
   collisions?: string[],
-): void {
-  alignLevel(
-    repository,
-    {
-      root: realpathSync(repository),
-      keepWork,
-      deadline: Date.now() + SUBMODULE_FETCH_BUDGET_MS,
-      collisions,
-    },
-    0,
-  );
+  deadlineMs?: number,
+): boolean {
+  const alignment: Alignment = {
+    root: realpathSync(repository),
+    keepWork,
+    deadline: Math.min(
+      Date.now() + SUBMODULE_FETCH_BUDGET_MS,
+      deadlineMs ?? Infinity,
+    ),
+    timedOut: false,
+    collisions,
+  };
+  alignLevel(repository, alignment, 0);
+  return alignment.timedOut;
 }
 
 function alignLevel(
@@ -509,7 +553,9 @@ function alignLevel(
     const dir = join(repository, path);
     if (!isOwnSubmodule(dir, alignment.root, ownModules)) continue;
     if (gitOpt('-C', dir, 'cat-file', '-e', `${sha}^{commit}`) === null) {
-      fetchSubmoduleCommit(dir, sha, alignment.deadline);
+      if (fetchSubmoduleCommit(dir, sha, alignment.deadline)) {
+        alignment.timedOut = true;
+      }
     }
     if (alignment.keepWork && holdsWork(dir, sha)) continue;
     if (alignment.collisions) {
@@ -692,9 +738,9 @@ function fetchSubmoduleCommit(
   dir: string,
   sha: string,
   deadline: number,
-): void {
+): boolean {
   const timeout = Math.min(SUBMODULE_FETCH_TIMEOUT_MS, deadline - Date.now());
-  if (timeout <= 0) return;
+  if (timeout <= 0) return true;
   try {
     execFileSync(
       'git',
@@ -709,8 +755,14 @@ function fetchSubmoduleCommit(
         env: { ...networkGitEnv(), GIT_PROTOCOL_FROM_USER: '0' },
       },
     );
-  } catch {
-    // Not fetched: the reset fails, and sync answers synced:false.
+    return false;
+  } catch (err) {
+    // Not fetched: the reset fails, and sync answers synced:false. Mark a
+    // timeout so callers know the failure was a spent budget, not breakage.
+    return (
+      (err as { killed?: boolean }).killed === true ||
+      (err as { code?: unknown }).code === 'ETIMEDOUT'
+    );
   }
 }
 

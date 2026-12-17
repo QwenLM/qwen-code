@@ -28,9 +28,72 @@ import { canonicalSessionPrUrl } from '../utils/pr-command';
 
 export type SessionSummaryMergeSource = 'catalog' | 'status' | 'standalone';
 
-// Mirrors the daemon's SESSION_PR_LIST_LIMIT (session-list.ts / session-pr-bindings.ts)
+// Mirrors the daemon's SESSION_PR_LIST_LIMIT
+// (packages/core/src/services/session-pr-service.ts, used by session-list.ts)
 // so live-only status entries past the cap cannot re-append evicted bindings.
-const SESSION_PR_LIST_LIMIT = 10;
+// Parity with core is enforced by `use-session-pr-header-sync.cap.test.tsx`.
+export const SESSION_PR_LIST_LIMIT = 10;
+
+// Mirrors `sessionPrSourceAuthority` in session-pr-service.ts so overflow
+// eviction protects a session's own delivery bindings over reviewed PRs.
+// Parity with core is enforced by `use-session-pr-header-sync.cap.test.tsx`.
+export const SESSION_PR_SOURCE_AUTHORITY = {
+  worktree: 3,
+  create: 2,
+  review: 0,
+} as const satisfies Record<NonNullable<DaemonSessionPrInfo['source']>, number>;
+
+export const DEFAULT_SESSION_PR_SOURCE_AUTHORITY = 1;
+
+export function sessionPrSourceAuthority(
+  source: DaemonSessionPrInfo['source'],
+): number {
+  switch (source) {
+    case 'worktree':
+      return SESSION_PR_SOURCE_AUTHORITY.worktree;
+    case 'create':
+      return SESSION_PR_SOURCE_AUTHORITY.create;
+    case 'review':
+      return SESSION_PR_SOURCE_AUTHORITY.review;
+    default:
+      return DEFAULT_SESSION_PR_SOURCE_AUTHORITY;
+  }
+}
+
+interface MergedStatusPrEntry {
+  pr: DaemonSessionPrInfo;
+  inStatus: boolean;
+}
+
+/**
+ * Caps a merged status list at {@link SESSION_PR_LIST_LIMIT} without dropping
+ * retained or higher-authority bindings positionally: evict entries `/status`
+ * no longer carries first, then lowest provenance authority (matching
+ * `capSessionPrListByAuthority`), then oldest position.
+ */
+function capMergedStatusPrs(
+  entries: readonly MergedStatusPrEntry[],
+): DaemonSessionPrInfo[] {
+  const overflow = entries.length - SESSION_PR_LIST_LIMIT;
+  if (overflow <= 0) {
+    return entries.map((entry) => entry.pr);
+  }
+  const evictPositions = new Set(
+    entries
+      .map((_, index) => index)
+      .sort(
+        (a, b) =>
+          Number(entries[a]!.inStatus) - Number(entries[b]!.inStatus) ||
+          sessionPrSourceAuthority(entries[a]!.pr.source) -
+            sessionPrSourceAuthority(entries[b]!.pr.source) ||
+          a - b,
+      )
+      .slice(0, overflow),
+  );
+  return entries
+    .filter((_, index) => !evictPositions.has(index))
+    .map((entry) => entry.pr);
+}
 
 function parseTimestampMs(value: string | undefined): number {
   if (!value) return -Infinity;
@@ -125,9 +188,14 @@ function mergeSingleStatusPr(
       next.state === 'open' &&
       !(hasPrevObs && hasNextObs && nextObsMs > prevObsMs));
   const state = keepPrevState ? prev.state : (next.state ?? prev.state);
-  const source = usedPrevBase
-    ? (prev.source ?? next.source)
-    : (next.source ?? prev.source);
+  // Mirrors session-pr-service.ts: when both sides record provenance for the
+  // same PR, the higher authority wins regardless of observation timestamp so a
+  // fresher `review` snapshot cannot demote a `create`/`worktree` binding.
+  const source =
+    sessionPrSourceAuthority(prev.source) >=
+    sessionPrSourceAuthority(next.source)
+      ? (prev.source ?? next.source)
+      : (next.source ?? prev.source);
   const issues = usedPrevBase
     ? (prev.issues ?? next.issues)
     : (next.issues ?? prev.issues);
@@ -182,13 +250,16 @@ function mergeNonRegressingStatusPrs(
     }
   }
   const consumedNextKeys = new Set<string>();
-  const merged: DaemonSessionPrInfo[] = [];
+  const merged: MergedStatusPrEntry[] = [];
   for (const prev of prevPrs) {
     const key = sessionPrIdentityKey(prev);
     const exactNext = nextByKey.get(key);
     if (exactNext) {
       consumedNextKeys.add(key);
-      merged.push(mergeSingleStatusPr(prev, exactNext));
+      merged.push({
+        pr: mergeSingleStatusPr(prev, exactNext),
+        inStatus: true,
+      });
       continue;
     }
     // Single-entry same-number rebind: only when neither side holds multiple
@@ -201,27 +272,28 @@ function mergeNonRegressingStatusPrs(
     ) {
       const soleNext = sameNumberNext[0]!;
       consumedNextKeys.add(sessionPrIdentityKey(soleNext));
-      merged.push(mergeSingleStatusPr(prev, soleNext));
+      merged.push({
+        pr: mergeSingleStatusPr(prev, soleNext),
+        inStatus: true,
+      });
       continue;
     }
-    merged.push(prev);
+    merged.push({ pr: prev, inStatus: false });
   }
-  // Mirrors the daemon's own `mergeSummaryPrs`: the gate is the size of the
-  // authoritative list, not a timestamp comparison. Below the cap an unseen
-  // /status binding is genuinely the newest binding; at the cap it is either
-  // that or a binding the server already evicted, and the two are
-  // indistinguishable from the response — the server evicts by provenance
-  // authority (`capSessionPrListByAuthority`), so no positional or observation
-  // rule can pick the same victim. Re-admitting there would resurrect an
-  // evicted PR and drop the session's own created binding; the authoritative
-  // catalog page, which the bind route invalidates, delivers the new number.
+  // Mirrors the daemon's own `mergeSummaryPrs`: at the cap an unseen /status
+  // binding is indistinguishable from one the server already evicted by
+  // provenance, so re-admitting there would resurrect evicted bindings; the
+  // bind route invalidates the catalog, which delivers the new number. Below
+  // the cap unseen entries are genuinely new, and `capMergedStatusPrs` drops
+  // entries `/status` no longer carries (then lowest provenance, then oldest)
+  // before ever touching a retained or higher-authority binding.
   if (prevPrs.length < SESSION_PR_LIST_LIMIT) {
     for (const [key, next] of nextByKey) {
       if (consumedNextKeys.has(key)) continue;
-      merged.push(next);
+      merged.push({ pr: next, inStatus: true });
     }
   }
-  return merged.slice(-SESSION_PR_LIST_LIMIT);
+  return capMergedStatusPrs(merged);
 }
 
 function sameOptionalValue(left: unknown, right: unknown): boolean {
@@ -372,6 +444,22 @@ function applyStatusSummary(
   );
 }
 
+/** Shared standalone fetch used by both restore and on-demand refresh. */
+function fetchStandaloneStatus(
+  client: DaemonClient,
+  sessionId: string,
+  isCurrent: () => boolean,
+  setters: StatusSummarySetters,
+): void {
+  client
+    .getStandaloneSession(sessionId)
+    .then((summary) => {
+      if ('state' in summary || !isCurrent()) return;
+      applyStatusSummary(setters, sessionId, summary, false, 'standalone');
+    })
+    .catch(() => undefined);
+}
+
 interface RestoreSessionStatusOptions extends SessionStatusSetters {
   sessionContextKind: string | undefined;
   connectionStatus: string;
@@ -382,29 +470,29 @@ interface RestoreSessionStatusOptions extends SessionStatusSetters {
 
 /**
  * Restores worktree, branch and PR summary for an already-connected session.
- * Runs the same `createGuardedStatusRequest` / `applyStatusSummary` protocol as
- * `useSessionPrHeaderSync`'s refresh; its own deltas are the catalog follow-up
- * and the readiness-clearing catch.
+ * Runs the same `createGuardedStatusRequest` / `fetchStandaloneStatus` /
+ * `applyStatusSummary` protocol as `useSessionPrHeaderSync`'s refresh; its own
+ * deltas are the workspace catalog follow-up and the readiness-clearing catch.
  */
-export function restoreSessionStatusSummary({
-  client,
-  sessionId,
-  sessionContextKind,
-  logicalSessionKey,
-  connectionStatus,
-  loadingTranscript,
-  catchingUp,
-  sessionOwnerGuard,
-  sessionStatusRequestRef,
-  worktreeSessionKeyRef,
-  setCurrentSessionSummary,
-  setSessionWorktree,
-  setSessionBranch,
-  setSessionStatusDisplayName,
-  setWorktreeResolvedSessionId,
-}: RestoreSessionStatusOptions): void {
+export function restoreSessionStatusSummary(
+  options: RestoreSessionStatusOptions,
+): void {
+  const {
+    client,
+    sessionId,
+    sessionContextKind,
+    logicalSessionKey,
+    connectionStatus,
+    loadingTranscript,
+    catchingUp,
+    setCurrentSessionSummary,
+    setSessionWorktree,
+    setSessionBranch,
+    setSessionStatusDisplayName,
+    setWorktreeResolvedSessionId,
+  } = options;
   const isCurrentRequest = createGuardedStatusRequest(
-    { sessionOwnerGuard, sessionStatusRequestRef, worktreeSessionKeyRef },
+    options,
     logicalSessionKey,
   );
   if (!sessionId) {
@@ -418,21 +506,8 @@ export function restoreSessionStatusSummary({
   if (connectionStatus !== 'connected' || loadingTranscript || catchingUp) {
     return;
   }
-  const setters: StatusSummarySetters = {
-    setCurrentSessionSummary,
-    setSessionWorktree,
-    setSessionBranch,
-    setSessionStatusDisplayName,
-    setWorktreeResolvedSessionId,
-  };
   if (sessionContextKind === 'standalone') {
-    client
-      .getStandaloneSession(sessionId)
-      .then((summary) => {
-        if ('state' in summary || !isCurrentRequest()) return;
-        applyStatusSummary(setters, sessionId, summary, false, 'standalone');
-      })
-      .catch(() => undefined);
+    fetchStandaloneStatus(client, sessionId, isCurrentRequest, options);
     return;
   }
   client
@@ -440,7 +515,7 @@ export function restoreSessionStatusSummary({
     .then((summary) => {
       const isLive = sessionContextKind === 'live';
       if (isCurrentRequest()) {
-        applyStatusSummary(setters, sessionId, summary, !isLive);
+        applyStatusSummary(options, sessionId, summary, !isLive);
       }
       if (isLive) return;
       return loadSessionCatalogOnce(
@@ -568,13 +643,7 @@ export function useSessionPrHeaderSync({
     };
 
     if (sessionContextKind === 'standalone') {
-      client
-        .getStandaloneSession(sessionId)
-        .then((summary) => {
-          if ('state' in summary || !isCurrent()) return;
-          applyStatusSummary(setters, sessionId, summary, false, 'standalone');
-        })
-        .catch(() => undefined);
+      fetchStandaloneStatus(client, sessionId, isCurrent, setters);
       return;
     }
 

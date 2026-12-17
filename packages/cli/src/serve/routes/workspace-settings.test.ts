@@ -15,7 +15,10 @@ import {
   getAllowedKeys,
   registerWorkspaceSettingsRoutes,
 } from './workspace-settings.js';
-import { loadSettings, SettingScope } from '../../config/settings.js';
+import {
+  loadSettings,
+  SettingScope,
+} from '@qwen-code/settings/config/settings.js';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
 import { WorkspaceGenerationClosedError } from '../workspace-registry.js';
 import { WorkspaceSettingsPartialPersistError } from '../workspace-service/types.js';
@@ -26,10 +29,13 @@ import {
   makeQualifiedApp,
 } from './workspace-settings.test-helpers.js';
 
-vi.mock('../../config/settings.js', async (importOriginal) => {
+vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import('../../config/settings.js')>();
-  return { ...actual, loadSettings: vi.fn() };
+    await importOriginal<
+      typeof import('@qwen-code/settings/config/settings.js')
+    >();
+  const loadSettings = vi.fn();
+  return { ...actual, loadSettings, readSettingsSnapshot: loadSettings };
 });
 
 beforeEach(() => {
@@ -457,6 +463,7 @@ describe('POST /workspace/settings', () => {
 
     registerWorkspaceSettingsRoutes(app, {
       boundWorkspace: '/workspace',
+      env: {},
       mutate: () => (_req, _res, next) => next(),
       safeBody: (req) =>
         req.body && typeof req.body === 'object' ? req.body : {},
@@ -972,30 +979,24 @@ describe('POST /workspace/settings', () => {
     expect(persistSetting).not.toHaveBeenCalled();
   });
 
-  it.each(['ui.brand', 'ui.brand.name', 'ui.brand.logoPath'])(
-    'keeps the web shell brand (%s) off the settings surface',
-    async (key) => {
-      // Brand is deployment configuration served by `GET /brand` from the
-      // system and user layers only. Exposing it here would make it writable
-      // from any connected browser, and would report a merged effective value
-      // that includes the workspace layer `GET /brand` deliberately excludes.
-      const { app, persistSetting } = makeApp();
+  it('keeps the whole brand object off the settings surface', async () => {
+    const key = 'ui.brand';
+    const { app, persistSetting } = makeApp();
 
-      const read = await request(app).get('/workspace/settings');
-      expect(
-        read.body.settings.map((setting: { key?: string }) => setting.key),
-      ).not.toContain(key);
+    const read = await request(app).get('/workspace/settings');
+    expect(
+      read.body.settings.map((setting: { key?: string }) => setting.key),
+    ).not.toContain(key);
 
-      const res = await request(app).post('/workspace/settings').send({
-        scope: 'user',
-        key,
-        value: 'QiuQiu Code',
-      });
-      expect(res.status).toBe(400);
-      expect(res.body).toMatchObject({ code: 'disallowed_key' });
-      expect(persistSetting).not.toHaveBeenCalled();
-    },
-  );
+    const res = await request(app).post('/workspace/settings').send({
+      scope: 'user',
+      key,
+      value: 'QiuQiu Code',
+    });
+    expect(res.status).toBe(400);
+    expect(res.body).toMatchObject({ code: 'disallowed_key' });
+    expect(persistSetting).not.toHaveBeenCalled();
+  });
 
   it.each(['workspace', 'user'] as const)(
     'accepts %s mcpServers for the MCP manager',
@@ -1680,6 +1681,34 @@ describe('Removed loading phrase settings', () => {
 });
 
 describe('Web Shell approval mode allowlist settings', () => {
+  it.each(
+    [[], ['default', 'auto-edit', 'auto', 'yolo']].map((value) => ({ value })),
+  )('persists user choices $value', async ({ value }) => {
+    const { app, persistSetting } = makeApp();
+    const key = 'ui.allowedApprovalModes';
+    await request(app)
+      .post('/workspace/settings')
+      .send({ scope: 'user', key, value })
+      .expect(200);
+    expect(persistSetting).toHaveBeenCalledWith(
+      '/workspace',
+      SettingScope.User,
+      key,
+      value,
+    );
+  });
+
+  it.each(
+    ['auto', ['plan'], ['auto', 'auto'], [false]].map((value) => ({ value })),
+  )('rejects invalid choices $value', async ({ value }) => {
+    const { app, persistSetting } = makeApp();
+    await request(app)
+      .post('/workspace/settings')
+      .send({ scope: 'user', key: 'ui.allowedApprovalModes', value })
+      .expect(400);
+    expect(persistSetting).not.toHaveBeenCalled();
+  });
+
   it('serves the effective list and its settings scopes', async () => {
     const { app } = makeApp({
       userSettings: { ui: { allowedApprovalModes: ['default', 'auto'] } },

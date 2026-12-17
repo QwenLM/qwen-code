@@ -16,6 +16,7 @@ import {
   type DaemonSessionSubscribeOptions,
 } from '../../src/daemon/DaemonSessionClient.js';
 import type {
+  DaemonGeneratedUiStatus,
   GoalControlRequest,
   GoalSnapshotV2,
 } from '../../src/daemon/types.js';
@@ -212,6 +213,31 @@ describe('DaemonSessionClient', () => {
       value: 'off',
     });
     expect(calls[0]!.headers['x-qwen-client-id']).toBe('workflow-client');
+  });
+
+  it('forwards shell control identity and signal through the session client', async () => {
+    const { fetch, calls } = recordingFetch(() => jsonResponse(200, {}));
+    const session = new DaemonSessionClient({
+      client: new DaemonClient({ baseUrl: 'http://daemon', fetch }),
+      session: {
+        sessionId: 'shell-session',
+        workspaceCwd: '/work/a',
+        attached: true,
+        clientId: 'shell-client',
+      },
+    });
+    const abort = new AbortController();
+    await session.shellCommand('pwd', abort.signal, 'shell-exec-1');
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      url: 'http://daemon/session/shell-session/shell',
+      headers: { 'x-qwen-client-id': 'shell-client' },
+      signal: abort.signal,
+    });
+    expect(JSON.parse(calls[0]!.body!)).toEqual({
+      command: 'pwd',
+      executionId: 'shell-exec-1',
+    });
   });
 
   it('binds continuation admission to the session without waiting for SSE', async () => {
@@ -1562,7 +1588,16 @@ describe('DaemonSessionClient', () => {
       calls.filter((call) => call.url.endsWith('/attachments/flaky-media')),
     ).toHaveLength(1);
 
-    const page = await session.getTranscriptPage();
+    const raw = await client.getSessionTranscriptPage(session.sessionId, {
+      clientId: session.clientId,
+    });
+    await expect(
+      session.hydrateTranscriptPage({ ...raw, sessionId: 'other' }),
+    ).rejects.toThrow('another session');
+    expect(
+      calls.filter((call) => call.url.endsWith('/attachments/flaky-media')),
+    ).toHaveLength(1);
+    const page = await session.hydrateTranscriptPage(raw);
     expect(page.events[0]?.data).toEqual({
       sessionUpdate: 'user_message_chunk',
       content: {
@@ -2332,7 +2367,11 @@ describe('DaemonSessionClient', () => {
       },
     });
     const ctrl = new AbortController();
-    const result = await session.recap({ signal: ctrl.signal });
+    const result = await session.recap({
+      signal: ctrl.signal,
+      trigger: 'automatic',
+    });
+    expect(calls[0]?.body).toBe('{"trigger":"automatic"}');
     expect(result).toEqual({
       sessionId: 's-1',
       recap: 'Refactoring the auth flow. Next: run the integration tests.',
@@ -2341,6 +2380,8 @@ describe('DaemonSessionClient', () => {
     expect(calls[0]?.method).toBe('POST');
     expect(calls[0]?.headers['x-qwen-client-id']).toBe('client-1');
     expect(calls[0]?.signal).toBe(ctrl.signal);
+    await session.recap();
+    expect(calls[1]?.body).toBe('{}');
   });
 
   it('forwards generation through DaemonClient with the bound clientId', async () => {
@@ -2625,6 +2666,33 @@ describe('DaemonSessionClient', () => {
     expect(calls[0]?.headers['x-qwen-client-id']).toBe('client-1');
   });
 
+  it('posts the queued message, target and position for the bound client', async () => {
+    const stale = { reordered: false };
+    const { fetch, calls } = recordingFetch(() => jsonResponse(200, stale));
+    const session = new DaemonSessionClient({
+      client: new DaemonClient({ baseUrl: 'http://daemon', fetch }),
+      session: {
+        sessionId: 's/1',
+        workspaceCwd: '/work/a',
+        attached: true,
+        clientId: 'client-1',
+      },
+    });
+
+    const result = await session.reorderMidTurnMessages('c', 'a', 'before');
+    expect(result).toEqual(stale);
+    expect(calls[0]).toMatchObject({
+      method: 'POST',
+      url: 'http://daemon/session/s%2F1/mid-turn-messages/reorder',
+      headers: {
+        'content-type': 'application/json',
+        'x-qwen-client-id': 'client-1',
+      },
+    });
+    const body: unknown = JSON.parse(calls[0]!.body!);
+    expect(body).toEqual({ messageId: 'c', targetId: 'a', position: 'before' });
+  });
+
   it('maps pending prompt HTTP failures through DaemonClient errors', async () => {
     const { fetch } = recordingFetch(() =>
       jsonResponse(404, { error: 'not found' }),
@@ -2645,6 +2713,9 @@ describe('DaemonSessionClient', () => {
     await expect(session.removePendingPrompt('p-1')).rejects.toMatchObject({
       status: 404,
     });
+    await expect(
+      session.reorderMidTurnMessages('a', 'c', 'after'),
+    ).rejects.toMatchObject({ status: 404 });
   });
 
   it('forwards session-scoped operations through DaemonClient', async () => {
@@ -4187,6 +4258,29 @@ describe('DaemonSessionClient clientId self-heal', () => {
     },
   );
 
+  it('preserves the Generated UI grant only across equivalent context reads', async () => {
+    const grant = { version: 1, enabled: true } as const;
+    let generatedUi: DaemonGeneratedUiStatus = grant;
+    const { fetch } = recordingFetch(() =>
+      jsonResponse(200, {
+        v: 1,
+        sessionId: 's-1',
+        workspaceCwd: '/work/a',
+        state: { _meta: { generatedUi } },
+      }),
+    );
+    const session = newSession(
+      new DaemonClient({ baseUrl: 'http://daemon', fetch }),
+    );
+    session.session.generatedUi = grant;
+
+    await session.context();
+    expect(session.session.generatedUi).toBe(grant);
+    generatedUi = { ...grant, reason: 'updated' };
+    await session.context();
+    expect(session.session.generatedUi).toEqual(generatedUi);
+  });
+
   it('clears Generated UI if the owner context cannot be confirmed', async () => {
     const { fetch } = recordingFetch(() =>
       jsonResponse(500, { error: 'unavailable' }),
@@ -4251,12 +4345,15 @@ describe('DaemonSessionClient clientId self-heal', () => {
     const first = vi.fn();
     const unsubscribe = session.subscribeGeneratedUiRevocation(first);
     expect(first).not.toHaveBeenCalled();
+    await session.context();
+    const grant = session.session.generatedUi;
     enabled = false;
     await session.context();
     expect(first).toHaveBeenCalledTimes(1);
     expect(first).toHaveBeenLastCalledWith(1);
     enabled = true;
     await session.context();
+    expect(session.session.generatedUi).not.toBe(grant);
     const late = vi.fn();
     session.subscribeGeneratedUiRevocation(late);
     expect(late).toHaveBeenCalledTimes(1);

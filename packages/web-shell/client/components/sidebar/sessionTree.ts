@@ -6,6 +6,10 @@
 
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { hasLiveWork } from '../../session-catalog/session-live-work';
+import {
+  sortSessionStackSiblings,
+  type SessionStackInfo,
+} from './session-stack';
 
 const STORAGE_PREFIX = 'qwen.web-shell.sidebar.session-tree-expanded:';
 
@@ -38,6 +42,12 @@ export interface SessionTreeOptions {
   forceExpandedParentIds?: ReadonlySet<string>;
   /** Reports whether a child session has an unread completed turn. */
   isSessionUnread?: (session: DaemonSessionSummary) => boolean;
+  /**
+   * Stacked-session relations derived once for the whole workspace page. Child
+   * rows are ordered bottom → top where the evidence relates them; the map is
+   * built by the caller so every surface shares one derivation.
+   */
+  stacks?: ReadonlyMap<string, SessionStackInfo>;
 }
 
 export interface SessionTreeRow {
@@ -47,6 +57,8 @@ export interface SessionTreeRow {
   expanded: boolean;
   isLastChild: boolean;
   childStatus: SessionTreeChildStatus;
+  /** Present only when the session belongs to a stack of two or more. */
+  stack?: SessionStackInfo;
 }
 
 /** Tree state a session row needs to render its chevron, badge, and indent. */
@@ -56,6 +68,7 @@ export interface SessionTreeRenderOptions {
   expanded: boolean;
   isLastChild: boolean;
   childStatus: SessionTreeChildStatus;
+  stack?: SessionStackInfo;
   onToggle: () => void;
 }
 
@@ -110,6 +123,7 @@ export function buildSessionTree(
   }
 
   const rows: SessionTreeRow[] = [];
+  const stacks = options.stacks;
   for (const session of sessions) {
     const parentId = session.parentSessionId;
     if (!parentId) {
@@ -129,16 +143,28 @@ export function buildSessionTree(
         expanded,
         isLastChild: false,
         childStatus,
+        ...(stacks?.get(session.sessionId)
+          ? { stack: stacks.get(session.sessionId) }
+          : {}),
       });
       if (!expanded) continue;
-      for (let i = 0; i < children.length; i += 1) {
+      // Stacked siblings render bottom → top; unrelated children keep the
+      // page's activity order. Nesting stays at one level regardless.
+      const ordered = stacks
+        ? sortSessionStackSiblings(children, stacks)
+        : children;
+      for (let i = 0; i < ordered.length; i += 1) {
+        const child = ordered[i]!;
         rows.push({
-          session: children[i]!,
+          session: child,
           depth: 1,
           childCount: 0,
           expanded: false,
-          isLastChild: i === children.length - 1,
+          isLastChild: i === ordered.length - 1,
           childStatus: null,
+          ...(stacks?.get(child.sessionId)
+            ? { stack: stacks.get(child.sessionId) }
+            : {}),
         });
       }
       continue;
@@ -155,6 +181,9 @@ export function buildSessionTree(
       expanded: false,
       isLastChild: false,
       childStatus: null,
+      ...(stacks?.get(session.sessionId)
+        ? { stack: stacks.get(session.sessionId) }
+        : {}),
     });
   }
   return rows;

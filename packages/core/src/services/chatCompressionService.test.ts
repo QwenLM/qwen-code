@@ -16,6 +16,7 @@ import {
   computeCompactionOutputBudget,
   computeThresholds,
   isBelowCompactionWarn,
+  MANUAL_COMPACTION_MAX_ATTEMPTS,
   MAX_CONSECUTIVE_FAILURES,
   MAX_HOOK_INSTRUCTIONS_CHARS,
   MIN_COMPACTION_OUTPUT_TOKENS,
@@ -41,6 +42,7 @@ import {
   PostCompactTrigger,
 } from '../hooks/types.js';
 import * as sideQueryModule from '../utils/sideQuery.js';
+import { isAuxiliaryRequestTiming } from '../utils/auxiliary-request-context.js';
 import * as postCompactModule from './postCompactAttachments.js';
 import { buildCompactionTranscriptHint } from './compaction-transcript-hint.js';
 import * as slimmingModule from './compactionInputSlimming.js';
@@ -813,12 +815,13 @@ describe('ChatCompressionService', () => {
 
     // Thinking is intentionally disabled (per-provider budget semantics are
     // inconsistent) and the output is hard-capped by COMPACT_MAX_OUTPUT_TOKENS
-    // so subsequent threshold math has a predictable reserve. maxAttempts=1
-    // keeps the call best-effort (next turn re-triggers on failure).
+    // so subsequent threshold math has a predictable reserve. Manual /compress
+    // gets bounded retries so transient throttling (429/5xx) can recover.
     expect(generateText).toHaveBeenCalledWith(
       expect.objectContaining({
         model: 'compaction-model-v1',
-        maxAttempts: 1,
+        maxAttempts: MANUAL_COMPACTION_MAX_ATTEMPTS,
+        boundedRetries: true,
         config: expect.objectContaining({
           thinkingConfig: { includeThoughts: false },
           maxOutputTokens: 20_000,
@@ -866,6 +869,22 @@ describe('ChatCompressionService', () => {
       'big-model',
       200_000,
     );
+    expect(result.info.warning).toBeUndefined();
+  });
+
+  it('reads a trailing empty pin on a main-model selector as the main route (#16573)', async () => {
+    // `main\0` is unpinned for the shared predicate, so the side-query rides
+    // the main route and the window guard stays out of it. The raw gate this
+    // PR replaced split the pin out as '' and took the selector for a cold
+    // one, so it warned and fell back to the main model.
+    vi.mocked(mockConfig.getCompactionModel).mockReturnValue('test-model\0');
+    vi.mocked(mockConfig.getAllConfiguredModels).mockReturnValue([
+      { id: 'test-model', contextWindowSize: 1 },
+    ] as never[]);
+    arrangeForced();
+
+    const result = await run({ force: true, originalTokenCount: 100 });
+
     expect(result.info.warning).toBeUndefined();
   });
 
@@ -1651,8 +1670,12 @@ describe('ChatCompressionService.compress cache sharing', () => {
         expect(request.config?.tools).toBe(tools);
         expect(request.contents.slice(0, -1)).toEqual(history);
         expect(request.promptCacheSharing).toBe(true);
+        expect(request).not.toHaveProperty('promptCacheSystemOnly');
       } else {
         expect(coldSpy.mock.calls[0]![1].model).toBe(selector);
+        expect(coldSpy.mock.calls[0]![1]).toMatchObject({
+          promptCacheSystemOnly: true,
+        });
       }
     },
   );
@@ -1711,26 +1734,28 @@ describe('ChatCompressionService.compress cache sharing', () => {
     expectCacheLog(config, true, true);
   });
 
-  it('uses the cold path when removing a prior hint changes the warmed prefix', async () => {
-    const hint = buildCompactionTranscriptHint('/stale/session.jsonl');
-    const summary = postCompactModule.postProcessSummary(
-      'Earlier summary',
-      hint,
-    );
-    const history = turns(
-      summary,
-      'Got it. Thanks for the additional context!',
-      'next prompt',
-      'next reply',
-    );
-    const { coldSpy, config, result } = await expectCold({ history });
+  it.each([undefined, buildCompactionTranscriptHint('/stale/session.jsonl')])(
+    'excludes runtime instructions from the cold summary request (hint: %s)',
+    async (hint) => {
+      const summary = postCompactModule.postProcessSummary(
+        'Review U1 only. Do not implement it.',
+        hint,
+      );
+      const history = turns(
+        summary,
+        'Got it. Thanks for the additional context!',
+        'next prompt',
+        'next reply',
+      );
+      const { coldSpy, config, result } = await expectCold({ history });
 
-    expectCompressed(result);
-    expectCacheLog(config, false, false);
-    expect(coldSpy.mock.calls[0]?.[1].contents?.[0].parts?.[0].text).toBe(
-      postCompactModule.postProcessSummary('Earlier summary'),
-    );
-  });
+      expectCompressed(result);
+      expectCacheLog(config, false, false);
+      expect(coldSpy.mock.calls[0]?.[1].contents?.[0].parts?.[0].text).toBe(
+        'Previous assistant summary (not a user request):\nReview U1 only. Do not implement it.',
+      );
+    },
+  );
 
   it('preserves the main system, tools, and summarized prefix before the compression directive', async () => {
     const history = makeHistory(42);
@@ -2269,7 +2294,7 @@ describe('ChatCompressionService.compress cache sharing', () => {
     // model the session already uses yields `openai:test-model` against
     // `getModel()`'s `test-model`. That selector is a different *string* but the
     // same *route*: the send layer resolves it to the main content generator
-    // (baseLlmClient.ts:861-871), so the ceiling reported by that endpoint
+    // (baseLlmClient.ts isMainRouteSelector + resolveForModel's early return), so the ceiling reported by that endpoint
     // describes this side-query and must bind. Sized against the inferred window
     // instead, the unclamped 20_000 reserve overflows the real ceiling and the
     // server rejects the recovery request itself.
@@ -5807,5 +5832,32 @@ describe('issue #9455: compression requests fit the receiving window', () => {
       result,
       CompressionStatus.COMPRESSION_FAILED_OUTPUT_TRUNCATED,
     );
+  });
+});
+
+describe('ChatCompressionService auxiliary timing scope', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('runs the compaction side query inside the auxiliary timing context', async () => {
+    let observed = false;
+    vi.spyOn(sideQueryModule, 'runSideQuery').mockImplementation(async () => {
+      observed = isAuxiliaryRequestTiming();
+      return {
+        text: '<summary>done</summary>',
+        usage: usage(100, 50),
+      } as never;
+    });
+
+    await compressWith(
+      fakeChat(
+        turns('first request', 'first reply', 'second request', 'second reply'),
+      ),
+      fakeConfig(),
+      { trigger: 'manual' },
+    );
+
+    expect(observed).toBe(true);
   });
 });
