@@ -72,6 +72,20 @@ function parseRange(raw: unknown): UsageRange {
     : 'today';
 }
 
+function isUsageDate(date: unknown, now: number): date is string {
+  if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return false;
+  }
+  const earliest = new Date(now);
+  earliest.setHours(12, 0, 0, 0);
+  earliest.setDate(earliest.getDate() - (MAX_HEATMAP_DAYS - 1));
+  return (
+    date >= localDateKey(earliest.getTime()) &&
+    date <= localDateKey(now) &&
+    localDateKey(Date.parse(`${date}T12:00:00`)) === date
+  );
+}
+
 /** Parse + clamp `?heatmapDays=`; anything invalid falls back to the default. */
 function parseHeatmapDays(raw: unknown): number {
   if (typeof raw !== 'string' || !/^\d+$/.test(raw)) {
@@ -176,7 +190,8 @@ export function registerUsageStatsRoutes(
 
   const getSourcesEntry = (forceRefresh: boolean): Promise<SettledSources> => {
     const roots = deps.getLedgerRuntimeBaseDirs?.();
-    const rootsKey = serializeRootsKey(roots);
+    // The ledger window moves at local midnight, even while a load is in flight.
+    const rootsKey = `${localDateKey(Date.now())}:${serializeRootsKey(roots)}`;
     if (forceRefresh) {
       return startRefresh(false, roots, rootsKey);
     }
@@ -198,19 +213,56 @@ export function registerUsageStatsRoutes(
   };
 
   app.get('/usage/dashboard', async (req, res) => {
-    const range = parseRange(req.query['range']);
+    const rawRange = req.query['range'];
+    const requested = req.query['date'];
+    if (
+      requested !== undefined &&
+      ((rawRange !== undefined && rawRange !== 'today') ||
+        (requested !== 'yesterday' && !isUsageDate(requested, Date.now())))
+    ) {
+      res.status(400).json({
+        error:
+          'Expected yesterday or a local YYYY-MM-DD in the last 366 days with range=today or no range',
+        code: 'invalid_usage_date',
+      });
+      return;
+    }
+    const range = parseRange(rawRange);
     const heatmapDays = parseHeatmapDays(req.query['heatmapDays']);
     const forceRefresh = parseRefresh(req.query['refresh']);
     try {
-      const entry = await getSourcesEntry(forceRefresh);
-      const cacheKey = `${localDateKey(Date.now())}\0${range}\0${heatmapDays}`;
+      const startedDay = localDateKey(Date.now());
+      let entry = await getSourcesEntry(forceRefresh);
+      if (startedDay !== localDateKey(Date.now())) {
+        entry = await getSourcesEntry(false);
+      }
+      const now = new Date();
+      if (
+        requested &&
+        requested !== 'yesterday' &&
+        !isUsageDate(requested, now.getTime())
+      ) {
+        res.status(400).json({
+          code: 'invalid_usage_date',
+          error: 'Usage date expired during load',
+        });
+        return;
+      }
+      const yesterday = new Date(now);
+      yesterday.setHours(12, 0, 0, 0);
+      const date =
+        requested === 'yesterday'
+          ? localDateKey(yesterday.setDate(now.getDate() - 1))
+          : requested;
+      const cacheKey = `${localDateKey(now.getTime())}\0${range}\0${date ?? ''}\0${heatmapDays}`;
       let dashboard = entry.dashboards.get(cacheKey);
       if (!dashboard) {
         dashboard = buildUsageDashboard(
           entry.sources.records,
-          { range, heatmapDays },
+          { range, heatmapDays, date },
           entry.sources.ledgerDaily,
           entry.sources.runtimeScopes,
+          now,
         );
         if (entry.dashboards.size >= MAX_CACHED_DASHBOARDS_PER_SNAPSHOT) {
           entry.dashboards.clear();
