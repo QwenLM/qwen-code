@@ -24,6 +24,7 @@ let streamingStateValue: string;
 let pendingPermission: any;
 let blocksState: any[] = [];
 let messagesState: any[];
+let latestTranscriptProps: any;
 let sessionHasActivePromptValue: boolean;
 let paneWorkspaceContext: any;
 
@@ -188,6 +189,7 @@ vi.mock('./TranscriptViewport', async () => {
       props: any,
       ref: any,
     ) {
+      latestTranscriptProps = props;
       useImperativeHandle(ref, () => ({
         scrollToBottom: transcriptScrollToBottom,
       }));
@@ -327,6 +329,7 @@ beforeEach(() => {
   streamingStateValue = 'idle';
   pendingPermission = null;
   blocksState = [];
+  latestTranscriptProps = undefined;
   messagesState = [{ id: 'm1', role: 'user', content: 'hi' }];
   sessionHasActivePromptValue = false;
   paneWorkspaceContext = undefined;
@@ -366,6 +369,26 @@ function rerender(props: Record<string, unknown> = {}): void {
 }
 
 describe('ChatPane split header and reconnect', () => {
+  it('deliberately omits user shell card actions in panes without shell dispatch', () => {
+    messagesState = [
+      {
+        id: 'sh1',
+        role: 'user_shell',
+        command: 'pwd',
+        output: '/w',
+        status: 'completed',
+        exitCode: 0,
+      },
+    ];
+    render();
+    expect(
+      latestTranscriptProps?.messages?.some(
+        (message: { role?: string }) => message.role === 'user_shell',
+      ),
+    ).toBe(true);
+    expect(latestTranscriptProps?.userShellActions).toBeUndefined();
+  });
+
   it('shows the /compress argument hint on the daemon path', () => {
     connectionState.commands = [
       { name: 'compress', source: 'builtin-command' },

@@ -468,16 +468,18 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // dismissal keys measures 2,160,166 injected JS bytes on both Node 22.23.4 and
 // 26.12.1 (component CSS 1,994,617), +14 over the 2,160,152 row above.
 // Re-track with the same 713 / 1,713 margins.
-// Merging main f6fef4bac686 onto the parent-session sender marker (PR #20956:
+// Merging main 0556a31d3d8d (thinking-effort tooltip removed, disabled
+// reasoning labels hidden) plus the S2 user-shell card fixes measures
+// 2,167,514 injected JS bytes on Node 22.23.4 x64 (component CSS 1,998,917),
+// tracked with the same 713 / 1,713 margins.
+// Merging main 75332ba3ea3a onto the parent-session sender marker (PR #20956:
 // sender pill/lineage icon, user.sentFrom* catalogs, catalog-revision
 // invalidation and host-injected sender-navigation gate; the catalog lookup
 // stays on the host so the store never enters transcript.js) measures
-// 2,162,513 injected JS bytes (component CSS 1,995,879), +2,347 over the
-// 2,160,166 row above. Re-track with the same 713 / 1,713 margins.
-// Merging main 4dc051dfccde on top of that row measures 2,161,267 injected JS
-// bytes (component CSS 1,995,819), -1,246 from the row above. Re-track to the
-// actual measurement with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_161_267;
+// 2,171,394 injected JS bytes (component CSS 2,007,217), +3,880 over the
+// 2,167,514 row above (main's post-row transcript growth plus this PR).
+// Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_171_394;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
