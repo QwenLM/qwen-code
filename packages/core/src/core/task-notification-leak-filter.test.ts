@@ -60,6 +60,12 @@ describe('TaskNotificationLeakFilter', () => {
   });
 
   it('strips full envelopes from all in-tree notification producers across any framing', () => {
+    // cli create-sub-session glues `<result>` onto the opener line, so a
+    // multi-line result puts prose — not a child tag — on the first body line.
+    const gluedMultilineResult =
+      'Done.\n<task-notification><task-id>sub-1</task-id>' +
+      '<status>completed</status><result>line one\nline two\nline three' +
+      '</result></task-notification>';
     const producers = [
       // harness buildTaskNotificationXml with <agent-id>
       'Done.\n<task-notification>\n<task-id>12345</task-id>\n' +
@@ -70,6 +76,7 @@ describe('TaskNotificationLeakFilter', () => {
         '<session-link>/s/1</session-link><result>' +
         'x'.repeat(32 * 1024) +
         '</result></task-notification>',
+      gluedMultilineResult,
       // cli hosted-child-agent-session with <teammate>/<workspace>/<plan-approval-request>
       'Done.\n<task-notification>\n<teammate>builder</teammate>\n' +
         '<workspace>/repo</workspace>\n<plan-approval-request id="1">ok</plan-approval-request>\n' +
@@ -85,6 +92,10 @@ describe('TaskNotificationLeakFilter', () => {
       expect(run([sample])).toEqual({ output: 'Done.', stripped: true });
     }
     expect(run(byChar(producers[0]!))).toEqual({
+      output: 'Done.',
+      stripped: true,
+    });
+    expect(run(byChar(gluedMultilineResult))).toEqual({
       output: 'Done.',
       stripped: true,
     });
@@ -282,6 +293,19 @@ describe('TaskNotificationLeakFilter', () => {
       stripped: true,
     });
 
+    // A real envelope never nests, so a line-start opener below a held one
+    // shows the earlier mention was benign: the prose between them survives and
+    // only the nested envelope is stripped.
+    const nested =
+      'Still working.\n\nuser<task-notification>\n<status>pending</status>\n' +
+      'Intermediate prose.\nMore prose.\n' +
+      '<task-notification>\n<status>completed</status>\n</task-notification>';
+    const nestedKept =
+      'Still working.\n\nuser<task-notification>\n<status>pending</status>\n' +
+      'Intermediate prose.\nMore prose.';
+    expect(run([nested])).toEqual({ output: nestedKept, stripped: true });
+    expect(run(byChar(nested))).toEqual({ output: nestedKept, stripped: true });
+
     // Benign prose starting with role words is preserved verbatim.
     const benign = [
       'Still working.\n\nuser clicked submit.',
@@ -327,6 +351,16 @@ describe('TaskNotificationLeakFilter', () => {
           'line one\nline two\n</result>\n</task-notification>',
         'Done. ',
       ],
+      // A child tag on the opener's own line confirms the leak just as well,
+      // whether the opener is glued to prose or starts its line.
+      [
+        'Done. <task-notification><result>\nline one\n</result>\n</task-notification>',
+        'Done. ',
+      ],
+      [
+        'Done.\n<task-notification><result>\nline one\n</result>\n</task-notification>',
+        'Done.',
+      ],
     ];
     for (const [input, expected] of cases) {
       expect(run([input])).toEqual({ output: expected, stripped: true });
@@ -346,6 +380,10 @@ describe('TaskNotificationLeakFilter', () => {
       // when a stray closer follows on the next line.
       'See <task-notification>\nNormal prose.\n</task-notification>',
       'user: <task-notification>\nNormal prose.\n</task-notification>',
+      // Body confirmation and the closing decision follow one rule, so prose
+      // sharing the closer's line survives too.
+      'See <task-notification>\nNormal prose.</task-notification>',
+      '<task-notification>\nNormal prose.</task-notification>',
     ];
     for (const sample of preserved) {
       expect(run([sample])).toEqual({ output: sample, stripped: false });
@@ -433,9 +471,10 @@ describe('TaskNotificationLeakFilter', () => {
       stripped: true,
     });
 
-    // A Type 6 element that closes on its own line leaves nothing open, so it
-    // must not shield a leaked envelope on the following line — including when
-    // the close tag sits past MAX_LINE_PREFIX.
+    // A closed element leaves nothing open, so it must not shield a leaked
+    // envelope on the following line — whether it closes on its own line, on a
+    // later one, or never needs a close tag at all, and including when the
+    // close tag sits past MAX_LINE_PREFIX.
     const closedLineTail =
       '\n<task-notification>\n<status>completed</status>\n</task-notification>';
     for (const closedLine of [
@@ -443,6 +482,11 @@ describe('TaskNotificationLeakFilter', () => {
       '<p>Here.</p>',
       '<details><summary>x</summary></details>',
       `<div>${'x'.repeat(400)}</div>`,
+      '<div>\nExample.\n</div>',
+      '<custom-tag>\nExample.\n</custom-tag>',
+      '</div>',
+      '<div/>',
+      '<hr>',
     ]) {
       expect(run([closedLine + closedLineTail])).toEqual({
         output: closedLine,

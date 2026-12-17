@@ -30,11 +30,13 @@ const ROLE_WITH_SEP_RE = new RegExp(
 // when a model echoes across a stripped special-token turn boundary. The opener
 // must be followed by a child tag, end of line, or end of input: trailing prose
 // on the same line is an inline mention, not a leaked envelope.
-const FULL_OPEN_RE = new RegExp(
+const FULL_OPEN_HEAD =
   `^ {0,3}(?:${ROLE_PREFIX_PATTERN}(?:[ \\t]*:[ \\t]*|[ \\t]*))?` +
-    `<task-notification(?:\\s[^>]*)?>[ \\t]*(?:<|\\r?\\n|$)`,
-  'i',
-);
+  `<task-notification(?:\\s[^>]*)?>[ \\t]*`;
+const FULL_OPEN_RE = new RegExp(`${FULL_OPEN_HEAD}(?:<|\\r?\\n|$)`, 'i');
+// The same opener without the trailing-content requirement, so the body text
+// that follows the opener on its own line stays reachable.
+const FULL_OPEN_HEAD_RE = new RegExp(FULL_OPEN_HEAD, 'i');
 const MID_LINE_OPEN_RE = /^<task-notification(?:\s[^>]*)?>$/i;
 const ROLE_ONLY_LINE_RE = new RegExp(
   `^ {0,3}${ROLE_PREFIX_PATTERN}[ \\t]*\\r?\\n$`,
@@ -107,9 +109,9 @@ function dropTrailingNewline(gap: string): string {
 export class TaskNotificationLeakFilter {
   private readonly markdownContext = new MarkdownLiteralContextTracker({
     excludeHtmlBlockTags: EXCLUDED_HTML_BLOCK_TAGS,
-    // A self-contained element such as `<div>Done.</div>` leaves nothing open,
-    // so it must not shield a leaked envelope on the following line.
-    keepSameLineClosedHtmlBlock: false,
+    // A closed element (`<div>Done.</div>`, `<div>\n...\n</div>`, `<div/>`)
+    // leaves nothing open, so it must not shield a leaked envelope below it.
+    endHtmlBlockAtCloseTag: true,
   });
 
   private emittedAny = false;
@@ -254,13 +256,9 @@ export class TaskNotificationLeakFilter {
       const lineEnd = nl === -1 ? this.holdBuf.length : nl + 1;
       const line = this.holdBuf.slice(this.holdLineStart, lineEnd);
 
-      // In orphan mode, a real `<task-notification>` on a later line releases
-      // the benign prefix and restarts as a full-envelope hold.
-      if (
-        this.holding === 'orphan' &&
-        this.holdLineStart > 0 &&
-        FULL_OPEN_RE.test(line)
-      ) {
+      // A real envelope never nests, so a line-start opener below a held prefix
+      // shows that prefix was benign: release it and restart the hold here.
+      if (this.holdLineStart > 0 && FULL_OPEN_RE.test(line)) {
         const prefixHeld = this.holdBuf.slice(0, this.holdLineStart);
         const tailNl = prefixHeld.endsWith('\r\n')
           ? '\r\n'
@@ -268,12 +266,15 @@ export class TaskNotificationLeakFilter {
             ? '\n'
             : '';
         const body = tailNl ? prefixHeld.slice(0, -tailNl.length) : prefixHeld;
-        this.markdownContext.feed(prefixHeld);
-        out += this.emitRaw(this.pendingGap + body);
+        const rolePrefix = this.heldRolePrefix;
+        this.heldRolePrefix = '';
+        this.markdownContext.feed(rolePrefix + prefixHeld);
+        out += this.emitRaw(this.pendingGap + rolePrefix + body);
         this.pendingGap = tailNl;
         this.holding = 'full';
         this.holdBuf = this.holdBuf.slice(this.holdLineStart);
         this.holdLineStart = 0;
+        this.holdBodyConfirmed = false;
         this.openOrphanTag = null;
         continue;
       }
@@ -286,21 +287,40 @@ export class TaskNotificationLeakFilter {
         this.holdLineStart === 0 &&
         !FULL_OPEN_RE.test(line);
 
-      // Every in-tree producer opens the envelope body with a child tag, so the
-      // first body line is what confirms a real leak. Until it arrives, a prose
-      // or blank line means the opener was only a mention — inline after text,
-      // or a chat-template role echo — so release it instead of swallowing
-      // everything up to a later closer.
-      const unconfirmedBody =
+      // Every in-tree producer opens the envelope body with a child tag, either
+      // on the opener's own line (`<task-notification><result>`) or on the first
+      // body line, and that child is what confirms a real leak. Until it
+      // arrives, a prose or blank line means the opener was only a mention —
+      // inline after text, or a chat-template role echo — so release it instead
+      // of swallowing everything up to a later closer.
+      if (this.holding === 'full' && !this.holdBodyConfirmed) {
+        const bodyLine =
+          this.holdLineStart === 0 ? line.replace(FULL_OPEN_HEAD_RE, '') : line;
+        if (ORPHAN_START_RE.test(bodyLine)) {
+          this.holdBodyConfirmed = true;
+        }
+      }
+      const unconfirmedMentionBody =
         this.holding === 'full' &&
         this.holdLineStart > 0 &&
         !this.holdBodyConfirmed;
-      if (unconfirmedBody && ORPHAN_START_RE.test(line)) {
-        this.holdBodyConfirmed = true;
-      }
-      const unconfirmedMentionBody = unconfirmedBody && !this.holdBodyConfirmed;
 
-      const closeMatch = midLineMention ? null : CLOSE_TAG_RE.exec(line);
+      // If `</task-notification>` closed mid-line with trailing prose (e.g.
+      // `Use <task-notification>...</task-notification> in prose.`), or the held
+      // opener is still an unconfirmed mention, fail open immediately so we
+      // never swallow prose — including prose sharing the closer's own line.
+      if (
+        this.holding === 'full' &&
+        (INLINE_CLOSED_WITH_PROSE_RE.test(line) ||
+          midLineMention ||
+          unconfirmedMentionBody)
+      ) {
+        const remainder = this.holdBuf.slice(lineEnd);
+        this.holdBuf = this.holdBuf.slice(0, lineEnd);
+        return { out: out + this.failOpenHold(true), remainder };
+      }
+
+      const closeMatch = CLOSE_TAG_RE.exec(line);
       if (closeMatch) {
         const afterTag =
           this.holdLineStart + closeMatch.index + '</task-notification>'.length;
@@ -321,21 +341,6 @@ export class TaskNotificationLeakFilter {
         this.skipLeadingNewlines = !this.emittedAny;
         this.dropGapOnEof = this.emittedAny;
         return { out, remainder };
-      }
-
-      // If `</task-notification>` closed mid-line with trailing prose (e.g.
-      // `Use <task-notification>...</task-notification> in prose.`), or the held
-      // opener is still an unconfirmed mention, fail open immediately so we
-      // never swallow subsequent prose up to a later real notification.
-      if (
-        this.holding === 'full' &&
-        (INLINE_CLOSED_WITH_PROSE_RE.test(line) ||
-          midLineMention ||
-          unconfirmedMentionBody)
-      ) {
-        const remainder = this.holdBuf.slice(lineEnd);
-        this.holdBuf = this.holdBuf.slice(0, lineEnd);
-        return { out: out + this.failOpenHold(true), remainder };
       }
 
       // In orphan mode, fail open if prose or a blank line appears outside an

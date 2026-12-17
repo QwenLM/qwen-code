@@ -28,12 +28,13 @@ export interface MarkdownLiteralContextOptions {
    */
   allowBareType6Eol?: boolean;
   /**
-   * Whether a Type 6/7 block whose start line already contains the matching
-   * close tag (`<div>Done.</div>`) stays open until a blank line. Defaults to
-   * `true` per CommonMark §4.6; set to `false` when a self-contained element
-   * must not shield later lines from protocol-tag filtering.
+   * Whether a Type 6/7 block ends at its own matching close tag on any line
+   * (`<div>\n...\n</div>`) or at a self-closing start tag (`<div/>`), instead of
+   * only at a blank line. Defaults to `false` per CommonMark §4.6; set to `true`
+   * when a demonstrably closed element must not shield later lines from
+   * protocol-tag filtering.
    */
-  keepSameLineClosedHtmlBlock?: boolean;
+  endHtmlBlockAtCloseTag?: boolean;
 }
 
 const MAX_LINE_PREFIX = 256;
@@ -61,7 +62,25 @@ const ATX_HEADING_RE = /^ {0,3}#{1,6}(?:[ \t]|$)/;
 const THEMATIC_BREAK_RE =
   /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
 const SETEXT_UNDERLINE_RE = /^ {0,3}(?:=+|-+)[ \t]*$/;
-const HTML_OPEN_TAG_NAME_RE = /^ {0,3}<([a-z][a-z0-9-]*)/i;
+const HTML_TAG_NAME_RE = /^ {0,3}<\/?([a-z][a-z0-9-]*)/i;
+const SELF_CLOSING_HTML_START_RE = /^ {0,3}<[a-z][a-z0-9-]*[^>]*\/>/i;
+// HTML void elements have no close tag, so nothing on a later line can end them.
+const HTML_VOID_TAGS = new Set([
+  'area',
+  'base',
+  'br',
+  'col',
+  'embed',
+  'hr',
+  'img',
+  'input',
+  'link',
+  'meta',
+  'param',
+  'source',
+  'track',
+  'wbr',
+]);
 
 const HTML_TYPE6_TAGS = new Set([
   'address',
@@ -134,7 +153,7 @@ export function applyTickRun(openTicks: number, run: number): number {
   return openTicks === run ? 0 : openTicks;
 }
 
-// `tag` comes from HTML_OPEN_TAG_NAME_RE, so it holds no regex metacharacters.
+// `tag` comes from HTML_TAG_NAME_RE, so it holds no regex metacharacters.
 // The boundary character keeps `</picture>` from counting as a close of `<p>`,
 // and requiring it avoids matching a partial tag at the rolling-tail edge.
 function htmlTagEndMatcher(tag: string): RegExp {
@@ -189,11 +208,14 @@ function matchesHtmlEnd(kind: HtmlBlockKind, text: string): boolean {
 export class MarkdownLiteralContextTracker {
   private readonly excludeHtmlBlockTags?: ReadonlySet<string>;
   private readonly allowBareType6Eol: boolean;
-  private readonly keepSameLineClosedHtmlBlock: boolean;
+  private readonly endHtmlBlockAtCloseTag: boolean;
 
   private fenceChar: '`' | '~' | null = null;
   private fenceLen = 0;
   private htmlBlock: HtmlBlockKind | null = null;
+  // Matching close tag of an open Type 6/7 block, tracked only when
+  // `endHtmlBlockAtCloseTag` opts out of CommonMark's blank-line rule.
+  private htmlBlockCloseEnd: RegExp | null = null;
   private openTicks = 0;
   private pendingTicks = 0;
   private escaped = false;
@@ -215,19 +237,19 @@ export class MarkdownLiteralContextTracker {
   constructor(options?: MarkdownLiteralContextOptions) {
     this.excludeHtmlBlockTags = options?.excludeHtmlBlockTags;
     this.allowBareType6Eol = options?.allowBareType6Eol ?? true;
-    this.keepSameLineClosedHtmlBlock =
-      options?.keepSameLineClosedHtmlBlock ?? true;
+    this.endHtmlBlockAtCloseTag = options?.endHtmlBlockAtCloseTag ?? false;
   }
 
   clone(): MarkdownLiteralContextTracker {
     const copy = new MarkdownLiteralContextTracker({
       excludeHtmlBlockTags: this.excludeHtmlBlockTags,
       allowBareType6Eol: this.allowBareType6Eol,
-      keepSameLineClosedHtmlBlock: this.keepSameLineClosedHtmlBlock,
+      endHtmlBlockAtCloseTag: this.endHtmlBlockAtCloseTag,
     });
     copy.fenceChar = this.fenceChar;
     copy.fenceLen = this.fenceLen;
     copy.htmlBlock = this.htmlBlock;
+    copy.htmlBlockCloseEnd = this.htmlBlockCloseEnd;
     copy.openTicks = this.openTicks;
     copy.pendingTicks = this.pendingTicks;
     copy.escaped = this.escaped;
@@ -381,6 +403,15 @@ export class MarkdownLiteralContextTracker {
       if (matchesHtmlEnd(this.htmlBlock, this.lineHtmlEndTail)) {
         this.lineHtmlClosed = true;
       }
+    } else if (this.htmlBlock === 'blank' && this.htmlBlockCloseEnd !== null) {
+      // Opt-in close-tag rule: an open Type 6/7 block also ends on the line
+      // that carries its own `</tag>`.
+      this.lineHtmlEndTail = (this.lineHtmlEndTail + ch).slice(
+        -HTML_END_TAIL_LEN,
+      );
+      if (this.htmlBlockCloseEnd.test(this.lineHtmlEndTail)) {
+        this.lineHtmlClosed = true;
+      }
     } else if (
       this.fenceChar === null &&
       this.htmlBlock === null &&
@@ -391,11 +422,11 @@ export class MarkdownLiteralContextTracker {
         if (started !== null) {
           this.lineHtmlStart = started;
           // A Type 6 block ends at a blank line, except that with
-          // `keepSameLineClosedHtmlBlock: false` a start line that also closes
-          // its own element (`<div>Done.</div>`) leaves nothing open. Track that
-          // close tag incrementally so it is still found past MAX_LINE_PREFIX.
-          if (started === 'blank' && !this.keepSameLineClosedHtmlBlock) {
-            const tag = HTML_OPEN_TAG_NAME_RE.exec(this.linePrefix)?.[1];
+          // `endHtmlBlockAtCloseTag` a start line that also closes its own
+          // element (`<div>Done.</div>`) leaves nothing open. Track that close
+          // tag incrementally so it is still found past MAX_LINE_PREFIX.
+          if (started === 'blank' && this.endHtmlBlockAtCloseTag) {
+            const tag = HTML_TAG_NAME_RE.exec(this.linePrefix)?.[1];
             this.lineHtmlCloseEnd = tag ? htmlTagEndMatcher(tag) : null;
           }
           if (this.tracksLineHtmlEnd) {
@@ -536,8 +567,9 @@ export class MarkdownLiteralContextTracker {
     // 2. Inside an open raw HTML block.
     if (this.htmlBlock !== null) {
       if (this.htmlBlock === 'blank') {
-        if (isBlank) {
+        if (isBlank || lineHtmlClosed) {
           this.htmlBlock = null;
+          this.htmlBlockCloseEnd = null;
         }
       } else if (lineHtmlClosed) {
         this.htmlBlock = null;
@@ -584,7 +616,20 @@ export class MarkdownLiteralContextTracker {
       lineHtmlStart ?? this.detectLineHtmlBlock(line, truncated);
     if (startedHtml !== null) {
       if (startedHtml === 'blank') {
-        this.htmlBlock = lineHtmlClosed ? null : 'blank';
+        const tag = this.endHtmlBlockAtCloseTag
+          ? HTML_TAG_NAME_RE.exec(line)?.[1]?.toLowerCase()
+          : undefined;
+        const closeEnd = tag ? htmlTagEndMatcher(tag) : null;
+        // An element already closed on its start line — its own `</tag>`, a
+        // self-closing `<div/>`, or a void `<hr>` — leaves nothing open, so it
+        // must not shield later lines.
+        const closedOnStartLine =
+          lineHtmlClosed ||
+          (closeEnd?.test(line) ?? false) ||
+          (tag !== undefined &&
+            (HTML_VOID_TAGS.has(tag) || SELF_CLOSING_HTML_START_RE.test(line)));
+        this.htmlBlock = closedOnStartLine ? null : 'blank';
+        this.htmlBlockCloseEnd = closedOnStartLine ? null : closeEnd;
       } else {
         const closedOnStartLine =
           lineHtmlClosed || matchesHtmlEnd(startedHtml, line);

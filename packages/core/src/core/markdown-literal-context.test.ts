@@ -135,29 +135,39 @@ describe('MarkdownLiteralContextTracker', () => {
     expect(tracker.inHtmlBlock).toBe(false);
   });
 
-  it('closes a Type 6 block on its start line only at its own tag boundary', () => {
-    const feedSameLineClosed = (line: string): boolean => {
+  it('closes a Type 6 block at its own tag boundary when opted in', () => {
+    const feedOptedIn = (text: string): boolean => {
       const tracker = new MarkdownLiteralContextTracker({
-        keepSameLineClosedHtmlBlock: false,
+        endHtmlBlockAtCloseTag: true,
       });
-      for (const ch of line + '\n') {
+      for (const ch of text) {
         tracker.feed(ch);
       }
       return tracker.inHtmlBlock;
     };
 
     // `</picture>` is not a `</p>` boundary, so the `<p>` block stays open.
-    expect(feedSameLineClosed('<p><picture></picture>')).toBe(true);
-    // A self-contained element leaves nothing open, past MAX_LINE_PREFIX too.
-    expect(feedSameLineClosed('<div>Done.</div>')).toBe(false);
-    expect(feedSameLineClosed(`<div>${'a'.repeat(400)}</div>`)).toBe(false);
-    expect(feedSameLineClosed('<details><summary>x</summary></details>')).toBe(
+    expect(feedOptedIn('<p><picture></picture>\n')).toBe(true);
+    // A closed element leaves nothing open, on its start line or a later one,
+    // and past MAX_LINE_PREFIX too.
+    expect(feedOptedIn('<div>Done.</div>\n')).toBe(false);
+    expect(feedOptedIn(`<div>${'a'.repeat(400)}</div>\n`)).toBe(false);
+    expect(feedOptedIn('<details><summary>x</summary></details>\n')).toBe(
       false,
     );
+    expect(feedOptedIn('<div>\nExample.\n</div>\n')).toBe(false);
+    expect(feedOptedIn('<custom-tag>\nExample.\n</custom-tag>\n')).toBe(false);
+    expect(feedOptedIn('<div/>\n')).toBe(false);
+    expect(feedOptedIn('<hr>\n')).toBe(false);
+    expect(feedOptedIn('</div>\n')).toBe(false);
+    // Still open while the element has not closed.
+    expect(feedOptedIn('<div>\nExample.\n')).toBe(true);
 
     // The CommonMark default is untouched: a Type 6 block ends at a blank line.
     const kept = new MarkdownLiteralContextTracker();
     kept.feed('<div>Done.</div>\n');
+    expect(kept.inHtmlBlock).toBe(true);
+    kept.feed('More.\n</div>\n');
     expect(kept.inHtmlBlock).toBe(true);
   });
 });
