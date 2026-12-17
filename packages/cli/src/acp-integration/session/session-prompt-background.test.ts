@@ -24,6 +24,8 @@ import {
   mockWorkflowRunRegistry,
   setTestSession,
   pinLegacyLoop,
+  hookBus,
+  allowOutput,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi } from 'vitest';
 
@@ -36,6 +38,7 @@ import {
   MAX_BACKGROUND_NOTIFICATION_QUEUE,
 } from '@qwen-code/qwen-code-core';
 import * as core from '@qwen-code/qwen-code-core';
+import * as autoMode from '@qwen-code/qwen-code-core/permissions/autoMode.js';
 
 import {
   getCurrentAgentId,
@@ -1153,7 +1156,6 @@ describe('Session', () => {
     });
 
     it('drains background task notifications through ACP after the prompt is idle', async () => {
-      pinLegacyLoop();
       mockChat.sendMessageStream = vi
         .fn()
         .mockResolvedValueOnce(createEmptyStream())
@@ -1222,7 +1224,6 @@ describe('Session', () => {
         expect.stringMatching(/^test-session-id########notification[\w-]+$/),
         undefined,
         {
-          isSessionTurn: false,
           retractToolCallsOnRetry: true,
           deliveredNotificationTurn: true,
         },
@@ -1309,7 +1310,6 @@ describe('Session', () => {
     });
 
     it('emits one terminal marker after all background notification response segments', async () => {
-      pinLegacyLoop();
       mockToolRegistry.getTool.mockReturnValue({
         name: 'read_file',
         kind: core.Kind.Read,
@@ -1413,8 +1413,8 @@ describe('Session', () => {
       expect(responseTurnIds[1]).toBe(responseTurnIds[0]);
       expect(responseTurnIds[2]).toBe(responseTurnIds[0]);
       // The notification and its tool-result continuation both stay out of the
-      // foreground ledger (P2): every notification send carries isSessionTurn
-      // false, so a fallback the notification exhausts cannot skip a recovered
+      // foreground ledger (P2): no notification send is marked isSessionTurn,
+      // so a fallback the notification exhausts cannot skip a recovered
       // fallback for the live turn. Call 0 is the user prompt; the rest are the
       // notification's own sends.
       const notificationSends = (
@@ -1423,7 +1423,7 @@ describe('Session', () => {
       expect(notificationSends.length).toBeGreaterThanOrEqual(2);
       expect(mockChatRecordingService.recordTurnStarted).toHaveBeenCalledOnce();
       for (const send of notificationSends) {
-        expect(send[4]).toMatchObject({ isSessionTurn: false });
+        expect(send[4]).not.toMatchObject({ isSessionTurn: true });
       }
       expect(responses).toEqual([
         expect.objectContaining({
@@ -2884,36 +2884,23 @@ describe('Session', () => {
     });
 
     it('cancels an in-flight background notification prompt', async () => {
-      pinLegacyLoop();
-      const notificationCompression = {
-        signal: undefined as AbortSignal | undefined,
-      };
-      mockLlmClient.tryCompressChat = vi
-        .fn()
-        .mockResolvedValueOnce({
-          originalTokenCount: 0,
-          newTokenCount: 0,
-          compressionStatus: core.CompressionStatus.NOOP,
-        })
-        .mockImplementationOnce(
-          async (_promptId: string, _force: boolean, signal: AbortSignal) => {
-            notificationCompression.signal = signal;
-            await new Promise<void>((resolve) => {
-              signal.addEventListener('abort', () => resolve(), {
-                once: true,
-              });
-            });
-            return {
-              originalTokenCount: 0,
-              newTokenCount: 0,
-              compressionStatus: core.CompressionStatus.NOOP,
-            };
-          },
-        );
+      let notificationSignal: AbortSignal | undefined;
       mockChat.sendMessageStream = vi
         .fn()
         .mockResolvedValueOnce(createEmptyStream())
-        .mockResolvedValueOnce(createEmptyStream());
+        .mockImplementationOnce(
+          (
+            _model: string,
+            request: { config: { abortSignal: AbortSignal } },
+          ) => {
+            notificationSignal = request.config.abortSignal;
+            return new Promise((_resolve, reject) => {
+              request.config.abortSignal.addEventListener('abort', () =>
+                reject(new DOMException('aborted', 'AbortError')),
+              );
+            });
+          },
+        );
 
       await session.prompt({
         sessionId: 'test-session-id',
@@ -2933,12 +2920,12 @@ describe('Session', () => {
       });
 
       await vi.waitFor(() => {
-        expect(mockLlmClient.tryCompressChat).toHaveBeenCalledTimes(2);
+        expect(notificationSignal).toBeDefined();
       });
 
       await session.cancelPendingPrompt();
 
-      expect(notificationCompression.signal?.aborted).toBe(true);
+      expect(notificationSignal?.aborted).toBe(true);
       await vi.waitFor(() => {
         expect(mockClient.extNotification).toHaveBeenCalledWith(
           '_qwencode/end_turn',
@@ -2955,30 +2942,23 @@ describe('Session', () => {
     });
 
     it('aborts an in-flight background notification before accepting a user prompt', async () => {
-      pinLegacyLoop();
-      const noopCompression = {
-        originalTokenCount: 0,
-        newTokenCount: 0,
-        compressionStatus: core.CompressionStatus.NOOP,
-      };
       let notificationSignal: AbortSignal | undefined;
-      mockLlmClient.tryCompressChat = vi
-        .fn()
-        .mockResolvedValueOnce(noopCompression)
-        .mockImplementationOnce(
-          async (_promptId: string, _force: boolean, signal: AbortSignal) => {
-            notificationSignal = signal;
-            await new Promise<void>((resolve) => {
-              signal.addEventListener('abort', () => resolve(), {
-                once: true,
-              });
-            });
-            return noopCompression;
-          },
-        )
-        .mockResolvedValue(noopCompression);
       mockChat.sendMessageStream = vi
         .fn()
+        .mockResolvedValueOnce(createEmptyStream())
+        .mockImplementationOnce(
+          (
+            _model: string,
+            request: { config: { abortSignal: AbortSignal } },
+          ) => {
+            notificationSignal = request.config.abortSignal;
+            return new Promise((_resolve, reject) => {
+              request.config.abortSignal.addEventListener('abort', () =>
+                reject(new DOMException('aborted', 'AbortError')),
+              );
+            });
+          },
+        )
         .mockResolvedValue(createEmptyStream());
 
       await session.prompt({
@@ -3013,29 +2993,22 @@ describe('Session', () => {
     });
 
     it('persists an accepted daemon completion before a user prompt can abort its turn', async () => {
-      pinLegacyLoop();
-      const noopCompression = {
-        originalTokenCount: 0,
-        newTokenCount: 0,
-        compressionStatus: core.CompressionStatus.NOOP,
-      };
       let notificationSignal: AbortSignal | undefined;
-      mockLlmClient.tryCompressChat = vi
-        .fn()
-        .mockImplementationOnce(
-          async (_promptId: string, _force: boolean, signal: AbortSignal) => {
-            notificationSignal = signal;
-            await new Promise<void>((resolve) => {
-              signal.addEventListener('abort', () => resolve(), {
-                once: true,
-              });
-            });
-            return noopCompression;
-          },
-        )
-        .mockResolvedValue(noopCompression);
       mockChat.sendMessageStream = vi
         .fn()
+        .mockImplementationOnce(
+          (
+            _model: string,
+            request: { config: { abortSignal: AbortSignal } },
+          ) => {
+            notificationSignal = request.config.abortSignal;
+            return new Promise((_resolve, reject) => {
+              request.config.abortSignal.addEventListener('abort', () =>
+                reject(new DOMException('aborted', 'AbortError')),
+              );
+            });
+          },
+        )
         .mockResolvedValue(createEmptyStream());
 
       await expect(
@@ -3424,7 +3397,6 @@ describe('Session', () => {
         askRule,
         noAllow = false,
       }) => {
-        pinLegacyLoop();
         const workspace = selector ?? 'repo-b-id';
         const workspaceGeneration = sameWorkspace
           ? 'generation-a'
@@ -3457,7 +3429,6 @@ describe('Session', () => {
           () => resolveWorkspace,
         );
         mockConfig.getDisableAllHooks = vi.fn(() => false);
-        mockConfig.getMessageBus = vi.fn().mockReturnValue({});
         mockConfig.getAutoModeSettings = vi.fn().mockReturnValue({});
         mockConfig.getAutoModeDenialState = vi.fn().mockReturnValue({
           consecutiveBlock: 0,
@@ -3486,12 +3457,7 @@ describe('Session', () => {
             .fn()
             .mockReturnValue({ generateJson });
         }
-        vi.spyOn(core, 'firePreToolUseHook').mockResolvedValue({
-          shouldProceed: true,
-        });
-        const permissionHook = vi
-          .spyOn(core, 'firePermissionRequestHook')
-          .mockResolvedValue({ hasDecision: true, shouldAllow: true });
+        const hooks = hookBus({ PermissionRequest: allowOutput() });
         mockToolRegistry.getTool.mockReturnValue(
           new core.CreateSubSessionTool(mockConfig),
         );
@@ -3539,7 +3505,7 @@ describe('Session', () => {
             ).toBe(true);
           }
         }
-        expect(permissionHook).toHaveBeenCalledTimes(asks ? 1 : 0);
+        expect(hooks.inputs('PermissionRequest')).toHaveLength(asks ? 1 : 0);
         expect(request).toHaveBeenCalledTimes(asks ? 1 : 0);
         if (deny && deny !== workspace) {
           expect(resolveWorkspace).toHaveBeenCalledExactlyOnceWith(
@@ -3613,11 +3579,12 @@ describe('Session', () => {
         modeAfterDestination: ApprovalMode.YOLO,
       },
       {
-        label: 'replacement YOLO callback overrides an older DEFAULT snapshot',
+        label:
+          'replacement keeps an older DEFAULT snapshot after a YOLO switch',
         replacement: true,
         initialMode: ApprovalMode.DEFAULT,
         shouldBlock: false,
-        launches: true,
+        launches: false,
         modeAfterPermissionSnapshot: ApprovalMode.YOLO,
       },
 
@@ -3728,7 +3695,6 @@ describe('Session', () => {
         changeBeforeExecution,
         addAskAfterClassification,
       }) => {
-        pinLegacyLoop();
         const toolName = core.ToolNames.CREATE_SUB_SESSION;
         const args = {
           prompt: 'summarize',
@@ -3764,7 +3730,6 @@ describe('Session', () => {
           () => resolveWorkspace,
         );
         mockConfig.getDisableAllHooks = vi.fn(() => false);
-        mockConfig.getMessageBus = vi.fn().mockReturnValue({});
         mockConfig.getAutoModeSettings = vi.fn().mockReturnValue({});
         mockConfig.getAutoModeDenialState = vi.fn().mockReturnValue({
           consecutiveBlock: 0,
@@ -3782,7 +3747,7 @@ describe('Session', () => {
           finishClassification = resolve;
         });
         const classify = vi
-          .spyOn(core, 'evaluateAutoMode')
+          .spyOn(autoMode, 'evaluateAutoMode')
           .mockImplementation(async () => {
             if (modeAfterClassification) await classificationGate;
             if (addAskAfterClassification) {
@@ -3811,13 +3776,8 @@ describe('Session', () => {
             })
           : undefined;
         mockConfig.getToolInvocationGuard = vi.fn(() => invocationGuard);
-        vi.spyOn(core, 'firePreToolUseHook').mockResolvedValue({
-          shouldProceed: true,
-        });
-        vi.spyOn(core, 'firePermissionRequestHook').mockResolvedValue({
-          hasDecision: true,
-          shouldAllow: true,
-          ...(replacement ? { updatedInput } : {}),
+        hookBus({
+          PermissionRequest: allowOutput(replacement ? { updatedInput } : {}),
         });
         const realTool = new core.CreateSubSessionTool(mockConfig);
         const automaticConfirmation = vi.fn();
@@ -3943,7 +3903,7 @@ describe('Session', () => {
           (!replacement && modeAfterClassification === ApprovalMode.YOLO);
         const expectedClassifierCalls = expectsYoloWaiver ? 0 : 1;
 
-        if (replacement && launches) {
+        if (replacement && launches && !expectsYoloWaiver) {
           expect(automaticConfirmation).toHaveBeenCalledExactlyOnceWith(
             approvalMode,
           );
@@ -3967,6 +3927,13 @@ describe('Session', () => {
           });
         } else {
           expect(spawn).not.toHaveBeenCalled();
+          if (modeAfterPermissionSnapshot === ApprovalMode.YOLO) {
+            expect(
+              JSON.stringify(
+                mockChatRecordingService.recordToolResult.mock.calls,
+              ),
+            ).toContain('A named workspace requires one-time approval.');
+          }
           if (addAskAfterClassification) {
             expect(
               mockChatRecordingService.recordToolResult,
@@ -4457,7 +4424,6 @@ describe('Session', () => {
       ['missing from history', false],
       ['already in history', true],
     ])('relays a send receipt %s', async (_scenario, receiptInHistory) => {
-      pinLegacyLoop();
       mockChat.sendMessageStream = vi
         .fn()
         .mockResolvedValue(createEmptyStream());
@@ -4503,7 +4469,7 @@ describe('Session', () => {
           expect.any(String),
           undefined,
           // Background notifications opt out of the foreground ledger (P2).
-          expect.objectContaining({ isSessionTurn: false }),
+          expect.not.objectContaining({ isSessionTurn: true }),
         );
       });
       expect(
@@ -4729,7 +4695,6 @@ describe('Session', () => {
     });
 
     it('drains background shell notifications through ACP after the prompt is idle', async () => {
-      pinLegacyLoop();
       mockChat.sendMessageStream = vi
         .fn()
         .mockResolvedValueOnce(createEmptyStream())
@@ -4789,7 +4754,6 @@ describe('Session', () => {
         expect.stringMatching(/^test-session-id########notification[\w-]+$/),
         undefined,
         {
-          isSessionTurn: false,
           retractToolCallsOnRetry: true,
           deliveredNotificationTurn: true,
         },

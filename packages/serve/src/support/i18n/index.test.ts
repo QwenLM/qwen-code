@@ -40,16 +40,10 @@ describe('bundled locale fallback', () => {
     });
 
     const { setLanguageAsync, t } = await import('./index.js');
-    const { languageCommand } = await import(
-      '../ui/commands/languageCommand.js'
-    );
 
     await setLanguageAsync('zh');
 
     expect(t('show version info')).toBe('显示版本信息');
-    expect(languageCommand.description).not.toBe(
-      'View or change the language setting',
-    );
   }, 20000);
 
   it('falls back to bundled translations when a user locale default export is null', async () => {
@@ -142,7 +136,9 @@ describe('language normalization', () => {
     const { initializeI18n, getCurrentLanguage, t } = await import(
       './index.js'
     );
-    const { resolveSupportedLanguage } = await import('./languages.js');
+    const { resolveSupportedLanguage } = await import(
+      '@qwen-code/settings/i18n/languages.js'
+    );
 
     expect(resolveSupportedLanguage('ar')).toBe('ar');
     expect(resolveSupportedLanguage('ar-SA')).toBe('ar');
@@ -157,7 +153,9 @@ describe('language normalization', () => {
 
 describe('supported language resolution', () => {
   it('prefers the longest supported locale match', async () => {
-    const { resolveSupportedLanguage } = await import('./languages.js');
+    const { resolveSupportedLanguage } = await import(
+      '@qwen-code/settings/i18n/languages.js'
+    );
 
     expect(resolveSupportedLanguage('zh-TW')).toBe('zh-TW');
     expect(resolveSupportedLanguage('zh_TW')).toBe('zh-TW');
@@ -165,7 +163,9 @@ describe('supported language resolution', () => {
   });
 
   it('keeps existing fallback behavior for generic Chinese locales', async () => {
-    const { resolveSupportedLanguage } = await import('./languages.js');
+    const { resolveSupportedLanguage } = await import(
+      '@qwen-code/settings/i18n/languages.js'
+    );
 
     expect(resolveSupportedLanguage('zh-CN')).toBe('zh');
     expect(resolveSupportedLanguage('zh-HK')).toBe('zh');
@@ -174,7 +174,9 @@ describe('supported language resolution', () => {
   // Without the registration check-i18n only warns about a missing or extra
   // Arabic key, so the shipped catalog could drift with a green checker.
   it('holds the in-tree Arabic catalog to exact en.js key parity', async () => {
-    const { SUPPORTED_LANGUAGES } = await import('./languages.js');
+    const { SUPPORTED_LANGUAGES } = await import(
+      '@qwen-code/settings/i18n/languages.js'
+    );
 
     expect(
       SUPPORTED_LANGUAGES.find((language) => language.code === 'ar')

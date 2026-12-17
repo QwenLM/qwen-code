@@ -165,7 +165,6 @@ import {
 } from './session-fork-record-remap.js';
 import { SessionOrganizationService } from './session-organization-service.js';
 import {
-  readDeletedTelemetryIds,
   TELEMETRY_DELETION_FIELDS,
   type TelemetryDeletionIds,
 } from '../utils/message-group-deletion.js';
@@ -196,6 +195,15 @@ import {
   removeSessionAttributionSidecar,
   sessionAttributionSidecarPath,
 } from './session-attribution-sidecar.js';
+import {
+  moveSessionTelemetrySidecar,
+  removeSessionTelemetrySidecar,
+  sessionTelemetrySidecarPath,
+} from './session-telemetry-sidecar.js';
+import {
+  copyForkTelemetrySidecar,
+  restoreSessionTelemetry,
+} from './session-telemetry-lifecycle.js';
 import type { AttributionSnapshot } from './commitAttribution.js';
 import {
   SESSION_FILE_PATTERN,
@@ -2287,20 +2295,16 @@ export class SessionService {
     removeSessionPromptTimeSidecar(
       this.getPromptTimeSidecarPathForState(sessionId, droppedState),
     );
+    const droppedDir = this.getChatsDirForState(droppedState);
     removeSessionAttributionSidecar(
-      sessionAttributionSidecarPath(
-        this.getChatsDirForState(droppedState),
-        sessionId,
-      ),
+      sessionAttributionSidecarPath(droppedDir, sessionId),
     );
-    removeSessionCwdSidecar(
-      sessionCwdSidecarPath(this.getChatsDirForState(droppedState), sessionId),
+    removeSessionTelemetrySidecar(
+      sessionTelemetrySidecarPath(droppedDir, sessionId),
     );
+    removeSessionCwdSidecar(sessionCwdSidecarPath(droppedDir, sessionId));
     removeSessionFollowupSidecar(
-      sessionFollowupSidecarPath(
-        this.getChatsDirForState(droppedState),
-        sessionId,
-      ),
+      sessionFollowupSidecarPath(droppedDir, sessionId),
     );
   }
 
@@ -2486,6 +2490,12 @@ export class SessionService {
       moveSessionAttributionSidecar(
         sessionAttributionSidecarPath(srcChatsDir, sessionId),
         sessionAttributionSidecarPath(dstChatsDir, sessionId),
+      ),
+    );
+    moveOptionalSidecar('telemetry sidecar', () =>
+      moveSessionTelemetrySidecar(
+        sessionTelemetrySidecarPath(srcChatsDir, sessionId),
+        sessionTelemetrySidecarPath(dstChatsDir, sessionId),
       ),
     );
     moveOptionalSidecar('cwd sidecar', () =>
@@ -4875,24 +4885,21 @@ export class SessionService {
       }
     }
     const fileHistorySnapshots = fileHistoryAccumulator.finish();
-    const deletedTelemetry: TelemetryDeletionIds = {};
-    for (const field of TELEMETRY_DELETION_FIELDS) {
-      const deletedIds = new Set<string>();
-      for (const record of records) {
-        if (record.sessionId !== sessionId) continue;
-        for (const id of readDeletedTelemetryIds(record, field) ?? []) {
-          deletedIds.add(id);
-        }
-      }
-      if (deletedIds.size > 0) deletedTelemetry[field] = [...deletedIds];
-    }
+    const telemetry = await restoreSessionTelemetry({
+      storage: this.storage,
+      chatsDir: path.dirname(filePath),
+      sessionId,
+      records,
+      activeMessages: messages,
+    });
+    conversation.messages = telemetry.messages;
 
     return {
       conversation,
       filePath,
       ...(archiveReadIdentity ? { archiveReadIdentity } : {}),
       lastCompletedUuid: lastMessage.uuid,
-      ...deletedTelemetry,
+      ...telemetry.deletedTelemetry,
       fileHistorySnapshots,
       ...(sourceReadComplete
         ? restoreSessionSources(records, firstRecord.sessionId)
@@ -5341,6 +5348,9 @@ export class SessionService {
       removeSessionAttributionSidecar(
         sessionAttributionSidecarPath(d, sessionId),
       ),
+    );
+    removeSidecar((d) =>
+      removeSessionTelemetrySidecar(sessionTelemetrySidecarPath(d, sessionId)),
     );
     removeSidecar((d) =>
       removeSessionCwdSidecar(sessionCwdSidecarPath(d, sessionId)),
@@ -6671,6 +6681,18 @@ export class SessionService {
         newSessionId,
         activeMessages,
         atRecordId: options.atRecordId,
+        warn: (message) => this.warn(message),
+      });
+      await copyForkTelemetrySidecar({
+        storage: this.storage,
+        chatsDir,
+        sessionId: sourceSessionId,
+        records: boundedRecords,
+        activeMessages,
+        newSessionId,
+        projectRoot: this.projectRoot,
+        forked,
+        nearestRetainedPredecessor,
         warn: (message) => this.warn(message),
       });
       try {
