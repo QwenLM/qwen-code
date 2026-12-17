@@ -2,7 +2,7 @@
 
 [English](turn-critical-path-timing.md) | [简体中文](turn-critical-path-timing.zh-CN.md)
 
-状态：**S1 纯逻辑内核、S2 独立于 OTel 的生命周期接线与 S3 模型/压缩/重试/里程碑埋点已实现**（`turn-critical-path.ts`、`turn-timing-tracker.ts`、`retry-wait.ts`、`llm-chat.ts`、`turn.ts`、`client.ts`、`sdk.ts`、`Session.ts`、`nonInteractiveCli.ts`、`use-llm-stream.ts`、`live-session.ts`）；**S4–S5** 工具/透出接线与 **S6** 可选单会话持久化/统计增强为后续切片计划。
+状态：**S1–S4 已实现**（`turn-critical-path.ts`、`turn-timing-tracker.ts`、`turn-timing-tool-hooks.ts`、`retry-wait.ts`、`llm-chat.ts`、`turn.ts`、`coreToolScheduler.ts`、`client.ts`、`sdk.ts`、`Session.ts`、`nonInteractiveCli.ts`、`use-llm-stream.ts`、`live-session.ts`）；**S5** OTel/Daemon 透出与 **S6** 可选单会话持久化/统计增强为后续切片计划。
 
 ## 1. 问题背景与现状
 
@@ -59,11 +59,11 @@
 - 不在 `runAgentLoop` 内创建或结束 tracker，因为 ACP 和 TUI 会按 `maxRounds: 1` 逐轮调用它。
 - 入口守卫排除 `isInternalPromptId(promptId)` 与活跃子代理上下文（`subagentIdentityContext.getStore()`）。
 
-### 3.3 模型、压缩、重试与工具埋点（S3 已实现；S4 计划）
+### 3.3 模型、压缩、重试与工具埋点（S3–S4 — 已实现）
 
 - **`llm-chat.ts`（S3 — 已实现）**：两处 `tryCompress`（请求前与 reactive）包 `compaction`，并在所有模型流式请求的唯一汇合点 `makeApiCallAndProcessStream`（覆盖主尝试、`MAX_TOKENS` 续写、模型回退与 prepared resume）包 `sampling`，跳过 forked chat。压缩侧查共用主 `promptId`，外层 `compaction` 括号吞掉内部请求并屏蔽过早里程碑，避免污染 `sampling` 或误触 Turn `ttftMs`；`UserPromptSubmit`、memory recall 与 `Stop` hook 落在括号外，自然归入 `overhead`。
 - **`turn.ts` `Turn.run` + `retry-wait.ts`（S3 — 已实现）**：在 `chat.sendMessageStream` / `sendPreparedMessageStream` 返回的流迭代器外挂载支持嵌套组合的 `bindRetryWaitObserver`，使 `retry.ts:observedDelay`（HTTP 与内容重试）及 `llm-chat.ts:delay`（流中断重试）自动从 `sampling`（及独立流退避）中切出 `retryBackoff`，并在 resolve、abort、`skipDelay` 时同步关闭。`Turn.run` 在首个非空 `Thought` / `Content` / `ToolCallPreparation` / `ToolCallRequest` latch `firstModelOutput`（`ttftMs`），在首个非空 `Content` latch `firstVisibleTextMs`。
-- **双工具引擎（S4 — 计划）**：将 `CoreToolScheduler`（经轻量兄弟模块以遵守超大源文件净增行门禁）与 ACP `Session.runToolCallsUntracked`（`batches` + `runBounded` + `evaluateAutoMode` + `#requestPermissionQueued` + 执行起点）统一接入 `ToolBatchTiming`。Code Mode 嵌套并发标 `code_mode_nested_concurrency`；`streamingToolDispatch` 首批标 `streaming_dispatch_unattributed`，后续可将 `onToolCall` 采样前缀快照接入 `ToolBatchTiming`。
+- **双工具引擎（S4 — 已实现）**：通过兄弟模块 `turn-timing-tool-hooks.ts` 为 `CoreToolScheduler` 提供 `SchedulerTurnTimingAdapter`（严格控制 `coreToolScheduler.ts` 净增行数），为 ACP `Session.runToolCallsUntracked`（`batches` + `runBounded` + `evaluateAutoMode` + `#requestPermissionQueued` + 执行起点）提供 `AcpToolBatchTimingHelper` / `wrapToolAutoReview` / `wrapToolUserWait`。两条路径共用 `TurnTimingTracker.beginToolBatch()` 与 `ToolBatchTiming`，在真正进入执行时 latch `firstToolStartMs`，出现并发 Code Mode 嵌套调用时标 `code_mode_nested_concurrency`，认领流式预分发执行时标 `streaming_dispatch_unattributed`。
 
 ### 3.4 透出契约（S5 与可选 S6 — 计划）
 
@@ -88,6 +88,6 @@
 | **S1（已实现）** | 纯 `CriticalPath` + `ToolBatchTiming` 内核与双语设计文档                      | `packages/core/src/core/turn-critical-path.ts`、`turn-critical-path.test.ts`、`docs/design/turn-critical-path-timing.{md,zh-CN.md}`                          | 单元测试覆盖 8 类别拆解、重叠夹紧、子窗口裁剪、共享前缀、流式隐藏与拖尾、缺依赖 `unknown`、`maxDepth` 折叠、截断误差上界、并发批取最晚支、`userWait > autoReview > tools`、串行子批屏障、并发槽排队间隙、里程碑 latch、幂等性与不完整报告；通过 `npm run build && npm run typecheck`。 |
 | **S2（已实现）** | 独立于 OTel 的 `TurnTimingTracker` 注册表与 Turn 生命周期接线                 | `turn-timing-tracker.ts`、`sdk.ts`、`client.ts`、`Session.ts`、`nonInteractiveCli.ts`、`use-llm-stream.ts`、`live-session.ts`                                | 在 OTel 关闭下验证 ACP/Headless/TUI 完整闭环、单次冻结幂等、`maxRounds: 1` 多轮归并、子代理与内部提示隔离、TTL 清理。                                                                                                                                                                  |
 | **S3（已实现）** | `sampling`、`compaction`、`retryBackoff` 与模型里程碑                         | `turn-timing-tracker.ts`、`retry-wait.ts`、`llm-chat.ts`、`turn.ts`                                                                                          | 假流测试覆盖正常采样、HTTP/内容/流中断重试、abort/`skipDelay` 同步关闭、请求前与 reactive 压缩不污染 `sampling` 与 `ttftMs`。                                                                                                                                                          |
-| **S4（计划）**   | 双工具引擎接线（`CoreToolScheduler` + ACP `Session.ts`）与 `firstToolStartMs` | `turn-timing-tool-hooks.ts`、`coreToolScheduler.ts`、`Session.ts`、`streaming-tool-dispatch.ts`                                                              | 双引擎测试覆盖并发工具拖尾、分区屏障、`autoReview`、`userWait`、Code Mode 不完整标记、既有耗时指标零回归。                                                                                                                                                                             |
+| **S4（已实现）** | 双工具引擎接线（`CoreToolScheduler` + ACP `Session.ts`）与 `firstToolStartMs` | `turn-timing-tracker.ts`、`turn-timing-tool-hooks.ts`、`coreToolScheduler.ts`、`Session.ts`                                                                  | 双引擎测试覆盖并发工具拖尾、分区屏障、`autoReview`、`userWait`、Code Mode 不完整标记、流式预分发标记、既有耗时指标零回归。                                                                                                                                                             |
 | **S5（计划）**   | OTel 指标与 ACP `_meta` → `acp-bridge` → `DaemonMetricsRing`                  | `telemetry/turn-timing.ts`、`daemon-tracing.ts`、`Session.ts`、`session-control-plane.ts`、`run-qwen-serve.ts`、`daemon-metrics-ring.ts`、`daemon-status.ts` | mock meter 断言、SSE `turn_complete` 不变契约测试、`_meta` 非法载荷拒绝测试、`DaemonMetricsRing` 窗口聚合测试。                                                                                                                                                                        |
 | **S6（可选）**   | `UsageHistory.turns[]` 与/或 `turn_result.timing`                             | `usage-history.ts`、`chatRecordingService.ts`、`Session.ts`                                                                                                  | Schema 校验、旧记录兼容性、managed sink 透传测试。                                                                                                                                                                                                                                     |

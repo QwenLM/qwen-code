@@ -528,4 +528,30 @@ describe('ToolBatchTiming and ToolCallTiming', () => {
       unknownMs: 0,
     });
   });
+
+  it('keeps pre-batch gaps as overhead while attributing intra-batch queueing gaps to tools', () => {
+    const prefix = recordWork(null, 0, 100, 'sampling');
+    // 100..115 is pre-batch framework overhead; batch starts at 115.
+    const batch = new ToolBatchTiming({ prefix, startedAt: 115 });
+
+    // Queued call waits in batch concurrency slot from 115..140, runs 140..200.
+    const queued = batch.startCall({ startedAt: 140 });
+    queued.finish(200);
+
+    const result = batch.complete();
+    expect(result.complete).toBe(true);
+    if (!result.complete) return;
+
+    expect(computeCriticalPathDurations(result.path, 0, 200)).toEqual({
+      durationMs: 200,
+      samplingMs: 100,
+      retryBackoffMs: 0,
+      compactionMs: 0,
+      autoReviewMs: 0,
+      userWaitMs: 0,
+      toolsMs: 85, // 115..140 (queue) + 140..200 (run)
+      overheadMs: 15, // 100..115 (pre-batch gap)
+      unknownMs: 0,
+    });
+  });
 });

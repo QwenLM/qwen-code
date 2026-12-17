@@ -197,6 +197,7 @@ import {
   discardPreDispatchedToolExecution,
   type ClaimedPreDispatchedToolExecution,
 } from '../event-bus/streaming-tool-dispatch.js';
+import { SchedulerTurnTimingAdapter } from './turn-timing-tool-hooks.js';
 import {
   getToolConcurrencyLimit,
   partitionByConcurrencySafety,
@@ -1952,6 +1953,7 @@ export class CoreToolScheduler {
     CodeModeTiming
   >();
   private readonly toolApiTimings = new Map<string, ToolApiTiming>();
+  private readonly turnTiming = new SchedulerTurnTimingAdapter();
   private toolTimingSink?: (
     event: ToolCallEvent,
     apiRanges: readonly ToolTimeRange[],
@@ -2178,6 +2180,9 @@ export class CoreToolScheduler {
     });
     if (timing) {
       timing.pending++;
+      if (timing.pending > 1) {
+        this.turnTiming.markCodeModeNestedConcurrency(parent.callId);
+      }
       const remove = () => timing.pending--;
       void settled.then(remove, remove);
     }
@@ -2343,6 +2348,7 @@ export class CoreToolScheduler {
     auxiliaryData?: unknown,
     executionStatus?: ToolExecutionStatus,
   ): void {
+    let transitioned = false;
     this.toolCalls = this.toolCalls.map((currentCall) => {
       if (
         currentCall.request.callId !== targetCallId ||
@@ -2352,6 +2358,7 @@ export class CoreToolScheduler {
       ) {
         return currentCall;
       }
+      transitioned = true;
 
       // currentCall is a non-terminal state here and should have startTime and tool.
       const existingStartTime = currentCall.startTime;
@@ -2520,6 +2527,9 @@ export class CoreToolScheduler {
         }
       }
     });
+    if (transitioned) {
+      this.turnTiming.onStatusTransition(targetCallId, newStatus);
+    }
     this.notifyToolCallsUpdate();
     void this.checkAndNotifyCompletion().catch((error: unknown) => {
       debugLogger.warn(
@@ -2680,6 +2690,7 @@ export class CoreToolScheduler {
     decision: ToolBlockedDecision,
     source: ToolBlockedSource,
   ): void {
+    this.turnTiming.leaveUserWait(callId);
     const span = this.blockedSpans.get(callId);
     if (!span) return;
     this.blockedSpans.delete(callId);
@@ -3262,6 +3273,7 @@ export class CoreToolScheduler {
     );
     this.retired = true;
     this.activeRequest = undefined;
+    this.turnTiming.abortBatch();
     replacement.requestQueue = this.requestQueue;
     replacement.validationRetryCounts = new Map(this.validationRetryCounts);
     replacement.drainRequestQueueIfIdle();
@@ -3281,6 +3293,7 @@ export class CoreToolScheduler {
     return runWithHookExecutionOwner(owner, () =>
       this._schedule(request, signal, runtimeView),
     ).catch((error: unknown) => {
+      this.turnTiming.abortBatch();
       for (const item of items) {
         this.hookOwners.delete(item.callId);
         this.toolApiTimings.delete(item.callId);
@@ -3389,6 +3402,7 @@ export class CoreToolScheduler {
           ),
         ),
       );
+      this.turnTiming.beginBatch(requestsToProcess);
       // args are cloned at intake: callers pass args that may alias the
       // model-emitted functionCall part stored in chat history, and
       // _executeToolCallBody later rewrites PATH_ARG_KEYS on request.args in
@@ -4015,6 +4029,7 @@ export class CoreToolScheduler {
           this.openToolSpan(toolCall.request, toolCall.tool, batchState);
         if (toolCall.status === 'cancelled' || toolCall.status === 'error') {
           applyEarlyTerminalToolSpanStatus(span, toolCall);
+          this.turnTiming.finishCall(toolCall.request.callId);
         }
         this.finalizeToolSpan(toolCall.request.callId);
       }
@@ -4443,22 +4458,26 @@ export class CoreToolScheduler {
               canonicalName,
               toolParams,
             );
-            const decision = await this.withToolApiTiming(reqInfo, () =>
-              runInRequestGoalContext(reqInfo, () =>
-                evaluateAutoMode({
-                  ctx: pmCtx,
-                  pmForcedAsk,
-                  forceReview:
-                    invocation.requiresAutoReviewOnAllow?.() === true,
-                  toolParams,
-                  ...classifierCtx,
-                  config: this.config,
-                  signal,
-                  skipClassifierReason: fallback.fallback
-                    ? fallback.reason
-                    : undefined,
-                }),
-              ),
+            const decision = await this.turnTiming.wrapAutoReview(
+              reqInfo.callId,
+              () =>
+                this.withToolApiTiming(reqInfo, () =>
+                  runInRequestGoalContext(reqInfo, () =>
+                    evaluateAutoMode({
+                      ctx: pmCtx,
+                      pmForcedAsk,
+                      forceReview:
+                        invocation.requiresAutoReviewOnAllow?.() === true,
+                      toolParams,
+                      ...classifierCtx,
+                      config: this.config,
+                      signal,
+                      skipClassifierReason: fallback.fallback
+                        ? fallback.reason
+                        : undefined,
+                    }),
+                  ),
+                ),
             );
             if (
               this.cancelPreExecutionIfAborted(reqInfo.callId, signal, toolSpan)
@@ -6030,25 +6049,31 @@ export class CoreToolScheduler {
         this.hookReplacedInputCallIds,
       );
 
-      for (const batch of batches) {
-        if (batch.concurrent && batch.calls.length > 1) {
-          await this.runConcurrently(batch.calls, signal);
-          if (this.hasExecutingOrAwaitingApprovalCall()) {
-            return;
-          }
-        } else {
-          for (const call of batch.calls) {
-            if (
-              this.schedulerOptions.beforeToolLaunch &&
-              (await this.launchRefused(call))
-            ) {
-              continue;
-            }
-            await this.executeSingleToolCall(call, signal);
+      for (let batchIndex = 0; batchIndex < batches.length; batchIndex++) {
+        const batch = batches[batchIndex]!;
+        this.turnTiming.onSubBatchStart(batchIndex === 0);
+        try {
+          if (batch.concurrent && batch.calls.length > 1) {
+            await this.runConcurrently(batch.calls, signal);
             if (this.hasExecutingOrAwaitingApprovalCall()) {
               return;
             }
+          } else {
+            for (const call of batch.calls) {
+              if (
+                this.schedulerOptions.beforeToolLaunch &&
+                (await this.launchRefused(call))
+              ) {
+                continue;
+              }
+              await this.executeSingleToolCall(call, signal);
+              if (this.hasExecutingOrAwaitingApprovalCall()) {
+                return;
+              }
+            }
           }
+        } finally {
+          this.turnTiming.onSubBatchEnd();
         }
       }
     }
@@ -6921,6 +6946,7 @@ export class CoreToolScheduler {
             // boundary so setup failures remain not_started.
             executionStartedAt = performance.now();
             this.setStatusInternal(callId, 'executing');
+            this.turnTiming.onExecutionStart(callId, executionStartedAt);
             execSpan = startToolExecutionSpan({
               toolName: canonicalName,
               callId,
@@ -6971,6 +6997,7 @@ export class CoreToolScheduler {
             // boundary so setup failures remain not_started.
             executionStartedAt = performance.now();
             this.setStatusInternal(callId, 'executing');
+            this.turnTiming.onExecutionStart(callId, executionStartedAt);
             execSpan = startToolExecutionSpan({
               toolName: canonicalName,
               callId,
@@ -6990,6 +7017,7 @@ export class CoreToolScheduler {
                     )
                   : undefined;
               if (claimed) {
+                this.turnTiming.markPreDispatchedClaimed(callId);
                 preDispatched = claimed;
                 return claimed.awaitResult(execSignal);
               }
@@ -8980,12 +9008,16 @@ export class CoreToolScheduler {
         // next tool call arrived (#9420). Placed immediately before the
         // callback (no await in between) so the clear and the history commit
         // land in the same React render.
+        this.turnTiming.completeBatch(
+          completedCalls.map((call) => call.request.callId),
+        );
         this.notifyToolCallsUpdate();
         if (this.onAllToolCallsComplete) {
           await this.onAllToolCallsComplete(completedCalls);
         }
       } finally {
         try {
+          this.turnTiming.abortBatch();
           // Completion callbacks and output-budget transforms are external
           // failure points. Never leave the one span deliberately deferred
           // for PostToolBatch open when one of them throws.
@@ -9361,24 +9393,26 @@ export class CoreToolScheduler {
               pendingTool.request.name,
               toolParams,
             );
-          const decision = await this.withToolApiTiming(
-            pendingTool.request,
+          const decision = await this.turnTiming.wrapAutoReview(
+            pendingTool.request.callId,
             () =>
-              runInRequestGoalContext(pendingTool.request, () =>
-                evaluateAutoMode({
-                  ctx: pmCtx,
-                  pmForcedAsk,
-                  forceReview:
-                    pendingTool.invocation.requiresAutoReviewOnAllow?.() ===
-                    true,
-                  toolParams,
-                  ...classifierCtx,
-                  config: this.config,
-                  signal,
-                  skipClassifierReason: fallback.fallback
-                    ? fallback.reason
-                    : undefined,
-                }),
+              this.withToolApiTiming(pendingTool.request, () =>
+                runInRequestGoalContext(pendingTool.request, () =>
+                  evaluateAutoMode({
+                    ctx: pmCtx,
+                    pmForcedAsk,
+                    forceReview:
+                      pendingTool.invocation.requiresAutoReviewOnAllow?.() ===
+                      true,
+                    toolParams,
+                    ...classifierCtx,
+                    config: this.config,
+                    signal,
+                    skipClassifierReason: fallback.fallback
+                      ? fallback.reason
+                      : undefined,
+                  }),
+                ),
               ),
           );
           if (!isActive()) return;

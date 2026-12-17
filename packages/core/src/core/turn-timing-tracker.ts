@@ -12,8 +12,10 @@ import {
 } from '../utils/subagentNameContext.js';
 import {
   computeCriticalPathDurations,
+  joinCriticalPath,
   MAX_CRITICAL_PATH_DEPTH,
   recordWork,
+  ToolBatchTiming,
   type CriticalPath,
   type IncompleteReason,
   type TurnCriticalPathReport,
@@ -60,6 +62,12 @@ export interface WithTurnTimingOptions<T> extends StartTurnTimingOptions {
   readonly getOutcome?: (result: T) => TurnTimingStatus;
 }
 
+export interface TurnToolBatchHandle {
+  readonly batch: ToolBatchTiming;
+  commit(endAt?: number): void;
+  abort(reason?: IncompleteReason, endAt?: number): void;
+}
+
 const defaultNow = (): number => performance.now();
 const defaultEpochNow = (): number => Date.now();
 
@@ -86,6 +94,7 @@ export class TurnTimingTracker {
   private activeCompactions = 0;
   private activeSamplings = 0;
   private readonly activeRetryWaits = new Set<string>();
+  private readonly openToolBatches = new Set<TurnToolBatchHandle>();
   private readonly incompleteReasons = new Set<IncompleteReason>();
   private readonly milestones: {
     ttftMs?: number;
@@ -224,6 +233,79 @@ export class TurnTimingTracker {
     this.activeRetryWaits.delete(event.waitId);
   }
 
+  /**
+   * Opens a tool-batch timing scope anchored at the current critical-path
+   * prefix. Returns `undefined` if the turn is already finalized or inside
+   * compaction.
+   */
+  beginToolBatch(at: number = this.now()): TurnToolBatchHandle | undefined {
+    if (this.finalized !== undefined || this.activeCompactions > 0) {
+      return undefined;
+    }
+    const batchStart = normalizeTimestamp(at, this.segmentStart);
+    this.recordUntil(batchStart);
+    const batch = new ToolBatchTiming({
+      prefix: this.path,
+      startedAt: batchStart,
+      now: this.now,
+      maxDepth: this.maxDepth,
+      onFirstToolExecutionStart: (execAt) => {
+        this.markMilestone('firstToolStart', execAt);
+      },
+    });
+    let closed = false;
+    const handle: TurnToolBatchHandle = {
+      batch,
+      commit: (endAt: number = this.now()) => {
+        if (closed) return;
+        closed = true;
+        this.openToolBatches.delete(handle);
+        if (this.finalized !== undefined) return;
+        const resolvedEnd = Number.isFinite(endAt)
+          ? Math.max(batchStart, endAt)
+          : Math.max(batchStart, this.segmentStart);
+        const completion = batch.complete();
+        if (completion.complete) {
+          this.path = joinCriticalPath(
+            this.path,
+            batchStart,
+            resolvedEnd,
+            completion.path,
+            'tools',
+            this.maxDepth,
+          );
+        } else {
+          for (const reason of completion.reasons) {
+            this.incompleteReasons.add(reason);
+          }
+          this.path = recordWork(
+            this.path,
+            batchStart,
+            resolvedEnd,
+            'unknown',
+            this.maxDepth,
+          );
+        }
+        this.segmentStart = Math.max(
+          this.segmentStart,
+          resolvedEnd,
+          this.path?.end ?? resolvedEnd,
+        );
+        this.touch(this.segmentStart);
+      },
+      abort: (
+        reason: IncompleteReason = 'unattributed_tool_batch',
+        endAt: number = this.now(),
+      ) => {
+        if (closed) return;
+        batch.recordIncomplete(reason);
+        handle.commit(endAt);
+      },
+    };
+    this.openToolBatches.add(handle);
+    return handle;
+  }
+
   markIncomplete(reason: IncompleteReason): void {
     if (this.finalized !== undefined) return;
     this.incompleteReasons.add(reason);
@@ -259,6 +341,10 @@ export class TurnTimingTracker {
     );
     const endedAt = Number.isFinite(at) ? Math.max(floorAt, at) : floorAt;
     this.recordUntil(endedAt);
+    if (this.openToolBatches.size > 0) {
+      this.incompleteReasons.add('unattributed_tool_batch');
+      this.openToolBatches.clear();
+    }
     this.activeCompactions = 0;
     this.activeSamplings = 0;
     this.activeRetryWaits.clear();

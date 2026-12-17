@@ -367,6 +367,15 @@ import {
   settleTurnTimingPromise,
   startTurnTiming,
 } from '@qwen-code/qwen-code-core/core/turn-timing-tracker.js';
+import type {
+  CriticalPath,
+  ToolCallTiming,
+} from '@qwen-code/qwen-code-core/core/turn-critical-path.js';
+import {
+  beginAcpToolBatchTiming,
+  wrapToolAutoReview,
+  wrapToolUserWait,
+} from '@qwen-code/qwen-code-core/core/turn-timing-tool-hooks.js';
 import { applyPermissionRequestHookUpdates } from '@qwen-code/qwen-code-core/core/permission-helpers.js';
 import {
   canUsePortableApproval,
@@ -16800,6 +16809,7 @@ export class Session implements SessionContext {
     todoWorkChainContext.enterWith(
       this.config.getActiveTodoWorkChainOwner(promptId),
     );
+    const toolBatchTiming = beginAcpToolBatchTiming(promptId);
     const dedupedFunctionCalls = dedupeToolCallsById(functionCalls);
     const admissionSignal =
       this.pendingPrompt?.signal === abortSignal
@@ -16965,6 +16975,7 @@ export class Session implements SessionContext {
     const finalizeRunToolResult = async (
       result: RunToolResult,
     ): Promise<RunToolResult> => {
+      toolBatchTiming?.commit();
       await finalizeAndRecord(
         [...pendingNestedToolResultRecords.values()]
           .flat()
@@ -17367,6 +17378,7 @@ export class Session implements SessionContext {
       runAbortSignal: AbortSignal,
       onStopAfterPermissionCancel?: () => void,
       shouldSkipUnstarted?: () => boolean,
+      subBatchPrefix?: CriticalPath,
     ): Promise<RunToolResult[]> => {
       const maxConcurrency = parsePositiveIntegerEnv(
         process.env['QWEN_CODE_MAX_TOOL_CONCURRENCY'],
@@ -17405,6 +17417,7 @@ export class Session implements SessionContext {
           };
           continue;
         }
+        const callTiming = toolBatchTiming?.startCall(subBatchPrefix);
         const p = this.runTool(
           runAbortSignal,
           promptId,
@@ -17417,6 +17430,8 @@ export class Session implements SessionContext {
           onFullTurnModel,
           undefined,
           finalizeNestedToolResult,
+          undefined,
+          callTiming,
         )
           .then((r) => {
             results[idx] = r;
@@ -17434,6 +17449,7 @@ export class Session implements SessionContext {
             }
           })
           .finally(() => {
+            callTiming?.finish();
             executing.delete(p);
             settledCalls++;
           });
@@ -17492,6 +17508,7 @@ export class Session implements SessionContext {
             batchStopAfterPermissionCancel = true;
             batchAbortController.abort(USER_CANCEL_ABORT_REASON);
           };
+          const subBatchPrefix = toolBatchTiming?.beginSubBatch();
           let results: RunToolResult[];
           try {
             results = await runBounded(
@@ -17499,6 +17516,7 @@ export class Session implements SessionContext {
               batchAbortController.signal,
               stopBatchAfterPermissionCancel,
               () => batchStopAfterPermissionCancel,
+              subBatchPrefix,
             );
           } finally {
             abortSignal.removeEventListener('abort', propagateAbort);
@@ -17539,6 +17557,9 @@ export class Session implements SessionContext {
           }
         } else {
           for (const fc of batch.calls) {
+            const callTiming = toolBatchTiming?.startCall(
+              toolBatchTiming.beginSubBatch(),
+            );
             const r = await this.runTool(
               abortSignal,
               promptId,
@@ -17551,7 +17572,10 @@ export class Session implements SessionContext {
               onFullTurnModel,
               undefined,
               finalizeNestedToolResult,
+              undefined,
+              callTiming,
             ).finally(() => {
+              callTiming?.finish();
               settledCalls++;
               this.#settleMovableShell(executionCallIds.get(fc)!);
             });
@@ -17589,6 +17613,7 @@ export class Session implements SessionContext {
         memoryWriteCandidates,
       });
     } finally {
+      toolBatchTiming?.commit();
       await refreshMemoryIfNeeded();
     }
   }
@@ -17752,6 +17777,7 @@ export class Session implements SessionContext {
       tool: DiscoveredMCPTool;
       onResult: (result: McpAppToolResult) => void;
     },
+    toolCallTiming?: ToolCallTiming,
   ): Promise<RunToolResult> {
     const hookOwner = captureHookExecutionOwner(this.config);
     const callId = fc.id ?? generatedCallId ?? `${fc.name}-${Date.now()}`;
@@ -18594,7 +18620,10 @@ export class Session implements SessionContext {
                 agentToolAbortController?.abort(USER_CANCEL_ABORT_REASON);
                 onStopAfterPermissionCancel?.();
               },
-              (params, signal) => this.#requestPermissionQueued(params, signal),
+              (params, signal) =>
+                wrapToolUserWait(toolCallTiming, () =>
+                  this.#requestPermissionQueued(params, signal),
+                ),
               this.requiresManagedConversationBinding
                 ? STANDALONE_PERMISSION_PERSISTENCE_POLICY
                 : undefined,
@@ -18812,19 +18841,21 @@ export class Session implements SessionContext {
               messages,
               trustedUserAnswers,
             } = prepareAutoModeEvaluation(this.config, policyToolName, params);
-            const decision = await evaluateAutoMode({
-              ctx,
-              pmForcedAsk: forcedAsk,
-              forceReview,
-              toolParams: params,
-              messages,
-              trustedUserAnswers,
-              config: this.config,
-              signal: abortSignal,
-              skipClassifierReason: fallback.fallback
-                ? fallback.reason
-                : undefined,
-            });
+            const decision = await wrapToolAutoReview(toolCallTiming, () =>
+              evaluateAutoMode({
+                ctx,
+                pmForcedAsk: forcedAsk,
+                forceReview,
+                toolParams: params,
+                messages,
+                trustedUserAnswers,
+                config: this.config,
+                signal: abortSignal,
+                skipClassifierReason: fallback.fallback
+                  ? fallback.reason
+                  : undefined,
+              }),
+            );
             const autoModeCancellation =
               cancelBeforeExecutionIfAborted(toolName);
             if (autoModeCancellation)
@@ -19701,9 +19732,8 @@ export class Session implements SessionContext {
               };
               let outcome: ToolConfirmationOutcome;
               try {
-                output = (await this.#requestPermissionQueued(
-                  params,
-                  activeToolAbortSignal,
+                output = (await wrapToolUserWait(toolCallTiming, () =>
+                  this.#requestPermissionQueued(params, activeToolAbortSignal),
                 )) as RequestPermissionResponse & {
                   answers?: Record<string, string>;
                   expectedPlanExecutionMode?: string;
@@ -20171,6 +20201,7 @@ export class Session implements SessionContext {
             executionStatus = 'error';
             executeAttempted = true;
             executionStartedAt = performance.now();
+            toolCallTiming?.markExecutionStart(executionStartedAt);
             try {
               const execute = async () => {
                 if (!codeModeContext)
@@ -20434,6 +20465,11 @@ export class Session implements SessionContext {
                       )
                       .finally(() => executing.delete(settled));
                     executing.add(settled);
+                    if (executing.size > 1) {
+                      toolCallTiming?.markIncomplete(
+                        'code_mode_nested_concurrency',
+                      );
+                    }
                     if (!safe) await settled;
                   });
                   admissionTail = admitted.catch(() => undefined);

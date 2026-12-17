@@ -274,21 +274,19 @@ export class ToolCallTiming {
   constructor(
     private readonly sink: ToolCallBatchSink,
     prefix: CriticalPath,
+    batchStartedAt: number,
     startedAt: number,
     prefixGapKind: WorkKind,
     private readonly now: () => number,
     private readonly maxDepth: number,
   ) {
     const normalizedStart = Number.isFinite(startedAt) ? startedAt : 0;
+    const gapFloor = prefix
+      ? Math.max(prefix.end, batchStartedAt)
+      : batchStartedAt;
     this.path =
-      prefix && prefix.end < normalizedStart
-        ? recordWork(
-            prefix,
-            prefix.end,
-            normalizedStart,
-            prefixGapKind,
-            maxDepth,
-          )
+      gapFloor < normalizedStart
+        ? recordWork(prefix, gapFloor, normalizedStart, prefixGapKind, maxDepth)
         : prefix;
     this.segmentStart = prefix
       ? Math.max(prefix.end, normalizedStart)
@@ -493,6 +491,7 @@ export class ToolBatchTiming {
     return new ToolCallTiming(
       this.callSink,
       prefix,
+      this.startedAt,
       startedAt,
       prefixGapKind,
       this.now,
