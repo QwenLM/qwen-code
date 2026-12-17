@@ -103,6 +103,25 @@ describe('mcp-status last-error carrier (issue #9944)', () => {
     );
   });
 
+  it('does not over-redact literal defaults in unrelated errors (round-10 Finding 2)', () => {
+    const raw: MCPServerConfig = {
+      scope: 'project',
+      args: ['--port=${PORT:-80}'],
+    };
+    const resolved = resolveProjectMcpServerEnvVars(raw, {});
+    setMCPServerExpandedSecrets(
+      serverName,
+      collectExpandedMcpSecretValues(raw, resolved),
+    );
+    recordMCPServerLastError(
+      serverName,
+      'connect ECONNREFUSED 127.0.0.1:80 after 80 retries',
+    );
+    expect(getMCPServerLastError(serverName)).toBe(
+      'connect ECONNREFUSED 127.0.0.1:80 after 80 retries',
+    );
+  });
+
   it('drops scrub values when the server is removed', () => {
     setMCPServerExpandedSecrets(serverName, ['super-secret-token']);
     removeMCPServerStatus(serverName);

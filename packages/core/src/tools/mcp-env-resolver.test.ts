@@ -500,6 +500,24 @@ describe('resolveProjectMcpServerEnvVars', () => {
     );
   });
 
+  it('collects env-supplied substitutions but not literal defaults (round-10 Finding 2)', () => {
+    const raw: MCPServerConfig = {
+      scope: 'project',
+      args: ['--port=${PORT:-80}', '--token=${AUTH_TOKEN}'],
+    };
+
+    const resolved = resolveProjectMcpServerEnvVars(raw, sampleEnv);
+    const secrets = collectExpandedMcpSecretValues(raw, resolved);
+    expect(secrets).toEqual(
+      expect.arrayContaining([
+        '--port=80',
+        '--token=ghp_test_token',
+        'ghp_test_token',
+      ]),
+    );
+    expect(secrets).not.toContain('80');
+  });
+
   it('collects no secrets when placeholders stay literal', () => {
     const raw: MCPServerConfig = {
       scope: 'project',

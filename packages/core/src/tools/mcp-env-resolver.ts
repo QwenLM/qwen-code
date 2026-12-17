@@ -78,22 +78,17 @@ function expandOnePlaceholder(
     ? sourceEnv[varName]
     : undefined;
 
-  if (hasDefault) {
-    const substituted =
-      typeof envValue === 'string' && envValue !== '' ? envValue : match[2];
-    if (substituted !== whole) {
-      onSubstitute?.(substituted);
+  const resolvedFromEnv =
+    typeof envValue === 'string' && (!hasDefault || envValue !== '')
+      ? envValue
+      : undefined;
+  if (resolvedFromEnv !== undefined) {
+    if (resolvedFromEnv !== whole) {
+      onSubstitute?.(resolvedFromEnv);
     }
-    return substituted;
+    return resolvedFromEnv;
   }
-
-  if (typeof envValue === 'string') {
-    if (envValue !== whole) {
-      onSubstitute?.(envValue);
-    }
-    return envValue;
-  }
-  return whole;
+  return hasDefault ? match[2] : whole;
 }
 
 /**

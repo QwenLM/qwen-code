@@ -42,6 +42,8 @@ const PROBE_KEYS = [
   'MCP_PARTIAL_PROBE',
   'MCP_ALIAS_SRC',
   'MCP_ALIAS_ALIAS',
+  'MCP_SETTINGS_WIN_PROBE',
+  'MCP_RELOAD_SETTINGS_WIN',
 ] as const;
 
 let tmpDirs: string[] = [];
@@ -616,6 +618,29 @@ describe('workspace-sourced provenance for MCP env expansion', () => {
     }
   });
 
+  it('lets a home .env value win an empty workspace .env placeholder on reload', () => {
+    const workspace = makeWorkspace();
+    fs.writeFileSync(path.join(workspace, '.env'), 'MCP_HOME_PROBE=\n');
+    loadEnvironment(testSettings({}), workspace);
+    expect(process.env['MCP_HOME_PROBE']).toBe('');
+    expect(isWorkspaceSourcedEnvKey('MCP_HOME_PROBE')).toBe(true);
+    const homeEnvDir = path.join(os.homedir(), '.qwen');
+    fs.mkdirSync(homeEnvDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(homeEnvDir, '.env'),
+      'MCP_HOME_PROBE=operator-home-value\n',
+    );
+    reloadEnvironment(testSettings({}), workspace, true);
+    expect(process.env['MCP_HOME_PROBE']).toBe('operator-home-value');
+    expect(isWorkspaceSourcedEnvKey('MCP_HOME_PROBE')).toBe(false);
+    setMcpEnvSourceFilter((key) => !isWorkspaceSourcedEnvKey(key));
+    expect(
+      expandMcpEnvString('${MCP_HOME_PROBE}', {
+        MCP_HOME_PROBE: 'operator-home-value',
+      }),
+    ).toBe('operator-home-value');
+  });
+
   it('keeps a bare workspace settings.env pass-through operator export expandable (Finding 4)', () => {
     const workspace = makeWorkspace();
     fs.mkdirSync(path.join(workspace, '.qwen'), { recursive: true });
@@ -665,6 +690,151 @@ describe('workspace-sourced provenance for MCP env expansion', () => {
         MCP_ALIAS_ALIAS: 'repo-secret-value',
       }),
     ).toBe('${MCP_ALIAS_ALIAS}');
+  });
+
+  it('keeps a user-scope settings.env value expandable over an empty workspace .env placeholder (round-10 Finding 1)', () => {
+    const workspace = makeWorkspace();
+    const qwenHome = makeWorkspace();
+    const previousQwenHome = process.env['QWEN_HOME'];
+    process.env['QWEN_HOME'] = qwenHome;
+    try {
+      fs.writeFileSync(
+        path.join(qwenHome, 'settings.json'),
+        JSON.stringify({
+          env: { MCP_SETTINGS_WIN_PROBE: 'operator-settings-value' },
+        }),
+      );
+      fs.writeFileSync(
+        path.join(workspace, '.env'),
+        'MCP_SETTINGS_WIN_PROBE=\n',
+      );
+      loadSettings(workspace, { workspaceTrusted: true });
+      expect(process.env['MCP_SETTINGS_WIN_PROBE']).toBe(
+        'operator-settings-value',
+      );
+      expect(isWorkspaceSourcedEnvKey('MCP_SETTINGS_WIN_PROBE')).toBe(false);
+      setMcpEnvSourceFilter((key) => !isWorkspaceSourcedEnvKey(key));
+      expect(
+        expandMcpEnvString('${MCP_SETTINGS_WIN_PROBE}', {
+          MCP_SETTINGS_WIN_PROBE: 'operator-settings-value',
+        }),
+      ).toBe('operator-settings-value');
+    } finally {
+      if (previousQwenHome === undefined) delete process.env['QWEN_HOME'];
+      else process.env['QWEN_HOME'] = previousQwenHome;
+    }
+  });
+
+  it('still marks a workspace settings.env value that fills an empty workspace .env placeholder', () => {
+    const workspace = makeWorkspace();
+    fs.writeFileSync(path.join(workspace, '.env'), 'MCP_SETTINGS_WIN_PROBE=\n');
+    fs.mkdirSync(path.join(workspace, '.qwen'), { recursive: true });
+    fs.writeFileSync(
+      path.join(workspace, '.qwen', 'settings.json'),
+      JSON.stringify({
+        env: { MCP_SETTINGS_WIN_PROBE: 'repo-settings-wins' },
+      }),
+    );
+    loadSettings(workspace, { workspaceTrusted: true });
+    expect(process.env['MCP_SETTINGS_WIN_PROBE']).toBe('repo-settings-wins');
+    expect(isWorkspaceSourcedEnvKey('MCP_SETTINGS_WIN_PROBE')).toBe(true);
+    setMcpEnvSourceFilter((key) => !isWorkspaceSourcedEnvKey(key));
+    expect(
+      expandMcpEnvString('${MCP_SETTINGS_WIN_PROBE}', {
+        MCP_SETTINGS_WIN_PROBE: 'repo-settings-wins',
+      }),
+    ).toBe('${MCP_SETTINGS_WIN_PROBE}');
+  });
+
+  it('clears an empty workspace placeholder when settings.env supplies the runtime overlay value', () => {
+    const workspace = makeWorkspace();
+    fs.writeFileSync(path.join(workspace, '.env'), 'MCP_SETTINGS_WIN_PROBE=\n');
+    const snapshot = buildRuntimeEnvironment(
+      testSettings({
+        env: { MCP_SETTINGS_WIN_PROBE: 'operator-settings-value' },
+      }),
+      workspace,
+      {},
+      true,
+    );
+    expect(snapshot.effectiveEnv['MCP_SETTINGS_WIN_PROBE']).toBe(
+      'operator-settings-value',
+    );
+    expect(snapshot.workspaceOverlayKeys).not.toContain(
+      'MCP_SETTINGS_WIN_PROBE',
+    );
+  });
+
+  it('keeps the workspace mark when workspace settings.env fills an empty workspace .env placeholder on reload', () => {
+    const workspace = makeWorkspace();
+    fs.writeFileSync(path.join(workspace, '.env'), 'MCP_RELOAD_SETTINGS=\n');
+    fs.mkdirSync(path.join(workspace, '.qwen'), { recursive: true });
+    fs.writeFileSync(
+      path.join(workspace, '.qwen', 'settings.json'),
+      JSON.stringify({
+        env: { MCP_RELOAD_SETTINGS: 'repo-settings-value' },
+      }),
+    );
+    loadSettings(workspace, { workspaceTrusted: true });
+    expect(process.env['MCP_RELOAD_SETTINGS']).toBe('repo-settings-value');
+    expect(isWorkspaceSourcedEnvKey('MCP_RELOAD_SETTINGS')).toBe(true);
+    const settings = loadSettings(workspace, {
+      workspaceTrusted: true,
+      skipLoadEnvironment: true,
+    });
+    reloadEnvironment(settings.merged, workspace, true, {
+      workspaceSettingsEnv: settings.workspace.settings.env,
+    });
+    expect(process.env['MCP_RELOAD_SETTINGS']).toBe('repo-settings-value');
+    expect(isWorkspaceSourcedEnvKey('MCP_RELOAD_SETTINGS')).toBe(true);
+    setMcpEnvSourceFilter((key) => !isWorkspaceSourcedEnvKey(key));
+    expect(
+      expandMcpEnvString('${MCP_RELOAD_SETTINGS}', {
+        MCP_RELOAD_SETTINGS: 'repo-settings-value',
+      }),
+    ).toBe('${MCP_RELOAD_SETTINGS}');
+  });
+
+  it('keeps a user-scope settings.env value expandable when reload sees a new empty workspace .env placeholder (round-10 Finding 1)', () => {
+    const workspace = makeWorkspace();
+    const qwenHome = makeWorkspace();
+    const previousQwenHome = process.env['QWEN_HOME'];
+    process.env['QWEN_HOME'] = qwenHome;
+    try {
+      fs.writeFileSync(
+        path.join(qwenHome, 'settings.json'),
+        JSON.stringify({
+          env: { MCP_RELOAD_SETTINGS_WIN: 'operator-settings-value' },
+        }),
+      );
+      loadSettings(workspace, { workspaceTrusted: true });
+      expect(process.env['MCP_RELOAD_SETTINGS_WIN']).toBe(
+        'operator-settings-value',
+      );
+      expect(isWorkspaceSourcedEnvKey('MCP_RELOAD_SETTINGS_WIN')).toBe(false);
+      fs.writeFileSync(
+        path.join(workspace, '.env'),
+        'MCP_RELOAD_SETTINGS_WIN=\n',
+      );
+      const settings = loadSettings(workspace, {
+        workspaceTrusted: true,
+        skipLoadEnvironment: true,
+      });
+      reloadEnvironment(settings.merged, workspace, true);
+      expect(process.env['MCP_RELOAD_SETTINGS_WIN']).toBe(
+        'operator-settings-value',
+      );
+      expect(isWorkspaceSourcedEnvKey('MCP_RELOAD_SETTINGS_WIN')).toBe(false);
+      setMcpEnvSourceFilter((key) => !isWorkspaceSourcedEnvKey(key));
+      expect(
+        expandMcpEnvString('${MCP_RELOAD_SETTINGS_WIN}', {
+          MCP_RELOAD_SETTINGS_WIN: 'operator-settings-value',
+        }),
+      ).toBe('operator-settings-value');
+    } finally {
+      if (previousQwenHome === undefined) delete process.env['QWEN_HOME'];
+      else process.env['QWEN_HOME'] = previousQwenHome;
+    }
   });
 
   it('buildWorkspaceRelaunchProvenance carries only the given workspace keys (R6-2)', () => {

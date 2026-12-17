@@ -938,6 +938,9 @@ export function buildRuntimeEnvironment(
       if (isHardcodedProjectEnvExclusion(key)) continue;
       if (excludedVars.includes(key)) continue;
       if (typeof value !== 'string') continue;
+      if (isEffectivelyUnset(effectiveEnv, key)) {
+        workspaceOverlayKeySet.delete(key);
+      }
       setRuntimeEnvIfUnset(effectiveEnv, key, value);
     }
     reportRejectedSettingsEnv(settings.env, startDir);
@@ -1060,6 +1063,12 @@ export function loadEnvironment(
       if (isEffectivelyUnset && typeof value === 'string') {
         process.env[key] = value;
         settingsEnvSourcedKeys.add(key);
+        // settings.env filled an effectively-unset slot, possibly an empty
+        // workspace `.env` placeholder: any workspace mark from that placeholder
+        // is stale. Workspace-scope settings.env is re-marked by
+        // recordWorkspaceSettingsEnv once scope attribution is available.
+        workspaceSourcedKeys.delete(key);
+        inheritedWorkspaceKeys.delete(key);
       }
       if (
         !lastReloadSnapshotSeeded &&
@@ -1141,10 +1150,18 @@ export function reloadEnvironment(
       if (!canApplyParsedEnvKey(envFile, key, excludedVars, { reload: true })) {
         continue;
       }
-      if (!newDotEnvKeys.has(key)) {
+      const existingDotEnvValue = newDotEnvKeys.get(key);
+      if (
+        !newDotEnvKeys.has(key) ||
+        (envFile.isHomeScopedEnvFile && existingDotEnvValue === '')
+      ) {
         newDotEnvKeys.set(key, envFile.parsedEnv[key]!);
         if (!envFile.isHomeScopedEnvFile) {
           newWorkspaceKeys.add(key);
+        } else {
+          // A home-scoped file may fill an empty workspace placeholder; the
+          // workspace mark from that placeholder must not survive.
+          newWorkspaceKeys.delete(key);
         }
       }
     }
@@ -1186,6 +1203,15 @@ export function reloadEnvironment(
   for (const [key, value] of Object.entries(workspaceEnv)) {
     if (typeof value === 'string' && newSettingsEnvKeys.get(key) === value) {
       workspaceSettingsKeys.add(key);
+    }
+  }
+
+  // An empty workspace `.env` placeholder loses the force-write to settings.env
+  // (the write loop skips it), so it is not workspace-supplied unless the
+  // workspace-scope settings.env itself owns the winning value.
+  for (const key of newSettingsEnvKeys.keys()) {
+    if (newDotEnvKeys.get(key) === '' && !workspaceSettingsKeys.has(key)) {
+      newWorkspaceKeys.delete(key);
     }
   }
 
