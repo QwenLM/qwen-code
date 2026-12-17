@@ -65,36 +65,36 @@ function boxesOverlap(
   );
 }
 
-test('defaultMobileComposerCollapsed opens populated mobile sessions collapsed, keeps empty and simple views expanded, and reapplies across session switches @smoke', async ({
+const populatedEvents = [
+  userTextEvent(
+    'Can you summarize how defaultMobileComposerCollapsed works on mobile touch sessions?',
+    { id: 1 },
+  ),
+  assistantTextEvent(
+    [
+      'Here is how `defaultMobileComposerCollapsed` behaves on mobile touch browsers:',
+      '',
+      '1. **Populated sessions**: Opens directly in the collapsed reading state (bottom-right expand button) on first paint without flashing the 3-row touch composer.',
+      '2. **Empty / new chats**: Keeps the composer expanded so you can immediately type your first prompt.',
+      '3. **Session navigation**: Re-applies the collapsed default when switching into another populated session via the sidebar, and expands when opening a new chat or running `/clear`.',
+      '4. **Safety guards**: Preserves auto-expand for blocking alerts, approval overlays, queued prompt edits, and desktop / `simple` views.',
+      '',
+      '```tsx',
+      '<WebShellWithProviders',
+      '  baseUrl={daemonUrl}',
+      '  defaultMobileComposerCollapsed',
+      '/>',
+      '```',
+    ].join('\n'),
+    { id: 2 },
+  ),
+  turnCompleteEvent('prompt-default-collapsed-1', { id: 3 }),
+];
+
+test('defaultMobileComposerCollapsed reapplies the collapsed default when switching populated mobile sessions @smoke', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  const populatedEvents = [
-    userTextEvent(
-      'Can you summarize how defaultMobileComposerCollapsed works on mobile touch sessions?',
-      { id: 1 },
-    ),
-    assistantTextEvent(
-      [
-        'Here is how `defaultMobileComposerCollapsed` behaves on mobile touch browsers:',
-        '',
-        '1. **Populated sessions**: Opens directly in the collapsed reading state (bottom-right expand button) on first paint without flashing the 3-row touch composer.',
-        '2. **Empty / new chats**: Keeps the composer expanded so you can immediately type your first prompt.',
-        '3. **Session navigation**: Re-applies the collapsed default when switching into another populated session via the sidebar, and expands when opening a new chat or running `/clear`.',
-        '4. **Safety guards**: Preserves auto-expand for blocking alerts, approval overlays, queued prompt edits, and desktop / `simple` views.',
-        '',
-        '```tsx',
-        '<WebShellWithProviders',
-        '  baseUrl={daemonUrl}',
-        '  defaultMobileComposerCollapsed',
-        '/>',
-        '```',
-      ].join('\n'),
-      { id: 2 },
-    ),
-    turnCompleteEvent('prompt-default-collapsed-1', { id: 3 }),
-  ];
-
   // Baseline (defaultMobileComposerCollapsed omitted) starts expanded.
   const expandedScenario = createWebShellDaemonScenario({
     sessionId: 'sess-default-expanded',
@@ -318,8 +318,12 @@ test('defaultMobileComposerCollapsed opens populated mobile sessions collapsed, 
   await page.screenshot({
     path: testInfo.outputPath('default-collapsed-empty-session.png'),
   });
+});
 
-  // Empty welcome view with defaultMobileComposerCollapsed=true starts expanded.
+test('defaultMobileComposerCollapsed keeps the welcome view and empty transcripts expanded @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
   const emptyScenario = createWebShellDaemonScenario({ events: [] });
   const emptyDaemon = await installScenario(page, emptyScenario, testInfo);
   await page.goto(
@@ -340,8 +344,12 @@ test('defaultMobileComposerCollapsed opens populated mobile sessions collapsed, 
   await expect(
     page.locator('[data-web-shell-collapsed-composer-fab]'),
   ).toHaveCount(0);
+});
 
-  // composerVariant=simple ignores defaultMobileComposerCollapsed=true.
+test('the simple mobile composer stays expanded with defaultMobileComposerCollapsed enabled @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
   const simpleScenario = createWebShellDaemonScenario({
     sessionId: 'sess-default-collapsed-simple',
     events: populatedEvents,
