@@ -1,0 +1,58 @@
+div:has(> .compact) {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) max-content;
+  align-items: center;
+  column-gap: 8px;
+}
+
+.compact ~ * {
+  grid-column: 1 / -1;
+}
+
+.compact {
+  white-space: nowrap;
+}
+
+.compact,
+.summary,
+.poll {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 12px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.summary {
+  padding-inline-start: 22px;
+}
+
+.failure,
+.poll {
+  min-height: 28px;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+.failure {
+  color: var(--destructive);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.poll:hover {
+  color: var(--foreground);
+}
+
+@media (pointer: coarse) {
+  .failure,
+  .poll {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}

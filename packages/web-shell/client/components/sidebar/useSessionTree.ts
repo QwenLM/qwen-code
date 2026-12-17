@@ -42,9 +42,10 @@ export interface UseSessionTreeOptions {
 /**
  * Expansion state for the sidebar's session tree, persisted per surface
  * (`storageId` is the workspace's sidebar storage id). Search results and the
- * currently open child session temporarily expand their parent without writing
- * to storage; manually collapsing an auto-expanded parent holds until the
- * active session changes.
+ * currently open child session temporarily expand their parent without adding
+ * it to storage; a stored parent still loses its stored entry on collapse.
+ * Collapsing an active child's parent holds until the active session changes,
+ * while a search-forced dismissal holds only for the current search hit set.
  */
 export function useSessionTree(
   storageId: string,
@@ -56,9 +57,19 @@ export function useSessionTree(
   const [expandedParentIds, setExpandedParentIds] = useState<Set<string>>(() =>
     readSessionTreeExpanded(storageId),
   );
+  // A single dismissal slot would revive another parent as soon as the
+  // user collapses a second stored parent, so these intents must compose.
   const [dismissedAutoExpand, setDismissedAutoExpand] = useState<{
     sessionId: string;
-    parentId: string;
+    parentIds: ReadonlySet<string>;
+  } | null>(null);
+  // Parents the user collapsed while search forced them open, stamped with the
+  // hit set they were dismissed under. The dismissal only subtracts from the
+  // forced set, so it never reaches storage, and a changed hit set re-forces
+  // the parent so a match is never left hiding behind it.
+  const [searchDismissal, setSearchDismissal] = useState<{
+    hitsKey: string;
+    parentIds: ReadonlySet<string>;
   } | null>(null);
   // The lazy initializer already read this id; only a real id change (the
   // sidebar switching its primary workspace) re-reads storage. Without the
@@ -89,9 +100,33 @@ export function useSessionTree(
     activeChildParentId &&
     !(
       dismissedAutoExpand?.sessionId === activeSessionId &&
-      dismissedAutoExpand.parentId === activeChildParentId
+      dismissedAutoExpand.parentIds.has(activeChildParentId)
     )
       ? activeChildParentId
+      : undefined;
+
+  const searchForced = useMemo(() => {
+    const parentIds = new Set<string>();
+    const hitSessionIds: string[] = [];
+    if (searchActive) {
+      for (const session of searchedSessions) {
+        if (!session.parentSessionId) continue;
+        parentIds.add(session.parentSessionId);
+        hitSessionIds.push(session.sessionId);
+      }
+    }
+    return { parentIds, hitsKey: hitSessionIds.sort().join('\n') };
+  }, [searchActive, searchedSessions]);
+  // A dismissal must not come back if the hit set returns to the one it was
+  // recorded under, so it is dropped as soon as that set stops being forced.
+  useEffect(() => {
+    setSearchDismissal((current) =>
+      current && current.hitsKey !== searchForced.hitsKey ? null : current,
+    );
+  }, [searchForced.hitsKey]);
+  const searchDismissedParentIds =
+    searchDismissal && searchDismissal.hitsKey === searchForced.hitsKey
+      ? searchDismissal.parentIds
       : undefined;
 
   const expandedParentIdsRef = useRef(expandedParentIds);
@@ -102,9 +137,33 @@ export function useSessionTree(
       const current = expandedParentIdsRef.current;
       const isStored = current.has(parentId);
       const isAutoExpanded = activeAutoExpandedParentId === parentId;
-      if (isStored || isAutoExpanded) {
-        if (activeSessionId && activeChildParentId === parentId) {
-          setDismissedAutoExpand({ sessionId: activeSessionId, parentId });
+      const isSearchDismissed =
+        searchDismissedParentIds?.has(parentId) === true;
+      const isSearchForced =
+        !isSearchDismissed && searchForced.parentIds.has(parentId);
+      if (isStored || isAutoExpanded || isSearchForced) {
+        if (
+          activeSessionId &&
+          (isStored || (!isSearchForced && activeChildParentId === parentId))
+        ) {
+          // A stored collapse keeps its intent even when the active child
+          // leaves the hit set. An unstored search-forced parent still
+          // recovers its automatic expansion after search ends.
+          setDismissedAutoExpand((current) => {
+            const parentIds = new Set(
+              current?.sessionId === activeSessionId ? current.parentIds : [],
+            );
+            parentIds.add(parentId);
+            return { sessionId: activeSessionId, parentIds };
+          });
+        }
+        if (isSearchForced) {
+          const nextDismissed = new Set<string>(searchDismissedParentIds);
+          nextDismissed.add(parentId);
+          setSearchDismissal({
+            hitsKey: searchForced.hitsKey,
+            parentIds: nextDismissed,
+          });
         }
         if (!isStored) return;
         const next = new Set(current);
@@ -114,10 +173,33 @@ export function useSessionTree(
         return;
       }
       if (
-        dismissedAutoExpand?.parentId === parentId &&
-        dismissedAutoExpand.sessionId === activeSessionId
+        dismissedAutoExpand !== null &&
+        dismissedAutoExpand.sessionId === activeSessionId &&
+        dismissedAutoExpand.parentIds.has(parentId)
       ) {
-        setDismissedAutoExpand(null);
+        setDismissedAutoExpand((current) => {
+          if (
+            current === null ||
+            current.sessionId !== activeSessionId ||
+            !current.parentIds.has(parentId)
+          ) {
+            return current;
+          }
+          const parentIds = new Set(current.parentIds);
+          parentIds.delete(parentId);
+          return parentIds.size > 0
+            ? { sessionId: current.sessionId, parentIds }
+            : null;
+        });
+      }
+      if (isSearchDismissed) {
+        const nextDismissed = new Set<string>(searchDismissedParentIds);
+        nextDismissed.delete(parentId);
+        setSearchDismissal(
+          nextDismissed.size > 0
+            ? { hitsKey: searchForced.hitsKey, parentIds: nextDismissed }
+            : null,
+        );
       }
       const next = new Set(current);
       next.add(parentId);
@@ -129,22 +211,22 @@ export function useSessionTree(
       activeChildParentId,
       activeSessionId,
       dismissedAutoExpand,
+      searchDismissedParentIds,
+      searchForced,
       storageId,
     ],
   );
 
   const forcedExpandedParentIds = useMemo(() => {
-    const parents = new Set<string>();
-    if (searchActive) {
-      for (const session of searchedSessions) {
-        if (session.parentSessionId) parents.add(session.parentSessionId);
-      }
+    const parents = new Set(searchForced.parentIds);
+    for (const parentId of searchDismissedParentIds ?? []) {
+      parents.delete(parentId);
     }
     if (activeAutoExpandedParentId) {
       parents.add(activeAutoExpandedParentId);
     }
     return parents.size > 0 ? parents : undefined;
-  }, [activeAutoExpandedParentId, searchActive, searchedSessions]);
+  }, [activeAutoExpandedParentId, searchDismissedParentIds, searchForced]);
 
   // One derivation for the whole page, shared by every group section: a chain
   // must not break because a surface renders a subset of the rows.

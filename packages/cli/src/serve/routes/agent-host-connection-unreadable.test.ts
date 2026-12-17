@@ -49,7 +49,9 @@ vi.mock('../agent-host-programs.js', () => ({
   availablePrograms: (probes: Array<{ program: string; available: boolean }>) =>
     probes.filter((probe) => probe.available).map((probe) => probe.program),
 }));
-vi.mock('../../utils/stdioHelpers.js', () => ({ writeStderrLine: vi.fn() }));
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
+  writeStderrLine: vi.fn(),
+}));
 vi.mock('@qwen-code/qwen-code-core/agents/workspace-agents/store.js', () => ({
   issueAgentHostEnrollment: vi.fn(),
 }));

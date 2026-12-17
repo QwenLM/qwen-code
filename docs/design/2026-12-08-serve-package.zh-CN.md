@@ -93,7 +93,9 @@ bundle。它没有根入口：`exports` 把 `dist/` 下的每个路径都映射�
 CLI 在所有从源码读 core 的地方，也从源码读这个包：`packages/cli/tsconfig.json` 的路径
 映射（esbuild 打包时也读它）、`packages/cli/vitest.config.ts` 的别名，以及
 `scripts/dev.js` 生成的 loader（`npm run dev:daemon` 也经过它）。CLI 的测试和 dev 运行
-都不需要先构建这个包。包自己的 `tsconfig.json` 照抄 `packages/cli/tsconfig.json` 里
+都不需要先构建这个包。scripts 的测试也用别名把它指到源码：只改 Java 的变更走的 CI
+线路会跑一个加载 serve 模块的 scripts 测试，而且不构建任何包。包自己的 `tsconfig.json`
+照抄 `packages/cli/tsconfig.json` 里
 core 和 `acp-bridge` 的条目，所以同一个 core 或 bridge 模块从两个包解析到同一个文件，
 bundle 里只有一份；这些条目要改时，两个文件一起改。
 `scripts/tests/core-subpath-exports-resolution.test.js` 像从 CLI 那样从这个包打包 core
@@ -106,7 +108,10 @@ CLI 的 bundle，没有根入口，CLI 在同样三个地方从源码读它。�
 东西全都属于配置层，而且配置层分几次搬完的过程中，各文件之间的相对 import 一直有效。最早
 搬入的模块除了 Node 内置模块什么都不引用。从第一个引用 core 的模块（迁移调度器）起，这个包
 依赖 core：`tsconfig.json` 像 serve 那样照抄 core 的条目，包自己的测试从源码读 core，检查
-core 子路径的脚本也把它纳入。
+core 子路径的脚本也把它纳入。块 U 的模块引用配置层，所以从块 U 搬第一个模块起，serve 也依赖
+settings：serve 的 `tsconfig.json` 照抄 CLI 的 settings 条目，serve 的测试从源码读配置层，
+`scripts/tests/core-subpath-exports-resolution.test.js` 还检查从两个包打包时，配置层都来自
+源码而不是构建产物。
 
 `acp-integration` 继续通过旧路径上的 re-export 引用搬走的模块。它来自 #8084 的 lint
 规则拒绝任何带 `serve` 路径段的 specifier，但放行从 `@qwen-code/serve/support/` 的静态
@@ -191,8 +196,10 @@ core 子路径的脚本也把它纳入。
   的检查失败。到 2026-12-08 为止的两周里，528 个提交中有 8 个新加了对白名单模块的 mock，
   没有一个指向先搬的 `runtime/` 模块；`utils/stdioHelpers.ts`（3 个）和
   `config/settings.ts`（2 个）属于块 T，块 T 的计划要考虑这一点。修复方法是改为 mock
-  新路径。块 T 不搬 `utils/stdioHelpers.ts`，所以它的 mock 对仍调用它的代码照旧生效，serve
-  对它的导入归块 L。配置层改用自己的两个写函数副本，要读这些输出的测试改为 mock 包里的模块。
+  新路径。块 T 没有搬 `utils/stdioHelpers.ts`，块 L 把它搬进 serve 包，它的所有 mock
+  在同一个 PR 里改完；在这次搬迁之前切出、又新加了旧路径 mock 的分支，合并 `main`
+  后检查会失败，修复方法同上。配置层改用自己的两个写函数副本，要读这些输出的测试改为
+  mock 包里的模块。
 
 ## 验证与验收
 
