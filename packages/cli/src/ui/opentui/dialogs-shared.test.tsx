@@ -119,6 +119,21 @@ describe('useDialogSelect numeric quick-select', () => {
     vi.useRealTimers();
   });
 
+  it('keeps arrows and Enter active when j/k and digits belong to search', () => {
+    const onSelect = vi.fn();
+    const { result } = renderHook(() =>
+      useDialogSelect({ items, numbers: false, disableVimNav: true, onSelect }),
+    );
+    press({ name: 'j', sequence: 'j' });
+    expect(result.current.activeIndex).toBe(0);
+    press({ name: 'down' });
+    press({ name: 'k', sequence: 'k' });
+    press({ name: '2', sequence: '2' });
+    expect(onSelect).not.toHaveBeenCalled();
+    press({ name: 'return' });
+    expect(onSelect).toHaveBeenCalledWith('item-1');
+  });
+
   it('flushes the pending single-digit selection on timeout', () => {
     const onSelect = vi.fn();
     renderHook(() => useDialogSelect({ items, numbers: true, onSelect }));

@@ -215,6 +215,7 @@ export interface UseDialogSelectOptions<TItem extends DialogListItem<unknown>> {
   focused?: boolean;
   /** Numeric quick-select (the numbered rows' "type the row number"). */
   numbers?: boolean;
+  disableVimNav?: boolean;
   /** Rows kept visible at once; drives the scroll window. */
   maxItemsToShow?: number;
   onSelect?: (value: TItem['value']) => void;
@@ -269,6 +270,7 @@ export function useDialogSelect<TItem extends DialogListItem<unknown>>(
     resyncKey,
     focused = true,
     numbers = true,
+    disableVimNav = false,
     maxItemsToShow = DEFAULT_MAX_ITEMS_TO_SHOW,
     onSelect,
     onHighlight,
@@ -530,6 +532,12 @@ export function useDialogSelect<TItem extends DialogListItem<unknown>>(
     // highlight-driven step like the scope one that alone retargets what the
     // next Enter writes.
     if (maxItemsToShow < 1) return;
+    if (
+      disableVimNav &&
+      !original.ctrl &&
+      (original.name === 'j' || original.name === 'k')
+    )
+      return;
     if (keyMatchers[Command.SELECTION_UP](original)) {
       highlightIndex(findNextEnabledIndex(items, cursorRef.current, 'up'));
       return;

@@ -174,6 +174,49 @@ describe('<ModelDialog />', () => {
     cleanup();
   });
 
+  it.each(['org/jk2', 'NDIG', 'OPENAI'])(
+    'filters model choices by %s and clears on Escape',
+    (query) => {
+      const { props, container } = renderComponent(
+        {},
+        {
+          getAuthType: () => AuthType.USE_OPENAI,
+          getAllConfiguredModels: () => [
+            { id: 'alpha', label: 'First', authType: AuthType.USE_ANTHROPIC },
+            { id: 'org/jk2', label: 'Indigo', authType: AuthType.USE_OPENAI },
+          ],
+        },
+      );
+      const press = (name: string, sequence = name) =>
+        act(() => {
+          mockedUseKeypress.mock.calls.at(-1)![0]({
+            name,
+            sequence,
+            ctrl: false,
+            meta: false,
+            shift: false,
+            paste: false,
+          });
+        });
+      const list = () => mockedSelect.mock.calls.at(-1)![0];
+      expect(list().items).toHaveLength(2);
+      for (const char of '/' + query) press(char);
+      expect(list().items.map((item) => item.value)).toEqual([
+        'openai::org/jk2',
+      ]);
+      expect(list().showNumbers).toBe(false);
+      press('x');
+      expect(container.textContent).toContain('(0)');
+      expect(container.textContent).not.toContain('Context Window');
+      press('backspace', '\x7f');
+      expect(list().items).toHaveLength(1);
+      press('escape', '');
+      expect(list().items).toHaveLength(2);
+      expect(list().showNumbers).toBe(true);
+      expect(props.onClose).not.toHaveBeenCalled();
+    },
+  );
+
   it('renders the title', () => {
     const { getByText } = renderComponent();
     expect(getByText('Select Model')).toBeDefined();

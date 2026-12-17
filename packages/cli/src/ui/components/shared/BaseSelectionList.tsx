@@ -32,6 +32,7 @@ export interface BaseSelectionListProps<
   onHighlight?: (value: T) => void;
   isFocused?: boolean;
   showNumbers?: boolean;
+  disableVimNav?: boolean;
   showScrollArrows?: boolean;
   maxItemsToShow?: number;
   /** Gap (in rows) between each item. */
@@ -73,6 +74,7 @@ export function BaseSelectionList<
   onSelect,
   onHighlight,
   isFocused = true,
+  disableVimNav,
   showNumbers = true,
   showScrollArrows = false,
   maxItemsToShow = 10,
@@ -86,6 +88,7 @@ export function BaseSelectionList<
     onHighlight,
     isFocused,
     showNumbers,
+    disableVimNav,
   });
 
   const [scrollOffset, setScrollOffset] = useState(() =>
