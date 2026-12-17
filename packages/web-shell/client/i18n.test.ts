@@ -561,6 +561,28 @@ describe('web-shell i18n catalog', () => {
     expect(t('messageDelete.selected', { count: 2 })).toBe('2 groups selected');
     expect(t('welcome.prompt')).not.toBe('welcome.prompt');
   });
+
+  it('keeps the blocked remote-origin copy in both locales', () => {
+    const en = getTranslator('en');
+    const zh = getTranslator('zh-CN');
+    expect(en('remoteAccess.rejectedOrigins')).toBe('Blocked page origins');
+    expect(zh('remoteAccess.rejectedOrigins')).toBe('被拒绝的页面来源');
+    expect(en('remoteAccess.allowOrigin')).toBe('Allow');
+    expect(zh('remoteAccess.allowOrigin')).toBe('允许');
+    expect(en('remoteAccess.rejectedOriginsHint')).toContain(
+      'disconnects existing remote connections',
+    );
+    expect(zh('remoteAccess.rejectedOriginsHint')).toContain(
+      '现有远程连接将断开',
+    );
+    expect(en('remoteAccess.rejectedOriginCount', { count: 3 })).toBe(
+      'Blocked attempts: 3',
+    );
+    expect(zh('remoteAccess.rejectedOriginCount', { count: 3 })).toBe(
+      '已拦截 3 次',
+    );
+    expect(getTranslator('ru')('remoteAccess.allowOrigin')).toBe('Allow');
+  });
 });
 
 // #13391: ru ships a PARTIAL catalog covering the Goal card and the Goals

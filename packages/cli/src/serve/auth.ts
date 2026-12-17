@@ -412,6 +412,9 @@ export function allowOriginCors(
       next();
       return;
     }
+    if (listener.kind === 'remote-access') {
+      listener.onRejectedOrigin?.(origin);
+    }
     // `Vary: Origin` on the reject path too — the daemon now returns
     // different status codes for the same URL depending on Origin, and
     // an intermediary cache (corporate proxy, CDN) without origin

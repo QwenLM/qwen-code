@@ -198,3 +198,142 @@ it('does not echo internal error detail to the client on an unexpected failure (
   expect(body.error).toBe('Remote access operation failed.');
   expect(JSON.stringify(body)).not.toContain(secretPath);
 });
+
+it('records rejected remote-listener origins for local management and clears them once allowed or disabled', async () => {
+  const enabled = await (await manage('enable', { port: 0 })).json();
+  const { token } = await (await manage('reveal')).json();
+  const remote = (origin: string) =>
+    fetch(`${enabled.url}/session`, {
+      headers: { Origin: origin, Authorization: `Bearer ${token}` },
+    });
+  const origin = 'https://shell.example';
+  const other = 'https://other.example';
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const response = await remote(origin);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({
+      error: 'Request denied by CORS policy',
+      code: 'cors_origin_denied',
+    });
+  }
+  expect((await remote(other)).status).toBe(403);
+  for (const invalid of [
+    'null',
+    'https://shell.example/',
+    'https://shell.example/path',
+    'ftp://shell.example',
+    `https://${'a'.repeat(600)}.example`,
+  ]) {
+    expect((await remote(invalid)).status).toBe(403);
+  }
+  expect(
+    (
+      await fetch(`${local}/session`, {
+        headers: { Origin: 'https://primary-rejected.example' },
+      })
+    ).status,
+  ).toBe(403);
+
+  const localStatus = await (await fetch(`${local}/remote-access`)).json();
+  expect(localStatus.rejectedOrigins).toHaveLength(2);
+  expect(localStatus.rejectedOrigins).toEqual(
+    expect.arrayContaining([
+      { origin, count: 2, lastSeenAt: expect.any(Number) },
+      { origin: other, count: 1, lastSeenAt: expect.any(Number) },
+    ]),
+  );
+
+  const remoteStatus = await fetch(`${enabled.url}/remote-access`, {
+    headers: {
+      Origin: 'http://localhost:5273',
+      Authorization: `Bearer ${token}`,
+    },
+  });
+  expect(remoteStatus.status).toBe(200);
+  const remoteBody = await remoteStatus.json();
+  expect(remoteBody).toEqual({
+    active: true,
+    canManage: false,
+    externallyConfigured: false,
+  });
+  expect('rejectedOrigins' in remoteBody).toBe(false);
+
+  const updated = await (await manage('origins', { origins: [origin] })).json();
+  expect(updated.rejectedOrigins).toEqual([
+    { origin: other, count: 1, lastSeenAt: expect.any(Number) },
+  ]);
+  expect(service.status().rejectedOrigins).toEqual([
+    { origin: other, count: 1, lastSeenAt: expect.any(Number) },
+  ]);
+  expect((await remote(origin)).status).toBe(200);
+  const afterUpdate = 'https://after-update.example';
+  expect((await remote(afterUpdate)).status).toBe(403);
+  expect(service.status().rejectedOrigins).toHaveLength(2);
+  expect(service.status().rejectedOrigins).toEqual(
+    expect.arrayContaining([
+      { origin: other, count: 1, lastSeenAt: expect.any(Number) },
+      { origin: afterUpdate, count: 1, lastSeenAt: expect.any(Number) },
+    ]),
+  );
+
+  await manage('disable');
+  expect(service.status().rejectedOrigins).toEqual([]);
+  const reenabled = await (await manage('enable', { port: 0 })).json();
+  expect(reenabled.rejectedOrigins).toEqual([]);
+});
+
+it('keeps at most eight rejected origins and evicts the least recently seen one', async () => {
+  const enabled = await (await manage('enable', { port: 0 })).json();
+  const { token } = await (await manage('reveal')).json();
+  const reject = (origin: string) =>
+    fetch(`${enabled.url}/session`, {
+      headers: { Origin: origin, Authorization: `Bearer ${token}` },
+    });
+  const origin = (index: number) => `https://origin-${index}.example`;
+  for (let index = 0; index < 8; index++) {
+    expect((await reject(origin(index))).status).toBe(403);
+  }
+  // Re-touch origin 0 so origin 1 becomes the least recently seen.
+  expect((await reject(origin(0))).status).toBe(403);
+  expect((await reject(origin(8))).status).toBe(403);
+  const rejected = service.status().rejectedOrigins;
+  expect(rejected).toHaveLength(8);
+  expect(rejected.map((entry) => entry.origin)).not.toContain(origin(1));
+  expect(rejected.map((entry) => entry.origin)).toEqual(
+    expect.arrayContaining([origin(0), origin(8), origin(2), origin(7)]),
+  );
+  expect(rejected.find((entry) => entry.origin === origin(0))?.count).toBe(2);
+});
+
+it('orders rejected origins by lastSeenAt and expires them after 30 minutes', async () => {
+  let now = 1_700_000_000_000;
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const enabled = await (await manage('enable', { port: 0 })).json();
+  const { token } = await (await manage('reveal')).json();
+  const reject = async (origin: string) => {
+    const response = await fetch(`${enabled.url}/session`, {
+      headers: { Origin: origin, Authorization: `Bearer ${token}` },
+    });
+    expect(response.status).toBe(403);
+    await response.text();
+    now += 1000;
+  };
+  const first = 'https://first.example';
+  const second = 'https://second.example';
+  await reject(first);
+  await reject(second);
+  await reject(first);
+  expect(service.status().rejectedOrigins).toEqual([
+    { origin: first, count: 2, lastSeenAt: 1_700_000_002_000 },
+    { origin: second, count: 1, lastSeenAt: 1_700_000_001_000 },
+  ]);
+  const ttl = 30 * 60_000;
+  now = 1_700_000_001_000 + ttl - 1;
+  expect(service.status().rejectedOrigins).toHaveLength(2);
+  now = 1_700_000_001_000 + ttl;
+  expect(service.status().rejectedOrigins).toEqual([
+    { origin: first, count: 2, lastSeenAt: 1_700_000_002_000 },
+  ]);
+  now = 1_700_000_002_000 + ttl;
+  expect(service.status().rejectedOrigins).toEqual([]);
+});

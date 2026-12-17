@@ -171,3 +171,120 @@ it('preserves the operator origins draft across an availability blip (R1-9)', as
   await mount();
   expect(textarea().value).toBe('https://draft.example');
 });
+
+it('shows blocked origins and allows one by merging it into the configured origins', async () => {
+  const status = {
+    ...on,
+    origins: ['https://existing.example'],
+    rejectedOrigins: [
+      { origin: 'https://page.example', count: 3, lastSeenAt: 2000 },
+      { origin: 'https://other.example', count: 1, lastSeenAt: 1000 },
+    ],
+  };
+  request.mockResolvedValueOnce(Response.json(status));
+  await mount();
+  expect(container.textContent).toContain('Blocked page origins');
+  expect(container.textContent).toContain(
+    'Allowing an origin applies the new origin allowlist and disconnects existing remote connections.',
+  );
+  const row = [...container.querySelectorAll('li')].find((item) =>
+    item.textContent?.includes('https://page.example'),
+  )!;
+  expect(row.textContent).toContain('Blocked attempts: 3');
+
+  request.mockResolvedValueOnce(
+    Response.json({
+      ...status,
+      origins: ['https://existing.example', 'https://page.example'],
+      rejectedOrigins: [
+        { origin: 'https://other.example', count: 1, lastSeenAt: 1000 },
+      ],
+    }),
+  );
+  const allow = [...row.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Allow',
+  )!;
+  await act(async () => allow.click());
+  expect(request.mock.calls[1][0]).toBe('/remote-access/origins');
+  expect(request.mock.calls[1][1].method).toBe('POST');
+  expect(JSON.parse(request.mock.calls[1][1].body)).toEqual({
+    origins: ['https://existing.example', 'https://page.example'],
+  });
+  const rows = [...container.querySelectorAll('li')].map(
+    (item) => item.textContent ?? '',
+  );
+  expect(rows.some((text) => text.includes('https://page.example'))).toBe(
+    false,
+  );
+  expect(rows.some((text) => text.includes('https://other.example'))).toBe(
+    true,
+  );
+});
+
+it('does not duplicate a blocked origin already present in the origins draft', async () => {
+  const status = {
+    ...on,
+    origins: ['https://existing.example'],
+    rejectedOrigins: [
+      { origin: 'https://page.example', count: 2, lastSeenAt: 2000 },
+    ],
+  };
+  request.mockResolvedValueOnce(Response.json(status));
+  await mount();
+  const textarea = () =>
+    container.querySelector<HTMLTextAreaElement>('#remote-access-origins')!;
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(
+      window.HTMLTextAreaElement.prototype,
+      'value',
+    )!.set!;
+    setter.call(textarea(), 'https://existing.example\nhttps://page.example');
+    textarea().dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  request.mockResolvedValueOnce(
+    Response.json({
+      ...status,
+      origins: ['https://existing.example', 'https://page.example'],
+      rejectedOrigins: [],
+    }),
+  );
+  const allow = [...container.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Allow',
+  )!;
+  await act(async () => allow.click());
+  expect(JSON.parse(request.mock.calls[1][1].body)).toEqual({
+    origins: ['https://existing.example', 'https://page.example'],
+  });
+});
+
+it('hides blocked origins when inactive, unmanaged, or empty', async () => {
+  const rejectedOrigins = [
+    { origin: 'https://page.example', count: 1, lastSeenAt: 1000 },
+  ];
+  request.mockResolvedValueOnce(Response.json({ ...off, rejectedOrigins }));
+  await mount();
+  expect(container.textContent).not.toContain('Blocked page origins');
+  expect(container.textContent).not.toContain('https://page.example');
+
+  act(() => root.unmount());
+  container.replaceChildren();
+  root = createRoot(container);
+  request.mockResolvedValueOnce(
+    Response.json({
+      active: true,
+      canManage: false,
+      externallyConfigured: false,
+      rejectedOrigins,
+    }),
+  );
+  await mount();
+  expect(container.textContent).not.toContain('Blocked page origins');
+  expect(container.textContent).not.toContain('https://page.example');
+
+  act(() => root.unmount());
+  container.replaceChildren();
+  root = createRoot(container);
+  request.mockResolvedValueOnce(Response.json({ ...on, rejectedOrigins: [] }));
+  await mount();
+  expect(container.textContent).not.toContain('Blocked page origins');
+});
