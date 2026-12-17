@@ -709,11 +709,13 @@ export function EventInboxPanel({
       bulk = false,
     ) => {
       let nextSelectionId: string | undefined;
+      let advance = false;
       if (advanceSelected && selectedEventId) {
         const ackedIdSet = new Set(
           itemsToAck.filter((item) => item.ackable).map((item) => item.id),
         );
         if (ackedIdSet.has(selectedEventId)) {
+          advance = true;
           const remaining = visibleItems.filter(
             (item) => !ackedIdSet.has(item.id),
           );
@@ -730,7 +732,7 @@ export function EventInboxPanel({
 
       mark(itemsToAck, bulk);
 
-      if (advanceSelected) {
+      if (advance) {
         selectEventById(nextSelectionId);
       }
     },

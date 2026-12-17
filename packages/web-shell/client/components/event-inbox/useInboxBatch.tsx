@@ -172,6 +172,17 @@ export function useInboxBatch(props: Props) {
     };
     try {
       const eligible = cards.flatMap(resolve);
+      const startingConnection = latest.current.connection;
+      const removingCurrent = removing
+        ? eligible.find((card) =>
+            isCurrentSession(
+              card,
+              startingConnection.sessionId,
+              startingConnection.workspaceCwd || props.primary,
+              startingConnection.sessionContext?.kind,
+            ),
+          )
+        : undefined;
       if (removing || action === 'release')
         props.closeTarget(new Set(eligible.map(getSessionIdentity)));
       for (const batch of inboxBatches(eligible, action)) {
@@ -244,19 +255,10 @@ export function useInboxBatch(props: Props) {
         }
       }
       if (!mounted.current || latest.current.client !== client) return;
-      const active = latest.current.connection;
       const removed =
-        removing &&
-        eligible.find(
-          (card) =>
-            !failed.has(getSessionIdentity(card)) &&
-            isCurrentSession(
-              card,
-              active.sessionId,
-              active.workspaceCwd || props.primary,
-              active.sessionContext?.kind,
-            ),
-        );
+        removingCurrent && !failed.has(getSessionIdentity(removingCurrent))
+          ? removingCurrent
+          : undefined;
       if (removed) {
         try {
           if (

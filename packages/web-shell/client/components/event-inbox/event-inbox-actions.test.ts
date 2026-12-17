@@ -159,4 +159,41 @@ describe('Event Inbox controls', () => {
     expect(other).toHaveBeenCalledWith(['one'], { requireIdle: true });
     expect(archiveStandaloneSessions).toHaveBeenCalledWith(['one']);
   });
+
+  it('routes cwd-less legacy cards and deletion invalidation to the primary workspace', async () => {
+    const [card] = deriveSessionCards([session], undefined, []);
+    const legacy = {
+      ...card!,
+      workspaceCwd: undefined as unknown as string,
+    };
+    const deleteSessionsData = vi.fn().mockResolvedValue({
+      removed: ['one'],
+      notFound: [],
+      errors: [],
+    });
+    const invalidate = vi.fn();
+    const captureDeletion = vi.fn(() => invalidate);
+    const workspaceByCwd = vi.fn();
+    const client = {
+      deleteSessionsData,
+      workspaceByCwd,
+    } as unknown as DaemonClient;
+
+    const results = await mutateInboxSessions(
+      client,
+      '/a',
+      [legacy],
+      'delete',
+      'missing',
+      captureDeletion,
+    );
+
+    expect(results).toEqual(new Map());
+    expect(workspaceByCwd).not.toHaveBeenCalled();
+    expect(deleteSessionsData).toHaveBeenCalledWith(['one'], {
+      requireIdle: true,
+    });
+    expect(captureDeletion).toHaveBeenCalledWith('/a');
+    expect(invalidate).toHaveBeenCalledWith(['one']);
+  });
 });

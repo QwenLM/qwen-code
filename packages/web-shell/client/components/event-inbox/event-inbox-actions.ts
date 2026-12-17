@@ -98,13 +98,14 @@ export async function mutateInboxSessions(
   const first = cards[0]!;
   const ids = cards.map((card) => card.sessionId);
   const standalone = first.sourceType === 'standalone';
+  const ownerCwd = first.workspaceCwd || primary;
   const owner =
-    standalone || first.workspaceCwd === primary
+    standalone || !first.workspaceCwd || first.workspaceCwd === primary
       ? client
       : client.workspaceByCwd(first.workspaceCwd);
   const invalidate =
-    !standalone && action === 'delete'
-      ? captureDeletion?.(first.workspaceCwd)
+    !standalone && action === 'delete' && ownerCwd
+      ? captureDeletion?.(ownerCwd)
       : undefined;
   const result =
     action === 'archive'

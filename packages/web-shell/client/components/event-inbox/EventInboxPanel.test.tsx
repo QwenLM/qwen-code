@@ -6,6 +6,7 @@
  */
 
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -1160,5 +1161,100 @@ describe('EventInboxPanel', () => {
     );
     expect(raw).not.toBeNull();
     expect(Object.keys(JSON.parse(raw!))).toHaveLength(1);
+  });
+
+  it('keeps a selected non-ackable event open when acknowledging visible events', async () => {
+    mocks.scopedSessions = [
+      makeSession({
+        sessionId: 'perm-1',
+        displayName: 'Needs Permission',
+        isWaitingForPermission: true,
+        updatedAt: '2026-12-14T10:05:00.000Z',
+      }),
+      makeSession({
+        sessionId: 'err-1',
+        displayName: 'Errored Task',
+        hasTurnError: true,
+        updatedAt: '2026-12-14T10:04:00.000Z',
+      }),
+    ];
+    render(
+      <I18nProvider language="en">
+        <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+      </I18nProvider>,
+    );
+    const permissionCard = (
+      await screen.findAllByTestId('event-inbox-card')
+    ).find(
+      (candidate) =>
+        candidate.getAttribute('data-event-kind') === 'permission_requested',
+    )!;
+    fireEvent.click(permissionCard);
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('mock-chat-pane').getAttribute('data-session-id'),
+      ).toBe('perm-1');
+    });
+
+    fireEvent.click(screen.getByTestId('event-inbox-ack-visible'));
+    await waitFor(() => {
+      expect(screen.getAllByTestId('event-inbox-card')).toHaveLength(1);
+    });
+    expect(
+      screen.getByTestId('mock-chat-pane').getAttribute('data-session-id'),
+    ).toBe('perm-1');
+    expect(screen.getByTestId('event-inbox-side-pane')).toBeTruthy();
+  });
+
+  it('reports current-session removal after archiving clears the attachment', async () => {
+    const onCurrentSessionRemoved = vi.fn().mockResolvedValue(true);
+    mocks.outerConnection.sessionId = 'live-current';
+    mocks.scopedSessions = [
+      makeSession({
+        sessionId: 'live-current',
+        displayName: 'Current Archive',
+        hasTurnError: true,
+      }),
+    ];
+    const ui = () => (
+      <I18nProvider language="en">
+        <EventInboxPanel
+          includeOtherWorkspaces
+          onOpenSession={vi.fn()}
+          onCurrentSessionRemoved={onCurrentSessionRemoved}
+        />
+      </I18nProvider>
+    );
+    const { rerender } = render(ui());
+    fireEvent.click(await screen.findByTestId('event-inbox-card'));
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('mock-chat-pane').getAttribute('data-session-id'),
+      ).toBe('live-current');
+    });
+    let clearedDuringRequest = false;
+    mocks.archiveSessionsData.mockImplementationOnce(async () => {
+      mocks.outerConnection.sessionId = undefined;
+      await act(async () => {
+        rerender(ui());
+      });
+      clearedDuringRequest = true;
+      return {
+        archived: ['live-current'],
+        alreadyArchived: [],
+        notFound: [],
+        errors: [],
+      };
+    });
+
+    fireEvent.click(screen.getByTestId('event-inbox-side-archive'));
+    fireEvent.click(screen.getByTestId('event-inbox-confirm'));
+    await waitFor(() => {
+      expect(onCurrentSessionRemoved).toHaveBeenCalledWith({
+        sessionId: 'live-current',
+        workspaceCwd: '/repo/alpha',
+      });
+    });
+    expect(clearedDuringRequest).toBe(true);
   });
 });
