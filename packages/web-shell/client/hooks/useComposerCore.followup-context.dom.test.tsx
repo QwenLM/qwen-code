@@ -26,12 +26,21 @@ let latest: UseComposerCoreReturn;
 
 const submit = vi.fn();
 
-function Editor({ id, group = true }: { id: string; group?: boolean }) {
+function Editor({
+  id,
+  group = true,
+  allowEmptyMenu = false,
+}: {
+  id: string;
+  group?: boolean;
+  allowEmptyMenu?: boolean;
+}) {
   const list = useFollowupListPresentation(suggestions, useRef(''), false);
   const composer = useComposerCore({
     sessionId: id,
     commands: [],
     skills: [],
+    allowEmptySlashMenu: allowEmptyMenu,
     editorTheme: {},
     onSubmit: submit,
     followupState: { isVisible: true, shownAt: 0, suggestion: suggestions[0] },
@@ -61,13 +70,18 @@ function Editor({ id, group = true }: { id: string; group?: boolean }) {
   );
 }
 
-async function mount({ multiple = false, touch = false, group = true } = {}) {
+async function mount({
+  multiple = false,
+  touch = false,
+  group = true,
+  allowEmptyMenu = false,
+} = {}) {
   mockComposerPointerDevice(touch);
   const { root } = createComposerMount();
   await act(async () => {
     root.render(
       <I18nProvider language="en">
-        <Editor id="first" group={group} />
+        <Editor id="first" group={group} allowEmptyMenu={allowEmptyMenu} />
         {multiple && <Editor id="second" />}
       </I18nProvider>,
     );
@@ -206,6 +220,54 @@ it('ignores ambiguous body Escape but honors the focused pane', async () => {
   act(() => view.focus());
   press(view.contentDOM, 'Escape');
   expect(dismiss).toHaveBeenCalledOnce();
+});
+
+it('closes an empty desktop slash menu before dismissing the group', async () => {
+  const view = await mount({ allowEmptyMenu: true });
+  act(() => latest.insertText('/zzz'));
+  expect(latest.slashMenu?.items).toEqual([]);
+  const escape = () => {
+    const event = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      code: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => view.contentDOM.dispatchEvent(event));
+    return event;
+  };
+  expect(escape().defaultPrevented).toBe(false);
+  expect(latest.slashMenu).toBeNull();
+  expect(dismiss).not.toHaveBeenCalled();
+  escape();
+  expect(dismiss).toHaveBeenCalledOnce();
+});
+
+it('ignores touch Escape already handled by the open menu layer', async () => {
+  await mount({ touch: true, allowEmptyMenu: true });
+  const textarea = document.querySelector('textarea')!;
+  act(() => latest.setText('/zzz'));
+  expect(latest.slashMenu?.items).toEqual([]);
+  const closeMenu = (event: KeyboardEvent) => {
+    if (event.key !== 'Escape') return;
+    latest.closeSlashMenu();
+    event.preventDefault();
+  };
+  document.addEventListener('keydown', closeMenu, true);
+  const event = new KeyboardEvent('keydown', {
+    key: 'Escape',
+    code: 'Escape',
+    bubbles: true,
+    cancelable: true,
+  });
+  try {
+    act(() => textarea.dispatchEvent(event));
+  } finally {
+    document.removeEventListener('keydown', closeMenu, true);
+  }
+  expect(event.defaultPrevented).toBe(true);
+  expect(latest.slashMenu).toBeNull();
+  expect(dismiss).not.toHaveBeenCalled();
 });
 
 it('returns the primary option to the list whenever the cursor hides the suffix', async () => {

@@ -3917,6 +3917,7 @@ export function useComposerCore(
   const handleMobileKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
       if (event.currentTarget === expandedTextareaRef.current) return;
+      if (event.defaultPrevented) return;
       if (
         composingRef.current ||
         event.nativeEvent.isComposing ||
@@ -4717,9 +4718,10 @@ export function useComposerCore(
           if (closeAtMenuIfOpen()) {
             return true;
           }
-          if (slashMenuRef.current?.items.length) {
+          if (slashMenuRef.current) {
+            const hadItems = slashMenuRef.current.items.length > 0;
             closeSlashMenu();
-            return true;
+            return hadItems;
           }
           if (shellModeRef.current) {
             setShellMode(false);

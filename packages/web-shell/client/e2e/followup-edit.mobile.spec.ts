@@ -22,7 +22,19 @@ async function openFollowupList(
   const promptId = 'turn-one';
   const daemon = await installMockDaemon(
     page,
-    createWebShellDaemonScenario({ sessionId }),
+    createWebShellDaemonScenario({
+      sessionId,
+      supportedCommands: {
+        availableCommands: [
+          {
+            name: 'review',
+            description: 'Review changed code',
+            _meta: { source: 'skill' },
+          },
+        ],
+        availableSkills: ['review'],
+      },
+    }),
     { baseURL: String(info.project.use.baseURL) },
   );
   await page.goto(`/session/${sessionId}?lang=en`);
@@ -80,6 +92,37 @@ test('dismiss the collapsed group without sending or clearing the draft @smoke',
   await expect(page.locator('[data-web-shell-followup-chips]')).toHaveCount(0);
   await expect(editor).toHaveValue('保留草稿');
   expect(daemon.promptRequests()).toHaveLength(0);
+});
+
+test('Escape closes the touch slash menu before dismissing the group @smoke', async ({
+  page,
+}, info) => {
+  const daemon = await openFollowupList(page, info, 'escape-followup', [
+    'Run tests',
+    'Review changes',
+  ]);
+  const editor = page.locator('textarea[data-web-shell-composer-editor]');
+  const chips = page.locator('[data-web-shell-followup-chip]');
+  const dismiss = page.locator('[data-web-shell-followup-dismiss]');
+  const slashMenu = page.locator('[data-web-shell-slash-menu]');
+  await editor.fill('/rev');
+  await expect(slashMenu).toBeVisible();
+  await expect(chips).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await expect(slashMenu).toBeHidden();
+  await expect(chips).toHaveCount(1);
+  await expect(dismiss).toBeVisible();
+  await expect(editor).toHaveValue('/rev');
+  expect(
+    await page.evaluate(() =>
+      sessionStorage.getItem('qwen:followup:ignored:v1'),
+    ),
+  ).toBeNull();
+  await page.keyboard.press('Escape');
+  await expect(chips).toHaveCount(0);
+  await expect(editor).toHaveValue('/rev');
+  expect(daemon.promptRequests()).toHaveLength(0);
+  expect(daemon.modelRequests()).toHaveLength(0);
 });
 
 test('touch preview sends only the edited model suggestion @smoke', async ({
