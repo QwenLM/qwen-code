@@ -52,7 +52,7 @@ export function isSplitViewSessionSource(sourceType: string | undefined) {
   );
 }
 export const WEB_SHELL_SIDE_TASK_SOURCE_TYPE = 'side_task';
-export const WEB_SHELL_HISTORY_PAGE_SIZE = 40;
+export const WEB_SHELL_HISTORY_PAGE_SIZE = 100;
 // Search and timeline jumps cover distant turns with fewer round trips.
 export const WEB_SHELL_NAVIGATION_PAGE_SIZE = 200;
 export const WEB_SHELL_TRANSCRIPT_RELOAD_BLOCKS = 500;
