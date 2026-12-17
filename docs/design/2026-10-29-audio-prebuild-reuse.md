@@ -160,6 +160,8 @@ Runner image updates under unchanged labels do not change the fingerprint.
 N-API stabilises the Node ABI, not glibc or toolchain linkage, so this reuses a
 verified binary rather than guaranteeing that a fresh build would be
 bit-for-bit identical. Linux on hosted and ECS runners pins the versioned
-Bookworm container image by immutable digest and pulls it through ordered public
-mirrors with retry; macOS and Windows hosted images continue to evolve. Pinning
-those host environments completely is outside this change.
+Bookworm container image by canonical immutable digest; hosted runners pull it
+through our GHCR mirror with ordered public fallback, while self-hosted ECS
+runners keep Docker Hub first and fall back to GHCR, both with retry. macOS and
+Windows hosted images continue to evolve. Pinning those host environments
+completely is outside this change.
