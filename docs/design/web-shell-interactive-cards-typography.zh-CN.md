@@ -66,5 +66,5 @@ Web Shell 适老化与字号可读性第一批切片引入了共享的 `--web-sh
    - `client/components/messages/ToolApproval.css.test.ts`、`PlanExecutionView.css.test.ts`、`ToolApproval.test.tsx`
    - `client/components/Editor*`、`SplitView*`、`AskUserQuestion*`、`WorkflowExecutionView*`、`EventInboxPanel*`、`SubSessionsOverview*` 样式/契约套件
    - `visual-capture-contracts.test.ts`、`rtl-code-direction.css.test.ts`
-3. 真实 Chromium Playwright 对生产 `vite preview` 产物在 `150%` 下验证 8 个界面，并在 `web-shell.care-mode.spec.ts` 验证关怀模式 `ToolApproval` 排版（`rootFontScale >= 1.29`、标题 `>= 16.5px`、代码 `>= 15.5px`、按钮 `>= 44px`），并在 `/data/tmp/ws-a11y-s4-shots/` 保存前后对比截图。
+3. 真实 Chromium Playwright 对生产 `vite preview` 产物验证 `web-shell.care-mode.spec.ts` 中的关怀模式 `ToolApproval` 排版断言（`rootFontScale >= 1.29`、标题 `>= 16.5px`、代码 `>= 15.5px`、按钮 `>= 44px`），以及 `ToolApproval` 与 `AskUserQuestion` 在 `100%` / 关怀模式 `130%` / `150%` 下的截图与测量；其余六个界面由 PostCSS 契约测试、组件套件与既有样式契约套件覆盖，并在 `/data/tmp/ws-a11y-s4-shots/` 保存前后对比截图。
 4. `prettier --experimental-cli --check`、增量 ESLint/Oxlint、diff-scoped TS 与测试体积门禁全部通过。
