@@ -55,12 +55,15 @@ All 17 stylesheets below are migrated to zero raw-`px` `font-size` declarations 
   - `14px` → `var(--web-shell-text-base, calc(14px * var(--web-shell-font-scale, 1)))`
   - `15px` → `var(--web-shell-text-md, calc(15px * var(--web-shell-font-scale, 1)))`
   - `16px` → `var(--web-shell-text-lg, calc(16px * var(--web-shell-font-scale, 1)))`
-  - Large display KPI numbers (`18px–44px` in `UsageDashboardTab` and `CodeReviewArtifactDetail`) → `clamp(<base>, calc(<base> * var(--web-shell-font-scale, 1)), <cap>)` so figures grow smoothly without blowing out card grids.
+  - Large display KPI numbers (`18px–44px` in `UsageDashboardTab` and `CodeReviewArtifactDetail`) → `clamp(<base>, calc(<base> * var(--web-shell-font-scale, 1)), <cap>)` so figures grow smoothly without blowing out card grids. `UsageDashboardTab .heroNumber` keeps its responsive `min(8vw, 44px)` preferred size at `1.0x` while scaling both preferred size and cap with `--web-shell-font-scale`.
   - Coarse-pointer iOS anti-zoom inputs (`BranchPickerPopover`, `GitModePopover`) → `max(16px, var(--web-shell-text-lg, calc(16px * var(--web-shell-font-scale, 1))))`, preserving the `>= 16px` touch floor at `1.0x` while still growing at `150%`.
 - **Anti-clipping & overflow protection**:
   - Replace fixed clipping `height` values with `min-height` + `height: auto` (or scaled `min-width` / `min-height`) on pills, icon action buttons, toolbar controls, badges, and inputs (e.g., `.expandButton`, `.runtimeBadge`, `.chip`, `.filterInput`, `.toolbarButton`, `.linkedSessionBadge`, `.resetFiltersBtn`, `.iconAction`, `.platformMark`, `.stepIndex`, `.dependencyNumber`, `.activityAvatar`, `.fileStatusBadge`).
   - Convert pixel `line-height` declarations (`16px`, `18px`) to unitless ratios (`1.35`–`1.5`) so `150%` text never clips vertically.
   - Ensure dense flex/grid rows and card tracks allow wrapping or shrinkable tracks (`flex-wrap: wrap`, `minmax(min(100%, ...), 1fr)`, `auto` badge columns) to prevent horizontal overflow at `150%`.
+- **Scope & affordance notes**:
+  - The typography floor and anti-clipping guarantees apply to the 17 stylesheets listed above. Nested shared controls whose own stylesheets stay in the legacy ratchet (for example `GitHubPrsFilterBar` labels, usage chart axis labels, workspace pills/page titles, and shared `Button` `sm` Stop controls) remain covered by the legacy caps and are follow-up-slice scope.
+  - In `BranchPickerPopover`, the `.actionHint` label truncates at `150%` with its designed single-line `nowrap` + ellipsis affordance rather than overflow clipping.
 
 ## 4. Repository-Wide Upper-Bound Ratchet Guard
 
@@ -68,16 +71,18 @@ All 17 stylesheets below are migrated to zero raw-`px` `font-size` declarations 
 
 - **Guard test**: `packages/web-shell/client/styles/raw-px-font-size-ratchet.test.ts`
 - **Legacy allowlist data**: `packages/web-shell/client/styles/raw-px-font-size-ratchet.json` (kept as standalone JSON so the test file remains concise and well below the diff-scoped test size gate).
+- **Post-merge guard catch**: the landed guard caught `.title` in `ChannelsHubPage.module.css` (added by a concurrent main merge); follow-up migrated it to `--web-shell-text-base` so the ratchet stays green on main.
 
 ### Detection Rules (PostCSS AST)
 
 The guard recursively parses every `*.css` file under `packages/web-shell/client/` (skipping `node_modules` and dotfiles) via PostCSS and inspects every `font-size` and `font` declaration (case-insensitive property matching):
 
 1. CSS-wide keywords (`inherit`, `initial`, `unset`, `revert`, `revert-layer`) and non-`px` relative lengths (such as `em`) are allowed.
-2. Any declaration containing a `px` length literal (`/\b\d+(?:\.\d+)?px\b/i`) is considered scaled only if it references a live scaling token:
-   - `--web-shell-text-(3xs|2xs|xs|sm|base|md|lg|code)` or `--web-shell-font-scale` (rejecting trivial zero-multiplier bypasses like `0px * var(--web-shell-font-scale, 1)`).
+2. Same-rule custom properties referenced by `font-size` / `font` (for example `--probe-size: 12px; font-size: var(--probe-size)`) are expanded before checking; cross-rule or inherited custom properties are a documented static-analysis limitation.
+3. Any declaration containing a `px` length literal (`/\b\d+(?:\.\d+)?px\b/i`) is considered scaled only if it references a live scaling token:
+   - `--web-shell-text-(3xs|2xs|xs|sm|base|md|lg|code)` or `--web-shell-font-scale`, rejecting zero-equivalent multiplier bypasses such as `0px *`, `0 *`, `0% *`, `0e0 *`, and `-0.0 *` on either side of `*`.
    - `--web-shell-care-font-scale` is accepted **only** inside `care-mode/care-mode.css`.
-3. Every remaining `px` `font-size` / `font` declaration counts as a raw-`px` violation.
+4. Every remaining `px` `font-size` / `font` declaration counts as a raw-`px` violation.
 
 ### Upper-Bound Semantics & Merge-Order Safety
 

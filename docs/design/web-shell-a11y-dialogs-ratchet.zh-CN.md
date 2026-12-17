@@ -55,12 +55,15 @@
   - `14px` → `var(--web-shell-text-base, calc(14px * var(--web-shell-font-scale, 1)))`
   - `15px` → `var(--web-shell-text-md, calc(15px * var(--web-shell-font-scale, 1)))`
   - `16px` → `var(--web-shell-text-lg, calc(16px * var(--web-shell-font-scale, 1)))`
-  - 大号 KPI 展示数字（`UsageDashboardTab` 与 `CodeReviewArtifactDetail` 中 `18px–44px`）→ `clamp(<base>, calc(<base> * var(--web-shell-font-scale, 1)), <cap>)`，在平滑放大的同时设定上限，防止撑破卡片网格。
+  - 大号 KPI 展示数字（`UsageDashboardTab` 与 `CodeReviewArtifactDetail` 中 `18px–44px`）→ `clamp(<base>, calc(<base> * var(--web-shell-font-scale, 1)), <cap>)`，在平滑放大的同时设定上限，防止撑破卡片网格。`UsageDashboardTab .heroNumber` 在 `1.0x` 保留响应式首选值 `min(8vw, 44px)`，同时让首选值与上限随 `--web-shell-font-scale` 放大。
   - 粗指针触控端 iOS 防自动放大输入框（`BranchPickerPopover`、`GitModePopover`）→ `max(16px, var(--web-shell-text-lg, calc(16px * var(--web-shell-font-scale, 1))))`，在 `1.0x` 时保留 `>= 16px` 触控下限，在 `150%` 时仍可继续放大。
 - **防裁切与防横向溢出**：
   - 将会在 `150%` 字号下裁切内容的固定 `height` / `width` 改为 `min-height` + `height: auto`（或按 `--web-shell-font-scale` 缩放的 `min-width` / `min-height`），覆盖徽章、图标操作按钮、工具栏控件、输入盒与序号圆形标（如 `.expandButton`、`.runtimeBadge`、`.chip`、`.filterInput`、`.toolbarButton`、`.linkedSessionBadge`、`.resetFiltersBtn`、`.iconAction`、`.platformMark`、`.stepIndex`、`.dependencyNumber`、`.activityAvatar`、`.fileStatusBadge`）。
   - 将像素级固定 `line-height`（`16px`、`18px`）改为无单位比例值（`1.35`–`1.5`），避免放大后上下裁切。
   - 为密集 flex/grid 工具栏与卡片列补充可折行/可收缩轨道（`flex-wrap: wrap`、`minmax(min(100%, ...), 1fr)`、自适应徽章列宽），避免 `150%` 字号下出现横向滚动溢出。
+- **范围与交互细节说明**：
+  - 上述字号下限与防裁切保证适用于列出的 17 个样式表；其内部共享控件若所属样式表仍在遗留清单中（例如 `GitHubPrsFilterBar` 标签、用量图表坐标轴标签、工作区胶囊/页面标题，以及共享 `Button` `sm` 的 Stop 按钮），仍由遗留上限与后续切片覆盖。
+  - `BranchPickerPopover` 中的 `.actionHint` 在 `150%` 下按设计的单行 `nowrap` + 省略号交互截断，并非溢出裁切。
 
 ## 4. 全仓上限式防回退守卫（Ratchet Guard）
 
@@ -68,16 +71,18 @@
 
 - **守卫单测**：`packages/web-shell/client/styles/raw-px-font-size-ratchet.test.ts`
 - **遗留清单数据**：`packages/web-shell/client/styles/raw-px-font-size-ratchet.json`（数据外置为独立 JSON，使测试文件保持精简清晰，避免触发 diff-scoped 测试文件体积门禁）。
+- **合入后守卫即抓**：守卫合入后立刻拦下了并行主干合入新增的 `ChannelsHubPage.module.css` 中 `.title` 的裸 `px`；跟进提交将其迁移为 `--web-shell-text-base`，保持主干棘轮绿灯。
 
 ### PostCSS AST 检测规则
 
 守卫递归解析 `packages/web-shell/client/` 下全部 `*.css` 文件（跳过 `node_modules` 与隐藏目录），并检查所有 `font-size` 与 `font` 声明（属性名大小写不敏感）：
 
 1. 允许 CSS 全局关键字（`inherit`、`initial`、`unset`、`revert`、`revert-layer`）与非 `px` 相对单位（如 `em`）。
-2. 任何包含 `px` 字面量（`/\b\d+(?:\.\d+)?px\b/i`）的声明，只有显式引用有效缩放 token 才算合规：
-   - `--web-shell-text-(3xs|2xs|xs|sm|base|md|lg|code)` 或 `--web-shell-font-scale`（并拦截 `0px * var(--web-shell-font-scale, 1)` 这类乘零占位绕过）。
+2. `font-size` / `font` 引用的**同规则内**自定义属性（如 `--probe-size: 12px; font-size: var(--probe-size)`）会先展开再检查；跨规则或继承的自定义属性属于已知的静态分析边界。
+3. 任何包含 `px` 字面量（`/\b\d+(?:\.\d+)?px\b/i`）的声明，只有显式引用有效缩放 token 才算合规：
+   - `--web-shell-text-(3xs|2xs|xs|sm|base|md|lg|code)` 或 `--web-shell-font-scale`，并在 `*` 两侧拦截零等价乘数绕过（`0`、`0px`、`0%`、`0e0`、`-0.0` 等）。
    - `--web-shell-care-font-scale` **仅**在 `care-mode/care-mode.css` 内被视为有效缩放 token，禁止在普通组件中借用。
-3. 其余所有含 `px` 的 `font-size` / `font` 声明均计为硬编码 `px` 违规。
+4. 其余所有含 `px` 的 `font-size` / `font` 声明均计为硬编码 `px` 违规。
 
 ### 上限式棘轮与合并顺序无关性
 

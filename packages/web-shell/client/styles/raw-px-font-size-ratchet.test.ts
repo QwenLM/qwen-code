@@ -7,7 +7,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import postcss from 'postcss';
+import postcss, { type Declaration } from 'postcss';
 import { describe, expect, it } from 'vitest';
 
 const CLIENT_ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -76,19 +76,110 @@ function usesLiveScaleToken(value: string, relPath: string): boolean {
   if (!value.includes('--web-shell-font-scale')) {
     return false;
   }
-  // Reject trivial zero-multiplier bypasses on either side of `*`, such as
-  // `calc(12px + 0px * var(--web-shell-font-scale, 1))` or
-  // `calc(12px + var(--web-shell-font-scale, 1) * 0px)`.
-  const stripped = value
-    .replace(
-      /\b0+(?:\.0+)?(?:px)?\s*\*\s*var\(\s*--web-shell-font-scale\b[^)]*\)/gi,
-      '',
-    )
-    .replace(
-      /var\(\s*--web-shell-font-scale\b[^)]*\)\s*\*\s*0+(?:\.0+)?(?:px)?\b/gi,
-      '',
-    );
+  // Reject multiplier bypasses on either side of `*` whose numeric factor is
+  // zero, including equivalent spellings such as `0px`, `0%`, `0e0`, and
+  // `-0.0`, e.g. `calc(12px + 0e0 * var(--web-shell-font-scale, 1))`.
+  const stripped = stripZeroScaleMultipliers(value);
   return stripped.includes('--web-shell-font-scale');
+}
+
+function isZeroFactor(token: string): boolean {
+  const numeric = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/i.exec(token);
+  return numeric !== null && Number(numeric[0]) === 0;
+}
+
+function stripZeroScaleMultipliers(value: string): string {
+  const left =
+    /([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?[a-z%]*)\s*\*\s*var\(\s*--web-shell-font-scale\b[^)]*\)/gi;
+  const right =
+    /var\(\s*--web-shell-font-scale\b[^)]*\)\s*\*\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?[a-z%]*)/gi;
+  return value
+    .replace(left, (match: string, factor: string) =>
+      isZeroFactor(factor) ? '' : match,
+    )
+    .replace(right, (match: string, factor: string) =>
+      isZeroFactor(factor) ? '' : match,
+    );
+}
+
+function splitTopLevelCommas(input: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i]!;
+    if (ch === '(') depth += 1;
+    else if (ch === ')') depth -= 1;
+    else if (ch === ',' && depth === 0) {
+      parts.push(input.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  parts.push(input.slice(start).trim());
+  return parts;
+}
+
+function expandSameRuleCustomProperties(
+  decl: Declaration,
+  value: string,
+  depth = 0,
+): string {
+  if (depth >= 8 || !value.includes('var(')) {
+    return value;
+  }
+  const parent = decl.parent;
+  if (!parent || parent.type !== 'rule') {
+    return value;
+  }
+  const customProperties = new Map<string, string>();
+  for (const node of parent.nodes) {
+    if (node.type === 'decl' && node !== decl && node.prop.startsWith('--')) {
+      customProperties.set(node.prop, node.value);
+    }
+  }
+  if (customProperties.size === 0) {
+    return value;
+  }
+
+  let result = '';
+  let cursor = 0;
+  while (cursor < value.length) {
+    const start = value.indexOf('var(', cursor);
+    if (start === -1) {
+      result += value.slice(cursor);
+      break;
+    }
+    result += value.slice(cursor, start);
+    let index = start + 4;
+    let nested = 0;
+    for (; index < value.length; index += 1) {
+      if (value[index] === '(') {
+        nested += 1;
+      } else if (value[index] === ')') {
+        if (nested === 0) break;
+        nested -= 1;
+      }
+    }
+    if (index >= value.length) {
+      result += value.slice(start);
+      break;
+    }
+    const args = splitTopLevelCommas(value.slice(start + 4, index));
+    const name = args[0] ?? '';
+    if (!customProperties.has(name)) {
+      // Undefined in this rule (tokens, inherited variables, fallbacks): keep
+      // the original `var(...)` so token/fallback px checks still see it.
+      result += value.slice(start, index + 1);
+    } else {
+      result += expandSameRuleCustomProperties(
+        decl,
+        customProperties.get(name)!,
+        depth + 1,
+      );
+    }
+    cursor = index + 1;
+  }
+  return result;
 }
 
 function findRawPxFontSizeViolations(
@@ -104,13 +195,20 @@ function findRawPxFontSizeViolations(
       return;
     }
     const normalized = decl.value.replace(/\s+/g, ' ').trim();
-    if (CSS_WIDE_KEYWORDS.has(normalized.toLowerCase())) {
+    const resolved = expandSameRuleCustomProperties(decl, normalized);
+    if (
+      CSS_WIDE_KEYWORDS.has(normalized.toLowerCase()) ||
+      CSS_WIDE_KEYWORDS.has(resolved.toLowerCase())
+    ) {
       return;
     }
-    if (!/\b\d+(?:\.\d+)?px\b/i.test(normalized)) {
+    // Same-rule custom properties may hide the px literal (`--size: 12px;
+    // font-size: var(--size)`); cross-rule/inherited properties are out of
+    // scope for this static guard.
+    if (!/\b\d+(?:\.\d+)?px\b/i.test(resolved)) {
       return;
     }
-    if (usesLiveScaleToken(normalized, relPath)) {
+    if (usesLiveScaleToken(resolved, relPath)) {
       return;
     }
     const parent = decl.parent;
@@ -122,7 +220,10 @@ function findRawPxFontSizeViolations(
       line: decl.source?.start?.line ?? 0,
       selector,
       prop: decl.prop,
-      value: normalized,
+      value:
+        resolved === normalized
+          ? normalized
+          : `${normalized} (resolved: ${resolved})`,
     });
   });
 
@@ -209,17 +310,17 @@ describe('raw-px font-size ratchet guard across packages/web-shell/client', () =
     }
   });
 
-  it('detects raw-px font-size, font shorthand, and bypasses while allowing scaled tokens', () => {
+  it('detects raw-px font-size, font shorthand, zero-multiplier, and same-rule custom-property bypasses while allowing scaled tokens', () => {
     expect(
       findRawPxFontSizeViolations(
-        '.a { font-size: 11px; } .b { FONT-SIZE: 13.5px; } .c { font-size: clamp(20px, 2vw, 28px); } .d { font: 600 12px/1.4 sans-serif; } .e { font-size: calc(12px + 0px * var(--web-shell-font-scale, 1)); } .f { font-size: calc(12px + var(--web-shell-font-scale, 1) * 0px); }',
+        '.a { font-size: 11px; } .b { FONT-SIZE: 13.5px; } .c { font-size: clamp(20px, 2vw, 28px); } .d { font: 600 12px/1.4 sans-serif; } .e { font-size: calc(12px + 0px * var(--web-shell-font-scale, 1)); } .f { font-size: calc(12px + var(--web-shell-font-scale, 1) * 0px); } .g { --probe-size: 12px; font-size: var(--probe-size); } .h { font-size: calc(12px + 0e0 * var(--web-shell-font-scale, 1)); } .i { font-size: calc(12px + var(--web-shell-font-scale, 1) * 0%); } .j { --nested-size: var(--probe-size); --probe-size: 12px; font-size: var(--nested-size); }',
         'components/Example.module.css',
       ).map((v) => v.selector),
-    ).toEqual(['.a', '.b', '.c', '.d', '.e', '.f']);
+    ).toEqual(['.a', '.b', '.c', '.d', '.e', '.f', '.g', '.h', '.i', '.j']);
 
     expect(
       findRawPxFontSizeViolations(
-        '.ok1 { font-size: var(--web-shell-text-xs, calc(12px * var(--web-shell-font-scale, 1))); } .ok2 { font-size: max(16px, var(--web-shell-text-base, 14px)); } .ok3 { font-size: clamp(18px, calc(18px * var(--web-shell-font-scale, 1)), 26px); } .ok4 { font: inherit; } .ok5 { font-size: 1.2em; }',
+        '.ok1 { font-size: var(--web-shell-text-xs, calc(12px * var(--web-shell-font-scale, 1))); } .ok2 { font-size: max(16px, var(--web-shell-text-base, 14px)); } .ok3 { font-size: clamp(18px, calc(18px * var(--web-shell-font-scale, 1)), 26px); } .ok4 { font: inherit; } .ok5 { font-size: 1.2em; } .ok6 { --scaled-size: calc(12px * var(--web-shell-font-scale, 1)); font-size: var(--scaled-size); } .ok7 { font-size: calc(12px + var(--web-shell-font-scale, 1) * 1px); }',
         'components/Example.module.css',
       ),
     ).toEqual([]);

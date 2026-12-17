@@ -72,6 +72,21 @@ const CSS_WIDE_KEYWORDS = new Set([
 
 type CssLength = { value: number; unit: 'px' | null };
 
+const CSS_REFERENCE_VIEWPORT_WIDTH_PX = 1280;
+
+const TEXT_TOKEN_BASE_PX = new Map<string, number>();
+for (const match of readFileSync(
+  fileURLToPath(new URL('./globals.css', import.meta.url)),
+  'utf8',
+).matchAll(
+  /--web-shell-text-([a-z0-9]+):\s*calc\(\s*(\d+(?:\.\d+)?)px\s*\*\s*var\(--web-shell-font-scale/gi,
+)) {
+  TEXT_TOKEN_BASE_PX.set(
+    `--web-shell-text-${match[1]!.toLowerCase()}`,
+    parseFloat(match[2]!),
+  );
+}
+
 function splitTopLevelArgs(input: string): string[] {
   const parts: string[] = [];
   let depth = 0;
@@ -123,6 +138,9 @@ function evaluateCssLength(input: string, scale = 1): CssLength {
       if (varName === '--web-shell-font-scale') {
         return { value: scale, unit: null };
       }
+      if (TEXT_TOKEN_BASE_PX.has(varName)) {
+        return { value: TEXT_TOKEN_BASE_PX.get(varName)! * scale, unit: 'px' };
+      }
       if (args.length < 2) {
         throw new Error(
           `Cannot evaluate ${varName} at scale ${scale} without fallback`,
@@ -156,11 +174,14 @@ function evaluateCssLength(input: string, scale = 1): CssLength {
     }
     throw new Error(`Unsupported CSS function in length: ${value}`);
   }
-  const number = /^(\d+(?:\.\d+)?)(px)?$/i.exec(value);
+  const number = /^(\d+(?:\.\d+)?)(px|vw)?$/i.exec(value);
   if (!number) throw new Error(`Unsupported CSS length value: ${value}`);
+  const unit = number[2]?.toLowerCase();
   return {
-    value: parseFloat(number[1]!),
-    unit: number[2] ? 'px' : null,
+    value:
+      parseFloat(number[1]!) *
+      (unit === 'vw' ? CSS_REFERENCE_VIEWPORT_WIDTH_PX / 100 : 1),
+    unit: unit ? 'px' : null,
   };
 }
 
@@ -285,16 +306,24 @@ function evaluateCalcExpression(expression: string, scale = 1): CssLength {
     }
     index += numberMatch[0].length;
     let unit: 'px' | null = null;
+    let factor = 1;
     if (
       src.slice(index, index + 2).toLowerCase() === 'px' &&
       !/[a-zA-Z%]/.test(src[index + 2] ?? '')
     ) {
       unit = 'px';
       index += 2;
+    } else if (
+      src.slice(index, index + 2).toLowerCase() === 'vw' &&
+      !/[a-zA-Z%]/.test(src[index + 2] ?? '')
+    ) {
+      unit = 'px';
+      factor = CSS_REFERENCE_VIEWPORT_WIDTH_PX / 100;
+      index += 2;
     } else if (/[a-zA-Z%]/.test(src[index] ?? '')) {
       throw new Error(`Unsupported unit in calc(${src}) at ${index}`);
     }
-    return { value: parseFloat(numberMatch[0]), unit };
+    return { value: parseFloat(numberMatch[0]) * factor, unit };
   }
 
   const result = parseAddSub();
@@ -478,6 +507,27 @@ describe('secondary typography floor, scaling, and anti-clipping contracts', () 
         'calc(12px * var(--web-shell-font-scale, 1) + 1em)',
       ),
     ).toThrow(/Unrecognized font-size expression/);
+    expect(
+      assertFontSizeFloor(
+        relPath,
+        selector,
+        'var(--web-shell-text-xs, calc(6px * var(--web-shell-font-scale, 1)))',
+      ),
+    ).toBe(12);
+    expect(() =>
+      assertFontSizeFloor(
+        relPath,
+        selector,
+        'var(--web-shell-text-2xs, calc(12px * var(--web-shell-font-scale, 1)))',
+      ),
+    ).toThrow(/Sub-12px effective font-size/);
+    expect(() =>
+      assertFontSizeFloor(
+        relPath,
+        selector,
+        'var(--web-shell-text-3xs, calc(12px * var(--web-shell-font-scale, 1)))',
+      ),
+    ).toThrow(/Sub-12px effective font-size/);
     for (const flatOrInverted of [
       'calc(12px + 0px * var(--web-shell-font-scale, 1))',
       'calc(12px / var(--web-shell-font-scale, 1))',
@@ -497,6 +547,9 @@ describe('secondary typography floor, scaling, and anti-clipping contracts', () 
   });
 
   it('keeps --web-shell-text-* tokens undefined or scale-aware across production CSS', () => {
+    expect(TEXT_TOKEN_BASE_PX.get('--web-shell-text-3xs')).toBe(10);
+    expect(TEXT_TOKEN_BASE_PX.get('--web-shell-text-2xs')).toBe(11);
+    expect(TEXT_TOKEN_BASE_PX.get('--web-shell-text-xs')).toBe(12);
     const cssRoot = fileURLToPath(new URL('..', import.meta.url));
     const listCssFiles = (dir: string): string[] => {
       const files: string[] = [];
@@ -517,7 +570,10 @@ describe('secondary typography floor, scaling, and anti-clipping contracts', () 
     expect(cssFiles.length).toBeGreaterThan(0);
     for (const file of cssFiles) {
       postcss.parse(readFileSync(file, 'utf8')).walkDecls((decl) => {
-        if (!/^--web-shell-text-(xs|sm|base|md|lg)$/.test(decl.prop)) return;
+        if (
+          !/^--web-shell-text-(3xs|2xs|xs|sm|base|md|lg|code)$/.test(decl.prop)
+        )
+          return;
         expect(
           decl.value,
           `${decl.prop} in ${file} must remain undefined or scale-aware`,
@@ -754,18 +810,41 @@ describe('secondary typography floor, scaling, and anti-clipping contracts', () 
       ).not.toMatch(/px$/);
     }
 
-    // UsageDashboardTab large KPI figures scale smoothly with a ceiling.
-    for (const selector of ['.heroNumber', '.statValue', '.metricValue']) {
+    // UsageDashboardTab large KPI figures scale smoothly with a ceiling; the
+    // hero keeps its responsive preferred size at 100% while growing at 150%.
+    for (const [selector, expected] of [
+      [
+        '.heroNumber',
+        'clamp(28px, calc(min(8vw, 44px) * var(--web-shell-font-scale, 1)), calc(44px * var(--web-shell-font-scale, 1)))',
+      ],
+      [
+        '.statValue',
+        'clamp(22px, calc(22px * var(--web-shell-font-scale, 1)), 32px)',
+      ],
+      [
+        '.metricValue',
+        'clamp(26px, calc(26px * var(--web-shell-font-scale, 1)), 36px)',
+      ],
+    ] as const) {
       const decls = getRuleDecls(
         '../components/dialogs/UsageDashboardTab.module.css',
         selector,
       )[0]!;
-      expect(decls.get('font-size'), `${selector} font-size`).toContain(
-        'clamp(',
-      );
-      expect(decls.get('font-size'), `${selector} font-size`).toContain(
-        '--web-shell-font-scale',
-      );
+      expect(
+        decls.get('font-size')!.replace(/\(\s+/g, '(').replace(/\s+\)/g, ')'),
+        `${selector} font-size`,
+      ).toBe(expected);
     }
+
+    const dependencyNumber = getRuleDecls(
+      '../components/workflow/SessionWorkflowInspector.module.css',
+      '.dependencyNumber',
+    )[0]!;
+    expect(dependencyNumber.get('min-width')).toBe(
+      'calc(16px * var(--web-shell-font-scale, 1))',
+    );
+    expect(dependencyNumber.get('min-height')).toBe(
+      'calc(16px * var(--web-shell-font-scale, 1))',
+    );
   });
 });
