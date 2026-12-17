@@ -973,8 +973,7 @@ load/catch-up 结束；同 Session 短暂断线保留去重基线并主动对账
 
 ### 品牌（白标）
 
-独立部署（`qwen serve` 打开的 Web Shell）用 `settings.json` 换名换 Logo，嵌入宿主用
-`brand` 属性覆盖：
+独立部署（`qwen serve` 打开的 Web Shell）可在设置页的用户范围修改品牌名称和 Logo，保存后立即刷新品牌。Logo 不是文件上传：先在服务器用户配置文件旁的 `brand/` 目录放置不超过 32 KiB 的 SVG，再填写 `brand/logo.svg`。其他路径仍可在 `settings.json` 中手动配置。嵌入宿主用 `brand` 属性覆盖：
 
 ```json
 {

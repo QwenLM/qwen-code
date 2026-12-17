@@ -47,6 +47,7 @@ interface SessionCatalogQueriesOptions extends SessionCatalogHookOptions {
 
 export interface WebShellSessionsOptions extends SessionCatalogHookOptions {
   sortBy?: DaemonSessionListPageOptions['sortBy'];
+  groupByParent?: boolean;
   pageSize?: number;
   cursor?: string;
   archiveState?: DaemonSessionArchiveState;
@@ -630,6 +631,7 @@ export function useWebShellSessions(options: WebShellSessionsOptions = {}) {
     maxAgeMs,
     pollIntervalMs,
     sortBy,
+    groupByParent,
     pageSize,
     cursor,
     archiveState,
@@ -657,6 +659,7 @@ export function useWebShellSessions(options: WebShellSessionsOptions = {}) {
   const listOptions = useMemo<DaemonSessionListPageOptions>(
     () => ({
       ...(sortBy !== undefined ? { sortBy } : {}),
+      ...(groupByParent ? { groupByParent: true } : {}),
       ...(pageSize !== undefined ? { pageSize } : {}),
       ...(cursor !== undefined ? { cursor } : {}),
       ...(archiveState !== undefined ? { archiveState } : {}),
@@ -669,6 +672,7 @@ export function useWebShellSessions(options: WebShellSessionsOptions = {}) {
     }),
     [
       sortBy,
+      groupByParent,
       archiveState,
       cursor,
       group,
