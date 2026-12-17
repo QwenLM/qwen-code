@@ -44,6 +44,7 @@ describe.skipIf(process.platform === 'win32')('Managed engine host', () => {
   let server: Server;
   let modelRequests: Array<{
     tools?: Array<{ function?: { name?: string } }>;
+    messages?: unknown;
   }>;
   let bridge: AcpSessionBridge | undefined;
   let registry: ProcessRegistry;
@@ -267,9 +268,11 @@ describe.skipIf(process.platform === 'win32')('Managed engine host', () => {
     const beforeLegacy = modelRequests.length;
     expect(await prompt(legacy.sessionId)).toBe('MANAGED_REPLY');
     // Legacy keeps its host tools, image generation among them, so the Managed
-    // check above can fail.
+    // check above can fail. Image generation is deferred, so it is advertised
+    // in the legacy request's deferred-tools reminder rather than its top-level
+    // declaration list.
     expect(
-      modelRequests[beforeLegacy]?.tools?.map((tool) => tool.function?.name),
+      JSON.stringify(modelRequests[beforeLegacy]?.messages ?? []),
     ).toContain('image_gen');
     const replacement = await bridge!.spawnOrAttach({
       workspaceCwd: workspace,
