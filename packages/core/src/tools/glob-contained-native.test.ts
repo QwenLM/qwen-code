@@ -602,6 +602,41 @@ describe.skipIf(!binary)('searchGlobDirectoryContainedNative', () => {
     );
   });
 
+  it('falls back to JS when containmentRoot is omitted and searchDir is itself a symlink', async () => {
+    await put(sessionDir, 'realdir/nested.ts', 'nested');
+    const symlinkSearchDir = path.join(sessionDir, 'inlink-search');
+    await fs.symlink(path.join(sessionDir, 'realdir'), symlinkSearchDir);
+
+    const events: ContainedGlobNativeEvent[] = [];
+    setContainedGlobNativeHookForTesting((e) => events.push(e));
+
+    const opts = makeSearch({
+      searchDir: symlinkSearchDir,
+      projectRoot: sessionDir,
+      containmentRoot: undefined,
+      pattern: '**/*.ts',
+    });
+    const fileService = new FileDiscoveryService(sessionDir);
+    const nativeRes = await searchGlobDirectoryContainedNative(
+      opts,
+      fileService,
+      new AbortController().signal,
+      5_000,
+    );
+    expect(nativeRes).toBeNull();
+    expect(events.at(-1)).toEqual({
+      mode: 'fallback',
+      reason: 'plan_ineligible',
+    });
+
+    const jsRes = await searchGlobDirectory(
+      opts,
+      fileService,
+      new AbortController().signal,
+    );
+    expect(jsRes.entries).toEqual([]);
+  });
+
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
     'skips unreadable 0o000 subdirectories and falls back cleanly on non-UTF-8 paths',
     async () => {

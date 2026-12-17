@@ -198,6 +198,19 @@ function buildContainedWalkPlan(
     return { shortCircuitEmpty: true, reason: 'unresolvable_containment_root' };
   }
 
+  // Without containmentRoot, `glob-search.ts` passes `requestedSearchDir`
+  // directly to `globStream(..., { follow: false })`, which does not traverse
+  // a search root that is itself a symlink. Fall back to JS to keep parity.
+  if (canonicalRoot === undefined) {
+    try {
+      if (fs.lstatSync(requestedSearchDir).isSymbolicLink()) {
+        return null;
+      }
+    } catch {
+      return { shortCircuitEmpty: true, reason: 'missing_search_dir' };
+    }
+  }
+
   const canonicalSearchDir = realpathOf(requestedSearchDir);
   if (canonicalSearchDir === null) {
     return { shortCircuitEmpty: true, reason: 'missing_search_dir' };
