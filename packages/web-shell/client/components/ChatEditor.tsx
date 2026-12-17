@@ -76,12 +76,12 @@ import {
 import {
   useComposerCore,
   type ComposerSubmitMetadata,
+  type ContinuationDraft,
   type EditorHandle,
   type SlashMenuState,
   getComposerTagDisplay,
   getComposerTagLabel,
   getComposerTagValue,
-  getFollowupCompletion,
 } from '../hooks/useComposerCore';
 import type { PreparePastedImage } from '../hooks/pasted-image-uploads';
 import { AtMentionPanel } from './AtMentionPanel';
@@ -113,6 +113,7 @@ import { ModeIcon } from './ModeIcon';
 import { getWorkflowModeControlState } from './workflow-mode-control-state';
 import { planSlashSectionRows } from '../utils/slashSectionPlan';
 import { getModelDisplayName } from '../utils/modelDisplay';
+import type { ComposerModelHint } from '../utils/composerModels';
 import { getContextUsageLevel } from '../utils/contextUsage';
 import { pastedTextTitle } from '../utils/largePaste';
 import type { ContextCompressionControls } from '../hooks/useContextUsageControls';
@@ -122,11 +123,7 @@ import type {
   WebShellUnavailableModelTooltipMount,
 } from '../unavailableModels';
 import { useModelShortcuts } from './model-shortcuts';
-import {
-  ModelShortcutRow,
-  ModelShortcutRows,
-  ModelShortcuts,
-} from './ModelShortcuts';
+import { ModelShortcutRow, ModelShortcutRows } from './ModelShortcuts';
 import type { VoiceButtonHandle } from '../voice/VoiceButton';
 import type {
   VoiceStatusRevision,
@@ -399,6 +396,8 @@ interface ChatEditorProps {
   /** Show the context-usage breakdown, exactly like typing /context. */
   onShowContextUsage?: () => void;
   onOpenContextUsage?: () => void;
+  /** Open Settings → Context so the auto-compaction threshold can be edited. */
+  onOpenCompactionSettings?: () => void;
   contextUsageControls?: ContextCompressionControls;
   modelRefresh?: ModelRefreshState;
   modelShortcutsKey?: string;
@@ -407,12 +406,7 @@ interface ChatEditorProps {
     WebShellModelPickerContext,
     'sessionId' | 'workspaceId' | 'workspaceCwd' | 'daemonBaseUrl'
   >;
-  availableModels?: Array<{
-    id: string;
-    label?: string;
-    description?: string;
-    reasoningPreview?: DaemonReasoningControls;
-  }>;
+  availableModels?: ComposerModelHint[];
   onConnectModel?: () => void;
   unavailableModels?: readonly WebShellUnavailableModel[];
   mountUnavailableModelTooltip?: WebShellUnavailableModelTooltipMount;
@@ -472,6 +466,7 @@ interface ChatEditorProps {
   onAcceptFollowup?: UseDaemonFollowupSuggestionReturn['onAcceptFollowup'];
   onDismissFollowup?: UseDaemonFollowupSuggestionReturn['onDismissFollowup'];
   sessionId?: string;
+  continuationDraft?: ContinuationDraft;
   sessionName?: string;
   composerInput?: WebShellComposerInput;
   composerInputVersion?: number;
@@ -991,6 +986,10 @@ function ToolbarPopover({
       className={styles.modelPickerContent}
     />
   );
+  const positioned = useRef(false);
+  useLayoutEffect(() => {
+    if (!open || !mobileSheet) positioned.current = false;
+  }, [open, mobileSheet]);
   const renderDropdownItem = (item: DropdownItem, previous?: DropdownItem) => {
     const rowReasoning =
       !pickerContext || item.disabled
@@ -1040,6 +1039,24 @@ function ToolbarPopover({
   };
   const dropdownItems = (
     <div
+      ref={(list) => {
+        if (!list || !open || !mobileSheet || modePopover || positioned.current)
+          return;
+        const row = list.querySelector<HTMLElement>(
+          '[data-model-id][aria-pressed="true"]',
+        );
+        if (!row || searchQuery) return;
+        // The drawer portal and its rows can mount separately. Position once per opening.
+        positioned.current = true;
+        const bounds = list.getBoundingClientRect();
+        const selected = row.getBoundingClientRect();
+        if (selected.top < bounds.top || selected.bottom > bounds.bottom) {
+          list.scrollTop +=
+            selected.top -
+            bounds.top -
+            (list.clientHeight - selected.height) / 2;
+        }
+      }}
       className={`${styles.dropdownList} ${hasRichItems ? styles.dropdownRich : pickerContext ? styles.dropdownCheck : ''}`}
       data-desktop-model-list={pickerContext && !mobileSheet ? '' : undefined}
       onScroll={hoverEnabled ? hoverCard.handleListScroll : undefined}
@@ -1951,6 +1968,7 @@ export const ChatEditor = memo(
       contextUsageKnown,
       onShowContextUsage,
       onOpenContextUsage,
+      onOpenCompactionSettings,
       contextUsageControls,
       modelRefresh,
       modelPickerScope,
@@ -2166,6 +2184,7 @@ export const ChatEditor = memo(
     // before a user-initiated submit so dictation lands in the sent message.
     const prepareVoiceSubmitRef = useRef<() => Promise<void>>(async () => {});
     const core = useComposerCore({
+      continuationDraft: props.continuationDraft,
       onSubmit,
       // Only install the finalizer while a capture is active (voiceActive
       // stays true through transcribing), so plain typed sends keep the
@@ -3014,7 +3033,7 @@ export const ChatEditor = memo(
     }, [showWorkflowChip, handOffChipFocus]);
     const showModelAction = showToolbarAction('model');
     const showCommandAction = showToolbarAction('commands');
-    const { items: modelItems, shortcuts } = useModelShortcuts(
+    const modelItems = useModelShortcuts(
       onSelectModel ? modelShortcutsKey : undefined,
       availableModels,
       unavailableModels,
@@ -3040,16 +3059,14 @@ export const ChatEditor = memo(
       core.focus();
     }, [onTogglePlan, core, planControlsDisabled]);
 
-    const handleModelSelect = (
-      modelId: string,
-      source?: 'sheet' | 'shortcut',
-    ) => {
+    const handleModelSelect = (modelId: string, source?: 'sheet') => {
       if (
         modelControlsDisabled ||
         choices.busy ||
         modelItems.some((item) => item.id === modelId && item.disabled)
       )
         return;
+      if (source === 'sheet' && modelId === currentModel) return;
       void choices.selectModel(modelId);
       if (source !== 'sheet') {
         setModelDropdownOpen(false);
@@ -3075,19 +3092,24 @@ export const ChatEditor = memo(
             key={JSON.stringify([id, effort])}
             className={styles.dropdownItem}
             data-web-shell-recent-model={id}
+            aria-label={
+              effort === 'none'
+                ? `${label} · ${t('reasoning.thinkingOff')}`
+                : undefined
+            }
             disabled={choices.busy || modelControlsDisabled}
             onClick={() => void choices.selectModel(id, effort)}
           >
             <span className={styles.dropdownItemContent}>
               <span className={styles.dropdownItemLabel}>{label}</span>
             </span>
-            <span className="text-muted-foreground">
-              {effort === 'none'
-                ? t('reasoning.thinkingOff')
-                : effort === 'default'
+            {effort !== 'none' && (
+              <span className="text-muted-foreground">
+                {effort === 'default'
                   ? t('reasoning.thinking')
                   : t(`reasoning.effort.${effort}`)}
-            </span>
+              </span>
+            )}
           </button>,
         ];
       })
@@ -4405,17 +4427,19 @@ export const ChatEditor = memo(
               known={contextUsageKnown}
               controls={contextUsageControls}
               onOpenDetails={onOpenContextUsage}
-              showSnapshotHint={contextRingHint}
+              onOpenCompactionSettings={onOpenCompactionSettings}
+              onShowSnapshot={contextRingHint ? onShowContextUsage : undefined}
             >
               <button
                 className={`${styles.toolBtn} ${styles.contextUsageBtn}`}
                 data-hide-during-mobile-voice
                 data-web-shell-context-usage
-                onClick={(e) => {
-                  e.stopPropagation();
-                  contextRingAction?.();
-                }}
-                disabled={!contextRingAction && contextUsageKnown === undefined}
+                onClick={(e) => e.stopPropagation()}
+                disabled={
+                  !contextRingAction &&
+                  !knownContextUsage &&
+                  !contextUsageControls
+                }
                 aria-label={
                   knownContextUsage
                     ? t('status.contextUsed', {
@@ -4507,23 +4531,15 @@ export const ChatEditor = memo(
       core.followupState.suggestion
         ? core.followupState.suggestion
         : null;
-    // The right key accepts on a typed prefix too, so its label follows the
-    // same completion the key performs, not the empty-draft chip rule.
-    const touchFollowupCompletionRaw =
-      core.mobileComposer && core.followupState?.isVisible
-        ? getFollowupCompletion(
-            core.mobileComposer.value,
-            core.followupState.suggestion,
-          )
-        : null;
-    // Label only announces an accept when there is an actual remainder; an
-    // exact-match draft falls through to the caret move, same as the key.
-    const touchFollowupCompletion =
-      touchFollowupCompletionRaw &&
-      core.mobileComposer &&
-      touchFollowupCompletionRaw.length > core.mobileComposer.value.length
-        ? touchFollowupCompletionRaw
-        : null;
+    const rightKeyLabel =
+      mobileFollowupSuggestion &&
+      !core.atMenu &&
+      !core.slashMenu &&
+      !searchMode &&
+      !dialogOpen &&
+      pendingDropFiles === null
+        ? t('composerMobile.acceptFollowup')
+        : t('composerMobile.caretRight');
 
     const controlsRow = showMobileControlsRow && (
       <div
@@ -4770,14 +4786,6 @@ export const ChatEditor = memo(
             </span>
           </div>
         </div>
-        {showModelAction && !mobileModelSheet && !isSimple && (
-          <ModelShortcuts
-            items={shortcuts}
-            activeId={currentModel}
-            disabled={modelControlsDisabled || choices.busy}
-            onSelect={(modelId) => handleModelSelect(modelId, 'shortcut')}
-          />
-        )}
       </>
     );
 
@@ -5328,16 +5336,8 @@ export const ChatEditor = memo(
                     type="button"
                     className={`${styles.toolBtn} ${styles.mobileEditingActionBtn}`}
                     disabled={disabled}
-                    aria-label={
-                      touchFollowupCompletion
-                        ? t('composerMobile.acceptFollowup')
-                        : t('composerMobile.caretRight')
-                    }
-                    title={
-                      touchFollowupCompletion
-                        ? t('composerMobile.acceptFollowup')
-                        : t('composerMobile.caretRight')
-                    }
+                    aria-label={rightKeyLabel}
+                    title={rightKeyLabel}
                     data-web-shell-mobile-caret-right
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => core.pressEditingKey('right')}

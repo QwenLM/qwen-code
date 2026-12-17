@@ -21,7 +21,7 @@ import type {
   ChannelWorkerSnapshot,
   CreateChannelWorkerSupervisorOptions,
 } from './channel-worker-supervisor.js';
-import type { ServiceInfo } from '../commands/channel/pidfile.js';
+import type { ServiceInfo } from '@qwen-code/serve/support/commands/channel/pidfile.js';
 
 // Topic sibling of run-qwen-serve.test.ts for the deferred `serve.channels`
 // restore: readiness decoupling, control-lane ordering and shutdown while a
