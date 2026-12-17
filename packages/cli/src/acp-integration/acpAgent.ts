@@ -313,6 +313,10 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { LoadedSettings } from '../config/settings.js';
+import {
+  findMcpEnableBlockers,
+  mcpEnableBlockMessage,
+} from '../config/mcp-exclusions.js';
 import { getSubscriptionStartupFallbackModel } from '../config/modelProvidersScope.js';
 import {
   getOperatorTrustSettings,
@@ -12524,6 +12528,21 @@ class QwenAgent implements Agent {
             this.config.getTargetDir(),
             config.getTargetDir(),
           );
+          const blockers = findMcpEnableBlockers(serverName, settings, [
+            ...this.getLiveMcpConfigs(serverName).map(
+              (liveConfig) => liveConfig.getExcludedMcpServers() ?? [],
+            ),
+          ]);
+          if (blockers.patterns.length > 0) {
+            throw RequestError.invalidParams(
+              {
+                errorKind: 'mcp_excluded_by_pattern',
+                serverName,
+                patterns: blockers.patterns,
+              },
+              mcpEnableBlockMessage(serverName, blockers),
+            );
+          }
           let settingsChanged = false;
           for (const scope of [SettingScope.User, SettingScope.Workspace]) {
             const scopeSettings = settings.forScope(scope).settings;

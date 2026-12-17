@@ -74,6 +74,10 @@ import type {
 } from '@qwen-code/qwen-code-core';
 import { SettingScope } from '../../config/settings.js';
 import type { LoadedSettings } from '../../config/settings.js';
+import {
+  findMcpEnableBlockers,
+  mcpEnableBlockMessage,
+} from '../../config/mcp-exclusions.js';
 import { loadMcpApprovals } from '../../config/mcpApprovals.js';
 import { getDisplayMcpServerConfig } from '../../config/mcpServers.js';
 import { getPersistScopeForModelSelection } from '../../config/modelProvidersScope.js';
@@ -1153,6 +1157,16 @@ export async function applyMcpServerAction(
           const rawConfig = (config.getMcpServers?.() ?? {})[server.name] as
             | { extensionName?: string }
             | undefined;
+          const currentExcluded = config.getExcludedMcpServers() ?? [];
+          const blockers = findMcpEnableBlockers(server.name, settings, [
+            currentExcluded,
+          ]);
+          if (blockers.patterns.length > 0) {
+            return {
+              message: mcpEnableBlockMessage(server.name, blockers),
+              changed: false,
+            };
+          }
           const extensionName = rawConfig?.extensionName;
           if (extensionName) {
             config
@@ -1170,7 +1184,6 @@ export async function applyMcpServerAction(
               );
             }
           }
-          const currentExcluded = config.getExcludedMcpServers() ?? [];
           config.setExcludedMcpServers(
             currentExcluded.filter((name: string) => name !== server.name),
           );

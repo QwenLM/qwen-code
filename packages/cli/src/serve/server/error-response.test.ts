@@ -61,6 +61,28 @@ function responseMock(): {
   return { response: response as unknown as Response, set, status, json };
 }
 
+describe('MCP exclusion errors', () => {
+  it('maps mcp_excluded_by_pattern to 409 with blocking patterns', () => {
+    const { response, status, json } = responseMock();
+    sendBridgeError(
+      response,
+      new RequestError(-32602, "Cannot enable 'docs': excluded", {
+        errorKind: 'mcp_excluded_by_pattern',
+        serverName: 'docs',
+        patterns: ['docs*'],
+      }),
+    );
+    expect(status).toHaveBeenCalledWith(409);
+    expect(json).toHaveBeenCalledWith({
+      error: "Cannot enable 'docs': excluded",
+      code: 'mcp_excluded_by_pattern',
+      errorKind: 'mcp_excluded_by_pattern',
+      serverName: 'docs',
+      patterns: ['docs*'],
+    });
+  });
+});
+
 describe('session cd errors', () => {
   it.each(['directory_not_found', 'containment_violation'])(
     'maps %s to a path validation response',

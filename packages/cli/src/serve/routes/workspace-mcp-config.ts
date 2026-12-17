@@ -4,8 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { matchesAnyServerPattern } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import type { Application, Request, RequestHandler, Response } from 'express';
+import {
+  blockingMcpExclusionPatterns,
+  getMcpExclusionPatterns,
+} from '../../config/mcp-exclusions.js';
 import { redactMcpServersSetting } from '@qwen-code/serve/support/config/mcp-server-secrets.js';
 import {
   loadSettings,
@@ -341,20 +344,17 @@ function registerFor(
                     SettingScope.SystemDefaults,
                     SettingScope.System,
                     SettingScope.User,
-                    ...(settingScope === SettingScope.Workspace
-                      ? [SettingScope.Workspace]
-                      : []),
+                    SettingScope.Workspace,
                   ];
-                  blocking = blockingScopes.flatMap((candidateScope) =>
-                    (
-                      settings.forScope(candidateScope).settings.mcp
-                        ?.excluded ?? []
-                    ).filter(
-                      (pattern) =>
-                        matchesAnyServerPattern(serverName, [pattern]) &&
-                        (candidateScope !== settingScope ||
-                          pattern !== serverName),
-                    ),
+                  blocking = blockingMcpExclusionPatterns(
+                    serverName,
+                    blockingScopes.map((candidateScope) => ({
+                      patterns: getMcpExclusionPatterns(
+                        settings,
+                        candidateScope,
+                      ),
+                      removable: candidateScope === settingScope,
+                    })),
                   );
                   if (blocking.length > 0) return;
                 }

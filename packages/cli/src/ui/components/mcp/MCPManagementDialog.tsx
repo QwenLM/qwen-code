@@ -44,6 +44,10 @@ import { DiscoveredMCPTool } from '@qwen-code/qwen-code-core/tools/mcp-tool.js';
 import type { AnyDeclarativeTool } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { loadSettings, SettingScope } from '../../../config/settings.js';
+import {
+  findMcpEnableBlockers,
+  mcpEnableBlockMessage,
+} from '../../../config/mcp-exclusions.js';
 import { loadMcpApprovals } from '../../../config/mcpApprovals.js';
 import { getDisplayMcpServerConfig } from '../../../config/mcpServers.js';
 import { isToolValid, getToolInvalidReasons } from './utils.js';
@@ -66,6 +70,7 @@ export const MCPManagementDialog: React.FC<MCPManagementDialogProps> = ({
     MCP_MANAGEMENT_STEPS.SERVER_LIST,
   ]);
   const [isLoading, setIsLoading] = useState(true);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   // Load MCP server data - extracted to a separate function for reuse
   const fetchServerData = useCallback(async (): Promise<
@@ -257,10 +262,12 @@ export const MCPManagementDialog: React.FC<MCPManagementDialogProps> = ({
 
   // Navigation handlers
   const handleNavigateToStep = useCallback((step: string) => {
+    setActionError(null);
     setNavigationStack((prev) => [...prev, step]);
   }, []);
 
   const handleNavigateBack = useCallback(() => {
+    setActionError(null);
     setNavigationStack((prev) => {
       if (prev.length <= 1) return prev;
       return prev.slice(0, -1);
@@ -469,9 +476,20 @@ export const MCPManagementDialog: React.FC<MCPManagementDialogProps> = ({
 
     try {
       setIsLoading(true);
+      setActionError(null);
 
       const server = selectedServer;
       const settings = loadSettings();
+      const runtimeExcluded = config.getExcludedMcpServers() || [];
+      const blockers = findMcpEnableBlockers(server.name, settings, [
+        runtimeExcluded,
+      ]);
+      if (blockers.patterns.length > 0) {
+        const message = mcpEnableBlockMessage(server.name, blockers);
+        debugLogger.warn(message);
+        setActionError(message);
+        return;
+      }
 
       // Clear the extension-scoped disable flag, if any.
       const extensionName = server.config.extensionName;
@@ -495,11 +513,9 @@ export const MCPManagementDialog: React.FC<MCPManagementDialogProps> = ({
       }
 
       // Update runtime config exclusion list
-      const currentExcluded = config.getExcludedMcpServers() || [];
-      const newExcluded = currentExcluded.filter(
-        (name: string) => name !== server.name,
+      config.setExcludedMcpServers(
+        runtimeExcluded.filter((name: string) => name !== server.name),
       );
-      config.setExcludedMcpServers(newExcluded);
 
       // Rediscover tools for this server
       const toolRegistry = config.getToolRegistry();
@@ -530,6 +546,7 @@ export const MCPManagementDialog: React.FC<MCPManagementDialogProps> = ({
       // Automatically determine the scope and disable without showing selection dialog
       try {
         setIsLoading(true);
+        setActionError(null);
 
         const server = selectedServer;
         const settings = loadSettings();
@@ -919,11 +936,14 @@ export const MCPManagementDialog: React.FC<MCPManagementDialogProps> = ({
     }
 
     return (
-      <Box>
+      <Box flexDirection="column">
+        {actionError ? (
+          <Text color={theme.status.error}>{actionError}</Text>
+        ) : null}
         <Text color={theme.text.secondary}>{footerText}</Text>
       </Box>
     );
-  }, [getCurrentStep, servers.length]);
+  }, [actionError, getCurrentStep, servers.length]);
 
   // ESC key handler - only close dialog, child components handle back navigation to avoid duplicate triggers
   useKeypress(
