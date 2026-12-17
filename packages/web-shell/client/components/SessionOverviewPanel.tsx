@@ -179,6 +179,10 @@ import {
 } from './managed/ManagedFleetSection';
 import { OverviewModelControls } from './overview/OverviewModelControls';
 import { OverviewMobileList } from './overview/OverviewMobileList';
+import {
+  OVERVIEW_NARROW_MEDIA_QUERY,
+  OverviewMobileToolbar,
+} from './overview/OverviewMobileToolbar';
 import { useOverviewModels } from './overview/use-overview-models';
 import styles from './SessionOverviewPanel.module.css';
 
@@ -284,6 +288,7 @@ function SessionOverviewPanelInner({
   manageLiveState: boolean;
 }) {
   const { t, language } = useI18n();
+  const isNarrowOverview = useIsLargeScreen(OVERVIEW_NARROW_MEDIA_QUERY);
   const resourceHeadroom = useMemo(
     () =>
       resourceHealth ? buildDaemonResourceHeadroom(resourceHealth) : undefined,
@@ -852,6 +857,10 @@ function SessionOverviewPanelInner({
       searchedCards.filter((card) => matchesOverviewFilter(card, statusFilter)),
     [searchedCards, statusFilter],
   );
+  const updateGroupByParent = useCallback((next: boolean) => {
+    setGroupByParent(next);
+    writeGroupByParentPreference(next);
+  }, []);
   const toggleGroupByParent = useCallback(() => {
     setGroupByParent((prev) => {
       const next = !prev;
@@ -2698,8 +2707,7 @@ function SessionOverviewPanelInner({
   const cancellableSelectedCards = selectedCards.filter(canCancelCard);
   const releasableSelectedCards = selectedCards.filter(canReleaseCard);
   const splitIds = selectedCards.map((card) => card.sessionId);
-  const useMobileList =
-    useIsLargeScreen('(max-width: 767px)') && !sideSession.sideBySideActive;
+  const useMobileList = isNarrowOverview && !sideSession.sideBySideActive;
   useEffect(() => {
     const panel = panelRef.current;
     const viewport = panel?.parentElement;
@@ -2899,6 +2907,13 @@ function SessionOverviewPanelInner({
     </div>
   );
 
+  const modelControlsDisabled =
+    batchBusy ||
+    !available ||
+    !features?.includes('session_set_model') ||
+    typeof workspace.client.setSessionModel !== 'function';
+  const modelRowValues = useMemo(() => [...modelRows.values()], [modelRows]);
+
   const overviewContent = (
     <div
       ref={panelRef}
@@ -2924,7 +2939,44 @@ function SessionOverviewPanelInner({
       }}
     >
       {/* Search, workspace filter, and manual refresh. */}
-      {toolbar}
+      {isNarrowOverview ? (
+        <OverviewMobileToolbar
+          searchQuery={searchQuery}
+          onSearchQueryChange={setSearchQuery}
+          statusFilter={statusFilter}
+          onStatusFilterChange={setStatusFilter}
+          filterCounts={filterCounts}
+          workspaceOptions={workspaceOptions}
+          excludedWorkspaceCwds={excludedWorkspaceCwds}
+          onExcludedWorkspaceCwdsChange={setExcludedWorkspaceCwds}
+          groupByParent={groupByParent}
+          onGroupByParentChange={updateGroupByParent}
+          sorting={sorting}
+          onSortingChange={setSorting}
+          isManagedOnly={managed.providerFilter === 'managed'}
+          refreshing={refreshing}
+          onRefresh={refresh}
+          resourceHeadroom={resourceHeadroom}
+          language={language}
+          onInspectDaemonResource={onInspectDaemonResource}
+          modelFilter={
+            modelEnabled
+              ? {
+                  rows: modelRowValues,
+                  model,
+                  channel,
+                  loading: modelControls.loading,
+                  disabled: modelControlsDisabled,
+                  onModel: modelControls.onModel,
+                  onChannel: modelControls.onChannel,
+                  onRefresh: modelControls.onRefresh,
+                }
+              : undefined
+          }
+        />
+      ) : (
+        toolbar
+      )}
       {managed.enabled && (
         <ManagedFleetProviderTabs
           value={managed.providerFilter}
@@ -2934,57 +2986,59 @@ function SessionOverviewPanelInner({
           managedAttentionCount={managed.managedAttentionCount}
         />
       )}
-      <div
-        className={cx(
-          'flex flex-wrap items-center justify-between gap-2',
-          styles.touchControlBar,
-        )}
-      >
+      {!isNarrowOverview && (
         <div
-          className="flex flex-wrap items-center gap-1"
-          role="group"
-          aria-label={t('sessionsOverview.statusFilter')}
+          className={cx(
+            'flex flex-wrap items-center justify-between gap-2',
+            styles.touchControlBar,
+          )}
         >
-          {STATUS_FILTERS.map((filter) => (
-            <Button
-              key={filter}
-              type="button"
-              size="sm"
-              variant={statusFilter === filter ? 'secondary' : 'ghost'}
-              aria-pressed={statusFilter === filter}
-              data-web-shell-overview-filter={filter}
-              onClick={() => setStatusFilter(filter)}
-            >
-              {t(`sessionsOverview.filter.${filter}`)}
-              <span className="text-xs text-muted-foreground tabular-nums">
-                {filterCounts[filter]}
-              </span>
-            </Button>
-          ))}
-        </div>
-        {managed.providerFilter !== 'managed' && (
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Button
-              type="button"
-              size="sm"
-              variant={groupByParent ? 'secondary' : 'outline'}
-              aria-pressed={groupByParent}
-              title={t('sessionsOverview.groupByParentHint')}
-              data-web-shell-overview-group-toggle
-              onClick={toggleGroupByParent}
-            >
-              <LayersIcon data-icon="inline-start" />
-              {t('sessionsOverview.groupByParent')}
-            </Button>
-            {sideSession.supported && (
-              <OverviewSidePanelToggle
-                enabled={sideSession.sidePanelEnabled}
-                onToggle={sideSession.toggleSidePanelEnabled}
-              />
-            )}
+          <div
+            className="flex flex-wrap items-center gap-1"
+            role="group"
+            aria-label={t('sessionsOverview.statusFilter')}
+          >
+            {STATUS_FILTERS.map((filter) => (
+              <Button
+                key={filter}
+                type="button"
+                size="sm"
+                variant={statusFilter === filter ? 'secondary' : 'ghost'}
+                aria-pressed={statusFilter === filter}
+                data-web-shell-overview-filter={filter}
+                onClick={() => setStatusFilter(filter)}
+              >
+                {t(`sessionsOverview.filter.${filter}`)}
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  {filterCounts[filter]}
+                </span>
+              </Button>
+            ))}
           </div>
-        )}
-      </div>
+          {managed.providerFilter !== 'managed' && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant={groupByParent ? 'secondary' : 'outline'}
+                aria-pressed={groupByParent}
+                title={t('sessionsOverview.groupByParentHint')}
+                data-web-shell-overview-group-toggle
+                onClick={toggleGroupByParent}
+              >
+                <LayersIcon data-icon="inline-start" />
+                {t('sessionsOverview.groupByParent')}
+              </Button>
+              {sideSession.supported && (
+                <OverviewSidePanelToggle
+                  enabled={sideSession.sidePanelEnabled}
+                  onToggle={sideSession.toggleSidePanelEnabled}
+                />
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {popupBlocked && (
         <div className={styles.notice} role="alert">
@@ -3020,7 +3074,7 @@ function SessionOverviewPanelInner({
           {modelEnabled && (
             <OverviewModelControls
               {...modelControls}
-              rows={[...modelRows.values()]}
+              rows={modelRowValues}
               selected={selectedCards.map((card) => {
                 const row = modelRows.get(getSessionIdentity(card))!;
                 if (
@@ -3032,12 +3086,8 @@ function SessionOverviewPanelInner({
                   ? { ...row, status: 'busy' as const }
                   : row;
               })}
-              disabled={
-                batchBusy ||
-                !available ||
-                !features?.includes('session_set_model') ||
-                typeof workspace.client.setSessionModel !== 'function'
-              }
+              disabled={modelControlsDisabled}
+              switchOnly={isNarrowOverview}
             />
           )}
           <TooltipProvider delayDuration={300}>

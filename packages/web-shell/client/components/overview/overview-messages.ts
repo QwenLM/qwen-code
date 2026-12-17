@@ -199,6 +199,23 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.partialSignal.localGit': 'shared local git',
   'sessionsOverview.fleet.truncatedNotice': (v) =>
     `Showing the first ${v?.['count'] ?? 0} active Managed sessions.`,
+  'sessionsOverview.mobile.filters': 'Filters',
+  'sessionsOverview.mobile.filtersWithCount': (v) =>
+    `Filters (${v?.['count'] ?? 0} active)`,
+  'sessionsOverview.mobile.clearSearch': 'Clear search',
+  'sessionsOverview.mobile.moreStatuses': 'More',
+  'sessionsOverview.mobile.resetFilters': 'Reset',
+  'sessionsOverview.mobile.sectionStatus': 'Status',
+  'sessionsOverview.mobile.sectionModel': 'Model & channel',
+  'sessionsOverview.mobile.sectionGrouping': 'Grouping',
+  'sessionsOverview.mobile.groupFlat': 'Flat',
+  'sessionsOverview.mobile.groupParent': 'Parent & sub-sessions',
+  'sessionsOverview.mobile.sectionSorting': 'Sort',
+  'sessionsOverview.mobile.sortPriority': 'Priority (default)',
+  'sessionsOverview.mobile.sortNewest': 'Recently updated',
+  'sessionsOverview.mobile.sortOldest': 'Oldest updated',
+  'sessionsOverview.mobile.showSessions': (v) =>
+    `Show ${plural(v?.['count'], 'session')}`,
 };
 
 export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
@@ -381,6 +398,23 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.partialSignal.localGit': '共享本地 Git',
   'sessionsOverview.fleet.truncatedNotice': (v) =>
     `仅显示前 ${v?.['count'] ?? 0} 个活跃托管会话。`,
+  'sessionsOverview.mobile.filters': '筛选',
+  'sessionsOverview.mobile.filtersWithCount': (v) =>
+    `筛选（已启用 ${v?.['count'] ?? 0} 项）`,
+  'sessionsOverview.mobile.clearSearch': '清除搜索',
+  'sessionsOverview.mobile.moreStatuses': '更多状态',
+  'sessionsOverview.mobile.resetFilters': '重置',
+  'sessionsOverview.mobile.sectionStatus': '状态',
+  'sessionsOverview.mobile.sectionModel': '模型与渠道',
+  'sessionsOverview.mobile.sectionGrouping': '分组',
+  'sessionsOverview.mobile.groupFlat': '平铺',
+  'sessionsOverview.mobile.groupParent': '父子会话',
+  'sessionsOverview.mobile.sectionSorting': '排序',
+  'sessionsOverview.mobile.sortPriority': '优先级（默认）',
+  'sessionsOverview.mobile.sortNewest': '最近更新',
+  'sessionsOverview.mobile.sortOldest': '最久未更新',
+  'sessionsOverview.mobile.showSessions': (v) =>
+    `显示 ${v?.['count'] ?? 0} 个会话`,
 };
 
 export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
@@ -564,6 +598,23 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.partialSignal.localGit': '共用本機 Git',
   'sessionsOverview.fleet.truncatedNotice': (v) =>
     `僅顯示前 ${v?.['count'] ?? 0} 個活躍託管工作階段。`,
+  'sessionsOverview.mobile.filters': '篩選',
+  'sessionsOverview.mobile.filtersWithCount': (v) =>
+    `篩選（已啟用 ${v?.['count'] ?? 0} 項）`,
+  'sessionsOverview.mobile.clearSearch': '清除搜尋',
+  'sessionsOverview.mobile.moreStatuses': '更多狀態',
+  'sessionsOverview.mobile.resetFilters': '重設',
+  'sessionsOverview.mobile.sectionStatus': '狀態',
+  'sessionsOverview.mobile.sectionModel': '模型與通道',
+  'sessionsOverview.mobile.sectionGrouping': '分組',
+  'sessionsOverview.mobile.groupFlat': '平鋪',
+  'sessionsOverview.mobile.groupParent': '父子工作階段',
+  'sessionsOverview.mobile.sectionSorting': '排序',
+  'sessionsOverview.mobile.sortPriority': '優先順序（預設）',
+  'sessionsOverview.mobile.sortNewest': '最近更新',
+  'sessionsOverview.mobile.sortOldest': '最久未更新',
+  'sessionsOverview.mobile.showSessions': (v) =>
+    `顯示 ${v?.['count'] ?? 0} 個工作階段`,
 };
 
 export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
@@ -759,6 +810,23 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.partialSignal.localGit': 'общий локальный Git',
   'sessionsOverview.fleet.truncatedNotice': (v) =>
     `Показаны первые ${v?.['count'] ?? 0} ${ruPlural(v?.['count'], 'активная управляемая сессия', 'активные управляемые сессии', 'активных управляемых сессий')}.`,
+  'sessionsOverview.mobile.filters': 'Фильтры',
+  'sessionsOverview.mobile.filtersWithCount': (v) =>
+    `Фильтры (активно: ${v?.['count'] ?? 0})`,
+  'sessionsOverview.mobile.clearSearch': 'Очистить поиск',
+  'sessionsOverview.mobile.moreStatuses': 'Ещё',
+  'sessionsOverview.mobile.resetFilters': 'Сбросить',
+  'sessionsOverview.mobile.sectionStatus': 'Статус',
+  'sessionsOverview.mobile.sectionModel': 'Модель и канал',
+  'sessionsOverview.mobile.sectionGrouping': 'Группировка',
+  'sessionsOverview.mobile.groupFlat': 'Списком',
+  'sessionsOverview.mobile.groupParent': 'Родитель и подсессии',
+  'sessionsOverview.mobile.sectionSorting': 'Сортировка',
+  'sessionsOverview.mobile.sortPriority': 'Приоритет (по умолчанию)',
+  'sessionsOverview.mobile.sortNewest': 'Недавно обновлённые',
+  'sessionsOverview.mobile.sortOldest': 'Давно не обновлялись',
+  'sessionsOverview.mobile.showSessions': (v) =>
+    `Показать ${v?.['count'] ?? 0} ${ruPlural(v?.['count'], 'сессию', 'сессии', 'сессий')}`,
 };
 
 export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
@@ -1091,5 +1159,30 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
       `عرض أول ${v?.['count'] ?? 0} جلسات مُدارة نشطة.`,
       `عرض أول ${v?.['count'] ?? 0} جلسة مُدارة نشطة.`,
       `عرض أول ${v?.['count'] ?? 0} جلسة مُدارة نشطة.`,
+    ),
+  'sessionsOverview.mobile.filters': 'التصفية',
+  'sessionsOverview.mobile.filtersWithCount': (v) =>
+    `التصفية (${v?.['count'] ?? 0} نشطة)`,
+  'sessionsOverview.mobile.clearSearch': 'مسح البحث',
+  'sessionsOverview.mobile.moreStatuses': 'المزيد',
+  'sessionsOverview.mobile.resetFilters': 'إعادة تعيين',
+  'sessionsOverview.mobile.sectionStatus': 'الحالة',
+  'sessionsOverview.mobile.sectionModel': 'النموذج والقناة',
+  'sessionsOverview.mobile.sectionGrouping': 'التجميع',
+  'sessionsOverview.mobile.groupFlat': 'مسطح',
+  'sessionsOverview.mobile.groupParent': 'الأصل والجلسات الفرعية',
+  'sessionsOverview.mobile.sectionSorting': 'الترتيب',
+  'sessionsOverview.mobile.sortPriority': 'الأولوية (افتراضي)',
+  'sessionsOverview.mobile.sortNewest': 'الأحدث تحديثًا',
+  'sessionsOverview.mobile.sortOldest': 'الأقدم تحديثًا',
+  'sessionsOverview.mobile.showSessions': (v) =>
+    arPlural(
+      v?.['count'],
+      'عرض 0 جلسات',
+      'عرض جلسة واحدة',
+      'عرض جلستين',
+      `عرض ${v?.['count'] ?? 0} جلسات`,
+      `عرض ${v?.['count'] ?? 0} جلسة`,
+      `عرض ${v?.['count'] ?? 0} جلسة`,
     ),
 };
