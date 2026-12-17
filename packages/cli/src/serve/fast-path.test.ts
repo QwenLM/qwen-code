@@ -875,6 +875,7 @@ describe('serve fast path argument parsing', () => {
       ['prompt-deadline-ms', ['--prompt-deadline-ms', '1000']],
       ['writer-idle-timeout-ms', ['--writer-idle-timeout-ms', '1000']],
       ['channel-idle-timeout-ms', ['--channel-idle-timeout-ms', '1000']],
+      ['idle-acp-reclaim-after-ms', ['--idle-acp-reclaim-after-ms', '300000']],
       ['initialize-timeout-ms', ['--initialize-timeout-ms', '30000']],
       ['session-restore-timeout-ms', ['--session-restore-timeout-ms', '60000']],
       ['session-reap-interval-ms', ['--session-reap-interval-ms', '1000']],
@@ -1022,6 +1023,18 @@ describe('serve fast path argument parsing', () => {
     expect(fastPathParsed).not.toHaveProperty(
       'options.maxPendingPromptsPerSession',
     );
+  });
+
+  it('parses --idle-acp-reclaim-after-ms value in both flag forms', () => {
+    for (const args of [
+      ['--idle-acp-reclaim-after-ms', '345000'],
+      ['--idle-acp-reclaim-after-ms=345000'],
+    ]) {
+      expect(parseServeFastPathArgs(['serve', ...args])).toMatchObject({
+        kind: 'serve',
+        options: { idleAcpReclaimAfterMs: 345_000 },
+      });
+    }
   });
 
   it('parses --memory-pressure-mode and falls back on an unknown value', () => {

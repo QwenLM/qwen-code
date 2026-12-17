@@ -115,6 +115,7 @@ export interface ServeArgs {
   'managed-runtime-broker-token'?: string;
   'writer-idle-timeout-ms'?: number;
   'channel-idle-timeout-ms'?: number;
+  'idle-acp-reclaim-after-ms'?: number;
   'initialize-timeout-ms'?: number;
   'session-restore-timeout-ms'?: number;
   'session-reap-interval-ms'?: number;
@@ -505,6 +506,13 @@ export interface ServeOptions {
   writerIdleTimeoutMs?: number;
   /** ACP child auto-reap delay. Keepalive windows may extend it. */
   channelIdleTimeoutMs?: number;
+  /**
+   * Minimum idle time (ms) of a zero-session ACP channel before the periodic
+   * idle sweep reclaims it. `0` disables the sweep. Default: 300000 (5 min).
+   * An explicit positive `channelIdleTimeoutMs` raises the effective threshold
+   * to at least that value; hard/critical tree memory pressure lowers it to 0.
+   */
+  idleAcpReclaimAfterMs?: number;
   /** Session reaper scan interval in ms. 0 = disabled. Default: 60000. */
   sessionReapIntervalMs?: number;
   /** Session idle timeout in ms. 0 = disabled. Default: 1800000 (30 min). */

@@ -344,6 +344,7 @@ export default defineConfig(({ command }) => ({
       // parsing in dev.
       '/daemon/status': daemonProxy,
       '/daemon/cleanup': daemonProxy,
+      '/daemon/inbox/agent': daemonProxy,
       '/remote-access': daemonProxy,
       '/standalone/sessions': daemonProxy,
       '/session': daemonProxy,

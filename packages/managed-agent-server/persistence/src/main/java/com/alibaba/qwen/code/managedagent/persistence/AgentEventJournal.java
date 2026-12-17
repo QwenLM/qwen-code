@@ -203,7 +203,7 @@ final class AgentEventJournal {
     }
 
     List<EventRecord> appendEvents(String tenantId,
-            String sessionId, String turnId, String eventEpoch,
+            String sessionId, String turnId,
             long lastSourceId, long sequence, List<HarnessEvent> events,
             long now) {
         List<EventRecord> records = new ArrayList<>();
@@ -223,11 +223,11 @@ final class AgentEventJournal {
                     EventIdentity.PROJECTION_VERSION, previous.itemId(),
                     previous.contentPartId()));
         }
-        jdbc.update("UPDATE ma_session SET harness_event_epoch ="
-                        + " ?, harness_last_event_id = ?,"
-                        + " gmt_modified = ?, version = version + 1 WHERE"
-                        + " tenant_id = ? AND session_id = ?",
-                eventEpoch, lastSourceId, now, tenantId, sessionId);
+        // Only a Turn's terminal batch moves the Session's updatedAt, so other batches leave the Session row alone (#20962).
+        if (records.stream().anyMatch(EventRecord::terminal)) {
+            jdbc.update("UPDATE ma_session SET harness_last_event_id = ?, gmt_modified = ?, version = version + 1"
+                    + " WHERE tenant_id = ? AND session_id = ?", lastSourceId, now, tenantId, sessionId);
+        }
         if (!records.isEmpty()) {
             if (isContinuingDeltaBatch(records, initialPrevious)) {
                 long dueAt = deltaMaterializeDelayMs > Long.MAX_VALUE - now
@@ -408,17 +408,7 @@ final class AgentEventJournal {
     EventRecord appendEvent(String tenantId, String sessionId,
             String turnId, String type, Map<String, Object> data,
             boolean terminal, String sourceKey, long now) {
-        Long sequence =
-                jdbc.queryForObject(
-                        "SELECT last_sequence FROM ma_event_stream WHERE tenant_id = ? AND"
-                            + " session_id = ? AND stream_kind = 'SESSION' AND stream_id = '' FOR"
-                            + " UPDATE",
-                        Long.class,
-                        tenantId,
-                        sessionId);
-        if (sequence == null) {
-            throw new IllegalStateException("Session sequence is unavailable");
-        }
+        long sequence = storeRows.lockSessionSequence(tenantId, sessionId);
         long next = sequence + 1;
         Identity identity = EventIdentity.of(type, turnId, next, data,
                 findIdentity(tenantId, sessionId, sequence, type));
@@ -431,6 +421,11 @@ final class AgentEventJournal {
                         + " gmt_modified = ? WHERE tenant_id = ? AND session_id = ?"
                         + " AND stream_kind = 'SESSION' AND stream_id = ''",
                 next, now, tenantId, sessionId);
+        if (terminal && turnId != null) {
+            // Every writer of a Turn's terminal event holds the Session row (#20962).
+            jdbc.update("UPDATE ma_session SET gmt_modified = ?, version = version + 1"
+                    + " WHERE tenant_id = ? AND session_id = ?", now, tenantId, sessionId);
+        }
         jdbc.update(INSERT_EVENT, event.tenantId(), event.sessionId(),
                 event.sequence(), event.eventId(), event.turnId(),
                 event.type(), storeRows.writeJson(event.data()), event.terminal(),

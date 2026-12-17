@@ -52,6 +52,7 @@ export interface ServeTuningOptions {
   promptDeadlineMs?: number;
   writerIdleTimeoutMs?: number;
   channelIdleTimeoutMs?: number;
+  idleAcpReclaimAfterMs?: number;
   initializeTimeoutMs?: number;
   sessionRestoreTimeoutMs?: number;
   sessionReapIntervalMs?: number;
@@ -313,6 +314,13 @@ export function validateServeTuningBounds(options: ServeTuningOptions): void {
     ) {
       throw new TypeError(
         `Invalid channelIdleTimeoutMs: ${options.channelIdleTimeoutMs}. Must be a non-negative integer (milliseconds, 0 = immediate kill).`,
+      );
+    }
+  }
+  if (options.idleAcpReclaimAfterMs !== undefined) {
+    if (!isNonNegativeIntegerMs(options.idleAcpReclaimAfterMs)) {
+      throw new TypeError(
+        `Invalid idleAcpReclaimAfterMs: ${options.idleAcpReclaimAfterMs}. Must be a non-negative integer (milliseconds, 0 = disabled).`,
       );
     }
   }
