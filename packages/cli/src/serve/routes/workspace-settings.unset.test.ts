@@ -12,7 +12,10 @@ import {
   SettingScope,
 } from '@qwen-code/settings/config/settings.js';
 import { WorkspaceGenerationClosedError } from '../workspace-registry.js';
-import { getCurrentLanguage, setLanguageAsync } from '../../i18n/index.js';
+import {
+  getCurrentLanguage,
+  setLanguageAsync,
+} from '@qwen-code/serve/support/i18n/index.js';
 import { needsMcpServerMutationLock } from './workspace-settings.js';
 import {
   makeApp,
@@ -28,8 +31,11 @@ vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
   return { ...actual, loadSettings, readSettingsSnapshot: loadSettings };
 });
 
-vi.mock('../../i18n/index.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../i18n/index.js')>();
+vi.mock('@qwen-code/serve/support/i18n/index.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@qwen-code/serve/support/i18n/index.js')
+    >();
   return {
     ...actual,
     setLanguageAsync: vi.fn(async () => undefined),

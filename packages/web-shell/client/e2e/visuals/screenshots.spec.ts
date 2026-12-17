@@ -1622,7 +1622,7 @@ for (const theme of THEMES) {
 
       await page.getByRole('button', { name: 'Channels' }).click();
       await expect(
-        page.getByRole('heading', { name: 'Settings', level: 1 }),
+        page.getByRole('heading', { name: 'Channels', level: 1 }),
       ).toBeVisible();
       const configuredChannels = page.getByLabel('Configured channels');
       await expect(
@@ -1944,9 +1944,10 @@ for (const theme of THEMES) {
       });
       await gotoSession(page, scenario, daemon, theme);
 
-      await page.getByRole('button', { name: 'Channel events' }).click();
+      await page.getByRole('button', { name: 'Channels' }).click();
+      await page.getByRole('tab', { name: 'Activity logs' }).click();
       await expect(
-        page.getByRole('heading', { name: 'Channel events', level: 1 }),
+        page.getByRole('tab', { name: 'Activity logs', selected: true }),
       ).toBeVisible();
       const list = page.getByTestId('channel-events-list');
       await expect(list).toBeVisible();
@@ -2098,7 +2099,7 @@ for (const theme of THEMES) {
 
       await page.getByRole('button', { name: 'Channels' }).click();
       await expect(
-        page.getByRole('heading', { name: 'Settings', level: 1 }),
+        page.getByRole('heading', { name: 'Channels', level: 1 }),
       ).toBeVisible();
       await page.getByRole('button', { name: 'Configure GitHub' }).click();
       await expect(

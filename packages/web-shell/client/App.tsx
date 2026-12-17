@@ -369,8 +369,7 @@ import {
 } from './components/panels/EnvironmentPanel';
 import {
   AgentsManagerPage,
-  ChannelEventsPage,
-  ChannelsManagerPage,
+  ChannelsHubPage,
   DaemonConnectionsSettings,
   DaemonStatusDialog,
   ExtensionsManagerPage,
@@ -12028,7 +12027,17 @@ export function App({
     sidebarOptions.primaryNav?.items?.includes('live') !== false;
   const channelNavigationEnabled =
     projectFeaturesAvailable &&
-    (sidebarOptions.primaryNav?.items?.includes('channelEvents') ?? true);
+    sidebarOptions.primaryNav?.items?.includes('channelEvents') === true;
+  const channelEventsRouteAllowed =
+    projectFeaturesAvailable &&
+    (sidebarOptions.primaryNav?.items?.some(
+      (item) => item === 'channels' || item === 'channelEvents',
+    ) ??
+      false);
+  // `/channel-events` is the legacy deep link into the Channels hub's logs
+  // tab; both panels render and key the same hub instance.
+  const channelsHubActive =
+    activePanel === 'channels' || activePanel === 'channel-events';
   useEffect(() => {
     setSidebarSection((current) =>
       liveSidebarEnabled && connection.sessionContext?.kind === 'live'
@@ -12043,8 +12052,12 @@ export function App({
     liveSidebarEnabled,
   ]);
   useEffect(() => {
-    if (activePanel === 'channels' || activePanel === 'live') {
-      setSidebarSection(activePanel);
+    if (channelsHubActive) {
+      setSidebarSection('channels');
+      return;
+    }
+    if (activePanel === 'live') {
+      setSidebarSection('live');
       return;
     }
     // Closing a panel returns to the chat. Keep a still-valid current
@@ -12066,6 +12079,7 @@ export function App({
     }
   }, [
     activePanel,
+    channelsHubActive,
     channelSidebarEnabled,
     connection.sessionContext?.kind,
     liveSidebarEnabled,
@@ -12088,7 +12102,9 @@ export function App({
     activePanel === 'agents' ||
     activePanel === 'extensions'
       ? 'home'
-      : activePanel) ??
+      : channelsHubActive && !channelNavigationEnabled
+        ? 'channels'
+        : activePanel) ??
     (mainView === 'chat' || mainView === 'cockpit' || mainView === 'split'
       ? (sidebarSection === 'channels' && channelSidebarEnabled) ||
         (sidebarSection === 'live' && liveSidebarEnabled)
@@ -12197,9 +12213,11 @@ export function App({
             (page !== 'live' || liveSidebarEnabled) &&
             (page !== 'pr-watches' || prWatchesAvailable) &&
             (page !== 'artifacts' || workspaceArtifactLibraryAvailable) &&
-            (page !== 'channel-events' || channelNavigationEnabled) &&
-            (hostSidebar?.primaryNav?.items?.some(
-              (item) => item === primaryItem,
+            (page !== 'channel-events' || channelEventsRouteAllowed) &&
+            (hostSidebar?.primaryNav?.items?.some((item) =>
+              page === 'channel-events'
+                ? item === 'channels' || item === 'channelEvents'
+                : item === primaryItem,
             ) ??
               true)) ||
           // An explicit scheduled-tasks opening can also come from the task
@@ -12258,7 +12276,7 @@ export function App({
     liveSidebarEnabled,
     prWatchesAvailable,
     workspaceArtifactLibraryAvailable,
-    channelNavigationEnabled,
+    channelEventsRouteAllowed,
     workspaceCapabilitiesReady,
   ]);
   useEffect(() => {
@@ -13022,7 +13040,7 @@ export function App({
     activePanel === 'skills' ||
     activePanel === 'agents' ||
     activePanel === 'plugins' ||
-    activePanel === 'channels' ||
+    channelsHubActive ||
     activePanel === 'event-inbox' ||
     activePanel === 'live' ||
     activePanel === 'workspaces' ||
@@ -13031,7 +13049,7 @@ export function App({
     activePanel === 'plugins'
       ? pluginTabRef
       : activePanel === 'extensions' ||
-          activePanel === 'channels' ||
+          channelsHubActive ||
           activePanel === 'event-inbox' ||
           activePanel === 'live' ||
           activePanel === 'workspaces'
@@ -21511,6 +21529,7 @@ export function App({
     ],
   );
   const autofixPrFleet = useAutofixPrFleet({
+    strictUnavailableMessage: t('watchFleet.option.strictUnavailable'),
     enabled: autofixPrEnabled,
     activeView: mainView === 'prWatches' || mainView === 'scheduledTasks',
     baseUrl: workspace.baseUrl,
@@ -29108,6 +29127,8 @@ export function App({
                                 ? t('plugins.title')
                               : activePanel === 'channels'
                                 ? t('sidebar.channelSettings')
+                              : activePanel === 'channel-events'
+                                ? t('channels.tabs.logs')
                               : activePanel === 'live'
                                 ? t('sidebar.liveSettings')
                                 : activePanel === 'workspaces'
@@ -29222,7 +29243,10 @@ export function App({
                         ? styles.customPanelBody
                         : styles.panelBody
                     }
-                    key={activeCustomPanel?.panelKey ?? activePanel}
+                    key={
+                      activeCustomPanel?.panelKey ??
+                      (channelsHubActive ? 'channels' : activePanel)
+                    }
                   >
                     <ShadowDomBoundary
                       enabled={
@@ -29478,26 +29502,24 @@ export function App({
                           workspaceId: managedWorkspaceId ?? undefined,
                         } : undefined}
                       />
-                    ) : activePanel === 'channels' ? (
-                      <ChannelsManagerPage
+                    ) : channelsHubActive ? (
+                      <ChannelsHubPage
                         channelSetupTypes={channelSetupTypes}
+                        activeTab={
+                          activePanel === 'channel-events' ? 'logs' : 'settings'
+                        }
+                        onTabChange={(tab) =>
+                          openPanel(tab === 'logs' ? 'channel-events' : 'channels')
+                        }
                         onClose={
-                          channelSidebarEnabled && navigationRailVisible
+                          (channelSidebarEnabled || channelNavigationEnabled) &&
+                          navigationRailVisible
                             ? undefined
                             : returnToChat
                         }
                         initialFocusRef={panelHeadingRef}
                         initialWorkspaceCwd={channelsWorkspaceCwd}
                         navigationRequest={channelsNavigationRequest}
-                      />
-                    ) : activePanel === 'channel-events' ? (
-                      <ChannelEventsPage
-                        onClose={
-                          channelNavigationEnabled && navigationRailVisible
-                            ? undefined
-                            : returnToChat
-                        }
-                        initialFocusRef={panelHeadingRef}
                       />
                     ) : activePanel === 'live' ? (
                       <div className="-mx-5 -mt-4" data-testid="live-settings-page">
