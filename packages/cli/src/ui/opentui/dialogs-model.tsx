@@ -281,7 +281,8 @@ export function OpenTuiModelDialog(props: OpenTuiModelDialogProps) {
   } = props;
 
   const isAuxMode = mode !== 'primary';
-  const { searching, matches, handleKey, hint, footer } = useModelSearch();
+  const { searching, matches, handleKey, ignoreListKey, hint, footer } =
+    useModelSearch();
   const entries = useMemo(
     () =>
       allEntries.filter((entry) =>
@@ -324,7 +325,7 @@ export function OpenTuiModelDialog(props: OpenTuiModelDialogProps) {
     initialIndex,
     focused: !loading,
     numbers: !searching,
-    disableVimNav: searching,
+    ignoreKey: ignoreListKey,
     // The original intentionally omits the ▲/▼ arrows; window only.
     maxItemsToShow,
     onSelect: (key) => onSelect(key),
@@ -334,7 +335,7 @@ export function OpenTuiModelDialog(props: OpenTuiModelDialogProps) {
   useKeyboard((raw) => {
     const key = toOriginalKey(raw);
     if (
-      (key.name === 'escape' && !searching) ||
+      (key.name === 'escape' && (!searching || !hasModels)) ||
       (isAuxMode && key.name === 'left')
     ) {
       onClose();

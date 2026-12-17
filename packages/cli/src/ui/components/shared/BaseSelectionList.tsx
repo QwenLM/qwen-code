@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { Key } from '../../hooks/useKeypress.js';
 import type React from 'react';
 import { useContext, useEffect, useRef, useState } from 'react';
 import { Text, Box, type DOMElement } from 'ink';
@@ -32,7 +33,7 @@ export interface BaseSelectionListProps<
   onHighlight?: (value: T) => void;
   isFocused?: boolean;
   showNumbers?: boolean;
-  disableVimNav?: boolean;
+  ignoreKey?: (key: Key) => boolean;
   showScrollArrows?: boolean;
   maxItemsToShow?: number;
   /** Gap (in rows) between each item. */
@@ -74,7 +75,7 @@ export function BaseSelectionList<
   onSelect,
   onHighlight,
   isFocused = true,
-  disableVimNav,
+  ignoreKey,
   showNumbers = true,
   showScrollArrows = false,
   maxItemsToShow = 10,
@@ -88,7 +89,7 @@ export function BaseSelectionList<
     onHighlight,
     isFocused,
     showNumbers,
-    disableVimNav,
+    ignoreKey,
   });
 
   const [scrollOffset, setScrollOffset] = useState(() =>

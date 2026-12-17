@@ -571,7 +571,15 @@ export function ModelDialog({
     isCompactionModelMode,
   ]);
 
-  const { searching, matches, handleKey, hint, footer } = useModelSearch();
+  const {
+    searchQuery,
+    searching,
+    matches,
+    handleKey,
+    ignoreListKey,
+    hint,
+    footer,
+  } = useModelSearch();
   const MODEL_OPTIONS = useMemo(() => {
     const filteredEntries = availableModelEntries.filter(
       ({ model, authType }) => matches(model.id, model.label, authType),
@@ -945,7 +953,7 @@ export function ModelDialog({
   useKeypress(
     (key) => {
       if (
-        (key.name === 'escape' && !searching) ||
+        (key.name === 'escape' && (!searching || !hasModels)) ||
         (key.name === 'left' && isAuxiliaryModelMode)
       ) {
         closeWithoutSelection();
@@ -1481,14 +1489,16 @@ export function ModelDialog({
           <Text color={theme.text.secondary} wrap="truncate">
             {hint(MODEL_OPTIONS.length)}
           </Text>
+          {/* Ink defers selection to an effect. Discard pending indices when the filter changes. */}
           <DescriptiveRadioButtonSelect
+            key={searchQuery ?? ''}
             isFocused={true}
             items={MODEL_OPTIONS}
             onSelect={handleSelect}
             onHighlight={handleHighlight}
             initialIndex={initialIndex}
             showNumbers={!searching}
-            disableVimNav={searching}
+            ignoreKey={ignoreListKey}
             maxItemsToShow={maxModelItemsToShow}
           />
         </Box>

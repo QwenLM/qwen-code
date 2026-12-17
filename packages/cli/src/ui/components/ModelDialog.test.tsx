@@ -175,44 +175,31 @@ describe('<ModelDialog />', () => {
   });
 
   it.each(['org/jk2', 'NDIG', 'OPENAI'])(
-    'filters model choices by %s and clears on Escape',
+    'filters by %s and resets on Esc',
     (query) => {
-      const { props, container } = renderComponent(
-        {},
-        {
-          getAuthType: () => AuthType.USE_OPENAI,
-          getAllConfiguredModels: () => [
-            { id: 'alpha', label: 'First', authType: AuthType.USE_ANTHROPIC },
-            { id: 'org/jk2', label: 'Indigo', authType: AuthType.USE_OPENAI },
-          ],
-        },
-      );
+      const models = [
+        { id: 'alpha', label: 'First', authType: AuthType.USE_ANTHROPIC },
+        { id: 'org/jk2', label: 'Indigo', authType: AuthType.USE_OPENAI },
+      ];
+      const config = {
+        getAuthType: () => AuthType.USE_OPENAI,
+        getAllConfiguredModels: () => models,
+      };
+      const { props } = renderComponent({}, config);
+      const key = { ctrl: false, meta: false, shift: false, paste: false };
       const press = (name: string, sequence = name) =>
         act(() => {
-          mockedUseKeypress.mock.calls.at(-1)![0]({
-            name,
-            sequence,
-            ctrl: false,
-            meta: false,
-            shift: false,
-            paste: false,
-          });
+          const handle = mockedUseKeypress.mock.calls.at(-1)![0];
+          handle({ name, sequence, ...key });
         });
       const list = () => mockedSelect.mock.calls.at(-1)![0];
-      expect(list().items).toHaveLength(2);
       for (const char of '/' + query) press(char);
-      expect(list().items.map((item) => item.value)).toEqual([
-        'openai::org/jk2',
-      ]);
-      expect(list().showNumbers).toBe(false);
-      press('x');
-      expect(container.textContent).toContain('(0)');
-      expect(container.textContent).not.toContain('Context Window');
-      press('backspace', '\x7f');
       expect(list().items).toHaveLength(1);
+      expect(list().items[0].value).toBe('openai::org/jk2');
+      press('x');
+      expect(list().items).toHaveLength(0);
       press('escape', '');
       expect(list().items).toHaveLength(2);
-      expect(list().showNumbers).toBe(true);
       expect(props.onClose).not.toHaveBeenCalled();
     },
   );

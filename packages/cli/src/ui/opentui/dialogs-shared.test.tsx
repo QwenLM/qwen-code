@@ -64,6 +64,8 @@ import {
   dialogContentWidth,
   useDialogSelect,
 } from './dialogs-shared.js';
+import { useModelSearch } from '../hooks/use-model-search.js';
+import { toOriginalKey } from './key-map.js';
 import { NUMBER_SELECT_TIMEOUT_MS } from './dialogs-core.js';
 
 describe('dialogAreaWidth', () => {
@@ -119,17 +121,37 @@ describe('useDialogSelect numeric quick-select', () => {
     vi.useRealTimers();
   });
 
-  it('keeps arrows and Enter active when j/k and digits belong to search', () => {
+  it('blocks stale selections within search key bursts and keeps arrow navigation', () => {
     const onSelect = vi.fn();
-    const { result } = renderHook(() =>
-      useDialogSelect({ items, numbers: false, disableVimNav: true, onSelect }),
-    );
-    press({ name: 'j', sequence: 'j' });
-    expect(result.current.activeIndex).toBe(0);
+    const { result } = renderHook(() => {
+      const search = useModelSearch();
+      const list = useDialogSelect({
+        items,
+        numbers: !search.searching,
+        ignoreKey: search.ignoreListKey,
+        onSelect,
+      });
+      return { search, list };
+    });
+    const type = (sequence: string) => {
+      const key = { name: sequence, sequence };
+      result.current.search.handleKey(toOriginalKey(key));
+      handlers.at(-1)!(key);
+    };
+    act(() => {
+      type('/');
+      type('2');
+    });
+    expect(result.current.search.matches('1', '', '')).toBe(false);
+    expect(result.current.search.matches('2', '', '')).toBe(true);
+    act(() => {
+      type('j');
+      handlers.at(-1)!({ name: 'return' });
+    });
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(result.current.list.activeIndex).toBe(0);
     press({ name: 'down' });
     press({ name: 'k', sequence: 'k' });
-    press({ name: '2', sequence: '2' });
-    expect(onSelect).not.toHaveBeenCalled();
     press({ name: 'return' });
     expect(onSelect).toHaveBeenCalledWith('item-1');
   });

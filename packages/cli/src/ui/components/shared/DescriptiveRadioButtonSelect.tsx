@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { Key } from '../../hooks/useKeypress.js';
 import type React from 'react';
 import { Text, Box } from 'ink';
 import { theme } from '../../semantic-colors.js';
@@ -28,7 +29,7 @@ export interface DescriptiveRadioButtonSelectProps<T> {
   isFocused?: boolean;
   /** Whether to show numbers next to items. */
   showNumbers?: boolean;
-  disableVimNav?: boolean;
+  ignoreKey?: (key: Key) => boolean;
   /** Whether to show the scroll arrows. */
   showScrollArrows?: boolean;
   /** The maximum number of items to show at once. */
@@ -48,7 +49,7 @@ export function DescriptiveRadioButtonSelect<T>({
   onSelect,
   onHighlight,
   isFocused = true,
-  disableVimNav,
+  ignoreKey,
   showNumbers = false,
   showScrollArrows = false,
   maxItemsToShow = 10,
@@ -62,7 +63,7 @@ export function DescriptiveRadioButtonSelect<T>({
       onHighlight={onHighlight}
       isFocused={isFocused}
       showNumbers={showNumbers}
-      disableVimNav={disableVimNav}
+      ignoreKey={ignoreKey}
       showScrollArrows={showScrollArrows}
       maxItemsToShow={maxItemsToShow}
       itemGap={itemGap}
