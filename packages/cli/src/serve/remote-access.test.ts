@@ -150,11 +150,39 @@ it('handles preflight and exact custom origins without allowing unrelated pages'
   expect(preflight.headers.get('access-control-allow-headers')).toContain(
     'Acp-Session-Id',
   );
-  expect((await probe('https://shell.example')).status).toBe(403);
+  const preAllow = await probe('https://shell.example');
+  expect(preAllow.status).toBe(403);
+  expect(preAllow.headers.get('access-control-allow-origin')).toBe(
+    'https://shell.example',
+  );
+  expect(await preAllow.json()).toEqual({
+    error: 'Request denied by CORS policy',
+    code: 'cors_origin_denied',
+  });
   await manage('origins', { origins: ['https://shell.example'] });
-  expect((await probe('https://shell.example')).status).toBe(200);
-  expect((await probe('https://unrelated.example')).status).toBe(403);
-  expect((await probe('null')).status).toBe(403);
+  const listed = await probe('https://shell.example');
+  expect(listed.status).toBe(200);
+  expect(listed.headers.get('access-control-allow-origin')).toBe(
+    'https://shell.example',
+  );
+  const unrelated = await probe('https://unrelated.example');
+  expect(unrelated.status).toBe(403);
+  expect(unrelated.headers.get('access-control-allow-origin')).toBe(
+    'https://unrelated.example',
+  );
+  expect(unrelated.headers.get('vary')).toBe('Origin');
+  expect(await unrelated.json()).toEqual({
+    error: 'Request denied by CORS policy',
+    code: 'cors_origin_denied',
+  });
+  const nullOrigin = await probe('null');
+  expect(nullOrigin.status).toBe(403);
+  expect(nullOrigin.headers.get('access-control-allow-origin')).toBeNull();
+  const selfOrigin = await fetch(`${url}/session`, {
+    headers: { Origin: url, Authorization: `Bearer ${token}` },
+  });
+  expect(selfOrigin.status).toBe(200);
+  expect(selfOrigin.headers.get('access-control-allow-origin')).toBe(url);
   expect((await manage('origins', { origins: ['*'] })).status).toBe(409);
 });
 

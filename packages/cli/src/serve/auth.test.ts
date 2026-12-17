@@ -748,21 +748,21 @@ describe('allowOriginCors (T2.4 #4514)', () => {
     );
   });
 
-  it('rejects unmatched origins with the same 403 envelope as denyBrowserOriginCors', () => {
+  it('lets a simple GET from an unmatched origin read the 403 and denial code', () => {
     const res = invokeAllowOrigin(middleware, {
-      method: 'POST',
+      method: 'GET',
       headers: { origin: 'https://evil.example.com' },
     });
     expect(res.nextCalled).toBe(false);
     expect(res.status).toBe(403);
-    expect((res.body as { error?: string }).error).toBe(
-      'Request denied by CORS policy',
+    expect(res.headers.get('access-control-allow-origin')).toBe(
+      'https://evil.example.com',
     );
-    // No CORS response headers leak on the reject path — the browser
-    // would have nothing to do with them anyway (it's about to block
-    // the response), but emitting them would advertise the allowlist
-    // size indirectly through header presence.
-    expect(res.headers.has('access-control-allow-origin')).toBe(false);
+    expect(res.headers.get('vary')).toBe('Origin');
+    expect(res.body).toEqual({
+      error: 'Request denied by CORS policy',
+      code: 'cors_origin_denied',
+    });
   });
 
   it('`*` admits any origin and echoes the request value', () => {
@@ -788,9 +788,7 @@ describe('allowOriginCors (T2.4 #4514)', () => {
     });
     expect(res.nextCalled).toBe(false);
     expect(res.status).toBe(403);
-    expect((res.body as { error?: string }).error).toBe(
-      'Request denied by CORS policy',
-    );
+    expect(res.body).toEqual({ error: 'Request denied by CORS policy' });
     expect(res.headers.has('access-control-allow-origin')).toBe(false);
   });
 
