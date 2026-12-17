@@ -240,6 +240,7 @@ import {
 import {
   copySessionCwdSidecar,
   moveSessionCwdSidecar,
+  readSessionCwdSidecar,
   removeSessionCwdSidecar,
   sessionCwdSidecarPath,
 } from './session-cwd-sidecar.js';
@@ -1572,6 +1573,26 @@ export class SessionService {
     state: SessionArchiveState,
   ): Promise<SessionCreationMetadata | undefined> {
     return this.readCreationMetadataInternal(sessionId, [state], true);
+  }
+
+  /** Reads a session's durable cwd from its cwd sidecar or transcript head. */
+  async readSessionRecordedCwdIfReadable(
+    sessionId: string,
+    state: SessionArchiveState,
+  ): Promise<string | undefined> {
+    const cwdSidecar = readSessionCwdSidecar(
+      sessionCwdSidecarPath(this.getChatsDirForState(state), sessionId),
+    );
+    if (cwdSidecar) return cwdSidecar.cwd;
+    try {
+      const head = await this.readProjectSessionHead(
+        sessionId,
+        this.getSessionFilePath(sessionId, state),
+      );
+      return typeof head?.cwd === 'string' ? head.cwd : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   async readSessionReferenceSource(sessionId: string, signal: AbortSignal) {

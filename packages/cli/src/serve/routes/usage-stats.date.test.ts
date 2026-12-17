@@ -12,7 +12,6 @@ import {
   getTokenUsageFilePath,
   type TokenUsageRecord,
 } from '@qwen-code/qwen-code-core/services/tokenUsageService.js';
-import { _resetDashboardCompletedMonthCacheForTest } from '@qwen-code/qwen-code-core/services/usage-dashboard-service.js';
 import {
   _flushPendingUsageSummaryCacheWritesForTest,
   _resetReplayCacheForTest,
@@ -20,6 +19,7 @@ import {
 import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as usage from '@qwen-code/qwen-code-core/services/usage-dashboard-service.js';
 import { registerUsageStatsRoutes } from './usage-stats.js';
 
 describe('GET /usage/dashboard by local date', () => {
@@ -30,6 +30,35 @@ describe('GET /usage/dashboard by local date', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it('recomputes yesterday when hourly aggregation crosses midnight', async ({
+    onTestFinished,
+  }) => {
+    const app = express();
+    const loadSources = vi.fn(async () => ({
+      records: [],
+      ledgerDaily: new Map(),
+    }));
+    registerUsageStatsRoutes(app, { loadSources });
+    const load = usage.loadUsageHourly;
+    const spy = vi
+      .spyOn(usage, 'loadUsageHourly')
+      .mockImplementationOnce(async (...args) => {
+        const result = await load(...args);
+        vi.setSystemTime(new Date(2025, 2, 1));
+        return result;
+      });
+    onTestFinished(() => {
+      spy.mockRestore();
+    });
+    const { body } = await request(app)
+      .get('/usage/dashboard?date=yesterday')
+      .expect(200);
+    expect(body.date).toBe('2025-02-28');
+    expect(body.hourly.date).toBe(body.date);
+    expect(body.recentDaily.at(-1).date).toBe('2025-03-01');
+    expect(loadSources).toHaveBeenCalledTimes(2);
   });
 
   it('rejects a date that falls outside the window during a cold load', async () => {
@@ -141,11 +170,12 @@ describe('GET /usage/dashboard by local date', () => {
     onTestFinished(async () => {
       await _flushPendingUsageSummaryCacheWritesForTest();
       _resetReplayCacheForTest();
-      _resetDashboardCompletedMonthCacheForTest();
+      usage._resetDashboardCompletedMonthCacheForTest();
       vi.unstubAllEnvs();
       fs.rmSync(home, { recursive: true, force: true });
     });
 
+    vi.setSystemTime(new Date(2025, 1, 28, 18, 30));
     const days = [
       { date: '2025-01-30', model: 'first', tokens: 110, sessions: 1 },
       { date: '2025-02-27', model: 'yesterday', tokens: 420, sessions: 2 },
@@ -157,21 +187,34 @@ describe('GET /usage/dashboard by local date', () => {
           const localMonth = date.slice(0, 7);
           const file = getTokenUsageFilePath(localMonth);
           fs.mkdirSync(path.dirname(file), { recursive: true });
-          for (let i = 0; i < sessions; i++) {
+          const rows = Array.from({ length: sessions }, (_, i) => ({
+            model,
+            sessionId: `${model}-${i}`,
+            time: '12:00',
+            totalTokens: tokens / sessions,
+          }));
+          if (model === 'today') {
+            rows[0].totalTokens = 120;
+            rows.push(
+              { ...rows[0], time: '18:05', totalTokens: 90 },
+              { ...rows[0], time: '18:15', model: 'second', totalTokens: 100 },
+            );
+          }
+          for (const entry of rows) {
             const row: TokenUsageRecord = {
               schemaVersion: 1,
-              id: `${model}-${i}`,
-              sessionId: `${model}-${i}`,
-              timestamp: new Date(`${date}T12:00:00`).toISOString(),
+              id: `${entry.sessionId}-${entry.time}`,
+              sessionId: entry.sessionId,
+              timestamp: new Date(`${date}T${entry.time}:00`).toISOString(),
               localDate: date,
               localMonth,
-              model,
+              model: entry.model,
               authType: 'openai',
               source: 'main',
-              inputTokens: tokens / sessions - 10,
+              inputTokens: entry.totalTokens - 10,
               outputTokens: 10,
-              totalTokens: tokens / sessions,
-              cachedTokens: 0,
+              totalTokens: entry.totalTokens,
+              cachedTokens: 20,
               thoughtsTokens: 0,
               apiDurationMs: 50,
             };
@@ -189,22 +232,64 @@ describe('GET /usage/dashboard by local date', () => {
       request(app).get(`/usage/dashboard?${query}`).expect(200);
     const { body } = await get('range=today');
     expect(body.summary).toMatchObject({ totalTokens: 310, sessions: 1 });
-    expect(body.models).toMatchObject([{ model: 'today', totalTokens: 310 }]);
+    expect(body.models).toMatchObject([
+      { model: 'today', totalTokens: 210 },
+      { model: 'second', totalTokens: 100 },
+    ]);
     expect(body.recentDaily).toHaveLength(30);
     const recent = body.recentDaily;
     expect([recent[0], recent[28], recent[29]]).toEqual(
       days.map(({ date, tokens, sessions }) => ({ date, tokens, sessions })),
     );
     for (const { date, model, tokens, sessions } of days) {
-      const point = { date, tokens, sessions };
+      const today = model === 'today';
       const detail = await get(`date=${date}`);
       expect(detail.body).toMatchObject({
         date,
-        summary: { totalTokens: tokens, sessions, requests: sessions },
-        models: [{ model, totalTokens: tokens, share: 1 }],
-        daily: [point],
+        summary: {
+          totalTokens: tokens,
+          sessions,
+          requests: today ? 3 : sessions,
+        },
+        models: today
+          ? body.models
+          : [{ model, totalTokens: tokens, share: 1 }],
+        daily: [{ date, tokens, sessions }],
         recentDaily: body.recentDaily,
+        hourly: { date, partial: false },
       });
+      const { hours } = detail.body.hourly;
+      expect(hours).toHaveLength(24);
+      expect(hours[12]).toMatchObject({
+        hour: 12,
+        status: 'past',
+        totalTokens: today ? 120 : tokens,
+        sessions,
+        requests: sessions,
+        models: [{ model, totalTokens: today ? 120 : tokens }],
+      });
+      if (today) {
+        expect(hours[18]).toEqual({
+          hour: 18,
+          status: 'current',
+          totalTokens: 190,
+          inputTokens: 170,
+          outputTokens: 20,
+          cachedTokens: 40,
+          sessions: 1,
+          requests: 2,
+          models: [
+            { model: 'second', totalTokens: 100 },
+            { model: 'today', totalTokens: 90 },
+          ],
+        });
+        expect(hours[19]).toMatchObject({ status: 'future', totalTokens: 0 });
+      } else {
+        expect(hours[18]).toMatchObject({ status: 'past', totalTokens: 0 });
+      }
+    }
+    for (const range of ['week', 'month']) {
+      expect((await get(`range=${range}`)).body).not.toHaveProperty('hourly');
     }
     append([{ date: '2025-02-28', model: 'late', tokens: 77, sessions: 1 }]);
     expect((await get('range=today')).body.summary.totalTokens).toBe(310);
@@ -212,6 +297,12 @@ describe('GET /usage/dashboard by local date', () => {
     const yesterday = await get('date=yesterday');
     expect(yesterday.body.summary.totalTokens).toBe(387);
     expect(yesterday.body.recentDaily.at(-2).tokens).toBe(387);
+    expect(yesterday.body.hourly.partial).toBe(false);
+    expect(yesterday.body.hourly.hours[12].totalTokens).toBe(197);
+    expect(yesterday.body.hourly.hours[18]).toMatchObject({
+      status: 'past',
+      totalTokens: 190,
+    });
   });
 
   it.each([
