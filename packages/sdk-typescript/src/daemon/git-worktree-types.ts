@@ -4,18 +4,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { DaemonGitWorktreeArtifacts } from './worktree-artifacts-types.js';
 import type {
   DaemonGitWorktreeSessionSummary,
   DaemonGitWorktreeTerminalPrState,
 } from './worktree-ownership-types.js';
 
 export type {
+  DaemonGitWorktreeArtifacts,
   DaemonGitWorktreeSessionSummary,
   DaemonGitWorktreeTerminalPrState,
 };
 
 /** One worktree of the workspace's repository. */
-export interface DaemonGitWorktree {
+export interface DaemonGitWorktree extends DaemonGitWorktreeArtifacts {
   /** Absolute path as git records it. */
   path: string;
   head: string;
