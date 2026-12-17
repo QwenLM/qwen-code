@@ -26552,13 +26552,13 @@ export function App({
     sidebarPage,
   });
   const { leadingTail, prDetails, hasStatusActions } = useStatusTail({
+    language: selectedLanguage,
     prOptions:
       sessionIsStandalone ||
       hasQueuedPrompts ||
       !canStartAutofixInWorkspace(activeWorkspaceCwd)
         ? undefined
         : {
-            language: selectedLanguage,
             watch: autofixPrContextValue,
             // Keep every action in the tail when the header details surface
             // cannot render; only truncate when that sheet holds the full list.
