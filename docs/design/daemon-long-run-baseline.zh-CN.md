@@ -33,8 +33,8 @@
 
 ### S1：Live Host Discovery 永久配置错误熔断
 
-- `packages/cli/src/serve/live/discovery.ts` 新增导出错误类 `LiveDiscoveryConfigurationError`，承载永久性校验失败（非 loopback HTTP URL、非法字段/协议版本、超长记录）；读取落盘记录仍包装为 `LiveDiscoveryStateError`。
-- `packages/cli/src/serve/run-qwen-serve.ts` 的 `attemptPendingLiveDiscovery` 捕获 `LiveDiscoveryConfigurationError` 后回滚本轮部分发布、清空 `pendingLiveDiscoveryBaseDirs` 终止 5 秒重试，并通过 `warnedLiveDiscoveryConfigurationFailure` 保证单进程只记一条降级 WARN。
+- `packages/cli/src/serve/live/discovery.ts` 导出 `LiveDiscoveryPermanentError`（并保留 `LiveDiscoveryConfigurationError` 兼容别名），承载永久性校验失败（非 loopback HTTP URL、非法字段/协议版本、超长记录）；读取落盘记录仍包装为 `LiveDiscoveryStateError`。
+- `packages/cli/src/serve/run-qwen-serve.ts` 通过 `recordLiveDiscoveryPublishFailure` 分类发布失败：永久错误会回滚本轮部分发布、清空 `pendingLiveDiscoveryBaseDirs` 终止 5 秒重试，并保证单进程只记一条降级 WARN。
 
 ### S2：大盘磁盘阈值校准与临界 Worktree 熔断
 

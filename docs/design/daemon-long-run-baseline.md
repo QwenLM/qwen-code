@@ -74,14 +74,14 @@ silent degradation that cause unplanned restarts or host exhaustion within days:
 ### S1: Permanent Live Host Discovery Error Short-Circuit
 
 - `packages/cli/src/serve/live/discovery.ts` exports
-  `LiveDiscoveryConfigurationError` for permanent validation errors (non-loopback
-  HTTP URL, invalid record fields/protocol version, oversized record). Reading
-  persisted files still wraps errors in `LiveDiscoveryStateError`.
-- `packages/cli/src/serve/run-qwen-serve.ts` catches
-  `LiveDiscoveryConfigurationError` in `attemptPendingLiveDiscovery`, rolls
-  back any partial publish, clears `pendingLiveDiscoveryBaseDirs`, cancels the
-  5-second retry loop, and logs a single warning guarded by
-  `warnedLiveDiscoveryConfigurationFailure`.
+  `LiveDiscoveryPermanentError` (with `LiveDiscoveryConfigurationError` as a
+  compatibility alias) for permanent validation errors (non-loopback HTTP URL,
+  invalid record fields/protocol version, oversized record). Reading persisted
+  files still wraps errors in `LiveDiscoveryStateError`.
+- `packages/cli/src/serve/run-qwen-serve.ts` classifies publish failures through
+  `recordLiveDiscoveryPublishFailure`; a permanent error rolls back any partial
+  publish, clears `pendingLiveDiscoveryBaseDirs`, cancels the 5-second retry
+  loop, and logs a single warning per daemon process.
 
 ### S2: Scaled Disk Thresholds & Critical Worktree Guard
 
