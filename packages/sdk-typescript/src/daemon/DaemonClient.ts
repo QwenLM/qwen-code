@@ -1597,6 +1597,7 @@ export class DaemonClient {
       capability === 'session_last_user_prompt_sort' ||
       capability === 'session_created_at_sort' ||
       capability === 'session_recency_sort' ||
+      capability === 'session_parent_activity_sort' ||
       capability === 'session_archived_at_sort'
     ) {
       const cache = this.capabilitiesCache;
@@ -3861,6 +3862,7 @@ export class DaemonClient {
     workspaceCwd: string,
     options?: {
       sortBy?: DaemonSessionListPageOptions['sortBy'];
+      groupByParent?: boolean;
       pageSize?: number;
       archiveState?: DaemonSessionArchiveState;
       parentSessionId?: string;
@@ -3879,6 +3881,8 @@ export class DaemonClient {
   ): Promise<DaemonSessionListPage> {
     if (options?.sortBy !== undefined)
       await this.requireCapability(sessionSortCapability(options.sortBy));
+    if (options?.groupByParent)
+      await this.requireCapability('session_parent_activity_sort');
     if (options?.sourceType !== undefined || options?.sourceId !== undefined) {
       await this.requireCapability('session_source_metadata');
     }
@@ -3886,13 +3890,14 @@ export class DaemonClient {
       options,
       DEFAULT_SESSION_LIST_PAGE_SIZE,
     );
-    // The ACP session/list mapping carries neither liveOnly nor sortBy; force
-    // native REST rather than silently serving a different result.
+    // ACP session/list cannot express live-only or custom ordering.
     return await this.jsonRequest<DaemonSessionListPage>(
       `/workspace/${urlEncode(workspaceCwd)}/sessions${suffix}`,
       'GET /workspace/sessions',
       {
-        ...(options?.liveOnly === true || options?.sortBy !== undefined
+        ...(options?.liveOnly ||
+        options?.groupByParent ||
+        options?.sortBy !== undefined
           ? { mode: 'rest' as const }
           : {}),
         conditionalGet: true,
@@ -3915,6 +3920,8 @@ export class DaemonClient {
       await this.requireCapability(
         sessionSortCapability(request.options.sortBy),
       );
+    if (request.options?.groupByParent)
+      await this.requireCapability('session_parent_activity_sort');
     const { pageSize, ...options } = request.options ?? {};
     return await this.jsonRequest<DaemonSessionCatalogResult>(
       '/sessions/catalog',
@@ -10344,18 +10351,22 @@ export class WorkspaceDaemonClient {
     if (options?.sourceType !== undefined || options?.sourceId !== undefined) {
       await this.client.requireCapability('session_source_metadata');
     }
+    if (options?.groupByParent) {
+      await this.client.requireCapability('session_parent_activity_sort');
+    }
     const suffix = sessionListPageSuffix(
       options,
       DEFAULT_SESSION_LIST_PAGE_SIZE,
     );
-    // The ACP session/list mapping carries neither liveOnly nor sortBy; force
-    // native REST rather than silently serving a different result.
+    // ACP session/list cannot express live-only or custom ordering.
     return await this.client.workspaceJsonRequest<DaemonSessionListPage>(
       this.workspaceSelector,
       `/sessions${suffix}`,
       'GET /workspaces/:workspace/sessions',
       {
-        ...(options?.liveOnly === true || options?.sortBy !== undefined
+        ...(options?.liveOnly ||
+        options?.groupByParent ||
+        options?.sortBy !== undefined
           ? { mode: 'rest' as const }
           : {}),
         conditionalGet: true,
