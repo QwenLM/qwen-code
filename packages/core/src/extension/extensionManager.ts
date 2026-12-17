@@ -82,6 +82,7 @@ import {
 import { convertCompatibleExtension } from './extension-converter.js';
 import {
   ensureLeadingAndTrailingSlash,
+  filterExtensionMcpServers,
   filterMcpConfig,
   loadCommandsFromDir,
 } from './extension-manager-helpers.js';
@@ -179,20 +180,6 @@ import {
 import type { TokenStorageType } from '../mcp/token-storage/types.js';
 
 const debugLogger = createDebugLogger('EXTENSIONS');
-
-function filterExtensionMcpServers(
-  mcpServers: Record<string, MCPServerConfig> | undefined,
-): Record<string, MCPServerConfig> | undefined {
-  if (!mcpServers) {
-    return undefined;
-  }
-  return Object.fromEntries(
-    Object.entries(mcpServers).map(([key, value]) => [
-      key,
-      filterMcpConfig(value),
-    ]),
-  );
-}
 
 export type ExtensionPackageFormat = 'qwen' | 'agent-plugins-v1';
 
