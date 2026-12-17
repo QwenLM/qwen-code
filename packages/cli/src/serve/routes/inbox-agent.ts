@@ -130,6 +130,7 @@ export function registerInboxAgentRoutes(
         return;
       }
       busy = true;
+      const startedAt = Date.now();
       const { modelServiceId, question } = parsed.data;
       const controller = new AbortController();
       const { signal } = controller;
@@ -147,12 +148,13 @@ export function registerInboxAgentRoutes(
           res.status(400).json({ error: 'Unknown inbox model' });
           return;
         }
-        if (history?.modelServiceId !== modelServiceId) history = undefined;
-        const previous = history;
+        const startingHistory = history;
+        const previous =
+          history?.modelServiceId === modelServiceId ? history : undefined;
         const reset = previous === undefined;
         const messages = previous?.messages ?? [];
         const current = () =>
-          snapshot().evidence === evidence && history === previous;
+          snapshot().evidence === evidence && history === startingHistory;
         const conversation = createInboxConversation({
           messages,
           getConfig: () => config,
@@ -182,13 +184,15 @@ export function registerInboxAgentRoutes(
           history = {
             modelServiceId,
             evidence,
-            expires: previous?.expires ?? Date.now() + 1800000,
+            expires: previous?.expires ?? startedAt + 1800000,
             messages: [
               ...messages.slice(-10),
               { role: 'user', text: question || 'Analyze inbox' },
               { role: 'assistant', text: result.answer },
             ],
           };
+        else if (previous === undefined && startingHistory !== undefined)
+          history = undefined;
         res.json({
           answer: result.answer,
           groups: result.groups,

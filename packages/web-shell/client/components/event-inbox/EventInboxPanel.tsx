@@ -978,8 +978,18 @@ export function EventInboxPanel({
 
   const showSideOverlay = isNarrow && selectedItem !== undefined;
   const narrowOverlayRef = useRef<HTMLDivElement>(null);
+  const restoreOverlayFocus = useRef<HTMLElement | null>(null);
   useEffect(() => {
-    if (showSideOverlay) narrowOverlayRef.current?.focus();
+    if (showSideOverlay) {
+      restoreOverlayFocus.current ??=
+        document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
+      narrowOverlayRef.current?.focus();
+      return;
+    }
+    restoreOverlayFocus.current?.focus?.();
+    restoreOverlayFocus.current = null;
   }, [showSideOverlay]);
 
   return (
@@ -1049,7 +1059,7 @@ export function EventInboxPanel({
                 <BotIcon size={16} aria-hidden="true" />
               </Button>
             )}
-            {activeTab !== 'resolved' && batch.menu}
+            {(activeTab !== 'resolved' || batch.selecting) && batch.menu}
             {!batch.selecting && ackableVisibleCount > 0 ? (
               <Button
                 type="button"
@@ -1252,11 +1262,15 @@ export function EventInboxPanel({
                   data-web-shell-inbox-active-row={
                     isSelected ? 'true' : undefined
                   }
-                  onClick={() => selectEventById(item.id)}
+                  onClick={(event) => {
+                    restoreOverlayFocus.current = event.currentTarget;
+                    selectEventById(item.id);
+                  }}
                   onKeyDown={(event) => {
                     if (event.target !== event.currentTarget) return;
                     if (event.key === 'Enter' || event.key === ' ') {
                       event.preventDefault();
+                      restoreOverlayFocus.current = event.currentTarget;
                       selectEventById(item.id);
                     }
                   }}

@@ -143,9 +143,16 @@ export function InboxAgent({
         !['.', '..'].includes(event.sessionId),
     );
   const inspecting = source && canInspect(source);
+  useEffect(() => {
+    if (source && !inspecting) setSource(undefined);
+  }, [inspecting, source]);
   function back() {
-    if (source) setSource(undefined);
-    else onClose();
+    if (source && inspecting) {
+      setSource(undefined);
+      return;
+    }
+    setSource(undefined);
+    onClose();
   }
   return (
     <section

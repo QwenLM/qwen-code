@@ -207,6 +207,31 @@ describe('Inbox Agent HTTP', () => {
       { role: 'assistant', text: answer.answer },
     ]);
   });
+  it('keeps prior history when a switched-model follow-up times out', async () => {
+    const { request, analyze } = await start();
+    await request({ ...input, question: 'first' });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const started = new Promise<AbortSignal>((resolve) => {
+      analyze.mockImplementationOnce(async (_route, _messages, signal) => {
+        resolve(signal);
+        await once(signal, 'abort');
+        return JSON.stringify(answer);
+      });
+    });
+    const pending = request({
+      ...input,
+      modelServiceId: 'beta(openai)',
+      question: 'second',
+    });
+    await started;
+    vi.advanceTimersByTime(60000);
+    vi.useRealTimers();
+    expect((await pending).status).toBe(504);
+    expect((await (await request()).json()).messages).toEqual([
+      { role: 'user', text: 'first' },
+      { role: 'assistant', text: answer.answer },
+    ]);
+  });
   it('rejects overlapping requests and aborts on client disconnect', async () => {
     const { request, analyze } = await start();
     const controller = new AbortController();

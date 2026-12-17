@@ -792,7 +792,9 @@ describe('EventInboxPanel', () => {
       expect(screen.getAllByTestId('event-inbox-card')).toHaveLength(1);
     });
 
-    fireEvent.click(screen.getAllByTestId('event-inbox-card')[0]!);
+    const card = screen.getAllByTestId('event-inbox-card')[0] as HTMLElement;
+    card.focus();
+    fireEvent.click(card);
     await waitFor(() => {
       expect(screen.getByTestId('event-inbox-narrow-overlay')).toBeTruthy();
     });
@@ -809,6 +811,9 @@ describe('EventInboxPanel', () => {
       expect(screen.queryByTestId('event-inbox-narrow-overlay')).toBeNull();
     });
     expect(listPane.hasAttribute('inert')).toBe(false);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(card);
+    });
     // Search state stayed intact because inbox stayed mounted underneath.
     expect(
       (screen.getByTestId('event-inbox-search') as HTMLInputElement).value,
