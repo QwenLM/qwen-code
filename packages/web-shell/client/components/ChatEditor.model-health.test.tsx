@@ -356,6 +356,37 @@ describe('ChatEditor model route health UI', () => {
     expect(onSelect).toHaveBeenCalledWith('m');
   });
 
+  it('omits mobile detail control when health has no usable metric', () => {
+    const host = document.createElement('div');
+    container = host;
+    root = createRoot(host);
+    act(() =>
+      root?.render(
+        <ToolbarDropdownRow
+          mobileSheet
+          item={{ id: 'm', label: 'Model' }}
+          activeId="other"
+          hasRichItems={false}
+          hasCheckItems
+          onSelect={vi.fn()}
+          overlayRoot={null}
+          health={{
+            routeKey: 'openai/m',
+            modelId: 'm',
+            authType: 'openai',
+            source: 'local',
+            status: 'unknown',
+            activeSessions: 0,
+            updatedAt: Date.now(),
+          }}
+          language="en"
+        />,
+      ),
+    );
+    expect(host.querySelector('button[aria-expanded]')).toBeNull();
+    expect(host.querySelector('[data-web-shell-model-health-meta]')).toBeNull();
+  });
+
   it('omits trigger status dot when current model is healthy', () => {
     const healthById = new Map<string, WebShellModelRouteHealth>([
       [

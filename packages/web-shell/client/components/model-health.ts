@@ -133,7 +133,7 @@ export function formatModelHealthMetric(
     ? m.statusHealthy
     : health.status === 'degraded'
       ? m.statusDegraded
-      : m.statusUnknown;
+      : '';
 }
 
 export function formatModelHealthCompact(

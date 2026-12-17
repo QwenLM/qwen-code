@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import {
   compareModelsByHealth,
   formatModelHealthCompact,
+  formatModelHealthMetric,
   formatModelHealthTooltip,
   type WebShellModelRouteHealth,
 } from './model-health';
@@ -82,6 +83,31 @@ describe('model-health formatting and sorting', () => {
     expect(faultTooltip).toContain('来源：Model Provider 提供');
     expect(faultTooltip).toContain('本机近期检测到故障');
     expect(faultTooltip).toContain('HTTP 403');
+  });
+
+  it('formats a single inline metric and leaves unknown routes blank', () => {
+    expect(
+      formatModelHealthMetric(
+        makeHealth({ status: 'healthy', outputTokensPerSec: 94.6 }),
+        'en',
+      ),
+    ).toBe('95 tok/s');
+    expect(
+      formatModelHealthMetric(
+        makeHealth({
+          status: 'unhealthy',
+          errors: 3,
+          lastError: { at: NOW, statusCode: 403 },
+        }),
+        'en',
+      ),
+    ).toBe('403×3');
+    expect(
+      formatModelHealthMetric(
+        makeHealth({ status: 'unknown', activeSessions: 0 }),
+        'zh-CN',
+      ),
+    ).toBe('');
   });
 
   it('sorts healthy fastest models first, keeps unknown ahead of unhealthy, and puts disabled last', () => {

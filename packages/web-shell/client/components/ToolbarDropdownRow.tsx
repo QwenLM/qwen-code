@@ -18,7 +18,10 @@ import type {
 } from '../model-picker';
 import type { WebShellUnavailableModelTooltipMount } from '../unavailableModels';
 import { ModelPickerContent } from './ModelPickerContent';
-import type { WebShellModelRouteHealth } from './model-health';
+import {
+  formatModelHealthMetric,
+  type WebShellModelRouteHealth,
+} from './model-health';
 import { buildModelRowTitle, ModelHealthMetaRow } from './ModelHealthBadge';
 import type { ModelShortcutItem } from './model-shortcuts';
 import { UnavailableModelTooltip } from './UnavailableModelTooltip';
@@ -150,6 +153,9 @@ export function ToolbarDropdownRow({
   const [expanded, setExpanded] = useState(false);
   const selected = item.id === activeId && !item.disabled;
   const activeHealth = !item.disabled ? health : undefined;
+  const activeHealthSummary = activeHealth
+    ? formatModelHealthMetric(activeHealth, language)
+    : '';
   const entries = modelPicker?.displayContentByModelId;
   const mount =
     entries && Object.hasOwn(entries, item.id) ? entries[item.id] : undefined;
@@ -205,7 +211,7 @@ export function ToolbarDropdownRow({
           <span className={styles.dropdownItemDesc}>{item.description}</span>
         )}
       </span>
-      {activeHealth && !mobileSheet && (
+      {activeHealth && !mobileSheet && activeHealthSummary && (
         <ModelHealthMetaRow health={activeHealth} language={language} />
       )}
     </>
@@ -274,7 +280,7 @@ export function ToolbarDropdownRow({
       )}
     </button>
   );
-  if (mobileSheet && activeHealth && !mount) {
+  if (mobileSheet && activeHealth && activeHealthSummary && !mount) {
     return (
       <div className={styles.mobileHealthRow}>
         {button}
