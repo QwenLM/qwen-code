@@ -6,6 +6,11 @@
 
 export type { DaemonAutofixPrWatch } from './autofix-pr-watch.js';
 export type {
+  DaemonInboxAgentState,
+  DaemonInboxAnalysis,
+  DaemonInboxEvent,
+} from './inbox-agent.js';
+export type {
   DaemonCleanupCategory,
   DaemonCleanupCategoryReport,
   DaemonCleanupLastRunSummary,
