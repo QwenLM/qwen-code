@@ -687,9 +687,22 @@ describe('resolveAutofixPrConfig', () => {
 });
 
 describe('PR_TRANSITION_TYPES vocabulary', () => {
-  it('accepts every check-state and merge-queue transition in settings', () => {
-    const all = [...PR_TRANSITION_TYPES];
-    const config = resolveSessionPrWatchConfig({ events: all }, {});
-    expect([...config.events].sort()).toEqual([...all].sort());
+  const expectedEvents = [
+    'ci_failure',
+    'merge_conflict',
+    'head_change',
+    'state_change',
+    'checks_passed',
+    'checks_awaiting_approval',
+    'no_checks',
+    'merge_queue_removed',
+  ];
+
+  it('pins the literal transition vocabulary and accepts each event name individually', () => {
+    expect([...PR_TRANSITION_TYPES].sort()).toEqual(expectedEvents.sort());
+    for (const event of expectedEvents) {
+      const config = resolveSessionPrWatchConfig({ events: [event] }, {});
+      expect([...config.events]).toEqual([event]);
+    }
   });
 });

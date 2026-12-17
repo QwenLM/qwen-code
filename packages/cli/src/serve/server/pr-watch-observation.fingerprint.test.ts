@@ -421,6 +421,7 @@ describe('pr-watch S2/S3: fingerprints, read planning, supplements & central sup
       headSha: sha,
     });
     let approvalChecks: GitHubWorkflowRunSupplements['approvalChecks'] = [];
+    let unfinishedChecks: GitHubWorkflowRunSupplements['unfinishedChecks'] = [];
     const viewBatch = vi.fn(
       async () => new Map([[url, { kind: 'ok' as const, view }]]),
     );
@@ -442,11 +443,13 @@ describe('pr-watch S2/S3: fingerprints, read planning, supplements & central sup
         new Map([[url, { kind: 'ok' as const, fingerprint: currentFp }]]),
     );
     const supplements = vi.fn(
-      async (): Promise<FetchGitHubWorkflowRunSupplementsResult> => ({
+      async (
+        _input: unknown,
+      ): Promise<FetchGitHubWorkflowRunSupplementsResult> => ({
         kind: 'ok',
         supplements: {
           approvalChecks,
-          unfinishedChecks: [],
+          unfinishedChecks,
           approvalLookupFailed: false,
         },
       }),
@@ -466,6 +469,10 @@ describe('pr-watch S2/S3: fingerprints, read planning, supplements & central sup
 
     await observeWorkspacePrBindings([binding(22)], deps);
     expect(supplements).toHaveBeenCalledTimes(1);
+    expect(supplements.mock.calls[0]?.[0]).toMatchObject({
+      checkApprovals: true,
+      checkUnfinished: false,
+    });
     viewBatch.mockClear();
     commentBatch.mockClear();
     fpBatch.mockClear();
@@ -504,11 +511,24 @@ describe('pr-watch S2/S3: fingerprints, read planning, supplements & central sup
         url: 'https://github.com/o/r/actions/runs/888',
       },
     ];
+    unfinishedChecks = [
+      {
+        name: 'Queued Build',
+        status: 'pending',
+        url: 'https://github.com/o/r/actions/runs/555',
+      },
+    ];
     clock = T0_MS + 31 * 60_000;
     await observeWorkspacePrBindings([binding(22)], deps);
     expect(viewBatch).toHaveBeenCalledTimes(1);
     expect(commentBatch).not.toHaveBeenCalled();
     expect(supplements).toHaveBeenCalledTimes(1);
+    // Pin both halves of the cross-repo safety reread: approval lookup and
+    // unfinished queued-run lookup must both run after the comment-only tick.
+    expect(supplements.mock.calls[0]?.[0]).toMatchObject({
+      checkApprovals: true,
+      checkUnfinished: true,
+    });
     const afterDetail = await readPrWatchState(
       watchDir,
       prWatchIdentityFromUrl(url)!,
@@ -519,6 +539,7 @@ describe('pr-watch S2/S3: fingerprints, read planning, supplements & central sup
       expect(afterDetail.state.awaitingApprovalChecks).toEqual([
         'deploy-preview',
       ]);
+      expect(afterDetail.state.evalState?.checksPending).toBe(true);
       expect(afterDetail.state.pending?.map((p) => p.type)).toEqual([
         'checks_awaiting_approval',
       ]);
