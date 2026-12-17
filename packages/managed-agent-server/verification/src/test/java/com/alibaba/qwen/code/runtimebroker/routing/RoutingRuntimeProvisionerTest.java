@@ -194,6 +194,34 @@ class RoutingRuntimeProvisionerTest {
         }
     }
 
+    @Test
+    void forgetPlacementForwardsTerminalBindingAndClearsIssuedLease() throws Exception {
+        var provider = new Provider("external-workspace", true);
+        List<RuntimeLease> released = new ArrayList<>();
+        try (var router = new RoutingRuntimeProvisioner(Map.of(provider.kind(), provider),
+                ignored -> provider.kind(), (kind, lease) -> {}, released::add)) {
+            var request = router.createRequest(SCOPE, "harness");
+            var seed = RuntimeProvisionSeed.create("binding-forget", 1);
+            var lease = await(router.provision(request, seed));
+            assertTrue(router.isUsable(lease));
+
+            Instant now = Instant.now();
+            var active = new RuntimeBindingRecord("binding-forget", request, seed, 1,
+                    RuntimeBindingRecord.State.READY, lease, new RuntimeResourceHandle(provider.kind(), 1, Map.of()),
+                    1, false, null, null, 0, 1, now, now, now);
+            router.forgetPlacement(active);
+            assertEquals(0, provider.forgotten);
+            assertTrue(router.isUsable(lease));
+            assertTrue(released.isEmpty());
+
+            var terminal = active.withState(RuntimeBindingRecord.State.RELEASED, lease, Instant.now());
+            router.forgetPlacement(terminal);
+            assertEquals(1, provider.forgotten);
+            assertFalse(router.isUsable(lease));
+            assertEquals(List.of(lease), released);
+        }
+    }
+
     private static JdbcDataSource source() {
         var source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:routing-" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
@@ -211,6 +239,7 @@ class RoutingRuntimeProvisionerTest {
         private int starts;
         private int closes;
         private int observations;
+        private int forgotten;
         private boolean live = true;
         private boolean badProof;
 
@@ -263,6 +292,12 @@ class RoutingRuntimeProvisionerTest {
         public CompletionStage<Void> release(RuntimeProvisionRequest request, RuntimeLease lease) {
             if (!durable) live = false;
             return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public void forgetPlacement(RuntimeBindingRecord binding) {
+            forgotten++;
+            live = false;
         }
 
         @Override

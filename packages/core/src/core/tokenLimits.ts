@@ -3,6 +3,7 @@ import {
   versionSpellingAlias,
 } from '../models/model-catalog.js';
 import { KIMI_K3_GENERATION } from '../models/constants.js';
+import { isDashScopeProvider } from './openaiContentGenerator/provider/dashscope-detection.js';
 
 type Model = string;
 type TokenCount = number;
@@ -13,6 +14,35 @@ type TokenCount = number;
  * - 'output': Maximum output tokens that can be generated in a single response
  */
 export type TokenLimitType = 'input' | 'output';
+
+export interface TokenLimitOptions {
+  /**
+   * Configured endpoint base URL, when known. Commercial Qwen API 1M rules
+   * (e.g. `/^qwen3\.\d/`) only apply when `baseUrl` is omitted or resolves to
+   * a DashScope / Qwen commercial endpoint; custom or local OpenAI-compatible
+   * endpoints fall through to the open-source 256K Qwen family limit.
+   */
+  baseUrl?: string;
+}
+
+/**
+ * Whether `baseUrl` points at a DashScope or Qwen commercial API endpoint (or
+ * is omitted, preserving legacy behavior for callers without endpoint context).
+ */
+export function isQwenCommercialBaseUrl(baseUrl: string | undefined): boolean {
+  const trimmed = baseUrl?.trim();
+  if (!trimmed) return true;
+  if (isDashScopeProvider({ baseUrl: trimmed })) return true;
+  try {
+    const hostname = new URL(trimmed).hostname.toLowerCase();
+    return hostname === 'api.qwen.ai' || hostname.endsWith('.qwen.ai');
+  } catch {
+    // A value that is not a URL (e.g. the QWEN_OAUTH sentinel
+    // `DYNAMIC_QWEN_OAUTH_BASE_URL`) cannot be a custom endpoint in use, so
+    // keep the legacy commercial rules.
+    return true;
+  }
+}
 
 export const DEFAULT_TOKEN_LIMIT: TokenCount = 200_000; // 200K tokens
 export const DEFAULT_OUTPUT_TOKEN_LIMIT: TokenCount = 32_000; // 32K tokens
@@ -192,6 +222,12 @@ export function normalize(model: string): string {
   // the version parser and the limit tables agree on every alias shape.
   s = s.replace(/^(claude-[a-z]+-\d+(?:-\d+)?)\.(\d+)(?:\.\d+)*/, '$1-$2');
 
+  // Quantized Hugging Face builds name the method after the model
+  // (`Qwen2.5-72B-Instruct-AWQ`, `-GPTQ-Int4`, `GLM-4.5-Air-FP8`). Drop it
+  // first so the build gets its base model's catalog window rather than a
+  // broader family row (262K instead of Qwen2.5's 131K).
+  s = s.replace(/-(?:awq|fp8|gptq(?:-int[48])?)$/, '');
+
   // remove trailing build / date / revision suffixes:
   // - dates (e.g., -20250219), -v1, version numbers, 'latest', 'preview' etc.
   s = s.replace(/-preview/g, '');
@@ -253,8 +289,14 @@ const QWEN4_OUTPUT_EXTENDED = /^qwen4-max/;
  */
 export const QWEN4_NON_THINKING_OUTPUT_CAP: TokenCount = 131_072;
 
+type PatternEntry = readonly [
+  pattern: RegExp,
+  limit: TokenCount,
+  options?: { commercialQwenOnly?: boolean },
+];
+
 /** Ordered regex patterns: most specific -> most general (first match wins). */
-const PATTERNS: Array<[RegExp, TokenCount]> = [
+const PATTERNS: PatternEntry[] = [
   // -------------------
   // Google Gemini
   // -------------------
@@ -277,22 +319,25 @@ const PATTERNS: Array<[RegExp, TokenCount]> = [
   // -------------------
   // Alibaba / Qwen
   // -------------------
-  // Commercial API models (1,000,000 context)
-  [/^qwen3-coder-plus/, LIMITS['1m']],
-  [/^qwen3-coder-flash/, LIMITS['1m']],
-  [/^qwen3\.\d/, LIMITS['1m']],
+  // Commercial API models (1,000,000 context). Gated on DashScope / Qwen
+  // commercial endpoints so local Qwen3.x/4.x models served over custom
+  // OpenAI-compatible baseUrls fall through to the 256K family limit instead
+  // of inheriting a 1M window that disables auto-compaction.
+  [/^qwen3-coder-plus/, LIMITS['1m'], { commercialQwenOnly: true }],
+  [/^qwen3-coder-flash/, LIMITS['1m'], { commercialQwenOnly: true }],
+  [/^qwen3\.\d/, LIMITS['1m'], { commercialQwenOnly: true }],
   // 1M is the forward default for the qwen4 generation, so qwen4.x releases
   // need no further code change. The catalog still wins once models.dev
   // publishes a qwen4 entry with a different window.
-  [/^qwen4/, LIMITS['1m']],
-  [/^qwen-plus-latest$/, LIMITS['1m']],
-  [/^qwen-flash-latest$/, LIMITS['1m']],
+  [/^qwen4/, LIMITS['1m'], { commercialQwenOnly: true }],
+  [/^qwen-plus-latest$/, LIMITS['1m'], { commercialQwenOnly: true }],
+  [/^qwen-flash-latest$/, LIMITS['1m'], { commercialQwenOnly: true }],
   // Invite-only series aliases (`qwen-latest-series-invite-202610-m4`) name no
   // model generation the rows above key on and are absent from models.dev, so
   // they fell through to the 256K family row. The whole series is 1M; the
   // trailing hyphen keeps the prefix off ids that merely share its letters.
-  [/^qwen-latest-series-/, LIMITS['1m']],
-  [/^coder-model$/, LIMITS['1m']],
+  [/^qwen-latest-series-/, LIMITS['1m'], { commercialQwenOnly: true }],
+  [/^coder-model$/, LIMITS['1m'], { commercialQwenOnly: true }],
   // Commercial API models (256K context)
   [/^qwen3-max/, LIMITS['256k']],
   // Open-source Qwen3 variants: 256K native
@@ -322,7 +367,7 @@ const PATTERNS: Array<[RegExp, TokenCount]> = [
   // -------------------
   // MiniMax
   // -------------------
-  [/^minimax-m3/i, LIMITS['1m']], // MiniMax-M3: 1,000,000
+  [/^minimax-m[34]/i, LIMITS['1m']], // MiniMax-M3, M3.1-Flash, M4: 1,000,000
   [/^minimax-m2\.5/i, LIMITS['192k']], // MiniMax-M2.5: 196,608
   [/^minimax-/i, LIMITS['200k']], // MiniMax fallback: 200K
 
@@ -349,6 +394,7 @@ const PATTERNS: Array<[RegExp, TokenCount]> = [
  */
 const OUTPUT_PATTERNS: Array<[RegExp, TokenCount]> = [
   // Google Gemini
+  [/^gemini-4/, LIMITS['64k']], // Gemini 4.x: 64K
   [/^gemini-3/, LIMITS['64k']], // Gemini 3.x: 64K
   [/^gemini-/, LIMITS['8k']], // Gemini fallback: 8K
 
@@ -379,6 +425,7 @@ const OUTPUT_PATTERNS: Array<[RegExp, TokenCount]> = [
   [/^glm-4\.7/, LIMITS['16k']],
 
   // MiniMax
+  [/^minimax-m4/i, LIMITS['128k']], // MiniMax-M4: 131,072
   [/^minimax-m2\.5/i, LIMITS['64k']],
 
   // Kimi
@@ -408,17 +455,44 @@ function curatedOutputLimit(norm: string): TokenCount | undefined {
   return undefined;
 }
 
+function matchesCommercialOnlyRow(norm: string): boolean {
+  for (const [regex, , entryOptions] of PATTERNS) {
+    if (regex.test(norm)) {
+      return entryOptions?.commercialQwenOnly === true;
+    }
+  }
+  return false;
+}
+
 function findTokenLimit(
   model: Model,
   type: TokenLimitType = 'input',
+  options?: TokenLimitOptions,
 ): TokenCount | undefined {
   const norm = normalize(model);
-  const catalog = lookupModelCatalog(norm);
+  let catalog = lookupModelCatalog(norm);
+  if (!catalog) {
+    // A terminal dotted version may be stripped as a suffix (deepseek-v3.1 ->
+    // deepseek). Retry its original spelling's alias before normalizing so the
+    // catalog's dashed entry remains reachable without changing normalization.
+    const alias = versionSpellingAlias(model);
+    const rawNorm = model.toLowerCase().replace(/^.*\//, '');
+    if (alias && norm !== rawNorm) {
+      catalog = lookupModelCatalog(normalize(alias));
+    }
+  }
+  const allowCommercialQwen = isQwenCommercialBaseUrl(options?.baseUrl);
   const fromCatalog = type === 'output' ? catalog?.output : catalog?.context;
+  // A non-commercial endpoint may lower its window from the catalog but never
+  // raise it above the Qwen family fallback: discarding a smaller catalogued
+  // window would inflate it back to that fallback (#13415).
   const usableCatalogContext =
     type === 'input' &&
     fromCatalog !== undefined &&
-    fromCatalog >= MIN_AUTO_DETECTED_CONTEXT_WINDOW;
+    fromCatalog >= MIN_AUTO_DETECTED_CONTEXT_WINDOW &&
+    (allowCommercialQwen ||
+      !matchesCommercialOnlyRow(norm) ||
+      fromCatalog <= LIMITS['256k']);
   if (usableCatalogContext) {
     return fromCatalog;
   }
@@ -427,7 +501,10 @@ function findTokenLimit(
     return curatedOutputLimit(norm) ?? fromCatalog;
   }
 
-  for (const [regex, limit] of PATTERNS) {
+  for (const [regex, limit, entryOptions] of PATTERNS) {
+    if (entryOptions?.commercialQwenOnly && !allowCommercialQwen) {
+      continue;
+    }
     if (regex.test(norm)) {
       return limit;
     }
@@ -447,8 +524,9 @@ export function hasExplicitOutputLimit(model: Model): boolean {
 export function knownTokenLimit(
   model: Model,
   type: TokenLimitType = 'input',
+  options?: TokenLimitOptions,
 ): TokenCount | undefined {
-  return findTokenLimit(model, type);
+  return findTokenLimit(model, type, options);
 }
 
 /**
@@ -464,14 +542,16 @@ export function knownTokenLimit(
  *
  * @param model - The model name to get the token limit for
  * @param type - The type of token limit ('input' for context window, 'output' for generation)
+ * @param options - Optional endpoint context (e.g. `baseUrl`) for commercial-only rules
  * @returns The maximum number of tokens allowed for this model and type
  */
 export function tokenLimit(
   model: Model,
   type: TokenLimitType = 'input',
+  options?: TokenLimitOptions,
 ): TokenCount {
   return (
-    knownTokenLimit(model, type) ??
+    knownTokenLimit(model, type, options) ??
     (type === 'output' ? DEFAULT_OUTPUT_TOKEN_LIMIT : DEFAULT_TOKEN_LIMIT)
   );
 }

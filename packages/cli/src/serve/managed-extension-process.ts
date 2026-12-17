@@ -24,6 +24,24 @@ export type ManagedExtensionProcessMode =
   | 'linux-cgroup'
   | 'developer-process-group';
 
+/**
+ * The mode this host admits for the configured mode, or undefined when it
+ * admits none. Linux admits developer process groups, so the platform this lane
+ * was extended to can be proven without a Linux host.
+ */
+export function admittedManagedExtensionProcessMode(
+  platform: string,
+  mode: ManagedExtensionProcessMode,
+  hasLedger: boolean,
+): ManagedExtensionProcessMode | undefined {
+  if (mode === 'linux-cgroup') {
+    return platform === 'linux' ? 'linux-cgroup' : undefined;
+  }
+  return ['darwin', 'linux'].includes(platform) && hasLedger
+    ? 'developer-process-group'
+    : undefined;
+}
+
 export interface ManagedExtensionProcessReceipt {
   readonly ownerId: string;
   readonly sessionId: string;
@@ -92,9 +110,11 @@ export class ManagedExtensionProcessOwners {
     },
   ) {
     if (
-      (mode === 'linux-cgroup' && process.platform !== 'linux') ||
-      (mode === 'developer-process-group' &&
-        (process.platform !== 'darwin' || !options.ledger))
+      admittedManagedExtensionProcessMode(
+        process.platform,
+        mode,
+        options.ledger !== undefined,
+      ) === undefined
     )
       throw new Error('Extension process mode is unavailable on this Runtime.');
     if (options.directory) {

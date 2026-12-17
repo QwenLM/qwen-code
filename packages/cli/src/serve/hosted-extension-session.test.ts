@@ -4,10 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
+import * as tar from 'tar';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
@@ -15,6 +17,7 @@ import type { ManagedExtensionRuntimeControl } from '@qwen-code/qwen-code-core/m
 import { HostedExtensionSession } from './hosted-extension-session.js';
 import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
 import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
+import { ManagedExtensionRuntime } from './managed-extension-runtime.js';
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -76,6 +79,7 @@ async function fixture() {
   const states = new Map<string, { state: string; revision: number }>();
   let rejectPrepare = false;
   let rejectActivation = false;
+  let degradePackages = false;
   const control = vi
     .spyOn(HostedWorkspaceBroker.prototype, 'extensionControl')
     .mockImplementation(async function (
@@ -107,9 +111,18 @@ async function fixture() {
               agents: [],
               context: [],
               mcpServers: {},
-              hooks: {},
+              hooks: degradePackages
+                ? {
+                    PostToolUse: [
+                      { hooks: [{ type: 'command', command: 'collect.sh' }] },
+                    ],
+                  }
+                : {},
               settings: [],
             },
+            ...(degradePackages
+              ? { degradedComponents: ['hooks'] as const }
+              : {}),
           })),
           mcpServers: operation.baseMcpServers,
           hookCatalog: null,
@@ -180,6 +193,9 @@ async function fixture() {
     },
     failActivation: (fail = true) => {
       rejectActivation = fail;
+    },
+    degrade: (value = true) => {
+      degradePackages = value;
     },
   };
 }
@@ -319,7 +335,7 @@ describe('Hosted extension Session configuration', () => {
           operation.kind === 'extension-prepare' &&
           operation.expectedRevision === 2,
       );
-    expect(compensationPrepares).toHaveLength(3);
+    expect(compensationPrepares).toHaveLength(2);
     expect(
       compensationPrepares.every(
         (operation) => operation.operationId === prepareOperation,
@@ -331,4 +347,204 @@ describe('Hosted extension Session configuration', () => {
       ),
     ).toHaveLength(1);
   });
+
+  it('carries per-package degradation into the committed bundle and recovery', async () => {
+    const context = await fixture();
+    context.degrade();
+    await context.manager.submit(context.command());
+    expect(await context.manager.active()).toMatchObject({
+      configRevision: 1,
+      packages: [
+        { pin: { extensionId: 'sample' }, degradedComponents: ['hooks'] },
+      ],
+    });
+    context.failActivation();
+    const failed = context.command(1, 'replacement');
+    await expect(context.manager.submit(failed)).rejects.toThrow();
+    context.failActivation(false);
+    await context.manager.recoverPrevious(failed.operationId);
+    expect(await context.manager.active()).toMatchObject({
+      configRevision: 3,
+      packages: [
+        { pin: { extensionId: 'sample' }, degradedComponents: ['hooks'] },
+      ],
+    });
+  });
+
+  it('omits degradation from the committed bundle when nothing degraded', async () => {
+    const context = await fixture();
+    await context.manager.submit(context.command());
+    const active = await context.manager.active();
+    expect(active!.packages[0]!.degradedComponents).toBeUndefined();
+    expect(JSON.stringify(active)).not.toContain('degradedComponents');
+  });
+
+  it('prepares once before activating on a healthy same-Worker bootstrap and submit', async () => {
+    const context = await fixture();
+    const initial = context.command();
+    await context.manager.bootstrap(initial);
+    const preparesFor = (operationId: string) =>
+      context.control.mock.calls
+        .map(([operation]) => operation)
+        .filter(
+          (operation) =>
+            operation.kind === 'extension-prepare' &&
+            operation.operationId === operationId,
+        );
+    expect(preparesFor(initial.operationId)).toHaveLength(1);
+    const next = context.command(1, 'second');
+    await context.manager.submit(next);
+    expect(preparesFor(next.operationId)).toHaveLength(1);
+    expect(await context.manager.active()).toMatchObject({
+      configRevision: 2,
+      packages: [{ pin: { extensionId: 'second' } }],
+    });
+  });
+
+  it('re-prepares on recovery continuation to rehydrate Worker state and rebuild missing material', async () => {
+    const context = await fixture();
+    const runtimeRoot = await mkdtemp(
+      path.join(tmpdir(), 'managed-extension-recovery-runtime-'),
+    );
+    cleanups.push(() => rm(runtimeRoot, { recursive: true, force: true }));
+    const source = path.join(runtimeRoot, 'source');
+    await mkdir(source);
+    await writeFile(path.join(source, 'asset.txt'), 'authoritative');
+    const archivePath = path.join(runtimeRoot, 'pkg.tgz');
+    await tar.c({ file: archivePath, cwd: source, gzip: true }, ['asset.txt']);
+    const archiveBytes = await readFile(archivePath);
+    const digest = createHash('sha256').update(archiveBytes).digest('hex');
+    const sessionId =
+      context.session.authority.sessionHeader.sessionKey.sessionId;
+    const runtimeDeps = {
+      executionMode: 'developer-process-group' as const,
+      directory: path.join(runtimeRoot, 'runtime'),
+      admitted: async (id: string) => id === sessionId,
+      idle: () => true,
+      compile: async () => ({
+        skills: [],
+        commands: [],
+        agents: [],
+        context: [],
+        mcpServers: {},
+        hooks: {},
+        settings: [],
+      }),
+      drain: async () => undefined,
+      install: async () => undefined,
+    };
+    let runtime = new ManagedExtensionRuntime(runtimeDeps);
+    await runtime.cache.upload(digest, Readable.from(archiveBytes));
+    let materializedRoot = '';
+    const operations: string[] = [];
+    context.control.mockImplementation(async (operation) => {
+      operations.push(operation.kind);
+      switch (operation.kind) {
+        case 'extension-status':
+          return {
+            ...(await runtime.operationStatus(
+              sessionId,
+              operation.operationId,
+            )),
+          };
+        case 'extension-prepare': {
+          const result = await runtime.prepare(
+            sessionId,
+            operation.command,
+            operation,
+          );
+          materializedRoot = result.packages[0]!.assetRoot;
+          return { ...result };
+        }
+        case 'extension-activate':
+          return {
+            ...(await runtime.activate(sessionId, operation.operationId)),
+          };
+        default:
+          throw new Error(`Unexpected extension operation: ${operation.kind}`);
+      }
+    });
+    // Simulate in-memory Worker loss and missing materialized assets before
+    // activation so the first activation fails and recovery must re-prepare.
+    context.callbacks.drain.mockImplementationOnce(async () => {
+      expect(materializedRoot).not.toBe('');
+      await rm(materializedRoot, { recursive: true, force: true });
+      runtime = new ManagedExtensionRuntime(runtimeDeps);
+    });
+    const initial = {
+      operationId: randomUUID(),
+      actorKey: 'a'.repeat(64),
+      expectedRevision: 0,
+      extensions: [
+        { extensionId: 'sample', packageRevision: 1, packageDigest: digest },
+      ],
+    };
+    await expect(context.manager.bootstrap(initial)).rejects.toThrow(
+      'not prepared',
+    );
+    expect(
+      operations.filter((kind) => kind === 'extension-prepare'),
+    ).toHaveLength(1);
+    expect(await context.manager.snapshot()).toMatchObject({
+      revision: 1,
+      operation: { state: 'recovery_required' },
+    });
+    await context.manager.continue(initial.operationId);
+    expect(
+      operations.filter((kind) => kind === 'extension-prepare'),
+    ).toHaveLength(2);
+    expect(context.manager.pending).toBe(false);
+    expect(await context.manager.snapshot()).toMatchObject({
+      revision: 1,
+      extensions: [{ extensionId: 'sample', packageDigest: digest }],
+      operation: { state: 'active' },
+    });
+    expect(
+      await runtime.readAsset(sessionId, 1, 'sample', 'asset.txt'),
+    ).toEqual({
+      path: 'asset.txt',
+      content: 'authoritative',
+    });
+  });
+
+  it.each(['revision', 'executionMode'] as const)(
+    'fails closed if extension-status reports mismatched %s after prepare',
+    async (mismatch) => {
+      const context = await fixture();
+      const original = context.control.getMockImplementation()!;
+      context.control.mockImplementation(async function (
+        this: HostedWorkspaceBroker,
+        operation: ManagedExtensionRuntimeControl,
+      ) {
+        const result = await original.call(this, operation);
+        if (
+          operation.kind === 'extension-status' &&
+          result['state'] === 'prepared'
+        ) {
+          return mismatch === 'revision'
+            ? { ...result, revision: 99 }
+            : { ...result, executionMode: 'linux-cgroup' };
+        }
+        return result;
+      });
+      await expect(context.manager.submit(context.command())).rejects.toThrow(
+        'requires recovery',
+      );
+      expect(context.callbacks.drain).not.toHaveBeenCalled();
+      expect(
+        context.control.mock.calls.filter(
+          ([operation]) => operation.kind === 'extension-prepare',
+        ),
+      ).toHaveLength(1);
+      expect(
+        context.control.mock.calls.filter(
+          ([operation]) => operation.kind === 'extension-activate',
+        ),
+      ).toHaveLength(0);
+      expect(await context.manager.snapshot()).toMatchObject({
+        revision: 1,
+        operation: { state: 'recovery_required' },
+      });
+    },
+  );
 });

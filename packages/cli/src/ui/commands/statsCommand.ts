@@ -22,18 +22,20 @@ import {
   billableOutputTokens,
   calculateCost,
 } from '../../utils/costCalculator.js';
+import type {
+  SkillMetrics,
+  GenerationMetrics,
+  TokenUsageExportFormat,
+  TokenUsageGroupSummary,
+  TokenUsagePeriod,
+  TokenUsageSummary,
+} from '@qwen-code/qwen-code-core';
 import {
   formatTokenUsageSummaryAsCsv,
   formatTokenUsageSummaryAsJson,
-  isSubpath,
   queryTokenUsage,
-  type SkillMetrics,
-  type GenerationMetrics,
-  type TokenUsageExportFormat,
-  type TokenUsageGroupSummary,
-  type TokenUsagePeriod,
-  type TokenUsageSummary,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/tokenUsageService.js';
+import { isSubpath } from '@qwen-code/qwen-code-core/utils/paths.js';
 
 const VALID_EXPORT_FORMATS = new Set<TokenUsageExportFormat>(['csv', 'json']);
 
@@ -711,7 +713,8 @@ export const statsCommand: SlashCommand = {
   ): OpenDialogActionReturn | MessageActionReturn | void => {
     if (context.executionMode !== 'interactive') {
       const now = new Date();
-      const { sessionStartTime, promptCount, metrics } = context.session.stats;
+      const { sessionStartTime, userPromptCount, metrics } =
+        context.session.stats;
       const wallDuration = sessionStartTime
         ? now.getTime() - sessionStartTime.getTime()
         : 0;
@@ -730,7 +733,7 @@ export const statsCommand: SlashCommand = {
           t('Session duration: {{duration}}', {
             duration: formatDuration(wallDuration),
           }),
-          t('Prompts: {{count}}', { count: String(promptCount) }),
+          t('Prompts: {{count}}', { count: String(userPromptCount) }),
           t('API requests: {{count}}', { count: String(totalRequests) }),
           t('Tokens — prompt: {{prompt}}, output: {{output}}', {
             prompt: String(totalPromptTokens),

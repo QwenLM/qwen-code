@@ -62,7 +62,7 @@ import {
 } from './hosted-session-message-session.js';
 import { memberMessageId } from './hosted-member-chain.js';
 import { HostedTeamSession } from './hosted-team-session.js';
-import { isSlowTestHost } from '../test-utils/slow-test-host.js';
+import { isSlowTestHost } from '@qwen-code/serve/support/test-utils/slow-test-host.js';
 
 // H4e-b3: `session_command` is enabled for real, so this suite drives the
 // funnel with no enablement mock. The member side only needs its own

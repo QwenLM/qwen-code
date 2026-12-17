@@ -12,7 +12,7 @@ import type {
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-checkpoint.js';
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import { HTTP_MANAGED_SESSION_STORE_CONTRACT } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
-import { sanitizeDaemonLogLine } from '../utils/stdioHelpers.js';
+import { sanitizeDaemonLogLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   parseHostedFileHistoryRecord,
   type HostedFileHistoryRecord,

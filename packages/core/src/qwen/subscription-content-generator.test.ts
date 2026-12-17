@@ -16,6 +16,7 @@ import { getErrorMessage } from '../utils/errors.js';
 import { parseAndFormatApiError } from '../utils/errorParsing.js';
 import { retryContext } from '../utils/retryContext.js';
 import { resolveModelConfig } from '../models/modelConfigResolver.js';
+import { observeRequestDispatch } from '../core/loggingContentGenerator/request-dispatch.js';
 import {
   QWEN_SUBSCRIPTION_BASE_URL,
   QWEN_SUBSCRIPTION_MODEL,
@@ -685,4 +686,67 @@ it('sends any selected model ID without a client allowlist', async () => {
   expect(JSON.parse(fetchMock.mock.calls[0][1]?.body as string).model).toBe(
     'future-served-model',
   );
+});
+
+it('marks each SDK retry attempt once within one observed request', async () => {
+  fetchMock
+    .mockResolvedValueOnce(
+      Response.json(
+        { error: { code: 'rate_limited' } },
+        { status: 429, headers: { 'retry-after-ms': '0' } },
+      ),
+    )
+    .mockResolvedValueOnce(completion());
+  const onDispatch = vi.fn();
+  await observeRequestDispatch(onDispatch, () =>
+    generator({ maxRetries: 1 }).generateContent(request, 'prompt'),
+  );
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(onDispatch).toHaveBeenCalledTimes(2);
+});
+
+it('marks each outbound attempt after token acquisition when a 401 refresh resends', async () => {
+  const events: string[] = [];
+  const onDispatch = vi.fn(() => {
+    events.push('dispatch');
+  });
+  session.getAccessToken
+    .mockImplementationOnce(async () => {
+      events.push('token-1');
+      return 'synthetic-old';
+    })
+    .mockImplementationOnce(async () => {
+      events.push('token-refresh');
+      expect(onDispatch).toHaveBeenCalledTimes(1);
+      return 'synthetic-new';
+    });
+  fetchMock
+    .mockImplementationOnce(async () => {
+      events.push('fetch-1');
+      expect(onDispatch).toHaveBeenCalledTimes(1);
+      return Response.json(
+        { error: { code: 'PROXY_TOKEN_INVALID' } },
+        { status: 401 },
+      );
+    })
+    .mockImplementationOnce(async () => {
+      events.push('fetch-2');
+      expect(onDispatch).toHaveBeenCalledTimes(2);
+      return completion();
+    });
+  await observeRequestDispatch(onDispatch, () =>
+    generator().generateContent(request, 'prompt'),
+  );
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(onDispatch).toHaveBeenCalledTimes(2);
+  // Token acquisition and the OAuth refresh happen before the dispatch anchor
+  // is refreshed, so only the actual outbound attempts are timed.
+  expect(events).toEqual([
+    'token-1',
+    'dispatch',
+    'fetch-1',
+    'token-refresh',
+    'dispatch',
+    'fetch-2',
+  ]);
 });

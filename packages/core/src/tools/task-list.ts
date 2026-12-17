@@ -8,6 +8,7 @@
  * task_list tool — list tasks with optional filters.
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import type {
   ToolInvocation,
   ToolResult,
@@ -124,8 +125,17 @@ class TaskListInvocation extends BaseToolInvocation<
     });
 
     if (tasks.length === 0) {
-      const llmContent = 'No tasks found.';
-      return { llmContent, returnDisplay: llmContent };
+      const llmContent = getTeamName()
+        ? 'No tasks found.\n\n' +
+          'NOTE: There are no tasks in the task list. Do NOT poll ' +
+          'task_list repeatedly — work on your assigned prompt or end ' +
+          'your turn and wait for instructions from the leader.'
+        : 'No tasks found.';
+      return {
+        ...codeModeFields(() => ({ tasks: [] })),
+        llmContent,
+        returnDisplay: 'No tasks found.',
+      };
     }
 
     const lines = tasks.map(
@@ -180,7 +190,11 @@ class TaskListInvocation extends BaseToolInvocation<
       })),
     };
 
-    return { llmContent, returnDisplay: display };
+    return {
+      ...codeModeFields(() => ({ tasks: display.tasks })),
+      llmContent,
+      returnDisplay: display,
+    };
   }
 }
 
@@ -188,6 +202,8 @@ export class TaskListTool extends BaseDeclarativeTool<
   TaskListParams,
   ToolResult
 > {
+  override readonly codeModeResultSignature =
+    'tasks?: Array<{ id: string; subject: string; status: string; owner?: string }>; truncated?: boolean';
   static readonly Name = ToolNames.TASK_LIST;
 
   constructor(private config: Config) {

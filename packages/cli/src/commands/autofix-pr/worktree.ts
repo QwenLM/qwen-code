@@ -388,6 +388,40 @@ function canonical(path: string): string {
   }
 }
 
+/**
+ * Paths of this clone's worktrees that have `branch` checked out: the copies
+ * the user may be working in, or null when git cannot list them.
+ */
+export function worktreeCheckouts(
+  branch: string,
+  cwd?: string,
+): string[] | null {
+  const dirArgs = cwd === undefined ? [] : ['-C', cwd];
+  // `-z` keeps a path git would otherwise C-quote, which `git -C` then
+  // cannot open. Git before 2.36 has no `-z`; the line form still answers,
+  // and a path it quotes reads as unknown rather than as no work.
+  const z = gitOpt(...dirArgs, 'worktree', 'list', '--porcelain', '-z');
+  if (z !== null) return parseWorktrees(z.split('\0'), branch);
+  const plain = gitOpt(...dirArgs, 'worktree', 'list', '--porcelain');
+  return plain === null ? null : parseWorktrees(plain.split('\n'), branch);
+}
+
+/** `git worktree list --porcelain` records, split into fields. */
+function parseWorktrees(fields: string[], branch: string): string[] {
+  const paths: string[] = [];
+  let worktree: string | null = null;
+  for (const field of fields) {
+    if (field === '') {
+      worktree = null;
+    } else if (field.startsWith('worktree ')) {
+      worktree = field.slice('worktree '.length);
+    } else if (worktree !== null && field === `branch refs/heads/${branch}`) {
+      paths.push(worktree);
+    }
+  }
+  return paths;
+}
+
 /** A worktree of the clone `cwd` is in, other than `self` (the watch's own,
  * which may be gone), with `branch` checked out; or null. */
 export function branchHolder(
@@ -484,10 +518,10 @@ export function networkGitEnv(): NodeJS.ProcessEnv {
 }
 
 /** Runs a git command that reaches a remote; throws when it fails. */
-export function networkGit(args: string[]): string {
+export function networkGit(args: string[], timeoutMs = GIT_TIMEOUT_MS): string {
   return execFileSync('git', args, {
     encoding: 'utf8',
-    timeout: GIT_TIMEOUT_MS,
+    timeout: timeoutMs,
     stdio: ['ignore', 'pipe', 'pipe'],
     env: networkGitEnv(),
   }).trim();
@@ -504,15 +538,14 @@ export function remoteRef(
   target: string,
   ref: string,
   cwd?: string,
+  timeoutMs?: number,
 ): string | null | undefined {
   let listed: string;
   try {
-    listed = networkGit([
-      ...(cwd ? ['-C', cwd] : []),
-      'ls-remote',
-      target,
-      ref,
-    ]);
+    listed = networkGit(
+      [...(cwd ? ['-C', cwd] : []), 'ls-remote', target, ref],
+      timeoutMs,
+    );
   } catch {
     return undefined;
   }

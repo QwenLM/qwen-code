@@ -30,6 +30,7 @@ export const RU_PART6: Record<
   'workflow.graph.omitted': (v) =>
     `Граф ограничен ради производительности: пропущены ${v?.lanes ?? 0} ${ruPlural(v?.lanes, 'фаза', 'фазы', 'фаз')}, ${v?.nodes ?? 0} ${ruPlural(v?.nodes, 'агент', 'агента', 'агентов')} и ${v?.edges ?? 0} ${ruPlural(v?.edges, 'связь', 'связи', 'связей')}.`,
   'workflow.noPhase': 'Без фазы',
+  'workflow.phase.notStarted': 'Не начата',
   'workflow.dispatchCount': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'запуск', 'запуска', 'запусков')}`,
   'workflow.selectedDispatch': 'Выбранный запуск',
@@ -92,6 +93,15 @@ export const RU_PART6: Record<
     `${v?.count ?? 0} ${ruPlural(v?.count, 'локальный агент', 'локальных агента', 'локальных агентов')}`,
   'tasks.pill.agents': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'локальный агент', 'локальных агента', 'локальных агентов')}`,
+  'tasks.pill.session': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'другой сеанс', 'других сеанса', 'других сеансов')}`,
+  'tasks.pill.sessions': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'другой сеанс', 'других сеанса', 'других сеансов')}`,
+  'tasks.pill.sessionWaiting': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'сеанс ждёт', 'сеанса ждут', 'сеансов ждут')} вашего ответа`,
+  'tasks.waitingForInput': 'Ждёт вашего ответа',
+  'user.sentFrom': (v) => `Из ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
+  'user.sentTo': (v) => `В ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
   'tasks.pill.monitor': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'монитор', 'монитора', 'мониторов')}`,
   'tasks.pill.monitors': (v) =>
@@ -237,10 +247,13 @@ export const RU_PART6: Record<
   'thinking.inputTokens': (v) => `Входные токены: ${v?.count ?? '--'}`,
   'thinking.outputTokens': (v) => `Выходные токены: ${v?.count ?? '--'}`,
   'sessionsOverview.current': 'Текущая',
-  'sessionsOverview.empty': 'Сессий пока нет',
+  'sessionsOverview.empty':
+    'Отправьте сообщение, чтобы начать сессию. Здесь можно следить за её статусом.',
+  'changeOverview.emptyUncommitted':
+    'Измените файл в рабочей области и обновите список, чтобы увидеть изменения вне коммитов.',
   'sessionsOverview.loadFailed': 'Не удалось загрузить сессии',
   'sessionsOverview.loading': 'Загрузка сессий…',
-  'sessionsOverview.noData': 'Нет данных',
+  'sessionsOverview.noData': 'Нет подходящих сессий',
   'sessionsOverview.openInSplit': 'Открыть в разделении',
   'sessionsOverview.openInSplitHint':
     'Показать выбранные сессии рядом в этом окне',
@@ -252,6 +265,11 @@ export const RU_PART6: Record<
   'sessionsOverview.popupBlocked':
     'Всплывающие окна заблокированы. Разрешите их для этого сайта, чтобы открывать сессии в новых вкладках.',
   'sessionsOverview.refresh': 'Обновить',
+  'sessionsOverview.restoreWorktree': 'Восстановить снимок',
+  'sessionsOverview.restoreWorktreeUnavailable':
+    'Снимок недоступен для этого рабочего пространства',
+  'sessionsOverview.restoringWorktree': 'Восстановление…',
+  'sessionsOverview.restoreWorktreeFailed': 'Не удалось восстановить снимок',
   'sessionsOverview.selectAll': 'Выбрать все',
   'sessionsOverview.titleColumn': 'Название',
   'sessionsOverview.actions': 'Действия',
@@ -354,6 +372,16 @@ export const RU_PART6: Record<
   'splitView.noOtherSessions': 'Других сессий нет',
   'splitView.empty': 'В разделении нет сессий. Добавьте одну, чтобы начать.',
   'splitView.composerPlaceholder': 'Сообщение этой сессии…',
+  'splitView.openInChat': 'Открыть в чате',
+  'splitView.paneReconnect': 'Переподключить',
+  'splitView.paneReconnecting': 'Переподключение…',
+  'splitView.paneStatusRunning': 'Выполняется',
+  'splitView.paneStatusApproval': 'Ожидает ввода',
+  'splitView.paneStatusError': 'Ошибка соединения',
+  'splitView.paneTabs': 'Панели разделённого вида',
+  'splitView.pickerSearchPlaceholder': 'Поиск сессий…',
+  'splitView.pickerSearchLabel': 'Фильтр сессий для добавления',
+  'splitView.pickerNoMatches': 'Подходящих сессий нет',
   'channels.title': 'Каналы',
   'channels.description':
     'Подключите Qwen Code к местам, где уже работает ваша команда.',
@@ -377,6 +405,7 @@ export const RU_PART6: Record<
   'channels.platform.name.dingtalk': 'DingTalk',
   'channels.platform.name.feishu': 'Feishu',
   'channels.platform.name.wecom': 'WeCom',
+  'channels.platform.name.generic-webhook': 'Generic Webhook',
   'channels.method.title': (v) =>
     `Выберите подключение ${v?.platform ?? 'канала'}`,
   'channels.method.description': (v) =>
@@ -504,6 +533,18 @@ export const RU_PART6: Record<
   'channels.editor.field.webhook.signingSecret': 'Секрет подписи',
   'channels.editor.field.webhook.signingSecret.description':
     'Нужен, если для пользовательского бота включена проверка подписи.',
+  'channels.editor.field.genericWebhook.webhookUrl': 'URL webhook',
+  'channels.editor.field.genericWebhook.webhookUrl.description':
+    'HTTPS-адрес принимающего сервиса. Для локальных или частных адресов включите расширенную настройку ниже.',
+  'channels.editor.field.genericWebhook.bearerToken': 'Токен Bearer',
+  'channels.editor.field.genericWebhook.bearerToken.description':
+    'Необязательный токен в заголовке Authorization. Оставьте пустым, если получателю не нужна аутентификация.',
+  'channels.editor.field.genericWebhook.allowPrivateNetwork':
+    'Разрешить локальные и частные адреса',
+  'channels.editor.field.genericWebhook.networkDescription':
+    'Сетевой доступ к этой конечной точке.',
+  'channels.editor.field.genericWebhook.allowPrivateNetwork.description':
+    'Разрешить обращения к локальным и частным адресам, в том числе по HTTP. localhost — хост или контейнер, где работает демон Qwen Code. Для публичных адресов по-прежнему требуется HTTPS.',
   'channels.editor.field.weixin.groupPolicy': 'Политика групп',
   'channels.editor.field.weixin.groupPolicy.description':
     'WeChat iLink Bot поддерживает только личные сообщения, поэтому группы остаются отключёнными.',
@@ -665,6 +706,9 @@ export const RU_PART6: Record<
     'Наблюдение за комментариями PR',
   'channels.editor.field.github.prCommentWatch.description':
     'Опрашивать комментарии обсуждения и встроенные замечания рецензии в том же аккаунте на привязанных PR и доставлять каждый новый во все привязанные сессии, которые его не отправили. Включено по умолчанию; выключите, чтобы отключить. Требуется «Доставлять в сессии, привязанные к PR».',
+  'channels.editor.field.github.trustedCiBotLogin': 'Логин доверенного CI-бота',
+  'channels.editor.field.github.trustedCiBotLogin.description':
+    'Необязательно: логин GitHub доверенного бота патруля сбоев CI. При включённом «Доставлять в сессии, привязанные к PR» проверенные уведомления о сбоях CI разделяют приватную квитанцию дедупликации с наблюдениями демона за PR.',
   'channels.editor.field.github.prWatchEvents': 'События наблюдения за PR',
   'channels.editor.field.github.prWatchEvents.description':
     'Устарело. Демон теперь сам обнаруживает переходы состояния PR: настройте serve.sessionPrWatch в параметрах демона. В течение одного minor-релиза ключ принимается и читается как псевдоним для хоста для PR на веб-хосте этого канала, пока этот параметр не задан и включено «Доставлять в сессии, привязанные к PR».',
@@ -966,10 +1010,21 @@ export const RU_PART6: Record<
   'localControl.disabledHint':
     'Локальное управление выключено. Включите его в настройках, чтобы сопрячь телефон в той же сети.',
   'localControl.openSettings': 'Открыть настройки',
+  'localControl.guide': 'HTTPS и установка на главный экран',
   'welcome.changeModel': '(/model — сменить)',
   'welcome.defaultModel': 'неизвестная модель',
+  'welcome.exitShellForSuggestion':
+    'Выйдите из режима командной оболочки, чтобы использовать предложенную задачу.',
   'welcome.modeHint': 'Shift+Tab или /approval-mode',
+  'welcome.placeholder': 'Опишите задачу или укажите файл через @',
   'welcome.prompt': 'Что вы хотите сделать?',
+  'welcome.taskSuggestions': 'Предлагаемые задачи',
+  'welcome.explore': 'О проекте',
+  'welcome.explorePrompt':
+    'Объясни назначение проекта и его основных файлов. Не меняй файлы.',
+  'welcome.run': 'Как запустить',
+  'welcome.runPrompt':
+    'Изучи документацию и настройки проекта. Объясни, как запустить его локально. Не выполняй команды и не меняй файлы.',
   'welcome.titlePrefix': 'Добро пожаловать в',
   'welcome.tipLabel': 'Подсказки:',
 };

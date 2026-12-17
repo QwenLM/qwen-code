@@ -57,12 +57,18 @@
 .summaryHeading > div span,
 .sectionHeading > div > span {
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
 }
 
 .summaryHeading strong {
-  font-size: 16px;
+  font-size: var(
+    --web-shell-text-lg,
+    calc(16px * var(--web-shell-font-scale, 1))
+  );
 }
 
 /* Completed-over-total is a reading of the progress bar directly beneath it,
@@ -71,7 +77,10 @@
    pill. */
 .summaryCount {
   color: var(--status-running-fg);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   font-variant-numeric: tabular-nums;
   font-weight: 600;
 }
@@ -107,25 +116,34 @@
 
 .summaryMeta {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
+  gap: 4px 8px;
   margin-top: 8px;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .expandButton {
   display: flex;
   width: 100%;
-  height: 38px;
+  min-height: 38px;
+  height: auto;
   align-items: center;
   gap: 8px;
   margin-top: 14px;
-  padding: 0 10px;
+  padding: 6px 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--background);
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 700;
 }
 
@@ -139,7 +157,7 @@
 }
 
 .expandButton svg:last-child {
-  margin-left: auto;
+  margin-inline-start: auto;
 }
 
 .attention,
@@ -158,19 +176,27 @@
 .compactHeading h2,
 .sectionHeading h2 {
   margin: 0;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
 }
 
 .compactHeading span {
   display: grid;
-  min-width: 20px;
-  height: 20px;
+  min-width: calc(20px * var(--web-shell-font-scale, 1));
+  min-height: calc(20px * var(--web-shell-font-scale, 1));
+  height: auto;
+  padding-inline: 5px;
   place-items: center;
   border-radius: 999px;
   color: var(--status-idle-fg);
   background: var(--status-idle-bg);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .attention > button,
@@ -191,7 +217,7 @@
   gap: 8px;
   padding: 9px;
   border-radius: var(--radius-md);
-  text-align: left;
+  text-align: start;
   cursor: pointer;
 }
 
@@ -205,6 +231,10 @@
 .attention > button[aria-pressed='true'] {
   background: var(--status-attention-bg);
   box-shadow: inset 2px 0 0 var(--status-attention-fg);
+}
+
+:global([dir='rtl']) .attention > button[aria-pressed='true'] {
+  box-shadow: inset -2px 0 0 var(--status-attention-fg);
 }
 
 .attention svg {
@@ -231,7 +261,10 @@
   border-radius: 999px;
   color: var(--status-idle-fg);
   background: var(--status-idle-bg);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 700;
 }
 
@@ -256,7 +289,10 @@
   margin-top: 8px;
   color: var(--muted-foreground);
   font-family: var(--font-mono, monospace);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .dependencies {
@@ -274,7 +310,10 @@
 .dependencies dt,
 .dependencies dd {
   margin: 0;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .dependencies dt {
@@ -311,12 +350,16 @@
   max-width: 100%;
   align-items: center;
   gap: 6px;
-  padding: 3px 7px 3px 4px;
+  padding-block: 3px;
+  padding-inline: 4px 7px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   cursor: pointer;
-  font-size: 11px;
-  text-align: left;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  text-align: start;
 }
 
 .dependencyLink > span:last-child {
@@ -332,14 +375,20 @@
 
 .dependencyNumber {
   display: grid;
-  width: 16px;
-  height: 16px;
+  min-width: calc(18px * var(--web-shell-font-scale, 1));
+  min-height: calc(18px * var(--web-shell-font-scale, 1));
+  width: auto;
+  height: auto;
+  padding-inline: 3px;
   flex: none;
   place-items: center;
   border-radius: var(--radius-sm, 4px);
   color: var(--muted-foreground);
   background: var(--muted);
-  font-size: 10px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-variant-numeric: tabular-nums;
 }
 
@@ -349,7 +398,7 @@
    Specificity note, same class of collision as `.metrics` above: this button
    is a DIRECT CHILD of `.activityList`, whose base rule
    `.activityList > button` (0,1,1) declares the four-column activity grid
-   (`52px 26px minmax(0, 1fr) auto`) and `padding: 7px 4px`. A single-class
+   (`minmax(52px, auto) auto minmax(0, 1fr) auto`) and `padding: 7px 4px`. A single-class
    rule loses to it, and the label — a bare text run that Grid wraps into an
    anonymous item — would auto-place into the 52px first column and wrap to
    three or four lines with three empty columns beside it. So this rule
@@ -362,8 +411,11 @@
   border-radius: var(--radius-md);
   color: var(--muted-foreground);
   cursor: pointer;
-  font-size: 11px;
-  text-align: left;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  text-align: start;
 }
 
 .activityList > button.showAllActivity:hover {
@@ -379,7 +431,10 @@
 
 .linkedAgents h3 {
   margin: 0 0 7px;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
 }
 
@@ -391,7 +446,7 @@
   gap: 8px;
   padding: 8px;
   border-radius: var(--radius-md);
-  text-align: left;
+  text-align: start;
   cursor: pointer;
 }
 
@@ -413,12 +468,18 @@
 }
 
 .linkedAgents button strong {
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .linkedAgents button small {
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .linkedAgents button:not([aria-disabled='true']):hover,
@@ -443,7 +504,10 @@
 .deliverables p {
   margin: 7px 0 0;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .stepList {
@@ -453,12 +517,12 @@
 
 .stepList > button {
   display: grid;
-  grid-template-columns: 26px minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
   padding: 8px;
   border-radius: var(--radius-md);
-  text-align: left;
+  text-align: start;
   cursor: pointer;
 }
 
@@ -471,15 +535,25 @@
   box-shadow: inset 2px 0 0 var(--agent-blue-500);
 }
 
+:global([dir='rtl']) .stepList > button[aria-pressed='true'] {
+  box-shadow: inset -2px 0 0 var(--agent-blue-500);
+}
+
 .stepIndex {
   display: grid;
-  width: 24px;
-  height: 24px;
+  min-width: calc(24px * var(--web-shell-font-scale, 1));
+  min-height: calc(24px * var(--web-shell-font-scale, 1));
+  width: auto;
+  height: auto;
+  padding-inline: 4px;
   place-items: center;
   border: 1px solid var(--border);
   border-radius: 999px;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .stepIndex[data-status='completed'] {
@@ -516,14 +590,20 @@
 .stepList strong,
 .deliverables strong,
 .activityList strong {
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .stepList small,
 .deliverables small,
 .activityList small {
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 /* Runtime, tool calls and tokens are separate facts, so they are separate
@@ -544,7 +624,10 @@
 
 .stateLabel {
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .collapsible {
@@ -557,7 +640,10 @@
   justify-content: space-between;
   padding: 12px 0;
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 700;
   list-style: none;
 }
@@ -580,12 +666,12 @@
 .activityList > button,
 .activityList > div {
   display: grid;
-  grid-template-columns: 52px 26px minmax(0, 1fr) auto;
+  grid-template-columns: minmax(52px, auto) auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 7px;
   padding: 7px 4px;
   border-radius: var(--radius-md);
-  text-align: left;
+  text-align: start;
 }
 
 .activityList > button {
@@ -598,19 +684,28 @@
 
 .activityList time {
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   white-space: nowrap;
 }
 
 .activityAvatar {
   display: grid;
-  width: 24px;
-  height: 24px;
+  min-width: calc(24px * var(--web-shell-font-scale, 1));
+  min-height: calc(24px * var(--web-shell-font-scale, 1));
+  width: auto;
+  height: auto;
+  padding-inline: 4px;
   place-items: center;
   border-radius: var(--radius-md);
   color: var(--status-running-fg);
   background: var(--status-running-bg);
-  font-size: 10px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 700;
 }
 
@@ -622,7 +717,10 @@
   border-radius: var(--radius-md);
   color: var(--muted-foreground);
   background: var(--muted);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .canvasHint svg {
@@ -652,5 +750,8 @@
 .empty p {
   max-width: 280px;
   margin: 0;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }

@@ -928,6 +928,22 @@ describe('ManagedHookRuntime', () => {
       ]),
     ).toThrow('managed_hook_manifest_invalid');
   });
+  it('keeps managed HTTP hooks that differ only in if as one hook', async () => {
+    const base = definition();
+    const config = { type: HookType.Http as const, url: 'https://example.com' };
+    const instance = runtime([
+      { ...base, hookId: 'git', config: { ...config, if: 'Bash(git *)' } },
+      { ...base, hookId: 'read', config: { ...config, if: 'Read' } },
+    ]);
+    const view = await instance.control('runtime-session', {
+      kind: 'hook-catalog',
+      pin,
+      operationId: 'catalog-http-if-dedup',
+      sessionKey: key,
+    });
+    expect(view.catalog!.hooks.map((hook) => hook.hookId)).toEqual(['git']);
+  });
+
   it('rejects non-string display metadata and unknown hook config fields', () => {
     for (const field of ['description', 'statusMessage'] as const)
       expect(() =>

@@ -167,4 +167,23 @@ describe('github plugin validateConfig', () => {
       expect(option.description).toBe(byValue.get(base)?.description);
     }
   });
+  it('exposes trustedCiBotLogin in management fields and rejects non-string values (R1-2)', () => {
+    const field = plugin.management?.fields.find(
+      (candidate) => candidate.key === 'trustedCiBotLogin',
+    );
+    expect(field).toMatchObject({ key: 'trustedCiBotLogin', kind: 'string' });
+    expect(validate({ trustedCiBotLogin: 'qwen-ci-bot' })).toBeUndefined();
+    expect(validate({ trustedCiBotLogin: 42 })).toContain(
+      'trustedCiBotLogin must be a string',
+    );
+  });
+});
+
+describe('github plugin descriptor', () => {
+  it('creates new channels with group access disabled', () => {
+    const field = plugin.management?.fields.find(
+      (item) => item.key === 'groupPolicy',
+    );
+    expect(field).toMatchObject({ kind: 'enum', default: 'disabled' });
+  });
 });

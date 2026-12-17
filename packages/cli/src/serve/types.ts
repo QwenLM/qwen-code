@@ -50,6 +50,91 @@ export type ServeChannelSelection =
   | { mode: 'all' }
   | { mode: 'names'; names: string[] };
 
+export interface ServeArgs {
+  port: number;
+  hostname: string;
+  profile: 'default' | 'hosted-harness';
+  managed: boolean;
+  'managed-data-dir'?: string;
+  'managed-approval-mode'?: string;
+  'managed-web-config'?: string;
+  'hosted-harness-capability-digest'?: string;
+  token?: string;
+  'openai-logging-dir'?: string | string[];
+  'max-sessions'?: number;
+  'max-total-sessions'?: number;
+  'load-admission': boolean;
+  'max-pending-prompts-per-session': number;
+  'max-connections': number;
+  'max-sse-connections'?: number;
+  'event-ring-size': number;
+  'event-ring-max-bytes': number;
+  'compacted-replay-max-bytes': number;
+  'max-journal-events'?: number;
+  'max-journal-bytes'?: number;
+  workspace?: string | string[];
+  'conversations-dir'?: string;
+  'memory-project-scope'?: MemoryProjectScope;
+  'require-auth': boolean;
+  'enable-session-shell': boolean;
+  'tls-cert'?: string;
+  'tls-key'?: string;
+  'oauth-config'?: string;
+  web: boolean;
+  open: boolean;
+  'open-with-auth': boolean;
+  'token-qr'?: boolean;
+  'local-control': boolean;
+  'local-control-address'?: string;
+  'agent-host-server'?: string;
+  'agent-host-workspace-id'?: string;
+  join?: string;
+  'agent-host-name'?: string;
+  'agent-host-allow-http'?: boolean;
+  // Read from the kebab-case key only — the camelCase mirror that yargs
+  // synthesizes is convenient for handlers but type-confusing here. The
+  // handler reads `argv['http-bridge']` directly.
+  'http-bridge': boolean;
+  'mcp-client-budget'?: number;
+  'memory-budget-mb'?: number;
+  'memory-pressure-mode'?: 'off' | 'observe';
+  'child-heap-mode'?: ChildHeapMode;
+  'mcp-budget-mode'?: 'enforce' | 'warn' | 'off';
+  'allow-origin'?: string[];
+  'allow-private-auth-base-url': boolean;
+  'prompt-deadline-ms'?: number;
+  'strict-verifier'?: string;
+  'experimental-paired-engines': boolean;
+  'experimental-managed-agents': boolean;
+  'experimental-managed-runtime-worker': boolean;
+  'experimental-managed-runtime-auto-local': boolean;
+  'experimental-managed-runtime-url'?: string;
+  'experimental-managed-runtime-token'?: string;
+  'managed-runtime-broker-url'?: string;
+  'managed-runtime-broker-token'?: string;
+  'writer-idle-timeout-ms'?: number;
+  'channel-idle-timeout-ms'?: number;
+  'idle-acp-reclaim-after-ms'?: number;
+  'initialize-timeout-ms'?: number;
+  'session-restore-timeout-ms'?: number;
+  'session-reap-interval-ms'?: number;
+  'session-idle-timeout-ms'?: number;
+  'session-prompt-settled-close-grace-ms'?: number;
+  'max-sessions-per-child'?: number;
+  'permission-response-timeout-ms'?: number;
+  'external-tool-guard-mode': 'off' | 'required';
+  'external-tool-guard-endpoint'?: string;
+  'external-tool-guard-timeout-ms'?: number;
+  'rate-limit'?: boolean;
+  'rate-limit-prompt'?: number;
+  'rate-limit-mutation'?: number;
+  'rate-limit-read'?: number;
+  'rate-limit-window-ms'?: number;
+  experimentalLsp?: boolean;
+  restoreAskUserQuestion?: boolean;
+  channel?: string[];
+}
+
 export interface ChannelWebhookConfigSource {
   workspaceCwd: string;
   channelNames?: readonly string[];
@@ -61,6 +146,8 @@ export interface ServeOptions {
   port: number;
   /** Launcher-owned Conversations working root, fixed until daemon restart. */
   conversationsDir?: string;
+  /** Runtime OpenAI API log directory forwarded to lifecycle housekeeping. */
+  openaiLoggingDir?: string;
   /** Deployment boundary for provider selection and exposed surfaces. */
   profile?: ServeProfile;
   /**
@@ -99,15 +186,15 @@ export interface ServeOptions {
    * this, new `POST /session` requests that would spawn fresh sessions
    * return 503. Attaching to an existing session (same workspace under
    * `sessionScope: 'single'`) still works — so an idle daemon doesn't
-   * block reconnects from existing users. Defaults to 32: comfortably
-   * above single-user usage, well below the design's N≈50 cliff where
-   * per-session RSS (~30–50 MB) and FD pressure start to bite. Set to
-   * `0` or `Infinity` to disable.
+   * block reconnects from existing users. Defaults to 128; per-session RSS
+   * (~30–50 MB) and FD pressure scale with the live count, so size it to the
+   * host's headroom. Set to `0` or `Infinity` to disable.
    *
    * This is a fairness and FD lever rather than a memory lever. Sessions
-   * multiplex onto their workspace's single ACP child, so per-session RSS is
-   * spent inside that child's heap, which nothing currently bounds beyond
-   * V8's own ceiling.
+   * shard across their workspace's ACP children (`maxSessionsPerChild`,
+   * default 8), and a per-shard RSS high-water mark overflows fresh work to a
+   * new child, so per-session RSS is spread across children rather than
+   * accumulating in a single heap.
    */
   maxSessions?: number;
   /**
@@ -119,6 +206,15 @@ export interface ServeOptions {
    * recompute it. `0` or `Infinity` disables the cap.
    */
   maxTotalSessions?: number;
+  /**
+   * Load-based admission for fresh child spawns. When enabled (the
+   * default), a periodic monitor refuses new sessions with 503
+   * `system_overloaded` while host load stays past its enter threshold
+   * corroborated by daemon event-loop lag, or while event-loop lag alone
+   * is severe; live sessions and the control plane are never gated.
+   * `false` disables the monitor entirely.
+   */
+  loadAdmission?: boolean;
   /**
    * Per-session cap on accepted prompts that have not settled yet.
    * Defaults to 5. `0` or `Infinity` disables the cap.
@@ -139,6 +235,26 @@ export interface ServeOptions {
    * (default cap 64) plus short-lived REST calls.
    */
   maxConnections?: number;
+  /**
+   * Admission cap on concurrent long-lived streams (issue #17554): every
+   * SSE surface — REST session events, agent session-events, session and
+   * workspace generation, artifact-library and side-question streams, the
+   * hosted-harness event handler — plus the ACP SSE and WebSocket
+   * transports. Long-lived streams share the listener's `maxConnections`
+   * quota with short requests; without a separate ceiling a fleet of idle
+   * or stalled streams can occupy every listener slot, after which Node
+   * closes new sockets at accept time WITHOUT an HTTP response — taking
+   * `/health` and the Web Shell down with them. When unset, the cap derives
+   * from the effective listener cap (80%, leaving ≥20% headroom for short
+   * requests); when the listener cap is disabled the derived cap is
+   * disabled too. While the cap is enabled, the pairing listeners
+   * (local-control / remote-access) are additionally clamped at 80% of
+   * their own 64-socket budget. Streams at the cap are rejected with
+   * `503` + `Retry-After` instead of a silent socket close (ACP WebSocket
+   * upgrades get a body-less 503 before the upgrade). `0` (or `Infinity`)
+   * disables the cap explicitly. NaN / negative values throw at boot.
+   */
+  maxSseConnections?: number;
   /**
    * Per-session SSE replay ring depth. Threaded into the bridge as
    * `BridgeOptions.eventRingSize` and used at every `new EventBus(...)`
@@ -200,13 +316,7 @@ export interface ServeOptions {
    */
   workspace?: string;
   /**
-   * Project-memory partitioning for every runtime owned by `runQwenServe`.
-   * `workspace` keys memory by the exact registered workspace; `git-root`
-   * preserves the legacy behavior that shares memory among workspaces
-   * resolved to the same Git root. When omitted,
-   * `QWEN_CODE_MEMORY_PROJECT_SCOPE` is read from the environment before
-   * defaulting to `workspace`. Direct `createServeApp` callers must instead
-   * provide the scope through `deps.daemonEnv`.
+   * @deprecated Project memory uses the registered workspace path.
    */
   memoryProjectScope?: MemoryProjectScope;
   /**
@@ -246,6 +356,12 @@ export interface ServeOptions {
    * together to enable HTTPS.
    */
   tlsKey?: string;
+  /**
+   * Path to a JSON file containing built-in remote OAuth (GitHub / OIDC)
+   * configuration. Overrides `QWEN_SERVE_OAUTH_CONFIG` and `serve.oauth` in
+   * operator-owned settings.
+   */
+  oauthConfig?: string;
   /**
    * Serve the built Web Shell SPA at the daemon root (default true). Set
    * false (the CLI's `--no-web`) for an API-only daemon. No effect when the
@@ -295,15 +411,16 @@ export interface ServeOptions {
   /**
    * Whether the daemon derives and acts on a memory-pressure level.
    *
-   * `observe` (default) reports the level alongside the raw figures and raises
-   * a status issue when it leaves `normal`. `off` still reports the figures —
-   * the point of this phase is to gather data, including from deployments that
-   * do not want the signal acting on them yet — but raises no issue, so the
-   * daemon's overall `status` rollup is unchanged.
+   * `observe` (default) reports the level alongside the raw figures, raises
+   * a status issue when it leaves `normal`, and at `hard` / `critical`
+   * pressure releases eligible detached-retention entries through the child's
+   * conditional-close guard (attached sessions and reported background work
+   * remain protected; there is no general heap reduction). `off` still reports
+   * the figures, but suppresses both the issue and this targeted reclamation,
+   * leaving the daemon's overall `status` rollup unchanged.
    *
-   * There is deliberately no `enforce`: nothing here remediates, and a value a
-   * caller can pass but never use is a dead switch. It arrives with the
-   * enforcement.
+   * There is deliberately no `enforce` general heap-reduction mode; an
+   * unrecognized value fails boot rather than silently downgrading.
    */
   memoryPressureMode?: 'off' | 'observe';
   /**
@@ -345,6 +462,7 @@ export interface ServeOptions {
    * endpoints.
    */
   allowPrivateAuthBaseUrl?: boolean;
+  strictVerifier?: string;
   /**
    * Server-side wallclock cap on a single
    * `POST /session/:id/prompt` from receipt to completion.
@@ -372,25 +490,47 @@ export interface ServeOptions {
   managedRuntimeBrokerToken?: string;
   /** Deployment-generated digest for the Hosted Harness private contract. */
   hostedHarnessCapabilityDigest?: string;
-  /** Trusted startup URL for the operator-only original CSI attachment. */
-  hostedCsiSessionStoreUrl?: string;
   /**
-   * Per-SSE-connection idle deadline.
+   * Per-SSE-connection writer stall budget (ms). A stream whose write is
+   * stuck waiting for `drain` (the consumer stopped reading) for longer
+   * than this budget is force-evicted with a terminal `client_evicted`
+   * frame. When unset, a default 60s budget applies — the reaper only
+   * fires on backpressure stalls, so healthy idle streams are never
+   * evicted and the normal write path pays no per-chunk timestamp cost.
+   * Direct embeds may pass `0` to disable the reaper; the CLI flag
+   * validates positive integers.
    */
   writerIdleTimeoutMs?: number;
   /** ACP child auto-reap delay. Keepalive windows may extend it. */
   channelIdleTimeoutMs?: number;
+  /**
+   * Minimum idle time (ms) of a zero-session ACP channel before the periodic
+   * idle sweep reclaims it. `0` disables the sweep. Default: 300000 (5 min).
+   * An explicit positive `channelIdleTimeoutMs` raises the effective threshold
+   * to at least that value; hard/critical tree memory pressure lowers it to 0.
+   */
+  idleAcpReclaimAfterMs?: number;
   /** Session reaper scan interval in ms. 0 = disabled. Default: 60000. */
   sessionReapIntervalMs?: number;
   /** Session idle timeout in ms. 0 = disabled. Default: 1800000 (30 min). */
   sessionIdleTimeoutMs?: number;
   /**
-   * Grace period after a prompt settles before an otherwise-idle session may
-   * be auto-closed, in ms. 0 = disabled (original behavior). Set to a value
-   * greater than the client's max SSE poll interval to prevent session rebuilds
-   * for poll-based clients. Default: 0.
+   * Grace period after a prompt settles or the last registered client detaches
+   * before an otherwise-idle session may be auto-closed, in ms. `0` = disabled
+   * (immediate close). Clients use this window to reconnect without triggering
+   * a session rebuild, unless released early by hard/critical memory pressure
+   * (in `observe` mode), `maxSessions` admission eviction, worktree reset,
+   * condemned-channel drain, or explicit close/kill/shutdown.
+   * Default: `90000` for `runQwenServe` (bare Bridge embedders retain `0`).
    */
   sessionPromptSettledCloseGraceMs?: number;
+  /**
+   * Maximum concurrent live sessions hosted by a single ACP child process per
+   * workspace before overflowing to a new ACP child shard. `0` disables
+   * sharding (legacy single-channel mode). Default: `8` for `runQwenServe`
+   * (disabled when `experimentalPairedEngines` is enabled).
+   */
+  maxSessionsPerChild?: number;
   /**
    * ACP child request timeout, including the `initialize` handshake,
    * in ms. Must be a positive
@@ -475,6 +615,7 @@ export interface HostedHarnessCapabilities {
 
 export interface CapabilitiesEnvelope {
   v: 1;
+  firstTaskAvailable?: true;
   /** Private process generation and protocol for the Hosted Harness client. */
   hostedHarness?: HostedHarnessCapabilities;
   /**
@@ -525,10 +666,13 @@ export interface CapabilitiesEnvelope {
     ssh?: { host: string; port?: number; directory: string };
     primary: boolean;
     trusted: boolean;
+    /** New whenever the workspace is registered again; routing only. */
+    workspaceGeneration?: string;
     /** Whether persistent Agent collaboration is enabled for this workspace. */
     agentCollaborationEnabled?: boolean;
     workflowsEnabled?: boolean;
     removable?: boolean;
+    startup?: boolean;
     kind?: 'live';
   }>;
   /**
@@ -567,6 +711,8 @@ export interface CapabilitiesEnvelope {
     maxSessionsPerWorkspace?: number | null;
     maxTotalSessions?: number | null;
     sessionRestoreTimeoutMs?: number;
+    /** Present when `workspace_session_live_state_batch` is advertised. */
+    maxSessionLiveStateBatchWorkspaces?: number;
     /** Present when `workspace_file_upload` is advertised. */
     maxWorkspaceFileUploadBytes?: number;
     /** Only raw Skill archives and zip-file sources; legacy limits are unchanged. */
@@ -665,6 +811,7 @@ export interface ServeAuthProviderInstallResult {
 
 export interface ServeModelProviderRuntimeSyncResult {
   status: 'applied' | 'deferred' | 'failed';
+  modelCatalogWarning?: string;
 }
 
 export const CAPABILITIES_SCHEMA_VERSION = 1 as const;
