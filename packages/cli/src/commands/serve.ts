@@ -809,6 +809,14 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           'Compatibility auto-reap delay for an idle workspace ACP child. ' +
           '0 or unset = reap after work drains; keepalive windows may extend it (default).',
       })
+      .option('idle-acp-reclaim-after-ms', {
+        type: 'number',
+        description:
+          'Minimum idle time (ms) of a zero-session ACP child before the ' +
+          'periodic idle sweep reclaims it. 0 = disabled. Default: 300000 ' +
+          '(5 min); an explicit positive channel-idle-timeout-ms raises the ' +
+          'threshold, and hard/critical tree memory pressure lowers it to 0.',
+      })
       .option('initialize-timeout-ms', {
         type: 'number',
         description:
@@ -1287,6 +1295,9 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           : {}),
         ...(argv['channel-idle-timeout-ms'] !== undefined
           ? { channelIdleTimeoutMs: argv['channel-idle-timeout-ms'] }
+          : {}),
+        ...(argv['idle-acp-reclaim-after-ms'] !== undefined
+          ? { idleAcpReclaimAfterMs: argv['idle-acp-reclaim-after-ms'] }
           : {}),
         ...(argv['initialize-timeout-ms'] !== undefined
           ? { initializeTimeoutMs: argv['initialize-timeout-ms'] }
