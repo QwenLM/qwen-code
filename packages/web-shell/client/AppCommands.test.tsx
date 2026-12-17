@@ -1546,7 +1546,10 @@ describe('App session callbacks', () => {
     expect(testState.latestChatEditorProps?.planMode).toBe(false);
   });
 
-  it('forwards input annotations for /plan prompts in active sessions', async () => {
+  it.each([false, true])('sends plan annotations (%s)', async (hasSource) => {
+    const source = '@session:source';
+    const prefix = hasSource ? `${source}\n\n` : '';
+    const commandText = '/plan @.husky/ explain';
     const annotation: DaemonInputAnnotation = {
       type: 'reference',
       text: '@.husky/',
@@ -1561,18 +1564,36 @@ describe('App session callbacks', () => {
     const { container } = renderApp();
     await flush();
 
-    testState.prompt = '/plan @.husky/ explain';
-    testState.inputAnnotations = [annotation];
-    await clickSubmit(container);
+    if (hasSource) {
+      const start = prefix.length + '/plan '.length;
+      act(() => {
+        testState.latestChatEditorProps?.onSubmit(
+          prefix + commandText,
+          undefined,
+          undefined,
+          undefined,
+          {
+            continuationCommand: { text: commandText, referenceId: source },
+            inputAnnotations: [{ ...annotation, start, end: start + 8 }],
+          },
+        );
+      });
+    } else {
+      testState.prompt = commandText;
+      testState.inputAnnotations = [annotation];
+      await clickSubmit(container);
+    }
     await flush();
 
     expect(mockSessionActions.setApprovalMode).toHaveBeenCalledWith('default', {
       planMode: true,
     });
     expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
-      '@.husky/ explain',
+      prefix + '@.husky/ explain',
       expect.objectContaining({
-        inputAnnotations: [annotation],
+        inputAnnotations: [
+          { ...annotation, start: prefix.length, end: prefix.length + 8 },
+        ],
       }),
     );
   });

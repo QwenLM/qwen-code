@@ -65,7 +65,7 @@ import {
 import {
   SetupGithubError,
   type SetupGithubResult,
-} from '../../services/setup-github.js';
+} from '@qwen-code/serve/support/services/setup-github.js';
 import {
   MAX_READ_BYTES,
   MAX_TEXT_CURSOR_CHARS,
@@ -131,10 +131,10 @@ vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', async () => {
   };
 });
 
-vi.mock('../../services/setup-github.js', async () => {
+vi.mock('@qwen-code/serve/support/services/setup-github.js', async () => {
   const actual = await vi.importActual<
-    typeof import('../../services/setup-github.js')
-  >('../../services/setup-github.js');
+    typeof import('@qwen-code/serve/support/services/setup-github.js')
+  >('@qwen-code/serve/support/services/setup-github.js');
   return {
     ...actual,
     setupGithub: setupGithubMocks.setupGithub,
@@ -618,7 +618,12 @@ class FakeBridge {
       ...(context !== undefined ? { context } : {}),
     });
     if (this.shellError !== undefined) throw this.shellError;
-    return { exitCode: 0, output: `$ ${command}`, aborted: false };
+    return {
+      exitCode: 0,
+      output: `$ ${command}`,
+      aborted: false,
+      timedOut: false,
+    };
   }
   async getSessionContextUsageStatus(sessionId: string) {
     return { sessionId, used: 100, total: 1000 };

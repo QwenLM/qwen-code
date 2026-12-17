@@ -39,10 +39,15 @@ const setupGithubMock = vi.hoisted(() => vi.fn());
 vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: vi.fn(),
 }));
-vi.mock('../../services/setup-github.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../services/setup-github.js')>()),
-  setupGithub: setupGithubMock,
-}));
+vi.mock(
+  '@qwen-code/serve/support/services/setup-github.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/services/setup-github.js')
+    >()),
+    setupGithub: setupGithubMock,
+  }),
+);
 
 const PARENT_ENV: WorkspaceRuntimeEnvMetadata = {
   mode: 'parent-process',
@@ -78,6 +83,7 @@ function makeBridge(): HttpAcpBridge {
       exitCode: 0,
       output: 'ok',
       aborted: false,
+      timedOut: false,
     })),
     isWorkspaceMemoryRememberAvailable: vi.fn(async () => true),
     runWorkspaceMemoryRemember: vi.fn(async () => ({
