@@ -1,0 +1,237 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import {
+  getTokenUsageFilePath,
+  type TokenUsageRecord,
+} from '@qwen-code/qwen-code-core/services/tokenUsageService.js';
+import { _resetDashboardCompletedMonthCacheForTest } from '@qwen-code/qwen-code-core/services/usage-dashboard-service.js';
+import {
+  _flushPendingUsageSummaryCacheWritesForTest,
+  _resetReplayCacheForTest,
+} from '@qwen-code/qwen-code-core/services/usageHistoryService.js';
+import express from 'express';
+import request from 'supertest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { registerUsageStatsRoutes } from './usage-stats.js';
+
+describe('GET /usage/dashboard by local date', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2025, 1, 28, 23, 59, 59));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('rejects a date that falls outside the window during a cold load', async () => {
+    const app = express();
+    registerUsageStatsRoutes(app, {
+      loadSources: async () => {
+        vi.setSystemTime(new Date(2025, 2, 1));
+        return { records: [], ledgerDaily: new Map() };
+      },
+    });
+    await request(app).get('/usage/dashboard?date=2024-02-29').expect(400);
+  });
+
+  it('does not reuse a load that started before midnight for the next day', async () => {
+    const app = express();
+    const loadSources = vi.fn(async () => {
+      const ledgerDaily = new Map();
+      if (new Date().getMonth() === 2) {
+        ledgerDaily.set(
+          '2025-02-28',
+          new Map([
+            [
+              'late',
+              {
+                requests: 1,
+                inputTokens: 67,
+                outputTokens: 10,
+                cachedTokens: 0,
+                thoughtsTokens: 0,
+                totalTokens: 77,
+                apiDurationMs: 1,
+              },
+            ],
+          ]),
+        );
+      }
+      vi.setSystemTime(new Date(2025, 2, 1));
+      return { records: [], ledgerDaily };
+    });
+    registerUsageStatsRoutes(app, { loadSources });
+    const result = await request(app)
+      .get('/usage/dashboard?date=yesterday')
+      .expect(200);
+    expect(result.body.date).toBe('2025-02-28');
+    expect(result.body.summary.totalTokens).toBe(77);
+    expect(loadSources).toHaveBeenCalledTimes(2);
+    await request(app).get('/usage/dashboard?range=today').expect(200);
+    expect(loadSources).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses calendar days when the target day skips 23:30 in America/Nuuk', async ({
+    onTestFinished,
+  }) => {
+    vi.stubEnv('TZ', 'America/Nuuk');
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    expect(new Date(2026, 2, 28, 23, 30).getDate()).toBe(29);
+    const app = express();
+    registerUsageStatsRoutes(app, {
+      loadSources: async () => ({ records: [], ledgerDaily: new Map() }),
+    });
+    vi.setSystemTime(new Date(2026, 2, 29, 23, 30));
+    const res = await request(app)
+      .get('/usage/dashboard?date=yesterday')
+      .expect(200);
+    expect(res.body.date).toBe('2026-03-28');
+    vi.setSystemTime(new Date(2027, 2, 28, 23, 30));
+    await request(app).get('/usage/dashboard?date=2026-03-28').expect(200);
+  });
+
+  it('isolates selected days and rolls recent history over at local midnight', async () => {
+    const app = express();
+    const loadSources = vi.fn(async () => ({
+      records: [],
+      ledgerDaily: new Map(),
+    }));
+    registerUsageStatsRoutes(app, { loadSources });
+    const get = (query: string) =>
+      request(app).get(`/usage/dashboard?${query}`).expect(200);
+
+    const oldest = await get('date=2024-02-29');
+    expect(oldest.body.date).toBe('2024-02-29');
+    expect(oldest.body.daily).toEqual([
+      { date: '2024-02-29', tokens: 0, sessions: 0 },
+    ]);
+    expect(oldest.body.recentDaily).toHaveLength(30);
+    expect(oldest.body.recentDaily.at(-1).date).toBe('2025-02-28');
+    const selected = await get('range=today&date=2025-02-28');
+    expect(selected.body.date).toBe('2025-02-28');
+    expect((await get('range=today')).body).not.toHaveProperty('date');
+
+    expect((await get('date=yesterday')).body.date).toBe('2025-02-27');
+    vi.setSystemTime(new Date(2025, 2, 1));
+    expect((await get('date=yesterday')).body.date).toBe('2025-02-28');
+    const next = await get('range=today&date=2025-02-28');
+    expect(next.body.date).toBe('2025-02-28');
+    expect(next.body.recentDaily.at(-1).date).toBe('2025-03-01');
+    expect(loadSources).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps ledger day details separate across the 30-day window', async ({
+    onTestFinished,
+  }) => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-usage-date-'));
+    const runtime = path.join(home, 'owner');
+    vi.stubEnv('QWEN_HOME', home);
+    vi.stubEnv('QWEN_RUNTIME_DIR', path.join(home, 'ambient'));
+    onTestFinished(async () => {
+      await _flushPendingUsageSummaryCacheWritesForTest();
+      _resetReplayCacheForTest();
+      _resetDashboardCompletedMonthCacheForTest();
+      vi.unstubAllEnvs();
+      fs.rmSync(home, { recursive: true, force: true });
+    });
+
+    const days = [
+      { date: '2025-01-30', model: 'first', tokens: 110, sessions: 1 },
+      { date: '2025-02-27', model: 'yesterday', tokens: 420, sessions: 2 },
+      { date: '2025-02-28', model: 'today', tokens: 310, sessions: 1 },
+    ];
+    const append = (entries: typeof days) =>
+      Storage.runWithResolvedRuntimeBaseDir(runtime, () => {
+        for (const { date, model, tokens, sessions } of entries) {
+          const localMonth = date.slice(0, 7);
+          const file = getTokenUsageFilePath(localMonth);
+          fs.mkdirSync(path.dirname(file), { recursive: true });
+          for (let i = 0; i < sessions; i++) {
+            const row: TokenUsageRecord = {
+              schemaVersion: 1,
+              id: `${model}-${i}`,
+              sessionId: `${model}-${i}`,
+              timestamp: new Date(`${date}T12:00:00`).toISOString(),
+              localDate: date,
+              localMonth,
+              model,
+              authType: 'openai',
+              source: 'main',
+              inputTokens: tokens / sessions - 10,
+              outputTokens: 10,
+              totalTokens: tokens / sessions,
+              cachedTokens: 0,
+              thoughtsTokens: 0,
+              apiDurationMs: 50,
+            };
+            fs.appendFileSync(file, JSON.stringify(row) + '\n');
+          }
+        }
+      });
+
+    append(days);
+    const app = express();
+    registerUsageStatsRoutes(app, {
+      getLedgerRuntimeBaseDirs: () => [runtime],
+    });
+    const get = (query: string) =>
+      request(app).get(`/usage/dashboard?${query}`).expect(200);
+    const { body } = await get('range=today');
+    expect(body.summary).toMatchObject({ totalTokens: 310, sessions: 1 });
+    expect(body.models).toMatchObject([{ model: 'today', totalTokens: 310 }]);
+    expect(body.recentDaily).toHaveLength(30);
+    const recent = body.recentDaily;
+    expect([recent[0], recent[28], recent[29]]).toEqual(
+      days.map(({ date, tokens, sessions }) => ({ date, tokens, sessions })),
+    );
+    for (const { date, model, tokens, sessions } of days) {
+      const point = { date, tokens, sessions };
+      const detail = await get(`date=${date}`);
+      expect(detail.body).toMatchObject({
+        date,
+        summary: { totalTokens: tokens, sessions, requests: sessions },
+        models: [{ model, totalTokens: tokens, share: 1 }],
+        daily: [point],
+        recentDaily: body.recentDaily,
+      });
+    }
+    append([{ date: '2025-02-28', model: 'late', tokens: 77, sessions: 1 }]);
+    expect((await get('range=today')).body.summary.totalTokens).toBe(310);
+    vi.setSystemTime(new Date(2025, 2, 1));
+    const yesterday = await get('date=yesterday');
+    expect(yesterday.body.summary.totalTokens).toBe(387);
+    expect(yesterday.body.recentDaily.at(-2).tokens).toBe(387);
+  });
+
+  it.each([
+    '',
+    '2025-2-28',
+    '2024-02-28',
+    '2024-04-31',
+    '2025-03-01',
+    '2025-02-28&date=2025-02-27',
+    '2025-02-28&range=week',
+    '2025-02-28&range=month',
+    '2025-02-28&range=invalid',
+  ])('rejects date=%s before loading history', async (date) => {
+    const app = express();
+    const loadSources = vi.fn(async () => ({
+      records: [],
+      ledgerDaily: new Map(),
+    }));
+    registerUsageStatsRoutes(app, { loadSources });
+    await request(app).get(`/usage/dashboard?date=${date}`).expect(400);
+    expect(loadSources).not.toHaveBeenCalled();
+  });
+});
