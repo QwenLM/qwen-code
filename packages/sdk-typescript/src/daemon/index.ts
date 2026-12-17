@@ -638,6 +638,8 @@ export type {
   DaemonGitBranchesResult,
   DaemonGitCheckoutResult,
   DaemonGitWorktree,
+  DaemonGitWorktreeSessionSummary,
+  DaemonGitWorktreeTerminalPrState,
   DaemonGitWorktreesResult,
   DaemonGitWorktreeStatus,
   DaemonGitWorktreeRemoveResult,

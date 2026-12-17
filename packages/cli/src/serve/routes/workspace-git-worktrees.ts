@@ -51,6 +51,10 @@ import {
   redactGitMessage,
   sendGitError,
 } from './workspace-git-branches.js';
+import {
+  resolveWorktreesOwnership,
+  type WorktreeOwnershipInfo,
+} from './workspace-git-worktrees-ownership.js';
 
 /**
  * The reason written on the locks that shield other stale registrations for
@@ -102,21 +106,13 @@ function takePruneTurn<T>(repo: string, work: () => Promise<T>): Promise<T> {
   return queued;
 }
 
-/** Whether two spellings name the same directory, as the filesystem has it. */
-async function samePlace(a: string, b: string): Promise<boolean> {
-  const [ra, rb] = await Promise.all([
-    realpathOnDiskOrSelfAsync(a),
-    realpathOnDiskOrSelfAsync(b),
-  ]);
-  return ra === rb;
-}
-
 /**
  * Whether two paths agree as git recorded them.
  *
  * For comparing one git-recorded path against another, where git's own
  * spelling is what has to match on both sides. Deciding whether a path the
- * daemon holds is the same place as one git listed is {@link samePlace}:
+ * daemon holds is the same place as one git listed uses
+ * `realpathOnDiskOrSelfAsync` (see `workspace-git-worktrees-ownership.ts`):
  * those two can be different spellings of one directory, and every gate
  * that exists to stop a removal has to see through that.
  */
@@ -253,10 +249,9 @@ async function managedSlug(
 async function toWire(
   entry: GitWorktreeEntry,
   runtime: WorkspaceRuntime,
-  managedDir: string | undefined,
+  ownership: WorktreeOwnershipInfo,
 ): Promise<Record<string, unknown>> {
-  const [slug, locked, prunable, isWorkspace] = await Promise.all([
-    managedSlug(entry, managedDir),
+  const [locked, prunable] = await Promise.all([
     // `git worktree lock --reason` text: written by anyone who can run git in
     // this repository, unbounded, and free to quote absolute paths. It goes to
     // a browser, so it is redacted and bounded like any other git prose.
@@ -271,7 +266,6 @@ async function toWire(
           msg.slice(0, 512),
         )
       : Promise.resolve(undefined),
-    samePlace(entry.path, runtime.workspaceCwd),
   ]);
   return {
     path: entry.path,
@@ -282,8 +276,12 @@ async function toWire(
     ...(locked !== undefined ? { locked } : {}),
     ...(prunable !== undefined ? { prunable } : {}),
     isMain: entry.isMain,
-    isWorkspace,
-    ...(slug ? { slug } : {}),
+    isWorkspace: ownership.isWorkspace,
+    ...(ownership.ownerWorkspaceCwd !== undefined
+      ? { ownerWorkspaceCwd: ownership.ownerWorkspaceCwd }
+      : {}),
+    sessionSummary: ownership.sessionSummary,
+    ...(ownership.slug ? { slug: ownership.slug } : {}),
   };
 }
 
@@ -492,20 +490,27 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
         });
         return;
       }
-      const parsedWorktreeRoot = tryReadRuntimeWorktreeRoot(runtime);
-      let managedDir: string | undefined;
-      if (parsedWorktreeRoot !== undefined) {
-        try {
-          managedDir = resolveContainedWorktreeRoot(
-            runtime.workspaceCwd,
-            parsedWorktreeRoot,
-          );
-        } catch {
-          managedDir = undefined;
-        }
-      }
+      const ownershipByPath = await resolveWorktreesOwnership({
+        entries,
+        currentRuntime: runtime,
+        workspaceRegistry: deps.workspaceRegistry,
+      });
       const worktrees = await Promise.all(
-        entries.map((entry) => toWire(entry, runtime, managedDir)),
+        entries.map((entry) =>
+          toWire(
+            entry,
+            runtime,
+            ownershipByPath.get(entry.path) ?? {
+              isWorkspace: false,
+              sessionSummary: {
+                totalCount: 0,
+                activeCount: 0,
+                archivedCount: 0,
+                runningCount: 0,
+              },
+            },
+          ),
+        ),
       );
       // Listing a repository takes as long as git takes, and the workspace
       // can be replaced meanwhile. Answering then would describe a

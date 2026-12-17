@@ -4,6 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type {
+  DaemonGitWorktreeSessionSummary,
+  DaemonGitWorktreeTerminalPrState,
+} from './worktree-ownership-types.js';
+
+export type {
+  DaemonGitWorktreeSessionSummary,
+  DaemonGitWorktreeTerminalPrState,
+};
+
 /** One worktree of the workspace's repository. */
 export interface DaemonGitWorktree {
   /** Absolute path as git records it. */
@@ -19,8 +29,23 @@ export interface DaemonGitWorktree {
   prunable?: string;
   /** The main worktree, listed first and never removable. */
   isMain: boolean;
-  /** The selected workspace's own checkout. */
+  /**
+   * True when this worktree is itself a registered daemon workspace (or
+   * contains one) — never removable from the Worktrees tab.
+   */
   isWorkspace: boolean;
+  /**
+   * Registered workspace root that owns this worktree when known (matching
+   * registered workspace, managed worktree root owner, or primary session
+   * owner). Absent on older daemons or unmanaged external worktrees with no
+   * sessions.
+   */
+  ownerWorkspaceCwd?: string;
+  /**
+   * Authoritative server-side session summary aggregated across all registered
+   * sibling workspaces sharing this Git repository. Absent on older daemons.
+   */
+  sessionSummary?: DaemonGitWorktreeSessionSummary;
   /** Present for worktrees Qwen Code created under `.qwen/worktrees/`. */
   slug?: string;
 }

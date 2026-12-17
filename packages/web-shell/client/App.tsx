@@ -27614,10 +27614,10 @@ export function App({
               initialView={gitDialog.view}
               sessionId={gitDialog.gitSessionId ?? connection.sessionId}
               resolveSessionForWorkspace={resolveSessionForWorkspace}
-              onOpenSession={(sessionId) => {
-                const { workspaceCwd } = gitDialog;
+              onOpenSession={(sessionId, targetWorkspaceCwd) => {
+                const targetCwd = targetWorkspaceCwd ?? gitDialog.workspaceCwd;
                 setGitDialog(undefined);
-                handleOpenSessionFromOverview(sessionId, workspaceCwd);
+                handleOpenSessionFromOverview(sessionId, targetCwd);
               }}
               onNewWorktreeSession={() => {
                 const { workspaceCwd } = gitDialog;

@@ -6,9 +6,42 @@
 
 .toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 0 0 8px;
+}
+
+.scopeToggle {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.scopeBtn {
+  padding: 4px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  font: inherit;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.scopeBtn:hover {
+  color: var(--foreground);
+  background: var(--subtle-bg, rgba(128, 128, 128, 0.06));
+}
+
+.scopeBtnActive {
+  background: color-mix(in srgb, var(--primary) 12%, var(--background));
+  color: var(--foreground);
+  font-weight: 500;
 }
 
 .filter {
@@ -234,6 +267,18 @@
 
 .sessionLive {
   border-color: var(--success-color);
+}
+
+.sessionMeta {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .confirm {
