@@ -870,9 +870,17 @@ describe('SessionOverviewPanel narrow viewport wiring', () => {
       ),
     ).toEqual(['Beta idle', 'Alpha running']);
 
-    clickSel(container, '[role="checkbox"][aria-label="Select Alpha running"]');
+    clickSel(container, '[data-web-shell-overview-mobile-select-toggle]');
     expect(
-      [...container.querySelectorAll('button')].find(
+      container.querySelector('[data-web-shell-overview-mobile-selection-bar]'),
+    ).not.toBeNull();
+    clickSel(container, '[role="checkbox"][aria-label="Select Alpha running"]');
+    const batchBar = container.querySelector(
+      '[data-web-shell-overview-mobile-batch-bar]',
+    );
+    expect(batchBar).not.toBeNull();
+    expect(
+      [...batchBar!.querySelectorAll('button')].find(
         (b) => b.textContent === 'Switch model',
       ),
     ).toBeDefined();

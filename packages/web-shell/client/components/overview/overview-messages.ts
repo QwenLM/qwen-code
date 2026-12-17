@@ -227,6 +227,16 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
   'sessionsOverview.triage.approval': 'Approvals',
   'sessionsOverview.triage.error': 'Errors',
   'sessionsOverview.triage.prAttention': 'PR needs action',
+  'sessionsOverview.mobile.selectMode': 'Select sessions',
+  'sessionsOverview.mobile.cancelSelection': 'Cancel selection',
+  'sessionsOverview.mobile.selectedCount': (v) =>
+    `Selected ${v?.['count'] ?? 0}`,
+  'sessionsOverview.mobile.selectedHiddenCollapsed': (v) =>
+    `${v?.['count'] ?? 0} collapsed`,
+  'sessionsOverview.mobile.selectAll': 'Select all',
+  'sessionsOverview.mobile.clearSelection': 'Clear selection',
+  'sessionsOverview.mobile.moreBatchActions': 'More batch actions',
+  'sessionsOverview.mobile.selectionBar': 'Batch selection',
 };
 
 export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
@@ -436,6 +446,15 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.triage.approval': '待审批',
   'sessionsOverview.triage.error': '报错',
   'sessionsOverview.triage.prAttention': 'PR 需处理',
+  'sessionsOverview.mobile.selectMode': '选择会话',
+  'sessionsOverview.mobile.cancelSelection': '取消选择',
+  'sessionsOverview.mobile.selectedCount': (v) => `已选 ${v?.['count'] ?? 0}`,
+  'sessionsOverview.mobile.selectedHiddenCollapsed': (v) =>
+    `含 ${v?.['count'] ?? 0} 个折叠项`,
+  'sessionsOverview.mobile.selectAll': '全选',
+  'sessionsOverview.mobile.clearSelection': '清空',
+  'sessionsOverview.mobile.moreBatchActions': '更多批量操作',
+  'sessionsOverview.mobile.selectionBar': '批量选择',
 };
 
 export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
@@ -646,6 +665,15 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sessionsOverview.triage.approval': '待審批',
   'sessionsOverview.triage.error': '錯誤',
   'sessionsOverview.triage.prAttention': 'PR 待處理',
+  'sessionsOverview.mobile.selectMode': '選取工作階段',
+  'sessionsOverview.mobile.cancelSelection': '取消選取',
+  'sessionsOverview.mobile.selectedCount': (v) => `已選取 ${v?.['count'] ?? 0}`,
+  'sessionsOverview.mobile.selectedHiddenCollapsed': (v) =>
+    `含 ${v?.['count'] ?? 0} 個摺疊項`,
+  'sessionsOverview.mobile.selectAll': '全選',
+  'sessionsOverview.mobile.clearSelection': '清除選取',
+  'sessionsOverview.mobile.moreBatchActions': '更多批次操作',
+  'sessionsOverview.mobile.selectionBar': '批次選取',
 };
 
 export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
@@ -869,6 +897,16 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
   'sessionsOverview.triage.approval': 'Одобрения',
   'sessionsOverview.triage.error': 'Ошибки',
   'sessionsOverview.triage.prAttention': 'PR требует действий',
+  'sessionsOverview.mobile.selectMode': 'Выбрать сеансы',
+  'sessionsOverview.mobile.cancelSelection': 'Отмена выбора',
+  'sessionsOverview.mobile.selectedCount': (v) =>
+    `Выбрано: ${v?.['count'] ?? 0}`,
+  'sessionsOverview.mobile.selectedHiddenCollapsed': (v) =>
+    `В свёрнутых: ${v?.['count'] ?? 0}`,
+  'sessionsOverview.mobile.selectAll': 'Выбрать все',
+  'sessionsOverview.mobile.clearSelection': 'Очистить выбор',
+  'sessionsOverview.mobile.moreBatchActions': 'Другие массовые действия',
+  'sessionsOverview.mobile.selectionBar': 'Массовый выбор',
 };
 
 export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
@@ -1238,4 +1276,14 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
   'sessionsOverview.triage.approval': 'موافقات',
   'sessionsOverview.triage.error': 'أخطاء',
   'sessionsOverview.triage.prAttention': 'PR يحتاج إلى إجراء',
+  'sessionsOverview.mobile.selectMode': 'تحديد الجلسات',
+  'sessionsOverview.mobile.cancelSelection': 'إلغاء التحديد',
+  'sessionsOverview.mobile.selectedCount': (v) =>
+    `تم تحديد ${v?.['count'] ?? 0}`,
+  'sessionsOverview.mobile.selectedHiddenCollapsed': (v) =>
+    `يتضمن ${v?.['count'] ?? 0} مطوية`,
+  'sessionsOverview.mobile.selectAll': 'تحديد الكل',
+  'sessionsOverview.mobile.clearSelection': 'مسح التحديد',
+  'sessionsOverview.mobile.moreBatchActions': 'المزيد من الإجراءات الجماعية',
+  'sessionsOverview.mobile.selectionBar': 'شريط التحديد الجماعي',
 };

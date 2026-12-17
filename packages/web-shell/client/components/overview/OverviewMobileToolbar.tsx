@@ -11,6 +11,7 @@ import {
   AlertTriangleIcon,
   ChevronDownIcon,
   FunnelIcon,
+  ListChecksIcon,
   RefreshCwIcon,
   SearchIcon,
   XIcon,
@@ -105,6 +106,7 @@ export interface OverviewMobileToolbarProps {
   readonly isManagedOnly: boolean;
   readonly refreshing: boolean;
   readonly onRefresh: () => void;
+  readonly onEnterSelectionMode?: () => void;
   readonly resourceHeadroom?: DaemonResourceHeadroom;
   readonly language: WebShellLanguage;
   readonly onInspectDaemonResource?: (
@@ -131,6 +133,7 @@ export function OverviewMobileToolbar({
   isManagedOnly,
   refreshing,
   onRefresh,
+  onEnterSelectionMode,
   resourceHeadroom,
   language,
   onInspectDaemonResource,
@@ -284,6 +287,20 @@ export function OverviewMobileToolbar({
             <RefreshCwIcon size={16} aria-hidden="true" />
           )}
         </Button>
+
+        {onEnterSelectionMode && (
+          <Button
+            type="button"
+            variant="outline"
+            className={styles.iconActionButton}
+            aria-label={t('sessionsOverview.mobile.selectMode')}
+            title={t('sessionsOverview.mobile.selectMode')}
+            data-web-shell-overview-mobile-select-toggle
+            onClick={onEnterSelectionMode}
+          >
+            <ListChecksIcon size={16} aria-hidden="true" />
+          </Button>
+        )}
       </div>
 
       <div

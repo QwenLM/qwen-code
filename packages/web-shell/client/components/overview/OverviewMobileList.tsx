@@ -163,6 +163,7 @@ export interface OverviewMobileListProps {
   busyIds: ReadonlySet<string>;
   restoringIds: ReadonlySet<string>;
   batchBusy: boolean;
+  selectionMode?: boolean;
   restoreWorktreeEnabled: boolean;
   sessionMetadataEnabled: boolean;
   exportEnabled: boolean;
@@ -201,6 +202,7 @@ export function OverviewMobileList({
   busyIds,
   restoringIds,
   batchBusy,
+  selectionMode = false,
   restoreWorktreeEnabled,
   sessionMetadataEnabled,
   exportEnabled,
@@ -637,22 +639,28 @@ export function OverviewMobileList({
                   ) {
                     return;
                   }
+                  if (selectionMode) {
+                    row.toggleSelected(!isSelected);
+                    return;
+                  }
                   onOpenSession(card);
                 }}
               >
-                <div
-                  className={styles.checkboxCell}
-                  onClick={(event) => event.stopPropagation()}
-                >
-                  <Checkbox
-                    className={styles.checkbox}
-                    checked={isSelected}
-                    onCheckedChange={(value) => row.toggleSelected(!!value)}
-                    aria-label={t('sessionsOverview.selectSession', {
-                      name: card.label,
-                    })}
-                  />
-                </div>
+                {selectionMode && (
+                  <div
+                    className={styles.checkboxCell}
+                    onClick={(event) => event.stopPropagation()}
+                  >
+                    <Checkbox
+                      className={styles.checkbox}
+                      checked={isSelected}
+                      onCheckedChange={(value) => row.toggleSelected(!!value)}
+                      aria-label={t('sessionsOverview.selectSession', {
+                        name: card.label,
+                      })}
+                    />
+                  </div>
+                )}
 
                 <div
                   className={cx(
@@ -819,6 +827,10 @@ export function OverviewMobileList({
                                 event.detail > 0 &&
                                 window.getSelection()?.isCollapsed === false
                               ) {
+                                return;
+                              }
+                              if (selectionMode) {
+                                row.toggleSelected(!isSelected);
                                 return;
                               }
                               onOpenSession(card);
@@ -1085,22 +1097,24 @@ export function OverviewMobileList({
                   )}
                 </div>
 
-                <Button
-                  type="button"
-                  variant="ghost"
-                  className={styles.moreButton}
-                  aria-label={`${t('sidebar.moreActions')}: ${card.label}`}
-                  title={t('sidebar.moreActions')}
-                  aria-haspopup="dialog"
-                  aria-expanded={actionMenuIdentity === identity}
-                  data-web-shell-overview-row-actions
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    openActionMenu(identity, event.currentTarget);
-                  }}
-                >
-                  <MoreHorizontalIcon className="size-4" aria-hidden="true" />
-                </Button>
+                {!selectionMode && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    className={styles.moreButton}
+                    aria-label={`${t('sidebar.moreActions')}: ${card.label}`}
+                    title={t('sidebar.moreActions')}
+                    aria-haspopup="dialog"
+                    aria-expanded={actionMenuIdentity === identity}
+                    data-web-shell-overview-row-actions
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      openActionMenu(identity, event.currentTarget);
+                    }}
+                  >
+                    <MoreHorizontalIcon className="size-4" aria-hidden="true" />
+                  </Button>
+                )}
               </li>
             );
           })}

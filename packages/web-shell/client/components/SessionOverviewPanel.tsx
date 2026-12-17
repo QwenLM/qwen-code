@@ -176,7 +176,9 @@ import {
 } from './managed/ManagedFleetSection';
 import { OverviewModelControls } from './overview/OverviewModelControls';
 import { OverviewDesktopFilterBar } from './overview/OverviewDesktopFilterBar';
+import { OverviewMobileBatchBar } from './overview/OverviewMobileBatchBar';
 import { OverviewMobileList } from './overview/OverviewMobileList';
+import { OverviewMobileSelectionBar } from './overview/OverviewMobileSelectionBar';
 import {
   deriveOverviewTriage,
   matchesOverviewTriage,
@@ -1924,6 +1926,7 @@ function SessionOverviewPanelInner({
     pageSize: readPageSize(),
   }));
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
+  const [selectionMode, setSelectionMode] = useState(false);
 
   const sortByTime = useMemo<'asc' | 'desc' | undefined>(() => {
     const timeSort = sorting.find((entry) => entry.id === 'updatedAt');
@@ -2744,6 +2747,34 @@ function SessionOverviewPanelInner({
   const releasableSelectedCards = selectedCards.filter(canReleaseCard);
   const splitIds = selectedCards.map((card) => card.sessionId);
   const useMobileList = isNarrowOverview && !sideSession.sideBySideActive;
+  const activeSelectionMode = useMobileList && selectionMode;
+  const exitSelectionMode = useCallback(() => {
+    setSelectionMode(false);
+    clearLocalSelection();
+  }, [clearLocalSelection]);
+  useEffect(() => {
+    if (!useMobileList && selectionMode) exitSelectionMode();
+  }, [exitSelectionMode, selectionMode, useMobileList]);
+  const enterSelectionMode = useCallback(() => {
+    clearLocalSelection();
+    setSelectionMode(true);
+  }, [clearLocalSelection]);
+  const displayIdentities = useMemo(
+    () => new Set(displayRows.map((row) => getSessionIdentity(row.card))),
+    [displayRows],
+  );
+  const hiddenSelectedCount = selectedCards.filter(
+    (card) => !displayIdentities.has(getSessionIdentity(card)),
+  ).length;
+  const allFilteredSelected =
+    filteredCards.length > 0 && selectedIdentityCount === filteredCards.length;
+  const selectAllFiltered = useCallback(() => {
+    setRowSelection(
+      Object.fromEntries(
+        filteredCards.map((card) => [getSessionIdentity(card), true]),
+      ),
+    );
+  }, [filteredCards]);
   useEffect(() => {
     const panel = panelRef.current;
     const viewport = panel?.parentElement;
@@ -2949,6 +2980,23 @@ function SessionOverviewPanelInner({
     !features?.includes('session_set_model') ||
     typeof workspace.client.setSessionModel !== 'function';
   const modelRowValues = useMemo(() => [...modelRows.values()], [modelRows]);
+  const modelSwitchControls = modelEnabled ? (
+    <OverviewModelControls
+      {...modelControls}
+      rows={modelRowValues}
+      selected={selectedCards.map((card) => {
+        const row = modelRows.get(getSessionIdentity(card))!;
+        if (isAmbiguousLiveCard(card) || !canControlOwnerWorkspace(card)) {
+          return { card, status: 'unsupported' as const, routes: [] };
+        }
+        return cardHasLiveWork(card) && row.status === 'ready'
+          ? { ...row, status: 'busy' as const }
+          : row;
+      })}
+      disabled={modelControlsDisabled}
+      switchOnly={isNarrowOverview}
+    />
+  ) : null;
 
   const overviewContent = (
     <div
@@ -2976,40 +3024,55 @@ function SessionOverviewPanelInner({
     >
       {/* Search, workspace filter, and manual refresh. */}
       {isNarrowOverview ? (
-        <OverviewMobileToolbar
-          searchQuery={searchQuery}
-          onSearchQueryChange={setSearchQuery}
-          statusFilter={statusFilter}
-          onStatusFilterChange={handleStatusFilterChange}
-          filterCounts={filterCounts}
-          workspaceOptions={workspaceOptions}
-          excludedWorkspaceCwds={excludedWorkspaceCwds}
-          onExcludedWorkspaceCwdsChange={setExcludedWorkspaceCwds}
-          groupByParent={groupByParent}
-          onGroupByParentChange={updateGroupByParent}
-          sorting={sorting}
-          onSortingChange={setSorting}
-          isManagedOnly={managed.providerFilter === 'managed'}
-          refreshing={refreshing}
-          onRefresh={refresh}
-          resourceHeadroom={resourceHeadroom}
-          language={language}
-          onInspectDaemonResource={onInspectDaemonResource}
-          modelFilter={
-            modelEnabled
-              ? {
-                  rows: modelRowValues,
-                  model,
-                  channel,
-                  loading: modelControls.loading,
-                  disabled: modelControlsDisabled,
-                  onModel: modelControls.onModel,
-                  onChannel: modelControls.onChannel,
-                  onRefresh: modelControls.onRefresh,
-                }
-              : undefined
-          }
-        />
+        activeSelectionMode ? (
+          <OverviewMobileSelectionBar
+            selectedCount={selectedCount}
+            hiddenSelectedCount={hiddenSelectedCount}
+            selectableCount={filteredCards.length}
+            allSelected={allFilteredSelected}
+            onCancel={exitSelectionMode}
+            onSelectAll={selectAllFiltered}
+            onClearAll={clearLocalSelection}
+          />
+        ) : (
+          <OverviewMobileToolbar
+            searchQuery={searchQuery}
+            onSearchQueryChange={setSearchQuery}
+            statusFilter={statusFilter}
+            onStatusFilterChange={handleStatusFilterChange}
+            filterCounts={filterCounts}
+            workspaceOptions={workspaceOptions}
+            excludedWorkspaceCwds={excludedWorkspaceCwds}
+            onExcludedWorkspaceCwdsChange={setExcludedWorkspaceCwds}
+            groupByParent={groupByParent}
+            onGroupByParentChange={updateGroupByParent}
+            sorting={sorting}
+            onSortingChange={setSorting}
+            isManagedOnly={managed.providerFilter === 'managed'}
+            refreshing={refreshing}
+            onRefresh={refresh}
+            onEnterSelectionMode={
+              useMobileList ? enterSelectionMode : undefined
+            }
+            resourceHeadroom={resourceHeadroom}
+            language={language}
+            onInspectDaemonResource={onInspectDaemonResource}
+            modelFilter={
+              modelEnabled
+                ? {
+                    rows: modelRowValues,
+                    model,
+                    channel,
+                    loading: modelControls.loading,
+                    disabled: modelControlsDisabled,
+                    onModel: modelControls.onModel,
+                    onChannel: modelControls.onChannel,
+                    onRefresh: modelControls.onRefresh,
+                  }
+                : undefined
+            }
+          />
+        )
       ) : (
         toolbar
       )}
@@ -3081,25 +3144,7 @@ function SessionOverviewPanelInner({
               count={filteredCards.length}
             />
           )}
-          {modelEnabled && (
-            <OverviewModelControls
-              {...modelControls}
-              rows={modelRowValues}
-              selected={selectedCards.map((card) => {
-                const row = modelRows.get(getSessionIdentity(card))!;
-                if (
-                  isAmbiguousLiveCard(card) ||
-                  !canControlOwnerWorkspace(card)
-                )
-                  return { card, status: 'unsupported' as const, routes: [] };
-                return cardHasLiveWork(card) && row.status === 'ready'
-                  ? { ...row, status: 'busy' as const }
-                  : row;
-              })}
-              disabled={modelControlsDisabled}
-              switchOnly={isNarrowOverview}
-            />
-          )}
+          {!useMobileList && modelSwitchControls}
           {isNarrowOverview && (triage.total > 0 || triageFilter !== null) && (
             <OverviewTriageSummary
               summary={triage}
@@ -3124,6 +3169,7 @@ function SessionOverviewPanelInner({
                 busyIds={busyIds}
                 restoringIds={restoringIds}
                 batchBusy={batchBusy}
+                selectionMode={activeSelectionMode}
                 restoreWorktreeEnabled={restoreWorktreeEnabled}
                 sessionMetadataEnabled={sessionMetadataEnabled}
                 exportEnabled={canExportSessions || canExportWorkspaceSessions}
@@ -3172,7 +3218,7 @@ function SessionOverviewPanelInner({
             )}
           </TooltipProvider>
 
-          {displayRows.length > 0 && (
+          {displayRows.length > 0 && !activeSelectionMode && (
             <div
               className={cx(
                 'flex flex-wrap items-center gap-2',
@@ -3329,6 +3375,36 @@ function SessionOverviewPanelInner({
                 onPageSizeChange={writePageSize}
               />
             </div>
+          )}
+          {activeSelectionMode && (
+            <OverviewMobileBatchBar
+              selectedCount={selectedCount}
+              batchBusy={batchBusy}
+              cancellableCount={cancellableSelectedCards.length}
+              releasableCount={releasableSelectedCards.length}
+              canArchive={canArchiveSelection}
+              canDelete={canDeleteSelection}
+              canOpen={canOpenSelection}
+              modelControls={modelSwitchControls}
+              onStop={() =>
+                setControlTarget({
+                  mutation: 'cancel',
+                  cards: cancellableSelectedCards,
+                })
+              }
+              onRelease={() =>
+                setControlTarget({
+                  mutation: 'release',
+                  cards: releasableSelectedCards,
+                })
+              }
+              onArchive={() => setArchiveTarget(selectedCards)}
+              onDelete={() => setDeleteTarget(selectedCards)}
+              onOpenTab={() => openInNewTab(splitIds)}
+              onOpenSplit={
+                onOpenSplit ? () => onOpenSplit(splitIds) : undefined
+              }
+            />
           )}
         </>
       )}
