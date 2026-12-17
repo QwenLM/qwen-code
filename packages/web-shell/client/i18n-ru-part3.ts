@@ -142,6 +142,17 @@ export const RU_PART3: Record<
   'editor.historyCancel': 'Отмена',
   'editor.historyDeletePrompt': 'Удалить эту запись из истории?',
   'editor.historyDeleteConfirm': 'Удалить',
+  'editor.longSessionHintShort': 'Попробуйте новый чат',
+  'editor.longSessionHint':
+    'В длинном чате могут теряться детали. Попробуйте новый чат.',
+  'editor.continuationTitle':
+    'Продолжить задачу в новом чате со ссылкой на этот',
+  'editor.continuationPrompt':
+    'Прочитай предыдущий чат и продолжи с того места, где мы остановились.',
+  'editor.continuationUnavailable':
+    'Не удалось прочитать предыдущий чат. Повторите попытку или удалите ссылку.',
+  'editor.continuationAttachments':
+    'Можно перенести только текст и ссылки на файлы. Сначала проверьте остальные вложения.',
   'editor.newSessionSuggestionTitle': 'Похоже на новую тему',
   'editor.newSessionSuggestionStart': 'Отправить в новой сессии',
   'editor.btwSuggestionTitle': 'Похоже на побочный вопрос',
