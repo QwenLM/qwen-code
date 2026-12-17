@@ -69,9 +69,11 @@ describe('queued submission agent-frame ownership', () => {
     async ({ kind, expectedType }) => {
       let popped = false;
       const submission = submissionFor(kind);
+      let popFrame: ReturnType<typeof currentFrame> | undefined;
       const popNextSubmission = vi.fn(() => {
         if (popped) return null;
         popped = true;
+        popFrame = currentFrame();
         return submission;
       });
       let submitFrame: ReturnType<typeof currentFrame> | undefined;
@@ -143,6 +145,7 @@ describe('queued submission agent-frame ownership', () => {
         allowlist: undefined,
         disallowedTools: undefined,
       });
+      expect(popFrame).toEqual(submitFrame);
       expect(submittedType).toBe(expectedType);
       if (kind === 'peer') {
         expect(historyFrame).toEqual(submitFrame);
