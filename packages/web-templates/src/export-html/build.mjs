@@ -485,7 +485,10 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // (first-party pre-minify 2,195,682 -> 2,200,468), third-party mix unchanged
 // and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713
 // margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_173_789;
+// Combining both branches with the localized PR-watch health labels and
+// shared phase mapping measures 2,170,617 injected JS bytes (component CSS
+// 2,009,288). Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_170_617;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
