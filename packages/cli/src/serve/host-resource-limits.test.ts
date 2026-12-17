@@ -427,6 +427,68 @@ describe('createHostResourceLimitsMonitor', () => {
     expect(tighterRoot.processTree.ratio).toBe(1);
   });
 
+  it('shares one scan deadline across fd, user inotify, and process tree sampling', async () => {
+    let clock = 0;
+    const dirs = new Map<string, string[]>([
+      ['/proc/self/fd', ['0', '1']],
+      ['/proc', ['100']],
+      ['/proc/100/fd', ['3']],
+    ]);
+    const links = new Map<string, string>([
+      ['/proc/self/fd/0', 'anon_inode:inotify'],
+      ['/proc/100/fd/3', 'anon_inode:inotify'],
+    ]);
+    const files = new Map<string, string>([
+      [
+        '/proc/self/limits',
+        'Max open files            1024              1024               files\n',
+      ],
+      [
+        '/proc/100/status',
+        'PPid:\t1\nUid:\t1000\t1000\t1000\t1000\nVmRSS:\t1024 kB\n',
+      ],
+      ['/proc/self/fdinfo/0', 'inotify wd:1 ino:1\n'],
+      ['/proc/100/fdinfo/3', 'inotify wd:1 ino:2\ninotify wd:2 ino:3\n'],
+      ['/proc/meminfo', 'MemTotal:       104857600 kB\n'],
+    ]);
+    const monitor = createHostResourceLimitsMonitor({
+      autoStart: false,
+      platform: 'linux',
+      scanBudgetMs: 50,
+      now: () => clock,
+      getPid: () => 100,
+      getUid: () => 1000,
+      readDir: async (dir) => dirs.get(dir) ?? [],
+      readLink: async (p) => {
+        const v = links.get(p);
+        if (v === undefined) throw new Error('ENOENT');
+        return v;
+      },
+      readFile: async (file) => {
+        if (file === '/proc/sys/fs/inotify/max_user_watches') {
+          clock = 100;
+          return '1000\n';
+        }
+        const value = files.get(file);
+        if (value === undefined) throw new Error('ENOENT');
+        return value;
+      },
+    });
+
+    const snap = await monitor.refresh();
+    expect(snap.fd).toMatchObject({ open: 2, softLimit: 1024 });
+    expect(snap.inotify).toMatchObject({
+      daemonWatches: 0,
+      userWatches: null,
+      maxUserWatches: 1000,
+    });
+    expect(snap.processTree).toMatchObject({
+      processCount: null,
+      totalRssBytes: null,
+      totalBytes: null,
+    });
+  });
+
   it('pre-filters non-inotify descriptors via readLink before opening fdinfo', async () => {
     const fdinfoReads: string[] = [];
     const dirs = new Map<string, string[]>([
@@ -510,6 +572,44 @@ describe('buildHostResourceIssues', () => {
     ).toEqual([]);
     expect(buildHostResourceIssues(makeSnapshot())).toEqual([]);
     expect(buildHostResourceIssues(undefined)).toEqual([]);
+  });
+
+  it('calls process tree capacity total rather than available in issue messages', () => {
+    const warning = buildHostResourceIssues(
+      makeSnapshot({
+        processTree: {
+          processCount: 1,
+          totalRssBytes: 700,
+          totalBytes: 1000,
+          ratio: 0.7,
+          level: 'warning',
+        },
+      }),
+    );
+    expect(warning).toContainEqual({
+      code: 'daemon_process_tree_memory_high',
+      severity: 'warning',
+      message:
+        'Daemon process tree RSS is high (700 B of 1000 B total, 70.0%).',
+    });
+
+    const critical = buildHostResourceIssues(
+      makeSnapshot({
+        processTree: {
+          processCount: 1,
+          totalRssBytes: 900,
+          totalBytes: 1000,
+          ratio: 0.9,
+          level: 'critical',
+        },
+      }),
+    );
+    expect(critical).toContainEqual({
+      code: 'daemon_process_tree_memory_critical',
+      severity: 'error',
+      message:
+        'Daemon process tree RSS is critically high (900 B of 1000 B total, 90.0%).',
+    });
   });
 
   it('maps warning and critical levels to structured issues', () => {
