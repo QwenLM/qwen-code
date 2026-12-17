@@ -107,6 +107,7 @@ export interface OverviewMobileToolbarProps {
   readonly pageSizes?: readonly number[];
   readonly onPageSizeChange?: (pageSize: number) => void;
   readonly isManagedOnly: boolean;
+  readonly showQuickFilters?: boolean;
   readonly refreshing: boolean;
   readonly onRefresh: () => void;
   readonly onEnterSelectionMode?: () => void;
@@ -137,6 +138,7 @@ export function OverviewMobileToolbar({
   pageSizes,
   onPageSizeChange,
   isManagedOnly,
+  showQuickFilters = true,
   refreshing,
   onRefresh,
   onEnterSelectionMode,
@@ -309,57 +311,59 @@ export function OverviewMobileToolbar({
         )}
       </div>
 
-      <div
-        className={styles.quickFilterRow}
-        role="group"
-        aria-label={t('sessionsOverview.statusFilter')}
-        data-web-shell-overview-mobile-quick-filters
-      >
-        {PRIMARY_MOBILE_STATUS_FILTERS.map((filter) => (
-          <Button
-            key={filter}
-            type="button"
-            variant={statusFilter === filter ? 'secondary' : 'ghost'}
-            className={styles.quickFilterButton}
-            aria-pressed={statusFilter === filter}
-            data-web-shell-overview-filter={filter}
-            onClick={() => onStatusFilterChange(filter)}
-          >
-            {t(`sessionsOverview.filter.${filter}`)}
-            <span className={styles.quickFilterCount}>
-              {filterCounts[filter]}
-            </span>
-          </Button>
-        ))}
-
-        <Button
-          type="button"
-          variant={isSecondaryStatusActive ? 'secondary' : 'outline'}
-          className={styles.quickFilterButton}
-          aria-pressed={isSecondaryStatusActive}
-          aria-haspopup="dialog"
-          aria-expanded={sheetOpen}
-          data-web-shell-overview-filter={
-            isSecondaryStatusActive ? statusFilter : undefined
-          }
-          data-web-shell-overview-mobile-more-status={
-            isSecondaryStatusActive ? statusFilter : 'idle'
-          }
-          onClick={() => openSheet('status')}
+      {showQuickFilters && (
+        <div
+          className={styles.quickFilterRow}
+          role="group"
+          aria-label={t('sessionsOverview.statusFilter')}
+          data-web-shell-overview-mobile-quick-filters
         >
-          {isSecondaryStatusActive ? (
-            <>
-              {t(`sessionsOverview.filter.${statusFilter}`)}
+          {PRIMARY_MOBILE_STATUS_FILTERS.map((filter) => (
+            <Button
+              key={filter}
+              type="button"
+              variant={statusFilter === filter ? 'secondary' : 'ghost'}
+              className={styles.quickFilterButton}
+              aria-pressed={statusFilter === filter}
+              data-web-shell-overview-filter={filter}
+              onClick={() => onStatusFilterChange(filter)}
+            >
+              {t(`sessionsOverview.filter.${filter}`)}
               <span className={styles.quickFilterCount}>
-                {filterCounts[statusFilter]}
+                {filterCounts[filter]}
               </span>
-            </>
-          ) : (
-            t('sessionsOverview.mobile.moreStatuses')
-          )}
-          <ChevronDownIcon size={14} aria-hidden="true" />
-        </Button>
-      </div>
+            </Button>
+          ))}
+
+          <Button
+            type="button"
+            variant={isSecondaryStatusActive ? 'secondary' : 'outline'}
+            className={styles.quickFilterButton}
+            aria-pressed={isSecondaryStatusActive}
+            aria-haspopup="dialog"
+            aria-expanded={sheetOpen}
+            data-web-shell-overview-filter={
+              isSecondaryStatusActive ? statusFilter : undefined
+            }
+            data-web-shell-overview-mobile-more-status={
+              isSecondaryStatusActive ? statusFilter : 'idle'
+            }
+            onClick={() => openSheet('status')}
+          >
+            {isSecondaryStatusActive ? (
+              <>
+                {t(`sessionsOverview.filter.${statusFilter}`)}
+                <span className={styles.quickFilterCount}>
+                  {filterCounts[statusFilter]}
+                </span>
+              </>
+            ) : (
+              t('sessionsOverview.mobile.moreStatuses')
+            )}
+            <ChevronDownIcon size={14} aria-hidden="true" />
+          </Button>
+        </div>
+      )}
 
       <OverviewFilterSheet
         open={sheetOpen}

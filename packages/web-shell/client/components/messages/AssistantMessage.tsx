@@ -261,6 +261,7 @@ export const AssistantMessage = memo(function AssistantMessage({
       {content && !blankAgentReply && (
         <div
           ref={contentRef}
+          data-assistant-body={documentMode ? undefined : ''}
           className={`${styles.content}${
             isLocateFlashing ? ` ${flashStyles.flash}` : ''
           }`}
