@@ -130,8 +130,13 @@ for (const width of [390, 1280]) {
         })
         .first(),
     ).toBeVisible();
-    await page.getByRole('button', { name: 'Expand steps' }).first().click();
-    await expect(page.getByText(/Round check/).first()).toBeVisible();
+    await expect(
+      page
+        .getByRole('button', {
+          name: /AutofixPr Round check PR #77 · waiting · 1 event/,
+        })
+        .first(),
+    ).toBeVisible();
     await checks.click();
     await expect(checks).toHaveAttribute('aria-expanded', 'false');
     expect(
