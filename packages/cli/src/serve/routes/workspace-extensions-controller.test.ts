@@ -19,7 +19,7 @@ import { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionM
 import type { Response } from 'express';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import type { DaemonWorkspaceService } from '../workspace-service/types.js';
-import { resolveLanguageSetting } from '../../i18n/index.js';
+import { resolveLanguageSetting } from '@qwen-code/serve/support/i18n/index.js';
 import {
   CORRUPTED_SUFFIX,
   ENV_CORRUPTED_PATH,
@@ -32,8 +32,11 @@ import {
   redactExtensionDisplaySource,
 } from './workspace-extensions-controller.js';
 
-vi.mock('../../i18n/index.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../i18n/index.js')>();
+vi.mock('@qwen-code/serve/support/i18n/index.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@qwen-code/serve/support/i18n/index.js')
+    >();
   return {
     ...actual,
     resolveLanguageSetting: vi.fn().mockReturnValue('en'),
