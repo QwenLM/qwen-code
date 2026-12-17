@@ -58,6 +58,9 @@ export function useComposerShellModeInput(
         completionActive: completionStatus(view.state) === 'active',
       });
       if (!result.handled) return false;
+      if (result.collapseSelection) {
+        view.dispatch({ selection: { anchor: 0, head: 0 } });
+      }
       if (result.enter) current.enterShellModeFromBang();
       return true;
     },
@@ -229,16 +232,28 @@ export function useComposerShellModeInput(
     if (!result.consume) return false;
     compositionRef.current = null;
     const replacement = result.replacement ?? '';
-    const caret = result.replacement !== undefined ? context.selectionStart : 0;
+    const target = view
+      ? null
+      : (current.expandedTextareaRef.current ??
+        current.mobileTextareaRef.current);
+    const currentCaret = view
+      ? view.state.selection.main.head
+      : (target?.selectionStart ?? 0);
+    const caret =
+      result.replacement === undefined
+        ? 0
+        : replacement === context.before
+          ? context.selectionStart
+          : Math.min(
+              replacement.length,
+              Math.max(0, currentCaret - (after.length - replacement.length)),
+            );
     if (view) {
       view.dispatch({
         changes: { from: 0, to: view.state.doc.length, insert: replacement },
         selection: { anchor: caret },
       });
     } else {
-      const target =
-        current.expandedTextareaRef.current ??
-        current.mobileTextareaRef.current;
       if (target) {
         target.value = replacement;
         target.setSelectionRange(caret, caret);
@@ -298,8 +313,6 @@ export function useComposerShellModeInput(
       handleMobileKeyDown,
       handlePasteCapture,
       handleWindowKey,
-      compositionStart,
-      compositionEnd,
       setComposing,
       domEventHandlers: {
         compositionstart(_event: Event, view: EditorView) {

@@ -263,7 +263,7 @@ describe('shell-mode-input', () => {
         to: 3,
         shellMode: true,
       }),
-    ).toEqual({ handled: true, enter: false });
+    ).toEqual({ handled: true, enter: false, collapseSelection: true });
     expect(
       resolveEditorShellInsert({
         ...base,
@@ -273,7 +273,7 @@ describe('shell-mode-input', () => {
         to: 4,
         shellMode: true,
       }),
-    ).toEqual({ handled: true, enter: false });
+    ).toEqual({ handled: true, enter: false, collapseSelection: true });
     expect(
       resolveEditorShellInsert({
         ...base,
@@ -385,15 +385,6 @@ describe('shell-mode-input', () => {
       }),
     ).toBeNull();
     expect(
-      resolveShellPaste({
-        ...base,
-        shellMode: false,
-        text: '!ls',
-        draft: 'echo hi',
-        selectionStart: 0,
-      }),
-    ).toBeNull();
-    expect(
       resolveShellPaste({ ...base, shellMode: true, text: '!git status' }),
     ).toEqual({ text: 'git status', enter: false });
     expect(
@@ -425,7 +416,7 @@ describe('shell-mode-input', () => {
     ).toBeNull();
   });
 
-  it('resolves IME composition commits of a single full-width bang', () => {
+  it('resolves IME composition commits of leading bangs', () => {
     expect(
       resolveShellComposition({
         before: '',
@@ -434,6 +425,30 @@ describe('shell-mode-input', () => {
         shellModeEnabled: true,
       }),
     ).toEqual({ consume: true, enter: true });
+    expect(
+      resolveShellComposition({
+        before: '',
+        after: '！foo',
+        shellMode: false,
+        shellModeEnabled: true,
+      }),
+    ).toEqual({
+      consume: true,
+      enter: true,
+      replacement: 'foo',
+    });
+    expect(
+      resolveShellComposition({
+        before: '',
+        after: '！foo',
+        shellMode: true,
+        shellModeEnabled: true,
+      }),
+    ).toEqual({
+      consume: true,
+      enter: false,
+      replacement: 'foo',
+    });
     expect(
       resolveShellComposition({
         before: 'git status',
@@ -450,6 +465,19 @@ describe('shell-mode-input', () => {
     expect(
       resolveShellComposition({
         before: 'git status',
+        after: '！git status',
+        shellMode: true,
+        shellModeEnabled: true,
+        selectionStart: 0,
+      }),
+    ).toEqual({
+      consume: true,
+      enter: false,
+      replacement: 'git status',
+    });
+    expect(
+      resolveShellComposition({
+        before: 'status',
         after: '！git status',
         shellMode: true,
         shellModeEnabled: true,

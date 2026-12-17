@@ -158,6 +158,8 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(dispatchEditorInsert(harness, '！')).toBe(true);
     expect(core().shellMode).toBe(true);
     expect(core().getText()).toBe('git status');
+    const selection = editorView(harness).state.selection.main;
+    expect([selection.from, selection.to]).toEqual([0, 0]);
   });
 
   it('keeps persistent shell mode when typing a bang after the empty editor blurs', async () => {
@@ -198,6 +200,8 @@ describe('useComposerCore shell mode input transitions', () => {
       });
       expect(core().getText()).toBe('git status');
       expect(core().shellMode).toBe(true);
+      const collapsed = editorView(harness).state.selection.main;
+      expect([collapsed.from, collapsed.to]).toEqual([0, 0]);
     }
   });
 
@@ -713,6 +717,17 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(core().mobileComposer!.value).toBe('git status');
     expect(textarea.value).toBe('git status');
     expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([0, 0]);
+  });
+
+  it('keeps the caret after a committed IME bang plus text', async () => {
+    const { harness, core } = await mount({ coarse: true });
+    const textarea = harness.getTextarea();
+    act(() => core().setComposing(true));
+    act(() => changeTextarea(textarea, '！foo', 4));
+    act(() => core().setComposing(false));
+    expect(core().shellMode).toBe(true);
+    expect(textarea.value).toBe('foo');
+    expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([3, 3]);
   });
 
   it('strips a leading bang from a mobile shell-mode replacement before submit', async () => {

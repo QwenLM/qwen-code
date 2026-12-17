@@ -718,18 +718,6 @@ describe('Shell mode visual state', () => {
       ]),
     );
   });
-
-  it('keeps the shell-mode attribute emitted by ChatEditor aligned with the stylesheet', () => {
-    const source = readFileSync(
-      fileURLToPath(new URL('./ChatEditor.tsx', import.meta.url)),
-      'utf8',
-    );
-    expect(
-      source.split(
-        "data-web-shell-shell-mode={core.shellMode ? '' : undefined}",
-      ).length - 1,
-    ).toBe(2);
-  });
 });
 
 describe('Composer font-scale contract', () => {

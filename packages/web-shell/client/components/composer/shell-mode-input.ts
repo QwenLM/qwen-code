@@ -48,10 +48,17 @@ export function resolveMobileShellChange({
   return null;
 }
 
+export interface ShellEditorInsertResult {
+  handled: boolean;
+  enter: boolean;
+  collapseSelection?: boolean;
+}
+
 export function resolveEditorShellInsert({
   insert,
   doc,
   from,
+  to,
   shellMode,
   shellModeEnabled,
   composing,
@@ -65,14 +72,16 @@ export function resolveEditorShellInsert({
   shellModeEnabled: boolean;
   composing: boolean;
   completionActive: boolean;
-}): { handled: boolean; enter: boolean } {
+}): ShellEditorInsertResult {
   if (!shellModeEnabled || composing || completionActive) {
     return { handled: false, enter: false };
   }
   if (!isShellBang(insert)) return { handled: false, enter: false };
   if (doc === '') return { handled: true, enter: !shellMode };
   if (shellMode && from === 0) {
-    return { handled: true, enter: false };
+    return to === 0
+      ? { handled: true, enter: false }
+      : { handled: true, enter: false, collapseSelection: true };
   }
   return { handled: false, enter: false };
 }
@@ -152,13 +161,28 @@ export function resolveShellComposition({
   if (before === '' && isShellBang(after)) {
     return { consume: true, enter: !shellMode };
   }
+  if (before === '' && startsWithShellBang(after)) {
+    if (!shellMode && /[\r\n]/.test(after)) {
+      return { consume: false, enter: false };
+    }
+    return {
+      consume: true,
+      enter: !shellMode,
+      replacement: stripLeadingShellBang(after),
+    };
+  }
   if (
     shellMode &&
     before !== '' &&
     selectionStart === 0 &&
     startsWithShellBang(after)
   ) {
-    return { consume: true, enter: false, replacement: before };
+    const stripped = stripLeadingShellBang(after);
+    return {
+      consume: true,
+      enter: false,
+      replacement: stripped === '' ? before : stripped,
+    };
   }
   return { consume: false, enter: false };
 }
