@@ -14,6 +14,8 @@
 
 在[界面设置](../../packages/web-shell/client/components/messages/SettingsMessage.tsx)中，把外观放在**默认明暗模式**（原有共享设置 `ui.theme`）之后、关怀模式之前。整组只标一次**仅本浏览器**。用户和工作区页签共用这份本地偏好。可按分组和字段名称搜索。侧栏、`/theme light` 和 `/theme dark` 保留原有明暗快捷切换。`/theme` 弹窗展示各模式记住的预设，并提供当前模式的主题选择器。
 
+窄屏下，三张模式预览等宽排列，五个输入控件在同一列对齐。空间不足时所有控件统一移到各自说明下方，触屏操作区域至少高 44 像素。
+
 | 控件       | 行为                                                                                                                                                         |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 颜色模式   | 跟随系统用左右拼合缩略图，浅色和深色各有完整预览。显示文字、选中描边和勾选标记。沿用默认值时选中实际生效的缩略图并注明来源。窄屏将缩略图移到说明下方。       |
@@ -34,7 +36,7 @@
 
 [预设表](../../packages/web-shell/client/themes/presets.ts)定义 ID、明暗模式、主要颜色、语法和终端配色。[构建插件](../../packages/web-shell/theme-build.ts)从 `presetTokens` 生成限定到实例的 CSS 差异，叠加在现有浅深主题类上，保留深色 shadcn 优先级、宿主变量和默认弹窗配色。新增配色需更新预设表、本地化名称和测试。组件按用途引用变量，无需判断预设名称。
 
-- `--message-user-bg` 回退到 `--accent`，`--code-block-bg` 回退到 `--secondary`，`--composer-idle-border` 回退到 `--agent-gray-200`。保留已有输入框阴影、聚焦效果和 `--tool-card-bg`。选中提示使用 `--interactive-accent`，菜单字体使用 `--font-ui`。
+- `--message-user-bg` 回退到 `--accent`，`--code-block-bg` 回退到 `--secondary`，`--composer-idle-border` 回退到 `--agent-gray-200`。柔和石墨保留输入框阴影和独立的 `--tool-card-bg`。经典白恢复 #20883 之前 `a7e5abc21f` 的浅色配色，包括中性灰的消息和代码底色、无阴影输入框、原有 GitHub 语法配色与加载失败重试页。选中提示使用 `--interactive-accent`，菜单字体使用 `--font-ui`。
 - 在根节点设置 `data-web-shell-preset`、明暗类和 `color-scheme`。依次应用已校验的本地差异和宿主样式。变量同步到对应的浮层、插件 Shadow DOM 挂载点和托管插槽。自定义配色时弹窗继承浮层颜色。[关怀模式](web-shell-care-mode.zh-CN.md)优先于配色调整，退出时恢复所选颜色。
 - 为兼顾固定卡片和画布上的可读性，浅色要求背景相对亮度 ≥ 0.84、前景 ≤ 0.1、对比度 ≥ 6:1。深色要求背景 ≤ 0.039、前景 ≥ 0.4、对比度 ≥ 4.5:1。自定义背景时增强辅助文字对比度。
 - [index.html](../../packages/web-shell/client/index.html) 的内联脚本和 [main.tsx](../../packages/web-shell/client/main.tsx) 共用画布、前景和 `theme-color` 解析逻辑。保留 [#20996](https://github.com/QwenLM/qwen-code/pull/20996) 的默认浏览器色 `#f8f9fb` 和 `#0d0d0d`。主模块加载失败时仍可阅读提示并重试。
@@ -42,8 +44,8 @@
 
 ## 验收与边界
 
-1. 运行[外观场景](../../packages/web-shell/client/e2e/web-shell.appearance.spec.ts)和[已有入口检查](../../packages/web-shell/client/e2e/web-shell.theme-entry-compat.spec.ts)。验证跟随系统、同一模式切换预设、键盘选择、错误颜色恢复、刷新、重置及共享设置无写入。检查 1280 和 390 像素宽度的布局。
+1. 运行[外观场景](../../packages/web-shell/client/e2e/web-shell.appearance.spec.ts)和[已有入口检查](../../packages/web-shell/client/e2e/web-shell.theme-entry-compat.spec.ts)。验证跟随系统、同一模式切换预设、键盘选择、错误颜色恢复、刷新、重置及共享设置无写入。检查 1280 像素宽度的布局，并在 320、390、430 像素下运行[移动端对齐检查](../../packages/web-shell/client/e2e/web-shell.appearance.mobile.spec.ts)。
 2. 检查同页多个只读会话、宿主指定预设、浮层刷新、关怀模式、终端保持连接、高亮缓存复用和禁用主脚本时的首屏颜色。导出渲染器须满足现有体积预算。
-3. 对每个预设检查[对比度](../../packages/web-shell/client/styles/theme-contrast.test.ts)。核心正文至少 4.5:1，浅色辅助文字对画布至少 6:1，浅色工具卡与嵌套代码底色大于 1.1:1。保留关怀模式的更严格检查。
+3. 对每个预设检查[对比度](../../packages/web-shell/client/styles/theme-contrast.test.ts)。核心正文至少 4.5:1，浅色辅助文字对画布至少 6:1，柔和石墨的工具卡与嵌套代码底色大于 1.1:1。经典白沿用旧版共用底色。保留关怀模式的更严格检查。
 
 首版覆盖内置配色和本地微调。暂不提供主题复制、导入导出、任意 CSS、主题市场和跨设备同步。撤下可选预设只需移除登记。旧 ID 随后回退到对应模式默认值，共享设置保持不变。

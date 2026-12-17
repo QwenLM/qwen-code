@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import badgeStyles from '../SessionPrBadge.module.css';
 import {
   clickSidebarElement as click,
   createSidebarMocks,
@@ -268,5 +269,44 @@ describe('WebShellSidebar PR badge touch routing', () => {
       container.querySelector('button[data-web-shell-pr-badge]'),
     ).not.toBeNull();
     expect(container.querySelector('a[data-web-shell-pr-badge]')).toBeNull();
+  });
+
+  it('applies icon-only watch styling to both active and archived sidebar rows', async () => {
+    archived.sessions = [
+      makeSession('beta-archived', {
+        displayName: 'Archived with PR',
+        prs: [
+          {
+            number: 19803,
+            url: 'https://github.com/o/r/pull/19803',
+            state: 'open',
+          },
+        ],
+      }),
+    ];
+    archived.data = archived.sessions;
+    const archivedHost = document.createElement('div');
+    document.body.appendChild(archivedHost);
+    try {
+      renderSidebar({ archivedSessionsTarget: archivedHost });
+      await flushSidebar();
+
+      const activeBadge = container.querySelector<HTMLElement>(
+        '[data-web-shell-pr-badge]',
+      );
+      const archivedBadge = archivedHost.querySelector<HTMLElement>(
+        '[data-web-shell-pr-badge]',
+      );
+      expect(activeBadge).not.toBeNull();
+      expect(archivedBadge).not.toBeNull();
+      expect(activeBadge?.className.split(/\s+/)).toContain(
+        badgeStyles.sessionPrBadgeWatchIconOnly,
+      );
+      expect(archivedBadge?.className.split(/\s+/)).toContain(
+        badgeStyles.sessionPrBadgeWatchIconOnly,
+      );
+    } finally {
+      archivedHost.remove();
+    }
   });
 });
