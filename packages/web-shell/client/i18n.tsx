@@ -1084,7 +1084,6 @@ const EN: Messages = {
   'timeline.noActivity': 'No activity',
   'timeline.sessionTimeline': 'Session timeline',
   'timeline.outline': 'Conversation outline',
-  'turn.failedCalls': actionCount('failed call'),
   'timeline.turnPrefix': (v) => `Turn ${v?.index ?? 0}`,
   'timeline.chapter': 'Conversation chapter',
   'timeline.chapterTurns': (v) => {
@@ -1807,11 +1806,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'contextUsage.ofUsed': '% of used tokens',
   'contextUsage.tokens': 'tokens',
   'contextUsage.used': 'Used',
-  'contextUsage.accessibleUsage': (v) =>
-    `${v?.used} of ${v?.total} tokens used`,
   'contextUsage.viewDetails': 'View details',
-  'contextUsage.viewInConversation':
-    'Click to view the breakdown in the conversation.',
   'daemon.title': 'Daemon Status',
   'daemon.connection.title': 'Connections',
   'daemon.connection.target': 'Current target',
@@ -2171,6 +2166,16 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'editor.historyCancel': 'Cancel',
   'editor.historyDeletePrompt': 'Remove this entry from history?',
   'editor.historyDeleteConfirm': 'Remove',
+  'editor.longSessionHintShort': 'Long chat. Try a new one.',
+  'editor.longSessionHint':
+    'This chat is long. A new chat may give better results.',
+  'editor.continuationTitle': 'Reference this chat and continue in a new one',
+  'editor.continuationPrompt':
+    'Please read the previous chat and continue where we left off.',
+  'editor.continuationUnavailable':
+    'Could not read the previous chat. Retry or remove the reference.',
+  'editor.continuationAttachments':
+    'Only text and file references can move to a new chat. Keep other attachments in this chat.',
   'editor.newSessionSuggestionTitle': 'This looks like a new topic',
   'editor.newSessionSuggestionStart': 'Send in new session',
   'editor.btwSuggestionTitle': 'This looks like a side question',
@@ -4271,7 +4276,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'model.recent': 'Recently used',
   'model.pin': 'Add to favorites',
   'model.unpin': 'Remove from favorites',
-  'model.shortcuts': 'Model shortcuts',
   'model.section': 'Model',
   'model.search': 'Search models',
   'reasoning.options': 'Options',
@@ -4285,8 +4289,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'reasoning.effort.high': 'High',
   'reasoning.effort.xhigh': 'Extra High',
   'reasoning.effort.max': 'Max',
-  'reasoning.effort.hint':
-    'Enable extended reasoning before answering. Choose Off for faster replies.',
   'reasoning.updateFailed': 'Failed to update reasoning options',
   'model.setFast': 'Set Fast Model',
   'model.setVoice': 'Set Voice Model',
@@ -5951,12 +5953,16 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'welcome.placeholder': 'Describe a task or use @ to reference a file',
   'welcome.prompt': 'What would you like to do?',
   'welcome.taskSuggestions': 'Task suggestions',
-  'welcome.explore': 'Explore project',
-  'welcome.explorePrompt':
-    'Explain what this project does and point out its main files. Do not change any files.',
-  'welcome.run': 'How to run',
-  'welcome.runPrompt':
-    'Check the project documentation and configuration. Show me how to start it locally without running commands or changing files.',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'welcome.explore': 'Explore project',
+        'welcome.explorePrompt':
+          'Explain what this project does and point out its main files. Do not change any files.',
+        'welcome.run': 'How to run',
+        'welcome.runPrompt':
+          'Check the project documentation and configuration. Show me how to start it locally without running commands or changing files.',
+      } satisfies Messages)),
   'welcome.titlePrefix': 'Welcome to',
   'welcome.tipLabel': 'Tips:',
   ...BROWSER_NOTIFICATION_MESSAGES_EN,
