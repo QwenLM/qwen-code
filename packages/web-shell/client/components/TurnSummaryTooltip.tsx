@@ -1,4 +1,10 @@
-import { createContext, useContext, type ReactNode } from 'react';
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { createContext, useContext, useState, type ReactNode } from 'react';
 import {
   Tooltip,
   TooltipContent,
@@ -31,13 +37,17 @@ export function TurnSummaryTooltip({
   children,
   executionDetailText,
   metricsDetailText,
+  forceOpen = false,
 }: {
   children: ReactNode;
   executionDetailText: string;
   metricsDetailText: string;
+  forceOpen?: boolean;
 }) {
+  const [hoverOpen, setHoverOpen] = useState(false);
+
   return (
-    <Tooltip>
+    <Tooltip open={forceOpen || hoverOpen} onOpenChange={setHoverOpen}>
       <TooltipTrigger asChild>{children}</TooltipTrigger>
       <TooltipContent
         side="top"

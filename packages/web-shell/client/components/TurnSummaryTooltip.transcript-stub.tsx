@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import type { ReactNode } from 'react';
 
 export function TurnTooltipProvider({ children }: { children: ReactNode }) {
@@ -14,6 +20,7 @@ export function TurnSummaryTooltip({
   children: ReactNode;
   executionDetailText: string;
   metricsDetailText: string;
+  forceOpen?: boolean;
 }) {
   return children;
 }

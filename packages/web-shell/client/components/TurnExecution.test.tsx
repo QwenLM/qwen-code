@@ -304,12 +304,84 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
     expect(label.querySelector('[data-turn-duration]')?.textContent).toBe(
       '6小时11分',
     );
+    const sep = label.querySelector(`.${turnCollapseStyles.itemSep}`);
+    expect(sep?.textContent).toBe(' · ');
+    expect(sep?.getAttribute('aria-hidden')).toBe('true');
     expect(
       label.querySelector(`.${turnCollapseStyles.summaryMetrics}`),
     ).toBeNull();
     expect(label.textContent).not.toContain('编辑文件');
     expect(label.textContent).not.toContain('↑337.4M');
     expect(label.textContent).not.toContain('思考');
+
+    // Screen readers and keyboard-only users can access the full metrics without hovering.
+    const toggleRow = label.closest<HTMLElement>('[role="button"]')!;
+    expect(toggleRow.getAttribute('aria-description')).toContain(
+      '编辑文件 2 次 · 执行命令 1 次 · 智能体 1 个',
+    );
+    expect(toggleRow.getAttribute('aria-description')).toContain(
+      '6小时11分22秒',
+    );
+    expect(toggleRow.getAttribute('aria-description')).toContain(
+      '↑337.4M (331.0M 缓存, 98%) ↓921.5k',
+    );
+    expect(toggleRow.getAttribute('aria-description')).toContain('思考 1 次');
+    expect(
+      label
+        .querySelector('[data-turn-summary-trigger]')
+        ?.getAttribute('tabindex'),
+    ).toBeNull();
+    act(() => {
+      toggleRow.focus();
+    });
+    const keyboardTooltip = document.querySelector<HTMLElement>(
+      '[data-turn-summary-tooltip]',
+    );
+    expect(keyboardTooltip?.textContent).toContain('6小时11分22秒');
+    expect(keyboardTooltip?.textContent).toContain('思考 1 次');
+    act(() => {
+      toggleRow.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    expect(document.querySelector('[data-turn-summary-tooltip]')).toBeNull();
+    act(() => {
+      toggleRow.blur();
+    });
+
+    // Step-less desktop turns expose a focusable trigger and aria-description.
+    const stepLessContainer = renderNode(
+      <MessageList
+        messages={[
+          { id: 'u-sl', role: 'user', content: 'Hi', timestamp: 1_000 },
+          {
+            id: 'a-sl',
+            role: 'assistant',
+            content: 'Hello',
+            timestamp: 2_000,
+            usage: { inputTokens: 1_200, outputTokens: 45 },
+          },
+        ]}
+        isResponding={false}
+      />,
+      'en',
+    );
+    const stepLessTrigger = stepLessContainer.querySelector<HTMLElement>(
+      '[data-turn-summary-trigger]',
+    )!;
+    expect(stepLessTrigger.getAttribute('tabindex')).toBe('0');
+    expect(stepLessTrigger.getAttribute('aria-description')).toContain(
+      '↑1.2k ↓45',
+    );
+    act(() => {
+      stepLessTrigger.focus();
+    });
+    expect(
+      document.querySelector('[data-turn-summary-tooltip]')?.textContent,
+    ).toContain('↑1.2k ↓45');
+    act(() => {
+      stepLessTrigger.blur();
+    });
 
     const tooltip = hoverTurnSummary(container);
     expect(tooltip.textContent).toContain(

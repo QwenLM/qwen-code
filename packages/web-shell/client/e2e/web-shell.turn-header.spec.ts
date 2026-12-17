@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import type { DaemonEvent } from '@qwen-code/sdk/daemon';
 import { expect, test } from './utils/test';
 import {
@@ -232,6 +238,38 @@ test('desktop turn header uses compact single-row icons and reveals full text me
   ).toHaveCount(1);
   await page.getByRole('button', { name: '折叠步骤', exact: true }).click();
   await expect(toggles).toHaveCount(2);
+
+  // Pointer click leaves focus on the toggle without sticking the tooltip open;
+  // genuine forward Tab traversal activates :focus-visible and opens it.
+  await page.mouse.move(0, 0);
+  await expect(tooltip).toHaveCount(0);
+  await expect(heavyToggle).toHaveAttribute(
+    'aria-description',
+    /6小时11分22秒.*↑337\.4M.*思考 1 次/,
+  );
+  await heavyToggle.evaluate((el) => {
+    const focusables = [
+      ...document.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ),
+    ].filter((node) => {
+      const style = window.getComputedStyle(node);
+      return (
+        style.display !== 'none' &&
+        style.visibility !== 'hidden' &&
+        node.getBoundingClientRect().width > 0
+      );
+    });
+    const idx = focusables.indexOf(el as HTMLElement);
+    if (idx > 0) focusables[idx - 1]!.focus();
+  });
+  await page.keyboard.press('Tab');
+  await expect(heavyToggle).toBeFocused();
+  await expect(tooltip).toBeVisible();
+  await expect(tooltip).toContainText('6小时11分22秒');
+  await expect(tooltip).toContainText('↑337.4M (331.0M 缓存, 98%) ↓921.5k');
+  await page.keyboard.press('Escape');
+  await expect(tooltip).toHaveCount(0);
 
   // Second turn: single-file edit keeps filename + duration on one line and reveals full label on hover.
   const editToggle = toggles.nth(1);

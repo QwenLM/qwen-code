@@ -317,19 +317,65 @@ function renderTurnExecutionSummary(
 export const TurnExecution = memo(function TurnExecution({
   tools,
   compactIcons = false,
-  hideTitles = false,
 }: {
   tools: ACPToolCall[];
   compactIcons?: boolean;
-  hideTitles?: boolean;
 }) {
   const { t } = useI18n();
   return renderTurnExecutionSummary(
     buildTurnExecutionSummary(tools, t),
     compactIcons,
-    hideTitles,
+    false,
   );
 });
+
+export interface DesktopTurnSummaryData {
+  executionSummary: TurnExecutionSummary | undefined;
+  executionDetailText: string;
+  metricsDetailText: string;
+  fallbackTitle: string | undefined;
+}
+
+export function isFocusVisibleElement(element: HTMLElement): boolean {
+  try {
+    return element.matches(':focus-visible');
+  } catch {
+    return true;
+  }
+}
+
+export function deriveDesktopTurnSummary(
+  tools: ACPToolCall[],
+  turnCollapse: TurnHeaderMetrics,
+  displayElapsedMs: number | undefined,
+  t: Translate,
+): DesktopTurnSummaryData {
+  const fullDuration = durationMetricText(displayElapsedMs, t);
+  const executionSummary =
+    tools.length > 0 ? buildTurnExecutionSummary(tools, t) : undefined;
+  const executionDetailText = executionSummary
+    ? executionSummary.textParts.join(' · ')
+    : '';
+  const executionShowsTotalOnly =
+    executionSummary?.stats.length === 1 &&
+    executionSummary.stats[0]?.kind === 'total';
+  const metricsDetailText = turnMetricParts(
+    turnCollapse,
+    t,
+    fullDuration,
+    !executionShowsTotalOnly,
+    false,
+  ).join(' · ');
+  const fallbackTitle =
+    [executionDetailText, metricsDetailText].filter(Boolean).join(' · ') ||
+    undefined;
+  return {
+    executionSummary,
+    executionDetailText,
+    metricsDetailText,
+    fallbackTitle,
+  };
+}
 
 export function TurnCollapseLabel({
   tools,
@@ -337,27 +383,33 @@ export function TurnCollapseLabel({
   displayElapsedMs,
   isLive,
   narrow = false,
+  interactiveParent = false,
+  rowFocusVisible = false,
+  desktopSummaryData,
 }: {
   tools: ACPToolCall[];
   turnCollapse: TurnHeaderMetrics;
   displayElapsedMs: number | undefined;
   isLive: boolean;
   narrow?: boolean;
+  interactiveParent?: boolean;
+  rowFocusVisible?: boolean;
+  desktopSummaryData?: DesktopTurnSummaryData;
 }) {
   const { t } = useI18n();
   const tooltipEnabled = useTurnTooltipEnabled();
-  const fullDuration = durationMetricText(displayElapsedMs, t);
   const displayDuration = turnHeaderDurationText(displayElapsedMs, t, isLive);
   const actionFirst = tools.length > 0 && !isLive;
-  const fullTitle = turnMetricParts(
-    turnCollapse,
-    t,
-    fullDuration,
-    true,
-    false,
-  ).join(' · ');
 
   if (narrow) {
+    const fullDuration = durationMetricText(displayElapsedMs, t);
+    const fullTitle = turnMetricParts(
+      turnCollapse,
+      t,
+      fullDuration,
+      true,
+      false,
+    ).join(' · ');
     const narrowMetricParts = turnMetricParts(turnCollapse, t, '', false, true);
     return (
       <span
@@ -393,34 +445,27 @@ export function TurnCollapseLabel({
     );
   }
 
-  const executionSummary =
-    tools.length > 0 ? buildTurnExecutionSummary(tools, t) : undefined;
-  const executionDetailText = executionSummary
-    ? executionSummary.textParts.join(' · ')
-    : '';
-  const executionShowsTotalOnly =
-    executionSummary?.stats.length === 1 &&
-    executionSummary.stats[0]?.kind === 'total';
-  const metricsDetailText = turnMetricParts(
-    turnCollapse,
-    t,
-    fullDuration,
-    !executionShowsTotalOnly,
-    false,
-  ).join(' · ');
+  const {
+    executionSummary,
+    executionDetailText,
+    metricsDetailText,
+    fallbackTitle,
+  } =
+    desktopSummaryData ??
+    deriveDesktopTurnSummary(tools, turnCollapse, displayElapsedMs, t);
   const hasDetailText = Boolean(executionDetailText || metricsDetailText);
   const useRichTooltip =
     tooltipEnabled &&
     typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
     hasDetailText;
-  const fallbackTitle =
-    [executionDetailText, metricsDetailText].filter(Boolean).join(' · ') ||
-    undefined;
+  const standaloneFocusable = useRichTooltip && !interactiveParent;
 
   const desktopSummary = (
     <span
       className={turnCollapseStyles.desktopSummaryTrigger}
       data-turn-summary-trigger
+      tabIndex={standaloneFocusable ? 0 : undefined}
+      aria-description={!interactiveParent ? fallbackTitle : undefined}
     >
       {!actionFirst && (
         <span className={turnCollapseStyles.statusSegment}>
@@ -462,6 +507,7 @@ export function TurnCollapseLabel({
         <TurnSummaryTooltip
           executionDetailText={executionDetailText}
           metricsDetailText={metricsDetailText}
+          forceOpen={rowFocusVisible}
         >
           {desktopSummary}
         </TurnSummaryTooltip>
