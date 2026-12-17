@@ -3755,8 +3755,9 @@ export class LlmChat {
         ): number => {
           const catalog = this.config.getAutoMemoryContext?.() ?? '';
           const snapshot = getAutoMemorySnapshot(
-            [...this.history, pending],
+            this.history,
             catalog,
+            pending,
           );
           let pendingContent = snapshot
             ? {

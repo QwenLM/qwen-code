@@ -1,0 +1,209 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Config } from '../config/config.js';
+import { ApprovalMode } from '../config/approval-mode.js';
+import * as jsonl from '../utils/jsonl-utils.js';
+import { estimateJsonUtf8Bytes } from '../utils/json-utf8-size.js';
+import {
+  ChatRecordingService,
+  type ChatRecord,
+} from './chatRecordingService.js';
+import type { SessionWriterLease } from './session-writer-lease.js';
+
+vi.mock('../utils/jsonl-utils.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../utils/jsonl-utils.js')>();
+  return {
+    ...actual,
+    writeLine: vi.fn().mockResolvedValue(undefined),
+  };
+});
+
+describe('estimateJsonUtf8Bytes', () => {
+  it('matches Buffer.byteLength(JSON.stringify(value)) for plain records, CJK, and emoji', () => {
+    const samples: unknown[] = [
+      null,
+      true,
+      false,
+      0,
+      -12345.678,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      '',
+      'hello world',
+      '中文内容 🚀',
+      [1, undefined, () => {}, 'a', null],
+      {
+        uuid: 'u-1',
+        skipped: undefined,
+        fn: () => {},
+        sym: Symbol('s'),
+        nested: { text: '汉'.repeat(200), count: 42 },
+        when: new Date('2026-12-17T00:00:00.000Z'),
+      },
+    ];
+
+    for (const sample of samples) {
+      expect(estimateJsonUtf8Bytes(sample)).toBe(
+        Buffer.byteLength(JSON.stringify(sample), 'utf8'),
+      );
+    }
+  });
+
+  it('handles shared non-cyclic object references without treating them as cycles', () => {
+    const shared = { label: 'shared-leaf', value: 7 };
+    const dag = { first: shared, second: [shared, shared] };
+    expect(estimateJsonUtf8Bytes(dag)).toBe(
+      Buffer.byteLength(JSON.stringify(dag), 'utf8'),
+    );
+  });
+
+  it('returns null for circular references, BigInt, throwing getters/toJSON, and excessive nesting', () => {
+    const circular: Record<string, unknown> = {};
+    circular['self'] = circular;
+    expect(estimateJsonUtf8Bytes(circular)).toBeNull();
+
+    expect(estimateJsonUtf8Bytes({ big: 10n })).toBeNull();
+
+    const throwingGetter = {};
+    Object.defineProperty(throwingGetter, 'boom', {
+      enumerable: true,
+      get() {
+        throw new Error('getter failed');
+      },
+    });
+    expect(estimateJsonUtf8Bytes(throwingGetter)).toBeNull();
+
+    const throwingToJson = {
+      toJSON() {
+        throw new Error('toJSON failed');
+      },
+    };
+    expect(estimateJsonUtf8Bytes(throwingToJson)).toBeNull();
+
+    let deep: Record<string, unknown> = { leaf: 1 };
+    for (let i = 0; i < 150; i++) {
+      deep = { child: deep };
+    }
+    expect(estimateJsonUtf8Bytes(deep)).toBeNull();
+  });
+});
+
+describe('ChatRecordingService anchor tracking avoids duplicate JSON.stringify', () => {
+  let tempDir: string;
+  let svc: ChatRecordingService;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-rec-anchor-size-'));
+    const mockConfig = {
+      getSessionId: vi.fn().mockReturnValue('test-anchor-session'),
+      getProjectRoot: vi.fn().mockReturnValue(tempDir),
+      getCliVersion: vi.fn().mockReturnValue('1.0.0'),
+      getModel: vi.fn().mockReturnValue('test-model'),
+      getAuthType: vi.fn().mockReturnValue(undefined),
+      getApprovalMode: vi.fn().mockReturnValue(ApprovalMode.DEFAULT),
+      getFastModel: vi.fn().mockReturnValue(undefined),
+      isInteractive: vi.fn().mockReturnValue(false),
+      getDebugMode: vi.fn().mockReturnValue(false),
+      getResumedSessionData: vi.fn().mockReturnValue(undefined),
+      getToolRegistry: vi.fn().mockReturnValue({
+        getTool: vi.fn().mockReturnValue(undefined),
+      }),
+      storage: {
+        getProjectTempDir: vi.fn().mockReturnValue(path.join(tempDir, 'tmp')),
+        getProjectDir: vi.fn().mockReturnValue(tempDir),
+      },
+    } as unknown as Config;
+    vi.mocked(jsonl.writeLine).mockResolvedValue(undefined);
+    const mockLease = {
+      sessionId: 'test-anchor-session',
+      ownerId: 'test-owner-id',
+      appendJsonLine: vi.fn((record: unknown) =>
+        jsonl.writeLine(path.join(tempDir, 'session.jsonl'), record),
+      ),
+      assertOwnedAndUnchanged: vi.fn().mockResolvedValue(undefined),
+      release: vi.fn().mockResolvedValue(undefined),
+    } as unknown as SessionWriterLease;
+    svc = new ChatRecordingService(mockConfig);
+    svc.activate(mockLease, undefined);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it('does not call JSON.stringify in updateMetadataAnchorTracking while still re-anchoring at threshold', async () => {
+    await svc.recordCustomTitle('anchor-test-title');
+    await svc.flush();
+    vi.mocked(jsonl.writeLine).mockClear();
+
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+
+    const chunk = '汉'.repeat(1500);
+    for (let i = 0; i < 12; i++) {
+      svc.recordUserMessage([{ text: chunk }]);
+    }
+    await svc.flush();
+
+    // Mocked writeLine does not serialize; anchor tracking must not call
+    // JSON.stringify on its own.
+    expect(stringifySpy).not.toHaveBeenCalled();
+
+    const titleReanchors = vi
+      .mocked(jsonl.writeLine)
+      .mock.calls.filter(([, record]) => {
+        const r = record as ChatRecord;
+        return r.type === 'system' && r.subtype === 'custom_title';
+      });
+    expect(titleReanchors.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('serializes a record only once when the writer performs JSON.stringify', async () => {
+    await svc.recordCustomTitle('single-stringify-title');
+    await svc.flush();
+    vi.mocked(jsonl.writeLine).mockImplementation(async (_file, data) => {
+      JSON.stringify(data);
+    });
+
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    svc.recordUserMessage([{ text: 'single pass message' }]);
+    await svc.flush();
+
+    expect(stringifySpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves circular serialization errors to the writer chain without preempting', async () => {
+    await svc.recordCustomTitle('circular-error-title');
+    await svc.flush();
+    vi.mocked(jsonl.writeLine).mockImplementation(async (_file, data) => {
+      JSON.stringify(data);
+    });
+
+    const circular: Record<string, unknown> = {};
+    circular['self'] = circular;
+    const payload = {
+      version: 1,
+      eventId: 'evt-1',
+      timestamp: '2026-12-17T00:00:00.000Z',
+      changes: [
+        { action: 'upsert', artifactId: 'artifact-1', artifact: circular },
+      ],
+    } as unknown as Parameters<
+      ChatRecordingService['recordSessionArtifactEvent']
+    >[0];
+
+    await expect(svc.recordSessionArtifactEvent(payload)).rejects.toThrow(
+      TypeError,
+    );
+  });
+});

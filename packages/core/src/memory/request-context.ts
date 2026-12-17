@@ -25,14 +25,44 @@ export function isAutoMemoryRecallPart(part: Part): boolean {
 export const EMPTY_AUTO_MEMORY_CATALOG =
   '<system-reminder>\nThe auto-memory catalog is empty.\n</system-reminder>';
 
+const AUTO_MEMORY_SNAPSHOT_PREFIX =
+  'Current memory catalog (full snapshot; supersedes all earlier memory catalogs):\n';
+const MAX_FORMATTED_SNAPSHOT_CACHE_ENTRIES = 4;
+const formattedSnapshotCache = new Map<string, string>();
+
+function formatAutoMemorySnapshotText(catalog: string): string {
+  const cached = formattedSnapshotCache.get(catalog);
+  if (cached !== undefined) {
+    formattedSnapshotCache.delete(catalog);
+    formattedSnapshotCache.set(catalog, cached);
+    return cached;
+  }
+  const formatted = AUTO_MEMORY_SNAPSHOT_PREFIX + catalog;
+  if (formattedSnapshotCache.size >= MAX_FORMATTED_SNAPSHOT_CACHE_ENTRIES) {
+    const oldestKey = formattedSnapshotCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      formattedSnapshotCache.delete(oldestKey);
+    }
+  }
+  formattedSnapshotCache.set(catalog, formatted);
+  return formatted;
+}
+
 /**
  * The newest marked catalog snapshot in `contents`, scanning back to the last
  * entry that carries one. Shared by the live request path and transcript
  * replay so both dedupe against the exact same part.
  */
 export function findLatestAutoMemorySnapshot(
-  contents: Content[],
+  contents: readonly Content[],
+  pending?: Content,
 ): Part | undefined {
+  if (pending) {
+    const pendingLatest = pending.parts?.findLast(
+      (part) => part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] === true,
+    );
+    if (pendingLatest) return pendingLatest;
+  }
   for (let i = contents.length - 1; i >= 0; i--) {
     const latest = contents[i].parts?.findLast(
       (part) => part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] === true,
@@ -43,15 +73,14 @@ export function findLatestAutoMemorySnapshot(
 }
 
 export function getAutoMemorySnapshot(
-  contents: Content[],
+  contents: readonly Content[],
   catalog: string,
+  pending?: Content,
 ): Part | undefined {
   if (!catalog) return undefined;
-  const latest = findLatestAutoMemorySnapshot(contents);
+  const latest = findLatestAutoMemorySnapshot(contents, pending);
   if (!latest && catalog === EMPTY_AUTO_MEMORY_CATALOG) return undefined;
-  const text =
-    'Current memory catalog (full snapshot; supersedes all earlier memory catalogs):\n' +
-    catalog;
+  const text = formatAutoMemorySnapshotText(catalog);
   if (latest?.text === text) return undefined;
   return { text, partMetadata: { [AUTO_MEMORY_SNAPSHOT_METADATA]: true } };
 }

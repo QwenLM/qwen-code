@@ -595,6 +595,10 @@ import {
 } from './mid-turn-message-recording.js';
 import { waitForUserInput, withTimeoutSignal } from './mid-turn-wait.js';
 import {
+  clearTurnToolsAfterProposal,
+  syncTurnToolsBeforePrompt,
+} from './turn-tools-sync.js';
+import {
   keepsUnsentMessageWhole,
   unsentMessageToKeep,
 } from './unsent-message.js';
@@ -6638,9 +6642,9 @@ export class Session implements SessionContext {
           this.activeGoalProposalTurn = undefined;
         }
       }
-      const removeQuestions =
-        responseCapture.asyncUserQuestions &&
+      if (responseCapture.asyncUserQuestions) {
         this.config.setAsyncUserQuestionWaiter(undefined);
+      }
       const removeProposal =
         this.config.getGoalProposalHostSupported() &&
         this.config.setGoalProposalTurnKey(undefined);
@@ -6648,10 +6652,8 @@ export class Session implements SessionContext {
         this.config
           .getToolRegistry()
           .unrevealDeferredTool(ToolNames.PROPOSE_GOAL);
-      }
-      if (removeProposal || removeQuestions) {
         try {
-          await this.config.getLlmClient().setTools();
+          await clearTurnToolsAfterProposal(this, this.config);
         } catch (error) {
           debugLogger.warn('Failed to refresh turn tool availability', error);
         }
@@ -7246,9 +7248,10 @@ export class Session implements SessionContext {
             .getToolRegistry()
             .revealDeferredTool(ToolNames.PROPOSE_GOAL);
         }
-        if (revealProposal || responseCapture.asyncUserQuestions) {
-          await this.config.getLlmClient().setTools();
-        }
+        await syncTurnToolsBeforePrompt(this, this.config, {
+          revealProposal,
+          asyncUserQuestionsArmed: responseCapture.asyncUserQuestions === true,
+        });
         const promptMetadata = (params as { _meta?: Record<string, unknown> })
           ._meta;
         const continuesCurrentWorkChain =

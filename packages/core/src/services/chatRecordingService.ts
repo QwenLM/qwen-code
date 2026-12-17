@@ -44,6 +44,7 @@ import {
   isManagedExecutionTranscriptSync,
   readManagedExecutionEvidenceSync,
 } from '../utils/sessionStorageUtils.js';
+import { estimateJsonUtf8Bytes } from '../utils/json-utf8-size.js';
 import {
   collectMicrocompactionEdits,
   type MicrocompactionEdit,
@@ -3105,20 +3106,12 @@ export class ChatRecordingService {
    * independently before either can drift beyond that window.
    *
    * Each metadata subtype resets only its own counter. Otherwise, active or
-   * pending metadata accumulates the serialized record size and is re-appended
-   * to EOF once its threshold is reached.
+   * pending metadata accumulates the estimated UTF-8 record size without a
+   * second `JSON.stringify` pass and re-appends to EOF once its threshold is
+   * reached (the 32KB threshold leaves 2× margin inside the 64KB tail window).
    *
-   * Size estimate uses `JSON.stringify` for parity with the actual
-   * write path (`jsonl.writeLine` serializes the same way). It's an
-   * extra serialize per record, but appendRecord is already gated by
-   * an async I/O write whose cost dominates by orders of magnitude.
-   *
-   * Byte count uses `Buffer.byteLength(..., 'utf8')`, not `String.length`:
-   * `String.length` counts UTF-16 code units, but `jsonl.writeLine`
-   * emits UTF-8 — multi-byte characters (CJK, emoji) are 2–3× larger
-   * on disk than `.length` reports, and undercounting would let the
-   * actual on-disk distance from the last anchor blow past the 64KB
-   * tail window before the threshold fires.
+   * Byte count uses `Buffer.byteLength(..., 'utf8')`, not `String.length`, so
+   * multi-byte characters (CJK, emoji) are accounted accurately.
    *
    * A Managed session only resets its anchor counters here;
    * {@link anchorManagedMetadata} measures its log once each record lands.
@@ -3143,15 +3136,13 @@ export class ChatRecordingService {
       (this.currentSourceType !== undefined || this.pendingSourceWrites > 0);
     if (!trackTitle && !trackSource) return;
     if (this.managedSink) return;
-    let serializedRecord: string;
-    try {
-      serializedRecord = JSON.stringify(record);
-    } catch {
+    const estimatedBytes = estimateJsonUtf8Bytes(record);
+    if (estimatedBytes === null) {
       // Anchor bookkeeping must not change the writer's success contract.
       // The real serializer will surface the failure through writeChain.
       return;
     }
-    const bytes = Buffer.byteLength(serializedRecord, 'utf8') + 1;
+    const bytes = estimatedBytes + 1;
     if (trackTitle) {
       this.hasNonTitleContentSinceTitleAnchor = true;
       this.bytesSinceTitleAnchor += bytes;
