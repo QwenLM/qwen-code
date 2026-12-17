@@ -39,7 +39,7 @@ for (const theme of ['light', 'dark']) {
             type: 'number',
             label: 'Auto-Compact Threshold',
             category: 'Context',
-            requiresRestart: true,
+            requiresRestart: false,
             default: 0.85,
             values: { effective: 0.85 },
           },

@@ -95,6 +95,7 @@ export interface AutofixPrFleetContextValue {
   preferences: WatchFleetPreferences;
   setMode: (mode: WatchFleetMode) => void;
   setAuditOnStart: (auditOnStart: boolean) => void;
+  setStrict: (strict: boolean) => void;
   snapshot: AutofixPrFleetSnapshot | null;
   fleetApiAvailable: boolean;
   fleetMutationAvailable: boolean;

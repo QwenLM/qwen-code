@@ -406,6 +406,7 @@ describe('proactiveAuditDue, classifyKnownCiNoise & buildAutoCompressSignal', ()
     expect(stateDefect({ ...valid, auditOnStart: 'yes' as never })).toBe(
       'auditOnStart',
     );
+    expect(stateDefect({ ...valid, strict: 'true' as never })).toBe('strict');
     expect(stateDefect({ ...valid, maxPushes: 0 })).toBe('maxPushes');
     expect(stateDefect({ ...valid, maxPushes: 2.5 })).toBe('maxPushes');
   });
