@@ -156,6 +156,14 @@ export async function resolveDeferredToolCall(
     };
   }
   if (!target) {
+    if (await registry.isBuiltinToolDisabledInSession?.(targetName)) {
+      return {
+        error: bridgeRefusal(
+          `Deferred tool "${targetName}" is disabled in this session, so calling it or searching for it again will not help. Tell the user what you could not do.`,
+        ),
+        errorType: ToolErrorType.TOOL_NOT_REGISTERED,
+      };
+    }
     // The remedy must not advertise a bridge half that is not registered in
     // this session (a `tool_search` deny rule or `--exclude-tools tool_search`
     // leaves tool_call as the only half).

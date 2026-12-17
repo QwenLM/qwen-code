@@ -1282,6 +1282,34 @@ describe('ToolSearchTool', () => {
     expect((content.match(/<\/function>/g) ?? []).length).toBe(1);
   });
 
+  it('select: says when a built-in tool is disabled in this session (#21067)', async () => {
+    const { config } = makeConfigWithRegistry({
+      params: { disabledTools: ['write_file', 'edit'] },
+    });
+
+    const { content } = await search(
+      config,
+      'select:write_file,edit,missing_tool',
+    );
+
+    expect(content).toContain('Disabled in this session: write_file, edit');
+    expect(content).toContain('searching for them again will not help');
+    expect(content).toContain('Not found: missing_tool');
+    expect(content).not.toContain('Not found: write_file');
+  });
+
+  it('keyword search says when the named built-in is disabled (#21067)', async () => {
+    const { config } = makeConfigWithRegistry({
+      params: { disabledTools: ['write_file'] },
+    });
+
+    const { content } = await search(config, 'write_file');
+
+    expect(content).toContain('Disabled in this session: write_file');
+    expect(content).toContain('searching for them again will not help');
+    expect(content).not.toContain('No tools found');
+  });
+
   it('select: mode handles multiple names and missing names', async () => {
     addDeferred(registry, 'alpha', 'bravo');
 

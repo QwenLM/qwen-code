@@ -22,7 +22,11 @@ import { McpClientManager } from './mcp-client-manager.js';
 import { DiscoveredMCPTool } from './mcp-tool.js';
 import { parse } from 'shell-quote';
 import { ToolErrorType } from './tool-error.js';
-import { AGENT_HOST_TOOL_NAMES, ToolNames } from './tool-names.js';
+import {
+  AGENT_HOST_TOOL_NAMES,
+  canonicalToolName,
+  ToolNames,
+} from './tool-names.js';
 import {
   MANAGED_RUNTIME_TOOL_NAMES,
   type ExecutionEnvironment,
@@ -359,6 +363,27 @@ export class ToolRegistry {
       }
     }
     return false;
+  }
+
+  /**
+   * Whether `name` is a built-in tool this session turned off, by a
+   * whole-tool deny rule, the coreTools allowlist, or tools.disabled.
+   * Discovery and the tool_call bridge use this to explain a missing
+   * built-in instead of reporting it as not found (#21067). A built-in
+   * that is merely unregistered for another reason returns false.
+   */
+  async isBuiltinToolDisabledInSession(name: string): Promise<boolean> {
+    const canonical = canonicalToolName(name);
+    const builtin = Object.values(ToolNames).find(
+      (toolName) => toolName.toLowerCase() === canonical.toLowerCase(),
+    );
+    if (!builtin) return false;
+    if (this.isToolDisabled(builtin)) return true;
+    const permissionManager = this.config.getPermissionManager?.();
+    return permissionManager
+      ? (await permissionManager.getToolRegistrationStatus(builtin)) ===
+          'disabled'
+      : false;
   }
 
   /**

@@ -29,9 +29,10 @@ function makeRegistry(
   options: {
     withToolSearch?: boolean;
     reviewed?: ReadonlyMap<string, string>;
+    disabled?: ReadonlySet<string>;
   } = {},
 ): ToolRegistry {
-  const { withToolSearch = true } = options;
+  const { withToolSearch = true, disabled = new Set() } = options;
   // Unless a test says otherwise, every tool it passes counts as reviewed:
   // tool_call refuses a hidden tool whose schema is not in context (#12569).
   const reviewed =
@@ -56,6 +57,7 @@ function makeRegistry(
     getTool: (name: string) => allTools.get(name),
     getAllToolNames: () => [...allTools.keys()],
     isDeferredAndHidden: (name: string) => hidden.has(name),
+    isBuiltinToolDisabledInSession: async (name: string) => disabled.has(name),
     getReviewedDeclaration: (name: string) => reviewed.get(name),
   } as unknown as ToolRegistry;
 }
@@ -70,6 +72,7 @@ type ResolveOpts = {
   withToolSearch?: boolean;
   reviewed?: ReadonlyMap<string, string>;
   depth?: { maxSubagentDepth: number };
+  disabled?: ReadonlySet<string>;
 };
 /**
  * Resolves `{ name, arguments: args ?? {} }` through a registry of `targets`,
@@ -81,6 +84,7 @@ function resolveVia(targets: MockTool[], name: string, opts: ResolveOpts = {}) {
   const registry = makeRegistry(targets, hidden, {
     withToolSearch: opts.withToolSearch,
     reviewed: opts.reviewed,
+    disabled: opts.disabled,
   });
   const call = () =>
     resolveDeferredToolCall(
@@ -198,6 +202,22 @@ describe('ToolCallTool', () => {
     expect(await resolveVia([], 'missing_tool')).toMatchObject(
       refusal(ToolErrorType.TOOL_NOT_REGISTERED, 'Run tool_search again'),
     );
+  });
+
+  it('says when a built-in target is disabled in this session (#21067)', async () => {
+    const result = await resolveVia([], 'write_file', {
+      disabled: new Set(['write_file']),
+    });
+
+    expect(result).toMatchObject(
+      refusal(ToolErrorType.TOOL_NOT_REGISTERED, 'is disabled in this session'),
+    );
+    if ('error' in result) {
+      expect(result.error.message).toContain(
+        'searching for it again will not help',
+      );
+      expect(result.error.message).not.toContain('Run tool_search again');
+    }
   });
 
   it('resolves a target case-insensitively like the discovery half', async () => {
