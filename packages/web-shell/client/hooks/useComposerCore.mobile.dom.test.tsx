@@ -57,6 +57,8 @@ async function mount({
   attachmentsEnabled,
   followupState,
   onAcceptFollowup,
+  onDismissFollowup,
+  hasFollowupGroup,
 }: {
   composerInput?: WebShellComposerInput;
   onSubmit?: ReturnType<typeof vi.fn>;
@@ -76,6 +78,8 @@ async function mount({
   attachmentsEnabled?: boolean;
   followupState?: UseComposerCoreOptions['followupState'];
   onAcceptFollowup?: UseComposerCoreOptions['onAcceptFollowup'];
+  onDismissFollowup?: UseComposerCoreOptions['onDismissFollowup'];
+  hasFollowupGroup?: UseComposerCoreOptions['hasFollowupGroup'];
 } = {}) {
   let currentSessionId = sessionId;
   let currentWorkspaceCwd = atWorkspaceCwd;
@@ -111,6 +115,8 @@ async function mount({
     attachmentsEnabled: currentAttachmentsEnabled,
     followupState: currentFollowupState,
     onAcceptFollowup,
+    onDismissFollowup,
+    hasFollowupGroup,
     onComposer: (composer) => {
       latest = composer;
     },
@@ -1995,6 +2001,40 @@ describe('touch editing-row keys', () => {
     expect(latest!.handle.hasAttachments()).toBe(true);
     expect(latest!.pastedImages).toHaveLength(1);
     expect(latest!.pastedFiles).toHaveLength(1);
+  });
+
+  it('closes the slash menu before dismissing the follow-up group on Escape', async () => {
+    mockTouchDevice();
+    const onDismissFollowup = vi.fn();
+    await mount({
+      commands: [{ name: 'review', description: 'Review', source: 'skill' }],
+      followupState: {
+        isVisible: true,
+        shownAt: 0,
+        suggestion: 'continue',
+      },
+      onDismissFollowup,
+    });
+    typeText('/rev');
+    expect(latest!.slashMenu).not.toBeNull();
+    const pressEscape = () =>
+      act(() => {
+        textarea().dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            code: 'Escape',
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+    pressEscape();
+    expect(latest!.slashMenu).toBeNull();
+    expect(onDismissFollowup).not.toHaveBeenCalled();
+    expect(latest!.mobileComposer!.value).toBe('/rev');
+    pressEscape();
+    expect(onDismissFollowup).toHaveBeenCalledOnce();
+    expect(latest!.mobileComposer!.value).toBe('/rev');
   });
 
   it('cycles prompt history and restores the unsent draft via touch up/down keys', async () => {

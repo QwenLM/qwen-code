@@ -3768,6 +3768,10 @@ describe('App session callbacks', () => {
     testState.prompt = 'existing draft';
     const { container } = renderApp();
     await flush();
+    await act(async () => {
+      testState.latestChatEditorProps?.onInputTextChange?.('existing draft');
+      await flush();
+    });
 
     const chips = container.querySelectorAll<HTMLButtonElement>(
       '[data-web-shell-followup-chip]',

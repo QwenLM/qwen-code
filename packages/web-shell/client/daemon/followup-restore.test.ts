@@ -54,8 +54,9 @@ const owner = followupOwner('host', 'credential', 'workspace', 's');
 const suggestions = ['One', 'Two'];
 let root: Root;
 let result: ReturnType<typeof useDaemonFollowupSuggestion>;
+let touch = false;
 function Host({ messages }: { messages: DaemonMessage[] }) {
-  result = useDaemonFollowupSuggestion({ messages });
+  result = useDaemonFollowupSuggestion({ messages, isTouch: touch });
   return null;
 }
 function render(messages: DaemonMessage[] = [user, answer]) {
@@ -84,6 +85,7 @@ function live() {
 }
 beforeEach(() => {
   root = createRoot(document.createElement('div'));
+  touch = false;
   Object.assign(connection, {
     followupScope: owner,
     catchingUp: false,
@@ -201,6 +203,105 @@ it('invalidates on a new remote prompt but not its predecessor or background fra
   );
   expect(followupGroup(owner)).toBeUndefined();
   expect(result.followupSuggestions).toEqual([]);
+});
+
+it('surfaces the first multi option as a desktop ghost and keeps touch list-only', () => {
+  vi.useFakeTimers();
+  live();
+  act(() => {
+    vi.advanceTimersByTime(300);
+  });
+  expect(result.followupState).toMatchObject({
+    suggestion: 'One',
+    isVisible: true,
+  });
+  expect(result.followupSuggestions).toEqual(suggestions);
+  touch = true;
+  render();
+  expect(result.followupSuggestions).toEqual(suggestions);
+  expect(result.followupState.isVisible).toBe(false);
+});
+
+it('explicitly ignoring a group clears its cache and blocks same-tab restore', () => {
+  live();
+  expect(followupGroup(owner)?.suggestions).toEqual(suggestions);
+  act(() => result.onDismissFollowup());
+  expect(result.followupSuggestions).toEqual([]);
+  expect(result.followupState.isVisible).toBe(false);
+  expect(followupGroup(owner)).toBeUndefined();
+
+  connection.followupScope = followupOwner('host', 'credential', 'other', 's');
+  render();
+  connection.followupScope = owner;
+  render();
+  expect(result.followupSuggestions).toEqual([]);
+  push();
+  act(() => settle({ ...completed, replay: true }));
+  render();
+  expect(result.followupSuggestions).toEqual([]);
+  expect(followupGroup(owner)).toBeUndefined();
+
+  const nextUser = { ...user, id: 'u2', promptId: 'q', content: 'Next' };
+  const nextAnswer = {
+    ...answer,
+    id: 'a2',
+    promptId: 'q',
+    content: 'Next answer',
+  };
+  render([user, answer, nextUser, nextAnswer]);
+  act(() => settle({ ...completed, promptId: 'q' }));
+  act(() =>
+    publishSidechannelFollowupSuggestion(
+      {
+        sessionId: 's',
+        promptId: 'history-2',
+        daemonPromptId: 'q',
+        suggestion: '',
+        suggestions: ['Fresh'],
+      },
+      false,
+      owner,
+    ),
+  );
+  expect(result.followupSuggestions).toEqual(['Fresh']);
+});
+
+it('ignores a single suggestion ghost without reviving it on a duplicate frame', () => {
+  vi.useFakeTimers();
+  const frame = {
+    sessionId: 's',
+    promptId: 'history-single',
+    daemonPromptId: 'p',
+    suggestion: 'Only',
+  };
+  render();
+  act(() =>
+    publishSidechannelFollowupSuggestion(
+      frame,
+      false,
+      connection.followupScope,
+    ),
+  );
+  act(() => {
+    vi.advanceTimersByTime(300);
+  });
+  expect(result.followupState).toMatchObject({
+    suggestion: 'Only',
+    isVisible: true,
+  });
+  act(() => result.onDismissFollowup());
+  expect(result.followupState.isVisible).toBe(false);
+  act(() =>
+    publishSidechannelFollowupSuggestion(
+      frame,
+      false,
+      connection.followupScope,
+    ),
+  );
+  act(() => {
+    vi.advanceTimersByTime(300);
+  });
+  expect(result.followupState.isVisible).toBe(false);
 });
 
 it('bounds cache by count, text size and age', () => {

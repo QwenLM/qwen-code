@@ -161,13 +161,15 @@ describe('App automatic recap', () => {
   });
 
   it('tracks ready suggestions without a second recap request', async () => {
+    mockFollowup.inline = 'Run tests';
     mockFollowup.followupSuggestions = ['Run tests', 'Review changes'];
     const { recap, container, rerender } = await triggerAutoRecap();
     await act(async () => {
       recap.resolve({ sessionId: 'session-1', recap: 'Run tests' });
       await recap.promise;
     });
-    expect(getAutoRecap(container)?.textContent).toBe('Next steps below reply');
+    expect(getAutoRecap(container)?.textContent).toBe('Next step in composer');
+    mockFollowup.inline = null;
     mockFollowup.followupSuggestions = [];
     rerender();
     expect(getAutoRecap(container)?.textContent).toContain('Run tests');

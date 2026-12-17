@@ -85,7 +85,9 @@ test('restores verified follow-ups on return and reload only in the original tab
     },
   });
   const chips = page.locator('[data-web-shell-followup-chip]');
-  await expect(chips).toHaveText(suggestions);
+  const ghost = page.locator('.cm-followup-ghost');
+  await expect(ghost).toHaveText(suggestions[0]);
+  await expect(chips).toHaveText([suggestions[1]]);
   scenario.events = [user, assistantTextEvent(answer, { id: 2, sessionId })];
   scenario.branch = {
     sessionId: other,
@@ -99,11 +101,13 @@ test('restores verified follow-ups on return and reload only in the original tab
   await expect(chips).toHaveCount(0);
   await open(sessionId);
   await expect(page.getByText(answer, { exact: true }).first()).toBeVisible();
-  await expect.soft(chips).toHaveText(suggestions, { timeout: 5000 });
+  await expect.soft(chips).toHaveText([suggestions[1]], { timeout: 5000 });
+  await expect(ghost).toHaveText(suggestions[0], { timeout: 5000 });
   await page.reload();
   await ready(sessionId);
   await expect(page.getByText(answer, { exact: true }).first()).toBeVisible();
-  await expect(chips).toHaveText(suggestions);
+  await expect(chips).toHaveText([suggestions[1]]);
+  await expect(ghost).toHaveText(suggestions[0]);
   await page.screenshot({ path: info.outputPath('restored.png') });
   expect(daemon.promptRequests()).toHaveLength(0);
   expect(daemon.modelRequests()).toHaveLength(0);
@@ -129,6 +133,7 @@ test('restores verified follow-ups on return and reload only in the original tab
   await peerDaemon.sendEvent(replayCompleteEvent({ sessionId }));
   await expect(peer.getByText(answer, { exact: true }).first()).toBeVisible();
   await expect(peer.locator('[data-web-shell-followup-chip]')).toHaveCount(0);
+  await expect(peer.locator('.cm-followup-ghost')).toHaveCount(0);
   expect(
     await peer.evaluate((name) => sessionStorage.getItem(name), key),
   ).toBeNull();

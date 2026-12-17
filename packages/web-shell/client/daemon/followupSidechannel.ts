@@ -59,6 +59,48 @@ interface Group {
   suggestions: string[];
 }
 
+const ignoredFollowupTurns = new Map<string, number>();
+
+function ignoredTurnKey(owner: string, id: string): string {
+  return JSON.stringify([owner, id]);
+}
+
+function isIgnoredFollowupTurn(
+  owner: string,
+  ids: readonly (string | undefined)[],
+): boolean {
+  let ignored = false;
+  const now = Date.now();
+  for (const id of ids) {
+    if (!id) continue;
+    const key = ignoredTurnKey(owner, id);
+    const expires = ignoredFollowupTurns.get(key);
+    if (expires === undefined) continue;
+    if (expires <= now) ignoredFollowupTurns.delete(key);
+    else ignored = true;
+  }
+  return ignored;
+}
+
+function rememberIgnoredFollowupTurns(
+  owner: string,
+  ids: readonly (string | undefined)[],
+): void {
+  const now = Date.now();
+  for (const id of ids) {
+    if (!id) continue;
+    const key = ignoredTurnKey(owner, id);
+    ignoredFollowupTurns.delete(key);
+    ignoredFollowupTurns.set(key, now + TTL);
+  }
+  for (const [key, expires] of ignoredFollowupTurns) {
+    if (expires <= now) ignoredFollowupTurns.delete(key);
+  }
+  while (ignoredFollowupTurns.size > 128) {
+    ignoredFollowupTurns.delete(ignoredFollowupTurns.keys().next().value!);
+  }
+}
+
 function loadGroups() {
   const groups = new Map<string, Group>();
   try {
@@ -126,6 +168,7 @@ export function rememberGroup(
   suggestions: string[],
 ) {
   if (
+    isIgnoredFollowupTurn(owner, [promptId]) ||
     followupGroup(owner)?.promptId === promptId ||
     suggestions.some((s) => s.length > MAX_TEXT)
   )
@@ -174,6 +217,13 @@ export function publishSidechannelFollowupSuggestion(
   replayed = false,
   sessionId = suggestion.sessionId,
 ): void {
+  if (
+    isIgnoredFollowupTurn(sessionId, [
+      suggestion.promptId,
+      suggestion.daemonPromptId,
+    ])
+  )
+    return;
   if (replayed && !suggestion.suggestion) return;
   const snapshot = {
     ...suggestion,
@@ -198,11 +248,22 @@ export function clearSidechannelFollowupGhost(sessionId: string): void {
     notifySidechannelFollowupListeners();
 }
 
+export function ignoreSidechannelFollowupSuggestion(
+  sessionId: string,
+  turnIds: readonly (string | undefined)[],
+): void {
+  rememberIgnoredFollowupTurns(sessionId, turnIds);
+  clearSidechannelFollowupSuggestion(sessionId);
+}
+
 export function clearSidechannelFollowupSuggestion(sessionId?: string): void {
   groups ??= loadGroups();
   let changed =
     sessionId === undefined ? groups.size > 0 : groups.delete(sessionId);
-  if (sessionId === undefined) groups.clear();
+  if (sessionId === undefined) {
+    groups.clear();
+    ignoredFollowupTurns.clear();
+  }
   if (changed) persist();
   if (sessionId === undefined) {
     if (suggestionsBySession.size > 0) {

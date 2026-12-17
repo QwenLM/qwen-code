@@ -40,6 +40,8 @@ function Harness({
   parseUserMessageContent,
   followupState,
   onAcceptFollowup,
+  onDismissFollowup,
+  hasFollowupGroup,
   sessionId,
   atWorkspaceCwd,
   composerScopeKey,
@@ -72,6 +74,8 @@ function Harness({
     suggestion: string | null;
   };
   onAcceptFollowup?: UseComposerCoreOptions['onAcceptFollowup'];
+  onDismissFollowup?: UseComposerCoreOptions['onDismissFollowup'];
+  hasFollowupGroup?: UseComposerCoreOptions['hasFollowupGroup'];
   sessionId?: string;
   atWorkspaceCwd?: string;
   composerScopeKey?: string;
@@ -106,6 +110,8 @@ function Harness({
     parseUserMessageContent,
     followupState,
     onAcceptFollowup,
+    onDismissFollowup,
+    hasFollowupGroup,
     sessionId,
     atWorkspaceCwd,
     composerScopeKey,
@@ -142,6 +148,8 @@ async function mount({
   parseUserMessageContent,
   followupState,
   onAcceptFollowup,
+  onDismissFollowup,
+  hasFollowupGroup,
   sessionId,
   atWorkspaceCwd,
   composerScopeKey,
@@ -175,6 +183,8 @@ async function mount({
     suggestion: string | null;
   };
   onAcceptFollowup?: UseComposerCoreOptions['onAcceptFollowup'];
+  onDismissFollowup?: UseComposerCoreOptions['onDismissFollowup'];
+  hasFollowupGroup?: UseComposerCoreOptions['hasFollowupGroup'];
   sessionId?: string;
   atWorkspaceCwd?: string;
   composerScopeKey?: string;
@@ -221,6 +231,8 @@ async function mount({
             parseUserMessageContent={parseUserMessageContent}
             followupState={followupState}
             onAcceptFollowup={onAcceptFollowup}
+            onDismissFollowup={onDismissFollowup}
+            hasFollowupGroup={hasFollowupGroup}
             sessionId={currentSessionId}
             atWorkspaceCwd={currentWorkspaceCwd}
             composerScopeKey={currentComposerScopeKey}
@@ -5746,6 +5758,48 @@ describe('useComposerCore follow-up submission', () => {
     act(() => latest!.submitText());
     expect(onSubmit.mock.calls[0][0]).toContain('notes.txt');
     expect(onSubmit.mock.calls[0][0]).not.toContain(followupState.suggestion);
+  });
+});
+
+describe('useComposerCore follow-up group escape', () => {
+  const visible = {
+    isVisible: true,
+    shownAt: 0,
+    suggestion: 'Run tests',
+  };
+
+  it('ignores the group on Escape while preserving the draft and attachments', async () => {
+    const onDismissFollowup = vi.fn();
+    await mount({
+      followupState: visible,
+      onDismissFollowup,
+      attachmentsEnabled: true,
+    });
+    act(() => latest!.setText('my draft'));
+    act(() => latest!.addTags([{ id: 'orders', value: 'orders' }]));
+    expect(latest!.hasAttachments).toBe(true);
+    act(() => pressEditorKey('Escape'));
+    expect(onDismissFollowup).toHaveBeenCalledOnce();
+    expect(latest!.getText()).toBe('my draft');
+    expect(latest!.composerTags.map((tag) => tag.id)).toEqual(['orders']);
+    expect(latest!.hasAttachments).toBe(true);
+  });
+
+  it('lets an open menu take Escape before ignoring the list-only group', async () => {
+    const onDismissFollowup = vi.fn();
+    await mount({
+      followupState: { ...visible, isVisible: false, suggestion: null },
+      onDismissFollowup,
+      hasFollowupGroup: true,
+      commands: [{ name: 'review', description: 'Review', source: 'skill' }],
+    });
+    act(() => latest!.insertText('/rev'));
+    expect(latest!.slashMenu).not.toBeNull();
+    act(() => pressEditorKey('Escape'));
+    expect(latest!.slashMenu).toBeNull();
+    expect(onDismissFollowup).not.toHaveBeenCalled();
+    act(() => pressEditorKey('Escape'));
+    expect(onDismissFollowup).toHaveBeenCalledOnce();
   });
 });
 

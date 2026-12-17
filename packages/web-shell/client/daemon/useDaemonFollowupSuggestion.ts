@@ -24,6 +24,7 @@ import {
   clearSidechannelFollowupGhost,
   clearSidechannelFollowupSuggestion,
   followupGroup,
+  ignoreSidechannelFollowupSuggestion,
   rememberGroup,
   NON_FOREGROUND_USER_SOURCES,
   getSidechannelFollowupSuggestion,
@@ -220,6 +221,8 @@ export function hasSettledLiveTurnAnswer(
 
 export interface UseDaemonFollowupSuggestionOptions {
   enabled?: boolean;
+  /** Touch surfaces keep multi-option groups as a list only, without a ghost. */
+  isTouch?: boolean;
   messages?: readonly DaemonMessage[];
   getMessages?: () => readonly DaemonMessage[];
   onAccept?: (suggestion: string) => void;
@@ -403,9 +406,9 @@ export interface UseDaemonFollowupSuggestionReturn {
     options?: { skipOnAccept?: boolean },
   ) => void;
   /**
-   * Dismiss the visible suggestion. Wire to
-   * `<ChatEditor onDismissFollowup={...} />`.
-   * Same store-clear semantics as `onAcceptFollowup`.
+   * Explicitly ignore the model suggestion group (ghost and list). Wire to
+   * `<ChatEditor onDismissFollowup={...} />`. Clears the cached group so a
+   * same-tab restore cannot revive it; never touches the draft or attachments.
    */
   onDismissFollowup: () => void;
   /** Ranked candidates for the current live answer. */
@@ -454,7 +457,14 @@ export interface UseDaemonFollowupSuggestionReturn {
 export function useDaemonFollowupSuggestion(
   opts: UseDaemonFollowupSuggestionOptions = {},
 ): UseDaemonFollowupSuggestionReturn {
-  const { enabled = true, messages, getMessages, onAccept, onOutcome } = opts;
+  const {
+    enabled = true,
+    isTouch = false,
+    messages,
+    getMessages,
+    onAccept,
+    onOutcome,
+  } = opts;
   const store = useDaemonTranscriptStore();
   const {
     sessionId,
@@ -563,6 +573,9 @@ export function useDaemonFollowupSuggestion(
   // controller's React state, which would otherwise re-trigger this
   // effect on the next render and re-show the suggestion.
   const lastPushedPromptIdRef = useRef<string | undefined>(undefined);
+  const ghostKeyRef = useRef<string | undefined>(undefined);
+  const ghostFromGroupRef = useRef(false);
+  const ignoreIdsRef = useRef<readonly (string | undefined)[]>([]);
   const previousSessionIdRef = useRef(owner);
   useLayoutEffect(() => {
     const previousSessionId = previousSessionIdRef.current;
@@ -574,13 +587,6 @@ export function useDaemonFollowupSuggestion(
     setLiveTurn(undefined);
     lastPushedPromptIdRef.current = undefined;
   }, [controller, owner]);
-
-  useEffect(() => {
-    const nextPromptId = activeFollowupSuggestion?.promptId;
-    if (nextPromptId === lastPushedPromptIdRef.current) return;
-    lastPushedPromptIdRef.current = nextPromptId;
-    setSuggestion(activeFollowupSuggestion?.suggestion ?? null);
-  }, [activeFollowupSuggestion, setSuggestion]);
 
   const clear = useCallback(() => {
     // Clear local controller state immediately (no debounce) — the
@@ -602,12 +608,14 @@ export function useDaemonFollowupSuggestion(
       method?: 'tab' | 'enter' | 'right',
       options?: { skipOnAccept?: boolean },
     ) => {
+      const fromGroup = ghostFromGroupRef.current;
+      const currentGhostKey = ghostKeyRef.current;
       controller.accept(method, options);
       // Same invalidation rationale as `clear` — once the suggestion is
       // consumed, the store should not redeliver it.
       clearStoreFollowupSuggestion(store);
       if (owner) clearSidechannelFollowupGhost(owner);
-      lastPushedPromptIdRef.current = undefined;
+      lastPushedPromptIdRef.current = fromGroup ? currentGhostKey : undefined;
     },
     [controller, owner, store],
   );
@@ -615,7 +623,9 @@ export function useDaemonFollowupSuggestion(
   const onDismissFollowup = useCallback(() => {
     controller.dismiss();
     clearStoreFollowupSuggestion(store);
-    if (owner) clearSidechannelFollowupGhost(owner);
+    if (owner) ignoreSidechannelFollowupSuggestion(owner, ignoreIdsRef.current);
+    liveTurnRef.current = undefined;
+    setLiveTurn(undefined);
     lastPushedPromptIdRef.current = undefined;
   }, [controller, owner, store]);
 
@@ -659,6 +669,33 @@ export function useDaemonFollowupSuggestion(
       ? normalizeFollowupSuggestions(raw)
       : EMPTY_FOLLOWUP_SUGGESTIONS;
   }, [answer, pending, rankedSuggestion, saved]);
+  const groupPrimary =
+    followupSuggestions.length > 0 && !isTouch
+      ? followupSuggestions[0]
+      : undefined;
+  const singleSuggestion =
+    followupSuggestions.length === 0
+      ? (activeFollowupSuggestion?.suggestion ?? null)
+      : null;
+  const ghostSuggestion = groupPrimary ?? singleSuggestion;
+  const ghostKey = groupPrimary
+    ? `group:${owner ?? ''}:${liveTurn?.promptId ?? ''}`
+    : followupSuggestions.length > 0
+      ? undefined
+      : activeFollowupSuggestion?.promptId;
+  ghostKeyRef.current = ghostKey;
+  ghostFromGroupRef.current = groupPrimary !== undefined;
+  ignoreIdsRef.current = [
+    liveTurn?.promptId,
+    activeFollowupSuggestion?.promptId,
+    activeFollowupSuggestion?.daemonPromptId,
+  ];
+
+  useEffect(() => {
+    if (ghostKey === lastPushedPromptIdRef.current) return;
+    lastPushedPromptIdRef.current = ghostKey;
+    setSuggestion(ghostSuggestion);
+  }, [ghostKey, ghostSuggestion, setSuggestion]);
 
   useLayoutEffect(() => {
     liveTurnRef.current = followupSuggestions.length ? liveTurn : undefined;

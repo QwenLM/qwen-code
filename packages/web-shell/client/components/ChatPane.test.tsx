@@ -10,6 +10,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, forwardRef, useImperativeHandle } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { DAEMON_APPROVAL_MODES } from '../test/sidebarHarness';
+import {
+  mockComposerPointerDevice,
+  restoreComposerPointerDevice,
+} from '../test/composerHarness';
 import { DAEMON_COMPOSER_INTEGRATIONS } from './composer/daemon-composer-integrations';
 import { DaemonTranscriptViewport } from './DaemonTranscriptViewport';
 import { DAEMON_STATUS_CARD_RENDERERS } from './messages/daemon-status-cards';
@@ -3775,16 +3779,22 @@ describe('ChatPane', () => {
       });
     act(pushRanked);
     expect(chips().map((chip) => chip.textContent)).toEqual([
-      'Show totals',
       'Cafe\u0301   details',
       'Compare costs',
     ]);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 320));
+    });
+    expect(latestChatEditorProps.followupState).toMatchObject({
+      suggestion: 'Show totals',
+      isVisible: true,
+    });
     sendPrompt.mockImplementationOnce(async (_text, options) => {
       options?.onAdmitted?.();
       return {};
     });
     await act(async () => {
-      const chosen = chips()[2];
+      const chosen = chips()[1];
       chosen.click();
       chosen.click();
     });
@@ -3829,7 +3839,8 @@ describe('ChatPane', () => {
           '[data-web-shell-followup-chip]',
         ),
       );
-    expect(chips()).toHaveLength(2);
+    expect(chips()).toHaveLength(1);
+    expect(chips()[0]?.textContent).toBe('Compare costs');
     expect(chips().every((chip) => !chip.disabled)).toBe(true);
 
     act(() => latestChatEditorProps.onSubmitBlockedChange?.(true));
@@ -3843,7 +3854,83 @@ describe('ChatPane', () => {
     expect(chips()).toHaveLength(0);
     pendingPermission = null;
     rerender();
-    expect(chips()).toHaveLength(2);
+    expect(chips()).toHaveLength(1);
+    expect(chips()[0]?.textContent).toBe('Compare costs');
+  });
+
+  it('keeps the first follow-up in the list when the draft does not match it', () => {
+    renderRealFollowup = true;
+    const sessionId: string = connectionState.sessionId;
+    const promptId = 'mismatch-turn';
+    messagesState = [
+      { id: 'answer', role: 'assistant', content: 'Ready', promptId },
+    ];
+    render();
+    act(() =>
+      settleFollowup?.({
+        sessionId,
+        promptId,
+        outcome: 'completed',
+        stopReason: 'end_turn',
+      }),
+    );
+    act(() =>
+      publishSidechannelFollowupSuggestion({
+        sessionId,
+        daemonPromptId: promptId,
+        suggestions: ['Show totals', 'Compare costs', 'Open diff'],
+      }),
+    );
+    const chips = () =>
+      Array.from(
+        container!.querySelectorAll<HTMLButtonElement>(
+          '[data-web-shell-followup-chip]',
+        ),
+      ).map((chip) => chip.textContent);
+    expect(chips()).toEqual(['Compare costs', 'Open diff']);
+    act(() => latestChatEditorProps.onInputTextChange('zzz'));
+    expect(chips()).toEqual(['Show totals', 'Compare costs', 'Open diff']);
+    act(() => latestChatEditorProps.onInputTextChange('Show'));
+    expect(chips()).toEqual(['Compare costs', 'Open diff']);
+  });
+
+  it('passes the full multi-option array on touch without a multi ghost', () => {
+    mockComposerPointerDevice(true);
+    try {
+      renderRealFollowup = true;
+      const sessionId: string = connectionState.sessionId;
+      const promptId = 'touch-turn';
+      messagesState = [
+        { id: 'answer', role: 'assistant', content: 'Ready', promptId },
+      ];
+      render();
+      act(() =>
+        settleFollowup?.({
+          sessionId,
+          promptId,
+          outcome: 'completed',
+          stopReason: 'end_turn',
+        }),
+      );
+      act(() =>
+        publishSidechannelFollowupSuggestion({
+          sessionId,
+          daemonPromptId: promptId,
+          suggestions: ['Show totals', 'Compare costs'],
+        }),
+      );
+      const chips = () =>
+        Array.from(
+          container!.querySelectorAll<HTMLButtonElement>(
+            '[data-web-shell-followup-chip]',
+          ),
+        ).map((chip) => chip.textContent);
+      expect(chips()).toEqual(['Show totals', 'Compare costs']);
+      expect(latestChatEditorProps.followupState?.isVisible).toBe(false);
+      expect(latestChatEditorProps.followupState?.suggestion).toBe(null);
+    } finally {
+      restoreComposerPointerDevice();
+    }
   });
 
   it('hides follow-up suggestions in readOnly panes', () => {

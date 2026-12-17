@@ -8,7 +8,11 @@ import { randomUUID } from '../utils/random-uuid.js';
 import { useWorkspaceFileChanges } from './artifacts/useWorkspaceFileChanges';
 import { useModelRefresh } from '../hooks/useModelRefresh';
 import { useSubscriptionLogout } from '../hooks/useSubscriptionLogout';
-import { isCoarsePointerDevice } from '../hooks/useIsTouchComposer';
+import {
+  isCoarsePointerDevice,
+  useIsTouchComposer,
+} from '../hooks/useIsTouchComposer';
+import { useFollowupListPresentation } from '../hooks/useFollowupListPresentation';
 import { CapacityRecoveryDialog } from './workspaces/CapacityRecoveryDialog';
 import { useCapacityRecovery } from '../hooks/useCapacityRecovery';
 import {
@@ -687,6 +691,8 @@ export function ChatPane({
     streamingState,
   ]);
   const firstPromptAdmittedRef = useRef(false);
+  const isTouchComposer = useIsTouchComposer();
+  const composerTextRef = useRef('');
   const blocksRef = useRef(blocks);
   blocksRef.current = blocks;
   const readCurrentBlocks = useCallback(
@@ -795,6 +801,7 @@ export function ChatPane({
     clear: clearFollowup,
   } = useDaemonFollowupSuggestion({
     messages,
+    isTouch: isTouchComposer,
     onAccept: (suggestion) => {
       editorRef.current?.insertText(suggestion);
     },
@@ -940,9 +947,27 @@ export function ChatPane({
       : failedPromptBlock;
   const hidePredictions =
     readOnly || approvalActive || !!visibleFailedPromptBlock;
+  const visibleModelSuggestions = hidePredictions
+    ? []
+    : (followupSuggestions ?? []);
+  const {
+    suggestions: presentedFollowupSuggestions,
+    syncDraft: syncFollowupListDraft,
+  } = useFollowupListPresentation(
+    visibleModelSuggestions,
+    composerTextRef,
+    isTouchComposer,
+  );
+  const handleComposerTextChange = useCallback(
+    (text: string) => {
+      composerTextRef.current = text;
+      syncFollowupListDraft(text);
+    },
+    [syncFollowupListDraft],
+  );
   const { tailContent: followupTailContent, tailKey: followupTailKey } =
     useFollowupTranscriptTail({
-      suggestions: followupSuggestions,
+      suggestions: presentedFollowupSuggestions,
       hidden: hidePredictions,
       disabled: tailDisabled,
       editorRef,
@@ -3055,6 +3080,8 @@ export function ChatPane({
                         : followupState,
                       onAcceptFollowup,
                       onDismissFollowup,
+                      hasFollowupGroup: visibleModelSuggestions.length > 0,
+                      onInputTextChange: handleComposerTextChange,
                       onImageIngestionNotice,
                       onImagePreview: handleImagePreview,
                       onAttachmentPreview: handleAttachmentPreview,
