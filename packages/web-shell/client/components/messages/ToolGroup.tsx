@@ -124,6 +124,9 @@ import {
 import type { TurnOutputOpenRequest } from '../artifacts/TurnOutputs';
 import { ToolFilePreviewButton } from './ToolFilePreviewButton';
 import { ManagedToolResultSummary } from '../managed/ManagedToolResultSummary';
+import { getAutofixPrToolView } from './autofix-pr-tool';
+import { formatAutofixPrToolView } from './autofix-pr-tool-messages';
+import type { WebShellLanguage } from '../../i18n-language';
 
 interface ToolGroupProps {
   tools: ACPToolCall[];
@@ -903,6 +906,7 @@ export function formatToolGroupSummary(
   t: ReturnType<typeof useI18n>['t'],
   workspaceCwd?: string,
   summarizeAgents = false,
+  language: WebShellLanguage = 'en',
 ): string {
   if (hasActiveAgents(tools)) {
     const foregroundActiveTools = tools.filter(
@@ -921,7 +925,7 @@ export function formatToolGroupSummary(
     const activeSummaries = foregroundActiveTools.map((tool) =>
       isAskUserQuestionToolName(tool.toolName)
         ? t('toolGroup.summary.provideInformation')
-        : formatSingleToolSummary(tool, t, workspaceCwd),
+        : formatSingleToolSummary(tool, t, workspaceCwd, language),
     );
     return t('toolGroup.running', {
       name: activeSummaries.join(' · '),
@@ -941,6 +945,7 @@ export function formatSingleToolSummary(
   tool: ACPToolCall,
   t: ReturnType<typeof useI18n>['t'],
   workspaceCwd?: string,
+  language: WebShellLanguage = 'en',
 ): string {
   if (isTodoWriteToolName(tool.toolName)) {
     return t('toolGroup.summary.updatedTodos', { count: 1 });
@@ -954,7 +959,7 @@ export function formatSingleToolSummary(
   }
 
   const { displayName, description, hideDisplayName } =
-    getSingleToolSummaryInfo(tool, t, workspaceCwd);
+    getSingleToolSummaryInfo(tool, t, workspaceCwd, language);
   return [hideDisplayName ? '' : displayName, description]
     .filter(Boolean)
     .join(' ');
@@ -964,10 +969,22 @@ function getSingleToolSummaryInfo(
   tool: ACPToolCall,
   t: ReturnType<typeof useI18n>['t'],
   workspaceCwd?: string,
+  language: WebShellLanguage = 'en',
 ): ToolHeaderExtraRenderInfo & { hideDisplayName: boolean } {
   const displayName = localizeToolDisplayName(tool.toolName, t);
+  const autofixView = getAutofixPrToolView(tool);
+  const autofixText = autofixView
+    ? formatAutofixPrToolView(autofixView, language)
+    : undefined;
   const description = truncateText(
-    getToolSummaryDescription(tool, workspaceCwd),
+    autofixText
+      ? [
+          autofixText.description,
+          autofixText.result || getToolResultSummary(tool),
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : getToolSummaryDescription(tool, workspaceCwd),
     120,
   );
   return {
@@ -988,7 +1005,7 @@ function SingleToolSummary({
   tool: ACPToolCall;
   workspaceCwd?: string;
 }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const isAskUserQuestion = isAskUserQuestionToolName(tool.toolName);
   const isActive = isActiveToolStatus(tool.status);
   const isBackgroundAgent = isBackgroundSubAgentToolCall(tool);
@@ -1014,7 +1031,7 @@ function SingleToolSummary({
     );
   }
 
-  const baseInfo = getSingleToolSummaryInfo(tool, t, workspaceCwd);
+  const baseInfo = getSingleToolSummaryInfo(tool, t, workspaceCwd, language);
   const activity = isLiveAgent ? getAgentCurrentToolHint(tool, t) : '';
   const info = isLiveAgent
     ? {
@@ -1490,7 +1507,7 @@ export const ToolLine = memo(function ToolLine({
   hideCollapsedOutput = false,
   revealSeq,
 }: ToolLineProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const transcriptRenderMode = useTranscriptRenderMode();
   const subagentDetails = useSubagentDetails();
   const monitorDetails = useMonitorDetails();
@@ -1763,21 +1780,40 @@ export const ToolLine = memo(function ToolLine({
   }
 
   const fullDescription = getToolDescription(tool, workspaceCwd);
+  const autofixView = getAutofixPrToolView(tool);
+  const autofixText = autofixView
+    ? formatAutofixPrToolView(autofixView, language)
+    : undefined;
   // Document exports carry a bounded, safe text preview. Keep the full answer
   // in an expanded row instead of reducing it to the one-line header summary.
   const quotaDisplay =
     tool.status === 'failed'
       ? formatSubscriptionQuotaDisplay(tool.rawOutput, t)
       : undefined;
-  const result =
+  const baseResult =
     quotaDisplay ??
     (transcriptRenderMode === 'document' && expanded
       ? (extractText(tool) ?? getToolResultSummary(tool))
       : getToolResultSummary(tool));
+  const result =
+    quotaDisplay ??
+    (autofixText?.result && !(transcriptRenderMode === 'document' && expanded)
+      ? autofixText.result
+      : baseResult);
   const summaryShell = isShellToolName(tool.toolName);
-  const description = summaryShell
-    ? getToolSummaryDescription(tool, workspaceCwd)
-    : fullDescription;
+  const autofixDescription = autofixText
+    ? [
+        autofixText.description,
+        autofixText.result || getToolResultSummary(tool),
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : '';
+  const description = autofixDescription
+    ? truncateText(autofixDescription, 160)
+    : summaryShell
+      ? getToolSummaryDescription(tool, workspaceCwd)
+      : fullDescription;
   const displayName = localizeToolDisplayName(tool.toolName, t);
   const elapsed =
     waitingForApproval ||
@@ -1853,10 +1889,12 @@ export const ToolLine = memo(function ToolLine({
     showDescriptionInDetail && !isShell && !isSearch && !isRead;
   const expandedCardDetail = isMachineToolDescription(
     tool,
-    fullDescription,
+    autofixText ? description : fullDescription,
     workspaceCwd,
   ) ? (
-    <MachineText>{fullDescription}</MachineText>
+    <MachineText>{autofixText ? description : fullDescription}</MachineText>
+  ) : autofixText ? (
+    description
   ) : (
     fullDescription
   );
@@ -2297,7 +2335,7 @@ export const ToolGroup = memo(function ToolGroup({
   isLocateFlashing = false,
   generateContent,
 }: ToolGroupProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const transcriptRenderMode = useTranscriptRenderMode();
   const documentMode = transcriptRenderMode === 'document';
   const documentExpanded = useTranscriptDocumentExpanded();
@@ -2557,7 +2595,13 @@ export const ToolGroup = memo(function ToolGroup({
                 workspaceCwd={workspaceCwd}
               />
             ) : (
-              formatToolGroupSummary(tools, t, workspaceCwd, compactSummary)
+              formatToolGroupSummary(
+                tools,
+                t,
+                workspaceCwd,
+                compactSummary,
+                language,
+              )
             )}
           </span>
           <span
