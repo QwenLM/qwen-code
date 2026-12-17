@@ -477,17 +477,20 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,170,010 injected JS bytes (component CSS 2,008,138; third-party input mix
 // unchanged, forbidden-input guard passes). Re-track with the same 713 / 1,713
 // margins.
-// Merging main 4db6d30716b5 with the trajectory polish branch measures
-// 2,171,969 injected JS bytes on this host's full build (component CSS
-// 2,009,311); the FORBIDDEN_DOCUMENT_INPUTS guard passes and the
-// third-party input mix is unchanged. Re-track to the merged measurement
+// Merging main 4db6d30716b5 (the 2,170,010 row plus main's own growth since
+// f72a1b0d0158, which measures 2,170,686 injected JS bytes on Node 26.12.1,
+// component CSS 2,009,288) with this PR's CJK-aware bare-URL boundary plugin
+// inlined into the managed-session export entry measures 2,173,789 injected
+// JS bytes on Node 26.12.1: +3,103 over that base, all first-party
+// (first-party pre-minify 2,195,682 -> 2,200,468), third-party mix unchanged
+// and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713
+// margins.
+// Merging main 4c2fcd2aeec5 with the trajectory polish branch measures
+// 2,170,740 injected JS bytes on this host's full build (Node 22.22.2,
+// component CSS 2,009,311); the FORBIDDEN_DOCUMENT_INPUTS guard passes and
+// the third-party input mix is unchanged. Re-track to the merged measurement
 // with the derived 713 / 1,713 warning and ceiling margins.
-// Merging main 7347d91a1e1c with the trajectory polish branch measures
-// 2,167,637 injected JS bytes on this host's full build (component CSS
-// 2,009,311); the FORBIDDEN_DOCUMENT_INPUTS guard passes and the
-// third-party input mix is unchanged. Re-track to the merged measurement
-// with the derived 713 / 1,713 warning and ceiling margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_167_637;
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_170_740;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

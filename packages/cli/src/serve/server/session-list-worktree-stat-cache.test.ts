@@ -90,6 +90,88 @@ describe('session-list worktree stat cache and single-flight', () => {
     clearWorktreeStatCache();
   });
 
+  it('reuses realpath resolution for an unchanged removed-worktree parent directory', async () => {
+    const sid = '550e8400-e29b-41d4-a716-446655440811';
+    const archiveKey = `${sid}.1700000000000.1234.worktree-snapshot.tar.gz`;
+    const metaKey = `${sid}.1700000000000.1234.worktree-snapshot.json`;
+    const wtRoot = path.join(workspaceCwd, '.qwen', 'worktrees');
+    const removedPath = path.join(wtRoot, 'removed-slug');
+    await fs.mkdir(wtRoot, { recursive: true });
+    await fs.mkdir(chatsDir, { recursive: true });
+    await fs.writeFile(
+      path.join(chatsDir, `${sid}.jsonl`),
+      `${JSON.stringify({
+        uuid: `${sid}-u1`,
+        parentUuid: null,
+        sessionId: sid,
+        timestamp: '2026-06-01T00:00:00.000Z',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'removed worktree test' }] },
+        cwd: workspaceCwd,
+      })}\n`,
+    );
+    await fs.writeFile(path.join(chatsDir, archiveKey), 'fake-tar-gz');
+    await fs.writeFile(
+      path.join(chatsDir, metaKey),
+      JSON.stringify({
+        version: 2,
+        sessionId: sid,
+        slug: 'removed-slug',
+        baseCommit: '0'.repeat(40),
+        headCommit: '0'.repeat(40),
+        branch: '',
+        dirty: { tracked: 0, untracked: 0, deleted: [] },
+        createdAt: 1700000000000,
+      }),
+    );
+    await writeWorktreeSession(path.join(chatsDir, `${sid}.worktree.json`), {
+      slug: 'removed-slug',
+      worktreePath: removedPath,
+      worktreeBranch: 'worktree/removed-slug',
+      originalCwd: workspaceCwd,
+      workspaceCwd,
+      originalBranch: 'main',
+      worktreeBase: '0'.repeat(40),
+      originalHeadCommit: '0'.repeat(40),
+      worktreeRemoved: { archiveKey },
+    });
+    await new Promise((r) => setTimeout(r, 80));
+
+    const port = 43212;
+    const token = 'wt-realpath-token';
+    const app = createServeApp(
+      {
+        port,
+        hostname: '127.0.0.1',
+        workspace: workspaceCwd,
+        token,
+        mode: 'http-bridge',
+      },
+      undefined,
+      { bridge, boundWorkspace: workspaceCwd, primaryWorkspaceTrusted: true },
+    );
+    const get = (url: string) =>
+      request(app)
+        .get(url)
+        .set('Host', `127.0.0.1:${port}`)
+        .set('Authorization', `Bearer ${token}`);
+    const url = `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&size=20`;
+    const cold = await get(url).expect(200);
+    const etag = cold.headers['etag'] as string;
+    await new Promise((r) => setTimeout(r, 80));
+    await get(url).set('If-None-Match', etag).expect(304);
+
+    const realpathSpy = vi.spyOn(fs, 'realpath');
+    // Unrelated sibling writes in an ancestor directory update its mtime/ctime
+    // but must NOT invalidate the cached realpath resolution.
+    await fs.writeFile(path.join(workspaceCwd, 'unrelated-sibling.tmp'), 'ok');
+    await get(url).set('If-None-Match', etag).expect(304);
+    expect(
+      realpathSpy.mock.calls.filter(([target]) => String(target) === wtRoot),
+    ).toHaveLength(0);
+    realpathSpy.mockRestore();
+  });
+
   it('reuses settled worktree marker stamps across rebuilt FastEtagRecords while catching immediate rewrites', async () => {
     await fs.mkdir(chatsDir, { recursive: true });
     await fs.writeFile(
@@ -189,5 +271,93 @@ describe('session-list worktree stat cache and single-flight', () => {
 
     clearSessionListEtagCache();
     expect(getSharedWorktreeMarkerStamp(markerPath, sessionA)).toBeUndefined();
+  });
+
+  it('invalidates cached directory resolution when a multi-level ancestor is swapped to a symlink', async () => {
+    const ws = await fs.realpath(workspaceCwd);
+    const escaped = path.join(tmpRoot, 'escaped-qwen');
+    const qwenDir = path.join(ws, '.qwen');
+    const wtDir = path.join(qwenDir, 'worktrees', 'wt-ancestor');
+    await fs.mkdir(wtDir, { recursive: true });
+    await createWorktreeSessionMarkerExclusive(wtDir, sessionA);
+
+    const wsChatsDir = path.join(
+      new Storage(ws, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(wsChatsDir, { recursive: true });
+    await fs.writeFile(
+      path.join(wsChatsDir, `${sessionA}.jsonl`),
+      `${JSON.stringify({
+        uuid: 'u1',
+        parentUuid: null,
+        sessionId: sessionA,
+        timestamp: '2026-12-16T00:00:00.000Z',
+        type: 'user',
+        cwd: ws,
+        version: '0.30.3',
+        message: { role: 'user', parts: [{ text: 'ancestor test' }] },
+      })}\n`,
+    );
+    await writeWorktreeSession(
+      path.join(wsChatsDir, `${sessionA}.worktree.json`),
+      {
+        slug: 'wt-ancestor',
+        worktreePath: wtDir,
+        worktreeBranch: 'worktree-wt-ancestor',
+        originalCwd: ws,
+        workspaceCwd: ws,
+        originalBranch: 'main',
+        originalHeadCommit: 'abc1234',
+      },
+    );
+    await new Promise((r) => setTimeout(r, 80));
+
+    const port = 43212;
+    const token = 'wt-ancestor-token';
+    const app = createServeApp(
+      {
+        port,
+        hostname: '127.0.0.1',
+        workspace: ws,
+        token,
+        mode: 'http-bridge',
+      },
+      undefined,
+      { bridge, boundWorkspace: ws, primaryWorkspaceTrusted: true },
+    );
+    const get = (url: string) =>
+      request(app)
+        .get(url)
+        .set('Host', `127.0.0.1:${port}`)
+        .set('Authorization', `Bearer ${token}`);
+
+    const url = `/workspaces/${encodeURIComponent(ws)}/sessions?size=20`;
+    const first = await get(url).expect(200);
+    const etag = first.headers['etag'] as string;
+    expect(first.body.sessions[0]?.worktree?.path).toBe(wtDir);
+    await new Promise((r) => setTimeout(r, 80));
+    await get(url).set('If-None-Match', etag).expect(304);
+
+    // Move grandparent `.qwen` outside the workspace and replace it with a
+    // symlink: both `lstat(wtDir)` and `lstat(dirname(wtDir))` keep identical
+    // dev/ino/mtime/ctime, while `realpath(wtDir)` escapes the workspace.
+    await fs.rename(qwenDir, escaped);
+    await fs.symlink(escaped, qwenDir);
+
+    const origRealpath = fs.realpath.bind(fs);
+    let realpathCallsForWt = 0;
+    vi.spyOn(fs, 'realpath').mockImplementation((async (
+      p: Parameters<typeof fs.realpath>[0],
+      opts?: Parameters<typeof fs.realpath>[1],
+    ) => {
+      if (String(p) === wtDir) realpathCallsForWt += 1;
+      return origRealpath(p, opts);
+    }) as typeof fs.realpath);
+
+    // Fast-304 must detect the 2-level ancestor symlink swap and re-resolve
+    // realpath rather than hitting directoryResolutionCache.
+    await get(url).set('If-None-Match', etag);
+    expect(realpathCallsForWt).toBeGreaterThanOrEqual(1);
   });
 });
