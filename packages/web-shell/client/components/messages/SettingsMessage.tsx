@@ -591,20 +591,28 @@ function SettingInput({
       return;
     }
     onClearError();
-    if (draft === currentValue) return;
-    if (name === 'ui.brand.name' && draft.length > 80) {
+    const nextValue =
+      name === 'ui.brand.name' && draft.length > 0 && !draft.trim()
+        ? ''
+        : draft;
+    if (nextValue === currentValue) {
+      if (draft !== currentValue) setDraft(currentValue);
+      return;
+    }
+    if (name === 'ui.brand.name' && nextValue.length > 80) {
       onValidationError(t('settings.invalidBrandName'));
       return;
     }
     if (
       name === 'ui.brand.logoPath' &&
-      draft &&
-      !/^brand\/[A-Za-z0-9][A-Za-z0-9_-]*\.svg$/.test(draft)
+      nextValue &&
+      !/^brand\/[A-Za-z0-9][A-Za-z0-9_-]*\.svg$/.test(nextValue)
     ) {
       onValidationError(t('settings.invalidBrandLogoPath'));
       return;
     }
-    applyCommitResult(onCommit(draft), () => setDraft(currentValue));
+    if (nextValue !== draft) setDraft(nextValue);
+    applyCommitResult(onCommit(nextValue), () => setDraft(currentValue));
   };
 
   return (
@@ -1737,7 +1745,9 @@ export function SettingsMessage({
         formatSettingLabel(setting, t),
         disabled,
         setting.key === 'model.reasoningEffort'
-          ? String(value ?? t('settings.value.unset'))
+          ? value === 'none'
+            ? t('reasoning.effort.none')
+            : String(value ?? t('settings.value.unset'))
           : undefined,
       );
     }

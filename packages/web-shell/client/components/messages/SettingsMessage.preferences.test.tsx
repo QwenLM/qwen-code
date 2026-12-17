@@ -101,6 +101,41 @@ it.each([
   },
 );
 
+it('normalizes whitespace-only brand name input to an empty override', async () => {
+  const setValue = vi.fn().mockResolvedValue({ requiresRestart: false });
+  const panel = renderPanel(
+    makeState([brand('ui.brand.name', 'Team')], setValue),
+    {
+      initialScope: 'user',
+    },
+  );
+  const input = panel.querySelector<HTMLInputElement>(
+    '[name="ui.brand.name"]',
+  )!;
+  await commit(input, '   ');
+  expect(input.value).toBe('');
+  expect(setValue).toHaveBeenCalledWith('user', 'ui.brand.name', '');
+});
+
+it('localizes a saved "none" reasoning effort value instead of showing raw text', () => {
+  const reasoning: DaemonSettingDescriptor = {
+    ...themeSetting(),
+    key: 'model.reasoningEffort',
+    type: 'enum',
+    category: 'Model',
+    default: undefined,
+    options: [{ value: 'high', label: 'High' }],
+    values: { effective: 'none', user: 'none' },
+  };
+  const panel = renderPanel(makeState([reasoning], vi.fn()), {
+    initialScope: 'user',
+  });
+  const trigger = panel.querySelector<HTMLButtonElement>(
+    'button[role="combobox"]',
+  )!;
+  expect(trigger.textContent).toBe('Off');
+});
+
 it.each(['ui.hideTips', 'worktree.defaultForNewSessions'])(
   'persists %s through the boolean control',
   async (key) => {

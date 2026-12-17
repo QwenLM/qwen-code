@@ -1032,7 +1032,7 @@ export function registerWorkspaceSettingsRoutes(
             ? undefined
             : 'Expected a list of distinct Web Shell approval modes'
           : (validateSettingValue(def, value) ??
-            validateBrandSetting(key, value));
+            validateBrandSetting(key, value, deps.env));
       if (validationError) {
         res.status(400).json({
           error: validationError,

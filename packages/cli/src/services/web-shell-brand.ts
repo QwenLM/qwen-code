@@ -10,6 +10,7 @@ import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.j
 import { stripTerminalControlSequences } from '@qwen-code/qwen-code-core/utils/terminalSafe.js';
 import { SaxesParser } from 'saxes';
 import { getUserSettingsDir } from '@qwen-code/settings/config/settings.js';
+import { getGlobalQwenDirLite } from '@qwen-code/settings/config/storage-paths-lite.js';
 import type { LoadedSettings } from '../config/settings.js';
 import { resolvePath } from '../utils/resolvePath.js';
 
@@ -93,14 +94,26 @@ const EDITABLE_LOGO = /^brand\/[A-Za-z0-9][A-Za-z0-9_-]*\.svg$/;
 export function validateBrandSetting(
   key: string,
   value: unknown,
+  environment?: Readonly<NodeJS.ProcessEnv>,
 ): string | undefined {
-  if (typeof value !== 'string' || !value.trim()) return undefined;
-  if (key === 'ui.brand.name' && /\$(?:\w+|\{[^}]+\})/.test(value)) {
-    return 'Use a literal brand name without environment placeholders.';
+  if (typeof value !== 'string' || value === '') return undefined;
+  if (key === 'ui.brand.name') {
+    if (/\$(?:\w+|\{[^}]+\})/.test(value)) {
+      return 'Use a literal brand name without environment placeholders.';
+    }
+    if (!stripTerminalControlSequences(value).replace(/\s+/g, ' ').trim()) {
+      return 'Use a non-empty brand name, or clear it to restore the default.';
+    }
+    if (value.length > MAX_BRAND_NAME_LENGTH) {
+      return `Brand name must be at most ${MAX_BRAND_NAME_LENGTH} characters.`;
+    }
+    return undefined;
   }
   if (key !== 'ui.brand.logoPath') return undefined;
   if (!EDITABLE_LOGO.test(value)) return 'Expected a path like brand/team.svg.';
-  const dir = getUserSettingsDir();
+  const dir = environment?.['QWEN_HOME']?.trim()
+    ? getGlobalQwenDirLite(environment)
+    : getUserSettingsDir();
   try {
     if (
       fs.lstatSync(path.join(dir, 'brand')).isDirectory() &&
@@ -122,12 +135,11 @@ export function brandSettingValues(
   const leaf = key === 'ui.brand.name' ? 'name' : 'logoPath';
   const raw = settings.user.originalSettings?.ui?.brand?.[leaf];
   const resolved = readBrandLeaf(settings, leaf).resolved?.value;
-  const visible = (value: string | undefined) =>
-    leaf === 'name'
-      ? (sanitizeBrandName(value ?? '') ?? '')
-      : value && EDITABLE_LOGO.test(value)
-        ? value
-        : '';
+  const visible = (value: string | undefined) => {
+    if (leaf === 'name') return sanitizeBrandName(value ?? '') ?? '';
+    const trimmed = value?.trim();
+    return trimmed && EDITABLE_LOGO.test(trimmed) ? trimmed : '';
+  };
   return {
     effective: visible(resolved),
     ...(typeof raw === 'string' ? { user: visible(raw) } : {}),

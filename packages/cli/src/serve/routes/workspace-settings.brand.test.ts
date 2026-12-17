@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SettingScope } from '@qwen-code/settings/config/settings.js';
+import { validateBrandSetting } from '../../services/web-shell-brand.js';
 import {
   makeApp,
   makeQualifiedApp,
@@ -47,7 +48,7 @@ describe('Web Shell brand settings', () => {
         file,
         JSON.stringify({ ui: { brand: { name, logoPath } } }),
       );
-    seed(join(home, 'settings.json'), '$SECRET', 'brand/team.svg');
+    seed(join(home, 'settings.json'), '$SECRET', '  brand/team.svg  ');
     seed(system, ' System   Name ', '${SECRET}');
     seed(
       join(workspaceCwd, '.qwen', 'settings.json'),
@@ -143,6 +144,10 @@ describe('Web Shell brand settings', () => {
     const { app, persistSetting, broadcastSettingsChanged } = makeApp();
     for (const [key, value] of [
       [name, '${SECRET}'],
+      [name, 'x'.repeat(81)],
+      [name, '   '],
+      [name, '\u001b[31m'],
+      [logo, '   '],
       [logo, join(home, 'outside.svg')],
       [logo, 'brand/../outside.svg'],
       [logo, 'brand/team.svg'],
@@ -157,6 +162,22 @@ describe('Web Shell brand settings', () => {
     }
     expect(persistSetting).not.toHaveBeenCalled();
     expect(broadcastSettingsChanged).not.toHaveBeenCalled();
+  });
+
+  it('resolves brand/ against injected environment QWEN_HOME rather than process.env', () => {
+    const injectedHome = join(home, 'injected');
+    mkdirSync(join(injectedHome, 'brand'), { recursive: true });
+    writeFileSync(join(injectedHome, 'brand/team.svg'), svg);
+    expect(
+      validateBrandSetting(logo, 'brand/team.svg', { QWEN_HOME: injectedHome }),
+    ).toBeUndefined();
+    const emptyHome = join(home, 'empty');
+    mkdirSync(emptyHome, { recursive: true });
+    mkdirSync(join(home, 'brand'), { recursive: true });
+    writeFileSync(join(home, 'brand/team.svg'), svg);
+    expect(
+      validateBrandSetting(logo, 'brand/team.svg', { QWEN_HOME: emptyHome }),
+    ).toMatch(/SVG/);
   });
 
   it('refuses a linked brand directory even when its target contains valid SVG', async () => {
