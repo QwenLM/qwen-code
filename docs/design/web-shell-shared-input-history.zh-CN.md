@@ -46,7 +46,7 @@
 
 常规提交由服务端自动写入，无需前端额外发起写请求：
 
-- `POST /session/:id/prompt`：当受理成功（`!admission.deduplicated`）且非外部 channel 中继（`!classification.channelPrompt && !classification.requestedChannelPrompt`）时，优先取 `classification.submittedPrompt`（保留原始 `@file` / `/slash` 文本），否则拼接 `prompt` 中的文本块，写入 `runtime.workspaceCwd` 的 `prompt` 历史。
+- `POST /session/:id/prompt`：当受理成功（`!admission.deduplicated`）且非外部 channel 中继（`!classification.channelPrompt && !classification.requestedChannelPrompt`）时，优先取 `classification.submittedPrompt`（保留原始 `@file` / `/slash` 文本）若非空；否则仅当 `prompt` 首个内容块是文本块时记录其去掉首尾空白后的非空文本，首块非文本或文本为空时不记录，写入 `runtime.workspaceCwd` 的 `prompt` 历史。后续块可能承载 `@` 导入的文件内容，且输入历史会在多设备间共享，因此只把首个文本块视为用户输入。
 - 宿主生成的命令可显式指定 `suppressInputHistory: true` 退出记录。Web Shell 将其用于 `/model --fast`、`/language output`、`/compress` 和定时任务的手动 `Run now`；宿主命令的重试会沿首次 prompt 与重试状态继续传递该标志，而不是把所有重试都从历史中排除。普通用户输入即使没有 `submittedPrompt` 元数据，仍按上述规则回退记录。daemon 消费该标志并从转发给 agent 的请求体中移除，它不是 prompt 正文。
 - `POST /session/:id/mid-turn-message`：在 `enqueueMidTurnMessage` 返回 `accepted: true` 且 `trimmed` 非空时，检查该消息原有的 mid-turn 快照，仅在所给 `messageId` 不属于已有 queued、settled、promoted ID 时写入 `runtime.workspaceCwd` 的 `prompt` 历史。被拒绝的消息和幂等 replay 确认不写入；新的有效 ID 仍正常记录。
 - `POST /session/:id/shell`：校验 `command.trim()` 通过后，立即写入 `runtime.workspaceCwd` 的 `shell` 历史。
