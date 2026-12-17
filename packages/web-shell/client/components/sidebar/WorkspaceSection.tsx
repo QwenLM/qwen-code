@@ -298,6 +298,8 @@ interface WorkspaceSectionProps {
   onOpenCommit?: (workspaceCwd: string) => void;
   /** Pull requests entry for the same picker; omitted when unsupported. */
   onOpenGitPrs?: (workspaceCwd: string) => void;
+  /** Worktrees entry for the same picker; omitted when unsupported. */
+  onOpenGitWorktrees?: (workspaceCwd: string) => void;
   /** Opens the management view for a clicked overview facet in this workspace. */
   onOpenOverviewItem?: (
     item: WorkspaceOverviewItem,
@@ -389,6 +391,7 @@ export function WorkspaceSection({
   onOpenGitDiff,
   onOpenCommit,
   onOpenGitPrs,
+  onOpenGitWorktrees,
   onOpenOverviewItem,
   manageableOverviewItems,
   isTouchActions = false,
@@ -1438,6 +1441,9 @@ export function WorkspaceSection({
                       : undefined,
                     onOpenPrs: onOpenGitPrs
                       ? () => onOpenGitPrs(workspace.cwd)
+                      : undefined,
+                    onOpenWorktrees: onOpenGitWorktrees
+                      ? () => onOpenGitWorktrees(workspace.cwd)
                       : undefined,
                     onStatusRefreshed: setGitStatus,
                     onBranchChanged: () => void loadGitStatus(),

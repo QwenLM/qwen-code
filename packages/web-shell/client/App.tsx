@@ -451,6 +451,7 @@ import { MemoryMessage } from './components/messages/MemoryMessage';
 import { AuthMessage } from './components/messages/AuthMessage';
 import { ToolsDialog } from './components/dialogs/ToolsDialog';
 import { GitDialog, type GitDialogView } from './components/dialogs/GitDialog';
+import { resolveDaemonStatusWorktreesWorkspaceCwd } from './components/dialogs/GitWorktreesWorkspaceSwitcher';
 import {
   BranchSessionDialog,
   type BranchSessionIsolation,
@@ -15307,17 +15308,32 @@ export function App({
       view: 'commit',
     });
   }, [connection.sessionId, gitDiffWorkspaceCwd, sessionWorktree]);
-  const handleOpenWorktrees = useCallback(() => {
-    if (!gitDiffWorkspaceCwd) return;
-    // The dialog's tab bar reaches Changes and History from here, and both
-    // read `gitCwd`. Omitting it would answer a session running in a worktree
-    // with the workspace root's diff and log.
-    setGitDialog({
-      workspaceCwd: gitDiffWorkspaceCwd,
-      gitCwd: sessionWorktree?.path,
-      view: 'worktrees',
-    });
-  }, [gitDiffWorkspaceCwd, sessionWorktree?.path]);
+  const handleOpenWorktrees = useCallback(
+    (targetCwd?: unknown) => {
+      const cwd =
+        typeof targetCwd === 'string' ? targetCwd : gitDiffWorkspaceCwd;
+      if (!cwd) return;
+      // The dialog's tab bar reaches Changes and History from here, and both
+      // read `gitCwd`. Omitting it would answer a session running in a worktree
+      // with the workspace root's diff and log.
+      setGitDialog({
+        workspaceCwd: cwd,
+        gitCwd: cwd === activeWorkspaceCwd ? sessionWorktree?.path : undefined,
+        view: 'worktrees',
+      });
+    },
+    [activeWorkspaceCwd, gitDiffWorkspaceCwd, sessionWorktree?.path],
+  );
+  const statusWorktreesCwd = resolveDaemonStatusWorktreesWorkspaceCwd({
+    projectFeaturesAvailable,
+    gitWorktreesSupported,
+    gitDiffWorkspaceCwd,
+    workspaces,
+    lockedWorkspaceCwd,
+    activeWorkspaceCwd,
+    selectedWorkspaceGitStatus,
+    fallbackWorkspaceCwd: workspace.workspaceCwd,
+  });
   const handleOpenLog = useCallback(() => {
     if (!gitDiffWorkspaceCwd) return;
     setGitDialog({
@@ -27613,14 +27629,15 @@ export function App({
               gitCwd={gitDialog.gitCwd}
               initialView={gitDialog.view}
               sessionId={gitDialog.gitSessionId ?? connection.sessionId}
+              lockedWorkspaceCwd={lockedWorkspaceCwd}
               resolveSessionForWorkspace={resolveSessionForWorkspace}
-              onOpenSession={(sessionId) => {
-                const { workspaceCwd } = gitDialog;
+              onOpenSession={(sessionId, targetWorkspaceCwd) => {
+                const workspaceCwd = targetWorkspaceCwd ?? gitDialog.workspaceCwd;
                 setGitDialog(undefined);
                 handleOpenSessionFromOverview(sessionId, workspaceCwd);
               }}
-              onNewWorktreeSession={() => {
-                const { workspaceCwd } = gitDialog;
+              onNewWorktreeSession={(targetWorkspaceCwd) => {
+                const workspaceCwd = targetWorkspaceCwd ?? gitDialog.workspaceCwd;
                 setGitDialog(undefined);
                 void handleNewWorktreeSession(workspaceCwd);
               }}
@@ -28425,6 +28442,11 @@ export function App({
                           })
                       : undefined
                   }
+                  onOpenGitWorktrees={
+                    projectFeaturesAvailable && gitWorktreesSupported
+                      ? handleOpenWorktrees
+                      : undefined
+                  }
                   onOpenAddWorkspace={
                     dynamicWorkspaceRegistrationSupported ||
                     hasRemoteWorkspaceLocation ||
@@ -29200,7 +29222,11 @@ export function App({
                             : undefined
                         }
                         onOpenSession={handleOpenSessionFromOverview}
-                        onOpenWorktrees={gitDiffWorkspaceCwd && gitWorktreesSupported ? handleOpenWorktrees : undefined}
+                        onOpenWorktrees={
+                          statusWorktreesCwd
+                            ? () => handleOpenWorktrees(statusWorktreesCwd)
+                            : undefined
+                        }
                         currentSessionId={connection.sessionId ?? undefined}
                         managedLocalOpsEnabled={
                           managedAgentProvider !== undefined || undefined

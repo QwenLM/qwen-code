@@ -21,6 +21,7 @@ import {
   EllipsisVerticalIcon,
   ExternalLinkIcon,
   FolderClosedIcon,
+  FolderGit2Icon,
   FolderOpenIcon,
   GitBranchIcon,
   GitForkIcon,
@@ -70,6 +71,7 @@ export interface WorkspaceMenuActions {
   openInManaged?: () => void;
   openInManagedState?: 'open' | 'import' | 'importing';
   openPullRequests?: () => void;
+  openWorktrees?: () => void;
   createGroup?: () => void;
   moveUp?: () => void;
   moveDown?: () => void;
@@ -140,6 +142,7 @@ export function hasWorkspaceMenuActions(
       actions.newWorktreeSession ||
       actions.openInManaged ||
       actions.openPullRequests ||
+      actions.openWorktrees ||
       actions.createGroup ||
       actions.moveUp ||
       actions.moveDown ||
@@ -298,6 +301,19 @@ export function WorkspaceMenu({
       >
         <GitPullRequestIcon />
         {t('githubPrs.title')}
+      </DropdownMenuItem>,
+    );
+  }
+  if (actions.openWorktrees) {
+    primary.push(
+      <DropdownMenuItem
+        key="worktrees"
+        className={itemClass}
+        data-web-shell-workspace-menu-worktrees
+        onSelect={actions.openWorktrees}
+      >
+        <FolderGit2Icon />
+        {t('branchPicker.action.worktrees')}
       </DropdownMenuItem>,
     );
   }
