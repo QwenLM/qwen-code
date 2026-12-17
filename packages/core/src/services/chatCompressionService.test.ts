@@ -872,6 +872,22 @@ describe('ChatCompressionService', () => {
     expect(result.info.warning).toBeUndefined();
   });
 
+  it('reads a trailing empty pin on a main-model selector as the main route (#16573)', async () => {
+    // `main\0` is unpinned for the shared predicate, so the side-query rides
+    // the main route and the window guard stays out of it. The raw gate this
+    // PR replaced split the pin out as '' and took the selector for a cold
+    // one, so it warned and fell back to the main model.
+    vi.mocked(mockConfig.getCompactionModel).mockReturnValue('test-model\0');
+    vi.mocked(mockConfig.getAllConfiguredModels).mockReturnValue([
+      { id: 'test-model', contextWindowSize: 1 },
+    ] as never[]);
+    arrangeForced();
+
+    const result = await run({ force: true, originalTokenCount: 100 });
+
+    expect(result.info.warning).toBeUndefined();
+  });
+
   it("measures the pinned endpoint's window for a same-id compaction pin (#12760)", async () => {
     const history: Content[] = [
       { role: 'user', parts: [{ text: 'msg1' }] },
@@ -2278,7 +2294,7 @@ describe('ChatCompressionService.compress cache sharing', () => {
     // model the session already uses yields `openai:test-model` against
     // `getModel()`'s `test-model`. That selector is a different *string* but the
     // same *route*: the send layer resolves it to the main content generator
-    // (baseLlmClient.ts:861-871), so the ceiling reported by that endpoint
+    // (baseLlmClient.ts isMainRouteSelector + resolveForModel's early return), so the ceiling reported by that endpoint
     // describes this side-query and must bind. Sized against the inferred window
     // instead, the unclamped 20_000 reserve overflows the real ceiling and the
     // server rejects the recovery request itself.

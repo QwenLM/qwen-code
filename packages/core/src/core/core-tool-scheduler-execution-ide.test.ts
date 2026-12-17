@@ -4,8 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { mkdtempSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Config } from '../config/config.js';
+import type { Config, ShellExecutionSandboxPolicy } from '../config/config.js';
 import { IdeClient } from '../ide/ide-client.js';
 import type { ToolCallConfirmationDetails } from '../tools/tools.js';
 import { CoreToolScheduler } from './coreToolScheduler.js';
@@ -59,8 +62,109 @@ describe('execution environment IDE boundary', () => {
         expect(IdeClient.getInstance).not.toHaveBeenCalled();
         expect(openDiff).not.toHaveBeenCalled();
       } else {
+        expect(IdeClient.getInstance).toHaveBeenCalledWith({
+          sandboxed: false,
+        });
         expect(openDiff).toHaveBeenCalledWith('/etc/hosts', 'worker updated');
       }
     },
   );
+
+  it('opens sandboxed IDE diffs only for writable unmasked workspace paths and fails closed otherwise', async () => {
+    const tempRoot = realpathSync(
+      mkdtempSync(path.join(os.tmpdir(), 'qwen-ide-sandbox-')),
+    );
+    const workspace = path.join(tempRoot, 'workspace');
+    const maskedDir = path.join(workspace, '.secret');
+    mkdirSync(maskedDir, { recursive: true });
+    try {
+      const openDiff = vi.fn().mockResolvedValue({ status: 'rejected' });
+      const getInstanceSpy = vi
+        .spyOn(IdeClient, 'getInstance')
+        .mockResolvedValue({
+          isDiffingEnabled: () => true,
+          openDiff,
+        } as unknown as IdeClient);
+
+      const runWith = async (
+        policy: ShellExecutionSandboxPolicy,
+        filePath: string,
+      ) => {
+        const scheduler = new CoreToolScheduler({
+          config: {
+            getToolRegistry: () => undefined,
+            getIdeMode: () => true,
+            getExecutionEnvironment: () => undefined,
+            getShellExecutionSandbox: () => policy,
+          } as unknown as Config,
+          onAllToolCallsComplete: vi.fn(),
+          onToolCallsUpdate: vi.fn(),
+          getPreferredEditor: () => 'vscode',
+          onEditorClose: vi.fn(),
+        });
+        const details: ToolCallConfirmationDetails = {
+          type: 'edit',
+          title: 'Sandbox edit',
+          fileName: path.basename(filePath),
+          filePath,
+          fileDiff: 'diff',
+          originalContent: 'old',
+          newContent: 'new',
+          onConfirm: vi.fn(),
+        };
+        await (
+          scheduler as unknown as {
+            openIdeDiffIfEnabled(
+              details: ToolCallConfirmationDetails,
+              callId: string,
+              signal: AbortSignal,
+            ): Promise<void>;
+          }
+        ).openIdeDiffIfEnabled(
+          details,
+          'sandbox-call',
+          new AbortController().signal,
+        );
+      };
+
+      const basePolicy: ShellExecutionSandboxPolicy = {
+        workspace,
+        installation: path.join(tempRoot, 'install'),
+        state: path.join(tempRoot, 'state'),
+        filesystem: 'workspace-write',
+        network: 'closed',
+        maskedPaths: [maskedDir],
+      };
+
+      // Allowed: workspace-write inside admitted workspace
+      const insideFile = path.join(workspace, 'src', 'index.ts');
+      await runWith(basePolicy, insideFile);
+      expect(getInstanceSpy).toHaveBeenCalledWith({ sandboxed: true });
+      expect(openDiff).toHaveBeenCalledWith(insideFile, 'new');
+
+      getInstanceSpy.mockClear();
+      openDiff.mockClear();
+
+      // Denied: read-only filesystem policy
+      await runWith({ ...basePolicy, filesystem: 'read-only' }, insideFile);
+      expect(getInstanceSpy).not.toHaveBeenCalled();
+      expect(openDiff).not.toHaveBeenCalled();
+
+      // Denied: outside admitted workspace
+      await runWith(basePolicy, path.join(tempRoot, 'outside.ts'));
+      expect(getInstanceSpy).not.toHaveBeenCalled();
+      expect(openDiff).not.toHaveBeenCalled();
+
+      // Denied: inside maskedPaths
+      await runWith(basePolicy, path.join(maskedDir, 'key.env'));
+      expect(getInstanceSpy).not.toHaveBeenCalled();
+      expect(openDiff).not.toHaveBeenCalled();
+
+      // Fails closed cleanly when IDE HTTP endpoint rejects openDiff
+      openDiff.mockRejectedValueOnce(new Error('ECONNREFUSED'));
+      await expect(runWith(basePolicy, insideFile)).resolves.toBeUndefined();
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
 });
