@@ -874,6 +874,54 @@ describe('BackgroundShellCard & ToolGroup integration', () => {
       pid: undefined,
       outputFile: '/tmp/promoted.log',
     });
+    expect(
+      parseBackgroundShellMeta(
+        makeBgShellTool({
+          rawOutput: [
+            'Background shell started.',
+            'id: bg_x',
+            'output file:',
+            'real output',
+          ].join('\n'),
+        }),
+      ),
+    ).toEqual({ taskId: 'bg_x', pid: undefined, outputFile: undefined });
+    expect(
+      parseBackgroundShellMeta(
+        makeBgShellTool({
+          rawOutput: [
+            'Background shell started.',
+            'id: bg_x',
+            'Output snapshot at promote time saved to:',
+            'real output',
+          ].join('\n'),
+        }),
+      ),
+    ).toEqual({ taskId: 'bg_x', pid: undefined, outputFile: undefined });
+    expect(
+      parseBackgroundShellMeta(
+        makeBgShellTool({
+          rawOutput: [
+            'Background shell started.',
+            'id: bg_x',
+            'pid:',
+            '4242',
+          ].join('\n'),
+        }),
+      ),
+    ).toEqual({ taskId: 'bg_x', pid: undefined, outputFile: undefined });
+    expect(
+      parseBackgroundShellMeta(
+        makeBgShellTool({
+          rawOutput: [
+            'Background shell started.',
+            'id: bg_x',
+            'output file:   ',
+            'real output',
+          ].join('\n'),
+        }),
+      ),
+    ).toEqual({ taskId: 'bg_x', pid: undefined, outputFile: undefined });
     const raw = [
       'Background shell started.',
       'id: bg_slow',

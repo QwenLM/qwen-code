@@ -15,11 +15,11 @@ export interface BackgroundShellMeta {
 
 const STARTED_BANNER_RE =
   /^Background shell(?:\s+(\S+))?\s+started\b(?:\s*\(pid\s+(\d+)\))?/i;
-const PID_LINE_RE = /^pid:\s*(\d+)\s*$/im;
+const PID_LINE_RE = /^pid:[ \t]*(\d+)[ \t]*\r?$/im;
 const BANNER_ENVELOPE_RE =
   /^Background shell(?:\s+(\S+))?\s+started\b(?:\s*\(pid\s+(\d+)\))?\.$/i;
 const OUTPUT_FILE_ENVELOPE_RE =
-  /^(?:output file|Output snapshot at promote time saved to):\s*(.+)$/im;
+  /^(?:output file|Output snapshot at promote time saved to):[ \t]*([^ \t\r\n].*)$/im;
 
 export function isBackgroundShellBannerLine(line: string): boolean {
   return BANNER_ENVELOPE_RE.test(line);
