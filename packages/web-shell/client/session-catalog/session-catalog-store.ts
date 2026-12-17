@@ -1154,6 +1154,11 @@ export class SessionCatalogStore {
     return this.liveSessionsByWorkspace.has(workspaceCwd);
   }
 
+  getLiveSessions(workspaceCwd: string): readonly DaemonSessionLiveState[] {
+    const sessions = this.liveSessionsByWorkspace.get(workspaceCwd);
+    return sessions ? [...sessions.values()] : [];
+  }
+
   getLiveSessionRequestStartedAt(workspaceCwd: string): number | undefined {
     return this.liveSessionRequestTimes.get(workspaceCwd);
   }

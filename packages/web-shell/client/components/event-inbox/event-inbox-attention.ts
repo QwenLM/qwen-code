@@ -1,0 +1,164 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useEffect, useMemo, useState } from 'react';
+import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store.js';
+import { getSessionIdentity } from '../overview/overview-model.js';
+import {
+  INBOX_ACKS_CHANGED_EVENT,
+  isEventAcked,
+  makeEventInboxId,
+  readInboxAckMap,
+  type EventInboxAckMap,
+} from './event-inbox-model.js';
+
+export interface EventInboxAttentionSession {
+  sessionId: string;
+  workspaceCwd: string;
+  isWaitingForPermission: boolean;
+  isWaitingForUserQuestion: boolean;
+  hasTurnError?: boolean;
+  parentSessionId?: string;
+  updatedAt?: string;
+}
+
+/**
+ * Counts only actionable/blocking inbox signals that the sidebar badge should
+ * advertise: sessions waiting on the user, unacknowledged turn errors,
+ * daemon issues, and PR watches needing human decisions. Completed turns,
+ * merge-ready PRs, and ambient running activity stay out of the badge.
+ */
+export function deriveEventInboxAttentionCount({
+  sessions,
+  daemonIssueCount = 0,
+  prWatchNeedsHumanCount = 0,
+  ackMap,
+}: {
+  sessions: readonly EventInboxAttentionSession[];
+  daemonIssueCount?: number;
+  prWatchNeedsHumanCount?: number;
+  ackMap: EventInboxAckMap;
+}): number {
+  let count = 0;
+  const counted = new Set<string>();
+  for (const session of sessions) {
+    const identity = getSessionIdentity(session);
+    if (counted.has(identity)) continue;
+    if (session.isWaitingForPermission || session.isWaitingForUserQuestion) {
+      counted.add(identity);
+      count += 1;
+      continue;
+    }
+    if (!session.hasTurnError) continue;
+    counted.add(identity);
+    const kind = session.parentSessionId
+      ? 'sub_session_failed'
+      : 'turn_errored';
+    const item = {
+      id: makeEventInboxId(identity, kind),
+      ackable: true,
+      fingerprint: `err:${session.updatedAt ?? ''}`,
+    };
+    if (!isEventAcked(item, ackMap)) count += 1;
+  }
+  return (
+    count +
+    Math.max(0, Math.trunc(daemonIssueCount)) +
+    Math.max(0, Math.trunc(prWatchNeedsHumanCount))
+  );
+}
+
+function attentionSession(
+  summary: DaemonSessionSummary,
+  fallbackWorkspaceCwd: string,
+): EventInboxAttentionSession {
+  return {
+    sessionId: summary.sessionId,
+    workspaceCwd: summary.workspaceCwd || fallbackWorkspaceCwd,
+    isWaitingForPermission: summary.isWaitingForPermission === true,
+    isWaitingForUserQuestion: summary.isWaitingForUserQuestion === true,
+    hasTurnError: summary.hasTurnError === true,
+    parentSessionId: summary.parentSessionId,
+    updatedAt: summary.updatedAt || summary.createdAt,
+  };
+}
+
+export function useEventInboxAttentionCount({
+  client,
+  enabled,
+  workspaceCwds,
+  sessions,
+  daemonIssueCount,
+  prWatchNeedsHumanCount,
+}: {
+  client: DaemonClient;
+  enabled: boolean;
+  workspaceCwds: readonly string[];
+  sessions: readonly DaemonSessionSummary[];
+  daemonIssueCount: number;
+  prWatchNeedsHumanCount: number;
+}): number {
+  const store = useMemo(() => getSessionCatalogStore(client), [client]);
+  const workspaceKey = JSON.stringify(workspaceCwds);
+  const [, setVersion] = useState(0);
+
+  useEffect(() => {
+    if (!enabled) return;
+    const bump = () => setVersion((value) => value + 1);
+    const cwds = JSON.parse(workspaceKey) as string[];
+    const unsubscribers = [
+      store.subscribeCatalog(bump),
+      ...cwds.map((cwd) => store.subscribeLiveSessions(cwd, bump)),
+    ];
+    const onStorage = () => bump();
+    window.addEventListener(INBOX_ACKS_CHANGED_EVENT, onStorage);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      for (const unsubscribe of unsubscribers) unsubscribe();
+      window.removeEventListener(INBOX_ACKS_CHANGED_EVENT, onStorage);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [enabled, store, workspaceKey]);
+
+  if (!enabled) return 0;
+  const cwds = JSON.parse(workspaceKey) as string[];
+  const byIdentity = new Map<string, EventInboxAttentionSession>();
+  for (const cwd of cwds) {
+    for (const summary of store.peekWorkspaceSessions(cwd)) {
+      const item = attentionSession(summary, cwd);
+      byIdentity.set(getSessionIdentity(item), item);
+    }
+  }
+  for (const summary of sessions) {
+    const item = attentionSession(summary, cwds[0] ?? '');
+    byIdentity.set(getSessionIdentity(item), item);
+  }
+  for (const cwd of cwds) {
+    for (const live of store.getLiveSessions(cwd)) {
+      const identity = getSessionIdentity({
+        sessionId: live.sessionId,
+        workspaceCwd: cwd,
+      });
+      const summary = store.peekSessionSummary(live.sessionId, cwd);
+      byIdentity.set(identity, {
+        sessionId: live.sessionId,
+        workspaceCwd: cwd,
+        isWaitingForPermission: live.isWaitingForPermission === true,
+        isWaitingForUserQuestion: live.isWaitingForUserQuestion === true,
+        hasTurnError: live.hasTurnError ?? summary?.hasTurnError,
+        parentSessionId: summary?.parentSessionId,
+        updatedAt: (summary?.updatedAt || summary?.createdAt) ?? live.updatedAt,
+      });
+    }
+  }
+  return deriveEventInboxAttentionCount({
+    sessions: [...byIdentity.values()],
+    daemonIssueCount,
+    prWatchNeedsHumanCount,
+    ackMap: readInboxAckMap(),
+  });
+}

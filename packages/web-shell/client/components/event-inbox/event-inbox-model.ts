@@ -39,6 +39,7 @@ export const INBOX_WIDE_BREAKPOINT_PX = 960;
 
 const SPLIT_RATIO_STORAGE_KEY = 'qwen-web-shell-event-inbox-split-ratio';
 const ACK_STORAGE_KEY = 'qwen-web-shell-event-inbox-acks-v1';
+export const INBOX_ACKS_CHANGED_EVENT = 'qwen:event-inbox-acks-changed';
 
 export interface StoredAckEntry {
   fingerprint: string;
@@ -185,6 +186,7 @@ export function writeInboxAckMap(ackMap: EventInboxAckMap): void {
       ACK_STORAGE_KEY,
       JSON.stringify(pruneInboxAckMap(ackMap)),
     );
+    window.dispatchEvent(new Event(INBOX_ACKS_CHANGED_EVENT));
   } catch {
     // localStorage can be unavailable in private or embedded hosts.
   }
