@@ -6,6 +6,7 @@
 
 import { resolveModelConfig } from '@qwen-code/qwen-code-core/models/modelConfigResolver.js';
 import { ModelRegistry } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
+import { getModelPreferenceKey } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import type {
   ModelProvidersConfig,
   ProviderProtocolConfig,
@@ -20,13 +21,26 @@ export interface InboxModelConfig {
   env: NodeJS.ProcessEnv;
 }
 
+const ANTHROPIC_VERSION = '2023-06-01';
+const MAX_TOKENS = 8192;
+
+function isAnthropicNativeEndpoint(endpoint: string): boolean {
+  const hostname = new URL(endpoint).hostname.toLowerCase();
+  return (
+    hostname === 'api.anthropic.com' || hostname.endsWith('.anthropic.com')
+  );
+}
+
 export function inboxRoutes({
   modelProviders,
   providerProtocol,
   env,
 }: InboxModelConfig) {
   const registry = new ModelRegistry(modelProviders, providerProtocol);
-  const models = registry.getModelsForAuthType(AuthType.USE_OPENAI);
+  const models = [
+    ...registry.getModelsForAuthType(AuthType.USE_OPENAI),
+    ...registry.getModelsForAuthType(AuthType.USE_ANTHROPIC),
+  ];
   return buildAcpModelOptions(models).flatMap(({ model, modelId }) => {
     const { id, envKey, registryBaseUrl: baseUrl } = model;
     if (
@@ -58,10 +72,13 @@ export function inboxRoutes({
       env: { [envKey]: env[envKey] },
     });
     if (!apiKey?.trim()) return [];
-    url.pathname = `${url.pathname.replace(/\/$/, '')}/chat/completions`;
+    const anthropic = model.authType === AuthType.USE_ANTHROPIC;
+    url.pathname = `${url.pathname.replace(/\/$/, '')}${anthropic ? '/v1/messages' : '/chat/completions'}`;
     return [
       {
         id: modelId,
+        protocol: anthropic ? ('anthropic' as const) : ('openai' as const),
+        registryRouteKey: getModelPreferenceKey(model.authType, id, baseUrl),
         label: model.label,
         model: id,
         endpoint: url.href,
@@ -87,25 +104,93 @@ const reply = z.object({
     }),
   ]),
 });
+const anthropicBlock = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('text'), text: z.string() }),
+  z.object({ type: z.literal('thinking') }),
+  z.object({ type: z.literal('redacted_thinking') }),
+]);
+const anthropicReply = z.object({
+  type: z.literal('message').optional(),
+  role: z.literal('assistant'),
+  stop_reason: z.literal('end_turn'),
+  content: z
+    .array(anthropicBlock)
+    .min(1)
+    .refine((blocks) => blocks.some((block) => block.type === 'text')),
+});
+
+export class CompletionError extends Error {
+  constructor(
+    readonly code: 'rateLimited' | 'timeout' | 'unavailable' | 'invalid',
+  ) {
+    super('Inbox model failed');
+  }
+}
 
 export async function complete(
   route: ReturnType<typeof inboxRoutes>[number],
   messages: Array<{ role: string; content: string }>,
   signal: AbortSignal,
 ) {
+  let headers: Record<string, string>;
+  let body: string;
+  if (route.protocol === 'anthropic') {
+    const system = messages
+      .filter((m) => m.role === 'system')
+      .map((m) => m.content)
+      .join('\n\n');
+    const turns = messages.filter((m) => m.role !== 'system');
+    if (
+      !turns.length ||
+      turns.some((m) => m.role !== 'user' && m.role !== 'assistant')
+    )
+      throw new CompletionError('invalid');
+    const version = process.env['CLI_VERSION'] || 'unknown';
+    const native = isAnthropicNativeEndpoint(route.endpoint);
+    headers = native
+      ? {
+          'Content-Type': 'application/json',
+          'anthropic-version': ANTHROPIC_VERSION,
+          'x-api-key': route.apiKey,
+          'User-Agent': `QwenCode/${version} (${process.platform}; ${process.arch})`,
+        }
+      : {
+          'Content-Type': 'application/json',
+          'anthropic-version': ANTHROPIC_VERSION,
+          Authorization: `Bearer ${route.apiKey}`,
+          'x-app': 'cli',
+          'User-Agent': `claude-cli/${version} (external, cli)`,
+        };
+    body = JSON.stringify({
+      model: route.model,
+      ...(system ? { system } : {}),
+      messages: turns.map(({ role, content }) => ({ role, content })),
+      max_tokens: MAX_TOKENS,
+    });
+  } else {
+    headers = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${route.apiKey}`,
+    };
+    body = JSON.stringify({
+      model: route.model,
+      messages,
+      max_tokens: MAX_TOKENS,
+    });
+  }
   const response = await fetch(route.endpoint, {
     method: 'POST',
     redirect: 'error',
     signal,
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${route.apiKey}`,
-    },
-    body: JSON.stringify({ model: route.model, messages, max_tokens: 4096 }),
+    headers,
+    body,
   });
   if (!response.ok || !response.body) {
-    await response.body?.cancel();
-    throw new Error('Inbox model failed');
+    void response.body?.cancel().catch(() => {});
+    if (response.status === 429) throw new CompletionError('rateLimited');
+    if (response.status === 408 || response.status === 504)
+      throw new CompletionError('timeout');
+    throw new CompletionError(response.ok ? 'invalid' : 'unavailable');
   }
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -116,10 +201,26 @@ export async function complete(
     size += value.length;
     if (size > 256 * 1024) {
       await reader.cancel();
-      throw new Error('Oversized inbox response');
+      throw new CompletionError('invalid');
     }
     chunks.push(value);
   }
-  return reply.parse(JSON.parse(Buffer.concat(chunks).toString())).choices[0]
-    .message.content;
+  try {
+    const parsed = JSON.parse(Buffer.concat(chunks).toString());
+    if (route.protocol === 'anthropic') {
+      const message = anthropicReply.parse(parsed);
+      return text.parse(
+        message.content
+          .filter(
+            (block): block is { type: 'text'; text: string } =>
+              block.type === 'text',
+          )
+          .map((block) => block.text)
+          .join(''),
+      );
+    }
+    return reply.parse(parsed).choices[0].message.content;
+  } catch {
+    throw new CompletionError('invalid');
+  }
 }

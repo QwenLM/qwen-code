@@ -4,6 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+export {
+  SESSION_SUPERVISOR_CATEGORIES,
+  SESSION_SUPERVISOR_LIMIT,
+  type SessionSupervisorFollowUpRequest,
+  type SessionSupervisorItem,
+  type SessionSupervisorRequest,
+} from './session-supervisor.js';
 export type {
   DaemonInboxAgentState,
   DaemonInboxAnalysis,
