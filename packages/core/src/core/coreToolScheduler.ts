@@ -8543,11 +8543,28 @@ export class CoreToolScheduler {
         // it must not inherit the producer's raw size or budget attribution.
         observeProducerOutput(errorResponse, true);
         this.setStatusInternal(callId, 'error', errorResponse);
-        setToolSpanFailure(
-          span,
-          TOOL_FAILURE_KIND_TOOL_EXCEPTION,
-          TOOL_SPAN_STATUS_TOOL_EXCEPTION,
-        );
+        if (executionTimedOut) {
+          setToolSpanFailure(
+            span,
+            TOOL_FAILURE_KIND_TIMEOUT,
+            TOOL_SPAN_STATUS_TOOL_TIMEOUT,
+          );
+        } else if (
+          executionThrew &&
+          explicitErrorType === ToolErrorType.EXECUTION_DENIED
+        ) {
+          setToolSpanFailure(
+            span,
+            TOOL_FAILURE_KIND_PERMISSION_DENIED,
+            TOOL_SPAN_STATUS_PERMISSION_DENIED,
+          );
+        } else {
+          setToolSpanFailure(
+            span,
+            TOOL_FAILURE_KIND_TOOL_EXCEPTION,
+            TOOL_SPAN_STATUS_TOOL_EXCEPTION,
+          );
+        }
       }
     } finally {
       if (preDispatched && !preDispatchedCommitted) {
