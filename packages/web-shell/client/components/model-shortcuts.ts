@@ -165,7 +165,7 @@ export function useModelShortcuts(
       }),
     );
     const items: (ModelShortcutItem & (typeof catalog)[number])[] = [];
-    if (!key) return { items: catalog, shortcuts: [] };
+    if (!key) return catalog;
     const seenLabels = new Set<string>();
     const duplicateLabels = new Set<string>();
     for (const item of catalog) {
@@ -188,8 +188,7 @@ export function useModelShortcuts(
     };
     favorites.forEach((id) => add(id, 'model.favorites'));
     recent.forEach((id) => add(id, 'model.recent'));
-    const shortcuts = items.slice(0, 4);
     for (const id of remaining.keys()) add(id, 'model.section');
-    return { items, shortcuts };
+    return items;
   }, [key, raw, available, unavailable, routes]);
 }

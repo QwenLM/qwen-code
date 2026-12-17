@@ -507,6 +507,7 @@ export function AutofixPrWatchesDialog({
     targetUrl,
   );
   const localFleet = useAutofixPrFleet({
+    strictUnavailableMessage: t('watchFleet.option.strictUnavailable'),
     enabled: !sharedWatches?.fleet,
     activeView: true,
     baseUrl,
@@ -550,7 +551,21 @@ export function AutofixPrWatchesDialog({
         kind === 'resume'
           ? t('autofixPrWatches.resumeFailed')
           : t('autofixPrWatches.startFailed');
-      if (row.owner) {
+      if (fleet.preferences.strict) {
+        void fleet
+          .startWatchNonPreemptive({
+            prUrl: row.watch.url,
+            prNumber: row.watch.pr,
+            sessionId: row.owner ?? undefined,
+            workspaceCwd: row.ownerCwd ?? row.listedWorkspaceCwd,
+            fallbackPrompt: prompt,
+          })
+          .then((outcome) => {
+            if (outcome.ok && !outcome.alreadyInFlight && rowPrKey) {
+              markLocallyStarted(rowPrKey);
+            }
+          });
+      } else if (row.owner) {
         void runRowAction(row.key, 'primary', fallbackError, async () => {
           await onRunPrompt(
             prompt,
@@ -573,9 +588,7 @@ export function AutofixPrWatchesDialog({
       }
     },
     [
-      fleet.admittedPrKeys,
-      fleet.pendingPrKeys,
-      fleet.queuedPrKeys,
+      fleet,
       locallyStartedPrKeys,
       markLocallyStarted,
       onRunPrompt,
@@ -998,7 +1011,10 @@ export function AutofixPrWatchesDialog({
     [fleet, t],
   );
 
-  const fleetBarVisible = classifiedFleet.length > 0 || fleet.fleetApiAvailable;
+  const fleetBarVisible =
+    classifiedFleet.length > 0 ||
+    fleet.fleetApiAvailable ||
+    fleet.preferences.strict;
 
   const hasReadyStartableWorkspace =
     startableWorkspaces.length === 0
@@ -1086,6 +1102,11 @@ export function AutofixPrWatchesDialog({
     return (
       <AutofixPrAuditBadge
         auditEntry={item.auditEntry}
+        strict={
+          item.watchEntry?.watch.strict === true ||
+          item.watchEntry?.strictInOtherClone
+        }
+        ready={item.bucket === 'ready_to_merge'}
         collisionGroup={item.collisionGroup}
         currentHeadSha={item.headSha}
         workspaceCwd={workspaceCwd}
@@ -1503,6 +1524,12 @@ export function AutofixPrWatchesDialog({
           <Button
             type="button"
             size="sm"
+            disabled={fleet.preferences.strict}
+            title={
+              fleet.preferences.strict
+                ? t('watchFleet.option.strictUnavailable')
+                : undefined
+            }
             onClick={() => setShowStartDialog(true)}
             data-testid="autofix-pr-add-watch"
           >
@@ -1532,6 +1559,7 @@ export function AutofixPrWatchesDialog({
           preferences={fleet.preferences}
           onModeChange={fleet.setMode}
           onAuditOnStartChange={fleet.setAuditOnStart}
+          onStrictChange={fleet.setStrict}
           fleetSnapshot={fleet.snapshot}
           fleetApiAvailable={fleet.fleetApiAvailable}
           fleetMutationAvailable={fleet.fleetMutationAvailable}
@@ -1553,6 +1581,12 @@ export function AutofixPrWatchesDialog({
               type="button"
               size="sm"
               variant="outline"
+              disabled={fleet.preferences.strict}
+              title={
+                fleet.preferences.strict
+                  ? t('watchFleet.option.strictUnavailable')
+                  : undefined
+              }
               onClick={() => setShowStartDialog(true)}
               data-testid="autofix-pr-add-watch"
             >

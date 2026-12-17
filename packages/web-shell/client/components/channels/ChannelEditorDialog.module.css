@@ -9,6 +9,10 @@
   flex: 1;
 }
 
+.platformHeaderText :global([data-slot='dialog-title']) {
+  line-height: 1.3;
+}
+
 /* Clears the absolutely positioned dialog close button (top-2 end-2). */
 .fullscreenToggle {
   margin-inline-end: 2rem;
@@ -17,15 +21,21 @@
 
 .platformMark {
   display: inline-flex;
-  width: 42px;
-  height: 42px;
-  flex: 0 0 42px;
+  min-width: calc(42px * var(--web-shell-font-scale, 1));
+  min-height: calc(42px * var(--web-shell-font-scale, 1));
+  width: auto;
+  height: auto;
+  padding-inline: 4px;
+  flex: 0 0 auto;
   align-items: center;
   justify-content: center;
   border: 1px solid var(--border);
   border-radius: 13px;
   background: var(--muted);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 750;
 }
 
@@ -70,7 +80,10 @@
   align-items: center;
   gap: 10px;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -102,7 +115,10 @@
 .settingsPanelTitle {
   margin: 0;
   color: var(--foreground);
-  font-size: 14px;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 700;
   letter-spacing: -0.01em;
 }
@@ -110,7 +126,10 @@
 .settingsPanelDescription {
   margin: 0;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.5;
 }
 
@@ -145,7 +164,10 @@
   border: 1px solid var(--border);
   border-radius: 999px;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
 }
 
@@ -175,13 +197,19 @@
 
 .hint {
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .fieldDescription {
   margin: 0;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.5;
 }
 
@@ -241,7 +269,10 @@
 }
 
 .optionLabel {
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.35;
 }
 
@@ -265,7 +296,10 @@
 }
 
 .recordLabel {
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   font-family: ui-monospace, monospace;
   color: var(--muted-foreground);
@@ -275,14 +309,20 @@
 .recordDescription {
   margin: 0;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.45;
 }
 
 .recordEmpty {
   margin: 0;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .recordOption {
@@ -293,7 +333,10 @@
 
 .recordOptionDescription {
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.35;
 }
 
@@ -314,7 +357,10 @@
   align-items: center;
   gap: 7px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .secretActions {
@@ -356,13 +402,19 @@
 }
 
 .policyTitle {
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 650;
 }
 
 .policyDescription {
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.45;
 }
 
@@ -374,7 +426,10 @@
 
 .sessionScopeLabel {
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 650;
 }
 
@@ -400,7 +455,10 @@
   border: 1px solid transparent;
   border-radius: calc(var(--radius-lg) - 3px);
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 650;
   line-height: 1.25;
   text-align: center;
@@ -446,7 +504,10 @@
   min-height: 18px;
   margin: 0;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.5;
 }
 
@@ -458,7 +519,10 @@
 
 .repositoryListTitle {
   margin: 0;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   color: var(--muted-foreground);
 }
@@ -475,7 +539,10 @@
 
 .repositoryName {
   margin: 0;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   overflow-wrap: anywhere;
 }
@@ -523,26 +590,38 @@
 
 .weixinStatusLabel {
   color: var(--foreground);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
 }
 
 .weixinStatusMeta {
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   overflow-wrap: anywhere;
 }
 
 .weixinHint {
   margin: 0;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.5;
 }
 
 .weixinLink {
   color: var(--foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   text-decoration: underline;
   overflow-wrap: anywhere;
 }

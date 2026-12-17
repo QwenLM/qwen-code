@@ -39,6 +39,7 @@ import {
 } from './watch-fleet-model';
 
 export interface UseAutofixPrFleetOptions {
+  strictUnavailableMessage?: string;
   enabled: boolean;
   activeView: boolean;
   baseUrl?: string;
@@ -60,6 +61,7 @@ function isDocumentHidden(): boolean {
 }
 
 export function useAutofixPrFleet({
+  strictUnavailableMessage,
   enabled,
   activeView,
   baseUrl,
@@ -105,6 +107,14 @@ export function useAutofixPrFleet({
     });
   }, []);
 
+  const setStrict = useCallback((strict: boolean) => {
+    setPreferences((prev) => {
+      const next = { ...prev, strict };
+      saveWatchFleetPreferences(next);
+      return next;
+    });
+  }, []);
+  const strictClient = useRef<AutofixPrStartClient | null>(null);
   const [snapshot, setSnapshot] = useState<AutofixPrFleetSnapshot | null>(null);
   const [fleetApiAvailable, setFleetApiAvailable] = useState(false);
   const [fleetMutationAvailable, setFleetMutationAvailable] = useState(true);
@@ -178,6 +188,7 @@ export function useAutofixPrFleet({
   useEffect(() => {
     if (transportStartClientRef.current === startClient) return;
     transportStartClientRef.current = startClient;
+    strictClient.current = null;
     fleetUnsupportedRef.current = false;
     startUnsupportedRef.current = false;
     auditUnsupportedRef.current = false;
@@ -270,6 +281,10 @@ export function useAutofixPrFleet({
       }
       const res = await request;
       if (!aliveRef.current || seq !== fleetSeqRef.current) return;
+      strictClient.current =
+        res.supported && res.snapshot?.strictSupported === true
+          ? startClient
+          : null;
       if (!res.supported) {
         fleetUnsupportedRef.current = true;
         setFleetApiAvailable(false);
@@ -333,6 +348,7 @@ export function useAutofixPrFleet({
         suppressNotice?: boolean;
         skipRefresh?: boolean;
         fromBatch?: boolean;
+        preferences?: WatchFleetPreferences;
       } = {},
     ): Promise<AutofixPrStartOutcome> => {
       const prKey = normalizePrUrlKey(request.prUrl);
@@ -363,12 +379,21 @@ export function useAutofixPrFleet({
         }
       }
 
-      const { mode: watchMode, auditOnStart } = preferencesRef.current;
+      const {
+        mode: watchMode,
+        auditOnStart,
+        strict,
+      } = options.preferences ?? preferencesRef.current;
       const sessionId = request.sessionId?.trim();
       const workspaceSelector = resolveWorkspaceSelector(request);
 
       try {
-        if (sessionId && workspaceSelector && !startUnsupportedRef.current) {
+        if (
+          sessionId &&
+          workspaceSelector &&
+          !startUnsupportedRef.current &&
+          (!strict || strictClient.current === startClient)
+        ) {
           const restResult = await startClient.startWatch({
             workspaceSelector,
             sessionId,
@@ -380,6 +405,7 @@ export function useAutofixPrFleet({
             mode: 'auto',
             autonomous: watchMode === 'auto',
             auditOnStart,
+            ...(strict ? { strict: true } : {}),
           });
           if (restResult.ok) {
             if (
@@ -417,6 +443,13 @@ export function useAutofixPrFleet({
               error: restResult.error,
             };
           }
+        }
+
+        if (strict) {
+          const error = strictUnavailableMessage ?? 'strict_unavailable';
+          if (!options.suppressNotice && aliveRef.current)
+            setLastNotice({ kind: 'error', message: error });
+          return { ok: false, transport: 'rest', error };
         }
 
         // Graceful fallback to legacy session dispatch (serialized so
@@ -485,6 +518,7 @@ export function useAutofixPrFleet({
       reloadWatches,
       resolveWorkspaceSelector,
       startClient,
+      strictUnavailableMessage,
     ],
   );
 
@@ -536,6 +570,7 @@ export function useAutofixPrFleet({
         setBatchProgress({ completed: 0, total: eligible.length });
       }
       try {
+        const batchPreferences = preferencesRef.current;
         const resultByTarget = new Map<
           AutofixPrDirectStartRequest,
           AutofixPrBatchStartItemResult
@@ -551,6 +586,7 @@ export function useAutofixPrFleet({
               suppressNotice: true,
               skipRefresh: true,
               fromBatch: true,
+              preferences: batchPreferences,
             });
             const prKey = normalizePrUrlKey(target.prUrl) ?? target.prUrl;
             resultByTarget.set(
@@ -652,7 +688,10 @@ export function useAutofixPrFleet({
       fleetSeqRef.current += 1;
       fleetRequestRef.current = null;
       if (res.snapshot) {
-        setSnapshot(res.snapshot);
+        setSnapshot({
+          ...res.snapshot,
+          strictSupported: strictClient.current === startClient,
+        });
       } else {
         setSnapshot((prev) => (prev ? { ...prev, paused: true } : prev));
         reloading = true;
@@ -704,7 +743,10 @@ export function useAutofixPrFleet({
       fleetSeqRef.current += 1;
       fleetRequestRef.current = null;
       if (res.snapshot) {
-        setSnapshot(res.snapshot);
+        setSnapshot({
+          ...res.snapshot,
+          strictSupported: strictClient.current === startClient,
+        });
       } else {
         setSnapshot((prev) => (prev ? { ...prev, paused: false } : prev));
         reloading = true;
@@ -813,6 +855,7 @@ export function useAutofixPrFleet({
       preferences,
       setMode,
       setAuditOnStart,
+      setStrict,
       snapshot,
       fleetApiAvailable,
       fleetMutationAvailable,
@@ -851,6 +894,7 @@ export function useAutofixPrFleet({
       reloadFleet,
       resumeFleet,
       setAuditOnStart,
+      setStrict,
       setMode,
       snapshot,
       startBatchWatch,

@@ -44,7 +44,11 @@
 
 @media (max-width: 639px) {
   .page {
-    gap: 6px;
+    gap: 4px;
+  }
+
+  .list {
+    gap: 4px;
   }
 
   .description {

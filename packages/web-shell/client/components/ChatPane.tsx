@@ -300,6 +300,10 @@ export interface ChatPaneProps {
   /** Session-list metadata for the shared title details. */
   sessionSummary?: DaemonSessionSummary;
   showSessionDetails?: boolean;
+  renderTurnRecovery?: (
+    models: NonNullable<ReturnType<typeof buildRecoveryModels>>,
+    blocks: readonly DaemonTranscriptBlock[],
+  ) => ReactNode;
   /** Last interacted pane, independent of whether its session is running. */
   isActive?: boolean;
   /** Must be referentially stable; reports pending state and unmount cleanup. */
@@ -395,6 +399,7 @@ export function ChatPane({
   title,
   sessionSummary,
   showSessionDetails = true,
+  renderTurnRecovery,
   isActive = false,
   onApprovalChange,
   onStatusChange,
@@ -2200,6 +2205,9 @@ export function ChatPane({
         ...(model.reasoningPreview
           ? { reasoningPreview: model.reasoningPreview }
           : {}),
+        ...(model.authType ? { authType: model.authType } : {}),
+        ...(model.baseUrl ? { baseUrl: model.baseUrl } : {}),
+        ...(model.envKey ? { envKey: model.envKey } : {}),
       })),
     [connection.models],
   );
@@ -2822,6 +2830,8 @@ export function ChatPane({
                     }
                     askUserFreeTextLabel={askUserFreeTextLabel}
                     transcriptProps={{
+                      // Panes have no shell dispatch of their own; omit shell
+                      // card actions rather than routing `!cmd` into a prompt.
                       sessionViewportComponent: DaemonTranscriptViewport,
                       sourceSessionId: connection.sessionId,
                       historyBoundary: transcriptHistory.boundary,
@@ -2972,6 +2982,14 @@ export function ChatPane({
                             }
                           />
                         )}
+                        {recoveryModels &&
+                          !tailDisabled &&
+                          !isResponding &&
+                          !sessionHasActivePrompt &&
+                          !failedPrompt &&
+                          !queuedPrompts.length &&
+                          !connection.context?.recovery?.canContinue &&
+                          renderTurnRecovery?.(recoveryModels, blocks)}
                         <SessionRecoveryBanner
                           recoveryModels={recoveryModels}
                           recoveryLock={recoveryLock}

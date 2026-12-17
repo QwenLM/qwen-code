@@ -236,6 +236,26 @@ describe('autofix-pr workspace-resolution & --auto-workspace / --autonomous', ()
     rmSync(rootTmp, { recursive: true, force: true });
   });
 
+  it.each([true, false])(
+    'preserves Strict without autonomy across resume (inPlace=%s)',
+    (inPlace) => {
+      const root = inPlace ? linkedWt : mainClone;
+      process.chdir(root);
+      const args = { pr: 7, repo: 'o/r', inPlace, watch: inPlace };
+      runPrepare({ ...args, strict: true });
+      expect(runSchedule({ pr: 7 }).prompt).toContain(' --strict');
+      runPrepare(args);
+      expect(lastReport()).toMatchObject({ resumed: true, strict: true });
+      const again = runSchedule({ pr: 7, again: true });
+      expect(again.prompt).toContain(' --strict');
+      expect(again.prompt).not.toContain('--autonomous');
+      const state = readState(autofixPrPaths(root, 7).statePath)!;
+      expect(state.strict).toBe(true);
+      expect(state.autonomous).toBeUndefined();
+      expect(runStatus({ pr: 7 }).watches[0]?.strict).toBe(true);
+    },
+  );
+
   it('Case A (reused): runs in place when linked worktree is clean on head branch with matching upstream', () => {
     process.chdir(linkedWt);
     runPrepare({

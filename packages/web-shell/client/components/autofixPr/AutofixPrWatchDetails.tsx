@@ -165,6 +165,19 @@ export function AutofixPrWatchDetails({
                 label: t('autofixPrWatches.resume'),
                 onClick: () =>
                   act(async () => {
+                    if (ctx.fleet?.preferences.strict) {
+                      const outcome = await ctx.fleet.startWatchNonPreemptive({
+                        prUrl: activeWatch.url,
+                        prNumber: activeWatch.pr,
+                        sessionId: activeWatch.session,
+                        workspaceCwd: cwd,
+                        fallbackPrompt: resumeCommand(activeWatch),
+                      });
+                      if (outcome.ok && !outcome.alreadyInFlight && prKey) {
+                        ctx.markLocallyStarted?.(prKey);
+                      }
+                      return;
+                    }
                     await ctx.startInSession({
                       prompt: resumeCommand(activeWatch),
                       sessionId: activeWatch.session,

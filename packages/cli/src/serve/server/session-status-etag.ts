@@ -52,7 +52,9 @@ export function computeSessionTasksEtag(
   const { now: _now, tasks, subSessions, ...rest } = payload;
   const stable = {
     ...rest,
-    tasks: tasks.map(stripVolatileRuntime),
+    // Running task runtimeMs participates in the validator: a 304 must not
+    // replay a frozen baseline to a freshly mounted elapsed-time view.
+    tasks,
     ...(subSessions !== undefined
       ? { subSessions: subSessions.map(stripVolatileRuntime) }
       : {}),

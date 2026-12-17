@@ -733,6 +733,11 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           'Allow /workspace/auth/provider to install localhost/private-network baseUrl values. ' +
           'Use only for local development with trusted clients.',
       })
+      .option('strict-verifier', {
+        type: 'string',
+        description:
+          'Absolute path to a trusted local Strict PR verifier executable outside the checkout.',
+      })
       .option('prompt-deadline-ms', {
         type: 'number',
         description:
@@ -803,6 +808,14 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         description:
           'Compatibility auto-reap delay for an idle workspace ACP child. ' +
           '0 or unset = reap after work drains; keepalive windows may extend it (default).',
+      })
+      .option('idle-acp-reclaim-after-ms', {
+        type: 'number',
+        description:
+          'Minimum idle time (ms) of a zero-session ACP child before the ' +
+          'periodic idle sweep reclaims it. 0 = disabled. Default: 300000 ' +
+          '(5 min); an explicit positive channel-idle-timeout-ms raises the ' +
+          'threshold, and hard/critical tree memory pressure lowers it to 0.',
       })
       .option('initialize-timeout-ms', {
         type: 'number',
@@ -951,9 +964,12 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
               'deployment.',
           );
         }
-        const { runManagedLocalServe } = await import(
-          '../serve/managed-local-serve.js'
-        );
+        const [{ installCliServeHost }, { runManagedLocalServe }] =
+          await Promise.all([
+            import('../serve-host.js'),
+            import('../serve/managed-local-serve.js'),
+          ]);
+        installCliServeHost();
         const handle = await runManagedLocalServe(managedOptions);
         await maybeOpenWebShellBrowser(
           handle,
@@ -1161,7 +1177,11 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
 
     // Lazy-load the slim serve runner so the yargs fallback path does not pull
     // the public serve barrel, which also exports REST/ACP runtime modules.
-    const { runQwenServe } = await import('../serve/run-qwen-serve.js');
+    const [{ installCliServeHost }, { runQwenServe }] = await Promise.all([
+      import('../serve-host.js'),
+      import('../serve/run-qwen-serve.js'),
+    ]);
+    installCliServeHost();
     try {
       const serveOptions = {
         port: argv.port,
@@ -1224,6 +1244,9 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         ...(argv['allow-origin'] && argv['allow-origin'].length > 0
           ? { allowOrigins: argv['allow-origin'] }
           : {}),
+        ...(argv['strict-verifier']
+          ? { strictVerifier: argv['strict-verifier'] }
+          : {}),
         ...(argv['prompt-deadline-ms'] !== undefined
           ? { promptDeadlineMs: argv['prompt-deadline-ms'] }
           : {}),
@@ -1272,6 +1295,9 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           : {}),
         ...(argv['channel-idle-timeout-ms'] !== undefined
           ? { channelIdleTimeoutMs: argv['channel-idle-timeout-ms'] }
+          : {}),
+        ...(argv['idle-acp-reclaim-after-ms'] !== undefined
+          ? { idleAcpReclaimAfterMs: argv['idle-acp-reclaim-after-ms'] }
           : {}),
         ...(argv['initialize-timeout-ms'] !== undefined
           ? { initializeTimeoutMs: argv['initialize-timeout-ms'] }

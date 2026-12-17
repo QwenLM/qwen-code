@@ -18,6 +18,68 @@ type SettingsMessage =
   | ((vars?: Record<string, string | number>) => string);
 
 export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
+  'appearance.title': 'Appearance',
+  'appearance.shared': 'Default color mode',
+  'appearance.sharedHint':
+    'Used by the CLI and by browsers without a local mode.',
+  'appearance.mode': 'Color mode',
+  'appearance.system': 'Follow system',
+  'appearance.light': 'Light',
+  'appearance.dark': 'Dark',
+  'appearance.inherited': 'Using the shared default',
+  'appearance.current': 'Current mode',
+  'appearance.theme': 'Theme',
+  'appearance.themeHint': 'Choose a preset, then adjust colors and fonts.',
+  'appearance.graphite-light': 'Soft Graphite',
+  'appearance.classic-light': 'Classic White',
+  'appearance.qwen-dark': 'Qwen Dark',
+  'appearance.ink-dark': 'Ink Blue',
+  'appearance.accent': 'Accent color',
+  'appearance.accentHint': 'Highlight selection and keyboard focus.',
+  'appearance.default': 'Default',
+  'appearance.blue': 'Blue',
+  'appearance.green': 'Green',
+  'appearance.violet': 'Violet',
+  'appearance.amber': 'Amber',
+  'appearance.background': 'Background',
+  'appearance.backgroundHint': 'Set the conversation background.',
+  'appearance.foreground': 'Foreground',
+  'appearance.foregroundHint': 'Set the main text color.',
+  'appearance.colorFormat': 'Use a six-digit color such as #336699.',
+  'appearance.contrastLight':
+    'For readable text, choose a lighter background or darker text.',
+  'appearance.contrastDark':
+    'For readable text, choose a darker background or lighter text.',
+  'appearance.font': 'Font',
+  'appearance.fontHint': 'Choose a font for menus and controls.',
+  'appearance.sans': 'System',
+  'appearance.serif': 'Serif',
+  'appearance.mono': 'Monospace',
+  'appearance.advanced': 'Advanced',
+  'appearance.reset': 'Restore current theme',
+  'appearance.inherit': 'Use default color mode',
+  'appearance.care': 'Care mode overrides custom colors for better contrast.',
+  'settings.invalidBrandName': 'Use at most 80 characters.',
+  'settings.invalidBrandLogoPath':
+    'Use brand/team.svg format. Start the filename with a letter or digit and use only A–Z, a–z, 0–9, - or _.',
+  'settings.label.ui.brand.name': 'Brand name',
+  'settings.description.ui.brand.name':
+    'Name shown in Web Shell (up to 80 characters). Clear to restore the default name.',
+  'settings.label.ui.brand.logoPath': 'Brand logo',
+  'settings.description.ui.brand.logoPath':
+    'Enter a path such as brand/team.svg. The SVG file (up to 32 KiB) must be directly in the brand/ folder beside the user settings file on the server. Clear to restore the default logo.',
+  'settings.label.ui.allowedApprovalModes': 'Web Shell approval modes',
+  'settings.description.ui.allowedApprovalModes':
+    'By default, Web Shell offers default, auto-edit, auto and yolo. An empty list ([]) hides all choices. Host settings take precedence; workspace settings are ignored. This only affects the choices shown, not the current mode or backend permissions.',
+  'settings.label.model.reasoningEffort': 'Default reasoning effort',
+  'settings.description.model.reasoningEffort':
+    'Applies to models without a saved effort level. Each provider maps it to a supported level. Leave unset to use the model or provider default.',
+  'settings.label.worktree.defaultForNewSessions':
+    'Use a worktree by default for new sessions',
+  'settings.description.worktree.defaultForNewSessions':
+    'In trusted Git workspaces, Web Shell defaults to creating an isolated worktree when you send the first message. Turn off to use the current branch by default. This does not affect explicit selections or the daemon API.',
+  'settings.label.ui.hideTips': 'Hide tips',
+  'settings.description.ui.hideTips': 'Hide helpful tips in the interface.',
   'settings.label.general.outputLanguage': 'Language: Model output',
   'settings.description.general.outputLanguage':
     'Language the model replies in. Leave empty to follow your input language (auto). Changes rewrite the session’s output-language.md and apply to the running session.',
@@ -147,6 +209,11 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.modifiedIn': (v) => `(Modified in ${v?.scope ?? ''})`,
   'settings.alsoModifiedIn': (v) => `(Also modified in ${v?.scope ?? ''})`,
   'settings.invalidNumber': 'Invalid number',
+  'settings.label.context.autoCompactThreshold': 'Auto-Compact Threshold',
+  'settings.description.context.autoCompactThreshold':
+    'Upper bound for automatic context compaction, from 1% (0.01) to 100% (1). The default is 85% (0.85). Smaller context windows may compact earlier to leave room for the summary.',
+  'settings.autoCompactThreshold.invalid': (v) =>
+    `Enter a percentage between ${v?.min ?? ''} and ${v?.max ?? ''}.`,
   'settings.invalidInteger': 'Value must be a whole number.',
   'settings.numberOutOfRange': (v) =>
     `Value must be between ${v?.min ?? ''} and ${v?.max ?? ''}.`,
@@ -254,6 +321,45 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
 };
 
 export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
+  'appearance.title': '外观',
+  'appearance.shared': '默认明暗模式',
+  'appearance.sharedHint': 'CLI 与未单独选择颜色模式的浏览器共用。',
+  'appearance.mode': '颜色模式',
+  'appearance.system': '跟随系统',
+  'appearance.light': '浅色',
+  'appearance.dark': '深色',
+  'appearance.inherited': '沿用默认明暗模式',
+  'appearance.current': '当前模式',
+  'appearance.theme': '主题',
+  'appearance.themeHint': '选择预设，再调整颜色和字体。',
+  'appearance.graphite-light': '柔和石墨',
+  'appearance.classic-light': '经典白',
+  'appearance.qwen-dark': 'Qwen 深色',
+  'appearance.ink-dark': '墨蓝',
+  'appearance.accent': '强调色',
+  'appearance.accentHint': '用于选中控件和键盘焦点提示。',
+  'appearance.default': '默认',
+  'appearance.blue': '蓝色',
+  'appearance.green': '绿色',
+  'appearance.violet': '紫色',
+  'appearance.amber': '琥珀色',
+  'appearance.background': '背景',
+  'appearance.backgroundHint': '设置对话内容的背景色。',
+  'appearance.foreground': '前景',
+  'appearance.foregroundHint': '设置主要文字的颜色。',
+  'appearance.colorFormat': '请输入六位色值，例如 #336699。',
+  'appearance.contrastLight':
+    '请选择更浅的背景或更深的文字，保证内容清晰可读。',
+  'appearance.contrastDark': '请选择更深的背景或更浅的文字，保证内容清晰可读。',
+  'appearance.font': '字体',
+  'appearance.fontHint': '设置菜单和控件的字体。',
+  'appearance.sans': '系统',
+  'appearance.serif': '衬线',
+  'appearance.mono': '等宽',
+  'appearance.advanced': '高级',
+  'appearance.reset': '恢复当前主题',
+  'appearance.inherit': '沿用默认明暗模式',
+  'appearance.care': '关怀模式已增强对比度，关闭后恢复所选颜色。',
   'settings.label.experimental.generatedUi': 'Generated UI 生成式界面',
   'settings.description.experimental.generatedUi':
     '在 Web Shell 等受支持的本地会话中，用内置 Generated UI 展示交互视图。默认开启。关闭后立即作用于运行中的会话；在关闭状态下启动的会话，需要重新创建才能开启。',
@@ -348,6 +454,8 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.modifiedIn': (v) => `（已在${v?.scope ?? ''}中修改）`,
   'settings.alsoModifiedIn': (v) => `（同时在${v?.scope ?? ''}中修改）`,
   'settings.invalidNumber': '无效数字',
+  'settings.autoCompactThreshold.invalid': (v) =>
+    `请输入 ${v?.min ?? ''} 到 ${v?.max ?? ''} 之间的百分比。`,
   'settings.invalidInteger': '请输入整数。',
   'settings.numberOutOfRange': (v) =>
     `请输入 ${v?.min ?? ''} 至 ${v?.max ?? ''} 之间的数值。`,
@@ -532,9 +640,18 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
     '一个 PR 要达到多少轮评审之后，评审才可以追加一段提示性文字，说明看起来成问题的是改动的方向而不是当前补丁本身。它只在 diff 自评审首次测量以来也膨胀了数倍时出现，且从不出现在 Approve 上。它仅是披露：不新增发现、不改变结论、不阻塞任何事——它存在的原因是每条发现都锚定在当前 diff 的某一行上，所以评审能报告某个方向在哪里漏，却永远说不出换个方向能一次性消除所有这些漏洞。保持 0 表示用内置的 5 轮阈值；调大让这段文字更晚出现；设得非常大则彻底关闭。非正整数的值会被忽略。仅在 User、System、SystemDefaults 作用域生效；Workspace 作用域的值会被忽略，仓库无法为其评审者设定评审策略。',
   'settings.label.ui.theme': '主题',
   'settings.description.ui.theme': '界面的颜色主题。',
+  'settings.invalidBrandName': '品牌名称最多 80 个字符。',
+  'settings.invalidBrandLogoPath':
+    '请使用 brand/team.svg 格式。文件名以英文字母或数字开头，仅限英文字母、数字、短横线和下划线。',
+  'settings.label.ui.brand.name': '品牌名称',
+  'settings.description.ui.brand.name':
+    'Web Shell 显示的名称，最多 80 个字符。清空可恢复默认名称。',
+  'settings.label.ui.brand.logoPath': '品牌 Logo',
+  'settings.description.ui.brand.logoPath':
+    '填写路径，例如 brand/team.svg。仅支持不超过 32 KiB 的 SVG 文件，须直接放在服务器上用户配置文件旁的 brand/ 目录中。清空可恢复默认 Logo。',
   'settings.label.ui.allowedApprovalModes': 'Web Shell 审批模式',
   'settings.description.ui.allowedApprovalModes':
-    'Web Shell 提供的执行审批模式。未配置时显示 default、auto-edit、auto 和 yolo；空列表不提供任何选项。宿主 allowedApprovalModes 优先于此设置。仅控制展示，不改变当前模式或强制约束后端权限。仅在 User、System、SystemDefaults 作用域生效；Workspace 作用域的值会被忽略并产生警告。请直接编辑 settings.json。',
+    'Web Shell 默认提供 default、auto-edit、auto 和 yolo。空列表（[]）隐藏所有选项。宿主设置优先，工作区设置会被忽略。仅控制显示哪些选项，不改变当前模式或后端权限。',
   'settings.label.ui.hideTips': '隐藏提示',
   'settings.description.ui.hideTips': '隐藏界面中的帮助提示。',
   'settings.label.ui.enableWelcomeBack': '显示欢迎回来对话框',
@@ -597,9 +714,9 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.modelFallbacks': '模型回退',
   'settings.description.modelFallbacks':
     '主模型遇到容量错误（429/503/529）时按序尝试的回退模型 ID 列表（逗号分隔，最多 3 个）。例如“qwen-plus,qwen-turbo”。可用 CLI --fallback-model 设置。',
-  'settings.label.model.reasoningEffort': '推理强度',
+  'settings.label.model.reasoningEffort': '默认推理强度',
   'settings.description.model.reasoningEffort':
-    '推理型模型的思考强度，对所有服务商生效。用 /effort 设置。各服务商会把它映射并收敛到当前模型支持的范围（例如 Gemini 最高到“high”；Anthropic 会裁掉模型不支持的档位）。留空则使用模型/服务商默认值。',
+    '仅适用于未单独保存推理强度的模型。服务商会将其映射到支持的档位。未设置时使用模型或服务商的默认值。',
   'settings.option.model.reasoningEffort.low': '低',
   'settings.option.model.reasoningEffort.medium': '中',
   'settings.option.model.reasoningEffort.high': '高',
@@ -610,6 +727,9 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.advisorMaxUses': 'Advisor 会话调用上限',
   'settings.description.advisorMaxUses':
     '每个会话中 Advisor 原生请求的最大次数，由执行器及其子代理共享。失败的请求也计数。0 表示不限制。每次请求都会把会话内容发送给所选服务商并消耗额外 token。仅 user 和 system 作用域的设置生效。',
+  'settings.label.context.autoCompactThreshold': '自动压缩阈值',
+  'settings.description.context.autoCompactThreshold':
+    '自动压缩上下文的百分比上限，范围为 1%（0.01）到 100%（1），默认值为 85%（0.85）。较小的上下文窗口可能会提前压缩，以便为摘要留出空间。',
   'settings.label.context.fileFiltering.respectGitIgnore': '遵守 .gitignore',
   'settings.description.context.fileFiltering.respectGitIgnore':
     '搜索时遵守 .gitignore 文件。',
@@ -738,7 +858,7 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
     '启用后，Arena worktree 和会话状态文件会在会话结束或主智能体退出后保留。',
   'settings.label.worktree.defaultForNewSessions': '新会话默认使用 Worktree',
   'settings.description.worktree.defaultForNewSessions':
-    '开启（默认）时，受信任 Git workspace 中的新 Web Shell 会话默认进入隔离 worktree：composer 缺省为 Worktree 模式，首条消息发送时创建 worktree。设为 false 则缺省使用当前分支。仅影响 Web Shell composer 的缺省值；显式模式选择与 daemon API 不变。',
+    '在受信任的 Git 工作区中，Web Shell 默认在发送首条消息时创建隔离的工作树。关闭后默认使用当前分支。不影响手动选择的模式或守护进程 API。',
   'settings.label.worktree.root': 'Worktree 根目录',
   'settings.description.worktree.root':
     '创建通用 CLI worktree 与 Web Shell 会话 worktree 的仓库内相对目录（默认 .qwen/worktrees）。必须位于仓库内部，拒绝绝对路径、.. 穿越、.git 以及直接设为 .qwen。不影响 Arena worktree（agents.arena.worktreeBaseDir）。',
@@ -748,6 +868,46 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
 };
 
 export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
+  'appearance.title': 'Внешний вид',
+  'appearance.shared': 'Цветовой режим по умолчанию',
+  'appearance.sharedHint': 'Для CLI и браузеров без локальных настроек.',
+  'appearance.mode': 'Цветовой режим',
+  'appearance.system': 'Системный',
+  'appearance.light': 'Светлый',
+  'appearance.dark': 'Тёмный',
+  'appearance.inherited': 'Используется общий режим',
+  'appearance.current': 'Текущий режим',
+  'appearance.theme': 'Тема',
+  'appearance.themeHint': 'Выберите тему и настройте цвета и шрифт.',
+  'appearance.graphite-light': 'Мягкий графит',
+  'appearance.classic-light': 'Классическая белая',
+  'appearance.qwen-dark': 'Тёмная Qwen',
+  'appearance.ink-dark': 'Чернильная',
+  'appearance.accent': 'Акцентный цвет',
+  'appearance.accentHint': 'Для выделения и фокуса клавиатуры.',
+  'appearance.default': 'По умолчанию',
+  'appearance.blue': 'Синий',
+  'appearance.green': 'Зелёный',
+  'appearance.violet': 'Фиолетовый',
+  'appearance.amber': 'Янтарный',
+  'appearance.background': 'Фон',
+  'appearance.backgroundHint': 'Цвет фона диалога.',
+  'appearance.foreground': 'Текст',
+  'appearance.foregroundHint': 'Основной цвет текста.',
+  'appearance.colorFormat': 'Введите цвет в формате #336699.',
+  'appearance.contrastLight':
+    'Выберите более светлый фон или более тёмный текст.',
+  'appearance.contrastDark':
+    'Выберите более тёмный фон или более светлый текст.',
+  'appearance.font': 'Шрифт',
+  'appearance.fontHint': 'Шрифт меню и элементов управления.',
+  'appearance.sans': 'Системный',
+  'appearance.serif': 'С засечками',
+  'appearance.mono': 'Моноширинный',
+  'appearance.advanced': 'Дополнительно',
+  'appearance.reset': 'Сбросить текущую тему',
+  'appearance.inherit': 'Использовать общий режим',
+  'appearance.care': 'Режим заботы временно повышает контрастность.',
   'settings.label.general.outputLanguage': 'Язык: вывод модели',
   'settings.description.general.outputLanguage':
     'Язык, на котором модель отвечает. Оставьте пустым, чтобы следовать языку ввода (auto). Изменения перезаписывают output-language.md сессии и применяются к текущей сессии.',
@@ -884,6 +1044,8 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.modifiedIn': (v) => `(Изменено в ${v?.scope ?? ''})`,
   'settings.alsoModifiedIn': (v) => `(Также изменено в ${v?.scope ?? ''})`,
   'settings.invalidNumber': 'Некорректное число',
+  'settings.autoCompactThreshold.invalid': (v) =>
+    `Введите процент от ${v?.min ?? ''} до ${v?.max ?? ''}.`,
   'settings.invalidInteger': 'Введите целое число.',
   'settings.numberOutOfRange': (v) =>
     `Значение должно быть от ${v?.min ?? ''} до ${v?.max ?? ''}.`,
@@ -1069,9 +1231,18 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'После скольких раундов ревью PR можно добавить пояснение, что проблема скорее в направлении изменений, а не в текущем патче. Оно появляется, только если diff с первой оценки ревью тоже вырос в несколько раз, и никогда на Approve. Это только раскрытие: не добавляет находок, не меняет вывод, ничего не блокирует — оно есть потому, что каждая находка якорится на строке текущего diff, поэтому ревью может сказать, где направление даёт течь, но не может сказать, что другой подход закрыл бы все эти дыры сразу. 0 оставляет встроенный порог в 5 раундов; больше — текст позже; очень большое значение выключает его. Неположительные значения игнорируются. Действует только в областях User, System, SystemDefaults; значение Workspace игнорируется, репозиторий не задаёт политику ревьюера.',
   'settings.label.ui.theme': 'Тема',
   'settings.description.ui.theme': 'Цветовая тема интерфейса.',
+  'settings.invalidBrandName': 'Не более 80 символов.',
+  'settings.invalidBrandLogoPath':
+    'Используйте формат brand/team.svg. Имя должно начинаться с буквы или цифры и содержать только A–Z, a–z, 0–9, - или _.',
+  'settings.label.ui.brand.name': 'Название бренда',
+  'settings.description.ui.brand.name':
+    'Название в Web Shell (до 80 символов). Очистите поле, чтобы вернуть название по умолчанию.',
+  'settings.label.ui.brand.logoPath': 'Логотип бренда',
+  'settings.description.ui.brand.logoPath':
+    'Укажите путь, например brand/team.svg. Файл SVG размером до 32 KiB должен находиться непосредственно в папке brand/ рядом с файлом пользовательских настроек на сервере. Очистите поле, чтобы вернуть логотип по умолчанию.',
   'settings.label.ui.allowedApprovalModes': 'Режимы одобрения Web Shell',
   'settings.description.ui.allowedApprovalModes':
-    'Режимы одобрения выполнения, которые предлагает Web Shell. Если не задано, показываются default, auto-edit, auto и yolo; пустой список не даёт вариантов. Хостовый allowedApprovalModes важнее этой настройки. Влияет только на отображение, не меняет текущий режим и не навязывает права бэкенда. Действует только в областях User, System, SystemDefaults; значение Workspace игнорируется с предупреждением. Правите settings.json напрямую.',
+    'По умолчанию Web Shell предлагает default, auto-edit, auto и yolo. Пустой список ([]) скрывает все варианты. Настройки хоста имеют приоритет, настройки рабочей области игнорируются. Меняется только список вариантов, а не текущий режим или права на сервере.',
   'settings.label.ui.hideTips': 'Скрывать подсказки',
   'settings.description.ui.hideTips': 'Скрывать подсказки в интерфейсе.',
   'settings.label.ui.enableWelcomeBack': 'Показывать диалог «с возвращением»',
@@ -1128,9 +1299,9 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.label.modelFallbacks': 'Резервные модели',
   'settings.description.modelFallbacks':
     'Список ID резервных моделей (через запятую, до 3), которые пробуются по порядку при ошибках ёмкости основной (429/503/529). Например «qwen-plus,qwen-turbo». Можно задать CLI --fallback-model.',
-  'settings.label.model.reasoningEffort': 'Сила рассуждения',
+  'settings.label.model.reasoningEffort': 'Глубина рассуждений по умолчанию',
   'settings.description.model.reasoningEffort':
-    'Сила размышления reasoning-моделей, действует для всех провайдеров. Задаётся через /effort. Провайдеры отображают её на диапазон текущей модели (Gemini — до «high»; Anthropic отрезает неподдерживаемые ступени). Пустое значение — значение по умолчанию модели/провайдера.',
+    'Для моделей без сохранённого уровня. Провайдер сопоставляет значение с поддерживаемым уровнем. Если не задано, используется значение по умолчанию для модели или провайдера.',
   'settings.option.model.reasoningEffort.low': 'Низкая',
   'settings.option.model.reasoningEffort.medium': 'Средняя',
   'settings.option.model.reasoningEffort.high': 'Высокая',
@@ -1141,6 +1312,9 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.label.advisorMaxUses': 'Лимит вызовов Advisor за сессию',
   'settings.description.advisorMaxUses':
     'Максимум нативных запросов Advisor за сессию, общий для исполнителя и его субагентов. Неудачные запросы тоже считаются. 0 — без лимита. Каждый запрос отправляет содержимое сессии выбранному провайдеру и тратит дополнительные токены. Действуют только настройки областей user и system.',
+  'settings.label.context.autoCompactThreshold': 'Порог автоматического сжатия',
+  'settings.description.context.autoCompactThreshold':
+    'Порог автоматического сжатия контекста можно задать от 1% (0.01) до 100% (1). По умолчанию он равен 85% (0.85). При небольшом окне контекста сжатие может начаться раньше, чтобы осталось место для резюме.',
   'settings.label.context.fileFiltering.respectGitIgnore':
     'Соблюдать .gitignore',
   'settings.description.context.fileFiltering.respectGitIgnore':
@@ -1285,7 +1459,7 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.label.worktree.defaultForNewSessions':
     'Новые сессии по умолчанию в Worktree',
   'settings.description.worktree.defaultForNewSessions':
-    'Если включено (по умолчанию), новые сессии Web Shell в доверенном Git workspace по умолчанию идут в изолированный worktree: композер по умолчанию в режиме Worktree, worktree создаётся при отправке первого сообщения. false — по умолчанию текущая ветка. Меняет только умолчание композера Web Shell; явный выбор режима и API daemon не затрагиваются.',
+    'В доверенных рабочих областях Git при отправке первого сообщения Web Shell по умолчанию создаёт отдельное рабочее дерево. Отключите, чтобы по умолчанию использовать текущую ветку. Не влияет на ручной выбор режима и API демона.',
   'settings.label.worktree.root': 'Корневой каталог worktree',
   'settings.description.worktree.root':
     'Относительный каталог внутри репозитория для общих worktree CLI и сессионных worktree Web Shell (по умолчанию .qwen/worktrees). Должен оставаться внутри репозитория: абсолютные пути, .., .git и напрямую .qwen отклоняются. Не влияет на Arena (agents.arena.worktreeBaseDir).',
@@ -1295,6 +1469,45 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
 };
 
 export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
+  'appearance.title': 'المظهر',
+  'appearance.shared': 'نمط الألوان الافتراضي',
+  'appearance.sharedHint':
+    'يستخدمه سطر الأوامر والمتصفحات التي لم تختر نمطًا محليًا.',
+  'appearance.mode': 'نمط الألوان',
+  'appearance.system': 'حسب النظام',
+  'appearance.light': 'فاتح',
+  'appearance.dark': 'داكن',
+  'appearance.inherited': 'يُستخدم النمط الافتراضي',
+  'appearance.current': 'النمط الحالي',
+  'appearance.theme': 'السمة',
+  'appearance.themeHint': 'اختر سمة ثم عدّل الألوان والخط.',
+  'appearance.graphite-light': 'غرافيت ناعم',
+  'appearance.classic-light': 'أبيض كلاسيكي',
+  'appearance.qwen-dark': 'Qwen الداكنة',
+  'appearance.ink-dark': 'أزرق حبري',
+  'appearance.accent': 'لون التمييز',
+  'appearance.accentHint': 'للعناصر المحددة وموضع تركيز لوحة المفاتيح.',
+  'appearance.default': 'افتراضي',
+  'appearance.blue': 'أزرق',
+  'appearance.green': 'أخضر',
+  'appearance.violet': 'بنفسجي',
+  'appearance.amber': 'كهرماني',
+  'appearance.background': 'الخلفية',
+  'appearance.backgroundHint': 'لون خلفية المحادثة.',
+  'appearance.foreground': 'المقدمة',
+  'appearance.foregroundHint': 'لون النص الرئيسي.',
+  'appearance.colorFormat': 'أدخل لونًا بست خانات مثل ‎#336699.',
+  'appearance.contrastLight': 'اختر خلفية أفتح أو نصًا أغمق لسهولة القراءة.',
+  'appearance.contrastDark': 'اختر خلفية أغمق أو نصًا أفتح لسهولة القراءة.',
+  'appearance.font': 'الخط',
+  'appearance.fontHint': 'خط القوائم وعناصر التحكم.',
+  'appearance.sans': 'خط النظام',
+  'appearance.serif': 'مذيّل',
+  'appearance.mono': 'ثابت العرض',
+  'appearance.advanced': 'متقدم',
+  'appearance.reset': 'استعادة السمة الحالية',
+  'appearance.inherit': 'استخدام نمط الألوان الافتراضي',
+  'appearance.care': 'يعزّز وضع العناية التباين مؤقتًا.',
   'settings.label.experimental.generatedUi': 'الواجهة المولّدة (Generated UI)',
   'settings.description.experimental.generatedUi':
     'عرض الواجهات التفاعلية من Generated UI المدمجة في الجلسات المحلية المدعومة مثل Web Shell. مفعّل افتراضياً. يسري إيقاف الميزة فورًا على الجلسات الجارية. إذا بدأت الجلسة والميزة موقوفة، فأعد إنشاء الجلسة لتفعيلها.',
@@ -1363,6 +1576,7 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
     `لا توجد إعدادات مخصّصة في نطاق ${v?.scope ?? ''}.`,
   'settings.value.on': 'مفعّل',
   'settings.value.off': 'معطّل',
+  'settings.value.unset': 'غير معيّن',
   'settings.action.edit': 'تعديل',
   'settings.action.select': 'اختيار',
   'settings.action.save': 'حفظ',
@@ -1377,6 +1591,8 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.modifiedIn': (v) => `(معدّل في ${v?.scope ?? ''})`,
   'settings.alsoModifiedIn': (v) => `(معدّل أيضاً في ${v?.scope ?? ''})`,
   'settings.invalidNumber': 'رقم غير صالح',
+  'settings.autoCompactThreshold.invalid': (v) =>
+    `أدخل نسبة مئوية بين ${v?.min ?? ''} و${v?.max ?? ''}.`,
   'settings.invalidInteger': 'يجب أن تكون القيمة عدداً صحيحاً.',
   'settings.numberOutOfRange': (v) =>
     `يجب أن تكون القيمة بين ${v?.min ?? ''} و ${v?.max ?? ''}.`,
@@ -1560,9 +1776,22 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
     'عدد جولات المراجعة قبل السماح بإضافة ملاحظة حول اتجاه التغيير نفسه بدلاً من الرقعة الحالية.',
   'settings.label.ui.theme': 'السمة',
   'settings.description.ui.theme': 'سمة الألوان لواجهة المستخدم.',
+  'settings.invalidBrandName': 'الحد الأقصى 80 حرفًا.',
+  'settings.invalidBrandLogoPath':
+    'استخدم تنسيق brand/team.svg. ابدأ اسم الملف بحرف لاتيني أو رقم، واستخدم فقط A–Z وa–z و0–9 و- و_.',
+  'settings.label.ui.brand.name': 'اسم العلامة التجارية',
+  'settings.description.ui.brand.name':
+    'الاسم المعروض في Web Shell (حتى 80 حرفًا). أفرغ الحقل لاستعادة الاسم الافتراضي.',
+  'settings.label.ui.brand.logoPath': 'شعار العلامة التجارية',
+  'settings.description.ui.brand.logoPath':
+    'أدخل مسارًا مثل brand/team.svg. يجب أن يكون ملف SVG بحجم لا يتجاوز 32 KiB وأن يوضع مباشرة في مجلد brand/ بجوار ملف إعدادات المستخدم على الخادم. أفرغ الحقل لاستعادة الشعار الافتراضي.',
   'settings.label.ui.allowedApprovalModes': 'أوضاع الموافقة في Web Shell',
   'settings.description.ui.allowedApprovalModes':
-    'أوضاع الموافقة المعروضة في Web Shell. إبقاء القائمة فارغة لا يعرض خيارات، ويلتزم المضيف بما يسمح به.',
+    'يعرض Web Shell افتراضيًا الأوضاع default وauto-edit وauto وyolo. تخفي القائمة الفارغة ([]) كل الخيارات. لإعدادات المضيف الأولوية وتُتجاهل إعدادات مساحة العمل. يقتصر التأثير على الخيارات المعروضة ولا يتغير الوضع الحالي أو صلاحيات الخادم.',
+  'settings.label.worktree.defaultForNewSessions':
+    'استخدام شجرة عمل افتراضيًا للجلسات الجديدة',
+  'settings.description.worktree.defaultForNewSessions':
+    'في مساحات عمل Git الموثوقة، ينشئ Web Shell افتراضيًا شجرة عمل معزولة عند إرسال الرسالة الأولى. عطّل هذا الخيار لاستخدام الفرع الحالي افتراضيًا. لا يؤثر ذلك في اختيار الوضع يدويًا أو في واجهة برمجة تطبيقات الخدمة الخلفية.',
   'settings.label.ui.hideTips': 'إخفاء النصائح',
   'settings.description.ui.hideTips': 'إخفاء تلميحات المساعدة من الواجهة.',
   'settings.label.ui.enableWelcomeBack': 'إظهار نافذة الترحيب بالعودة',
@@ -1617,9 +1846,9 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.label.modelFallbacks': 'نماذج الاحتياط',
   'settings.description.modelFallbacks':
     'قائمة معرّفات النماذج الاحتياطية مفصولة بفواصل (حتى 3) عند مواجهة أخطاء السعة في النموذج الرئيسي.',
-  'settings.label.model.reasoningEffort': 'جهد الاستدلال',
+  'settings.label.model.reasoningEffort': 'جهد الاستدلال الافتراضي',
   'settings.description.model.reasoningEffort':
-    'مستوى جهد التفكير للنماذج الداعمة للاستدلال. اضبطه عبر /effort.',
+    'ينطبق على النماذج التي لم يُحفظ لها مستوى جهد خاص. يطابق كل مزوّد القيمة مع مستوى يدعمه. اتركه دون ضبط لاستخدام القيمة الافتراضية للنموذج أو المزوّد.',
   'settings.option.model.reasoningEffort.low': 'منخفض',
   'settings.option.model.reasoningEffort.medium': 'متوسط',
   'settings.option.model.reasoningEffort.high': 'مرتفع',
@@ -1630,6 +1859,9 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.label.advisorMaxUses': 'حد استدعاءات المستشار بالجلسة',
   'settings.description.advisorMaxUses':
     'أقصى عدد من طلبات المستشار الأصلية لكل جلسة (0 يعني بلا حد).',
+  'settings.label.context.autoCompactThreshold': 'حد الضغط التلقائي',
+  'settings.description.context.autoCompactThreshold':
+    'الحد الأعلى لضغط السياق تلقائيًا، من 1٪ (0.01) إلى 100٪ (1). القيمة الافتراضية 85٪ (0.85). قد يبدأ الضغط مبكرًا في نوافذ السياق الصغيرة لترك مساحة للملخص.',
   'settings.label.context.fileFiltering.respectGitIgnore': 'احترام .gitignore',
   'settings.description.context.fileFiltering.respectGitIgnore':
     'احترام ملفات .gitignore أثناء البحث.',
