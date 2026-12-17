@@ -128,6 +128,7 @@ export type PrWatchAuditPhase =
   | 'idle'
   | 'open_ended'
   | 'adversarial'
+  | 'real_verification'
   | 'clean'
   | 'findings_queued'
   | 'needs_human';
@@ -136,6 +137,8 @@ export type PrWatchAuditVerdict = 'clean' | 'findings' | 'inconclusive';
 
 export interface PrWatchAuditState {
   phase: PrWatchAuditPhase;
+  strict?: boolean;
+  realEnv?: import('./autofix-strict-verifier.js').AuditRealEnv;
   targetHeadSha?: string;
   auditedHeadSha?: string;
   openEndedCleanRounds: number;
@@ -156,6 +159,7 @@ const PR_WATCH_AUDIT_PHASES = new Set<PrWatchAuditPhase>([
   'idle',
   'open_ended',
   'adversarial',
+  'real_verification',
   'clean',
   'findings_queued',
   'needs_human',
@@ -368,6 +372,20 @@ export function parsePrWatchAuditState(
   }
   return {
     phase: audit.phase as PrWatchAuditPhase,
+    ...(audit.strict === true ? { strict: true } : {}),
+    ...(audit.strict === true &&
+    audit.realEnv &&
+    ['passed', 'failed', 'blocked', 'inconclusive', 'not_applicable'].includes(
+      audit.realEnv.status,
+    ) &&
+    isAuditSafeText(audit.realEnv.evidence, PR_WATCH_AUDIT_SUMMARY_MAX_LENGTH)
+      ? {
+          realEnv: {
+            status: audit.realEnv.status,
+            evidence: audit.realEnv.evidence,
+          },
+        }
+      : {}),
     ...(audit.targetHeadSha !== undefined
       ? { targetHeadSha: audit.targetHeadSha }
       : {}),
