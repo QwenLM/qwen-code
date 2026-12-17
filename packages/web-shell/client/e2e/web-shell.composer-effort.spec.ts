@@ -239,6 +239,8 @@ test('configures qwen3.8-max reasoning from the model hover card @smoke', async 
   const medium = controls.locator('[data-web-shell-effort="medium"]');
   const xhigh = controls.locator('[data-web-shell-effort="xhigh"]');
   await expect(controls).toBeVisible();
+  await expect(controls.getByRole('group', { name: 'Effort' })).toBeVisible();
+  await expect(controls.getByText('?', { exact: true })).toHaveCount(0);
   await expect(
     controls.locator('[data-web-shell-effort]').first(),
   ).toHaveAttribute('data-web-shell-effort', 'none');

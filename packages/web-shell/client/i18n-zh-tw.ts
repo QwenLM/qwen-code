@@ -4120,8 +4120,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'reasoning.effort.high': '高',
   'reasoning.effort.xhigh': '極高',
   'reasoning.effort.max': '最高',
-  'reasoning.effort.hint':
-    '開啟後模型會先進行深度思考再作答；選擇「關閉」可加快回應。',
   'reasoning.updateFailed': '更新思考選項失敗',
   'model.setFast': '設定 Fast Model',
   'model.setCompaction': '設定壓縮模型',

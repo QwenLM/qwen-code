@@ -101,14 +101,10 @@ export function ComposerReasoningControls({
   };
 
   if (variant === 'hover-card') {
-    const hint = t('reasoning.effort.hint');
     return (
       <div className={styles.hoverCardReasoning} data-web-shell-model-reasoning>
         <div className={styles.hoverCardReasoningHeader}>
-          <span>{t('reasoning.effort')}</span>
-          <span className={styles.hoverCardHint} title={hint} aria-label={hint}>
-            ?
-          </span>
+          {t('reasoning.effort')}
         </div>
         <div
           className={styles.hoverCardEffortRow}
