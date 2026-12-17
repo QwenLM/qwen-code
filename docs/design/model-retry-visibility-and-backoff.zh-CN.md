@@ -46,7 +46,7 @@
 ### S3：主动脱困控制
 
 - **立即重试（`retry-now`）**：`Session.ts` 在重试休眠期间持有当前活跃的 `retryInfo.skipDelay` 句柄（恢复/结束/取消时清空），提供 ACP extMethod `_qwencode/skip_retry_delay`，经 `acp-bridge` 暴露为 `POST /session/:id/retry-now`，在 `StreamingStatus` 重试态内联渲染「立即重试」按钮。
-- **退避期切模型热接管**：当非 `modelOverride` 锁定回合处于重试等待时调用 `Session.setModel` 切换模型/渠道，`LlmChat` 在下一轮重试前重新解析当前会话模型与 `ContentGenerator` 配置，并由 `Session` 立即触发 `skipDelay` 唤醒等待，免去“停止 → 切模型 → 重发/继续”三步操作。
+- **退避期切模型热接管**：当非 `modelOverride` 锁定回合处于重试等待、且调用 `Session.setModel` 实际切换了模型、鉴权类型或渠道基址时，`LlmChat` 在下一轮重试前重新解析当前会话模型与 `ContentGenerator` 配置，并由 `Session` 立即触发 `skipDelay` 唤醒等待，免去“停止 → 切模型 → 重发/继续”三步操作；重复选择同一路由不会跳过当前退避等待。
 
 ### S4：机群状态投影
 

@@ -46,7 +46,7 @@ When a model provider or proxy gateway returns sustained HTTP `429` or `503` res
 ### S3: Active Recovery Controls
 
 - **Immediate retry (`retry-now`)**: `Session.ts` retains the active `retryInfo.skipDelay` handle while a retry sleep is in flight (cleared on resume/end/cancel) and exposes ACP extMethod `_qwencode/skip_retry_delay`, wired through `acp-bridge` to `POST /session/:id/retry-now` and an inline action button in `StreamingStatus`.
-- **Hot model switch during backoff**: When `Session.setModel` switches the session's model/route while a retry sleep is active on a non-`modelOverride`-pinned turn, `LlmChat` re-resolves the active model/content generator config on the next iteration and `Session` immediately triggers `skipDelay` so the turn retries on the newly selected route without stop/resend friction.
+- **Hot model switch during backoff**: When `Session.setModel` actually changes the session's model, auth type, or registry base URL while a retry sleep is active on a non-`modelOverride`-pinned turn, `LlmChat` re-resolves the active model/content generator config on the next iteration and `Session` immediately triggers `skipDelay` so the turn retries on the newly selected route without stop/resend friction. Re-selecting the same route leaves the backoff wait untouched.
 
 ### S4: Fleet Status Projection
 
