@@ -15,9 +15,13 @@ Server 和 Broker 必须继续在 MySQL 8.4 与 H2 上初始化和校验同一�
 
 - 每张表增加无符号、自增且唯一的 `id`，除 `ma_session` 和 `ma_tenant_guard` 外均用作主键。
   这两张表保留原业务主键 `(tenant_id, session_id)` 和 `(tenant_id, guard_domain)`。
-  两表通过 upsert 协调已有记录；以 `id` 作为聚簇主键时，原生 MySQL 已捕获取锁过程中的
+  两表最初通过 upsert 协调已有记录；以 `id` 作为聚簇主键时，原生 MySQL 已捕获取锁过程中的
   `PRIMARY` supremum 锁，阻塞了无关 Session、租户及锁域。
-  保留业务聚簇和单独的 `id` 唯一索引，以保留现有首次创建及加锁读取协议。
+  保留业务聚簇和单独的 `id` 唯一索引。
+  现在的取锁方式是先按业务键加锁，只在行缺失时插入；并发创建者先完成插入时，回落到加锁读取。
+  因此无论主键是哪一种，持有的行都只有记录锁。
+  在 REPEATABLE READ 下，同一业务键间隙中并发首次创建的调用方仍可能等待或死锁；
+  这一仅限首次创建的代价已被接受（[#21129](https://github.com/QwenLM/qwen-code/issues/21129)）。
   其余 36 张表继续使用 `id` 主键和业务唯一键。
   业务身份、租户范围、幂等及防止旧执行者写入的检查继续使用原业务键。
 - 沿用现有 `gmt_create`、`gmt_modified` 命名及所有毫秒时间字段。

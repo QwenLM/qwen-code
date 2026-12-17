@@ -17,11 +17,16 @@ Reference: the MySQL chapter, printed pages 32–35, in the
 - Give every table an unsigned auto-increment, unique `id`. Use it as the primary
   key except on `ma_session` and `ma_tenant_guard`, which retain their original
   business primary keys `(tenant_id, session_id)` and `(tenant_id, guard_domain)`.
-  These two tables coordinate existing records through upserts. With `id` as
-  their clustered primary key, native MySQL captured `PRIMARY` supremum locks
-  blocking unrelated Sessions, tenants and guard domains during acquisition.
-  Keep their business clustering and a separate unique `id` index to preserve
-  the existing creation and locking-read protocol. The other 36 tables keep `id`
+  These two tables originally coordinated existing records through upserts. With
+  `id` as their clustered primary key, native MySQL captured `PRIMARY` supremum
+  locks blocking unrelated Sessions, tenants and guard domains during
+  acquisition. Keep their business clustering and a separate unique `id` index.
+  Acquisition now locks the business key first and inserts only a missing row,
+  then falls back to the locking read when a concurrent creator wins the insert.
+  A held row therefore keeps a record lock alone on either primary key. Under
+  REPEATABLE READ, concurrent first creators that miss in one business-key gap
+  can still wait or deadlock; that cost, limited to first creation, is accepted
+  ([#21129](https://github.com/QwenLM/qwen-code/issues/21129)). The other 36 tables keep `id`
   primary keys and unique business keys. Business identities, tenant scoping,
   idempotency, and fencing continue to use the original business keys.
 - Keep the existing `gmt_create` and `gmt_modified` names and all
