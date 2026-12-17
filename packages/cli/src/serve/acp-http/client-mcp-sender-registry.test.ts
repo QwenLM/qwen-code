@@ -58,6 +58,50 @@ describe('session-scoped client MCP lifetime', () => {
     return { bus, registry, bridge, frames, connect, register };
   }
 
+  it('protects a first-party channel_loop sender from WS replacement but allows refresh', async () => {
+    const { registry, bridge } = setup();
+    const provider = createClientMcpServerProvider(registry, bridge, 'browser');
+    const name = 'channel_loop';
+    const sessionId = 'session-1';
+    const release = vi.fn();
+    registry.setSession(
+      name,
+      sessionId,
+      async () => msg(1),
+      'worker',
+      undefined,
+      release,
+      { firstParty: true },
+    );
+
+    await expect(
+      provider.registerClientMcpServer(name, vi.fn(), { sessionId }),
+    ).rejects.toThrow(/bound as a first-party runtime server/);
+    expect(bridge.subscribeEvents).not.toHaveBeenCalled();
+    expect(bridge.addSessionRuntimeMcpServer).not.toHaveBeenCalled();
+    expect(() =>
+      registry.setSession(name, sessionId, vi.fn(), 'browser'),
+    ).toThrow(/bound as a first-party runtime server/);
+    expect(release).not.toHaveBeenCalled();
+    await expect(
+      registry.lookup(name)!(msg(7), { sessionId }),
+    ).resolves.toEqual(msg(1));
+
+    registry.setSession(
+      name,
+      sessionId,
+      async () => msg(2),
+      'worker',
+      undefined,
+      undefined,
+      { firstParty: true },
+    );
+    expect(release).toHaveBeenCalledOnce();
+    await expect(
+      registry.lookup(name)!(msg(8), { sessionId }),
+    ).resolves.toEqual(msg(2));
+  });
+
   it('holds the live session without a client attachment, and fails closed on session end', async () => {
     const { bus, registry, bridge, frames, connect, register } = setup();
     const connection = connect('desktop');
