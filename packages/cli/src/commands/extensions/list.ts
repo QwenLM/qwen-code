@@ -37,9 +37,7 @@ export async function handleList(args: ListArgs = {}) {
     const cwd = process.cwd();
     const extensions = args.all
       ? allExtensions
-      : allExtensions.filter(
-          (extension) => !extension.versionSlot || extension.isActive,
-        );
+      : extensionManager.getLoadedExtensions();
 
     if (extensions.length === 0 && diagnostics.length === 0) {
       writeStdoutLine(
