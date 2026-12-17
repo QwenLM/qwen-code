@@ -315,6 +315,39 @@ describe('ComposerUsageStats', () => {
     expect(container.textContent).toContain('4 turns');
   });
 
+  it('shows the cached session reading while inactive and refreshes once active', async () => {
+    const second = deferredStats();
+    const refreshed = deferredStats();
+    const loadStats = vi
+      .fn<(id: string) => Promise<DaemonSessionStatsStatus>>()
+      .mockResolvedValueOnce(stats({ sessionId: 's-1' }))
+      .mockReturnValueOnce(second.promise)
+      .mockReturnValueOnce(refreshed.promise);
+    const { container, update } = render({ loadStats });
+    await flush();
+    expect(container.textContent).toContain('2 turns');
+
+    update({ sessionId: 's-2' });
+    await flush();
+    second.resolve(stats({ sessionId: 's-2', promptCount: 5 }));
+    await flush();
+    expect(container.textContent).toContain('5 turns');
+
+    update({ sessionId: 's-1', active: false });
+    expect(container.textContent).toContain('2 turns');
+    await flush();
+    expect(loadStats).toHaveBeenCalledTimes(2);
+
+    update({ active: true, refreshSignal: 1 });
+    await flush();
+    expect(loadStats).toHaveBeenCalledTimes(3);
+    expect(container.textContent).toContain('2 turns');
+
+    refreshed.resolve(stats({ sessionId: 's-1', promptCount: 4 }));
+    await flush();
+    expect(container.textContent).toContain('4 turns');
+  });
+
   it('keeps the last reading across a remount while the fresh stats are in flight', async () => {
     const fresh = deferredStats();
     const loadStats = vi

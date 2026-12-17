@@ -31511,7 +31511,8 @@ export function App({
                         !effectiveComposerCollapsed &&
                         tokenUsageHeaderItemVisible &&
                         !isChatEmptyState &&
-                        connection.status === 'connected' &&
+                        (connection.status === 'connected' ||
+                          connection.status === 'connecting') &&
                         connection.sessionId && (
                           <ComposerUsageStats
                             sessionId={connection.sessionId}
@@ -31523,6 +31524,7 @@ export function App({
                               sessionHasActivePrompt ||
                               sessionActiveWorkState === 'active'
                             }
+                            active={connection.status === 'connected'}
                             onOpen={openComposerUsagePanel}
                           />
                         )}

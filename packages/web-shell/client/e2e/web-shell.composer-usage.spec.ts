@@ -381,6 +381,156 @@ test('composer usage waits for a historical session to finish loading @smoke', a
   expect(reads.every(Boolean)).toBe(true);
 });
 
+test('composer usage keeps the cached session reading while switching sessions @smoke', async ({
+  page,
+}, testInfo) => {
+  const workspaceCwd = '/tmp/composer-usage-switch';
+  const sessionA = 'usage-switch-a';
+  const sessionB = 'usage-switch-b';
+  const scenario = createWebShellDaemonScenario({
+    workspaceCwd,
+    sessionId: sessionA,
+    displayName: 'Session A',
+    sessions: [
+      {
+        sessionId: sessionA,
+        displayName: 'Session A',
+        workspaceCwd,
+        clientCount: 1,
+        hasActivePrompt: false,
+        updatedAt: new Date().toISOString(),
+      },
+      {
+        sessionId: sessionB,
+        displayName: 'Session B',
+        workspaceCwd,
+        clientCount: 1,
+        hasActivePrompt: false,
+        updatedAt: new Date().toISOString(),
+      },
+    ],
+    events: [
+      userTextEvent('Hi A', { id: 1, sessionId: sessionA }),
+      assistantTextEvent('A answer', { id: 2, sessionId: sessionA }),
+      turnCompleteEvent('a-turn', { id: 3, sessionId: sessionA }),
+    ],
+  });
+  scenario.branch = {
+    sessionId: sessionB,
+    displayName: 'Session B',
+    events: [
+      userTextEvent('Hi B', { sessionId: sessionB }),
+      assistantTextEvent('B answer', { sessionId: sessionB }),
+    ],
+  };
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  const statsBySession: Record<string, DaemonSessionStatsStatus> = {
+    [sessionA]: statsFor(sessionA, workspaceCwd, 4_080_000),
+    [sessionB]: statsFor(sessionB, workspaceCwd, 8_000_000),
+  };
+  const held = new Map<
+    string,
+    { promise: Promise<void>; release: () => void }
+  >();
+  const hold = (id: string) => {
+    let release!: () => void;
+    const promise = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    held.set(id, { promise, release });
+    return () => {
+      held.delete(id);
+      release();
+    };
+  };
+  await page.route('**/session/*/stats', async (route) => {
+    const id = decodeURIComponent(
+      new URL(route.request().url()).pathname.split('/').at(-2)!,
+    );
+    const pending = held.get(id)?.promise;
+    if (pending) await pending;
+    const stats = statsBySession[id];
+    if (!stats) {
+      return route.fulfill({
+        status: 404,
+        json: { code: 'session_not_found', sessionId: id },
+      });
+    }
+    return route.fulfill({ json: stats });
+  });
+  const sidebarRow = (label: string) =>
+    page
+      .locator('[data-sidebar-shell]')
+      .getByText(label, { exact: true })
+      .first();
+  const connectionsFor = async (id: string) =>
+    (await daemon.sse.connections()).filter((c) => c.sessionId === id).length;
+
+  await page.goto(`/session/${sessionA}?language=en`);
+  await daemon.sse.waitForConnection(sessionA);
+  await daemon.sendEvent(replayCompleteEvent({ sessionId: sessionA }));
+  const bar = page.locator('[data-web-shell-composer-usage]');
+  await expect(bar).toContainText('4.2M tok');
+
+  const beforeB = await connectionsFor(sessionB);
+  await sidebarRow('Session B').click();
+  await expect.poll(() => connectionsFor(sessionB)).toBeGreaterThan(beforeB);
+  await daemon.sendEvent(replayCompleteEvent({ sessionId: sessionB }));
+  await expect(bar).toContainText('8.12M tok');
+
+  await page.evaluate(() => {
+    const w = window as unknown as {
+      __barRemovals?: number;
+      __barObs?: MutationObserver;
+    };
+    w.__barRemovals = 0;
+    const obs = new MutationObserver((records) => {
+      for (const rec of records) {
+        for (const node of rec.removedNodes) {
+          if (
+            node.nodeType === 1 &&
+            ((node as Element).matches?.('[data-web-shell-composer-usage]') ||
+              (node as Element).querySelector?.(
+                '[data-web-shell-composer-usage]',
+              ))
+          ) {
+            w.__barRemovals = (w.__barRemovals ?? 0) + 1;
+          }
+        }
+      }
+    });
+    obs.observe(document.body, { childList: true, subtree: true });
+    w.__barObs = obs;
+  });
+
+  statsBySession[sessionA] = statsFor(sessionA, workspaceCwd, 4_580_000);
+  const releaseA = hold(sessionA);
+  const beforeA = await connectionsFor(sessionA);
+  await sidebarRow('Session A').click();
+  // The cached A reading paints at once; the fresh 4.7M reading is held.
+  await expect(bar).toContainText('4.2M tok');
+  await expect(bar).not.toContainText('4.7M tok');
+  await expect.poll(() => connectionsFor(sessionA)).toBeGreaterThan(beforeA);
+  await daemon.sendEvent(replayCompleteEvent({ sessionId: sessionA }));
+  await expect(bar).toContainText('4.2M tok');
+  expect(
+    await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __barRemovals?: number;
+            __barObs?: MutationObserver;
+          }
+        ).__barRemovals,
+    ),
+  ).toBe(0);
+
+  releaseA();
+  await expect(bar).toContainText('4.7M tok');
+});
+
 test('scopes composer and usage-panel hero speed to the active model recent main requests', async ({
   page,
 }, testInfo) => {
