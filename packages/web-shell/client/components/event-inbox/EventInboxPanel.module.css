@@ -10,6 +10,10 @@
   background: var(--background);
 }
 
+.agentOpen > :is(.leftColumn, .splitter, .rightColumn, .narrowOverlay) {
+  display: none;
+}
+
 .leftColumn {
   display: flex;
   flex-direction: column;

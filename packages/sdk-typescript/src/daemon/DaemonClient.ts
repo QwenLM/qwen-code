@@ -28,6 +28,12 @@ export { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 import { postDaemonJsonNoTimeout } from './restJson.js';
 import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
 import type * as Cleanup from './cleanup-types.js';
+import {
+  validateInboxState,
+  validateInboxAnalysis,
+  type DaemonInboxAgentState,
+  type DaemonInboxAnalysis,
+} from './inbox-agent.js';
 import type {
   DaemonSessionTitleSuggestionOptions,
   DaemonSessionTitleSuggestionResult,
@@ -1672,6 +1678,28 @@ export class DaemonClient {
       'POST /daemon/update/restart',
       { method: 'POST', body: {}, mode: 'rest' },
     );
+  }
+
+  getInboxAgent(signal?: AbortSignal): Promise<DaemonInboxAgentState> {
+    return this.jsonRequest('/daemon/inbox/agent', 'GET /daemon/inbox/agent', {
+      mode: 'rest',
+      signal,
+      validate: validateInboxState,
+    });
+  }
+
+  analyzeInbox(
+    request: { modelServiceId: string; question?: string },
+    signal?: AbortSignal,
+  ): Promise<DaemonInboxAnalysis> {
+    return this.jsonRequest('/daemon/inbox/agent', 'POST /daemon/inbox/agent', {
+      method: 'POST',
+      body: request,
+      mode: 'rest',
+      signal,
+      timeoutMs: 120_000,
+      validate: validateInboxAnalysis,
+    });
   }
 
   /** Read the daemon cleanup controller status and supported categories. */
