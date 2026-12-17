@@ -220,6 +220,7 @@ it('fills drafts from completed and partial subtasks without sending', () => {
   const onGit = vi.fn();
   const base = {
     ...owner,
+    language: 'en' as const,
     connection: owner,
     primary: true,
     idle: true,
