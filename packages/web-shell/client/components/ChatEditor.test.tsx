@@ -43,6 +43,7 @@ import type {
 } from '../unavailableModels';
 import { WebShellPortalRootContext } from '../portalRoot';
 import { PASTE_TITLE_MAX_CHARS } from '../utils/largePaste';
+import type { ComposerModelHint } from '../utils/composerModels';
 import type {
   WebShellModelPickerContext,
   WebShellModelPickerItemContext,
@@ -579,7 +580,7 @@ interface ChatEditorRenderProps
   currentModel?: string;
   modelControlsDisabled?: boolean;
   modelRefresh?: ComponentProps<typeof ChatEditor>['modelRefresh'];
-  availableModels?: Array<{ id: string; label?: string }>;
+  availableModels?: ComposerModelHint[];
   unavailableModels?: readonly WebShellUnavailableModel[];
   mountUnavailableModelTooltip?: WebShellUnavailableModelTooltipMount;
   sessionWorkflowEnabled?: boolean;
@@ -4827,6 +4828,32 @@ describe('ChatEditor toolbar popovers', () => {
     expect(
       document.querySelector('[data-web-shell-toolbar-popover]'),
     ).toBeNull();
+  });
+
+  it('shows vendor icons on model rows without changing their names', () => {
+    renderChatEditor({
+      visibleToolbarActions: ['model'],
+      availableModels: [
+        {
+          id: 'deepseek-v4.1-flash',
+          label: 'DeepSeek V4.1',
+          authType: 'anthropic',
+          baseUrl: 'https://relay.example/api',
+        },
+        { id: 'qwen-plus', label: 'Qwen Plus' },
+      ],
+    });
+    act(() => {
+      document
+        .querySelector<HTMLButtonElement>('[data-web-shell-model-button]')
+        ?.click();
+    });
+    const vendor = (id: string) =>
+      document
+        .querySelector(`[data-model-id="${id}"] [data-model-vendor]`)
+        ?.getAttribute('data-model-vendor');
+    expect(vendor('deepseek-v4.1-flash')).toBe('deepseek');
+    expect(vendor('qwen-plus')).toBe('qwen');
   });
 
   it.each([
