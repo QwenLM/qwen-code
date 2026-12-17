@@ -125,7 +125,7 @@ import {
 import type {
   ServiceInfo,
   ServiceInfoWorker,
-} from '../commands/channel/pidfile.js';
+} from '@qwen-code/serve/support/commands/channel/pidfile.js';
 import { LARGE_PIPE_FRAME_THRESHOLD_BYTES } from './large-pipe-frame-observer.js';
 import type { ChannelWebhookEnqueueError } from './channel-webhook-ipc.js';
 import {

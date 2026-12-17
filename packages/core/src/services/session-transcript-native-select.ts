@@ -1774,6 +1774,7 @@ export async function tryReadRestoreProjectionWithRustSelect(
     ...(raw.gaps.length > 0 ? { historyGaps: [...raw.gaps] } : {}),
     recording: {
       lastCompletedUuid: raw.leafUuid,
+      ...apiHistory.getSummaryTurnState(),
       turnParentUuids: [...raw.turnState.turnParentUuids],
       turnPromptIds: raw.turnState.turnPromptIds.map((v) => v ?? undefined),
       turnDaemonPromptIds: raw.turnState.turnDaemonPromptIds.map(

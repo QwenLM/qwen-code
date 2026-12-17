@@ -508,9 +508,10 @@ type MockComposerHandle = {
   insertText: (text: string) => void;
   selectFollowupChip: (text: string, commitAccepted: () => void) => boolean;
   getText: () => string;
-  isShellMode: () => boolean;
-  saveCurrentDraftToHistory: () => void;
   setText: (text: string) => void;
+  isShellMode: () => boolean;
+  editShellCommand: (command: string) => void;
+  saveCurrentDraftToHistory: () => void;
   restoreImages: (
     images: readonly { data: string; media_type: string }[],
   ) => void;
@@ -602,6 +603,7 @@ const {
   editorClear,
   editorCommit,
   editorFocus,
+  editorSaveDraftHistory,
   editorInsertText,
   editorRestoreImages,
   editorRestoreFiles,
@@ -878,6 +880,7 @@ const {
     }),
     forkSession: vi.fn().mockResolvedValue({ launched: false }),
     sendShellCommand: vi.fn().mockResolvedValue(undefined),
+    cancelShellCommand: vi.fn(),
     cancel: vi.fn().mockResolvedValue(undefined),
     cancelTask: vi.fn(
       (...args: Parameters<typeof mockWorkspace.client.sessionTaskCancel>) =>
@@ -1057,6 +1060,10 @@ const {
       workspaceRuntime: undefined as typeof mockWorkspace | undefined,
       recoveryVersion: 0,
       prompt: 'hello',
+      chatEditorShellMode: false,
+      chatEditorTags: [] as unknown[],
+      promptDraftHistory: [] as string[],
+      shellDraftHistory: [] as string[],
       inputAnnotations: undefined as DaemonInputAnnotation[] | undefined,
       promptImages: undefined as
         | { data: string; media_type: string }[]
@@ -1117,6 +1124,7 @@ const {
       latestTaskChipsListContainerRef: null as {
         current: HTMLElement | null;
       } | null,
+      latestTaskChipsTaskSnapshotAt: undefined as number | undefined,
       openTurnCalls: undefined as
         | ((
             turnId: string,
@@ -1249,6 +1257,9 @@ const {
         | null,
       latestAskUserQuestionOnAskDetails: null as (() => void) | null,
       latestBackgroundTasksRefreshTrigger: null as number | null,
+      latestBackgroundTasksOnSnapshotReceived: null as
+        | ((at: number) => void)
+        | null,
       backgroundTasks: [] as DaemonSessionTaskStatus[],
       sessionScheduledTasks: undefined as
         | readonly import('@qwen-code/sdk/daemon').DaemonSessionScheduledTaskStatus[]
@@ -1473,6 +1484,7 @@ const {
     editorClear: vi.fn(),
     editorCommit: vi.fn(),
     editorFocus: vi.fn(),
+    editorSaveDraftHistory: vi.fn(),
     editorInsertText: vi.fn(),
     editorRestoreImages: vi.fn(),
     editorRestoreFiles: vi.fn(),
@@ -1777,8 +1789,11 @@ vi.mock('../hooks/useBackgroundTasks', () => ({
       tasks: readonly import('@qwen-code/sdk/daemon').DaemonSessionScheduledTaskStatus[],
     ) => void,
     scheduledTaskActivityKey = '',
+    onSnapshotReceived?: (at: number) => void,
   ) => {
     testState.latestBackgroundTasksRefreshTrigger = refreshTrigger;
+    testState.latestBackgroundTasksOnSnapshotReceived =
+      onSnapshotReceived ?? null;
     // Mirror the real channel only when scheduling activity is present; the
     // default fixture must not invent an always-on fetch or empty snapshot.
     useEffect(() => {
@@ -1975,6 +1990,24 @@ vi.mock('../components/ChatEditor', async () => {
             setText: (text) => {
               testState.prompt = text;
             },
+            isShellMode: () => testState.chatEditorShellMode,
+            editShellCommand: (command) => {
+              editorSaveDraftHistory();
+              const draft = testState.prompt.trim();
+              if (draft) {
+                const bucket = testState.chatEditorShellMode
+                  ? testState.shellDraftHistory
+                  : testState.promptDraftHistory;
+                bucket.push(draft);
+              }
+              testState.chatEditorTags = [];
+              testState.promptImages = undefined;
+              testState.inputAnnotations = undefined;
+              testState.chatEditorShellMode = true;
+              testState.prompt = command;
+              latestPropsRef.current.onInputTextChange?.(command);
+            },
+            saveCurrentDraftToHistory: editorSaveDraftHistory,
             restoreImages: editorRestoreImages,
             restoreFiles: editorRestoreFiles,
             restoreInputAnnotations: editorRestoreInputAnnotations,
@@ -1992,8 +2025,6 @@ vi.mock('../components/ChatEditor', async () => {
               );
               if (accepted) editorCommit();
             },
-            isShellMode: () => false,
-            saveCurrentDraftToHistory: () => {},
             // The panel focus effect calls editorRef.current?.focus() when a
             // panel closes with no pending approval (e.g. resuming a session).
             focus: editorFocus,
@@ -2033,9 +2064,12 @@ vi.mock('../components/ChatEditor', async () => {
               'data-testid': 'submit',
               'data-preparing': props.isPreparing ? 'true' : 'false',
               onClick: () => {
+                const submitted = testState.chatEditorShellMode
+                  ? `!${testState.prompt}`
+                  : testState.prompt;
                 if (testState.inputAnnotations) {
                   props.onSubmit(
-                    testState.prompt,
+                    submitted,
                     undefined,
                     undefined,
                     editorCommit,
@@ -2045,12 +2079,7 @@ vi.mock('../components/ChatEditor', async () => {
                   );
                   return;
                 }
-                props.onSubmit(
-                  testState.prompt,
-                  undefined,
-                  undefined,
-                  editorCommit,
-                );
+                props.onSubmit(submitted, undefined, undefined, editorCommit);
               },
               type: 'button',
             },
@@ -3079,8 +3108,10 @@ vi.doMock('../components/ComposerTaskChips', async () => {
       onExplainTask?: (task: DaemonSessionTaskWithWorkflowStatus) => void;
       onReturnToInput?: (text?: string) => void;
       listContainerRef?: { current: HTMLElement | null };
+      taskSnapshotAt?: number;
     }) {
       testState.latestTaskChipsTasks = props.tasks;
+      testState.latestTaskChipsTaskSnapshotAt = props.taskSnapshotAt;
       testState.latestTaskChipsIncludeAgents = props.includeAgents;
       testState.latestTaskChipsOnSelectTask = props.onSelectTask;
       testState.latestTaskChipsIsTaskOpen = props.isTaskOpen ?? null;
@@ -4661,6 +4692,10 @@ beforeEach(() => {
     new Error('Subagent details unavailable'),
   );
   testState.prompt = 'hello';
+  testState.chatEditorShellMode = false;
+  testState.chatEditorTags = [];
+  testState.promptDraftHistory = [];
+  testState.shellDraftHistory = [];
   testState.inputAnnotations = undefined;
   testState.promptImages = undefined;
   testState.streamingState = 'idle';
@@ -4694,6 +4729,7 @@ beforeEach(() => {
   testState.latestTaskChipsOnExplainTask = null;
   testState.latestTaskChipsOnReturnToInput = null;
   testState.latestTaskChipsListContainerRef = null;
+  testState.latestTaskChipsTaskSnapshotAt = undefined;
   testState.latestMessageListProps = null;
   testState.backgroundDetails = undefined;
   testState.openSessionFromReply = undefined;
@@ -4721,6 +4757,7 @@ beforeEach(() => {
   testState.latestAskUserQuestionOnConfirm = null;
   testState.latestAskUserQuestionOnAskDetails = null;
   testState.latestBackgroundTasksRefreshTrigger = null;
+  testState.latestBackgroundTasksOnSnapshotReceived = null;
   testState.backgroundTasks = [];
   testState.sessionScheduledTasks = undefined;
   testState.latestMonitorDetailsOnOpen = null;
@@ -4774,6 +4811,7 @@ beforeEach(() => {
   editorClear.mockClear();
   editorCommit.mockClear();
   editorFocus.mockClear();
+  editorSaveDraftHistory.mockClear();
   editorRestoreImages.mockClear();
   editorRestoreFiles.mockClear();
   editorRestoreInputAnnotations.mockClear();
@@ -5146,6 +5184,7 @@ export {
   editorClear,
   editorCommit,
   editorFocus,
+  editorSaveDraftHistory,
   editorInsertText,
   editorRestoreImages,
   editorRestoreFiles,
