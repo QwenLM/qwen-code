@@ -241,7 +241,7 @@ interface DaemonFollowupController {
     method?: 'tab' | 'enter' | 'right',
     options?: { skipOnAccept?: boolean },
   ) => void;
-  dismiss: () => void;
+  dismiss: (hasGroup: boolean) => boolean;
   clear: () => void;
   cleanup: () => void;
 }
@@ -288,11 +288,8 @@ function createDaemonFollowupController(options: {
       clearTimeout(timeoutId);
       timeoutId = null;
     }
-    if (!text) {
-      applyState(INITIAL_FOLLOWUP_STATE);
-      return;
-    }
-    if (!enabled) return;
+    applyState(INITIAL_FOLLOWUP_STATE);
+    if (!text || !enabled) return;
     timeoutId = setTimeout(() => {
       applyState({ suggestion: text, isVisible: true, shownAt: Date.now() });
     }, SUGGESTION_DELAY_MS);
@@ -347,12 +344,13 @@ function createDaemonFollowupController(options: {
     });
   };
 
-  const dismiss = (): void => {
+  const dismiss = (hasGroup: boolean): boolean => {
+    // A list can already be visible while its ghost is still debouncing.
+    if (!hasGroup && !currentState.isVisible) return false;
     if (timeoutId) {
       clearTimeout(timeoutId);
       timeoutId = null;
     }
-    if (!currentState.isVisible && !currentState.suggestion) return;
     if (currentState.isVisible && currentState.suggestion) {
       try {
         getOnOutcome()?.({
@@ -366,6 +364,7 @@ function createDaemonFollowupController(options: {
       }
     }
     applyState(INITIAL_FOLLOWUP_STATE);
+    return true;
   };
 
   const clear = (): void => {
@@ -631,7 +630,7 @@ export function useDaemonFollowupSuggestion(
   );
 
   const onDismissFollowup = useCallback(() => {
-    controller.dismiss();
+    if (!controller.dismiss(!!liveTurnRef.current)) return;
     clearStoreFollowupSuggestion(store);
     if (owner) ignoreSidechannelFollowupSuggestion(owner, ignoreIdsRef.current);
     liveTurnRef.current = undefined;
@@ -708,7 +707,7 @@ export function useDaemonFollowupSuggestion(
       ]
     : [singleTurnId, activeFollowupSuggestion?.promptId];
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (ghostKey === lastPushedPromptIdRef.current) return;
     lastPushedPromptIdRef.current = ghostKey;
     setSuggestion(ghostSuggestion);

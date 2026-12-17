@@ -305,6 +305,46 @@ it('ignores a single suggestion ghost without reviving it on a duplicate frame',
   expect(result.followupState.isVisible).toBe(false);
 });
 
+it.each(['sidechannel', 'SDK'])(
+  'withdraws the old ghost while the next %s suggestion is pending',
+  (source) => {
+    vi.useFakeTimers();
+    const snapshot = vi.spyOn(store, 'getSnapshot');
+    const show = (promptId: string, suggestion: string) => {
+      const frame = { sessionId: 's', promptId, suggestion };
+      if (source === 'SDK') {
+        snapshot.mockReturnValue({ lastFollowupSuggestion: frame });
+        render();
+      } else {
+        act(() => publishSidechannelFollowupSuggestion(frame, false, owner));
+      }
+    };
+    try {
+      render();
+      show('p', 'Old');
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(result.followupState.suggestion).toBe('Old');
+      show('q', 'Fresh');
+      expect(result.followupState.isVisible).toBe(false);
+      act(() => result.onDismissFollowup());
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(result.followupState.suggestion).toBe('Fresh');
+      act(() => result.onDismissFollowup());
+      show('q', 'Fresh');
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(result.followupState.isVisible).toBe(false);
+    } finally {
+      snapshot.mockRestore();
+    }
+  },
+);
+
 it('keeps a different ranked frame received before dismissal of the displayed group', () => {
   live();
   push(false, 'next');
