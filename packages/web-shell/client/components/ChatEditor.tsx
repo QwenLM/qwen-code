@@ -3074,19 +3074,24 @@ export const ChatEditor = memo(
             key={JSON.stringify([id, effort])}
             className={styles.dropdownItem}
             data-web-shell-recent-model={id}
+            aria-label={
+              effort === 'none'
+                ? `${label} · ${t('reasoning.thinkingOff')}`
+                : undefined
+            }
             disabled={choices.busy || modelControlsDisabled}
             onClick={() => void choices.selectModel(id, effort)}
           >
             <span className={styles.dropdownItemContent}>
               <span className={styles.dropdownItemLabel}>{label}</span>
             </span>
-            <span className="text-muted-foreground">
-              {effort === 'none'
-                ? t('reasoning.thinkingOff')
-                : effort === 'default'
+            {effort !== 'none' && (
+              <span className="text-muted-foreground">
+                {effort === 'default'
                   ? t('reasoning.thinking')
                   : t(`reasoning.effort.${effort}`)}
-            </span>
+              </span>
+            )}
           </button>,
         ];
       })

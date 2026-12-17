@@ -4293,8 +4293,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'reasoning.effort.high': 'High',
   'reasoning.effort.xhigh': 'Extra High',
   'reasoning.effort.max': 'Max',
-  'reasoning.effort.hint':
-    'Enable extended reasoning before answering. Choose Off for faster replies.',
   'reasoning.updateFailed': 'Failed to update reasoning options',
   'model.setFast': 'Set Fast Model',
   'model.setVoice': 'Set Voice Model',
