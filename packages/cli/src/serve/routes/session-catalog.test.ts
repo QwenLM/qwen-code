@@ -28,6 +28,7 @@ import {
   listWorkspaceSessionsForResponse,
 } from '../server/session-list.js';
 import { registerSessionCatalogRoutes } from './session-catalog.js';
+import type { CatalogSession } from '../server/session-family-sort.js';
 
 const mocks = vi.hoisted(() => ({
   groups: vi.fn<() => Promise<SessionGroupCatalog>>(),
@@ -100,6 +101,45 @@ beforeEach(() => {
 });
 
 describe('POST /sessions/catalog', () => {
+  it('preserves derived groupSortAt in member pages and their ETag', async () => {
+    const h = setup(1);
+    const firstTime = '2026-07-08T01:00:00.000Z';
+    const session = {
+      sessionId: 'parent',
+      workspaceCwd: h.runtimes[0]!.workspaceCwd,
+      createdAt: '2026-07-08T00:00:00.000Z',
+      updatedAt: '2026-07-08T00:00:00.000Z',
+      clientCount: 0,
+      hasActivePrompt: false,
+      groupSortAt: firstTime,
+    } as CatalogSession;
+    const requestCatalog = async (groupSortAt: string) => {
+      list.mockResolvedValueOnce({
+        sessions: [{ ...session, groupSortAt }],
+      });
+      return request(h.app)
+        .post('/sessions/catalog')
+        .send({
+          workspaces: [{ workspace: h.runtimes[0]!.workspaceCwd }],
+          options: { groupByParent: true, size: 1 },
+        })
+        .expect(200);
+    };
+    const first = await requestCatalog(firstTime);
+    expect(first.body.workspaces[0].sessions).toEqual([
+      expect.objectContaining({
+        sessionId: 'parent',
+        groupSortAt: firstTime,
+      }),
+    ]);
+    const secondTime = '2026-07-08T02:00:00.000Z';
+    const second = await requestCatalog(secondTime);
+    expect(second.body.workspaces[0].sessions[0].groupSortAt).toBe(secondTime);
+    expect(second.body.workspaces[0].etag).not.toBe(
+      first.body.workspaces[0].etag,
+    );
+  });
+
   it('returns three ordered, independently owned pages and groups in their runtime storage contexts', async () => {
     const h = setup();
     const catalogs = h.runtimes.map((runtime) => ({
@@ -122,7 +162,11 @@ describe('POST /sessions/catalog', () => {
       expect(new Storage(cwd).getRuntimeBaseDir()).toBe(
         readOptions?.runtimeBaseDir,
       );
-      expect(options).toMatchObject({ size: 1, sourceType: 'default' });
+      expect(options).toMatchObject({
+        size: 1,
+        sourceType: 'default',
+        groupByParent: true,
+      });
       expect(readOptions).toMatchObject({ paginateMerged: true });
       return { sessions: [], nextCursor: `next:${cwd}`, truncated: true };
     });
@@ -139,7 +183,7 @@ describe('POST /sessions/catalog', () => {
       .post('/sessions/catalog')
       .send({
         workspaces: 'all',
-        options: { size: 1, sourceType: 'default' },
+        options: { size: 1, sourceType: 'default', groupByParent: true },
         includeGroups: true,
       });
     expect(res.status).toBe(200);

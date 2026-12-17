@@ -517,6 +517,34 @@ describe('merged session catalog pagination', () => {
     expect(scannedLines).toBe(0);
   });
 
+  it('does not repeat a promoted persisted parent after its live child retires', async () => {
+    const parent = summary(1);
+    const peer = summary(2);
+    await persist(parent);
+    await persist(peer);
+    const { bridge, list } = bridgeFor([
+      { ...summary(3), parentSessionId: parent.sessionId },
+    ]);
+    const options = { size: 1, groupByParent: true };
+    const first = await listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      options,
+      { runtimeBaseDir },
+    );
+    expect(first.sessions[0]?.sessionId).toBe(parent.sessionId);
+    expect(first.nextCursor).toBeDefined();
+    list.mockReturnValue([]);
+    const next = await listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      { ...options, cursor: first.nextCursor },
+      { runtimeBaseDir },
+    );
+    expect(next.sessions[0]?.sessionId).toBe(peer.sessionId);
+    expect(next.nextCursor).toBeUndefined();
+  });
+
   it('sorts archived sessions by their archived question time, not activity', async () => {
     const sessions = [summary(0), summary(1), summary(2)];
     await persist(sessions[0]!, '2026-01-01T00:02:00.000Z', true);

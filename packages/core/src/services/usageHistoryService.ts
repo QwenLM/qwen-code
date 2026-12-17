@@ -7,9 +7,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
-import { Semaphore } from 'async-mutex';
 import { Storage } from '../config/storage.js';
 import * as jsonl from '../utils/jsonl-utils.js';
+import {
+  DISCOVERY_CONCURRENCY,
+  withDiscoverySlot,
+} from './usage-discovery-slots.js';
+import {
+  canonicalizeWorktreePersistedRecords,
+  findSessionTranscriptPathSync,
+  indexArchivedTranscriptPaths,
+  resolveTranscriptStorageProject,
+} from './usage-worktree-paths.js';
 import {
   getRequestExecutionIds,
   getSuccessfulRequestExecutionIds,
@@ -84,17 +93,9 @@ const LIVE_REBUILD_WINDOW_DAYS = 35;
  * sequential scan.
  */
 const REBUILD_CONCURRENCY = 8;
-/**
- * Bounded concurrency for Phase-1 discovery (readdir + stat). Shared across
- * concurrent `rebuildFromSessionJsonl` calls (e.g. multi-root dashboard loads)
- * so total in-flight discovery I/O stays capped at 16 instead of scaling by
- * root count. Selection afterwards stays sequential in directory order, so
- * candidates and scope keep the exact order of a synchronous scan.
- */
-const DISCOVERY_CONCURRENCY = 16;
-const discoverySlots = new Semaphore(DISCOVERY_CONCURRENCY);
-const withDiscoverySlot = <T>(fn: () => Promise<T>): Promise<T> =>
-  discoverySlots.runExclusive(fn);
+// Phase-1 discovery (readdir + stat) shares one global budget of 16 slots
+// across concurrent rebuilds (see usage-discovery-slots.ts) so total in-flight
+// discovery I/O stays capped instead of scaling by root count.
 
 export interface UsageSummaryRecord {
   version: 1;
@@ -673,11 +674,18 @@ async function summarizeTranscriptFile(
             if (recs.length > 0) {
               const candidateHeader = recs[0]!;
               header = candidateHeader;
+              const canonicalHeaderCwd =
+                typeof candidateHeader.cwd === 'string'
+                  ? resolveTranscriptStorageProject(
+                      candidateHeader.cwd,
+                      filePath,
+                    )
+                  : candidateHeader.cwd;
               if (projectScope) {
-                const key = `${candidateHeader.sessionId}\0${candidateHeader.cwd}`;
+                const key = `${candidateHeader.sessionId}\0${canonicalHeaderCwd}`;
                 if (
                   candidateHeader.sessionId &&
-                  typeof candidateHeader.cwd === 'string'
+                  typeof canonicalHeaderCwd === 'string'
                 ) {
                   const supplementalKey = projectScope.expectedSupplementalKey;
                   if (
@@ -697,7 +705,7 @@ async function summarizeTranscriptFile(
                 }
                 const callerBeforeMs =
                   projectScope.callerProjectRoot === undefined ||
-                  candidateHeader.cwd === projectScope.callerProjectRoot
+                  canonicalHeaderCwd === projectScope.callerProjectRoot
                     ? projectScope.callerBeforeMs
                     : undefined;
                 if (callerBeforeMs !== undefined) {
@@ -933,6 +941,10 @@ async function summarizeTranscriptFile(
   if (!header) return null;
   const sessionId = header.sessionId;
   if (!sessionId) return null;
+  const canonicalProject =
+    typeof header.cwd === 'string'
+      ? resolveTranscriptStorageProject(header.cwd, filePath)
+      : header.cwd;
   const supplements = [...supplementalRequests.values()].map(
     ({ events, startTime, endTime }) => {
       const telemetry = new UiTelemetryService();
@@ -940,7 +952,7 @@ async function summarizeTranscriptFile(
       return {
         ...metricsToUsageRecord(
           sessionId,
-          header.cwd,
+          canonicalProject,
           startTime,
           endTime,
           telemetry.getMetrics(),
@@ -1018,7 +1030,7 @@ async function summarizeTranscriptFile(
   const record: UsageSummaryRecord = {
     ...metricsToUsageRecord(
       sessionId,
-      header.cwd,
+      canonicalProject,
       startTime,
       endTime,
       telemetry.getMetrics(),
@@ -2520,6 +2532,15 @@ async function rebuildFromSessionJsonl(
     }
   }
 
+  await indexArchivedTranscriptPaths(
+    chatsDirs,
+    pathsBySessionId,
+    DISCOVERY_CONCURRENCY,
+    projectChatsDirs && selectedSessionIds.size > 0
+      ? selectedSessionIds
+      : undefined,
+  );
+
   if (omitExecutionIds) {
     for (const [sid, paths] of pathsBySessionId) {
       if (paths.size > 1) keepExecutionIdSessions.add(sid);
@@ -2638,6 +2659,35 @@ async function rebuildFromSessionJsonl(
             cached.summarized.maxObservedTime < beforeMs)),
     );
 
+  const canonicalizeCachedProjectKey = (
+    rawKey: string | undefined,
+    filePath: string,
+  ): { projectKey: string | undefined; projectRoot: string | undefined } => {
+    if (rawKey === undefined) {
+      return { projectKey: undefined, projectRoot: undefined };
+    }
+    const sep = rawKey.indexOf('\0');
+    if (sep < 1) {
+      return { projectKey: rawKey, projectRoot: undefined };
+    }
+    const projectRoot = resolveTranscriptStorageProject(
+      rawKey.slice(sep + 1),
+      filePath,
+    );
+    return {
+      projectKey: `${rawKey.slice(0, sep)}\0${projectRoot}`,
+      projectRoot,
+    };
+  };
+
+  const canonicalizeRawRustData = (
+    raw: RustUsageTranscriptData | undefined,
+    canonicalProject: string | undefined,
+  ): RustUsageTranscriptData | undefined =>
+    raw && canonicalProject !== undefined && raw.cwd !== canonicalProject
+      ? { ...raw, cwd: canonicalProject }
+      : raw;
+
   let rustOutcomes: Map<string, RustUsageFileOutcome> | null =
     precomputedRustOutcomes;
   // Discovery learns about duplicate paths after building the manifest. A
@@ -2677,11 +2727,11 @@ async function rebuildFromSessionJsonl(
         ? coveredProjectKeysBySession.get(sessionId)
         : undefined;
       const cached = cachedReplayFile(filePath, authorizedKeys);
-      const projectKey = cached?.projectKey;
+      const { projectKey, projectRoot: cachedProjectRoot } =
+        canonicalizeCachedProjectKey(cached?.projectKey, filePath);
       const scopedBeforeMs = projectKey
         ? beforeMsBySession?.get(projectKey)
         : undefined;
-      const cachedProjectRoot = cached?.projectKey?.split('\0')[1];
       const callerBeforeMs =
         currentProjectRoot === undefined ||
         cachedProjectRoot === currentProjectRoot
@@ -2806,11 +2856,11 @@ async function rebuildFromSessionJsonl(
           ? coveredProjectKeysBySession.get(sessionId)
           : undefined;
         const cached = cachedReplayFile(filePath, authorizedKeys);
-        const projectKey = cached?.projectKey;
+        const { projectKey, projectRoot: cachedProjectRoot } =
+          canonicalizeCachedProjectKey(cached?.projectKey, filePath);
         const scopedBeforeMs = projectKey
           ? beforeMsBySession?.get(projectKey)
           : undefined;
-        const cachedProjectRoot = cached?.projectKey?.split('\0')[1];
         const callerBeforeMs =
           currentProjectRoot === undefined ||
           cachedProjectRoot === currentProjectRoot
@@ -2854,9 +2904,10 @@ async function rebuildFromSessionJsonl(
           } else if (cached!.rawRustData) {
             summarized = buildTranscriptSummaryFromRustData(
               cached!.rawRustData,
-              cached!.projectKey,
+              projectKey,
               afterMs,
               excludedRequestIds,
+              cachedProjectRoot,
             );
             cached!.summarized = summarized;
           } else {
@@ -2864,7 +2915,10 @@ async function rebuildFromSessionJsonl(
           }
           entryOmittedExecutionIds = cached!.executionIdsOmitted === true;
           entryHasRequestExecutionIds = cached!.hasRequestExecutionIds === true;
-          entryRawRustData = cached!.rawRustData;
+          entryRawRustData = canonicalizeRawRustData(
+            cached!.rawRustData,
+            cachedProjectRoot,
+          );
           entryDev = entryDev ?? cached!.dev;
           entryIno = entryIno ?? cached!.ino;
           entryNativeMtimeSecs =
@@ -2902,7 +2956,11 @@ async function rebuildFromSessionJsonl(
           }
           if (resolvedRustData !== null) {
             const data = resolvedRustData;
-            const resolvedProjectKey = `${data.sessionId}\0${data.cwd}`;
+            const canonicalCwd = resolveTranscriptStorageProject(
+              data.cwd,
+              filePath,
+            );
+            const resolvedProjectKey = `${data.sessionId}\0${canonicalCwd}`;
             const expectedSupplementalKey = usedSupplementalExemption
               ? supplementalTranscriptPaths?.get(filePath)
               : undefined;
@@ -2916,7 +2974,7 @@ async function rebuildFromSessionJsonl(
             } else {
               const headerCallerBounded =
                 (currentProjectRoot === undefined ||
-                  data.cwd === currentProjectRoot) &&
+                  canonicalCwd === currentProjectRoot) &&
                 (replayBoundariesByCaller?.has(sessionId) ||
                   replayBoundariesByCaller?.has(data.sessionId));
               const headerHardBounded =
@@ -2945,6 +3003,7 @@ async function rebuildFromSessionJsonl(
                   resolvedProjectKey,
                   expectedAfterMs,
                   resolvedExcludedIds,
+                  canonicalCwd,
                 );
                 entryOmittedExecutionIds = data.executionIdsOmitted === true;
                 entryHasRequestExecutionIds =
@@ -2966,7 +3025,10 @@ async function rebuildFromSessionJsonl(
                   }
                 }
                 const sanitized = sanitizeRawRustDataForStats(data, entryStats);
-                entryRawRustData = sanitized.rawRustData;
+                entryRawRustData = canonicalizeRawRustData(
+                  sanitized.rawRustData,
+                  canonicalCwd,
+                );
                 entryDev = sanitized.dev ?? entryDev;
                 entryIno = sanitized.ino ?? entryIno;
                 entryNativeMtimeSecs =
@@ -4200,7 +4262,9 @@ export async function loadUsageHistory(
     readAt?: number;
   },
 ): Promise<UsageSummaryRecord[]> {
-  const fullHistory = await loadPersistedUsageHistory();
+  const fullHistory = await canonicalizeWorktreePersistedRecords(
+    await loadPersistedUsageHistory(),
+  );
   const persisted = fullHistory;
 
   const readNow = options?.readAt ?? Date.now();
@@ -4245,17 +4309,12 @@ export async function loadUsageHistory(
     const pathsBySessionId = new Map<string, Set<string>>();
     for (const record of records) {
       if (!record.runScoped && !record.transcriptRebuild) continue;
-      let expectedPath: string;
-      try {
-        expectedPath = path.join(
-          new Storage(record.project, root).getProjectDir(),
-          'chats',
-          `${record.sessionId}.jsonl`,
-        );
-        if (!fs.statSync(expectedPath).isFile()) continue;
-      } catch {
-        continue;
-      }
+      const expectedPath = findSessionTranscriptPathSync(
+        record.sessionId,
+        record.project,
+        root,
+      );
+      if (!expectedPath) continue;
       const paths = pathsBySessionId.get(record.sessionId) ?? new Set<string>();
       paths.add(expectedPath);
       pathsBySessionId.set(record.sessionId, paths);
@@ -4368,8 +4427,14 @@ export async function loadUsageHistoryWithLive(options?: {
   sinceMs?: number;
   /** Explicit owning root of projects/chats, not the ambient runtime root. */
   qwenHomeDir?: string;
-  /** Already-read durable records for this particular transcript root. */
+  /**
+   * Already-read durable records for this particular transcript root. When
+   * `persistedRecordsCanonicalized` is set, the caller already run
+   * {@link canonicalizeWorktreePersistedRecords} over them.
+   */
   persistedRecords?: readonly UsageSummaryRecord[];
+  /** Caller already canonicalized `persistedRecords` for this root. */
+  persistedRecordsCanonicalized?: boolean;
   /** Return only replay results when false; durable records still bound replay. */
   includePersistedRecords?: boolean;
   /** Unpartitioned durable-history presence for bounded transcript discovery. */
@@ -4391,9 +4456,15 @@ export async function loadUsageHistoryWithLive(options?: {
   persistCacheInBackground?: boolean;
 }): Promise<UsageSummaryRecord[]> {
   const now = options?.readAt ?? Date.now();
-  const allPersisted = options?.persistedRecords
+  const rawPersisted = options?.persistedRecords
     ? [...options.persistedRecords]
     : await loadPersistedUsageHistory(options?.qwenHomeDir);
+  const allPersisted = options?.persistedRecordsCanonicalized
+    ? rawPersisted
+    : await canonicalizeWorktreePersistedRecords(
+        rawPersisted,
+        options?.qwenHomeDir,
+      );
   const inWindow = (record: UsageSummaryRecord) =>
     record.transcriptSupplement === true ||
     !Number.isFinite(record.timestamp) ||

@@ -188,6 +188,7 @@ function buildFastEtagCacheKey(
     o.view ?? '',
     o.group ?? '',
     o.sortBy ?? '',
+    o.groupByParent === true,
     o.parentSessionId ?? '',
     o.sourceType ?? '',
     o.sourceId ?? '',
@@ -1084,6 +1085,7 @@ export async function resolveUsePersistedForSessionList(params: {
   const { options, signal } = params;
   const hasPersistedFilter =
     options.view === 'organized' ||
+    options.groupByParent ||
     (options.sortBy ?? 'updatedAt') !== 'updatedAt' ||
     options.archiveState === 'archived' ||
     options.parentSessionId !== undefined ||
@@ -1113,6 +1115,7 @@ export async function resolveUsePersistedForSessionList(params: {
   if (
     !usePersisted &&
     (options.view !== undefined ||
+      options.groupByParent ||
       options.archiveState === 'archived' ||
       options.parentSessionId !== undefined ||
       options.sourceType !== undefined)
