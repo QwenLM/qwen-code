@@ -2969,15 +2969,14 @@ export function registerSessionRoutes(
           });
           return;
         }
-        const baseBranch = await wtService
-          .getCurrentBranch()
-          .catch(() => undefined);
+        const [baseBranch, headCommit] = await Promise.all([
+          wtService.getCurrentBranch().catch(() => undefined),
+          getHeadCommit(workspaceCwd),
+        ]);
         // Record the base the worktree starts from: the handoff back to
         // local promotes a branch only when HEAD moved past this commit.
         worktreeBaseBranch = baseBranch;
-        worktreeBaseCommit =
-          createOptions.resolvedBaseCommit ??
-          (await getHeadCommit(workspaceCwd));
+        worktreeBaseCommit = createOptions.resolvedBaseCommit ?? headCommit;
         if (!worktreeBaseCommit) {
           // An unborn HEAD (no commits yet) has no base to detach from;
           // git worktree add would fail with a generic error.

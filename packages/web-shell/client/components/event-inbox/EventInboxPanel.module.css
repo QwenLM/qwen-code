@@ -10,6 +10,10 @@
   background: var(--background);
 }
 
+.agentOpen > :is(.leftColumn, .splitter, .rightColumn, .narrowOverlay) {
+  display: none;
+}
+
 .leftColumn {
   display: flex;
   flex-direction: column;
@@ -375,6 +379,10 @@
   color: var(--destructive);
   background: color-mix(in srgb, var(--destructive) 10%, transparent);
   border: 1px solid color-mix(in srgb, var(--destructive) 25%, transparent);
+}
+
+.list > [data-inbox-recovery] ~ .emptyState {
+  display: none;
 }
 
 .emptyState {
