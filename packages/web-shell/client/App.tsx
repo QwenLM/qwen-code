@@ -5026,6 +5026,7 @@ export function App({
     connection.workspaceCwd,
     logicalSessionKey,
     sessionOwnerGuard,
+    sessionHasActivePrompt,
     setWorktreeResolvedSessionId,
     workspace.client,
   ]);
@@ -13914,7 +13915,6 @@ export function App({
               }
               if (catalogWorkspaceCwd) {
                 freshHelpers.recordCreatedSessionInCatalog(
-                  workspace.client,
                   sessionCatalogController,
                   catalogWorkspaceCwd,
                   sessionId,
@@ -14075,7 +14075,6 @@ export function App({
       setPendingSessionContext,
       setPendingReasoningIntent,
       t,
-      workspace.client,
     ],
   );
   ensureComposerSessionRef.current = async () => {

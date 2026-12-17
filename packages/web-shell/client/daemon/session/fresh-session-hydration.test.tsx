@@ -889,6 +889,32 @@ describe('fresh empty session hydration & in-flight deduplication', () => {
     } as unknown as DaemonSessionTurnIndexPage);
     await Promise.all([t1, t2]);
 
+    const tiTzPending = createDeferred<DaemonSessionTurnIndexPage>();
+    const rawFetchTurnIndexWithZone = vi
+      .fn()
+      .mockReturnValue(tiTzPending.promise);
+    const tz1 = fetchTurnIndexPageDeduped(
+      session,
+      'sess-dedup',
+      { start: 0, limit: 20, chapterTimeZone: 'UTC' },
+      rawFetchTurnIndexWithZone,
+    );
+    const tz2 = fetchTurnIndexPageDeduped(
+      session,
+      'sess-dedup',
+      { start: 0, limit: 20, chapterTimeZone: 'Asia/Shanghai' },
+      rawFetchTurnIndexWithZone,
+    );
+    expect(rawFetchTurnIndexWithZone).toHaveBeenCalledTimes(2);
+    tiTzPending.resolve({
+      v: 1,
+      sessionId: 'sess-dedup',
+      turns: [],
+      totalTurns: 0,
+      hasMore: false,
+    } as unknown as DaemonSessionTurnIndexPage);
+    await Promise.all([tz1, tz2]);
+
     queue.end();
   });
 });

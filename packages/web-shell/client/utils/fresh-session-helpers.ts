@@ -5,9 +5,9 @@
  */
 
 import { useRef } from 'react';
-import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import type { DaemonConnectionState } from '../daemon/session/types.js';
-import { getSessionCatalogStore } from '../session-catalog/session-catalog-store';
+import type { OptimisticCreatedSessionInput } from '../session-catalog/session-catalog-optimistic.js';
 export { fetchSessionStatsDeduped } from '../daemon/session/in-flight-dedup.js';
 
 export function useFreshAttachmentSkip(
@@ -54,9 +54,12 @@ export interface SeedCreatedSessionOptions {
 }
 
 export function recordCreatedSessionInCatalog(
-  client: DaemonClient,
   controller: {
-    sessionCreated: (workspaceCwd: string, sessionId: string) => void;
+    sessionCreated: (
+      workspaceCwd: string,
+      sessionId: string,
+      metadata?: OptimisticCreatedSessionInput,
+    ) => void;
   },
   workspaceCwd: string,
   sessionId: string,
@@ -72,21 +75,15 @@ export function recordCreatedSessionInCatalog(
     createdSession?.worktree ?? detachedSession?.session?.worktree;
   const seedBranch = createdSession?.branch ?? detachedSession?.session?.branch;
   const seedCreatedAt = detachedSession?.session?.createdAt;
-  if (seedDisplayName || seedWorktree || seedBranch || seedCreatedAt) {
-    try {
-      getSessionCatalogStore(client).insertCreatedSession(
-        workspaceCwd,
-        sessionId,
-        {
-          displayName: seedDisplayName,
-          worktree: seedWorktree,
-          branch: seedBranch,
-          createdAt: seedCreatedAt,
-        },
-      );
-    } catch {
-      // Best-effort optimistic seed; sessionCreated still reconciles.
-    }
-  }
-  controller.sessionCreated(workspaceCwd, sessionId);
+  const metadata: OptimisticCreatedSessionInput = {
+    ...(seedDisplayName ? { displayName: seedDisplayName } : {}),
+    ...(seedWorktree ? { worktree: seedWorktree } : {}),
+    ...(seedBranch ? { branch: seedBranch } : {}),
+    ...(seedCreatedAt ? { createdAt: seedCreatedAt } : {}),
+  };
+  controller.sessionCreated(
+    workspaceCwd,
+    sessionId,
+    Object.keys(metadata).length > 0 ? metadata : undefined,
+  );
 }

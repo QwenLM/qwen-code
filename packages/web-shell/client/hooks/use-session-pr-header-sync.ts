@@ -24,7 +24,6 @@ import {
   peekSessionCatalogSummary,
   subscribeSessionCatalogWorkspacePages,
 } from '../session-catalog/session-catalog-store';
-import { fetchSessionStatusDeduped } from '../daemon/session/in-flight-dedup.js';
 import { canonicalSessionPrUrl } from '../utils/pr-command';
 
 export type SessionSummaryMergeSource = 'catalog' | 'status' | 'standalone';
@@ -518,7 +517,8 @@ export function restoreSessionStatusSummary(
     fetchStandaloneStatus(client, sessionId, isCurrentRequest, options);
     return;
   }
-  fetchSessionStatusDeduped(client, sessionId)
+  client
+    .sessionStatus(sessionId)
     .then((summary) => {
       const isLive = sessionContextKind === 'live';
       if (isCurrentRequest()) {
@@ -654,7 +654,8 @@ export function useSessionPrHeaderSync({
       return;
     }
 
-    fetchSessionStatusDeduped(client, sessionId)
+    client
+      .sessionStatus(sessionId)
       .then((summary) => {
         if (!isCurrent()) return;
         applyStatusSummary(

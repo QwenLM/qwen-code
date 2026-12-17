@@ -82,7 +82,7 @@ export function fetchTurnIndexPageDeduped(
     opts?: DaemonSessionTurnIndexPageOptions,
   ) => Promise<DaemonSessionTurnIndexPage>,
 ): Promise<DaemonSessionTurnIndexPage> {
-  const key = `turnIndex:${sessionId}:${options?.start ?? ''}:${options?.limit ?? ''}:${options?.snapshot ?? ''}`;
+  const key = `turnIndex:${sessionId}:${options?.start ?? ''}:${options?.limit ?? ''}:${options?.snapshot ?? ''}:${options?.chapterTimeZone ?? ''}:${options?.clientId ?? ''}`;
   return dedupInFlight(owner, key, () => fetcher(options));
 }
 
