@@ -115,10 +115,9 @@ export class BuiltinCommandLoader implements ICommandLoader {
       // same walk earlier, on the awaited startup path.
       if (
         !this.config?.getExecutionEnvironment?.() &&
-        !this.config?.getShellExecutionSandbox?.() &&
         this.config?.isInteractive?.() !== false
       ) {
-        resolvedIdeCommand = await ideCommand();
+        resolvedIdeCommand = await ideCommand(this.config ?? undefined);
       }
     } catch (error) {
       builtinDebugLogger.warn(

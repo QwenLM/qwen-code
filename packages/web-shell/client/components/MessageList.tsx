@@ -125,7 +125,12 @@ import {
   ToolRevealProvider,
   useToolRevealStore,
 } from '../toolRevealContext';
-import { TurnCollapseLabel } from './TurnExecution';
+import {
+  deriveDesktopTurnSummary,
+  isFocusVisibleElement,
+  TurnCollapseLabel,
+  TurnTooltipProvider,
+} from './TurnExecution';
 import turnCollapseStyles from './TurnCollapseRow.module.css';
 import flashStyles from './MessageLocateFlash.module.css';
 import styles from './MessageList.module.css';
@@ -135,6 +140,7 @@ import {
   WEB_SHELL_TRANSCRIPT_RELOAD_BLOCKS,
 } from '../constants/sessions';
 import type { AttachmentPreviewRequest } from '../adapters/messageTypes';
+import type { UserShellMessageActions } from './messages/UserShellMessage';
 import type {
   ConversationSearchHit,
   ConversationSearchMatch,
@@ -172,6 +178,7 @@ export interface MessageListProps {
   onImagePreview?: (src: string, alt?: string) => void;
   onAttachmentPreview?: (file: AttachmentPreviewRequest) => void;
   onInsightReportOpen?: (path: string) => void;
+  userShellActions?: UserShellMessageActions;
   /** Open the in-place editor; return true when a host owns the lifecycle. */
   onEditUserMessage?: (
     targetTurnIndex: number,
@@ -3005,12 +3012,20 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
     displayElapsedMs = undefined;
   }
 
+  const [rowFocusVisible, setRowFocusVisible] = useState(false);
+  if (narrow && rowFocusVisible) {
+    setRowFocusVisible(false);
+  }
+
   if (!showMetadataRow) return null;
   const toggleExpanded = () => {
     if (!hasToggle) return;
     const nextExpanded = turnCollapse.collapsed;
     onToggleCollapse(turnCollapse.turnId, nextExpanded);
   };
+  const desktopSummaryData = !narrow
+    ? deriveDesktopTurnSummary(tools, turnCollapse, displayElapsedMs, t)
+    : undefined;
 
   return (
     <div
@@ -3029,17 +3044,28 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
             : t('turn.collapse')
           : undefined
       }
-      title={
-        hasToggle
-          ? turnCollapse.collapsed
-            ? t('turn.expand')
-            : t('turn.collapse')
-          : undefined
+      aria-description={
+        hasToggle ? desktopSummaryData?.fallbackTitle : undefined
       }
       onClick={hasToggle ? toggleExpanded : undefined}
+      onPointerDown={hasToggle ? () => setRowFocusVisible(false) : undefined}
+      onFocus={
+        hasToggle
+          ? (event) => {
+              if (!narrow && isFocusVisibleElement(event.currentTarget)) {
+                setRowFocusVisible(true);
+              }
+            }
+          : undefined
+      }
+      onBlur={hasToggle ? () => setRowFocusVisible(false) : undefined}
       onKeyDown={
         hasToggle
           ? (event) => {
+              if (event.key === 'Escape') {
+                setRowFocusVisible(false);
+                return;
+              }
               if (event.key !== 'Enter' && event.key !== ' ') return;
               event.preventDefault();
               toggleExpanded();
@@ -3051,6 +3077,7 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
         <span
           data-testid={`toggle-${turnCollapse.turnId}`}
           className={turnCollapseStyles.collapseIcon}
+          title={turnCollapse.collapsed ? t('turn.expand') : t('turn.collapse')}
         >
           <span
             className={
@@ -3068,6 +3095,9 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
         displayElapsedMs={displayElapsedMs}
         isLive={liveStartedAt !== undefined}
         narrow={narrow}
+        interactiveParent={hasToggle}
+        rowFocusVisible={!narrow && rowFocusVisible}
+        desktopSummaryData={desktopSummaryData}
       />
     </div>
   );
@@ -3636,6 +3666,7 @@ export const MessageList = memo(
       onImagePreview,
       onAttachmentPreview,
       onInsightReportOpen,
+      userShellActions,
       onEditUserMessage,
       onSubmitUserMessageEdit,
       loadingTranscript,
@@ -6890,6 +6921,7 @@ export const MessageList = memo(
               onTurnOutputOpen={onTurnOutputOpen}
               onToolResultOpen={onToolResultOpen}
               onInsightReportOpen={onInsightReportOpen}
+              userShellActions={userShellActions}
               onEditUserMessage={
                 onEditUserMessage && userMessageEditTarget
                   ? () =>
@@ -7012,6 +7044,7 @@ export const MessageList = memo(
         onImagePreview,
         onAttachmentPreview,
         onInsightReportOpen,
+        userShellActions,
         onEditUserMessage,
         deletion,
         onSubmitUserMessageEdit,
@@ -7335,7 +7368,7 @@ export const MessageList = memo(
           messages={messages}
           scrollToMessage={scrollToMessage}
         >
-          {list}
+          <TurnTooltipProvider>{list}</TurnTooltipProvider>
         </GeneratedUiRevisionsProvider>
       </ToolRevealFollowPauseProvider>
     ) : (

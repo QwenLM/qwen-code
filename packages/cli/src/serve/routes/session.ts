@@ -8656,6 +8656,18 @@ export function registerSessionRoutes(
           });
           return;
         }
+        const grouping = req.query['groupByParent'];
+        if (
+          grouping !== undefined &&
+          grouping !== 'true' &&
+          grouping !== 'false'
+        ) {
+          res.status(400).json({
+            error: '`groupByParent` must be "true" or "false"',
+            code: 'invalid_group_by_parent',
+          });
+          return;
+        }
         const rawLiveOnly = req.query['liveOnly'];
         let liveOnly = false;
         if (rawLiveOnly !== undefined) {
@@ -8668,6 +8680,7 @@ export function registerSessionRoutes(
           }
           if (
             view !== undefined ||
+            grouping === 'true' ||
             archiveState === 'archived' ||
             parentSessionId !== undefined ||
             parsedSource.sourceType !== undefined ||
@@ -8678,7 +8691,7 @@ export function registerSessionRoutes(
           ) {
             res.status(400).json({
               error:
-                '`liveOnly` cannot be combined with organized view, archived state, parent, source filters, or question/recency/archived/alphabetical sorting',
+                '`liveOnly` cannot be combined with organized view, archived state, groupByParent, parent, source filters, or question/recency/archived/alphabetical sorting',
               code: 'invalid_session_live_only_filter',
             });
             return;
@@ -8686,6 +8699,7 @@ export function registerSessionRoutes(
           liveOnly = true;
         }
         const options: ListWorkspaceSessionsOptions = {
+          ...(grouping === 'true' ? { groupByParent: true } : {}),
           ...(sortBy !== undefined ? { sortBy } : {}),
           ...(cursor !== undefined ? { cursor } : {}),
           ...(size !== undefined ? { size } : {}),
@@ -10579,6 +10593,20 @@ export function registerSessionRoutes(
           return;
         }
         const trimmedCommand = command.trim();
+        const rawExecutionId = body['executionId'];
+        let executionId: string | undefined;
+        if (rawExecutionId !== undefined) {
+          if (
+            typeof rawExecutionId !== 'string' ||
+            !/^[A-Za-z0-9_-]{8,128}$/.test(rawExecutionId)
+          ) {
+            res.status(400).json({
+              error: '`executionId` must be 8-128 URL-safe characters',
+            });
+            return;
+          }
+          executionId = rawExecutionId;
+        }
         void runWithWorkspaceRuntimeStorage(runtime, () =>
           appendWorkspaceInputHistory(
             runtime.workspaceCwd,
@@ -10603,7 +10631,10 @@ export function registerSessionRoutes(
             sessionId,
             trimmedCommand,
             abort.signal,
-            { clientId },
+            {
+              clientId,
+              ...(executionId ? { shellExecutionId: executionId } : {}),
+            },
           );
           if (daemonLog) {
             daemonLog.info('shell command completed', {
