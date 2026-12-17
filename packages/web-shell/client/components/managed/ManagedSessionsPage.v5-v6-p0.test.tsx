@@ -1688,9 +1688,11 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     expect(locationSlot).not.toBeNull();
     const badge = locationSlot?.querySelector('[data-slot="badge"]');
     expect(badge).not.toBeNull();
-    expect(badge?.className).toContain('min-w-0');
-    expect(badge?.className).toContain('max-w-full');
-    expect(badge?.className).toContain('shrink');
+    const badgeTokens = badge?.className.split(/\s+/) ?? [];
+    expect(badgeTokens).toContain('min-w-0');
+    expect(badgeTokens).toContain('max-w-full');
+    expect(badgeTokens).toContain('shrink');
+    expect(badgeTokens).not.toContain('shrink-0');
     const textNode = badge?.querySelector('.truncate');
     expect(textNode).not.toBeNull();
     expect(badge?.getAttribute('title')).toBe(textNode?.textContent);
