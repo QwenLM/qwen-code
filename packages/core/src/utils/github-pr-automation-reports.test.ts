@@ -72,7 +72,7 @@ const REVIEW_RULE: PrAutomationReportRule = {
   markerPattern: '<!-- review-report:v1 -->',
   verdictPattern: 'Verdict:\\s*([a-z-]+)',
   headShaPattern: 'Head:\\s*([0-9a-f]{7,40})',
-  summaryPattern: 'Summary:\\s*(.+)',
+  summaryPattern: 'Summary: (.+)',
   statusMap: {
     'merge-ready': 'passed',
     'needs-changes': 'blocked',
@@ -625,7 +625,7 @@ describe('extractPrAutomationReports', () => {
       checkNamePattern: '^verify',
       markerPattern: 'verified',
       verdictPattern: 'result=([a-z-]+)',
-      summaryPattern: 'summary:\\s*(.+)',
+      summaryPattern: 'summary: (.+)',
       statusMap: { 'merge-ready': 'passed' },
     };
     const reports = extractPrAutomationReports(
@@ -805,6 +805,16 @@ describe('validatePrAutomationReportRule and compilePrAutomationReportRules', ()
       'a?b?a?b?c',
       'a+a{0}a+b',
       'a+b{0}a+b',
+      '(a+)(a+)',
+      'x(a+)(a+)y',
+      '(.+)(.+)$',
+      '(\\d+)(\\d+)$',
+      '(a+)(a+)(a+)(a+)(a+)(a+)(a+)(a+)(a+)(a+)b',
+      '(a+)a+',
+      'a+(a)a+',
+      'b+(a+)?b+x',
+      '\\s*(.+)$',
+      '\\s*(.+)b',
     ]) {
       const result = validatePrAutomationReportRule({
         ...base,
@@ -826,6 +836,15 @@ describe('validatePrAutomationReportRule and compilePrAutomationReportRules', ()
       '^((?:ab|cd)+)$',
       '^(a+b?c)$',
       '^(a+b+c)$',
+      '^(v?\\d+\\.\\d+)$',
+      '^(\\d+\\.\\d+\\.\\d+)$',
+      '(a+)(b+)',
+      'a+(b)a+',
+      'b+(a+)?c+',
+      '(a+)(b+)(a+)(b+)(a+)(b+)(a+)(b+)(a+)(b+)c',
+      '(a|b)+(c|d)+(e|f)+(g|h)+x',
+      'Summary: (.+)',
+      '^([a-z]+:[ \\t]*[a-z]+)$',
     ]) {
       expect(
         validatePrAutomationReportRule({ ...base, verdictPattern: safe }).ok,

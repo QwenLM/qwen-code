@@ -408,14 +408,9 @@ function hasAmbiguousAlternation(groupContent: string): boolean {
   return false;
 }
 
-/**
- * Conservative detector for user-supplied regexes: rejects repeated groups
- * carrying a variable quantifier (`(a+)+`, `(a+){1,10}`, `(a{2,5})+`), and
- * repeated groups with ambiguous alternation (`(a|aa)+`), while allowing
- * clearly disjoint repeated alternations such as `(?:foo|bar)+`.
- */
 interface RegexScanFrame {
   contentStart: number;
+  zeroWidth: boolean;
   hasVariableRepeat: boolean;
   hasAlternation: boolean;
   hasAmbiguousAlternation: boolean;
@@ -433,12 +428,213 @@ function setsOverlap(a: Set<string>, b: Set<string>): boolean {
   return false;
 }
 
+const CONTROL_ESCAPES: Record<string, string> = {
+  t: '\t',
+  n: '\n',
+  r: '\r',
+  f: '\f',
+  v: '\v',
+};
+
+function charSetForEscape(code: string): Set<string> | undefined {
+  if (code === 'd') return new Set('0123456789');
+  if (code === 'w') {
+    return new Set(
+      'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_',
+    );
+  }
+  if (code === 's') return new Set(' \t\n\r\f\v');
+  if (Object.hasOwn(CONTROL_ESCAPES, code)) {
+    return new Set([CONTROL_ESCAPES[code]!]);
+  }
+  if (code.length === 0 || /[0-9A-Za-z]/.test(code)) return undefined;
+  return new Set([code]);
+}
+
+function readCharClass(
+  pattern: string,
+  index: number,
+): { set: Set<string> | undefined; nextIndex: number } {
+  let i = index + 1;
+  const negated = pattern[i] === '^';
+  if (negated) i += 1;
+  const chars = new Set<string>();
+  let valid = !negated;
+  while (i < pattern.length) {
+    const ch = pattern[i]!;
+    if (ch === ']') {
+      return { set: valid ? chars : undefined, nextIndex: i + 1 };
+    }
+    let literal: string | undefined;
+    let classSet: Set<string> | undefined;
+    let next: number;
+    if (ch === '\\') {
+      const code = pattern[i + 1] ?? '';
+      if (code === 'd' || code === 'w' || code === 's') {
+        classSet = charSetForEscape(code);
+        next = i + 2;
+      } else if (Object.hasOwn(CONTROL_ESCAPES, code)) {
+        literal = CONTROL_ESCAPES[code];
+        next = i + 2;
+      } else if (code.length > 0 && !/[0-9A-Za-z]/.test(code)) {
+        literal = code;
+        next = i + 2;
+      } else {
+        valid = false;
+        next = code.length > 0 ? i + 2 : i + 1;
+      }
+    } else {
+      literal = ch;
+      next = i + 1;
+    }
+    if (
+      literal !== undefined &&
+      pattern[next] === '-' &&
+      pattern[next + 1] !== undefined &&
+      pattern[next + 1] !== ']'
+    ) {
+      let rangeEnd: string | undefined;
+      let rangeNext = next + 2;
+      if (pattern[next + 1] === '\\') {
+        const code = pattern[next + 2] ?? '';
+        if (code.length > 0 && !/[0-9A-Za-z]/.test(code)) {
+          rangeEnd = code;
+          rangeNext = next + 3;
+        } else {
+          valid = false;
+        }
+      } else {
+        rangeEnd = pattern[next + 1];
+      }
+      if (rangeEnd !== undefined) {
+        const from = literal.codePointAt(0)!;
+        const to = rangeEnd.codePointAt(0)!;
+        if (from > to || to - from > 256) {
+          valid = false;
+        } else if (valid) {
+          for (let cp = from; cp <= to; cp += 1) {
+            chars.add(String.fromCodePoint(cp));
+          }
+        }
+        i = rangeNext;
+        continue;
+      }
+    }
+    if (classSet) {
+      if (valid) for (const item of classSet) chars.add(item);
+      i = next;
+      continue;
+    }
+    if (literal !== undefined && valid) chars.add(literal);
+    i = next;
+  }
+  return { set: undefined, nextIndex: i };
+}
+
+function findGroupClose(content: string, openIndex: number): number {
+  let depth = 0;
+  for (let i = openIndex; i < content.length; i += 1) {
+    const ch = content[i];
+    if (ch === '\\') {
+      i += 1;
+      continue;
+    }
+    if (ch === '[') {
+      i += 1;
+      if (content[i] === '^') i += 1;
+      if (content[i] === ']') i += 1;
+      while (i < content.length && content[i] !== ']') {
+        if (content[i] === '\\') i += 1;
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '(') depth += 1;
+    if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function groupContentStart(
+  content: string,
+  openIndex: number,
+): number | undefined {
+  if (content[openIndex + 1] !== '?') return openIndex + 1;
+  const kind = content[openIndex + 2];
+  if (kind === ':') return openIndex + 3;
+  if (kind === '<') {
+    const after = content[openIndex + 3];
+    if (after === '=' || after === '!') return undefined;
+    const close = content.indexOf('>', openIndex + 3);
+    return close > openIndex ? close + 1 : undefined;
+  }
+  return undefined;
+}
+
+function firstCharSetOfContent(content: string): Set<string> | undefined {
+  const branches = splitTopLevelAlternatives(content);
+  if (branches.length > 1) {
+    const union = new Set<string>();
+    for (const branch of branches) {
+      const set = firstCharSetOfContent(branch);
+      if (!set) return undefined;
+      for (const ch of set) union.add(ch);
+    }
+    return union;
+  }
+  let i = 0;
+  while (i < content.length) {
+    const ch = content[i]!;
+    if (ch === '^' || ch === '$') {
+      i += 1;
+      continue;
+    }
+    let set: Set<string> | undefined;
+    let nextIndex: number;
+    if (ch === '\\') {
+      const escaped = content[i + 1] ?? '';
+      if (escaped === 'b' || escaped === 'B') {
+        i += 2;
+        continue;
+      }
+      set = charSetForEscape(escaped);
+      nextIndex = i + 2;
+    } else if (ch === '[') {
+      const parsed = readCharClass(content, i);
+      if (parsed.set && parsed.set.size === 0) return undefined;
+      set = parsed.set;
+      nextIndex = parsed.nextIndex;
+    } else if (ch === '(') {
+      const contentStart = groupContentStart(content, i);
+      const close = findGroupClose(content, i);
+      if (contentStart === undefined || close < 0) return undefined;
+      set = firstCharSetOfContent(content.slice(contentStart, close));
+      nextIndex = close + 1;
+    } else if (ch === '.' || '*+?{}|)'.includes(ch)) {
+      return undefined;
+    } else {
+      set = new Set([ch]);
+      nextIndex = i + 1;
+    }
+    if (!set) return undefined;
+    const quantifier = readQuantifier(content, nextIndex);
+    if (quantifier.found && quantifier.min === 0) return undefined;
+    return set;
+  }
+  return undefined;
+}
+
 function createRegexScanFrame(
   contentStart: number,
-  previousVariableAtomSetBeforeGroup: Set<string> | undefined | null = null,
+  previousVariableAtomSetBeforeGroup: Set<string> | undefined | null,
+  zeroWidth = false,
 ): RegexScanFrame {
   return {
     contentStart,
+    zeroWidth,
     hasVariableRepeat: false,
     hasAlternation: false,
     hasAmbiguousAlternation: false,
@@ -509,8 +705,16 @@ function resetRegexAdjacency(frame: RegexScanFrame): void {
   clearPendingRegexAtom(frame);
 }
 
+/**
+ * Conservative detector for user-supplied regexes: rejects repeated groups
+ * carrying a variable quantifier (`(a+)+`, `(a+){1,10}`, `(a{2,5})+`),
+ * repeated groups with ambiguous alternation (`(a|aa)+`), and adjacent
+ * variable quantifiers with overlapping character sets (`a+a+b`,
+ * `(a+)(a+)b`), while allowing clearly disjoint cases such as
+ * `(?:foo|bar)+`.
+ */
 function isUnsafeRegexPattern(pattern: string): boolean {
-  const stack: RegexScanFrame[] = [createRegexScanFrame(0)];
+  const stack: RegexScanFrame[] = [createRegexScanFrame(0, null)];
   const top = () => stack[stack.length - 1]!;
   let i = 0;
   while (i < pattern.length) {
@@ -520,31 +724,15 @@ function isUnsafeRegexPattern(pattern: string): boolean {
       finalizePendingRegexAtom(top());
     }
     if (ch === '\\') {
-      const escaped = pattern[i + 1];
-      const atomSet =
-        escaped && !/[0-9A-Za-z]/.test(escaped)
-          ? new Set([escaped])
-          : undefined;
-      startRegexAtom(top(), atomSet);
+      const escaped = pattern[i + 1] ?? '';
+      startRegexAtom(top(), charSetForEscape(escaped));
       i += 2;
       continue;
     }
     if (ch === '[') {
-      startRegexAtom(top(), undefined);
-      i += 1;
-      if (pattern[i] === '^') i += 1;
-      if (pattern[i] === ']') i += 1;
-      while (i < pattern.length) {
-        if (pattern[i] === '\\') {
-          i += 2;
-          continue;
-        }
-        if (pattern[i] === ']') {
-          i += 1;
-          break;
-        }
-        i += 1;
-      }
+      const parsed = readCharClass(pattern, i);
+      startRegexAtom(top(), parsed.set);
+      i = parsed.nextIndex;
       continue;
     }
     if (ch === '(') {
@@ -570,9 +758,19 @@ function isUnsafeRegexPattern(pattern: string): boolean {
       }
       const parent = top();
       const previousVariableAtomSetBeforeGroup = parent.lastVariableAtomSet;
+      const zeroWidth =
+        pattern[i + 1] === '?' &&
+        (pattern[i + 2] === '=' ||
+          pattern[i + 2] === '!' ||
+          (pattern[i + 2] === '<' &&
+            (pattern[i + 3] === '=' || pattern[i + 3] === '!')));
       resetRegexAdjacency(parent);
       stack.push(
-        createRegexScanFrame(contentStart, previousVariableAtomSetBeforeGroup),
+        createRegexScanFrame(
+          contentStart,
+          previousVariableAtomSetBeforeGroup,
+          zeroWidth,
+        ),
       );
       i = contentStart;
       continue;
@@ -586,7 +784,7 @@ function isUnsafeRegexPattern(pattern: string): boolean {
     }
     if (ch === ')') {
       const frame: RegexScanFrame =
-        stack.length > 1 ? stack.pop()! : createRegexScanFrame(0);
+        stack.length > 1 ? stack.pop()! : createRegexScanFrame(0, null);
       const quantifier = readQuantifier(pattern, i + 1);
       const ambiguousAlternation =
         frame.hasAmbiguousAlternation ||
@@ -599,19 +797,32 @@ function isUnsafeRegexPattern(pattern: string): boolean {
       ) {
         return true;
       }
+      const groupFirstSet = frame.zeroWidth
+        ? undefined
+        : firstCharSetOfContent(pattern.slice(frame.contentStart, i));
       if (stack.length > 0) {
         const parent = top();
         const groupVariable =
           (quantifier.found && quantifier.variable) || frame.hasVariableRepeat;
         const previousVariableSet = frame.previousVariableAtomSetBeforeGroup;
         if (groupVariable) {
-          if (previousVariableSet !== null) return true;
-          parent.lastVariableAtomSet = undefined;
+          const disjoint =
+            previousVariableSet === null ||
+            (previousVariableSet !== undefined &&
+              groupFirstSet !== undefined &&
+              !setsOverlap(previousVariableSet, groupFirstSet));
+          if (!disjoint) return true;
+          parent.lastVariableAtomSet =
+            previousVariableSet !== null &&
+            quantifier.found &&
+            quantifier.min === 0
+              ? mergeAtomSets(previousVariableSet, groupFirstSet)
+              : groupFirstSet;
           clearPendingRegexAtom(parent);
         } else {
           settleFixedRegexAtom(
             parent,
-            undefined,
+            groupFirstSet,
             previousVariableSet,
             quantifier.found ? quantifier.min : 1,
           );

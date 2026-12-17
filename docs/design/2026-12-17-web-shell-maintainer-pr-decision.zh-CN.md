@@ -61,7 +61,7 @@
 
 - GraphQL 查询使用 GitHub GraphQL API v4 真实的 `CheckRun` 平铺字段 `title` 与 `summary` 以及 `comments(last: 100)`。
 - 零配置开箱支持带非空 `title`/`summary` 的标准 Check Run。
-- 声明式规则（`PrAutomationReportRule`，可选从 `<workspaceCwd>/.qwen/pr-automation-reports.json` 加载，≤64 KiB 且仅允许普通文件）对正则语法与嵌套量词 ReDoS 做 fail-closed 校验。
+- 声明式规则（`PrAutomationReportRule`，可选从 `<workspaceCwd>/.qwen/pr-automation-reports.json` 加载，≤64 KiB 且仅允许普通文件）对正则语法以及嵌套量词、重复歧义交替与相邻可变数量词的 ReDoS 模式做 fail-closed 校验。
 - 兼容原地编辑占位评论的机器人：按 `updatedAt ?? createdAt` 取最新匹配，不只看 comment ID。
 - 过期判定（`isStale`）：当报告 `headSha` 与 PR `currentHeadSha` 均存在且大小写不敏感前缀不匹配时置为 `true`，此时 `status` 为 `'stale'` 且保留原 `rawStatus` 与 `verdict`。
 - `GET .../decision` 中的报告拉取保持 fail-open（失败仅回传 `automationReportsError`，不阻塞核心决策数据），按 `(gitRoot, decision.url, decision.headSha)` 缓存 30s，遇 `?refresh=1` 或写操作立即驱逐。

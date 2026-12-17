@@ -170,6 +170,56 @@ describe('SubmitPrReviewDialog', () => {
     });
   });
 
+  it('re-pins the head when reopened after the head moved while closed', async () => {
+    const nextHead = 'fedcba9876543210fedcba9876543210fedcba98';
+    const onSubmitReview = vi.fn().mockResolvedValue({
+      reviewed: true,
+      reviewId: '100',
+      state: 'APPROVED',
+      commitSha: nextHead,
+    });
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const renderDialog = (open: boolean, headSha: string) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SubmitPrReviewDialog
+              open={open}
+              onOpenChange={vi.fn()}
+              prNumber={42}
+              headSha={headSha}
+              onSubmitReview={onSubmitReview}
+              onCompleted={vi.fn()}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+
+    renderDialog(true, HEAD_SHA);
+    renderDialog(false, HEAD_SHA);
+    renderDialog(true, nextHead);
+
+    const dialog = document.body.querySelector(
+      '[data-web-shell-submit-pr-review-dialog="42"]',
+    );
+    expect(dialog?.textContent).toContain('fedcba9');
+    expect(dialog?.textContent).not.toContain('1234567');
+
+    await act(async () => {
+      document.body
+        .querySelector<HTMLButtonElement>('[data-testid="pr-review-submit"]')!
+        .click();
+      await Promise.resolve();
+    });
+    expect(onSubmitReview).toHaveBeenCalledWith({
+      event: 'APPROVE',
+      expectedHeadSha: nextHead,
+    });
+  });
+
   it('requires a body for REQUEST_CHANGES and shows server errors inline', async () => {
     const onSubmitReview = vi
       .fn()
