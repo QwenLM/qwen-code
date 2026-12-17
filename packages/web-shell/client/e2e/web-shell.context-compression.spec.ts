@@ -23,6 +23,19 @@ for (const theme of ['light', 'dark']) {
           },
         ],
       },
+      settings: {
+        settings: [
+          {
+            key: 'context.autoCompactThreshold',
+            type: 'number',
+            label: 'Auto-Compact Threshold',
+            category: 'Context',
+            requiresRestart: false,
+            default: 0.85,
+            values: { effective: 0.85 },
+          },
+        ],
+      },
       state: {
         models: {
           currentModelId: 'qwen-test',
