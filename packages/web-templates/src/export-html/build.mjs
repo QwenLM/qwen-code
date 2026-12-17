@@ -475,12 +475,12 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Merging main d4c3f28a6c0e (the 2,167,514 row plus main's own growth since
 // 0556a31d3d8d, which measures 2,169,195 injected JS bytes on Node 26.12.1,
 // component CSS 2,007,909) with this PR's CJK-aware bare-URL boundary plugin
-// inlined into the managed-session export entry measures 2,172,232 injected
-// JS bytes on Node 26.12.1 (same on CI Node 22.23.4): +3,037 over that base,
-// all first-party (first-party pre-minify 2,193,339 -> 2,197,980),
-// third-party mix unchanged and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track
-// with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_172_232;
+// inlined into the managed-session export entry measures 2,172,298 injected
+// JS bytes on Node 26.12.1: +3,103 over that base, all first-party
+// (first-party pre-minify 2,193,339 -> 2,198,125), third-party mix unchanged
+// and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713
+// margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_172_298;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

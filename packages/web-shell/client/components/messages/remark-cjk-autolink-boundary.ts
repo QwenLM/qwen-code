@@ -260,9 +260,18 @@ function trimGfmTrailingAscii(url: string): [head: string, trimmed: string] {
       continue;
     }
     if (ch === ';') {
-      const entityMatch = /&[A-Za-z]+;$/.exec(url.slice(0, end));
-      if (entityMatch) {
-        end -= entityMatch[0].length;
+      let entityStart = end - 2;
+      while (entityStart >= 0) {
+        const c = url.charCodeAt(entityStart);
+        if (!((c >= 65 && c <= 90) || (c >= 97 && c <= 122))) break;
+        entityStart--;
+      }
+      if (
+        entityStart >= 0 &&
+        entityStart < end - 2 &&
+        url.charAt(entityStart) === '&'
+      ) {
+        end = entityStart;
         continue;
       }
       end--;
