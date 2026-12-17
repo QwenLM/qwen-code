@@ -143,8 +143,21 @@ for (const touch of [false, true]) {
         expect(create?.body).toMatchObject({ cwd });
         expect(create?.body).not.toHaveProperty('worktree');
         expect(create?.body).not.toHaveProperty('branch');
+        const reference = `@session:${sessionId}`;
+        expect(daemon.promptRequests()[0].body).toMatchObject({
+          _meta: {
+            inputAnnotations: [
+              {
+                start: 0,
+                end: reference.length,
+                text: reference,
+                reference: { id: reference },
+              },
+            ],
+          },
+        });
         expect(JSON.stringify(daemon.promptRequests()[0].body)).toContain(
-          `@session:${sessionId}`,
+          reference,
         );
         expect(JSON.stringify(daemon.promptRequests()[0].body)).toContain(
           prompt,
@@ -169,6 +182,51 @@ test('long session continuation honors milestones, dismissal and rewind', async 
   await report(19, 7);
   await expect(reminder).toHaveCount(0);
 });
+
+test('runs local help from a continuation draft without prompting the model', async ({
+  page,
+}, info) => {
+  const { daemon, editor, reminder } = await openChat(page, info);
+  await reminder.getByRole('button', { name: '新建会话' }).click();
+  await expect(
+    page.getByRole('button', { name: `移除 ${title}` }),
+  ).toBeVisible();
+  await editor.fill('/help');
+  await page.locator('[data-web-shell-composer-submit]').click();
+  await expect(
+    page.locator('[data-web-shell-portal-root] [role="dialog"]'),
+  ).toBeVisible();
+  expect(daemon.promptRequests()).toHaveLength(0);
+});
+
+for (const mode of ['typed', 'pasted']) {
+  test(`runs a ${mode} shell command without the continuation reference`, async ({
+    page,
+  }, info) => {
+    const { daemon, editor, reminder } = await openChat(page, info);
+    await reminder.getByRole('button', { name: '新建会话' }).click();
+    await expect(
+      page.getByRole('button', { name: `移除 ${title}` }),
+    ).toBeVisible();
+    if (mode === 'typed') {
+      await editor.fill('');
+      await editor.focus();
+      await page.keyboard.type('!');
+      await page.keyboard.type('echo hi');
+    } else {
+      await editor.fill('!echo hi');
+    }
+    const shellRequest = page.waitForRequest(
+      (request) =>
+        request.method() === 'POST' && request.url().endsWith('/shell'),
+    );
+    await page.locator('[data-web-shell-composer-submit]').click();
+    expect((await shellRequest).postDataJSON()).toMatchObject({
+      command: 'echo hi',
+    });
+    expect(daemon.promptRequests()).toHaveLength(0);
+  });
+}
 
 test('long session continuation keeps authored text and the regular new chat draft', async ({
   page,

@@ -976,6 +976,7 @@ export interface ComposerSubmitMetadata {
   ) => Promise<unknown>;
   isCurrentDraft?: (options?: { allowSessionAssignment?: boolean }) => boolean;
   inputAnnotations?: DaemonInputAnnotation[];
+  continuationCommand?: { text: string; referenceId: string };
 }
 
 export interface UseComposerCoreOptions {
@@ -2983,6 +2984,15 @@ export function useComposerCore(
     },
     [],
   );
+  const attachmentWorkPending = useCallback(
+    () =>
+      activeDraftAttachmentRestoreRef.current !== null ||
+      (sharedDraftRef.current?.session.pendingBatches ??
+        imageIngestionLaneRef.current.pendingBatches) > 0 ||
+      pastedImageUploadsBlockSubmit(pastedImagesRef.current) ||
+      workspaceUploadBusyRef.current,
+    [],
+  );
   // The same predicate submitComposerText enforces, exposed so the submit
   // entrances can refuse BEFORE arming the finalizer — a refused submit must
   // not tear down a live capture — and so render sites can relax only the
@@ -2991,12 +3001,8 @@ export function useComposerCore(
     () =>
       disabledRef.current ||
       submitDisabledRef.current ||
-      activeDraftAttachmentRestoreRef.current !== null ||
-      (sharedDraftRef.current?.session.pendingBatches ??
-        imageIngestionLaneRef.current.pendingBatches) > 0 ||
-      pastedImageUploadsBlockSubmit(pastedImagesRef.current) ||
-      workspaceUploadBusyRef.current,
-    [],
+      attachmentWorkPending(),
+    [attachmentWorkPending],
   );
   const autoTriggerRef = useRef<{ text: string; from: number } | null>(null);
   const [slashMenu, setSlashMenuState] = useState<SlashMenuState | null>(null);
@@ -4124,6 +4130,16 @@ export function useComposerCore(
     const prompt = buildComposerPrompt(text, tags);
     const isShellMode = shellModeRef.current;
     const promptText = isShellMode && prompt ? `!${prompt}` : prompt;
+    const continuationReferenceId = continuationDraft?.reference.id;
+    const continuationCommand =
+      continuationReferenceId &&
+      (isShellMode || text.startsWith('/') || text.startsWith('!')) &&
+      tags.some(({ id }) => id === continuationReferenceId)
+        ? {
+            text: isShellMode ? `!${text}` : text,
+            referenceId: continuationReferenceId,
+          }
+        : undefined;
     // Inline chip placements are offsets into the pre-substitution editor
     // document; they stay valid for `text` only while substitution preserves
     // their length, and the annotation generator validates each range (with
@@ -4374,6 +4390,7 @@ export function useComposerCore(
       commitAccepted,
       {
         ...(inputAnnotations.length > 0 ? { inputAnnotations } : {}),
+        ...(continuationCommand ? { continuationCommand } : {}),
         isCurrentDraft,
         retainDraftDuringSessionCreation,
       },
@@ -7102,6 +7119,7 @@ export function useComposerCore(
           shellModeRef.current ||
           historyBrowseActiveRef.current ||
           searchModeRef.current ||
+          attachmentWorkPending() ||
           pastedImagesRef.current.length ||
           pastedFilesRef.current.length
         )
@@ -7132,6 +7150,7 @@ export function useComposerCore(
     };
   }, [
     addTags,
+    attachmentWorkPending,
     carryDraftToWorkspace,
     clear,
     clearText,

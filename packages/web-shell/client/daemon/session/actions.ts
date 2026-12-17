@@ -444,6 +444,7 @@ export function getConnectionAfterSessionClear(
     delete next.titleSource;
     delete next.tokenUsage;
     delete next.tokenCount;
+    delete next.contextSummaryCount;
     delete next.goalState;
     delete next.restoredArtifacts;
     delete next.restoredArtifactsSessionId;

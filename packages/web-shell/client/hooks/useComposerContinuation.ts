@@ -37,10 +37,10 @@ export function useComposerContinuation(
     const previous = previousTags.current;
     previousTags.current = composerTags;
     if (!continuationDraft?.prefilled) return;
-    const source = continuationDraft.reference;
+    const sourceId = continuationDraft.reference.id;
     if (
-      previous.includes(source) &&
-      !composerTags.includes(source) &&
+      previous.some(({ id }) => id === sourceId) &&
+      !composerTags.some(({ id }) => id === sourceId) &&
       getText() === continuationDraft.text
     )
       setText('');

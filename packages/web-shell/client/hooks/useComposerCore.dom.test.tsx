@@ -2993,6 +2993,7 @@ describe('useComposerCore paste', () => {
     await act(async () => Promise.resolve());
     expect(latest!.pendingImageBatchCount).toBe(1);
     expect(DeferredFileReader.instances).toHaveLength(1);
+    expect(latest!.handle.getContinuationInput?.()).toBeUndefined();
 
     mounted.switchSession('session-b', '/workspace/b');
     expect(DeferredFileReader.instances[0]!.abort).toHaveBeenCalledOnce();

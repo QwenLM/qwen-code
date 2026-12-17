@@ -4927,6 +4927,36 @@ describe('DaemonSessionProvider', () => {
     );
   });
 
+  it.each([
+    ['session-1', undefined, 12],
+    ['session-b', undefined, undefined],
+    ['session-1', '/other-workspace', undefined],
+  ] as const)('summary count for %s (%s)', async (id, cwd, expected) => {
+    sdkMocks.sessions.push(
+      createMockSession({
+        context: async () => ({
+          ...sessionContextWithModels('session-1'),
+          state: { _meta: { contextSummaryCount: 12 } },
+        }),
+      }),
+      createMockSession({ sessionId: id, workspaceCwd: cwd }),
+    );
+    let actions: DaemonSessionActions | undefined;
+    let count: number | undefined;
+    function Harness() {
+      actions = useDaemonActions();
+      count = useDaemonConnection().contextSummaryCount;
+      return null;
+    }
+    await renderWithProvider(<Harness />, { autoConnect: true });
+    let load!: Promise<void>;
+    act(() => {
+      load = requireActions(actions).loadSession(id, { workspaceCwd: cwd });
+    });
+    await act(() => load);
+    expect(count).toBe(expected);
+  });
+
   it('uses session context models over workspace provider defaults', async () => {
     sdkMocks.workspaceProviders.mockResolvedValue({
       v: 1,
