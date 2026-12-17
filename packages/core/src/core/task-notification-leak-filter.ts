@@ -32,10 +32,11 @@ const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const USER_ROLE_OPEN_RE = /^ {0,3}user</i;
 // Every in-tree producer writes a notification field before a fenced body, so
 // a held field is what separates a real envelope from prose about one. A field
-// counts only at a line head or directly after another tag, so a sentence
-// quoting `<status>` inline stays prose.
+// counts only at a line head or after another tag, so a sentence quoting
+// `<status>` inline stays prose. Horizontal whitespace may sit between the
+// opening tag and its first field.
 const ENVELOPE_FIELD_RE = new RegExp(
-  `(?:^ {0,3}|>)<(?!\\/)(${NOTIFICATION_FIELDS})[\\s>/]`,
+  `(?:^ {0,3}|>[ \\t]*)<(?!\\/)(${NOTIFICATION_FIELDS})[\\s>/]`,
   'im',
 );
 
@@ -303,6 +304,17 @@ export class TaskNotificationLeakFilter {
       if (closeMatch) {
         const afterTag =
           this.holdLineStart + closeMatch.index + '</task-notification>'.length;
+        // A role-prefixed hold that never saw a notification field is prose
+        // quoting the tags, not an envelope: every in-tree producer writes a
+        // field before the closing tag (#20807).
+        if (
+          USER_ROLE_OPEN_RE.test(this.holdBuf) &&
+          !ENVELOPE_FIELD_RE.test(this.holdBuf.slice(0, afterTag))
+        ) {
+          const rest = this.holdBuf.slice(lineEnd);
+          this.holdBuf = this.holdBuf.slice(0, lineEnd);
+          return { out: out + this.failOpenHold(true), remainder: rest };
+        }
         const remainder = this.holdBuf.slice(afterTag).replace(/^[ \t]+/, '');
         this.strippedAny = true;
         this.pendingGap = '';

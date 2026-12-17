@@ -132,6 +132,14 @@ describe('TaskNotificationLeakFilter', () => {
     });
   });
 
+  it('strips a user-prefixed envelope whose first field follows whitespace', () => {
+    const text =
+      'Done.\nuser<task-notification> <status>completed</status></task-notification>';
+    const expected = { output: 'Done.', stripped: true };
+    expect(run([text])).toEqual(expected);
+    expect(run(byChar(text))).toEqual(expected);
+  });
+
   it('preserves prose and indentation continuing after a stripped block', () => {
     const mid =
       'The check finished.\n<task-notification>\n<status>completed</status>\n' +
@@ -193,6 +201,10 @@ describe('TaskNotificationLeakFilter', () => {
       'user<task-notification> is an opening tag.\n\nSome prose here.\n</task-notification>\nTail.',
       'user<task-notification> is an opening tag.\n\n`inline\n</task-notification>\n` end.',
       'user<task-notification> is an opening tag.\n\n    indented\n</task-notification>\nTail.',
+      // A standalone role-prefixed opener quoting a closing tag stays prose:
+      // with no notification field it is not an envelope.
+      'user<task-notification>\n\nExample below.\n\n    </task-notification>',
+      'user<task-notification>\nSome prose\n</task-notification>\nTail.',
       // A field quoted as inline code is prose, not envelope structure.
       'user<task-notification> contains `<status>`.\n\n```xml\n<task-notification>\n<status>completed</status>\n</task-notification>\n```',
       'user<task-notification>\n\nSome prose `<status>` here.\n\n```xml\n</task-notification>\n```',
