@@ -582,6 +582,121 @@ describe('autofix_pr tool messages', () => {
         'en',
       ).result,
     ).toBe('failed: okgnp.exe');
+    expect(
+      formatAutofixPrToolView(
+        view('push', 20820, {
+          kind: 'error',
+          code: 'x\u202Egnp.exe',
+          message: 'm',
+        }),
+        'en',
+      ).result,
+    ).toBe('refused (xgnp.exe): m');
+    expect(
+      formatAutofixPrToolView(
+        view('push', 20820, {
+          kind: 'push',
+          pushed: true,
+          action: null,
+          sha: '\u202Eabcdefg',
+        }),
+        'en',
+      ).result,
+    ).toBe('pushed abcdefg');
+    expect(
+      formatAutofixPrToolView(
+        view('push', 20820, {
+          kind: 'error',
+          code: null,
+          message: `${'a'.repeat(118)}😀tail`,
+        }),
+        'en',
+      ).result,
+    ).toMatch(/😀…$/);
+    expect(
+      formatAutofixPrToolView(
+        view('round-begin', 20820, {
+          kind: 'round-action',
+          action: 'blocked',
+          eventCount: null,
+          reason: 'merge conflict',
+          autoDiscarded: true,
+          dropped: 2,
+          unpushed: 1,
+          abandonedFix: true,
+        }),
+        'en',
+      ).result,
+    ).toBe(
+      'blocked · worktree changes discarded automatically · 2 dropped · 1 unpushed · abandoned fix discarded: merge conflict',
+    );
+    expect(
+      formatAutofixPrToolView(
+        view('round-finish', 20820, {
+          kind: 'round-finish',
+          phase: 'done',
+          pushed: true,
+          adopted: false,
+          sha: '685bd95ca4fba79ba0383442a2a76d83c85ed130',
+          replied: true,
+          reason: null,
+          replyErrorCode: null,
+          replyErrorMessage: null,
+          discardedChanges: true,
+          dropped: 2,
+          reachedMaxPushes: true,
+          resolveRetryError: 'timeout',
+        }),
+        'en',
+      ).result,
+    ).toBe(
+      'pushed 685bd95 · discarded uncommitted changes · 2 dropped · max pushes reached · resolve retry failed: timeout · replied',
+    );
+    expect(
+      formatAutofixPrToolView(
+        view('sync', 20820, {
+          kind: 'sync',
+          synced: false,
+          moved: false,
+          unpushed: null,
+          dropped: 2,
+          action: 'merge',
+          reason: 'merge conflict',
+          discardedChanges: false,
+        }),
+        'en',
+      ).result,
+    ).toBe('needs merge · 2 dropped: merge conflict');
+    expect(
+      formatAutofixPrToolView(
+        view('status', 20820, {
+          kind: 'status',
+          selected: 'missing',
+          needsHumanCount: 0,
+          watchCount: 0,
+          endedCount: 0,
+          stoppedCount: 0,
+          fixCount: 0,
+          fixingCount: 0,
+          watch: null,
+          readOnly: false,
+          unwritable: false,
+          unreadableCount: 1,
+        }),
+        'en',
+      ).result,
+    ).toBe('no watch · unreadable: 1');
+    expect(
+      formatAutofixPrToolView(
+        view('snapshot', 20820, {
+          kind: 'round-action',
+          action: 'skip',
+          eventCount: null,
+          reason: 'fix_in_flight',
+        }),
+        'en',
+      ).result,
+    ).toBe('skipped: fix_in_flight');
   });
 
   it('formats localized action headers and status labels', () => {

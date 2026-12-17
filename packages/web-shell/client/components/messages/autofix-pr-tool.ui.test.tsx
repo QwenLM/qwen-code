@@ -200,6 +200,20 @@ it('keeps a failed call error visible in the compact summary and raw details on 
   expect(container.textContent).toContain('genericNodeError');
 });
 
+it('shows a cancelled call as cancelled even when its output looks completed', () => {
+  const cancelled: ACPToolCall = {
+    ...roundBeginTool,
+    callId: 'round-cancelled',
+    wasCancelled: true,
+  };
+  const container = renderWithLanguage('en', [cancelled]);
+  const summary = container.querySelector('button')!;
+  expect(summary.textContent).toContain('Round check PR #20820');
+  expect(summary.textContent).toContain('cancelled');
+  expect(summary.textContent).not.toContain('needs fix');
+  expect(summary.textContent).not.toContain('13 events');
+});
+
 it('does not obscure a pending approval row or claim a completed result while pending', () => {
   const pending: ACPToolCall = {
     ...prepareTool,

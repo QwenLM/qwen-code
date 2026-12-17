@@ -251,9 +251,14 @@ describe('parseAutofixPrTickTarget', () => {
     });
     expect(
       parseAutofixPrTickTarget(
-        'Run /autofix-pr tick --repo org/repo --host github.com 42 -- custom instructions',
+        'Run /autofix-pr tick --repo org/repo --host github.com 42 --task t1 --no-reply',
       ),
     ).toEqual({ host: 'github.com', repo: 'org/repo', prNumber: 42 });
+    expect(
+      parseAutofixPrTickTarget(
+        'Run /autofix-pr tick QwenLM/qwen-code#20820 --repo org/repo --host github.com',
+      ),
+    ).toBeNull();
   });
 
   it('rejects non-tick commands, gate failures, and --audit ticks', () => {
@@ -273,6 +278,17 @@ describe('parseAutofixPrTickTarget', () => {
     expect(
       parseAutofixPrTickTarget(
         'Run /autofix-pr tick QwenLM/qwen-code#20820 --audit=true',
+      ),
+    ).toBeNull();
+    expect(
+      parseAutofixPrTickTarget('Run /autofix-pr tick o/r#7 --audit-on-start'),
+    ).toBeNull();
+    expect(
+      parseAutofixPrTickTarget('Run /autofix-pr tick o/r#7 extra instructions'),
+    ).toBeNull();
+    expect(
+      parseAutofixPrTickTarget(
+        'Run /autofix-pr tick --repo org/repo --host github.com 42 -- custom instructions',
       ),
     ).toBeNull();
   });
@@ -910,6 +926,44 @@ describe('applyWatchFixCheckCollapse — strict fail-closed negative invariants'
       ...narrated.slice(1),
     ];
     expect(inspectWatchFixNoChangeTurn(withPreToolNarration)).not.toBeNull();
+
+    const betweenChecks = makeWatchCheckTurn(1);
+    const snapshotTool = betweenChecks.find(
+      (item) => item.type === 'message' && item.message.role === 'tool_group',
+    );
+    expect(snapshotTool).toBeDefined();
+    const withWarningBetweenChecks = [
+      ...betweenChecks.slice(0, -1),
+      msgItem({
+        id: 'between-warning',
+        role: 'assistant',
+        content: 'Warning: the worktree still needs a manual decision on X.',
+        timestamp: 1_700_000_000_600,
+      }),
+      msgItem({
+        id: 'between-tool',
+        role: 'tool_group',
+        tools: [
+          {
+            callId: 'extra-snapshot',
+            toolName: 'autofix_pr',
+            args: { command: 'snapshot', pr: 77 },
+            status: 'completed',
+            rawOutput: JSON.stringify({
+              action: 'wait',
+              url: 'https://github.com/o/r/pull/77',
+              headSha: 'a'.repeat(40),
+              truncated: [],
+              events: 0,
+              eventTypes: [],
+            }),
+          },
+        ],
+        timestamp: 1_700_000_000_700,
+      }),
+      betweenChecks[betweenChecks.length - 1]!,
+    ];
+    expect(inspectWatchFixNoChangeTurn(withWarningBetweenChecks)).toBeNull();
 
     // user_shell turn cleanly breaks adjacent watch-fix check runs
     const shellSplit = [

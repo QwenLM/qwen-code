@@ -21,8 +21,8 @@ Before designing display collapsing, the real trigger, tool result, persistence,
 
 1. **Automatic trigger identity (live and replay):**
    - `packages/cli/src/commands/autofix-pr/schedule.ts` and `packages/cli/src/serve/routes/pr-link-lifecycle.ts` schedule watch prompts formatted as `Run /autofix-pr tick <owner>/<repo>#<pr>...`. When wrapped by `packages/core/src/services/cron-gate.ts` (`buildGatedFirePrompt`), the first line preserves that exact tick prompt before `\n\nGate output. ...`.
-   - Live delivery (`packages/cli/src/acp-integration/session/Session.ts`) emits `_meta.source = 'cron'` (or `'loop'`). Persisted records store `type: 'user', subtype: 'cron'` (or `'loop'`).
-   - Replay (`packages/acp-bridge/src/transcript-replay.ts`) re-emits `_meta.source = 'cron' | 'loop'`, and `packages/web-shell/client/adapters/transcriptToMessages.ts` preserves `message.source` on `DaemonUserMessage`.
+   - Live delivery (`packages/cli/src/acp-integration/session/Session.ts`) emits `_meta.source = 'cron'` (or `'loop'`). Persisted records store `type: 'user', subtype: 'cron'` for cron-triggered fires (`chatRecordingService` normalizes the persisted supertype to `cron`).
+   - Replay (`packages/acp-bridge/src/transcript-replay.ts`) re-emits `_meta.source = 'cron'`; `packages/web-shell/client/adapters/transcriptToMessages.ts` preserves `message.source` on `DaemonUserMessage`, and `isAutomaticTriggerSource` accepts both `cron` and `loop`.
 2. **Structured tool result (live and replay):**
    - `packages/core/src/tools/autofix-pr.ts` returns the helper's exact JSON stdout as both `llmContent` and `returnDisplay`.
    - Live ACP (`tool-call-emitter.ts`) sets `rawOutput: resultDisplay`. Persistence stores `toolCallResult.resultDisplay`. Replay (`transcript-replay.ts`) emits `rawOutput: resultDisplay`, and `transcriptToMessages.ts` keeps `tool.rawOutput` (as well as unwrapping deferred `tool_call` wrappers for `autofix_pr`).
@@ -66,7 +66,7 @@ A turn `[turnStartIdx, turnEndIdx)` in pre-collapse `displayItems` qualifies as 
    - Every item in the turn body must be a `message` with role `thinking`, `tool_group`, or `assistant`.
    - Any `parallel_agents`, `turn_outputs`, `background_round_collapse`, `system` (errors, notices, cancellations, mid-turn injections, compression notices, background notifications), `plan`, `user_shell`, `btw`, or `insight_*` item disqualifies the turn.
    - No `thinking` or `assistant` item (or compact `tool_group.thoughts` entry) may be streaming (`isStreaming === true`), scoped to a subagent (`parentToolCallId`), carry `reportedArtifacts`, `agentMessage`, `branchRecordId`, or `source === 'slash_command'`.
-   - Only structured results prove inactivity. Assistant narration before the last verified check is hidden with the verified turn. Any non-empty assistant reply after that check is a user-facing conclusion and must be a recognized short CI-pending or no-change acknowledgement; otherwise keep the whole turn visible.
+   - Only structured results prove inactivity. Assistant narration before the first verified check is hidden with the verified turn. Every non-empty assistant reply after the first verified check (including between multiple checks and as the final answer) must be a recognized short CI-pending or no-change acknowledgement; otherwise keep the whole turn visible.
 4. **Strict tool allowlist and completion checks:**
    - Every tool call in the turn must have `status === 'completed'`, `wasCancelled !== true`, no pending approval (`pendingApprovalCallId`), no `backgroundResultPending`, `executionMode !== 'background'`, no `parentToolCallId`, no `subTools`, and no `subContent`. A managed `tool.toolResult` may fold only when it is successful, fully captured (not `partial`/`unavailable`), and `committed`; any warning badge the collapsed row would otherwise show disqualifies the turn.
    - Deferred `tool_call` wrappers targeting `autofix_pr` are unwrapped using the same `{ name, arguments }` contract as `transcriptToMessages.ts`.
@@ -95,7 +95,7 @@ A turn `[turnStartIdx, turnEndIdx)` in pre-collapse `displayItems` qualifies as 
 - `WatchFixCheckCollapseRow` reuses `TurnCollapseRow.module.css`'s `.backgroundRoundRow` styling (single compact line on desktop, 44px touch target on mobile coarse pointers) showing chevron, localized `PR #<n> · <count> unchanged watch checks`, and optional elapsed duration.
 - Expanding renders the toggle row in expanded state followed by all original turns verbatim. Override state tracks every turn ID in the run so appending newer ticks or prepending older history preserves the user's expand/collapse choice, and resets on session switch or `/clear`.
 - Collapsing is disabled whenever `collapseCompletedTurns` is false (including static HTML export) or when message deletion mode (`deletion.active`) is active.
-- `scrollToMessage`, pending-scroll retry, and older-history scroll anchoring check `findCollapsedWatchFixCheckGroupId` and expand both the outer watch-fix run and any inner collapsed turn in one update.
+- `scrollToMessage` and pending-scroll retry expand the outer watch-fix run and the target's inner collapsed turn together. Older-history anchoring expands the outer run through `expandForAnchor`; the existing turn-anchor pass then reveals an inner collapsed turn on the next layout pass.
 
 ## Design Decisions and Rationale
 

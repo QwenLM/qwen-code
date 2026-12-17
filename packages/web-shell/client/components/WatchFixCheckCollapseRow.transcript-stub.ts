@@ -1,5 +1,9 @@
 export function isStatusCollapseType(type: string) {
-  return type === 'turn_collapse' || type === 'background_round_collapse';
+  return (
+    type === 'turn_collapse' ||
+    type === 'background_round_collapse' ||
+    type === 'watch_fix_check_collapse'
+  );
 }
 
 export const matchesCollapsedWatchFixMessage = () => false;

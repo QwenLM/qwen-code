@@ -34,7 +34,8 @@ export type AutofixPrRoundAction =
   | 'stop'
   | 'resync'
   | 'blocked'
-  | 'budget';
+  | 'budget'
+  | 'skip';
 
 const ROUND_ACTIONS: ReadonlySet<string> = new Set([
   'fix',
@@ -43,6 +44,7 @@ const ROUND_ACTIONS: ReadonlySet<string> = new Set([
   'resync',
   'blocked',
   'budget',
+  'skip',
 ]);
 
 export type AutofixPrRoundFinishPhase =
@@ -98,6 +100,11 @@ export type AutofixPrResult =
       kind: 'round-action';
       action: AutofixPrRoundAction;
       eventCount: number | null;
+      reason?: string | null;
+      autoDiscarded?: boolean;
+      dropped?: number | null;
+      unpushed?: number | null;
+      abandonedFix?: boolean;
     }
   | {
       kind: 'round-finish';
@@ -110,6 +117,9 @@ export type AutofixPrResult =
       replyErrorCode: string | null;
       replyErrorMessage: string | null;
       discardedChanges: boolean;
+      dropped?: number | null;
+      reachedMaxPushes?: boolean;
+      resolveRetryError?: string | null;
     }
   | {
       kind: 'push';
@@ -215,6 +225,25 @@ function parseJsonObject(text: string): Record<string, unknown> | undefined {
   }
 }
 
+function isCancellationRefusal(
+  code: string | null,
+  message: string | null,
+): boolean {
+  const normalizedCode = code?.trim().toLowerCase();
+  if (normalizedCode === 'cancelled' || normalizedCode === 'canceled') {
+    return true;
+  }
+  const text = message?.trim();
+  return (
+    !!text &&
+    (text.startsWith('Tool execution was cancelled.') ||
+      text.startsWith('User intentionally cancelled this tool call') ||
+      text.startsWith(
+        'The tool had already completed; its output was discarded.',
+      ))
+  );
+}
+
 function parseRefusal(text: string): {
   code: string | null;
   message: string | null;
@@ -270,10 +299,22 @@ function parseRoundAction(
     (Array.isArray(payload['events'])
       ? payload['events'].length
       : getNonNegativeInt(payload['events']));
+  const reason = getString(payload['reason']);
+  const dropped = getNonNegativeInt(payload['dropped']);
+  const unpushed = getNonNegativeInt(payload['unpushed']);
+  const abandonedFix = payload['abandonedFix'];
   return {
     kind: 'round-action',
     action: action as AutofixPrRoundAction,
     eventCount,
+    ...(reason ? { reason } : {}),
+    ...(payload['autoDiscarded'] === true ? { autoDiscarded: true } : {}),
+    ...(dropped !== null ? { dropped } : {}),
+    ...(unpushed !== null ? { unpushed } : {}),
+    ...(abandonedFix === true ||
+    (typeof abandonedFix === 'object' && abandonedFix !== null)
+      ? { abandonedFix: true }
+      : {}),
   };
 }
 
@@ -296,6 +337,8 @@ function parseRoundFinish(
     replyErrorMessage = firstNonEmptyLine(rawMessage) || null;
   }
   const sync = isRecord(payload['sync']) ? payload['sync'] : undefined;
+  const dropped = sync ? getNonNegativeInt(sync['dropped']) : null;
+  const resolveRetryError = getString(payload['resolveRetryError']);
   return {
     kind: 'round-finish',
     phase: phase as AutofixPrRoundFinishPhase,
@@ -307,6 +350,9 @@ function parseRoundFinish(
     replyErrorCode,
     replyErrorMessage,
     discardedChanges: sync?.['discardedChanges'] === true,
+    ...(dropped !== null ? { dropped } : {}),
+    ...(payload['reachedMaxPushes'] === true ? { reachedMaxPushes: true } : {}),
+    ...(resolveRetryError ? { resolveRetryError } : {}),
   };
 }
 
@@ -536,6 +582,9 @@ export function getAutofixPrToolView(
   }
   if (tool.status === 'failed') {
     const refusal = parseRefusal(text);
+    if (isCancellationRefusal(refusal.code, refusal.message)) {
+      return { command: knownCommand, pr, result: { kind: 'cancelled' } };
+    }
     return {
       command: knownCommand,
       pr,

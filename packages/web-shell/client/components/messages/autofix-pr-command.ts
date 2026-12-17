@@ -68,15 +68,34 @@ export function parseAutofixPrCommand(
   }
 
   let pr: number | undefined;
+  let inPlace = false;
+  let autoWorkspace = false;
+  let once = false;
+  let watch = false;
+  let audit = false;
+  let everySeen = false;
   for (let index = 0; index < args.length; index += 1) {
     const token = args[index]!;
     if (token === '--every') {
       const value = args[index + 1];
-      if (value === undefined || !EVERY_VALUES.has(value)) return null;
+      if (everySeen || value === undefined || !EVERY_VALUES.has(value)) {
+        return null;
+      }
+      everySeen = true;
       index += 1;
       continue;
     }
-    if (START_FLAGS.has(token)) continue;
+    if (START_FLAGS.has(token)) {
+      if (token === '--in-place') inPlace = true;
+      if (token === '--auto-workspace') autoWorkspace = true;
+      if (token === '--once') once = true;
+      if (token === '--watch') watch = true;
+      if (token === '--audit') audit = true;
+      if ((inPlace && autoWorkspace) || (once && watch) || (audit && watch)) {
+        return null;
+      }
+      continue;
+    }
     if (pr !== undefined) return null;
     const parsed = parsePrTarget(token);
     if (parsed === null) return null;

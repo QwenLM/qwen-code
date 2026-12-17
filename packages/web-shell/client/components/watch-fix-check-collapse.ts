@@ -174,26 +174,36 @@ export function parseAutofixPrTickTarget(
   let flagHost: string | undefined;
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i]!;
-    if (token === '--') break;
+    if (token === '--') return null;
     const lower = token.toLowerCase();
-    if (lower === '--audit' || lower.startsWith('--audit=')) return null;
     if (token.startsWith('--')) {
-      if (lower === '--repo' && i + 1 < tokens.length) {
+      if (lower === '--repo') {
+        if (i + 1 >= tokens.length) return null;
         flagRepo = tokens[i + 1]!;
         i += 1;
       } else if (lower.startsWith('--repo=')) {
         flagRepo = token.slice('--repo='.length);
-      } else if (lower === '--host' && i + 1 < tokens.length) {
+      } else if (lower === '--host') {
+        if (i + 1 >= tokens.length) return null;
         flagHost = tokens[i + 1]!;
         i += 1;
       } else if (lower.startsWith('--host=')) {
         flagHost = token.slice('--host='.length);
-      } else if (lower === '--task' && i + 1 < tokens.length) {
+      } else if (lower === '--task') {
+        if (i + 1 >= tokens.length) return null;
         i += 1;
+      } else if (
+        !lower.startsWith('--task=') &&
+        lower !== '--autonomous' &&
+        lower !== '--in-place' &&
+        lower !== '--no-reply' &&
+        lower !== '--no-resolve'
+      ) {
+        return null;
       }
       continue;
     }
-    if (target) continue;
+    if (target) return null;
     const urlTarget = parsePrUrl(token);
     if (urlTarget) {
       target = urlTarget;
@@ -603,7 +613,7 @@ export function inspectWatchFixNoChangeTurn(
   let firstTimestamp = headMsg.timestamp;
   let lastTimestamp = headMsg.timestamp;
   let verifiedCheck: VerifiedNoChangeCheck | null = null;
-  let lastVerifiedCheckIndex = -1;
+  let firstVerifiedCheckIndex = -1;
   const assistantMessages: Array<{ index: number; content: string }> = [];
   const syncArgsList: Array<Record<string, unknown> | undefined> = [];
 
@@ -705,7 +715,7 @@ export function inspectWatchFixNoChangeTurn(
         return null;
       }
       verifiedCheck = check;
-      lastVerifiedCheckIndex = i;
+      if (firstVerifiedCheckIndex < 0) firstVerifiedCheckIndex = i;
     }
   }
 
@@ -713,7 +723,7 @@ export function inspectWatchFixNoChangeTurn(
   if (
     assistantMessages.some(
       ({ index, content }) =>
-        index > lastVerifiedCheckIndex &&
+        index > firstVerifiedCheckIndex &&
         content &&
         !QUIET_REPLY_RE.test(content),
     )
@@ -1087,16 +1097,6 @@ export function buildWatchFixExcludedTurnIds(
   }
   if (firstUserId) excluded.add(firstUserId);
   return excluded;
-}
-
-export function mergeWatchFixReadingOverrides(
-  watchOverrides: ReadonlyMap<string, boolean>,
-  collapseOverrides: ReadonlyMap<string, boolean>,
-): ReadonlyMap<string, boolean> {
-  if (!watchOverrides.size) return collapseOverrides;
-  const merged = new Map(watchOverrides);
-  for (const [id, expanded] of collapseOverrides) merged.set(id, expanded);
-  return merged;
 }
 
 export function toggleWatchFixCheckOverride(

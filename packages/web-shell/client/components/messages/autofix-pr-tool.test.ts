@@ -164,7 +164,15 @@ describe('getAutofixPrToolView', () => {
       wasCancelled: true,
     });
     expect(cancelled?.result).toEqual({ kind: 'cancelled' });
-
+    expect(
+      getAutofixPrToolView(
+        jsonTool(
+          { command: 'round-begin', pr: 20820 },
+          {},
+          { status: 'failed', rawOutput: 'Tool execution was cancelled.' },
+        ),
+      )?.result,
+    ).toEqual({ kind: 'cancelled' });
     expect(
       getAutofixPrToolView(
         jsonTool(
@@ -176,6 +184,66 @@ describe('getAutofixPrToolView', () => {
       kind: 'fix-end',
       agentStatus: null,
       lostSnapshot: true,
+    });
+  });
+
+  it('parses round destructive, blocked, and push-limit outcomes', () => {
+    expect(
+      getAutofixPrToolView(
+        jsonTool(
+          { command: 'round-begin', pr: 20820 },
+          {
+            action: 'blocked',
+            reason: 'merge conflict',
+            autoDiscarded: true,
+            dropped: 2,
+            unpushed: 1,
+            abandonedFix: { startedAt: null },
+          },
+        ),
+      )?.result,
+    ).toEqual({
+      kind: 'round-action',
+      action: 'blocked',
+      eventCount: null,
+      reason: 'merge conflict',
+      autoDiscarded: true,
+      dropped: 2,
+      unpushed: 1,
+      abandonedFix: true,
+    });
+    expect(
+      getAutofixPrToolView(
+        jsonTool(
+          { command: 'round-finish', pr: 20820 },
+          {
+            phase: 'done',
+            pushed: true,
+            replied: true,
+            reachedMaxPushes: true,
+            sync: { dropped: 2, discardedChanges: true },
+            resolveRetryError: 'timeout',
+          },
+        ),
+      )?.result,
+    ).toMatchObject({
+      kind: 'round-finish',
+      reachedMaxPushes: true,
+      dropped: 2,
+      discardedChanges: true,
+      resolveRetryError: 'timeout',
+    });
+    expect(
+      getAutofixPrToolView(
+        jsonTool(
+          { command: 'snapshot', pr: 20820 },
+          { action: 'skip', reason: 'fix_in_flight', pr: 20820 },
+        ),
+      )?.result,
+    ).toMatchObject({
+      kind: 'round-action',
+      action: 'skip',
+      reason: 'fix_in_flight',
     });
   });
 

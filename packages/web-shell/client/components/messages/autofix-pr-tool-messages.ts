@@ -32,7 +32,10 @@ export interface AutofixPrToolCopy {
     resync: string;
     blocked: string;
     budget: string;
+    skip: string;
     events: (count: number) => string;
+    autoDiscarded: string;
+    abandonedFix: string;
   };
   roundFinish: {
     pushed: (sha: string | null) => string;
@@ -44,6 +47,8 @@ export interface AutofixPrToolCopy {
     push: string;
     discard: string;
     replyFailed: (code: string | null, message: string | null) => string;
+    maxPushesReached: string;
+    resolveRetryFailed: (reason: string) => string;
   };
   push: {
     pushed: (sha: string | null) => string;
@@ -143,7 +148,10 @@ const en: AutofixPrToolCopy = {
     resync: 'needs resync',
     blocked: 'blocked',
     budget: 'time budget reached',
+    skip: 'skipped',
     events: (count) => (count === 1 ? '1 event' : `${count} events`),
+    autoDiscarded: 'worktree changes discarded automatically',
+    abandonedFix: 'abandoned fix discarded',
   },
   roundFinish: {
     pushed: (sha) => (sha ? `pushed ${sha}` : 'pushed'),
@@ -156,6 +164,8 @@ const en: AutofixPrToolCopy = {
     discard: 'stopped at discard',
     replyFailed: (code, message) =>
       `reply refused${code ? ` (${code})` : ''}${message ? `: ${message}` : ''}`,
+    maxPushesReached: 'max pushes reached',
+    resolveRetryFailed: (reason) => `resolve retry failed: ${reason}`,
   },
   push: {
     pushed: (sha) => (sha ? `pushed ${sha}` : 'pushed'),
@@ -259,7 +269,10 @@ const zhCN: AutofixPrToolCopy = {
     resync: '需要重新同步',
     blocked: '已阻塞',
     budget: '时间预算用尽',
+    skip: '已跳过',
     events: (count) => `${count} 个事件`,
+    autoDiscarded: '已自动丢弃工作区改动',
+    abandonedFix: '已丢弃遗留修复',
   },
   roundFinish: {
     pushed: (sha) => (sha ? `已推送 ${sha}` : '已推送'),
@@ -272,6 +285,8 @@ const zhCN: AutofixPrToolCopy = {
     discard: '停在丢弃',
     replyFailed: (code, message) =>
       `回复被拒绝${code ? `（${code}）` : ''}${message ? `：${message}` : ''}`,
+    maxPushesReached: '已达推送上限',
+    resolveRetryFailed: (reason) => `解决重试失败：${reason}`,
   },
   push: {
     pushed: (sha) => (sha ? `已推送 ${sha}` : '已推送'),
@@ -372,7 +387,10 @@ const zhTW: AutofixPrToolCopy = {
     resync: '需要重新同步',
     blocked: '已阻塞',
     budget: '時間預算用盡',
+    skip: '已略過',
     events: (count) => `${count} 個事件`,
+    autoDiscarded: '已自動捨棄工作區改動',
+    abandonedFix: '已捨棄遺留修復',
   },
   roundFinish: {
     pushed: (sha) => (sha ? `已推送 ${sha}` : '已推送'),
@@ -385,6 +403,8 @@ const zhTW: AutofixPrToolCopy = {
     discard: '停在丟棄',
     replyFailed: (code, message) =>
       `回覆被拒絕${code ? `（${code}）` : ''}${message ? `：${message}` : ''}`,
+    maxPushesReached: '已達推送上限',
+    resolveRetryFailed: (reason) => `解決重試失敗：${reason}`,
   },
   push: {
     pushed: (sha) => (sha ? `已推送 ${sha}` : '已推送'),
@@ -485,7 +505,10 @@ const ru: AutofixPrToolCopy = {
     resync: 'нужна повторная синхронизация',
     blocked: 'заблокировано',
     budget: 'бюджет времени исчерпан',
+    skip: 'пропущено',
     events: (count) => `Событий: ${count}`,
+    autoDiscarded: 'изменения в рабочей копии отброшены автоматически',
+    abandonedFix: 'брошенное исправление отброшено',
   },
   roundFinish: {
     pushed: (sha) => (sha ? `отправлено ${sha}` : 'отправлено'),
@@ -498,6 +521,8 @@ const ru: AutofixPrToolCopy = {
     discard: 'остановлено на сбросе',
     replyFailed: (code, message) =>
       `ответ отклонён${code ? ` (${code})` : ''}${message ? `: ${message}` : ''}`,
+    maxPushesReached: 'достигнут лимит отправок',
+    resolveRetryFailed: (reason) => `ошибка повтора разрешения: ${reason}`,
   },
   push: {
     pushed: (sha) => (sha ? `отправлено ${sha}` : 'отправлено'),
@@ -599,7 +624,10 @@ const ar: AutofixPrToolCopy = {
     resync: 'يحتاج إلى إعادة مزامنة',
     blocked: 'محظور',
     budget: 'انتهت ميزانية الوقت',
+    skip: 'تم التخطي',
     events: (count) => `الأحداث: ${count}`,
+    autoDiscarded: 'تم تجاهل تغييرات مساحة العمل تلقائيًا',
+    abandonedFix: 'تم تجاهل إصلاح متروك',
   },
   roundFinish: {
     pushed: (sha) => (sha ? `تم الدفع ${sha}` : 'تم الدفع'),
@@ -612,6 +640,8 @@ const ar: AutofixPrToolCopy = {
     discard: 'توقف عند الإسقاط',
     replyFailed: (code, message) =>
       `تم رفض الرد${code ? ` (${code})` : ''}${message ? `: ${message}` : ''}`,
+    maxPushesReached: 'تم بلوغ حد الدفع',
+    resolveRetryFailed: (reason) => `فشل إعادة محاولة الحل: ${reason}`,
   },
   push: {
     pushed: (sha) => (sha ? `تم الدفع ${sha}` : 'تم الدفع'),
@@ -710,18 +740,24 @@ function singleLine(value: string): string {
   return out.replace(/\s+/g, ' ').trim();
 }
 
-function clipDetail(value: string | null): string | null {
+function clipDetail(value: string | null | undefined): string | null {
   if (!value) return null;
   const cleaned = singleLine(value);
   if (!cleaned) return null;
-  return cleaned.length > MAX_DETAIL_LENGTH
-    ? `${cleaned.slice(0, MAX_DETAIL_LENGTH - 1)}…`
+  const chars = Array.from(cleaned);
+  return chars.length > MAX_DETAIL_LENGTH
+    ? `${chars.slice(0, MAX_DETAIL_LENGTH - 1).join('')}…`
     : cleaned;
 }
 
 function shortSha(sha: string | null): string | null {
   if (!sha) return null;
-  return sha.length > SHORT_SHA_LENGTH ? sha.slice(0, SHORT_SHA_LENGTH) : sha;
+  const cleaned = singleLine(sha);
+  if (!cleaned) return null;
+  const chars = Array.from(cleaned);
+  return chars.length > SHORT_SHA_LENGTH
+    ? chars.slice(0, SHORT_SHA_LENGTH).join('')
+    : cleaned;
 }
 
 function formatResult(
@@ -751,26 +787,48 @@ function formatResult(
         copy.schedule.every(result.every),
         result.repliesOff ? copy.schedule.repliesOff : null,
       ]);
-    case 'round-action':
-      return join([
+    case 'round-action': {
+      const summary = join([
         copy.roundAction[result.action],
         result.eventCount !== null && result.eventCount > 0
           ? copy.roundAction.events(result.eventCount)
           : null,
+        result.autoDiscarded ? copy.roundAction.autoDiscarded : null,
+        result.dropped != null && result.dropped > 0
+          ? copy.sync.dropped(result.dropped)
+          : null,
+        result.unpushed != null && result.unpushed > 0
+          ? copy.sync.unpushed(result.unpushed)
+          : null,
+        result.abandonedFix ? copy.roundAction.abandonedFix : null,
       ]);
+      const reason = clipDetail(result.reason);
+      return reason &&
+        (result.action === 'blocked' ||
+          result.action === 'budget' ||
+          result.action === 'skip')
+        ? copy.withDetail(summary, reason)
+        : summary;
+    }
     case 'round-finish': {
       const pushedPart = result.pushed
         ? copy.roundFinish.pushed(shortSha(result.sha))
         : result.adopted
           ? copy.roundFinish.adopted
           : copy.roundFinish.notPushed;
-      const discarded = result.discardedChanges
-        ? copy.sync.discardedChanges
-        : null;
+      const resolveError = clipDetail(result.resolveRetryError);
+      const notes = join([
+        result.discardedChanges ? copy.sync.discardedChanges : null,
+        result.dropped != null && result.dropped > 0
+          ? copy.sync.dropped(result.dropped)
+          : null,
+        result.reachedMaxPushes ? copy.roundFinish.maxPushesReached : null,
+        resolveError ? copy.roundFinish.resolveRetryFailed(resolveError) : null,
+      ]);
       if (result.phase === 'done') {
         return join([
           pushedPart,
-          discarded,
+          notes,
           result.replied
             ? copy.roundFinish.replied
             : copy.roundFinish.notReplied,
@@ -779,9 +837,9 @@ function formatResult(
       if (result.phase === 'reply_failed') {
         return join([
           result.pushed || result.adopted ? pushedPart : null,
-          discarded,
+          notes,
           copy.roundFinish.replyFailed(
-            result.replyErrorCode,
+            clipDetail(result.replyErrorCode),
             clipDetail(result.replyErrorMessage),
           ),
         ]);
@@ -797,7 +855,7 @@ function formatResult(
       const reason = clipDetail(result.reason);
       return join([
         result.pushed || result.adopted ? pushedPart : null,
-        discarded,
+        notes,
         reason ? copy.withDetail(phaseLabel, reason) : phaseLabel,
       ]);
     }
@@ -825,8 +883,18 @@ function formatResult(
       }
       const label =
         result.action === 'merge' ? copy.sync.needsMerge : copy.sync.blocked;
+      const base = join([
+        label,
+        result.unpushed !== null && result.unpushed > 0
+          ? copy.sync.unpushed(result.unpushed)
+          : null,
+        result.dropped !== null && result.dropped > 0
+          ? copy.sync.dropped(result.dropped)
+          : null,
+        result.discardedChanges ? copy.sync.discardedChanges : null,
+      ]);
       const reason = clipDetail(result.reason);
-      return reason ? copy.withDetail(label, reason) : label;
+      return reason ? copy.withDetail(base, reason) : base;
     }
     case 'reply':
       return join([
@@ -873,7 +941,7 @@ function formatResult(
       if (result.selected === 'missing') {
         return join([
           copy.status.noWatch,
-          result.unreadableCount > 1
+          result.unreadableCount > 0
             ? copy.status.unreadable(result.unreadableCount)
             : null,
         ]);
@@ -895,7 +963,7 @@ function formatResult(
     case 'attended':
       return copy.attended;
     case 'error':
-      return copy.error(result.code, clipDetail(result.message));
+      return copy.error(clipDetail(result.code), clipDetail(result.message));
   }
 }
 

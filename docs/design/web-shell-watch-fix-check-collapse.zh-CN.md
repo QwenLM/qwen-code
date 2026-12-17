@@ -21,8 +21,8 @@ Web Shell 既有的后台轮次折叠（`background_round_collapse`）无法覆�
 
 1. **自动触发标识（实时与回放）：**
    - `packages/cli/src/commands/autofix-pr/schedule.ts` 与 `packages/cli/src/serve/routes/pr-link-lifecycle.ts` 生成的定时任务提示词格式为 `Run /autofix-pr tick <owner>/<repo>#<pr>...`。经 `packages/core/src/services/cron-gate.ts`（`buildGatedFirePrompt`）包装后，首行仍完整保留该 tick 提示词，其后附 `\n\nGate output. ...`。
-   - 实时投递（`packages/cli/src/acp-integration/session/Session.ts`）发出 `_meta.source = 'cron'`（或 `'loop'`）；持久化落盘为 `type: 'user', subtype: 'cron'`（或 `'loop'`）。
-   - 回放（`packages/acp-bridge/src/transcript-replay.ts`）会重新发出 `_meta.source = 'cron' | 'loop'`，`packages/web-shell/client/adapters/transcriptToMessages.ts` 将其保留在 `DaemonUserMessage.source` 中。
+   - 实时投递（`packages/cli/src/acp-integration/session/Session.ts`）发出 `_meta.source = 'cron'`（或 `'loop'`）；cron 触发的持久化记录落盘为 `type: 'user', subtype: 'cron'`（`chatRecordingService` 会把持久化 supertype 归一化为 `cron`）。
+   - 回放（`packages/acp-bridge/src/transcript-replay.ts`）会重新发出 `_meta.source = 'cron'`；`packages/web-shell/client/adapters/transcriptToMessages.ts` 将其保留在 `DaemonUserMessage.source` 中，`isAutomaticTriggerSource` 接受 `cron` 与 `loop` 两种来源。
 2. **结构化工具结果（实时与回放）：**
    - `packages/core/src/tools/autofix-pr.ts` 直接把辅助命令的标准输出 JSON 同时作为 `llmContent` 与 `returnDisplay` 返回。
    - 实时 ACP（`tool-call-emitter.ts`）将其写入 `rawOutput: resultDisplay`；持久化保存在 `toolCallResult.resultDisplay`；回放（`transcript-replay.ts`）原样回放为 `rawOutput: resultDisplay`，`transcriptToMessages.ts` 保留 `tool.rawOutput`（并对延迟调用包装 `tool_call` 中的 `autofix_pr` 进行解包）。
@@ -66,7 +66,7 @@ Web Shell 既有的后台轮次折叠（`background_round_collapse`）无法覆�
    - 轮次体内所有条目必须是角色为 `thinking`、`tool_group` 或 `assistant` 的 `message`。
    - 只要出现任意 `parallel_agents`、`turn_outputs`、`background_round_collapse`、`system`（报错、通知、取消、轮中注入、压缩提示、后台通知等）、`plan`、`user_shell`、`btw` 或 `insight_*`，立即判定不合格。
    - 任何 `thinking`、`assistant`（以及紧凑模式 `tool_group.thoughts`）不得处于流式状态（`isStreaming === true`），不得归属子代理（`parentToolCallId`），不得携带 `reportedArtifacts`、`agentMessage`、`branchRecordId` 或 `source === 'slash_command'`。
-   - 只有结构化结果能证明无变化。最后一次已校验检查之前的助手过程说明随轮次折叠；该检查之后的非空助手回复是面向用户的结论，必须是已识别的简短 CI 等待或无变化回执，否则整轮保留展示。
+   - 只有结构化结果能证明无变化。第一次已校验检查之前的助手过程说明随轮次折叠；第一次检查之后的每条非空助手回复（包括多次检查之间与最终回复）都必须匹配已识别的简短 CI 等待或无变化回执，否则整轮保留展示。
 4. **严格的工具白名单与终态校验：**
    - 轮次内所有工具调用必须满足：`status === 'completed'`、`wasCancelled !== true`、非待审批调用（`pendingApprovalCallId`）、`backgroundResultPending !== true`、`executionMode !== 'background'`、无 `parentToolCallId`、无 `subTools`、无 `subContent`。受管 `tool.toolResult` 只有在 `execution_status === 'success'`、捕获状态不为 `partial`/`unavailable` 且配送状态为 `committed` 时才能折叠；任何原本会在行内显示的告警徽标都会使轮次不合格。
    - 对延迟调用包装 `tool_call`（目标为 `autofix_pr`）按与 `transcriptToMessages.ts` 一致的 `{ name, arguments }` 契约解包。
@@ -95,7 +95,7 @@ Web Shell 既有的后台轮次折叠（`background_round_collapse`）无法覆�
 - `WatchFixCheckCollapseRow` 复用 `TurnCollapseRow.module.css` 的 `.backgroundRoundRow` 样式（桌面单行紧凑、移动端粗指针保持 44px 触摸热区），显示折叠箭头、本地化文案（如 `PR #20820 · 连续 7 次巡检无变化`）及可选时间跨度。
 - 展开时保留展开态切换行并在其后原样渲染全部原始轮次。展开/折叠覆写按组内全部轮次 ID 记录，因此在尾部追加新巡检或头部加载更早历史时都能保持用户的展开状态，并在切换会话或 `/clear` 时清空。
 - 当 `collapseCompletedTurns` 为 `false`（含静态 HTML 导出模式）或处于批量消息删除模式（`deletion.active`）时，自动关闭巡检折叠。
-- `scrollToMessage`、延迟滚动重试与更早历史锚点保护均接入 `findCollapsedWatchFixCheckGroupId`，可在单次更新内同时展开外层巡检折叠组与内层 `turn_collapse`。
+- `scrollToMessage` 与延迟滚动重试会在同一次更新中展开外层巡检折叠组及目标所在的内层 `turn_collapse`；更早历史锚点保护经 `expandForAnchor` 展开外层分组，再由既有 turn 锚点流程在下一轮布局展开内层折叠。
 
 ## 设计决策与权衡
 

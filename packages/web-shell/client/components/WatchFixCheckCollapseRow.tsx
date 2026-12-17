@@ -20,7 +20,6 @@ import {
   buildWatchFixExcludedTurnIds,
   expandWatchFixCheckOverride,
   findCollapsedWatchFixCheckGroupId,
-  mergeWatchFixReadingOverrides,
   toggleWatchFixCheckOverride,
   type WatchFixCheckCollapseDisplayItem,
   type WatchFixCheckCollapseSummary,
@@ -28,7 +27,6 @@ import {
 } from './watch-fix-check-collapse';
 
 export type { WatchFixCheckCollapseDisplayItem };
-export { mergeWatchFixReadingOverrides };
 
 export function isStatusCollapseType(type: string): boolean {
   return (
@@ -85,12 +83,31 @@ export function useWatchFixCheckCollapse<
   ) => number,
   findTurnId?: (items: readonly TItem[], index: number) => string | null,
   initialOverrides?: ReadonlyMap<string, boolean>,
+  setTurnCollapseOverrides?: Dispatch<
+    SetStateAction<ReadonlyMap<string, boolean>>
+  >,
 ) {
   const [overrides, setOverrides] = useState<ReadonlyMap<string, boolean>>(
     () => (initialOverrides ? new Map(initialOverrides) : new Map()),
   );
   const overridesRef = useRef(overrides);
   overridesRef.current = overrides;
+
+  const syncTurnCollapseOverrides = useCallback(
+    (ids: readonly string[], expanded: boolean) => {
+      if (!setTurnCollapseOverrides || ids.length === 0) return;
+      setTurnCollapseOverrides((prev) => {
+        let next: Map<string, boolean> | null = null;
+        for (const id of ids) {
+          if (prev.get(id) === expanded) continue;
+          next ??= new Map(prev);
+          next.set(id, expanded);
+        }
+        return next ?? prev;
+      });
+    },
+    [setTurnCollapseOverrides],
+  );
 
   const reset = useCallback(() => {
     setOverrides((prev) => (prev.size ? new Map() : prev));
@@ -101,13 +118,18 @@ export function useWatchFixCheckCollapse<
       setOverrides((prev) =>
         toggleWatchFixCheckOverride(prev, groupId, nextExpanded, turnIds),
       );
+      syncTurnCollapseOverrides([groupId, ...turnIds], nextExpanded);
     },
-    [],
+    [syncTurnCollapseOverrides],
   );
 
-  const expand = useCallback((groupId: string) => {
-    setOverrides((prev) => expandWatchFixCheckOverride(prev, groupId));
-  }, []);
+  const expand = useCallback(
+    (groupId: string) => {
+      setOverrides((prev) => expandWatchFixCheckOverride(prev, groupId));
+      syncTurnCollapseOverrides([groupId], true);
+    },
+    [syncTurnCollapseOverrides],
+  );
 
   const apply = useCallback(
     <T extends WatchFixCollapseCompatibleItem>(
@@ -208,7 +230,6 @@ export function useWatchFixCheckCollapse<
   );
 
   return {
-    overrides,
     reset,
     toggle,
     apply,
