@@ -1083,7 +1083,6 @@ const EN: Messages = {
   'timeline.noActivity': 'No activity',
   'timeline.sessionTimeline': 'Session timeline',
   'timeline.outline': 'Conversation outline',
-  'turn.failedCalls': actionCount('failed call'),
   'timeline.turnPrefix': (v) => `Turn ${v?.index ?? 0}`,
   'timeline.chapter': 'Conversation chapter',
   'timeline.chapterTurns': (v) => {
@@ -1806,11 +1805,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'contextUsage.ofUsed': '% of used tokens',
   'contextUsage.tokens': 'tokens',
   'contextUsage.used': 'Used',
-  'contextUsage.accessibleUsage': (v) =>
-    `${v?.used} of ${v?.total} tokens used`,
   'contextUsage.viewDetails': 'View details',
-  'contextUsage.viewInConversation':
-    'Click to view the breakdown in the conversation.',
   'daemon.title': 'Daemon Status',
   'daemon.connection.title': 'Connections',
   'daemon.connection.target': 'Current target',

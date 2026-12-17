@@ -2205,6 +2205,9 @@ export function ChatPane({
         ...(model.reasoningPreview
           ? { reasoningPreview: model.reasoningPreview }
           : {}),
+        ...(model.authType ? { authType: model.authType } : {}),
+        ...(model.baseUrl ? { baseUrl: model.baseUrl } : {}),
+        ...(model.envKey ? { envKey: model.envKey } : {}),
       })),
     [connection.models],
   );
