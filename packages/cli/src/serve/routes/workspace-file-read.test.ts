@@ -10,14 +10,14 @@ import * as path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
+import type { Config } from '@qwen-code/qwen-code-core';
+import { makeFakeConfig } from '@qwen-code/qwen-code-core/test-utils/config.js';
 import {
   buildRecordArtifactReminder,
   buildWorkspaceArtifactMetadata,
-  Ignore,
-  makeFakeConfig,
-  RecordArtifactTool,
-  type Config,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/tools/artifact/workspace-auto-record.js';
+import { RecordArtifactTool } from '@qwen-code/qwen-code-core/tools/record-artifact.js';
+import { Ignore } from '@qwen-code/qwen-code-core/utils/filesearch/ignore.js';
 import { createServeApp } from '../server.js';
 import { workspaceRelative } from './workspace-file-read.js';
 import {

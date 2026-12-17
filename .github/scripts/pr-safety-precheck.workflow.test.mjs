@@ -484,3 +484,257 @@ printf '%s\\n' ${JSON.stringify(permission)}
   );
   assert.equal(mktempErr.outputs.verified_write_permission, undefined);
 });
+
+test('Upsert and Clear manual approval comment steps resolve CI_BOT_PAT dynamically and stay fail-closed for untrusted users', () => {
+  const steps = listStepSections();
+  for (const stepName of [
+    'Upsert manual approval comment',
+    'Clear manual approval comment',
+  ]) {
+    const section = steps.find((s) => s.name === stepName);
+    assert.ok(section, `missing step: ${stepName}`);
+    assert.ok(
+      section.raw.includes(
+        `          HAS_BOT_PAT: "\${{ secrets.CI_BOT_PAT != '' }}"`,
+      ),
+      `${stepName} must wire HAS_BOT_PAT from secrets.CI_BOT_PAT`,
+    );
+    assert.ok(
+      !section.raw.includes('qwen-code-ci-bot'),
+      `${stepName} must not hardcode deleted qwen-code-ci-bot`,
+    );
+  }
+
+  const upsertBlock = runBlock('Upsert manual approval comment');
+  const clearBlock = runBlock('Clear manual approval comment');
+  const marker = '<!-- qwen-pr-precheck:manual-required -->';
+
+  const runCommentStep = ({
+    stepBlock,
+    hasBotPat,
+    userJson = '{"login":"qwen-code-review-bot","type":"User"}',
+    userExit = 0,
+    comments = [],
+  }) => {
+    const dir = mkdtempSync(join(tmpdir(), 'precheck-comment-'));
+    const bin = join(dir, 'bin');
+    const runnerTemp = join(dir, 'temp');
+    const callsLog = join(dir, 'gh-calls.log');
+    const commentsJson = join(dir, 'comments.json');
+    const userJsonPath = join(dir, 'user.json');
+    mkdirSync(bin);
+    mkdirSync(runnerTemp);
+    writeFileSync(callsLog, '');
+    writeFileSync(commentsJson, JSON.stringify(comments));
+    writeFileSync(userJsonPath, userJson);
+    writeFileSync(
+      join(runnerTemp, 'pr-precheck-comment.md'),
+      `${marker}\nManual review required.\n`,
+    );
+
+    writeFileSync(
+      join(bin, 'gh'),
+      `#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\\n' "$*" >> ${JSON.stringify(callsLog)}
+jqfilter=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--jq" ]; then jqfilter="$a"; fi
+  prev="$a"
+done
+if [ "\${1:-}" = "api" ] && [ "\${2:-}" = "user" ]; then
+  if [ "${userExit}" != "0" ]; then exit ${userExit}; fi
+  if [ -n "$jqfilter" ]; then
+    jq -r "$jqfilter" < ${JSON.stringify(userJsonPath)}
+  else
+    cat ${JSON.stringify(userJsonPath)}
+  fi
+  exit 0
+fi
+if [ "\${1:-}" = "api" ] && [[ "\${2:-}" == *"/issues/"*"/comments" ]] && [[ "$*" == *"--method GET"* ]]; then
+  cat ${JSON.stringify(commentsJson)}
+  exit 0
+fi
+echo '{}'
+`,
+    );
+    chmodSync(join(bin, 'gh'), 0o755);
+
+    try {
+      const res = spawnSync(
+        'bash',
+        ['--noprofile', '--norc', '-c', stepBlock],
+        {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            PATH: `${bin}:${process.env.PATH}`,
+            RUNNER_TEMP: runnerTemp,
+            GITHUB_REPOSITORY: 'QwenLM/qwen-code',
+            PR_NUMBER: '42',
+            GH_TOKEN: 'stub-token',
+            HAS_BOT_PAT: hasBotPat,
+          },
+        },
+      );
+      const calls = readFileSync(callsLog, 'utf8').split('\n').filter(Boolean);
+      return { status: res.status, stderr: res.stderr, calls };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  const reviewBotComment = {
+    id: 101,
+    body: `${marker}\nexisting bot comment`,
+    user: { login: 'qwen-code-review-bot', type: 'User' },
+  };
+  const untrustedComment = {
+    id: 202,
+    body: `${marker}\nspoofed human comment`,
+    user: { login: 'external-user', type: 'User' },
+  };
+  const emptyLoginComment = {
+    id: 203,
+    body: `${marker}\nempty login`,
+    user: { login: '', type: 'User' },
+  };
+  const actionsBotComment = {
+    id: 303,
+    body: `${marker}\nactions bot comment`,
+    user: { login: 'github-actions[bot]', type: 'Bot' },
+  };
+
+  // 1. HAS_BOT_PAT=true with User-typed PAT owner matches its own comment,
+  // even when a later untrusted comment carries the same marker.
+  const upsertBot = runCommentStep({
+    stepBlock: upsertBlock,
+    hasBotPat: 'true',
+    comments: [reviewBotComment, untrustedComment],
+  });
+  assert.equal(upsertBot.status, 0, upsertBot.stderr);
+  assert.ok(upsertBot.calls.some((c) => c.startsWith('api user ')));
+  assert.ok(
+    upsertBot.calls.some(
+      (c) =>
+        c.includes('--method PATCH') &&
+        c.includes('repos/QwenLM/qwen-code/issues/comments/101'),
+    ),
+    `expected PATCH on comment 101, got: ${JSON.stringify(upsertBot.calls)}`,
+  );
+  assert.ok(
+    !upsertBot.calls.some((c) => c.includes('--method POST')),
+    `unexpected POST: ${JSON.stringify(upsertBot.calls)}`,
+  );
+
+  const clearBot = runCommentStep({
+    stepBlock: clearBlock,
+    hasBotPat: 'true',
+    comments: [reviewBotComment, untrustedComment],
+  });
+  assert.equal(clearBot.status, 0, clearBot.stderr);
+  assert.ok(clearBot.calls.some((c) => c.startsWith('api user ')));
+  assert.ok(
+    clearBot.calls.some(
+      (c) =>
+        c.includes('--method DELETE') &&
+        c.includes('repos/QwenLM/qwen-code/issues/comments/101'),
+    ),
+    `expected DELETE on comment 101, got: ${JSON.stringify(clearBot.calls)}`,
+  );
+
+  // 2. Negative security controls: untrusted human comments are ignored even
+  // when gh api user fails or returns no login.
+  for (const userCase of [
+    {
+      label: 'pat-ok',
+      userExit: 0,
+      userJson: '{"login":"qwen-code-review-bot","type":"User"}',
+    },
+    { label: 'pat-api-error', userExit: 1, userJson: '' },
+    { label: 'pat-missing-login', userExit: 0, userJson: '{}' },
+  ]) {
+    const upsertUntrusted = runCommentStep({
+      stepBlock: upsertBlock,
+      hasBotPat: 'true',
+      userExit: userCase.userExit,
+      userJson: userCase.userJson,
+      comments: [untrustedComment, emptyLoginComment],
+    });
+    assert.equal(
+      upsertUntrusted.status,
+      0,
+      `${userCase.label}: ${upsertUntrusted.stderr}`,
+    );
+    assert.ok(
+      upsertUntrusted.calls.some(
+        (c) =>
+          c.includes('--method POST') &&
+          c.includes('repos/QwenLM/qwen-code/issues/42/comments'),
+      ),
+      `${userCase.label}: expected POST, got ${JSON.stringify(upsertUntrusted.calls)}`,
+    );
+    assert.ok(
+      !upsertUntrusted.calls.some((c) => c.includes('--method PATCH')),
+      `${userCase.label}: must not PATCH untrusted comment`,
+    );
+
+    const clearUntrusted = runCommentStep({
+      stepBlock: clearBlock,
+      hasBotPat: 'true',
+      userExit: userCase.userExit,
+      userJson: userCase.userJson,
+      comments: [untrustedComment, emptyLoginComment],
+    });
+    assert.equal(
+      clearUntrusted.status,
+      0,
+      `${userCase.label}: ${clearUntrusted.stderr}`,
+    );
+    assert.ok(
+      !clearUntrusted.calls.some((c) => c.includes('--method DELETE')),
+      `${userCase.label}: must not DELETE untrusted comment`,
+    );
+  }
+
+  // 3. HAS_BOT_PAT=false (github.token fallback) skips gh api user and matches
+  // github-actions[bot] while still ignoring a later untrusted human comment.
+  const upsertFallback = runCommentStep({
+    stepBlock: upsertBlock,
+    hasBotPat: 'false',
+    comments: [actionsBotComment, untrustedComment],
+  });
+  assert.equal(upsertFallback.status, 0, upsertFallback.stderr);
+  assert.ok(
+    !upsertFallback.calls.some((c) => c.startsWith('api user')),
+    `HAS_BOT_PAT=false must not call gh api user: ${JSON.stringify(upsertFallback.calls)}`,
+  );
+  assert.ok(
+    upsertFallback.calls.some(
+      (c) =>
+        c.includes('--method PATCH') &&
+        c.includes('repos/QwenLM/qwen-code/issues/comments/303'),
+    ),
+    `expected PATCH on comment 303, got: ${JSON.stringify(upsertFallback.calls)}`,
+  );
+
+  const clearFallback = runCommentStep({
+    stepBlock: clearBlock,
+    hasBotPat: 'false',
+    comments: [actionsBotComment, untrustedComment],
+  });
+  assert.equal(clearFallback.status, 0, clearFallback.stderr);
+  assert.ok(
+    !clearFallback.calls.some((c) => c.startsWith('api user')),
+    `HAS_BOT_PAT=false must not call gh api user: ${JSON.stringify(clearFallback.calls)}`,
+  );
+  assert.ok(
+    clearFallback.calls.some(
+      (c) =>
+        c.includes('--method DELETE') &&
+        c.includes('repos/QwenLM/qwen-code/issues/comments/303'),
+    ),
+    `expected DELETE on comment 303, got: ${JSON.stringify(clearFallback.calls)}`,
+  );
+});

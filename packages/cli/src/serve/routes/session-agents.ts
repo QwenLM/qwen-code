@@ -45,7 +45,7 @@ import {
   type SessionAgentStopReason,
 } from '../session-agents/orchestrator.js';
 import { getSessionAgentEventHub } from '../session-agents/events.js';
-import { AGENT_SESSION_SOURCE_TYPE } from '../../runtime/agent-session-source.js';
+import { AGENT_SESSION_SOURCE_TYPE } from '@qwen-code/serve/support/runtime/agent-session-source.js';
 import { detectFromLoopback } from '../server/request-helpers.js';
 import {
   requireTrustedWorkspaceRuntime,

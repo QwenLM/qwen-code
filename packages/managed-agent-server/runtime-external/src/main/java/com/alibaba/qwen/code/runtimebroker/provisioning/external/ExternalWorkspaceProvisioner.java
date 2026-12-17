@@ -30,6 +30,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Executor;
 
 /**
  * Workspace-shared workers whose Workspace is either registered durable
@@ -158,10 +159,11 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
             var lease = binding.getLease();
             // Reconcile only the saved original. Unlike provision-only observation,
             // this same response must also positively confirm storage continuity.
+            Executor inCaller = tracer().inCurrentContext();
             return client.observe(Map.of("protocolVersion", 1,
                     "provisionRequestId", seed.getProvisionRequestId(),
                     "identity", handle.getValue().get("identity"),
-                    "handle", handle.getValue().get("provider"))).thenCompose(response -> {
+                    "handle", handle.getValue().get("provider"))).thenComposeAsync(response -> {
                         if (response == null || !Long.valueOf(1).equals(
                                 BrokerValues.exactLong(response.get("protocolVersion")))) {
                             throw refuse("external_workspace_acquisition_unverified", "Original provider response is invalid.");
@@ -179,7 +181,7 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
                                 "External Workspace continuity is not confirmed.", true);
                         }
                         return transport.attest(lease, request, seed);
-                    }).thenAccept(attestation -> {
+                    }, inCaller).thenAccept(attestation -> {
                         if (attestation == null
                                 || !lease.getRuntimeInstanceId().equals(attestation.getRuntimeInstanceId())
                                 || !seed.getGatewayIncarnation().equals(attestation.getRuntimeIncarnation())

@@ -21,6 +21,7 @@ import {
   mockGoalRuntime,
   boundGoalHost,
   mockConfirmingTool,
+  pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -242,21 +243,27 @@ describe('Session', () => {
 
     it('revokes approval when Plan mode begins during runtime loading', async () => {
       useRealApprovalState();
+      const runtime = mockGoalRuntime as unknown as core.GoalRuntime;
+      // The client loads the runtime in each of the two rounds and the tool
+      // in its confirmation and execution, so the fifth load is the
+      // settlement's.
       vi.mocked(mockConfig.getGoalRuntimeReady)
         .mockReset()
-        .mockResolvedValueOnce(mockGoalRuntime as unknown as core.GoalRuntime)
-        .mockResolvedValueOnce(mockGoalRuntime as unknown as core.GoalRuntime)
+        .mockResolvedValueOnce(runtime)
+        .mockResolvedValueOnce(runtime)
+        .mockResolvedValueOnce(runtime)
+        .mockResolvedValueOnce(runtime)
         .mockImplementationOnce(async () => {
           await session.setMode({
             sessionId: 'test-session-id',
             modeId: 'plan',
           });
-          return mockGoalRuntime as unknown as core.GoalRuntime;
+          return runtime;
         });
 
       await prompt();
 
-      expect(mockConfig.getGoalRuntimeReady).toHaveBeenCalledTimes(3);
+      expect(mockConfig.getGoalRuntimeReady).toHaveBeenCalledTimes(5);
       expect(mockGoalRuntime.dispatch).not.toHaveBeenCalled();
     });
 
@@ -326,7 +333,7 @@ describe('Session', () => {
       expect(mockToolRegistry.unrevealDeferredTool).not.toHaveBeenCalled();
     });
 
-    it('applies an approved proposal when a sibling permission is rejected', async () => {
+    it('cancels an approved proposal with its batch when a sibling permission is rejected', async () => {
       mockChat.sendMessageStream = vi
         .fn()
         .mockResolvedValueOnce(
@@ -369,10 +376,20 @@ describe('Session', () => {
         });
 
       await expect(prompt()).resolves.toEqual({ stopReason: 'end_turn' });
-      expect(mockGoalRuntime.dispatch).toHaveBeenCalledWith({
-        action: 'create',
-        objective,
-      });
+      // Every permission is asked before the batch runs, and a rejected one
+      // cancels the rest of the batch.
+      expect(mockClient.requestPermission).toHaveBeenCalledTimes(2);
+      expect(mockClient.sessionUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          update: expect.objectContaining({
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'goal-proposal',
+            status: 'failed',
+          }),
+        }),
+      );
+      expect(mockGoalRuntime.dispatch).not.toHaveBeenCalled();
+      expect(pending).toBeUndefined();
     });
 
     it.each(['reject', 'cancel'] as const)(
@@ -435,20 +452,23 @@ describe('Session', () => {
     });
 
     it('does not apply after cancellation while the Goal runtime loads', async () => {
+      const runtime = mockGoalRuntime as unknown as core.GoalRuntime;
       let finishRuntimeLoad!: () => void;
       const runtimeLoad = new Promise<core.GoalRuntime>((resolve) => {
-        finishRuntimeLoad = () =>
-          resolve(mockGoalRuntime as unknown as core.GoalRuntime);
+        finishRuntimeLoad = () => resolve(runtime);
       });
+      // The fifth load is the settlement's (see the Plan mode case above).
       vi.mocked(mockConfig.getGoalRuntimeReady)
         .mockReset()
-        .mockResolvedValueOnce(mockGoalRuntime as unknown as core.GoalRuntime)
-        .mockResolvedValueOnce(mockGoalRuntime as unknown as core.GoalRuntime)
+        .mockResolvedValueOnce(runtime)
+        .mockResolvedValueOnce(runtime)
+        .mockResolvedValueOnce(runtime)
+        .mockResolvedValueOnce(runtime)
         .mockReturnValueOnce(runtimeLoad);
 
       const result = prompt();
       await vi.waitFor(() =>
-        expect(mockConfig.getGoalRuntimeReady).toHaveBeenCalledTimes(3),
+        expect(mockConfig.getGoalRuntimeReady).toHaveBeenCalledTimes(5),
       );
       expect(mockConfig.setPendingGoalProposal).toHaveBeenCalledOnce();
       await session.cancelPendingPrompt();
@@ -658,10 +678,51 @@ describe('Session', () => {
         }),
       );
 
-      await session.prompt({
-        sessionId: 'test-session-id',
-        prompt: [{ type: 'text', text: 'What is the weather?' }],
+      // A failed settlement would leave the only available permit occupied.
+      mockGoalRuntime.beginTurn.mockReturnValueOnce({
+        goalId: goal.goalId,
+        revision: goal.revision,
+        turnId: 'unexpected-user-turn',
       });
+      mockGoalRuntime.finishTurn.mockRejectedValue(
+        new Error('pause journal write failed'),
+      );
+      const execute = vi.fn().mockResolvedValue({
+        llmContent: 'Sunny',
+        returnDisplay: 'Sunny',
+      });
+      mockToolRegistry.getTool.mockImplementation((name) =>
+        mockConfirmingTool(name, execute),
+      );
+      const sendMessageStream = vi
+        .fn()
+        .mockResolvedValueOnce(
+          createStreamWithChunks([
+            {
+              type: core.StreamEventType.CHUNK,
+              value: {
+                functionCalls: [{ id: 'forecast', name: 'weather', args: {} }],
+              },
+            },
+          ]),
+        )
+        .mockImplementation(async () => createEmptyStream());
+      mockChat.sendMessageStream = sendMessageStream;
+      for (const text of ['What is the weather?', 'And tomorrow?']) {
+        await expect(
+          session.prompt({
+            sessionId: 'test-session-id',
+            prompt: [{ type: 'text', text }],
+          }),
+        ).resolves.toEqual({ stopReason: 'end_turn' });
+      }
+      expect(execute).toHaveBeenCalledOnce();
+      expect(sendMessageStream.mock.calls[1][1].message).toContainEqual(
+        expect.objectContaining({
+          functionResponse: expect.objectContaining({ id: 'forecast' }),
+        }),
+      );
+      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(3);
       expect(mockGoalRuntime.beginTurn).not.toHaveBeenCalled();
       expect(mockGoalRuntime.finishTurn).not.toHaveBeenCalled();
       expect(mockGoalRuntime.releaseTurn).toHaveBeenCalledWith(
@@ -679,6 +740,7 @@ describe('Session', () => {
         }),
       );
 
+      mockGoalRuntime.finishTurn.mockResolvedValue(undefined);
       const paused = {
         ...snapshot,
         goal: { ...goal, status: 'paused' as const },
@@ -699,7 +761,7 @@ describe('Session', () => {
         continuationContext: objective,
       });
       await vi.waitFor(() =>
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(3),
+        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(4),
       );
       await vi.waitFor(() =>
         expect(mockGoalRuntime.finishTurn).toHaveBeenCalledWith(permit),
@@ -884,6 +946,7 @@ describe('Session', () => {
     });
 
     it('does not start a Goal when a guard continuation stops on an unreliable queue drain', async () => {
+      pinLegacyLoop();
       const internals = session as unknown as {
         todoStopGuard: DaemonTodoStopGuard;
       };

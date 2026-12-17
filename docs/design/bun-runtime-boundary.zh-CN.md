@@ -48,7 +48,7 @@
 | `packages/core/src/sandbox/bwrap-execution.ts`（`executeBwrap`）       | JS relay 与 protected root 使用同一解析出的解释器                                                                                                    | 是（R3）；Linux 原生验证待执行                  |
 | `packages/core/src/sandbox/landlock-execution.ts`（`executeLandlock`） | JS relay 与 protected root 使用同一解析出的解释器                                                                                                    | 是（R3）；Linux 原生验证待执行                  |
 | `packages/core/src/utils/getPty.ts`（`loadPty`）                       | PTY 后端选择的 Bun 检测（POSIX 平台 Bun 下 PTY 加载 `qwen-bun-pty` 后端 —— 见 [bun-pty-backend.zh-CN.md](bun-pty-backend.zh-CN.md)；Windows 仍门控） | 检测走 `isBunRuntime()`                         |
-| `packages/cli/src/config/mem0-settings.ts`（`bundledMem0Server`）      | 内置 Mem0 MCP 子进程与 bundled hook 身份使用同一解释器                                                                                               | 是，同步迁移（R3）；产物验证待执行              |
+| `packages/settings/src/config/mem0-settings.ts`（`bundledMem0Server`） | 内置 Mem0 MCP 子进程与 bundled hook 身份使用同一解释器                                                                                               | 是，同步迁移（R3）；产物验证待执行              |
 | `packages/core/src/agents/arena/ArenaManager.ts`                       | （另）worker 侧 in-process 运行时                                                                                                                    | launcher 形态，见上表                           |
 | `packages/cli/src/serve/pem-certificate-blocks.ts`                     | channel worker 的证书加载 oracle                                                                                                                     | 有意不接入；与 worker 保持同一 process.execPath |
 | `packages/cli/src/commands/sandbox.ts`                                 | 沙箱诊断 JS 使用解析出的解释器                                                                                                                       | 是（R3）；Linux 原生验证待执行                  |
@@ -99,7 +99,6 @@ worker 不同的 CA/TLS 实现。本次不改变 daemon 运行时或 npm 的 Nod
 | `packages/cli/src/commands/review/run.ts:602`                          | 启动器：带 --expose-gc 的 CLI review agent；未迁移（S4）。                                                                             |
 | `packages/cli/src/commands/review/test-efficacy.ts:1849`               | 宿主工具：本地 Vitest 入口；有意保留测试宿主，不属应用解释器迁移。                                                                     |
 | `packages/cli/src/commands/sandbox.ts:228`                             | 解释器：沙箱 -e 诊断与 realpath 白名单；未迁移（S3、Linux）。                                                                          |
-| `packages/cli/src/config/mem0-settings.ts:153,208`                     | 解释器：MCP 子进程（153）及匹配身份检查（208）；需一同迁移（S3），本 PR 均未修改。                                                     |
 | `packages/cli/src/serve/channel-worker-supervisor.ts:1119`             | 启动器：带 IPC 的 channel daemon-worker 入口；未迁移（S4）。                                                                           |
 | `packages/cli/src/serve/daemon-update-restart.ts:99,100`               | 启动器：execve 可执行文件及 argv[0]；Bun 下禁用的路径，不代表编译应用支持（S4）。                                                      |
 | `packages/cli/src/serve/local-process-runtime-activator.ts:315`        | 启动器：配置的 managed-runtime 入口参数；未迁移（S4）。                                                                                |
@@ -123,6 +122,7 @@ worker 不同的 CA/TLS 实现。本次不改变 daemon 运行时或 npm 的 Nod
 | `packages/node-repl/src/desktop-relay/runtime.ts:53`                   | 解释器：node-repl 包入口，并非 Qwen CLI 启动器；未迁移（S3），须保留包/运行时边界。                                                    |
 | `packages/node-repl/src/kernel-manager.ts:567`                         | 解释器：带实验参数和 fd3/fd4 协议的 VM kernel；属宿主 Node 契约，不自动换为 Bun（S3 兼容性待验证）。                                   |
 | `packages/sdk-typescript/src/utils/cliPath.ts:313,340`                 | 启动器：捆绑 CLI 默认值（313）；解释器：显式 JS 可执行文件（340）。使用 SDK 宿主身份，有意不强制私有 Bun；编译形态处理待 S4。          |
+| `packages/settings/src/config/mem0-settings.ts:154,209`                | 解释器：MCP 子进程（154）及匹配身份检查（209）；需一同迁移（S3），本 PR 均未修改。                                                     |
 | `packages/vscode-ide-companion/src/extension.ts:409`                   | 启动器：扩展宿主 CLI 终端命令；保留 Electron/VSCode 环境契约，不强制私有 Bun（S4 待迁移）。                                            |
 | `packages/vscode-ide-companion/src/services/acpConnection.ts:109`      | 启动器：扩展宿主 ACP 入口；保留 Electron run-as-Node 契约（S4 待迁移）。                                                               |
 | `packages/vscode-ide-companion/src/services/qwenDaemonProcess.ts:76`   | 启动器：扩展宿主 serve 入口；保留 Electron run-as-Node 契约（S4 待迁移）。                                                             |

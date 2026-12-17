@@ -29,6 +29,7 @@ import {
 } from '../telemetry/gen-ai-usage.js';
 import { logChatCompression } from '../telemetry/loggers.js';
 import { withModelObservationSource } from '../telemetry/model-observation.js';
+import { withAuxiliaryRequestTiming } from '../utils/auxiliary-request-context.js';
 import { makeChatCompressionEvent } from '../telemetry/types.js';
 import { PreCompactTrigger, PostCompactTrigger } from '../hooks/types.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
@@ -40,6 +41,13 @@ import {
   isContextLengthExceededError,
   statedContextWindows,
 } from '../utils/contextLengthError.js';
+import { getRepetitiveToolCallsErrorInfo } from '../utils/errorParsing.js';
+import {
+  classifyRetryError,
+  toRetryDiagnostics,
+  type RetryErrorClassification,
+  type RetryErrorClassificationContext,
+} from '../utils/retryErrorClassification.js';
 import {
   estimateContentChars,
   resolveCompactionTuning,
@@ -107,6 +115,13 @@ export const COMPACTION_BUDGET_SAFETY_MARGIN = 1_024;
  * would take half of an 8K window and all of a 4K one.
  */
 export const MIN_COMPACTION_OUTPUT_TOKENS = 4_096;
+
+/**
+ * Bounded attempt budget for user-initiated (`/compress`) compaction so
+ * transient upstream throttling (429/5xx/socket blips) can recover instead of
+ * failing on the first error, while auto-compaction stays single-attempt.
+ */
+export const MANUAL_COMPACTION_MAX_ATTEMPTS = 3;
 
 function minCompactionOutputTokens(window: number): number {
   return Math.min(MIN_COMPACTION_OUTPUT_TOKENS, Math.floor(window / 4));
@@ -481,6 +496,21 @@ export interface CompressOptions {
    */
   requestPayloadTooLarge?: boolean;
   /**
+   * Set when the compression is triggered reactively because the provider
+   * rejected the request for repetitive tool calls (#20673). Skips
+   * cache-sharing and retained-tail preservation, locally folds completed
+   * tool call/result pairs in the side-query working copy, and allows a valid
+   * summary on short polling histories below the token threshold.
+   */
+  repetitiveToolCalls?: boolean;
+  /**
+   * Optional curated history snapshot to summarize instead of reading
+   * `chat.getHistoryShallow(true)`. Used when a pending plain user turn is
+   * already pushed onto `chat.history` so reactive recovery can summarize
+   * prior turns without mutating live history before the summary succeeds.
+   */
+  sourceHistory?: Content[];
+  /**
    * Context ceiling the server itself reported when it rejected the request
    * with a context-overflow error (#13432). `contextWindowSize` is inferred
    * from the model id, which is exactly the number such an error contradicts
@@ -653,13 +683,92 @@ function endsInsideTag(summary: string): boolean {
   return /<\/?[A-Za-z_][\w.-]*$|<\/$/.test(summary.trimEnd());
 }
 
+/**
+ * Classifies a compaction side-query failure while unwrapping plain wrapper
+ * `Error`s (such as `BaseLlmClient.generateText`'s wrapper) so SDK status,
+ * provider, and transport metadata on `.cause` is preserved.
+ */
+function classifyCompactionError(
+  error: unknown,
+  context: RetryErrorClassificationContext,
+): RetryErrorClassification {
+  let current: unknown = error;
+  let fallback: RetryErrorClassification | undefined;
+  const seen = new Set<unknown>();
+  for (
+    let depth = 0;
+    depth < 4 && current !== undefined && !seen.has(current);
+    depth++
+  ) {
+    seen.add(current);
+    const classification = classifyRetryError(current, context);
+    if (
+      current instanceof Error &&
+      current.constructor === Error &&
+      current.cause !== undefined &&
+      !('status' in current) &&
+      !('statusCode' in current) &&
+      !('code' in current) &&
+      !('response' in current)
+    ) {
+      fallback ??= classification;
+      current = current.cause;
+      continue;
+    }
+    if (
+      classification.reason === 'unclassified' &&
+      fallback &&
+      fallback.reason !== 'unclassified'
+    ) {
+      return fallback;
+    }
+    return classification;
+  }
+  return fallback ?? classifyRetryError(error, context);
+}
+
+/**
+ * Formats an allowlisted, user-safe failure summary for
+ * `COMPRESSION_FAILED_API_ERROR` using `toRetryDiagnostics` so raw provider
+ * bodies never surface in UIs or persisted metadata.
+ */
+function formatCompressionApiErrorDetail(
+  error: unknown,
+  context: RetryErrorClassificationContext,
+): string | undefined {
+  const diagnostics = toRetryDiagnostics(
+    classifyCompactionError(error, context),
+  );
+  if (diagnostics.statusCode !== undefined) {
+    if (diagnostics.transportCode) {
+      return `HTTP ${diagnostics.statusCode} (${diagnostics.transportCode})`;
+    }
+    if (
+      diagnostics.reason !== 'http-status' &&
+      diagnostics.reason !== 'unclassified'
+    ) {
+      return `HTTP ${diagnostics.statusCode} (${diagnostics.reason})`;
+    }
+    return `HTTP ${diagnostics.statusCode}`;
+  }
+  if (diagnostics.transportCode) {
+    return diagnostics.transportCode;
+  }
+  if (diagnostics.reason !== 'unclassified') {
+    return diagnostics.reason;
+  }
+  return undefined;
+}
+
 export class ChatCompressionService {
   async compress(
     chat: LlmChat,
     opts: CompressOptions,
   ): Promise<{ newHistory: Content[] | null; info: ChatCompressionInfo }> {
-    return withModelObservationSource('compression', () =>
-      this.compressOwned(chat, opts),
+    return withAuxiliaryRequestTiming(() =>
+      withModelObservationSource('compression', () =>
+        this.compressOwned(chat, opts),
+      ),
     );
   }
 
@@ -684,11 +793,13 @@ export class ChatCompressionService {
     // recorded payload) doesn't claim a token overflow the request never
     // reached (#10380). The reactive 413 path is force=true, so the
     // non-forced gate below cannot overwrite this.
-    let triggerReason: CompactionTriggerReason = opts.requestPayloadTooLarge
-      ? 'payload_overflow'
-      : compactTrigger === 'manual'
-        ? 'manual'
-        : 'token_limit';
+    let triggerReason: CompactionTriggerReason = opts.repetitiveToolCalls
+      ? 'repetitive_tool_calls'
+      : opts.requestPayloadTooLarge
+        ? 'payload_overflow'
+        : compactTrigger === 'manual'
+          ? 'manual'
+          : 'token_limit';
     const chatCompressionSettings = config.getChatCompression();
     const slimmingConfig = resolveSlimmingConfig(chatCompressionSettings);
     const tuning = resolveCompactionTuning(chatCompressionSettings);
@@ -777,7 +888,7 @@ export class ChatCompressionService {
     // tool-heavy sessions can make a defensive deep clone larger than the
     // remaining V8 heap headroom at exactly the moment compaction is trying to
     // reduce memory pressure.
-    const curatedHistory = chat.getHistoryShallow(true);
+    const curatedHistory = opts.sourceHistory ?? chat.getHistoryShallow(true);
     if (curatedHistory.length === 0) {
       return {
         newHistory: null,
@@ -890,7 +1001,9 @@ export class ChatCompressionService {
       ? pendingHistory
       : withoutAutoMemorySnapshots(pendingHistory);
     const candidateTailStart =
-      opts.requestPayloadTooLarge || triggerReason === 'image_overflow'
+      opts.requestPayloadTooLarge ||
+      opts.repetitiveToolCalls ||
+      triggerReason === 'image_overflow'
         ? undefined
         : findRetainedCompactionTail(curatedHistory, visiblePendingHistory[0]);
     const candidateTail =
@@ -947,8 +1060,10 @@ export class ChatCompressionService {
     const historyToSummarize = preserveTail
       ? curatedHistory.slice(0, candidateTailStart)
       : [...sideQueryBase, ...visiblePendingHistory];
-    const sideQueryHistory =
-      withoutCompactionTranscriptHint(historyToSummarize);
+    const sideQueryHistory = withoutCompactionTranscriptHint(
+      historyToSummarize,
+      { forSummarization: true },
+    );
     const summaryHistoryChanged = historyToSummarize !== sideQueryHistory;
     const pendingToolResultTokenCount = estimateContentTokens(
       visiblePendingHistory,
@@ -959,13 +1074,15 @@ export class ChatCompressionService {
     // history keeps its media: the shared request needs it for cache-prefix
     // identity, and the post-compact image restoration block reads it
     // afterwards.
+    let coldToolCallsFolded = Boolean(opts.repetitiveToolCalls);
     let coldInput: ReturnType<typeof slimCompactionInput> | undefined;
     const getColdInput = () => {
-      coldInput ??= slimCompactionInput(
-        sideQueryHistory,
-        undefined,
-        opts.requestPayloadTooLarge ? REDUCED_SLIM_OPTIONS : COLD_SLIM_OPTIONS,
-      );
+      coldInput ??= slimCompactionInput(sideQueryHistory, undefined, {
+        ...(opts.requestPayloadTooLarge
+          ? REDUCED_SLIM_OPTIONS
+          : COLD_SLIM_OPTIONS),
+        foldCompletedToolCalls: coldToolCallsFolded,
+      });
       return coldInput;
     };
 
@@ -1067,12 +1184,23 @@ export class ChatCompressionService {
     // The provider the side-query is sent on, whose convention says whether
     // its output count already holds the reasoning. A selector that names no
     // provider resolves within the main one.
+    const [compactionModelSelector, compactionModelEndpoint] =
+      effectiveCompactionModel.split('\0');
+    const compactionModelIdentity = sideQueryOnMainRoute
+      ? undefined
+      : resolveModelId(compactionModelSelector, buildModelIdContext(config));
     const compactionAuthType = sideQueryOnMainRoute
       ? contentGeneratorConfig.authType
-      : (resolveModelId(
-          effectiveCompactionModel.split('\0')[0],
-          buildModelIdContext(config),
-        )?.authType ?? contentGeneratorConfig.authType);
+      : (compactionModelIdentity?.authType ?? contentGeneratorConfig.authType);
+    let compactionRetryErrorCodes = contentGeneratorConfig.retryErrorCodes;
+    if (!sideQueryOnMainRoute && compactionAuthType) {
+      compactionRetryErrorCodes =
+        config.getResolvedModelConfig?.(
+          compactionAuthType,
+          compactionModelIdentity?.modelId ?? compactionModelSelector,
+          compactionModelEndpoint,
+        )?.generationConfig?.retryErrorCodes ?? compactionRetryErrorCodes;
+    }
     // The server-reported ceiling is scoped to the route that reported it
     // (#13876): it is evidence about the endpoint and model the rejected
     // request targeted, and nothing more. A per-turn model override, or a
@@ -1143,10 +1271,12 @@ export class ChatCompressionService {
     // tool-call argument and message alike, is cut to the payload-overflow
     // cap (#10380), and no turn is dropped.
     const reduceColdInput = (): Content[] =>
-      opts.requestPayloadTooLarge
+      opts.requestPayloadTooLarge && !coldToolCallsFolded
         ? getColdInput().slimmedHistory
-        : slimCompactionInput(sideQueryHistory, undefined, REDUCED_SLIM_OPTIONS)
-            .slimmedHistory;
+        : slimCompactionInput(sideQueryHistory, undefined, {
+            ...REDUCED_SLIM_OPTIONS,
+            foldCompletedToolCalls: coldToolCallsFolded,
+          }).slimmedHistory;
     const historyChars = (history: Content[]) =>
       history.reduce(
         (sum, content) =>
@@ -1171,11 +1301,10 @@ export class ChatCompressionService {
     const keepTypedText = (
       plain: Content[],
     ): { history: Content[]; sizing: ColdRequestSizing } | undefined => {
-      const kept = slimCompactionInput(
-        sideQueryHistory,
-        undefined,
-        KEPT_SLIM_OPTIONS,
-      ).slimmedHistory;
+      const kept = slimCompactionInput(sideQueryHistory, undefined, {
+        ...KEPT_SLIM_OPTIONS,
+        foldCompletedToolCalls: coldToolCallsFolded,
+      }).slimmedHistory;
       const keptChars = historyChars(kept) - historyChars(plain);
       if (keptChars <= 0) return undefined;
       const plainBudget = coldBudgetFor(plain);
@@ -1232,6 +1361,16 @@ export class ChatCompressionService {
       }
       return { kind: 'retry', history, sizing: { window, outputTokens } };
     };
+    const compactionErrorContext: RetryErrorClassificationContext = {
+      authType: compactionAuthType,
+      ...(compactionRetryErrorCodes
+        ? { extraRetryErrorCodes: compactionRetryErrorCodes }
+        : {}),
+    };
+    const compactionMaxAttempts =
+      compactTrigger === 'manual' ? MANUAL_COMPACTION_MAX_ATTEMPTS : 1;
+    const sharedMaxAttempts = Math.max(1, compactionMaxAttempts - 1);
+    let cacheSharingAttempted = false;
     const runColdCompression = (
       history: Content[],
       sizing: ColdRequestSizing,
@@ -1262,9 +1401,14 @@ export class ChatCompressionService {
         // is killed with a 504 (surfaced as a 422) mid-compression, breaking the
         // session. See https://github.com/QwenLM/qwen-code/issues/5861.
         stream: true,
-        // Best-effort: failures fall back to NOOP and the next turn re-triggers
-        // compression anyway, so don't burn 7 retries blocking the user mid-turn.
-        maxAttempts: 1,
+        // The next request starts from the summary, so a cache marker on this
+        // conversation would only pay to write the whole prompt.
+        promptCacheSystemOnly: true,
+        // Auto-compaction stays single-attempt (best-effort; next turn retries).
+        // Manual /compress splits its bounded budget across cache-sharing and
+        // the cold fallback so the total never exceeds the manual limit.
+        maxAttempts: cacheSharingAttempted ? 1 : compactionMaxAttempts,
+        boundedRetries: true,
         systemInstruction,
         contents: [
           ...history,
@@ -1329,7 +1473,7 @@ export class ChatCompressionService {
       providerSupportsCacheSharing &&
       hasProviderTokenCount &&
       sharedRequestFits &&
-      // Removing the previous hint also changes this request's warmed prefix.
+      // Removing runtime instructions changes this request's warmed prefix.
       !summaryHistoryChanged &&
       // The shared request is built from the UNSLIMMED history. A
       // payload-overflow compaction exists because that exact payload was
@@ -1337,7 +1481,8 @@ export class ChatCompressionService {
       // 413 again (logging a misleading cache-sharing failure) before the
       // slimmed cold path recovers anyway. Keep 413 recoveries on the
       // slimmed cold path exclusively (#10380).
-      !opts.requestPayloadTooLarge;
+      !opts.requestPayloadTooLarge &&
+      !opts.repetitiveToolCalls;
     if (!canShareCache) {
       const reason = !sideQueryOnMainRoute
         ? 'distinct compaction model'
@@ -1352,11 +1497,14 @@ export class ChatCompressionService {
                 `effectiveLimit=${reactiveContextCeiling}, window=${contextLimit}, ` +
                 `ceiling=${opts.observedServerCeiling ?? 'none'}`
               : summaryHistoryChanged
-                ? 'removed a prior transcript hint from the warmed prefix'
-                : 'payload-overflow recovery ships the slimmed cold path only';
+                ? 'removed runtime instructions from the warmed prefix'
+                : opts.repetitiveToolCalls
+                  ? 'repetitive-tool-calls recovery ships the folded cold path only'
+                  : 'payload-overflow recovery ships the slimmed cold path only';
       debugLogger.debug(`[compaction] skipping cache sharing: ${reason}`);
     }
     if (canShareCache) {
+      cacheSharingAttempted = true;
       try {
         const generationConfig = {
           ...chat.getGenerationConfig(),
@@ -1410,7 +1558,8 @@ export class ChatCompressionService {
           abortSignal,
           promptId,
           stream: true,
-          maxAttempts: 1,
+          maxAttempts: sharedMaxAttempts,
+          boundedRetries: true,
           promptCacheSharing: true,
         });
         if (!sharedResult.hadToolCall && hasStateSnapshot(sharedResult.text)) {
@@ -1434,6 +1583,34 @@ export class ChatCompressionService {
         }
       } catch (error) {
         if (abortSignal.aborted) throw error;
+        if (getRepetitiveToolCallsErrorInfo(error).isRepetitiveToolCalls) {
+          coldToolCallsFolded = true;
+          coldInput = undefined;
+        }
+        if (
+          compactionMaxAttempts <= 1 &&
+          !isContextLengthExceededError(error)
+        ) {
+          const apiErrorDetail = formatCompressionApiErrorDetail(
+            error,
+            compactionErrorContext,
+          );
+          config
+            .getDebugLogger()
+            .warn(
+              `[chat-compression] cache-sharing request failed; single-attempt ` +
+                `compression will not fall back to a second request: ${String(error)}`,
+            );
+          return {
+            newHistory: null,
+            info: {
+              originalTokenCount: originalHistoryTokenCount,
+              newTokenCount: originalHistoryTokenCount,
+              compressionStatus: CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+              ...(apiErrorDetail !== undefined ? { apiErrorDetail } : {}),
+            },
+          };
+        }
         config
           .getDebugLogger()
           .warn(
@@ -1497,19 +1674,21 @@ export class ChatCompressionService {
         slim.stats.imagesStripped > 0 ||
         slim.stats.documentsStripped > 0 ||
         slim.stats.textPartsTruncated > 0 ||
-        slim.stats.thoughtsStripped > 0
+        slim.stats.thoughtsStripped > 0 ||
+        slim.stats.foldedToolCalls > 0
       ) {
         config
           .getDebugLogger()
           .debug(
             `[chat-compression] slimmed ${slim.stats.imagesStripped} image(s), ` +
               `${slim.stats.documentsStripped} document(s), stripped ` +
-              `${slim.stats.thoughtsStripped} unsigned thought part(s), and ` +
+              `${slim.stats.thoughtsStripped} unsigned thought part(s), ` +
+              `folded ${slim.stats.foldedToolCalls} completed tool call(s), and ` +
               `truncated ${slim.stats.textPartsTruncated} text part(s) in ` +
               `side-query payload`,
           );
       }
-      if (slim.stats.thoughtsStripped > 0) {
+      if (slim.stats.thoughtsStripped > 0 || slim.stats.foldedToolCalls > 0) {
         coldInputReduced = true;
       }
       let coldTextReduced = Boolean(opts.requestPayloadTooLarge);
@@ -1592,6 +1771,30 @@ export class ChatCompressionService {
             summaryResult = await runColdCompression(coldHistory, coldSizing);
           } catch (error) {
             if (abortSignal.aborted) throw error;
+            if (
+              !coldToolCallsFolded &&
+              getRepetitiveToolCallsErrorInfo(error).isRepetitiveToolCalls
+            ) {
+              coldToolCallsFolded = true;
+              const folded = slimCompactionInput(sideQueryHistory, undefined, {
+                ...(coldTextReduced ? REDUCED_SLIM_OPTIONS : COLD_SLIM_OPTIONS),
+                foldCompletedToolCalls: true,
+              });
+              if (folded.stats.foldedToolCalls > 0) {
+                config
+                  .getDebugLogger()
+                  .warn(
+                    `[chat-compression] compression side-query rejected for ` +
+                      `repetitive tool calls; retrying once with ` +
+                      `${folded.stats.foldedToolCalls} folded completed tool ` +
+                      `call(s): ${String(error)}`,
+                  );
+                coldInputReduced = true;
+                coldHistory = folded.slimmedHistory;
+                coldSizing = initialSizing;
+                continue;
+              }
+            }
             const retry: OverflowRetry =
               attempt === 0
                 ? shrinkAfterOverflow(error, coldHistory)
@@ -1604,6 +1807,12 @@ export class ChatCompressionService {
                 continue coldSend;
               }
               const tooLarge = retry.kind === 'too-large';
+              const apiErrorDetail = tooLarge
+                ? undefined
+                : formatCompressionApiErrorDetail(
+                    error,
+                    compactionErrorContext,
+                  );
               config
                 .getDebugLogger()
                 .warn(
@@ -1621,6 +1830,7 @@ export class ChatCompressionService {
                   compressionStatus: tooLarge
                     ? CompressionStatus.COMPRESSION_FAILED_INPUT_TOO_LARGE
                     : CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+                  ...(apiErrorDetail !== undefined ? { apiErrorDetail } : {}),
                 },
               };
             }
@@ -1923,7 +2133,7 @@ export class ChatCompressionService {
       const historyForCompose =
         retainedTail.length > 0
           ? sideQueryHistory
-          : compactTrigger === 'manual' &&
+          : (compactTrigger === 'manual' || opts.repetitiveToolCalls) &&
               lastCurated?.role === 'model' &&
               lastCurated.parts?.some((p) => !!p.functionCall)
             ? curatedHistory.slice(0, -1)
@@ -2073,6 +2283,7 @@ export class ChatCompressionService {
       if (
         !usedCacheSharing &&
         !opts.requestPayloadTooLarge &&
+        !opts.repetitiveToolCalls &&
         !coldInputReduced &&
         typeof compressionInputTokenCount === 'number' &&
         compressionInputTokenCount > 0 &&
@@ -2093,8 +2304,8 @@ export class ChatCompressionService {
             compressionOutputTokenCount,
         );
         if (summaryHistoryChanged) {
-          // Provider usage excludes the old hint stripped from the side
-          // query. It still lived in the original prompt token count.
+          // Provider usage excludes runtime instructions stripped from the side
+          // query. They still lived in the original prompt token count.
           newTokenCount = Math.max(
             0,
             newTokenCount -
@@ -2193,7 +2404,13 @@ export class ChatCompressionService {
             CompressionStatus.COMPRESSION_FAILED_TOKEN_COUNT_ERROR,
         },
       };
-    } else if (newTokenCount > originalHistoryTokenCount) {
+    } else if (
+      // The summary lands in the main model's history, so its window bounds it
+      // too even when a larger compaction model produced it.
+      opts.repetitiveToolCalls || coldToolCallsFolded
+        ? newTokenCount >= Math.min(budgetWindow, reactiveContextCeiling)
+        : newTokenCount > originalHistoryTokenCount
+    ) {
       return {
         newHistory: null,
         info: {

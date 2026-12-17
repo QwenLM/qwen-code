@@ -22,7 +22,7 @@ import {
   SshWorkspaceClient,
   type SshWorkspace,
 } from '@qwen-code/qwen-code-core/services/ssh-workspace.js';
-import { getGlobalQwenDirLite } from '../config/storage-paths-lite.js';
+import { getGlobalQwenDirLite } from '@qwen-code/settings/config/storage-paths-lite.js';
 
 function sshWorkspaceRoot(): string {
   const global = getGlobalQwenDirLite();

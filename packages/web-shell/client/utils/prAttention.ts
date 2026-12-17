@@ -32,12 +32,22 @@ interface PrAttentionAck {
 }
 
 export interface PrAttentionState {
+  isDraft: boolean;
   hasConflict: boolean;
   hasFailingCi: boolean;
   hasPendingCi: boolean;
   failingChecksCount: number;
   failingChecks: string[];
+  pendingChecksCount: number;
+  pendingChecks: string[];
+  isMergeReady: boolean;
+  isBehind: boolean;
+  isMergeBlocked: boolean;
+  unresolvedReviewThreadsCount: number;
+  unresolvedReviewThreadsTruncated: boolean;
   reviewDecision?: DaemonSessionPrReviewDecision;
+  approvedByCount: number;
+  approvedBy: string[];
   hasNewComment: boolean;
   latestComment?: DaemonSessionPrCommentActivity;
   hasRemoteUpdate: boolean;
@@ -528,11 +538,21 @@ export function derivePrAttention(
   const activity = pr.activity;
   if (!activity || pr.state === 'merged' || pr.state === 'closed') {
     return {
+      isDraft: false,
       hasConflict: false,
       hasFailingCi: false,
       hasPendingCi: false,
       failingChecksCount: 0,
       failingChecks: [],
+      pendingChecksCount: 0,
+      pendingChecks: [],
+      isMergeReady: false,
+      isBehind: false,
+      isMergeBlocked: false,
+      unresolvedReviewThreadsCount: 0,
+      unresolvedReviewThreadsTruncated: false,
+      approvedByCount: 0,
+      approvedBy: [],
       hasNewComment: false,
       hasRemoteUpdate: false,
       commentsStale: false,
@@ -588,16 +608,82 @@ export function derivePrAttention(
     activity.failingChecksTotal ?? 0,
     failingChecks.length,
   );
+  const pendingChecks = activity.pendingChecks ?? [];
+  const pendingChecksCount = Math.max(
+    activity.pendingChecksTotal ?? 0,
+    pendingChecks.length,
+  );
+  // The approver list is only replaced by a later comment read, so it can
+  // outlive the approval it describes. GitHub's own decision — the part a
+  // newer changes-requested review or `dismiss_stale_reviews` does change —
+  // decides whether the names still hold.
+  const approvedBy =
+    activity.reviewDecision === 'approved' ||
+    activity.reviewDecision === 'review_required'
+      ? (activity.approvedBy ?? [])
+      : [];
+  const approvedByCount =
+    approvedBy.length > 0
+      ? Math.max(activity.approvedByTotal ?? 0, approvedBy.length)
+      : 0;
   const commentsStale = !isCommentActivityFresh(activity);
+  // Require a fresh comment/thread observation before assuming zero unresolved
+  // inline review threads (never-observed or failed-read snapshots stay
+  // conservative instead of flashing a false green ready-to-merge icon).
+  const hasFreshCommentObservation =
+    activity.commentsObservedAt !== undefined && !commentsStale;
+  const isDraft =
+    activity.isDraft === true || activity.mergeStateStatus === 'draft';
+  const hasConflict = activity.mergeable === 'conflicting';
+  const hasFailingCi = activity.checks === 'failing';
+  const hasPendingCi = activity.checks === 'pending';
+  const unresolvedReviewThreadsCount =
+    activity.unresolvedReviewThreads !== undefined &&
+    activity.unresolvedReviewThreads > 0
+      ? activity.unresolvedReviewThreads
+      : 0;
+  const unresolvedReviewThreadsTruncated =
+    unresolvedReviewThreadsCount > 0 &&
+    activity.unresolvedReviewThreadsTruncated === true;
+  const noOtherMergeBlocker =
+    !isDraft &&
+    !hasConflict &&
+    !hasFailingCi &&
+    !hasPendingCi &&
+    activity.reviewDecision !== 'changes_requested' &&
+    activity.reviewDecision !== 'review_required' &&
+    hasFreshCommentObservation &&
+    unresolvedReviewThreadsCount === 0;
+  const isMergeReady = Boolean(
+    noOtherMergeBlocker &&
+      (activity.mergeStateStatus === 'clean' ||
+        activity.mergeStateStatus === 'has_hooks'),
+  );
+  const isBehind = Boolean(
+    !isDraft && activity.mergeStateStatus === 'behind' && !hasConflict,
+  );
+  const isMergeBlocked = Boolean(
+    noOtherMergeBlocker && activity.mergeStateStatus === 'blocked',
+  );
   return {
-    hasConflict: activity.mergeable === 'conflicting',
-    hasFailingCi: activity.checks === 'failing',
-    hasPendingCi: activity.checks === 'pending',
+    isDraft,
+    hasConflict,
+    hasFailingCi,
+    hasPendingCi,
     failingChecksCount,
     failingChecks,
+    pendingChecksCount,
+    pendingChecks,
+    isMergeReady,
+    isBehind,
+    isMergeBlocked,
+    unresolvedReviewThreadsCount,
+    unresolvedReviewThreadsTruncated,
     ...(activity.reviewDecision
       ? { reviewDecision: activity.reviewDecision }
       : {}),
+    approvedByCount,
+    approvedBy,
     hasNewComment: commentIsNew,
     ...(latestComment ? { latestComment } : {}),
     hasRemoteUpdate,

@@ -518,7 +518,7 @@ class ManagedSkillAllowedToolsTest {
         ReflectionTestUtils.setField(controller, "skillGrantAuthorizer", authorizer);
         assertThat(controller.skillGrants(tenant, "session-1", "writer-token", query)).isEqualTo(auth);
         verify(jdbcStore, org.mockito.Mockito.times(2))
-                .authorizeOrdinary(anyString(), anyString(), anyString(), any());
+                .authorizeOrdinaryReadOnly(anyString(), anyString(), anyString(), any());
     }
 
     @Test

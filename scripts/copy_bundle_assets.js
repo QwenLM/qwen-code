@@ -525,11 +525,19 @@ export function copyBundleAssets({ root = defaultRoot } = {}) {
   console.log('Copying vendor directory...');
   if (existsSync(coreVendorDir)) {
     const destVendorDir = join(distDir, 'vendor');
+    const vendorHelperBuildEntries = new Set([
+      'src',
+      'target',
+      'Cargo.toml',
+      'Cargo.lock',
+      '.gitignore',
+    ]);
     copyRecursiveSync(coreVendorDir, destVendorDir, {
-      // Source trees under vendor/<helper>/src (session-scan, landlock-run)
-      // are build inputs for the committed helper binaries, not runtime assets.
+      // Source trees and Cargo manifests/build outputs under vendor/<helper>/
+      // (session-scan, landlock-run) are build inputs, not runtime assets.
       skipEntry: (entry, sourcePath) =>
-        entry === 'src' && dirname(dirname(sourcePath)) === coreVendorDir,
+        vendorHelperBuildEntries.has(entry) &&
+        dirname(dirname(sourcePath)) === coreVendorDir,
     });
     console.log('Copied vendor directory to dist/');
   } else {
@@ -647,46 +655,6 @@ export function copyBundleAssets({ root = defaultRoot } = {}) {
       `Warning: Web Shell assets not found at ${webShellDistDir}; ` +
         'dist/web-shell/ will be absent and `qwen serve` runs API-only. ' +
         'Run a full `npm run build` before bundling to include the UI.',
-    );
-  }
-
-  const exportTranscriptRenderer = join(
-    root,
-    'packages',
-    'web-templates',
-    'src',
-    'export-html',
-    'dist',
-    'export-transcript-document.js',
-  );
-  const exportTranscriptCss = join(
-    root,
-    'packages',
-    'web-templates',
-    'src',
-    'export-html',
-    'dist',
-    'export-transcript-document.css',
-  );
-  if (existsSync(exportTranscriptRenderer) && existsSync(exportTranscriptCss)) {
-    copyFileSync(
-      exportTranscriptRenderer,
-      join(distDir, 'export-transcript-document.js'),
-    );
-    copyFileSync(
-      exportTranscriptCss,
-      join(distDir, 'export-transcript-document.css'),
-    );
-    console.log('Copied HTML export renderer to dist/');
-  } else {
-    const missingExportTranscriptAssets = [
-      exportTranscriptRenderer,
-      exportTranscriptCss,
-    ].filter((assetPath) => !existsSync(assetPath));
-    console.warn(
-      `Warning: HTML export renderer assets not found at ${missingExportTranscriptAssets.join(', ')}; ` +
-        'dist/ will carry no HTML export renderer. ' +
-        'Run a full `npm run build` before bundling to include it.',
     );
   }
 

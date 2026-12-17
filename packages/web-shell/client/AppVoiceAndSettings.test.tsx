@@ -730,24 +730,20 @@ describe('App session callbacks', () => {
       renderApp();
       await flush();
 
-      act(() => testState.latestChatEditorProps?.onSelectModel?.(modelId));
-      await flush();
+      await act(async () => {
+        await testState.latestChatEditorProps?.onSelectModel?.(modelId);
+      });
 
       expect(mockSessionActions.setModel).toHaveBeenCalledWith(modelId);
       expect.soft(testState.latestChatEditorProps?.currentModel).toBe(modelId);
       expect(testState.latestChatEditorProps?.availableModels).toEqual([
         { id: modelId, label: 'Auto' },
       ]);
-      expect(mockStore.dispatch).toHaveBeenCalledWith({
-        type: 'debug',
-        text: 'Using model: Auto',
-        source: 'model_switch_summary',
-        data: summary,
-      });
+      expect(mockStore.dispatch).not.toHaveBeenCalled();
     },
   );
 
-  it('falls back to the effective model ID in confirmation when the label is unavailable', async () => {
+  it('updates the selected model without dispatching confirmation when the label is unavailable', async () => {
     mockConnection.models = [{ id: 'default(openai)' }];
     mockSessionActions.setModel.mockResolvedValueOnce({
       _meta: {
@@ -762,18 +758,15 @@ describe('App session callbacks', () => {
     renderApp();
     await flush();
 
-    act(() =>
-      testState.latestChatEditorProps?.onSelectModel?.('default(openai)'),
-    );
-    await flush();
+    await act(async () => {
+      await testState.latestChatEditorProps?.onSelectModel?.('default(openai)');
+    });
 
-    expect(mockStore.dispatch).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: 'debug',
-        text: 'Using model: default',
-        source: 'model_switch_summary',
-      }),
+    expect(mockSessionActions.setModel).toHaveBeenCalledWith('default(openai)');
+    expect(testState.latestChatEditorProps?.currentModel).toBe(
+      'default(openai)',
     );
+    expect(mockStore.dispatch).not.toHaveBeenCalled();
   });
 
   it('clears model selection busy state after a same-session reattach', async () => {
@@ -785,7 +778,9 @@ describe('App session callbacks', () => {
     await clickSubmit(container);
     await flush();
 
-    act(() => testState.latestModelManagement?.onSelectModel?.('qwen-next'));
+    act(() => {
+      void testState.latestModelManagement?.onSelectModel?.('qwen-next');
+    });
     expect(testState.latestModelManagement?.busy).toBe(true);
 
     act(() => {
@@ -811,7 +806,9 @@ describe('App session callbacks', () => {
     testState.prompt = '/settings';
     await clickSubmit(container);
     await flush();
-    act(() => testState.latestModelManagement?.onSelectModel?.('model-a'));
+    act(() => {
+      void testState.latestModelManagement?.onSelectModel?.('model-a');
+    });
 
     act(() => {
       testState.ownerVersion += 1;
@@ -829,7 +826,9 @@ describe('App session callbacks', () => {
     testState.prompt = '/settings';
     await clickSubmit(container);
     await flush();
-    act(() => testState.latestModelManagement?.onSelectModel?.('model-b'));
+    act(() => {
+      void testState.latestModelManagement?.onSelectModel?.('model-b');
+    });
     expect(testState.latestModelManagement?.busy).toBe(true);
 
     await act(async () => {
@@ -881,7 +880,9 @@ describe('App session callbacks', () => {
     testState.prompt = '/settings';
     await clickSubmit(container);
     await flush();
-    act(() => testState.latestModelManagement?.onSelectModel?.('model-b'));
+    act(() => {
+      void testState.latestModelManagement?.onSelectModel?.('model-b');
+    });
     expect(testState.latestModelManagement?.busy).toBe(true);
 
     await act(async () => {
@@ -2223,6 +2224,7 @@ describe('App session callbacks', () => {
     expect(mockSessionActions.clearSession).toHaveBeenCalledOnce();
     expect(mockSessionActions.clearSession).toHaveBeenCalledWith({
       dropSessionContext: true,
+      preserveFirstPrompt: true,
     });
     expect(mockConnection.sessionContext).toBeUndefined();
 
@@ -2310,7 +2312,10 @@ describe('App session callbacks', () => {
       modelServiceId: 'qwen',
       approvalMode: 'default',
       keepOnNavigation: true,
-      navigationOutcome: { bound: true },
+      navigationOutcome: {
+        bound: true,
+        retainAttachedSession: expect.any(Function),
+      },
       sourceVersion: expect.any(Number),
       getCurrentSourceVersion: expect.any(Function),
     });
@@ -2367,7 +2372,10 @@ describe('App session callbacks', () => {
       modelServiceId: 'qwen3-max',
       approvalMode: 'yolo',
       keepOnNavigation: true,
-      navigationOutcome: { bound: true },
+      navigationOutcome: {
+        bound: true,
+        retainAttachedSession: expect.any(Function),
+      },
       sourceVersion: expect.any(Number),
       getCurrentSourceVersion: expect.any(Function),
     });
@@ -2411,7 +2419,10 @@ describe('App session callbacks', () => {
       modelServiceId: 'qwen-default',
       approvalMode: 'default',
       keepOnNavigation: true,
-      navigationOutcome: { bound: true },
+      navigationOutcome: {
+        bound: true,
+        retainAttachedSession: expect.any(Function),
+      },
       sourceVersion: expect.any(Number),
       getCurrentSourceVersion: expect.any(Function),
     });

@@ -9,7 +9,11 @@ import type { SessionArchiveCoordinator } from './session-archive.js';
 import type { RequestedSessionIdAdmission } from '../session-id-admission.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import type { WorkspaceRuntimeProvenance } from '../managed-scratch-workspace.js';
-import { restoreSessionCore } from './session-restore.js';
+import {
+  createSubSessionWorktreeRestorerFactory,
+  restoreSessionCore,
+  restoreSessionForFollowUp,
+} from './session-restore.js';
 
 // These cases drive the core directly rather than through supertest. The
 // route-level suite records why: an HTTP disconnect assertion depends on
@@ -23,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   assertSessionRestorable: vi.fn(),
   readLoadableLiveConversationMetadata: vi.fn(),
   reconcileDanglingPromptTerminals: vi.fn(),
+  readDanglingPromptReconciliationTarget: vi.fn(),
   readRecentPromptTerminals: vi.fn(),
   sessionService: {
     getWorktreeSessionPath: vi.fn((id: string) => `/store/${id}.worktree.json`),
@@ -51,16 +56,21 @@ vi.mock('../workspace-runtime-storage.js', () => ({
   ) => fn(),
   createWorkspaceRuntimeSessionService: () => mocks.sessionService,
 }));
-vi.mock('../../runtime/live-session-source.js', async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import('../../runtime/live-session-source.js')
-  >()),
-  readLoadableLiveConversationMetadata:
-    mocks.readLoadableLiveConversationMetadata,
-}));
+vi.mock(
+  '@qwen-code/serve/support/runtime/live-session-source.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/runtime/live-session-source.js')
+    >()),
+    readLoadableLiveConversationMetadata:
+      mocks.readLoadableLiveConversationMetadata,
+  }),
+);
 vi.mock('../prompt-terminal-ledger.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../prompt-terminal-ledger.js')>()),
   reconcileDanglingPromptTerminals: mocks.reconcileDanglingPromptTerminals,
+  readDanglingPromptReconciliationTarget:
+    mocks.readDanglingPromptReconciliationTarget,
   readRecentPromptTerminals: mocks.readRecentPromptTerminals,
 }));
 
@@ -172,6 +182,7 @@ beforeEach(() => {
   mocks.assertSessionRestorable.mockResolvedValue(undefined);
   mocks.readLoadableLiveConversationMetadata.mockResolvedValue({});
   mocks.reconcileDanglingPromptTerminals.mockResolvedValue(undefined);
+  mocks.readDanglingPromptReconciliationTarget.mockResolvedValue(undefined);
   mocks.readRecentPromptTerminals.mockResolvedValue([]);
   mocks.sessionService.readCreationMetadata.mockResolvedValue({});
   mocks.sessionService.getWorktreeSessionPath.mockImplementation(
@@ -180,6 +191,69 @@ beforeEach(() => {
 });
 
 describe('restoreSessionCore', () => {
+  it('forwards the pre-read promptReconciliationTarget into bridge.loadSession', async () => {
+    const target = {
+      v: 1 as const,
+      promptId: 'dangling-target',
+      at: 42,
+      tailUuid: 'u-tail',
+      latestOtherTerminalAt: 10,
+      wedgedOtherTerminal: false,
+    };
+    mocks.readDanglingPromptReconciliationTarget.mockResolvedValueOnce(target);
+    const loadSession = vi.fn(async () => restoredSession());
+    const bridge = fakeBridge({ loadSession });
+
+    const { options } = coreOptions(fakeRuntime(bridge));
+    await restoreSessionCore(options);
+
+    expect(loadSession).toHaveBeenCalledWith(
+      expect.objectContaining({ promptReconciliationTarget: target }),
+    );
+  });
+
+  it('forwards the cold verdict through the genuine deferred reconciliation arm', async () => {
+    const verdict = {
+      v: 1 as const,
+      promptId: 'dangling',
+      at: 1,
+      latestOtherTerminalAt: 0,
+      wedgedOtherTerminal: false,
+      outcome: 'completed' as const,
+    };
+    const fireDeferred = vi.fn(() => false);
+    const loadSession = vi.fn(async () =>
+      Object.defineProperty(restoredSession(), 'promptTerminalReconciliation', {
+        value: verdict,
+        enumerable: false,
+      }),
+    );
+    const bridge = fakeBridge({
+      loadSession,
+      fireDeferredRestoreAskUserQuestionPrompt: fireDeferred,
+      discardDeferredRestoreAskUserQuestionPrompt: vi.fn(() => {}),
+    });
+
+    const { options } = coreOptions(fakeRuntime(bridge), {
+      restoreSource: { sourceType: 'channel', sourceId: 'channel-1' },
+    });
+    await restoreSessionCore(options);
+
+    expect(loadSession).toHaveBeenCalledWith(
+      expect.objectContaining({ suppressWorktreeContextRestore: true }),
+    );
+    expect(fireDeferred).toHaveBeenCalledTimes(1);
+    expect(mocks.reconcileDanglingPromptTerminals).toHaveBeenCalledTimes(1);
+    expect(fireDeferred.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.reconcileDanglingPromptTerminals.mock.invocationCallOrder[0]!,
+    );
+    expect(
+      mocks.reconcileDanglingPromptTerminals.mock.calls.map((call) =>
+        call.slice(1),
+      ),
+    ).toEqual([[SESSION_ID, verdict]]);
+  });
+
   const strictSidecar = () =>
     ({
       state: 'valid',
@@ -415,6 +489,78 @@ describe('restoreSessionCore', () => {
       'bridge exploded',
     );
 
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('restores a follow-up through resume with child worktree context suppressed', async () => {
+    const bridge = fakeBridge({
+      fireDeferredRestoreAskUserQuestionPrompt: vi.fn(() => false),
+      discardDeferredRestoreAskUserQuestionPrompt: vi.fn(() => {}),
+    });
+    const { admission, release } = fakeAdmission();
+    const session = await restoreSessionForFollowUp({
+      runtime: fakeRuntime(bridge),
+      workspaceCwd: WORKSPACE_CWD,
+      sessionId: SESSION_ID,
+      archiveCoordinator,
+      requestedSessionIdAdmission: admission,
+      assertRuntimeGenerationOpen: undefined,
+      daemonLog: undefined,
+      materializeLiveConversationDirectory: undefined,
+    });
+
+    expect(session).toMatchObject({ sessionId: SESSION_ID });
+    expect(bridge.loadSession).not.toHaveBeenCalled();
+    expect(bridge.resumeSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: SESSION_ID,
+        workspaceCwd: WORKSPACE_CWD,
+        suppressWorktreeContextRestore: true,
+      }),
+    );
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('binds daemon app locals and runtime in createSubSessionWorktreeRestorerFactory', async () => {
+    const bridge = fakeBridge({
+      fireDeferredRestoreAskUserQuestionPrompt: vi.fn(() => false),
+      discardDeferredRestoreAskUserQuestionPrompt: vi.fn(() => {}),
+    });
+    const { admission, release } = fakeAdmission();
+    let app: { locals?: Record<string, unknown> } | undefined = undefined;
+    let runtime: WorkspaceRuntime | undefined = undefined;
+    const factory = createSubSessionWorktreeRestorerFactory({
+      getApp: () => app,
+      daemonLog: undefined,
+    });
+    const restore = factory.createRestorer(() => runtime);
+
+    expect(factory.getArchiveCoordinator()).toBeUndefined();
+    await expect(
+      restore({ sessionId: SESSION_ID, workspaceCwd: WORKSPACE_CWD }),
+    ).rejects.toThrow(/starting/i);
+
+    app = {
+      locals: {
+        sessionArchiveCoordinator: archiveCoordinator,
+        requestedSessionIdAdmission: admission,
+      },
+    };
+    runtime = fakeRuntime(bridge);
+    expect(factory.getArchiveCoordinator()).toBe(archiveCoordinator);
+
+    const session = await restore({
+      sessionId: SESSION_ID,
+      workspaceCwd: WORKSPACE_CWD,
+    });
+    expect(session).toMatchObject({ sessionId: SESSION_ID });
+    expect(bridge.resumeSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: SESSION_ID,
+        workspaceCwd: WORKSPACE_CWD,
+        suppressWorktreeContextRestore: true,
+      }),
+    );
     expect(release).toHaveBeenCalledTimes(1);
   });
 });

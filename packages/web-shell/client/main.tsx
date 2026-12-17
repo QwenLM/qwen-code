@@ -3,12 +3,16 @@ import './styles/globals.css';
 import React from 'react';
 import { scheduleServiceWorkerRegistration } from './pwa-registration.js';
 import { StandaloneContext } from './config/standalone';
+import {
+  ALL_CHAT_HEADER_ITEMS,
+  type WebShellChatHeaderItem,
+} from './customization';
 import { WorkspaceHostsEnabled } from './config/workspace-hosts';
 import { isKnownDaemonTarget } from './config/daemon';
 import { isRemoteConnectionKnown } from './config/remote-connections';
 import { exchangePairingCode } from './config/pairing';
 import ReactDOM from 'react-dom/client';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { DaemonWorkspaceProvider } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   DaemonTargetProvider,
@@ -43,11 +47,9 @@ import {
 import { WebShellThemeId, type WebShellTheme } from './themeContext';
 import { DEFAULT_BRAND_NAME, type WebShellResolvedBrand } from './brandContext';
 import { inferStandaloneBasePath } from './utils/sessionPath';
-import { isDesktopShell } from './utils/externalOpen';
 import {
-  DEFAULT_FOOTER_ITEMS,
   DEFAULT_PRIMARY_NAV_ITEMS,
-  DESKTOP_DEFAULT_FOOTER_ITEMS,
+  resolveDefaultFooterItems,
 } from './components/sidebar/WebShellSidebar';
 
 import 'katex/dist/katex.min.css';
@@ -256,11 +258,16 @@ function FocusedDaemonWorkspaceProvider({
 export function StandaloneApp({
   daemonToken,
   managedAgentProvider: providedManagedAgentProvider,
+  enableDeploymentUpgrade,
+  canForkLocalToManaged,
 }: {
+  enableDeploymentUpgrade?: boolean;
+  canForkLocalToManaged?: boolean;
   daemonToken?: string;
   managedAgentProvider?: ManagedAgentProvider;
 }) {
   const macosOverlayTitlebar = hasMacOSOverlayTitlebar();
+  const defaultFooterItems = useMemo(() => resolveDefaultFooterItems(), []);
   // The entry's own opinion — an explicit URL param or a stored in-app
   // choice. Passed down as the `theme`/`language` host props; `undefined`
   // lets App resolve the daemon's effective settings instead (#11955).
@@ -318,7 +325,7 @@ export function StandaloneApp({
     if (meta) {
       meta.setAttribute(
         'content',
-        documentTheme === 'light' ? '#ffffff' : '#0d0d0d',
+        documentTheme === 'light' ? '#f8f9fb' : '#0d0d0d',
       );
     }
   }, [documentTheme]);
@@ -422,6 +429,8 @@ export function StandaloneApp({
                     onLanguageResolved: handleLanguageResolved,
                     onBrandResolved: handleBrandResolved,
                     managedAgentProvider,
+                    enableDeploymentUpgrade,
+                    canForkLocalToManaged,
                     sidebar: {
                       enabled: true,
                       showLive: true,
@@ -432,9 +441,7 @@ export function StandaloneApp({
                         items: DEFAULT_PRIMARY_NAV_ITEMS,
                       },
                       footer: {
-                        items: isDesktopShell()
-                          ? DESKTOP_DEFAULT_FOOTER_ITEMS
-                          : DEFAULT_FOOTER_ITEMS,
+                        items: defaultFooterItems,
                       },
                     },
                     showToolCalls: true,
@@ -443,15 +450,11 @@ export function StandaloneApp({
                       : undefined,
                     header: {
                       showMobileAccess: true,
-                      items: [
-                        'title',
-                        'environment',
-                        'rightPanel',
-                        'scheduledTasks',
-                        'artifacts',
-                        'tokenUsage',
-                        'contextUsage',
-                      ],
+                      // Built from the tsc-checked exhaustive record so a new
+                      // union member cannot be silently unreachable here.
+                      items: Object.keys(
+                        ALL_CHAT_HEADER_ITEMS,
+                      ) as WebShellChatHeaderItem[],
                     },
                     rightPanel: {
                       // Every WebShellRightPanelItem, so a newly added entry
@@ -472,6 +475,7 @@ export function StandaloneApp({
                         'environment',
                         'sources',
                         'subagents',
+                        'subSessions',
                         'backgroundTasks',
                         'scheduledTasks',
                         'attachments',
@@ -562,8 +566,10 @@ async function main() {
         {(token) =>
           MANAGED_APP ? (
             <ManagedStandaloneApp daemonToken={token} language={bootLanguage}>
-              {(managedAgentProvider) => (
+              {(managedAgentProvider, enableDeploymentUpgrade) => (
                 <StandaloneApp
+                  enableDeploymentUpgrade={enableDeploymentUpgrade}
+                  canForkLocalToManaged
                   daemonToken={token}
                   managedAgentProvider={managedAgentProvider}
                 />

@@ -29,7 +29,7 @@ import {
   readWorktreeSessionStrict,
   type StrictWorktreeSession,
 } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
-import { isValidSessionId } from '../../config/session-id.js';
+import { isValidSessionId } from '@qwen-code/serve/support/config/session-id.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import { safeBody } from '../server/request-helpers.js';

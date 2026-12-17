@@ -96,6 +96,10 @@ export const clearCommand: SlashCommand = {
 
       const interactiveMods = getInteractiveModSession(config);
       interactiveMods?.invalidateTools();
+      // This conversation is abandoned for good, so its session-only watch
+      // tasks go with it — unlike a `/resume` or `/branch` rotation, which may
+      // return to the session that owns them.
+      config.dropSessionWatchTasks(previousSessionId);
       const newSessionId = config.startNewSession();
       // In ACP, notify the session of the switch before yielding to old work.
       if (interactiveMods) await interactiveMods.syncSession('clear');

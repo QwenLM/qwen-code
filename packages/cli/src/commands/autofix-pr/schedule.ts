@@ -26,7 +26,9 @@ import {
   type AutofixPrState,
   type AutofixPrWatchOptions,
 } from './state.js';
+import { appendActivity } from './activity.js';
 import { assertNoFixInFlight } from './fix.js';
+import { loadWatchProfile } from './watch-profile.js';
 
 /** The interval a watch uses when the user gives none (Section 10). */
 export const DEFAULT_EVERY = 2;
@@ -88,6 +90,9 @@ export function scheduledTask(
       `Run /autofix-pr tick ${repo}#${state.prNumber}` +
       (watch.task ? ` --task ${watch.task}` : '') +
       (state.inPlace ? ' --in-place' : '') +
+      (state.autonomous && state.authorCanPush === true
+        ? ' --autonomous'
+        : '') +
       (watch.reply ? '' : ' --no-reply') +
       (watch.resolve === false ? ' --no-resolve' : '') +
       (watch.instructions ? ` -- ${watch.instructions}` : ''),
@@ -154,9 +159,10 @@ export function runSchedule(
     );
   }
   // Read before the lock is taken.
+  const profile = args.again ? null : loadWatchProfile();
   const instructions = args.instructions
     ? readInstructions(paths.instructionsPath)
-    : '';
+    : (profile?.defaultInstructions ?? '');
   return withWatchLock(paths, args.pr, () => {
     const state = requireState(paths.statePath, args.pr);
     // A watch `cleanup` ended is started again by a start, not here.
@@ -215,8 +221,38 @@ export function runSchedule(
     // Checked before anything is recorded: a task that cannot be made is
     // not one to start again.
     const task = scheduledTask(state, watch, inDaemonSession());
-    const { lastWatch: _replaced, ...restState } = state;
-    writeState(paths.statePath, { ...restState, watch });
+    const {
+      lastWatch: _replaced,
+      auditOnStart: _prevAudit,
+      maxPushes: _prevMax,
+      ...restState
+    } = state;
+    const keepPrior = args.again
+      ? {
+          ...(state.auditOnStart !== undefined
+            ? { auditOnStart: state.auditOnStart }
+            : {}),
+          ...(state.maxPushes !== undefined
+            ? { maxPushes: state.maxPushes }
+            : {}),
+        }
+      : {};
+    // Environment overrides are per-invocation: never freeze them into state.
+    const persistAudit =
+      profile?.configured.auditOnStart && !profile.envOverrides.auditOnStart;
+    const persistMax =
+      profile?.configured.maxPushes && !profile.envOverrides.maxPushes;
+    writeState(paths.statePath, {
+      ...restState,
+      ...keepPrior,
+      ...(persistAudit ? { auditOnStart: profile.auditOnStart } : {}),
+      ...(persistMax ? { maxPushes: profile.maxPushes } : {}),
+      watch,
+      activity: appendActivity(
+        state.activity,
+        args.again || state.lastWatch ? 'resumed' : 'scheduled',
+      ),
+    });
     return { ...task, ...watch };
   });
 }

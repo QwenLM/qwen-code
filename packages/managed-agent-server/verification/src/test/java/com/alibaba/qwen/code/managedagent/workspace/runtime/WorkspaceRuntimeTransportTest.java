@@ -471,7 +471,7 @@ class WorkspaceRuntimeTransportTest {
         bind.put("kind", "raw-file-history");
         bind.put("action", "bind");
         bind.put("state", null);
-        for (var operation : java.util.List.of(bind, Map.<String, Object>of("kind", "workspace-context"),
+        for (var operation : java.util.List.of(bind,
                 Map.<String, Object>of("kind", "raw-file-history", "action", "prepare", "promptId", "prompt-1", "paths", java.util.List.of("README.md")),
                 Map.<String, Object>of("kind", "raw-file-history", "action", "snapshot"))) {
             fixture.transport().control(fixture.lease(), fixture.session(), operation).toCompletableFuture().join();
@@ -482,7 +482,7 @@ class WorkspaceRuntimeTransportTest {
                 Map.<String, Object>of("kind", "manifest"), Map.<String, Object>of("kind", "prepare"),
                 Map.<String, Object>of("kind", "raw-file-history"),
                 Map.<String, Object>of("kind", "raw-file-history", "action", "rewind", "promptId", "prompt-1"),
-                Map.<String, Object>of("kind", "workspace-context", "extra", true),
+                Map.<String, Object>of("kind", "workspace-context"),
                 Map.<String, Object>of("kind", "raw-file-history", "action", "snapshot", "extra", true),
                 Map.<String, Object>of("kind", "raw-file-history", "action", "bind", "state", Map.of("ownerSessionId", "other")))) {
             assertThatThrownBy(() -> fixture.transport().control(fixture.lease(), fixture.session(), operation))
@@ -490,13 +490,59 @@ class WorkspaceRuntimeTransportTest {
         }
         verifyNoInteractions(fixture.http());
         doThrow(com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore.unavailable()).when(fixture.ownership()).requireExternalExecution(any());
-        unavailable(() -> fixture.transport().control(fixture.lease(), fixture.session(), Map.of("kind", "workspace-context")));
+        unavailable(() -> fixture.transport().control(fixture.lease(), fixture.session(), bind));
         fixture.transport().control(fixture.lease(), fixture.session(), Map.of("kind", "raw-file-history", "action", "snapshot"))
                 .toCompletableFuture().join();
         org.mockito.Mockito.clearInvocations(fixture.http());
         when(fixture.ownership().isHeld(any(), any(), any(), any())).thenReturn(false);
         unavailable(() -> fixture.transport().control(fixture.lease(), fixture.session(),
                 Map.of("kind", "raw-file-history", "action", "snapshot")));
+        verifyNoInteractions(fixture.http());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"external-shell", "external-developer", "ssh-developer", "file-only"})
+    void userShellRecoveryReachesOriginalWorkerAndStillRequiresOwnership(String profile) throws Exception {
+        var fixture = switch (profile) {
+            case "external-shell" -> externalFixture(runtime -> CompletableFuture.completedFuture(null),
+                    WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST, "session");
+            case "external-developer" -> externalFixture(runtime -> CompletableFuture.completedFuture(null),
+                    ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "session");
+            case "file-only" -> externalFixture(runtime -> CompletableFuture.completedFuture(null));
+            default -> sshAcquisitionFixture(ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST);
+        };
+        var draining = fixture.runtime().withState(RuntimeBindingRecord.State.DRAINING, fixture.lease(), Instant.now());
+        when(fixture.bindings().findById(draining.getBindingId())).thenReturn(draining);
+        when(fixture.ownership().isHeld(any(), any(), any(), any())).thenReturn(true);
+        when(fixture.ownership().isHeld(any(), any())).thenReturn(true);
+        var answer = Map.of("state", "exited");
+        when(fixture.http().control(any(), any(), any())).thenReturn(CompletableFuture.completedFuture(answer));
+        var status = Map.<String, Object>of("kind", "terminal-status",
+                "operationId", "terminal-attach:cmd-1:process", "targetOperationId", "cmd-1",
+                "sessionKey", Map.of("tenantId", fixture.session().getScope().getTenantId(),
+                        "workspaceId", fixture.session().getScope().getWorkspaceId(),
+                        "sessionId", fixture.session().getHarnessSessionId()));
+        if ("file-only".equals(profile)) {
+            assertThatThrownBy(() -> fixture.transport().control(fixture.lease(), fixture.session(), status))
+                    .isInstanceOf(RuntimeBrokerException.class)
+                    .extracting(error -> ((RuntimeBrokerException) error).getCode())
+                    .isEqualTo("external_runtime_control_unsupported");
+            verifyNoInteractions(fixture.http());
+            return;
+        }
+        var terminate = new LinkedHashMap<>(status);
+        terminate.put("kind", "terminal-terminate");
+        for (var operation : List.of(status, terminate)) {
+            assertThat(fixture.transport().control(fixture.lease(), fixture.session(), operation)
+                    .toCompletableFuture().join()).isEqualTo(answer);
+            verify(fixture.http()).control(fixture.lease(), fixture.session(), operation);
+        }
+        org.mockito.Mockito.clearInvocations(fixture.http());
+        when(fixture.ownership().isHeld(any(), any(), any(), any())).thenReturn(false);
+        when(fixture.ownership().isHeld(any(), any())).thenReturn(false);
+        assertThatThrownBy(() -> fixture.transport().control(fixture.lease(), fixture.session(), status))
+                .isInstanceOf(RuntimeBrokerException.class)
+                .extracting(error -> ((RuntimeBrokerException) error).getCode()).isEqualTo("workspace_busy");
         verifyNoInteractions(fixture.http());
     }
 

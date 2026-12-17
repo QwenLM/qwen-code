@@ -111,16 +111,21 @@ vi.mock('undici', () => ({
   setGlobalDispatcher: mockSetGlobalDispatcher,
 }));
 
-vi.mock('@qwen-code/qwen-code-core', () => ({
+vi.mock('@qwen-code/qwen-code-core/memory/channel-memory.js', () => ({
   addChannelMemoryEntries: mockAddChannelMemoryEntries,
   clearChannelMemory: mockClearChannelMemory,
   getChannelMemoryRevision: mockGetChannelMemoryRevision,
   listChannelMemoryEntries: mockListChannelMemoryEntries,
-  nextFireTime: mockNextFireTime,
   readChannelMemory: mockReadChannelMemory,
-  recordChannelMemoryRecallMetrics: mockRecordChannelMemoryRecallMetrics,
   removeChannelMemoryEntries: mockRemoveChannelMemoryEntries,
   updateChannelMemoryEntry: mockUpdateChannelMemoryEntry,
+}));
+
+vi.mock('@qwen-code/qwen-code-core/telemetry/metrics.js', () => ({
+  recordChannelMemoryRecallMetrics: mockRecordChannelMemoryRecallMetrics,
+}));
+
+vi.mock('@qwen-code/qwen-code-core/config/storage.js', () => ({
   Storage: {
     getGlobalQwenDir: mockStorageGetGlobalQwenDir,
   },
@@ -137,7 +142,7 @@ vi.mock(
   }),
 );
 
-vi.mock('../../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: mockLoadSettings,
 }));
 
@@ -151,7 +156,7 @@ vi.mock('./pidfile.js', () => ({
   writeServiceInfo: mockWriteServiceInfo,
 }));
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   ignoreBrokenPipe: mockIgnoreBrokenPipe,
   writeStderrLine: mockWriteStderrLine,
   writeStdoutLine: mockWriteStdoutLine,
@@ -174,6 +179,10 @@ vi.mock('@qwen-code/channel-base', () => ({
   ChannelLoopStore: mockChannelLoopStore,
   sanitizeLogText: mockSanitizeLogText,
   SessionRouter: mockSessionRouter,
+}));
+
+vi.mock('@qwen-code/channel-base/sanitize', () => ({
+  sanitizeLogText: mockSanitizeLogText,
 }));
 
 import {
