@@ -36,14 +36,14 @@ beforeEach(() => {
 
 afterEach(() => act(() => root.unmount()));
 
-function show(
+function renderLink(
+  link: ParsedPromptLink | null,
   opts: {
     sessionId?: string;
     cwd?: string;
     workspaceId?: string;
     ready?: boolean;
     language?: WebShellLanguage;
-    link?: ParsedPromptLink;
   } = {},
 ) {
   const sessionId = 'sessionId' in opts ? opts.sessionId : 's';
@@ -51,11 +51,10 @@ function show(
   const workspaceId = 'workspaceId' in opts ? opts.workspaceId : 'ws-1';
   const ready = opts.ready ?? true;
   const language = opts.language ?? 'zh-CN';
-  const link = opts.link ?? { sessionId: 's', text: 'hello', removed: 1 };
   act(() =>
     root.render(
       <I18nProvider language={language}>
-        <PromptLinkContext.Provider value={{ link, dismiss }}>
+        <PromptLinkContext.Provider value={link ? { link, dismiss } : null}>
           <PromptLinkDialog
             editor={editor}
             sessionId={sessionId}
@@ -68,6 +67,20 @@ function show(
       </I18nProvider>,
     ),
   );
+}
+
+function show(
+  opts: {
+    sessionId?: string;
+    cwd?: string;
+    workspaceId?: string;
+    ready?: boolean;
+    language?: WebShellLanguage;
+    link?: ParsedPromptLink;
+  } = {},
+) {
+  const link = opts.link ?? { sessionId: 's', text: 'hello', removed: 1 };
+  renderLink(link, opts);
 }
 
 function click(text: string) {
@@ -141,11 +154,78 @@ it.each([
   ['other', '/one', 'ws-1'],
   ['s', '/one', 'ws-2'],
 ])('drops a pending preview on target change %s %s %s', (id, cwd, wsId) => {
-  show();
-  show({ sessionId: id, cwd, workspaceId: wsId });
+  const link: ParsedPromptLink = { sessionId: 's', text: 'hello', removed: 1 };
+  show({ link });
+  show({ sessionId: id, cwd, workspaceId: wsId, link });
   expect(dismiss).toHaveBeenCalledOnce();
   expect(document.body.textContent).not.toContain('hello');
   expect(setText).not.toHaveBeenCalled();
+});
+
+it('re-captures draft state for a new link after a prior dialog', () => {
+  const first: ParsedPromptLink = { sessionId: 's', text: 'first', removed: 0 };
+  const second: ParsedPromptLink = {
+    sessionId: 's',
+    text: 'second',
+    removed: 0,
+  };
+  show({ language: 'en', link: first });
+  expect(document.body.textContent).toContain(
+    'Review it before adding to your draft',
+  );
+  click('Use as draft');
+  renderLink(null, { language: 'en' });
+  getText.mockReturnValue('first draft');
+  dismiss.mockClear();
+  show({ language: 'en', link: second });
+  expect(document.body.textContent).toContain(
+    'Confirming replaces your current draft without sending it.',
+  );
+  expect(document.body.textContent).not.toContain(
+    'Review it before adding to your draft',
+  );
+  expect(document.body.textContent).toContain('second');
+});
+
+it('re-captures draft state when a new link replaces an active pending link', () => {
+  const first: ParsedPromptLink = { sessionId: 's', text: 'first', removed: 0 };
+  const second: ParsedPromptLink = {
+    sessionId: 's',
+    text: 'second',
+    removed: 0,
+  };
+  show({ language: 'en', link: first });
+  getText.mockReturnValue('existing draft');
+  show({ language: 'en', link: second });
+  expect(document.body.textContent).toContain(
+    'Confirming replaces your current draft without sending it.',
+  );
+  expect(document.body.textContent).toContain('second');
+});
+
+it('opens a new link on the current target after a prior dialog was cancelled', () => {
+  const first: ParsedPromptLink = {
+    sessionId: undefined,
+    text: 'first',
+    removed: 0,
+  };
+  show({ sessionId: undefined, link: first });
+  click('取消');
+  renderLink(null, { sessionId: undefined });
+  dismiss.mockClear();
+  const second: ParsedPromptLink = {
+    sessionId: undefined,
+    text: 'second',
+    removed: 0,
+  };
+  show({
+    sessionId: undefined,
+    cwd: '/two',
+    workspaceId: 'ws-2',
+    link: second,
+  });
+  expect(dismiss).not.toHaveBeenCalled();
+  expect(document.body.textContent).toContain('second');
 });
 
 it.each([isShellMode, hasAttachments])(

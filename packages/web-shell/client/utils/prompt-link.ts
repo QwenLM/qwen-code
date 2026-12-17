@@ -101,17 +101,21 @@ function isAllowedTagSequenceOffset(offset: number, source: string): boolean {
   );
 }
 
+function hasMalformedSessionPath(pathname: string): boolean {
+  const segments = pathname.split('/').filter(Boolean);
+  const sessionIndex = segments.lastIndexOf('session');
+  if (sessionIndex === -1) return false;
+  if (sessionIndex === segments.length - 1) return segments.length === 1;
+  return sessionIndex !== segments.length - 2;
+}
+
 export function parsePromptLink(url: URL): ParsedPromptLink | undefined {
   const values = new URLSearchParams(url.hash.slice(1)).getAll('prompt');
   if (!values.length) return undefined;
   const basePath = inferStandaloneBasePath(url.pathname);
   const route = readNavigationUrl(url, basePath);
   if (route?.page !== 'chat' || route.context) return undefined;
-  if (
-    !route.sessionId &&
-    (/(?:^|\/)session(?:\/|$)/.test(url.pathname.slice(basePath.length)) ||
-      /^\/session(?:\/|$)/.test(url.pathname))
-  ) {
+  if (!route.sessionId && hasMalformedSessionPath(url.pathname)) {
     return undefined;
   }
   const raw = values[0];

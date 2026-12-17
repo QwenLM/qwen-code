@@ -117,6 +117,8 @@ describe('parsePromptLink', () => {
       'https://example.org/session/#prompt=text',
       'https://example.org/session/%ZZ#prompt=text',
       'https://example.org/session/abc/extra#prompt=text',
+      'https://example.org/app/session/abc/extra#prompt=text',
+      'https://example.org/app/session/abc/extra/#prompt=text',
     ]) {
       expect(parsePromptLink(new URL(bad))).toBeUndefined();
     }
@@ -160,6 +162,10 @@ describe('takePromptLink', () => {
     window.dispatchEvent(new Event('hashchange'));
     expect(seen).toHaveLength(1);
     unsubscribe();
+    history.replaceState(null, '', '/#prompt=After%20unsubscribe');
+    window.dispatchEvent(new Event('hashchange'));
+    expect(seen).toHaveLength(1);
+    expect(location.hash).toBe('#prompt=After%20unsubscribe');
   });
 
   it('scrubs same-document prompt fragments without applying when disabled', () => {

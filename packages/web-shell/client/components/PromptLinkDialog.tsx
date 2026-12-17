@@ -2,6 +2,7 @@ import { useContext, useEffect, useState, type RefObject } from 'react';
 import { PromptLinkContext } from '../config/standalone';
 import type { EditorHandle } from '../hooks/useComposerCore';
 import { useI18n, type WebShellLanguage } from '../i18n';
+import type { ParsedPromptLink } from '../utils/prompt-link';
 import { Button } from './ui/button';
 import {
   Dialog,
@@ -99,6 +100,7 @@ export function PromptLinkDialog({
   const pending = useContext(PromptLinkContext);
   const { language } = useI18n();
   const [target, setTarget] = useState<{
+    link: ParsedPromptLink;
     cwd: string;
     workspaceId?: string;
     version: number;
@@ -109,8 +111,11 @@ export function PromptLinkDialog({
     !link?.workspaceId || workspaceId === link.workspaceId;
 
   useEffect(() => {
-    if (!pending || !link) return;
-    if (target) {
+    if (!pending || !link) {
+      if (target) setTarget(undefined);
+      return;
+    }
+    if (target && target.link === link) {
       if (
         !ready ||
         target.cwd !== cwd ||
@@ -124,12 +129,16 @@ export function PromptLinkDialog({
     }
     if (ready && cwd && workspaceMatches && sessionId === link.sessionId) {
       setTarget({
+        link,
         cwd,
         workspaceId,
         version,
         hasExistingDraft: Boolean(editor.current?.getText().trim()),
       });
-    } else if (ready && sessionId && sessionId !== link.sessionId) {
+      return;
+    }
+    if (target) setTarget(undefined);
+    if (ready && sessionId && sessionId !== link.sessionId) {
       pending.dismiss();
     }
   }, [
@@ -149,6 +158,7 @@ export function PromptLinkDialog({
     !pending ||
     !link ||
     !target ||
+    target.link !== link ||
     !ready ||
     target.cwd !== cwd ||
     target.workspaceId !== workspaceId ||
