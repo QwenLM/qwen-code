@@ -4,6 +4,7 @@ import type {
   DaemonSessionSummary,
   DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
+import type { SessionWithRunningCommands } from '../session-catalog/running-commands.js';
 
 export { flushReact as flushSidebar } from './reactHarness';
 
@@ -61,8 +62,8 @@ export function installSidebarDomShims(): void {
 
 export function makeSidebarSession(
   sessionId: string,
-  overrides: Partial<DaemonSessionSummary> = {},
-): DaemonSessionSummary {
+  overrides: Partial<SessionWithRunningCommands> = {},
+): SessionWithRunningCommands {
   return {
     sessionId,
     workspaceCwd: '/tmp/project',
@@ -76,7 +77,7 @@ export function makeSidebarSession(
     groupId: null,
     color: null,
     ...overrides,
-  } as DaemonSessionSummary;
+  } as SessionWithRunningCommands;
 }
 
 export function clickSidebarElement(

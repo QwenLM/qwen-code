@@ -902,6 +902,9 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
       updatedAt?: string;
       recencyAt?: string;
     }>();
+    expectTypeOf<
+      'runningCommands' extends keyof Public.DaemonSessionSummary ? true : false
+    >().toEqualTypeOf<false>();
     expectTypeOf<DaemonWorkspaceSessionLiveState>().toEqualTypeOf<{
       v: 1;
       catalogVersion: DaemonSessionCatalogVersion;

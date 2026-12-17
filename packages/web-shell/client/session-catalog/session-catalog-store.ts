@@ -9,6 +9,7 @@ import type {
   DaemonSessionListPageOptions,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
+import type { SessionWithRunningCommands } from './running-commands.js';
 
 export type SessionCatalogRouteKind = 'legacy' | 'qualified';
 
@@ -18,8 +19,12 @@ export interface SessionCatalogQuery {
   options: DaemonSessionListPageOptions;
 }
 
+export type SessionCatalogListPage = Omit<DaemonSessionListPage, 'sessions'> & {
+  sessions: SessionWithRunningCommands[];
+};
+
 export interface SessionCatalogSnapshot {
-  page?: DaemonSessionListPage;
+  page?: SessionCatalogListPage;
   loading: boolean;
   stale: boolean;
   error?: Error;

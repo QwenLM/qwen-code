@@ -92,9 +92,14 @@ it('sorts reported commands, keeps unknown silence last and navigates to the qua
     expect(
       container.querySelector('[data-command-marker]')?.textContent,
     ).toContain('后台 Shell 20s');
+    expect(container.querySelector('button')?.textContent).toContain('3');
     await act(async () => {
       container.querySelector('button')!.click();
     });
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog?.textContent).toContain('前台 Shell 1');
+    expect(dialog?.textContent).toContain('后台 Shell 1');
+    expect(dialog?.textContent).toContain('监控 1');
     expect(rows()).toHaveLength(3);
     expect(rows()[0]?.textContent).toContain('静默时长 —');
     await act(async () => {
@@ -113,6 +118,7 @@ it('sorts reported commands, keeps unknown silence last and navigates to the qua
       expect.objectContaining({ workspaceCwd: '/two', sessionId: 'same' }),
     );
     await render([]);
+    expect(container.querySelector('button')?.textContent).toContain('—');
     await act(async () => {
       container.querySelector('button')!.click();
     });

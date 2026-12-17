@@ -11,6 +11,10 @@ import type {
   DaemonStatusReportSession,
 } from '@qwen-code/sdk/daemon';
 import type { DaemonProductSessionContext } from '../../daemon/session/types';
+import type {
+  RunningCommandSamples,
+  SessionWithRunningCommands,
+} from '../../session-catalog/running-commands.js';
 import { derivePrAttention } from '../../utils/prAttention';
 
 export type SessionCardStatus =
@@ -79,7 +83,7 @@ export interface SessionCard {
   parentSessionId?: string;
   hasActivePrompt: boolean;
   hasRunningBackgroundTasks: boolean;
-  runningCommands?: DaemonSessionSummary['runningCommands'];
+  runningCommands?: RunningCommandSamples;
   pendingPromptCount: number;
   /** True when the session is loaded in daemon memory (holds RAM / ACP slot). */
   isLive: boolean;
@@ -355,7 +359,7 @@ export function countOverviewFilters(
 }
 
 export function deriveSessionCards(
-  sessions: DaemonSessionSummary[],
+  sessions: SessionWithRunningCommands[],
   currentSessionId: string | undefined,
   statusSessions: DaemonStatusReportSession[] = [],
   currentWorkspaceCwd?: string,

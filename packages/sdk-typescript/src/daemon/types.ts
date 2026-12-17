@@ -1802,7 +1802,6 @@ export interface DaemonSubSessionSendResult {
 
 /** Wire-format mirror of the bridge's `BridgeSessionSummary`; keep fields synchronized. */
 export interface DaemonSessionSummary {
-  runningCommands?: DaemonSessionLiveState['runningCommands'];
   sessionId: string;
   workspaceCwd: string;
   createdAt?: string;

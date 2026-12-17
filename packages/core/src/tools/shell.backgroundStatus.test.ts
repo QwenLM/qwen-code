@@ -307,7 +307,7 @@ describe('background shell status sidecar (integration, real spawn)', () => {
       vi.mocked(mockConfig.getShouldUseNodePtyShell).mockReturnValue(false);
       let promoteAc: AbortController | undefined;
       const invocation = shellTool.build({
-        command: `node -e "setTimeout(() => console.log('promoted'), 150); setTimeout(() => {}, 4000)"`,
+        command: `node -e "setTimeout(() => console.log('promoted'), 150); setTimeout(() => console.log('after-promote'), 2000); setTimeout(() => {}, 4500)"`,
         is_background: false,
       });
       const resultPromise = (invocation as ShellToolInvocation).execute(
@@ -356,6 +356,24 @@ describe('background shell status sidecar (integration, real spawn)', () => {
       });
       expect(after!.runtimeMs).toBeGreaterThanOrEqual(before!.runtimeMs);
       expect(after!.runtimeMs - after!.silentMs!).toBeGreaterThan(80);
+      let refreshed: ReturnType<typeof sample>;
+      await waitFor(() => {
+        const current = sample();
+        if (
+          current?.kind === 'background' &&
+          current.silentMs !== undefined &&
+          current.runtimeMs - current.silentMs > 1500
+        ) {
+          refreshed = current;
+          return true;
+        }
+        return false;
+      }, 6000);
+      expect(refreshed).toMatchObject({
+        kind: 'background',
+        runtimeMs: expect.any(Number),
+        silentMs: expect.any(Number),
+      });
       await waitFor(() => !sample());
     },
     SETTLE_TIMEOUT_MS + 5000,

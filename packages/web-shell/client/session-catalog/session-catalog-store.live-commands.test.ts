@@ -41,6 +41,14 @@ describe('SessionCatalogStore running command samples', () => {
         runningCommands,
       );
     }
+    store.applyLiveState('/work', [live]);
+    expect(read()).toBeUndefined();
+    expect(
+      store.getLiveSession('/work', 'one')?.runningCommands,
+    ).toBeUndefined();
+    store.applyLiveState('/work', [
+      { ...live, runningCommands: [{ kind: 'foreground', runtimeMs: 125 }] },
+    ]);
     store.markWorkspaceLiveStateUnavailable('/work');
     expect(read()).toBeUndefined();
     expect(store.getSnapshot(target).page?.sessions[0]?.hasActivePrompt).toBe(

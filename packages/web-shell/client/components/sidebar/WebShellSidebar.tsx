@@ -25,6 +25,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type ComponentPropsWithoutRef,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -320,9 +321,11 @@ import {
   useWebShellSessions,
 } from '../../session-catalog/session-catalog-hooks';
 import {
+  getSessionCatalogStore,
   mergeWorkspacePageSessions,
   type SessionCatalogQuery,
 } from '../../session-catalog/session-catalog-store';
+import type { SessionWithRunningCommands } from '../../session-catalog/running-commands.js';
 import {
   hasLiveWork,
   sessionBlocksDelete,
@@ -2869,6 +2872,32 @@ export function WebShellSidebar({
   const primaryLiveStateGroupCatalog = primaryWorkspaceCwd
     ? liveStateGroupCatalogs.get(primaryWorkspaceCwd)
     : undefined;
+  const sessionCatalogStore = useMemo(
+    () => getSessionCatalogStore(workspace.client),
+    [workspace.client],
+  );
+  const subscribeLiveCommands = useCallback(
+    (listener: () => void) => {
+      const unsubscribes = liveStateWorkspaceCwds.map((workspaceCwd) =>
+        sessionCatalogStore.subscribeLiveSessions(workspaceCwd, listener),
+      );
+      return () => {
+        for (const unsubscribe of unsubscribes) unsubscribe();
+      };
+    },
+    [liveStateWorkspaceCwds, sessionCatalogStore],
+  );
+  useSyncExternalStore(
+    subscribeLiveCommands,
+    () =>
+      liveStateWorkspaceCwds
+        .map(
+          (workspaceCwd) =>
+            `${workspaceCwd}:${sessionCatalogStore.getLiveSessionRevision(workspaceCwd) ?? ''}`,
+        )
+        .join('\u0000'),
+    () => '',
+  );
   const secondaryActiveQueries = useMemo<SessionCatalogQuery[]>(
     () =>
       secondaryWorkspaceCwds.map((workspaceCwd) => ({
@@ -7103,7 +7132,7 @@ export function WebShellSidebar({
 
   const renderSessionRow = useCallback(
     (
-      session: DaemonSessionSummary,
+      session: SessionWithRunningCommands,
       options: {
         isArchived?: boolean;
         renameFormDisabled?: boolean;
@@ -7201,6 +7230,17 @@ export function WebShellSidebar({
         ) : null;
       const resolvedCwd =
         nonEmptyCwd(getSessionWorkspaceCwd(session)) ?? session.workspaceCwd;
+      const liveSession = resolvedCwd
+        ? sessionCatalogStore.getLiveSession(resolvedCwd, session.sessionId)
+        : undefined;
+      const runningCommands = liveSession
+        ? liveSession.runningCommands
+        : session.runningCommands;
+      const showCommandMarker = Boolean(
+        !standalone &&
+          session.worktree?.worktreeRemoved === undefined &&
+          runningCommands?.length,
+      );
       const detailsReadOnly =
         Boolean(standalone) ||
         resolveSessionWorkspaceScope(session).kind === 'untrusted';
@@ -7603,11 +7643,12 @@ export function WebShellSidebar({
       // stack badges move to the second line, leaving only the tree toggle
       // adjacent to the slot.
       const reserveActionsWidth = details
-        ? Boolean(tree && tree.childCount > 0)
+        ? Boolean(tree && tree.childCount > 0) || showCommandMarker
         : hasPrBadge ||
           hasGoalMarker ||
           Boolean(stackInfo) ||
-          Boolean(tree && tree.childCount > 0);
+          Boolean(tree && tree.childCount > 0) ||
+          showCommandMarker;
       const isMobileTwoLineRow =
         useActionSheet &&
         hasMobileSecondaryMeta({
@@ -7743,10 +7784,8 @@ export function WebShellSidebar({
                 className={styles.sessionTreeToggle}
                 dotClassName={styles.sessionTreeCountBadgeDot}
               />
-              {!standalone &&
-              session.worktree?.worktreeRemoved === undefined &&
-              session.runningCommands?.length ? (
-                <CommandMarker commands={session.runningCommands} />
+              {showCommandMarker && runningCommands ? (
+                <CommandMarker commands={runningCommands} />
               ) : null}
               <SessionRowMeta
                 details={details}
@@ -8022,6 +8061,7 @@ export function WebShellSidebar({
       getParentSessionDetails,
       getSessionStackDetails,
       stacksById,
+      sessionCatalogStore,
       language,
       t,
     ],
