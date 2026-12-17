@@ -126,8 +126,11 @@ strip renders Cancel only while `controls.canCancel` is not false: the hook
 clears its cancellation handles before the post-compression usage refresh
 settles, so the strip hides Cancel instead of leaving a dead control. Typed
 `/compress` rejects attached images, files, and input annotations with a
-localized error and returns false so the draft is preserved. ChatPane mounts
-the strip from its available controls even when the host omits the optional
+localized error and returns false so the draft is preserved. When the daemon
+advertises the built-in `compress` command, trailing text typed after
+`/compress` is forwarded as focus instructions through the same
+`compress({ instructions })` hook path used by the popover. ChatPane mounts the
+strip from its available controls even when the host omits the optional
 `onOpenContextUsage` View callback, while ChatEditor's `contextUsageControls`
 prop keeps its existing host gate.
 

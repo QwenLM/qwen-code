@@ -688,7 +688,10 @@ describe('useContextUsageControls', () => {
       h.read.resolve(usage());
       await operation;
     });
-    expect(compressContext).toHaveBeenCalledWith('session-a');
+    expect(compressContext).toHaveBeenCalledWith(
+      'session-a',
+      expect.any(AbortSignal),
+    );
     expect(h.sendPrompt).not.toHaveBeenCalled();
   });
 

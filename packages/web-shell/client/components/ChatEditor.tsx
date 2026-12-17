@@ -4373,10 +4373,7 @@ export const ChatEditor = memo(
                 known={knownContextUsage}
                 compressing={contextUsageControls?.compressing}
                 resultKind={contextUsageControls?.result?.kind}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  contextRingAction?.();
-                }}
+                onClick={(e) => e.stopPropagation()}
                 disabled={
                   !contextRingAction &&
                   !knownContextUsage &&
