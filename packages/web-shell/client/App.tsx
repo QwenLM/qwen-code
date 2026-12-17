@@ -27690,6 +27690,7 @@ export function App({
                   : undefined
               }
               version={composerSourceVersionRef.current}
+              getCurrentSourceVersion={() => composerSourceVersionRef.current}
               ready={
                 connected &&
                 mainView === 'chat' &&

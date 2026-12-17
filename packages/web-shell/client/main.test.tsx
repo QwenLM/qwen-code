@@ -74,7 +74,48 @@ vi.mock('./config/daemon', () => ({
   waitForDaemonTokenMessage: vi.fn(),
 }));
 
-import { LocalStandaloneApp, StandaloneApp } from './main';
+import {
+  LocalStandaloneApp,
+  resolvePromptLinkBoot,
+  StandaloneApp,
+} from './main';
+
+describe('resolvePromptLinkBoot', () => {
+  const link: ParsedPromptLink = { text: 'hello', removed: 0 };
+
+  it('takes and applies prompt links for the local default target', () => {
+    const take = vi.fn(() => link);
+    expect(
+      resolvePromptLinkBoot(take, {
+        managedApp: false,
+        requestedDaemonTarget: '',
+      }),
+    ).toEqual({ initialPromptLink: link, promptLinksEnabled: true });
+    expect(take).toHaveBeenCalledOnce();
+  });
+
+  it('scrubs but ignores prompt links when another daemon target is requested', () => {
+    const take = vi.fn(() => link);
+    expect(
+      resolvePromptLinkBoot(take, {
+        managedApp: false,
+        requestedDaemonTarget: 'https://other.example',
+      }),
+    ).toEqual({ initialPromptLink: undefined, promptLinksEnabled: false });
+    expect(take).toHaveBeenCalledOnce();
+  });
+
+  it('ignores prompt links in the managed host without consuming the fragment', () => {
+    const take = vi.fn(() => link);
+    expect(
+      resolvePromptLinkBoot(take, {
+        managedApp: true,
+        requestedDaemonTarget: '',
+      }),
+    ).toEqual({ initialPromptLink: undefined, promptLinksEnabled: false });
+    expect(take).not.toHaveBeenCalled();
+  });
+});
 
 describe('StandaloneApp', () => {
   let container: HTMLDivElement;
@@ -119,7 +160,11 @@ describe('StandaloneApp', () => {
     };
     act(() =>
       root.render(
-        <LocalStandaloneApp token="token" initialPromptLink={initial} />,
+        <LocalStandaloneApp
+          token="token"
+          initialPromptLink={initial}
+          promptLinksEnabled
+        />,
       ),
     );
     expect(testState.promptLink?.link).toEqual(initial);

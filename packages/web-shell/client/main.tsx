@@ -465,14 +465,35 @@ export function StandaloneApp({
   );
 }
 
+export function resolvePromptLinkBoot(
+  takeLink: () => ParsedPromptLink | undefined,
+  {
+    managedApp,
+    requestedDaemonTarget,
+  }: {
+    managedApp: boolean;
+    requestedDaemonTarget: string;
+  },
+): {
+  initialPromptLink?: ParsedPromptLink;
+  promptLinksEnabled: boolean;
+} {
+  const promptLinksEnabled = !managedApp && !requestedDaemonTarget;
+  const promptLink = managedApp ? undefined : takeLink();
+  return {
+    initialPromptLink: promptLinksEnabled ? promptLink : undefined,
+    promptLinksEnabled,
+  };
+}
+
 export function LocalStandaloneApp({
   token,
   initialPromptLink,
-  promptLinksEnabled = !REQUESTED_DAEMON_TARGET,
+  promptLinksEnabled,
 }: {
   token?: string;
   initialPromptLink?: ParsedPromptLink;
-  promptLinksEnabled?: boolean;
+  promptLinksEnabled: boolean;
 }) {
   const [link, setLink] = useState(initialPromptLink);
   useEffect(
@@ -502,8 +523,10 @@ async function main() {
     window.history.replaceState(window.history.state, '', url);
   }
   const baseUrl = DAEMON_BASE_URL || window.location.origin;
-  const rawPromptLink = MANAGED_APP ? undefined : takePromptLink();
-  const initialPromptLink = REQUESTED_DAEMON_TARGET ? undefined : rawPromptLink;
+  const promptLinkBoot = resolvePromptLinkBoot(takePromptLink, {
+    managedApp: MANAGED_APP,
+    requestedDaemonTarget: REQUESTED_DAEMON_TARGET,
+  });
   const storedToken = INVALID_DAEMON_TARGET
     ? undefined
     : getDaemonToken(baseUrl);
@@ -578,7 +601,8 @@ async function main() {
           ) : (
             <LocalStandaloneApp
               token={token}
-              initialPromptLink={initialPromptLink}
+              initialPromptLink={promptLinkBoot.initialPromptLink}
+              promptLinksEnabled={promptLinkBoot.promptLinksEnabled}
             />
           )
         }

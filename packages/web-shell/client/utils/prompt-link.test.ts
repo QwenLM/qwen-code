@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import {
@@ -43,6 +49,19 @@ describe('parsePromptLink', () => {
     for (const text of ['می\u200Cخواهم', 'क्\u200Cष', 'ක්\u200Dර']) {
       expect(parse(text)).toMatchObject({ text, removed: 0 });
     }
+  });
+
+  it('preserves a skin-tone ZWJ sequence and strips a tag smuggled after an RGI flag', () => {
+    expect(parse('👩🏽‍💻')).toEqual({
+      sessionId: undefined,
+      workspaceId: undefined,
+      text: '👩🏽‍💻',
+      removed: 0,
+    });
+    expect(parse('🏴󠁧󠁢󠁥󠁮󠁧󠁿\u{E0061}')).toMatchObject({
+      text: '🏴󠁧󠁢󠁥󠁮󠁧󠁿',
+      removed: 1,
+    });
   });
 
   it('still strips malformed or non-RGI tag sequences and non-script joiners', () => {

@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 // @vitest-environment jsdom
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -44,6 +50,7 @@ function renderLink(
     workspaceId?: string;
     ready?: boolean;
     language?: WebShellLanguage;
+    getCurrentSourceVersion?: () => number;
   } = {},
 ) {
   const sessionId = 'sessionId' in opts ? opts.sessionId : 's';
@@ -51,6 +58,7 @@ function renderLink(
   const workspaceId = 'workspaceId' in opts ? opts.workspaceId : 'ws-1';
   const ready = opts.ready ?? true;
   const language = opts.language ?? 'zh-CN';
+  const getCurrentSourceVersion = opts.getCurrentSourceVersion ?? (() => 1);
   act(() =>
     root.render(
       <I18nProvider language={language}>
@@ -61,6 +69,7 @@ function renderLink(
             cwd={cwd}
             workspaceId={workspaceId}
             version={1}
+            getCurrentSourceVersion={getCurrentSourceVersion}
             ready={ready}
           />
         </PromptLinkContext.Provider>
@@ -119,6 +128,22 @@ it('warns before replacing an existing draft and saves the old draft to history'
   click('Use as draft');
   expect(saveCurrentDraftToHistory).toHaveBeenCalledOnce();
   expect(setText).toHaveBeenCalledWith('hello');
+  expect(saveCurrentDraftToHistory.mock.invocationCallOrder[0]).toBeLessThan(
+    setText.mock.invocationCallOrder[0],
+  );
+});
+
+it('aborts the apply when the composer source changes before confirmation', () => {
+  let currentSourceVersion = 1;
+  getText.mockReturnValue('existing draft');
+  renderLink(
+    { sessionId: 's', text: 'hello', removed: 0 },
+    { language: 'en', getCurrentSourceVersion: () => currentSourceVersion },
+  );
+  currentSourceVersion = 2;
+  click('Use as draft');
+  expect(saveCurrentDraftToHistory).not.toHaveBeenCalled();
+  expect(setText).not.toHaveBeenCalled();
 });
 
 it('surfaces hidden-character alerts even when the prompt is rejected', () => {

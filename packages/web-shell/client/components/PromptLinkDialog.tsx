@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { useContext, useEffect, useState, type RefObject } from 'react';
 import { PromptLinkContext } from '../config/standalone';
 import type { EditorHandle } from '../hooks/useComposerCore';
@@ -89,6 +95,7 @@ export function PromptLinkDialog({
   workspaceId,
   ready,
   version,
+  getCurrentSourceVersion,
 }: {
   editor: RefObject<EditorHandle | null>;
   sessionId?: string;
@@ -96,6 +103,7 @@ export function PromptLinkDialog({
   workspaceId?: string;
   ready: boolean;
   version: number;
+  getCurrentSourceVersion: () => number;
 }) {
   const pending = useContext(PromptLinkContext);
   const { language } = useI18n();
@@ -168,7 +176,7 @@ export function PromptLinkDialog({
     return null;
   }
 
-  const copy = COPY[language] ?? COPY.en;
+  const copy = COPY[language];
   const description = !link.text
     ? copy.invalid
     : target.hasExistingDraft
@@ -215,6 +223,7 @@ export function PromptLinkDialog({
                 pending.dismiss();
                 if (!handle || handle.isShellMode() || handle.hasAttachments())
                   return;
+                if (getCurrentSourceVersion() !== target.version) return;
                 if (handle.getText().trim()) {
                   handle.saveCurrentDraftToHistory();
                 }
