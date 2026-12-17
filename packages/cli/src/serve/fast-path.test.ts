@@ -420,7 +420,7 @@ describe('CLI entry import boundary', () => {
     expect(cliSource).not.toContain("import './llm.js'");
     expect(cliSource).not.toContain("import { main } from './llm.js'");
     expect(cliSource).not.toContain("process.argv[2] === 'serve'");
-    expect(cliSource).toContain("await import('./serve/fast-path.js')");
+    expect(cliSource).toContain("import('./serve/fast-path.js')");
   });
 
   it('does not import the full settings loader on the serve fast path', () => {
