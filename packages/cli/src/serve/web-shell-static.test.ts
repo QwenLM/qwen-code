@@ -21,7 +21,7 @@ import {
 } from './web-shell-static.js';
 
 const stderr = vi.hoisted(() => ({ writeStderrLine: vi.fn() }));
-vi.mock('../utils/stdioHelpers.js', () => stderr);
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => stderr);
 
 describe('Web Shell sandbox framing', () => {
   it('allows live previews and PDF blobs while retaining shell isolation', () => {

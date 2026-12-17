@@ -303,6 +303,7 @@ export default {
   'toolDisplayName.RecordSource': 'تسجيل مصدر',
   'toolDisplayName.ReportFindings': 'تقرير النتائج',
   'toolDisplayName.DisplayImage': 'عرض صورة',
+  'toolDisplayName.PruneToolResult': 'اختصار نتيجة الأداة',
   'toolDisplayName.Skill': 'مهارة',
   'toolDisplayName.EnterPlanMode': 'دخول وضع التخطيط',
   'toolDisplayName.ExitPlanMode': 'خروج من وضع التخطيط',
@@ -311,6 +312,8 @@ export default {
   'toolDisplayName.ListFiles': 'سرد الملفات',
   'toolDisplayName.Lsp': 'LSP',
   'toolDisplayName.AskUserQuestion': 'سؤال المستخدم',
+  'toolDisplayName.AskUserQuestionAsync': 'سؤال المستخدم بشكل غير متزامن',
+  'toolDisplayName.WaitForUserInput': 'انتظار رد المستخدم',
   'toolDisplayName.CronCreate': 'إنشاء مهمة مجدولة',
   'toolDisplayName.CronList': 'قائمة المهام المجدولة',
   'toolDisplayName.CronDelete': 'حذف مهمة مجدولة',
@@ -1109,6 +1112,35 @@ export default {
   'Release tag:': 'وسم الإصدار:',
   'Enabled (User):': 'مفعّل (المستخدم):',
   'Enabled (Workspace):': 'مفعّل (مساحة العمل):',
+  'Workspaces:': 'مساحات العمل:',
+  'Include versioned extensions bound only to other workspaces.':
+    'تضمين الإضافات متعددة الإصدارات المرتبطة بمساحات عمل أخرى فقط.',
+  'No extensions active in this workspace. Use --all to see all installed versions.':
+    'لا توجد إضافات مفعّلة في مساحة العمل هذه. استخدم --all لعرض جميع الإصدارات المثبتة.',
+  'Removes unreferenced versioned extensions.':
+    'يزيل الإضافات متعددة الإصدارات غير المرجعية.',
+  'Show what would be pruned without modifying disk or store state.':
+    'عرض ما سيتم تنظيفه دون تعديل القرص أو حالة المخزن.',
+  'Drop version bindings whose workspace directory no longer exists on disk before pruning.':
+    'إزالة ارتباطات الإصدارات التي لم يعد مجلد مساحة عملها موجوداً على القرص قبل التنظيف.',
+  'No unused extension versions to prune.':
+    'لا توجد إصدارات إضافات غير مستخدمة للتنظيف.',
+  'Would prune {{count}} stale workspace reference(s).':
+    'سيتم تنظيف {{count}} من مراجع مساحة العمل القديمة.',
+  'Pruned {{count}} stale workspace reference(s).':
+    'تم تنظيف {{count}} من مراجع مساحة العمل القديمة.',
+  'Would prune {{name}} ({{slot}}) at {{directory}}':
+    'سيتم تنظيف {{name}} ({{slot}}) في {{directory}}',
+  'Pruned {{name}} ({{slot}}) at {{directory}}':
+    'تم تنظيف {{name}} ({{slot}}) في {{directory}}',
+  'Version slot shown by extensions list --all, or "primary" for the global install.':
+    'خانة الإصدار المعروضة عبر extensions list --all، أو "primary" للتثبيت العام.',
+  'Extension "{{name}}" matching slot "{{slot}}" not found.':
+    'لم يتم العثور على الإضافة "{{name}}" المطابقة للخانة "{{slot}}".',
+  'Multiple extensions match "{{name}}" and slot "{{slot}}". Use the extension name.':
+    'تتطابق عدة إضافات مع "{{name}}" والخانة "{{slot}}". استخدم اسم الإضافة.',
+  'Install a new version of "{{name}}" with --scope workspace to switch this workspace to it.':
+    'ثبّت إصداراً جديداً من "{{name}}" باستخدام --scope workspace لتبديل مساحة العمل هذه إليه.',
   'Context files:': 'ملفات السياق:',
   'Skills:': 'المهارات:',
   'Agents:': 'الوكلاء:',
@@ -1758,6 +1790,8 @@ export default {
     'تعذّر ضغط سجل المحادثة لأن حجمه يتجاوز نافذة السياق.',
   'Could not compress chat history due to an API error.':
     'تعذر ضغط سجل المحادثة بسبب خطأ في واجهة API.',
+  'Could not compress chat history due to an API error: {{detail}}.':
+    'تعذر ضغط سجل المحادثة بسبب خطأ في واجهة API: {{detail}}.',
 
   // ============================================================================
   // Commands - Directory
@@ -3114,4 +3148,8 @@ export default {
   'Space or d to toggle · Esc to go back': 'مسافة أو d للتبديل · Esc للرجوع',
   'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
     'لإضافة الخطافات أو تعديلها، عدّل settings.json مباشرة أو اطلب من Qwen Code.',
+  'Memories are advisory context, not enforced rules. Use /permissions for rules that must be enforced.':
+    'الذكريات سياق استشاري فقط وليست قواعد ملزمة. استخدم /permissions للقواعد التي يجب فرضها.',
+  'advisory context only; use /permissions for enforced rules':
+    'سياق استشاري فقط؛ استخدم /permissions للقواعد الملزمة',
 };

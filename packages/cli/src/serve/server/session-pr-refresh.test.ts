@@ -15,13 +15,13 @@ import * as fsp from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SessionService } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
-  Storage,
   readSessionPrs,
   updateSessionPrStates,
   upsertSessionPr,
-  type SessionService,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import { fetchGitHubPullRequests } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import {
   AONE_MAX_MR_VIEW_CALLS_PER_RUN,
@@ -51,7 +51,7 @@ import {
   writePrWatchState,
   PR_WATCH_PENDING_CAP,
 } from './pr-watch-store.js';
-import { readPidfileProcessToken } from '../../commands/channel/pidfile.js';
+import { readPidfileProcessToken } from '@qwen-code/serve/support/commands/channel/pidfile.js';
 import {
   installSessionPrRefreshLocals,
   refreshWorkspaceSessionPrStates,

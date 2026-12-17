@@ -809,6 +809,7 @@ export interface BridgeClientSessionEntry {
    * `extMethod` can splice it. See `SessionEntry.midTurnMessageQueue`.
    */
   midTurnMessageQueue: MidTurnQueueEntry[];
+  wakeUserInputWait?: () => void;
   /**
    * Bounded ring of drained mid-turn message ids. Owned by the full
    * `SessionEntry` in `bridge.ts`; surfaced on this narrowed view so the
@@ -1916,6 +1917,36 @@ export class BridgeClient implements Client {
           requestedPromptId !== entry.activePromptId))
     ) {
       return { messages: [], items: [], hasQueuedPrompt: false };
+    }
+    // Waiting observes the queue. Only the normal tool boundary takes and
+    // acknowledges input, even if the tool is cancelled while it waits.
+    if (params['waitForUserInput'] === true) {
+      if (
+        !entry.promptActive ||
+        !requestedPromptId ||
+        entry.wakeUserInputWait
+      ) {
+        return { available: false };
+      }
+      const hasInput = () =>
+        entry.midTurnMessageQueue.some((item) => !item.queueOnly);
+      if (!hasInput()) {
+        await new Promise<void>((resolve) => {
+          const wake = () => {
+            clearTimeout(timer);
+            delete entry.wakeUserInputWait;
+            resolve();
+          };
+          const timer = setTimeout(wake, 30_000);
+          entry.wakeUserInputWait = wake;
+        });
+      }
+      return {
+        available:
+          entry.promptActive &&
+          entry.activePromptId === requestedPromptId &&
+          hasInput(),
+      };
     }
     // The child knows which execution is draining during a prompt handoff.
     // Capture ownership before attachment I/O can yield to the next turn.

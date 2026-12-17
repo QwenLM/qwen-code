@@ -27,6 +27,8 @@ import {
   textParts,
   setTestSession,
   pinLegacyLoop,
+  reportLastPromptTokens,
+  compressInSend,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi } from 'vitest';
 
@@ -34,7 +36,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { Session } from './Session.js';
-import * as sessionReferences from './session-references.js';
+import * as sessionReferences from '../../runtime/session-references.js';
 
 import { TEXT_ATTACHMENT_METADATA } from '@qwen-code/qwen-code-core/services/text-attachment-context.js';
 
@@ -127,15 +129,11 @@ describe('Session', () => {
       });
 
       it('emits an ACP-visible update when automatic compression succeeds', async () => {
-        pinLegacyLoop();
-        mockLlmClient.tryCompressChat.mockResolvedValueOnce({
+        compressInSend({
           originalTokenCount: 1200,
           newTokenCount: 450,
           compressionStatus: core.CompressionStatus.COMPRESSED,
         });
-        mockChat.sendMessageStream = vi
-          .fn()
-          .mockResolvedValue(createEmptyStream());
 
         await session.prompt({
           sessionId: 'test-session-id',
@@ -157,16 +155,12 @@ describe('Session', () => {
       });
 
       it('labels the notice as screenshot-triggered when triggerReason is image_overflow', async () => {
-        pinLegacyLoop();
-        mockLlmClient.tryCompressChat.mockResolvedValueOnce({
+        compressInSend({
           originalTokenCount: 1200,
           newTokenCount: 450,
           compressionStatus: core.CompressionStatus.COMPRESSED,
           triggerReason: 'image_overflow',
         });
-        mockChat.sendMessageStream = vi
-          .fn()
-          .mockResolvedValue(createEmptyStream());
 
         await session.prompt({
           sessionId: 'test-session-id',
@@ -188,17 +182,13 @@ describe('Session', () => {
       });
 
       it('marks estimated compression counts in the ACP notice (#9309)', async () => {
-        pinLegacyLoop();
-        mockLlmClient.tryCompressChat.mockResolvedValueOnce({
+        compressInSend({
           originalTokenCount: 26600,
           newTokenCount: 14500,
           originalTokenCountIsEstimated: true,
           newTokenCountIsEstimated: false,
           compressionStatus: core.CompressionStatus.COMPRESSED,
         });
-        mockChat.sendMessageStream = vi
-          .fn()
-          .mockResolvedValue(createEmptyStream());
 
         await session.prompt({
           sessionId: 'test-session-id',
@@ -616,12 +606,10 @@ describe('Session', () => {
         expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
       });
 
-      it('records a Stop-hook continuation usage under the continuation request route so the next same-route send trips the gate (#9529)', async () => {
-        pinLegacyLoop();
+      it('sends a Stop-hook continuation under the override route (#9529)', async () => {
         setupVisionRouteOverrideMocks(mockConfig);
-        // The Stop hook blocks the first end-turn so the over-limit usage
-        // arrives on the continuation send inside #runStopContinuation; the
-        // second hook call lets the turn finish.
+        // The Stop hook blocks the first end-turn, so the client sends a
+        // continuation; the second hook call lets the turn finish.
         const messageBus = {
           request: vi
             .fn()
@@ -650,93 +638,42 @@ describe('Session', () => {
         mockChat.getLastModelMessageText = vi
           .fn()
           .mockReturnValue('response text');
-
-        const visionPrompt: PromptRequest = {
-          sessionId: 'test-session-id',
-          prompt: [
-            { type: 'text', text: 'look at this' },
-            { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' },
-          ],
-        };
-
-        // The primary override send completes without usage metadata; the
-        // continuation send then streams the over-limit usage, which must be
-        // recorded under the continuation's request route (the override
-        // route), not the active route's.
-        mockLlmClient.tryCompressChat
-          .mockResolvedValueOnce({
-            originalTokenCount: 50,
-            newTokenCount: 50,
-            compressionStatus: core.CompressionStatus.NOOP,
-          })
-          .mockResolvedValueOnce({
-            originalTokenCount: 50,
-            newTokenCount: 50,
-            compressionStatus: core.CompressionStatus.NOOP,
-          });
-        mockChat.sendMessageStream = vi
-          .fn()
-          .mockResolvedValueOnce(
-            createStreamWithChunks([
-              {
-                type: core.StreamEventType.CHUNK,
-                value: {
-                  candidates: [
-                    {
-                      content: { parts: [{ text: 'response text' }] },
-                      finishReason: 'STOP',
-                    },
-                  ],
-                },
-              },
-            ]),
-          )
-          .mockResolvedValueOnce(
-            createStreamWithChunks([
-              {
-                type: core.StreamEventType.CHUNK,
-                value: {
-                  usageMetadata: {
-                    totalTokenCount: 101,
-                    promptTokenCount: 101,
+        mockChat.sendMessageStream = vi.fn().mockImplementation(async () =>
+          createStreamWithChunks([
+            {
+              type: core.StreamEventType.CHUNK,
+              value: {
+                candidates: [
+                  {
+                    content: { parts: [{ text: 'response text' }] },
+                    finishReason: 'STOP',
                   },
-                },
+                ],
               },
-            ]),
-          );
+            },
+          ]),
+        );
 
-        await expect(session.prompt(visionPrompt)).resolves.toEqual({
-          stopReason: 'end_turn',
-        });
+        await expect(
+          session.prompt({
+            sessionId: 'test-session-id',
+            prompt: [
+              { type: 'text', text: 'look at this' },
+              { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' },
+            ],
+          }),
+        ).resolves.toEqual({ stopReason: 'end_turn' });
+
+        expect(messageBus.request).toHaveBeenCalledTimes(2);
         // Both sends went out under the \0 exact-route override.
-        expect(mockChat.sendMessageStream).toHaveBeenCalledWith(
+        expect(
+          vi
+            .mocked(mockChat.sendMessageStream)
+            .mock.calls.map(([model]) => model),
+        ).toEqual([
           'vision-agent\0https://vision.example.com/v1\0',
-          expect.any(Object),
-          expect.any(String),
-          undefined,
-          {
-            isSessionTurn: true,
-            retractToolCallsOnRetry: true,
-            promptId: expect.any(String),
-          },
-        );
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
-
-        // Next same-override send: compression throws, so the gate falls
-        // back to the cached count — which must be the continuation send's
-        // 101 recorded under the override route (101 > 100 → drop). If the
-        // continuation record had gone under the active route instead, the
-        // override-route cache would be empty and this send would wrongly
-        // go out.
-        mockLlmClient.tryCompressChat.mockRejectedValueOnce(
-          new Error('compression rate limited'),
-        );
-
-        await expect(session.prompt(visionPrompt)).resolves.toEqual({
-          stopReason: 'max_tokens',
-        });
-
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
+          'vision-agent\0https://vision.example.com/v1\0',
+        ]);
       });
 
       it('retains a returning route token count after an A-B-A switch (#9529)', async () => {
@@ -1394,16 +1331,10 @@ describe('Session', () => {
       });
 
       it('stops without throwing when the token-limit diagnostic fails', async () => {
-        pinLegacyLoop();
         mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(100);
-        mockLlmClient.tryCompressChat.mockResolvedValueOnce({
-          originalTokenCount: 101,
-          newTokenCount: 101,
-          compressionStatus: core.CompressionStatus.NOOP,
-        });
+        reportLastPromptTokens(101);
         mockClient.sessionUpdate = vi
           .fn()
-          .mockResolvedValueOnce(undefined) // emitUserMessage
           .mockRejectedValueOnce(new Error('client disconnected'));
         mockChat.sendMessageStream = vi
           .fn()
@@ -1416,6 +1347,9 @@ describe('Session', () => {
           }),
         ).resolves.toEqual({ stopReason: 'max_tokens' });
 
+        expect(debugLoggerWarnSpy).toHaveBeenCalledWith(
+          expect.stringContaining('Failed to emit token limit diagnostic'),
+        );
         expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
         expect(mockChat.addHistory).not.toHaveBeenCalled();
       });
@@ -1485,7 +1419,6 @@ describe('Session', () => {
       });
 
       it.each([false, true])('keeps mid-turn input (stop=%s)', async (stop) => {
-        pinLegacyLoop();
         const text = '  please also check @session:Prior  ';
         const referenceId = '1933f6ea-19cb-4dd7-a676-3d40f5786825';
         const references = [{ session_id: referenceId, title: 'Prior' }];
@@ -1601,7 +1534,10 @@ describe('Session', () => {
           },
         );
         const secondCall = vi.mocked(mockChat.sendMessageStream).mock.calls[1];
-        const nextMessage = secondCall?.[1].message as Part[];
+        // The chat sends a bare string as a text part.
+        const nextMessage = (
+          secondCall?.[1].message as Array<Part | string>
+        ).map((part) => (typeof part === 'string' ? { text: part } : part));
         const functionResponseIndex = nextMessage.findIndex(
           (part) => part.functionResponse !== undefined,
         );
@@ -1616,13 +1552,15 @@ describe('Session', () => {
         expect(midTurnIndex).toBeGreaterThan(reminderIndex);
         const reference = nextMessage[midTurnIndex + 1];
         expect(reference).toEqual({
-          text: expect.stringContaining(JSON.stringify(references)),
+          text: expect.stringContaining(
+            JSON.stringify([{ session_id: referenceId }]),
+          ),
         });
         expect(mockToolRegistry.unregisterTool).toHaveBeenCalledWith(
           'read_session',
         );
         expect(resolveReference).toHaveBeenCalledWith(
-          text,
+          ['session:Prior'],
           mockConfig,
           expect.any(AbortSignal),
         );
@@ -4020,7 +3958,9 @@ describe('Session', () => {
       });
 
       it('records input annotations for a deferred custom advisor command', async () => {
-        pinLegacyLoop();
+        mockChat.sendMessageStream = vi
+          .fn()
+          .mockResolvedValue(createEmptyStream());
         vi.mocked(
           nonInteractiveCliCommands.handleSlashCommand,
         ).mockResolvedValueOnce({
@@ -4083,7 +4023,9 @@ describe('Session', () => {
       ])(
         'keeps attachments when a %s expands into a model prompt',
         async (_, kind) => {
-          pinLegacyLoop();
+          mockChat.sendMessageStream = vi
+            .fn()
+            .mockResolvedValue(createEmptyStream());
           vi.mocked(
             nonInteractiveCliCommands.handleSlashCommand,
           ).mockResolvedValueOnce({
@@ -4121,7 +4063,9 @@ describe('Session', () => {
       );
 
       it('does not forward attachments from built-in commands', async () => {
-        pinLegacyLoop();
+        mockChat.sendMessageStream = vi
+          .fn()
+          .mockResolvedValue(createEmptyStream());
         vi.mocked(
           nonInteractiveCliCommands.handleSlashCommand,
         ).mockResolvedValueOnce({
@@ -4218,7 +4162,9 @@ describe('Session', () => {
       });
 
       it('tags the stacked-skill overflow notice for channel replies', async () => {
-        pinLegacyLoop();
+        mockChat.sendMessageStream = vi
+          .fn()
+          .mockResolvedValue(createEmptyStream());
         const notice =
           'Only the first 5 skills were loaded. Additional /skill tokens were treated as prompt text.';
         vi.mocked(

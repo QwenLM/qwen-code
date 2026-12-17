@@ -1078,7 +1078,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                 span.setAttribute("managed_agent.replayed", admitted.replayed());
                 return admitted;
             } catch (RuntimeException error) {
-                span.recordError(error);
+                span.recordSafeError(error);
                 throw error;
             }
         }
@@ -1383,6 +1383,16 @@ public class ManagedAgentService implements UserMessagePolicy {
         var recovery = recoveryServices == null ? null : recoveryServices.getIfAvailable();
         return publicSession(session).withRecovery(recovery == null
                 ? null : recovery.projection(session, actorId));
+    }
+
+    /**
+     * The same authorized read without the recovery projection, which can ask
+     * the Hosted Harness for live evidence. A missing recovery is not proof of
+     * readiness: callers that decide whether a Turn may start must read it.
+     */
+    public PublicSession getPublicSessionMetadata(String tenantId, String actorId,
+            String sessionId) {
+        return publicSession(requireReadableSession(tenantId, actorId, sessionId));
     }
 
     public WebShellSession getWebShellSession(String tenantId, String actorId,

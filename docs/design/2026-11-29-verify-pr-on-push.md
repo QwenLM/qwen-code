@@ -18,14 +18,14 @@ Two things changed that calculus:
 
 Open an automatic verify lane on `pull_request_target` `opened`, `synchronize`, `reopened` and `ready_for_review`, gated on the **PR author** holding write permission, and run it on the dedicated pool.
 
-The gate is the author, not the pusher and not a sponsor: this lane executes the author's code. On a same-repo head the pusher must already hold write, so the author check is the binding one — and it still covers a permission revoked after the PR opened, and bot authors that cannot push at all.
+The gate is the author (plus, on a personal fork head, the event sender): this lane executes the author's code. On a same-repo head the pusher must already hold write, so the author check is the binding one — and it still covers a permission revoked after the PR opened, and bot authors that cannot push at all. On a personal fork head, fork-write does not imply repository-write, so condition 5 also checks the event sender and `authorize` snapshots `verify_head_oid` to the event head SHA; if the fork head moves while queued, `verify` keeps the supersede policy intact by running that round under the `external` control set (pre-execution risk screen plus pre- and post-run workspace wipes) instead of executing an unapproved commit as trusted.
 
 ### What does not change
 
 - **Triage keeps its original surface.** `opened` and `ready_for_review` only. A push must not re-run the static pass. `should_run` continues to carry the triage decision; the verify lane reads `verify_lane`, which `authorize` emits separately.
 - **The manual `/verify` path is untouched**, including its sponsorship model: a write commenter may sponsor a non-write author's code, which selects the `external` control set (pinned head OID, pre-execution risk screen, pre- and post-run workspace wipes).
 - **`publish-verify` stays on `ubuntu-latest`.** It holds `CI_BOT_PAT` and the OSS key pair and must not share a machine class with the code it reports.
-- **Execution-time re-authorization stays.** The `verify` job re-checks the author's write permission after it starts, so a revocation while the round queued still refuses the run. The automatic lane inherits this unchanged.
+- **Execution-time re-authorization stays.** The `verify` job re-checks the author's write permission after it starts, so a revocation while the round queued still refuses the run. For automatic fork rounds (`AUTOMATIC_FORK_ROUND=true`), it also re-verifies via `pulls/{N}` that the live head repository is still `QwenLM/qwen-code` or an author-owned personal `User` fork (failing the step on an unreadable or malformed response, skipping cleanly if the fork was deleted or transferred) and compares the live `headRefOid` against `verify_head_oid` from `authorize`, downgrading `effective_trust` to `external` (risk screen + pre/post workspace wipes) if the head moved or `verify_head_oid` is unset.
 
 ### Lane conditions
 
@@ -34,15 +34,15 @@ The gate is the author, not the pusher and not a sponsor: this lane executes the
 1. the action is one of the four above;
 2. `vars.QWEN_VERIFY_ON_PUSH_DISABLED != 'true'`;
 3. the PR is not a draft;
-4. the head repository is `QwenLM/qwen-code`;
-5. the author's collaborator permission is `admin`, `maintain` or `write`;
+4. the head repository is either `QwenLM/qwen-code` or a personal `User` fork owned by the PR author (`head.repo.owner.type == 'User'`, case-insensitive `head.repo.owner.login == pull_request.user.login`, and `head.repo.full_name` prefixed by `<owner>/`; organization forks, third-party forks, and deleted forks are rejected);
+5. the author's collaborator permission is `admin`, `maintain` or `write` — and for a personal fork PR, the event sender (`github.event.sender.login`) must also be resolvable and hold `admin`, `maintain` or `write` (checked via API whenever the sender differs from the author, preventing a non-write collaborator on a maintainer's fork from triggering automatic verification on push);
 6. the PR is not docs/assets-only. `.qwen/`, `.github/workflows/` and `scripts/` stay exempt because they are executable instructions, and `previous_filename` counts, so renaming a code or workflow file to `.md` still opens the lane.
 
 Condition 6 is decided twice from the same path and extension rules: in `authorize`, before the verify container and the `ubuntu-latest` publisher are spawned, and again in `verify`'s `Resolve PR` step, which reports `n/a` for a manual `/verify` on such a PR. Both read `pulls/{N}/files` with `--paginate`. The `authorize` read is bounded by its own 30s timeout (`DOCS_PRESCREEN_TIMEOUT`), well under that job's 5-minute cap, and any API error, timeout, empty listing or GitHub's 3,000-file cap **fails open** to `verify_lane=true`, so an incomplete listing never decides.
 
-Every failure closes **the lane**, never triage: an unreadable permission or an unresolvable author must not take the static pass down with it, and must never let code execute unclassified. No trust level is emitted on a denial.
+Every failure closes **the lane**, never triage: an unreadable permission or an unresolvable author or sender must not take the static pass down with it, and must never let code execute unclassified. No trust level is emitted on a denial.
 
-The fork precheck (`precheck-pr`) is scoped to `opened`/`ready_for_review`. The automatic lane never accepts a fork head, so an external push has no lane to screen; skipping the precheck there leaves `authorize`'s fork clause reading an empty decision, which denies, and the run skips without spending a screen on every external push.
+The fork precheck (`precheck-pr`) runs on `opened`/`ready_for_review` for all fork PRs (serving automatic triage and verifying maintainer write access), and on `synchronize`/`reopened` **only** when `vars.QWEN_VERIFY_ON_PUSH_DISABLED != 'true'`, the PR is non-draft, the head is an author-owned personal `User` fork, and `author_association` is one of `OWNER`, `MEMBER`, or `COLLABORATOR`. That association check is purely a zero-cost pre-filter so external contributors' pushes still skip `precheck-pr` and `authorize` completely; it is never used for authorization or ECS runner routing. On `synchronize`/`reopened`, `authorize` admits a fork PR only when `needs.precheck-pr.outputs.verified_write_permission == 'true'` (API-verified by `precheck-pr`, keeping `authorize` on `ecs-qwen` without spending hosted runners on read-only collaborators). On `qwen-verify-cancel-on-close.yml`, Source 1 scans `pull_request_target` verify runs pinned by exact `display_title` whenever `SOURCE1_ELIGIBLE` is true (same-repo PRs and `OWNER`/`MEMBER`/`COLLABORATOR` author-owned personal `User` forks), cancelling queued automatic fork rounds on close/merge while keeping external contributor and non-personal forks off Source 1's four paginated run listings.
 
 ### Supersede policy
 

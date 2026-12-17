@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { followupRecapMessages } from '../followup-recap-messages.js';
+
 /**
  * Settings panel strings. Kept out of the main dictionary so the read-only
  * transcript build can drop them — an exported transcript never renders the
@@ -16,6 +18,47 @@ type SettingsMessage =
   | ((vars?: Record<string, string | number>) => string);
 
 export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
+  'appearance.title': 'Appearance',
+  'appearance.shared': 'Default color mode',
+  'appearance.sharedHint':
+    'Used by the CLI and by browsers without a local mode.',
+  'appearance.mode': 'Color mode',
+  'appearance.system': 'Follow system',
+  'appearance.light': 'Light',
+  'appearance.dark': 'Dark',
+  'appearance.inherited': 'Using the shared default',
+  'appearance.current': 'Current mode',
+  'appearance.theme': 'Theme',
+  'appearance.themeHint': 'Choose a preset, then adjust colors and fonts.',
+  'appearance.graphite-light': 'Soft Graphite',
+  'appearance.classic-light': 'Classic White',
+  'appearance.qwen-dark': 'Qwen Dark',
+  'appearance.ink-dark': 'Ink Blue',
+  'appearance.accent': 'Accent color',
+  'appearance.accentHint': 'Highlight selection and keyboard focus.',
+  'appearance.default': 'Default',
+  'appearance.blue': 'Blue',
+  'appearance.green': 'Green',
+  'appearance.violet': 'Violet',
+  'appearance.amber': 'Amber',
+  'appearance.background': 'Background',
+  'appearance.backgroundHint': 'Set the conversation background.',
+  'appearance.foreground': 'Foreground',
+  'appearance.foregroundHint': 'Set the main text color.',
+  'appearance.colorFormat': 'Use a six-digit color such as #336699.',
+  'appearance.contrastLight':
+    'For readable text, choose a lighter background or darker text.',
+  'appearance.contrastDark':
+    'For readable text, choose a darker background or lighter text.',
+  'appearance.font': 'Font',
+  'appearance.fontHint': 'Choose a font for menus and controls.',
+  'appearance.sans': 'System',
+  'appearance.serif': 'Serif',
+  'appearance.mono': 'Monospace',
+  'appearance.advanced': 'Advanced',
+  'appearance.reset': 'Restore current theme',
+  'appearance.inherit': 'Use default color mode',
+  'appearance.care': 'Care mode overrides custom colors for better contrast.',
   'settings.label.general.outputLanguage': 'Language: Model output',
   'settings.description.general.outputLanguage':
     'Language the model replies in. Leave empty to follow your input language (auto). Changes rewrite the session’s output-language.md and apply to the running session.',
@@ -25,6 +68,8 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.label.experimental.generatedUi': 'Generated UI',
   'settings.description.experimental.generatedUi':
     'Show interactive views from bundled Generated UI in supported local sessions, such as Web Shell. Enabled by default. Turning it off applies to running sessions at once; a session that started with it off must be recreated to turn it on.',
+  'settings.description.general.showSessionRecap':
+    'Auto-show an expandable two-line "where you left off" recap above the composer after returning from time away. Off by default. Use /recap to trigger manually regardless of this setting.',
 
   'settings.models.editWindow': 'Provider window limit',
   'settings.modelPreferences.contextWindow': 'Context window',
@@ -50,6 +95,19 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.models.saved': 'Saved',
   'model.setCompaction': 'Set Compaction Model',
   'settings.label.advisorModel': 'Advisor Model',
+  'settings.option.serve.newSessionModel.default': 'Agent default',
+  'settings.option.serve.subSessionModel.default': 'Agent default',
+  'settings.option.serve.subSessionModel.inherit': 'Parent’s current model',
+  'settings.option.serve.newSessionModel.unavailable':
+    'Channel unavailable — select another',
+  'settings.option.serve.subSessionModel.unavailable':
+    'Channel unavailable — select another',
+  'settings.label.serve.newSessionModel': 'New session model',
+  'settings.description.serve.newSessionModel':
+    'For new Web Shell workspace threads without an explicit model. Existing sessions stay unchanged.',
+  'settings.label.serve.subSessionModel': 'Sub-session model',
+  'settings.description.serve.subSessionModel':
+    'Choose a fixed channel or inherit the confirmed parent model. Explicit selections take priority.',
   'settings.label.compactionModel': 'Compaction Model',
   'settings.label.imageModel': 'Image Model',
   'settings.label.voiceModel': 'Voice Model',
@@ -130,6 +188,11 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.modifiedIn': (v) => `(Modified in ${v?.scope ?? ''})`,
   'settings.alsoModifiedIn': (v) => `(Also modified in ${v?.scope ?? ''})`,
   'settings.invalidNumber': 'Invalid number',
+  'settings.label.context.autoCompactThreshold': 'Auto-Compact Threshold',
+  'settings.description.context.autoCompactThreshold':
+    'Upper bound for automatic context compaction, from 1% (0.01) to 100% (1). The default is 85% (0.85). Smaller context windows may compact earlier to leave room for the summary.',
+  'settings.autoCompactThreshold.invalid': (v) =>
+    `Enter a percentage between ${v?.min ?? ''} and ${v?.max ?? ''}.`,
   'settings.invalidInteger': 'Value must be a whole number.',
   'settings.numberOutOfRange': (v) =>
     `Value must be between ${v?.min ?? ''} and ${v?.max ?? ''}.`,
@@ -162,6 +225,8 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.localControl.openConnections': 'Remote access & connections',
   'settings.localControl.openInSettings': 'Open Local Control in Settings',
   'settings.models.title': 'Models',
+  'settings.models.auxiliary': 'Auxiliary models',
+  'settings.models.advanced': 'Advanced settings',
   'settings.models.count': (v) =>
     v?.count === 1 ? '1 model' : `${v?.count ?? 0} models`,
   'settings.models.currentSummary': (v) => `Current: ${v?.model ?? ''}`,
@@ -217,10 +282,10 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
     'The host app has turned off arrow-key history recall.',
   'settings.label.ui.enableFollowupSuggestions': 'Enable Follow-up Suggestions',
   'settings.description.ui.enableFollowupSuggestions':
-    'Show context-aware follow-up suggestions after a task completes. Press Tab or Right Arrow to insert, Enter to accept and submit.',
+    followupRecapMessages.en.enabled,
   'settings.label.ui.followupSuggestionCount': 'Follow-up Suggestion Count',
   'settings.description.ui.followupSuggestionCount':
-    'How many clickable follow-up prompts to generate after each answer. 1 keeps the single inline suggestion; 2-3 replaces it with a clickable list below the latest response.',
+    followupRecapMessages.en.count,
   'settings.option.ui.chatWidth.1000': 'Regular',
   'settings.option.ui.chatWidth.wide': 'Ultra wide',
   'settings.label.visionModel': 'Vision Model',
@@ -235,6 +300,45 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
 };
 
 export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
+  'appearance.title': '外观',
+  'appearance.shared': '默认明暗模式',
+  'appearance.sharedHint': 'CLI 与未单独选择颜色模式的浏览器共用。',
+  'appearance.mode': '颜色模式',
+  'appearance.system': '跟随系统',
+  'appearance.light': '浅色',
+  'appearance.dark': '深色',
+  'appearance.inherited': '沿用默认明暗模式',
+  'appearance.current': '当前模式',
+  'appearance.theme': '主题',
+  'appearance.themeHint': '选择预设，再调整颜色和字体。',
+  'appearance.graphite-light': '柔和石墨',
+  'appearance.classic-light': '经典白',
+  'appearance.qwen-dark': 'Qwen 深色',
+  'appearance.ink-dark': '墨蓝',
+  'appearance.accent': '强调色',
+  'appearance.accentHint': '用于选中控件和键盘焦点提示。',
+  'appearance.default': '默认',
+  'appearance.blue': '蓝色',
+  'appearance.green': '绿色',
+  'appearance.violet': '紫色',
+  'appearance.amber': '琥珀色',
+  'appearance.background': '背景',
+  'appearance.backgroundHint': '设置对话内容的背景色。',
+  'appearance.foreground': '前景',
+  'appearance.foregroundHint': '设置主要文字的颜色。',
+  'appearance.colorFormat': '请输入六位色值，例如 #336699。',
+  'appearance.contrastLight':
+    '请选择更浅的背景或更深的文字，保证内容清晰可读。',
+  'appearance.contrastDark': '请选择更深的背景或更浅的文字，保证内容清晰可读。',
+  'appearance.font': '字体',
+  'appearance.fontHint': '设置菜单和控件的字体。',
+  'appearance.sans': '系统',
+  'appearance.serif': '衬线',
+  'appearance.mono': '等宽',
+  'appearance.advanced': '高级',
+  'appearance.reset': '恢复当前主题',
+  'appearance.inherit': '沿用默认明暗模式',
+  'appearance.care': '关怀模式已增强对比度，关闭后恢复所选颜色。',
   'settings.label.experimental.generatedUi': 'Generated UI 生成式界面',
   'settings.description.experimental.generatedUi':
     '在 Web Shell 等受支持的本地会话中，用内置 Generated UI 展示交互视图。默认开启。关闭后立即作用于运行中的会话；在关闭状态下启动的会话，需要重新创建才能开启。',
@@ -263,6 +367,17 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.models.saved': '已保存',
   'model.setCompaction': '设置压缩模型',
   'settings.label.advisorModel': '顾问模型',
+  'settings.label.serve.newSessionModel': '新主会话模型',
+  'settings.description.serve.newSessionModel':
+    '仅用于未指定模型的新 Web Shell 主会话，不影响已有会话。',
+  'settings.label.serve.subSessionModel': '子会话模型',
+  'settings.description.serve.subSessionModel':
+    '可固定渠道或继承父会话已生效的模型。显式指定的模型优先。',
+  'settings.option.serve.newSessionModel.default': '沿用代理默认模型',
+  'settings.option.serve.subSessionModel.default': '沿用代理默认模型',
+  'settings.option.serve.subSessionModel.inherit': '继承父会话当前模型',
+  'settings.option.serve.newSessionModel.unavailable': '渠道不可用，请重新选择',
+  'settings.option.serve.subSessionModel.unavailable': '渠道不可用，请重新选择',
   'settings.label.compactionModel': '压缩模型',
   'settings.label.imageModel': '生图模型',
   'settings.label.voiceModel': '语音转写模型',
@@ -318,6 +433,8 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.modifiedIn': (v) => `（已在${v?.scope ?? ''}中修改）`,
   'settings.alsoModifiedIn': (v) => `（同时在${v?.scope ?? ''}中修改）`,
   'settings.invalidNumber': '无效数字',
+  'settings.autoCompactThreshold.invalid': (v) =>
+    `请输入 ${v?.min ?? ''} 到 ${v?.max ?? ''} 之间的百分比。`,
   'settings.invalidInteger': '请输入整数。',
   'settings.numberOutOfRange': (v) =>
     `请输入 ${v?.min ?? ''} 至 ${v?.max ?? ''} 之间的数值。`,
@@ -349,6 +466,8 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.localControl.openConnections': '远程访问与连接',
   'settings.localControl.openInSettings': '在设置中打开本地控制',
   'settings.models.title': '模型',
+  'settings.models.auxiliary': '辅助模型',
+  'settings.models.advanced': '高级设置',
   'settings.models.count': (v) => `${v?.count ?? 0} 个模型`,
   'settings.models.currentSummary': (v) => `当前：${v?.model ?? ''}`,
   'settings.models.filter': '筛选模型',
@@ -431,7 +550,7 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.description.general.enableAutoUpdate': '启动时自动检查并安装更新。',
   'settings.label.general.showSessionRecap': '显示会话回顾',
   'settings.description.general.showSessionRecap':
-    '离开终端一段时间后返回时，自动显示一行“上次停在这里”的回顾。默认关闭。也可以随时使用 /recap 手动触发。',
+    '离开一段时间后返回时，在输入区上方自动显示可展开的两行“上次停在这里”的回顾。默认关闭。也可以随时使用 /recap 手动触发。',
   'settings.label.general.sessionRecapAwayThresholdMinutes':
     '会话回顾离开阈值（分钟）',
   'settings.description.general.sessionRecapAwayThresholdMinutes':
@@ -513,10 +632,10 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
     '对话结束后显示可选反馈对话框，帮助改进 Qwen 表现。',
   'settings.label.ui.enableFollowupSuggestions': '启用后续建议',
   'settings.description.ui.enableFollowupSuggestions':
-    '任务完成后显示上下文相关的后续建议。按 Tab 或右方向键插入，按 Enter 接受并提交。',
+    followupRecapMessages['zh-CN'].enabled,
   'settings.label.ui.followupSuggestionCount': '后续建议条数',
   'settings.description.ui.followupSuggestionCount':
-    '每次回答后生成的可点击后续问题数量。1 保留输入框内的一条建议；2-3 改为在最新回答下方显示可点击列表。',
+    followupRecapMessages['zh-CN'].count,
   'settings.label.ui.compactMode': '紧凑模式',
   'settings.description.ui.compactMode':
     '已退役：紧凑视图在 TUI 和 Web Shell 中都始终开启。保留此键是为了让既有设置文件不再出现告警。',
@@ -541,6 +660,9 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.ui.sidebar.showArtifacts': '显示产物入口',
   'settings.description.ui.sidebar.showArtifacts':
     '在 Web Shell 侧栏列出产物入口。关闭只隐藏工作区产物库按钮——会话自身的产物面板不受影响。',
+  'settings.label.ui.sidebar.showResourceStrip': '常驻资源水位条',
+  'settings.description.ui.sidebar.showResourceStrip':
+    '即使系统健康，也在 Web Shell 侧栏顶部固定显示紧凑的 Daemon 负载、内存与磁盘余量条。',
   'settings.label.ui.showToolCallDetails': '显示工具调用详情',
   'settings.description.ui.showToolCallDetails':
     '内联显示工具的参数和结果。关闭后普通工具调用渲染为单行摘要；在虚拟化历史中点击摘要或按 Ctrl+O 可展开详情。审批提示、用户主动发起的 shell 命令和获得焦点的交互式 shell 保持展开。',
@@ -575,6 +697,9 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.advisorMaxUses': 'Advisor 会话调用上限',
   'settings.description.advisorMaxUses':
     '每个会话中 Advisor 原生请求的最大次数，由执行器及其子代理共享。失败的请求也计数。0 表示不限制。每次请求都会把会话内容发送给所选服务商并消耗额外 token。仅 user 和 system 作用域的设置生效。',
+  'settings.label.context.autoCompactThreshold': '自动压缩阈值',
+  'settings.description.context.autoCompactThreshold':
+    '自动压缩上下文的百分比上限，范围为 1%（0.01）到 100%（1），默认值为 85%（0.85）。较小的上下文窗口可能会提前压缩，以便为摘要留出空间。',
   'settings.label.context.fileFiltering.respectGitIgnore': '遵守 .gitignore',
   'settings.description.context.fileFiltering.respectGitIgnore':
     '搜索时遵守 .gitignore 文件。',
@@ -713,6 +838,46 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
 };
 
 export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
+  'appearance.title': 'Внешний вид',
+  'appearance.shared': 'Цветовой режим по умолчанию',
+  'appearance.sharedHint': 'Для CLI и браузеров без локальных настроек.',
+  'appearance.mode': 'Цветовой режим',
+  'appearance.system': 'Системный',
+  'appearance.light': 'Светлый',
+  'appearance.dark': 'Тёмный',
+  'appearance.inherited': 'Используется общий режим',
+  'appearance.current': 'Текущий режим',
+  'appearance.theme': 'Тема',
+  'appearance.themeHint': 'Выберите тему и настройте цвета и шрифт.',
+  'appearance.graphite-light': 'Мягкий графит',
+  'appearance.classic-light': 'Классическая белая',
+  'appearance.qwen-dark': 'Тёмная Qwen',
+  'appearance.ink-dark': 'Чернильная',
+  'appearance.accent': 'Акцентный цвет',
+  'appearance.accentHint': 'Для выделения и фокуса клавиатуры.',
+  'appearance.default': 'По умолчанию',
+  'appearance.blue': 'Синий',
+  'appearance.green': 'Зелёный',
+  'appearance.violet': 'Фиолетовый',
+  'appearance.amber': 'Янтарный',
+  'appearance.background': 'Фон',
+  'appearance.backgroundHint': 'Цвет фона диалога.',
+  'appearance.foreground': 'Текст',
+  'appearance.foregroundHint': 'Основной цвет текста.',
+  'appearance.colorFormat': 'Введите цвет в формате #336699.',
+  'appearance.contrastLight':
+    'Выберите более светлый фон или более тёмный текст.',
+  'appearance.contrastDark':
+    'Выберите более тёмный фон или более светлый текст.',
+  'appearance.font': 'Шрифт',
+  'appearance.fontHint': 'Шрифт меню и элементов управления.',
+  'appearance.sans': 'Системный',
+  'appearance.serif': 'С засечками',
+  'appearance.mono': 'Моноширинный',
+  'appearance.advanced': 'Дополнительно',
+  'appearance.reset': 'Сбросить текущую тему',
+  'appearance.inherit': 'Использовать общий режим',
+  'appearance.care': 'Режим заботы временно повышает контрастность.',
   'settings.label.general.outputLanguage': 'Язык: вывод модели',
   'settings.description.general.outputLanguage':
     'Язык, на котором модель отвечает. Оставьте пустым, чтобы следовать языку ввода (auto). Изменения перезаписывают output-language.md сессии и применяются к текущей сессии.',
@@ -758,6 +923,19 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.models.saved': 'Сохранено',
   'model.setCompaction': 'Задать модель сжатия',
   'settings.label.advisorModel': 'Модель Advisor',
+  'settings.label.serve.newSessionModel': 'Модель нового сеанса',
+  'settings.description.serve.newSessionModel':
+    'Для новых сеансов Web Shell без явно выбранной модели. Текущие сеансы не изменятся.',
+  'settings.label.serve.subSessionModel': 'Модель дочернего сеанса',
+  'settings.description.serve.subSessionModel':
+    'Фиксированный канал или действующая модель родителя. Явный выбор имеет приоритет.',
+  'settings.option.serve.newSessionModel.default': 'По умолчанию для агента',
+  'settings.option.serve.subSessionModel.default': 'По умолчанию для агента',
+  'settings.option.serve.subSessionModel.inherit': 'Текущая модель родителя',
+  'settings.option.serve.newSessionModel.unavailable':
+    'Канал недоступен, выберите другой',
+  'settings.option.serve.subSessionModel.unavailable':
+    'Канал недоступен, выберите другой',
   'settings.label.compactionModel': 'Модель сжатия',
   'settings.label.imageModel': 'Модель изображений',
   'settings.label.voiceModel': 'Голосовая модель',
@@ -836,6 +1014,8 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.modifiedIn': (v) => `(Изменено в ${v?.scope ?? ''})`,
   'settings.alsoModifiedIn': (v) => `(Также изменено в ${v?.scope ?? ''})`,
   'settings.invalidNumber': 'Некорректное число',
+  'settings.autoCompactThreshold.invalid': (v) =>
+    `Введите процент от ${v?.min ?? ''} до ${v?.max ?? ''}.`,
   'settings.invalidInteger': 'Введите целое число.',
   'settings.numberOutOfRange': (v) =>
     `Значение должно быть от ${v?.min ?? ''} до ${v?.max ?? ''}.`,
@@ -871,6 +1051,8 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.localControl.openConnections': 'Удалённый доступ и подключения',
   'settings.localControl.openInSettings': 'Открыть Local Control в настройках',
   'settings.models.title': 'Модели',
+  'settings.models.auxiliary': 'Вспомогательные модели',
+  'settings.models.advanced': 'Дополнительные настройки',
   'settings.models.count': (v) => `Моделей: ${v?.count ?? 0}`,
   'settings.models.currentSummary': (v) => `Текущая: ${v?.model ?? ''}`,
   'settings.models.filter': 'Фильтр моделей',
@@ -927,11 +1109,11 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.label.ui.enableFollowupSuggestions':
     'Включить предложения следующих шагов',
   'settings.description.ui.enableFollowupSuggestions':
-    'Показывать контекстные предложения после завершения задачи. Нажмите Tab или стрелку вправо, чтобы вставить, Enter — чтобы принять и отправить.',
+    followupRecapMessages.ru.enabled,
   'settings.label.ui.followupSuggestionCount':
     'Количество предложений следующих шагов',
   'settings.description.ui.followupSuggestionCount':
-    'Сколько кликабельных вопросов генерировать после каждого ответа. 1 — одно встроенное предложение; 2-3 — вместо него кликабельный список под последним ответом.',
+    followupRecapMessages.ru.count,
   'settings.option.ui.chatWidth.1000': 'Обычная',
   'settings.option.ui.chatWidth.wide': 'Сверхширокая',
   'settings.label.visionModel': 'Модель зрения',
@@ -953,7 +1135,7 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'При запуске автоматически проверять и устанавливать обновления.',
   'settings.label.general.showSessionRecap': 'Показывать обзор сессии',
   'settings.description.general.showSessionRecap':
-    'После возвращения в терминал спустя некоторое время автоматически показать строку «на чём остановились». По умолчанию выключено. В любой момент можно вызвать вручную через /recap.',
+    'После возвращения спустя некоторое время автоматически показывать раскрываемую карточку в две строки «на чём остановились» над полем ввода. По умолчанию выключено. В любой момент можно вызвать вручную через /recap.',
   'settings.label.general.sessionRecapAwayThresholdMinutes':
     'Порог отсутствия для обзора сессии (минуты)',
   'settings.description.general.sessionRecapAwayThresholdMinutes':
@@ -1057,6 +1239,10 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.label.ui.sidebar.showArtifacts': 'Показывать пункт «Артефакты»',
   'settings.description.ui.sidebar.showArtifacts':
     'Показывать пункт «Артефакты» в боковой панели Web Shell. Выключение скрывает только кнопку библиотеки артефактов рабочей области — панель артефактов самой сессии не затрагивается.',
+  'settings.label.ui.sidebar.showResourceStrip':
+    'Полоса ресурсов в боковой панели',
+  'settings.description.ui.sidebar.showResourceStrip':
+    'Закреплять компактную полосу нагрузки, памяти и диска daemon в верхней части боковой панели Web Shell даже при нормальной работе.',
   'settings.label.ui.showToolCallDetails':
     'Показывать детали вызовов инструментов',
   'settings.description.ui.showToolCallDetails':
@@ -1087,6 +1273,9 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.label.advisorMaxUses': 'Лимит вызовов Advisor за сессию',
   'settings.description.advisorMaxUses':
     'Максимум нативных запросов Advisor за сессию, общий для исполнителя и его субагентов. Неудачные запросы тоже считаются. 0 — без лимита. Каждый запрос отправляет содержимое сессии выбранному провайдеру и тратит дополнительные токены. Действуют только настройки областей user и system.',
+  'settings.label.context.autoCompactThreshold': 'Порог автоматического сжатия',
+  'settings.description.context.autoCompactThreshold':
+    'Порог автоматического сжатия контекста можно задать от 1% (0.01) до 100% (1). По умолчанию он равен 85% (0.85). При небольшом окне контекста сжатие может начаться раньше, чтобы осталось место для резюме.',
   'settings.label.context.fileFiltering.respectGitIgnore':
     'Соблюдать .gitignore',
   'settings.description.context.fileFiltering.respectGitIgnore':
@@ -1241,6 +1430,45 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
 };
 
 export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
+  'appearance.title': 'المظهر',
+  'appearance.shared': 'نمط الألوان الافتراضي',
+  'appearance.sharedHint':
+    'يستخدمه سطر الأوامر والمتصفحات التي لم تختر نمطًا محليًا.',
+  'appearance.mode': 'نمط الألوان',
+  'appearance.system': 'حسب النظام',
+  'appearance.light': 'فاتح',
+  'appearance.dark': 'داكن',
+  'appearance.inherited': 'يُستخدم النمط الافتراضي',
+  'appearance.current': 'النمط الحالي',
+  'appearance.theme': 'السمة',
+  'appearance.themeHint': 'اختر سمة ثم عدّل الألوان والخط.',
+  'appearance.graphite-light': 'غرافيت ناعم',
+  'appearance.classic-light': 'أبيض كلاسيكي',
+  'appearance.qwen-dark': 'Qwen الداكنة',
+  'appearance.ink-dark': 'أزرق حبري',
+  'appearance.accent': 'لون التمييز',
+  'appearance.accentHint': 'للعناصر المحددة وموضع تركيز لوحة المفاتيح.',
+  'appearance.default': 'افتراضي',
+  'appearance.blue': 'أزرق',
+  'appearance.green': 'أخضر',
+  'appearance.violet': 'بنفسجي',
+  'appearance.amber': 'كهرماني',
+  'appearance.background': 'الخلفية',
+  'appearance.backgroundHint': 'لون خلفية المحادثة.',
+  'appearance.foreground': 'المقدمة',
+  'appearance.foregroundHint': 'لون النص الرئيسي.',
+  'appearance.colorFormat': 'أدخل لونًا بست خانات مثل ‎#336699.',
+  'appearance.contrastLight': 'اختر خلفية أفتح أو نصًا أغمق لسهولة القراءة.',
+  'appearance.contrastDark': 'اختر خلفية أغمق أو نصًا أفتح لسهولة القراءة.',
+  'appearance.font': 'الخط',
+  'appearance.fontHint': 'خط القوائم وعناصر التحكم.',
+  'appearance.sans': 'خط النظام',
+  'appearance.serif': 'مذيّل',
+  'appearance.mono': 'ثابت العرض',
+  'appearance.advanced': 'متقدم',
+  'appearance.reset': 'استعادة السمة الحالية',
+  'appearance.inherit': 'استخدام نمط الألوان الافتراضي',
+  'appearance.care': 'يعزّز وضع العناية التباين مؤقتًا.',
   'settings.label.experimental.generatedUi': 'الواجهة المولّدة (Generated UI)',
   'settings.description.experimental.generatedUi':
     'عرض الواجهات التفاعلية من Generated UI المدمجة في الجلسات المحلية المدعومة مثل Web Shell. مفعّل افتراضياً. يسري إيقاف الميزة فورًا على الجلسات الجارية. إذا بدأت الجلسة والميزة موقوفة، فأعد إنشاء الجلسة لتفعيلها.',
@@ -1252,6 +1480,19 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.models.saved': 'تم الحفظ',
   'model.setCompaction': 'تعيين نموذج الضغط',
   'settings.label.advisorModel': 'نموذج المستشار',
+  'settings.label.serve.newSessionModel': 'نموذج الجلسة الجديدة',
+  'settings.description.serve.newSessionModel':
+    'لجلسات Web Shell الجديدة دون اختيار صريح. لا تتغير الجلسات الحالية.',
+  'settings.label.serve.subSessionModel': 'نموذج الجلسة الفرعية',
+  'settings.description.serve.subSessionModel':
+    'اختر قناة ثابتة أو نموذج الجلسة الأم الفعلي. للاختيار الصريح الأولوية.',
+  'settings.option.serve.newSessionModel.default': 'النموذج الافتراضي للوكيل',
+  'settings.option.serve.subSessionModel.default': 'النموذج الافتراضي للوكيل',
+  'settings.option.serve.subSessionModel.inherit': 'نموذج الجلسة الأم الحالي',
+  'settings.option.serve.newSessionModel.unavailable':
+    'القناة غير متاحة، اختر أخرى',
+  'settings.option.serve.subSessionModel.unavailable':
+    'القناة غير متاحة، اختر أخرى',
   'settings.label.compactionModel': 'نموذج الضغط',
   'settings.label.imageModel': 'نموذج الصور',
   'settings.label.voiceModel': 'نموذج الصوت',
@@ -1310,6 +1551,8 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.modifiedIn': (v) => `(معدّل في ${v?.scope ?? ''})`,
   'settings.alsoModifiedIn': (v) => `(معدّل أيضاً في ${v?.scope ?? ''})`,
   'settings.invalidNumber': 'رقم غير صالح',
+  'settings.autoCompactThreshold.invalid': (v) =>
+    `أدخل نسبة مئوية بين ${v?.min ?? ''} و${v?.max ?? ''}.`,
   'settings.invalidInteger': 'يجب أن تكون القيمة عدداً صحيحاً.',
   'settings.numberOutOfRange': (v) =>
     `يجب أن تكون القيمة بين ${v?.min ?? ''} و ${v?.max ?? ''}.`,
@@ -1343,6 +1586,8 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.localControl.openConnections': 'الوصول عن بُعد والاتصالات',
   'settings.localControl.openInSettings': 'فتح التحكم المحلي في الإعدادات',
   'settings.models.title': 'النماذج',
+  'settings.models.auxiliary': 'النماذج المساعدة',
+  'settings.models.advanced': 'إعدادات متقدمة',
   'settings.models.count': (v) => `عدد النماذج: ${v?.count ?? 0}`,
   'settings.models.currentSummary': (v) => `الحالي: ${v?.model ?? ''}`,
   'settings.models.filter': 'تصفية النماذج',
@@ -1424,7 +1669,7 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
     'التحقق التلقائي من التحديثات وتثبيتها عند بدء التشغيل.',
   'settings.label.general.showSessionRecap': 'إظهار ملخص الجلسة',
   'settings.description.general.showSessionRecap':
-    'إظهار ملخص موجز عند العودة بعد الابتعاد لفترة. معطّل افتراضياً. ويمكن تشغيله يدوياً في أي وقت عبر /recap.',
+    'إظهار ملخص قابل للتوسيع من سطرين حول «أين توقفت» أعلى حقل الإدخال عند العودة بعد الابتعاد لفترة. معطّل افتراضياً. ويمكن تشغيله يدوياً في أي وقت عبر /recap.',
   'settings.label.general.sessionRecapAwayThresholdMinutes':
     'عتبة الغياب لملخص الجلسة (بالدقائق)',
   'settings.description.general.sessionRecapAwayThresholdMinutes':
@@ -1504,10 +1749,10 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
     'عرض نموذج تقييم اختياري بعد الردود للمساعدة في تحسين Qwen Code.',
   'settings.label.ui.enableFollowupSuggestions': 'تفعيل اقتراحات المتابعة',
   'settings.description.ui.enableFollowupSuggestions':
-    'عرض اقتراحات متابعة مرتبطة بالسياق بعد اكتمال المهمة. اضغط Tab أو سهم اليمين للإدراج، وEnter للقبول والإرسال.',
+    followupRecapMessages.ar.enabled,
   'settings.label.ui.followupSuggestionCount': 'عدد اقتراحات المتابعة',
   'settings.description.ui.followupSuggestionCount':
-    'عدد أسئلة المتابعة القابلة للنقر التي يتم إنشاؤها بعد كل إجابة. 1 يبقي الاقتراح المضمن الواحد؛ 2-3 يستبدله بقائمة قابلة للنقر أسفل أحدث إجابة.',
+    followupRecapMessages.ar.count,
   'settings.label.ui.compactMode': 'الوضع المضغوط',
   'settings.description.ui.compactMode':
     'مهجور: العرض المضغوط مفعّل دائماً في كل من TUI وWeb Shell.',
@@ -1532,6 +1777,10 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.label.ui.showToolCallDetails': 'إظهار تفاصيل استدعاءات الأدوات',
   'settings.description.ui.showToolCallDetails':
     'عرض وسائط ونتائج الأدوات مضمّنة. عند إيقافه تظهر الاستدعاءات العادية كملخص من سطر واحد.',
+  'settings.label.ui.sidebar.showResourceStrip':
+    'شريط الموارد في الشريط الجانبي',
+  'settings.description.ui.sidebar.showResourceStrip':
+    'تثبيت شريط مدمج لحمل الخادم والذاكرة والقرص أعلى الشريط الجانبي حتى في الحالة السليمة.',
   'settings.label.privacy.usageStatisticsEnabled': 'تفعيل إحصائيات الاستخدام',
   'settings.description.privacy.usageStatisticsEnabled':
     'السماح بجمع إحصائيات الاستخدام.',
@@ -1557,6 +1806,9 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.label.advisorMaxUses': 'حد استدعاءات المستشار بالجلسة',
   'settings.description.advisorMaxUses':
     'أقصى عدد من طلبات المستشار الأصلية لكل جلسة (0 يعني بلا حد).',
+  'settings.label.context.autoCompactThreshold': 'حد الضغط التلقائي',
+  'settings.description.context.autoCompactThreshold':
+    'الحد الأعلى لضغط السياق تلقائيًا، من 1٪ (0.01) إلى 100٪ (1). القيمة الافتراضية 85٪ (0.85). قد يبدأ الضغط مبكرًا في نوافذ السياق الصغيرة لترك مساحة للملخص.',
   'settings.label.context.fileFiltering.respectGitIgnore': 'احترام .gitignore',
   'settings.description.context.fileFiltering.respectGitIgnore':
     'احترام ملفات .gitignore أثناء البحث.',

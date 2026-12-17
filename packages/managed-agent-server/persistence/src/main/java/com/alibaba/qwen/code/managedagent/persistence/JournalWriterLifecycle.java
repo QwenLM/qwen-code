@@ -23,7 +23,6 @@ import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.nio.charset.StandardCharsets;
@@ -92,6 +91,24 @@ final class JournalWriterLifecycle {
         RestoreHead head = storeRows.restoreHead(locked);
         if (!"READY".equals(head.recoveryStatus())) {
             throw JournalStoreRows.conflict("managed_session_recovery_blocked", "The Session is blocked from snapshot publication.");
+        }
+        return head;
+    }
+
+    RestoreHead lockRecoveryImageWriter(String tenant, String workspace, String session, String writer,
+            long generation, String token) {
+        JournalStoreRows.validateScope(tenant, workspace, session);
+        fencing.requireCredential(tenant, workspace, session, token);
+        JournalStoreRows.validateStableId(writer, "writerId", 128);
+        JournalStoreRows.validateCounter(generation, "writerGeneration", 1);
+        // No tenant guard: publication holds no row before the Session root
+        // and copies no resource, so retention has nothing to protect here.
+        lockPublicationWriter(tenant, workspace, session, writer, generation, token, false, false);
+        fencing.requireOrdinaryAdmission(tenant, session);
+        RestoreHead head = storeRows.restoreHead(storeRows.requireHeadForUpdate(tenant, session));
+        if (!"READY".equals(head.recoveryStatus())) {
+            throw JournalStoreRows.conflict("managed_session_recovery_blocked",
+                    "The Session is blocked from recovery image publication.");
         }
         return head;
     }
@@ -179,13 +196,25 @@ final class JournalWriterLifecycle {
                 tenantId, JournalFencing.GUARD_ACQUIRE_TIMEOUT_SECONDS));
         fencing.lockSessionFirst(tenantId, sessionId);
         WorkspaceMigrationAdmission.requireSessionOpenForAdmission(jdbc, tenantId, sessionId, request.workspaceId());
-        storeRows.ensureSessionRoot(tenantId, sessionId);
+        // The read above pinned the snapshot, and stream and head rows are never
+        // deleted, so a key the snapshot shows is not inserted again: a duplicate
+        // insert keeps its AUTO_INCREMENT PRIMARY tail locked until commit, which
+        // queues other tenants' inserts there and deadlocks a second one (#20962).
+        if (jdbc.queryForList("SELECT 1 FROM ma_event_stream WHERE tenant_id = ? AND session_id = ?"
+                + " AND stream_kind = 'SESSION' AND stream_id = ''", tenantId, sessionId).isEmpty()) {
+            storeRows.ensureSessionRoot(tenantId, sessionId);
+        } else {
+            ToolPublicationRetentionStore.lockSessionRoot(jdbc, tenantId, sessionId);
+        }
         fencing.requirePlacement(tenantId, request.workspaceId(), sessionId, writerToken, request.writerId(), true);
         bindControlSessionStorage(tenantId, request.workspaceId(), sessionId);
         // Materialize the key before any locking read: missing-key RR locks can
         // deadlock independent tenants when both first writers insert a head.
-        jdbc.update("INSERT IGNORE INTO ma_session_head (tenant_id, harness_session_id, session_id, head_kind, phase, gmt_create, gmt_modified) VALUES (?, ?, ?, 'HARNESS', 'OPEN', " + ManagedSchemaTime.SQL_NOW + ", " + ManagedSchemaTime.SQL_NOW + ")",
-                tenantId, sessionId, sessionId);
+        if (jdbc.queryForList("SELECT 1 FROM ma_session_head WHERE tenant_id = ? AND harness_session_id = ?",
+                tenantId, sessionId).isEmpty()) {
+            jdbc.update("INSERT IGNORE INTO ma_session_head (tenant_id, harness_session_id, session_id, head_kind, phase, gmt_create, gmt_modified) VALUES (?, ?, ?, 'HARNESS', 'OPEN', " + ManagedSchemaTime.SQL_NOW + ", " + ManagedSchemaTime.SQL_NOW + ")",
+                    tenantId, sessionId, sessionId);
+        }
         if (authority != null) {
             JdbcWorkspaceLifecycleStore.requireClaim(jdbc, tenantId, sessionId, authority,
                     JdbcWorkspaceLifecycleStore.resourceClaim(jdbc, tenantId, sessionId, authority));
@@ -204,6 +233,7 @@ final class JournalWriterLifecycle {
         Timestamp createdAt = storeRows.databaseNow();
         Timestamp initialLeaseUntil = plusMillis(createdAt,
                 request.leaseMillis());
+        Long bootEpoch = JdbcHarnessBootLeaseStore.acquisitionEpoch(jdbc, request.writerId(), createdAt.getTime());
         List<String> kinds =
                 jdbc.queryForList(
                         "SELECT head_kind FROM ma_session_head WHERE tenant_id = ? AND harness_session_id = ?"
@@ -213,32 +243,17 @@ final class JournalWriterLifecycle {
                         sessionId);
         if (!kinds.isEmpty() && "HARNESS".equals(kinds.getFirst())) {
             jdbc.update(
-                    "UPDATE ma_session_head SET head_kind = 'MANAGED_SESSION', workspace_id = ?, has_activity_diagnostics = 0, state = 'ACTIVE', writer_generation = 1, writer_id = ?, writer_lease_until = ?, lease_token_hash = ?, journal_revision = 0, wake_head_revision = 0, cleanup_head_revision = 0, committed_sequence = 0, activation_epoch = 0, compacted_through_revision = 0, recovery_status = 'READY', gmt_modified = ? WHERE tenant_id = ? AND harness_session_id = ? AND head_kind = 'HARNESS'",
+                    "UPDATE ma_session_head SET head_kind = 'MANAGED_SESSION', workspace_id = ?, has_activity_diagnostics = 0, state = 'ACTIVE', writer_generation = 1, writer_id = ?, writer_lease_until = ?, writer_boot_epoch = ?, lease_token_hash = ?, journal_revision = 0, wake_head_revision = 0, cleanup_head_revision = 0, committed_sequence = 0, activation_epoch = 0, compacted_through_revision = 0, recovery_status = 'READY', gmt_modified = ? WHERE tenant_id = ? AND harness_session_id = ? AND head_kind = 'HARNESS'",
                     request.workspaceId(),
                     request.writerId(),
                     initialLeaseUntil.getTime(),
+                    bootEpoch,
                     tokenHash,
                     createdAt.getTime(),
                     tenantId,
                     sessionId);
-            return new WriterGrant(1, JournalStoreRows.epochMillis(initialLeaseUntil), 0, 0, null, 0, false);
-        }
-        try {
-            jdbc.update(
-                    "INSERT INTO ma_session_head (harness_session_id, head_kind, tenant_id, workspace_id, session_id, has_activity_diagnostics, state, writer_generation, writer_id, writer_lease_until, lease_token_hash, journal_revision, wake_head_revision, cleanup_head_revision, committed_sequence, activation_epoch, compacted_through_revision, recovery_status, gmt_create, gmt_modified) VALUES (?, 'MANAGED_SESSION', ?, ?, ?, 0, 'ACTIVE', 1, ?, ?, ?, 0, 0, 0, 0, 0, 0, 'READY', ?, ?)",
-                    sessionId,
-                    tenantId,
-                    request.workspaceId(),
-                    sessionId,
-                    request.writerId(),
-                    initialLeaseUntil.getTime(),
-                    tokenHash,
-                    createdAt.getTime(),
-                    createdAt.getTime());
-            return new WriterGrant(1, JournalStoreRows.epochMillis(initialLeaseUntil), 0, 0,
-                    null, 0, false);
-        } catch (DuplicateKeyException ignored) {
-            // A prior acquire created the row; lock and inspect it below.
+            return advertise(new WriterGrant(1, JournalStoreRows.epochMillis(initialLeaseUntil), 0, 0, null, 0, false),
+                    bootEpoch != null);
         }
         JournalStoreRows.HeadRow head = storeRows.requireHeadForUpdate(tenantId, sessionId);
         storeRows.requireHeadScope(head, tenantId, request.workspaceId(), sessionId);
@@ -265,12 +280,13 @@ final class JournalWriterLifecycle {
             Timestamp leaseUntil = laterOf(head.writerLeaseUntil(),
                     plusMillis(now, request.leaseMillis()));
             jdbc.update(
-                    "UPDATE ma_session_head SET writer_lease_until = ?, gmt_modified = ? WHERE tenant_id = ? AND harness_session_id = ?",
+                    "UPDATE ma_session_head SET writer_lease_until = ?, writer_boot_epoch = ?, gmt_modified = ? WHERE tenant_id = ? AND harness_session_id = ?",
                     leaseUntil.getTime(),
+                    bootEpoch,
                     now.getTime(),
                     tenantId,
                     sessionId);
-            return grant(head, leaseUntil, true);
+            return advertise(grant(head, leaseUntil, true), bootEpoch != null);
         }
         long generation = JournalStoreRows.increment(head.writerGeneration(),
                 "writer generation");
@@ -284,18 +300,19 @@ final class JournalWriterLifecycle {
         // pace, so a crash after accepting an immediate input is recovered as
         // today; it never lowers a delay a claim just set.
         jdbc.update(
-                "UPDATE ma_session_head SET state = 'ACTIVE', writer_generation = ?, writer_id = ?, writer_lease_until = ?, writer_boot_epoch = NULL, lease_token_hash = ?, gmt_modified = ?, wake_seal_revision = NULL, wake_seal_background = 0, wake_seal_parked_prompt_id = NULL, wake_seal_parked_until = NULL, wake_seal_parked_approval_revision = NULL, wake_seal_parked_owner = NULL, wake_retry_at = LEAST(wake_retry_at, ?) WHERE tenant_id = ? AND harness_session_id = ?",
+                "UPDATE ma_session_head SET state = 'ACTIVE', writer_generation = ?, writer_id = ?, writer_lease_until = ?, writer_boot_epoch = ?, lease_token_hash = ?, gmt_modified = ?, wake_seal_revision = NULL, wake_seal_background = 0, wake_seal_parked_prompt_id = NULL, wake_seal_parked_until = NULL, wake_seal_parked_approval_revision = NULL, wake_seal_parked_owner = NULL, wake_retry_at = LEAST(wake_retry_at, ?) WHERE tenant_id = ? AND harness_session_id = ?",
                 generation,
                 request.writerId(),
                 leaseUntil.getTime(),
+                bootEpoch,
                 tokenHash,
                 now.getTime(),
                 now.getTime() + JdbcWakeRecoveryStore.RETRY_MS,
                 tenantId,
                 sessionId);
-        return new WriterGrant(generation, JournalStoreRows.epochMillis(leaseUntil),
+        return advertise(new WriterGrant(generation, JournalStoreRows.epochMillis(leaseUntil),
                 head.journalRevision(), head.committedSequence(),
-                head.lastCommitDigest(), head.activationEpoch(), false);
+                head.lastCommitDigest(), head.activationEpoch(), false), bootEpoch != null);
     }
 
     WriterGrant renewWriter(String tenantId, String sessionId, String writerToken,
@@ -357,9 +374,9 @@ final class JournalWriterLifecycle {
                     leaseUntil.getTime(), until, now.getTime(), tenantId, sessionId);
             var lease = new ManagedSessionStoreModels.ActivationLease(
                     activation.activationId(), activation.epoch(), activation.renewalSeq(), until);
-            return new WriterGrant(head.writerGeneration(), JournalStoreRows.epochMillis(leaseUntil), head.journalRevision(),
-                    head.committedSequence(), head.lastCommitDigest(), head.activationEpoch(), false,
-                    true, lease);
+            return advertise(new WriterGrant(head.writerGeneration(), JournalStoreRows.epochMillis(leaseUntil),
+                    head.journalRevision(), head.committedSequence(), head.lastCommitDigest(), head.activationEpoch(),
+                    false, true, lease), HeadLiveness.bootLease(head, now));
         }
         jdbc.update(
                 "UPDATE ma_session_head SET writer_lease_until = ?, gmt_modified = ? WHERE tenant_id = ? AND harness_session_id = ?",
@@ -367,7 +384,7 @@ final class JournalWriterLifecycle {
                 now.getTime(),
                 tenantId,
                 sessionId);
-        return grant(head, leaseUntil, false);
+        return advertise(grant(head, leaseUntil, false), HeadLiveness.bootLease(head, now));
     }
 
     SealReceipt sealWriter(String tenantId, String sessionId, String writerToken,
@@ -760,6 +777,10 @@ final class JournalWriterLifecycle {
 
     static Timestamp laterOf(Timestamp left, Timestamp right) {
         return left != null && left.after(right) ? left : right;
+    }
+
+    private static WriterGrant advertise(WriterGrant grant, boolean bootLease) {
+        return bootLease ? grant.withBootLease() : grant;
     }
 
     static void validateLeaseMillis(Long leaseMillis) {

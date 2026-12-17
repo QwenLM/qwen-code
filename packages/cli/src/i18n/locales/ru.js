@@ -708,6 +708,35 @@ export default {
   'Release tag:': 'Тег релиза:',
   'Enabled (User):': 'Включено (Пользователь):',
   'Enabled (Workspace):': 'Включено (Рабочее пространство):',
+  'Workspaces:': 'Рабочие пространства:',
+  'Include versioned extensions bound only to other workspaces.':
+    'Включать версионированные расширения, привязанные только к другим рабочим пространствам.',
+  'No extensions active in this workspace. Use --all to see all installed versions.':
+    'В этом рабочем пространстве нет активных расширений. Используйте --all, чтобы показать все установленные версии.',
+  'Removes unreferenced versioned extensions.':
+    'Удаляет неиспользуемые версионированные расширения без ссылок.',
+  'Show what would be pruned without modifying disk or store state.':
+    'Показать, что будет удалено, без изменения диска и состояния хранилища.',
+  'Drop version bindings whose workspace directory no longer exists on disk before pruning.':
+    'Перед очисткой удалить привязки версий, каталоги рабочих пространств которых больше не существуют на диске.',
+  'No unused extension versions to prune.':
+    'Нет неиспользуемых версий расширений для очистки.',
+  'Would prune {{count}} stale workspace reference(s).':
+    'Будет удалено устаревших ссылок рабочих пространств: {{count}}.',
+  'Pruned {{count}} stale workspace reference(s).':
+    'Удалено устаревших ссылок рабочих пространств: {{count}}.',
+  'Would prune {{name}} ({{slot}}) at {{directory}}':
+    'Будет удалено {{name}} ({{slot}}) в {{directory}}',
+  'Pruned {{name}} ({{slot}}) at {{directory}}':
+    'Удалено {{name}} ({{slot}}) в {{directory}}',
+  'Version slot shown by extensions list --all, or "primary" for the global install.':
+    'Слот версии из вывода extensions list --all или "primary" для глобальной установки.',
+  'Extension "{{name}}" matching slot "{{slot}}" not found.':
+    'Расширение «{{name}}» со слотом «{{slot}}» не найдено.',
+  'Multiple extensions match "{{name}}" and slot "{{slot}}". Use the extension name.':
+    'Несколько расширений соответствуют «{{name}}» и слоту «{{slot}}». Укажите имя расширения.',
+  'Install a new version of "{{name}}" with --scope workspace to switch this workspace to it.':
+    'Установите новую версию «{{name}}» с --scope workspace, чтобы переключить это рабочее пространство на неё.',
   'Context files:': 'Контекстные файлы:',
   'Skills:': 'Навыки:',
   'Agents:': 'Агенты:',
@@ -1171,6 +1200,8 @@ export default {
     'Не удалось сжать историю чата, потому что сводка сжатия была усечена.',
   'Could not compress chat history due to an API error.':
     'Не удалось сжать историю чата из-за ошибки API.',
+  'Could not compress chat history due to an API error: {{detail}}.':
+    'Не удалось сжать историю чата из-за ошибки API: {{detail}}.',
   'Could not compress chat history because it is too large for the context window.':
     'Не удалось сжать историю чата: она слишком велика для контекстного окна.',
   // ============================================================================
@@ -2545,6 +2576,7 @@ export default {
   'toolDisplayName.RecordSource': 'Записать источник',
   'toolDisplayName.ReportFindings': 'Сообщить о находках',
   'toolDisplayName.DisplayImage': 'Показать изображение',
+  'toolDisplayName.PruneToolResult': 'Сократить результат инструмента',
   'toolDisplayName.Skill': 'Навык',
   'toolDisplayName.EnterPlanMode': 'Войти в режим планирования',
   'toolDisplayName.ExitPlanMode': 'Выйти из режима планирования',
@@ -2553,6 +2585,8 @@ export default {
   'toolDisplayName.ListFiles': 'Список файлов',
   'toolDisplayName.Lsp': 'LSP',
   'toolDisplayName.AskUserQuestion': 'Вопрос пользователю',
+  'toolDisplayName.AskUserQuestionAsync': 'Асинхронный вопрос пользователю',
+  'toolDisplayName.WaitForUserInput': 'Дождаться ответа пользователя',
   'toolDisplayName.CronCreate': 'Создать расписание',
   'toolDisplayName.CronList': 'Список расписаний',
   'toolDisplayName.CronDelete': 'Удалить расписание',
@@ -3213,4 +3247,8 @@ export default {
     'Пробел или d — переключить · Esc — назад',
   'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
     'Чтобы добавить или изменить хуки, отредактируйте settings.json напрямую или спросите Qwen Code.',
+  'Memories are advisory context, not enforced rules. Use /permissions for rules that must be enforced.':
+    'Записи памяти — это рекомендательный контекст, а не обязательные правила. Для правил, которые должны строго соблюдаться, используйте /permissions.',
+  'advisory context only; use /permissions for enforced rules':
+    'только рекомендательный контекст; для обязательных правил используйте /permissions',
 };

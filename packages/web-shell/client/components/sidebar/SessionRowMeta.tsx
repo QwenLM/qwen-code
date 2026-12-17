@@ -22,11 +22,7 @@ export interface SessionRowMetaProps {
   continuationShortLabel: string;
   running: boolean;
   leftShowsRunningStatus: boolean;
-  backgroundTasks: boolean;
-  backgroundRunning: boolean;
-  liveStarting: boolean;
   busyLabel: string;
-  backgroundRunningLabel: string;
   gitIcon: ReactNode;
   worktreeLabel?: string;
   /**
@@ -76,37 +72,20 @@ export function SessionRowMeta({
   continuationShortLabel,
   running,
   leftShowsRunningStatus,
-  backgroundTasks,
-  backgroundRunning,
-  liveStarting,
   busyLabel,
-  backgroundRunningLabel,
   gitIcon,
   worktreeLabel,
   stackMarker,
   actionsContent,
 }: SessionRowMetaProps) {
-  const showRightSpinner =
-    running && (!useActionSheet || !leftShowsRunningStatus);
-
-  const loadingSpinner = showRightSpinner ? (
-    <span
-      className={cx(
-        styles.sessionLoading,
-        backgroundTasks && styles.sessionLoadingBackground,
-      )}
-      // Stay unnamed only while the status dot is actually rendered to carry
-      // the name: repeating it would make the row announce it twice, and a
-      // live-starting row swaps the dot for its own spinner, leaving this as
-      // the carrier.
-      aria-label={backgroundRunning && !liveStarting ? undefined : busyLabel}
-      title={
-        backgroundTasks && !backgroundRunning
-          ? `${busyLabel} · ${backgroundRunningLabel}`
-          : undefined
-      }
-    />
-  ) : null;
+  const loadingSpinner =
+    running && !leftShowsRunningStatus ? (
+      <span
+        className={styles.sessionLoading}
+        role="img"
+        aria-label={busyLabel}
+      />
+    ) : null;
 
   const attentionNode = attention ? (
     <span
@@ -168,17 +147,17 @@ export function SessionRowMeta({
   const prefix =
     details && branchLabel?.match(/^[a-zA-Z0-9_-]{1,8}\/(?=.)/)?.[0];
   const activity = details?.activity;
-  const shortTime = hasPrBadge || branchLabel ? activity?.short : undefined;
-  const showSecondary =
-    details ||
-    hasMobileSecondaryMeta({
-      hasPrBadge,
-      goalMarker,
-      scheduledTaskMarker,
-      attention,
-      needsContinuation,
-      worktreeLabel,
-    });
+  const hasSecondaryMeta = hasMobileSecondaryMeta({
+    hasPrBadge,
+    goalMarker,
+    scheduledTaskMarker,
+    attention,
+    needsContinuation,
+    worktreeLabel: branchLabel,
+  });
+  const shortTime =
+    hasSecondaryMeta || Boolean(stackMarker) ? activity?.short : undefined;
+  const showSecondary = Boolean(details) || hasSecondaryMeta;
 
   return (
     <>

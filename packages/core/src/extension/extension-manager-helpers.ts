@@ -30,6 +30,27 @@ export function filterMcpConfig(original: MCPServerConfig): MCPServerConfig {
   return Object.freeze(rest);
 }
 
+export function filterExtensionMcpServers(
+  mcpServers: Record<string, MCPServerConfig> | undefined,
+  options?: { nullPrototype?: boolean },
+): Record<string, MCPServerConfig> | undefined {
+  if (!mcpServers) {
+    return undefined;
+  }
+  const filtered: Record<string, MCPServerConfig> = options?.nullPrototype
+    ? (Object.create(null) as Record<string, MCPServerConfig>)
+    : {};
+  for (const [name, spec] of Object.entries(mcpServers)) {
+    Object.defineProperty(filtered, name, {
+      value: filterMcpConfig(spec),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return filtered;
+}
+
 export async function loadCommandsFromDir(dir: string): Promise<string[]> {
   const globOptions = {
     nodir: true,

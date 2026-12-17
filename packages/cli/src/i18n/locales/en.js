@@ -272,6 +272,7 @@ export default {
   'toolDisplayName.RecordSource': 'toolDisplayName.RecordSource',
   'toolDisplayName.ReportFindings': 'toolDisplayName.ReportFindings',
   'toolDisplayName.DisplayImage': 'toolDisplayName.DisplayImage',
+  'toolDisplayName.PruneToolResult': 'toolDisplayName.PruneToolResult',
   'toolDisplayName.Skill': 'toolDisplayName.Skill',
   'toolDisplayName.EnterPlanMode': 'toolDisplayName.EnterPlanMode',
   'toolDisplayName.ExitPlanMode': 'toolDisplayName.ExitPlanMode',
@@ -280,6 +281,9 @@ export default {
   'toolDisplayName.ListFiles': 'toolDisplayName.ListFiles',
   'toolDisplayName.Lsp': 'toolDisplayName.Lsp',
   'toolDisplayName.AskUserQuestion': 'toolDisplayName.AskUserQuestion',
+  'toolDisplayName.AskUserQuestionAsync':
+    'toolDisplayName.AskUserQuestionAsync',
+  'toolDisplayName.WaitForUserInput': 'toolDisplayName.WaitForUserInput',
   'toolDisplayName.CronCreate': 'toolDisplayName.CronCreate',
   'toolDisplayName.CronList': 'toolDisplayName.CronList',
   'toolDisplayName.CronDelete': 'toolDisplayName.CronDelete',
@@ -1112,6 +1116,35 @@ export default {
   'Release tag:': 'Release tag:',
   'Enabled (User):': 'Enabled (User):',
   'Enabled (Workspace):': 'Enabled (Workspace):',
+  'Workspaces:': 'Workspaces:',
+  'Include versioned extensions bound only to other workspaces.':
+    'Include versioned extensions bound only to other workspaces.',
+  'No extensions active in this workspace. Use --all to see all installed versions.':
+    'No extensions active in this workspace. Use --all to see all installed versions.',
+  'Removes unreferenced versioned extensions.':
+    'Removes unreferenced versioned extensions.',
+  'Show what would be pruned without modifying disk or store state.':
+    'Show what would be pruned without modifying disk or store state.',
+  'Drop version bindings whose workspace directory no longer exists on disk before pruning.':
+    'Drop version bindings whose workspace directory no longer exists on disk before pruning.',
+  'No unused extension versions to prune.':
+    'No unused extension versions to prune.',
+  'Would prune {{count}} stale workspace reference(s).':
+    'Would prune {{count}} stale workspace reference(s).',
+  'Pruned {{count}} stale workspace reference(s).':
+    'Pruned {{count}} stale workspace reference(s).',
+  'Would prune {{name}} ({{slot}}) at {{directory}}':
+    'Would prune {{name}} ({{slot}}) at {{directory}}',
+  'Pruned {{name}} ({{slot}}) at {{directory}}':
+    'Pruned {{name}} ({{slot}}) at {{directory}}',
+  'Version slot shown by extensions list --all, or "primary" for the global install.':
+    'Version slot shown by extensions list --all, or "primary" for the global install.',
+  'Extension "{{name}}" matching slot "{{slot}}" not found.':
+    'Extension "{{name}}" matching slot "{{slot}}" not found.',
+  'Multiple extensions match "{{name}}" and slot "{{slot}}". Use the extension name.':
+    'Multiple extensions match "{{name}}" and slot "{{slot}}". Use the extension name.',
+  'Install a new version of "{{name}}" with --scope workspace to switch this workspace to it.':
+    'Install a new version of "{{name}}" with --scope workspace to switch this workspace to it.',
   'Context files:': 'Context files:',
   'Skills:': 'Skills:',
   'Agents:': 'Agents:',
@@ -1805,6 +1838,8 @@ export default {
     'Could not compress chat history because the compression summary was truncated.',
   'Could not compress chat history due to an API error.':
     'Could not compress chat history due to an API error.',
+  'Could not compress chat history due to an API error: {{detail}}.':
+    'Could not compress chat history due to an API error: {{detail}}.',
   'Could not compress chat history because it is too large for the context window.':
     'Could not compress chat history because it is too large for the context window.',
   // ============================================================================
@@ -3174,4 +3209,8 @@ export default {
     'Space or d to toggle · Esc to go back',
   'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
     'To add or modify hooks, edit settings.json directly or ask Qwen Code.',
+  'Memories are advisory context, not enforced rules. Use /permissions for rules that must be enforced.':
+    'Memories are advisory context, not enforced rules. Use /permissions for rules that must be enforced.',
+  'advisory context only; use /permissions for enforced rules':
+    'advisory context only; use /permissions for enforced rules',
 };

@@ -28,11 +28,7 @@ function render(props: Partial<SessionRowMetaProps> = {}): void {
     continuationShortLabel: 'Cont.',
     running: false,
     leftShowsRunningStatus: false,
-    backgroundTasks: false,
-    backgroundRunning: false,
-    liveStarting: false,
     busyLabel: 'Running',
-    backgroundRunningLabel: 'Running in background',
     gitIcon: null,
     actionsContent: null,
     ...props,
@@ -93,5 +89,18 @@ describe('SessionRowMeta stack marker placement', () => {
 
     expect(secondary()).not.toBeNull();
     expect(pill()).toBeNull();
+  });
+
+  it('abbreviates time beside a stack-only marker in detailed mode', () => {
+    render({
+      details: { activity: { full: '3 min ago', short: '3m' } },
+      stackMarker,
+    });
+
+    const time = secondary()?.querySelector('time');
+    expect(secondary()?.contains(pill()!)).toBe(true);
+    expect(time?.textContent).toBe('3m');
+    expect(time?.title).toBe('3 min ago');
+    expect(time?.getAttribute('aria-label')).toBe('3 min ago');
   });
 });

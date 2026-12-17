@@ -251,5 +251,11 @@ public class LiteTopicEventTransportTest {
         assertThrows(IllegalStateException.class,
                 () -> WakeBootstrapLanes.liteTopics(BOOTSTRAP, WakeBootstrapLanes.MAX_SHARDS + 1));
         assertThrows(IllegalStateException.class, () -> WakeBootstrapLanes.liteTopics("   ", 16));
+        // Longest derived shard name must stay within the 64-character RocketMQ LiteTopic limit.
+        assertEquals(16, WakeBootstrapLanes.liteTopics("a".repeat(61), 16).size());
+        assertThrows(IllegalStateException.class, () -> WakeBootstrapLanes.liteTopics("a".repeat(62), 16));
+        assertThrows(IllegalStateException.class, () -> WakeBootstrapLanes.liteTopics("a".repeat(64), 16));
+        assertEquals(List.of("a".repeat(64)), WakeBootstrapLanes.liteTopics("a".repeat(64), 1));
+        assertThrows(IllegalStateException.class, () -> WakeBootstrapLanes.liteTopics("a".repeat(65), 1));
     }
 }

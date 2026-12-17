@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { managedToolDigest } from '../tools/managed-tool-protocol.js';
 import {
   MANAGED_SESSION_COMMIT_SUBTYPE,
   MANAGED_SESSION_EVENT_SUBTYPE,
@@ -12,6 +11,7 @@ import {
   MANAGED_SESSION_LIMITS,
   ManagedSessionRecordError,
   createManagedSessionEventInterner,
+  decodedManagedSessionCommitDigest,
   decodedManagedSessionEventsDigest,
   managedSessionKeysEqual,
   parseManagedSessionCommitMarkerFromRecordJson,
@@ -103,6 +103,26 @@ export interface ManagedSessionJournalScan {
   readonly foreignRecords: number;
   /** Engine ownership records written before the Managed header. */
   readonly engineRecords: number;
+  /**
+   * Set when an earlier eviction already removed events and receipts from
+   * this scan, as in a recovery image: what it removed, which the authority's
+   * own eviction merges instead of recomputing.
+   */
+  readonly evicted?: ManagedSessionEvictionFacts;
+}
+
+/** What eviction removed that the authority still needs. */
+export interface ManagedSessionEvictionFacts {
+  /** Some settled Turn's `message.delta` events were evicted. */
+  readonly evictedDeltas: boolean;
+  /** Some transaction receipts were evicted. */
+  readonly evictedTransactions: boolean;
+  /** The first streamed delta sequence of each message, evicted or not. */
+  readonly streamedDeltaFirstSequence: ReadonlyMap<string, number>;
+  /** The evicted `message.delta` with the highest sequence. */
+  readonly latestEvictedDelta: ManagedSessionEvent | undefined;
+  /** The activations an `installActivation` receipt installed. */
+  readonly installedActivations: ReadonlySet<string>;
 }
 
 export interface ManagedSessionJournalReader {
@@ -186,6 +206,11 @@ export interface ManagedSessionJournalHandle
     operation: string,
     commandId: string,
   ): Promise<ManagedSessionCommittedTransaction | undefined>;
+  /**
+   * The lease an activation claims while the writer's boot holds a boot
+   * lease, which lets it take the longest lease; undefined otherwise.
+   */
+  bootLeaseDurationMs?(): number | undefined;
   /** Undefined means the store requires event-based activation renewal. */
   renewActivation?(request: {
     readonly activationId: string;
@@ -403,10 +428,7 @@ export function decodeManagedSessionJournalLine(
       record,
       byteLength,
       marker,
-      commitDigest: managedToolDigest(
-        marker,
-        MANAGED_SESSION_LIMITS.maxCommitMarkerBytes,
-      ),
+      commitDigest: decodedManagedSessionCommitDigest(marker),
     } as ManagedSessionJournalLine;
   }
   return { record, byteLength } as ManagedSessionJournalLine;
@@ -414,13 +436,15 @@ export function decodeManagedSessionJournalLine(
 
 /**
  * The same scan over complete lines a reader has already decoded, so a reader
- * that checked each transaction's records does not parse them again.
+ * that checked each transaction's records does not parse them again. With a
+ * `base`, the lines continue that committed scan and keep its eviction facts.
  */
 export function scanManagedSessionJournalLines(
   lines: readonly ManagedSessionJournalLine[],
   sessionKey: ManagedSessionKey,
+  base?: ManagedSessionJournalScan,
 ): ManagedSessionJournalScan {
-  let bytes = 0;
+  let bytes = base?.committedBytes ?? 0;
   for (const line of lines) bytes += line.byteLength + 1;
   return scanJournalLines(
     lines.length,
@@ -428,6 +452,7 @@ export function scanManagedSessionJournalLines(
     sessionKey,
     bytes,
     0,
+    base,
   );
 }
 
@@ -437,19 +462,22 @@ function scanJournalLines(
   sessionKey: ManagedSessionKey,
   textBytes: number,
   tornTail: number,
+  base?: ManagedSessionJournalScan,
 ): ManagedSessionJournalScan {
-  let header: ManagedSessionHeader | undefined;
-  const events: ManagedSessionEvent[] = [];
-  const transactions = new Map<string, ManagedSessionCommittedTransaction>();
-  let committed = 0;
-  let lastMarkerDigest: string | null = null;
-  let lastRecordUuid: string | null = null;
-  let activation: ManagedSessionActivationState | undefined;
-  let scanned = 0;
-  let committedBytes = 0;
-  let headerBytes = 0;
-  let foreignRecords = 0;
-  let engineRecords = 0;
+  let header: ManagedSessionHeader | undefined = base?.header;
+  const events: ManagedSessionEvent[] = base ? [...base.events] : [];
+  const transactions = new Map<string, ManagedSessionCommittedTransaction>(
+    base?.transactions,
+  );
+  let committed = base?.committed ?? 0;
+  let lastMarkerDigest: string | null = base?.lastMarkerDigest ?? null;
+  let lastRecordUuid: string | null = base?.lastRecordUuid ?? null;
+  let activation: ManagedSessionActivationState | undefined = base?.activation;
+  let scanned = base?.committedBytes ?? 0;
+  let committedBytes = scanned;
+  let headerBytes = base?.headerBytes ?? 0;
+  let foreignRecords = base?.foreignRecords ?? 0;
+  let engineRecords = base?.engineRecords ?? 0;
   let pending: ManagedSessionEvent[] = [];
 
   for (let index = 0; index < count; index++) {
@@ -589,5 +617,6 @@ function scanJournalLines(
     uncommitted: pending.length + tornTail,
     foreignRecords,
     engineRecords,
+    ...(base?.evicted === undefined ? {} : { evicted: base.evicted }),
   };
 }

@@ -11,7 +11,7 @@ import type {
 import {
   SessionIdCaseConflictError,
   SessionService,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { SessionArchivingError } from '@qwen-code/acp-bridge/bridgeErrors';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
@@ -1095,6 +1095,51 @@ describe('standalone list performance', () => {
         (await harness.service.listConditional({}, first.etag)).result,
       ).toBeDefined();
       nowSpy.mockRestore();
+    } finally {
+      await removeFixture(fixture);
+    }
+  });
+
+  it('blocks reverse archive priming when no watcher is healthy to arm an unwatched record', async () => {
+    const fixture = await createFileFixture();
+    try {
+      await fs.mkdir(fixture.archivedDirectory);
+      const harness = createHarness();
+      freshVersions.mockImplementation(async (scope) => {
+        const state = (scope as { archiveState: 'active' | 'archived' })
+          .archiveState;
+        return state === 'active'
+          ? {
+              contentVersion: 1,
+              sidecarVersion: 1,
+              hasHealthyWatcher: false,
+              recordedAt: Date.now(),
+            }
+          : undefined;
+      });
+      const archivedListings: string[] = [];
+      const list = listPage.getMockImplementation()!;
+      listPage.mockImplementation(async (...args: unknown[]) => {
+        const state = (args[2] as { archiveState?: string }).archiveState;
+        if (state === 'archived') archivedListings.push(state);
+        return list(...args);
+      });
+
+      const first = await harness.service.listConditional({}, 'W/"miss"');
+      expect(first.result?.sessions).toHaveLength(1);
+      expect(archivedListings).toHaveLength(0);
+      expect(listPage).toHaveBeenCalledTimes(1);
+
+      const second = await harness.service.listConditional({}, first.etag);
+      expect(second.result).toBeDefined();
+      expect(second.etag).toBe(first.etag);
+      expect(archivedListings).toHaveLength(0);
+      expect(listPage).toHaveBeenCalledTimes(2);
+
+      // Control: an unconditional poll still lists only active.
+      await harness.service.listConditional();
+      expect(archivedListings).toHaveLength(0);
+      expect(listPage).toHaveBeenCalledTimes(3);
     } finally {
       await removeFixture(fixture);
     }

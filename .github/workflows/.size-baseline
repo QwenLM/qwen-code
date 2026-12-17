@@ -23,7 +23,7 @@
 60307 cd-cua-driver.yml
 2222 cd-mobile-mcp.yml
 899 ci-weekly-report.yml
-229712 ci.yml
+241323 ci.yml
 4193 codeql.yml
 9389 comment-attachment-guard.yml
 2090 desktop-packaging-check.yml
@@ -32,7 +32,7 @@
 10005 dsw-swe-verified-release.yml
 49617 e2e.yml
 14321 finalize-release.yml
-1704 harness-ci.yml
+5358 harness-ci.yml
 16647 live-host-release.yml
 5950 live-host.yml
 2981 macos-native-helpers-sign.yml
@@ -42,7 +42,7 @@
 9992 main-ci-failure-resolve.yml
 1343 mobile-shell.yml
 4716 pnpm-store.yml
-2489 pnpm-worktree-smoke.yml
+7060 pnpm-worktree-smoke.yml
 7299 pr-force-push-reminder.yml
 6495 pr-self-report-label.yml
 9646 qwen-autofix-fork-bridge.yml
@@ -66,6 +66,7 @@
 34114 release-sdk.yml
 20642 release-vscode-companion.yml
 53548 release.yml
+7017 renew-desktop-rpm-root.yml
 44285 repo-hygiene.yml
 1079 scorecard-monthly.yml
 9751 sdk-java-contract-open-prs.yml
@@ -76,6 +77,7 @@
 6777 serve-ab-publish.yml
 20096 serve-ab.yml
 2641 stale.yml
+2400 sync-ci-base-images.yml
 14791 sync-desktop-to-oss.yml
 11908 sync-live-host-to-oss.yml
 18853 sync-release-to-oss.yml

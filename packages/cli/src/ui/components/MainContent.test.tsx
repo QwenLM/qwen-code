@@ -1012,6 +1012,92 @@ describe('<MainContent />', () => {
     expect(staticItemsSpy.mock.calls.at(-1)?.[0]).toHaveLength(TOTAL);
   });
 
+  it('transitions Static to an eviction epoch without duplicating header or dropping new items when history evicts from the front (issue #2128)', () => {
+    staticItemsSpy.mockClear();
+    appHeaderSpy.mockClear();
+
+    const initialHistory = Array.from({ length: 5 }, (_, i) => ({
+      type: 'user' as const,
+      id: i + 1,
+      text: `msg ${i + 1}`,
+    }));
+
+    const renderTree = (
+      history: typeof initialHistory,
+      historyRemountKey = 1,
+    ) => (
+      <AppContext.Provider value={{ version: '1.2.3', startupWarnings: [] }}>
+        <UIActionsContext.Provider value={createUIActions()}>
+          <UIStateContext.Provider
+            value={createUIState({ history, historyRemountKey })}
+          >
+            <OverflowProvider>
+              <MainContent />
+            </OverflowProvider>
+          </UIStateContext.Provider>
+        </UIActionsContext.Provider>
+      </AppContext.Provider>
+    );
+
+    const { rerender } = renderMainContent(
+      createUIState({ history: initialHistory, historyRemountKey: 1 }),
+    );
+    // Initial render: 3 prefix items + 5 history items = 8
+    expect(staticItemsSpy.mock.calls.at(-1)?.[0]).toHaveLength(8);
+    expect(appHeaderSpy).toHaveBeenCalledTimes(1);
+
+    // Front eviction + append: ids 1..2 evicted, id 6 added -> [3, 4, 5, 6]
+    staticItemsSpy.mockClear();
+    appHeaderSpy.mockClear();
+    rerender(
+      renderTree([
+        ...initialHistory.slice(2),
+        { type: 'user', id: 6, text: 'msg 6' },
+      ]),
+    );
+
+    // Eviction epoch omits AppHeader/Debug/Notifications and already-emitted
+    // items, passing only the newly appended item (id 6).
+    const postEvictItems = staticItemsSpy.mock.calls.at(-1)?.[0] as Array<{
+      props?: { item?: { id: number } };
+    }>;
+    expect(postEvictItems).toHaveLength(1);
+    expect(postEvictItems[0]?.props?.item?.id).toBe(6);
+    expect(appHeaderSpy).not.toHaveBeenCalled();
+
+    // Subsequent append while older pre-watermark items evict (id 3 dropped,
+    // id 7 appended) stays on the same epoch with [6, 7] so Static emits id 7.
+    staticItemsSpy.mockClear();
+    rerender(
+      renderTree([
+        ...initialHistory.slice(3),
+        { type: 'user', id: 6, text: 'msg 6' },
+        { type: 'user', id: 7, text: 'msg 7' },
+      ]),
+    );
+    const afterNextAppend = staticItemsSpy.mock.calls.at(-1)?.[0] as Array<{
+      props?: { item?: { id: number } };
+    }>;
+    expect(afterNextAppend.map((el) => el.props?.item?.id)).toEqual([6, 7]);
+
+    // Explicit remount (Ctrl+O / /clear) resets back to epoch 0 with AppHeader
+    // plus all retained items.
+    staticItemsSpy.mockClear();
+    appHeaderSpy.mockClear();
+    rerender(
+      renderTree(
+        [
+          ...initialHistory.slice(3),
+          { type: 'user', id: 6, text: 'msg 6' },
+          { type: 'user', id: 7, text: 'msg 7' },
+        ],
+        2,
+      ),
+    );
+    expect(staticItemsSpy.mock.calls.at(-1)?.[0]).toHaveLength(7); // 3 prefix + 4 items
+    expect(appHeaderSpy).toHaveBeenCalledTimes(1);
+  });
+
   describe('fullDetail wiring (Ctrl+O / Alt+T full-detail toggle)', () => {
     const toolGroupHistory = [
       {

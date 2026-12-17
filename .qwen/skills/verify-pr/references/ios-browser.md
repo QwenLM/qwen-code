@@ -223,12 +223,15 @@ Match probes to the areas the PR actually modifies:
   `packages/web-shell/client/styles/globals.css` (the unlayered
   `@supports (-webkit-touch-callout: none)` +
   `@media (hover: none) and (pointer: coarse)` block applying
-  `font-size: 16px` under `[data-web-shell-root]` /
-  `[data-web-shell-portal-root]`, since dialogs can portal outside the app
-  root and embedded shells do not load `standalone.css`) and
-  `ChatEditor.module.css` (`.mobileTextarea`) enforce `16px` on editable
-  controls to prevent iOS Safari page zoom. Verify
-  `window.visualViewport.scale` remains `1` after tapping inputs.
+  `font-size: max(16px, var(--web-shell-text-base, 14px))` under
+  `[data-web-shell-root]` / `[data-web-shell-portal-root]`, since dialogs can
+  portal outside the app root and embedded shells do not load
+  `standalone.css`) and `ChatEditor.module.css` (`.mobileTextarea`,
+  `.mobileExpandedTextarea`) keep editable controls at `>= 16px` to prevent
+  iOS Safari page zoom. The floor is scale-aware: it stays `16px` at the
+  standard Web Shell font scale and grows with the larger presets instead of
+  capping them back to `16px`. Verify `window.visualViewport.scale` remains
+  `1` after tapping inputs, at the standard scale and at a larger one.
 - **Safe areas & `100dvh`**: check notched / Dynamic Island devices
   (`env(safe-area-inset-top/bottom/left/right)` with `viewport-fit=cover`)
   in both portrait and landscape, and verify `100dvh` layouts while

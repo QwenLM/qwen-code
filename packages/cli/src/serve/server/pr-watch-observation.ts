@@ -6,8 +6,10 @@
 
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import { isPrCiFailure } from '@qwen-code/channel-github/pr-ci-failure';
 import {
   canonicalGhRepoHost,
+  fetchGitHubActionsJobFailure,
   fetchGitHubPullRequestCommentActivitiesBatch,
   fetchGitHubPullRequestCommentActivity,
   fetchGitHubPullRequestView,
@@ -32,6 +34,7 @@ import {
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import type { SessionPrBindingSummary } from '../routes/session-pr-bindings.js';
 import { scanWorkspaceBindings } from '../routes/session-pr-bindings.js';
+import { lifecyclePrKey } from '../routes/pr-link-lifecycle.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import type { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import {
@@ -48,10 +51,80 @@ import {
   writePrWatchState,
   type PrTransitionType,
   type PrWatchIdentity,
+  type PrWatchPendingEntry,
   type PrWatchState,
 } from './pr-watch-store.js';
 import type { BoundPromptLanguage } from '@qwen-code/channel-base';
+import {
+  classifyCiChecks,
+  hasObservedZeroToPositiveThreadTransition,
+  resolveObservedUnresolvedThreadCount,
+  type ObservedUnresolvedThreads,
+  type ThreadFreshnessOptions,
+} from './pr-watch-signal-filter.js';
 import { pullRequestKey } from './session-pr-url.js';
+
+export {
+  hasObservedZeroToPositiveThreadTransition,
+  resolveObservedUnresolvedThreadCount,
+  type ObservedUnresolvedThreads,
+};
+
+export interface PrWatchCommentSignalSummary {
+  unresolvedThreads: ObservedUnresolvedThreads;
+  zeroToPositiveTransition: boolean;
+  latestComment?: SessionPrCommentActivity;
+  commentsObservedAt?: string;
+}
+
+export function summarizePrWatchCommentSignal(
+  previous: PrWatchState | undefined,
+  next: PrWatchState,
+  options?: ThreadFreshnessOptions,
+): PrWatchCommentSignalSummary {
+  const unresolvedThreads = resolveObservedUnresolvedThreadCount(next, options);
+  return {
+    unresolvedThreads,
+    zeroToPositiveTransition: hasObservedZeroToPositiveThreadTransition(
+      previous,
+      next,
+      options,
+    ),
+    ...(next.latestComment !== undefined
+      ? { latestComment: { ...next.latestComment } }
+      : {}),
+    ...(next.commentsObservedAt !== undefined
+      ? { commentsObservedAt: next.commentsObservedAt }
+      : {}),
+  };
+}
+
+function resolveActionableFailingChecks(
+  checks: PrWatchObservation['checks'] | undefined,
+  failingChecks: readonly string[] | undefined,
+  failingChecksTotal: number | undefined,
+): { actionable: boolean; names: string[] } {
+  if (checks !== 'failing') {
+    return { actionable: false, names: [] };
+  }
+  if (!failingChecks || failingChecks.length === 0) {
+    return { actionable: true, names: [] };
+  }
+  const classified = classifyCiChecks(failingChecks);
+  if (
+    classified.actionableFailing.length === 0 &&
+    classified.noiseFailing.length === 0
+  ) {
+    return { actionable: true, names: [] };
+  }
+  const hasTruncatedOverflow =
+    failingChecksTotal !== undefined &&
+    failingChecksTotal > failingChecks.length;
+  return {
+    actionable: classified.actionableFailing.length > 0 || hasTruncatedOverflow,
+    names: classified.actionableFailing,
+  };
+}
 
 /**
  * A fresh observation of one PR, as `fetchGitHubPullRequestView` reports it.
@@ -89,6 +162,11 @@ export interface PrWatchObservation {
   pendingChecks?: string[];
   /** Total distinct pending entries when greater than the capped list. */
   pendingChecksTotal?: number;
+  /**
+   * Verified single GitHub Actions failure identity (including real
+   * `runAttempt`) for cross-source deduplication of a new `ci_failure` edge.
+   */
+  ciFailure?: PrWatchPendingEntry['ciFailure'];
 }
 
 /**
@@ -185,6 +263,8 @@ export interface DetectedPrTransition {
   detectedAt: string;
   /** The new head, for `head_change` only (delivery's self-push judgement). */
   headSha?: string;
+  /** Verified single-failure Actions identity, for `ci_failure` only. */
+  ciFailure?: PrWatchPendingEntry['ciFailure'];
 }
 
 export interface PrWatchDetection {
@@ -315,20 +395,41 @@ export function detectPrTransitions(
     }
 
     // Once per head: a head already in ciFired never fires again, and a head
-    // that was already failing at the previous observation is not a new edge.
-    // A new head resets the comparison (its first failing observation fires).
+    // that was already actionable-failing at the previous observation is not a
+    // new edge. A new head resets the comparison (its first failing observation
+    // fires). Pure non-code CI noise never fires or consumes `ciFired`.
+    const nextCiFailure = resolveActionableFailingChecks(
+      observation.checks,
+      observation.failingChecks,
+      observation.failingChecksTotal,
+    );
+    const prevCiFailure = resolveActionableFailingChecks(
+      previous?.checks,
+      previous?.failingChecks,
+      previous?.failingChecksTotal,
+    );
     const sameHeadAlreadyFailing =
-      prevHead === observation.headSha && previous?.checks === 'failing';
+      prevHead === observation.headSha && prevCiFailure.actionable;
     if (
-      observation.checks === 'failing' &&
+      nextCiFailure.actionable &&
       !ciFired.includes(observation.headSha) &&
       !sameHeadAlreadyFailing
     ) {
       ciFired = [...ciFired, observation.headSha].slice(-PR_WATCH_CI_FIRED_CAP);
-      const names = (observation.failingChecks ?? []).slice(
-        0,
-        FAILING_CHECKS_IN_SUMMARY,
-      );
+      const names = nextCiFailure.names.slice(0, FAILING_CHECKS_IN_SUMMARY);
+      const verifiedCiFailure =
+        isPrCiFailure(observation.ciFailure) &&
+        observation.ciFailure.headSha.toLowerCase() ===
+          observation.headSha.toLowerCase()
+          ? {
+              headSha: observation.headSha,
+              endpoint: observation.ciFailure.endpoint,
+              runId: observation.ciFailure.runId,
+              runAttempt: observation.ciFailure.runAttempt,
+              workflowName: observation.ciFailure.workflowName,
+              checkName: observation.ciFailure.checkName,
+            }
+          : undefined;
       transitions.push({
         type: 'ci_failure',
         key: transitionKey(
@@ -339,6 +440,7 @@ export function detectPrTransitions(
         ),
         summary: summaryCopy.ciFailing(names),
         detectedAt,
+        ...(verifiedCiFailure ? { ciFailure: verifiedCiFailure } : {}),
       });
     }
 
@@ -388,13 +490,16 @@ export function detectPrTransitions(
 
   const pending = [
     ...(previous?.pending ?? []),
-    ...subscribed.map(({ type, key, summary, detectedAt: at, headSha }) => ({
-      type,
-      key,
-      summary,
-      detectedAt: at,
-      ...(headSha !== undefined ? { headSha } : {}),
-    })),
+    ...subscribed.map(
+      ({ type, key, summary, detectedAt: at, headSha, ciFailure }) => ({
+        type,
+        key,
+        summary,
+        detectedAt: at,
+        ...(headSha !== undefined ? { headSha } : {}),
+        ...(ciFailure !== undefined ? { ciFailure } : {}),
+      }),
+    ),
   ].slice(-PR_WATCH_PENDING_CAP);
 
   const sanitizeCheckNames = (names: readonly string[]): string[] => {
@@ -499,7 +604,8 @@ export function detectPrTransitions(
 
   const normalizedUnresolvedThreads =
     observation.unresolvedReviewThreads !== undefined &&
-    Number.isFinite(observation.unresolvedReviewThreads)
+    Number.isFinite(observation.unresolvedReviewThreads) &&
+    observation.unresolvedReviewThreads >= 0
       ? Math.min(Math.floor(observation.unresolvedReviewThreads), 10_000)
       : undefined;
   const persistedUnresolvedThreads =
@@ -650,7 +756,26 @@ export function prWatchIdentityFromUrl(
   };
 }
 
+interface LinkedObservation {
+  /** The links' own URL spellings, used only to prefer one binding variant. */
+  urls: Set<string>;
+  /**
+   * Lifecycle-folded PR keys. A binding may keep any accepted host spelling
+   * (`www.`, trailing dot, `:443`), so recognise the link by identity, not by
+   * the stored string.
+   */
+  keys: Set<string>;
+  apply(
+    view: GitHubPullRequestView,
+    startedAt: number,
+    commentsStable: boolean,
+    pending: boolean,
+    commentsChangedAt?: number,
+  ): Promise<void>;
+}
+
 export interface PrWatchObservationDeps {
+  linked?: LinkedObservation;
   /** Daemon-private watch directory; also the view's working directory. */
   watchDir: string;
   locks: PathMutexRegistry;
@@ -680,6 +805,8 @@ export interface PrWatchObservationDeps {
   env?: Readonly<Record<string, string | undefined>>;
   /** Test seam; defaults to batched {@link fetchGitHubPullRequestViewsBatch} when absent or set to {@link fetchGitHubPullRequestView}. */
   viewPullRequest?: typeof fetchGitHubPullRequestView;
+  /** Test seam; defaults to {@link fetchGitHubActionsJobFailure}. */
+  viewActionsJobFailure?: typeof fetchGitHubActionsJobFailure;
   /** Optional batched view seam; takes precedence over single-PR view when provided. */
   viewPullRequestsBatch?: typeof fetchGitHubPullRequestViewsBatch;
   /** Optional comment seam; absent preserves any previous comment snapshot. */
@@ -748,12 +875,22 @@ interface ObservedCommentActivity {
   latestComment: SessionPrCommentActivity | null;
   unresolvedReviewThreads?: number;
   unresolvedReviewThreadsTruncated?: boolean;
+  reviewThreadsHasPreviousPage?: boolean;
   approvedBy?: string[];
+}
+
+export function targetEndpointHost(url: string): string | undefined {
+  try {
+    return canonicalGhRepoHost(new URL(url).host);
+  } catch {
+    return undefined;
+  }
 }
 
 function observationFromView(
   view: GitHubPullRequestView,
   commentActivity?: ObservedCommentActivity,
+  ciFailure?: PrWatchPendingEntry['ciFailure'],
 ): PrWatchObservation {
   return {
     state: view.state,
@@ -796,6 +933,7 @@ function observationFromView(
     ...(view.pendingChecksTotal !== undefined
       ? { pendingChecksTotal: view.pendingChecksTotal }
       : {}),
+    ...(ciFailure !== undefined ? { ciFailure } : {}),
   };
 }
 
@@ -823,6 +961,8 @@ export async function observeWorkspacePrBindings(
 ): Promise<ObserveWorkspacePrBindingsResult> {
   const log = deps.log ?? (() => {});
   const now = deps.now ?? Date.now;
+  const resolveActionsFailure =
+    deps.viewActionsJobFailure ?? fetchGitHubActionsJobFailure;
   const batchView =
     deps.viewPullRequestsBatch ??
     (deps.viewPullRequest === undefined ||
@@ -878,7 +1018,18 @@ export async function observeWorkspacePrBindings(
       const identity = prWatchIdentityFromUrl(entry.url);
       if (!identity) continue;
       const key = prWatchFileKey(identity);
-      if (targets.has(key)) continue;
+      const linked =
+        deps.linked?.keys.has(lifecyclePrKey(entry.url) ?? '') ?? false;
+      const existingTarget = targets.get(key);
+      if (existingTarget) {
+        if (
+          deps.linked?.urls.has(entry.url) &&
+          !deps.linked.urls.has(existingTarget.url)
+        ) {
+          existingTarget.url = entry.url;
+        }
+        continue;
+      }
       if (!deps.allowedHosts.has(normalizeWatchHost(identity.host))) {
         log(
           `PR watch: skipping binding on non-allowed host ${identity.host} for ${identity.repo}#${identity.number}`,
@@ -899,8 +1050,12 @@ export async function observeWorkspacePrBindings(
       }
       const effectiveState =
         existing.kind === 'state' ? existing.state.state : entry.state;
-      if (effectiveState === 'merged') continue;
-      if (effectiveState === 'closed' && options.listedKeys?.has(key)) {
+      if (!linked && effectiveState === 'merged') continue;
+      if (
+        !linked &&
+        effectiveState === 'closed' &&
+        options.listedKeys?.has(key)
+      ) {
         // The slim listing observes a closed PR it returns; only a closed PR
         // outside the listing stays in the view rotation to catch a reopen.
         continue;
@@ -916,7 +1071,6 @@ export async function observeWorkspacePrBindings(
   let consumed = 0;
   let observed = 0;
   let failed = 0;
-
   const acceptViewResult = (
     target: ViewTarget,
     scopeKey: string,
@@ -985,6 +1139,9 @@ export async function observeWorkspacePrBindings(
         ...(commentResult.unresolvedReviewThreadsTruncated
           ? { unresolvedReviewThreadsTruncated: true }
           : {}),
+        ...(commentResult.reviewThreadsHasPreviousPage
+          ? { reviewThreadsHasPreviousPage: true }
+          : {}),
         ...(commentResult.approvedBy !== undefined
           ? { approvedBy: commentResult.approvedBy }
           : {}),
@@ -1002,13 +1159,119 @@ export async function observeWorkspacePrBindings(
     return undefined;
   };
 
+  const resolveVerifiedCiFailure = async (
+    target: ViewTarget,
+    scopeKey: string,
+    viewData: GitHubPullRequestView,
+    startedAt: number,
+  ): Promise<PrWatchPendingEntry['ciFailure'] | undefined> => {
+    const failureCandidate = viewData.singleActionsFailure;
+    const viewIdentity = prWatchIdentityFromUrl(viewData.url);
+    const preStem = prWatchStateFileStem(target.identity);
+    const preSuppressed = isPrWatchTransitionSuppressed(
+      options.suppressTransitionFiles,
+      preStem,
+    );
+    const ciFailureSubscribed =
+      !preSuppressed &&
+      (target.events === undefined || target.events.has('ci_failure'));
+    const targetHost = targetEndpointHost(target.url);
+    if (
+      failureCandidate === undefined ||
+      !viewIdentity ||
+      !ciFailureSubscribed ||
+      targetHost === undefined ||
+      failureCandidate.host !== targetHost ||
+      viewIdentity.repo.toLowerCase() !== target.identity.repo.toLowerCase() ||
+      options.signal?.aborted ||
+      (options.deadline !== undefined && now() > options.deadline) ||
+      rateLimitedScopes.has(scopeKey)
+    ) {
+      return undefined;
+    }
+    const preRead = await readPrWatchState(deps.watchDir, target.identity);
+    const prev = preRead.kind === 'state' ? preRead.state : undefined;
+    const isStale =
+      prev?.observedAt !== undefined && startedAt < Date.parse(prev.observedAt);
+    const nextCiActionable = resolveActionableFailingChecks(
+      viewData.checks,
+      viewData.failingChecks,
+      viewData.failingChecksTotal,
+    ).actionable;
+    const prevCiActionable = resolveActionableFailingChecks(
+      prev?.checks,
+      prev?.failingChecks,
+      prev?.failingChecksTotal,
+    ).actionable;
+    const isNewCiFailureEdge =
+      prev !== undefined &&
+      prev.headSha !== undefined &&
+      !isStale &&
+      nextCiActionable &&
+      !(prev.ciFired ?? []).includes(viewData.headSha) &&
+      !(prev.headSha === viewData.headSha && prevCiActionable);
+    if (!isNewCiFailureEdge) return undefined;
+    try {
+      deps.assertGenerationOpen?.();
+      const jobResult = options.signal
+        ? await resolveActionsFailure(
+            failureCandidate,
+            deps.watchDir,
+            deps.env,
+            { signal: options.signal },
+          )
+        : await resolveActionsFailure(
+            failureCandidate,
+            deps.watchDir,
+            deps.env,
+          );
+      if (options.signal?.aborted) return undefined;
+      if (jobResult.kind === 'ok') {
+        return {
+          ...jobResult.failure,
+          endpoint: failureCandidate.host,
+        };
+      }
+      if (jobResult.kind === 'ambiguous') {
+        log(
+          `PR watch: omitting CI failure identity for ${target.identity.repo}#${target.identity.number}: ${jobResult.reason}`,
+        );
+        return undefined;
+      }
+      const jobRateLimited =
+        jobResult.kind === 'failed' &&
+        isGitHubRateLimitMessage(jobResult.message);
+      if (jobRateLimited) {
+        rateLimitedScopes.add(scopeKey);
+      }
+      log(
+        `PR watch: Actions job lookup unavailable for ${target.identity.repo}#${target.identity.number}: ${jobResult.kind}${jobRateLimited ? ' (rate_limited)' : ''}`,
+      );
+      return undefined;
+    } catch (error) {
+      if (options.signal?.aborted) return undefined;
+      log(
+        `PR watch: Actions job lookup failed for ${target.identity.repo}#${target.identity.number}: ${String(error)}`,
+      );
+      return undefined;
+    }
+  };
+
   const persistObservedPrView = async (
     target: ViewTarget,
+    scopeKey: string,
     viewData: GitHubPullRequestView,
     commentActivity: ObservedCommentActivity | undefined,
     startedAt: number,
     detectedAt: string,
   ): Promise<void> => {
+    const verifiedCiFailure = await resolveVerifiedCiFailure(
+      target,
+      scopeKey,
+      viewData,
+      startedAt,
+    );
+    if (options.signal?.aborted) return;
     // A successful view ends the streak here, not after the state write: the
     // warning is about the view, and a read-only or slow-view tick that cannot
     // persist must not leave a warned streak permanently dark.
@@ -1048,7 +1311,7 @@ export async function observeWorkspacePrBindings(
         const detection = detectPrTransitions(
           target.identity,
           previous,
-          observationFromView(viewData, commentActivity),
+          observationFromView(viewData, commentActivity, verifiedCiFailure),
           detectedAt,
           suppressed ? new Set() : target.events,
           deps.language,
@@ -1061,6 +1324,25 @@ export async function observeWorkspacePrBindings(
             `PR watch: pending overflow for ${target.identity.repo}#${target.identity.number}; dropping the oldest entries (cap ${PR_WATCH_PENDING_CAP})`,
           );
         }
+        const commentsStable =
+          !!previous?.commentsObservedAt &&
+          !previous.unresolvedReviewThreadsTruncated &&
+          commentActivity?.unresolvedReviewThreads !== undefined &&
+          !commentActivity.unresolvedReviewThreadsTruncated &&
+          !commentActivity.reviewThreadsHasPreviousPage &&
+          (previous.unresolvedReviewThreads ?? 0) ===
+            commentActivity.unresolvedReviewThreads &&
+          JSON.stringify(previous.latestComment ?? null) ===
+            JSON.stringify(commentActivity.latestComment);
+        // Manual refresh and skipped lifecycle writes can advance the baseline
+        // without updating the task. Persist the barrier with the sample.
+        const commentsChangedAt =
+          commentActivity && !commentsStable
+            ? new Date(now()).toISOString()
+            : previous?.commentsChangedAt;
+        if (commentsChangedAt) {
+          detection.state.commentsChangedAt = commentsChangedAt;
+        }
         await writePrWatchState(
           deps.watchDir,
           target.identity,
@@ -1071,6 +1353,23 @@ export async function observeWorkspacePrBindings(
         options.suppressTransitionFiles?.delete(stem);
         options.viewedThisTick?.add(target.key);
         observed += 1;
+        if (
+          !suppressed &&
+          !options.signal?.aborted &&
+          deps.linked?.keys.has(lifecyclePrKey(target.url) ?? '') &&
+          lifecyclePrKey(target.url) === lifecyclePrKey(viewData.url)
+        ) {
+          await deps.linked
+            .apply(
+              viewData,
+              startedAt,
+              commentsStable,
+              previous?.headSha === undefined ||
+                !!detection.state.pending?.length,
+              commentsChangedAt ? Date.parse(commentsChangedAt) : undefined,
+            )
+            .catch(() => log('PR watch: lifecycle update skipped'));
+        }
         if (
           commentActivity !== undefined &&
           commentActivity.unresolvedReviewThreads !== undefined
@@ -1113,7 +1412,8 @@ export async function observeWorkspacePrBindings(
     for (const target of remaining) {
       const retry = deps.viewFailures?.get(target.key)?.nextRetryAt;
       if (
-        options.viewedThisTick?.has(target.key) ||
+        (options.viewedThisTick?.has(target.key) &&
+          !deps.linked?.keys.has(lifecyclePrKey(target.url) ?? '')) ||
         (retry !== undefined && now() < retry) ||
         rateLimitedScopes.has(rateLimitScopeKey(target.identity.host, deps.env))
       ) {
@@ -1286,6 +1586,7 @@ export async function observeWorkspacePrBindings(
       if (options.signal?.aborted) break;
       await persistObservedPrView(
         entry.target,
+        entry.scopeKey,
         entry.viewData,
         commentsByKey.get(entry.target.key),
         startedAt,
@@ -1297,6 +1598,11 @@ export async function observeWorkspacePrBindings(
 }
 
 export interface PrWatchObservationTickDeps {
+  lifecycle?: (
+    runtime: WorkspaceRuntime,
+    bindings: SessionPrBindingSummary[],
+    coveragePartial: boolean,
+  ) => Promise<LinkedObservation | undefined>;
   watchDir: string;
   locks: PathMutexRegistry;
   allowedHosts: ReadonlySet<string>;
@@ -1309,6 +1615,7 @@ export interface PrWatchObservationTickDeps {
   /** Per-host subscription; see {@link PrWatchObservationDeps.eventsForHost}. */
   eventsForHost?: (host: string) => ReadonlySet<PrTransitionType>;
   viewPullRequest?: typeof fetchGitHubPullRequestView;
+  viewActionsJobFailure?: typeof fetchGitHubActionsJobFailure;
   viewPullRequestsBatch?: typeof fetchGitHubPullRequestViewsBatch;
   viewCommentActivity?: typeof fetchGitHubPullRequestCommentActivity;
   viewCommentActivitiesBatch?: typeof fetchGitHubPullRequestCommentActivitiesBatch;
@@ -1394,8 +1701,12 @@ export async function runPrWatchObservationTick(
   for (const runtime of workspaces) {
     if (options.signal?.aborted) break;
     const bindings: SessionPrBindingSummary[] = [];
+    let workspacePartial = false;
     try {
-      if (await scanWorkspaceBindings(runtime, bindings)) anyPartial = true;
+      if (await scanWorkspaceBindings(runtime, bindings)) {
+        workspacePartial = true;
+        anyPartial = true;
+      }
     } catch (error) {
       anyPartial = true;
       log(
@@ -1414,9 +1725,18 @@ export async function runPrWatchObservationTick(
       }
     }
     const sweepStart = options.sweepOffsets.get(runtime.workspaceCwd) ?? 0;
+    const linked = workspacePartial
+      ? undefined
+      : await deps
+          .lifecycle?.(runtime, bindings, options.coveragePartial === true)
+          .catch(() => {
+            log('PR watch: lifecycle unavailable; keeping original schedules');
+            return undefined;
+          });
     const result = await observeWorkspacePrBindings(
       bindings,
       {
+        linked,
         watchDir: deps.watchDir,
         locks: deps.locks,
         allowedHosts: deps.allowedHosts,
@@ -1431,6 +1751,9 @@ export async function runPrWatchObservationTick(
             ? undefined
             : runtime.env.effectiveEnv,
         viewPullRequest: deps.viewPullRequest,
+        ...(deps.viewActionsJobFailure
+          ? { viewActionsJobFailure: deps.viewActionsJobFailure }
+          : {}),
         ...(deps.viewPullRequestsBatch
           ? { viewPullRequestsBatch: deps.viewPullRequestsBatch }
           : {}),

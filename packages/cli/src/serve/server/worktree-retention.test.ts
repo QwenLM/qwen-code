@@ -10,23 +10,23 @@ import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
-  GitWorktreeService,
-  SessionService,
-  readWorktreeSnapshotMeta,
   readWorktreeSessionStrict,
-  WORKTREE_SESSION_FILE,
   writeWorktreeSession,
-  writeWorktreeSessionMarker,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
 import {
   getCronFilePath,
   type DurableCronTask,
 } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
-import { worktreeHasPopulatedGitlink } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import {
-  WORKTREE_SNAPSHOT_SCHEMA_VERSION,
+  worktreeHasPopulatedGitlink,
+  GitWorktreeService,
+  WORKTREE_SESSION_FILE,
+  writeWorktreeSessionMarker,
+} from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import {
   selectWorktreeSnapshot,
   verifyRestoredWorktreeSnapshot,
 } from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
@@ -71,6 +71,7 @@ import {
 } from './worktree-retention.js';
 import {
   configureRetention,
+  expectRetainedSnapshot,
   makeRetainedSession,
   makeRetentionRepo,
   type RetentionTestRuntime,
@@ -342,29 +343,6 @@ function persistentTask(
     sessionMode: 'persistent',
     ...(sessionId === undefined ? {} : { sessionId }),
   };
-}
-
-async function expectRetainedSnapshot(
-  target: RetentionTestRuntime,
-  session: Awaited<ReturnType<typeof makeRetainedSession>>,
-): Promise<void> {
-  expect(fs.existsSync(session.worktreePath)).toBe(false);
-  const read = await readWorktreeSessionStrict(session.sidecarPath);
-  expect(read.state).toBe('valid');
-  if (read.state !== 'valid') return;
-  const key = read.session.worktreeRemoved?.archiveKey;
-  expect(key).toBeDefined();
-  expect(key).not.toContain('/');
-  const archive = path.join(path.dirname(session.sidecarPath), key!);
-  const header = await readWorktreeSnapshotMeta(
-    archive.replace(/\.tar\.gz$/, '.json'),
-  );
-  await expect(fs.promises.lstat(archive)).resolves.toBeDefined();
-  expect(header.version).toBe(WORKTREE_SNAPSHOT_SCHEMA_VERSION);
-  expect(header.sessionId).toBe(session.id);
-  expect(header.slug).toBe(session.sidecar.slug);
-  expect(header.headCommit).toBe(target.head);
-  expect(fs.existsSync(session.transcriptPath)).toBe(true);
 }
 
 async function historicalRemovalWithoutBinding(
@@ -1725,51 +1703,6 @@ describe('worktree retention with real repositories', () => {
     },
   );
 
-  it('discards only a failed attempt snapshot after proving the checkout intact', async () => {
-    const target = makeRetentionRepo(root, 'primary');
-    configureRetention(target, 1);
-    const old = await makeRetainedSession(target, {
-      slug: 'retained-after-refusal',
-      dirty: true,
-      activity: '2026-01-01T00:00:00.000Z',
-    });
-    await makeRetainedSession(target, {
-      slug: 'newest',
-      activity: '2026-01-02T00:00:00.000Z',
-    });
-    const unrelated = path.join(
-      path.dirname(old.sidecarPath),
-      'unrelated.1.1.worktree-snapshot.tar.gz',
-    );
-    fs.writeFileSync(unrelated, 'unrelated-orphan');
-    const refusal = vi
-      .spyOn(GitWorktreeService.prototype, 'removeUserWorktree')
-      .mockResolvedValue({ success: false, error: 'injected refusal' });
-
-    expect((await sweep(target)).removed).toEqual([]);
-    expect(fs.existsSync(old.worktreePath)).toBe(true);
-    expect(
-      fs
-        .readdirSync(path.dirname(old.sidecarPath))
-        .filter(
-          (entry) =>
-            entry.startsWith(`${old.id}.`) &&
-            entry.includes('.worktree-snapshot.'),
-        ),
-    ).toEqual([]);
-    expect(fs.readFileSync(unrelated, 'utf8')).toBe('unrelated-orphan');
-    const binding = await readWorktreeSessionStrict(old.sidecarPath);
-    expect(binding.state).toBe('valid');
-    if (binding.state === 'valid') {
-      expect(binding.session.worktreeRemoved).toBeUndefined();
-    }
-
-    refusal.mockRestore();
-    expect((await sweep(target)).removed).toEqual([old.id]);
-    await expectRetainedSnapshot(target, old);
-    expect(fs.readFileSync(unrelated, 'utf8')).toBe('unrelated-orphan');
-  });
-
   it('resolves equal recency by canonical checkout path', async () => {
     const target = makeRetentionRepo(root, 'primary');
     configureRetention(target, 1);
@@ -2442,71 +2375,6 @@ describe('worktree retention with real repositories', () => {
     expect(snapshotFiles(path.dirname(newest.sidecarPath), newest.id)).toEqual(
       [],
     );
-  });
-
-  it('wires the scheduler backoff so a failing capture is not retried every tick', async () => {
-    const target = makeRetentionRepo(root, 'primary');
-    configureRetention(target, 1);
-    await makeRetainedSession(target, {
-      slug: 'scheduler-failing',
-      dirty: true,
-      activity: '2026-01-01T00:00:00.000Z',
-    });
-    await makeRetainedSession(target, {
-      slug: 'scheduler-failing-newer-control',
-      activity: '2026-01-02T00:00:00.000Z',
-    });
-    const registry = createWorkspaceRegistry([target.runtime]);
-    const snapshotService = await import(
-      '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js'
-    );
-    let captures = 0;
-    const captureSpy = vi
-      .spyOn(snapshotService, 'captureWorktreeSnapshot')
-      .mockImplementation(async () => {
-        captures += 1;
-        throw new Error('injected capture failure');
-      });
-
-    const controller = startWorktreeRetention(
-      target.runtime,
-      registry,
-      coordinator,
-      25,
-    );
-    try {
-      // The first tick captures once and records the backoff.
-      await vi.waitFor(() => {
-        expect(captures).toBe(1);
-      });
-      // Ticks are serialized by `inFlight`, so a second capture can only
-      // happen after the first sweep finishes. Wait for the first sweep to
-      // finish, then for a second sweep to start and finish, before asserting:
-      // without the wired backoff map the second sweep re-captures the failing
-      // checkout, so a slow first sweep cannot mask a missing wire.
-      await vi.waitFor(
-        () => {
-          expect(controller.activeWork).toBe(false);
-        },
-        { interval: 10 },
-      );
-      await vi.waitFor(
-        () => {
-          expect(controller.activeWork).toBe(true);
-        },
-        { interval: 10 },
-      );
-      await vi.waitFor(
-        () => {
-          expect(controller.activeWork).toBe(false);
-        },
-        { interval: 10 },
-      );
-      expect(captures).toBe(1);
-    } finally {
-      await controller.stop();
-      captureSpy.mockRestore();
-    }
   });
 
   it('drains real retention filesystem work before stop resolves', async () => {

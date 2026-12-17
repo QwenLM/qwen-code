@@ -296,6 +296,7 @@ public interface ManagedAgentSettings {
         public String getWakeBootstrapGroup();
         public String getOwnerGroup();
         public Duration getOwnerReconcileInterval();
+        public int getProducerRetryBufferCapacity();
         public boolean isEnabled();
         public String getEndpoints();
         public String getTopic();

@@ -258,6 +258,7 @@ export default {
   'toolDisplayName.RecordSource': '記錄來源',
   'toolDisplayName.ReportFindings': '上報評審發現',
   'toolDisplayName.DisplayImage': '顯示圖片',
+  'toolDisplayName.PruneToolResult': '精簡工具結果',
   'toolDisplayName.Skill': '技能',
   'toolDisplayName.EnterPlanMode': '進入計畫模式',
   'toolDisplayName.ExitPlanMode': '退出計畫模式',
@@ -266,6 +267,8 @@ export default {
   'toolDisplayName.ListFiles': '列出檔案',
   'toolDisplayName.Lsp': 'LSP',
   'toolDisplayName.AskUserQuestion': '詢問使用者',
+  'toolDisplayName.AskUserQuestionAsync': '非同步詢問使用者',
+  'toolDisplayName.WaitForUserInput': '等待使用者回覆',
   'toolDisplayName.CronCreate': '建立定時任務',
   'toolDisplayName.CronList': '定時任務清單',
   'toolDisplayName.CronDelete': '刪除定時任務',
@@ -1041,6 +1044,34 @@ export default {
   'Release tag:': '發佈標籤：',
   'Enabled (User):': '已啟用（用戶）：',
   'Enabled (Workspace):': '已啟用（工作區）：',
+  'Workspaces:': '工作區：',
+  'Include versioned extensions bound only to other workspaces.':
+    '包含僅綁定到其他工作區的版本化擴充功能。',
+  'No extensions active in this workspace. Use --all to see all installed versions.':
+    '目前工作區沒有啟用的擴充功能。使用 --all 查看所有已安裝的版本。',
+  'Removes unreferenced versioned extensions.':
+    '清理未被任何工作區引用的版本化擴充功能。',
+  'Show what would be pruned without modifying disk or store state.':
+    '僅預覽將被清理的內容，不修改磁碟或儲存狀態。',
+  'Drop version bindings whose workspace directory no longer exists on disk before pruning.':
+    '清理前先移除工作區目錄已不存在的版本綁定。',
+  'No unused extension versions to prune.': '沒有可清理的未使用擴充功能版本。',
+  'Would prune {{count}} stale workspace reference(s).':
+    '將清理 {{count}} 條失效的工作區引用。',
+  'Pruned {{count}} stale workspace reference(s).':
+    '已清理 {{count}} 條失效的工作區引用。',
+  'Would prune {{name}} ({{slot}}) at {{directory}}':
+    '將清理位於 {{directory}} 的 {{name}} ({{slot}})',
+  'Pruned {{name}} ({{slot}}) at {{directory}}':
+    '已清理位於 {{directory}} 的 {{name}} ({{slot}})',
+  'Version slot shown by extensions list --all, or "primary" for the global install.':
+    'extensions list --all 顯示的版本槽位，或用 "primary" 指定全域主安裝。',
+  'Extension "{{name}}" matching slot "{{slot}}" not found.':
+    '找不到符合槽位 "{{slot}}" 的擴充功能 "{{name}}"。',
+  'Multiple extensions match "{{name}}" and slot "{{slot}}". Use the extension name.':
+    '有多個擴充功能符合 "{{name}}" 與槽位 "{{slot}}"。請改用擴充功能名稱。',
+  'Install a new version of "{{name}}" with --scope workspace to switch this workspace to it.':
+    '請使用 --scope workspace 安裝新版本的 "{{name}}"，以將目前工作區切換至該版本。',
   'Context files:': '上下文檔案：',
   'Skills:': '技能：',
   'Agents:': '智能體：',
@@ -1600,6 +1631,8 @@ export default {
     '由於壓縮摘要被截斷，無法壓縮聊天歷史。',
   'Could not compress chat history due to an API error.':
     '由於 API 錯誤，無法壓縮聊天歷史。',
+  'Could not compress chat history due to an API error: {{detail}}.':
+    '由於 API 錯誤，無法壓縮聊天歷史：{{detail}}。',
   'Could not compress chat history because it is too large for the context window.':
     '聊天歷史過大，超出上下文窗口，無法壓縮。',
   'Configuration is not available.': '配置不可用。',
@@ -2840,4 +2873,8 @@ export default {
   'Space or d to toggle · Esc to go back': '空白鍵或 d 切換 · Esc 返回',
   'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
     '要添加或修改 Hook，請直接編輯 settings.json 或詢問 Qwen Code。',
+  'Memories are advisory context, not enforced rules. Use /permissions for rules that must be enforced.':
+    '記憶僅為建議性上下文，並非強制規則。必須強制執行的規則請使用 /permissions。',
+  'advisory context only; use /permissions for enforced rules':
+    '僅為建議性上下文；強制規則請使用 /permissions',
 };
