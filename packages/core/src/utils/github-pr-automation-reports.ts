@@ -1,0 +1,1610 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import fs from 'node:fs';
+import * as path from 'node:path';
+import { openSyncNoFollow } from './no-follow-open.js';
+import {
+  isGitHubRateLimitMessage,
+  runGhRaw,
+  sanitizeBoundedText,
+} from './github-prs.js';
+import {
+  actionWorkingDirectoryError,
+  classifyGhFailure,
+  ghHostDispatch,
+  isValidGitHubHeadSha,
+  parseGitHubPullRequestTarget,
+  type GitHubPrActionFailureReason,
+} from './github-pr-actions.js';
+
+const GH_AUTOMATION_REPORTS_TIMEOUT_MS = 15_000;
+const MAX_REPORT_RULES = 64;
+const MAX_RULE_PATTERN_LENGTH = 256;
+const MAX_RULE_ID_LENGTH = 64;
+const MAX_RULE_NAME_LENGTH = 120;
+const MAX_AUTHOR_LOGIN_LENGTH = 64;
+const MAX_AUTHOR_FILTERS = 20;
+const MAX_STATUS_MAP_ENTRIES = 64;
+const MAX_REPORTS = 20;
+const MAX_REPORT_NAME_LENGTH = 120;
+const MAX_SUMMARY_LENGTH = 500;
+const MAX_BODY_EXCERPT_LENGTH = 4000;
+const MAX_VERDICT_LENGTH = 64;
+const MAX_URL_LENGTH = 512;
+const MAX_AUTHOR_LENGTH = 100;
+const MAX_FINDING_COUNT = 1_000_000;
+const MAX_CONFIG_BYTES = 64 * 1024;
+const WORKSPACE_CONFIG_RELATIVE_PATH = '.qwen/pr-automation-reports.json';
+
+const HEAD_SHA_REPORT_RE = /^[0-9a-f]{7,40}$/i;
+const RULE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+const FINDING_SEVERITIES = [
+  'critical',
+  'high',
+  'medium',
+  'low',
+  'suggestion',
+] as const;
+
+const VALID_VERDICT_STATUSES = [
+  'passed',
+  'blocked',
+  'warning',
+  'inconclusive',
+  'pending',
+] as const;
+
+export type PrAutomationReportSource = 'check_run' | 'bot_comment';
+
+export type PrAutomationReportStatus =
+  | 'passed'
+  | 'blocked'
+  | 'warning'
+  | 'inconclusive'
+  | 'pending'
+  | 'stale';
+
+export type PrAutomationReportVerdictStatus = Exclude<
+  PrAutomationReportStatus,
+  'stale'
+>;
+
+export type PrAutomationFindingSeverity =
+  | 'critical'
+  | 'high'
+  | 'medium'
+  | 'low'
+  | 'suggestion';
+
+export interface PrAutomationReport {
+  id: string;
+  name: string;
+  source: PrAutomationReportSource;
+  status: PrAutomationReportStatus;
+  rawStatus?: PrAutomationReportVerdictStatus;
+  verdict?: string;
+  summary?: string;
+  findings?: Partial<Record<PrAutomationFindingSeverity, number>>;
+  headSha?: string;
+  currentHeadSha?: string;
+  isStale: boolean;
+  updatedAt?: string;
+  url?: string;
+  author?: string;
+  body?: string;
+}
+
+export interface PrAutomationReportRule {
+  id: string;
+  name: string;
+  source: PrAutomationReportSource;
+  authorLogins?: string[];
+  checkNamePattern?: string;
+  markerPattern?: string;
+  verdictPattern?: string;
+  headShaPattern?: string;
+  summaryPattern?: string;
+  statusMap?: Record<string, PrAutomationReportVerdictStatus>;
+  findingsPatterns?: Partial<Record<PrAutomationFindingSeverity, string>>;
+}
+
+export type PrAutomationReportRuleValidationResult =
+  | { ok: true; rule: PrAutomationReportRule }
+  | { ok: false; error: string };
+
+export interface CompiledPrAutomationReportRules {
+  validRules: PrAutomationReportRule[];
+  warnings: string[];
+}
+
+export interface RawPrCheckRunForReport {
+  name?: string;
+  status?: string;
+  conclusion?: string;
+  title?: string;
+  summary?: string;
+  detailsUrl?: string;
+  completedAt?: string;
+  headSha?: string;
+  author?: string;
+}
+
+export interface RawPrCommentForReport {
+  id?: number | string;
+  author?: string;
+  body?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  url?: string;
+}
+
+export interface ExtractPrAutomationReportsInput {
+  currentHeadSha?: string;
+  checkRuns: readonly RawPrCheckRunForReport[];
+  comments: readonly RawPrCommentForReport[];
+}
+
+export interface LoadPrAutomationReportRulesResult {
+  rules: PrAutomationReportRule[];
+  warnings: string[];
+}
+
+export interface FetchGitHubPrAutomationReportsOptions {
+  rules?: readonly unknown[];
+  loadWorkspaceRules?: boolean;
+  env?: Readonly<Record<string, string | undefined>>;
+  signal?: AbortSignal;
+}
+
+export type FetchGitHubPrAutomationReportsResult =
+  | { kind: 'ok'; reports: PrAutomationReport[]; warnings: string[] }
+  | {
+      kind: 'error';
+      reason: GitHubPrActionFailureReason;
+      message: string;
+      binary?: string;
+    };
+
+const DEFAULT_VERDICT_STATUS: Record<string, PrAutomationReportVerdictStatus> =
+  {
+    'merge-ready': 'passed',
+    ready: 'passed',
+    approved: 'passed',
+    pass: 'passed',
+    passed: 'passed',
+    success: 'passed',
+    ok: 'passed',
+    clean: 'passed',
+    blocked: 'blocked',
+    fail: 'blocked',
+    failed: 'blocked',
+    failure: 'blocked',
+    'needs-changes': 'blocked',
+    'changes-requested': 'blocked',
+    rejected: 'blocked',
+    error: 'blocked',
+    warning: 'warning',
+    warn: 'warning',
+    attention: 'warning',
+    inconclusive: 'inconclusive',
+    unknown: 'inconclusive',
+    neutral: 'inconclusive',
+    skipped: 'inconclusive',
+    pending: 'pending',
+    queued: 'pending',
+    'in-progress': 'pending',
+    running: 'pending',
+  };
+
+const STATUS_SORT_RANK: Record<PrAutomationReportStatus, number> = {
+  blocked: 0,
+  stale: 1,
+  warning: 2,
+  pending: 3,
+  inconclusive: 4,
+  passed: 5,
+};
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function hasControlCharacter(value: string): boolean {
+  for (const ch of value) {
+    const code = ch.charCodeAt(0);
+    if (code <= 31 || code === 127) return true;
+  }
+  return false;
+}
+
+function normalizeVerdictToken(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_]+/g, '-')
+    .replace(/-+/g, '-');
+}
+
+function normalizeLogin(raw: string): string {
+  const lower = raw.trim().toLowerCase();
+  return lower.endsWith('[bot]') ? lower.slice(0, -'[bot]'.length) : lower;
+}
+
+function isFindingSeverity(
+  value: string,
+): value is PrAutomationFindingSeverity {
+  return (FINDING_SEVERITIES as readonly string[]).includes(value);
+}
+
+function isVerdictStatus(
+  value: unknown,
+): value is PrAutomationReportVerdictStatus {
+  return (
+    typeof value === 'string' &&
+    (VALID_VERDICT_STATUSES as readonly string[]).includes(value)
+  );
+}
+
+function compareText(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+interface QuantifierScan {
+  found: boolean;
+  isUnbounded: boolean;
+  nextIndex: number;
+}
+
+function skipLazyModifier(pattern: string, index: number): number {
+  return pattern[index] === '?' ? index + 1 : index;
+}
+
+function readQuantifier(pattern: string, index: number): QuantifierScan {
+  const ch = pattern[index];
+  if (ch === '*' || ch === '+') {
+    return {
+      found: true,
+      isUnbounded: true,
+      nextIndex: skipLazyModifier(pattern, index + 1),
+    };
+  }
+  if (ch === '?') {
+    return {
+      found: true,
+      isUnbounded: false,
+      nextIndex: skipLazyModifier(pattern, index + 1),
+    };
+  }
+  if (ch === '{') {
+    const match = /^\{(\d+)(?:,(\d*))?\}/.exec(pattern.slice(index));
+    if (match) {
+      return {
+        found: true,
+        isUnbounded: match[2] === '',
+        nextIndex: skipLazyModifier(pattern, index + match[0].length),
+      };
+    }
+  }
+  return { found: false, isUnbounded: false, nextIndex: index };
+}
+
+/**
+ * Conservative nested-quantifier detector for user-supplied regexes: rejects
+ * groups that contain an unbounded quantifier and are themselves repeated,
+ * the classic catastrophic-backtracking shape (`(a+)+`, `(.*)*`, `([^x]+)+`).
+ */
+function isUnsafeRegexPattern(pattern: string): boolean {
+  const stack: Array<{ hasUnboundedQuantifier: boolean }> = [
+    { hasUnboundedQuantifier: false },
+  ];
+  const markTopUnbounded = (): void => {
+    const top = stack[stack.length - 1];
+    if (top) top.hasUnboundedQuantifier = true;
+  };
+  let i = 0;
+  while (i < pattern.length) {
+    const ch = pattern[i];
+    if (ch === '\\') {
+      i += 2;
+      continue;
+    }
+    if (ch === '[') {
+      i += 1;
+      if (pattern[i] === '^') i += 1;
+      if (pattern[i] === ']') i += 1;
+      while (i < pattern.length) {
+        if (pattern[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (pattern[i] === ']') {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '(') {
+      stack.push({ hasUnboundedQuantifier: false });
+      i += 1;
+      continue;
+    }
+    if (ch === ')') {
+      const frame =
+        stack.length > 1
+          ? stack.pop()!
+          : (stack[0] ?? { hasUnboundedQuantifier: false });
+      const quantifier = readQuantifier(pattern, i + 1);
+      if (
+        frame.hasUnboundedQuantifier &&
+        quantifier.found &&
+        quantifier.isUnbounded
+      ) {
+        return true;
+      }
+      const propagated =
+        frame.hasUnboundedQuantifier ||
+        (quantifier.found && quantifier.isUnbounded);
+      if (propagated) markTopUnbounded();
+      i = quantifier.nextIndex;
+      continue;
+    }
+    const quantifier = readQuantifier(pattern, i);
+    if (quantifier.found) {
+      if (quantifier.isUnbounded) markTopUnbounded();
+      i = quantifier.nextIndex;
+      continue;
+    }
+    i += 1;
+  }
+  return false;
+}
+
+function validateRulePattern(
+  value: unknown,
+  label: string,
+): { ok: true; pattern?: string } | { ok: false; error: string } {
+  if (value === undefined || value === null) return { ok: true };
+  if (typeof value !== 'string') {
+    return { ok: false, error: `${label} must be a string.` };
+  }
+  if (value.length > MAX_RULE_PATTERN_LENGTH) {
+    return {
+      ok: false,
+      error: `${label} exceeds ${MAX_RULE_PATTERN_LENGTH} characters.`,
+    };
+  }
+  if (value.trim().length === 0) return { ok: true };
+  try {
+    new RegExp(value);
+  } catch {
+    return { ok: false, error: `${label} is not a valid regular expression.` };
+  }
+  if (isUnsafeRegexPattern(value)) {
+    return {
+      ok: false,
+      error: `${label} contains an unsafe nested-quantifier pattern.`,
+    };
+  }
+  return { ok: true, pattern: value };
+}
+
+export function validatePrAutomationReportRule(
+  raw: unknown,
+): PrAutomationReportRuleValidationResult {
+  if (!isPlainObject(raw)) {
+    return { ok: false, error: 'Rule must be a JSON object.' };
+  }
+  const rawId = raw['id'];
+  if (
+    typeof rawId !== 'string' ||
+    rawId.length > MAX_RULE_ID_LENGTH ||
+    !RULE_ID_RE.test(rawId)
+  ) {
+    return {
+      ok: false,
+      error: 'id must be 1-64 characters of letters, digits, "-" or "_".',
+    };
+  }
+  const rawName = raw['name'];
+  if (typeof rawName !== 'string') {
+    return { ok: false, error: 'name must be a string.' };
+  }
+  const name = rawName.trim();
+  if (
+    name.length === 0 ||
+    name.length > MAX_RULE_NAME_LENGTH ||
+    hasControlCharacter(name)
+  ) {
+    return {
+      ok: false,
+      error: `name must be a non-empty single-line string up to ${MAX_RULE_NAME_LENGTH} characters.`,
+    };
+  }
+  const source = raw['source'];
+  if (source !== 'bot_comment' && source !== 'check_run') {
+    return {
+      ok: false,
+      error: 'source must be "bot_comment" or "check_run".',
+    };
+  }
+
+  let authorLogins: string[] | undefined;
+  const rawAuthorLogins = raw['authorLogins'];
+  if (rawAuthorLogins !== undefined && rawAuthorLogins !== null) {
+    if (!Array.isArray(rawAuthorLogins)) {
+      return { ok: false, error: 'authorLogins must be an array of strings.' };
+    }
+    if (rawAuthorLogins.length > MAX_AUTHOR_FILTERS) {
+      return {
+        ok: false,
+        error: `authorLogins must contain at most ${MAX_AUTHOR_FILTERS} entries.`,
+      };
+    }
+    const seen = new Set<string>();
+    const logins: string[] = [];
+    for (const item of rawAuthorLogins) {
+      if (typeof item !== 'string') {
+        return {
+          ok: false,
+          error: 'authorLogins must be an array of strings.',
+        };
+      }
+      const normalized = normalizeLogin(item);
+      if (
+        normalized.length === 0 ||
+        normalized.length > MAX_AUTHOR_LOGIN_LENGTH ||
+        hasControlCharacter(normalized)
+      ) {
+        return {
+          ok: false,
+          error: `authorLogins entries must be 1-${MAX_AUTHOR_LOGIN_LENGTH} printable characters.`,
+        };
+      }
+      if (!seen.has(normalized)) {
+        seen.add(normalized);
+        logins.push(normalized);
+      }
+    }
+    if (logins.length > 0) authorLogins = logins;
+  }
+
+  const checkName = validateRulePattern(
+    raw['checkNamePattern'],
+    'checkNamePattern',
+  );
+  if (!checkName.ok) return checkName;
+  const marker = validateRulePattern(raw['markerPattern'], 'markerPattern');
+  if (!marker.ok) return marker;
+  const verdict = validateRulePattern(raw['verdictPattern'], 'verdictPattern');
+  if (!verdict.ok) return verdict;
+  const headSha = validateRulePattern(raw['headShaPattern'], 'headShaPattern');
+  if (!headSha.ok) return headSha;
+  const summary = validateRulePattern(raw['summaryPattern'], 'summaryPattern');
+  if (!summary.ok) return summary;
+
+  if (source === 'bot_comment' && !marker.pattern) {
+    return {
+      ok: false,
+      error: 'markerPattern is required for bot_comment rules.',
+    };
+  }
+  if (source === 'check_run' && !checkName.pattern && !marker.pattern) {
+    return {
+      ok: false,
+      error: 'check_run rules require checkNamePattern or markerPattern.',
+    };
+  }
+
+  let statusMap: Record<string, PrAutomationReportVerdictStatus> | undefined;
+  const rawStatusMap = raw['statusMap'];
+  if (rawStatusMap !== undefined && rawStatusMap !== null) {
+    if (!isPlainObject(rawStatusMap)) {
+      return { ok: false, error: 'statusMap must be a JSON object.' };
+    }
+    const entries = Object.entries(rawStatusMap);
+    if (entries.length > MAX_STATUS_MAP_ENTRIES) {
+      return {
+        ok: false,
+        error: `statusMap must contain at most ${MAX_STATUS_MAP_ENTRIES} entries.`,
+      };
+    }
+    const map: Record<string, PrAutomationReportVerdictStatus> = {};
+    for (const [key, value] of entries) {
+      const normalizedKey = normalizeVerdictToken(key);
+      if (
+        normalizedKey.length === 0 ||
+        normalizedKey.length > MAX_VERDICT_LENGTH ||
+        hasControlCharacter(key)
+      ) {
+        return {
+          ok: false,
+          error: 'statusMap keys must be short verdict tokens.',
+        };
+      }
+      if (!isVerdictStatus(value)) {
+        return {
+          ok: false,
+          error: `statusMap values must be one of ${VALID_VERDICT_STATUSES.join(', ')}.`,
+        };
+      }
+      map[normalizedKey] = value;
+    }
+    if (entries.length > 0) statusMap = map;
+  }
+
+  let findingsPatterns:
+    | Partial<Record<PrAutomationFindingSeverity, string>>
+    | undefined;
+  const rawFindings = raw['findingsPatterns'];
+  if (rawFindings !== undefined && rawFindings !== null) {
+    if (!isPlainObject(rawFindings)) {
+      return { ok: false, error: 'findingsPatterns must be a JSON object.' };
+    }
+    const patterns: Partial<Record<PrAutomationFindingSeverity, string>> = {};
+    for (const [key, value] of Object.entries(rawFindings)) {
+      if (!isFindingSeverity(key)) {
+        return {
+          ok: false,
+          error: `findingsPatterns keys must be one of ${FINDING_SEVERITIES.join(', ')}.`,
+        };
+      }
+      const validated = validateRulePattern(value, `findingsPatterns.${key}`);
+      if (!validated.ok) return validated;
+      if (!validated.pattern) {
+        return {
+          ok: false,
+          error: `findingsPatterns.${key} must be a non-empty regular expression string.`,
+        };
+      }
+      patterns[key] = validated.pattern;
+    }
+    if (Object.keys(patterns).length > 0) findingsPatterns = patterns;
+  }
+
+  const rule: PrAutomationReportRule = {
+    id: rawId,
+    name,
+    source,
+    ...(authorLogins ? { authorLogins } : {}),
+    ...(checkName.pattern ? { checkNamePattern: checkName.pattern } : {}),
+    ...(marker.pattern ? { markerPattern: marker.pattern } : {}),
+    ...(verdict.pattern ? { verdictPattern: verdict.pattern } : {}),
+    ...(headSha.pattern ? { headShaPattern: headSha.pattern } : {}),
+    ...(summary.pattern ? { summaryPattern: summary.pattern } : {}),
+    ...(statusMap ? { statusMap } : {}),
+    ...(findingsPatterns ? { findingsPatterns } : {}),
+  };
+  return { ok: true, rule };
+}
+
+export function compilePrAutomationReportRules(
+  rawRules: readonly unknown[],
+): CompiledPrAutomationReportRules {
+  const warnings: string[] = [];
+  const rulesById = new Map<string, PrAutomationReportRule>();
+  const entries =
+    rawRules.length > MAX_REPORT_RULES
+      ? rawRules.slice(0, MAX_REPORT_RULES)
+      : rawRules;
+  if (rawRules.length > MAX_REPORT_RULES) {
+    warnings.push(
+      `Ignoring ${rawRules.length - MAX_REPORT_RULES} rule(s) beyond the ${MAX_REPORT_RULES}-rule limit.`,
+    );
+  }
+  entries.forEach((raw, index) => {
+    const result = validatePrAutomationReportRule(raw);
+    if (!result.ok) {
+      const idHint =
+        isPlainObject(raw) &&
+        typeof raw['id'] === 'string' &&
+        RULE_ID_RE.test(raw['id'])
+          ? ` "${raw['id']}"`
+          : '';
+      warnings.push(`Rule${idHint} at index ${index}: ${result.error}`);
+      return;
+    }
+    if (rulesById.has(result.rule.id)) {
+      warnings.push(
+        `Duplicate rule id "${result.rule.id}"; the later rule overrides the earlier one.`,
+      );
+    }
+    rulesById.set(result.rule.id, result.rule);
+  });
+  return { validRules: Array.from(rulesById.values()), warnings };
+}
+
+interface CompiledRulePatterns {
+  checkName?: RegExp;
+  marker?: RegExp;
+  verdict?: RegExp;
+  headSha?: RegExp;
+  summary?: RegExp;
+  findings: Array<{ severity: PrAutomationFindingSeverity; regex: RegExp }>;
+}
+
+function safeRegExp(pattern: string | undefined): RegExp | undefined {
+  if (!pattern) return undefined;
+  try {
+    return new RegExp(pattern);
+  } catch {
+    return undefined;
+  }
+}
+
+function compileRulePatterns(
+  rule: PrAutomationReportRule,
+): CompiledRulePatterns {
+  const findings: CompiledRulePatterns['findings'] = [];
+  if (rule.findingsPatterns) {
+    for (const severity of FINDING_SEVERITIES) {
+      const regex = safeRegExp(rule.findingsPatterns[severity]);
+      if (regex) findings.push({ severity, regex });
+    }
+  }
+  return {
+    checkName: safeRegExp(rule.checkNamePattern),
+    marker: safeRegExp(rule.markerPattern),
+    verdict: safeRegExp(rule.verdictPattern),
+    headSha: safeRegExp(rule.headShaPattern),
+    summary: safeRegExp(rule.summaryPattern),
+    findings,
+  };
+}
+
+function matchCapture(
+  regex: RegExp | undefined,
+  text: string,
+): string | undefined {
+  if (!regex) return undefined;
+  const match = regex.exec(text);
+  const captured = match?.[1];
+  if (typeof captured !== 'string') return undefined;
+  const trimmed = captured.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function extractVerdict(
+  patterns: CompiledRulePatterns,
+  text: string,
+): string | undefined {
+  const raw = matchCapture(patterns.verdict, text);
+  if (!raw) return undefined;
+  const clean = sanitizeBoundedText(raw, MAX_VERDICT_LENGTH);
+  return clean.length > 0 ? clean : undefined;
+}
+
+function statusFromVerdict(
+  verdict: string | undefined,
+  statusMap: Record<string, PrAutomationReportVerdictStatus> | undefined,
+): PrAutomationReportVerdictStatus {
+  if (!verdict) return 'inconclusive';
+  const key = normalizeVerdictToken(verdict);
+  const mapped = statusMap?.[key];
+  if (mapped) return mapped;
+  return DEFAULT_VERDICT_STATUS[key] ?? 'inconclusive';
+}
+
+function extractFindings(
+  patterns: CompiledRulePatterns,
+  text: string,
+): Partial<Record<PrAutomationFindingSeverity, number>> | undefined {
+  const findings: Partial<Record<PrAutomationFindingSeverity, number>> = {};
+  for (const { severity, regex } of patterns.findings) {
+    const raw = regex.exec(text)?.[1];
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) continue;
+    const count = Number(trimmed);
+    if (
+      !Number.isSafeInteger(count) ||
+      count < 0 ||
+      count > MAX_FINDING_COUNT
+    ) {
+      continue;
+    }
+    findings[severity] = count;
+  }
+  return Object.keys(findings).length > 0 ? findings : undefined;
+}
+
+function normalizeHeadSha(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  return HEAD_SHA_REPORT_RE.test(trimmed) ? trimmed : undefined;
+}
+
+function resolveHeadSha(
+  patterns: CompiledRulePatterns,
+  text: string,
+  fallback: string | undefined,
+): string | undefined {
+  return (
+    normalizeHeadSha(matchCapture(patterns.headSha, text)) ??
+    normalizeHeadSha(fallback)
+  );
+}
+
+function shasMatch(reportSha: string, currentHeadSha: string): boolean {
+  const a = reportSha.toLowerCase();
+  const b = currentHeadSha.toLowerCase();
+  const shorter = a.length <= b.length ? a : b;
+  const longer = a.length <= b.length ? b : a;
+  return longer.startsWith(shorter);
+}
+
+function sanitizeReportName(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const clean = sanitizeBoundedText(
+    raw.replace(/\s+/g, ' '),
+    MAX_REPORT_NAME_LENGTH,
+  );
+  return clean.length > 0 ? clean : undefined;
+}
+
+function sanitizeSummary(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const clean = sanitizeBoundedText(
+    raw.replace(/\s+/g, ' '),
+    MAX_SUMMARY_LENGTH,
+  );
+  return clean.length > 0 ? clean : undefined;
+}
+
+function sanitizeExcerpt(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const normalized = raw.replace(/\r\n?/g, '\n');
+  const filtered = Array.from(normalized)
+    .filter((ch) => {
+      const code = ch.codePointAt(0) ?? 0;
+      if (code === 9 || code === 10) return true;
+      if (code <= 31 || (code >= 127 && code <= 159)) return false;
+      if (code >= 0x200b && code <= 0x200f) return false;
+      if (code >= 0x202a && code <= 0x202e) return false;
+      if (code >= 0x2066 && code <= 0x2069) return false;
+      return code !== 0xfeff;
+    })
+    .join('')
+    .trim();
+  if (filtered.length === 0) return undefined;
+  let units = 0;
+  let end = 0;
+  for (const ch of filtered) {
+    if (units + ch.length > MAX_BODY_EXCERPT_LENGTH) break;
+    units += ch.length;
+    end += ch.length;
+  }
+  return filtered.slice(0, end);
+}
+
+function sanitizeUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_URL_LENGTH) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return undefined;
+    }
+    parsed.username = '';
+    parsed.password = '';
+    const clean = sanitizeBoundedText(parsed.toString(), MAX_URL_LENGTH);
+    return clean.length > 0 ? clean : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function sanitizeTimestamp(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > 64) return undefined;
+  return Number.isFinite(Date.parse(trimmed)) ? trimmed : undefined;
+}
+
+function timestampScore(raw: unknown): number {
+  if (typeof raw !== 'string') return Number.NEGATIVE_INFINITY;
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
+}
+
+function sanitizeAuthor(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const clean = sanitizeBoundedText(raw.trim(), MAX_AUTHOR_LENGTH);
+  return clean.length > 0 ? clean : undefined;
+}
+
+function matchesLoginFilter(
+  authorLogins: readonly string[] | undefined,
+  author: string | undefined,
+): boolean {
+  if (!authorLogins || authorLogins.length === 0) return true;
+  if (!author || typeof author !== 'string') return false;
+  const normalized = normalizeLogin(author);
+  if (normalized.length === 0) return false;
+  return authorLogins.some((login) => normalizeLogin(login) === normalized);
+}
+
+function mapCheckRunStatus(
+  statusRaw: string | undefined,
+  conclusionRaw: string | undefined,
+): PrAutomationReportVerdictStatus {
+  const status = (statusRaw ?? '').trim().toLowerCase();
+  const conclusion = (conclusionRaw ?? '').trim().toLowerCase();
+  if (
+    status === 'completed' ||
+    (status.length === 0 && conclusion.length > 0)
+  ) {
+    switch (conclusion) {
+      case 'success':
+        return 'passed';
+      case 'failure':
+      case 'action_required':
+      case 'timed_out':
+      case 'startup_failure':
+        return 'blocked';
+      case 'neutral':
+      case 'skipped':
+      case 'cancelled':
+      case 'stale':
+        return 'inconclusive';
+      default:
+        return 'inconclusive';
+    }
+  }
+  if (
+    status === 'queued' ||
+    status === 'in_progress' ||
+    status === 'waiting' ||
+    status === 'pending' ||
+    status === 'requested'
+  ) {
+    return 'pending';
+  }
+  return 'inconclusive';
+}
+
+interface ReportDraft {
+  id: string;
+  name: string;
+  source: PrAutomationReportSource;
+  status: PrAutomationReportVerdictStatus;
+  verdict?: string;
+  summary?: string;
+  findings?: Partial<Record<PrAutomationFindingSeverity, number>>;
+  headSha?: string;
+  updatedAt?: string;
+  url?: string;
+  author?: string;
+  body?: string;
+}
+
+function finalizeReport(
+  draft: ReportDraft,
+  currentHeadSha: string | undefined,
+): PrAutomationReport {
+  const headSha = normalizeHeadSha(draft.headSha);
+  const current = normalizeHeadSha(currentHeadSha);
+  const isStale =
+    headSha !== undefined &&
+    current !== undefined &&
+    !shasMatch(headSha, current);
+  return {
+    id: draft.id,
+    name: draft.name,
+    source: draft.source,
+    status: isStale ? 'stale' : draft.status,
+    ...(isStale ? { rawStatus: draft.status } : {}),
+    ...(draft.verdict ? { verdict: draft.verdict } : {}),
+    ...(draft.summary ? { summary: draft.summary } : {}),
+    ...(draft.findings ? { findings: draft.findings } : {}),
+    ...(headSha ? { headSha } : {}),
+    ...(current ? { currentHeadSha: current } : {}),
+    isStale,
+    ...(draft.updatedAt ? { updatedAt: draft.updatedAt } : {}),
+    ...(draft.url ? { url: draft.url } : {}),
+    ...(draft.author ? { author: draft.author } : {}),
+    ...(draft.body ? { body: draft.body } : {}),
+  };
+}
+
+function numericCommentId(id: RawPrCommentForReport['id']): number | undefined {
+  if (typeof id === 'number') {
+    return Number.isSafeInteger(id) && id >= 0 ? id : undefined;
+  }
+  if (typeof id === 'string' && /^\d+$/.test(id)) {
+    const parsed = Number(id);
+    return Number.isSafeInteger(parsed) ? parsed : undefined;
+  }
+  return undefined;
+}
+
+function compareCommentRecency(
+  aTime: number,
+  aComment: RawPrCommentForReport,
+  aIndex: number,
+  bTime: number,
+  bComment: RawPrCommentForReport,
+  bIndex: number,
+): number {
+  if (aTime !== bTime) return aTime > bTime ? 1 : -1;
+  const aId = numericCommentId(aComment.id);
+  const bId = numericCommentId(bComment.id);
+  if (aId !== undefined && bId !== undefined && aId !== bId) {
+    return aId > bId ? 1 : -1;
+  }
+  if (aIndex !== bIndex) return aIndex > bIndex ? 1 : -1;
+  return 0;
+}
+
+function combinedCheckRunText(check: RawPrCheckRunForReport): string {
+  return [check.name, check.title, check.summary]
+    .filter(
+      (part): part is string =>
+        typeof part === 'string' && part.trim().length > 0,
+    )
+    .join('\n');
+}
+
+export function extractPrAutomationReports(
+  input: ExtractPrAutomationReportsInput,
+  rules?: readonly unknown[],
+): PrAutomationReport[] {
+  const compiled = compilePrAutomationReportRules(rules ? [...rules] : []);
+  const currentHeadSha = normalizeHeadSha(input.currentHeadSha);
+  const checkRuns: readonly RawPrCheckRunForReport[] = Array.isArray(
+    input.checkRuns,
+  )
+    ? input.checkRuns
+    : [];
+  const comments: readonly RawPrCommentForReport[] = Array.isArray(
+    input.comments,
+  )
+    ? input.comments
+    : [];
+  const reports: PrAutomationReport[] = [];
+  const claimedCheckRunIndexes = new Set<number>();
+
+  const checkRuleEntries = compiled.validRules
+    .filter((rule) => rule.source === 'check_run')
+    .map((rule) => ({ rule, patterns: compileRulePatterns(rule) }));
+  const commentRuleEntries = compiled.validRules
+    .filter((rule) => rule.source === 'bot_comment')
+    .map((rule) => ({ rule, patterns: compileRulePatterns(rule) }));
+
+  const configuredCheckByRuleId = new Map<
+    string,
+    { draft: ReportDraft; timestamp: number; index: number }
+  >();
+  for (let index = 0; index < checkRuns.length; index += 1) {
+    const check = checkRuns[index];
+    if (check === null || typeof check !== 'object') continue;
+    const text = combinedCheckRunText(check);
+    const matched = checkRuleEntries.find(
+      ({ rule, patterns }) =>
+        matchesLoginFilter(rule.authorLogins, check.author) &&
+        (!patterns.checkName || patterns.checkName.test(check.name ?? '')) &&
+        (!patterns.marker || patterns.marker.test(text)),
+    );
+    if (!matched) continue;
+    claimedCheckRunIndexes.add(index);
+    const { rule, patterns } = matched;
+    const verdict = extractVerdict(patterns, text);
+    const headSha = resolveHeadSha(patterns, text, check.headSha);
+    const summary =
+      sanitizeSummary(matchCapture(patterns.summary, text)) ??
+      sanitizeSummary(check.title) ??
+      sanitizeSummary(check.summary);
+    const findings = extractFindings(patterns, text);
+    const updatedAt = sanitizeTimestamp(check.completedAt);
+    const url = sanitizeUrl(check.detailsUrl);
+    const author = sanitizeAuthor(check.author);
+    const body = sanitizeExcerpt(check.summary);
+    const draft: ReportDraft = {
+      id: `rule:${rule.id}`,
+      name: sanitizeReportName(rule.name) ?? 'Automation report',
+      source: 'check_run',
+      status: statusFromVerdict(verdict, rule.statusMap),
+      ...(verdict ? { verdict } : {}),
+      ...(summary ? { summary } : {}),
+      ...(findings ? { findings } : {}),
+      ...(headSha ? { headSha } : {}),
+      ...(updatedAt ? { updatedAt } : {}),
+      ...(url ? { url } : {}),
+      ...(author ? { author } : {}),
+      ...(body ? { body } : {}),
+    };
+    const timestamp = updatedAt
+      ? Date.parse(updatedAt)
+      : Number.NEGATIVE_INFINITY;
+    const existing = configuredCheckByRuleId.get(rule.id);
+    if (
+      !existing ||
+      timestamp > existing.timestamp ||
+      (timestamp === existing.timestamp && index > existing.index)
+    ) {
+      configuredCheckByRuleId.set(rule.id, { draft, timestamp, index });
+    }
+  }
+  for (const entry of configuredCheckByRuleId.values()) {
+    reports.push(finalizeReport(entry.draft, currentHeadSha));
+  }
+
+  const genericByKey = new Map<
+    string,
+    { draft: ReportDraft; timestamp: number; index: number }
+  >();
+  for (let index = 0; index < checkRuns.length; index += 1) {
+    if (claimedCheckRunIndexes.has(index)) continue;
+    const check = checkRuns[index];
+    if (check === null || typeof check !== 'object') continue;
+    const name = sanitizeReportName(check.name);
+    if (!name) continue;
+    const title = typeof check.title === 'string' ? check.title.trim() : '';
+    const rawSummary =
+      typeof check.summary === 'string' ? check.summary.trim() : '';
+    if (!title && !rawSummary) continue;
+    const status = mapCheckRunStatus(check.status, check.conclusion);
+    const verdictRaw = (check.conclusion ?? check.status ?? '')
+      .trim()
+      .toLowerCase();
+    const verdict = verdictRaw
+      ? sanitizeBoundedText(verdictRaw, MAX_VERDICT_LENGTH)
+      : undefined;
+    const summary = sanitizeSummary(title) ?? sanitizeSummary(rawSummary);
+    const body = sanitizeExcerpt(rawSummary || title);
+    const updatedAt = sanitizeTimestamp(check.completedAt);
+    const url = sanitizeUrl(check.detailsUrl);
+    const author = sanitizeAuthor(check.author);
+    const headSha = normalizeHeadSha(check.headSha);
+    const normalizedName = name.toLowerCase().replace(/\s+/g, ' ');
+    const key = `check:${normalizedName}`;
+    const draft: ReportDraft = {
+      id: key,
+      name,
+      source: 'check_run',
+      status,
+      ...(verdict ? { verdict } : {}),
+      ...(summary ? { summary } : {}),
+      ...(headSha ? { headSha } : {}),
+      ...(updatedAt ? { updatedAt } : {}),
+      ...(url ? { url } : {}),
+      ...(author ? { author } : {}),
+      ...(body ? { body } : {}),
+    };
+    const timestamp = updatedAt
+      ? Date.parse(updatedAt)
+      : Number.NEGATIVE_INFINITY;
+    const existing = genericByKey.get(key);
+    if (
+      !existing ||
+      timestamp > existing.timestamp ||
+      (timestamp === existing.timestamp && index > existing.index)
+    ) {
+      genericByKey.set(key, { draft, timestamp, index });
+    }
+  }
+  for (const entry of genericByKey.values()) {
+    reports.push(finalizeReport(entry.draft, currentHeadSha));
+  }
+
+  for (const { rule, patterns } of commentRuleEntries) {
+    let best:
+      | {
+          comment: RawPrCommentForReport;
+          index: number;
+          timestamp: number;
+        }
+      | undefined;
+    if (!patterns.marker) continue;
+    for (let index = 0; index < comments.length; index += 1) {
+      const comment = comments[index];
+      if (comment === null || typeof comment !== 'object') continue;
+      if (!matchesLoginFilter(rule.authorLogins, comment.author)) continue;
+      const commentBody = typeof comment.body === 'string' ? comment.body : '';
+      if (!patterns.marker.test(commentBody)) continue;
+      const updatedScore = timestampScore(comment.updatedAt);
+      const timestamp =
+        updatedScore === Number.NEGATIVE_INFINITY
+          ? timestampScore(comment.createdAt)
+          : updatedScore;
+      if (
+        !best ||
+        compareCommentRecency(
+          timestamp,
+          comment,
+          index,
+          best.timestamp,
+          best.comment,
+          best.index,
+        ) > 0
+      ) {
+        best = { comment, index, timestamp };
+      }
+    }
+    if (!best) continue;
+    const { comment } = best;
+    const commentBody = typeof comment.body === 'string' ? comment.body : '';
+    const verdict = extractVerdict(patterns, commentBody);
+    const findings = extractFindings(patterns, commentBody);
+    const headSha = resolveHeadSha(patterns, commentBody, undefined);
+    const summary = sanitizeSummary(
+      matchCapture(patterns.summary, commentBody),
+    );
+    const updatedAt =
+      sanitizeTimestamp(comment.updatedAt) ??
+      sanitizeTimestamp(comment.createdAt);
+    const url = sanitizeUrl(comment.url);
+    const author = sanitizeAuthor(comment.author);
+    const body = sanitizeExcerpt(commentBody);
+    reports.push(
+      finalizeReport(
+        {
+          id: `rule:${rule.id}`,
+          name: sanitizeReportName(rule.name) ?? 'Automation report',
+          source: 'bot_comment',
+          status: statusFromVerdict(verdict, rule.statusMap),
+          ...(verdict ? { verdict } : {}),
+          ...(summary ? { summary } : {}),
+          ...(findings ? { findings } : {}),
+          ...(headSha ? { headSha } : {}),
+          ...(updatedAt ? { updatedAt } : {}),
+          ...(url ? { url } : {}),
+          ...(author ? { author } : {}),
+          ...(body ? { body } : {}),
+        },
+        currentHeadSha,
+      ),
+    );
+  }
+
+  reports.sort((a, b) => {
+    const rankDiff = STATUS_SORT_RANK[a.status] - STATUS_SORT_RANK[b.status];
+    if (rankDiff !== 0) return rankDiff;
+    const aTime = a.updatedAt ? Date.parse(a.updatedAt) : Number.NaN;
+    const bTime = b.updatedAt ? Date.parse(b.updatedAt) : Number.NaN;
+    const aHasTime = Number.isFinite(aTime);
+    const bHasTime = Number.isFinite(bTime);
+    if (aHasTime && bHasTime && aTime !== bTime) return bTime - aTime;
+    if (aHasTime !== bHasTime) return aHasTime ? -1 : 1;
+    const nameDiff = compareText(a.name.toLowerCase(), b.name.toLowerCase());
+    if (nameDiff !== 0) return nameDiff;
+    return compareText(a.id, b.id);
+  });
+  return reports.slice(0, MAX_REPORTS);
+}
+
+interface WorkspaceConfigReadResult {
+  text?: string;
+  warning?: string;
+}
+
+function readBoundedWorkspaceConfig(
+  filePath: string,
+): WorkspaceConfigReadResult {
+  let fd: number | undefined;
+  try {
+    fd = openSyncNoFollow(filePath, { nonBlocking: true });
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) {
+      return {
+        warning: `Ignoring ${WORKSPACE_CONFIG_RELATIVE_PATH}: not a regular file.`,
+      };
+    }
+    if (stat.size > MAX_CONFIG_BYTES) {
+      return {
+        warning: `Ignoring ${WORKSPACE_CONFIG_RELATIVE_PATH}: file exceeds ${MAX_CONFIG_BYTES} bytes.`,
+      };
+    }
+    const chunkSize = 16 * 1024;
+    const buffer = Buffer.alloc(chunkSize);
+    const chunks: Buffer[] = [];
+    let total = 0;
+    while (true) {
+      const bytesRead = fs.readSync(fd, buffer, 0, chunkSize, null);
+      if (bytesRead <= 0) break;
+      total += bytesRead;
+      if (total > MAX_CONFIG_BYTES) {
+        return {
+          warning: `Ignoring ${WORKSPACE_CONFIG_RELATIVE_PATH}: file exceeds ${MAX_CONFIG_BYTES} bytes.`,
+        };
+      }
+      chunks.push(Buffer.from(buffer.subarray(0, bytesRead)));
+    }
+    return { text: Buffer.concat(chunks).toString('utf8') };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return {};
+    if (code === 'ELOOP') {
+      return {
+        warning: `Ignoring ${WORKSPACE_CONFIG_RELATIVE_PATH}: refusing to follow a symlink.`,
+      };
+    }
+    return {
+      warning: `Ignoring ${WORKSPACE_CONFIG_RELATIVE_PATH}: file cannot be read.`,
+    };
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Best-effort close; the read result or warning is already chosen.
+      }
+    }
+  }
+}
+
+function parseWorkspaceRuleList(text: string): {
+  rawRules?: unknown[];
+  warning?: string;
+} {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return {
+      warning: `Ignoring ${WORKSPACE_CONFIG_RELATIVE_PATH}: invalid JSON.`,
+    };
+  }
+  if (Array.isArray(parsed)) {
+    return { rawRules: parsed };
+  }
+  if (isPlainObject(parsed) && Array.isArray(parsed['rules'])) {
+    return { rawRules: parsed['rules'] };
+  }
+  return {
+    warning: `Ignoring ${WORKSPACE_CONFIG_RELATIVE_PATH}: expected an array of rules or { "rules": [...] }.`,
+  };
+}
+
+export function loadPrAutomationReportRulesFromWorkspace(
+  workspaceCwd: string,
+  extraRules?: readonly unknown[],
+): LoadPrAutomationReportRulesResult {
+  const warnings: string[] = [];
+  const rawRules: unknown[] = [];
+  if (typeof workspaceCwd === 'string' && workspaceCwd.trim().length > 0) {
+    const filePath = path.join(
+      workspaceCwd,
+      '.qwen',
+      'pr-automation-reports.json',
+    );
+    const read = readBoundedWorkspaceConfig(filePath);
+    if (read.warning) warnings.push(read.warning);
+    if (read.text !== undefined) {
+      const parsed = parseWorkspaceRuleList(read.text);
+      if (parsed.warning) warnings.push(parsed.warning);
+      if (parsed.rawRules) rawRules.push(...parsed.rawRules);
+    }
+  }
+  if (Array.isArray(extraRules)) {
+    rawRules.push(...extraRules);
+  }
+  const compiled = compilePrAutomationReportRules(rawRules);
+  warnings.push(...compiled.warnings);
+  return { rules: compiled.validRules, warnings };
+}
+
+const GH_AUTOMATION_REPORTS_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      headRefOid
+      commits(last: 1) {
+        nodes {
+          commit {
+            statusCheckRollup {
+              contexts(first: 100) {
+                nodes {
+                  __typename
+                  ... on CheckRun {
+                    name
+                    status
+                    conclusion
+                    detailsUrl
+                    completedAt
+                    output { title summary }
+                    checkSuite {
+                      app { name }
+                      commit { oid }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      comments(last: 100) {
+        nodes {
+          databaseId
+          author { login }
+          body
+          createdAt
+          updatedAt
+          url
+        }
+      }
+    }
+  }
+}`;
+
+interface ParsedAutomationReportsData {
+  headSha?: string;
+  checkRuns: RawPrCheckRunForReport[];
+  comments: RawPrCommentForReport[];
+}
+
+type ParsedAutomationReportsResult =
+  | { kind: 'ok'; data: ParsedAutomationReportsData }
+  | {
+      kind: 'error';
+      reason: GitHubPrActionFailureReason;
+      message: string;
+      fromGraphqlPayload?: boolean;
+    };
+
+function stringField(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined;
+}
+
+function classifyGraphqlErrorMessage(
+  message: string,
+): GitHubPrActionFailureReason {
+  if (isGitHubRateLimitMessage(message)) return 'rate_limited';
+  if (/forbidden|resource not accessible|insufficient/i.test(message)) {
+    return 'forbidden';
+  }
+  if (/could not resolve|not found/i.test(message)) return 'not_found';
+  return 'failed';
+}
+
+function parsePrAutomationReportsResponse(
+  stdout: string,
+): ParsedAutomationReportsResult {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(stdout);
+  } catch {
+    return {
+      kind: 'error',
+      reason: 'failed',
+      message: 'Unexpected response from GitHub GraphQL API.',
+    };
+  }
+  if (!isPlainObject(payload)) {
+    return {
+      kind: 'error',
+      reason: 'failed',
+      message: 'Unexpected response from GitHub GraphQL API.',
+    };
+  }
+  const errors = Array.isArray(payload['errors']) ? payload['errors'] : [];
+  let firstErrorMessage: string | undefined;
+  for (const entry of errors) {
+    if (isPlainObject(entry) && typeof entry['message'] === 'string') {
+      const clean = sanitizeBoundedText(entry['message'], 300);
+      if (clean.length > 0) {
+        firstErrorMessage = clean;
+        break;
+      }
+    }
+  }
+  const data = payload['data'];
+  const repository = isPlainObject(data) ? data['repository'] : undefined;
+  const pr = isPlainObject(repository) ? repository['pullRequest'] : undefined;
+  if (!isPlainObject(pr)) {
+    if (firstErrorMessage) {
+      return {
+        kind: 'error',
+        reason: classifyGraphqlErrorMessage(firstErrorMessage),
+        message: firstErrorMessage,
+        fromGraphqlPayload: true,
+      };
+    }
+    return {
+      kind: 'error',
+      reason: 'not_found',
+      message: 'Pull request was not found on GitHub.',
+    };
+  }
+
+  const headShaRaw = pr['headRefOid'];
+  const headSha =
+    typeof headShaRaw === 'string' && isValidGitHubHeadSha(headShaRaw)
+      ? headShaRaw
+      : undefined;
+
+  const checkRuns: RawPrCheckRunForReport[] = [];
+  const commits = pr['commits'];
+  const commitNodes =
+    isPlainObject(commits) && Array.isArray(commits['nodes'])
+      ? commits['nodes']
+      : [];
+  const latestCommitNode = commitNodes[0];
+  const latestCommit = isPlainObject(latestCommitNode)
+    ? latestCommitNode['commit']
+    : undefined;
+  const rollup = isPlainObject(latestCommit)
+    ? latestCommit['statusCheckRollup']
+    : undefined;
+  const contexts = isPlainObject(rollup) ? rollup['contexts'] : undefined;
+  const contextNodes =
+    isPlainObject(contexts) && Array.isArray(contexts['nodes'])
+      ? contexts['nodes']
+      : [];
+  for (const node of contextNodes) {
+    if (!isPlainObject(node)) continue;
+    const name = stringField(node['name']);
+    if (!name) continue;
+    const output = isPlainObject(node['output']) ? node['output'] : undefined;
+    const checkSuite = isPlainObject(node['checkSuite'])
+      ? node['checkSuite']
+      : undefined;
+    const app =
+      checkSuite && isPlainObject(checkSuite['app'])
+        ? checkSuite['app']
+        : undefined;
+    const suiteCommit =
+      checkSuite && isPlainObject(checkSuite['commit'])
+        ? checkSuite['commit']
+        : undefined;
+    const title = output ? stringField(output['title']) : undefined;
+    const summary = output ? stringField(output['summary']) : undefined;
+    const status = stringField(node['status']);
+    const conclusion = stringField(node['conclusion']);
+    const detailsUrl = stringField(node['detailsUrl']);
+    const completedAt = stringField(node['completedAt']);
+    const author = app ? stringField(app['name']) : undefined;
+    const suiteHeadSha = suiteCommit
+      ? stringField(suiteCommit['oid'])
+      : undefined;
+    checkRuns.push({
+      name,
+      ...(status ? { status } : {}),
+      ...(conclusion ? { conclusion } : {}),
+      ...(title ? { title } : {}),
+      ...(summary ? { summary } : {}),
+      ...(detailsUrl ? { detailsUrl } : {}),
+      ...(completedAt ? { completedAt } : {}),
+      ...(author ? { author } : {}),
+      ...(suiteHeadSha ? { headSha: suiteHeadSha } : {}),
+    });
+  }
+
+  const commentsNode = pr['comments'];
+  const commentNodes =
+    isPlainObject(commentsNode) && Array.isArray(commentsNode['nodes'])
+      ? commentsNode['nodes']
+      : [];
+  const comments: RawPrCommentForReport[] = [];
+  for (const node of commentNodes) {
+    if (!isPlainObject(node)) continue;
+    const body = stringField(node['body']);
+    if (body === undefined) continue;
+    const authorNode = isPlainObject(node['author'])
+      ? node['author']
+      : undefined;
+    const author = authorNode ? stringField(authorNode['login']) : undefined;
+    const rawId = node['databaseId'];
+    const id =
+      typeof rawId === 'number' || typeof rawId === 'string'
+        ? rawId
+        : undefined;
+    const createdAt = stringField(node['createdAt']);
+    const updatedAt = stringField(node['updatedAt']);
+    const url = stringField(node['url']);
+    comments.push({
+      ...(id !== undefined ? { id } : {}),
+      ...(author ? { author } : {}),
+      body,
+      ...(createdAt ? { createdAt } : {}),
+      ...(updatedAt ? { updatedAt } : {}),
+      ...(url ? { url } : {}),
+    });
+  }
+
+  return {
+    kind: 'ok',
+    data: {
+      ...(headSha ? { headSha } : {}),
+      checkRuns,
+      comments,
+    },
+  };
+}
+
+export async function fetchGitHubPrAutomationReports(
+  prUrl: string,
+  cwd: string,
+  options?: FetchGitHubPrAutomationReportsOptions,
+): Promise<FetchGitHubPrAutomationReportsResult> {
+  const target = parseGitHubPullRequestTarget(prUrl);
+  if (!target) {
+    return {
+      kind: 'error',
+      reason: 'invalid_url',
+      message: 'Invalid GitHub pull request URL',
+    };
+  }
+  const cwdError = actionWorkingDirectoryError(cwd);
+  if (cwdError !== undefined) return cwdError;
+
+  let rules: PrAutomationReportRule[];
+  let warnings: string[];
+  if (options?.loadWorkspaceRules === false) {
+    const compiled = compilePrAutomationReportRules(
+      options.rules ? [...options.rules] : [],
+    );
+    rules = compiled.validRules;
+    warnings = compiled.warnings;
+  } else {
+    const loaded = loadPrAutomationReportRulesFromWorkspace(
+      cwd,
+      options?.rules,
+    );
+    rules = loaded.rules;
+    warnings = loaded.warnings;
+  }
+
+  const { hostArgs, childEnv } = ghHostDispatch(target, options?.env);
+  const { error, stdout, stderr, aborted } = await runGhRaw(
+    [
+      'api',
+      'graphql',
+      ...hostArgs,
+      '-f',
+      `query=${GH_AUTOMATION_REPORTS_QUERY}`,
+      '-f',
+      `owner=${target.owner}`,
+      '-f',
+      `repo=${target.repo}`,
+      '-F',
+      `number=${target.number}`,
+    ],
+    cwd,
+    childEnv,
+    GH_AUTOMATION_REPORTS_TIMEOUT_MS,
+    options?.signal,
+  );
+  if (error && (aborted || error.killed || !stdout.trim())) {
+    return classifyGhFailure(
+      Object.assign(error, { stderr }),
+      'gh api graphql',
+      GH_AUTOMATION_REPORTS_TIMEOUT_MS,
+      childEnv,
+      cwd,
+    );
+  }
+  const parsed = parsePrAutomationReportsResponse(stdout);
+  if (parsed.kind === 'error') {
+    if (error && !parsed.fromGraphqlPayload) {
+      return classifyGhFailure(
+        Object.assign(error, { stderr }),
+        'gh api graphql',
+        GH_AUTOMATION_REPORTS_TIMEOUT_MS,
+        childEnv,
+        cwd,
+      );
+    }
+    return {
+      kind: 'error',
+      reason: parsed.reason,
+      message: parsed.message,
+    };
+  }
+  const reports = extractPrAutomationReports(
+    {
+      ...(parsed.data.headSha ? { currentHeadSha: parsed.data.headSha } : {}),
+      checkRuns: parsed.data.checkRuns,
+      comments: parsed.data.comments,
+    },
+    rules,
+  );
+  return { kind: 'ok', reports, warnings };
+}
