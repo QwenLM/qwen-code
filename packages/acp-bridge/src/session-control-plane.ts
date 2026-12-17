@@ -3424,7 +3424,7 @@ export function createSessionControlPlane(
       }).catch((err) => {
         writeStderrLine(
           `qwen serve: deferred close (${opts.trigger}) failed for ` +
-            `${JSON.stringify(entry.sessionId)}: ${err instanceof Error ? (err.stack ?? err.message) : extractErrorMessage(err)}`,
+            `${JSON.stringify(entry.sessionId)}: ${extractErrorMessage(err)}`,
         );
       });
     } finally {
