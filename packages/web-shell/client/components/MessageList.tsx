@@ -125,7 +125,7 @@ import {
   ToolRevealProvider,
   useToolRevealStore,
 } from '../toolRevealContext';
-import { TurnCollapseLabel } from './TurnExecution';
+import { TurnCollapseLabel, TurnTooltipProvider } from './TurnExecution';
 import turnCollapseStyles from './TurnCollapseRow.module.css';
 import flashStyles from './MessageLocateFlash.module.css';
 import styles from './MessageList.module.css';
@@ -3031,13 +3031,6 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
             : t('turn.collapse')
           : undefined
       }
-      title={
-        hasToggle
-          ? turnCollapse.collapsed
-            ? t('turn.expand')
-            : t('turn.collapse')
-          : undefined
-      }
       onClick={hasToggle ? toggleExpanded : undefined}
       onKeyDown={
         hasToggle
@@ -3053,6 +3046,7 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
         <span
           data-testid={`toggle-${turnCollapse.turnId}`}
           className={turnCollapseStyles.collapseIcon}
+          title={turnCollapse.collapsed ? t('turn.expand') : t('turn.collapse')}
         >
           <span
             className={
@@ -7340,7 +7334,7 @@ export const MessageList = memo(
           messages={messages}
           scrollToMessage={scrollToMessage}
         >
-          {list}
+          <TurnTooltipProvider>{list}</TurnTooltipProvider>
         </GeneratedUiRevisionsProvider>
       </ToolRevealFollowPauseProvider>
     ) : (
