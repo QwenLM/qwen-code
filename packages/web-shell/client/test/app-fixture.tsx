@@ -1114,6 +1114,7 @@ const {
       latestTaskChipsListContainerRef: null as {
         current: HTMLElement | null;
       } | null,
+      latestTaskChipsTaskSnapshotAt: undefined as number | undefined,
       openTurnCalls: undefined as
         | ((
             turnId: string,
@@ -1246,6 +1247,9 @@ const {
         | null,
       latestAskUserQuestionOnAskDetails: null as (() => void) | null,
       latestBackgroundTasksRefreshTrigger: null as number | null,
+      latestBackgroundTasksOnSnapshotReceived: null as
+        | ((at: number) => void)
+        | null,
       backgroundTasks: [] as DaemonSessionTaskStatus[],
       sessionScheduledTasks: undefined as
         | readonly import('@qwen-code/sdk/daemon').DaemonSessionScheduledTaskStatus[]
@@ -1774,8 +1778,11 @@ vi.mock('../hooks/useBackgroundTasks', () => ({
       tasks: readonly import('@qwen-code/sdk/daemon').DaemonSessionScheduledTaskStatus[],
     ) => void,
     scheduledTaskActivityKey = '',
+    onSnapshotReceived?: (at: number) => void,
   ) => {
     testState.latestBackgroundTasksRefreshTrigger = refreshTrigger;
+    testState.latestBackgroundTasksOnSnapshotReceived =
+      onSnapshotReceived ?? null;
     // Mirror the real channel only when scheduling activity is present; the
     // default fixture must not invent an always-on fetch or empty snapshot.
     useEffect(() => {
@@ -3064,8 +3071,10 @@ vi.doMock('../components/ComposerTaskChips', async () => {
       onExplainTask?: (task: DaemonSessionTaskWithWorkflowStatus) => void;
       onReturnToInput?: (text?: string) => void;
       listContainerRef?: { current: HTMLElement | null };
+      taskSnapshotAt?: number;
     }) {
       testState.latestTaskChipsTasks = props.tasks;
+      testState.latestTaskChipsTaskSnapshotAt = props.taskSnapshotAt;
       testState.latestTaskChipsIncludeAgents = props.includeAgents;
       testState.latestTaskChipsOnSelectTask = props.onSelectTask;
       testState.latestTaskChipsIsTaskOpen = props.isTaskOpen ?? null;
@@ -4674,6 +4683,7 @@ beforeEach(() => {
   testState.latestTaskChipsOnExplainTask = null;
   testState.latestTaskChipsOnReturnToInput = null;
   testState.latestTaskChipsListContainerRef = null;
+  testState.latestTaskChipsTaskSnapshotAt = undefined;
   testState.latestMessageListProps = null;
   testState.backgroundDetails = undefined;
   testState.openSessionFromReply = undefined;
@@ -4701,6 +4711,7 @@ beforeEach(() => {
   testState.latestAskUserQuestionOnConfirm = null;
   testState.latestAskUserQuestionOnAskDetails = null;
   testState.latestBackgroundTasksRefreshTrigger = null;
+  testState.latestBackgroundTasksOnSnapshotReceived = null;
   testState.backgroundTasks = [];
   testState.sessionScheduledTasks = undefined;
   testState.latestMonitorDetailsOnOpen = null;
