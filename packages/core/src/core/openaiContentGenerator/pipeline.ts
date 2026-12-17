@@ -66,7 +66,10 @@ import { logProtocolTagSanitized } from '../../telemetry/loggers.js';
 import { ProtocolTagSanitizedEvent } from '../../telemetry/types.js';
 import { getErrorMessage, getErrorStatus } from '../../utils/errors.js';
 import { getRateLimitErrorDetails } from '../../utils/rateLimit.js';
-import { retryContext } from '../../utils/retryContext.js';
+import {
+  retryContext,
+  shouldDisableProviderRetries,
+} from '../../utils/retryContext.js';
 import {
   reportOpenAiChunk,
   reportOpenAiRequest,
@@ -769,7 +772,7 @@ export class ContentGenerationPipeline {
             openaiRequest,
             {
               signal: perRequestAc?.signal,
-              ...(retryContext.getStore()?.singleAttempt && { maxRetries: 0 }),
+              ...(shouldDisableProviderRetries() && { maxRetries: 0 }),
             },
           );
           // withResponse() keeps the raw Response reachable so response-header
@@ -840,7 +843,7 @@ export class ContentGenerationPipeline {
             openaiRequest,
             {
               signal: perRequestAc.signal,
-              ...(retryContext.getStore()?.singleAttempt && { maxRetries: 0 }),
+              ...(shouldDisableProviderRetries() && { maxRetries: 0 }),
             },
           );
 

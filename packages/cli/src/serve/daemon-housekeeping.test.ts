@@ -49,6 +49,7 @@ import {
   type DaemonHousekeepingOptions,
   type DaemonHousekeepingWorkspace,
 } from './daemon-housekeeping.js';
+import * as transcriptCompactHousekeeping from './transcript-compact-housekeeping.js';
 
 const MS_PER_HOUR = 60 * 60 * 1000;
 const MS_PER_DAY = 24 * MS_PER_HOUR;
@@ -287,6 +288,10 @@ describe('daemon-housekeeping', () => {
 
     const markers = [
       path.join(fakeQwenDir, FILE_HISTORY_MARKER),
+      transcriptCompactHousekeeping.getTranscriptCompactMarkerPath(
+        fakeQwenDir,
+        fakeQwenDir,
+      ),
       getDebugLogsMarkerPath(fakeQwenDir, path.join(fakeQwenDir, 'debug')),
       getEmptyProjectsMarkerPath(
         fakeQwenDir,
@@ -299,7 +304,7 @@ describe('daemon-housekeeping', () => {
     }
     await expect(
       Promise.all(markers.map((marker) => needsCatchUp(marker))),
-    ).resolves.toEqual([false, false, false, false]);
+    ).resolves.toEqual([false, false, false, false, false]);
 
     const staleSubagent = path.join(
       getSubagentsRootDir(new Storage(wsA, fakeQwenDir).getProjectDir()),
@@ -332,6 +337,35 @@ describe('daemon-housekeeping', () => {
     } finally {
       await controller.stop();
     }
+  });
+
+  it('throttles the transcript-compact sweep per runtime base until its marker ages out', async () => {
+    const sweepSpy = vi
+      .spyOn(transcriptCompactHousekeeping, 'runTranscriptCompactSweep')
+      .mockResolvedValue({ scanned: 0, compacted: 0, savedBytes: 0 });
+    const options = {
+      getWorkspaces: () => [
+        {
+          workspaceCwd: wsA,
+          trusted: true,
+          sessionRuntimeBaseDir: fakeQwenDir,
+        },
+      ],
+      loadSettings: () => makeSettings({}),
+    };
+    await runDaemonHousekeepingPass(options, new AbortController().signal);
+    expect(sweepSpy).toHaveBeenCalledTimes(1);
+    const markerPath =
+      transcriptCompactHousekeeping.getTranscriptCompactMarkerPath(
+        fakeQwenDir,
+        fakeQwenDir,
+      );
+    expect(fs.existsSync(markerPath)).toBe(true);
+    await runDaemonHousekeepingPass(options, new AbortController().signal);
+    expect(sweepSpy).toHaveBeenCalledTimes(1);
+    seedFileWithAge(markerPath, RECURRING_INTERVAL_MS + 60_000);
+    await runDaemonHousekeepingPass(options, new AbortController().signal);
+    expect(sweepSpy).toHaveBeenCalledTimes(2);
   });
 
   it('stops cleanly before first pass fires and is idempotent on double stop()', async () => {

@@ -176,8 +176,15 @@ import type {
   DaemonHostMemoryScope,
   DaemonHostMemorySnapshot,
   DaemonHostMemorySource,
+  DaemonCleanupCategory,
+  DaemonCleanupCategoryReport,
+  DaemonCleanupReason,
+  DaemonCleanupReport,
+  DaemonCleanupRunRequest,
+  DaemonCleanupRunResponse,
   DaemonCleanupSnapshot,
   DaemonCleanupLastRunSummary,
+  DaemonCleanupStatusResponse,
   DaemonStatusQuarantinedChannel,
   DaemonStreamErrorData,
   DaemonStreamErrorEvent,
@@ -1281,6 +1288,24 @@ it('exports runtime.cleanup from the main SDK entry', () => {
   expectTypeOf<
     NonNullable<DaemonCleanupSnapshot['lastRun']>
   >().toEqualTypeOf<DaemonCleanupLastRunSummary>();
+  expectTypeOf<DaemonCleanupStatusResponse>().toEqualTypeOf<{
+    categories: DaemonCleanupCategory[];
+    cleanupStatus: DaemonCleanupSnapshot;
+  }>();
+  expectTypeOf<DaemonCleanupRunRequest>().toEqualTypeOf<{
+    dryRun?: boolean;
+    categories?: DaemonCleanupCategory[];
+  }>();
+  expectTypeOf<DaemonCleanupRunResponse>().toEqualTypeOf<{
+    cleanup: DaemonCleanupReport;
+    cleanupStatus: DaemonCleanupSnapshot;
+  }>();
+  expectTypeOf<DaemonCleanupReport['categories']>().toEqualTypeOf<
+    DaemonCleanupCategoryReport[]
+  >();
+  expectTypeOf<
+    DaemonCleanupLastRunSummary['reason']
+  >().toEqualTypeOf<DaemonCleanupReason>();
 });
 
 it('mirrors runtime.nativeScanner as an additive path-free optional member', () => {
