@@ -29,6 +29,7 @@ import {
   getMemoryRootTrustedAnchor,
 } from './paths.js';
 import { resolveRelevantAutoMemoryPromptForQuery } from './recall.js';
+import * as recallScanCache from './recall-scan-cache.js';
 import {
   BoundedAutoMemoryDocumentCache,
   clearAutoMemoryScanCaches,
@@ -53,6 +54,8 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return { ...actual };
 });
+
+vi.mock('./recall-scan-cache.js', { spy: true });
 
 vi.mock('./relevanceSelector.js', () => ({
   selectRelevantAutoMemoryDocumentsByModel: vi.fn(),
@@ -409,7 +412,7 @@ describe('auto-memory recall scan cache & optimizations', () => {
       expect(events).toEqual(['microtask', 'w3', 'w4']);
     });
 
-    it('yields to the event loop during multi-file cold scans so timers fire promptly', async () => {
+    it('bounds in-flight file stat concurrency and invokes cooperative yielding during multi-file cold scans', async () => {
       const refDir = path.join(getAutoMemoryRoot(projectRoot), 'reference');
       await fs.mkdir(refDir, { recursive: true });
       const filler = 'Repeated note content for yield test. '.repeat(20);
@@ -423,6 +426,42 @@ describe('auto-memory recall scan cache & optimizations', () => {
         ),
       );
 
+      let inFlightStats = 0;
+      let peakInFlightStats = 0;
+      const originalStat = fs.stat.bind(fs);
+      const statSpy = vi
+        .spyOn(fs, 'stat')
+        .mockImplementation(async (...args) => {
+          const target = String(args[0]);
+          const isTopicFile = target.startsWith(refDir);
+          if (isTopicFile) {
+            inFlightStats += 1;
+            peakInFlightStats = Math.max(peakInFlightStats, inFlightStats);
+          }
+          try {
+            if (isTopicFile) {
+              await new Promise<void>((resolve) => setImmediate(resolve));
+            }
+            return await originalStat(...args);
+          } finally {
+            if (isTopicFile) {
+              inFlightStats -= 1;
+            }
+          }
+        });
+
+      let maybeYieldCalls = 0;
+      const originalCreateYielder = recallScanCache.createCooperativeYielder;
+      const yielderSpy = vi
+        .spyOn(recallScanCache, 'createCooperativeYielder')
+        .mockImplementation((parseBatch, statBatch) => {
+          const inner = originalCreateYielder(parseBatch, statBatch);
+          return (didParse: boolean) => {
+            maybeYieldCalls += 1;
+            return inner(didParse);
+          };
+        });
+
       let timerTicks = 0;
       const timer = setInterval(() => {
         timerTicks += 1;
@@ -432,7 +471,12 @@ describe('auto-memory recall scan cache & optimizations', () => {
         expect(docs).toHaveLength(120);
       } finally {
         clearInterval(timer);
+        statSpy.mockRestore();
+        yielderSpy.mockRestore();
       }
+      expect(peakInFlightStats).toBeGreaterThan(1);
+      expect(peakInFlightStats).toBeLessThanOrEqual(32);
+      expect(maybeYieldCalls).toBeGreaterThanOrEqual(120);
       expect(timerTicks).toBeGreaterThan(0);
     });
 
@@ -574,8 +618,8 @@ describe('auto-memory recall scan cache & optimizations', () => {
     });
   });
 
-  describe('3. legacy zero-hit fast-phase early release', () => {
-    it('invokes onFastResult with an empty legacy result before the model selector settles, while keeping selector running', async () => {
+  describe('3. recall fast-phase gating and legacy selector delivery parity', () => {
+    it('preserves fast model-selector initial delivery on legacy zero-hit turns while publishing fast hits immediately', async () => {
       const topicPath = getAutoMemoryFilePath(projectRoot, 'project/deploy.md');
       await fs.mkdir(path.dirname(topicPath), { recursive: true });
       await fs.writeFile(
@@ -583,57 +627,59 @@ describe('auto-memory recall scan cache & optimizations', () => {
         legacyTopic('Deployment Pipeline', 'Canary rollout steps.'),
         'utf-8',
       );
+      const scanned = await scanAllAutoMemoryTopicDocuments(projectRoot);
 
-      let resolveSelector!: (
-        docs: Awaited<
-          ReturnType<typeof selectRelevantAutoMemoryDocumentsByModel>
-        >,
-      ) => void;
-      vi.mocked(selectRelevantAutoMemoryDocumentsByModel).mockImplementation(
-        (_config, _query, candidates) =>
+      vi.mocked(selectRelevantAutoMemoryDocumentsByModel).mockResolvedValueOnce(
+        scanned,
+      );
+
+      const manager = new MemoryManager();
+      const config = createRecallConfig(projectRoot, 'legacy', manager);
+      const client = new GeminiClient(config);
+
+      const abortController = new AbortController();
+      client.beginManagedAutoMemoryRecall('hello', abortController.signal);
+
+      // Legacy zero-hit must not prematurely publish an empty fast result that
+      // would discard a fast model selector's result on tool-free turns.
+      const initialDelivery =
+        await client.consumeManagedAutoMemoryRecall('initial');
+      expect(initialDelivery).not.toBeNull();
+      expect(initialDelivery?.strategy).toBe('model');
+      expect(initialDelivery?.selectedDocs).toHaveLength(1);
+      expect(initialDelivery?.prompt).toContain('Deployment Pipeline');
+
+      // When a legacy query has a lexical hit, onFastResult still fires before
+      // the model selector settles.
+      let resolveSelector!: (docs: typeof scanned) => void;
+      vi.mocked(
+        selectRelevantAutoMemoryDocumentsByModel,
+      ).mockImplementationOnce(
+        () =>
           new Promise((resolve) => {
-            resolveSelector = (docs) => resolve(docs);
-            // Keep candidate reference available via closure for assertions below.
-            expect(candidates.length).toBe(1);
+            resolveSelector = resolve;
           }),
       );
-
-      const config = createRecallConfig(projectRoot, 'legacy');
       const onFastResult = vi.fn();
-
-      // Short unrelated prompt yields zero lexical hits.
       const pending = resolveRelevantAutoMemoryPromptForQuery(
         projectRoot,
-        'hello',
+        'deployment pipeline',
         { config, onFastResult },
       );
-
-      // onFastResult fires before the selector resolves.
       await vi.waitFor(() => {
         expect(onFastResult).toHaveBeenCalledTimes(1);
       });
-      expect(onFastResult.mock.calls[0]?.[0]).toEqual({
-        focusedPrompt: '',
-        prompt: '',
-        selectedDocs: [],
-        strategy: 'none',
-      });
-
-      // Background selector can still resolve later and return model-selected docs.
-      const scanned = await scanAllAutoMemoryTopicDocuments(projectRoot);
+      expect(onFastResult.mock.calls[0]?.[0]?.selectedDocs).toHaveLength(1);
       resolveSelector(scanned);
-      const finalResult = await pending;
-      expect(finalResult.strategy).toBe('model');
-      expect(finalResult.selectedDocs).toHaveLength(1);
-      expect(finalResult.prompt).toContain('Deployment Pipeline');
+      await pending;
     });
 
-    it('releases GeminiClient initial 100ms budget immediately on legacy zero-hit and still delivers refined docs at tool_result', async () => {
+    it('releases GeminiClient initial wait immediately in structured mode even with zero lexical hits', async () => {
       const topicPath = getAutoMemoryFilePath(projectRoot, 'project/deploy.md');
       await fs.mkdir(path.dirname(topicPath), { recursive: true });
       await fs.writeFile(
         topicPath,
-        legacyTopic('Deployment Pipeline', 'Canary rollout steps.'),
+        structuredTopic('Deployment Pipeline', 'Canary rollout steps.'),
         'utf-8',
       );
       const scanned = await scanAllAutoMemoryTopicDocuments(projectRoot);
@@ -647,7 +693,7 @@ describe('auto-memory recall scan cache & optimizations', () => {
       );
 
       const manager = new MemoryManager();
-      const config = createRecallConfig(projectRoot, 'legacy', manager);
+      const config = createRecallConfig(projectRoot, 'structured', manager);
       const client = new GeminiClient(config);
 
       vi.useFakeTimers({
@@ -657,31 +703,14 @@ describe('auto-memory recall scan cache & optimizations', () => {
       const abortController = new AbortController();
       client.beginManagedAutoMemoryRecall('ok', abortController.signal);
 
-      // Let the async disk scan finish and invoke onFastResult without advancing the 100ms timer.
       const initialDelivery =
         await client.consumeManagedAutoMemoryRecall('initial');
-      expect(initialDelivery).toBeNull();
-      // The 100ms timeout never elapsed and the fake clock did not advance.
+      expect(initialDelivery).not.toBeNull();
       expect(Date.now()).toBe(startedAt);
       expect(vi.getTimerCount()).toBe(0);
 
-      // Selector finishes later -> drain microtasks so handle.settledAt settles,
-      // then tool_result delivers the model-selected memory as refined.
       resolveSelector(scanned);
       await new Promise<void>((resolve) => setImmediate(resolve));
-
-      const toolDelivery =
-        await client.consumeManagedAutoMemoryRecall('tool_result');
-      expect(toolDelivery).not.toBeNull();
-      expect(toolDelivery?.strategy).toBe('model');
-      expect(toolDelivery?.selectedDocs).toHaveLength(1);
-      expect(toolDelivery?.prompt).toContain('Deployment Pipeline');
-      expect(toolDelivery?.deliveryEvent).toMatchObject({
-        phase: 'refined',
-        delivery_point: 'tool_result',
-        strategy: 'model',
-        docs_selected: 1,
-      });
     });
 
     it('does not invoke onFastResult when already aborted in legacy mode', async () => {

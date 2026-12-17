@@ -780,14 +780,16 @@ export async function resolveRelevantAutoMemoryPromptForQuery(
               ),
             ].slice(0, MAX_FAST_RECALL_DOCS);
         fastCandidateCount = fastDocs.length;
-        publishedFast = createRecallResult(
-          treeSnapshot,
-          fastDocs,
-          fastDocs.length > 0 ? 'heuristic' : 'none',
-          bodyPresentVersions,
-          legacy,
-        );
-        options.onFastResult(publishedFast);
+        if (!legacy || fastDocs.length > 0) {
+          publishedFast = createRecallResult(
+            treeSnapshot,
+            fastDocs,
+            fastDocs.length > 0 ? 'heuristic' : 'none',
+            bodyPresentVersions,
+            legacy,
+          );
+          options.onFastResult(publishedFast);
+        }
       }
       fastDurationMs = Date.now() - fastStartedAt;
       // Count before rendering: a second candidate trimmed by the prompt

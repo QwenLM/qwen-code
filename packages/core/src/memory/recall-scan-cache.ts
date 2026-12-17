@@ -5,14 +5,13 @@
  */
 
 import * as fs from 'node:fs/promises';
-import * as path from 'node:path';
 import {
   isStatRacy,
   MIN_RACY_FILE_AGE_MS,
   type StatFingerprint,
 } from './memory-bootstrap-cache.js';
 import {
-  AUTO_MEMORY_ARCHIVE_DIRNAME,
+  listTrustedMemoryMarkdownFiles,
   resolveTrustedMemoryRoot,
   type TrustedMemoryAccessOptions,
   type TrustedMemoryFile,
@@ -32,7 +31,6 @@ export const CORPUS_STATUS_CACHE_TTL_MS = 30_000;
 export const MAX_WITNESS_LEGACY_FILES = 4;
 
 const DIRECTORY_STAT_CONCURRENCY = 32;
-const FILE_REALPATH_CONCURRENCY = 32;
 
 // Capture native setImmediate at module load so cooperative yielding never
 // deadlocks tests that install fake timers.
@@ -195,21 +193,6 @@ function setLru<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number): void {
   }
 }
 
-function comparable(filePath: string): string {
-  const normalized = path.normalize(filePath);
-  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
-}
-
-function isWithin(root: string, candidate: string): boolean {
-  const relative = path.relative(comparable(root), comparable(candidate));
-  return (
-    relative === '' ||
-    (!relative.startsWith(`..${path.sep}`) &&
-      relative !== '..' &&
-      !path.isAbsolute(relative))
-  );
-}
-
 function greatestCommonDivisor(a: bigint, b: bigint): bigint {
   while (b !== 0n) {
     [a, b] = [b, a % b];
@@ -355,93 +338,34 @@ export async function listTrustedMemoryMarkdownFilesCached(
   }
 
   const walkStartedAtMs = Date.now();
-  const candidateFiles: Array<{ relativePath: string; absolutePath: string }> =
-    [];
-  const dirPaths: string[] = [resolvedRoot];
+  const dirPaths: string[] = [];
   let unreadableDirs = 0;
   let sawTransientError = false;
 
-  const visit = async (
-    directory: string,
-    relativeDir: string,
-  ): Promise<void> => {
-    const entries = await fs.readdir(directory, { withFileTypes: true });
-    if (relativeDir !== '') {
-      dirPaths.push(path.join(resolvedRoot, relativeDir));
-    }
-    for (const entry of entries) {
-      if (entry.isSymbolicLink()) continue;
-      if (
-        relativeDir === '' &&
-        entry.isDirectory() &&
-        entry.name.toLowerCase() === AUTO_MEMORY_ARCHIVE_DIRNAME
-      ) {
-        continue;
-      }
-      const relativePath = relativeDir
-        ? path.join(relativeDir, entry.name)
-        : entry.name;
-      const absolutePath = path.join(directory, entry.name);
-      try {
-        if (entry.isDirectory()) {
-          await visit(absolutePath, relativePath);
-        } else if (
-          entry.isFile() &&
-          entry.name.endsWith('.md') &&
-          entry.name !== excludedFilename
-        ) {
-          candidateFiles.push({ relativePath, absolutePath });
-        }
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code !== 'ENOENT' && code !== 'EACCES') throw error;
+  const files = await listTrustedMemoryMarkdownFiles(
+    root,
+    trustedAnchor,
+    excludedFilename,
+    {
+      ...options,
+      onUnreadableDir: (relativeDir) => {
+        unreadableDirs += 1;
+        options.onUnreadableDir?.(relativeDir);
+      },
+      onVisitedDir: (resolvedDirPath) => {
+        dirPaths.push(resolvedDirPath);
+        options.onVisitedDir?.(resolvedDirPath);
+      },
+      onTransientError: () => {
         sawTransientError = true;
-        if (code === 'EACCES' && entry.isDirectory()) {
-          unreadableDirs += 1;
-          options.onUnreadableDir?.(relativePath);
-        }
-      }
-    }
-  };
-
-  await visit(root, '');
-
-  const files: TrustedMemoryFile[] = [];
-  await runWithConcurrency(
-    candidateFiles,
-    FILE_REALPATH_CONCURRENCY,
-    async ({ relativePath, absolutePath }) => {
-      try {
-        const resolvedPath = await fs.realpath(absolutePath);
-        if (isWithin(resolvedRoot, resolvedPath)) {
-          files.push({
-            relativePath:
-              path.sep === '\\'
-                ? relativePath.replaceAll('\\', '/')
-                : relativePath,
-            resolvedPath,
-          });
-        } else {
-          sawTransientError = true;
-        }
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code !== 'ENOENT' && code !== 'EACCES') throw error;
-        sawTransientError = true;
-      }
+        options.onTransientError?.();
+      },
     },
-  );
-
-  files.sort((a, b) =>
-    a.relativePath < b.relativePath
-      ? -1
-      : a.relativePath > b.relativePath
-        ? 1
-        : 0,
   );
 
   let directories: DirectoryStatFingerprint[] | undefined;
   if (
+    dirPaths.length > 0 &&
     unreadableDirs === 0 &&
     !sawTransientError &&
     dirPaths.length <= MAX_WATCHED_DIRS_PER_ROOT

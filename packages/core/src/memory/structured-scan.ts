@@ -35,12 +35,6 @@ import {
   runWithConcurrency,
 } from './recall-scan-cache.js';
 
-export {
-  clearAutoMemoryScanCaches,
-  clearSharedAutoMemoryDocumentCache,
-  getSharedAutoMemoryDocumentCache,
-} from './recall-scan-cache.js';
-
 const debugLogger = createDebugLogger('AUTO_MEMORY_SCAN');
 
 export const MAX_SCANNED_MEMORY_FILES = 200;
