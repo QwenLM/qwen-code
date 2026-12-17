@@ -733,6 +733,11 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           'Allow /workspace/auth/provider to install localhost/private-network baseUrl values. ' +
           'Use only for local development with trusted clients.',
       })
+      .option('strict-verifier', {
+        type: 'string',
+        description:
+          'Absolute path to a trusted local Strict PR verifier executable outside the checkout.',
+      })
       .option('prompt-deadline-ms', {
         type: 'number',
         description:
@@ -1230,6 +1235,9 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         // LAN origin itself while a session is live.
         ...(argv['allow-origin'] && argv['allow-origin'].length > 0
           ? { allowOrigins: argv['allow-origin'] }
+          : {}),
+        ...(argv['strict-verifier']
+          ? { strictVerifier: argv['strict-verifier'] }
           : {}),
         ...(argv['prompt-deadline-ms'] !== undefined
           ? { promptDeadlineMs: argv['prompt-deadline-ms'] }

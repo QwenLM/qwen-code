@@ -16,6 +16,8 @@ import {
 import styles from './AutofixPrAuditBadge.module.css';
 
 export interface AutofixPrAuditBadgeProps {
+  strict?: boolean;
+  ready?: boolean;
   auditEntry?: AutofixFleetAuditEntry | null;
   collisionGroup?: AutofixFleetCollisionGroupSummary | null;
   currentHeadSha?: string | null;
@@ -78,6 +80,8 @@ function renderPhaseLabel(
       return t('watchFleet.audit.phase.openEnded');
     case 'adversarial':
       return t('watchFleet.audit.phase.adversarial');
+    case 'real_verification':
+      return t('watchFleet.audit.phase.realVerification');
     case 'clean':
       return t('watchFleet.audit.phase.clean');
     case 'findings_dispatched':
@@ -95,6 +99,8 @@ export const AutofixPrAuditBadge = React.forwardRef<
 >(function AutofixPrAuditBadge(
   {
     auditEntry,
+    strict = false,
+    ready = false,
     collisionGroup,
     currentHeadSha,
     workspaceCwd,
@@ -113,7 +119,9 @@ export const AutofixPrAuditBadge = React.forwardRef<
   );
   const showReaudit = Boolean(canReaudit && onReaudit);
 
-  if (!view && !showCollision && !showReaudit) {
+  const isStrict = strict || auditEntry?.strict === true;
+  const realEnv = view ? auditEntry?.realEnv : undefined;
+  if (!view && !showCollision && !showReaudit && !isStrict) {
     return null;
   }
 
@@ -139,6 +147,13 @@ export const AutofixPrAuditBadge = React.forwardRef<
       data-audit-phase={view?.phase ?? 'none'}
     >
       <div className={styles.row}>
+        {isStrict && (
+          <span className={ready ? styles.toneSuccess : styles.toneWarning}>
+            {t(
+              ready ? 'watchFleet.option.strict' : 'watchFleet.strict.blocked',
+            )}
+          </span>
+        )}
         {view ? (
           <span
             className={`${styles.badge} ${TONE_CLASS[view.tone]}`}
@@ -219,6 +234,12 @@ export const AutofixPrAuditBadge = React.forwardRef<
         ) : null}
       </div>
 
+      {realEnv && (
+        <p className={styles.findingsSummary} dir="auto">
+          <strong>{t(`watchFleet.real.${realEnv.status}`)}</strong>{' '}
+          {realEnv.evidence}
+        </p>
+      )}
       {showFindingsSummary && view?.findingsSummary ? (
         <p
           className={styles.findingsSummary}

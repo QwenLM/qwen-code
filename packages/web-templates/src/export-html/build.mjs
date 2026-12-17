@@ -472,14 +472,12 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // reasoning labels hidden) plus the S2 user-shell card fixes measures
 // 2,167,514 injected JS bytes on Node 22.23.4 x64 (component CSS 1,998,917),
 // tracked with the same 713 / 1,713 margins.
-// Merging main f72a1b0d0158 on top of the Web Shell model-scope slice (four
-// model.* keys in the transcript-inlined EN and ZH-CN catalogs, with the
-// slice's component modules staying out of the document entry) measures
-// 2,169,608 injected JS bytes on Node 22.23.4 x64 (component CSS 2,006,868),
-// +2,094 over the 2,167,514 row above. Third-party inputs are unchanged and
-// FORBIDDEN_DOCUMENT_INPUTS passes. Re-track to the merged measurement with
-// the same 713 / 1,713 margins so the hard ceiling clears.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_169_608;
+// Rebased onto main f72a1b0d0158 (after #20961 and #21061) with desktop icon
+// turn headers and TurnSummaryTooltip stubbed out of transcript mode measures
+// 2,170,010 injected JS bytes (component CSS 2,008,138; third-party input mix
+// unchanged, forbidden-input guard passes). Re-track with the same 713 / 1,713
+// margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_170_010;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
