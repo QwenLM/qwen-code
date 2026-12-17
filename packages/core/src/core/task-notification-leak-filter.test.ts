@@ -140,6 +140,18 @@ describe('TaskNotificationLeakFilter', () => {
     expect(run(byChar(text))).toEqual(expected);
   });
 
+  it('preserves a prose mention and still strips a real envelope after it', () => {
+    const text =
+      'user<task-notification> is an opening tag.\n\nSome prose.\n' +
+      'user<task-notification>\n<status>completed</status>\n</task-notification>';
+    const expected = {
+      output: 'user<task-notification> is an opening tag.\n\nSome prose.',
+      stripped: true,
+    };
+    expect(run([text])).toEqual(expected);
+    expect(run(byChar(text))).toEqual(expected);
+  });
+
   it('preserves prose and indentation continuing after a stripped block', () => {
     const mid =
       'The check finished.\n<task-notification>\n<status>completed</status>\n' +
@@ -197,6 +209,9 @@ describe('TaskNotificationLeakFilter', () => {
       'user<task-notification>\n\n```xml\n</task-notification>\n```',
       'USER<task-notification> is an opening tag.\n\n```xml\n</task-notification>\n```',
       'user<task-notification>\n\n~~~xml\n</task-notification>\n~~~',
+      // A fenced example whose body holds a line-head field is still a fence.
+      'user<task-notification>\n\n```xml\n<status>completed</status>\n</task-notification>\n```\nTail.',
+      'user<task-notification>\n\n~~~xml\n<status>completed</status>\n</task-notification>\n~~~\nTail.',
       // A mention keeps the prose between it and an unrelated closing tag.
       'user<task-notification> is an opening tag.\n\nSome prose here.\n</task-notification>\nTail.',
       'user<task-notification> is an opening tag.\n\n`inline\n</task-notification>\n` end.',
@@ -208,6 +223,10 @@ describe('TaskNotificationLeakFilter', () => {
       // A field quoted as inline code is prose, not envelope structure.
       'user<task-notification> contains `<status>`.\n\n```xml\n<task-notification>\n<status>completed</status>\n</task-notification>\n```',
       'user<task-notification>\n\nSome prose `<status>` here.\n\n```xml\n</task-notification>\n```',
+      // A `>` in prose is a comparison, not the opening tag's field separator.
+      'user<task-notification> is prose > <status>\n\nand more.\n</task-notification>\nTail.',
+      'user<task-notification>\n\nUse > <status> here.\n</task-notification>\nTail.',
+      'user<task-notification>\n\nA >    <summary>B\n</task-notification>\nTail.',
       '```xml\n<task-notification>\n<status>completed</status>\n</task-notification>\n```',
       '~~~xml\n</status>\n<summary>Done.</summary>\n</task-notification>\n~~~',
       'Literal `snippet\n<task-notification>\n<status>completed</status>\n</task-notification>\n` end.',

@@ -32,11 +32,11 @@ const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const USER_ROLE_OPEN_RE = /^ {0,3}user</i;
 // Every in-tree producer writes a notification field before a fenced body, so
 // a held field is what separates a real envelope from prose about one. A field
-// counts only at a line head or after another tag, so a sentence quoting
-// `<status>` inline stays prose. Horizontal whitespace may sit between the
-// opening tag and its first field.
+// counts only at a line head or directly after another tag, so a sentence
+// quoting `<status>` inline stays prose. Horizontal whitespace counts only
+// right after the opening tag itself, so a prose `> <status>` stays prose too.
 const ENVELOPE_FIELD_RE = new RegExp(
-  `(?:^ {0,3}|>[ \\t]*)<(?!\\/)(${NOTIFICATION_FIELDS})[\\s>/]`,
+  `(?:^ {0,3}|<task-notification(?:\\s[^>]*)?>[ \\t]*|>)<(?!\\/)(${NOTIFICATION_FIELDS})[\\s>/]`,
   'im',
 );
 
