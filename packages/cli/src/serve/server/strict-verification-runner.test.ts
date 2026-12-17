@@ -52,7 +52,7 @@ describe('strict-verification-runner', () => {
       const source = `#!${process.execPath}
 const i = JSON.parse(process.argv[2]);
 const e = process.env;
-const envOk = e.HOME && e.TMPDIR === '/tmp/custom' && e.LD_LIBRARY_PATH === '/opt/chromium-libs' && e.PATH.split(':').includes(require('node:path').dirname(process.execPath)) && e.NO_COLOR === '1' && e.CI === '1' && !e.QWEN_SERVER_TOKEN && !e.OPENAI_API_KEY && !e.GH_TOKEN && !e.NODE_OPTIONS && !e.LD_PRELOAD;
+const envOk = !e.HOME && !e.XDG_CONFIG_HOME && !e.XDG_DATA_HOME && !e.APPDATA && !e.LOCALAPPDATA && !e.USERPROFILE && e.TMPDIR === '/tmp/custom' && e.LD_LIBRARY_PATH === '/opt/chromium-libs' && e.PATH.split(':').includes(require('node:path').dirname(process.execPath)) && e.NO_COLOR === '1' && e.CI === '1' && !e.QWEN_SERVER_TOKEN && !e.OPENAI_API_KEY && !e.GH_TOKEN && !e.NODE_OPTIONS && !e.LD_PRELOAD;
 console.log(JSON.stringify({ prKey: i.prKey, headSha: i.headSha, status: envOk ? 'passed' : 'failed', scenario: 'read actual file on ' + i.baseRefName + '..' + i.headRefName, evidence: require('node:fs').readFileSync(i.checkout + '/fixture', 'utf8'), ab: 'baseline absent vs fixture present', mutation: 'fixture missing caused failure' }));`;
       await writeFile(runner, source, { mode: 0o700 });
       const request = makeRequest(checkout, {
@@ -62,6 +62,11 @@ console.log(JSON.stringify({ prKey: i.prKey, headSha: i.headSha, status: envOk ?
 
       const { realVerification } = await runStrictVerifier(runner, request, {
         HOME: dir,
+        XDG_CONFIG_HOME: join(dir, 'xdg-config'),
+        XDG_DATA_HOME: join(dir, 'xdg-data'),
+        APPDATA: join(dir, 'appdata'),
+        LOCALAPPDATA: join(dir, 'local-appdata'),
+        USERPROFILE: dir,
         TMPDIR: '/tmp/custom',
         LD_LIBRARY_PATH: '/opt/chromium-libs',
         LD_PRELOAD: '/tmp/evil.so',

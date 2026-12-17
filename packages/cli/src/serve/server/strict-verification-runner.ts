@@ -20,7 +20,6 @@ const DEFAULT_FALLBACK_TIMEOUT_MS = 1_200_000;
 const KILL_GRACE_MS = 3_000;
 
 const SAFE_VERIFIER_ENV_KEYS = [
-  'HOME',
   'USER',
   'LOGNAME',
   'TMPDIR',
@@ -33,9 +32,6 @@ const SAFE_VERIFIER_ENV_KEYS = [
   'TERM',
   'LD_LIBRARY_PATH',
   'PLAYWRIGHT_BROWSERS_PATH',
-  'XDG_CACHE_HOME',
-  'XDG_CONFIG_HOME',
-  'XDG_DATA_HOME',
   'COREPACK_HOME',
   'PNPM_HOME',
   'npm_config_cache',
@@ -45,9 +41,6 @@ const SAFE_VERIFIER_ENV_KEYS = [
   'COMSPEC',
   'ComSpec',
   'PATHEXT',
-  'APPDATA',
-  'LOCALAPPDATA',
-  'USERPROFILE',
 ] as const;
 
 export function buildStrictVerifierEnv(

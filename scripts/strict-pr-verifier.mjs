@@ -68,6 +68,7 @@ const MAX_TARGETED_TESTS_PER_PKG = 20;
 const MAX_MUTANTS = 2;
 const MAX_MUTATION_PROBES = 6;
 const DAEMON_BOOT_WAIT_MS = 120_000;
+const GIT_NULL_CONFIG = process.platform === 'win32' ? 'NUL' : '/dev/null';
 
 function logStep(message) {
   process.stderr.write(`[strict-verifier] ${message}\n`);
@@ -90,7 +91,11 @@ function compactText(text, max = 110) {
 function runGit(checkout, args) {
   return execFileSync('git', ['-C', checkout, ...args], {
     encoding: 'utf8',
-    env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1' },
+    env: {
+      ...process.env,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: GIT_NULL_CONFIG,
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 }
@@ -569,10 +574,70 @@ function findVitestBin(checkout, pkgDir) {
   return null;
 }
 
-function buildPackageEnv(pkgRel, baseEnv = process.env) {
+function createScratchEnv() {
+  const root = mkdtempSync(join(tmpdir(), 'strict-verifier-env-'));
+  const home = join(root, 'home');
+  const appData = join(root, 'appdata');
+  const localAppData = join(root, 'local-appdata');
+  const xdgConfig = join(root, 'xdg-config');
+  const xdgData = join(root, 'xdg-data');
+  const xdgCache = join(root, 'xdg-cache');
+  const xdgState = join(root, 'xdg-state');
+  const qwenHome = join(root, '.qwen');
+  const npmCache = join(root, 'npm-cache');
+  const tmp = join(root, 'tmp');
+  for (const dir of [
+    home,
+    appData,
+    localAppData,
+    xdgConfig,
+    xdgData,
+    xdgCache,
+    xdgState,
+    qwenHome,
+    npmCache,
+    tmp,
+  ]) {
+    mkdirSync(dir, { recursive: true });
+  }
+  return {
+    root,
+    env: {
+      HOME: home,
+      USERPROFILE: home,
+      APPDATA: appData,
+      LOCALAPPDATA: localAppData,
+      XDG_CONFIG_HOME: xdgConfig,
+      XDG_DATA_HOME: xdgData,
+      XDG_CACHE_HOME: xdgCache,
+      XDG_STATE_HOME: xdgState,
+      QWEN_HOME: qwenHome,
+      npm_config_cache: npmCache,
+      TMPDIR: tmp,
+      TMP: tmp,
+      TEMP: tmp,
+    },
+  };
+}
+
+async function withScratchEnv(fn) {
+  const scratch = createScratchEnv();
+  try {
+    return await fn(scratch.env);
+  } finally {
+    rmSync(scratch.root, { recursive: true, force: true });
+  }
+}
+
+function buildPackageEnv(pkgRel, scratchEnv, baseEnv = process.env) {
+  if (!scratchEnv?.HOME) {
+    throw new Error('Scratch HOME is required for package commands.');
+  }
   const env = {
     ...baseEnv,
+    ...scratchEnv,
     GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: GIT_NULL_CONFIG,
     QWEN_SKIP_NOTICE_GENERATION: '1',
     NO_COLOR: '1',
     CI: '1',
@@ -715,11 +780,13 @@ export default {
       configPath,
       ...testArgs,
     ];
-    const run = await spawnCapture(process.execPath, args, {
-      cwd: bucket.pkgDir,
-      env: buildPackageEnv(bucket.pkgRel),
-      timeoutMs,
-    });
+    const run = await withScratchEnv((scratchEnv) =>
+      spawnCapture(process.execPath, args, {
+        cwd: bucket.pkgDir,
+        env: buildPackageEnv(bucket.pkgRel, scratchEnv),
+        timeoutMs,
+      }),
+    );
     let witness = { intercepted: [] };
     try {
       witness = JSON.parse(readFileSync(witnessPath, 'utf8'));
@@ -1097,48 +1164,46 @@ export async function verifyCheckout(input) {
       [...(webShellBucket?.prodFiles ?? [])].some((f) =>
         /(?:transcript|daemon-react-sdk|managed-host|code-highlighter)/.test(f),
       );
-    if (pkgRel === 'packages/web-shell' && !touchesWebShellLib) {
-      // Build the production SPA bundle, regenerate dist/types declarations
-      // wiped by vite build, and run the full web-shell TS check without
-      // rebuilding the unrelated 3.6MB transcript/Mermaid library bundle.
-      const env = {
-        ...buildPackageEnv(pkgRel),
-        NODE_OPTIONS: '--max-old-space-size=4096',
-      };
-      buildRes = await spawnCapture('npx', ['vite', 'build'], {
-        cwd: pkgDir,
-        env,
-        timeoutMs: 240_000,
-      });
-      if (buildRes.code === 0) {
-        buildRes = await spawnCapture(
-          'npx',
-          ['tsc', '-p', 'tsconfig.lib.json'],
-          {
+    buildRes = await withScratchEnv(async (scratchEnv) => {
+      if (pkgRel === 'packages/web-shell' && !touchesWebShellLib) {
+        // Build the production SPA bundle, regenerate dist/types declarations
+        // wiped by vite build, and run the full web-shell TS check without
+        // rebuilding the unrelated 3.6MB transcript/Mermaid library bundle.
+        const env = {
+          ...buildPackageEnv(pkgRel, scratchEnv),
+          NODE_OPTIONS: '--max-old-space-size=4096',
+        };
+        let res = await spawnCapture('npx', ['vite', 'build'], {
+          cwd: pkgDir,
+          env,
+          timeoutMs: 240_000,
+        });
+        if (res.code === 0) {
+          res = await spawnCapture('npx', ['tsc', '-p', 'tsconfig.lib.json'], {
             cwd: pkgDir,
             env,
             timeoutMs: 180_000,
-          },
-        );
+          });
+        }
+        if (res.code === 0) {
+          res = await spawnCapture(
+            'npx',
+            ['tsc', '-p', 'tsconfig.json', '--noEmit'],
+            {
+              cwd: pkgDir,
+              env,
+              timeoutMs: 180_000,
+            },
+          );
+        }
+        return res;
       }
-      if (buildRes.code === 0) {
-        buildRes = await spawnCapture(
-          'npx',
-          ['tsc', '-p', 'tsconfig.json', '--noEmit'],
-          {
-            cwd: pkgDir,
-            env,
-            timeoutMs: 180_000,
-          },
-        );
-      }
-    } else {
-      buildRes = await spawnCapture('npm', ['run', 'build'], {
+      return spawnCapture('npm', ['run', 'build'], {
         cwd: pkgDir,
-        env: buildPackageEnv(pkgRel),
+        env: buildPackageEnv(pkgRel, scratchEnv),
         timeoutMs: 240_000,
       });
-    }
+    });
     logStep(`build ${pkgRel} exit=${buildRes.code} (${Date.now() - t0}ms)`);
     if (buildRes.timedOut) {
       return reply('blocked', {
@@ -1197,11 +1262,13 @@ export async function verifyCheckout(input) {
     ];
     const t0 = Date.now();
     logStep(`vitest head ${bucket.pkgRel} (${testRelPaths.length} files)...`);
-    const run = await spawnCapture(process.execPath, vitestArgs, {
-      cwd: bucket.pkgDir,
-      env: buildPackageEnv(bucket.pkgRel),
-      timeoutMs: 240_000,
-    });
+    const run = await withScratchEnv((scratchEnv) =>
+      spawnCapture(process.execPath, vitestArgs, {
+        cwd: bucket.pkgDir,
+        env: buildPackageEnv(bucket.pkgRel, scratchEnv),
+        timeoutMs: 240_000,
+      }),
+    );
     const summary = parseVitestSummary(run.output);
     logStep(
       `vitest head ${bucket.pkgRel} exit=${run.code} passed=${summary.passed} failed=${summary.failed} (${Date.now() - t0}ms)`,

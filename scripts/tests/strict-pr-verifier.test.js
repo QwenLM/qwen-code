@@ -578,4 +578,72 @@ describe('strict-pr-verifier', () => {
       process.env.PATH = oldPath;
     }
   });
+
+  it('isolates PR build and test stages from the operator home and xdg dirs', async () => {
+    const operatorHome = mkdtempSync(join(tmpdir(), 'strict-operator-home-'));
+    tempDirs.push(operatorHome);
+    const operatorXdg = join(operatorHome, 'xdg-config');
+    const operatorQwen = join(operatorHome, '.qwen');
+    mkdirSync(operatorXdg, { recursive: true });
+    writeFileSync(join(operatorHome, 'operator-secret.txt'), 'secret');
+    const previous = {
+      HOME: process.env.HOME,
+      XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+      QWEN_HOME: process.env.QWEN_HOME,
+    };
+    process.env.HOME = operatorHome;
+    process.env.XDG_CONFIG_HOME = operatorXdg;
+    process.env.QWEN_HOME = operatorQwen;
+    try {
+      const dir = makeTempRepo({ linkNodeModules: true });
+      commitFiles(
+        dir,
+        {
+          '.gitignore': 'node_modules\n',
+          'packages/demo/package.json': JSON.stringify({
+            name: '@demo/pkg',
+            type: 'module',
+            scripts: { build: 'node build.js' },
+          }),
+          'packages/demo/build.js':
+            `const forbidden = [${JSON.stringify(operatorHome)}, ${JSON.stringify(operatorXdg)}, ${JSON.stringify(operatorQwen)}];\n` +
+            'if (!process.env.HOME || forbidden.includes(process.env.HOME) || forbidden.includes(process.env.XDG_CONFIG_HOME) || forbidden.includes(process.env.QWEN_HOME)) process.exit(1);\n',
+          'packages/demo/vitest.config.ts':
+            "import { defineConfig } from 'vitest/config';\nexport default defineConfig({ test: { environment: 'node' } });\n",
+          'packages/demo/src/guard.ts':
+            'export function isAllowed(flag: boolean): boolean {\n  return false;\n}\n',
+        },
+        'base',
+      );
+      git(dir, ['checkout', '-b', 'pr']);
+      const head = commitFiles(
+        dir,
+        {
+          'packages/demo/src/guard.ts':
+            'export function isAllowed(flag: boolean): boolean {\n  if (flag === true) {\n    return true;\n  }\n  return false;\n}\n',
+          'packages/demo/src/guard.test.ts':
+            `import { expect, it } from 'vitest';\nimport { existsSync } from 'node:fs';\nimport { join } from 'node:path';\nimport { isAllowed } from './guard.js';\n` +
+            `it('checks isolated env', () => {\n  expect(isAllowed(true)).toBe(true);\n  expect(isAllowed(false)).toBe(false);\n` +
+            `  expect(process.env.HOME).toBeTruthy();\n  expect(process.env.HOME).not.toBe(${JSON.stringify(operatorHome)});\n` +
+            `  expect(process.env.XDG_CONFIG_HOME).not.toBe(${JSON.stringify(operatorXdg)});\n` +
+            `  expect(process.env.QWEN_HOME).not.toBe(${JSON.stringify(operatorQwen)});\n` +
+            `  expect(existsSync(join(process.env.HOME, 'operator-secret.txt'))).toBe(false);\n});\n`,
+        },
+        'isolate env',
+      );
+      const res = await verifyCheckout({
+        prKey: 'github.com/o/r#28',
+        headSha: head,
+        checkout: dir,
+        baseRefName: 'main',
+      });
+      expect(res.status).toBe('passed');
+      expect(res.mutation).toContain('killed');
+    } finally {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
 });
