@@ -6403,19 +6403,6 @@ describe('Gemini Client (client.ts)', () => {
       },
     );
 
-    it('tells the prompt cache check when it installs a microcompaction', async () => {
-      vi.mocked(notePromptCacheRewrite).mockClear();
-      const { setHistory } = await arrangeReads(Date.now() - IDLE_MS);
-
-      await turn(SendMessageType.UserQuery, 'hi', 'mc-cache-note');
-
-      expect(setHistory).toHaveBeenCalled();
-      expect(notePromptCacheRewrite).toHaveBeenCalledWith(
-        'microcompaction',
-        mockConfig,
-      );
-    });
-
     it('tells the prompt cache check nothing when microcompaction saves nothing', async () => {
       vi.mocked(notePromptCacheRewrite).mockClear();
       const { setHistory } = await arrangeReads(Date.now());

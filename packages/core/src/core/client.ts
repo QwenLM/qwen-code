@@ -50,7 +50,6 @@ import {
   markEvictedMemoryBodies,
   preserveManagedMemoryReads,
 } from '../services/microcompaction/microcompact.js';
-import { notePromptCacheRewrite } from '../telemetry/prompt-cache-break-tracking.js';
 import {
   applyMicrocompactionResult,
   disarmFileReadCacheAfterEviction,
@@ -3858,7 +3857,6 @@ export class LlmClient {
           'microcompaction',
           true,
         );
-        notePromptCacheRewrite('microcompaction', this.config);
       }
       debugLogger.info(formatMicrocompactionLog(m));
       return changed;

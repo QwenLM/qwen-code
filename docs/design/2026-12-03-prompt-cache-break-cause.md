@@ -86,10 +86,10 @@ every request.
 Every provider generator is wrapped in `LoggingContentGenerator`, so every
 request and its usage pass through one place. The check starts in the
 synchronous prelude of `generateContentStream` and `generateContent`
-(`packages/core/src/core/loggingContentGenerator/loggingContentGenerator.ts:686`
-and `:482`), before the first `await`, while the caller's async context is
+(`packages/core/src/core/loggingContentGenerator/loggingContentGenerator.ts:703`
+and `:492`), before the first `await`, while the caller's async context is
 still active. It finishes next to the `api_response` log, once the response
-completed without error, abort or idle timeout (`:1168` and `:557`). The usage
+completed without error, abort or idle timeout (`:1226` and `:568`). The usage
 object read there is the provider's own, so its provenance is intact.
 
 A registry (`packages/core/src/telemetry/prompt-cache-break-tracking.ts`) keeps
@@ -122,17 +122,17 @@ request is skipped when
   `forked_query`, `prompt_suggestion`, `speculation`), or
 - it runs inside `runAsSideRequest` (`packages/core/src/utils/side-request-context.ts`),
   an AsyncLocalStorage mark set at the call sites that are not a chat:
-  `BaseLlmClient`'s three model calls (`packages/core/src/core/baseLlmClient.ts:562`,
-  `:728`, `:747`), `PromptHookRunner` (`packages/core/src/hooks/promptHookRunner.ts:330`;
+  `BaseLlmClient`'s three model calls (`packages/core/src/core/baseLlmClient.ts:610`,
+  `:782`, `:801`), `PromptHookRunner` (`packages/core/src/hooks/promptHookRunner.ts:330`;
   the hosted hook model hands its generator to it), and ACP text generation
-  (`packages/cli/src/acp-integration/generation.ts:241`).
+  (`packages/serve/src/support/acp-integration/generation.ts:242`).
 
 The mark matters because four side requests reuse the turn's prompt id and
 would otherwise share the main chat's tracker: compaction
-(`packages/core/src/services/chatCompressionService.ts:1168` and `:1286`), the
+(`packages/core/src/services/chatCompressionService.ts:1310` and `:1437`), the
 next-speaker check (`packages/core/src/utils/nextSpeakerChecker.ts:99`) and omni
 recall (`packages/core/src/omni/memory-side-query.ts:262`, called from
-`client.ts:5414`). All four go through
+`client.ts:5427`). All four go through
 `BaseLlmClient`. For example, a cold-path compaction reads almost no cache, so
 without the mark it would be reported as a drop from 150,000 to about 0, and
 the next main request (10,000 after the smaller history) would then be compared
@@ -236,7 +236,7 @@ exceeds it. The lifetime that applies is the one the baseline request asked
 for, because that request last refreshed the cache entry being read.
 
 - Anthropic: `cacheRetention` `'ephemeral'` means 5 minutes and `'1h'` means
-  1 hour (`packages/core/src/core/contentGenerator.ts:141`).
+  1 hour (`packages/core/src/core/contentGenerator.ts:147`).
   `cacheRetentionByBlock['user.last']` overrides it, because that anchor covers
   the history (`packages/core/src/core/loggingContentGenerator/prompt-cache-lifetime.ts`).
 - Expiry can be partial: with `cacheRetentionByBlock`, a 1-hour system anchor
@@ -255,13 +255,14 @@ where it builds the new messages, because its caller always sends them. Here
 that the caller can still drop, so the note sits where the history is
 installed:
 
-| Rewrite                               | Installed at                                                                 | Reason            |
-| ------------------------------------- | ---------------------------------------------------------------------------- | ----------------- |
-| Compaction                            | `LlmChat.tryCompress` (`packages/core/src/core/llm-chat.ts:3364`)            | `compaction`      |
-| Fast compaction (no model call)       | `LlmChat.compressFast` (`packages/core/src/core/llm-chat.ts:3514`)           | `compaction`      |
-| Microcompaction before a send         | `packages/core/src/core/client.ts:3864`, only when it saved tokens           | `microcompaction` |
-| Microcompaction under memory pressure | `packages/core/src/services/memoryPressureMonitor.ts:742`                    | `microcompaction` |
-| Compaction in `qwen serve`            | `packages/cli/src/serve/hosted-context-compression.ts:648`, after the commit | `compaction`      |
+| Rewrite                                  | Installed at                                                                                                    | Reason            |
+| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------- | ----------------- |
+| Compaction                               | `LlmChat.tryCompress` (`packages/core/src/core/llm-chat.ts:3183`)                                               | `compaction`      |
+| Fast compaction (no model call)          | `LlmChat.compressFast` (`packages/core/src/core/llm-chat.ts:3335`)                                              | `compaction`      |
+| Microcompaction before a send            | `applyMicrocompactionResult` (`packages/core/src/core/microcompaction-apply.ts:124`), only when it saved tokens | `microcompaction` |
+| A prune the model asked for (prune tool) | the same `applyMicrocompactionResult`                                                                           | `microcompaction` |
+| Microcompaction under memory pressure    | `packages/core/src/services/memoryPressureMonitor.ts:747`                                                       | `microcompaction` |
+| Compaction in `qwen serve`               | `packages/cli/src/serve/hosted-context-compression.ts:659`, after the commit                                    | `compaction`      |
 
 A dropped candidate leaves no note. For example, a size-triggered
 microcompaction that clears nothing returns metadata with 0 tokens saved, and

@@ -71,10 +71,10 @@
 
 每个服务商的 generator 都包在 `LoggingContentGenerator` 里，所以每个请求和它的
 usage 都经过同一个地方。检查在 `generateContentStream` 和 `generateContent` 的同步
-前段开始（`packages/core/src/core/loggingContentGenerator/loggingContentGenerator.ts:686`
-和 `:482`），即第一个 `await` 之前，此时调用方的异步上下文还在。响应在没有错误、
-中断或空闲超时的情况下结束后，检查在 `api_response` 日志旁边结束（`:1168` 和
-`:557`）。这里读到的 usage 对象就是服务商自己返回的那个，provenance 完好。
+前段开始（`packages/core/src/core/loggingContentGenerator/loggingContentGenerator.ts:703`
+和 `:492`），即第一个 `await` 之前，此时调用方的异步上下文还在。响应在没有错误、
+中断或空闲超时的情况下结束后，检查在 `api_response` 日志旁边结束（`:1226` 和
+`:568`）。这里读到的 usage 对象就是服务商自己返回的那个，provenance 完好。
 
 一个登记表（`packages/core/src/telemetry/prompt-cache-break-tracking.ts`）为每个
 chat 保存一个跟踪器。一个 chat 由拥有它的配置的会话 id 加 agent 键确定：agent 键取
@@ -100,16 +100,16 @@ SDK、agent）。qwen-code 的请求没有这种标签，而发出 chat 请求�
   `prompt_suggestion`、`speculation`）；
 - 请求在 `runAsSideRequest`（`packages/core/src/utils/side-request-context.ts`）
   内发出。这是一个 AsyncLocalStorage 标记，设在不属于 chat 的调用处：
-  `BaseLlmClient` 的三处模型调用（`packages/core/src/core/baseLlmClient.ts:562`、
-  `:728`、`:747`）、`PromptHookRunner`（`packages/core/src/hooks/promptHookRunner.ts:330`；
+  `BaseLlmClient` 的三处模型调用（`packages/core/src/core/baseLlmClient.ts:610`、
+  `:782`、`:801`）、`PromptHookRunner`（`packages/core/src/hooks/promptHookRunner.ts:330`；
   托管模式的 hook 模型把自己的 generator 交给它调用），以及 ACP 文本生成
-  （`packages/cli/src/acp-integration/generation.ts:241`）。
+  （`packages/serve/src/support/acp-integration/generation.ts:242`）。
 
 需要这个标记，是因为有四种副请求沿用当前轮的 prompt id，否则会和主对话共用一个
-跟踪器：压缩（`packages/core/src/services/chatCompressionService.ts:1168` 和
-`:1286`）、next-speaker 检查（`packages/core/src/utils/nextSpeakerChecker.ts:99`）
+跟踪器：压缩（`packages/core/src/services/chatCompressionService.ts:1310` 和
+`:1437`）、next-speaker 检查（`packages/core/src/utils/nextSpeakerChecker.ts:99`）
 和 omni 召回（`packages/core/src/omni/memory-side-query.ts:262`，由
-`client.ts:5414` 调用）。四种都经过 `BaseLlmClient`。例如冷路径压缩几乎读不到缓存，
+`client.ts:5427` 调用）。四种都经过 `BaseLlmClient`。例如冷路径压缩几乎读不到缓存，
 没有标记时会被报告为从 150,000 降到约 0；而下一次主请求（历史变小后约 10,000）
 又会跟这个 0 比，而不是跟 150,000 比，这次预期内的下降就被掩盖了。
 
@@ -195,7 +195,7 @@ v1 不给副请求单独的基线：它们大多是一次性的 prompt（一个�
 时间，因为被读取的缓存条目最后是由那个请求刷新的。
 
 - Anthropic：`cacheRetention` 为 `'ephemeral'` 表示 5 分钟，`'1h'` 表示 1 小时
-  （`packages/core/src/core/contentGenerator.ts:141`）。以
+  （`packages/core/src/core/contentGenerator.ts:147`）。以
   `cacheRetentionByBlock['user.last']` 为准，因为这个锚点覆盖历史
   （`packages/core/src/core/loggingContentGenerator/prompt-cache-lifetime.ts`）。
 - 过期可能只过期一部分：设置了 `cacheRetentionByBlock` 时，1 小时的 system 锚点
@@ -211,13 +211,14 @@ v1 不给副请求单独的基线：它们大多是一次性的 prompt（一个�
 `ChatCompressionService.compress` 和 `microcompactHistory` 返回的是候选结果，调用方
 还可能丢弃，所以通知放在真正装入历史的地方：
 
-| 改写                         | 装入位置                                                             | 原因              |
-| ---------------------------- | -------------------------------------------------------------------- | ----------------- |
-| 压缩                         | `LlmChat.tryCompress`（`packages/core/src/core/llm-chat.ts:3364`）   | `compaction`      |
-| 快速压缩（不调用模型）       | `LlmChat.compressFast`（`packages/core/src/core/llm-chat.ts:3514`）  | `compaction`      |
-| 发送前的 microcompaction     | `packages/core/src/core/client.ts:3864`，只在省下 token 时           | `microcompaction` |
-| 内存压力下的 microcompaction | `packages/core/src/services/memoryPressureMonitor.ts:742`            | `microcompaction` |
-| `qwen serve` 中的压缩        | `packages/cli/src/serve/hosted-context-compression.ts:648`，提交之后 | `compaction`      |
+| 改写                         | 装入位置                                                                                                 | 原因              |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------- | ----------------- |
+| 压缩                         | `LlmChat.tryCompress`（`packages/core/src/core/llm-chat.ts:3183`）                                       | `compaction`      |
+| 快速压缩（不调用模型）       | `LlmChat.compressFast`（`packages/core/src/core/llm-chat.ts:3335`）                                      | `compaction`      |
+| 发送前的 microcompaction     | `applyMicrocompactionResult`（`packages/core/src/core/microcompaction-apply.ts:124`），只在省下 token 时 | `microcompaction` |
+| 模型要求的裁剪（prune 工具） | 同一个 `applyMicrocompactionResult`                                                                      | `microcompaction` |
+| 内存压力下的 microcompaction | `packages/core/src/services/memoryPressureMonitor.ts:747`                                                | `microcompaction` |
+| `qwen serve` 中的压缩        | `packages/cli/src/serve/hosted-context-compression.ts:659`，提交之后                                     | `compaction`      |
 
 被丢弃的候选结果不留通知。例如按大小触发的 microcompaction 什么都没清掉时，返回的
 结果说明里省下 0 个 token，`client.ts` 不会装入它；估算没有变小的快速压缩返回
