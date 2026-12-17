@@ -103,6 +103,9 @@ export interface OverviewMobileToolbarProps {
   readonly onGroupByParentChange: (enabled: boolean) => void;
   readonly sorting: SortingState;
   readonly onSortingChange: (next: SortingState) => void;
+  readonly pageSize?: number;
+  readonly pageSizes?: readonly number[];
+  readonly onPageSizeChange?: (pageSize: number) => void;
   readonly isManagedOnly: boolean;
   readonly refreshing: boolean;
   readonly onRefresh: () => void;
@@ -130,6 +133,9 @@ export function OverviewMobileToolbar({
   onGroupByParentChange,
   sorting,
   onSortingChange,
+  pageSize,
+  pageSizes,
+  onPageSizeChange,
   isManagedOnly,
   refreshing,
   onRefresh,
@@ -371,6 +377,9 @@ export function OverviewMobileToolbar({
         onGroupByParentChange={onGroupByParentChange}
         sorting={sorting}
         onSortingChange={onSortingChange}
+        pageSize={pageSize}
+        pageSizes={pageSizes}
+        onPageSizeChange={onPageSizeChange}
         isManagedOnly={isManagedOnly}
       />
     </div>

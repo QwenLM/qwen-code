@@ -629,7 +629,7 @@ describe('SessionOverviewPanel mobile selection mode integration', () => {
     expect(
       q(container!, '[data-web-shell-overview-row-actions]'),
     ).not.toBeNull();
-    expect(q(container!, '[data-web-shell-session-footer]')).not.toBeNull();
+    expect(q(container!, '[data-web-shell-session-footer]')).toBeNull();
 
     actClick(mobileRowByTitle('Parent session'));
     expect(onOpenSession).toHaveBeenCalledTimes(1);
@@ -765,12 +765,7 @@ describe('SessionOverviewPanel mobile selection mode integration', () => {
       q(container!, '[data-web-shell-overview-mobile-batch-bar]'),
     ).toBeNull();
     expect(q(container!, '[role="checkbox"]')).toBeNull();
-    expect(
-      q(container!, '[data-web-shell-session-footer]')?.textContent,
-    ).toContain('4 session(s)');
-    expect(
-      q(container!, '[data-web-shell-session-footer]')?.textContent,
-    ).not.toContain('selected.');
+    expect(q(container!, '[data-web-shell-session-footer]')).toBeNull();
 
     actClick(q(container!, '[data-web-shell-overview-mobile-select-toggle]')!);
     actClick(q(container!, '[data-web-shell-overview-mobile-select-all]')!);

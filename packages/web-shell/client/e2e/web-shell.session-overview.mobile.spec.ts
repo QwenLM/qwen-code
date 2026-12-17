@@ -12,9 +12,9 @@ import {
 
 const workspaceCwd = '/tmp/session-overview-mobile-e2e/project';
 
-function buildScenario() {
+function buildScenario(sessionCount = 12) {
   const baseTime = new Date().getTime();
-  const sessions = Array.from({ length: 12 }, (_, index) => {
+  const sessions = Array.from({ length: sessionCount }, (_, index) => {
     const n = index + 1;
     return {
       sessionId: `mobile-session-${n}`,
@@ -68,8 +68,12 @@ function buildScenario() {
   });
 }
 
-async function openMobileOverview(page: Page, baseURL: string) {
-  const scenario = buildScenario();
+async function openMobileOverview(
+  page: Page,
+  baseURL: string,
+  sessionCount = 12,
+) {
+  const scenario = buildScenario(sessionCount);
   await installMockDaemon(page, scenario, { baseURL });
   await page.goto('/');
   await expect(
@@ -640,4 +644,73 @@ test('refreshes overview after BFCache restore and throttles duplicate resume ev
   });
   await page.waitForTimeout(300);
   expect(sessionListRequests).toBe(afterRestore);
+});
+
+test('uses progressive load-more with filter-sheet page size and keeps loaded range after overlay return @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const panel = await openMobileOverview(
+    page,
+    String(testInfo.project.use.baseURL),
+    25,
+  );
+
+  await expect(panel.locator('[data-web-shell-session-footer]')).toHaveCount(0);
+
+  await panel.locator('[data-web-shell-overview-mobile-filter-trigger]').tap();
+  const sheet = page.locator('[data-web-shell-overview-filter-sheet]');
+  const pageSizeSection = sheet.locator(
+    '[data-web-shell-overview-sheet-section="pageSize"]',
+  );
+  await expect(pageSizeSection).toBeVisible();
+  await pageSizeSection
+    .locator('[data-web-shell-overview-sheet-page-size="10"]')
+    .tap();
+  await sheet.locator('[data-web-shell-overview-filter-apply]').tap();
+  await expect(sheet).toBeHidden();
+
+  await expect(
+    panel.locator('[data-web-shell-overview-mobile-filter-count]'),
+  ).toHaveCount(0);
+
+  const rows = panel.locator('[data-web-shell-overview-mobile-row]');
+  await expect(rows).toHaveCount(10);
+  await expect(panel.locator('[data-web-shell-session-footer]')).toHaveCount(0);
+
+  const loadMore = panel.locator(
+    '[data-web-shell-overview-mobile-load-more-button]',
+  );
+  await expect(loadMore).toBeVisible();
+  await expect(loadMore).toContainText('15 remaining');
+  const loadMoreBox = (await loadMore.boundingBox())!;
+  expect(loadMoreBox.height).toBeGreaterThanOrEqual(44);
+  expect(
+    await panel.evaluate(
+      (element) => element.scrollWidth - element.clientWidth,
+    ),
+  ).toBeLessThanOrEqual(1);
+
+  await loadMore.tap();
+  await expect(rows).toHaveCount(20);
+  await expect(loadMore).toContainText('5 remaining');
+
+  const fifteenthRow = rows
+    .filter({ hasText: 'Mobile session 15 with' })
+    .first();
+  await fifteenthRow.scrollIntoViewIfNeeded();
+  await fifteenthRow.locator('[data-web-shell-session-title]').tap();
+  const sidePane = page.locator('[data-web-shell-overview-side-pane]');
+  await expect(sidePane).toBeVisible();
+  await sidePane.locator('[data-web-shell-overview-side-back]').tap();
+  await expect(sidePane).toHaveCount(0);
+
+  await expect(rows).toHaveCount(20);
+  await expect(fifteenthRow).toBeVisible();
+
+  await loadMore.scrollIntoViewIfNeeded();
+  await loadMore.tap();
+  await expect(rows).toHaveCount(25);
+  await expect(loadMore).toHaveCount(0);
+  await expect(panel.locator('[data-web-shell-session-footer]')).toHaveCount(0);
 });

@@ -117,6 +117,9 @@ export interface OverviewFilterSheetProps {
   readonly onGroupByParentChange: (enabled: boolean) => void;
   readonly sorting: SortingState;
   readonly onSortingChange: (next: SortingState) => void;
+  readonly pageSize?: number;
+  readonly pageSizes?: readonly number[];
+  readonly onPageSizeChange?: (pageSize: number) => void;
   readonly isManagedOnly: boolean;
 }
 
@@ -136,6 +139,9 @@ export function OverviewFilterSheet({
   onGroupByParentChange,
   sorting,
   onSortingChange,
+  pageSize,
+  pageSizes,
+  onPageSizeChange,
   isManagedOnly,
 }: OverviewFilterSheetProps) {
   const { t } = useI18n();
@@ -490,6 +496,44 @@ export function OverviewFilterSheet({
               </div>
             </section>
           )}
+
+          {showLocalViewSections &&
+            pageSize !== undefined &&
+            pageSizes &&
+            pageSizes.length > 0 &&
+            onPageSizeChange && (
+              <section
+                className={styles.sheetSection}
+                aria-label={t('sessionsOverview.mobile.sectionPageSize')}
+                data-web-shell-overview-sheet-section="pageSize"
+              >
+                <h3 className={styles.sheetSectionTitle}>
+                  {t('sessionsOverview.mobile.sectionPageSize')}
+                </h3>
+                <div
+                  className={styles.segmentedGroup}
+                  role="group"
+                  aria-label={t('sessionsOverview.mobile.sectionPageSize')}
+                >
+                  {pageSizes.map((size) => {
+                    const active = pageSize === size;
+                    return (
+                      <Button
+                        key={size}
+                        type="button"
+                        variant={active ? 'secondary' : 'ghost'}
+                        className={styles.segmentedButton}
+                        aria-pressed={active}
+                        data-web-shell-overview-sheet-page-size={size}
+                        onClick={() => onPageSizeChange(size)}
+                      >
+                        {size}
+                      </Button>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
         </div>
 
         <div className={styles.sheetFooter}>

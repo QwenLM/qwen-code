@@ -150,6 +150,8 @@ export type OverviewMobileDetailsProps = Pick<
 
 export interface OverviewMobileListProps {
   table: TanStackTable<OverviewDisplayRow>;
+  visibleLimit?: number;
+  footer?: ReactNode;
   emptyContent: ReactNode;
   activeIdentity: string | null;
   registeredWorkspaces?: readonly DaemonWorkspaceCapability[];
@@ -189,6 +191,8 @@ export interface OverviewMobileListProps {
 
 export function OverviewMobileList({
   table,
+  visibleLimit,
+  footer,
   emptyContent,
   activeIdentity,
   registeredWorkspaces,
@@ -226,7 +230,11 @@ export function OverviewMobileList({
   getSessionDetailsProps,
 }: OverviewMobileListProps) {
   const { t } = useI18n();
-  const rows = table.getRowModel().rows;
+  const rows =
+    visibleLimit !== undefined &&
+    typeof table.getPrePaginationRowModel === 'function'
+      ? table.getPrePaginationRowModel().rows.slice(0, visibleLimit)
+      : table.getRowModel().rows;
   const { orderedRows, listRef } = useStableMobileRowOrder(rows);
   const [actionMenuIdentity, setActionMenuIdentity] = useState<string | null>(
     null,
@@ -568,469 +576,524 @@ export function OverviewMobileList({
           {emptyContent}
         </div>
       ) : (
-        <ul
-          ref={listRef}
-          className={styles.list}
-          data-web-shell-overview-mobile-list
-          onMouseDownCapture={(event) => {
-            const target = event.target as HTMLElement;
-            if (
-              editingIdentity &&
-              event.button === 0 &&
-              target.closest('[data-web-shell-overview-mobile-row]') &&
-              !target.closest('input')
-            ) {
-              event.preventDefault();
-            }
-          }}
-        >
-          {orderedRows.map((row) => {
-            const {
-              card,
-              depth,
-              isGroupParent,
-              isExpanded,
-              childAggregate,
-              groupMembers,
-              isOrphanChild,
-            } = row.original;
-            const identity = row.id;
-            const isSelected = row.getIsSelected();
-            const isActive = activeIdentity === identity;
-            const isEditing = editingIdentity === identity;
-            const isStandalone = Boolean(openSessionContext(card));
-            const workspaceText = resolveWorkspaceText(card);
-            const hasOpenablePrs =
-              openableSessionPrs(card.prs ?? []).length > 0;
-            const currentModel = modelEnabled
-              ? modelRows.get(identity)?.current
-              : undefined;
-            const relativeTime = card.updatedAt
-              ? formatRelativeTime(card.updatedAt, t)
-              : '';
-            const showThirdRow =
-              card.status !== 'idle' ||
-              card.pendingPromptCount > 0 ||
-              card.hasRunningBackgroundTasks ||
-              Boolean(card.prSummary) ||
-              Boolean(childAggregate) ||
-              Boolean(card.worktree?.worktreeRemoved) ||
-              Boolean(groupMembers);
-            const hasWorkspace = Boolean(workspaceText);
-            const hasBeforeBranch = hasWorkspace || hasOpenablePrs;
-            const hasBeforeModel = hasBeforeBranch || Boolean(card.gitBranch);
+        <>
+          <ul
+            ref={listRef}
+            className={styles.list}
+            data-web-shell-overview-mobile-list
+            onMouseDownCapture={(event) => {
+              const target = event.target as HTMLElement;
+              if (
+                editingIdentity &&
+                event.button === 0 &&
+                target.closest('[data-web-shell-overview-mobile-row]') &&
+                !target.closest('input')
+              ) {
+                event.preventDefault();
+              }
+            }}
+          >
+            {orderedRows.map((row) => {
+              const {
+                card,
+                depth,
+                isGroupParent,
+                isExpanded,
+                childAggregate,
+                groupMembers,
+                isOrphanChild,
+              } = row.original;
+              const identity = row.id;
+              const isSelected = row.getIsSelected();
+              const isActive = activeIdentity === identity;
+              const isEditing = editingIdentity === identity;
+              const isStandalone = Boolean(openSessionContext(card));
+              const workspaceText = resolveWorkspaceText(card);
+              const hasOpenablePrs =
+                openableSessionPrs(card.prs ?? []).length > 0;
+              const currentModel = modelEnabled
+                ? modelRows.get(identity)?.current
+                : undefined;
+              const relativeTime = card.updatedAt
+                ? formatRelativeTime(card.updatedAt, t)
+                : '';
+              const showThirdRow =
+                card.status !== 'idle' ||
+                card.pendingPromptCount > 0 ||
+                card.hasRunningBackgroundTasks ||
+                Boolean(card.prSummary) ||
+                Boolean(childAggregate) ||
+                Boolean(card.worktree?.worktreeRemoved) ||
+                Boolean(groupMembers);
+              const hasWorkspace = Boolean(workspaceText);
+              const hasBeforeBranch = hasWorkspace || hasOpenablePrs;
+              const hasBeforeModel = hasBeforeBranch || Boolean(card.gitBranch);
 
-            return (
-              <li
-                key={identity}
-                className={cx(
-                  styles.row,
-                  isSelected && !isActive && styles.selectedRow,
-                  isActive && styles.activeRow,
-                )}
-                data-web-shell-overview-mobile-row
-                data-web-shell-overview-row-id={identity}
-                data-state={isSelected ? 'selected' : undefined}
-                data-active={isActive ? 'true' : undefined}
-                onClick={() => {
-                  if (
-                    editingIdentity ||
-                    window.getSelection()?.isCollapsed === false
-                  ) {
-                    return;
-                  }
-                  if (selectionMode) {
-                    row.toggleSelected(!isSelected);
-                    return;
-                  }
-                  onOpenSession(card);
-                }}
-              >
-                {selectionMode && (
-                  <div
-                    className={styles.checkboxCell}
-                    onClick={(event) => event.stopPropagation()}
-                  >
-                    <Checkbox
-                      className={styles.checkbox}
-                      checked={isSelected}
-                      onCheckedChange={(value) => row.toggleSelected(!!value)}
-                      aria-label={t('sessionsOverview.selectSession', {
-                        name: card.label,
-                      })}
-                    />
-                  </div>
-                )}
-
-                <div
+              return (
+                <li
+                  key={identity}
                   className={cx(
-                    styles.main,
-                    depth === 1 && styles.childDepth1,
-                    depth >= 2 && styles.childDepth2,
+                    styles.row,
+                    isSelected && !isActive && styles.selectedRow,
+                    isActive && styles.activeRow,
                   )}
-                  data-web-shell-overview-child-row={
-                    depth > 0 ? 'true' : undefined
-                  }
+                  data-web-shell-overview-mobile-row
+                  data-web-shell-overview-row-id={identity}
+                  data-state={isSelected ? 'selected' : undefined}
+                  data-active={isActive ? 'true' : undefined}
+                  onClick={() => {
+                    if (
+                      editingIdentity ||
+                      window.getSelection()?.isCollapsed === false
+                    ) {
+                      return;
+                    }
+                    if (selectionMode) {
+                      row.toggleSelected(!isSelected);
+                      return;
+                    }
+                    onOpenSession(card);
+                  }}
                 >
-                  <div className={styles.titleRow}>
-                    {isGroupParent && (
-                      <span className={styles.leadingSlot}>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-xs"
-                          className={cx(
-                            'size-11 shrink-0 text-muted-foreground hover:text-foreground',
-                            styles.groupExpandButton,
-                          )}
-                          aria-expanded={isExpanded}
-                          aria-label={t(
-                            isExpanded
-                              ? 'sessionsOverview.collapseGroup'
-                              : 'sessionsOverview.expandGroup',
-                            { name: card.label },
-                          )}
-                          data-web-shell-overview-group-expand
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            onToggleGroupExpanded(identity);
-                          }}
-                        >
-                          {isExpanded ? (
-                            <ChevronDownIcon
-                              className="size-3.5"
-                              aria-hidden="true"
-                            />
-                          ) : (
-                            <ChevronRightIcon
-                              className="size-3.5"
-                              aria-hidden="true"
-                            />
-                          )}
-                        </Button>
-                      </span>
+                  {selectionMode && (
+                    <div
+                      className={styles.checkboxCell}
+                      onClick={(event) => event.stopPropagation()}
+                    >
+                      <Checkbox
+                        className={styles.checkbox}
+                        checked={isSelected}
+                        onCheckedChange={(value) => row.toggleSelected(!!value)}
+                        aria-label={t('sessionsOverview.selectSession', {
+                          name: card.label,
+                        })}
+                      />
+                    </div>
+                  )}
+
+                  <div
+                    className={cx(
+                      styles.main,
+                      depth === 1 && styles.childDepth1,
+                      depth >= 2 && styles.childDepth2,
                     )}
-
-                    {depth > 0 && (
-                      <span className={styles.leadingSlot}>
-                        <CornerDownRightIcon
-                          className="size-3 shrink-0 text-muted-foreground"
-                          aria-hidden="true"
-                        />
-                      </span>
-                    )}
-
-                    {isEditing ? (
-                      <>
-                        {card.color && (
-                          <span className={styles.leadingSlot}>
-                            <span
-                              className={cx(
-                                styles.colorDot,
-                                colorDotClass(card.color),
-                              )}
-                              aria-hidden="true"
-                            />
-                          </span>
-                        )}
-                        <form
-                          className={styles.renameForm}
-                          onClick={(event) => event.stopPropagation()}
-                          onKeyDown={(event) => event.stopPropagation()}
-                          onSubmit={(event) => {
-                            event.preventDefault();
-                            onSaveRename();
-                          }}
-                        >
-                          <Input
-                            autoFocus
-                            value={editingName}
-                            onChange={(event) =>
-                              onEditingNameChange(event.target.value)
-                            }
-                            onBlur={onCancelRename}
-                            onKeyDown={(event) => {
-                              if (event.key === 'Escape') {
-                                event.preventDefault();
-                                onCancelRename();
-                              }
-                            }}
-                            aria-label={`${t('sidebar.rename')}: ${card.label}`}
-                            maxLength={256}
-                            className={styles.renameInput}
-                          />
-                        </form>
-                      </>
-                    ) : (
-                      <>
-                        {card.status !== 'idle' && (
-                          <span className={styles.leadingSlot}>
-                            <span
-                              className={cx(
-                                'inline-flex shrink-0',
-                                card.status === 'error'
-                                  ? styles.errorText
-                                  : styles.attention,
-                              )}
-                              data-web-shell-session-status-cue={card.status}
-                              aria-hidden="true"
-                              title={t(
-                                `sessionsOverview.status.${card.status}`,
-                              )}
-                            >
-                              {card.status === 'running' ? (
-                                <span
-                                  className={styles.loading}
-                                  aria-hidden="true"
-                                />
-                              ) : card.status === 'needsApproval' ? (
-                                <ShieldQuestionIcon
-                                  className="size-3.5"
-                                  aria-hidden="true"
-                                />
-                              ) : card.status === 'error' ? (
-                                <AlertCircleIcon
-                                  className="size-3.5"
-                                  aria-hidden="true"
-                                />
-                              ) : (
-                                <CircleHelpIcon
-                                  className="size-3.5"
-                                  aria-hidden="true"
-                                />
-                              )}
-                            </span>
-                          </span>
-                        )}
-
-                        {card.color && (
-                          <span className={styles.leadingSlot}>
-                            <span
-                              className={cx(
-                                styles.colorDot,
-                                colorDotClass(card.color),
-                              )}
-                              aria-hidden="true"
-                            />
-                          </span>
-                        )}
-
-                        <div className={styles.titleWrap}>
-                          <button
+                    data-web-shell-overview-child-row={
+                      depth > 0 ? 'true' : undefined
+                    }
+                  >
+                    <div className={styles.titleRow}>
+                      {isGroupParent && (
+                        <span className={styles.leadingSlot}>
+                          <Button
                             type="button"
-                            className={styles.titleButton}
-                            data-web-shell-session-title
-                            aria-current={isActive ? 'true' : undefined}
+                            variant="ghost"
+                            size="icon-xs"
+                            className={cx(
+                              'size-11 shrink-0 text-muted-foreground hover:text-foreground',
+                              styles.groupExpandButton,
+                            )}
+                            aria-expanded={isExpanded}
+                            aria-label={t(
+                              isExpanded
+                                ? 'sessionsOverview.collapseGroup'
+                                : 'sessionsOverview.expandGroup',
+                              { name: card.label },
+                            )}
+                            data-web-shell-overview-group-expand
                             onClick={(event) => {
                               event.stopPropagation();
-                              if (
-                                event.detail > 0 &&
-                                window.getSelection()?.isCollapsed === false
-                              ) {
-                                return;
-                              }
-                              if (selectionMode) {
-                                row.toggleSelected(!isSelected);
-                                return;
-                              }
-                              onOpenSession(card);
+                              onToggleGroupExpanded(identity);
                             }}
                           >
-                            <span className={styles.titleText}>
-                              {card.label}
-                            </span>
-                          </button>
-                          {card.isCurrent && (
-                            <Badge
-                              variant="secondary"
-                              className={cx(styles.badge, styles.currentBadge)}
-                            >
-                              {t('sessionsOverview.current')}
-                            </Badge>
-                          )}
-                          {isOrphanChild && (
-                            <Badge
-                              variant="outline"
-                              className={cx(
-                                styles.badge,
-                                'font-normal text-muted-foreground',
-                              )}
-                              data-web-shell-overview-orphan-child
-                            >
-                              {t('sessionsOverview.subsessionBadge')}
-                            </Badge>
-                          )}
-                        </div>
-                      </>
-                    )}
-                  </div>
-
-                  <div className={styles.metaRow}>
-                    <div className={styles.metaLeft}>
-                      {workspaceText && (
-                        <span
-                          className={styles.metaWorkspace}
-                          data-web-shell-session-workspace
-                          title={
-                            isStandalone
-                              ? t('sidebar.noWorkspace')
-                              : card.workspaceCwd
-                          }
-                        >
-                          {workspaceText}
+                            {isExpanded ? (
+                              <ChevronDownIcon
+                                className="size-3.5"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <ChevronRightIcon
+                                className="size-3.5"
+                                aria-hidden="true"
+                              />
+                            )}
+                          </Button>
                         </span>
                       )}
-                      {hasOpenablePrs && (
+
+                      {depth > 0 && (
+                        <span className={styles.leadingSlot}>
+                          <CornerDownRightIcon
+                            className="size-3 shrink-0 text-muted-foreground"
+                            aria-hidden="true"
+                          />
+                        </span>
+                      )}
+
+                      {isEditing ? (
                         <>
-                          {hasWorkspace && (
-                            <span className={styles.metaSep} aria-hidden="true">
-                              ·
+                          {card.color && (
+                            <span className={styles.leadingSlot}>
+                              <span
+                                className={cx(
+                                  styles.colorDot,
+                                  colorDotClass(card.color),
+                                )}
+                                aria-hidden="true"
+                              />
                             </span>
                           )}
-                          <span className={styles.metaPrBadge}>
-                            <SessionPrBadge
-                              prs={card.prs ?? []}
-                              sessionId={card.sessionId}
-                              watchIconOnly
+                          <form
+                            className={styles.renameForm}
+                            onClick={(event) => event.stopPropagation()}
+                            onKeyDown={(event) => event.stopPropagation()}
+                            onSubmit={(event) => {
+                              event.preventDefault();
+                              onSaveRename();
+                            }}
+                          >
+                            <Input
+                              autoFocus
+                              value={editingName}
+                              onChange={(event) =>
+                                onEditingNameChange(event.target.value)
+                              }
+                              onBlur={onCancelRename}
+                              onKeyDown={(event) => {
+                                if (event.key === 'Escape') {
+                                  event.preventDefault();
+                                  onCancelRename();
+                                }
+                              }}
+                              aria-label={`${t('sidebar.rename')}: ${card.label}`}
+                              maxLength={256}
+                              className={styles.renameInput}
                             />
-                          </span>
+                          </form>
                         </>
-                      )}
-                      {card.gitBranch && (
+                      ) : (
                         <>
-                          {hasBeforeBranch && (
-                            <span className={styles.metaSep} aria-hidden="true">
-                              ·
+                          {card.status !== 'idle' && (
+                            <span className={styles.leadingSlot}>
+                              <span
+                                className={cx(
+                                  'inline-flex shrink-0',
+                                  card.status === 'error'
+                                    ? styles.errorText
+                                    : styles.attention,
+                                )}
+                                data-web-shell-session-status-cue={card.status}
+                                aria-hidden="true"
+                                title={t(
+                                  `sessionsOverview.status.${card.status}`,
+                                )}
+                              >
+                                {card.status === 'running' ? (
+                                  <span
+                                    className={styles.loading}
+                                    aria-hidden="true"
+                                  />
+                                ) : card.status === 'needsApproval' ? (
+                                  <ShieldQuestionIcon
+                                    className="size-3.5"
+                                    aria-hidden="true"
+                                  />
+                                ) : card.status === 'error' ? (
+                                  <AlertCircleIcon
+                                    className="size-3.5"
+                                    aria-hidden="true"
+                                  />
+                                ) : (
+                                  <CircleHelpIcon
+                                    className="size-3.5"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                              </span>
                             </span>
                           )}
-                          <span
-                            className={styles.metaTruncate}
-                            data-web-shell-session-git
-                            title={card.gitBranch}
-                          >
-                            {card.gitBranch}
-                          </span>
-                        </>
-                      )}
-                      {currentModel?.model && (
-                        <>
-                          {hasBeforeModel && (
-                            <span className={styles.metaSep} aria-hidden="true">
-                              ·
+
+                          {card.color && (
+                            <span className={styles.leadingSlot}>
+                              <span
+                                className={cx(
+                                  styles.colorDot,
+                                  colorDotClass(card.color),
+                                )}
+                                aria-hidden="true"
+                              />
                             </span>
                           )}
-                          <span
-                            className={styles.metaModel}
-                            data-web-shell-overview-mobile-model
-                            title={
-                              currentModel.channel
-                                ? `${currentModel.model} · ${currentModel.channel}`
-                                : currentModel.model
-                            }
-                          >
-                            {currentModel.model}
-                          </span>
+
+                          <div className={styles.titleWrap}>
+                            <button
+                              type="button"
+                              className={styles.titleButton}
+                              data-web-shell-session-title
+                              aria-current={isActive ? 'true' : undefined}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                if (
+                                  event.detail > 0 &&
+                                  window.getSelection()?.isCollapsed === false
+                                ) {
+                                  return;
+                                }
+                                if (selectionMode) {
+                                  row.toggleSelected(!isSelected);
+                                  return;
+                                }
+                                onOpenSession(card);
+                              }}
+                            >
+                              <span className={styles.titleText}>
+                                {card.label}
+                              </span>
+                            </button>
+                            {card.isCurrent && (
+                              <Badge
+                                variant="secondary"
+                                className={cx(
+                                  styles.badge,
+                                  styles.currentBadge,
+                                )}
+                              >
+                                {t('sessionsOverview.current')}
+                              </Badge>
+                            )}
+                            {isOrphanChild && (
+                              <Badge
+                                variant="outline"
+                                className={cx(
+                                  styles.badge,
+                                  'font-normal text-muted-foreground',
+                                )}
+                                data-web-shell-overview-orphan-child
+                              >
+                                {t('sessionsOverview.subsessionBadge')}
+                              </Badge>
+                            )}
+                          </div>
                         </>
                       )}
                     </div>
-                    {relativeTime && (
-                      <span
-                        className={styles.relativeTime}
-                        data-web-shell-overview-mobile-time
-                      >
-                        {relativeTime}
-                      </span>
-                    )}
-                  </div>
 
-                  {showThirdRow && (
-                    <div
-                      className={styles.signalRow}
-                      data-web-shell-overview-mobile-signals
-                    >
-                      {card.status !== 'idle' && (
+                    <div className={styles.metaRow}>
+                      <div className={styles.metaLeft}>
+                        {workspaceText && (
+                          <span
+                            className={styles.metaWorkspace}
+                            data-web-shell-session-workspace
+                            title={
+                              isStandalone
+                                ? t('sidebar.noWorkspace')
+                                : card.workspaceCwd
+                            }
+                          >
+                            {workspaceText}
+                          </span>
+                        )}
+                        {hasOpenablePrs && (
+                          <>
+                            {hasWorkspace && (
+                              <span
+                                className={styles.metaSep}
+                                aria-hidden="true"
+                              >
+                                ·
+                              </span>
+                            )}
+                            <span className={styles.metaPrBadge}>
+                              <SessionPrBadge
+                                prs={card.prs ?? []}
+                                sessionId={card.sessionId}
+                                watchIconOnly
+                              />
+                            </span>
+                          </>
+                        )}
+                        {card.gitBranch && (
+                          <>
+                            {hasBeforeBranch && (
+                              <span
+                                className={styles.metaSep}
+                                aria-hidden="true"
+                              >
+                                ·
+                              </span>
+                            )}
+                            <span
+                              className={styles.metaTruncate}
+                              data-web-shell-session-git
+                              title={card.gitBranch}
+                            >
+                              {card.gitBranch}
+                            </span>
+                          </>
+                        )}
+                        {currentModel?.model && (
+                          <>
+                            {hasBeforeModel && (
+                              <span
+                                className={styles.metaSep}
+                                aria-hidden="true"
+                              >
+                                ·
+                              </span>
+                            )}
+                            <span
+                              className={styles.metaModel}
+                              data-web-shell-overview-mobile-model
+                              title={
+                                currentModel.channel
+                                  ? `${currentModel.model} · ${currentModel.channel}`
+                                  : currentModel.model
+                              }
+                            >
+                              {currentModel.model}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                      {relativeTime && (
                         <span
-                          className={cx(
-                            styles.progressPill,
-                            statusPillToneClass(card.status),
-                          )}
-                          data-web-shell-session-status={card.status}
-                          data-web-shell-overview-mobile-status={card.status}
-                          title={t(`sessionsOverview.status.${card.status}`)}
+                          className={styles.relativeTime}
+                          data-web-shell-overview-mobile-time
                         >
-                          {t(`sessionsOverview.status.${card.status}`)}
+                          {relativeTime}
                         </span>
                       )}
-                      {card.pendingPromptCount > 0 && (
-                        <span
-                          className={cx(
-                            styles.progressPill,
-                            styles.progressPillWarning,
-                          )}
-                          data-web-shell-overview-mobile-queued={
-                            card.pendingPromptCount
-                          }
-                        >
-                          <Clock3Icon
-                            className="size-2.5 shrink-0"
-                            aria-hidden="true"
-                          />
-                          {t('sessionsOverview.progress.queued', {
-                            count: card.pendingPromptCount,
-                          })}
-                        </span>
-                      )}
-                      {card.hasRunningBackgroundTasks && (
-                        <span
-                          className={cx(
-                            styles.progressPill,
-                            styles.progressPillInfo,
-                          )}
-                          data-web-shell-overview-mobile-background="true"
-                        >
-                          <CpuIcon
-                            className="size-2.5 shrink-0"
-                            aria-hidden="true"
-                          />
-                          {t('sessionsOverview.progress.background')}
-                        </span>
-                      )}
-                      {card.prSummary && (
-                        <span
-                          className={cx(
-                            styles.progressPill,
-                            prSummaryToneClass(card.prSummary),
-                          )}
-                          data-web-shell-overview-mobile-pr={
-                            card.prSummary.kind
-                          }
-                        >
-                          {card.prSummary.kind === 'merged' ? (
-                            <GitMergeIcon
+                    </div>
+
+                    {showThirdRow && (
+                      <div
+                        className={styles.signalRow}
+                        data-web-shell-overview-mobile-signals
+                      >
+                        {card.status !== 'idle' && (
+                          <span
+                            className={cx(
+                              styles.progressPill,
+                              statusPillToneClass(card.status),
+                            )}
+                            data-web-shell-session-status={card.status}
+                            data-web-shell-overview-mobile-status={card.status}
+                            title={t(`sessionsOverview.status.${card.status}`)}
+                          >
+                            {t(`sessionsOverview.status.${card.status}`)}
+                          </span>
+                        )}
+                        {card.pendingPromptCount > 0 && (
+                          <span
+                            className={cx(
+                              styles.progressPill,
+                              styles.progressPillWarning,
+                            )}
+                            data-web-shell-overview-mobile-queued={
+                              card.pendingPromptCount
+                            }
+                          >
+                            <Clock3Icon
                               className="size-2.5 shrink-0"
                               aria-hidden="true"
                             />
-                          ) : (
-                            <GitPullRequestIcon
+                            {t('sessionsOverview.progress.queued', {
+                              count: card.pendingPromptCount,
+                            })}
+                          </span>
+                        )}
+                        {card.hasRunningBackgroundTasks && (
+                          <span
+                            className={cx(
+                              styles.progressPill,
+                              styles.progressPillInfo,
+                            )}
+                            data-web-shell-overview-mobile-background="true"
+                          >
+                            <CpuIcon
                               className="size-2.5 shrink-0"
                               aria-hidden="true"
                             />
-                          )}
-                          {formatPrSummaryLabel(card.prSummary, t)}
-                        </span>
-                      )}
-                      {childAggregate && (
-                        <OverviewGroupBadges
-                          aggregate={childAggregate}
-                          t={t}
-                          mobile
-                        />
-                      )}
-                      {card.worktree?.worktreeRemoved && (
-                        <span
-                          className="inline-flex shrink-0 items-center"
-                          onClick={(event) => event.stopPropagation()}
-                        >
+                            {t('sessionsOverview.progress.background')}
+                          </span>
+                        )}
+                        {card.prSummary && (
+                          <span
+                            className={cx(
+                              styles.progressPill,
+                              prSummaryToneClass(card.prSummary),
+                            )}
+                            data-web-shell-overview-mobile-pr={
+                              card.prSummary.kind
+                            }
+                          >
+                            {card.prSummary.kind === 'merged' ? (
+                              <GitMergeIcon
+                                className="size-2.5 shrink-0"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <GitPullRequestIcon
+                                className="size-2.5 shrink-0"
+                                aria-hidden="true"
+                              />
+                            )}
+                            {formatPrSummaryLabel(card.prSummary, t)}
+                          </span>
+                        )}
+                        {childAggregate && (
+                          <OverviewGroupBadges
+                            aggregate={childAggregate}
+                            t={t}
+                            mobile
+                          />
+                        )}
+                        {card.worktree?.worktreeRemoved && (
+                          <span
+                            className="inline-flex shrink-0 items-center"
+                            onClick={(event) => event.stopPropagation()}
+                          >
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="outline"
+                              className={cx(
+                                'shrink-0',
+                                styles.signalActionButton,
+                              )}
+                              data-web-shell-session-restore-worktree
+                              title={
+                                card.worktree.canRestore === true
+                                  ? t('sessionsOverview.restoreWorktree')
+                                  : t(
+                                      'sessionsOverview.restoreWorktreeUnavailable',
+                                    )
+                              }
+                              aria-label={
+                                card.worktree.canRestore === true
+                                  ? t('sessionsOverview.restoreWorktree')
+                                  : t(
+                                      'sessionsOverview.restoreWorktreeUnavailable',
+                                    )
+                              }
+                              aria-busy={
+                                restoringIds.has(identity) || undefined
+                              }
+                              disabled={
+                                batchBusy ||
+                                busyIds.has(identity) ||
+                                restoringIds.has(identity) ||
+                                !restoreWorktreeEnabled ||
+                                card.worktree.canRestore !== true
+                              }
+                              onClick={() => onRestoreWorktree(card)}
+                            >
+                              {restoringIds.has(identity)
+                                ? t('sessionsOverview.restoringWorktree')
+                                : t('sessionsOverview.restoreWorktree')}
+                            </Button>
+                          </span>
+                        )}
+                        {groupMembers && (
                           <Button
                             type="button"
                             size="xs"
@@ -1039,86 +1102,54 @@ export function OverviewMobileList({
                               'shrink-0',
                               styles.signalActionButton,
                             )}
-                            data-web-shell-session-restore-worktree
-                            title={
-                              card.worktree.canRestore === true
-                                ? t('sessionsOverview.restoreWorktree')
-                                : t(
-                                    'sessionsOverview.restoreWorktreeUnavailable',
-                                  )
-                            }
-                            aria-label={
-                              card.worktree.canRestore === true
-                                ? t('sessionsOverview.restoreWorktree')
-                                : t(
-                                    'sessionsOverview.restoreWorktreeUnavailable',
-                                  )
-                            }
-                            aria-busy={restoringIds.has(identity) || undefined}
-                            disabled={
-                              batchBusy ||
-                              busyIds.has(identity) ||
-                              restoringIds.has(identity) ||
-                              !restoreWorktreeEnabled ||
-                              card.worktree.canRestore !== true
-                            }
-                            onClick={() => onRestoreWorktree(card)}
+                            aria-label={`${t('sessionsOverview.selectGroup')}: ${card.label}`}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              table.setRowSelection((prev) => ({
+                                ...prev,
+                                ...Object.fromEntries(
+                                  groupMembers.map((member) => [
+                                    getSessionIdentity(member),
+                                    true,
+                                  ]),
+                                ),
+                              }));
+                            }}
                           >
-                            {restoringIds.has(identity)
-                              ? t('sessionsOverview.restoringWorktree')
-                              : t('sessionsOverview.restoreWorktree')}
+                            {t('sessionsOverview.selectGroup')}
                           </Button>
-                        </span>
-                      )}
-                      {groupMembers && (
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="outline"
-                          className={cx('shrink-0', styles.signalActionButton)}
-                          aria-label={`${t('sessionsOverview.selectGroup')}: ${card.label}`}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            table.setRowSelection((prev) => ({
-                              ...prev,
-                              ...Object.fromEntries(
-                                groupMembers.map((member) => [
-                                  getSessionIdentity(member),
-                                  true,
-                                ]),
-                              ),
-                            }));
-                          }}
-                        >
-                          {t('sessionsOverview.selectGroup')}
-                        </Button>
-                      )}
-                    </div>
-                  )}
-                </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
 
-                {!selectionMode && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    className={styles.moreButton}
-                    aria-label={`${t('sidebar.moreActions')}: ${card.label}`}
-                    title={t('sidebar.moreActions')}
-                    aria-haspopup="dialog"
-                    aria-expanded={actionMenuIdentity === identity}
-                    data-web-shell-overview-row-actions
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      openActionMenu(identity, event.currentTarget);
-                    }}
-                  >
-                    <MoreHorizontalIcon className="size-4" aria-hidden="true" />
-                  </Button>
-                )}
-              </li>
-            );
-          })}
-        </ul>
+                  {!selectionMode && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      className={styles.moreButton}
+                      aria-label={`${t('sidebar.moreActions')}: ${card.label}`}
+                      title={t('sidebar.moreActions')}
+                      aria-haspopup="dialog"
+                      aria-expanded={actionMenuIdentity === identity}
+                      data-web-shell-overview-row-actions
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        openActionMenu(identity, event.currentTarget);
+                      }}
+                    >
+                      <MoreHorizontalIcon
+                        className="size-4"
+                        aria-hidden="true"
+                      />
+                    </Button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+          {footer}
+        </>
       )}
 
       <Drawer

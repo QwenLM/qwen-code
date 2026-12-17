@@ -237,6 +237,11 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
   'sessionsOverview.mobile.clearSelection': 'Clear selection',
   'sessionsOverview.mobile.moreBatchActions': 'More batch actions',
   'sessionsOverview.mobile.selectionBar': 'Batch selection',
+  'sessionsOverview.mobile.sectionPageSize': 'Per page',
+  'sessionsOverview.mobile.loadMore': (v) =>
+    `Load more (${v?.['count'] ?? 0} remaining)`,
+  'sessionsOverview.mobile.loadedProgress': (v) =>
+    `Showing ${v?.['count'] ?? 0} of ${v?.['total'] ?? 0}`,
 };
 
 export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
@@ -455,6 +460,11 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.mobile.clearSelection': '清空',
   'sessionsOverview.mobile.moreBatchActions': '更多批量操作',
   'sessionsOverview.mobile.selectionBar': '批量选择',
+  'sessionsOverview.mobile.sectionPageSize': '每页数量',
+  'sessionsOverview.mobile.loadMore': (v) =>
+    `加载更多（剩余 ${v?.['count'] ?? 0}）`,
+  'sessionsOverview.mobile.loadedProgress': (v) =>
+    `已显示 ${v?.['count'] ?? 0} / ${v?.['total'] ?? 0}`,
 };
 
 export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
@@ -674,6 +684,11 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sessionsOverview.mobile.clearSelection': '清除選取',
   'sessionsOverview.mobile.moreBatchActions': '更多批次操作',
   'sessionsOverview.mobile.selectionBar': '批次選取',
+  'sessionsOverview.mobile.sectionPageSize': '每頁數量',
+  'sessionsOverview.mobile.loadMore': (v) =>
+    `載入更多（剩餘 ${v?.['count'] ?? 0}）`,
+  'sessionsOverview.mobile.loadedProgress': (v) =>
+    `已顯示 ${v?.['count'] ?? 0} / ${v?.['total'] ?? 0}`,
 };
 
 export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
@@ -907,6 +922,11 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
   'sessionsOverview.mobile.clearSelection': 'Очистить выбор',
   'sessionsOverview.mobile.moreBatchActions': 'Другие массовые действия',
   'sessionsOverview.mobile.selectionBar': 'Массовый выбор',
+  'sessionsOverview.mobile.sectionPageSize': 'На странице',
+  'sessionsOverview.mobile.loadMore': (v) =>
+    `Показать ещё (осталось ${v?.['count'] ?? 0})`,
+  'sessionsOverview.mobile.loadedProgress': (v) =>
+    `Показано ${v?.['count'] ?? 0} из ${v?.['total'] ?? 0}`,
 };
 
 export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
@@ -1286,4 +1306,9 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
   'sessionsOverview.mobile.clearSelection': 'مسح التحديد',
   'sessionsOverview.mobile.moreBatchActions': 'المزيد من الإجراءات الجماعية',
   'sessionsOverview.mobile.selectionBar': 'شريط التحديد الجماعي',
+  'sessionsOverview.mobile.sectionPageSize': 'في كل صفحة',
+  'sessionsOverview.mobile.loadMore': (v) =>
+    `تحميل المزيد (المتبقي ${v?.['count'] ?? 0})`,
+  'sessionsOverview.mobile.loadedProgress': (v) =>
+    `عرض ${v?.['count'] ?? 0} من ${v?.['total'] ?? 0}`,
 };

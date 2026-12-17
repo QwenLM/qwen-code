@@ -4,10 +4,73 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { RowSelectionState } from '@tanstack/react-table';
 import { XIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
+import {
+  getSessionIdentity,
+  type OverviewDisplayRow,
+  type SessionCard,
+} from './overview-model';
 import styles from './OverviewMobileSelectionBar.module.css';
+
+export function useMobileSelectionMode({
+  useMobileList,
+  displayRows,
+  filteredCards,
+  selectedCards,
+  selectedIdentityCount,
+  setRowSelection,
+  clearLocalSelection,
+}: {
+  readonly useMobileList: boolean;
+  readonly displayRows: readonly OverviewDisplayRow[];
+  readonly filteredCards: readonly SessionCard[];
+  readonly selectedCards: readonly SessionCard[];
+  readonly selectedIdentityCount: number;
+  readonly setRowSelection: (next: RowSelectionState) => void;
+  readonly clearLocalSelection: () => void;
+}) {
+  const [selectionMode, setSelectionMode] = useState(false);
+  const activeSelectionMode = useMobileList && selectionMode;
+  const exitSelectionMode = useCallback(() => {
+    setSelectionMode(false);
+    clearLocalSelection();
+  }, [clearLocalSelection]);
+  useEffect(() => {
+    if (!useMobileList && selectionMode) exitSelectionMode();
+  }, [exitSelectionMode, selectionMode, useMobileList]);
+  const enterSelectionMode = useCallback(() => {
+    clearLocalSelection();
+    setSelectionMode(true);
+  }, [clearLocalSelection]);
+  const displayIdentities = useMemo(
+    () => new Set(displayRows.map((row) => getSessionIdentity(row.card))),
+    [displayRows],
+  );
+  const hiddenSelectedCount = selectedCards.filter(
+    (card) => !displayIdentities.has(getSessionIdentity(card)),
+  ).length;
+  const allFilteredSelected =
+    filteredCards.length > 0 && selectedIdentityCount === filteredCards.length;
+  const selectAllFiltered = useCallback(() => {
+    setRowSelection(
+      Object.fromEntries(
+        filteredCards.map((card) => [getSessionIdentity(card), true]),
+      ),
+    );
+  }, [filteredCards, setRowSelection]);
+  return {
+    activeSelectionMode,
+    enterSelectionMode,
+    exitSelectionMode,
+    hiddenSelectedCount,
+    allFilteredSelected,
+    selectAllFiltered,
+  };
+}
 
 export interface OverviewMobileSelectionBarProps {
   readonly selectedCount: number;

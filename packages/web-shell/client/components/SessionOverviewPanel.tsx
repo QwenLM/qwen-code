@@ -172,7 +172,17 @@ import { OverviewEmptyMessage } from './overview/OverviewEmptyMessage';
 import { OverviewStaleNotice } from './overview/OverviewStaleNotice';
 import { OverviewMobileBatchBar } from './overview/OverviewMobileBatchBar';
 import { OverviewMobileList } from './overview/OverviewMobileList';
-import { OverviewMobileSelectionBar } from './overview/OverviewMobileSelectionBar';
+import { OverviewMobileLoadMore } from './overview/OverviewMobileLoadMore';
+import {
+  OverviewMobileSelectionBar,
+  useMobileSelectionMode,
+} from './overview/OverviewMobileSelectionBar';
+import {
+  OVERVIEW_PAGE_SIZES,
+  readOverviewPageSize,
+  useMobileLoadMore,
+  writeOverviewPageSize,
+} from './overview/use-mobile-load-more';
 import {
   deriveOverviewTriage,
   matchesOverviewTriage,
@@ -198,32 +208,9 @@ export { deriveSessionCards, type SessionCard, type SessionCardStatus };
 const LIST_POLL_MS = 3000;
 const STANDALONE_IDLE_POLL_MS = 15000;
 const STATUS_POLL_MS = 10000;
-const PAGE_SIZE = 50;
 // The standalone route accepts up to 100 entries per page; 50 matches the
 // sidebar's standalone walk so both views fetch the same page shape.
 const STANDALONE_SESSIONS_PAGE_SIZE = 50;
-const PAGE_SIZES = [10, 50, 100] as const;
-const PAGE_SIZE_STORAGE_KEY = 'qwen-web-shell-session-overview-page-size';
-
-function readPageSize(): number {
-  if (typeof window === 'undefined') return PAGE_SIZE;
-  try {
-    const stored = Number(window.localStorage.getItem(PAGE_SIZE_STORAGE_KEY));
-    return stored === 10 || stored === 50 || stored === 100
-      ? stored
-      : PAGE_SIZE;
-  } catch {
-    return PAGE_SIZE;
-  }
-}
-
-function writePageSize(pageSize: number): void {
-  try {
-    window.localStorage.setItem(PAGE_SIZE_STORAGE_KEY, String(pageSize));
-  } catch {
-    // localStorage can be unavailable in private or embedded contexts.
-  }
-}
 
 function cx(...classes: Array<string | false | undefined>): string {
   return classes.filter(Boolean).join(' ');
@@ -1917,10 +1904,9 @@ function SessionOverviewPanelInner({
   // ── Data table state ──────────────────────────────────────────────────
   const [pagination, setPagination] = useState<PaginationState>(() => ({
     pageIndex: 0,
-    pageSize: readPageSize(),
+    pageSize: readOverviewPageSize(),
   }));
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
-  const [selectionMode, setSelectionMode] = useState(false);
 
   const sortByTime = useMemo<'asc' | 'desc' | undefined>(() => {
     const timeSort = sorting.find((entry) => entry.id === 'updatedAt');
@@ -2671,6 +2657,25 @@ function SessionOverviewPanelInner({
     ? OVERVIEW_COMPACT_COLUMN_VISIBILITY
     : OVERVIEW_FULL_COLUMN_VISIBILITY;
 
+  const useMobileList = isNarrowOverview && !sideSession.sideBySideActive;
+  const mobileLoadMore = useMobileLoadMore({
+    enabled: useMobileList,
+    displayRows,
+    pageSize: pagination.pageSize,
+    activeIdentity: sideSession.sideOpen ? sideSession.activeIdentity : null,
+    excludedWorkspaceCwds,
+    groupByParent,
+    searchQuery,
+    statusFilter,
+    triageFilter,
+    model,
+    channel,
+  });
+  const handleMobilePageSizeChange = useCallback((nextSize: number) => {
+    writeOverviewPageSize(nextSize);
+    setPagination({ pageIndex: 0, pageSize: nextSize });
+  }, []);
+
   const table = useReactTable({
     data: displayRows,
     columns,
@@ -2685,8 +2690,13 @@ function SessionOverviewPanelInner({
     manualSorting: true,
     autoResetPageIndex: false,
   });
-  const visibleRows = table.getRowModel().rows;
+  const visibleRows = useMobileList
+    ? table
+        .getPrePaginationRowModel()
+        .rows.slice(0, mobileLoadMore.visibleCount)
+    : table.getRowModel().rows;
   const clampPending =
+    !useMobileList &&
     pagination.pageIndex > Math.max(0, table.getPageCount() - 1);
   useEffect(() => {
     // A shrinking catalog can leave the page empty until the clamp commits.
@@ -2740,35 +2750,15 @@ function SessionOverviewPanelInner({
   const cancellableSelectedCards = selectedCards.filter(canCancelCard);
   const releasableSelectedCards = selectedCards.filter(canReleaseCard);
   const splitIds = selectedCards.map((card) => card.sessionId);
-  const useMobileList = isNarrowOverview && !sideSession.sideBySideActive;
-  const activeSelectionMode = useMobileList && selectionMode;
-  const exitSelectionMode = useCallback(() => {
-    setSelectionMode(false);
-    clearLocalSelection();
-  }, [clearLocalSelection]);
-  useEffect(() => {
-    if (!useMobileList && selectionMode) exitSelectionMode();
-  }, [exitSelectionMode, selectionMode, useMobileList]);
-  const enterSelectionMode = useCallback(() => {
-    clearLocalSelection();
-    setSelectionMode(true);
-  }, [clearLocalSelection]);
-  const displayIdentities = useMemo(
-    () => new Set(displayRows.map((row) => getSessionIdentity(row.card))),
-    [displayRows],
-  );
-  const hiddenSelectedCount = selectedCards.filter(
-    (card) => !displayIdentities.has(getSessionIdentity(card)),
-  ).length;
-  const allFilteredSelected =
-    filteredCards.length > 0 && selectedIdentityCount === filteredCards.length;
-  const selectAllFiltered = useCallback(() => {
-    setRowSelection(
-      Object.fromEntries(
-        filteredCards.map((card) => [getSessionIdentity(card), true]),
-      ),
-    );
-  }, [filteredCards]);
+  const mobileSelection = useMobileSelectionMode({
+    useMobileList,
+    displayRows,
+    filteredCards,
+    selectedCards,
+    selectedIdentityCount,
+    setRowSelection,
+    clearLocalSelection,
+  });
   useEffect(() => {
     const panel = panelRef.current;
     const viewport = panel?.parentElement;
@@ -2908,14 +2898,14 @@ function SessionOverviewPanelInner({
     >
       {/* Search, workspace filter, and manual refresh. */}
       {isNarrowOverview ? (
-        activeSelectionMode ? (
+        mobileSelection.activeSelectionMode ? (
           <OverviewMobileSelectionBar
             selectedCount={selectedCount}
-            hiddenSelectedCount={hiddenSelectedCount}
+            hiddenSelectedCount={mobileSelection.hiddenSelectedCount}
             selectableCount={filteredCards.length}
-            allSelected={allFilteredSelected}
-            onCancel={exitSelectionMode}
-            onSelectAll={selectAllFiltered}
+            allSelected={mobileSelection.allFilteredSelected}
+            onCancel={mobileSelection.exitSelectionMode}
+            onSelectAll={mobileSelection.selectAllFiltered}
             onClearAll={clearLocalSelection}
           />
         ) : (
@@ -2932,11 +2922,14 @@ function SessionOverviewPanelInner({
             onGroupByParentChange={updateGroupByParent}
             sorting={sorting}
             onSortingChange={setSorting}
+            pageSize={pagination.pageSize}
+            pageSizes={OVERVIEW_PAGE_SIZES}
+            onPageSizeChange={handleMobilePageSizeChange}
             isManagedOnly={managed.providerFilter === 'managed'}
             refreshing={refreshing}
             onRefresh={refresh}
             onEnterSelectionMode={
-              useMobileList ? enterSelectionMode : undefined
+              useMobileList ? mobileSelection.enterSelectionMode : undefined
             }
             resourceHeadroom={resourceHeadroom}
             language={language}
@@ -3032,6 +3025,15 @@ function SessionOverviewPanelInner({
             {useMobileList ? (
               <OverviewMobileList
                 table={table}
+                visibleLimit={mobileLoadMore.visibleCount}
+                footer={
+                  <OverviewMobileLoadMore
+                    visibleCount={mobileLoadMore.visibleCount}
+                    totalCount={displayRows.length}
+                    remainingCount={mobileLoadMore.remainingCount}
+                    onLoadMore={mobileLoadMore.loadMore}
+                  />
+                }
                 emptyContent={emptyListContent}
                 activeIdentity={sideSession.activeIdentity}
                 registeredWorkspaces={registeredWorkspaces}
@@ -3045,7 +3047,7 @@ function SessionOverviewPanelInner({
                 busyIds={busyIds}
                 restoringIds={restoringIds}
                 batchBusy={batchBusy}
-                selectionMode={activeSelectionMode}
+                selectionMode={mobileSelection.activeSelectionMode}
                 restoreWorktreeEnabled={restoreWorktreeEnabled}
                 sessionMetadataEnabled={sessionMetadataEnabled}
                 exportEnabled={canExportSessions || canExportWorkspaceSessions}
@@ -3094,7 +3096,7 @@ function SessionOverviewPanelInner({
             )}
           </TooltipProvider>
 
-          {displayRows.length > 0 && !activeSelectionMode && (
+          {displayRows.length > 0 && !useMobileList && (
             <div
               className={cx(
                 'flex flex-wrap items-center gap-2',
@@ -3240,7 +3242,7 @@ function SessionOverviewPanelInner({
               )}
               <DataTablePagination
                 table={table}
-                pageSizes={PAGE_SIZES}
+                pageSizes={OVERVIEW_PAGE_SIZES}
                 labels={{
                   rowsPerPage: t('sessionsOverview.rowsPerPage'),
                   previous: t('sessionsOverview.previousPage'),
@@ -3248,11 +3250,11 @@ function SessionOverviewPanelInner({
                   page: (page, total) =>
                     t('sessionsOverview.pageInfo', { page, total }),
                 }}
-                onPageSizeChange={writePageSize}
+                onPageSizeChange={writeOverviewPageSize}
               />
             </div>
           )}
-          {activeSelectionMode && (
+          {mobileSelection.activeSelectionMode && (
             <OverviewMobileBatchBar
               selectedCount={selectedCount}
               batchBusy={batchBusy}
