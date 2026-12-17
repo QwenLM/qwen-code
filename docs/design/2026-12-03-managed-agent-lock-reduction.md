@@ -8,6 +8,7 @@
 - **Date**: 2026-12-03.
 - **Follow-up**: `#20047` answers empty user-message claims without a transaction; see [the last section](#follow-up-empty-user-message-claims-without-a-transaction-20047).
 - **Follow-up**: `#20962` item 1 removes transactions and repeated reads that only add statements; see [Follow-up: single-statement writes and repeated queue reads](#follow-up-single-statement-writes-and-repeated-queue-reads-20962).
+- **Follow-up**: `#20962` candidate 1 lets Harness event ingest run without the Session row lock; see [Follow-up: Harness event ingest without the Session row lock](#follow-up-harness-event-ingest-without-the-session-row-lock-20962-candidate-1).
 - **Scope**: `packages/managed-agent-server` (`contracts`, `persistence`, `control-plane`, `runtime-broker`, `runtime-local`, `runtime-ssh`, `adapters`, `server`, `verification`), covering MySQL/H2 SQL row/gap/tenant-guard locks and Java synchronization/lock objects.
 - **Related work**: [lock inventory](2026-11-12-managed-agent-lock-inventory.md), [lock scope](2026-11-04-managed-lock-scope.md), [remaining lock optimization](2026-11-05-managed-remaining-lock-optimization.md), [binding control tenant guards](2026-11-06-managed-binding-control-tenant-guards.md), [publication tenant guards](2026-11-04-managed-publication-tenant-guards.md), `#19063` (listenerless pull-mode Hosted Harness), and `#19074` (`READ_COMMITTED` Session writes and deadlock victim retry).
 
@@ -149,3 +150,87 @@ The user-message claim route used to open a `READ_COMMITTED` transaction for eve
 - **The user-message query opens a transaction only to reconcile.** Its lock-free fast path read committed rows statement by statement inside a READ COMMITTED transaction, which is what auto-commit reads give, so it now runs without one. Only the fallback that locks the Session row, reconciles and snapshots opens a READ COMMITTED transaction.
 - **Queue commands read their Session row once.** The command's locking read now also returns `context_revision` and `tool_profile`; only the lock holder can change them, so the later reads returned the same values. The queue snapshot reads `is_paused` and `queue_revision` in one statement. Every caller of the snapshot holds the Session row, which every queue writer locks first.
 - **Pinned by.** `ManagedStoreDecompositionTest` (the three facade entries have no transaction attribute); `AgentLockContractTest.singleRowCasDoesNotAcquirePublicSessionOrStream` (renew, release and submission run as one auto-committed UPDATE with no `BEGIN`); `ManagedSessionConcurrencyMySqlIT.adjacentSessionsClaimTurnsWithoutRangeLocksOrDeadlocks` (concurrent renew and release on adjacent Sessions, now without a transaction, hold no range lock and deadlock nothing); `ManagedUserMessageStoreTest.queueQueriesOpenATransactionOnlyToReconcile` and `queueCommandsLockTheirSessionBeforeReconcilingTurns` (one Session read, the locking one).
+
+## Follow-up: Harness event ingest without the Session row lock (`#20962` candidate 1)
+
+**Status: implemented. A MySQL race covers ordinary batches against retraction and message projection. Cancellation and failure take Session → Turn → stream, and journal commits share no row with ordinary batches; those rest on the audit and the contract tests. The before/after load test is still pending.** The `updatedAt` decision below was made on 2026-12-17. The audit reads `main` at `d05f710ba2`.
+
+### Problem
+
+Every Harness event batch (`AgentTurnExecution.recordHarnessEvents`) locks the Session row (`ma_session ... FOR UPDATE`). Then, when the batch appends public events, it locks the Session event stream row (`ma_event_stream`, stream kind `SESSION`). Then it locks the Turn row. It also writes the Session row once per batch: `harness_event_epoch`, `harness_last_event_id`, `gmt_modified` and `version + 1`.
+
+The write is cheap. In the `#20962` load test on `93a7bbdb7732`, W1 at 200 Sessions ran 71,943 of these updates for 2,557 Turns, about 28 per Turn. They took 40 s of the 2,192 s of MySQL statement time (1.8%). The cost is the lock. Ingest queues behind every holder of the Session row, such as journal commits, Session commands and lifecycle work, and they queue behind ingest. W5, which held Session rows `FOR UPDATE` from another connection, showed streaming stalls of about 5 s on the held Sessions. W3 showed stalls when work overlaps on one Session.
+
+### Current state
+
+- **What ingest needs from the Session row.** Nothing it reads: it takes `last_sequence` from the stream row. The per-batch write is the only reason it locks the row.
+  - The epoch it writes always equals the Turn's, because ingest refuses an event epoch that differs from the Turn's. Admission (`recordAdmission`) sets it on both rows.
+- **Who reads what the write changes.**
+  - `gmt_modified` is the public Session `updatedAt`. The server never sorts or filters Sessions by it; the Session list orders by `gmt_create`. Web Shell shows it as relative time and can sort its overview by it. The sidebar sorts by `recencyAt ?? updatedAt`, and the Managed API sends no `recencyAt`, so Hosted Sessions sort by `updatedAt`.
+  - No client uses the Session `version` to detect changes.
+  - The Session-level `harness_last_event_id` is only copied into the workspace migration source snapshot. Every event cursor reader uses the Turn's.
+  - The Session-level `harness_event_epoch` is compared at recovery admission and checked for presence by Session recovery. Ingest never changes it.
+- **Sequence allocation.** `AgentEventJournal.appendEvents` and `appendEvent` both lock the stream row before they read `last_sequence`. Removing the Session row from ingest cannot allocate a sequence twice.
+- **Lock order.**
+  - `AgentStoreRows.requireSessionTurnForUpdate(…, true)` locks Session → stream → Turn. Its callers are ingest, `retractContinuationOutput` and `retractHarnessTurnOutput`.
+  - Cancellation (`insertCancelCommand`), failure (`settleFailedTurn`, `failWorktreeInitialTurns`) and admission (`recordAdmission`) lock Session → Turn → stream: they update the Turn, then append an event.
+  - The two orders are safe today only because every one of these paths takes the Session row first.
+- **Paths that hold the stream row without the Session row.** Message projection (`materializeNextBatch`) runs at READ COMMITTED, and its `ma_turn` access is a consistent-read subquery. The wake claim (`claimWake`) updates only the stream row. The replay-floor advance (`advanceReplayFloor`) takes Session and stream and reads `ma_turn` without locking. None locks a Turn after the stream.
+- **Journal commit.** It locks the Session row and head, reads `ma_turn` without locks, and does not touch the Session stream. Once ingest stops locking the Session row, the two no longer share a row.
+- **Action parking.** Parking a Turn for an action (`AgentActionParking.parkTurnForAction`) locks Session → head → Turn. Unparking after a decision (`unparkActionTurns`, called from `JdbcManagedActionStore.admit`) locks the Session's parked Turns `FOR UPDATE` after the Session. Neither touches the stream.
+- **No path locks a Turn and then the Session row.** The single-statement Turn updates that a static scan flagged read other tables in subqueries.
+- **Paths that end a Turn.**
+  - `completeHarnessTurn` handles the terminal event in ingest.
+  - The server ends Turns in `cancelBeforeAdmission`, `failWorktreeInitialTurns` and `settleFailedTurn` (also reached from `failTurn` and `failRecoveryBlockedTurn`). These three hold the Session row and do not write it today.
+  - A cancellation request only moves a Turn to `CANCELLING`.
+
+### Decision: `updatedAt` refreshes when a Turn starts and ends
+
+| Option                             | Session writes per Turn | Can ingest drop the Session row?                                                                                             | Visible effect                                            |
+| ---------------------------------- | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| (a) Refresh on every batch (today) | about 28                | No: it writes the row on every batch                                                                                         | None                                                      |
+| (b) Throttle                       | depends on the window   | Not fully: it still writes periodically, and at REPEATABLE READ even a conditional UPDATE that changes nothing locks the row | `updatedAt` lags by up to one window                      |
+| (c) Refresh at Turn start and end  | about 2                 | Yes                                                                                                                          | During a long Turn, `updatedAt` stays at the Turn's start |
+
+Option (c) was chosen on 2026-12-17. While a Turn runs, Web Shell shows the time since it started, and the Hosted sidebar ranks the Session by that time rather than by its latest output. A read-side `recencyAt` for Managed Sessions, computed from the active Turn's latest event, is deferred.
+
+### Change
+
+1. **One lock order: Session → Turn → Session stream.** `requireSessionTurnForUpdate(…, true)` locks the Session row, then the Turn, then re-reads the held Session row with its stream locked, so the stream counters it returns come from under the stream lock. This changes the two retract paths and ingest's terminal batch. Each of them holds the Session row first, so reordering the two rows below it is safe. The single order is what lets ingest leave the Session row out.
+2. **Ingest.**
+   - A batch that contains a terminal event keeps the Session row and locks Session → Turn → stream. It writes the Session row once: `gmt_modified`, `version + 1` and `harness_last_event_id`. Ingest knows whether a batch carries a terminal event from the events themselves, before it takes any lock. A replayed terminal event takes the Session row without needing it, which is harmless.
+   - Every other batch locks the Turn, then the stream if it appends public events (`AgentStoreRows.requireIngestTurnForUpdate`). It does not read or write the Session row.
+   - A missing Session stream still fails with `Session stream is unavailable.`
+3. **Turn ends.** Appending a Turn's terminal event writes `gmt_modified` and `version + 1` on the Session row. The batch path (`appendEvents`) also writes `harness_last_event_id`; the single-event path (`appendEvent`) covers the server-side ends (`cancelBeforeAdmission`, `failWorktreeInitialTurns`, `settleFailedTurn`). Every writer of a Turn's terminal event already holds the Session row. A deletion's Session-level terminal event carries no Turn and does not count.
+4. **Turn start is unchanged.** `recordAdmission` and `recordRecoveryAdmission` keep their Session write.
+5. No schema, protocol or public API shape changes.
+
+### Risks
+
+- **Deadlocks.** These would occur if a path locked the stream and then a Turn without the Session row. The audit found none. The shared helper fixes the order for its callers, and the MySQL races below check the rest.
+- **`updatedAt` meaning.** It now reflects Session changes plus Turn starts and ends, not streamed output. Accepted with option (c).
+- **Session `version`.** It increments far less often. No consumer depends on per-batch increments.
+- **Workspace migration snapshot.** Its Session `harness_last_event_id` may lag inside a Turn. Nothing reads it.
+- **Ordering that ingest no longer gets.** Lifecycle completion, deletion and archive do not stop ingest through the Session row today, because ingest does not read the Session status. Ingest accepts a batch only while the Turn's dispatch owner, lease and epoch match, so whatever stops a Turn's ingest changes the Turn row, which ingest still locks.
+
+### Validation plan and acceptance criteria
+
+- **H2 and unit tests.**
+  - A non-terminal batch leaves the Session `gmt_modified` and `version` unchanged.
+  - Admission, a terminal batch and each server-side Turn end change them.
+  - A terminal batch writes the Session row once.
+- **MySQL integration tests.**
+  - While another connection holds the Session row `FOR UPDATE`, a non-terminal ingest batch completes, and a terminal batch waits.
+  - Non-terminal ingest runs concurrently with retraction, cancellation, server-side failure, a journal commit and message projection on the same Session. The InnoDB deadlock counter does not move, and the Session stream sequences stay contiguous and unique.
+  - The existing Session concurrency, user-message and Hosted suites stay green.
+- **Load test before and after**, in the next lab run.
+  - W1: Session updates per Turn drop to about 2, and statements per Turn drop accordingly.
+  - W3 and W5: the streaming stall on a Session whose row another connection holds disappears for non-terminal batches.
+  - The decision rule for candidate 1 in `#20962` applies.
+
+- **Pinned by.** `AgentLockContractTest`: `pairedEntriesKeepTheirExecutedOrder` (Session, then Turn, then stream for the retract paths and the terminal batch), `ordinaryBatchLocksItsTurnThenTheStreamWithoutTheSessionRow` and `aTurnsEndMovesTheSessionOnce`. `RecoverySettlementStoreMySqlIT.ordinaryBatchesDoNotWaitForAHeldSessionRowButTheTurnsEndDoes`, and `ordinaryBatchesRaceRetractionAndProjectionWithoutDeadlocks`, which deadlocks when the retract helper locks the stream before the Turn. `ManagedAgentEventSequenceConcurrencyTest` and its MySQL subclass: a batch that waited on the Turn row still appends after the committed sequence, and a missing stream keeps its error.
+
+### Open questions
+
+- A read-side `recencyAt` for Managed Sessions, so a long-running Turn sorts by its latest output (deferred).
+- Whether to describe the `updatedAt` meaning in the OpenAPI contract. That is a contract file change and needs the Web Shell types regenerated.
