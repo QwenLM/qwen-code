@@ -33,6 +33,7 @@ export interface StartWatchRestInput {
   mode: AutofixPrStartWorkspaceMode;
   autonomous: boolean;
   auditOnStart: boolean;
+  strict?: boolean;
 }
 
 export type StartWatchRestResult =
@@ -302,6 +303,7 @@ export function createAutofixPrStartClient(args: {
             mode: input.mode,
             autonomous: input.autonomous,
             auditOnStart: input.auditOnStart,
+            ...(input.strict === true ? { strict: true } : {}),
           }),
         });
         if (isUnsupportedStatus(res.status)) {

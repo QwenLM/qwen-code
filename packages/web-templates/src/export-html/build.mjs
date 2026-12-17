@@ -484,7 +484,11 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // stays on the host so the store never enters transcript.js) measures
 // 2,172,919 injected JS bytes (component CSS 2,010,433), +2,909 over the
 // 2,170,010 row above. Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_172_919;
+// Merging main 04afd39b7e6d (Channels hub transcript stubs, Strict Watch and
+// Fix, serve i18n relocation) onto the 4db6d30716b5 row plus this PR measures
+// 2,168,587 injected JS bytes (component CSS 2,010,433), -4,332 under the
+// 2,172,919 row above. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_168_587;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

@@ -28,6 +28,7 @@ import { MARKDOWN_TABLE_CONTROLS_MESSAGES_AR } from './components/messages/markd
 import { OVERVIEW_MESSAGES_AR } from './components/overview/overview-messages.js';
 import { TRANSCRIPT_TOO_LARGE_MESSAGES_AR } from './components/transcript-too-large-messages.js';
 import { EVENT_INBOX_MESSAGES_AR } from './components/event-inbox/event-inbox-messages.js';
+import { CHANNELS_HUB_MESSAGES_AR } from './components/channels/channels-hub-messages.js';
 import { SESSION_STACK_MESSAGES_AR } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_AR } from './components/sidebar/archived-sessions-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_AR } from './components/sidebar/workspace-pagination-messages.js';
@@ -70,6 +71,7 @@ export const AR: Messages = {
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_AR,
   ...OVERVIEW_MESSAGES_AR,
   ...EVENT_INBOX_MESSAGES_AR,
+  ...CHANNELS_HUB_MESSAGES_AR,
   ...SESSION_STACK_MESSAGES_AR,
   ...ARCHIVED_SESSIONS_MESSAGES_AR,
   ...FONT_SCALE_MESSAGES_AR,
