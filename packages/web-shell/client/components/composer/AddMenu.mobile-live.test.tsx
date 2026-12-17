@@ -223,4 +223,177 @@ describe('mobile AddMenu Live UX (S1 + S3)', () => {
       }
     }
   });
+
+  it('resets mobile drawer scrollTop to 0 when navigating to a subpage and back', async () => {
+    const base = mobileProps();
+    await openDrawer(
+      mobileProps({
+        mobileActions: {
+          ...base.mobileActions!,
+          commands: [{ name: 'help', description: 'Show available commands' }],
+        },
+      }),
+    );
+
+    const scrollEl = portalRoot!.querySelector<HTMLElement>(
+      '[data-web-shell-mobile-add-menu-scroll]',
+    )!;
+    scrollEl.scrollTop = 120;
+    expect(scrollEl.scrollTop).toBe(120);
+
+    const commandsBtn = Array.from(scrollEl.querySelectorAll('button')).find(
+      (btn) => btn.textContent?.trim() === 'All commands',
+    )!;
+    expect(commandsBtn).toBeDefined();
+    await act(async () => {
+      commandsBtn.click();
+    });
+    expect(scrollEl.scrollTop).toBe(0);
+
+    scrollEl.scrollTop = 88;
+    expect(scrollEl.scrollTop).toBe(88);
+    const backBtn = portalRoot!.querySelector<HTMLButtonElement>(
+      'button[aria-label="back"]',
+    )!;
+    expect(backBtn).not.toBeNull();
+    await act(async () => {
+      backBtn.click();
+    });
+    expect(portalRoot!.querySelector('button[aria-label="back"]')).toBeNull();
+    expect(scrollEl.scrollTop).toBe(0);
+  });
+
+  it('observes scroll container children via ResizeObserver so async content growth updates the bottom fade', async () => {
+    const observers: Array<{
+      callback: ResizeObserverCallback;
+      targets: Set<Element>;
+    }> = [];
+    const OriginalResizeObserver = globalThis.ResizeObserver;
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        private readonly entry: {
+          callback: ResizeObserverCallback;
+          targets: Set<Element>;
+        };
+
+        constructor(callback: ResizeObserverCallback) {
+          this.entry = { callback, targets: new Set() };
+          observers.push(this.entry);
+        }
+
+        observe(target: Element) {
+          this.entry.targets.add(target);
+        }
+
+        unobserve(target: Element) {
+          this.entry.targets.delete(target);
+        }
+
+        disconnect() {
+          this.entry.targets.clear();
+        }
+      },
+    );
+
+    const clientHeight = 200;
+    let scrollHeight = 200;
+    const origClientHeight = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      'clientHeight',
+    );
+    const origScrollHeight = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      'scrollHeight',
+    );
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.hasAttribute('data-web-shell-mobile-add-menu-scroll')
+          ? clientHeight
+          : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.hasAttribute('data-web-shell-mobile-add-menu-scroll')
+          ? scrollHeight
+          : 0;
+      },
+    });
+
+    const fireForTarget = (target: Element) => {
+      for (const observer of observers) {
+        if (observer.targets.has(target)) {
+          observer.callback([], {} as ResizeObserver);
+        }
+      }
+    };
+
+    try {
+      await openDrawer(mobileProps());
+      const scrollEl = portalRoot!.querySelector<HTMLElement>(
+        '[data-web-shell-mobile-add-menu-scroll]',
+      )!;
+      const contentChild = scrollEl.firstElementChild!;
+      expect(contentChild).not.toBeNull();
+      expect(
+        portalRoot!.querySelector(
+          '[data-web-shell-mobile-add-menu-scroll-fade]',
+        ),
+      ).toBeNull();
+
+      // Simulate content inside the scroll container growing without the
+      // scroll container's own box dimensions changing.
+      scrollHeight = 420;
+      act(() => fireForTarget(contentChild));
+      expect(
+        portalRoot!.querySelector(
+          '[data-web-shell-mobile-add-menu-scroll-fade]',
+        ),
+      ).not.toBeNull();
+
+      scrollHeight = 180;
+      act(() => fireForTarget(contentChild));
+      expect(
+        portalRoot!.querySelector(
+          '[data-web-shell-mobile-add-menu-scroll-fade]',
+        ),
+      ).toBeNull();
+
+      const closeBtn = portalRoot!.querySelector<HTMLButtonElement>(
+        'button[aria-label="close"]',
+      )!;
+      expect(closeBtn).not.toBeNull();
+      await act(async () => {
+        closeBtn.click();
+      });
+      expect(observers.every((observer) => observer.targets.size === 0)).toBe(
+        true,
+      );
+    } finally {
+      vi.stubGlobal('ResizeObserver', OriginalResizeObserver);
+      if (origClientHeight) {
+        Object.defineProperty(
+          HTMLElement.prototype,
+          'clientHeight',
+          origClientHeight,
+        );
+      } else {
+        delete (HTMLElement.prototype as { clientHeight?: unknown })
+          .clientHeight;
+      }
+      if (origScrollHeight) {
+        Object.defineProperty(
+          HTMLElement.prototype,
+          'scrollHeight',
+          origScrollHeight,
+        );
+      } else {
+        delete (HTMLElement.prototype as { scrollHeight?: unknown })
+          .scrollHeight;
+      }
+    }
+  });
 });
