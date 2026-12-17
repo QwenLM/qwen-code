@@ -11,6 +11,10 @@ export const ChannelEventsPage = lazy(async () => ({
   default: (await import('./channels/ChannelEventsPage')).ChannelEventsPage,
 }));
 
+export const ChannelsHubPage = lazy(async () => ({
+  default: (await import('./channels/ChannelsHubPage')).ChannelsHubPage,
+}));
+
 export const ChannelsManagerPage = lazy(async () => ({
   default: (await import('./channels/ChannelsManagerPage')).ChannelsManagerPage,
 }));

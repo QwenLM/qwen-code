@@ -222,13 +222,18 @@ export function SidebarNavigationSheet({
         take('goals', 'artifacts'),
       ];
   const automation = [take('scheduledTasks', 'prWatches'), take('workflows')];
+  const hasLegacyChannelEvents = remaining.has('channel-events');
   const tools = livePromoted
-    ? [take('channels', 'channel-events'), take('plugins', 'agents')]
-    : [
-        take('channels', 'channel-events'),
-        take('live', 'plugins'),
-        take('agents'),
-      ];
+    ? hasLegacyChannelEvents
+      ? [take('channels', 'channel-events'), take('plugins', 'agents')]
+      : [take('channels', 'plugins'), take('agents')]
+    : hasLegacyChannelEvents
+      ? [
+          take('channels', 'channel-events'),
+          take('live', 'plugins'),
+          take('agents'),
+        ]
+      : [take('channels', 'live'), take('plugins', 'agents')];
   for (const entry of remaining.values()) work.push([entry]);
   return (
     <>
