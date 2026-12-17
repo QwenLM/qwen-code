@@ -793,5 +793,74 @@ if (process.argv[2] === 'worker') {
       });
       expect(resolveSessionScanner()).toBeUndefined();
     });
+
+    it('falls through to one-shot spawn when the worker lacks the op capability', async () => {
+      const content = `${JSON.stringify(
+        shellResult(
+          'gh pr comment 1 --body a',
+          'https://github.com/o/r/pull/1#issuecomment-104',
+        ),
+      )}\n`;
+      const path = await makeFixture(content);
+      const expectedConsumed = Buffer.byteLength(content);
+      const expectedLines = (await scanArm(path, 0, expectedConsumed, false))
+        .lines;
+      const stubBin = join(dir!, 'fake-worker-unsupported.mjs');
+      await writeFile(
+        stubBin,
+        `#!${process.execPath}
+import fs from 'node:fs';
+const args = process.argv.slice(2);
+if (args[0] === 'worker') {
+  process.stdout.write(JSON.stringify({ id: 0, type: 'ready', version: 1, sourceSha256: 'stub', poolThreads: 1, capabilities: [] }) + '\\n');
+  process.stdin.resume();
+  process.stdin.on('end', () => process.exit(0));
+} else if (args[0] === 'scan-posted-comments') {
+  const file = args[1];
+  const offset = Number(args[args.indexOf('--offset') + 1]);
+  const maxLine = Number(args[args.indexOf('--max-line-bytes') + 1]);
+  const buf = fs.readFileSync(file);
+  process.stdout.write('{"version":1,"type":"header"}\\n');
+  let cursor = offset;
+  let consumed = 0;
+  while (cursor < buf.length) {
+    const nl = buf.indexOf(10, cursor);
+    if (nl === -1) break;
+    const lineBuf = buf.subarray(cursor, nl);
+    const line = lineBuf.toString('utf8');
+    if (
+      lineBuf.length <= maxLine &&
+      (line.includes('functionCall') ||
+        line.includes('functionResponse') ||
+        line.includes(String.fromCharCode(92, 117)))
+    ) {
+      process.stdout.write(JSON.stringify({ type: 'line', text: line }) + '\\n');
+    }
+    consumed += nl + 1 - cursor;
+    cursor = nl + 1;
+  }
+  process.stdout.write(JSON.stringify({ type: 'done', consumed }) + '\\n');
+} else {
+  process.exit(2);
+}
+`,
+      );
+      await chmod(stubBin, 0o755);
+      vi.stubEnv('QWEN_SESSION_SCAN_BIN', stubBin);
+      vi.stubEnv('QWEN_SESSION_SCAN_WORKER', '1');
+      resetSessionScannerCacheForTesting();
+      await resetSessionScannerWorkersForTesting();
+
+      const res = await scanArm(path, 0, expectedConsumed, true);
+      expect(res).toEqual({
+        lines: expectedLines,
+        consumed: expectedConsumed,
+      });
+      const binary = resolveSessionScanner();
+      expect(binary).toBeDefined();
+      const stats = getSessionScannerWorkerStatsForTesting(binary!);
+      expect(stats?.ready).toBe(true);
+      expect(stats?.capabilities).not.toContain('scan-posted-comments');
+    });
   },
 );
