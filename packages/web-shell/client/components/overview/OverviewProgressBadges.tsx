@@ -311,6 +311,43 @@ export function OverviewGroupBadges({
           { count: aggregate.total },
         )}
       </span>
+      {(aggregate.merged > 0 || aggregate.mergeReady > 0) && (
+        <span
+          className={cx(styles.progressPill, styles.progressPillSuccess)}
+          data-web-shell-overview-child-progress={
+            mobile ? undefined : `${aggregate.merged}/${aggregate.total}`
+          }
+          data-web-shell-overview-child-ready={
+            mobile || aggregate.mergeReady === 0
+              ? undefined
+              : aggregate.mergeReady
+          }
+        >
+          <GitMergeIcon className="size-2.5 shrink-0" aria-hidden="true" />
+          {aggregate.merged > 0 &&
+            t('sessionsOverview.groupMergedCount', {
+              merged: aggregate.merged,
+              count: aggregate.total,
+            })}
+          {aggregate.merged > 0 && aggregate.mergeReady > 0 ? ' · ' : ''}
+          {aggregate.mergeReady > 0 &&
+            t('sessionsOverview.groupMergeReadyCount', {
+              count: aggregate.mergeReady,
+            })}
+        </span>
+      )}
+      {aggregate.blocked > 0 && (
+        <span
+          className={cx(styles.progressPill, styles.progressPillWarning)}
+          data-web-shell-overview-child-blocked={
+            mobile ? undefined : aggregate.blocked
+          }
+        >
+          {t('sessionsOverview.groupBlockedCount', {
+            count: aggregate.blocked,
+          })}
+        </span>
+      )}
       {aggregate.attention > 0 && (
         <span
           className={cx(styles.progressPill, styles.progressPillWarning)}
@@ -342,6 +379,18 @@ export function OverviewGroupBadges({
         >
           {t('sessionsOverview.childRunningCount', {
             count: aggregate.running,
+          })}
+        </span>
+      )}
+      {aggregate.queued > 0 && (
+        <span
+          className={cx(styles.progressPill, styles.progressPillWarning)}
+          data-web-shell-overview-child-queued={
+            mobile ? undefined : aggregate.queued
+          }
+        >
+          {t('sessionsOverview.progress.queued', {
+            count: aggregate.queued,
           })}
         </span>
       )}

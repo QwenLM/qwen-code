@@ -139,6 +139,7 @@ the whole stack needs.
 
 ## Follow-ups
 
-- S3: extend parent and stack aggregates with progress and blocker summaries.
+- S3: implemented in
+  [2026-12-17-session-overview-group-progress.md](2026-12-17-session-overview-group-progress.md).
 - S4: surface upstream blockers and downstream impact counts for triage.
 - S5: show stack context and navigation in the right-hand side session pane.

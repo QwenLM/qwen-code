@@ -412,6 +412,10 @@ describe('overview-model parent/child grouping', () => {
       running: 1,
       background: 1,
       prAttention: 1,
+      queued: 0,
+      merged: 0,
+      mergeReady: 0,
+      blocked: 2,
     });
     expect(collapsed[2]!.isOrphanChild).toBe(true);
 
@@ -665,6 +669,93 @@ describe('overview-model stack grouping', () => {
       isGroupParent: false,
     });
     expect(single[0]!.groupKind).toBeUndefined();
+  });
+
+  it('aggregates merge progress, queued prompts, and deduplicated blockers for stack and parent groups', () => {
+    const mergedPr = makePr(901, {
+      state: 'merged',
+      headRefName: 'feat/a1',
+      baseRefName: 'main',
+    });
+    const readyPr = makePr(902, {
+      headRefName: 'feat/a2',
+      baseRefName: 'feat/a1',
+      activity: {
+        observedAt: '2026-12-14T10:00:00Z',
+        commentsObservedAt: '2026-12-14T10:00:00Z',
+        mergeStateStatus: 'clean',
+        unresolvedReviewThreads: 0,
+      },
+    });
+    const failingPr = makePr(903, {
+      headRefName: 'feat/a3',
+      baseRefName: 'feat/a2',
+      activity: {
+        observedAt: '2026-12-14T10:00:00Z',
+        checks: 'failing',
+        failingChecksTotal: 1,
+      },
+    });
+    const stackCards = deriveSessionCards(
+      [
+        makeSession('a1', { prs: [mergedPr] }),
+        makeSession('a2', { prs: [readyPr] }),
+        makeSession('a3', { prs: [failingPr], pendingPromptCount: 2 }),
+      ],
+      undefined,
+    );
+    const stackRows = buildOverviewDisplayRows(stackCards, {
+      groupByParent: false,
+      groupByStack: true,
+      expandedParentIds: new Set(),
+    });
+    expect(stackRows[0]!.childAggregate).toEqual({
+      total: 3,
+      attention: 0,
+      error: 0,
+      running: 0,
+      background: 0,
+      prAttention: 1,
+      queued: 2,
+      merged: 1,
+      mergeReady: 1,
+      blocked: 1,
+    });
+
+    const parentCards = deriveSessionCards(
+      [
+        makeSession('parent'),
+        makeSession('child-wait', {
+          parentSessionId: 'parent',
+          isWaitingForPermission: true,
+        }),
+        makeSession('child-blocked', {
+          parentSessionId: 'parent',
+          hasTurnError: true,
+          prs: [
+            makePr(904, {
+              activity: {
+                observedAt: '2026-12-14T10:00:00Z',
+                checks: 'failing',
+              },
+            }),
+          ],
+        }),
+      ],
+      undefined,
+    );
+    const parentRows = buildOverviewDisplayRows(parentCards, {
+      groupByParent: true,
+      expandedParentIds: new Set(),
+    });
+    // child-blocked is both an error and a PR alert, but counts once as blocked.
+    expect(parentRows[0]!.childAggregate).toMatchObject({
+      total: 2,
+      attention: 1,
+      error: 1,
+      prAttention: 1,
+      blocked: 2,
+    });
   });
 
   it('persists flat, parent, and stack grouping in the legacy preference key', () => {

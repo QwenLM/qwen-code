@@ -47,6 +47,10 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
   'sessionsOverview.groupByStack': 'Group by stack',
   'sessionsOverview.groupByStackHint':
     'Fold the sessions of each stack under its bottom session within each workspace',
+  'sessionsOverview.groupMergedCount': (v) =>
+    `${v?.['merged'] ?? 0}/${v?.['count'] ?? 0} merged`,
+  'sessionsOverview.groupMergeReadyCount': (v) => `${v?.['count'] ?? 0} ready`,
+  'sessionsOverview.groupBlockedCount': (v) => `${v?.['count'] ?? 0} blocked`,
   'sessionsOverview.stackOnly': 'Stack only',
   'sessionsOverview.stackOnlyHint': 'Show only sessions in a stack',
   'sessionsOverview.stackPosition': (v) =>
@@ -254,6 +258,10 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.groupByStack': 'Stack 归组',
   'sessionsOverview.groupByStackHint':
     '在同一工作区内将每个 Stack 的会话折叠到最底层会话下',
+  'sessionsOverview.groupMergedCount': (v) =>
+    `${v?.['merged'] ?? 0}/${v?.['count'] ?? 0} 已合并`,
+  'sessionsOverview.groupMergeReadyCount': (v) => `${v?.['count'] ?? 0} 可合并`,
+  'sessionsOverview.groupBlockedCount': (v) => `${v?.['count'] ?? 0} 阻塞`,
   'sessionsOverview.stackOnly': '仅堆叠',
   'sessionsOverview.stackOnlyHint': '仅显示属于堆叠的会话',
   'sessionsOverview.stackPosition': (v) =>
@@ -450,6 +458,10 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sessionsOverview.groupByStack': 'Stack 分組',
   'sessionsOverview.groupByStackHint':
     '在同一工作區內將每個 Stack 的工作階段摺疊到最底層工作階段下',
+  'sessionsOverview.groupMergedCount': (v) =>
+    `${v?.['merged'] ?? 0}/${v?.['count'] ?? 0} 已合併`,
+  'sessionsOverview.groupMergeReadyCount': (v) => `${v?.['count'] ?? 0} 可合併`,
+  'sessionsOverview.groupBlockedCount': (v) => `${v?.['count'] ?? 0} 阻塞`,
   'sessionsOverview.stackOnly': '僅堆疊',
   'sessionsOverview.stackOnlyHint': '僅顯示屬於堆疊的工作階段',
   'sessionsOverview.stackPosition': (v) =>
@@ -649,6 +661,12 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
   'sessionsOverview.groupByStack': 'Группировать по стеку',
   'sessionsOverview.groupByStackHint':
     'Сворачивать сессии каждого стека под его нижней сессией в пределах рабочей области',
+  'sessionsOverview.groupMergedCount': (v) =>
+    `${v?.['merged'] ?? 0}/${v?.['count'] ?? 0} влито`,
+  'sessionsOverview.groupMergeReadyCount': (v) =>
+    `${v?.['count'] ?? 0} готово к слиянию`,
+  'sessionsOverview.groupBlockedCount': (v) =>
+    `${v?.['count'] ?? 0} заблокировано`,
   'sessionsOverview.stackOnly': 'Только стек',
   'sessionsOverview.stackOnlyHint': 'Показывать только сессии в стеке',
   'sessionsOverview.stackPosition': (v) =>
@@ -859,6 +877,11 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
   'sessionsOverview.groupByStack': 'تجميع حسب المكدس',
   'sessionsOverview.groupByStackHint':
     'طيّ جلسات كل مكدس تحت جلسته السفلية داخل كل مساحة عمل',
+  'sessionsOverview.groupMergedCount': (v) =>
+    `${v?.['merged'] ?? 0}/${v?.['count'] ?? 0} مدمج`,
+  'sessionsOverview.groupMergeReadyCount': (v) =>
+    `${v?.['count'] ?? 0} جاهز للدمج`,
+  'sessionsOverview.groupBlockedCount': (v) => `${v?.['count'] ?? 0} محظور`,
   'sessionsOverview.stackOnly': 'المكدس فقط',
   'sessionsOverview.stackOnlyHint': 'إظهار جلسات المكدس فقط',
   'sessionsOverview.stackPosition': (v) =>

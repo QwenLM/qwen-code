@@ -108,6 +108,8 @@ Session Overview 可以按父子关系归组，也可以筛选仅堆叠会话，
 
 ## 后续工作
 
-- S3：为父子与 Stack 聚合增加进度与阻塞摘要。
+- S3：已在
+  [2026-12-17-session-overview-group-progress.zh-CN.md](2026-12-17-session-overview-group-progress.zh-CN.md)
+  实现。
 - S4：为分诊呈现上游阻塞与下游影响计数。
 - S5：在右侧会话面板中展示 Stack 上下文与导航。

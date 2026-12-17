@@ -1008,6 +1008,141 @@ describe('SessionOverviewPanel mission-control filters, progress pills, and grou
     ]);
   });
 
+  it('summarizes group merge progress, blockers, and queued prompts', async () => {
+    sessionsState.sessions = [
+      makeSession('base', {
+        displayName: 'Base Task',
+        prs: [
+          {
+            number: 901,
+            url: 'https://github.com/QwenLM/qwen-code/pull/901',
+            state: 'merged',
+            headRefName: 'feat/base',
+            baseRefName: 'main',
+          },
+        ],
+      }),
+      makeSession('ready', {
+        displayName: 'Ready Task',
+        prs: [
+          {
+            number: 902,
+            url: 'https://github.com/QwenLM/qwen-code/pull/902',
+            state: 'open',
+            headRefName: 'feat/ready',
+            baseRefName: 'feat/base',
+            activity: {
+              observedAt: '2026-12-14T10:00:00Z',
+              commentsObservedAt: '2026-12-14T10:00:00Z',
+              mergeStateStatus: 'clean',
+              unresolvedReviewThreads: 0,
+            },
+          },
+        ],
+      }),
+      makeSession('blocked', {
+        displayName: 'Blocked Task',
+        pendingPromptCount: 2,
+        prs: [
+          {
+            number: 903,
+            url: 'https://github.com/QwenLM/qwen-code/pull/903',
+            state: 'open',
+            headRefName: 'feat/blocked',
+            baseRefName: 'feat/ready',
+            activity: {
+              observedAt: '2026-12-14T10:00:00Z',
+              checks: 'failing',
+              failingChecksTotal: 1,
+            },
+          },
+        ],
+      }),
+    ];
+
+    renderPanel('en');
+    await flushAsync();
+    act(() =>
+      click(
+        container!.querySelector(
+          '[data-web-shell-overview-stack-group-toggle]',
+        )!,
+      ),
+    );
+    const row = rowByTitle('Base Task');
+    const progress = row.querySelector(
+      '[data-web-shell-overview-child-progress="1/3"]',
+    );
+    expect(progress?.textContent).toContain('1/3 merged');
+    expect(progress?.textContent).toContain('1 ready');
+    expect(progress?.getAttribute('data-web-shell-overview-child-ready')).toBe(
+      '1',
+    );
+    expect(
+      row.querySelector('[data-web-shell-overview-child-blocked="1"]')
+        ?.textContent,
+    ).toContain('1 blocked');
+    expect(
+      row.querySelector('[data-web-shell-overview-child-queued="2"]')
+        ?.textContent,
+    ).toContain('+2 queued');
+    expect(
+      row.querySelector('[data-web-shell-overview-child-pr-alerts="1"]')
+        ?.textContent,
+    ).toContain('1 PR alert');
+  });
+
+  it('renders localized group progress and blocker summaries in zh-CN', async () => {
+    sessionsState.sessions = [
+      makeSession('base-zh', {
+        displayName: '基础任务',
+        prs: [
+          {
+            number: 911,
+            url: 'https://github.com/QwenLM/qwen-code/pull/911',
+            state: 'merged',
+            headRefName: 'feat/zh-base',
+            baseRefName: 'main',
+          },
+        ],
+      }),
+      makeSession('top-zh', {
+        displayName: '阻塞任务',
+        pendingPromptCount: 2,
+        prs: [
+          {
+            number: 912,
+            url: 'https://github.com/QwenLM/qwen-code/pull/912',
+            state: 'open',
+            headRefName: 'feat/zh-top',
+            baseRefName: 'feat/zh-base',
+            activity: {
+              observedAt: '2026-12-14T10:00:00Z',
+              checks: 'failing',
+              failingChecksTotal: 1,
+            },
+          },
+        ],
+      }),
+    ];
+
+    renderPanel('zh-CN');
+    await flushAsync();
+    act(() =>
+      click(
+        container!.querySelector(
+          '[data-web-shell-overview-stack-group-toggle]',
+        )!,
+      ),
+    );
+    const text = rowByTitle('基础任务').textContent ?? '';
+    expect(text).toContain('2 个堆叠会话');
+    expect(text).toContain('1/2 已合并');
+    expect(text).toContain('1 阻塞');
+    expect(text).toContain('排队 +2');
+    expect(text).toContain('1 PR 告警');
+  });
+
   it('renders localized zh-CN mission-control labels, progress pills, and confirmation dialogs', async () => {
     sessionsState.sessions = [
       makeSession('s-err-zh', {

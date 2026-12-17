@@ -455,6 +455,10 @@ export interface OverviewChildAggregate {
   running: number;
   background: number;
   prAttention: number;
+  queued: number;
+  merged: number;
+  mergeReady: number;
+  blocked: number;
 }
 
 export type OverviewGroupKind = 'parent' | 'stack';
@@ -478,6 +482,10 @@ function createEmptyAggregate(): OverviewChildAggregate {
     running: 0,
     background: 0,
     prAttention: 0,
+    queued: 0,
+    merged: 0,
+    mergeReady: 0,
+    blocked: 0,
   };
 }
 
@@ -486,7 +494,9 @@ function accumulateAggregate(
   card: SessionCard,
 ): void {
   aggregate.total += 1;
-  if (card.status === 'needsApproval' || card.status === 'askUserQuestion') {
+  const waitingOnUser =
+    card.status === 'needsApproval' || card.status === 'askUserQuestion';
+  if (waitingOnUser) {
     aggregate.attention += 1;
   } else if (card.status === 'error') {
     aggregate.error += 1;
@@ -495,6 +505,12 @@ function accumulateAggregate(
   }
   if (card.hasRunningBackgroundTasks) aggregate.background += 1;
   if (card.hasPrNeedsAction) aggregate.prAttention += 1;
+  if (waitingOnUser || card.status === 'error' || card.hasPrNeedsAction) {
+    aggregate.blocked += 1;
+  }
+  aggregate.queued += card.pendingPromptCount;
+  if (card.prSummary?.kind === 'merged') aggregate.merged += 1;
+  if (card.prSummary?.kind === 'mergeReady') aggregate.mergeReady += 1;
 }
 
 function scopedParentLookupKey(scopeKey: string, sessionId: string): string {
