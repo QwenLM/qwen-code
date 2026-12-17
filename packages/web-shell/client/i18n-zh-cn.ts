@@ -2120,6 +2120,13 @@ export const ZH: Messages = {
   'editor.historyCancel': '取消',
   'editor.historyDeletePrompt': '移除此条历史？',
   'editor.historyDeleteConfirm': '移除',
+  'editor.longSessionHintShort': '会话较长，建议新建会话',
+  'editor.longSessionHint': '会话较长，新建会话可能获得更好的效果。',
+  'editor.continuationTitle': '引用当前会话，在新会话中继续任务',
+  'editor.continuationPrompt': '请先阅读原会话，从上次停下的地方继续。',
+  'editor.continuationUnavailable': '暂时无法读取原会话，请重试或移除引用。',
+  'editor.continuationAttachments':
+    '仅支持接续文字和文件引用，请先处理其他附件或输入。',
   'editor.newSessionSuggestionTitle': '这条消息看起来像新话题',
   'editor.newSessionSuggestionStart': '在新会话发送',
   'editor.btwSuggestionTitle': '这条消息看起来像顺带一问',
