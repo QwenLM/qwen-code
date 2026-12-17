@@ -27,6 +27,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   session_last_user_prompt_sort: [],
   session_recency_sort: [],
   session_created_at_sort: [],
+  session_archived_at_sort: [],
   session_catalog_batch: [],
   session_info: [],
   session_source_metadata: [],
@@ -39,6 +40,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   turn_skill_session_effects_check: [],
   turn_extension_store_lease: [],
   session_retire_if_idle: [],
+  session_transcript_compact: [],
   session_turn_status: [],
   // The marks gate on the capability directly in the app wiring; they are
   // not a chat region, so no region flips with this tag.
@@ -49,6 +51,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   session_mid_turn_message_mutation: [],
   session_mid_turn_message_query: [],
   session_mid_turn_send_now: [],
+  session_mid_turn_reorder: [],
   session_async_user_questions: [],
   session_cancel: [],
   session_events: [],
@@ -152,6 +155,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   workspace_init: [],
   workspace_github_setup: [],
   workspace_github_prs: [],
+  workspace_github_prs_refresh: [],
   workspace_github_pr_files: [],
   workspace_github_pr_resolve: [],
   workspace_git_log_exclude_refs: [],
@@ -161,6 +165,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   workspace_input_history_metadata: [],
   workspace_mcp_restart: [],
   session_recap: [],
+  session_recap_cached: [],
   session_title_suggestion: [],
   session_mod_rows: [],
   session_generation: [],
@@ -249,6 +254,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   web_terminal: ['terminal'],
   session_search_stream: [],
   session_automatic_memory_opt_out: [],
+  session_external_records: [],
 };
 
 /**

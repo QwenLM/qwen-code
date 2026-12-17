@@ -177,6 +177,12 @@ export const legacySessionTelemetryRoutes = [
   },
   {
     method: 'POST',
+    path: '/session/:id/compact',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/compact',
+  },
+  {
+    method: 'POST',
     path: '/session/:id/turn-chapter-title',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/turn-chapter-title',
@@ -435,6 +441,12 @@ export const legacySessionTelemetryRoutes = [
   },
   {
     method: 'POST',
+    path: '/session/:id/external-records',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/external-records',
+  },
+  {
+    method: 'POST',
     path: '/session/:id/generate',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/generate',
@@ -558,6 +570,12 @@ export const legacySessionTelemetryRoutes = [
     path: '/session/:id/mid-turn-messages/send-now',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/mid-turn-messages/send-now',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/mid-turn-messages/reorder',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/mid-turn-messages/reorder',
   },
   {
     method: 'DELETE',
@@ -1246,6 +1264,9 @@ function computeDaemonTelemetryRoute(
   }
   if (method === 'POST' && /^\/autofix-pr\/fleet\/resume$/i.test(path)) {
     return { route: 'POST /autofix-pr/fleet/resume' };
+  }
+  if (method === 'POST' && /^\/autofix-pr\/fleet\/audit$/i.test(path)) {
+    return { route: 'POST /autofix-pr/fleet/audit' };
   }
   const pluralWorkspacePrefix = /^\/workspaces\/[^/]+/;
   const normalized = path.replace(pluralWorkspacePrefix, '/workspace');

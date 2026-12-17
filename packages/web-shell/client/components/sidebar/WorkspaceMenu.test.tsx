@@ -410,6 +410,33 @@ describe('WorkspaceMenu', () => {
     );
   });
 
+  it('renders the Pull requests entry in desktop and touch menus and invokes openPullRequests', async () => {
+    const openPullRequests = vi.fn();
+    expect(hasWorkspaceMenuActions({ openPullRequests })).toBe(true);
+
+    await render(
+      <WorkspaceMenu workspace={workspace} actions={{ openPullRequests }} />,
+    );
+    const desktopItems = await open();
+    expect(labels(desktopItems)).toEqual(['Pull requests']);
+    await act(async () => {
+      click(desktopItems[0]!);
+      await Promise.resolve();
+    });
+    expect(openPullRequests).toHaveBeenCalledTimes(1);
+
+    await render(
+      <WorkspaceMenu
+        workspace={workspace}
+        actions={{ openPullRequests }}
+        touchFriendly
+      />,
+    );
+    const touchItems = await open();
+    expect(labels(touchItems)).toEqual(['Pull requests']);
+    expect(touchItems[0]?.className).toContain('min-h-11');
+  });
+
   it('renders a disabled Remove workspace item with reason when removeDisabledReason is provided', async () => {
     const primaryWs: DaemonWorkspaceCapability = {
       ...workspace,
