@@ -18,7 +18,10 @@ import {
 import type { DaemonProductSessionContext } from '../../daemon/session/types';
 import { I18nProvider, type WebShellLanguage } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
-import { OVERVIEW_SIDE_PANEL_STORAGE_KEY } from './overview-side-session-model';
+import {
+  OVERVIEW_SIDE_PANEL_STORAGE_KEY,
+  OVERVIEW_SPLIT_RATIO_STORAGE_KEY,
+} from './overview-side-session-model';
 import type { OverviewSideSessionHost } from './overview-side-session-types';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -765,6 +768,34 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
     ).toBe('false');
     expect(suspendSseCalls.at(-1)).toBe(true);
 
+    // Each clause of the suspension conjunction is load-bearing: an outer
+    // stream that is disconnected / loading transcript / catching up, or a
+    // side-pane connection that is not live, keeps the outer SSE alive.
+    connectionState = { ...connectionState, status: 'disconnected' };
+    await renderPanel();
+    expect(suspendSseCalls.at(-1)).toBe(false);
+    connectionState = {
+      ...connectionState,
+      status: 'connected',
+      loadingTranscript: true,
+    };
+    await renderPanel();
+    expect(suspendSseCalls.at(-1)).toBe(false);
+    connectionState = {
+      ...connectionState,
+      loadingTranscript: false,
+      catchingUp: true,
+    };
+    await renderPanel();
+    expect(suspendSseCalls.at(-1)).toBe(false);
+    connectionState = { ...connectionState, catchingUp: false };
+    mockNestedSessionStatus = 'disconnected';
+    await renderPanel();
+    expect(suspendSseCalls.at(-1)).toBe(false);
+    mockNestedSessionStatus = 'connected';
+    await renderPanel();
+    expect(suspendSseCalls.at(-1)).toBe(true);
+
     // Alt+ArrowDown skips s-voice (live voice) and lands directly on s-idle.
     act(() => {
       document.body.dispatchEvent(
@@ -841,6 +872,81 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
     expect(
       container!.querySelector('[data-web-shell-overview-side-pane]'),
     ).toBeNull();
+  });
+
+  it('keeps the document shortcut listener stable when overview polls refresh card objects', async () => {
+    await renderPanel();
+    // Land on s-current so both queue neighbours exist.
+    act(() => click(titleButton('Approve work')));
+    act(() =>
+      click(container!.querySelector('[data-web-shell-overview-side-next]')!),
+    );
+    expect(
+      container!
+        .querySelector('[data-web-shell-overview-side-session-id]')
+        ?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('s-current');
+
+    const addSpy = vi.spyOn(document, 'addEventListener');
+    const removeSpy = vi.spyOn(document, 'removeEventListener');
+    try {
+      sessionsState = {
+        ...sessionsState,
+        sessions: sessionsState.sessions.map((item) => ({ ...item })),
+      };
+      await renderPanel();
+      const keydownAdds = addSpy.mock.calls.filter(
+        ([type]) => type === 'keydown',
+      );
+      const keydownRemoves = removeSpy.mock.calls.filter(
+        ([type]) => type === 'keydown',
+      );
+      expect(keydownAdds).toHaveLength(0);
+      expect(keydownRemoves).toHaveLength(0);
+
+      act(() => {
+        document.body.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'ArrowDown',
+            altKey: true,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+      expect(
+        container!
+          .querySelector('[data-web-shell-overview-side-session-id]')
+          ?.getAttribute('data-web-shell-overview-side-session-id'),
+      ).toBe('s-idle');
+    } finally {
+      addSpy.mockRestore();
+      removeSpy.mockRestore();
+    }
+  });
+
+  it('captures the queue scroll position on open and restores it after closing', async () => {
+    await renderPanel();
+    const hostViewport = container!;
+    hostViewport.scrollTop = 200;
+    act(() => click(titleButton('Approve work')));
+    const listColumn = container!.querySelector<HTMLElement>(
+      '[data-web-shell-overview-list-column]',
+    )!;
+    expect(listColumn).not.toBeNull();
+    expect(listColumn.scrollTop).toBe(200);
+
+    act(() => {
+      listColumn.scrollTop = 450;
+      listColumn.dispatchEvent(new Event('scroll'));
+    });
+    act(() =>
+      click(container!.querySelector('[data-web-shell-overview-side-close]')!),
+    );
+    expect(
+      container!.querySelector('[data-web-shell-overview-list-column]'),
+    ).toBeNull();
+    expect(hostViewport.scrollTop).toBe(450);
   });
 
   it('keeps the side pane open when the active session leaves a filter and lets Next jump to the next remaining item', async () => {
@@ -927,7 +1033,10 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
         container!.querySelector('[data-web-shell-overview-side-open-tab]')!,
       ),
     );
-    expect(windowOpenSpy).toHaveBeenCalledOnce();
+    expect(windowOpenSpy).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('split=s-idle'),
+      '_blank',
+    );
 
     act(() =>
       click(
@@ -943,6 +1052,29 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
       container!.querySelector('[data-web-shell-overview-side-pane]'),
     ).toBeNull();
     onOpenSession.mockClear();
+
+    // After a queue step, Open in new tab must carry the newly active session
+    // rather than the card that opened the pane.
+    windowOpenSpy.mockClear();
+    act(() => click(titleButton('Idle review')));
+    act(() =>
+      click(container!.querySelector('[data-web-shell-overview-side-prev]')!),
+    );
+    expect(
+      container!
+        .querySelector('[data-web-shell-overview-side-session-id]')
+        ?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('s-current');
+    act(() =>
+      click(
+        container!.querySelector('[data-web-shell-overview-side-open-tab]')!,
+      ),
+    );
+    expect(windowOpenSpy).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('split=s-current'),
+      '_blank',
+    );
+    expect(String(windowOpenSpy.mock.calls[0]?.[0])).not.toContain('s-idle');
 
     // Toggling Side panel off persists and restores direct navigation on row click.
     act(() =>
@@ -1030,6 +1162,42 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
     ).toBeNull();
   });
 
+  it('persists split ratio while dragging the splitter and clamps during the drag', async () => {
+    await renderPanel();
+    act(() => click(titleButton('Approve work')));
+    const splitter = container!.querySelector<HTMLElement>(
+      '[data-web-shell-overview-splitter]',
+    )!;
+    act(() => {
+      splitter.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          button: 0,
+          clientX: 538,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    act(() => {
+      window.dispatchEvent(
+        new PointerEvent('pointermove', { clientX: 640, bubbles: true }),
+      );
+    });
+    expect(splitter.getAttribute('aria-valuenow')).toBe('50');
+    act(() => {
+      window.dispatchEvent(
+        new PointerEvent('pointermove', { clientX: 1200, bubbles: true }),
+      );
+    });
+    expect(splitter.getAttribute('aria-valuenow')).toBe('65');
+    act(() => {
+      window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+    });
+    expect(window.localStorage.getItem(OVERVIEW_SPLIT_RATIO_STORAGE_KEY)).toBe(
+      '0.6500',
+    );
+  });
+
   it('supports keyboard splitter resizing, archived banner notice, and narrow overlay with Chinese labels', async () => {
     await renderPanel();
     act(() => click(titleButton('Approve work')));
@@ -1048,10 +1216,16 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
       );
     });
     expect(splitter.getAttribute('aria-valuenow')).toBe('45');
+    expect(window.localStorage.getItem(OVERVIEW_SPLIT_RATIO_STORAGE_KEY)).toBe(
+      '0.4500',
+    );
     act(() => {
       splitter.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
     });
     expect(splitter.getAttribute('aria-valuenow')).toBe('42');
+    expect(window.localStorage.getItem(OVERVIEW_SPLIT_RATIO_STORAGE_KEY)).toBe(
+      '0.4200',
+    );
 
     // Terminal archived status in nested provider displays the archived banner.
     mockNestedSessionArchived = true;

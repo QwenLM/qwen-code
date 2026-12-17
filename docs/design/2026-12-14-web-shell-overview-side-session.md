@@ -2,7 +2,7 @@
 
 [English](2026-12-14-web-shell-overview-side-session.md) | [简体中文](2026-12-14-web-shell-overview-side-session.zh-CN.md)
 
-- **Status:** Proposed (implementing in this PR)
+- **Status:** Implemented (merged in #20576)
 - **Date:** 2026-12-14
 - **Scope:** `packages/web-shell` frontend only (zero backend / daemon protocol changes)
 

@@ -2,7 +2,7 @@
 
 [English](2026-12-14-web-shell-overview-side-session.md) | [简体中文](2026-12-14-web-shell-overview-side-session.zh-CN.md)
 
-- **状态：** 提案（随本 PR 实现）
+- **状态：** 已实现（随 #20576 合入）
 - **日期：** 2026-12-14
 - **范围：** 仅 `packages/web-shell` 前端（零后端 / Daemon 协议改动）
 
