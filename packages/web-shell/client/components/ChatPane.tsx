@@ -515,6 +515,9 @@ export function ChatPane({
     supportsTasks && connection.status === 'connected',
     0,
     workflowsEnabled,
+    undefined,
+    '',
+    connection.freshEmptySession === true,
   );
   const transcriptHistory = useTranscriptHistory();
   const store = useTranscriptStore();
@@ -1021,6 +1024,7 @@ export function ChatPane({
     workspaceFileActions: attachmentWorkspaceTarget?.actions,
     streamingState,
     sessionHasActivePrompt,
+    skipInitialReconcile: connection.freshEmptySession === true,
     sessionActions: actions,
     store,
     editorRef,

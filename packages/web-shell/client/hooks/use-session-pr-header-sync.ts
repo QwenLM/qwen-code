@@ -24,6 +24,7 @@ import {
   peekSessionCatalogSummary,
   subscribeSessionCatalogWorkspacePages,
 } from '../session-catalog/session-catalog-store';
+import { fetchSessionStatusDeduped } from '../daemon/session/in-flight-dedup.js';
 import { canonicalSessionPrUrl } from '../utils/pr-command';
 
 export type SessionSummaryMergeSource = 'catalog' | 'status' | 'standalone';
@@ -465,6 +466,12 @@ interface RestoreSessionStatusOptions extends SessionStatusSetters {
   connectionStatus: string;
   loadingTranscript: boolean | undefined;
   catchingUp: boolean | undefined;
+  /**
+   * When true (freshly created empty session), skip the follow-up full
+   * `GET /workspaces/:ws/sessions?pageSize=200` catalog scan because the
+   * session was already seeded locally by `sessionCreated`.
+   */
+  freshEmptySession?: boolean;
   setWorktreeResolvedSessionId: Dispatch<SetStateAction<string | undefined>>;
 }
 
@@ -485,6 +492,7 @@ export function restoreSessionStatusSummary(
     connectionStatus,
     loadingTranscript,
     catchingUp,
+    freshEmptySession,
     setCurrentSessionSummary,
     setSessionWorktree,
     setSessionBranch,
@@ -510,14 +518,13 @@ export function restoreSessionStatusSummary(
     fetchStandaloneStatus(client, sessionId, isCurrentRequest, options);
     return;
   }
-  client
-    .sessionStatus(sessionId)
+  fetchSessionStatusDeduped(client, sessionId)
     .then((summary) => {
       const isLive = sessionContextKind === 'live';
       if (isCurrentRequest()) {
         applyStatusSummary(options, sessionId, summary, !isLive);
       }
-      if (isLive) return;
+      if (isLive || freshEmptySession) return;
       return loadSessionCatalogOnce(
         client,
         {
@@ -647,8 +654,7 @@ export function useSessionPrHeaderSync({
       return;
     }
 
-    client
-      .sessionStatus(sessionId)
+    fetchSessionStatusDeduped(client, sessionId)
       .then((summary) => {
         if (!isCurrent()) return;
         applyStatusSummary(

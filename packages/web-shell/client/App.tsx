@@ -747,6 +747,8 @@ import { useSubscriptionLogout } from './hooks/useSubscriptionLogout';
 import type { SessionSource } from '@qwen-code/sdk/daemon';
 import { useSessionArtifacts } from './hooks/useSessionArtifacts';
 import { useSessionArtifactsChange } from './hooks/useSessionArtifactsChange';
+import { fetchSessionStatsDeduped } from './daemon/session/in-flight-dedup.js';
+import { getSessionCatalogStore } from './session-catalog/session-catalog-store';
 import { useShallowMemo, useStableArray } from './hooks/useShallowMemo';
 import {
   I18nProvider,
@@ -4990,6 +4992,7 @@ export function App({
       connectionStatus: connection.status,
       loadingTranscript: connection.loadingTranscript,
       catchingUp: connection.catchingUp,
+      freshEmptySession: connection.freshEmptySession === true,
       sessionOwnerGuard,
       sessionStatusRequestRef,
       worktreeSessionKeyRef,
@@ -5002,14 +5005,14 @@ export function App({
   }, [
     connection.catchingUp,
     connection.clientId,
+    connection.freshEmptySession,
     connection.loadingTranscript,
     connection.sessionId,
-    connection.sessionContext,
+    connection.sessionContext?.kind,
     connection.status,
     connection.workspaceCwd,
     logicalSessionKey,
     sessionOwnerGuard,
-    sessionHasActivePrompt,
     setWorktreeResolvedSessionId,
     workspace.client,
   ]);
@@ -5684,6 +5687,18 @@ export function App({
     connection.capabilities?.features.includes(
       SESSION_ATTACHMENT_LIST_FEATURE,
     ) === true;
+  const freshAttachmentNonceBaselineRef = useRef<{
+    sessionKey: string | undefined;
+    nonce: number;
+  } | null>(null);
+  if (
+    freshAttachmentNonceBaselineRef.current?.sessionKey !== logicalSessionKey
+  ) {
+    freshAttachmentNonceBaselineRef.current = {
+      sessionKey: logicalSessionKey,
+      nonce: attachmentRefreshNonce,
+    };
+  }
   useEffect(() => {
     if (!daemonAvailable) {
       if (logicalSessionKey) {
@@ -5709,7 +5724,13 @@ export function App({
       setSessionAttachmentsError(undefined);
       return;
     }
-    if (!attachmentsSupported) {
+    if (
+      !attachmentsSupported ||
+      (connection.freshEmptySession === true &&
+        attachmentRefreshNonce ===
+          freshAttachmentNonceBaselineRef.current?.nonce &&
+        !attachmentActivityKey)
+    ) {
       setSessionAttachmentsError(undefined);
       attachmentRetryCountRef.current.delete(logicalSessionKey);
       setBoundedMapEntry(
@@ -5805,6 +5826,7 @@ export function App({
     };
   }, [
     connection.capabilities,
+    connection.freshEmptySession,
     connection.sessionId,
     connection.loadingTranscript,
     connection.status,
@@ -7080,7 +7102,8 @@ export function App({
   // directly: a failed read must not raise a notice the way the session
   // action does.
   const loadComposerUsageStats = useCallback(
-    (sessionId: string) => workspace.client.sessionStats(sessionId),
+    (sessionId: string) =>
+      fetchSessionStatsDeduped(workspace.client, sessionId),
     [workspace.client],
   );
   const openComposerUsagePanel = useCallback(() => {
@@ -9735,6 +9758,7 @@ export function App({
     workflowsEnabled,
     sessionScheduledTasks.syncSessionTasks,
     scheduledTaskActivityKey,
+    connection.freshEmptySession === true,
   );
   // Bumped after a `/send` so its chip shows without waiting for the event.
   const [subSessionTasksRefresh, setSubSessionTasksRefresh] = useState(0);
@@ -13880,6 +13904,34 @@ export function App({
                   .catch(() => {});
               }
               if (catalogWorkspaceCwd) {
+                const seedDisplayName =
+                  pendingManualTitle?.displayName ??
+                  detachedSession?.session?.displayName ??
+                  initialTitle;
+                const seedWorktree =
+                  createdSession.worktree ?? detachedSession?.session?.worktree;
+                const seedBranch =
+                  createdSession.branch ?? detachedSession?.session?.branch;
+                const seedCreatedAt = detachedSession?.session?.createdAt;
+                if (
+                  seedDisplayName ||
+                  seedWorktree ||
+                  seedBranch ||
+                  seedCreatedAt
+                ) {
+                  try {
+                    getSessionCatalogStore(
+                      workspace.client,
+                    ).insertCreatedSession(catalogWorkspaceCwd, sessionId, {
+                      displayName: seedDisplayName,
+                      worktree: seedWorktree,
+                      branch: seedBranch,
+                      createdAt: seedCreatedAt,
+                    });
+                  } catch {
+                    // Best-effort optimistic seed; sessionCreated still reconciles.
+                  }
+                }
                 sessionCatalogController.sessionCreated(
                   catalogWorkspaceCwd,
                   sessionId,
@@ -14034,6 +14086,7 @@ export function App({
       setPendingSessionContext,
       setPendingReasoningIntent,
       t,
+      workspace.client,
     ],
   );
   ensureComposerSessionRef.current = async () => {
@@ -15691,6 +15744,7 @@ export function App({
     workspaceFileActions: artifactWorkspaceActions,
     streamingState,
     sessionHasActivePrompt,
+    skipInitialReconcile: connection.freshEmptySession === true,
     sessionActions,
     store,
     editorRef,
@@ -31384,7 +31438,9 @@ export function App({
                         tokenUsageHeaderItemVisible &&
                         !isChatEmptyState &&
                         connection.status === 'connected' &&
-                        connection.sessionId && (
+                        connection.sessionId &&
+                        (!connection.freshEmptySession ||
+                          (connection.tokenCount ?? 0) > 0) && (
                           <ComposerUsageStats
                             sessionId={connection.sessionId}
                             loadStats={loadComposerUsageStats}

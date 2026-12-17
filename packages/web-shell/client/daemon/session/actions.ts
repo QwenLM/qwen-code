@@ -131,6 +131,7 @@ import {
   getPersistedClientId,
   persistStableClientId,
 } from './clientLifecycle.js';
+import { dedupInFlight, isFreshEmptySessionClient } from './in-flight-dedup.js';
 import {
   daemonClientSessionContext,
   getDaemonErrorCode,
@@ -350,6 +351,8 @@ export interface CreateDaemonSessionActionsArgs {
   setAttachSessionNonce: Dispatch<SetStateAction<number>>;
   setNewSessionNonce: Dispatch<SetStateAction<number>>;
   clearLiveJournalRepair?: () => void;
+  markFreshEmptySession?: (session: DaemonSessionClient) => void;
+  clearFreshEmptySession?: (session?: DaemonSessionClient) => void;
   onGeneratedUiInvalidated?: (
     owner: DaemonSessionClient,
     reason: McpAppGeneratedUiInvalidation['reason'],
@@ -455,6 +458,7 @@ export function getConnectionAfterSessionClear(
     delete next.tokenUsage;
     delete next.tokenCount;
     delete next.goalState;
+    delete next.freshEmptySession;
     delete next.restoredArtifacts;
     delete next.restoredArtifactsSessionId;
     delete next.artifactCountHint;
@@ -573,6 +577,8 @@ export function createDaemonSessionActions({
   setAttachSessionNonce,
   setNewSessionNonce,
   clearLiveJournalRepair = () => undefined,
+  markFreshEmptySession,
+  clearFreshEmptySession,
   onGeneratedUiInvalidated,
   onPromptAdmitted,
   onPromptSettled,
@@ -1569,6 +1575,7 @@ export function createDaemonSessionActions({
         );
       }
       clearPassiveAssistantDoneTimer(passiveAssistantDoneTimerRef);
+      clearFreshEmptySession?.(session);
       const { blocks } = store.getSnapshot();
       const localPrompt = {
         sessionId,
@@ -2137,6 +2144,7 @@ export function createDaemonSessionActions({
       if (options?.sessionId && session.sessionId !== options.sessionId) {
         throw new Error('Session changed before prompt submission');
       }
+      clearFreshEmptySession?.(session);
       const normalizedImages = normalizePromptImages(options?.images);
       const normalizedFiles = normalizePromptFiles(options?.files);
       const classification = discardsSlashCommandAttachments(
@@ -3352,6 +3360,10 @@ export function createDaemonSessionActions({
         }
         sessionRef.current = nextSession;
         skipNextCleanupDetachSessionRef.current = nextSession;
+        const freshEmpty = isFreshEmptySessionClient(nextSession, true);
+        if (freshEmpty) {
+          markFreshEmptySession?.(nextSession);
+        }
         setConnection((current) => {
           const base =
             createdSessionContext.kind === 'workspace'
@@ -3369,7 +3381,10 @@ export function createDaemonSessionActions({
             backgroundTurn: undefined,
             finishedBackgroundTurnId: undefined,
             backgroundTurnObservedAt: undefined,
-            goalState: undefined,
+            goalState: freshEmpty
+              ? { v: 2, goal: null, activity: 'idle' }
+              : undefined,
+            freshEmptySession: freshEmpty ? true : undefined,
             ...(nextSession.clientId ? { clientId: nextSession.clientId } : {}),
             workspaceCwd:
               createdSessionContext.kind === 'workspace'
@@ -3517,6 +3532,7 @@ export function createDaemonSessionActions({
         finishedBackgroundTurnId: undefined,
         backgroundTurnObservedAt: undefined,
         goalState: undefined,
+        freshEmptySession: undefined,
         missingSession: false,
         error: undefined,
         errorStatus: undefined,
@@ -3619,7 +3635,9 @@ export function createDaemonSessionActions({
       const { models } = getConnection();
       try {
         const context = await withActionTimeout(
-          session.context(),
+          opts?.silent
+            ? dedupInFlight(session, 'silentContext', () => session.context())
+            : session.context(),
           'Load context timed out',
         );
         setConnection((current) => {
@@ -4010,6 +4028,7 @@ export function createDaemonSessionActions({
       if (opts?.sessionId && opts.sessionId !== session.sessionId) {
         throw new Error('Attachment session changed');
       }
+      clearFreshEmptySession?.(session);
       const mimeType =
         attachment.mimeType ??
         attachment.mediaType ??
@@ -4053,7 +4072,9 @@ export function createDaemonSessionActions({
       // missing or unreachable session must never surface a user-facing notice.
       const session = sessionRef.current;
       if (!session) throw new Error('Daemon session is not connected');
-      return await session.listAttachments();
+      return await dedupInFlight(session, 'attachments', () =>
+        session.listAttachments(),
+      );
     },
 
     async removeAttachment(attachmentId, opts) {
@@ -4101,6 +4122,7 @@ export function createDaemonSessionActions({
       // reporting a false rejection.
       const session = sessionRef.current;
       if (!session) return { accepted: false };
+      clearFreshEmptySession?.(session);
       try {
         const { onAdmissionStarted, ...requestOptions } = opts ?? {};
         onAdmissionStarted?.();
@@ -4194,7 +4216,11 @@ export function createDaemonSessionActions({
       const session = sessionRef.current;
       if (!session) return undefined;
       try {
-        return await session.getMidTurnMessages(opts);
+        return opts?.signal
+          ? await session.getMidTurnMessages(opts)
+          : await dedupInFlight(session, 'midTurnMessages', () =>
+              session.getMidTurnMessages(opts),
+            );
       } catch (err) {
         if (!(err instanceof DOMException && err.name === 'AbortError')) {
           console.debug(
@@ -4242,6 +4268,7 @@ export function createDaemonSessionActions({
         'send_shell_command',
       );
       const shellKey = getShellPromptKey(session.sessionId);
+      clearFreshEmptySession?.(session);
       setPromptStatus('waiting');
       const ctrl = new AbortController();
       activePromptsRef.current.set(shellKey, { controller: ctrl });
@@ -4271,17 +4298,17 @@ export function createDaemonSessionActions({
     async getTasks(opts) {
       const session = sessionRef.current;
       if (!session) throw new Error('Daemon session is not connected');
+      const taskRequest = {
+        ...(opts?.includeSubSessions ? { includeSubSessions: true } : {}),
+        ...(opts?.includeSubSessions && opts.includeRemoteSubSessions
+          ? { includeRemoteSubSessions: true }
+          : {}),
+        ...(opts?.includeMonitorEvents ? { includeMonitorEvents: true } : {}),
+      };
+      const tasksKey = `tasks:${taskRequest.includeSubSessions ? '1' : '0'}:${taskRequest.includeRemoteSubSessions ? '1' : '0'}:${taskRequest.includeMonitorEvents ? '1' : '0'}`;
       try {
         return await withActionTimeout(
-          session.tasks({
-            ...(opts?.includeSubSessions ? { includeSubSessions: true } : {}),
-            ...(opts?.includeSubSessions && opts.includeRemoteSubSessions
-              ? { includeRemoteSubSessions: true }
-              : {}),
-            ...(opts?.includeMonitorEvents
-              ? { includeMonitorEvents: true }
-              : {}),
-          }),
+          dedupInFlight(session, tasksKey, () => session.tasks(taskRequest)),
           'Get tasks timed out',
         );
       } catch (error) {
@@ -4327,7 +4354,9 @@ export function createDaemonSessionActions({
       if (!session) throw new Error('Daemon session is not connected');
       try {
         return await withActionTimeout(
-          session.workflowTasks(),
+          dedupInFlight(session, 'workflowTasks', () =>
+            session.workflowTasks(),
+          ),
           'Get tasks timed out',
         );
       } catch (error) {
@@ -4536,6 +4565,7 @@ export function createDaemonSessionActions({
         'Control goal failed',
         'control_goal',
       );
+      clearFreshEmptySession?.(session);
       try {
         const response = await withActionTimeout(
           session.controlGoal(request),
@@ -4567,7 +4597,10 @@ export function createDaemonSessionActions({
       const session = sessionRef.current;
       if (!session) throw new Error('Daemon session is not connected');
       try {
-        return await withActionTimeout(session.stats(), 'Load stats timed out');
+        return await withActionTimeout(
+          dedupInFlight(session, 'stats', () => session.stats()),
+          'Load stats timed out',
+        );
       } catch (error) {
         if (isDaemonSessionDisconnectedError(error)) {
           throw error;
@@ -4584,12 +4617,16 @@ export function createDaemonSessionActions({
     async listSources() {
       const session = sessionRef.current;
       if (!session) throw new Error('Daemon session is not connected');
-      return withActionTimeout(session.listSources(), 'Load sources timed out');
+      return withActionTimeout(
+        dedupInFlight(session, 'sources', () => session.listSources()),
+        'Load sources timed out',
+      );
     },
 
     async upsertSource(source) {
       const session = sessionRef.current;
       if (!session) throw new Error('Daemon session is not connected');
+      clearFreshEmptySession?.(session);
       return withActionTimeout(
         session.upsertSource(source),
         'Add source timed out',
@@ -4608,7 +4645,10 @@ export function createDaemonSessionActions({
     async loadArtifacts(): Promise<DaemonSessionArtifactsEnvelope> {
       const session = sessionRef.current;
       if (!session) throw new Error('Daemon session is not connected');
-      return withActionTimeout(session.artifacts(), 'Load artifacts timed out');
+      return withActionTimeout(
+        dedupInFlight(session, 'artifacts', () => session.artifacts()),
+        'Load artifacts timed out',
+      );
     },
 
     async addArtifact(
@@ -4616,6 +4656,7 @@ export function createDaemonSessionActions({
     ): Promise<DaemonSessionArtifactMutationResult> {
       const session = sessionRef.current;
       if (!session) throw new Error('Daemon session is not connected');
+      clearFreshEmptySession?.(session);
       return withActionTimeout(
         session.addArtifact(artifact),
         'Add artifact timed out',
