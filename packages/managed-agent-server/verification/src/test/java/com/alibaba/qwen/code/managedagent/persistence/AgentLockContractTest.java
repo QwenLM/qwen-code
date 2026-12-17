@@ -63,10 +63,10 @@ class AgentLockContractTest extends RecoverySettlementFixture {
         trace.assertOneTransaction(TENANT, sessionId);
         var locks = trace.successful(TENANT, sessionId).stream()
                 .filter(event -> event.sql().contains("for update"))
-                .map(event -> event.root() ? "root" : event.turn() ? "turn" : "stream").toList();
+                .map(event -> event.root() ? "root" : event.turn() ? "turn" : "stream").distinct().toList();
         boolean locksStream = List.of("continuation", "retract", "events").contains(route);
         assertThat(locks.subList(0, locksStream ? 3 : 2))
-                .containsExactlyElementsOf(locksStream ? List.of("root", "stream", "turn") : List.of("root", "turn"));
+                .containsExactlyElementsOf(locksStream ? List.of("root", "turn", "stream") : List.of("root", "turn"));
         if (!locksStream) {
             assertThat(locks).doesNotContain("stream");
         }
@@ -115,6 +115,32 @@ class AgentLockContractTest extends RecoverySettlementFixture {
                 Duration.ofMinutes(1))).isEqualTo(leaseLapsed);
         trace.assertSessionBeforeTurn(TENANT, sessionId);
         trace.assertOneTransaction(TENANT, sessionId);
+    }
+
+    @Test
+    void ordinaryBatchLocksItsTurnThenTheStreamWithoutTheSessionRow() {
+        long version = store.findSession(TENANT, sessionId).orElseThrow().version();
+        long next = (turn().harnessLastEventId() == null ? 0L : turn().harnessLastEventId()) + 1L;
+        trace.clear();
+        proxy.recordHarnessEvents(TENANT, sessionId, turnId, OWNER, "epoch-original", List.of(new HarnessEvent(next,
+                "src-" + next, new ProjectedEvent("item.output_text.delta", Map.of("text", "hi"), false, null, null, null))));
+        assertThat(trace.successful(TENANT, sessionId)).noneMatch(StoreLockTrace.Event::root);
+        assertThat(trace.successful(TENANT, sessionId).stream().filter(event -> event.sql().contains("for update"))
+                .map(event -> event.turn() ? "turn" : "stream").toList()).containsExactly("turn", "stream");
+        assertThat(store.findSession(TENANT, sessionId).orElseThrow().version()).isEqualTo(version);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aTurnsEndMovesTheSessionOnce(boolean harnessEnds) {
+        long version = store.findSession(TENANT, sessionId).orElseThrow().version();
+        if (harnessEnds) {
+            proxy.recordHarnessEvents(TENANT, sessionId, turnId, OWNER, "epoch-original",
+                    List.of(terminal("turn.completed", "COMPLETED")));
+        } else {
+            proxy.failTurn(TENANT, sessionId, turnId, OWNER, "failure", "failure");
+        }
+        assertThat(store.findSession(TENANT, sessionId).orElseThrow().version()).isEqualTo(version + 1);
     }
 
     @Test
