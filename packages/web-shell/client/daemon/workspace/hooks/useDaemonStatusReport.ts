@@ -78,7 +78,7 @@ export function useDaemonStatusReport(options: DaemonStatusReportOptions = {}) {
     const sentIncremental = metricsSince !== undefined;
     const response = sentIncremental
       ? await workspaceActions.loadDaemonStatus('summary', { metricsSince })
-      : await workspaceActions.loadDaemonStatus('summary');
+      : await workspaceActions.loadDaemonStatus('summary', { metricsSince: 0 });
     if (seq !== loadSeqRef.current) {
       return response;
     }
@@ -88,7 +88,9 @@ export function useDaemonStatusReport(options: DaemonStatusReportOptions = {}) {
       sentIncremental,
     );
     if (applied.needsFullResync) {
-      const fullResponse = await workspaceActions.loadDaemonStatus('summary');
+      const fullResponse = await workspaceActions.loadDaemonStatus('summary', {
+        metricsSince: 0,
+      });
       if (seq !== loadSeqRef.current) {
         return fullResponse;
       }
