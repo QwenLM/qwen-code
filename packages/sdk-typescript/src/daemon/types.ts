@@ -5206,6 +5206,7 @@ export interface DaemonShellCommandResult {
   exitCode: number | null;
   output: string;
   aborted: boolean;
+  timedOut: boolean;
 }
 
 /**

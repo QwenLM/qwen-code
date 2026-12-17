@@ -721,6 +721,7 @@ const DaemonSessionTranscriptViewport = forwardRef<
                         sourceEntries: undefined,
                         sourceSessionId: undefined,
                         onSourceOpen: undefined,
+                        userShellActions: undefined,
                         turnArtifacts: undefined,
                         turnScheduledTasks: undefined,
                         generateContent: undefined,

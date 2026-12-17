@@ -468,7 +468,17 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // dismissal keys measures 2,160,166 injected JS bytes on both Node 22.23.4 and
 // 26.12.1 (component CSS 1,994,617), +14 over the 2,160,152 row above.
 // Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_160_166;
+// Merging main 0556a31d3d8d (thinking-effort tooltip removed, disabled
+// reasoning labels hidden) plus the S2 user-shell card fixes measures
+// 2,167,514 injected JS bytes on Node 22.23.4 x64 (component CSS 1,998,917),
+// tracked with the same 713 / 1,713 margins.
+// Merging main 75332ba3ea (#20837 session-continuation EN/ZH-CN catalog keys,
+// #21049 theme presets, #20566 user-shell card) with turn bookmarks (UI and
+// copy stay behind MessageBookmarkButton/turn-bookmarks-messages transcript
+// stubs) measures 2,169,371 injected JS bytes on Node 26.12.1 (component CSS
+// 2,007,215), with third-party inputs unchanged and FORBIDDEN_DOCUMENT_INPUTS
+// passing. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_169_371;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
