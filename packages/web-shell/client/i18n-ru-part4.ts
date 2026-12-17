@@ -638,8 +638,17 @@ export const RU_PART4: Record<
   'rewind.loading': 'Загрузка снимков для отката...',
   'rewind.promptFallback': (v) => `Prompt ${v?.id ?? ''}`,
   'rewind.rewinding': 'Откат...',
-  'rewind.subtitle': 'Откатывается только диалог. Файлы не изменяются.',
+  'rewind.subtitle':
+    'Диалог откатывается. Файлы не изменяются, если не отмечено «Откатить изменения файлов».',
   'rewind.title': 'Откатить диалог',
+  'rewind.toHere': 'Откатить к моменту перед этим сообщением',
+  'rewind.targetUnavailable': 'У этого сообщения нет точки отката.',
+  'rewind.revertFiles': 'Откатить изменения файлов',
+  'rewind.revertFilesStats': (v) =>
+    `Файлов изменено после этой точки: ${v?.files ?? 0} (+${v?.insertions ?? 0} −${v?.deletions ?? 0})`,
+  'rewind.revertFilesNone': 'После этой точки файлы не менялись',
+  'rewind.revertFilesFailed': (v) =>
+    `Сессия откачена, но эти файлы не удалось восстановить: ${v?.files ?? ''}`,
   'rewind.turn': (v) => `Prompt ${v?.turn ?? 0}`,
   'local.rename': 'Переименовать текущую сессию',
   'rename.empty':

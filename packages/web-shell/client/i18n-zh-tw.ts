@@ -3616,8 +3616,16 @@ export const ZH_TW: Record<string, MessageValue> = {
   'rewind.loading': '正在載入可回退的 prompt...',
   'rewind.promptFallback': (v) => `Prompt ${v?.id ?? ''}`,
   'rewind.rewinding': '回退中...',
-  'rewind.subtitle': '僅回退會話，不涉及檔案。',
+  'rewind.subtitle': '回退會話。除非勾選「回退檔案變更」，否則不變更檔案。',
   'rewind.title': '回退會話',
+  'rewind.toHere': '回退到這則訊息之前',
+  'rewind.targetUnavailable': '這則訊息沒有可回退的節點。',
+  'rewind.revertFiles': '回退檔案變更',
+  'rewind.revertFilesStats': (v) =>
+    `此後變更了 ${v?.files ?? 0} 個檔案（+${v?.insertions ?? 0} −${v?.deletions ?? 0}）`,
+  'rewind.revertFilesNone': '此後沒有檔案變更',
+  'rewind.revertFilesFailed': (v) =>
+    `會話已回退，但以下檔案未能還原：${v?.files ?? ''}`,
   'rewind.turn': (v) => `第 ${v?.turn ?? 0} 個 prompt`,
   'local.rename': '重新命名當前會話',
   'rename.empty':

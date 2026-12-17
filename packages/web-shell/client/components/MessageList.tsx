@@ -91,6 +91,7 @@ import type { SessionContentGenerator } from './messages/AssistantMessage';
 import type { HookStatisticsTurn } from './messages/hook-statistics-context';
 import { collectHookStatisticsTurns } from './messages/hook-statistics-turns';
 import { MessageTimestamp } from './MessageTimestamp';
+import { userEditTarget, userRewindHandler } from './userMessageActions';
 import {
   TurnOutputs,
   type TurnOutputFileChange,
@@ -179,6 +180,10 @@ export interface MessageListProps {
     targetTurnIndex: number,
     content: string,
   ) => boolean | void;
+  /** Open the rewind dialog preselected on the turn this user message starts. */
+  onRewindToUserMessage?: (messageId: string) => void;
+  /** Whether this user message resolves to a turn the rewind dialog can target. */
+  canRewindToUserMessage?: (messageId: string) => boolean;
   /** Send the text confirmed in the in-place editor. `false` keeps it open. */
   onSubmitUserMessageEdit?: (
     targetTurnIndex: number,
@@ -3640,6 +3645,8 @@ export const MessageList = memo(
       onInsightReportOpen,
       userShellActions,
       onEditUserMessage,
+      onRewindToUserMessage,
+      canRewindToUserMessage,
       onSubmitUserMessageEdit,
       loadingTranscript,
       catchingUp,
@@ -6833,26 +6840,11 @@ export const MessageList = memo(
             displayItem.message.role === 'assistant' && !agentReply
               ? displayItem.message.branchRecordId
               : undefined;
-          const editableUserContent =
-            displayItem.message.role === 'user'
-              ? displayItem.message.content
-              : undefined;
-          // Only the newest user turn can be edited, and only while the
-          // transcript still holds the turn the rewind would target.
-          const userMessageEditTarget =
-            editableUserContent !== undefined &&
-            displayItem.message.id === editableUserTurn.lastId &&
-            !isResponding &&
-            !hasOlderHistory &&
-            !historyCapacityReached
-              ? {
-                  turnIndex:
-                    editableUserTurn.turnIndexById.get(
-                      displayItem.message.id,
-                    ) ?? 0,
-                  content: editableUserContent,
-                }
-              : undefined;
+          const userMessageEditTarget = userEditTarget(
+            displayItem.message,
+            editableUserTurn,
+            isResponding || hasOlderHistory || historyCapacityReached,
+          );
 
           return (
             <MessageItem
@@ -6885,6 +6877,12 @@ export const MessageList = memo(
                   : undefined
               }
               deleteMessageDisabled={deletion?.active}
+              onRewindToMessage={userRewindHandler(
+                displayItem.message,
+                frozenViewport || isResponding,
+                canRewindToUserMessage,
+                onRewindToUserMessage,
+              )}
               pendingApproval={pendingApproval}
               onShowContextDetail={onShowContextDetail}
               onOpenMemoryFile={onOpenMemoryFile}
@@ -7018,6 +7016,8 @@ export const MessageList = memo(
         onInsightReportOpen,
         userShellActions,
         onEditUserMessage,
+        onRewindToUserMessage,
+        canRewindToUserMessage,
         deletion,
         onSubmitUserMessageEdit,
         editableUserTurn,

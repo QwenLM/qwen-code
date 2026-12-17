@@ -108,6 +108,37 @@
   white-space: nowrap;
 }
 
+/* Opt-in file revert for the selected turn, with the daemon's totals for the
+   files that would be restored. */
+.revertFiles {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 10px 8px 0;
+  color: var(--foreground);
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
+  cursor: pointer;
+}
+
+.revertFiles:has(input:disabled) {
+  color: var(--muted-foreground);
+  cursor: default;
+}
+
+.revertFilesStats {
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-variant-numeric: tabular-nums;
+}
+
 .footer {
   display: flex;
   justify-content: flex-end;

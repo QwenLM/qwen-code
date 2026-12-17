@@ -77,6 +77,16 @@ function focusOwnsEnter(el: Element | null): boolean {
 }
 
 /**
+ * True when the focused element toggles natively on Space (a checkbox or
+ * radio), so Space must reach it instead of selecting the highlighted row.
+ */
+function focusTogglesOnSpace(el: Element | null): boolean {
+  if (el?.tagName !== 'INPUT') return false;
+  const type = (el as HTMLInputElement).type;
+  return type === 'checkbox' || type === 'radio';
+}
+
+/**
  * True when focus is in an editable text field, where Home/End must keep their
  * native caret behaviour (jump to start/end of the text) instead of being
  * hijacked to move the list highlight.
@@ -206,11 +216,18 @@ export function useListboxKeyboard({
         case ' ': {
           // The ARIA listbox pattern selects on Space as well as Enter (the
           // option rows used to be native <button>s, which gave this for
-          // free). Space types a space in a text field and activates a
-          // focused button natively, so only treat it as "select" when the
-          // list truly owns the key. preventDefault also stops the browser's
-          // default page-scroll when focus sits on the scrollable list.
-          if (focusOwnsEnter(focused) || focusOwnsHomeEnd(focused)) return;
+          // free). Space types a space in a text field, activates a focused
+          // button and toggles a focused checkbox natively, so only treat it
+          // as "select" when the list truly owns the key. preventDefault also
+          // stops the browser's default page-scroll when focus sits on the
+          // scrollable list.
+          if (
+            focusOwnsEnter(focused) ||
+            focusOwnsHomeEnd(focused) ||
+            focusTogglesOnSpace(focused)
+          ) {
+            return;
+          }
           if (active < 0) return;
           event.preventDefault();
           stateRef.current.onConfirm(clamp(active, count));

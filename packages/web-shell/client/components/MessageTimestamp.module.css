@@ -146,6 +146,15 @@
   height: 14px;
 }
 
+/* Rewind opens a dialog that truncates the session, so a keyboard user must
+   see which of the row's identical icon buttons holds focus. `.copyButton`
+   drops the focus outline for the row's other buttons; this restores it for
+   rewind only. */
+.rewindButton:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
 .chatRow:hover > .chatActions,
 .chatRow:focus-within > .chatActions,
 .chatActions[data-menu-open='true'] {

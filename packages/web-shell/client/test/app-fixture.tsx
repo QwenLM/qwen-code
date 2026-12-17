@@ -858,7 +858,12 @@ const {
     setReasoningEffort: vi.fn().mockResolvedValue(undefined),
     setApprovalMode: vi.fn().mockResolvedValue(undefined),
     getRewindSnapshots: vi.fn().mockResolvedValue([]),
-    rewindSession: vi.fn().mockResolvedValue(undefined),
+    rewindSession: vi.fn().mockResolvedValue({
+      rewound: true,
+      targetTurnIndex: 0,
+      filesChanged: [],
+      filesFailed: [],
+    }),
     branchSession: vi.fn().mockResolvedValue({
       sessionId: 'branch-1',
       displayName: 'Historical branch',
@@ -1103,6 +1108,14 @@ const {
       onChatEditorLayout: null as ((props: ChatEditorTestProps) => void) | null,
       latestToastHostElevated: false,
       toastRequestScopes: [] as Array<{ message: string; scope: unknown }>,
+      latestRewindDialogProps: null as {
+        initialDaemonPromptId?: string;
+        rewind: (
+          promptId: string,
+          options: { rewindFiles: boolean },
+        ) => Promise<void>;
+        onClose: () => void;
+      } | null,
       latestTaskChipsTasks: null as
         | readonly DaemonSessionTaskWithWorkflowStatus[]
         | null,
@@ -3848,7 +3861,22 @@ mockComponent(
   '../components/dialogs/ReleaseSessionDialog',
   'ReleaseSessionDialog',
 );
-mockComponent('../components/dialogs/RewindDialog', 'RewindDialog');
+vi.doMock('../components/dialogs/RewindDialog', async () => {
+  const React = await import('react');
+  return {
+    RewindDialog: (props: {
+      initialDaemonPromptId?: string;
+      rewind: (
+        promptId: string,
+        options: { rewindFiles: boolean },
+      ) => Promise<void>;
+      onClose: () => void;
+    }) => {
+      testState.latestRewindDialogProps = props;
+      return React.createElement('div');
+    },
+  };
+});
 vi.doMock('../components/agents/AgentsManagerPage', async () => {
   const React = await import('react');
   return {
@@ -4716,6 +4744,7 @@ beforeEach(() => {
   testState.onChatEditorLayout = null;
   testState.latestToastHostElevated = false;
   testState.toastRequestScopes = [];
+  testState.latestRewindDialogProps = null;
   testState.latestTaskChipsTasks = null;
   testState.latestTaskChipsIncludeAgents = null;
   testState.latestTaskChipsOnSelectTask = null;
@@ -4889,7 +4918,12 @@ beforeEach(() => {
     }),
   );
   mockSessionActions.getRewindSnapshots.mockResolvedValue([]);
-  mockSessionActions.rewindSession.mockResolvedValue(undefined);
+  mockSessionActions.rewindSession.mockResolvedValue({
+    rewound: true,
+    targetTurnIndex: 0,
+    filesChanged: [],
+    filesFailed: [],
+  });
   mockSessionActions.branchSession.mockResolvedValue({
     sessionId: 'branch-1',
     displayName: 'Historical branch',

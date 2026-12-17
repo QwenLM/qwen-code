@@ -472,7 +472,14 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // reasoning labels hidden) plus the S2 user-shell card fixes measures
 // 2,167,514 injected JS bytes on Node 22.23.4 x64 (component CSS 1,998,917),
 // tracked with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_167_514;
+// Rewind-to-here on user messages (#19980: the action-row button, its two
+// `rewind.*` keys, the opt-in file revert's four `rewind.revertFiles*` keys
+// and the longer `rewind.subtitle`, in the catalogs the document entry
+// inlines) adds 1,740 injected JS bytes: 2,169,161 against 2,170,901 on main
+// f72a1b0d without and with the change, both rebuilt here on Node 22.20
+// (third-party inputs unchanged and FORBIDDEN_DOCUMENT_INPUTS passes).
+// Re-track by that difference with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_169_254;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

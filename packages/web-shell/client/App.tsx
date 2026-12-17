@@ -82,7 +82,12 @@ import {
   type WebPreviewState,
 } from './components/preview/web-preview';
 import { useVisualViewportInset } from './hooks/useVisualViewportInset';
-import { countUserTurns, getLatestUserBlock } from './utils/userBlocks';
+import {
+  countUserTurns,
+  getLatestUserBlock,
+  rewindPromptIdForMessage,
+} from './utils/userBlocks';
+import { useRewindToUserMessage } from './hooks/useRewindToUserMessage';
 import { useAutomaticRecap } from './hooks/use-automatic-recap';
 import { useFollowupTranscriptTail } from './components/FollowupSuggestions';
 import { useStatusTail } from './components/status-actions/StatusTail';
@@ -127,7 +132,6 @@ import {
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   createDaemonTranscriptState,
-  findDaemonRewindUserBlock,
   DaemonHttpError,
   getSessionUpdatePayload,
   isDaemonRewindUserBlock,
@@ -22086,12 +22090,33 @@ export function App({
     [sessionActions],
   );
 
-  const rewindConversationOnly = useCallback(
-    (promptId: string) =>
-      sessionActions
-        .rewindSession(promptId, { rewindFiles: false })
-        .then(() => undefined),
-    [sessionActions],
+  const {
+    targetPromptId: rewindTargetPromptId,
+    clearTarget: clearRewindTarget,
+    open: openRewindAtUserMessage,
+    canOpen: canRewindToUserMessage,
+  } = useRewindToUserMessage(
+    requireActiveSessionForLocalCommand,
+    pushToast,
+    setShowRewindDialog,
+    t,
+  );
+
+  const rewindFromDialog = useCallback(
+    (promptId: string, { rewindFiles }: { rewindFiles: boolean }) =>
+      sessionActions.rewindSession(promptId, { rewindFiles }).then((result) => {
+        // The conversation is already rewound here, so a file the daemon
+        // could not restore is reported, not treated as a failed rewind.
+        if (result.filesFailed.length > 0) {
+          pushToast(
+            'error',
+            t('rewind.revertFilesFailed', {
+              files: result.filesFailed.join(', '),
+            }),
+          );
+        }
+      }),
+    [pushToast, sessionActions, t],
   );
 
   // The inline editor is owned by the message row. This only reports whether a
@@ -22223,17 +22248,16 @@ export function App({
             }
             const { snapshots } = await sessionActions.getRewindSnapshots();
             assertTarget();
-            const current = getLatestUserBlock(store.getSnapshot().blocks);
-            const matches =
-              current?.promptId &&
-              findDaemonRewindUserBlock(
-                store.getSnapshot().blocks,
-                current.promptId,
-              )?.id === current.id
-                ? snapshots.filter(
-                    (entry) => entry.daemonPromptId === current.promptId,
-                  )
-                : [];
+            const latestBlocks = store.getSnapshot().blocks;
+            const current = getLatestUserBlock(latestBlocks);
+            const currentPromptId = current
+              ? rewindPromptIdForMessage(latestBlocks, current.id)
+              : undefined;
+            const matches = currentPromptId
+              ? snapshots.filter(
+                  (entry) => entry.daemonPromptId === currentPromptId,
+                )
+              : [];
             const snapshot = matches.length === 1 ? matches[0] : undefined;
             if (!snapshot) throw new Error(t('rewind.empty'));
             rewindStarted = true;
@@ -23084,6 +23108,7 @@ export function App({
           }
           if (cmd === 'rewind') {
             if (!requireActiveSessionForLocalCommand()) return false;
+            clearRewindTarget();
             setShowRewindDialog(true);
             return true;
           }
@@ -24194,6 +24219,7 @@ export function App({
       sendCommandAvailable,
       reconcileCatalogRename,
       requireActiveSessionForLocalCommand,
+      clearRewindTarget,
       selectedLanguage,
       modelShortcutsKey,
       modelRoutes,
@@ -24391,14 +24417,15 @@ export function App({
         const newest = snapshots[snapshots.length - 1];
         const blocks = store.getSnapshot().blocks;
         const current = getLatestUserBlock(blocks);
+        const currentPromptId = current
+          ? rewindPromptIdForMessage(blocks, current.id)
+          : undefined;
         if (
           bareTurnIndex() === undefined ||
           !newest?.daemonPromptId ||
-          !current?.promptId ||
-          newest.daemonPromptId !== current.promptId ||
-          findDaemonRewindUserBlock(blocks, current.promptId)?.id !==
-            current.id ||
-          snapshots.filter((entry) => entry.daemonPromptId === current.promptId)
+          !currentPromptId ||
+          newest.daemonPromptId !== currentPromptId ||
+          snapshots.filter((entry) => entry.daemonPromptId === currentPromptId)
             .length !== 1
         )
           return;
@@ -28030,8 +28057,9 @@ export function App({
               onClose={() => setShowRewindDialog(false)}
             >
               <LiveRewindDialog
+                initialDaemonPromptId={rewindTargetPromptId}
                 loadSnapshots={loadRewindSnapshots}
-                rewind={rewindConversationOnly}
+                rewind={rewindFromDialog}
                 onError={handleRewindError}
                 onClose={() => setShowRewindDialog(false)}
               />
@@ -30510,6 +30538,8 @@ export function App({
                                     ? submitUserMessageEdit
                                     : undefined
                                 }
+                                onRewindToUserMessage={openRewindAtUserMessage}
+                                canRewindToUserMessage={canRewindToUserMessage}
                                 onBranchSession={handleBranchCurrentSession}
                                 bottomOverlayInset={bottomPanelInset}
                                 welcomeHeader={

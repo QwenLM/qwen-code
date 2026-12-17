@@ -292,6 +292,28 @@ describe('useListboxKeyboard', () => {
     input.remove();
   });
 
+  it('yields Space to a focused checkbox, which toggles natively', () => {
+    const onConfirm = vi.fn();
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    document.body.appendChild(checkbox);
+    checkbox.focus();
+    mount({
+      itemCount: 3,
+      activeIndex: 1,
+      onActiveIndexChange: vi.fn(),
+      onConfirm,
+    });
+
+    const space = new KeyboardEvent('keydown', { key: ' ', cancelable: true });
+    act(() => {
+      window.dispatchEvent(space);
+    });
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(space.defaultPrevented).toBe(false);
+    checkbox.remove();
+  });
+
   it('confirms from a focused search combobox once a row is highlighted', () => {
     const onConfirm = vi.fn();
     const input = document.createElement('input');
