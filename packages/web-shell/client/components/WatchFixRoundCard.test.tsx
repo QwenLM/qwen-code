@@ -1,0 +1,373 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ACPToolCall, Message } from '../adapters/types';
+import { I18nProvider, type WebShellLanguage } from '../i18n';
+import { CompactModeContext } from '../WebShellContexts';
+import { MessageList } from './MessageList';
+import { WatchFixRoundCard } from './WatchFixRoundCard';
+import { getWatchFixRoundMessages } from './watch-fix-round-messages';
+import type { WatchFixRoundSummary } from './watch-fix-round-progress';
+
+function makeSummary(
+  overrides: Partial<WatchFixRoundSummary> = {},
+): WatchFixRoundSummary {
+  return {
+    turnId: 'u-1',
+    prNumber: 21076,
+    stages: [
+      { id: 'sync', status: 'completed' },
+      { id: 'fix', status: 'completed' },
+      { id: 'publish', status: 'completed' },
+      { id: 'watch', status: 'completed' },
+    ],
+    roundStatus: 'completed',
+    chips: [
+      { kind: 'pushed', sha: 'f07eca0' },
+      { kind: 'threads_resolved', count: 2 },
+    ],
+    foldedToolCount: 6,
+    totalToolCount: 6,
+    hasPendingApproval: false,
+    hasFailedTool: false,
+    elapsedMs: 72_000,
+    collapsed: true,
+    hiddenMessageIdSet: new Set(['tg-1']),
+    hiddenToolCallIdSet: new Set(['c-1']),
+    ...overrides,
+  };
+}
+
+describe('WatchFixRoundCard', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  function renderCard(
+    summary: WatchFixRoundSummary,
+    options: {
+      language?: WebShellLanguage;
+      onToggle?: (turnId: string, nextExpanded: boolean) => void;
+    } = {},
+  ) {
+    const onToggle = options.onToggle ?? vi.fn();
+    act(() => {
+      root.render(
+        <I18nProvider language={options.language ?? 'en'}>
+          <WatchFixRoundCard summary={summary} onToggle={onToggle} />
+        </I18nProvider>,
+      );
+    });
+    return onToggle;
+  }
+
+  it('renders 4 stages, PR badge, result chips, duration, and toggles via click and keyboard', () => {
+    const onToggle = renderCard(makeSummary());
+
+    const card = container.querySelector<HTMLElement>(
+      '[data-watch-fix-round="u-1"]',
+    );
+    expect(card).not.toBeNull();
+    expect(card!.getAttribute('aria-expanded')).toBe('false');
+    expect(card!.textContent).toContain('PR #21076');
+    expect(card!.textContent).toContain('Sync');
+    expect(card!.textContent).toContain('Fix');
+    expect(card!.textContent).toContain('Publish');
+    expect(card!.textContent).toContain('Watch');
+    expect(card!.textContent).toContain('pushed f07eca0');
+    expect(card!.textContent).toContain('2 threads resolved');
+    expect(card!.textContent).toContain('6 steps');
+
+    act(() => {
+      card!.click();
+    });
+    expect(onToggle).toHaveBeenCalledWith('u-1', true);
+
+    act(() => {
+      card!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+      card!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: ' ', bubbles: true }),
+      );
+    });
+    expect(onToggle).toHaveBeenCalledTimes(3);
+  });
+
+  it('shows active stage highlight and localized copy across locales with fallback', () => {
+    renderCard(
+      makeSummary({
+        roundStatus: 'running',
+        activeStage: 'fix',
+        stages: [
+          { id: 'sync', status: 'completed' },
+          { id: 'fix', status: 'active' },
+          { id: 'publish', status: 'pending' },
+          { id: 'watch', status: 'pending' },
+        ],
+        chips: [],
+      }),
+      { language: 'zh-CN' },
+    );
+
+    const card = container.querySelector<HTMLElement>(
+      '[data-watch-fix-round="u-1"]',
+    );
+    expect(card!.getAttribute('data-watch-fix-active-stage')).toBe('fix');
+    expect(
+      container
+        .querySelector('[data-watch-fix-stage="fix"]')
+        ?.getAttribute('data-watch-fix-stage-status'),
+    ).toBe('active');
+    expect(
+      container.querySelector('[data-watch-fix-active-hint]')?.textContent,
+    ).toBe('正在修复与验证…');
+    expect(card!.textContent).toContain('同步');
+    expect(card!.textContent).toContain('修复');
+
+    // Verify all 5 locales and fallback to English.
+    for (const lang of ['en', 'zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      const m = getWatchFixRoundMessages(lang);
+      expect(m.stageShort.sync.length).toBeGreaterThan(0);
+      expect(m.chip({ kind: 'pushed', sha: 'f07eca0' })).toContain('f07eca0');
+      expect(m.chip({ kind: 'needs_human', count: 2 })).toContain('2');
+    }
+    expect(getWatchFixRoundMessages('fr-FR').stageShort.sync).toBe('Sync');
+  });
+
+  it('integrates with MessageList: folds orchestration tools, keeps assistant & pending approval visible, and expands on click', () => {
+    const pendingTool: ACPToolCall = {
+      callId: 'call-approve',
+      toolName: 'bash',
+      title: 'Run custom verification script',
+      kind: 'execute',
+      status: 'pending',
+    };
+    const messages: Message[] = [
+      {
+        id: 'u-fix',
+        role: 'user',
+        content: '/autofix-pr 21076 --watch',
+        timestamp: 1_000,
+      },
+      {
+        id: 'tg-orch',
+        role: 'tool_group',
+        timestamp: 2_000,
+        tools: [
+          {
+            callId: 'c-search',
+            toolName: 'tool_search',
+            title: 'tool_search autofix_pr',
+            kind: 'other',
+            status: 'completed',
+            args: { query: 'select:autofix_pr' },
+          },
+          {
+            callId: 'c-prep',
+            toolName: 'autofix_pr',
+            title: 'autofix_pr prepare 21076',
+            kind: 'other',
+            status: 'completed',
+            args: { command: 'prepare', pr: 21076 },
+            rawOutput: JSON.stringify({
+              resumed: false,
+              resolvedWorkspaceMode: 'worktree',
+              autonomous: true,
+            }),
+          },
+          {
+            callId: 'c-fin',
+            toolName: 'autofix_pr',
+            title: 'autofix_pr round-finish 21076',
+            kind: 'other',
+            status: 'completed',
+            args: { command: 'round-finish', pr: 21076 },
+            rawOutput: JSON.stringify({
+              phase: 'done',
+              pushed: true,
+              sha: 'f07eca098765',
+              replied: true,
+              resolvedThreads: ['t-1', 't-2'],
+            }),
+          },
+          pendingTool,
+        ],
+      },
+      {
+        id: 'a-final',
+        role: 'assistant',
+        content: 'Pushed fix and waiting for approval.',
+        timestamp: 8_000,
+      },
+    ];
+
+    act(() => {
+      root.render(
+        <CompactModeContext.Provider value={false}>
+          <I18nProvider language="en">
+            <MessageList
+              messages={messages}
+              pendingApproval={{
+                toolCallId: 'call-approve',
+                title: 'Run custom verification script',
+                options: [],
+              }}
+              isResponding={false}
+              collapseCompletedTurns={true}
+            />
+          </I18nProvider>
+        </CompactModeContext.Provider>,
+      );
+    });
+
+    const card = container.querySelector<HTMLElement>(
+      '[data-watch-fix-round="u-fix"]',
+    );
+    expect(card).not.toBeNull();
+    expect(card!.getAttribute('data-collapsed')).toBe('true');
+    expect(card!.textContent).toContain('PR #21076');
+    expect(card!.textContent).toContain('pushed f07eca0');
+    expect(card!.textContent).toContain('2 threads resolved');
+    // Assistant message and pending approval tool remain visible.
+    expect(container.textContent).toContain(
+      'Pushed fix and waiting for approval.',
+    );
+    expect(container.textContent).toContain('Run custom verification script');
+    // Folded orchestration tools are hidden until expanded.
+    expect(container.textContent).not.toContain('ToolSearch');
+    expect(container.textContent).not.toContain('Prepare PR #21076');
+
+    // Click to expand orchestration tools.
+    act(() => {
+      card!.click();
+    });
+    const expandedCard = container.querySelector<HTMLElement>(
+      '[data-watch-fix-round="u-fix"]',
+    );
+    expect(expandedCard!.getAttribute('data-collapsed')).toBe('false');
+    expect(container.textContent).toContain('ToolSearch');
+    expect(container.textContent).toContain('Prepare PR #21076');
+    expect(container.textContent).toContain('Finish round PR #21076');
+
+    // Click again to collapse back while preserving assistant & pending approval.
+    act(() => {
+      expandedCard!.click();
+    });
+    expect(
+      container
+        .querySelector<HTMLElement>('[data-watch-fix-round="u-fix"]')!
+        .getAttribute('data-collapsed'),
+    ).toBe('true');
+    expect(container.textContent).not.toContain('ToolSearch');
+    expect(container.textContent).toContain('Run custom verification script');
+    expect(container.textContent).toContain(
+      'Pushed fix and waiting for approval.',
+    );
+  });
+
+  it('replaces completed turn_collapse with WatchFixRoundCard and surfaces failed tools even while collapsed', () => {
+    const messages: Message[] = [
+      {
+        id: 'u-done',
+        role: 'user',
+        content: '/autofix-pr 21076 --watch',
+        timestamp: 1_000,
+      },
+      {
+        id: 'tg-done-prep',
+        role: 'tool_group',
+        timestamp: 2_000,
+        tools: [
+          {
+            callId: 'c-prep-2',
+            toolName: 'autofix_pr',
+            title: 'autofix_pr prepare 21076',
+            kind: 'other',
+            status: 'completed',
+            args: { command: 'prepare', pr: 21076 },
+            rawOutput: JSON.stringify({
+              resumed: false,
+              resolvedWorkspaceMode: 'worktree',
+              autonomous: true,
+            }),
+          },
+        ],
+      },
+      {
+        id: 'tg-done-push',
+        role: 'tool_group',
+        timestamp: 4_000,
+        tools: [
+          {
+            callId: 'c-push-fail',
+            toolName: 'autofix_pr',
+            title: 'autofix_pr push 21076',
+            kind: 'other',
+            status: 'failed',
+            args: { command: 'push', pr: 21076 },
+            rawOutput:
+              'autofix-pr push refused: {"refused":"non_fast_forward","message":"Remote moved"}',
+          },
+        ],
+      },
+      {
+        id: 'a-done',
+        role: 'assistant',
+        content: 'Push failed because remote moved.',
+        timestamp: 6_000,
+      },
+    ];
+
+    act(() => {
+      root.render(
+        <CompactModeContext.Provider value={false}>
+          <I18nProvider language="en">
+            <MessageList
+              messages={messages}
+              pendingApproval={null}
+              isResponding={false}
+              collapseCompletedTurns={true}
+            />
+          </I18nProvider>
+        </CompactModeContext.Provider>,
+      );
+    });
+
+    const card = container.querySelector<HTMLElement>(
+      '[data-watch-fix-round="u-done"]',
+    );
+    expect(card).not.toBeNull();
+    expect(card!.getAttribute('data-watch-fix-round-status')).toBe('error');
+    expect(card!.getAttribute('data-collapsed')).toBe('true');
+    // Prepare is folded while failed push and assistant reply stay visible.
+    expect(container.textContent).not.toContain('Prepare PR #21076');
+    expect(container.textContent).toContain('Push PR #21076');
+    expect(container.textContent).toContain(
+      'Push failed because remote moved.',
+    );
+
+    // Clicking expands the completed round so folded prepare tool becomes visible.
+    act(() => {
+      card!.click();
+    });
+    expect(container.textContent).toContain('Prepare PR #21076');
+  });
+});

@@ -25,21 +25,56 @@ import {
   type WatchFixCheckCollapseSummary,
   type WatchFixCollapseCompatibleItem,
 } from './watch-fix-check-collapse';
+import {
+  applyWatchFixRoundProgress,
+  findCollapsedWatchFixRoundTurnId,
+  type WatchFixRoundDisplayItem,
+} from './watch-fix-round-progress';
+import { WatchFixRoundCard } from './WatchFixRoundCard';
 
-export type { WatchFixCheckCollapseDisplayItem };
+export type { WatchFixCheckCollapseDisplayItem, WatchFixRoundDisplayItem };
+export type WatchFixDisplayItem =
+  | WatchFixCheckCollapseDisplayItem
+  | WatchFixRoundDisplayItem;
 
 export function isStatusCollapseType(type: string): boolean {
   return (
     type === 'turn_collapse' ||
     type === 'background_round_collapse' ||
-    type === 'watch_fix_check_collapse'
+    type === 'watch_fix_check_collapse' ||
+    type === 'watch_fix_round'
   );
 }
 
+export function getWatchFixTurnId(item: WatchFixDisplayItem): string {
+  return item.type === 'watch_fix_check_collapse'
+    ? item.watchFixCheckCollapse.groupId
+    : item.watchFixRound.turnId;
+}
+
+export function activeWatchFixExecutionKey(
+  item: WatchFixDisplayItem,
+): string | null {
+  if (
+    item.type !== 'watch_fix_round' ||
+    item.watchFixRound.roundStatus !== 'running'
+  ) {
+    return null;
+  }
+  const { turnId, activeStage, totalToolCount } = item.watchFixRound;
+  return `wfr:${turnId}:${activeStage ?? ''}:${totalToolCount}`;
+}
+
 export function matchesCollapsedWatchFixMessage(
-  item: WatchFixCheckCollapseDisplayItem,
+  item: WatchFixDisplayItem,
   messageId: string,
 ): boolean {
+  if (item.type === 'watch_fix_round') {
+    return (
+      item.watchFixRound.collapsed &&
+      item.watchFixRound.hiddenMessageIdSet.has(messageId)
+    );
+  }
   return (
     item.watchFixCheckCollapse.collapsed &&
     item.watchFixCheckCollapse.hiddenMessageIdSet.has(messageId)
@@ -92,6 +127,11 @@ export function useWatchFixCheckCollapse<
   );
   const overridesRef = useRef(overrides);
   overridesRef.current = overrides;
+  const [roundOverrides, setRoundOverrides] = useState<
+    ReadonlyMap<string, boolean>
+  >(() => (initialOverrides ? new Map(initialOverrides) : new Map()));
+  const roundOverridesRef = useRef(roundOverrides);
+  roundOverridesRef.current = roundOverrides;
 
   const syncTurnCollapseOverrides = useCallback(
     (ids: readonly string[], expanded: boolean) => {
@@ -111,6 +151,7 @@ export function useWatchFixCheckCollapse<
 
   const reset = useCallback(() => {
     setOverrides((prev) => (prev.size ? new Map() : prev));
+    setRoundOverrides((prev) => (prev.size ? new Map() : prev));
   }, []);
 
   const toggle = useCallback(
@@ -131,23 +172,59 @@ export function useWatchFixCheckCollapse<
     [syncTurnCollapseOverrides],
   );
 
+  const toggleRound = useCallback(
+    (turnId: string, nextExpanded: boolean) => {
+      setRoundOverrides((prev) => {
+        if (prev.get(turnId) === nextExpanded) return prev;
+        const next = new Map(prev);
+        next.set(turnId, nextExpanded);
+        return next;
+      });
+      syncTurnCollapseOverrides([turnId], nextExpanded);
+    },
+    [syncTurnCollapseOverrides],
+  );
+
+  const expandRound = useCallback(
+    (turnId: string) => {
+      setRoundOverrides((prev) => {
+        if (prev.get(turnId) === true) return prev;
+        const next = new Map(prev);
+        next.set(turnId, true);
+        return next;
+      });
+      syncTurnCollapseOverrides([turnId], true);
+    },
+    [syncTurnCollapseOverrides],
+  );
+
   const apply = useCallback(
     <T extends WatchFixCollapseCompatibleItem>(
       params: WatchFixApplyParams<T>,
-    ): T[] =>
-      applyWatchFixCheckCollapse(params.items, {
+    ): T[] => {
+      const excludedTurnIds = buildWatchFixExcludedTurnIds(
+        params.historicalEdgeTurns,
+        params.paginatedExpandedTurns,
+        params.firstUserId,
+      );
+      const afterChecks = applyWatchFixCheckCollapse(params.items, {
         sourceItems: params.sourceItems,
         enabled: params.enabled,
         isResponding: params.isResponding,
         pendingApprovalCallId: params.pendingApprovalCallId,
         overrides,
-        excludedTurnIds: buildWatchFixExcludedTurnIds(
-          params.historicalEdgeTurns,
-          params.paginatedExpandedTurns,
-          params.firstUserId,
-        ),
-      }),
-    [overrides],
+        excludedTurnIds,
+      });
+      return applyWatchFixRoundProgress(afterChecks, {
+        sourceItems: params.sourceItems,
+        enabled: params.enabled,
+        isResponding: params.isResponding,
+        pendingApprovalCallId: params.pendingApprovalCallId,
+        overrides: roundOverrides,
+        excludedTurnIds,
+      });
+    },
+    [overrides, roundOverrides],
   );
 
   const expandForAnchor = useCallback(
@@ -159,11 +236,21 @@ export function useWatchFixCheckCollapse<
         visibleItems,
         anchorMsgId,
       );
-      if (!groupId || overridesRef.current.get(groupId) === false) return false;
-      expand(groupId);
-      return true;
+      if (groupId && overridesRef.current.get(groupId) !== false) {
+        expand(groupId);
+        return true;
+      }
+      const roundTurnId = findCollapsedWatchFixRoundTurnId(
+        visibleItems,
+        anchorMsgId,
+      );
+      if (roundTurnId && roundOverridesRef.current.get(roundTurnId) !== false) {
+        expandRound(roundTurnId);
+        return true;
+      }
+      return false;
     },
-    [expand],
+    [expand, expandRound],
   );
 
   const expandContainer = useCallback(
@@ -195,38 +282,55 @@ export function useWatchFixCheckCollapse<
         target.records,
         displayItems,
       );
-      if (!groupId) return false;
-      expand(groupId);
-      if (findIndex && findTurnId && setCollapseOverrides) {
-        const idx = findIndex(
-          displayItems,
-          target.messageId,
-          target.callId,
-          target.records,
-        );
-        const innerTurnId = idx >= 0 ? findTurnId(displayItems, idx) : null;
-        if (innerTurnId) {
-          setCollapseOverrides((prev) => {
-            if (prev.get(innerTurnId) === true) return prev;
-            const next = new Map(prev);
-            next.set(innerTurnId, true);
-            return next;
-          });
+      if (groupId) {
+        expand(groupId);
+        if (findIndex && findTurnId && setCollapseOverrides) {
+          const idx = findIndex(
+            displayItems,
+            target.messageId,
+            target.callId,
+            target.records,
+          );
+          const innerTurnId = idx >= 0 ? findTurnId(displayItems, idx) : null;
+          if (innerTurnId) {
+            setCollapseOverrides((prev) => {
+              if (prev.get(innerTurnId) === true) return prev;
+              const next = new Map(prev);
+              next.set(innerTurnId, true);
+              return next;
+            });
+          }
         }
+        return true;
       }
+      const roundTurnId = findCollapsedWatchFixRoundTurnId(
+        visibleItems,
+        target.messageId,
+        target.callId,
+        target.records,
+        displayItems,
+      );
+      if (!roundTurnId) return false;
+      expandRound(roundTurnId);
       return true;
     },
-    [expand, findIndex, findTurnId],
+    [expand, expandRound, findIndex, findTurnId],
   );
 
   const renderRow = useCallback(
-    (item: WatchFixCheckCollapseDisplayItem) => (
-      <WatchFixCheckCollapseRow
-        summary={item.watchFixCheckCollapse}
-        onToggle={toggle}
-      />
-    ),
-    [toggle],
+    (item: WatchFixDisplayItem) =>
+      item.type === 'watch_fix_round' ? (
+        <WatchFixRoundCard
+          summary={item.watchFixRound}
+          onToggle={toggleRound}
+        />
+      ) : (
+        <WatchFixCheckCollapseRow
+          summary={item.watchFixCheckCollapse}
+          onToggle={toggle}
+        />
+      ),
+    [toggle, toggleRound],
   );
 
   return {

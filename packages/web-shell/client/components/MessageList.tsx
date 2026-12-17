@@ -347,7 +347,7 @@ export type DisplayItem =
       key: string;
       backgroundRoundCollapse: BackgroundRoundGroupSummary;
     }
-  | watchFixUi.WatchFixCheckCollapseDisplayItem
+  | watchFixUi.WatchFixDisplayItem
   | {
       type: 'turn_outputs';
       key: string;
@@ -486,6 +486,7 @@ export function getDisplayItemVirtualKey(item: DisplayItem): string {
   if (item.type === 'turn_outputs') return `outputs:${item.key}`;
   if (item.type === 'background_round_collapse') return `bgr:${item.key}`;
   if (item.type === 'watch_fix_check_collapse') return `wfc:${item.key}`;
+  if (item.type === 'watch_fix_round') return `wfr:${item.key}`;
   if (item.type === 'turn_collapse') {
     const liveKey = item.turnCollapse.liveStartedAt;
     return liveKey === undefined
@@ -1255,6 +1256,9 @@ function activeExecutionKey(item: DisplayItem): string | null {
   ) {
     return null;
   }
+  if (item.type === 'watch_fix_round') {
+    return watchFixUi.activeWatchFixExecutionKey(item);
+  }
 
   if (item.type === 'turn_collapse') {
     if (item.turnCollapse.liveStartedAt === undefined) return null;
@@ -1395,8 +1399,11 @@ export function findTurnIdForIndex(
     if (item.type === 'message' && isTurnStartMessage(item.message)) {
       return item.message.id;
     }
-    if (item.type === 'watch_fix_check_collapse') {
-      return item.watchFixCheckCollapse.groupId;
+    if (
+      item.type === 'watch_fix_check_collapse' ||
+      item.type === 'watch_fix_round'
+    ) {
+      return watchFixUi.getWatchFixTurnId(item);
     }
   }
   return null;
@@ -1410,8 +1417,11 @@ export function getTurnIdByDisplayIndex(
   for (const item of items) {
     if (item.type === 'message' && isTurnStartMessage(item.message)) {
       currentTurnId = item.message.id;
-    } else if (item.type === 'watch_fix_check_collapse') {
-      currentTurnId = item.watchFixCheckCollapse.groupId;
+    } else if (
+      item.type === 'watch_fix_check_collapse' ||
+      item.type === 'watch_fix_round'
+    ) {
+      currentTurnId = watchFixUi.getWatchFixTurnId(item);
     }
     turnIds.push(currentTurnId);
   }
@@ -2893,7 +2903,10 @@ function displayItemSourceBlockIds(
     if (item.type === 'background_round_collapse') {
       return item.backgroundRoundCollapse.hiddenMessageIdSet.has(message.id);
     }
-    if (item.type === 'watch_fix_check_collapse') {
+    if (
+      item.type === 'watch_fix_check_collapse' ||
+      item.type === 'watch_fix_round'
+    ) {
       return watchFixUi.matchesCollapsedWatchFixMessage(item, message.id);
     }
     return (
@@ -6844,7 +6857,10 @@ export const MessageList = memo(
             );
           }
 
-          if (displayItem.type === 'watch_fix_check_collapse') {
+          if (
+            displayItem.type === 'watch_fix_check_collapse' ||
+            displayItem.type === 'watch_fix_round'
+          ) {
             return renderWatch(displayItem);
           }
           const finalAssistantTurnId =
@@ -7195,8 +7211,9 @@ export const MessageList = memo(
               ? item.turnCollapse.turnId
               : item.type === 'background_round_collapse'
                 ? item.backgroundRoundCollapse.turnId
-                : item.type === 'watch_fix_check_collapse'
-                  ? item.watchFixCheckCollapse.groupId
+                : item.type === 'watch_fix_check_collapse' ||
+                    item.type === 'watch_fix_round'
+                  ? watchFixUi.getWatchFixTurnId(item)
                   : item.turnId;
         return (
           deletion.groupByMessage.get(messageId) ??

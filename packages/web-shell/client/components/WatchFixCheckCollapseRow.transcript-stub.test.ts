@@ -18,7 +18,10 @@ describe('WatchFixCheckCollapseRow transcript stub', () => {
     expect(stub.isStatusCollapseType('turn_collapse')).toBe(true);
     expect(stub.isStatusCollapseType('background_round_collapse')).toBe(true);
     expect(stub.isStatusCollapseType('watch_fix_check_collapse')).toBe(true);
+    expect(stub.isStatusCollapseType('watch_fix_round')).toBe(true);
     expect(stub.isStatusCollapseType('message')).toBe(false);
+    expect(stub.getWatchFixTurnId()).toBe('');
+    expect(stub.activeWatchFixExecutionKey()).toBeNull();
     expect(stub.matchesCollapsedWatchFixMessage()).toBe(false);
   });
 });
