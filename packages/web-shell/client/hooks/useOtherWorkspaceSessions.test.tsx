@@ -107,6 +107,7 @@ describe('useOtherWorkspaceSessions', () => {
     // workspace-locked split).
     expect(latest.loading).toBe(false);
     expect(latest.notReadyCwds).toEqual([]);
+    expect(latest.erroredCwds).toEqual([]);
     expect(latest.queriedCwds).toEqual([]);
   });
 
@@ -156,6 +157,7 @@ describe('useOtherWorkspaceSessions', () => {
     await flush();
     // /b's session survives even though /c rejected.
     expect(latest.sessions.map((s) => s.sessionId)).toEqual(['b1']);
+    expect(latest.erroredCwds).toEqual(['/c']);
     expect(warn).toHaveBeenCalled();
     warn.mockRestore();
   });

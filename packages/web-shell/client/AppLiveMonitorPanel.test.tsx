@@ -22,8 +22,11 @@ describe('App standalone live monitor page removal', () => {
 
     expect(monitor.loaded).toBe(false);
     expect(
-      container.querySelector('[data-testid="open-live-monitor"]'),
+      container.querySelector('[data-has-live-monitor-handler="true"]'),
     ).toBeNull();
+    expect(
+      container.querySelector('[data-has-live-monitor-handler="false"]'),
+    ).not.toBeNull();
     expect(
       container.querySelector('[data-testid="live-monitor-grid"]'),
     ).toBeNull();

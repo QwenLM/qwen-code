@@ -105,6 +105,14 @@ catalog.
   card sequence. The monitor grid's view tab, idle toggle, and focused lineage
   state live in `SessionOverviewPanel` so opening the side pane does not reset
   them when the split shell remounts the overview content.
+- Monitor cards receive the unfiltered derived catalog separately from the
+  overview-search/workspace-filtered display list: split selections, focused
+  lineage roots, and lineage parent resolution survive search filtering while
+  visible cards still obey the overview predicate. The filtered-empty state and
+  loading skeletons are decided from that catalog signal, so a search with no
+  match stays an empty result rather than looking unloaded; the failure banner
+  only reports workspaces whose fetch actually errored, and cards view owns the
+  single load-error alert.
 
 ### 3. Managed-Only Boundary
 
@@ -194,9 +202,10 @@ catalog.
 - **Storage access failures**: both read and write are wrapped in `try/catch`,
   defaulting to list and still allowing in-memory switching.
 - **Test file size gates**: new coverage lives in focused sibling suites
-  (`overview-monitor-view.test.tsx`, `overview-view-mode.test.ts`,
-  `use-overview-monitor-actions.test.tsx`, and a bounded addition to
-  `overview-side-session.test.tsx`), and the rewritten
+  (`overview-monitor-view.test.tsx`, `overview-monitor-view.managed.test.tsx`,
+  shared `overview-monitor-view.harness.tsx`,
+  `overview-view-mode.test.ts`, `use-overview-monitor-actions.test.tsx`, and a
+  bounded addition to `overview-side-session.test.tsx`), and
   `LiveMonitorGrid.test.tsx` remains under 1,000 lines; the existing
   `SessionOverviewPanel.test.tsx` is not grown.
 - **Production size advisory**: monitor view logic is extracted into
@@ -218,7 +227,13 @@ catalog.
      the Conversations / No workspace facet for standalone sessions) filter the
      cards with the same predicate as counts, tabs, and side navigation.";
    - Hidden list-only filters (status, model/channel) do not filter monitor cards
-     or the Managed fleet sections while cards view is active.
+     or the Managed fleet sections while cards view is active, the local header
+     count uses searched cards, and model/channel controls are removed from the
+     DOM.
+   - Split selections and lineage parent resolution use the unfiltered catalog
+     across overview search filtering; filtered-empty results render the empty
+     state rather than skeletons/blank grids, and loading/incomplete workspaces
+     do not show the failed-to-load banner.
    - Cards-mode side-pane prev/next tracks the grid's rendered cards in render
      order: hidden list status filters are ignored, non-lineage hidden idle
      cards are skipped, the idle toggle extends the sequence, lineage includes

@@ -478,6 +478,7 @@ function SessionOverviewPanelInner({
     sessions: otherSessions,
     loading: otherLoading,
     notReadyCwds: otherNotReadyCwds,
+    erroredCwds: otherErroredCwds = [],
     reload: reloadOther,
   } = useOtherWorkspaceSessions(
     includeOtherWorkspaces && !workspaceCwd,
@@ -1986,7 +1987,7 @@ function SessionOverviewPanelInner({
       visibleMonitorCards === null
         ? searchedCards
         : visibleMonitorCards.flatMap((monitorCard) => {
-            const card = searchedCards.find((candidate) =>
+            const card = cards.find((candidate) =>
               sessionCardMatchesMonitorCard(candidate, monitorCard),
             );
             return card ? [card] : [];
@@ -1998,6 +1999,7 @@ function SessionOverviewPanelInner({
     });
   }, [
     activeCardsView,
+    cards,
     displayRows,
     searchedCards,
     sortByTime,
@@ -3182,11 +3184,14 @@ function SessionOverviewPanelInner({
           {actionError}
         </div>
       )}
-      {error && cards.length > 0 && managed.providerFilter !== 'managed' && (
-        <div className={styles.notice} role="alert">
-          {t('sessionsOverview.loadFailed')}: {error.message}
-        </div>
-      )}
+      {error &&
+        cards.length > 0 &&
+        managed.providerFilter !== 'managed' &&
+        !activeCardsView && (
+          <div className={styles.notice} role="alert">
+            {t('sessionsOverview.loadFailed')}: {error.message}
+          </div>
+        )}
       <div
         id="sessions-overview-panel"
         role="tabpanel"
@@ -3252,6 +3257,7 @@ function SessionOverviewPanelInner({
                   loading={loading || otherLoading}
                   error={error}
                   notReadyCwds={otherNotReadyCwds}
+                  erroredCwds={otherErroredCwds}
                   searchQuery={searchQuery}
                   searchedCards={searchedCards}
                   compact={sideSession.sideBySideActive}

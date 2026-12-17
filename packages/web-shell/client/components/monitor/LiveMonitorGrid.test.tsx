@@ -106,6 +106,8 @@ interface MountMonitorOptions {
   compact?: boolean;
   canStopCard?: (card: LiveMonitorCard) => boolean;
   cards?: LiveMonitorCard[];
+  catalogCards?: LiveMonitorCard[];
+  erroredCwds?: readonly string[];
 }
 
 function renderMonitor(options: MountMonitorOptions = {}) {
@@ -135,9 +137,11 @@ function renderMonitor(options: MountMonitorOptions = {}) {
       <I18nProvider language={options.language ?? 'en'}>
         <LiveMonitorGrid
           cards={cards}
+          catalogCards={options.catalogCards}
           loading={options.loading}
           error={options.error}
           notReadyCwds={options.notReadyCwds}
+          erroredCwds={options.erroredCwds}
           searchQuery={options.searchQuery}
           compact={options.compact}
           onOpenCard={onOpenCard}
@@ -447,6 +451,12 @@ describe('LiveMonitorGrid', () => {
     expect(
       container.querySelector('[data-testid="monitor-empty-state"]'),
     ).toBeNull();
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+
+    renderMonitor({
+      notReadyCwds: ['/work/backend-api'],
+      erroredCwds: ['/work/backend-api'],
+    });
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(
       'Failed to load sessions.',
     );
@@ -514,6 +524,86 @@ describe('LiveMonitorGrid', () => {
     });
     expect(onOpenSplit).toHaveBeenCalledTimes(1);
     expect(onOpenSplit.mock.calls[0]![0]).toEqual(['hosted-1']);
+  });
+
+  it('keeps split selections and lineage resolution against the unfiltered catalog', () => {
+    state.primarySessions = [
+      makeSession('parent', { hasActivePrompt: true }),
+      makeSession('child', {
+        hasActivePrompt: true,
+        parentSessionId: 'parent',
+      }),
+    ];
+    const catalog = deriveLiveMonitorCards(state.primarySessions, {
+      workspaces: state.workspaces,
+      currentSessionId: 'run-0',
+      currentIsStandalone: false,
+      standaloneLabel: 'Standalone',
+    });
+    const childOnly = catalog.filter((card) => card.sessionId === 'child');
+    const onOpenSplit = vi.fn();
+    renderMonitor({ cards: catalog, catalogCards: catalog, onOpenSplit });
+    const checkbox = (id: string) =>
+      container.querySelector<HTMLButtonElement>(
+        `[data-session-id="${id}"] [role="checkbox"]`,
+      )!;
+    act(() => checkbox('parent').click());
+    act(() => checkbox('child').click());
+    expect(container.textContent).toContain('2/6');
+
+    renderMonitor({ cards: childOnly, catalogCards: catalog, onOpenSplit });
+    expect(container.textContent).toContain('2/6');
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="monitor-open-selected-split"]',
+        )!
+        .click(),
+    );
+    expect(onOpenSplit).toHaveBeenCalledWith(['parent', 'child']);
+
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="monitor-view-lineage"]',
+        )!
+        .click(),
+    );
+    expect(
+      container.querySelector('[data-session-id="parent"]'),
+    ).not.toBeNull();
+    expect(container.querySelector('[data-session-id="child"]')).not.toBeNull();
+  });
+
+  it('treats filtered-empty results as an empty state instead of an unloaded catalog', () => {
+    state.primarySessions = [makeSession('run', { hasActivePrompt: true })];
+    const catalog = deriveLiveMonitorCards(state.primarySessions, {
+      workspaces: state.workspaces,
+      currentSessionId: 'run-0',
+      currentIsStandalone: false,
+      standaloneLabel: 'Standalone',
+    });
+    renderMonitor({
+      cards: [],
+      catalogCards: catalog,
+      loading: true,
+      searchQuery: 'nomatch',
+    });
+    expect(
+      container.querySelector('[data-testid="monitor-empty-state"]'),
+    ).not.toBeNull();
+    expect(container.querySelectorAll('.animate-pulse')).toHaveLength(0);
+
+    renderMonitor({
+      cards: [],
+      catalogCards: catalog,
+      loading: false,
+      notReadyCwds: ['/work/backend-api'],
+      searchQuery: 'nomatch',
+    });
+    expect(
+      container.querySelector('[data-testid="monitor-empty-state"]'),
+    ).not.toBeNull();
   });
 
   it('delegates live-workspace classification to the host and shows unresolved-thread PR chips', () => {

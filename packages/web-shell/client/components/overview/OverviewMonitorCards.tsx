@@ -34,6 +34,7 @@ export interface OverviewMonitorCardsProps {
   loading: boolean;
   error?: Error | null;
   notReadyCwds: readonly string[];
+  erroredCwds?: readonly string[];
   searchQuery: string;
   searchedCards: readonly SessionCard[];
   compact?: boolean;
@@ -56,6 +57,7 @@ export function OverviewMonitorCards({
   loading,
   error,
   notReadyCwds,
+  erroredCwds,
   searchQuery,
   searchedCards,
   compact,
@@ -108,9 +110,11 @@ export function OverviewMonitorCards({
   return (
     <LiveMonitorGrid
       cards={cards}
+      catalogCards={allCards}
       loading={loading}
       error={error}
       notReadyCwds={notReadyCwds}
+      erroredCwds={erroredCwds}
       searchQuery={searchQuery}
       compact={compact}
       headerAction={headerAction}

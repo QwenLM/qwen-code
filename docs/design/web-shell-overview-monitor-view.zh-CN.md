@@ -81,6 +81,10 @@
   与聚焦谱系），忽略已隐藏的列表状态筛选，保证导航序列与渲染出的卡片一致。监控网格的
   视角标签、空闲开关与聚焦谱系状态上提到 `SessionOverviewPanel`，避免打开侧栏会话窗时
   因分栏外壳重挂载而重置。
+- 监控卡片将未过滤的完整派生目录与按总览搜索/工作区排除后的展示列表分开传入：分栏
+  勾选、聚焦谱系根与谱系父级解析在搜索隐藏卡片后仍保持有效，而可见卡片仍遵守总览搜索
+  谓词。空态与加载骨架按该目录信号判定，搜索无匹配保持筛选空态而不会误判为未加载；
+  失败横幅只报告确实抓取失败的工作区，卡片视图只渲染单个加载错误告警。
 
 ### 3. Managed-only 边界
 
@@ -144,10 +148,11 @@
   使隐藏状态筛选、视角标签、空闲开关与打开侧栏后的序列都与渲染卡片一致。
 - **存储访问异常**：读写均包在 `try/catch` 中，读取失败默认列表，写入失败仍允许
   本次会话内切换。
-- **测试文件体积门**：新用例落在聚焦的兄弟套件中（`overview-monitor-view.test.tsx`、
-  `overview-view-mode.test.ts`、`use-overview-monitor-actions.test.tsx`，以及
-  `overview-side-session.test.tsx` 的有界追加）；重写后的
-  `LiveMonitorGrid.test.tsx` 保持在 1000 行以内，未向既有
+- **测试文件体积门**：新用例落在聚焦的兄弟套件与共享夹具中
+  （`overview-monitor-view.test.tsx`、`overview-monitor-view.managed.test.tsx`、
+  `overview-monitor-view.harness.tsx`、`overview-view-mode.test.ts`、
+  `use-overview-monitor-actions.test.tsx`，以及 `overview-side-session.test.tsx`
+  的有界追加）；`LiveMonitorGrid.test.tsx` 保持在 1000 行以内，未向既有
   `SessionOverviewPanel.test.tsx` 追加用例。
 - **生产文件体积告警**：监控视图逻辑外提到 `OverviewMonitorCards`、
   `OverviewViewSwitch`、`useOverviewMonitorActions` 与 `overview-view-mode`，避免
@@ -164,7 +169,9 @@
      `subscribeEvents` 零调用；总览搜索与工作区排除（含独立会话所用的
      Conversations / 无工作区选项）以与计数、标签、侧栏导航一致的谓词过滤卡片。
    - 卡片视图期间隐藏的列表筛选（状态、模型/渠道）不再过滤监控卡片或 Managed 舰队
-     分区。
+     分区，本地分区头部计数使用搜索后的卡片数，且模型/渠道控件从 DOM 移除。
+   - 分栏勾选与谱系父级解析在总览搜索隐藏卡片后仍使用未过滤目录；筛选后无结果显示
+     空态而非骨架屏/空白网格，加载中或未就绪工作区不显示失败横幅。
    - 卡片模式侧栏上/下一项按渲染顺序跟随网格实际卡片：忽略隐藏列表状态筛选，非谱系
      视图跳过默认隐藏的空闲卡片，打开空闲开关后扩展序列，谱系视图包含渲染出的已结束
      子会话与聚焦簇，打开侧栏后保持监控网格视图状态；停止 hook 在 `canCancelCard`

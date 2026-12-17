@@ -45,9 +45,12 @@ export const INITIAL_LIVE_MONITOR_GRID_STATE: LiveMonitorGridState = {
 
 export interface LiveMonitorGridProps {
   cards: readonly LiveMonitorCard[];
+  /** Unfiltered session catalog for lineage, focus, and split-selection checks. */
+  catalogCards?: readonly LiveMonitorCard[];
   loading?: boolean;
   error?: Error | null;
   notReadyCwds?: readonly string[];
+  erroredCwds?: readonly string[];
   /** Host-owned search query; the overview toolbar owns the only search input. */
   searchQuery?: string;
   onOpenCard: (card: LiveMonitorCard) => void;
@@ -63,9 +66,11 @@ export interface LiveMonitorGridProps {
 
 export function LiveMonitorGrid({
   cards,
+  catalogCards,
   loading = false,
   error,
   notReadyCwds = EMPTY_NOT_READY_CWDS,
+  erroredCwds = EMPTY_NOT_READY_CWDS,
   searchQuery = '',
   onOpenCard,
   onStopCard,
@@ -106,9 +111,11 @@ export function LiveMonitorGrid({
   }, []);
   const [actionError, setActionError] = useState<string | null>(null);
 
+  const catalog = catalogCards ?? cards;
+  const catalogEmpty = catalog.length === 0;
   const allCardsById = useMemo(
-    () => new Map(cards.map((card) => [card.sessionId, card] as const)),
-    [cards],
+    () => new Map(catalog.map((card) => [card.sessionId, card] as const)),
+    [catalog],
   );
 
   const summary = useMemo(() => summarizeLiveMonitorCounts(cards), [cards]);
@@ -456,7 +463,7 @@ export function LiveMonitorGrid({
           </div>
         )}
 
-        {(actionError || error || notReadyCwds.length > 0) && (
+        {(actionError || error || erroredCwds.length > 0) && (
           <div
             role="alert"
             className="flex items-center justify-between gap-2 rounded-lg border border-[color-mix(in_srgb,var(--error-color)_45%,transparent)] bg-[color-mix(in_srgb,var(--error-color)_10%,transparent)] px-3 py-2 text-xs text-[var(--error-color)]"
@@ -479,7 +486,7 @@ export function LiveMonitorGrid({
       </div>
 
       <div className="min-w-0 pt-3">
-        {loading && cards.length === 0 ? (
+        {loading && catalogEmpty ? (
           <div className={cardGridClass}>
             {Array.from({ length: 8 }).map((_, index) => (
               <div
@@ -489,7 +496,7 @@ export function LiveMonitorGrid({
             ))}
           </div>
         ) : visibleCards.length === 0 &&
-          !(cards.length === 0 && (loading || notReadyCwds.length > 0)) &&
+          !(catalogEmpty && (loading || notReadyCwds.length > 0)) &&
           !(
             viewMode === 'lineage' &&
             lineageGroups &&

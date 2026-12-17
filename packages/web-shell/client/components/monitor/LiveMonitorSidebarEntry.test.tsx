@@ -122,11 +122,15 @@ describe('WebShellSidebar retired liveMonitor navigation entry', () => {
   it('does not render a Live monitor entry even with a legacy active page', () => {
     const { container } = mountSidebar({ activePage: 'monitor' });
     expect(buttonByText(container, 'Live monitor')).toBeUndefined();
+    expect(container.textContent).not.toMatch(
+      /sidebar\.liveMonitor|Live monitor/i,
+    );
   });
 
   it('does not localize or render the retired entry in zh-CN', () => {
     const { container } = mountSidebar({ activePage: 'monitor' }, 'zh-CN');
     expect(container.textContent).not.toContain('实时监控墙');
+    expect(container.textContent).not.toMatch(/sidebar\.liveMonitor/i);
   });
 
   it('keeps the entry absent in the rail layout as well', () => {
@@ -135,5 +139,8 @@ describe('WebShellSidebar retired liveMonitor navigation entry', () => {
       activePage: 'monitor',
     });
     expect(buttonByText(container, 'Live monitor')).toBeUndefined();
+    expect(container.textContent).not.toMatch(
+      /sidebar\.liveMonitor|Live monitor/i,
+    );
   });
 });

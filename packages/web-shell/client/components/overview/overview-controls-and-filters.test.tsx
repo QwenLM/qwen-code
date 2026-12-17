@@ -455,6 +455,12 @@ describe('SessionOverviewPanel mission-control filters, progress pills, and grou
         ),
       ).map((card) => card.getAttribute('data-session-id')),
     ).toEqual(['alpha-session', 'beta-session']);
+    expect(
+      container!.querySelector('select[aria-label="All models"]'),
+    ).toBeNull();
+    expect(
+      container!.querySelector('select[aria-label="All channels"]'),
+    ).toBeNull();
   });
 
   it('refreshes model context on demand and keeps the model column populated', async () => {
