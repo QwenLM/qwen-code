@@ -12673,7 +12673,13 @@ export class Config {
   }
 
   getIdeMode(): boolean {
-    return !this.shellExecutionSandbox && this.ideMode;
+    if (
+      this.shellExecutionSandbox &&
+      (!this.interactive || this.experimentalZedIntegration)
+    ) {
+      return false;
+    }
+    return this.ideMode;
   }
 
   getFolderTrustFeature(): boolean {
@@ -12709,6 +12715,7 @@ export class Config {
   }
 
   private getIdeWorkspaceTrust(): boolean | undefined {
+    if (this.shellExecutionSandbox) return undefined;
     const dir = this.getTargetDir();
     const scope = ideContextStore.getWorkspaceTrustScope(dir);
     const isTrusted = this.experimentalZedIntegration
@@ -12732,10 +12739,15 @@ export class Config {
   }
 
   setIdeMode(value: boolean): void {
-    if (this.shellExecutionSandbox && value)
+    if (
+      this.shellExecutionSandbox &&
+      value &&
+      (!this.interactive || this.experimentalZedIntegration)
+    ) {
       throw new Error(
-        'Tool execution sandbox does not support IDE integration.',
+        'Tool execution sandbox only supports IDE integration in interactive terminal sessions.',
       );
+    }
     this.ideMode = value;
   }
 

@@ -219,6 +219,7 @@ export type {
 export type {
   DaemonLoopStop,
   DaemonShellTranscriptBlock,
+  DaemonUserShellStatus,
   DaemonUserShellTranscriptBlock,
   DaemonPermissionTranscriptBlock,
   DaemonStatusTranscriptBlock,
@@ -281,6 +282,7 @@ export type {
   DaemonUiStatusEvent,
   DaemonUiTextEvent,
   DaemonUiUserResourceLinkEvent,
+  DaemonUiUserShellResultEvent,
   DaemonUiToolProvenance,
   DaemonUiToolUpdateEvent,
   DaemonUiWorkspaceAgentChangedEvent,
