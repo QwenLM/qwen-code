@@ -144,12 +144,15 @@ function clearInitialDelayTimer<
 function syncInitialDelayTimer<
   TScope extends RetentionScopeDescriptor,
   TBackoff,
->(scheduler: SharedRetentionScheduler<TScope, TBackoff>): void {
+>(
+  scheduler: SharedRetentionScheduler<TScope, TBackoff>,
+  referenceNow = Date.now(),
+): void {
   const now = Date.now();
   let earliestFuture: number | undefined;
   for (const reg of scheduler.registrations) {
     const notBefore = scheduler.notBeforeByReg.get(reg) ?? 0;
-    if (notBefore > now) {
+    if (notBefore > referenceNow) {
       if (earliestFuture === undefined || notBefore < earliestFuture) {
         earliestFuture = notBefore;
       }
@@ -183,8 +186,11 @@ function syncInitialDelayTimer<
         reconcileSchedulerTimer(targetScheduler, {
           restartInterval: elapsedDelayedRegistration,
         });
-        scheduleSchedulerCycle(targetScheduler, { coalesceIfBusy: true });
-        syncInitialDelayTimer(targetScheduler);
+        scheduleSchedulerCycle(targetScheduler, {
+          coalesceIfBusy: true,
+          scheduledAt: now,
+        });
+        syncInitialDelayTimer(targetScheduler, now);
       },
       Math.max(0, earliestFuture - now),
     );
@@ -251,7 +257,11 @@ function scheduleSchedulerCycle<
   TBackoff,
 >(
   scheduler: SharedRetentionScheduler<TScope, TBackoff>,
-  options: { coalesceIfBusy: boolean; freshDiscovery?: boolean },
+  options: {
+    coalesceIfBusy: boolean;
+    freshDiscovery?: boolean;
+    scheduledAt?: number;
+  },
 ): void {
   if (scheduler.registrations.size === 0) return;
   if (options.freshDiscovery) {
@@ -267,6 +277,7 @@ function scheduleSchedulerCycle<
   scheduler.freshDiscoveryRequested = false;
   scheduler.inFlightCycle = runSchedulerCycle(scheduler, {
     freshDiscovery,
+    cycleNow: options.scheduledAt,
   }).finally(() => {
     scheduler.inFlightCycle = undefined;
     if (scheduler.rerunRequested && scheduler.registrations.size > 0) {
@@ -334,9 +345,9 @@ async function runSchedulerCycle<
   TBackoff,
 >(
   scheduler: SharedRetentionScheduler<TScope, TBackoff>,
-  options: { freshDiscovery: boolean },
+  options: { freshDiscovery: boolean; cycleNow?: number },
 ): Promise<void> {
-  const cycleNow = Date.now();
+  const cycleNow = options.cycleNow ?? Date.now();
   const initialRegs = [...scheduler.registrations].filter(
     (r) =>
       !r.stopped &&

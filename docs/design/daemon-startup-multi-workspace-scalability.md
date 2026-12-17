@@ -230,7 +230,9 @@ construction + lazy heavy subcomponents + shared on-demand reaper** instead:
       the shared recurring interval timer. This keeps a dynamically added
       delay-0 registration's earlier 30s interval tick from clearing the
       startup sweep guard and re-sweeping startup workspaces immediately after
-      their backoff sweeps.
+      their backoff sweeps. The cycle eligibility cutoff is also reused for
+      the trailing backoff-timer resync, so a deadline that ticks between
+      cycle capture and timer resync is not left unscheduled.
     - `triggerWorktreeRetentionSweep` / `triggerWorktreeRetentionSweepForCoordinator`
       (e.g., manual/archive trigger) clears `notBefore` across all registrations
       on the registry, cancels `initialDelayTimer` (preventing a stray duplicate

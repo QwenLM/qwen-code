@@ -84,7 +84,7 @@
   - 采用 per-registration `notBefore` 截止时间（`Date.now() + initialDelayMs`）门控，而非单个调度器级全局开关：
     - 启动期带 `initialDelayMs > 0` 的注册在到达 `notBefore` 前同时被 `runSchedulerCycle()` 与 `reconcileSchedulerTimer()` 过滤，统一由单个 `.unref()` `setTimeout`（`initialDelayTimer`）到期唤醒。
     - 运行期动态新增带 `initialDelayMs = 0` 的工作区（例如 `POST /workspaces`）时，仅该新注册立即可扫并执行，不会缩短或取消既有启动工作区的 30s 退避窗口。
-    - 启动退避定时器到期且至少一个延迟注册的截止时间已到时，`reconcileSchedulerTimer()` 会重启共享常规周期定时器，避免更早注册的动态 `initialDelayMs = 0` 工作区的 30s 周期 tick 随后清空启动扫描守卫，在启动工作区刚完成退避扫描后立刻重复扫描。
+    - 启动退避定时器到期且至少一个延迟注册的截止时间已到时，`reconcileSchedulerTimer()` 会重启共享常规周期定时器，避免更早注册的动态 `initialDelayMs = 0` 工作区的 30s 周期 tick 随后清空启动扫描守卫，在启动工作区刚完成退避扫描后立刻重复扫描；周期筛选使用的时间基准同时复用于尾部退避定时器的重装，确保恰好在周期捕获与定时器重装之间到期的错峰注册不会被漏排。
     - 手动/归档触发 `triggerWorktreeRetentionSweep` / `triggerWorktreeRetentionSweepForCoordinator` 时，清除该 registry 下所有注册的 `notBefore`、取消 `initialDelayTimer`（防止原截止时刻多跑一次）、重新对齐常规周期并立即调度。
   - 最后一个处于退避期的工作区 `stop()` 时清理 `initialDelayTimer`，杜绝定时器泄漏。
 - **`packages/cli/src/serve/server/worktree-retention.ts`、`server.ts`、`run-qwen-serve.ts`：**
