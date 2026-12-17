@@ -32767,7 +32767,10 @@ describe('createServeApp', () => {
         setConfigOptionImpl: async () => ({ configOptions }),
       });
       const publishSpy = vi.spyOn(bridge, 'publishWorkspaceEvent');
-      const app = createServeApp(baseOpts, undefined, { bridge });
+      const app = createServeApp(baseOpts, undefined, {
+        bridge,
+        primaryWorkspaceTrusted: true,
+      });
 
       const res = await request(app)
         .post('/session/session-A/config-option')
