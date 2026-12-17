@@ -11,6 +11,8 @@ import {
   type JsonWebKey as NodeJsonWebKey,
   type KeyObject,
 } from 'node:crypto';
+import { normalizeProxyUrl } from '@qwen-code/qwen-code-core/utils/proxyUtils.js';
+import { loadUndici } from '../../utils/load-undici.js';
 import { isLoopbackHostname } from './config.js';
 import type {
   RemoteOAuthErrorCode,
@@ -191,6 +193,58 @@ function decodeBase64UrlJson(
 export interface RemoteOAuthProviderClientOptions {
   fetchImpl?: typeof globalThis.fetch;
   now?: () => number;
+  env?: Readonly<NodeJS.ProcessEnv>;
+}
+
+function readProxyUrl(
+  env: Readonly<NodeJS.ProcessEnv>,
+  lowerKey: 'http_proxy' | 'https_proxy',
+  upperKey: 'HTTP_PROXY' | 'HTTPS_PROXY',
+): string | undefined {
+  const raw = env[lowerKey] ?? env[upperKey];
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  if (trimmed === '') return undefined;
+  return normalizeProxyUrl(trimmed);
+}
+
+function createOutboundFetch(
+  env: Readonly<NodeJS.ProcessEnv>,
+  fetchImpl: typeof globalThis.fetch | undefined,
+): typeof globalThis.fetch {
+  if (fetchImpl !== undefined) return fetchImpl;
+  const httpProxy = readProxyUrl(env, 'http_proxy', 'HTTP_PROXY');
+  const httpsProxy = readProxyUrl(env, 'https_proxy', 'HTTPS_PROXY');
+  if (httpProxy === undefined && httpsProxy === undefined) {
+    return globalThis.fetch.bind(globalThis);
+  }
+  const noProxy = (env['no_proxy'] ?? env['NO_PROXY'] ?? '').trim();
+  let undiciPromise:
+    | Promise<{
+        undici: Awaited<ReturnType<typeof loadUndici>>;
+        dispatcher: import('undici').Dispatcher;
+      }>
+    | undefined;
+  const loadProxy = () => {
+    undiciPromise ??= loadUndici().then((undici) => ({
+      undici,
+      dispatcher: new undici.EnvHttpProxyAgent({
+        httpProxy: httpProxy ?? '',
+        httpsProxy: httpsProxy ?? '',
+        noProxy,
+      }),
+    }));
+    return undiciPromise;
+  };
+  const proxiedFetch: typeof globalThis.fetch = async (input, init) => {
+    const { undici, dispatcher } = await loadProxy();
+    const response = await undici.fetch(
+      input as Parameters<typeof undici.fetch>[0],
+      { ...init, dispatcher } as Parameters<typeof undici.fetch>[1],
+    );
+    return response as unknown as Response;
+  };
+  return proxiedFetch;
 }
 
 export class RemoteOAuthProviderClient {
@@ -203,7 +257,10 @@ export class RemoteOAuthProviderClient {
   readonly #jwksCache = new Map<string, CachedEntry<JwkEntry[]>>();
 
   constructor(options: RemoteOAuthProviderClientOptions = {}) {
-    this.#fetch = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
+    this.#fetch = createOutboundFetch(
+      options.env ?? process.env,
+      options.fetchImpl,
+    );
     this.#now = options.now ?? (() => Date.now());
   }
 
