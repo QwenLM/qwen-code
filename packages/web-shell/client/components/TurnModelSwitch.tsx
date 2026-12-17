@@ -277,19 +277,7 @@ export function TurnModelSwitch({
     </DropdownMenu>
   );
 
-  if (variant === 'split') {
-    if (onErrorChange) return menu;
-    return (
-      <div className="inline-flex flex-col items-end">
-        {menu}
-        {failed && (
-          <p role="alert" className="mt-1 text-sm text-destructive">
-            {t('managed.model.busy')}
-          </p>
-        )}
-      </div>
-    );
-  }
+  if (variant === 'split') return menu;
 
   return (
     <div className="max-w-full">
