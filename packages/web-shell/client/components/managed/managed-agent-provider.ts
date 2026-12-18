@@ -124,6 +124,8 @@ export function managedPermissionRulesEqual(
 export type ManagedSessionSkill = components['schemas']['SessionCreationSkill'];
 export type ManagedDiagnosticContextUsage =
   components['schemas']['ManagedDiagnosticContextUsage'];
+export type ManagedDiagnosticActivityStats =
+  components['schemas']['ManagedDiagnosticActivityStats'];
 export type ManagedDiagnosticStats =
   components['schemas']['ManagedDiagnosticStats'];
 export type ManagedDiagnosticResources =
@@ -141,8 +143,8 @@ export const MANAGED_DIAGNOSTICS_IDENTITY_MISMATCH =
 export interface ManagedDiagnosticsProvider {
   getActivityStatistics?(
     sessionId: string,
-    options: ManagedAgentRequestOptions,
-  ): Promise<components['schemas']['ManagedDiagnosticActivityStats']>;
+    options: ManagedAgentRequestOptions & { includeChildren?: boolean },
+  ): Promise<ManagedDiagnosticActivityStats>;
   listActivity?(
     sessionId: string,
     options: ManagedAgentRequestOptions & {
@@ -157,7 +159,7 @@ export interface ManagedDiagnosticsProvider {
   ): Promise<ManagedDiagnosticContextUsage>;
   getStatistics(
     sessionId: string,
-    options: ManagedAgentRequestOptions,
+    options: ManagedAgentRequestOptions & { includeChildren?: boolean },
   ): Promise<ManagedDiagnosticStats>;
   getResources(
     sessionId: string,

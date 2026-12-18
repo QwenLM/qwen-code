@@ -10,6 +10,7 @@ import { TokenUsagePanel } from '../artifacts/TokenUsagePanel';
 import type { UsageStatsReader } from '../artifacts/tokenUsageTotals';
 import {
   MANAGED_DIAGNOSTICS_IDENTITY_MISMATCH,
+  type ManagedDiagnosticActivityStats,
   type ManagedDiagnosticStats,
   type ManagedDiagnosticsProvider,
 } from './managed-agent-provider';
@@ -20,10 +21,11 @@ const MANAGED_POLL_INTERVAL_MS = 5_000;
 
 /**
  * The Managed "Usage & Time" tab: the same panel the Daemon renders, fed by
- * a narrow reader over the session statistics side-query. Foreign-session
- * envelopes and unsupported schema versions — whether rejected by the provider
- * guard or returned directly — degrade to an unavailable snapshot so the reader
- * never borrows another session's data or surfaces a raw mismatch alert.
+ * parallel reads over the session model statistics and optional activity
+ * statistics side-queries (with subtree rollup requested). Foreign-session
+ * envelopes and unsupported schema versions degrade fail-closed, and missing
+ * or failing activity statistics degrade only tool timing without blocking
+ * model usage display.
  */
 export function ManagedUsageTab({
   diagnostics,
@@ -43,9 +45,26 @@ export function ManagedUsageTab({
   const reader = useMemo<UsageStatsReader>(
     () => ({
       async getStats() {
+        const request = { clientId, includeChildren: true };
+        const statsPromise = diagnostics.getStatistics(sessionId, request);
+        let activityPromise: Promise<ManagedDiagnosticActivityStats | null>;
+        if (typeof diagnostics.getActivityStatistics === 'function') {
+          try {
+            activityPromise = Promise.resolve(
+              diagnostics.getActivityStatistics(sessionId, request),
+            )
+              .then((value) => value ?? null)
+              .catch(() => null);
+          } catch {
+            activityPromise = Promise.resolve(null);
+          }
+        } else {
+          activityPromise = Promise.resolve(null);
+        }
+
         let stats: ManagedDiagnosticStats;
         try {
-          stats = await diagnostics.getStatistics(sessionId, { clientId });
+          stats = await statsPromise;
         } catch (error) {
           if (
             error instanceof Error &&
@@ -58,10 +77,19 @@ export function ManagedUsageTab({
         if (stats.schemaVersion !== 1 || stats.sessionId !== sessionId) {
           return { sessionId, promptCount: 0, models: {}, unavailable: true };
         }
-        return managedDiagnosticStatsToPanelSnapshot(stats, {
-          aggregate: t('tokenUsage.allModels'),
-          overflow: t('tokenUsage.otherModels'),
-        });
+        const activityStats = await activityPromise;
+        return managedDiagnosticStatsToPanelSnapshot(
+          stats,
+          {
+            aggregate: t('tokenUsage.allModels'),
+            overflow: t('tokenUsage.otherModels'),
+            otherTools: t('tokenUsage.otherTools'),
+          },
+          {
+            activityStats,
+            includeChildren: true,
+          },
+        );
       },
     }),
     [diagnostics, sessionId, clientId, t],

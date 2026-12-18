@@ -540,18 +540,30 @@ export class JavaManagedAgentClient {
     );
   }
 
-  getDiagnosticStatistics(sessionId: string, signal?: AbortSignal) {
+  getDiagnosticStatistics(
+    sessionId: string,
+    signal?: AbortSignal,
+    options?: { includeChildren?: boolean },
+  ) {
     return this.post<Schemas['ManagedDiagnosticStats']>(
       '/session-stats/query',
-      { sessionId },
+      options?.includeChildren === true
+        ? { sessionId, includeChildren: true }
+        : { sessionId },
       signal,
     );
   }
 
-  getActivityStatistics(sessionId: string, signal?: AbortSignal) {
+  getActivityStatistics(
+    sessionId: string,
+    signal?: AbortSignal,
+    options?: { includeChildren?: boolean },
+  ) {
     return this.post<Schemas['ManagedDiagnosticActivityStats']>(
       '/session-activity-stats/query',
-      { sessionId },
+      options?.includeChildren === true
+        ? { sessionId, includeChildren: true }
+        : { sessionId },
       signal,
     );
   }

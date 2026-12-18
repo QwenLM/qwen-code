@@ -484,4 +484,123 @@ describe('TokenUsagePanel neutral backend contract', () => {
       section(five, 'speed').querySelector('summary')?.textContent,
     ).toContain('показаны последние 5 наблюдений');
   });
+
+  it('replaces the approval-wait note when toolTimingScope is execution_only and discloses partial timing', async () => {
+    const base: SessionUsagePanelSnapshot = {
+      ...neutralFixture(),
+      tools: {
+        totalCalls: 3,
+        totalFail: 0,
+        totalDurationMs: 1_200,
+        byName: {
+          read_file: {
+            count: 2,
+            success: 2,
+            fail: 0,
+            durationMs: 800,
+            timing: { attributedMs: 800, overlapMs: 0 },
+          },
+          'mcp:srv:query': {
+            count: 1,
+            success: 1,
+            fail: 0,
+            durationMs: 400,
+            label: 'query',
+            timing: { attributedMs: 400, overlapMs: 0 },
+          },
+        },
+      },
+      toolTimingScope: 'execution_only',
+    };
+
+    const complete = await renderLoaded(base, 'en');
+    const completeTime = section(complete, 'time');
+    expect(
+      completeTime.querySelector(
+        '[data-testid="token-usage-tool-timing-scope"]',
+      )?.textContent,
+    ).toBe(
+      'Tool durations measure execution time only and exclude approval waits.',
+    );
+    expect(completeTime.textContent).not.toContain(
+      'Tool durations include time spent waiting for approval.',
+    );
+    expect(
+      completeTime.querySelector(
+        '[data-testid="token-usage-tool-timing-partial"]',
+      ),
+    ).toBeNull();
+    const queryRow = rows(completeTime).find(
+      (row) => row.getAttribute('title') === 'mcp:srv:query',
+    )!;
+    expect(rowCells(queryRow)[0]).toBe('query');
+    const toolsQueryRow = rows(section(complete, 'tools')).find(
+      (row) => row.getAttribute('title') === 'mcp:srv:query',
+    )!;
+    expect(rowCells(toolsQueryRow)[0]).toBe('query');
+
+    const partial = await renderLoaded(
+      { ...base, toolTimingPartial: true },
+      'zh-CN',
+    );
+    const partialTime = section(partial, 'time');
+    expect(
+      partialTime.querySelector('[data-testid="token-usage-tool-timing-scope"]')
+        ?.textContent,
+    ).toBe('工具耗时仅统计执行阶段，不含等待审批的时间。');
+    expect(
+      partialTime.querySelector(
+        '[data-testid="token-usage-tool-timing-partial"]',
+      )?.textContent,
+    ).toBe('工具耗时仅覆盖部分已记录的工具执行。');
+
+    const daemonLike = await renderLoaded({
+      ...neutralFixture(),
+      tools: base.tools,
+    });
+    const daemonTime = section(daemonLike, 'time');
+    expect(daemonTime.textContent).toContain(
+      'Tool durations include time spent waiting for approval.',
+    );
+    expect(
+      daemonTime.querySelector('[data-testid="token-usage-tool-timing-scope"]'),
+    ).toBeNull();
+    expect(
+      daemonTime.querySelector(
+        '[data-testid="token-usage-tool-timing-partial"]',
+      ),
+    ).toBeNull();
+  });
+
+  it('uses timing.attributedMs for execution-only overflow buckets with unallocated wrapper time', async () => {
+    const container = await renderLoaded({
+      ...neutralFixture(),
+      tools: {
+        totalCalls: 2,
+        totalFail: 0,
+        totalDurationMs: 6_000,
+        byName: {
+          other: {
+            count: 2,
+            success: 2,
+            fail: 0,
+            durationMs: 6_000,
+            label: 'Other tools',
+            timing: { attributedMs: 1_000, overlapMs: 0 },
+          },
+        },
+      },
+      toolTimingScope: 'execution_only',
+      toolTimingPartial: true,
+    });
+    const time = section(container, 'time');
+    // API 4.4s + attributed 1.0s = 5.4s (not 4.4s + 6.0s = 10.4s)
+    expect(section(container, 'hero').textContent).toContain(
+      'Attributed time5.4s',
+    );
+    const excluded = time.querySelector(
+      '[data-testid="token-usage-excluded-time"]',
+    )!;
+    expect(excluded.textContent).toContain('Unallocated: 5.0s');
+  });
 });
