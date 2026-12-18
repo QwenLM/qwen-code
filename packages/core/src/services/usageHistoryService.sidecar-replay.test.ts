@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { SessionService } from './sessionService.js';
 import { sessionTelemetrySidecarPathForTranscript } from './session-telemetry-sidecar.js';
+import * as usageScanner from './usage-scanner.js';
 import {
   writePersistedUsageSummaryCache,
   type PersistedUsageSummaryCacheEntry,
@@ -42,7 +43,16 @@ const totalTokensOf = (report: ReturnType<typeof aggregateUsage>) =>
 function writeTranscript(
   project: string,
   sessionId: string,
-  opts: { cwd: string; day: string; durationMs: number; tokens: number },
+  opts: {
+    cwd: string;
+    day: string;
+    durationMs: number;
+    tokens: number;
+    fileStem?: string;
+    responseId?: string;
+    startMinute?: number;
+    includeAssistant?: boolean;
+  },
 ): string {
   const dir = path.join(
     process.env['QWEN_HOME']!,
@@ -51,7 +61,13 @@ function writeTranscript(
     'chats',
   );
   fs.mkdirSync(dir, { recursive: true });
-  const at = (minute: number) => `${opts.day}T00:0${minute}:00.000Z`;
+  const fileStem = opts.fileStem ?? sessionId;
+  const responseId = opts.responseId ?? 'r1';
+  const promptId = opts.responseId ? `p-${responseId}` : 'p1';
+  const startMinute = opts.startMinute ?? 0;
+  const includeAssistant = opts.includeAssistant ?? true;
+  const at = (offset: number) =>
+    `${opts.day}T00:${String(startMinute + offset).padStart(2, '0')}:00.000Z`;
   const base = { sessionId, cwd: opts.cwd };
   const records: unknown[] = [
     {
@@ -73,7 +89,7 @@ function writeTranscript(
         uiEvent: {
           'event.name': 'qwen-code.api_response',
           'event.timestamp': at(1),
-          response_id: 'r1',
+          response_id: responseId,
           model: 'qwen-max',
           duration_ms: opts.durationMs,
           input_token_count: opts.tokens * 0.6,
@@ -81,20 +97,22 @@ function writeTranscript(
           cached_content_token_count: 0,
           thoughts_token_count: opts.tokens * 0.1,
           total_token_count: opts.tokens,
-          prompt_id: 'p1',
+          prompt_id: promptId,
         },
       },
     },
-    {
+  ];
+  if (includeAssistant) {
+    records.push({
       ...base,
       uuid: 'u3',
       parentUuid: 'u2',
       timestamp: at(2),
       type: 'assistant',
       message: { role: 'assistant', content: 'ok' },
-    },
-  ];
-  const filePath = path.join(dir, `${sessionId}.jsonl`);
+    });
+  }
+  const filePath = path.join(dir, `${fileStem}.jsonl`);
   fs.writeFileSync(
     filePath,
     records.map((r) => JSON.stringify(r)).join('\n') + '\n',
@@ -148,14 +166,15 @@ describe('loadUsageHistoryWithLive — telemetry sidecar replay invalidation', (
     tokens: number,
     responseId: string,
     minute: number,
+    parentUuid = 'u3',
   ) => {
-    const timestamp = `2026-06-11T00:0${minute}:00.000Z`;
+    const timestamp = `2026-06-11T00:${String(minute).padStart(2, '0')}:00.000Z`;
     return (
       JSON.stringify({
         sessionId,
         cwd: '/repro/project',
         uuid: `sidecar-${responseId}`,
-        parentUuid: 'u3',
+        parentUuid,
         timestamp,
         type: 'system',
         subtype: 'ui_telemetry',
@@ -178,10 +197,14 @@ describe('loadUsageHistoryWithLive — telemetry sidecar replay invalidation', (
     );
   };
 
-  const writeSidecar = (filePath: string, sessionId: string) => {
+  const writeSidecar = (
+    filePath: string,
+    sessionId: string,
+    parentUuid = 'u3',
+  ) => {
     fs.writeFileSync(
       sessionTelemetrySidecarPathForTranscript(filePath),
-      sidecarLine(sessionId, 500, 'sidecar-r1', 5),
+      sidecarLine(sessionId, 500, 'sidecar-r1', 5, parentUuid),
     );
   };
 
@@ -261,54 +284,33 @@ describe('loadUsageHistoryWithLive — telemetry sidecar replay invalidation', (
     const sharedSessionId = 'hydrated-shared';
     const project = '/repro/project';
     const qwenHome = process.env['QWEN_HOME']!;
-    const fileA = new SessionService(project, {
+    const expectedPathA = new SessionService(project, {
       runtimeBaseDir: qwenHome,
     }).getSessionTranscriptPath('hydrated-file-a');
-    const chatsDir = path.dirname(fileA);
-    fs.mkdirSync(chatsDir, { recursive: true });
-    const fileB = path.join(chatsDir, 'hydrated-file-b.jsonl');
+    const projectKeyDir = path.basename(
+      path.dirname(path.dirname(expectedPathA)),
+    );
 
-    const buildTranscriptLines = (responseId: string, minute: number) =>
-      [
-        {
-          sessionId: sharedSessionId,
-          cwd: project,
-          uuid: `u1-${responseId}`,
-          parentUuid: null,
-          timestamp: `2026-06-11T00:0${minute}:00.000Z`,
-          type: 'user',
-          message: { role: 'user', content: 'hi' },
-        },
-        {
-          sessionId: sharedSessionId,
-          cwd: project,
-          uuid: `u2-${responseId}`,
-          parentUuid: `u1-${responseId}`,
-          timestamp: `2026-06-11T00:0${minute + 1}:00.000Z`,
-          type: 'system',
-          subtype: 'ui_telemetry',
-          systemPayload: {
-            uiEvent: {
-              'event.name': 'qwen-code.api_response',
-              'event.timestamp': `2026-06-11T00:0${minute + 1}:00.000Z`,
-              response_id: responseId,
-              model: 'qwen-max',
-              duration_ms: 1200,
-              input_token_count: 66,
-              output_token_count: 33,
-              cached_content_token_count: 0,
-              thoughts_token_count: 11,
-              total_token_count: 110,
-              prompt_id: `p-${responseId}`,
-            },
-          },
-        },
-      ]
-        .map((r) => JSON.stringify(r))
-        .join('\n') + '\n';
-
-    fs.writeFileSync(fileA, buildTranscriptLines('r-a', 0));
-    fs.writeFileSync(fileB, buildTranscriptLines('r-b', 2));
+    const fileA = writeTranscript(projectKeyDir, sharedSessionId, {
+      cwd: project,
+      day: '2026-06-11',
+      durationMs: 1200,
+      tokens: 110,
+      fileStem: 'hydrated-file-a',
+      responseId: 'r-a',
+      startMinute: 0,
+      includeAssistant: false,
+    });
+    writeTranscript(projectKeyDir, sharedSessionId, {
+      cwd: project,
+      day: '2026-06-11',
+      durationMs: 1200,
+      tokens: 110,
+      fileStem: 'hydrated-file-b',
+      responseId: 'r-b',
+      startMinute: 2,
+      includeAssistant: false,
+    });
 
     const stA = fs.statSync(fileA, { bigint: true });
     const cachedEntry: PersistedUsageSummaryCacheEntry = {
@@ -349,7 +351,7 @@ describe('loadUsageHistoryWithLive — telemetry sidecar replay invalidation', (
     ) => {
       if (!injectedSidecar && String(p) === fileA) {
         injectedSidecar = true;
-        writeSidecar(fileA, sharedSessionId);
+        writeSidecar(fileA, sharedSessionId, 'u2');
       }
       return (origOpen as (...args: unknown[]) => unknown)(p, ...rest);
     }) as typeof fs.promises.open);
@@ -369,6 +371,128 @@ describe('loadUsageHistoryWithLive — telemetry sidecar replay invalidation', (
       omitUnneededExecutionIds: true,
     });
     expect(totalTokensOf(aggregateUsage(afterRemoval, 'all'))).toBe(110);
+  });
+
+  it('does not cache a JS-summarized replay entry when a telemetry sidecar appears during async summarization', async () => {
+    const sessionId = 'js-async-sidecar';
+    const filePath = plantSession(sessionId);
+
+    const warm = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(totalTokensOf(aggregateUsage(warm, 'all'))).toBe(110);
+
+    // Append a non-usage user record so the cached entry misses on stamp after
+    // isReplayCacheHit has probed the sidecar as absent.
+    fs.appendFileSync(
+      filePath,
+      JSON.stringify({
+        sessionId,
+        cwd: '/repro/project',
+        uuid: 'u4',
+        parentUuid: 'u3',
+        timestamp: '2026-06-11T00:03:00.000Z',
+        type: 'user',
+        message: { role: 'user', content: 'follow-up' },
+      }) + '\n',
+    );
+
+    vi.spyOn(
+      usageScanner,
+      'summarizeUsageTranscriptsWithRust',
+    ).mockResolvedValue(null);
+
+    let injectedSidecar = false;
+    const origOpen = fs.promises.open.bind(fs.promises);
+    vi.spyOn(fs.promises, 'open').mockImplementation(((
+      p: fs.PathLike,
+      ...rest: unknown[]
+    ) => {
+      if (!injectedSidecar && String(p) === filePath) {
+        injectedSidecar = true;
+        writeSidecar(filePath, sessionId, 'u4');
+      }
+      return (origOpen as (...args: unknown[]) => unknown)(p, ...rest);
+    }) as typeof fs.promises.open);
+
+    const withSidecar = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(injectedSidecar).toBe(true);
+    expect(totalTokensOf(aggregateUsage(withSidecar, 'all'))).toBe(610);
+
+    vi.restoreAllMocks();
+    fs.rmSync(sessionTelemetrySidecarPathForTranscript(filePath));
+
+    const afterRemoval = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(totalTokensOf(aggregateUsage(afterRemoval, 'all'))).toBe(110);
+  });
+
+  it('re-probes sidecars created during awaited native discovery for covered early-exit and trailing-window checks', async () => {
+    const coveredId = 'native-await-covered';
+    const trailingId = 'native-await-trailing';
+    const coveredFile = seedCoveredSession(coveredId);
+    const trailingFile = plantSession(trailingId);
+    const oldTime = new Date(Date.now() - 120_000);
+    fs.utimesSync(trailingFile, oldTime, oldTime);
+
+    const warm = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(totalTokensOf(aggregateUsage(warm, 'all'))).toBe(220);
+
+    vi.spyOn(usageScanner, 'isNativeUsageDiscoveryEligible').mockReturnValue(
+      true,
+    );
+    let injectedSidecars = false;
+    vi.spyOn(
+      usageScanner,
+      'discoverAndSummarizeUsageWithRust',
+    ).mockImplementation(async () => {
+      injectedSidecars = true;
+      writeSidecar(coveredFile, coveredId);
+      writeSidecar(trailingFile, trailingId);
+      return null;
+    });
+
+    const sinceMs = Date.now() - 60_000;
+    const loaded = await loadUsageHistoryWithLive({ sinceMs });
+    expect(injectedSidecars).toBe(true);
+    expect(totalTokensOf(aggregateUsage(loaded, 'all'))).toBe(1220);
+
+    vi.restoreAllMocks();
+    fs.rmSync(sessionTelemetrySidecarPathForTranscript(coveredFile));
+    fs.rmSync(sessionTelemetrySidecarPathForTranscript(trailingFile));
+
+    const afterRemoval = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(totalTokensOf(aggregateUsage(afterRemoval, 'all'))).toBe(220);
+  });
+
+  it('re-probes sidecars created during awaited Rust batch summarization for cached and scanned transcripts', async () => {
+    const cachedId = 'rust-await-cached';
+    const scannedId = 'rust-await-scanned';
+    const cachedFile = plantSession(cachedId);
+
+    const warm = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(totalTokensOf(aggregateUsage(warm, 'all'))).toBe(110);
+
+    const scannedFile = plantSession(scannedId);
+    let injectedSidecars = false;
+    vi.spyOn(
+      usageScanner,
+      'summarizeUsageTranscriptsWithRust',
+    ).mockImplementation(async (candidates) => {
+      expect(candidates.some((c) => c.filePath === scannedFile)).toBe(true);
+      injectedSidecars = true;
+      writeSidecar(cachedFile, cachedId);
+      writeSidecar(scannedFile, scannedId);
+      return new Map([[scannedFile, { status: 'empty' as const }]]);
+    });
+
+    const loaded = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(injectedSidecars).toBe(true);
+    expect(totalTokensOf(aggregateUsage(loaded, 'all'))).toBe(1220);
+
+    vi.restoreAllMocks();
+    fs.rmSync(sessionTelemetrySidecarPathForTranscript(cachedFile));
+    fs.rmSync(sessionTelemetrySidecarPathForTranscript(scannedFile));
+
+    const afterRemoval = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(totalTokensOf(aggregateUsage(afterRemoval, 'all'))).toBe(220);
   });
 
   it('probes each non-sidecar transcript sidecar path at most once per warm pass', async () => {

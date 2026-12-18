@@ -2142,6 +2142,8 @@ async function rebuildFromSessionJsonl(
   };
 
   const discoveredExistingPaths = new Set<string>();
+  // Scoped to a single synchronous segment: cleared after every await so
+  // sidecars created mid-pass are never hidden by a pre-await memo.
   const sidecarProbeByPath = new Map<
     string,
     { exists: boolean; mtimeMs: number | undefined }
@@ -2311,6 +2313,7 @@ async function rebuildFromSessionJsonl(
       incrementalBases:
         incrementalBases.size > 0 ? incrementalBases : undefined,
     });
+    sidecarProbeByPath.clear();
     if (nativeDiscovery !== null) {
       usedNativeDiscovery = true;
       precomputedRustOutcomes = new Map();
@@ -2558,6 +2561,7 @@ async function rebuildFromSessionJsonl(
       ? selectedSessionIds
       : undefined,
   );
+  sidecarProbeByPath.clear();
 
   if (omitExecutionIds) {
     for (const [sid, paths] of pathsBySessionId) {
@@ -2840,6 +2844,7 @@ async function rebuildFromSessionJsonl(
         rustBatchCandidates,
         { omitExecutionIds, completingDiscovery: usedNativeDiscovery },
       );
+      sidecarProbeByPath.clear();
       if (rustOutcomes && batch) {
         for (const [key, outcome] of batch) rustOutcomes.set(key, outcome);
       } else {
@@ -2858,7 +2863,6 @@ async function rebuildFromSessionJsonl(
         let entryStats = stats;
         let summarized: TranscriptSummary = null;
         let rejectedSupplemental = false;
-        let ranJsSummarize = false;
         let entryOmittedExecutionIds = false;
         let entryHasRequestExecutionIds = false;
         let entryRawRustData: RustUsageTranscriptData | undefined;
@@ -2946,10 +2950,16 @@ async function rebuildFromSessionJsonl(
           entryNativeMtimeNanos =
             entryNativeMtimeNanos ?? cached!.nativeMtimeNanos;
         } else {
-          const rustOutcome = rustOutcomes?.get(filePath);
-          if (rustOutcome?.status === 'skip') {
+          const candidateRustOutcome = rustOutcomes?.get(filePath);
+          if (candidateRustOutcome?.status === 'skip') {
             continue;
           }
+          const rustOutcome =
+            candidateRustOutcome !== undefined &&
+            candidateRustOutcome.status !== 'fallback' &&
+            !hasSidecarInPass(filePath)
+              ? candidateRustOutcome
+              : undefined;
           let handledByRust = false;
           let resolvedRustData: RustUsageTranscriptData | null = null;
           if (rustOutcome?.status === 'empty') {
@@ -3042,6 +3052,8 @@ async function rebuildFromSessionJsonl(
                     );
                   } catch {
                     // Keep the discovery observation; the fingerprint is stripped.
+                  } finally {
+                    sidecarProbeByPath.clear();
                   }
                 }
                 const sanitized = sanitizeRawRustDataForStats(data, entryStats);
@@ -3060,7 +3072,6 @@ async function rebuildFromSessionJsonl(
             }
           }
           if (!handledByRust) {
-            ranJsSummarize = true;
             const scopeArgs = {
               beforeMsBySession,
               afterMsBySession,
@@ -3075,23 +3086,21 @@ async function rebuildFromSessionJsonl(
                 : undefined,
               rejectedSupplemental: false,
             };
-            summarized = await summarizeTranscriptFile(
-              filePath,
-              beforeMs,
-              afterMs,
-              excludedRequestIds,
-              scopeArgs,
-            );
+            try {
+              summarized = await summarizeTranscriptFile(
+                filePath,
+                beforeMs,
+                afterMs,
+                excludedRequestIds,
+                scopeArgs,
+              );
+            } finally {
+              sidecarProbeByPath.clear();
+            }
             rejectedSupplemental = scopeArgs.rejectedSupplemental === true;
           }
         }
-        if (
-          nextCache &&
-          !rejectedSupplemental &&
-          !(ranJsSummarize
-            ? hasSessionTelemetrySidecar(filePath)
-            : hasSidecarInPass(filePath))
-        ) {
+        if (nextCache && !rejectedSupplemental && !hasSidecarInPass(filePath)) {
           nextCache.set(filePath, {
             mtimeMs: entryStats.mtimeMs,
             ctime: entryStats.nativeCtimeNs,
