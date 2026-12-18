@@ -537,6 +537,17 @@ describe('WebShellSidebar more-menu stylesheet', () => {
       /\.moreMenu \.footerButtonLabel,\s*\.moreMenu \.collapseButton > span\s*\{[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;[^}]*text-align:\s*start;/,
     );
   });
+
+  it('highlights active built-in view rows, hides empty portal slots, and keeps desktop meta as a compact row', () => {
+    expect(sidebarCss).toContain(
+      ".moreMenu .collapseButton[aria-current='page']",
+    );
+    expect(sidebarCss).toContain('.moreMenu .footerVersion > div:empty');
+    expect(sidebarCss).toContain('.moreMenu .moreBridgeSection > div:empty');
+    expect(sidebarCss).toMatch(
+      /\.moreMenu:not\(\.navigationSheet\)\s*\.footerVersion\s*\{[^}]*flex-direction:\s*row;[^}]*justify-content:\s*space-between;/,
+    );
+  });
 });
 
 it('scopes custom active styles and excludes disabled rail buttons from hover', () => {
