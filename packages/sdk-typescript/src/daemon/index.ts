@@ -747,6 +747,9 @@ export type {
   DaemonSessionPrRole,
   DaemonSessionPrUpdateBranchOptions,
   DaemonSessionPrUpdateBranchResult,
+  DaemonSessionPrVerification,
+  DaemonSessionPrVerificationReason,
+  DaemonSessionPrVerificationStatus,
   DaemonSessionGoalInfo,
   DaemonBranchPoint,
   DaemonSessionExportFormat,
@@ -1220,5 +1223,14 @@ export type {
   DaemonHostMemorySnapshot,
   DaemonHostMemorySource,
 } from './host-memory-types.js';
+
+export type {
+  DaemonHostResourceAcpControlRpcSnapshot,
+  DaemonHostResourceFdSnapshot,
+  DaemonHostResourceInotifySnapshot,
+  DaemonHostResourceLevel,
+  DaemonHostResourceLimitsSnapshot,
+  DaemonHostResourceProcessTreeSnapshot,
+} from './host-resource-limits-types.js';
 
 export type { DaemonStatusQuarantinedChannel } from './status-report-types.js';
