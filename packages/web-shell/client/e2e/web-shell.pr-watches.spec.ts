@@ -109,6 +109,9 @@ async function setup(
   });
   const origin = new URL(String(testInfo.project.use.baseURL)).origin;
   // Registered after the mock daemon, so these answer first.
+  await page.route(`${origin}/autofix-pr/fleet`, (route) =>
+    route.fulfill({ status: 404, body: 'Cannot GET fleet' }),
+  );
   await page.route(`${origin}/autofix-pr/watches`, (route) =>
     route.fulfill({
       json: {
@@ -219,16 +222,22 @@ test('lists the PR watches and stops one in the session that owns it @smoke', as
   await page.getByRole('button', { name: 'PR watches' }).first().click();
   const pageView = page.getByTestId('pr-watches-page');
   await expect(pageView).toBeVisible();
-  const watches = pageView.getByTestId('autofix-pr-watch');
+  const watches = pageView.locator('article[data-kind="watch"]');
   await expect(watches).toHaveCount(3);
+  await expect(pageView.getByTestId('watch-compact-details')).toHaveCount(0);
   await expect(watches.nth(0)).toContainText('acme/widgets#12');
   await expect(watches.nth(0)).toContainText(
     'Fixing in the background (6 min)',
   );
   await expect(watches.nth(0)).toContainText('Needs your decision (1)');
+  await watches.nth(0).getByTestId('watch-compact-toggle').click();
+  await watches.nth(1).getByTestId('watch-compact-toggle').click();
   await expect(watches.nth(1)).toContainText(
     'Owned by a session outside this Web Shell',
   );
+  await expect(
+    watches.nth(1).getByRole('button', { name: 'Stop watch' }),
+  ).toHaveCount(0);
   await expect(pageView).toContainText('PR merged');
   await expect(watches.nth(0).getByText(/Should the cache key/)).toBeVisible();
   await expect(watches.nth(2)).toBeHidden();
@@ -245,6 +254,8 @@ test('lists the PR watches and stops one in the session that owns it @smoke', as
   await expect(watches).toHaveCount(1);
   await expect(watches.first()).toContainText('widgets#40');
   await pageView.getByRole('button', { name: /All 3/ }).click();
+  await expect(watches.nth(0)).toContainText('acme/widgets#12');
+  await watches.nth(0).getByTestId('watch-compact-toggle').click();
   await page.screenshot({
     path: testInfo.outputPath('01-pr-watches-page.png'),
     fullPage: true,

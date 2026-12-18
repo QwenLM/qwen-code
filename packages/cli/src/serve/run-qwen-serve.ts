@@ -116,6 +116,8 @@ import {
   preResolveServeFastPathHomeEnvOverrides,
   type ServeFastPathSettings,
 } from './fast-path-settings.js';
+import { recordWorkspaceSourcedEnvKeys } from '@qwen-code/settings/config/environment.js';
+import * as mcpProvenance from './run-qwen-serve-mcp-provenance.js';
 import {
   resolveMaxRegisteredWorkspaces,
   resolveWorkspaceInputs,
@@ -2500,6 +2502,17 @@ export function createBootstrapServeApp(input: {
       res.status(400).json({ error: detail.error, code: detail.code });
       return;
     }
+    if (detail.workspace !== undefined) {
+      // No workspace registry exists before the runtime app mounts. Fail
+      // closed rather than answering with the primary workspace's details.
+      res.setHeader('Retry-After', '1');
+      res.status(503).json({
+        error:
+          'Workspace diagnostics are unavailable while the runtime starts.',
+        code: 'workspace_runtime_unavailable',
+      });
+      return;
+    }
     const runtimeError = getRuntimeError();
     const runtimeFailed = runtimeError !== undefined;
     const issue: DaemonStatusIssue = runtimeError
@@ -3514,73 +3527,6 @@ async function runQwenServeImpl(
   }
   // `--require-auth` is validated right after operator settings & OAuth load.
 
-  // Validate `--allow-origin` patterns at boot so
-  // operators discover typos before the daemon advertises
-  // `allow_origin` to clients. Each entry must be either `*` or a value
-  // that round-trips through `new URL(...).origin` — see
-  // `parseAllowOriginPatterns` JSDoc for the strict-by-intent rationale.
-  // The parsed `ParsedAllowOriginPatterns` is then re-derived in
-  // `createServeApp` to avoid threading an extra option shape through;
-  // re-parsing is O(n) over operator-listed patterns and only happens
-  // once at boot.
-  if (opts.allowOrigins && opts.allowOrigins.length > 0) {
-    // `InvalidAllowOriginPatternError` already names the bad pattern
-    // and the canonical form; surface it verbatim.
-    const parsed = parseAllowOriginPatterns(opts.allowOrigins);
-    // A token (any source: --token, env, --require-auth) makes the bearer the
-    // security boundary for wildcard and remotely hosted browser origins.
-    if (parsed.allowAny && !token) {
-      throw new Error(
-        `Refusing to start with --allow-origin '*' but no bearer token ` +
-          `configured. '*' admits any cross-origin browser to the API; ` +
-          `without a token, any local page can drive the daemon. Set ` +
-          `${QWEN_SERVER_TOKEN_ENV} or pass --token, or list specific ` +
-          `origins instead of '*'.`,
-      );
-    }
-    if (
-      parsed.loopbackPortWildcards &&
-      parsed.loopbackPortWildcards.length > 0 &&
-      !token
-    ) {
-      throw new Error(
-        `Refusing to start with a loopback port wildcard in --allow-origin ` +
-          `but no bearer token configured. A port wildcard admits any page ` +
-          `served from that loopback host, on any port; without a token, any ` +
-          `local page can drive the daemon. Set ${QWEN_SERVER_TOKEN_ENV} or ` +
-          `pass --token, or list specific origins instead.`,
-      );
-    }
-    const nonLoopbackHttpOrigin = findNonLoopbackHttpOrigin(parsed);
-    if (nonLoopbackHttpOrigin && !token) {
-      throw new Error(
-        `Refusing to start with --allow-origin ${JSON.stringify(
-          nonLoopbackHttpOrigin,
-        )} but no bearer token configured. Non-loopback HTTP(S) browser ` +
-          `origins can drive the full operator API, including code execution ` +
-          `as the daemon user. Set ${QWEN_SERVER_TOKEN_ENV} or pass --token, ` +
-          `or use a loopback origin.`,
-      );
-    }
-    writeStderrLine(
-      `qwen serve: --allow-origin: ${opts.allowOrigins.join(', ')}` +
-        (parsed.allowAny
-          ? ' (WARNING: `*` admits any cross-origin browser — bearer ' +
-            'token gates API routes; the Web Shell static assets stay ' +
-            'pre-auth in every mode unless --no-web, and /health stays ' +
-            'pre-auth on loopback unless --require-auth is set)'
-          : trustedLoopbackMode
-            ? ' (WARNING: these browser origins receive full API authority ' +
-              'without a bearer token in trusted loopback mode and can ' +
-              'execute code as the daemon user)'
-            : parsed.loopbackPortWildcards &&
-                parsed.loopbackPortWildcards.length > 0
-              ? ' (WARNING: a loopback port wildcard admits any page served ' +
-                'from that loopback host, on any port; the bearer token still ' +
-                'gates API routes)'
-              : ''),
-    );
-  }
   if (opts.allowPrivateAuthBaseUrl) {
     writeStderrLine(
       'qwen serve: --allow-private-auth-base-url enabled; ' +
@@ -3956,6 +3902,76 @@ async function runQwenServeImpl(
     if (remoteOAuthRuntime && opts.enableSessionShell === true) {
       sessionShellCommandEnabled = true;
     }
+  }
+  // Validate `--allow-origin` patterns at boot so
+  // operators discover typos before the daemon advertises
+  // `allow_origin` to clients. Each entry must be either `*` or a value
+  // that round-trips through `new URL(...).origin` — see
+  // `parseAllowOriginPatterns` JSDoc for the strict-by-intent rationale.
+  // The parsed `ParsedAllowOriginPatterns` is then re-derived in
+  // `createServeApp` to avoid threading an extra option shape through;
+  // re-parsing is O(n) over operator-listed patterns and only happens
+  // once at boot. This runs after OAuth bootstrap so an OAuth-enabled
+  // deployment (`remoteOAuthRuntime`, regardless of `allowBearer`) admits a
+  // non-loopback exact origin without an unused bearer token; `*` and loopback
+  // port wildcards still require a token.
+  if (opts.allowOrigins && opts.allowOrigins.length > 0) {
+    // `InvalidAllowOriginPatternError` already names the bad pattern
+    // and the canonical form; surface it verbatim.
+    const parsed = parseAllowOriginPatterns(opts.allowOrigins);
+    // A token (any source: --token, env, --require-auth) makes the bearer the
+    // security boundary for wildcard and remotely hosted browser origins.
+    if (parsed.allowAny && !token) {
+      throw new Error(
+        `Refusing to start with --allow-origin '*' but no bearer token ` +
+          `configured. '*' admits any cross-origin browser to the API; ` +
+          `without a token, any local page can drive the daemon. Set ` +
+          `${QWEN_SERVER_TOKEN_ENV} or pass --token, or list specific ` +
+          `origins instead of '*'.`,
+      );
+    }
+    if (
+      parsed.loopbackPortWildcards &&
+      parsed.loopbackPortWildcards.length > 0 &&
+      !token
+    ) {
+      throw new Error(
+        `Refusing to start with a loopback port wildcard in --allow-origin ` +
+          `but no bearer token configured. A port wildcard admits any page ` +
+          `served from that loopback host, on any port; without a token, any ` +
+          `local page can drive the daemon. Set ${QWEN_SERVER_TOKEN_ENV} or ` +
+          `pass --token, or list specific origins instead.`,
+      );
+    }
+    const nonLoopbackHttpOrigin = findNonLoopbackHttpOrigin(parsed);
+    if (nonLoopbackHttpOrigin && !token && !remoteOAuthRuntime) {
+      throw new Error(
+        `Refusing to start with --allow-origin ${JSON.stringify(
+          nonLoopbackHttpOrigin,
+        )} but no bearer token configured. Non-loopback HTTP(S) browser ` +
+          `origins can drive the full operator API, including code execution ` +
+          `as the daemon user. Set ${QWEN_SERVER_TOKEN_ENV}, pass --token, ` +
+          `configure remote OAuth, or use a loopback origin.`,
+      );
+    }
+    writeStderrLine(
+      `qwen serve: --allow-origin: ${opts.allowOrigins.join(', ')}` +
+        (parsed.allowAny
+          ? ' (WARNING: `*` admits any cross-origin browser — bearer ' +
+            'token gates API routes; the Web Shell static assets stay ' +
+            'pre-auth in every mode unless --no-web, and /health stays ' +
+            'pre-auth on loopback unless --require-auth is set)'
+          : trustedLoopbackMode && !remoteOAuthRuntime
+            ? ' (WARNING: these browser origins receive full API authority ' +
+              'without a bearer token in trusted loopback mode and can ' +
+              'execute code as the daemon user)'
+            : parsed.loopbackPortWildcards &&
+                parsed.loopbackPortWildcards.length > 0
+              ? ' (WARNING: a loopback port wildcard admits any page served ' +
+                'from that loopback host, on any port; the bearer token still ' +
+                'gates API routes)'
+              : ''),
+    );
   }
   let channelSelectionFromSettings = false;
   // An explicit `--channel` selection bounds what this daemon hosts, at boot
@@ -5088,6 +5104,7 @@ async function runQwenServeImpl(
       : {
           effectiveEnv: { ...daemonRuntimeBaseEnv },
           overlayKeys: Object.freeze([] as string[]),
+          workspaceOverlayKeys: Object.freeze([] as string[]),
           envFilePaths: Object.freeze([] as string[]),
           envFileReadFailed: false,
           envFileReadFailures: Object.freeze([]),
@@ -5151,6 +5168,9 @@ async function runQwenServeImpl(
       });
     };
     logRuntimeEnvFileReadFailures(boundWorkspace, runtimeEnvSnapshot);
+    // The spawned session inherits these overlay values already present in its
+    // env, so loadEnvironment's no-override rule cannot mark them.
+    recordWorkspaceSourcedEnvKeys(runtimeEnvSnapshot.workspaceOverlayKeys);
     const bindRuntimeEffectiveEnv = (
       workspace: string,
       runtimeBaseDir: string,
@@ -5181,6 +5201,7 @@ async function runQwenServeImpl(
         if (pinnedMemoryBase !== undefined) {
           effectiveEnv[memoryBaseKey] = pinnedMemoryBase;
         }
+        mcpProvenance.applyStagedReloadProvenance(effectiveEnv, nextEnv);
       };
       replace(initialEnv);
       return { effectiveEnv, replace };
@@ -5197,6 +5218,12 @@ async function runQwenServeImpl(
       boundWorkspace,
       primarySessionRuntimeBaseDir,
       runtimeEnvSnapshot.effectiveEnv,
+    );
+    mcpProvenance.applyWorkspaceMcpProvenance(
+      runtimeEffectiveEnv,
+      runtimeEnvSnapshot.workspaceOverlayKeys,
+      runtimeBootSettings?.workspace?.settings?.env,
+      trustedWorkspace,
     );
     const primaryRuntimeEnv: {
       mode: 'runtime-overlay';
@@ -6440,6 +6467,7 @@ async function runQwenServeImpl(
           };
         }
         logRuntimeEnvFileReadFailures(workspace, refreshedRuntimeEnv);
+        mcpProvenance.stageReloadProvenance(refreshedRuntimeEnv, fresh);
         if (refreshedRuntimeEnv.envFileReadFailed) {
           return {
             updatedKeys: [],
@@ -6451,7 +6479,7 @@ async function runQwenServeImpl(
           fresh.merged,
           workspace,
           trustedWorkspace,
-          { failClosedOnEnvFileReadError: true },
+          mcpProvenance.reloadOptionsFor(fresh),
         );
         if (result.envFileReadFailed) {
           return {
@@ -6614,6 +6642,7 @@ async function runQwenServeImpl(
         : {
             effectiveEnv: { ...daemonRuntimeBaseEnv },
             overlayKeys: Object.freeze([] as string[]),
+            workspaceOverlayKeys: Object.freeze([] as string[]),
             envFilePaths: Object.freeze([] as string[]),
             envFileReadFailed: false,
             envFileReadFailures: Object.freeze([]),
@@ -6648,6 +6677,12 @@ async function runQwenServeImpl(
         envFileReadFailed: snapshot.envFileReadFailed,
         envFileReadFailures: [...snapshot.envFileReadFailures],
       };
+      mcpProvenance.applyWorkspaceMcpProvenance(
+        effectiveEnv,
+        snapshot.workspaceOverlayKeys,
+        settings?.workspace?.settings?.env,
+        trusted,
+      );
       return {
         metadata,
         effectiveEnv,
@@ -6698,6 +6733,7 @@ async function runQwenServeImpl(
           };
         }
         logRuntimeEnvFileReadFailures(workspace, refreshedRuntimeEnv);
+        mcpProvenance.stageReloadProvenance(refreshedRuntimeEnv, fresh);
         if (refreshedRuntimeEnv.envFileReadFailed) {
           return {
             updatedKeys: [],
@@ -7118,6 +7154,7 @@ async function runQwenServeImpl(
               };
             }
             logRuntimeEnvFileReadFailures(workspace, refreshedRuntimeEnv);
+            mcpProvenance.stageReloadProvenance(refreshedRuntimeEnv, fresh);
             if (refreshedRuntimeEnv.envFileReadFailed) {
               return {
                 updatedKeys: [],
@@ -7129,7 +7166,7 @@ async function runQwenServeImpl(
               fresh.merged,
               workspace,
               secondaryTrusted,
-              { failClosedOnEnvFileReadError: true },
+              mcpProvenance.reloadOptionsFor(fresh),
             );
             if (result.envFileReadFailed) {
               return {
@@ -7918,6 +7955,7 @@ async function runQwenServeImpl(
                 };
               }
               logRuntimeEnvFileReadFailures(workspace, refreshedRuntimeEnv);
+              mcpProvenance.stageReloadProvenance(refreshedRuntimeEnv, fresh);
               if (refreshedRuntimeEnv.envFileReadFailed) {
                 return {
                   updatedKeys: [],
@@ -7929,7 +7967,7 @@ async function runQwenServeImpl(
                 fresh.merged,
                 workspace,
                 trusted,
-                { failClosedOnEnvFileReadError: true },
+                mcpProvenance.reloadOptionsFor(fresh),
               );
               if (result.envFileReadFailed) {
                 return {
@@ -9375,6 +9413,12 @@ async function runQwenServeImpl(
           }
           await workspaceRuntimeRemoval.runtimeAdded(runtimeAdded);
         },
+        onHistoryIncomplete: (entry) => {
+          daemonLog.warn(
+            'snapshot consumer history is incomplete: worktree snapshot anchors are preserved instead of reclaimed, and trust increases are not applied.',
+            { workspace: entry.workspaceCwd },
+          );
+        },
         onError: (entry, error) => {
           daemonLog.error(
             `workspace trust reconciliation failed for ${entry.workspaceCwd}`,
@@ -9902,8 +9946,15 @@ async function runQwenServeImpl(
               for (const baseDir of targetBaseDirs) {
                 pendingLiveDiscoveryBaseDirs.add(baseDir);
               }
+              const liveDiscoveryUrl = hostedHarnessPullMode
+                ? ''
+                : formatChannelWorkerDaemonUrl(
+                    optsIn.hostname,
+                    actualPort,
+                    tlsOptions !== undefined,
+                  );
               const record = {
-                url,
+                url: liveDiscoveryUrl,
                 ...(token ? { token } : {}),
                 protocolVersion: LIVE_HOST_PROTOCOL_VERSION,
                 pid: process.pid,

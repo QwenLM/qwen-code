@@ -14,17 +14,21 @@ import { createPortal } from 'react-dom';
 import {
   BotIcon,
   CalendarClockIcon,
+  ChevronRightIcon,
   CircleAlertIcon,
   CircleHelpIcon,
   CirclePauseIcon,
   ClockIcon,
   LoaderCircleIcon,
+  type LucideIcon,
   SquareActivityIcon,
   SquareTerminalIcon,
   WorkflowIcon,
 } from 'lucide-react';
 import type { DaemonSessionTaskWithWorkflowStatus } from '@qwen-code/sdk/daemon';
+import { resolveScrollBehavior } from '../hooks/usePrefersReducedMotion';
 import { useI18n } from '../i18n';
+import { cn } from '../lib/utils';
 import { useSharedNow } from '../hooks/useSharedNow';
 import { getShadowAwareActiveElement, isFocusUnclaimed } from '../utils/dom';
 import {
@@ -46,6 +50,16 @@ export interface ComposerTaskChipsHandle {
 
 export interface ComposerTaskChipsProps {
   tasks: readonly ComposerChipTask[];
+  intents?: {
+    title: string;
+    dismiss: ReactNode;
+    items: readonly {
+      kind: string;
+      label: string;
+      icon: LucideIcon;
+      onSelect: (button: HTMLButtonElement) => void;
+    }[];
+  };
   taskSnapshotAt?: number;
   /** Whether background agents get a chip (hosts without agent surfaces opt out). */
   includeAgents: boolean;
@@ -197,8 +211,8 @@ function TaskStatus({ task, now }: { task: ComposerChipTask; now: number }) {
  * Chips above the composer for this session's unfinished background work —
  * one per kind ("1 workflow", "2 shells"). A chip that stands for a single
  * task toggles its detail; one that stands for several opens a list above the
- * row to pick from and collapses that list on repeat activation. Finished
- * tasks have no chip, so the row clears itself.
+ * row to pick from and collapses that list on repeat activation. Session
+ * shortcuts follow the task chips and can also appear on their own.
  */
 export const ComposerTaskChips = forwardRef<
   ComposerTaskChipsHandle,
@@ -206,6 +220,7 @@ export const ComposerTaskChips = forwardRef<
 >(function ComposerTaskChips(
   {
     tasks,
+    intents,
     taskSnapshotAt,
     includeAgents,
     onSelectTask,
@@ -224,12 +239,22 @@ export const ComposerTaskChips = forwardRef<
     [includeAgents, tasks],
   );
   const [openKind, setOpenKind] = useState<ComposerTaskChipKind | null>(null);
+  const [canScrollStart, setCanScrollStart] = useState(false);
+  const [canScrollEnd, setCanScrollEnd] = useState(false);
   const openGroup: ComposerTaskChipGroup | undefined = groups.find(
     (group) => group.kind === openKind && group.tasks.length > 1,
   );
   const showScheduledChip =
     activeScheduledCount > 0 && Boolean(onOpenScheduledTasks);
+  const kinds = useMemo(() => {
+    const keys: string[] = groups.map((group) => group.kind);
+    if (showScheduledChip) keys.push('scheduled');
+    if (intents) keys.push(...intents.items.map((item) => item.kind));
+    return keys;
+  }, [groups, showScheduledChip, intents]);
+  const firstKind = kinds[0];
   const rootRef = useRef<HTMLDivElement>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const chipRefs = useRef(new Map<string, HTMLButtonElement>());
   const focusedElementRef = useRef<{ element: HTMLElement; root: Node } | null>(
@@ -247,16 +272,35 @@ export const ComposerTaskChips = forwardRef<
     ref,
     () => ({
       focus() {
-        const kind =
-          groups[0]?.kind ?? (showScheduledChip ? 'scheduled' : undefined);
-        const chip = kind ? chipRefs.current.get(kind) : undefined;
+        const chip = firstKind && chipRefs.current.get(firstKind);
         if (!chip) return false;
         chip.focus({ preventScroll: true });
         return true;
       },
     }),
-    [groups, showScheduledChip],
+    [firstKind],
   );
+
+  useLayoutEffect(() => {
+    const toolbar = toolbarRef.current;
+    if (!toolbar || typeof ResizeObserver === 'undefined') return;
+    const update = () => {
+      const max = toolbar.scrollWidth - toolbar.clientWidth;
+      const offset = Math.min(max, Math.abs(toolbar.scrollLeft));
+      setCanScrollStart(offset > 1);
+      setCanScrollEnd(max - offset > 1);
+    };
+    const observer = new ResizeObserver(update);
+    observer.observe(toolbar);
+    toolbar.querySelectorAll(`.${styles.chipWrap}`).forEach((chip) => {
+      observer.observe(chip);
+    });
+    toolbar.addEventListener('scroll', update, { passive: true });
+    return () => {
+      observer.disconnect();
+      toolbar.removeEventListener('scroll', update);
+    };
+  }, [groups, showScheduledChip]);
 
   // A list whose group shrank to one task (or vanished) closes for good,
   // rather than popping back open if the group grows again.
@@ -286,11 +330,10 @@ export const ComposerTaskChips = forwardRef<
       (focusedKind &&
         chipRefs.current.get(focusedKind as ComposerTaskChipKind)) ||
       (openKind && chipRefs.current.get(openKind)) ||
-      chipRefs.current.get(groups[0]?.kind) ||
-      (showScheduledChip ? chipRefs.current.get('scheduled') : undefined);
+      (firstKind && chipRefs.current.get(firstKind));
     if (chip) chip.focus({ preventScroll: true });
     else onReturnToInput?.();
-  }, [groups, openKind, onReturnToInput, showScheduledChip]);
+  }, [kinds, firstKind, openKind, onReturnToInput]);
 
   const listOpen = Boolean(openGroup);
   const containsNode = (node: Node | null): boolean =>
@@ -345,7 +388,7 @@ export const ComposerTaskChips = forwardRef<
     };
   }, [listOpen]);
 
-  if (groups.length === 0 && !showScheduledChip) return null;
+  if (!firstKind) return null;
 
   const selectTask = (
     task: ComposerChipTask,
@@ -406,12 +449,12 @@ export const ComposerTaskChips = forwardRef<
     setOpenKind(group.kind);
   };
 
+  const chipRef = (kind: string) => (node: HTMLButtonElement | null) => {
+    if (node) chipRefs.current.set(kind, node);
+    else chipRefs.current.delete(kind);
+  };
+
   const focusChipAt = (index: number) => {
-    const kinds: (ComposerTaskChipKind | 'scheduled')[] = groups.map(
-      (group) => group.kind,
-    );
-    if (showScheduledChip) kinds.push('scheduled');
-    if (kinds.length === 0) return;
     const kind = kinds[(index + kinds.length) % kinds.length];
     chipRefs.current.get(kind)?.focus({ preventScroll: true });
   };
@@ -480,6 +523,27 @@ export const ComposerTaskChips = forwardRef<
     });
   };
 
+  function scrollButton(edge: 'start' | 'end') {
+    return (
+      <button
+        data-edge={edge}
+        type="button"
+        tabIndex={-1}
+        aria-label={t(edge === 'start' ? 'common.previous' : 'common.next')}
+        onClick={() => {
+          const toolbar = toolbarRef.current;
+          const direction = (edge === 'start') === isRtl ? 1 : -1;
+          toolbar?.scrollBy({
+            left: direction * toolbar.clientWidth * 0.8,
+            behavior: resolveScrollBehavior('smooth'),
+          });
+        }}
+      >
+        <ChevronRightIcon size={22} aria-hidden="true" />
+      </button>
+    );
+  }
+
   const listPortalTarget = listContainerRef?.current ?? null;
   const listNode = openGroup ? (
     <div
@@ -529,7 +593,10 @@ export const ComposerTaskChips = forwardRef<
   return (
     <div
       ref={rootRef}
-      className={styles.root}
+      className={cn(
+        styles.root,
+        intents && 'group/status relative grow pe-8 pointer-coarse:pe-[44px]',
+      )}
       data-web-shell-composer-task-chips=""
       data-testid="composer-task-chips"
       onPointerDown={() => {
@@ -562,10 +629,27 @@ export const ComposerTaskChips = forwardRef<
           ? createPortal(listNode, listPortalTarget)
           : listNode)}
       <div
+        ref={toolbarRef}
         className={styles.chips}
         role="toolbar"
         aria-label={t('tasks.title')}
+        onFocus={({ currentTarget, target }) => {
+          if (
+            target.matches(':focus-visible') &&
+            currentTarget.scrollWidth > currentTarget.clientWidth
+          ) {
+            // Keyboard navigation uses preventScroll. Reveal the chip and its "?" together.
+            target.parentElement?.scrollIntoView({
+              block: 'nearest',
+              inline: 'nearest',
+            });
+          }
+        }}
       >
+        <div className={styles.scrollControls}>
+          {canScrollStart && scrollButton('start')}
+          {canScrollEnd && scrollButton('end')}
+        </div>
         {groups.map((group, index) => {
           const moving = group.tasks.some(isMoving);
           const waiting = group.tasks.some(isWaiting);
@@ -573,10 +657,7 @@ export const ComposerTaskChips = forwardRef<
           const single = multiple ? undefined : group.tasks[0];
           const chip = (
             <button
-              ref={(node) => {
-                if (node) chipRefs.current.set(group.kind, node);
-                else chipRefs.current.delete(group.kind);
-              }}
+              ref={chipRef(group.kind)}
               type="button"
               className={styles.chip}
               data-kind={group.kind}
@@ -643,10 +724,7 @@ export const ComposerTaskChips = forwardRef<
         {showScheduledChip && (
           <span className={styles.chipWrap}>
             <button
-              ref={(node) => {
-                if (node) chipRefs.current.set('scheduled', node);
-                else chipRefs.current.delete('scheduled');
-              }}
+              ref={chipRef('scheduled')}
               type="button"
               className={styles.chip}
               data-kind="scheduled"
@@ -664,7 +742,41 @@ export const ComposerTaskChips = forwardRef<
             </button>
           </span>
         )}
+        {intents && (
+          <div
+            role="group"
+            aria-label={intents.title}
+            data-web-shell-intent-chips
+            className="contents"
+          >
+            {intents.items.map(({ kind, label, icon: Icon, onSelect }) => (
+              <span key={kind} className={styles.chipWrap}>
+                <button
+                  ref={chipRef(kind)}
+                  type="button"
+                  className={styles.chip}
+                  data-kind={kind}
+                  title={label}
+                  onKeyDown={(event) =>
+                    handleChipKeyDown(event, kinds.indexOf(kind))
+                  }
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setOpenKind(null);
+                    onSelect(event.currentTarget);
+                  }}
+                >
+                  <span className={styles.state} aria-hidden="true">
+                    <Icon />
+                  </span>
+                  <span className={styles.chipLabel}>{label}</span>
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
       </div>
+      {intents?.dismiss}
     </div>
   );
 });

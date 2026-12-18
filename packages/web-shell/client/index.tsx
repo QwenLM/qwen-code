@@ -71,6 +71,18 @@ export type {
   ManagedToolResultResponse,
   ManagedWorkspaceArtifactReader,
 } from './components/managed/managed-tool-result-types';
+export type {
+  ManagedDeliverableArtifact,
+  ManagedDeliverableArtifactPage,
+  ManagedDeliverableContentOptions,
+  ManagedDeliverableQueryOptions,
+  ManagedDeliverableQueryRequest,
+  ManagedDeliverablesProvider,
+} from './components/managed/managed-deliverables-types';
+export {
+  createManagedDeliverablesArtifactsProvider,
+  toWebShellDeliverableArtifact,
+} from './components/managed/managed-deliverables-adapter';
 export {
   WEB_SHELL_CAPABILITIES,
   WEB_SHELL_SESSION_ARTIFACTS_CAPABILITY,

@@ -4144,6 +4144,20 @@ export class LlmClient {
       await this.config.assertCanStartTurn();
     }
     if (
+      (messageType === SendMessageType.UserQuery ||
+        messageType === SendMessageType.Cron ||
+        messageType === SendMessageType.Notification ||
+        messageType === SendMessageType.Retry) &&
+      !options?.isConcurrentSideQuery
+    ) {
+      const requestText = partToString(request);
+      const autofixPrompt =
+        options?.submittedPrompt !== undefined
+          ? `${options.submittedPrompt}\n${requestText}`
+          : requestText;
+      await this.config.enableAutofixPrToolForPrompt?.(autofixPrompt);
+    }
+    if (
       messageType === SendMessageType.UserQuery &&
       !options?.isConcurrentSideQuery
     )
