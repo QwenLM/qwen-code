@@ -42,12 +42,14 @@ mechanical:
 - `evals/test-helper.ts` — exports `evalTest(policy, evalCase)`, a Vitest
   wrapper. `policy` is `'ALWAYS_PASSES' | 'USUALLY_PASSES'`; `evalCase` is
   `{ name, prompt, params?, assert(rig, result), log? }`.
-- `evals/llm-judge.ts` — `LLMJudge` wrapping the core
-  `BaseLlmClient.generateContent`: `judgeYesNo(question, options)` returns
-  `{ verdict, reasoning, votes }`, with `selfConsistencyRuns` (default 1, use
-  3 or 5 for majority voting) and a configurable judge model defaulting to a
-  fast small-tier model. The judge runs under a utility role and a dedicated
-  `promptId`, with a strict system instruction that demands a bare `YES`/`NO`.
+- `evals/llm-judge.ts` — `LLMJudge` built on the core `runSideQuery` helper
+  (`packages/core/src/utils/sideQuery.ts`), which already resolves the model,
+  derives the `promptId`, and validates a JSON schema:
+  `judgeYesNo(question, options)` returns `{ verdict, reasoning, votes }`,
+  with `selfConsistencyRuns` (default 1, use 3 or 5 for majority voting) and
+  an optional judge-model override. The judge takes the helper's default, the
+  configured fast model (`fastModel`), and its system instruction demands a
+  bare `YES`/`NO`.
 - `evals/*.eval.ts` — the cases themselves, one behavior per file.
 - `evals/README.md` — the authoring rules (mirroring upstream's: realistic
   but small scenarios, unambiguous assertions, fail-first, less-is-more).
@@ -81,7 +83,8 @@ model:
 - `PASS` / `FAIL`: the run completed and the assertion or the judge reached a
   decision.
 - `INDETERMINATE`: the harness or the judge could not decide — the run timed
-  out, the judge call errored, or a self-consistency vote split evenly. It is
+  out, the judge call errored, the judge's reply was not a bare `YES`/`NO`, or
+  a self-consistency vote split evenly. It is
   reported apart from `FAIL`, so a CI flake or an API outage is never read as a
   behavioral regression, and it neither extends nor breaks a promotion streak:
   the next nightly run measures the case again.
@@ -97,7 +100,7 @@ Evals call real models. Controls:
 
 - `USUALLY_PASSES` runs only nightly; `ALWAYS_PASSES` stays small and uses
   short prompts.
-- Judging uses the small-tier model, not the working model.
+- Judging uses the configured fast model (`fastModel`), not the working model.
 - When no API key is present, evals skip with a logged reason rather than
   fail — local development without keys stays green. CI provides the key via
   a secret and is the only place the suites actually execute.
@@ -118,8 +121,8 @@ Evals call real models. Controls:
 1. `evals/test-helper.ts` + rig composition + `LLMJudge`, with unit tests for
    the helper and judge parsing (mock client).
 2. Three seed evals, all `USUALLY_PASSES`, on the highest-value steering
-   surfaces: tool selection under the compaction context-remaining tool
-   (#17320 family), shell-output untrusted framing adherence (#17325 family),
+   surfaces: memory recall injecting the right memory and not noise (#16517
+   family), shell-output untrusted framing adherence (#17325 family),
    compaction summary preserving failure reasons (#17314 family).
 3. Nightly workflow publishing per-eval pass rates; npm scripts
    `test:always_passing_evals` / `test:all_evals` matching upstream's names.
@@ -131,7 +134,7 @@ Evals call real models. Controls:
 
 | Risk                       | Mitigation                                                                                             |
 | -------------------------- | ------------------------------------------------------------------------------------------------------ |
-| API spend                  | nightly-only for the volatile tier; small-tier judge; short prompts; budget gate                       |
+| API spend                  | nightly-only for the volatile tier; fast-model judge; short prompts; budget gate                       |
 | Flakiness blocks work      | new evals can never gate CI (`USUALLY_PASSES`); promotion requires a measured streak                   |
 | Flake read as a regression | `INDETERMINATE` is its own outcome; pass rates and streaks count graded cases only                     |
 | CI time                    | `ALWAYS_PASSES` ≤ 10 fast cases; `USUALLY_PASSES` never in the PR lane                                 |
@@ -145,20 +148,18 @@ Evals call real models. Controls:
 - Without an API key, the eval suites skip cleanly and every existing lane
   stays green.
 - With a key, the three seed evals run and produce per-eval results.
-- A run timeout, a judge API error, and an even self-consistency vote each
-  settle `INDETERMINATE` with `accepted: null`, and leave the pass rate
-  unchanged.
+- A run timeout, a judge API error, a judge reply that is not a bare
+  `YES`/`NO`, and an even self-consistency vote each settle `INDETERMINATE`
+  with `accepted: null`, and leave the pass rate unchanged.
 - Nightly workflow publishes the pass-rate artifact; promotion/demotion rules
   are documented and followed.
 - The PR CI lane runs only promoted (`ALWAYS_PASSES`) evals.
 
 ## Open questions
 
-1. Which model is the small-tier judge default in this repo's routing
-   (upstream uses a flash-tier default; the equivalent here needs a pick)?
-2. Nightly budget cap per run (proposed: time-boxed, fail-open on budget
+1. Nightly budget cap per run (proposed: time-boxed, fail-open on budget
    exhaustion rather than red).
-3. Does v1 ship with an empty `ALWAYS_PASSES` set until the first promotion,
+2. Does v1 ship with an empty `ALWAYS_PASSES` set until the first promotion,
    or seed one trivial case to exercise the lane end to end?
-4. Key provisioning for external contributors — CI-only, or a documented
+3. Key provisioning for external contributors — CI-only, or a documented
    local path?

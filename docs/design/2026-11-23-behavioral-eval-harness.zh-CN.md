@@ -2,8 +2,8 @@
 
 [English](2026-11-23-behavioral-eval-harness.md) | [简体中文](2026-11-23-behavioral-eval-harness.zh-CN.md)
 
-状态：提案。尚无实现；本文是 buy-in 载体——先固定设计供维护者裁决或裁剪，
-代码落地之前任何人都可以改。
+状态：提案。尚无实现；本文是 buy-in 载体——先固定设计，供维护者在任何代码
+落地之前裁决或裁剪。
 
 ## 为什么
 
@@ -35,11 +35,12 @@
 - `evals/test-helper.ts` — 导出 `evalTest(policy, evalCase)`，一个 Vitest
   包装。`policy` 为 `'ALWAYS_PASSES' | 'USUALLY_PASSES'`；`evalCase` 为
   `{ name, prompt, params?, assert(rig, result), log? }`。
-- `evals/llm-judge.ts` — `LLMJudge` 包装 core 的
-  `BaseLlmClient.generateContent`：`judgeYesNo(question, options)` 返回
+- `evals/llm-judge.ts` — `LLMJudge` 基于 core 的 `runSideQuery` 助手
+  （`packages/core/src/utils/sideQuery.ts`），模型解析、`promptId` 派生与
+  JSON schema 校验由它负责：`judgeYesNo(question, options)` 返回
   `{ verdict, reasoning, votes }`，`selfConsistencyRuns`（默认 1，多数投票用
-  3 或 5）与可配置的评审模型（默认取小杯快速档）。评审以 utility role 加
-  专用 `promptId` 运行，系统提示词严格要求裸 `YES`/`NO`。
+  3 或 5）与可选的评审模型覆盖。评审默认取助手解析出的模型，即配置的快速
+  模型（`fastModel`）；系统提示词严格要求裸 `YES`/`NO`。
 - `evals/*.eval.ts` — 用例本身，一个行为一个文件。
 - `evals/README.md` — 撰写规则（镜像上游：场景真实但小、断言无歧义、
   fail-first、less-is-more）。
@@ -66,9 +67,10 @@ bundle），复用 `integration-tests/` 已验证的交互模式（行为可从�
 每条用例落定为三种结果之一，且只有 `FAIL` 计入模型行为：
 
 - `PASS` / `FAIL`：运行完成，断言或评审模型给出了判定。
-- `INDETERMINATE`：harness 或评审模型无法判定——运行超时、评审调用出错，或
-  自一致性投票平局。它与 `FAIL` 分开上报，CI 抖动或 API 故障不会被读成行为
-  回归；它既不延长也不打断晋升 streak：下一个夜间运行重新测量该用例。
+- `INDETERMINATE`：harness 或评审模型无法判定——运行超时、评审调用出错、
+  评审回复不是裸 `YES`/`NO`，或自一致性投票平局。它与 `FAIL` 分开上报，CI
+  抖动或 API 故障不会被读成行为回归；它既不延长也不打断晋升 streak：下一个
+  夜间运行重新测量该用例。
 
 结果记录把“运行产出了什么”与“是否被接受”分开保存。`produced` 在运行落定
 时即填入；`accepted` 在断言或评审模型给出判定前保持 `null`，`INDETERMINATE`
@@ -79,7 +81,7 @@ bundle），复用 `integration-tests/` 已验证的交互模式（行为可从�
 评测调用真实模型。控制手段：
 
 - `USUALLY_PASSES` 只在夜间跑；`ALWAYS_PASSES` 保持小且用短提示。
-- 评审用小杯模型，不用工作模型。
+- 评审用配置的快速模型（`fastModel`），不用工作模型。
 - 没有 API key 时评测带原因跳过而非失败——无 key 的本地开发保持绿。CI
   通过 secret 提供 key，是唯一真正执行这些套件的地方。
 - 夜间 lane 遵守仓库的 CI 预算门禁。
@@ -95,8 +97,8 @@ bundle），复用 `integration-tests/` 已验证的交互模式（行为可从�
 
 1. `evals/test-helper.ts` + rig 组装 + `LLMJudge`，helper 与评审解析
    （mock client）带单元测试。
-2. 三条种子评测，全部 `USUALLY_PASSES`，落在最高价值的引导面：压缩上下文
-   剩余工具下的工具选择（#17320 族）、shell 输出不可信框定的遵守（#17325
+2. 三条种子评测，全部 `USUALLY_PASSES`，落在最高价值的引导面：记忆召回注入
+   正确记忆而非噪声（#16517 族）、shell 输出不可信框定的遵守（#17325
    族）、压缩摘要保留失败原因（#17314 族）。
 3. 夜间 workflow 发布每评测通过率；npm 脚本 `test:always_passing_evals` /
    `test:all_evals` 与上游同名。
@@ -107,7 +109,7 @@ bundle），复用 `integration-tests/` 已验证的交互模式（行为可从�
 
 | 风险           | 缓解                                                             |
 | -------------- | ---------------------------------------------------------------- |
-| API 开销       | 易变档只夜间跑；小杯评审模型；短提示；预算门禁                   |
+| API 开销       | 易变档只夜间跑；快速评审模型；短提示；预算门禁                   |
 | 抖动阻塞工作   | 新评测永不门禁 CI（`USUALLY_PASSES`）；晋升需要实测 streak       |
 | 抖动被读成回归 | `INDETERMINATE` 是独立结果；通过率与 streak 只统计已判定的用例   |
 | CI 时间        | `ALWAYS_PASSES` ≤ 10 条快速用例；`USUALLY_PASSES` 永不进 PR lane |
@@ -119,16 +121,14 @@ bundle），复用 `integration-tests/` 已验证的交互模式（行为可从�
 - `evalTest` + `LLMJudge` 有单元测试；解析与投票用 mock client 验证。
 - 无 API key 时评测套件干净跳过，所有既有 lane 保持绿。
 - 有 key 时三条种子评测可运行并产出每评测结果。
-- 运行超时、评审 API 出错、自一致性投票平局，各自落定为 `INDETERMINATE`
-  且 `accepted: null`，不改变通过率。
+- 运行超时、评审 API 出错、评审回复不是裸 `YES`/`NO`、自一致性投票平局，
+  各自落定为 `INDETERMINATE` 且 `accepted: null`，不改变通过率。
 - 夜间 workflow 发布通过率产物；晋升/降级规则成文且被遵守。
 - PR CI lane 只跑已晋升的（`ALWAYS_PASSES`）评测。
 
 ## 待定问题
 
-1. 本仓库路由下的小杯评审模型默认值选哪个（上游用 flash 档默认；这里的
-   等价物需要拍板）？
-2. 夜间单次运行的预算上限（提案：时间盒，预算耗尽时 fail-open 而非报红）。
-3. v1 是让 `ALWAYS_PASSES` 从空集开始等首次晋升，还是种一条平凡用例把
+1. 夜间单次运行的预算上限（提案：时间盒，预算耗尽时 fail-open 而非报红）。
+2. v1 是让 `ALWAYS_PASSES` 从空集开始等首次晋升，还是种一条平凡用例把
    lane 端到端打通？
-4. 外部贡献者的 key 供给——仅 CI，还是文档化的本地路径？
+3. 外部贡献者的 key 供给——仅 CI，还是文档化的本地路径？
