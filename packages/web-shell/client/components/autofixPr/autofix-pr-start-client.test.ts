@@ -565,4 +565,33 @@ describe('executeBatchWatchStarts', () => {
       ],
     });
   });
+
+  it('counts an already-in-flight target as failed instead of started', async () => {
+    const summary = await executeBatchWatchStarts({
+      targets: [1, 2].map(makeTarget),
+      startOne: async (target) =>
+        target.prNumber === 1
+          ? {
+              ok: true,
+              transport: 'rest',
+              queued: false,
+              alreadyInFlight: true,
+            }
+          : { ok: true, transport: 'rest', queued: false },
+    });
+
+    expect(summary).toEqual({
+      total: 2,
+      started: 1,
+      queued: 0,
+      degradedCount: 0,
+      failed: [
+        {
+          prNumber: 1,
+          prUrl: 'https://github.com/acme/widgets/pull/1',
+          error: 'Already starting',
+        },
+      ],
+    });
+  });
 });

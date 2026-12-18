@@ -1289,6 +1289,11 @@ function dayTokens(byModel: Map<string, TokenUsageDayModelTotals>): {
   return { tokens, input, cached };
 }
 
+/** Clamp a cached-token share to the 0..1 range promised by the dashboard contract. */
+function clampCacheReadRate(rate: number): number {
+  return Math.max(0, Math.min(1, rate));
+}
+
 function buildHeatmap(
   table: UsageDayModelTable,
   startKey: string,
@@ -1298,7 +1303,10 @@ function buildHeatmap(
   for (const [day, byModel] of table) {
     if (day < startKey || day > endKey) continue;
     const { tokens, input, cached } = dayTokens(byModel);
-    heatmap[day] = { tokens, cacheReadRate: input > 0 ? cached / input : 0 };
+    heatmap[day] = {
+      tokens,
+      cacheReadRate: input > 0 ? clampCacheReadRate(cached / input) : 0,
+    };
   }
   return heatmap;
 }
@@ -1538,14 +1546,18 @@ export function buildUsageDashboard(
     toolCalls: report.tools.totalCalls,
     linesAdded: report.files.linesAdded,
     linesRemoved: report.files.linesRemoved,
-    cacheReadRate: inputTokens > 0 ? cachedTokens / inputTokens : 0,
+    cacheReadRate:
+      inputTokens > 0 ? clampCacheReadRate(cachedTokens / inputTokens) : 0,
   };
 
   const models: UsageModelShare[] = [...windowModels]
     .map(([model, m]) => ({
       model,
       totalTokens: modelTokens(m),
-      cacheReadRate: m.inputTokens > 0 ? m.cachedTokens / m.inputTokens : 0,
+      cacheReadRate:
+        m.inputTokens > 0
+          ? clampCacheReadRate(m.cachedTokens / m.inputTokens)
+          : 0,
       share: totalTokens > 0 ? modelTokens(m) / totalTokens : 0,
     }))
     .sort((a, b) => b.totalTokens - a.totalTokens);
