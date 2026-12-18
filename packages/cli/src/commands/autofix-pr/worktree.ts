@@ -20,7 +20,11 @@ import {
 import { GIT_TIMEOUT_MS, gitOpt, gitProbe, gitRaw } from '../review/lib/git.js';
 import { shellQuotePath } from '../review/lib/shell-quote.js';
 import { redirectedAncestor, sanitizedGitEnv } from '../review/lib/worktree.js';
-import type { AutofixPrPaths } from './state.js';
+import {
+  trustAnchor,
+  type AutofixPrPaths,
+  type AutofixPrState,
+} from './state.js';
 import { AutofixPrRefusal } from './refusal.js';
 
 /**
@@ -689,4 +693,50 @@ export function isAncestor(
   throw new Error(
     `git cannot compare ${ancestor.slice(0, 12)} with ${descendant.slice(0, 12)} in ${worktreePath}`,
   );
+}
+
+/**
+ * Whether `push --adopt` could succeed on this checkout's own evidence: HEAD
+ * builds on the round snapshot head, and this checkout created at least one of
+ * the commits in between. Those are the two local questions `push --adopt`
+ * answers before it asks the remote, and a helper that prints a recovery
+ * command asks them too — a hint naming a command that cannot succeed sends
+ * the round down a dead end. Presence is not origin: a commit another client
+ * pulled into this checkout sits on the PR head exactly like this round's own.
+ *
+ * Fail-closed, because the answer is advice: no confirmed trust anchor, a
+ * worktree whose git directory the clone does not keep, and any git answer
+ * that is not a clear yes all mean "do not recommend adoption". Only the
+ * worktree's own git directory is read — `merge-base` and `reflog show` enter
+ * no submodule — so the submodule git directories are not asked about.
+ */
+export function adoptableInCheckout(
+  paths: AutofixPrPaths,
+  state: AutofixPrState,
+  snapshotHead: string,
+  head: string,
+): boolean {
+  // An in-place watch works in the checkout the state names, not the worktree
+  // path the PR number alone derives.
+  const worktreePath =
+    state.inPlace === true ? state.worktreePath : paths.worktreePath;
+  let trustRoot: string;
+  try {
+    trustRoot = trustAnchor(state);
+  } catch {
+    return false;
+  }
+  const untrusted =
+    state.inPlace === true
+      ? untrustedCheckoutGit(worktreePath, trustRoot)
+      : untrustedGitfile(worktreePath, trustRoot);
+  if (untrusted !== null) return false;
+  try {
+    return (
+      isAncestor(worktreePath, snapshotHead, head) &&
+      createdInCheckout(worktreePath, snapshotHead, head)
+    );
+  } catch {
+    return false;
+  }
 }

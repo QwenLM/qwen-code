@@ -49,6 +49,7 @@ import {
   type PendingPost,
 } from './state.js';
 import { assertNoFixInFlight, roundSnapshotPath } from './fix.js';
+import { adoptableInCheckout } from './worktree.js';
 import { appendActivity } from './activity.js';
 import {
   computeCommentRevision,
@@ -132,8 +133,9 @@ export interface ReplyOutcome {
     reason: ResolveSkipReason;
     /** Set when the failure was judged transient: a second pass may work. */
     transient?: true;
-    /** Actionable next step when a supported recovery path exists (e.g.
-     * adopting an externally-pushed commit already synced from the remote). */
+    /** Actionable next step when a supported recovery path exists — one this
+     * checkout could actually run (e.g. adopting an externally-pushed commit
+     * already synced from the remote that this checkout created). */
     hint?: string;
   }>;
 }
@@ -1324,7 +1326,10 @@ function replyLocked(
         state.alreadyOnRemoteSha === head &&
         roundSnap.headSha !== null &&
         roundSnap.headSha !== head &&
-        roundSnap.roundId !== null
+        roundSnap.roundId !== null &&
+        // Presence is not origin: name the recovery command only when this
+        // checkout could actually run it.
+        adoptableInCheckout(paths, state, roundSnap.headSha, head)
           ? `commit ${head.slice(0, 12)} was pushed outside autofix-pr; run \`qwen autofix-pr push ${args.pr} --adopt --snapshot-round ${roundSnap.roundId}\` and re-run reply to resolve`
           : undefined;
       for (const reply of resolveCandidates) {

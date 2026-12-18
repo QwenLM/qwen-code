@@ -34,6 +34,7 @@ import {
 import { resolveEffectiveMaxPushes } from './watch-profile.js';
 import { assertNoFixInFlight, readRoundSnapshot } from './fix.js';
 import {
+  adoptableInCheckout,
   checkoutHoldsWork,
   createdInCheckout,
   hasUncommittedChanges,
@@ -319,12 +320,13 @@ function pushLocked(
       ? snapshotRound
       : null;
   const worktree = paths.worktreePath;
+  const trustRoot = trustAnchor(state);
   requireWorktree(
     paths,
     prNumber,
     root,
     false,
-    trustAnchor(state),
+    trustRoot,
     state.inPlace === true,
   );
   // An in-place checkout holds the watch's own files under .qwen/tmp:
@@ -410,7 +412,10 @@ function pushLocked(
         state.alreadyOnRemoteSha === head &&
         roundSnap.headSha !== null &&
         roundSnap.headSha !== head &&
-        roundSnap.roundId !== null
+        roundSnap.roundId !== null &&
+        // `alreadyOnRemoteSha` is presence: name the recovery command only
+        // when this checkout could actually run it.
+        adoptableInCheckout(paths, state, roundSnap.headSha, head)
       ) {
         return {
           pushed: false,

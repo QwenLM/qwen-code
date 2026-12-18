@@ -658,6 +658,24 @@ describe.skipIf(process.platform === 'win32')(
       expect(readState(paths.statePath)?.lastPush).toBeUndefined();
       expect(threadResolved('PRRT_901')).toBe(false);
 
+      // Nor may either recovery channel recommend the adoption that refusal
+      // just proved cannot succeed: `alreadyOnRemoteSha` is presence, so a
+      // plain `push` and `reply` both ask this checkout's authorship before
+      // naming `--adopt`.
+      const [plain] = await cli('push', '7', '--snapshot-round', roundId);
+      expect(plain).toMatchObject({
+        pushed: false,
+        reason: 'nothing to push: HEAD is the PR head',
+      });
+
+      const [skipped] = await cli('reply', '7', planPath);
+      const [skip] = skipped['resolveSkipped'] as Array<
+        Record<string, unknown>
+      >;
+      expect(skip).toMatchObject({ replyTo: 901, reason: 'not_pushed' });
+      expect(skip['hint']).toBeUndefined();
+      expect(threadResolved('PRRT_901')).toBe(false);
+
       // Nor may an explicit `--adopt` resolve the thread on it.
       const [refused] = await cli(
         'push',
