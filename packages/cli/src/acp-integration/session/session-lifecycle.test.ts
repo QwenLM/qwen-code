@@ -3234,11 +3234,23 @@ describe('Session', () => {
       await expect(speakInvocation?.getDefaultPermission()).resolves.toBe(
         'allow',
       );
+      await session.setLiveConversationActive(true);
+      await session.setLiveConversationActive(true);
       await speakInvocation?.execute(new AbortController().signal);
       expect(mockClient.extMethod).toHaveBeenCalledWith(
         'qwen/control/live/speak-to-user',
         { callerSessionId: 'test-session-id', message: '测试语音' },
       );
+      await session.setLiveConversationActive(false);
+      await session.setLiveConversationActive(false);
+      expect(mockConfig.setLiveAppendSystemPrompt).toHaveBeenCalledTimes(2);
+      vi.mocked(mockClient.extMethod).mockClear();
+      await expect(
+        speakInvocation?.execute(new AbortController().signal),
+      ).resolves.toMatchObject({
+        returnDisplay: expect.stringContaining('Voice disconnected'),
+      });
+      expect(mockClient.extMethod).not.toHaveBeenCalled();
       expect(mockLlmClient.setTools).toHaveBeenCalledOnce();
     } finally {
       await fs.unlink(screenshotPath).catch(() => undefined);

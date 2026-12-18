@@ -8,7 +8,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SessionService, Storage } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { SnapshotAnchorRestoreError } from '@qwen-code/qwen-code-core/services/worktree-snapshot-prune.js';
 import * as worktreeSnapshotAnchorCleanup from './worktree-snapshot-anchor-cleanup.js';
 import {

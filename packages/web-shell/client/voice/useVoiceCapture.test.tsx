@@ -333,6 +333,74 @@ describe('useVoiceCapture', () => {
     expect(capture?.status).toBe('recording');
   });
 
+  it('resumes a context interrupted while microphone permission is pending', async () => {
+    const getUserMedia = vi.fn(async () => {
+      const context = MockAudioContext.latest!;
+      context.state = 'interrupted';
+      context.resume.mockImplementationOnce(async () => {
+        context.state = 'running';
+      });
+      return { getTracks: () => [track] };
+    });
+    Object.defineProperty(navigator, 'mediaDevices', {
+      value: { getUserMedia },
+      configurable: true,
+    });
+    const result = await renderHookHost();
+
+    await act(async () => {
+      result.start();
+    });
+    await vi.waitFor(() => expect(MockWebSocket.latest).toBeDefined());
+
+    expect(MockAudioContext.latest!.resume).toHaveBeenCalledOnce();
+    await act(async () => {
+      MockWebSocket.latest!.onopen?.();
+    });
+    expect(capture?.status).toBe('recording');
+  });
+
+  it('does not open a socket when the hold ends during post-mic resume', async () => {
+    vi.useFakeTimers();
+    try {
+      const close = vi.fn(async () => {});
+      const getUserMedia = vi.fn(async () => {
+        const context = MockAudioContext.latest!;
+        context.state = 'interrupted';
+        context.resume.mockImplementationOnce(
+          () => new Promise<void>(() => undefined),
+        );
+        context.close = close;
+        return { getTracks: () => [track] };
+      });
+      Object.defineProperty(navigator, 'mediaDevices', {
+        value: { getUserMedia },
+        configurable: true,
+      });
+      const result = await renderHookHost();
+
+      await act(async () => {
+        result.start();
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(MockAudioContext.latest!.resume).toHaveBeenCalledOnce();
+
+      act(() => result.releaseHold());
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+
+      expect(capture?.status).toBe('idle');
+      expect(close).toHaveBeenCalledOnce();
+      expect(MockWebSocket.latest).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   function stallAudioResume() {
     const close = vi.fn(async () => {});
     class StalledAudioContext extends MockAudioContext {

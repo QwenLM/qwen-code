@@ -3943,6 +3943,16 @@
           "sourceId": {
             "type": "string"
           },
+          "displayName": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F]*$",
+            "description": "Optional initial display title applied best-effort on fresh spawns (attached: false) before the 200 response. Values longer than 200 UTF-16 code units are truncated; the cut is not surrogate-pair aware, so a name ending in a non-BMP character can lose a lone surrogate half. The truncated value is rejected with 400 invalid_metadata when empty, whitespace-only, or containing C0 control characters or DEL. The response echoes displayName only when the title was applied; it is omitted for attached sessions or when the write failed."
+          },
+          "titleSource": {
+            "type": "string",
+            "enum": ["manual", "auto"],
+            "description": "Optional title provenance paired with displayName (defaults to auto). Rejected with 400 invalid_metadata if supplied without displayName."
+          },
           "worktree": {
             "$ref": "#/components/schemas/WorktreeRequest"
           },
@@ -3996,6 +4006,10 @@
           },
           "sourcePersisted": {
             "type": "boolean"
+          },
+          "displayName": {
+            "type": "string",
+            "description": "Initial or live display title when applied on a fresh spawn (attached: false)."
           },
           "modelApplied": {
             "type": "boolean",
@@ -4204,7 +4218,7 @@
           "displayName": {
             "type": "string",
             "pattern": "^[^\\u0000-\\u001F\\u007F]*$",
-            "description": "The daemon first truncates values longer than 256 UTF-16 code units; the cut is not surrogate-pair aware, so a name ending in a non-BMP character can lose a lone surrogate half. The truncated value is rejected with 400 invalid_metadata when it is empty, whitespace-only, or contains a C0 control character or DEL. Omit the field to leave the name unchanged."
+            "description": "The daemon first truncates values longer than 200 UTF-16 code units; the cut is not surrogate-pair aware, so a name ending in a non-BMP character can lose a lone surrogate half. The truncated value is rejected with 400 invalid_metadata when it is empty, whitespace-only, or contains a C0 control character or DEL. Omit the field to leave the name unchanged."
           },
           "pr": {
             "$ref": "#/components/schemas/SessionPrInput"
@@ -4269,7 +4283,79 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 100
+          },
+          "excerpt": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
           }
+        },
+        "additionalProperties": false
+      },
+      "SessionPrVerification": {
+        "type": "object",
+        "required": ["status", "updatedAt"],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "running",
+              "passed",
+              "passed_with_findings",
+              "failed",
+              "inconclusive",
+              "incomplete"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "merge_ready",
+              "findings",
+              "blocked",
+              "flaky",
+              "build_failed",
+              "cancelled",
+              "timeout",
+              "infra_error",
+              "skipped",
+              "unavailable",
+              "inconclusive"
+            ]
+          },
+          "headSha": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{7,64}$"
+          },
+          "assertionsPassed": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "assertionsFailed": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "assertionsTotal": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "commentId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "dependentRequired": {
+          "assertionsPassed": ["assertionsFailed", "assertionsTotal"],
+          "assertionsFailed": ["assertionsPassed", "assertionsTotal"],
+          "assertionsTotal": ["assertionsPassed", "assertionsFailed"]
         },
         "additionalProperties": false
       },
@@ -4361,6 +4447,9 @@
           },
           "latestComment": {
             "$ref": "#/components/schemas/SessionPrCommentActivity"
+          },
+          "verification": {
+            "$ref": "#/components/schemas/SessionPrVerification"
           },
           "unresolvedReviewThreads": {
             "type": "integer",

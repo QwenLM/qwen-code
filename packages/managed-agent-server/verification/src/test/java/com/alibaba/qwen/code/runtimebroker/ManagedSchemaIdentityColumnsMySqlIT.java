@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.persistence.IsolatedManagedSchemaMySql
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 
@@ -87,6 +88,53 @@ class ManagedSchemaIdentityColumnsMySqlIT {
                     "SELECT DISTINCT INDEX_NAME FROM information_schema.statistics"
                             + " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME LIKE 'ma!_%' ESCAPE '!'"
                             + " AND NON_UNIQUE = 1 AND LEFT(INDEX_NAME, 4) <> 'idx_'", String.class));
+        }
+    }
+
+    @Test
+    void coordinationTablesUseIdPrimaryKeysAndLockOrderedTenantGuardKey() {
+        try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            var source = database.source();
+            ManagedSchema.initialize(source);
+            var jdbc = new JdbcTemplate(source);
+            assertEquals(List.of(), jdbc.queryForList(
+                    "SELECT CONCAT(TABLE_NAME, ':', GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX))"
+                            + " FROM information_schema.statistics"
+                            + " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME LIKE 'ma!_%' ESCAPE '!'"
+                            + " AND INDEX_NAME = 'PRIMARY'"
+                            + " GROUP BY TABLE_NAME"
+                            + " HAVING GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) <> 'id'",
+                    String.class));
+            assertEquals(List.of(
+                    "ma_session.uk_ma_session_business_key:tenant_id:A,session_id:A",
+                    "ma_tenant_guard.uk_ma_tenant_guard_business_key:tenant_id:A,guard_domain:A"),
+                    jdbc.queryForList(
+                            "SELECT CONCAT(TABLE_NAME, '.', INDEX_NAME, ':',"
+                                    + " GROUP_CONCAT(CONCAT(COLUMN_NAME, ':', COLLATION) ORDER BY SEQ_IN_INDEX))"
+                                    + " FROM information_schema.statistics"
+                                    + " WHERE TABLE_SCHEMA = DATABASE() AND NON_UNIQUE = 0"
+                                    + " AND INDEX_NAME IN ('uk_ma_session_business_key',"
+                                    + " 'uk_ma_tenant_guard_business_key')"
+                                    + " GROUP BY TABLE_NAME, INDEX_NAME ORDER BY TABLE_NAME, INDEX_NAME",
+                            String.class));
+            assertEquals(List.of(), jdbc.queryForList(
+                    "SELECT DISTINCT INDEX_NAME FROM information_schema.statistics"
+                            + " WHERE TABLE_SCHEMA = DATABASE()"
+                            + " AND INDEX_NAME IN ('uk_ma_session_id', 'uk_ma_tenant_guard_id')",
+                    String.class));
+            jdbc.update("INSERT INTO ma_tenant_guard (tenant_id, guard_domain) VALUES ('tenant', 'placement')");
+            jdbc.update("INSERT INTO ma_tenant_guard (tenant_id, guard_domain) VALUES ('tenant', 'publication')");
+            for (String invalid : List.of("runtime_placement", "output_publication", "placement ", "publication ")) {
+                assertThrows(DataAccessException.class, () -> jdbc.update(
+                        "INSERT INTO ma_tenant_guard (tenant_id, guard_domain) VALUES ('tenant-invalid', ?)",
+                        invalid));
+            }
+            jdbc.execute("DELETE FROM ma_tenant_guard");
+            jdbc.execute("ALTER TABLE ma_tenant_guard DROP CHECK ck_ma_guard_domain");
+            jdbc.execute("ALTER TABLE ma_tenant_guard ADD CONSTRAINT ck_ma_guard_domain CHECK"
+                    + " ((CASE guard_domain WHEN 'runtime_placement' THEN 17 WHEN 'output_publication' THEN 18"
+                    + " ELSE -1 END = CHAR_LENGTH(guard_domain)))");
+            assertThrows(IllegalStateException.class, () -> ManagedSchema.validate(source));
         }
     }
 
