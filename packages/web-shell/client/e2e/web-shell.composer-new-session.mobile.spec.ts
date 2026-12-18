@@ -289,26 +289,76 @@ test('narrow mobile new-session header context, bottom sheets, draft handoff, an
   expect(title.textWidth).toBeGreaterThan(0);
   expect(title.clientWidth).toBeGreaterThanOrEqual(100);
   expect(title.slotRight).toBeLessThanOrEqual(moreBtnBox.x + 1);
-  // Empty location wrapper must not steal horizontal space between title and actions.
-  const locationFootprint = await page
-    .getByTestId('chat-context-header')
-    .evaluate((header) => {
+  // Empty location wrapper must stay mounted and collapse via :empty so single-host
+  // headers reclaim its margin while multi-host badges remain visible.
+  const readLocationState = () =>
+    page.getByTestId('chat-context-header').evaluate((header) => {
       const loc = header.querySelector('[data-testid="chat-header-location"]');
-      if (!loc) return 0;
+      if (!loc) {
+        return { present: false, childCount: -1, display: '', footprint: -1 };
+      }
       const style = getComputedStyle(loc);
-      if (style.display === 'none') return 0;
       const rect = loc.getBoundingClientRect();
-      return (
-        rect.width +
-        (parseFloat(style.marginLeft) || 0) +
-        (parseFloat(style.marginRight) || 0)
-      );
+      const footprint =
+        style.display === 'none'
+          ? 0
+          : rect.width +
+            (parseFloat(style.marginLeft) || 0) +
+            (parseFloat(style.marginRight) || 0);
+      return {
+        present: true,
+        childCount: loc.childNodes.length,
+        display: style.display,
+        footprint,
+      };
     });
-  expect(locationFootprint).toBe(0);
+  expect(await readLocationState()).toEqual({
+    present: true,
+    childCount: 0,
+    display: 'none',
+    footprint: 0,
+  });
   expect(moreBtnBox.x - title.slotRight).toBeLessThanOrEqual(2);
   await page.screenshot({
     path: testInfo.outputPath('mobile-session-header-390.png'),
   });
+
+  // Multi-host liveness: a populated WorkspaceLocation chip must remain visible
+  // (not hidden by .location:empty) and collapse again once single-host returns.
+  await page.route('https://remote.example/**', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: '{}',
+    }),
+  );
+  await page.evaluate(() => {
+    localStorage.setItem(
+      'qwen-workspace-hosts',
+      JSON.stringify([{ origin: 'https://remote.example', workspaces: [] }]),
+    );
+    window.dispatchEvent(new Event('qwen-workspace-hosts'));
+  });
+  const locationChip = page
+    .getByTestId('chat-header-location')
+    .getByTestId('workspace-location');
+  await expect(locationChip).toBeVisible();
+  const multiHostLocation = await readLocationState();
+  expect(multiHostLocation.present).toBe(true);
+  expect(multiHostLocation.childCount).toBe(1);
+  expect(multiHostLocation.display).toBe('flex');
+  expect(multiHostLocation.footprint).toBeGreaterThan(0);
+  await page.evaluate(() => {
+    localStorage.removeItem('qwen-workspace-hosts');
+    window.dispatchEvent(new Event('qwen-workspace-hosts'));
+  });
+  await expect.poll(readLocationState).toEqual({
+    present: true,
+    childCount: 0,
+    display: 'none',
+    footprint: 0,
+  });
+
   await page.getByRole('button', { name: 'Toggle menu' }).tap();
   const drawerNewBtn = page
     .getByRole('button', { name: 'New session', exact: true })

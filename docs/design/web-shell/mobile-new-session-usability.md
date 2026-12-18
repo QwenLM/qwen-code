@@ -13,7 +13,7 @@ On narrow touch viewports (especially iPhone Safari in portrait, 320–440 px wi
    - **Approval mode** explicitly opts out of the mobile sheet (`!modePopover`).
    - **WorkspaceSelector** uses a desktop `DropdownMenu` with compact rows, no search filter, and a horizontal `DropdownMenuSub` for "New workspace" that is cramped and hoverless on phones.
    - **GitModePopover** uses a fixed `310px` `Popover` without `max-height` or scrolling (clipped when the software keyboard rises), has small portal-scoped buttons, and omits `autoCapitalize="none"` / `autoCorrect="off"` on the branch name `<input>`.
-3. **Deep entry point from an existing session**: The mobile session header has no direct "New chat" action; users must reach the top-left hamburger button to open the drawer and tap a `32px`-tall button inside the sidebar.
+3. **Small touch target in the sidebar new-session entry**: Inside the mobile sidebar drawer, the "New session" button was only `32px` tall. _(An earlier iteration added a direct "New chat" button to the mobile session header, which was superseded because the duplicate button and empty `.location` wrapper crowded the 390 px title slot.)_
 4. **Draft discontinuity on workspace switch**: Pending drafts are keyed by workspace `cwd`. If a user writes a prompt in an empty session and then switches to another workspace whose pending draft is empty, the just-typed text disappears into the previous workspace's storage slot.
 
 ## Goals

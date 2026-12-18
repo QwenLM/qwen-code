@@ -919,5 +919,17 @@ describe('ChatContextHeader', () => {
     const slot = view.querySelector('[data-testid="chat-header-location"]');
     expect(slot).not.toBeNull();
     expect(slot?.className).toContain(styles.location);
+    expect(slot?.matches(':empty')).toBe(false);
+  });
+
+  it('matches :empty on chat-header-location only when the location element renders null', () => {
+    const EmptyLocation = () => null;
+    const view = mount({
+      location: <EmptyLocation />,
+    });
+    const slot = view.querySelector('[data-testid="chat-header-location"]');
+    expect(slot).not.toBeNull();
+    expect(slot?.className).toContain(styles.location);
+    expect(slot?.matches(':empty')).toBe(true);
   });
 });
