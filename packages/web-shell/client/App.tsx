@@ -758,6 +758,7 @@ import { useSubscriptionLogout } from './hooks/useSubscriptionLogout';
 import type { SessionSource } from '@qwen-code/sdk/daemon';
 import { useSessionArtifacts } from './hooks/useSessionArtifacts';
 import { useSessionArtifactsChange } from './hooks/useSessionArtifactsChange';
+import * as freshHelpers from './utils/fresh-session-helpers';
 import { useShallowMemo, useStableArray } from './hooks/useShallowMemo';
 import {
   I18nProvider,
@@ -3944,7 +3945,6 @@ export function App({
   // Split view still needs desktop-scale horizontal room.
   const largeViewport = useIsLargeScreen();
   const isNarrowMobileViewport = useIsLargeScreen('(max-width: 459px)');
-  const isExtraNarrowMobileViewport = useIsLargeScreen('(max-width: 359px)');
   const isLargeScreen =
     sidebarLayoutWidth === undefined
       ? largeViewport
@@ -5023,6 +5023,7 @@ export function App({
       connectionStatus: connection.status,
       loadingTranscript: connection.loadingTranscript,
       catchingUp: connection.catchingUp,
+      freshEmptySession: connection.freshEmptySession === true,
       sessionOwnerGuard,
       sessionStatusRequestRef,
       worktreeSessionKeyRef,
@@ -5035,9 +5036,10 @@ export function App({
   }, [
     connection.catchingUp,
     connection.clientId,
+    connection.freshEmptySession,
     connection.loadingTranscript,
     connection.sessionId,
-    connection.sessionContext,
+    connection.sessionContext?.kind,
     connection.status,
     connection.workspaceCwd,
     logicalSessionKey,
@@ -5717,6 +5719,12 @@ export function App({
     connection.capabilities?.features.includes(
       SESSION_ATTACHMENT_LIST_FEATURE,
     ) === true;
+  const skipFreshAttachmentRefresh = freshHelpers.useFreshAttachmentSkip(
+    logicalSessionKey,
+    attachmentRefreshNonce,
+    connection.freshEmptySession,
+    attachmentActivityKey,
+  );
   useEffect(() => {
     if (!daemonAvailable) {
       if (logicalSessionKey) {
@@ -5742,7 +5750,7 @@ export function App({
       setSessionAttachmentsError(undefined);
       return;
     }
-    if (!attachmentsSupported) {
+    if (!attachmentsSupported || skipFreshAttachmentRefresh) {
       setSessionAttachmentsError(undefined);
       attachmentRetryCountRef.current.delete(logicalSessionKey);
       setBoundedMapEntry(
@@ -5838,6 +5846,7 @@ export function App({
     };
   }, [
     connection.capabilities,
+    skipFreshAttachmentRefresh,
     connection.sessionId,
     connection.loadingTranscript,
     connection.status,
@@ -7130,7 +7139,8 @@ export function App({
   // directly: a failed read must not raise a notice the way the session
   // action does.
   const loadComposerUsageStats = useCallback(
-    (sessionId: string) => workspace.client.sessionStats(sessionId),
+    (sessionId: string) =>
+      freshHelpers.fetchSessionStatsDeduped(workspace.client, sessionId),
     [workspace.client],
   );
   const openComposerUsagePanel = useCallback(() => {
@@ -9787,6 +9797,7 @@ export function App({
     sessionScheduledTasks.syncSessionTasks,
     scheduledTaskActivityKey,
     setTaskSnapshotAt,
+    connection.freshEmptySession === true,
   );
   // Bumped after a `/send` so its chip shows without waiting for the event.
   const [subSessionTasksRefresh, setSubSessionTasksRefresh] = useState(0);
@@ -11908,7 +11919,6 @@ export function App({
     syncFromSettingsRoute,
     handleSettingsNavigationChange,
     handleOpenLocalControlSettings,
-    handleOpenCompactionSettings,
     handleOpenDaemonStatus,
   } = useSettingsPanelNavigation({
     activePanel,
@@ -13957,9 +13967,16 @@ export function App({
                   .catch(() => {});
               }
               if (catalogWorkspaceCwd) {
-                sessionCatalogController.sessionCreated(
+                freshHelpers.recordCreatedSessionInCatalog(
+                  sessionCatalogController,
                   catalogWorkspaceCwd,
                   sessionId,
+                  {
+                    pendingManualTitle,
+                    initialTitle,
+                    detachedSession,
+                    createdSession,
+                  },
                 );
               } else if (creationSessionContext?.kind === 'standalone') {
                 setStandaloneSessionsReloadToken((value) => value + 1);
@@ -15784,6 +15801,7 @@ export function App({
     workspaceFileActions: artifactWorkspaceActions,
     streamingState,
     sessionHasActivePrompt,
+    skipInitialReconcile: connection.freshEmptySession === true,
     sessionActions,
     store,
     editorRef,
@@ -26846,15 +26864,6 @@ export function App({
           onDraftChange: setGitModeDraft,
         }
       : undefined;
-  const headerNewSessionAction =
-    !isChatEmptyState &&
-    mainView === 'chat' &&
-    !managedMode &&
-    !approvalOverlayActive &&
-    !isExtraNarrowMobileViewport &&
-    (isTouchComposer || isNarrowMobileViewport)
-      ? () => void createNewSession({ kind: 'inherit', leaveLive: true })
-      : undefined;
   const headerWorkspaceMenuRenderable = Boolean(
     composerWorkspaceSelector.workspaces &&
       composerWorkspaceSelector.onSelectWorkspace &&
@@ -28918,7 +28927,6 @@ export function App({
                         mobileEmptyHeaderContextActive ||
                         (isChatEmptyState && composerNamesWorkspace)
                       }
-                      onNewSession={headerNewSessionAction}
                       compactActions={resolveHeaderCompactActions(
                         sidebarLayoutWidth,
                         isNarrowMobileViewport,
@@ -30342,6 +30350,7 @@ export function App({
                       onWorkspacesChange={handleManagedWorkspacesChange}
                       navigationActive={managedMode}
                       navigationSearch={managedNavigationSearch}
+                      onRightPanelOpen={onRightPanelOpen}
                       onOpenSession={handleOpenManagedSessionFromOverview}
                       onSelectSession={(id, workspaceId) => {
                         if (
@@ -31438,18 +31447,6 @@ export function App({
                           contextUsageControls: connection.sessionId
                             ? contextUsageControls[connection.sessionId]
                             : undefined,
-                          onOpenCompactionSettings:
-                            settingsAvailable &&
-                            workspaceSettings.some(
-                              (setting) =>
-                                setting.key === 'context.autoCompactThreshold',
-                            ) &&
-                            isSettingVisible(
-                              'context.autoCompactThreshold',
-                              settingsPresentation,
-                            )
-                              ? handleOpenCompactionSettings
-                              : undefined,
                           onOpenContextUsage: contextUsageAvailable
                             ? openCurrentContextUsagePanel
                             : undefined,
@@ -31582,7 +31579,8 @@ export function App({
                         tokenUsageHeaderItemVisible &&
                         !isChatEmptyState &&
                         connection.status === 'connected' &&
-                        connection.sessionId && (
+                        connection.sessionId &&
+                        freshHelpers.showFreshComposerUsage(connection) && (
                           <ComposerUsageStats
                             sessionId={connection.sessionId}
                             loadStats={loadComposerUsageStats}

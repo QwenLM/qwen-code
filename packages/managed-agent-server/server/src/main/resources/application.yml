@@ -42,6 +42,9 @@ management:
 
 qwen:
   managed-agent:
+    enabled: '${QWEN_MANAGED_AGENT_ENABLED:false}'
+    schema:
+      initialize-enabled: '${QWEN_MANAGED_AGENT_SCHEMA_INITIALIZE_ENABLED:true}'
     telemetry:
       enabled: '${QWEN_MANAGED_AGENT_TELEMETRY_ENABLED:false}'
       metrics-export-enabled: '${QWEN_MANAGED_AGENT_TELEMETRY_METRICS_EXPORT_ENABLED:false}'
@@ -126,6 +129,7 @@ qwen:
       workspace-files-enabled: '${QWEN_MANAGED_AGENT_WORKSPACE_FILES_ENABLED:false}'
       workspace-shell-enabled: '${QWEN_MANAGED_AGENT_WORKSPACE_SHELL_ENABLED:false}'
       external-workspace-shell-enabled: '${QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_SHELL_ENABLED:false}'
+      external-workspace-package-child-agents-enabled: '${QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_PACKAGE_CHILD_AGENTS_ENABLED:false}'
       workspace-child-agents-enabled: '${QWEN_MANAGED_AGENT_WORKSPACE_CHILD_AGENTS_ENABLED:true}'
       token: '${QWEN_MANAGED_AGENT_HARNESS_TOKEN:}'
       capability-digest: '${QWEN_MANAGED_AGENT_CAPABILITY_DIGEST:}'
@@ -144,6 +148,12 @@ qwen:
       claim-deadline: '${QWEN_MANAGED_AGENT_HARNESS_CLAIM_DEADLINE:120s}'
     artifacts:
       read-revalidation-interval: '5s'
+    deliverables:
+      max-content-bytes: '${QWEN_MANAGED_AGENT_DELIVERABLES_MAX_CONTENT_BYTES:33554432}'
+      oss-key-prefix: '${QWEN_MANAGED_AGENT_DELIVERABLES_OSS_KEY_PREFIX:managed-deliverables/}'
+      max-concurrent-reads: '${QWEN_MANAGED_AGENT_DELIVERABLES_MAX_CONCURRENT_READS:4}'
+      read-timeout: '${QWEN_MANAGED_AGENT_DELIVERABLES_READ_TIMEOUT:2m}'
+      read-revalidation-interval: '${QWEN_MANAGED_AGENT_DELIVERABLES_READ_REVALIDATION_INTERVAL:5s}'
     automation:
       enabled: '${QWEN_MANAGED_AGENT_AUTOMATION_ENABLED:true}'
       scan-delay: '${QWEN_MANAGED_AGENT_AUTOMATION_SCAN_DELAY:10s}'
