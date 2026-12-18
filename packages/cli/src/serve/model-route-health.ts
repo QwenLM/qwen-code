@@ -308,7 +308,12 @@ export class ModelRouteHealthTracker {
     this.fetchUrl = options.fetchUrl ?? defaultFetchHealthUrl;
     this.resolveUrl =
       options.resolveUrl ??
-      ((url) => resolveNetworkTarget(url, 'allow-private'));
+      ((url) =>
+        resolveNetworkTarget(
+          url,
+          'allow-private',
+          AbortSignal.timeout(HEALTH_URL_FETCH_TIMEOUT_MS),
+        ));
   }
 
   recordLocalEvent(event: ModelRouteHealthEvent): void {

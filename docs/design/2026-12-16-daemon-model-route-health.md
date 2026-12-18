@@ -74,7 +74,7 @@ Users running multiple concurrent sessions on a Qwen Code daemon frequently conf
 - Routes (`packages/cli/src/serve/routes/daemon-model-health.ts`, classified as **process-global**):
   - `GET /daemon/model-health` (`?refresh=1` forces re-fetch of configured `healthUrl` endpoints).
   - `POST /daemon/model-health/provider` ingests a single report or `{ routes: [...] }` batch from a model provider/gateway/probe (max 128 items per request).
-  - Both routes require the primary daemon connection/runtime credential (`createPrimaryRuntimeCredentialGate`) and sit behind standard daemon authentication; the POST route also requires the strict mutation gate. Both are normalized in `packages/cli/src/serve/server/telemetry.ts`.
+  - Both routes require the primary daemon listener with an authenticated daemon credential (runtime token or paired Web Shell device token) or trusted loopback mode, and sit behind standard daemon authentication; the POST route also requires the strict mutation gate. Both are normalized in `packages/cli/src/serve/server/telemetry.ts`.
 
 ### 3.4 SDK and Web Shell UI (`packages/sdk-typescript`, `packages/web-shell`)
 

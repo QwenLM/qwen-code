@@ -74,7 +74,7 @@
 - 路由（`packages/cli/src/serve/routes/daemon-model-health.ts`，归属分类：**process-global**）：
   - `GET /daemon/model-health`（支持 `?refresh=1` 强制刷新配置的 `healthUrl`）。
   - `POST /daemon/model-health/provider` 接收单条或 `{ routes: [...] }` 批量 Provider 健康上报（单次上限 128 条）。
-  - 两条路由均走标准 Daemon 鉴权中间件并要求主 Daemon 连接/运行时凭据（`createPrimaryRuntimeCredentialGate`）；POST 路由还要求严格变更门禁。两条路由均在 `packages/cli/src/serve/server/telemetry.ts` 完成路由归一化。
+  - 两条路由均走标准 Daemon 鉴权中间件，并要求主 Daemon 监听器上已认证的凭据（运行时令牌或配对 Web Shell 设备令牌）或受信任回环模式；POST 路由还要求严格变更门禁。两条路由均在 `packages/cli/src/serve/server/telemetry.ts` 完成路由归一化。
 
 ### 3.4 SDK 与 Web Shell 交互（`packages/sdk-typescript`、`packages/web-shell`）
 

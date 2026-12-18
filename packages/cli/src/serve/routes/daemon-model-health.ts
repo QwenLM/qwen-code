@@ -15,27 +15,53 @@ import type {
   ProviderProtocolConfig,
 } from '@qwen-code/qwen-code-core/models/types.js';
 import type { Settings } from '@qwen-code/settings/config/settings.js';
+import { requestWasAuthenticated } from '../auth.js';
+import { listenerIdentityOf } from '../local-control/index.js';
 import {
   MAX_PROVIDER_BATCH_ITEMS,
   type ConfiguredProviderHealthTarget,
   type ModelRouteHealthTracker,
 } from '../model-route-health.js';
 
+function isSameOrCompatibleAuthType(
+  a: AuthType | string | undefined,
+  b: AuthType | string | undefined,
+): boolean {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  return (
+    (a === AuthType.USE_OPENAI || a === AuthType.USE_OPENAI_RESPONSES) &&
+    (b === AuthType.USE_OPENAI || b === AuthType.USE_OPENAI_RESPONSES)
+  );
+}
+
 export interface RegisterDaemonModelHealthRoutesDeps {
   tracker: ModelRouteHealthTracker;
   resolveConfiguredProviderHealthTargets?: () => ConfiguredProviderHealthTarget[];
   mutate?: (opts?: { strict?: boolean }) => RequestHandler;
   authorize?: (req: Request) => boolean;
+  trustedLoopbackMode?: boolean;
 }
 
 export function collectConfiguredProviderHealthTargetsFromSettings(
-  settings: Pick<Settings, 'modelProviders' | 'providerProtocol' | 'security'>,
+  settings: Pick<
+    Settings,
+    'modelProviders' | 'providerProtocol' | 'security' | 'env'
+  >,
   env: Record<string, string | undefined> = {},
 ): ConfiguredProviderHealthTarget[] {
+  const effectiveEnv: Record<string, string | undefined> = {
+    ...(settings.env ?? {}),
+  };
+  for (const [key, value] of Object.entries(env)) {
+    if (value !== undefined && value !== '') {
+      effectiveEnv[key] = value;
+    }
+  }
   return collectConfiguredProviderHealthTargets(
     settings.modelProviders,
     settings.providerProtocol,
-    env,
+    effectiveEnv,
     settings,
   );
 }
@@ -46,6 +72,9 @@ export function collectConfiguredProviderHealthTargets(
   env: Record<string, string | undefined> = {},
   settings?: Pick<Settings, 'security'>,
 ): ConfiguredProviderHealthTarget[] {
+  const settingsAuthType = settings?.security?.auth?.selectedType;
+  const settingsAuthMatches = (authType: AuthType) =>
+    !settingsAuthType || isSameOrCompatibleAuthType(settingsAuthType, authType);
   if (!modelProviders || typeof modelProviders !== 'object') return [];
   const targets: ConfiguredProviderHealthTarget[] = [];
   for (const [providerKey, models] of Object.entries(modelProviders)) {
@@ -65,11 +94,15 @@ export function collectConfiguredProviderHealthTargets(
         typeof model.baseUrl === 'string' && model.baseUrl.length > 0
           ? model.baseUrl
           : undefined;
+      const authMatches = settingsAuthMatches(authType);
       const resolvedConfig = resolveModelConfig({
         authType,
         settings: {
-          ...(settings?.security?.auth?.baseUrl
+          ...(authMatches && settings?.security?.auth?.baseUrl
             ? { baseUrl: settings.security.auth.baseUrl }
+            : {}),
+          ...(authMatches && settings?.security?.auth?.apiKey
+            ? { apiKey: settings.security.auth.apiKey }
             : {}),
         },
         env,
@@ -106,7 +139,15 @@ export function registerDaemonModelHealthRoutes(
   app: Application,
   deps: RegisterDaemonModelHealthRoutesDeps,
 ): void {
-  const canControl = deps.authorize ?? (() => true);
+  const enforcePrimary =
+    deps.authorize !== undefined || deps.trustedLoopbackMode !== undefined;
+  const canControl =
+    deps.authorize ??
+    ((req: Request) => {
+      if (!enforcePrimary) return true;
+      if (listenerIdentityOf(req).kind !== 'primary') return false;
+      return requestWasAuthenticated(req) || deps.trustedLoopbackMode === true;
+    });
   const primaryOnly: RequestHandler = (req, res, next) => {
     if (canControl(req)) {
       next();

@@ -8,9 +8,11 @@ import express, { type RequestHandler } from 'express';
 import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
 import { resolveModelRouteKey } from '@qwen-code/qwen-code-core/telemetry/model-route-health.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { ModelRouteHealthTracker } from '../model-route-health.js';
 import {
   collectConfiguredProviderHealthTargets,
+  collectConfiguredProviderHealthTargetsFromSettings,
   registerDaemonModelHealthRoutes,
 } from './daemon-model-health.js';
 
@@ -24,6 +26,7 @@ describe('daemon model-health routes', () => {
     authorize?: Parameters<
       typeof registerDaemonModelHealthRoutes
     >[1]['authorize'];
+    trustedLoopbackMode?: boolean;
   }) {
     const app = express();
     app.use(express.json());
@@ -33,6 +36,7 @@ describe('daemon model-health routes', () => {
       resolveConfiguredProviderHealthTargets: opts?.resolveTargets,
       mutate: opts?.mutate,
       authorize: opts?.authorize,
+      trustedLoopbackMode: opts?.trustedLoopbackMode,
     });
     return { app, tracker };
   }
@@ -268,6 +272,78 @@ describe('daemon model-health routes', () => {
       {},
     );
     expect(envDefault[0]?.baseUrl).toBe('https://api.openai.com/v1');
+  });
+
+  it('uses settings security apiKey and settings.env with auth-type compatibility gating', () => {
+    const fromAuth = collectConfiguredProviderHealthTargetsFromSettings(
+      {
+        modelProviders: {
+          openai: [{ id: 'm', healthUrl: 'https://gw.example/health' }],
+        },
+        providerProtocol: {},
+        security: {
+          auth: {
+            selectedType: AuthType.USE_OPENAI,
+            baseUrl: 'https://settings.example/v1',
+            apiKey: 'sk-settings',
+          },
+        },
+        env: {},
+      },
+      {},
+    );
+    expect(fromAuth[0]).toMatchObject({
+      baseUrl: 'https://settings.example/v1',
+      apiKey: 'sk-settings',
+    });
+
+    const fromSettingsEnv = collectConfiguredProviderHealthTargetsFromSettings(
+      {
+        modelProviders: {
+          openai: [
+            {
+              id: 'm',
+              healthUrl: 'https://gw.example/health',
+              envKey: 'CUSTOM_KEY',
+            },
+          ],
+        },
+        providerProtocol: {},
+        security: { auth: { selectedType: AuthType.USE_OPENAI } },
+        env: { CUSTOM_KEY: 'sk-settings-env' },
+      },
+      {},
+    );
+    expect(fromSettingsEnv[0]?.apiKey).toBe('sk-settings-env');
+
+    const incompatible = collectConfiguredProviderHealthTargetsFromSettings(
+      {
+        modelProviders: {
+          openai: [{ id: 'm', healthUrl: 'https://gw.example/health' }],
+        },
+        providerProtocol: {},
+        security: {
+          auth: {
+            selectedType: AuthType.USE_ANTHROPIC,
+            baseUrl: 'https://settings.example/v1',
+            apiKey: 'sk-settings',
+          },
+        },
+        env: {},
+      },
+      {},
+    );
+    expect(incompatible[0]?.baseUrl).toBe('https://api.openai.com/v1');
+    expect(incompatible[0]?.apiKey).toBeUndefined();
+  });
+
+  it('denies primary-only health routes when trusted loopback mode is off', async () => {
+    const { app } = makeApp({ trustedLoopbackMode: false });
+    await request(app).get('/daemon/model-health').expect(403);
+    await request(app)
+      .post('/daemon/model-health/provider')
+      .send({ routes: [{ modelId: 'm', status: 'healthy' }] })
+      .expect(403);
   });
 
   it('gates process-global health routes on primary authority and strict mutations', async () => {
