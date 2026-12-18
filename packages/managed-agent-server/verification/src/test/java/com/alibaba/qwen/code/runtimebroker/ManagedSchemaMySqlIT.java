@@ -479,7 +479,7 @@ class ManagedSchemaMySqlIT {
                 assertTrue(rows.getLong(1) > 0);
             }
             // utf8mb4_bin is PAD SPACE, so a trailing-space variant of an
-            // existing session_id is the same primary key: the insert folds
+            // existing session_id is the same unique business key: the insert folds
             // to a duplicate-key error rather than storing a second row.
             assertThrows(SQLException.class,
                     () -> statement.execute(
@@ -613,6 +613,7 @@ class ManagedSchemaMySqlIT {
                     .filter(line -> line.contains("CONSTRAINT ck_ma_operation_kind CHECK"))
                     .findFirst().orElseThrow().trim().replaceFirst(",$", "");
             statement.execute("ALTER TABLE ma_operation " + dropCheck + "ck_ma_operation_kind");
+            ManagedSchema.validate(source);
             statement.execute("ALTER TABLE ma_operation ADD "
                     + operationCheck.replace("'CLOSE'", "'BROKE'"));
             try {
