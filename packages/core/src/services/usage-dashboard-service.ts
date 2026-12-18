@@ -28,6 +28,7 @@ import {
   worktreeAncestorProjects,
 } from './usage-worktree-paths.js';
 import {
+  clearTokenUsageCache,
   copyLedgerMonths,
   getTokenUsageExecutionRecords,
   getTokenUsageSessionIds,
@@ -1673,7 +1674,7 @@ function trimDashboardCompletedMonthCache(rootCount: number): void {
 
 /** Test-only: clear cached completed-month ledger aggregates between cases. */
 export function _resetDashboardCompletedMonthCacheForTest(): void {
-  dashboardCompletedMonthCache.clear();
+  clearTokenUsageCache(dashboardCompletedMonthCache);
 }
 
 export interface LoadUsageDashboardSourcesOptions {
