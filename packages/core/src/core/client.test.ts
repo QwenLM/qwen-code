@@ -13555,7 +13555,7 @@ Other open files:
 
         // Give the generator ample time to run to its end if it (wrongly)
         // didn't wait for the hook delivery.
-        for (let i = 0; i < 20; i++) {
+        for (let i = 0; i < 100; i++) {
           await Promise.resolve();
         }
         expect(mockMessageBus.request).toHaveBeenCalledTimes(1);
