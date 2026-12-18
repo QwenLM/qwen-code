@@ -384,6 +384,16 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/cli/src/serve/managed-local-state.ts',
+    {
+      reason:
+        'Opening the launcher-owned Managed local state directory locates git via host PATH with an otherwise scrubbed environment to verify that an ambient $HOME/.git or ~/.qwen/.git repository does not track the private data directory.',
+      accesses: {
+        'key:PATH': 1,
+      },
+    },
+  ],
+  [
     'packages/cli/src/serve/managed-local-serve.ts',
     {
       reason:

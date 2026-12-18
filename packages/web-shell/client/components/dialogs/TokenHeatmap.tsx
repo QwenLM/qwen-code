@@ -6,7 +6,11 @@
 
 import { useMemo, useRef, useState, type MouseEvent } from 'react';
 import { useI18n } from '../../i18n';
-import { formatMegaTokens } from '../../utils/formatTokenCount';
+import {
+  cacheReadPercent,
+  clampCacheReadRate,
+  formatMegaTokens,
+} from '../../utils/formatTokenCount';
 import styles from './TokenHeatmap.module.css';
 
 const MS_PER_DAY = 86_400_000;
@@ -122,7 +126,7 @@ function buildModel(
     rawCells.push({
       dateKey: key,
       tokens,
-      cacheReadRate: cell?.cacheReadRate ?? 0,
+      cacheReadRate: clampCacheReadRate(cell?.cacheReadRate ?? 0),
       isToday: key === todayKey,
       weekday: i % 7,
       week: Math.floor(i / 7),
@@ -192,7 +196,7 @@ export function TokenHeatmap({ heatmap, days }: TokenHeatmapProps) {
       text: t('daemon.usage.cellTokens', {
         date,
         tokens: formatMegaTokens(tokens),
-        cache: Math.round(cache * 100),
+        cache: cacheReadPercent(cache),
       }),
     });
   };
