@@ -132,12 +132,19 @@ export function InlinePanelHost({
       panelBackRef.current?.focus();
     } else if (prev) {
       // Panel just closed. Return focus to the chat — unless an approval
-      // overlay is what forced it closed: focusing the composer would swallow
-      // keyboard shortcuts from the approval dialog.
+      // overlay is what forced it closed: that overlay drives its own keyboard
+      // handling and ToolApproval ignores keys from editable targets, so
+      // focusing the composer here would swallow its shortcuts and leave the
+      // user unable to respond by keyboard.
       if (!approvalOverlayActive) {
         onFocusChatAfterNavigation();
       }
     } else if (wasApprovalActive && !approvalOverlayActive) {
+      // The panel was auto-closed for an approval (prev was consumed to null on
+      // that render, editor focus skipped). Now the approval has resolved with
+      // no panel to return to, so restore chat focus here. (useComposerCore's
+      // dialogOpen effect also refocuses on this transition; this keeps the
+      // panel focus effect self-contained instead of relying on that.)
       onFocusChatAfterNavigation();
     }
   }, [

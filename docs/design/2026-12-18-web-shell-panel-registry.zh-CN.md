@@ -106,6 +106,7 @@ Web Shell 的面板天然分为两种不同生命周期：
    - 校验 `WEB_SHELL_PAGES`（全部 10 项）与注册表 `urlPage` 双向精确一一对应，且除 `settings` 外所有 URL 页面均声明对应的 `primaryNavItem`。
    - 校验每条 `titleKey` 在英文 i18n 字典中真实存在（`getTranslator('en-US')(key) !== key`）。
    - 校验同 `hubGroup` 面板具有一致的 `shadowDom` 与 `getInlinePanelMountKey`。
+   - 逐项钉死全部 14 个内置面板的元数据（`titleKey`、`urlPage`、`primaryNavItem`、`ownHeader`、`initialFocus`、`shadowDom`、`sidebarHighlight`、`hubGroup`）与 6 个主视图页面（`urlPage`、`primaryNavItem`）。
    - 校验原型键名（`__proto__`、`toString`）、`CustomSidebarPageKey`、`null` 安全行为。
    - 完整矩阵覆盖 `resolveSidebarPageForInlinePanel` 与 `getVisibleNavigationPage`。
 2. **内联宿主壳测试（`InlinePanelHost.test.tsx`）**：

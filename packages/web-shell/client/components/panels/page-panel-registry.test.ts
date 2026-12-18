@@ -65,19 +65,138 @@ describe('page-panel-registry', () => {
         expect(panel?.primaryNavItem).toBeDefined();
       }
     }
+  });
 
-    expect(getPagePanelByUrlPage('scheduled-tasks')?.primaryNavItem).toBe(
-      'scheduledTasks',
+  it('pins the metadata contract for every inline and main-view page panel', () => {
+    const inlineContract = Object.fromEntries(
+      Object.values(INLINE_PAGE_PANELS).map((meta) => [
+        meta.id,
+        [
+          meta.titleKey,
+          meta.urlPage ?? null,
+          meta.primaryNavItem ?? null,
+          meta.ownHeader,
+          meta.initialFocus ?? null,
+          meta.shadowDom,
+          meta.sidebarHighlight ?? null,
+          meta.hubGroup ?? null,
+        ],
+      ]),
     );
-    expect(getPagePanelByUrlPage('pr-watches')?.primaryNavItem).toBe(
-      'prWatches',
+
+    expect(inlineContract).toEqual({
+      settings: [
+        'settings.title',
+        'settings',
+        null,
+        false,
+        null,
+        false,
+        null,
+        null,
+      ],
+      status: ['daemon.title', null, null, false, null, false, null, null],
+      sessions: [
+        'sessionsOverview.title',
+        null,
+        null,
+        false,
+        null,
+        false,
+        null,
+        null,
+      ],
+      monitor: ['monitor.title', null, null, false, null, false, null, null],
+      extensions: [
+        'extensions.manage.title',
+        null,
+        null,
+        true,
+        'heading',
+        true,
+        'home',
+        null,
+      ],
+      mcp: ['mcp.title', null, null, true, null, true, 'home', null],
+      skills: ['skills.title', null, null, true, null, true, 'home', null],
+      plugins: [
+        'plugins.title',
+        'plugins',
+        'plugins',
+        true,
+        'plugin-tab',
+        true,
+        null,
+        null,
+      ],
+      agents: ['agents.title', null, null, true, null, true, 'home', null],
+      channels: [
+        'sidebar.channelSettings',
+        'channels',
+        'channels',
+        true,
+        'heading',
+        true,
+        null,
+        'channels',
+      ],
+      'channel-events': [
+        'channels.tabs.logs',
+        'channel-events',
+        'channelEvents',
+        true,
+        'heading',
+        true,
+        null,
+        'channels',
+      ],
+      'event-inbox': [
+        'eventInbox.title',
+        'event-inbox',
+        'eventInbox',
+        true,
+        'heading',
+        false,
+        null,
+        null,
+      ],
+      live: [
+        'sidebar.liveSettings',
+        'live',
+        'live',
+        true,
+        'heading',
+        false,
+        null,
+        null,
+      ],
+      workspaces: [
+        'workspacesOverview.title',
+        null,
+        null,
+        true,
+        'heading',
+        false,
+        null,
+        null,
+      ],
+    });
+
+    const mainViewContract = Object.fromEntries(
+      Object.values(MAIN_VIEW_PAGE_PANELS).map((meta) => [
+        meta.id,
+        [meta.urlPage ?? null, meta.primaryNavItem ?? null],
+      ]),
     );
-    expect(getPagePanelByUrlPage('channel-events')?.primaryNavItem).toBe(
-      'channelEvents',
-    );
-    expect(getPagePanelByUrlPage('event-inbox')?.primaryNavItem).toBe(
-      'eventInbox',
-    );
+
+    expect(mainViewContract).toEqual({
+      cockpit: [null, null],
+      scheduledTasks: ['scheduled-tasks', 'scheduledTasks'],
+      prWatches: ['pr-watches', 'prWatches'],
+      workflows: [null, null],
+      goals: ['goals', 'goals'],
+      artifacts: ['artifacts', 'artifacts'],
+    });
   });
 
   it('keeps shadowDom and mountKey aligned for panels sharing a hubGroup', () => {

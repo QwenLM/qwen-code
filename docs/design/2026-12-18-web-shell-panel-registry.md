@@ -106,6 +106,7 @@ Panels sharing a `hubGroup` (currently `'channels'` and `'channel-events'`) moun
    - Bijective match between `WEB_SHELL_PAGES` (all 10 entries) and `urlPage` entries in the registry, plus `primaryNavItem` coverage for every non-`settings` URL page.
    - Every `titleKey` resolves to a real translation in the English i18n catalog (`getTranslator('en-US')(key) !== key`).
    - All panels sharing a `hubGroup` share identical `shadowDom` and `getInlinePanelMountKey` values.
+   - Pinned per-panel metadata for all 14 inline panels (`titleKey`, `urlPage`, `primaryNavItem`, `ownHeader`, `initialFocus`, `shadowDom`, `sidebarHighlight`, `hubGroup`) and all 6 main-view pages (`urlPage`, `primaryNavItem`).
    - Prototype-key safety (`__proto__`, `toString`), `CustomSidebarPageKey`, and `null` handling.
    - Full matrix coverage for `resolveSidebarPageForInlinePanel` and `getVisibleNavigationPage`.
 2. **Inline host shell tests (`InlinePanelHost.test.tsx`):**
