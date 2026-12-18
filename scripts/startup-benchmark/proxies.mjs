@@ -26,9 +26,11 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
   CREDENTIAL_SOURCES,
+  RENDERERS,
   makeRunEnvironment,
   parseStrace,
   quantiles,
+  resolveLaunchCommand,
   runHeadless,
   runInteractive,
   startModelServer,
@@ -38,12 +40,19 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const { values: options } = parseArgs({
   options: {
     entry: { type: 'string', default: path.join(here, '..', 'cli-entry.js') },
+    runtime: { type: 'string' },
+    renderer: { type: 'string' },
     runs: { type: 'string', default: '3' },
     credentials: { type: 'string', default: 'shell' },
   },
 });
-if (!CREDENTIAL_SOURCES.includes(options.credentials)) {
-  console.error('--credentials must be shell, settings or dotenv');
+if (
+  !CREDENTIAL_SOURCES.includes(options.credentials) ||
+  (options.renderer !== undefined && !RENDERERS.includes(options.renderer))
+) {
+  console.error(
+    '--credentials must be shell, settings or dotenv; --renderer must be ink or opentui',
+  );
   process.exit(2);
 }
 
@@ -61,7 +70,10 @@ try {
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-startup-proxies-'));
 const modelServer = await startModelServer();
-const entry = path.resolve(options.entry);
+const launch = resolveLaunchCommand(options.entry, {
+  runtime: options.runtime,
+});
+const runtimeNames = new Set([path.basename(launch.command)]);
 const results = { interactive: [], headless: [] };
 try {
   for (let i = 0; i < Number(options.runs); i++) {
@@ -70,6 +82,7 @@ try {
         root,
         modelServer,
         credentials: options.credentials,
+        renderer: options.renderer,
       });
       const trace = path.join(run.dir, 'strace.txt');
       const args = [
@@ -82,8 +95,8 @@ try {
         'signal=none',
         '-o',
         trace,
-        process.execPath,
-        entry,
+        launch.command,
+        ...launch.args,
         ...(mode === 'headless' ? ['-p', 'say hi'] : []),
       ];
       let cutoff = Infinity;
@@ -109,7 +122,14 @@ try {
           throw new Error(`qwen -p exited with ${r.exitCode}`);
         }
       }
-      results[mode].push(parseStrace(fs.readFileSync(trace, 'utf8'), cutoff));
+      results[mode].push(
+        parseStrace(
+          fs.readFileSync(trace, 'utf8'),
+          cutoff,
+          undefined,
+          runtimeNames,
+        ),
+      );
     }
   }
 } finally {

@@ -8,7 +8,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { makeRunEnvironment, parseStrace } from '../startup-benchmark/lib.mjs';
+import {
+  makeRunEnvironment,
+  parseStrace,
+  quantiles,
+  resolveLaunchCommand,
+} from '../startup-benchmark/lib.mjs';
 
 const sizes = {
   '/q/cli-entry.js': 10,
@@ -113,5 +118,89 @@ describe('makeRunEnvironment', () => {
     expect(() =>
       makeRunEnvironment({ root, modelServer, credentials: 'vault' }),
     ).toThrow(/credentials must be one of/);
+  });
+
+  it('pins the renderer and cold/warm Bun transpiler cache policy', () => {
+    const warm = makeRunEnvironment({
+      root,
+      modelServer,
+      tmpDir: path.join(root, 'shared-tmp'),
+      renderer: 'ink',
+      cold: false,
+    });
+    expect(warm.env.QWEN_TUI_RENDERER).toBe('ink');
+    expect(warm.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH).toBe(
+      path.join(root, 'shared-tmp', 'bun-transpiler-cache'),
+    );
+
+    const cold = makeRunEnvironment({
+      root,
+      modelServer,
+      renderer: 'opentui',
+      cold: true,
+    });
+    expect(cold.env.QWEN_TUI_RENDERER).toBe('opentui');
+    expect(cold.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH).toBe('0');
+  });
+
+  it('rejects an unknown renderer', () => {
+    expect(() =>
+      makeRunEnvironment({ root, modelServer, renderer: 'curses' }),
+    ).toThrow(/renderer must be one of/);
+  });
+});
+
+describe('resolveLaunchCommand', () => {
+  let root;
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-launch-test-'));
+  });
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('launches JavaScript scripts with the current Node binary by default', () => {
+    const script = path.join(root, 'cli-entry.js');
+    fs.writeFileSync(script, '#!/usr/bin/env node\n');
+    fs.chmodSync(script, 0o755);
+    expect(resolveLaunchCommand(script)).toEqual({
+      command: process.execPath,
+      args: [script],
+    });
+  });
+
+  it('honors an explicit runtime override for scripts', () => {
+    const script = path.join(root, 'cli-entry.js');
+    fs.writeFileSync(script, '');
+    expect(
+      resolveLaunchCommand(script, { runtime: '/usr/local/bin/bun' }),
+    ).toEqual({
+      command: '/usr/local/bin/bun',
+      args: [script],
+    });
+  });
+
+  it('launches compiled executables directly without a JS interpreter', () => {
+    const bin = path.join(root, 'qwen-aot');
+    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n');
+    fs.chmodSync(bin, 0o755);
+    expect(resolveLaunchCommand(bin)).toEqual({
+      command: bin,
+      args: [],
+    });
+  });
+
+  it('throws when a non-script target is not executable', () => {
+    const nonExec = path.join(root, 'qwen-aot');
+    fs.writeFileSync(nonExec, 'data');
+    fs.chmodSync(nonExec, 0o644);
+    expect(() => resolveLaunchCommand(nonExec)).toThrow();
+  });
+});
+
+describe('quantiles', () => {
+  it('computes p50, p75, and p95 by linear interpolation', () => {
+    const values = Array.from({ length: 21 }, (_, i) => i * 10);
+    expect(quantiles(values)).toEqual({ p50: 100, p75: 150, p95: 190 });
   });
 });

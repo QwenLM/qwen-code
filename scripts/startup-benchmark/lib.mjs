@@ -92,6 +92,26 @@ let runCounter = 0;
 // `~/.qwen/.env` (where the docs recommend them). The two file sources
 // exercise the env-file relaunch rule.
 export const CREDENTIAL_SOURCES = ['shell', 'settings', 'dotenv'];
+export const RENDERERS = ['ink', 'opentui'];
+
+const JS_SCRIPT_RE = /\.(?:[cm]?js)$/i;
+
+/**
+ * Resolves a benchmark target into `{ command, args }` so the harness can
+ * launch both JavaScript entrypoints (via Node or an explicit runtime) and
+ * standalone executables (such as Bun compiled binaries or wrapper shims).
+ */
+export function resolveLaunchCommand(target, { runtime } = {}) {
+  const resolved = path.resolve(target);
+  if (runtime) {
+    return { command: runtime, args: [resolved] };
+  }
+  if (JS_SCRIPT_RE.test(resolved)) {
+    return { command: process.execPath, args: [resolved] };
+  }
+  fs.accessSync(resolved, fs.constants.X_OK);
+  return { command: resolved, args: [] };
+}
 
 /**
  * A fresh HOME, XDG and runtime directories, an empty git workspace, and a
@@ -103,10 +123,17 @@ export function makeRunEnvironment({
   modelServer,
   tmpDir,
   credentials = 'shell',
+  renderer,
+  cold = false,
 }) {
   if (!CREDENTIAL_SOURCES.includes(credentials)) {
     throw new Error(
       `credentials must be one of ${CREDENTIAL_SOURCES.join(', ')}: ${credentials}`,
+    );
+  }
+  if (renderer !== undefined && !RENDERERS.includes(renderer)) {
+    throw new Error(
+      `renderer must be one of ${RENDERERS.join(', ')}: ${renderer}`,
     );
   }
   const runId = `run-${process.pid}-${++runCounter}`;
@@ -162,6 +189,10 @@ export function makeRunEnvironment({
       XDG_DATA_HOME: path.join(dir, 'xdg', 'data'),
       XDG_STATE_HOME: path.join(dir, 'xdg', 'state'),
       TMPDIR: tmp,
+      BUN_RUNTIME_TRANSPILER_CACHE_PATH: cold
+        ? '0'
+        : path.join(tmp, 'bun-transpiler-cache'),
+      ...(renderer ? { QWEN_TUI_RENDERER: renderer } : {}),
       ...(credentials === 'shell' ? modelEnv : {}),
       NO_PROXY: '127.0.0.1,localhost',
     },
@@ -423,6 +454,7 @@ export function parseStrace(
   text,
   cutoffEpochMs = Infinity,
   fileSize = (file) => fs.statSync(file).size,
+  runtimeNames = new Set(['node']),
 ) {
   let nodeProcesses = 0;
   let jsBytes = 0;
@@ -435,7 +467,7 @@ export function parseStrace(
     const exec = /^execve\("([^"]+)",.* = 0$/.exec(call);
     if (exec) {
       opened.set(pid, new Set());
-      if (path.basename(exec[1]) === 'node') nodeProcesses++;
+      if (runtimeNames.has(path.basename(exec[1]))) nodeProcesses++;
       continue;
     }
     const open = /^openat\([^,]+, "([^"]+\.(?:m|c)?js)", [^)]*\) = \d+$/.exec(
@@ -455,7 +487,7 @@ export function parseStrace(
   return { nodeProcesses, jsBytes };
 }
 
-/** p50 and p75 by linear interpolation. */
+/** p50, p75 and p95 by linear interpolation. */
 export function quantiles(values) {
   const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
   const at = (q) => {
@@ -464,5 +496,5 @@ export function quantiles(values) {
     const lo = Math.floor(i);
     return sorted[lo] + (sorted[Math.ceil(i)] - sorted[lo]) * (i - lo);
   };
-  return { p50: at(0.5), p75: at(0.75) };
+  return { p50: at(0.5), p75: at(0.75), p95: at(0.95) };
 }
