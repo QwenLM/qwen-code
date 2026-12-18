@@ -694,6 +694,25 @@ describe('bundled autofix-pr skill', () => {
     expect(roundSection).toContain(
       'push <n> --adopt --snapshot-round <roundId>',
     );
+    // Both adoption answers must be classified before the generic no-action
+    // fallback: an adopted head is `pushed: false` with no `action` too, so
+    // read by that rule alone a recovery that succeeded reports "my fix left
+    // no commit".
+    const pushRecoveryRules =
+      roundSection.split('**Standalone push/recovery rules**')[1] ?? '';
+    const missingCommitAt = pushRecoveryRules.indexOf(
+      'the items it claimed fixed are `needs_human`',
+    );
+    const adoptedAt = pushRecoveryRules.indexOf(
+      '`pushed: false` with `adopted: true`',
+    );
+    const adoptHintAt = pushRecoveryRules.indexOf(
+      'whose `reason` names `--adopt`',
+    );
+    expect(missingCommitAt).toBeGreaterThan(-1);
+    expect(adoptedAt).toBeGreaterThan(-1);
+    expect(adoptHintAt).toBeGreaterThan(-1);
+    expect(Math.max(adoptedAt, adoptHintAt)).toBeLessThan(missingCommitAt);
     expect(roundSection).toContain(
       'Derive the final report line directly from `commits`, `verified`, `audit`, `realEnv`, and `lagging`',
     );
