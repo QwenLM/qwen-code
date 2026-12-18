@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useState, type Ref } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Ref,
+} from 'react';
 import {
   ActivityIcon,
   AlertCircleIcon,
@@ -47,6 +54,10 @@ import styles from './ChannelEventsPage.module.css';
 interface ChannelEventsPageProps {
   onClose?: () => void;
   initialFocusRef?: Ref<HTMLHeadingElement>;
+  embedded?: boolean;
+  workspaceCwd?: string;
+  onWorkspaceCwdChange?: (cwd: string) => void;
+  initialChannel?: string;
 }
 
 const EVENT_TYPES = ['inbound', 'outbound', 'task', 'poll'] as const;
@@ -76,9 +87,24 @@ export const KNOWN_OUTCOMES = new Set([
   'cancelled',
 ]);
 
+/**
+ * Recovery edges keep `degraded` on the wire (the outcome vocabulary is
+ * unchanged); labeling them "Degraded" would read as an ongoing failure, so
+ * the reason names the label instead. Module-level like KNOWN_OUTCOMES — it
+ * is a constant, not per-render state.
+ */
+const RECOVERY_REASONS = new Set([
+  'watch_reconcile_recovered',
+  'watch_budget_recovered',
+]);
+
 export function ChannelEventsPage({
   onClose,
   initialFocusRef,
+  embedded = false,
+  workspaceCwd: controlledWorkspaceCwd,
+  onWorkspaceCwdChange,
+  initialChannel,
 }: ChannelEventsPageProps) {
   const { t, language } = useI18n();
   const openExternalLink = useExternalLinkOpener();
@@ -109,17 +135,31 @@ export function ChannelEventsPage({
     registeredWorkspaces[0];
   const [selectedWorkspaceCwd, setSelectedWorkspaceCwd] = useState<
     string | undefined
-  >();
+  >(() => controlledWorkspaceCwd);
+  const effectiveWorkspaceCwd = controlledWorkspaceCwd ?? selectedWorkspaceCwd;
   const activeWorkspace =
-    registeredWorkspaces.find((entry) => entry.cwd === selectedWorkspaceCwd) ??
+    registeredWorkspaces.find((entry) => entry.cwd === effectiveWorkspaceCwd) ??
     defaultWorkspace;
   const workspaceCwd = activeWorkspace?.cwd;
-  const [channel, setChannel] = useState<string>(ALL_CHANNELS);
+  const [channel, setChannel] = useState<string>(
+    () => initialChannel || ALL_CHANNELS,
+  );
   const [type, setType] = useState<EventTypeFilter>('all');
+  const prevWorkspaceCwdRef = useRef<string | undefined>(workspaceCwd);
 
   useEffect(() => {
+    if (prevWorkspaceCwdRef.current === workspaceCwd) return;
+    prevWorkspaceCwdRef.current = workspaceCwd;
     setChannel(ALL_CHANNELS);
   }, [workspaceCwd]);
+
+  const handleSelectWorkspace = useCallback(
+    (cwd: string) => {
+      setSelectedWorkspaceCwd(cwd);
+      onWorkspaceCwdChange?.(cwd);
+    },
+    [onWorkspaceCwdChange],
+  );
 
   const { data, loading, error, reload } = useChannelEvents({
     enabled: supportsChannelEvents && Boolean(workspaceCwd),
@@ -138,8 +178,9 @@ export function ChannelEventsPage({
   const channelOptions = useMemo(() => {
     const names = new Set(Object.keys(channels));
     for (const event of events) names.add(event.channel);
+    if (channel !== ALL_CHANNELS) names.add(channel);
     return [...names].sort((left, right) => left.localeCompare(right));
-  }, [channels, events]);
+  }, [channel, channels, events]);
   const timeFormatter = useMemo(
     () =>
       new Intl.DateTimeFormat(language, {
@@ -151,34 +192,37 @@ export function ChannelEventsPage({
     [language],
   );
 
-  // The watch-guard recovery edge keeps `degraded` on the wire (the outcome
-  // vocabulary is unchanged); labeling it "Degraded" would read as an ongoing
-  // failure, so the reason names the label instead.
   const outcomeLabel = (outcome: string, reason?: string) =>
-    reason === 'watch_reconcile_recovered'
+    RECOVERY_REASONS.has(reason ?? '')
       ? t('channelEvents.outcome.recovered')
       : KNOWN_OUTCOMES.has(outcome)
         ? t(`channelEvents.outcome.${outcome}`)
         : outcome;
 
   return (
-    <div className={styles.page}>
-      <header className={styles.pageHeader}>
-        {onClose && (
-          <Button
-            variant="ghost"
-            size="icon"
-            className={styles.backButton}
-            onClick={onClose}
-            aria-label={t('common.back')}
-          >
-            <ArrowLeftIcon />
-          </Button>
-        )}
-        <h1 ref={initialFocusRef} tabIndex={-1} className={styles.title}>
-          {t('channelEvents.title')}
-        </h1>
-      </header>
+    <div
+      className={
+        embedded ? `${styles.page} ${styles.pageEmbedded}` : styles.page
+      }
+    >
+      {!embedded ? (
+        <header className={styles.pageHeader}>
+          {onClose && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className={styles.backButton}
+              onClick={onClose}
+              aria-label={t('common.back')}
+            >
+              <ArrowLeftIcon className="rtl:-scale-x-100" />
+            </Button>
+          )}
+          <h1 ref={initialFocusRef} tabIndex={-1} className={styles.title}>
+            {t('channelEvents.title')}
+          </h1>
+        </header>
+      ) : null}
 
       <div className={styles.pageBody}>
         <p className={styles.subtitle}>{t('channelEvents.subtitle')}</p>
@@ -198,7 +242,7 @@ export function ChannelEventsPage({
                 {registeredWorkspaces.length > 0 && (
                   <Select
                     value={workspaceCwd ?? ''}
-                    onValueChange={setSelectedWorkspaceCwd}
+                    onValueChange={handleSelectWorkspace}
                   >
                     <SelectTrigger
                       className={styles.channelSelect}
@@ -433,6 +477,16 @@ export function ChannelEventsPage({
                             <span className={styles.duration}>
                               {t('channelEvents.moreFiltered', {
                                 count: event.detail['filtered'] as number,
+                              })}
+                            </span>
+                          ) : null}
+                          {event.type === 'poll' &&
+                          typeof event.detail?.['remaining'] === 'number' &&
+                          typeof event.detail?.['reserve'] === 'number' ? (
+                            <span className={styles.duration}>
+                              {t('channelEvents.budget', {
+                                remaining: event.detail['remaining'] as number,
+                                reserve: event.detail['reserve'] as number,
                               })}
                             </span>
                           ) : null}

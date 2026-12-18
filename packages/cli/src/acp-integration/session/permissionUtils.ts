@@ -5,7 +5,7 @@
  */
 
 import type { ToolCallConfirmationDetails } from '@qwen-code/qwen-code-core';
-import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import type {
   AgentSideConnection,
   PermissionOption,
@@ -71,6 +71,8 @@ function filterAlwaysAllowOptions(
   const hideAlwaysAllow =
     forceHideAlwaysAllow ||
     confirmation.autoModeFallback !== undefined ||
+    (confirmation.type === 'info' &&
+      confirmation.permissionRules?.length === 0) ||
     (supportsHideAlwaysAllow(confirmation) &&
       confirmation.hideAlwaysAllow === true);
   const visibleOptions = hideAlwaysAllow
@@ -174,6 +176,13 @@ export function buildPermissionRequestContent(
         type: 'text',
         text: confirmation.plan,
       },
+    });
+  }
+
+  if (confirmation.type === 'exec' && confirmation.approvalText !== undefined) {
+    content.push({
+      type: 'content',
+      content: { type: 'text', text: confirmation.approvalText },
     });
   }
 

@@ -50,12 +50,12 @@ vi.mock('node:fs', async (importOriginal) => {
   return { ...mock, default: mock };
 });
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: writeStdoutLineMock,
   writeStderrLineSafe: vi.fn(),
 }));
 
-import { writeStderrLineSafe } from '../../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { issueContextCommand, runIssueContext } from './issue-context.js';
 
 const ARGS = {

@@ -16,11 +16,11 @@ import type {
   WorkspaceRuntime,
 } from '../workspace-registry.js';
 import { isLiveTaskToolName, LiveTaskService } from './live-task-service.js';
-import { LIVE_SESSION_SOURCE_PREFIX } from '../../runtime/live-session-source.js';
+import { LIVE_SESSION_SOURCE_PREFIX } from '@qwen-code/serve/support/runtime/live-session-source.js';
 import { StandaloneSessionServiceError } from '../conversations/standalone-session-service.js';
 import { ConversationRuntimeOwnershipError } from '../conversations/conversation-runtime-errors.js';
 import { DaemonDrainingError } from '../server/session-archive.js';
-import { normalizeSessionIdForLookup } from '../../config/session-id.js';
+import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
 
 const persistedSessions = vi.hoisted(() => new Map<string, unknown>());
 const persistedSessionOwners = vi.hoisted(() => new Map<string, string>());
@@ -39,68 +39,76 @@ const removeSessionMock = vi.hoisted(() =>
 const removeSessionRuntimeBaseDirs = vi.hoisted(() => new Array<string>());
 const listWorkspaceSessionsForResponse = vi.hoisted(() => vi.fn());
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    SessionService: class {
-      constructor(private readonly cwd: string) {}
+vi.mock(
+  '@qwen-code/qwen-code-core/services/sessionService.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/services/sessionService.js')
+      >();
+    const { Storage } = await import(
+      '@qwen-code/qwen-code-core/config/storage.js'
+    );
+    return {
+      ...actual,
+      SessionService: class {
+        constructor(private readonly cwd: string) {}
 
-      async loadSession(sessionId: string) {
-        const delay = persistedSessionLoadDelays.get(sessionId) ?? 0;
-        if (delay > 0) {
-          await new Promise((resolve) => setTimeout(resolve, delay));
+        async loadSession(sessionId: string) {
+          const delay = persistedSessionLoadDelays.get(sessionId) ?? 0;
+          if (delay > 0) {
+            await new Promise((resolve) => setTimeout(resolve, delay));
+          }
+          return persistedSessions.get(sessionId);
         }
-        return persistedSessions.get(sessionId);
-      }
 
-      async findSessionIdIgnoringCase(sessionId: string) {
-        return [...persistedSessions.keys()].find(
-          (candidate) => candidate.toLowerCase() === sessionId.toLowerCase(),
-        );
-      }
+        async findSessionIdIgnoringCase(sessionId: string) {
+          return [...persistedSessions.keys()].find(
+            (candidate) => candidate.toLowerCase() === sessionId.toLowerCase(),
+          );
+        }
 
-      sessionExists(sessionId: string) {
-        return Promise.resolve(
-          persistedSessions.has(sessionId) &&
-            persistedSessionOwners.get(sessionId) === this.cwd,
-        );
-      }
+        sessionExists(sessionId: string) {
+          return Promise.resolve(
+            persistedSessions.has(sessionId) &&
+              persistedSessionOwners.get(sessionId) === this.cwd,
+          );
+        }
 
-      async getSessionLocation(sessionId: string) {
-        return (await this.sessionExists(sessionId)) ? 'active' : undefined;
-      }
+        async getSessionLocation(sessionId: string) {
+          return (await this.sessionExists(sessionId)) ? 'active' : undefined;
+        }
 
-      readParentSessionId(sessionId: string) {
-        return Promise.resolve(parentSessions.get(sessionId));
-      }
+        readParentSessionId(sessionId: string) {
+          return Promise.resolve(parentSessions.get(sessionId));
+        }
 
-      readCreationMetadata(sessionId: string) {
-        return Promise.resolve(
-          sessionSources.get(sessionId) ?? {
-            ...(parentSessions.has(sessionId)
-              ? { parentSessionId: parentSessions.get(sessionId) }
-              : {}),
-          },
-        );
-      }
+        readCreationMetadata(sessionId: string) {
+          return Promise.resolve(
+            sessionSources.get(sessionId) ?? {
+              ...(parentSessions.has(sessionId)
+                ? { parentSessionId: parentSessions.get(sessionId) }
+                : {}),
+            },
+          );
+        }
 
-      async readCreationMetadataIfReadable(
-        sessionId: string,
-        _state: 'active' | 'archived',
-      ) {
-        if (!(await this.sessionExists(sessionId))) return undefined;
-        return this.readCreationMetadata(sessionId);
-      }
+        async readCreationMetadataIfReadable(
+          sessionId: string,
+          _state: 'active' | 'archived',
+        ) {
+          if (!(await this.sessionExists(sessionId))) return undefined;
+          return this.readCreationMetadata(sessionId);
+        }
 
-      removeSession(sessionId: string) {
-        removeSessionRuntimeBaseDirs.push(actual.Storage.getRuntimeBaseDir());
-        return removeSessionMock(sessionId);
-      }
-    },
-  };
-});
+        removeSession(sessionId: string) {
+          removeSessionRuntimeBaseDirs.push(Storage.getRuntimeBaseDir());
+          return removeSessionMock(sessionId);
+        }
+      },
+    };
+  },
+);
 
 vi.mock('../server/session-list.js', () => ({
   listWorkspaceSessionsForResponse,
@@ -284,15 +292,27 @@ function makeHarness() {
     workspaceCwd: '/conversations',
     sessionRuntimeBaseDir: '/runtime/conversations',
     provenance: 'live-conversation',
+    trusted: true,
+    env: {
+      mode: 'parent-process',
+      overlayKeys: [],
+      effectiveEnv: process.env,
+    },
     bridge,
-  } as WorkspaceRuntime;
+  } as unknown as WorkspaceRuntime;
   const projectBridge = { ...bridge } as AcpSessionBridge;
   const projectRuntime = {
     workspaceId: 'project-1',
     workspaceCwd: '/project',
     sessionRuntimeBaseDir: '/runtime/project',
+    trusted: true,
+    env: {
+      mode: 'parent-process',
+      overlayKeys: [],
+      effectiveEnv: process.env,
+    },
     bridge: projectBridge,
-  } as WorkspaceRuntime;
+  } as unknown as WorkspaceRuntime;
   const registry = {
     list: () => [projectRuntime],
     listAll: () => [runtime, projectRuntime],
@@ -574,19 +594,50 @@ describe('LiveTaskService', () => {
       expect.objectContaining({
         conversationKind: 'standalone-top-level',
       }),
-      { runtimeBaseDir: '/runtime/conversations' },
+      {
+        runtimeBaseDir: '/runtime/conversations',
+      },
     );
     expect(listWorkspaceSessionsForResponse).toHaveBeenNthCalledWith(
       2,
       harness.projectBridge,
       '/project',
       expect.objectContaining({ view: 'organized', group: 'all' }),
-      { runtimeBaseDir: '/runtime/project' },
+      {
+        runtimeBaseDir: '/runtime/project',
+        worktreeRoot: '.qwen/worktrees',
+      },
     );
     expect(listWorkspaceSessionsForResponse.mock.calls[1]?.[0]).toBe(
       harness.projectBridge,
     );
     expect(harness.bridge.spawnOrAttach).not.toHaveBeenCalled();
+  });
+
+  it('passes allowSidecarWrite: false when listing an untrusted project runtime (R2-3)', async () => {
+    const harness = makeHarness();
+    (harness.projectRuntime as { trusted: boolean }).trusted = false;
+    listWorkspaceSessionsForResponse
+      .mockResolvedValueOnce({ sessions: [] })
+      .mockResolvedValueOnce({ sessions: [] });
+
+    await harness.service.handle({
+      callerSessionId: 'live-root',
+      name: 'list_threads',
+      arguments: { limit: 10 },
+    });
+
+    expect(listWorkspaceSessionsForResponse).toHaveBeenNthCalledWith(
+      2,
+      harness.projectBridge,
+      '/project',
+      expect.objectContaining({ view: 'organized', group: 'all' }),
+      {
+        runtimeBaseDir: '/runtime/project',
+        allowSidecarWrite: false,
+        worktreeRoot: '.qwen/worktrees',
+      },
+    );
   });
 
   it('returns every pinned task while applying limit only to ordinary tasks', async () => {
@@ -1356,7 +1407,10 @@ describe('LiveTaskService', () => {
     expect(harness.bridge.changeSessionCwd).not.toHaveBeenCalled();
     expect(harness.sendPrompt).toHaveBeenCalledWith(
       sessionId,
-      expect.objectContaining({ sessionId }),
+      expect.objectContaining({
+        sessionId,
+        _meta: { 'qwen.daemon.followupSuggestionCount': 0 },
+      }),
       undefined,
       expect.any(Object),
     );
@@ -1472,7 +1526,10 @@ describe('LiveTaskService', () => {
     ).toHaveBeenCalledWith(persistedSessionId, expect.any(Function));
     expect(harness.sendPrompt).toHaveBeenCalledWith(
       sessionId,
-      expect.objectContaining({ sessionId }),
+      expect.objectContaining({
+        sessionId,
+        _meta: { 'qwen.daemon.followupSuggestionCount': 0 },
+      }),
       undefined,
       expect.any(Object),
     );

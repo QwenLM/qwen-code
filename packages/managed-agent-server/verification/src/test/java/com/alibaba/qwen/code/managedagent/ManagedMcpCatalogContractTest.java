@@ -42,6 +42,9 @@ class ManagedMcpCatalogContractTest {
         for (String kind : List.of("tools", "resources", "prompts")) {
             discovery.put(kind, "stale");
         }
+        ObjectNode withDescription = catalog.deepCopy();
+        ((ObjectNode) withDescription.at("/servers/0")).put("description", "Browser automation MCP server");
+        assertThat(CONTRACT.validate("/components/schemas/PublicMcpCatalog", withDescription)).isEmpty();
         assertThat(CONTRACT.validate("/components/schemas/PublicMcpCatalog", pending)).isEmpty();
     }
 }

@@ -102,8 +102,8 @@ pop → stale-pin → restore 的往返。每窗口一次的暂停提示在短�
   无论预算多少，每个工具轮至多一条 peer 消息。
 - **每五分钟窗口预算 3。** 刻意远低于 hold 上限（50 个信封）：被 hold 的
   消息只占用会话本就要付出的存储，而被转向进运行中轮次的信封消耗的是本会话
-  真实的模型算力——即便处理得当。常量放在 `peerMessaging/mid-turn-constants.ts`
-  这个零依赖叶子模块里，settings schema 因此可以使用该默认值，而无需从配置
+  真实的模型算力——即便处理得当。常量放在 `packages/settings/src/config/mid-turn-constants.ts`
+  （以 `@qwen-code/settings/config/mid-turn-constants.js` 导入）这个零依赖叶子模块里，settings schema 因此可以使用该默认值，而无需从配置
   依赖图向 core 建立运行时边——CLI 有三个套件对该依赖图做了部分 mock，直接
   导入曾让它们在收集阶段全部失败。
 - **不可解析的值 = 默认值，而不是"无限制"。** 上限存在的理由是 peer 消耗本
@@ -119,12 +119,13 @@ pop → stale-pin → restore 的往返。每窗口一次的暂停提示在短�
 
 ## 约束
 
-- `packages/cli/src/config/settingsSchema.ts` 与 `settingsUtils.ts` 不得在
+- `packages/settings/src/config/settingsSchema.ts` 与 `settingsUtils.ts` 不得在
   运行时导入 `peerMessaging` 模块；轮内常量一律来自该叶子模块。两个方向都由
-  `eslint.config.js` 强制：针对 `peerMessaging/mid-turn-constants.ts` 的
-  `@typescript-eslint/no-restricted-imports` override 禁止叶子的运行时导入
-  （仅类型导入放行）；针对 `packages/cli/src/config/**` 的 override 禁止
-  config 模块导入 peer 运行时，叶子常量为例外。
+  `eslint.config.js` 强制：针对 `packages/settings/src/config/mid-turn-constants.ts`
+  的 `@typescript-eslint/no-restricted-imports` override 禁止叶子的运行时导入
+  （仅类型导入放行）；针对 `packages/cli/src/config/**` 与
+  `packages/settings/src/config/**` 的 override 禁止 config 模块导入 peer 运行时
+  （叶子已移出 `peerMessaging/`，因此无需例外）。
 - `boundaryEnvelopeTexts` 必须保持推送顺序：合并 strip 移除的是精确的尾部
   后缀，另一批次恰为尾部时按批 strip 会静默失效。
 - `drainQueue` 的 rest 计算基于对象身份——屏障会把本可 drain 的条目留在队列

@@ -59,8 +59,9 @@ public final class HostedPermissionRules {
         return rules == null || rules.values().stream().allMatch(List::isEmpty) ? null : rules;
     }
 
-    private static boolean validRule(String rule) {
-        if (rule.isEmpty() || !trimmed(rule) || rule.codePoints().anyMatch(Character::isISOControl)
+    public static boolean validRule(String rule) {
+        if (rule == null || rule.isEmpty() || !trimmed(rule)
+                || rule.codePoints().anyMatch(Character::isISOControl)
                 || rule.getBytes(StandardCharsets.UTF_8).length > 512) {
             return false;
         }

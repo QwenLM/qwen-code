@@ -1,0 +1,277 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it } from 'vitest';
+import type { Message } from '../adapters/types';
+import {
+  displayItemMatchesLocateTarget,
+  findCollapsedBackgroundRoundGroupId,
+  findDisplayItemIndex,
+  groupParallelAgents,
+  type DisplayItem,
+} from './MessageList';
+
+function makeUserMessage(id: string): Extract<Message, { role: 'user' }> {
+  return { id, role: 'user', content: 'hello' };
+}
+
+function makeAgentToolGroup(
+  id: string,
+): Extract<Message, { role: 'tool_group' }> {
+  return {
+    id,
+    role: 'tool_group',
+    tools: [
+      {
+        callId: `call-${id}`,
+        toolName: 'Agent',
+        status: 'completed',
+        args: { description: `task ${id}` },
+      },
+    ],
+  };
+}
+
+describe('findDisplayItemIndex occurrence identity', () => {
+  it('reaches a split sibling segment instead of segment zero', () => {
+    const segment0: Message = {
+      id: 'mixed',
+      role: 'tool_group',
+      sourceRecordIds: ['rec-m'],
+      tools: [
+        { callId: 'read', toolName: 'Read', status: 'completed' },
+        { callId: 'edit', toolName: 'Edit', status: 'completed' },
+      ],
+    };
+    const segment1: Message = {
+      id: 'mixed-app',
+      role: 'tool_group',
+      sourceRecordIds: ['rec-m'],
+      tools: [{ callId: 'app', toolName: 'mcp__demo__x', status: 'completed' }],
+    };
+    const items = groupParallelAgents([segment0, segment1]);
+    expect(findDisplayItemIndex(items, 'mixed', 'app')).toBe(1);
+    expect(findDisplayItemIndex(items, 'mixed', 'app', ['rec-m'])).toBe(1);
+    expect(findDisplayItemIndex(items, 'mixed')).toBe(0);
+  });
+
+  it('returns -1 when records exclude every visible call-id hit', () => {
+    const g1: Message = {
+      id: 'g-1',
+      role: 'tool_group',
+      sourceRecordIds: ['rec-a'],
+      tools: [{ callId: 'call_1', toolName: 'Read', status: 'completed' }],
+    };
+    const items: DisplayItem[] = [
+      { type: 'message', key: 'msg-u1', message: makeUserMessage('u1') },
+      {
+        type: 'turn_collapse',
+        key: 'tc-u1',
+        tools: [],
+        turnCollapse: { turnId: 'u1', collapsed: true, hiddenCount: 1 },
+      },
+      { type: 'message', key: 'msg-g-1', message: g1 },
+    ];
+    // g-2 (rec-b) hides inside the collapsed turn: reporting g-1 as a hit
+    // would claim a successful jump to the wrong occurrence.
+    expect(findDisplayItemIndex(items, 'g-2', 'call_1', ['rec-b'])).toBe(-1);
+    expect(findDisplayItemIndex(items, 'g-1', 'call_1', ['rec-a'])).toBe(2);
+  });
+
+  it('matches records inside parallel agents rows', () => {
+    const g1: Message = {
+      id: 'g-1',
+      role: 'tool_group',
+      sourceRecordIds: ['rec-a'],
+      tools: [{ callId: 'call_1', toolName: 'Read', status: 'completed' }],
+    };
+    const a1: Message = {
+      id: 'a-1',
+      role: 'tool_group',
+      sourceRecordIds: ['rec-b'],
+      tools: [
+        {
+          callId: 'call_1',
+          toolName: 'Agent',
+          status: 'completed',
+          args: { description: 'task a-1' },
+          // attachDeletionIdentity stamps records per tool and parallel rows
+          // keep the tool object, so this is what the records guard reads.
+          sourceRecordIds: ['rec-b'],
+        },
+      ],
+    };
+    const items = groupParallelAgents([g1, a1, makeAgentToolGroup('a-2')]);
+    expect(items[1].type).toBe('parallel_agents');
+    expect(findDisplayItemIndex(items, 'a-1', 'call_1', ['rec-b'])).toBe(1);
+    expect(findDisplayItemIndex(items, 'gone', undefined, ['rec-b'])).toBe(1);
+    expect(findDisplayItemIndex(items, 'a-1', 'call_1', ['rec-a'])).toBe(0);
+  });
+});
+
+describe('findDisplayItemIndex exact identity outranks records', () => {
+  it('keeps a thought or assistant row instead of the tool card sharing its record', () => {
+    const thought: Message = {
+      id: 'th-1',
+      role: 'thinking',
+      sourceRecordIds: ['rec-1'],
+      content: 'hmm',
+    };
+    const answer: Message = {
+      id: 'a-1',
+      role: 'assistant',
+      sourceRecordIds: ['rec-2'],
+      content: 'done',
+    };
+    const group: Message = {
+      id: 'g-1',
+      role: 'tool_group',
+      sourceRecordIds: ['rec-1', 'rec-2'],
+      tools: [{ callId: 'call_1', toolName: 'Read', status: 'completed' }],
+    };
+    const items = groupParallelAgents([thought, answer, group]);
+    expect(findDisplayItemIndex(items, 'th-1', undefined, ['rec-1'])).toBe(0);
+    expect(findDisplayItemIndex(items, 'a-1', undefined, ['rec-2'])).toBe(1);
+    // Folded thought: the standalone row is gone, records resolve the group.
+    const folded = groupParallelAgents([group]);
+    expect(findDisplayItemIndex(folded, 'th-1', undefined, ['rec-1'])).toBe(0);
+  });
+});
+
+describe('nested call identity inside parallel agents', () => {
+  const nestedAgent = (
+    id: string,
+    childRecords?: string[],
+  ): Extract<Message, { role: 'tool_group' }> => ({
+    id,
+    role: 'tool_group',
+    sourceRecordIds: [`rec-${id}`],
+    tools: [
+      {
+        callId: `parent-${id}`,
+        toolName: 'Agent',
+        status: 'completed',
+        args: { description: `task ${id}` },
+        sourceRecordIds: [`rec-${id}`],
+        subTools: [
+          {
+            callId: 'nested',
+            toolName: 'Read',
+            status: 'completed',
+            ...(childRecords ? { sourceRecordIds: childRecords } : {}),
+          },
+        ],
+      },
+    ],
+  });
+
+  it('reads the records of the sub-node that owns the call id', () => {
+    const items = groupParallelAgents([
+      nestedAgent('a-1', ['rec-child']),
+      nestedAgent('a-2', ['rec-child']),
+    ]);
+    expect(items[0].type).toBe('parallel_agents');
+    expect(findDisplayItemIndex(items, 'a-1', 'nested', ['rec-child'])).toBe(0);
+    // Another occurrence's child records must not land on this row.
+    expect(findDisplayItemIndex(items, 'a-1', 'nested', ['rec-other'])).toBe(
+      -1,
+    );
+  });
+
+  it('flashes the nested row only for the owning occurrence', () => {
+    const items = groupParallelAgents([
+      nestedAgent('a-1', ['rec-child']),
+      nestedAgent('a-2', ['rec-child']),
+    ]);
+    expect(
+      displayItemMatchesLocateTarget(items[0]!, {
+        messageId: 'a-1',
+        callId: 'nested',
+        records: ['rec-child'],
+      }),
+    ).toBe(true);
+    expect(
+      displayItemMatchesLocateTarget(items[0]!, {
+        messageId: 'a-1',
+        callId: 'nested',
+        records: ['rec-other'],
+      }),
+    ).toBe(false);
+  });
+
+  it('falls back to id-only when the sub-node carries no records', () => {
+    const items = groupParallelAgents([nestedAgent('a-1'), nestedAgent('a-2')]);
+    expect(findDisplayItemIndex(items, 'a-1', 'nested', ['rec-x'])).toBe(0);
+  });
+});
+
+describe('findCollapsedBackgroundRoundGroupId', () => {
+  const hidden = (groupId: string, messageId: string): DisplayItem => ({
+    type: 'background_round_collapse',
+    key: groupId,
+    backgroundRoundCollapse: {
+      groupId,
+      turnId: `turn-${groupId}`,
+      roundCount: 1,
+      collapsed: true,
+      markerIds: [`${groupId}-marker`],
+      hiddenMessageIds: [messageId],
+      hiddenToolCallIds: ['call_1'],
+      hiddenMessageIdSet: new Set([messageId]),
+      hiddenToolCallIdSet: new Set(['call_1']),
+    },
+  });
+  const source = (id: string, records: string[]): DisplayItem => ({
+    type: 'message',
+    key: `msg-${id}`,
+    message: {
+      id,
+      role: 'tool_group',
+      sourceRecordIds: records,
+      tools: [{ callId: 'call_1', toolName: 'Read', status: 'completed' }],
+    },
+  });
+  const items = [hidden('group-a', 'g-1'), hidden('group-b', 'g-2')];
+  const sources = [source('g-1', ['rec-a']), source('g-2', ['rec-b'])];
+
+  it('opens the container whose hidden records match the target', () => {
+    expect(
+      findCollapsedBackgroundRoundGroupId(
+        items,
+        'g-2',
+        'call_1',
+        ['rec-b'],
+        sources,
+      ),
+    ).toBe('group-b');
+    // Renamed/merged-away id: the call id hits both containers, records decide.
+    expect(
+      findCollapsedBackgroundRoundGroupId(
+        items,
+        'gone',
+        'call_1',
+        ['rec-b'],
+        sources,
+      ),
+    ).toBe('group-b');
+    expect(findCollapsedBackgroundRoundGroupId(items, 'gone', 'call_1')).toBe(
+      'group-a',
+    );
+    expect(findCollapsedBackgroundRoundGroupId(items, 'g-2', 'call_1')).toBe(
+      'group-b',
+    );
+    // Records-only target: neither id nor call id sits in the hidden sets.
+    expect(
+      findCollapsedBackgroundRoundGroupId(
+        items,
+        'gone',
+        undefined,
+        ['rec-b'],
+        sources,
+      ),
+    ).toBe('group-b');
+  });
+});

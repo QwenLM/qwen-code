@@ -92,6 +92,16 @@ describe('<LoadingIndicator />', () => {
     expect(output).not.toContain('10s');
   });
 
+  it('keeps the spinner and timer without the hint when cancellation is blocked', () => {
+    const { lastFrame } = renderWithContext(
+      <LoadingIndicator {...defaultProps} showCancelHint={false} />,
+      StreamingState.Responding,
+    );
+    expect(lastFrame()).toContain('Loading...');
+    expect(lastFrame()).toContain('(5s)');
+    expect(lastFrame()).not.toContain('esc to cancel');
+  });
+
   it('should display the currentLoadingPhrase correctly', () => {
     const props = {
       currentLoadingPhrase: 'Processing data...',
@@ -276,6 +286,17 @@ describe('<LoadingIndicator />', () => {
         79,
       );
       expect(lastFrame()?.includes('\n')).toBe(true);
+    });
+
+    it('keeps spinner and timer on a single line on a narrow terminal when no phrase is shown', () => {
+      const { lastFrame } = renderWithContext(
+        <LoadingIndicator elapsedTime={5} />,
+        StreamingState.Responding,
+        79,
+      );
+      const output = lastFrame();
+      expect(output?.includes('\n')).toBe(false);
+      expect(output).toContain('(5s · esc to cancel)');
     });
   });
 

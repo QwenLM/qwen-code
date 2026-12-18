@@ -8,8 +8,10 @@ import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
+import com.alibaba.qwen.code.runtimebroker.persistence.RuntimeAdmissionFences;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.AfterEach;
@@ -52,7 +54,7 @@ class ManagedLockScopeConcurrencyMySqlIT {
         jdbc = new ManagedSchemaJdbcTemplate(database.source());
         transactions = new TransactionTemplate(new DataSourceTransactionManager(database.source()));
         agents = VerificationFixtures.managedAgentStore(jdbc, new ObjectMapper(), Clock.systemUTC(),
-                events -> {}, mock(ManagedWorkspaceRegistry.class), new ManagedAgentProperties(), new SdkHarnessRules());
+                events -> {}, mock(JdbcManagedWorkspaceRegistry.class), new ManagedAgentProperties(), new SdkHarnessRules());
     }
 
     @AfterEach
@@ -94,6 +96,48 @@ class ManagedLockScopeConcurrencyMySqlIT {
                 "managed-tool-result-content", 1, 1, DigestUtils.sha256Hex(new byte[] {1}), "AQ==");
         assertWithoutGuardWait("inline-result", "output_publication", () -> transactions.executeWithoutResult(status ->
                 journal.publishToolResult(TENANT, "journal-session", TOKEN, request)));
+    }
+
+    /**
+     * Re-acquiring a writer inserts no stream or head row that already exists: a
+     * duplicate insert holds its table's AUTO_INCREMENT primary-key tail until
+     * commit, so another tenant's re-acquisition would queue on it (#20962).
+     */
+    @Test
+    void writerReacquisitionDoesNotWaitForAnotherTenantsOpenReacquisition() throws Exception {
+        var journal = VerificationFixtures.managedSessionStore(jdbc);
+        var request = new AcquireWriterRequest("workspace", "writer", 60_000L);
+        for (String tenant : List.of("tenant-a", "tenant-b")) {
+            transactions.execute(status -> journal.acquireWriter(tenant, "session", TOKEN, request));
+        }
+        CountDownLatch acquired = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<?> open = executor.submit(() -> transactions.executeWithoutResult(status -> {
+                journal.acquireWriter("tenant-b", "session", TOKEN, request);
+                acquired.countDown();
+                try {
+                    assertThat(release.await(10, TimeUnit.SECONDS)).isTrue();
+                } catch (InterruptedException error) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(error);
+                }
+            }));
+            assertThat(acquired.await(5, TimeUnit.SECONDS)).isTrue();
+            Future<?> neighbour = executor.submit(() -> transactions.execute(status ->
+                    journal.acquireWriter("tenant-a", "session", TOKEN, request)));
+            boolean blocked;
+            try {
+                blocked = waitsForLock("writer-reacquire", neighbour);
+            } finally {
+                release.countDown();
+            }
+            open.get(5, TimeUnit.SECONDS);
+            neighbour.get(5, TimeUnit.SECONDS);
+            assertThat(blocked).as("another tenant's open re-acquisition must not hold this one").isFalse();
+        } finally {
+            release.countDown();
+        }
     }
 
     @Test
@@ -151,7 +195,7 @@ class ManagedLockScopeConcurrencyMySqlIT {
             assertThat(jdbc.queryForObject("SELECT claim_lease_until FROM ma_session_head WHERE head_kind = 'HARNESS'"
                     + " AND tenant_id = 'tenant' AND harness_session_id = ?", Long.class, fixture.session)).isNull();
             JdbcRuntimeBindingRepository.lockPlacementDomain(readView, "tenant");
-            assertThatThrownBy(() -> JdbcRuntimeBindingRepository.requireHarnessAdmission(readView, fixture.scope(),
+            assertThatThrownBy(() -> RuntimeAdmissionFences.requireHarnessAdmission(readView, fixture.scope(),
                     fixture.session, authority))
                     .as("cleared " + action + " claim cannot be accepted from an old read view")
                     .isInstanceOfSatisfying(RuntimeBrokerException.class,
@@ -169,7 +213,7 @@ class ManagedLockScopeConcurrencyMySqlIT {
         try (Connection admission = database.source().getConnection(); var executor = Executors.newVirtualThreadPerTaskExecutor()) {
             admission.setAutoCommit(false);
             JdbcRuntimeBindingRepository.lockPlacementDomain(admission, "tenant");
-            JdbcRuntimeBindingRepository.requireHarnessAdmission(admission, fixture.scope(), fixture.session, authority);
+            RuntimeAdmissionFences.requireHarnessAdmission(admission, fixture.scope(), fixture.session, authority);
             Future<?> mutation = executor.submit(() -> fixture.transactions.executeWithoutResult(status -> {
                 if ("retry".equals(action)) {
                     fixture.store.retryOperation("tenant", fixture.session, operation.operationId(),
@@ -199,14 +243,16 @@ class ManagedLockScopeConcurrencyMySqlIT {
         jdbc.update("UPDATE ma_storage SET storage_kind = ?", kind);
         jdbc.update("UPDATE ma_storage_owner SET storage_kind = ?", kind);
         String readyKey = transactions.execute(status -> "LOCAL".equals(kind)
-                ? LocalStorageOwners.key(jdbc, TENANT, "storage") : SshWorkspaceStore.physicalKey(jdbc, TENANT, "storage"));
+                ? LocalStorageOwners.key(jdbc, TENANT, "storage")
+                : JdbcWorkspaceExecutionStore.storageKey(jdbc, TENANT, "storage", LockMode.UPDATE));
         assertThat(readyKey).isEqualTo("d".repeat(64));
         jdbc.update(fenceSql("physical"));
         if ("LOCAL".equals(kind)) {
             String recoveryKey = transactions.execute(status -> LocalStorageOwners.key(jdbc, TENANT, "storage"));
             assertThat(recoveryKey).isEqualTo(readyKey);
         } else {
-            assertThatThrownBy(() -> transactions.execute(status -> SshWorkspaceStore.physicalKey(jdbc, TENANT, "storage")))
+            assertThatThrownBy(() -> transactions.execute(status ->
+                    JdbcWorkspaceExecutionStore.storageKey(jdbc, TENANT, "storage", LockMode.UPDATE)))
                     .isInstanceOf(RuntimeBrokerException.class);
         }
         assertThatThrownBy(() -> transactions.executeWithoutResult(status ->
@@ -256,11 +302,13 @@ class ManagedLockScopeConcurrencyMySqlIT {
         try (var blocker = database.source().getConnection(); var executor = Executors.newVirtualThreadPerTaskExecutor()) {
             blocker.setAutoCommit(false);
             String sql = "alias".equals(domain)
-                    ? "SELECT alias_key FROM ma_storage WHERE alias_key = ? FOR UPDATE"
-                    : "SELECT storage_key FROM ma_storage_owner WHERE storage_key = ? FOR UPDATE";
+                    ? "SELECT storage_id FROM ma_storage WHERE tenant_id = ? AND storage_id = ? FOR UPDATE"
+                    : "SELECT physical_id FROM ma_storage_owner WHERE physical_id = ? FOR UPDATE";
             try (var statement = blocker.prepareStatement(sql)) {
-                statement.setString(1, "alias".equals(domain)
-                        ? JdbcRuntimeBindingRepository.storageAliasKey(TENANT, "storage") : "d".repeat(64));
+                statement.setString(1, "alias".equals(domain) ? TENANT : "d".repeat(64));
+                if ("alias".equals(domain)) {
+                    statement.setString(2, "storage");
+                }
                 try (var rows = statement.executeQuery()) {
                     assertThat(rows.next()).isTrue();
                     assertThat(rows.next()).isFalse();
@@ -379,10 +427,10 @@ class ManagedLockScopeConcurrencyMySqlIT {
     private String fenceSql(String domain) {
         return "alias".equals(domain)
                 ? "UPDATE ma_storage SET fence_operation_id = 'fence' WHERE storage_id = 'storage'"
-                : "UPDATE ma_storage_owner SET mount_state = 'FENCED' WHERE storage_key = '" + "d".repeat(64) + "'";
+                : "UPDATE ma_storage_owner SET mount_state = 'FENCED' WHERE physical_id = '" + "d".repeat(64) + "'";
     }
 
-    private ManagedSessionStore storageWriters(boolean distinctAliases) {
+    private JdbcManagedSessionStore storageWriters(boolean distinctAliases) {
         var journal = VerificationFixtures.managedSessionStore(jdbc);
         for (String session : List.of("storage-a", "storage-b")) {
             transactions.execute(status -> journal.acquireWriter(TENANT, session, TOKEN,
@@ -390,15 +438,13 @@ class ManagedLockScopeConcurrencyMySqlIT {
         }
         String physical = "d".repeat(64);
         for (String alias : distinctAliases ? List.of("storage", "storage-other") : List.of("storage")) {
-            jdbc.update("INSERT INTO ma_storage (alias_key, tenant_key, storage_key, tenant_id, storage_id, physical_key,"
+            jdbc.update("INSERT INTO ma_storage (tenant_id, storage_id, physical_id,"
                             + " storage_kind, registration_state, registration_revision, registration_json)"
-                            + " VALUES (?, ?, ?, ?, ?, ?, 'LOCAL', 'REGISTERED', 1, '{}')",
-                    JdbcRuntimeBindingRepository.storageAliasKey(TENANT, alias),
-                    JdbcRuntimeBindingRepository.storageFenceKey(TENANT),
-                    JdbcRuntimeBindingRepository.storageFenceKey(alias), TENANT, alias, physical);
+                            + " VALUES (?, ?, ?, 'LOCAL', 'REGISTERED', 1, '{}')",
+                    TENANT, alias, physical);
         }
-        jdbc.update("INSERT INTO ma_storage_owner (storage_key, physical_key, storage_kind, tenant_id, storage_id, mount_state)"
-                + " VALUES (?, ?, 'LOCAL', ?, 'storage', 'READY')", physical, physical, TENANT);
+        jdbc.update("INSERT INTO ma_storage_owner (physical_id, storage_kind, tenant_id, storage_id, mount_state)"
+                + " VALUES (?, 'LOCAL', ?, 'storage', 'READY')", physical, TENANT);
         jdbc.update("UPDATE ma_session SET workspace_storage_id = 'storage' WHERE tenant_id = ?", TENANT);
         if (distinctAliases) {
             jdbc.update("UPDATE ma_session SET workspace_storage_id = 'storage-other' WHERE tenant_id = ? AND session_id = 'storage-b'", TENANT);

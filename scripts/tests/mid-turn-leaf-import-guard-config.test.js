@@ -6,7 +6,7 @@ import { ESLint } from 'eslint';
 // core-barrel block or the core-barrel block silently replaces it (and the
 // relocated leaf block must re-carry the core-barrel paths).
 describe('mid-turn-constants leaf flat-config integration', () => {
-  const leaf = 'packages/cli/src/peerMessaging/mid-turn-constants.ts';
+  const leaf = 'packages/settings/src/config/mid-turn-constants.ts';
 
   const restricted = (results) =>
     results

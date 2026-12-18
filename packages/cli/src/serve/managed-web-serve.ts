@@ -7,6 +7,7 @@
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
+import type { Duplex } from 'node:stream';
 import { isAbsolute } from 'node:path';
 import express from 'express';
 import {
@@ -15,9 +16,16 @@ import {
   hostAllowlist,
   parseAllowOriginPatterns,
 } from './auth.js';
-import { mountManagedLocalWeb } from './managed-local-web.js';
+import {
+  forwardManagedAcpUpgrade,
+  forwardManagedTerminalUpgrade,
+  isManagedAcpUpgradeRequest,
+  isManagedTerminalUpgradePath,
+  mountManagedLocalWeb,
+} from './managed-local-web.js';
 import { resolveServeToken } from './serve-token.js';
 import { isLoopbackAddress } from './loopback-binds.js';
+import { mountLazyRoutes } from './server/lazy-route.js';
 import {
   installRemoteSelfOriginMiddleware,
   installSelfOriginStripMiddleware,
@@ -104,13 +112,12 @@ export async function runManagedWebServe(
   const token = resolveServeToken(options.token);
   if (
     !token ||
-    Buffer.byteLength(token) < 32 ||
     Buffer.byteLength(signingKey) < 32 ||
     token === signingKey ||
     token === signingKey.trim()
   ) {
     throw new Error(
-      'Managed Web requires independent browser and signing keys of at least 32 bytes.',
+      'Managed Web requires a non-empty browser token and an independent signing key of at least 32 bytes.',
     );
   }
   if (
@@ -134,7 +141,9 @@ export async function runManagedWebServe(
   app.use(hostAllowlist(options.hostname, () => port));
   installRemoteSelfOriginMiddleware(app, options.hostname, token);
   app.use(
-    allowOriginCors(parseAllowOriginPatterns(options.allowOrigins ?? [])),
+    allowOriginCors(parseAllowOriginPatterns(options.allowOrigins ?? []), {
+      includeAcpHeaders: true,
+    }),
   );
 
   const assets = express();
@@ -151,6 +160,13 @@ export async function runManagedWebServe(
   app.use(bearerAuth(token));
   app.get('/health', (_req, res) => res.json({ status: 'ok' }));
   app.get('/capabilities', (_req, res) => res.json({ mode: 'managed' }));
+  // Same authenticated lazy route as the daemon: the Managed Web Shell runs
+  // the interactive transcript, so remote markdown images relay here too.
+  mountLazyRoutes(app, {
+    match: (req) => /^\/image-proxy\/?$/i.test(req.path),
+    register: async (r) =>
+      (await import('./routes/image-proxy.js')).registerImageProxyRoutes(r),
+  });
   mountManagedLocalWeb(app, {
     javaUrl: config.apiUrl,
     signingKey,
@@ -166,7 +182,24 @@ export async function runManagedWebServe(
 
   const server = createServer(app);
   server.maxConnections = 256;
-  server.on('upgrade', (_request, socket) => socket.destroy());
+  const java = new URL(config.apiUrl);
+  const upgradedSockets = new Set<Duplex>();
+  server.on('upgrade', (request, socket, head) => {
+    const path = (request.url ?? '').split('?')[0] ?? '';
+    if (isManagedTerminalUpgradePath(path)) {
+      forwardManagedTerminalUpgrade(
+        java,
+        request,
+        socket,
+        head,
+        upgradedSockets,
+      );
+    } else if (isManagedAcpUpgradeRequest(request, true)) {
+      forwardManagedAcpUpgrade(java, request, socket, head, upgradedSockets);
+    } else {
+      socket.destroy();
+    }
+  });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(options.port, options.hostname, () => {
@@ -193,6 +226,10 @@ export async function runManagedWebServe(
         else resolve();
       });
       server.closeAllConnections();
+      // Upgraded terminal sockets are not covered by closeAllConnections();
+      // destroy them so a connected terminal cannot block shutdown.
+      for (const socket of upgradedSockets) socket.destroy();
+      upgradedSockets.clear();
     });
     return closing;
   };

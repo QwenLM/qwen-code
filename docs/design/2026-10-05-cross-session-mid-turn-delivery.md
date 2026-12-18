@@ -126,7 +126,8 @@ dropped on change.
 - **Budget 3 per 5-minute window.** Deliberately far below the 50-envelope
   hold ceiling: a held message costs storage the session already spends,
   while a steered one costs real model work even when handled well. Constants
-  live in `peerMessaging/mid-turn-constants.ts`, a dependency-free leaf
+  live in `packages/settings/src/config/mid-turn-constants.ts` (imported as
+  `@qwen-code/settings/config/mid-turn-constants.js`), a dependency-free leaf
   module, so the settings schema can use the default without a runtime edge
   from the config graph into core (three CLI suites partially mock that
   graph; a direct import broke them at collection).
@@ -146,13 +147,14 @@ dropped on change.
 
 ## Constraints
 
-- `packages/cli/src/config/settingsSchema.ts` and `settingsUtils.ts` must not
-  import the `peerMessaging` module at runtime; the mid-turn constants come
+- `packages/settings/src/config/settingsSchema.ts` and `settingsUtils.ts` must
+  not import the `peerMessaging` module at runtime; the mid-turn constants come
   from the leaf. Both directions are enforced by `eslint.config.js`: a
   `@typescript-eslint/no-restricted-imports` override for
-  `peerMessaging/mid-turn-constants.ts` bans the leaf's runtime imports
-  (type-only allowed), and one for `packages/cli/src/config/**` bans the
-  config modules from the peer runtime, exempting the leaf constant.
+  `packages/settings/src/config/mid-turn-constants.ts` bans the leaf's runtime
+  imports (type-only allowed), and one for `packages/cli/src/config/**` and
+  `packages/settings/src/config/**` bans the config modules from the peer
+  runtime (the leaf moved out of `peerMessaging/`, so it needs no exemption).
 - `boundaryEnvelopeTexts` must stay in push order: the combined strip removes
   an exact trailing suffix, and per-batch strips silently no-op when the
   other batch is the tail.

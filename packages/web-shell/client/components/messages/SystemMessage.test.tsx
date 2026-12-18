@@ -5,6 +5,8 @@ import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider } from '../../i18n';
 import { SystemMessage } from './SystemMessage';
+import { ManualRecap } from './manual-recap';
+import { DaemonStatusCardsContext } from './daemon-status-cards-context';
 import {
   createContextUsageMessageData,
   serializeContextUsageMessage,
@@ -36,6 +38,130 @@ function render(node: ReactNode, language: 'en' | 'zh-CN' = 'en'): HTMLElement {
   mounted.push({ root, container });
   return container;
 }
+
+describe('SystemMessage — recap', () => {
+  it('shows a localized heading and a list with the next step highlighted', () => {
+    const container = render(
+      <SystemMessage
+        variant="info"
+        source="recap"
+        content={'图表已完成；缺少数据源。\n下一步：选择工作空间。'}
+      />,
+      'zh-CN',
+    );
+    const card = container.querySelector('[role="status"]')!;
+    expect(card.textContent).toMatch(/^上轮回顾/);
+    expect(
+      Array.from(card.querySelectorAll('li'), (li) => li.textContent),
+    ).toEqual(['图表已完成；', '缺少数据源。', '下一步：选择工作空间。']);
+    expect(card.querySelector('li span')?.textContent).toBe('下一步：');
+    expect(card.querySelector('button')).toBeNull();
+  });
+});
+
+describe('manual recap', () => {
+  it('starts compact and hides missing fields without inventing actions in Chinese', () => {
+    const data = new ManualRecap(
+      { goal: '检查', requestId: 'u', answerId: undefined },
+      vi.fn(() => false),
+      vi.fn(),
+      vi.fn(),
+    );
+    const container = render(
+      <SystemMessage
+        content="摘要"
+        source="recap"
+        variant="info"
+        data={data}
+      />,
+      'zh-CN',
+    );
+    expect(container.querySelectorAll('[role="status"]')).toHaveLength(1);
+    expect(container.querySelectorAll('[data-manual-recap]')).toHaveLength(1);
+    expect(container.textContent).not.toContain('检查');
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="展开"]')!
+        .click(),
+    );
+    expect(
+      Array.from(container.querySelectorAll('li'), (li) => li.textContent),
+    ).toEqual(['摘要']);
+    expect(container.textContent).toContain('目标（请求摘录）');
+    expect(container.textContent).not.toContain('未知');
+    const buttons = container.querySelectorAll('button');
+    expect(buttons).toHaveLength(3);
+    act(() => buttons[2].click());
+    expect(data.locate).toHaveBeenCalledWith('u');
+    expect(container.textContent).toContain('来源已不可用');
+    expect(container.querySelectorAll('[role="status"]')).toHaveLength(1);
+    expect(
+      container.querySelector('[role="status"]')?.textContent,
+    ).not.toContain('来源已不可用');
+    expect(
+      container.querySelector('[aria-live="polite"]')?.textContent,
+    ).toContain('来源已不可用');
+  });
+
+  it('locates the answer, hides placeholder drafts and omits live actions from transcripts', () => {
+    const data = new ManualRecap(
+      { goal: 'Goal', requestId: 'u', answerId: 'a', next: 'Unknown' },
+      vi.fn(() => true),
+      vi.fn(),
+      vi.fn(),
+    );
+    const message = (
+      <SystemMessage
+        content="Summary"
+        source="recap"
+        variant="info"
+        data={data}
+      />
+    );
+    const container = render(message);
+    expect(
+      container.querySelector('[aria-label="Draft next step"]'),
+    ).toBeNull();
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-expanded="false"]')!
+        .click(),
+    );
+    expect(container.textContent).not.toContain('Unknown');
+    const buttons = Array.from(container.querySelectorAll('button'));
+    expect(buttons).toHaveLength(4);
+    const answer = buttons.find(
+      (button) => button.textContent === 'Show answer',
+    );
+    act(() => answer!.click());
+    expect(data.locate).toHaveBeenCalledWith('a');
+    try {
+      vi.stubEnv('MODE', 'transcript');
+      const transcript = render(message);
+      expect(transcript.textContent).toContain('Summary');
+      expect(transcript.querySelector('[data-manual-recap],button')).toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('does not turn remote text or serialized metadata into actions', () => {
+    const content = 'Next: [run](https://example.com)';
+    const container = render(
+      <SystemMessage
+        content={content}
+        source="recap"
+        variant="info"
+        data={{ evidence: { next: 'run' } }}
+      />,
+    );
+    const card = container.querySelector('[role="status"]')!;
+    expect(
+      Array.from(card.querySelectorAll('li'), (li) => li.textContent),
+    ).toEqual([content]);
+    expect(container.querySelector('a,button,[data-manual-recap]')).toBeNull();
+  });
+});
 
 describe('SystemMessage — prompt_cancelled marker', () => {
   it('uses shared quota copy in the Chinese Desktop and VS Code message component', () => {
@@ -77,29 +203,96 @@ describe('SystemMessage — prompt_cancelled marker', () => {
     expect(container.textContent).toContain(message);
   });
   it.each([
-    ['zh-CN', 10999, '你在 11s 后取消了请求'],
-    ['zh-CN', 999, '你在 1s 后取消了请求'],
-    ['zh-CN', 0, '你在 0s 后取消了请求'],
-    ['zh-CN', 7069, '你在 8s 后取消了请求'],
-    ['zh-CN', 59999, '你在 1m 0s 后取消了请求'],
-    ['zh-CN', 60000, '你在 1m 0s 后取消了请求'],
-    ['zh-CN', 60001, '你在 1m 1s 后取消了请求'],
-    ['zh-CN', 397000, '你在 6m 37s 后取消了请求'],
+    ['zh-CN', 10999, '你在 11秒 后取消了请求'],
+    ['zh-CN', 999, '你在 1秒 后取消了请求'],
+    ['zh-CN', 0, '你在 0秒 后取消了请求'],
+    ['zh-CN', 7069, '你在 8秒 后取消了请求'],
+    ['zh-CN', 59999, '你在 1分 后取消了请求'],
+    ['zh-CN', 60000, '你在 1分 后取消了请求'],
+    ['zh-CN', 60001, '你在 1分1秒 后取消了请求'],
+    ['zh-CN', 397000, '你在 6分37秒 后取消了请求'],
+    ['zh-CN', 3723000, '你在 1小时2分3秒 后取消了请求'],
     ['en', 10999, 'You cancelled this request after 11s'],
     ['en', 999, 'You cancelled this request after 1s'],
+    ['en', 60000, 'You cancelled this request after 1m'],
     ['en', 397000, 'You cancelled this request after 6m 37s'],
-  ] as const)('renders elapsed duration in %s', (language, elapsedMs, text) => {
-    const container = render(
-      <SystemMessage
-        content=""
-        variant="info"
-        source="prompt_cancelled"
-        data={{ elapsedMs }}
-      />,
-      language,
-    );
-    expect(container.querySelector('[role="status"]')?.textContent).toBe(text);
-  });
+    ['en', 3723000, 'You cancelled this request after 1h 2m 3s'],
+  ] as const)(
+    'renders user-cancelled elapsed duration in %s',
+    (language, elapsedMs, text) => {
+      const container = render(
+        <SystemMessage
+          content=""
+          variant="info"
+          source="prompt_cancelled"
+          data={{ reason: 'user', elapsedMs }}
+        />,
+        language,
+      );
+      expect(container.querySelector('[role="status"]')?.textContent).toBe(
+        text,
+      );
+    },
+  );
+
+  it.each([
+    ['zh-CN', 'permission_timeout', undefined, '等待审批超时，请求已停止'],
+    [
+      'zh-CN',
+      'permission_timeout',
+      156000,
+      '等待审批超时，请求在 2分36秒 后已停止',
+    ],
+    ['zh-CN', 'question_timeout', undefined, '等待回答超时，请求已停止'],
+    [
+      'zh-CN',
+      'question_timeout',
+      90000,
+      '等待回答超时，请求在 1分30秒 后已停止',
+    ],
+    ['zh-CN', undefined, undefined, '请求已停止'],
+    ['zh-CN', undefined, 156000, '请求在 2分36秒 后已停止'],
+    ['zh-CN', 'forward_failed', 5000, '请求在 5秒 后已停止'],
+    [
+      'en',
+      'permission_timeout',
+      156000,
+      'Timed out waiting for approval; request stopped after 2m 36s',
+    ],
+    [
+      'en',
+      'question_timeout',
+      undefined,
+      'Timed out waiting for your answer; request stopped',
+    ],
+    ['en', undefined, undefined, 'Request stopped'],
+    ['en', undefined, 156000, 'Request stopped after 2m 36s'],
+    // Origins the formatter does not document must never read as a user stop.
+    ['en', 'manual', 156000, 'Request stopped after 2m 36s'],
+    ['en', 'user_cancelled', undefined, 'Request stopped'],
+    ['en', 'approval_timeout', 156000, 'Request stopped after 2m 36s'],
+    ['en', 'user_question_timeout', undefined, 'Request stopped'],
+    ['en', 'answer_timeout', 90000, 'Request stopped after 1m 30s'],
+  ] as const)(
+    'distinguishes stop reason (%s, %s, %s)',
+    (language, reason, elapsedMs, text) => {
+      const container = render(
+        <SystemMessage
+          content=""
+          variant="info"
+          source="prompt_cancelled"
+          data={{
+            ...(reason !== undefined ? { reason } : {}),
+            ...(elapsedMs !== undefined ? { elapsedMs } : {}),
+          }}
+        />,
+        language,
+      );
+      expect(container.querySelector('[role="status"]')?.textContent).toBe(
+        text,
+      );
+    },
+  );
 
   it.each(['1000', -1, NaN, Infinity])(
     'falls back for invalid elapsed time %s',
@@ -109,23 +302,23 @@ describe('SystemMessage — prompt_cancelled marker', () => {
           content=""
           variant="info"
           source="prompt_cancelled"
-          data={{ elapsedMs }}
+          data={{ reason: 'user', elapsedMs }}
         />,
         'zh-CN',
       );
       expect(container.querySelector('[role="status"]')?.textContent).toBe(
-        '你已取消请求',
+        '你取消了请求',
       );
     },
   );
 
-  it('renders the user-cancelled marker as a status region', () => {
+  it('renders neutral stopped marker when cancel reason is absent', () => {
     const container = render(
       <SystemMessage content="" variant="info" source="prompt_cancelled" />,
     );
     const status = container.querySelector('[role="status"]');
     expect(status).not.toBeNull();
-    expect(status?.textContent).toBe('You cancelled this request');
+    expect(status?.textContent).toBe('Request stopped');
   });
 
   it('ignores message content when rendering the cancelled marker', () => {
@@ -134,6 +327,7 @@ describe('SystemMessage — prompt_cancelled marker', () => {
         content="raw daemon text that must not leak"
         variant="info"
         source="prompt_cancelled"
+        data={{ reason: 'user' }}
       />,
     );
     expect(container.textContent).toBe('You cancelled this request');
@@ -197,9 +391,17 @@ describe('SystemMessage — goal status', () => {
       );
 
       expect(container.textContent).toContain(title);
-      expect(container.textContent).toContain(reason);
+      expect(container.textContent).not.toContain(reason);
       expect(container.textContent).not.toContain('Goal aborted');
       expect(container.textContent).not.toContain('目标已中止');
+
+      const toggle = container.querySelector<HTMLButtonElement>(
+        'button[aria-expanded="false"]',
+      );
+      expect(toggle).not.toBeNull();
+      act(() => toggle?.click());
+      expect(toggle?.getAttribute('aria-expanded')).toBe('true');
+      expect(container.textContent).toContain(reason);
     },
   );
 });
@@ -852,7 +1054,7 @@ describe('SystemMessage — background notification i18n body', () => {
     window.addEventListener('qwen:open-session', handler);
     const container = render(
       <SystemMessage
-        content="Sub-session [🧵 abc12345](qwen-session://abc12345-full) completed."
+        content="Sub-session [abc12345](qwen-session://abc12345-full) completed."
         variant="info"
         source="background_notification"
         data={{ status: 'completed', kind: 'agent' }}
@@ -861,7 +1063,7 @@ describe('SystemMessage — background notification i18n body', () => {
 
     const link = container.querySelector('a[role="button"]');
     expect(link).not.toBeNull();
-    expect(link?.textContent).toBe('🧵 abc12345');
+    expect(link?.textContent).toBe('abc12345');
     expect(container.textContent).not.toContain('](');
     act(() => {
       link?.dispatchEvent(
@@ -1006,6 +1208,44 @@ describe('background continuation', () => {
     expect(locate).toHaveBeenCalledWith('', 'tool-1');
     act(() => container.querySelectorAll('button')[1]!.click());
     expect(details).toHaveBeenCalledWith(expect.objectContaining(turn));
+  });
+  it('names a reply from another session and opens that session', () => {
+    const details = vi.fn();
+    const openSession = vi.fn();
+    const container = render(
+      <SubagentDetailsProvider
+        onOpen={vi.fn()}
+        onOpenBackground={details}
+        onOpenSession={openSession}
+      >
+        <SystemMessage
+          content="projB · Kid"
+          variant="info"
+          source="background_notification_turn_started"
+          data={{
+            turnId: 'turn-1',
+            taskId: 'kid',
+            kind: 'agent',
+            startedAt: 100,
+            label: 'projB · Kid',
+            backgroundTask: {
+              status: 'completed',
+              fromSession: { sessionId: 'kid', workspaceCwd: '/w/b' },
+            },
+          }}
+        />
+      </SubagentDetailsProvider>,
+    );
+    expect(container.textContent).toContain(
+      'Cross-session message·projB · Kid',
+    );
+    act(() => container.querySelector('button')!.click());
+    expect(openSession).toHaveBeenCalledWith({
+      sessionId: 'kid',
+      workspaceCwd: '/w/b',
+      title: 'projB · Kid',
+    });
+    expect(details).not.toHaveBeenCalled();
   });
   it('names a cross-session message and offers no details to open', () => {
     const details = vi.fn();
@@ -1156,5 +1396,165 @@ describe('SystemMessage — context usage instruction files', () => {
     expect(container.querySelector('[title="AGENTS.md"]')?.tagName).toBe(
       'SPAN',
     );
+  });
+});
+
+describe('SystemMessage — DaemonStatusCardsContext boundary', () => {
+  it('renders injected MCP and Tasks status cards when provided and falls back cleanly when omitted', () => {
+    const withCards = render(
+      <DaemonStatusCardsContext.Provider
+        value={{
+          renderMcpStatus: (raw) =>
+            raw === 'mcp-sentinel' ? <div data-testid="mcp-card" /> : null,
+          renderTasksStatus: (raw) =>
+            raw === 'tasks-sentinel' ? <div data-testid="tasks-card" /> : null,
+        }}
+      >
+        <SystemMessage content="mcp-sentinel" variant="info" />
+        <SystemMessage content="tasks-sentinel" variant="info" />
+      </DaemonStatusCardsContext.Provider>,
+    );
+    expect(withCards.querySelector('[data-testid="mcp-card"]')).not.toBeNull();
+    expect(
+      withCards.querySelector('[data-testid="tasks-card"]'),
+    ).not.toBeNull();
+
+    const withoutCards = render(
+      <SystemMessage content="mcp-sentinel" variant="info" />,
+    );
+    expect(withoutCards.querySelector('[data-testid="mcp-card"]')).toBeNull();
+    expect(withoutCards.textContent).toContain('mcp-sentinel');
+  });
+});
+
+describe('SystemMessage background shell label and timing metadata', () => {
+  it('falls back to backgroundTask.commandLabel and shows duration and clock time for real timestamps', () => {
+    const twoDaysAgo = new Date();
+    twoDaysAgo.setDate(twoDaysAgo.getDate() - 2);
+    twoDaysAgo.setHours(16, 42, 0, 0);
+    const startedAt = twoDaysAgo.getTime();
+    const onOpenBackground = vi.fn();
+    const container = render(
+      <SubagentDetailsProvider
+        onOpen={vi.fn()}
+        onOpenBackground={onOpenBackground}
+      >
+        <SystemMessage
+          content="shell"
+          variant="info"
+          source="background_notification_turn_started"
+          data={{
+            turnId: 'turn-20',
+            taskId: 'bg_ec44372e',
+            kind: 'shell',
+            startedAt,
+            durationMs: 591_000,
+            backgroundTask: {
+              status: 'completed',
+              commandLabel: 'sleep 590 # stage 20 gh run view',
+            },
+          }}
+        />
+      </SubagentDetailsProvider>,
+    );
+
+    expect(container.textContent).toContain('sleep 590 # stage 20 gh run view');
+    const meta = container.querySelector('[data-background-turn-meta]');
+    expect(meta?.textContent).toContain('9m 51s');
+    const expectedClock = new Date(startedAt).toLocaleString('en', {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    expect(meta?.textContent).toContain(expectedClock);
+
+    const detailsBtn = container.querySelector('button');
+    expect(detailsBtn).not.toBeNull();
+    act(() => detailsBtn!.click());
+    expect(onOpenBackground).toHaveBeenCalledWith(
+      expect.objectContaining({
+        taskId: 'bg_ec44372e',
+        label: 'sleep 590 # stage 20 gh run view',
+      }),
+    );
+  });
+
+  it('includes the localized date for previous-day timestamps and short time for today', () => {
+    const yesterday = new Date();
+    yesterday.setDate(yesterday.getDate() - 1);
+    yesterday.setHours(16, 42, 0, 0);
+    const prevContainer = render(
+      <SystemMessage
+        content="shell"
+        variant="info"
+        source="background_notification_turn_started"
+        data={{
+          turnId: 'turn-prev',
+          taskId: 'bg_prev',
+          kind: 'shell',
+          label: 'Yesterday stage',
+          startedAt: yesterday.getTime(),
+          backgroundTask: { status: 'completed' },
+        }}
+      />,
+    );
+    expect(
+      prevContainer.querySelector('[data-background-turn-meta]')?.textContent,
+    ).toBe(
+      yesterday.toLocaleString('en', {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      }),
+    );
+
+    const today = new Date();
+    today.setHours(9, 5, 0, 0);
+    const todayContainer = render(
+      <SystemMessage
+        content="shell"
+        variant="info"
+        source="background_notification_turn_started"
+        data={{
+          turnId: 'turn-today',
+          taskId: 'bg_today',
+          kind: 'shell',
+          label: 'Today stage',
+          startedAt: today.getTime(),
+          backgroundTask: { status: 'completed' },
+        }}
+      />,
+    );
+    expect(
+      todayContainer.querySelector('[data-background-turn-meta]')?.textContent,
+    ).toBe(
+      today.toLocaleTimeString('en', {
+        hour: '2-digit',
+        minute: '2-digit',
+      }),
+    );
+  });
+
+  it('omits wall-clock metadata for small synthetic timestamps without durationMs', () => {
+    const container = render(
+      <SystemMessage
+        content="shell"
+        variant="info"
+        source="background_notification_turn_started"
+        data={{
+          turnId: 'turn-1',
+          taskId: 'bg_1',
+          kind: 'shell',
+          label: 'Check CI',
+          startedAt: 100,
+          backgroundTask: { status: 'completed' },
+        }}
+      />,
+    );
+
+    expect(container.textContent).toContain('Check CI');
+    expect(container.querySelector('[data-background-turn-meta]')).toBeNull();
   });
 });

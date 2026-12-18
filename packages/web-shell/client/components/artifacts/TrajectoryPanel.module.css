@@ -109,6 +109,7 @@
 }
 
 .virtualBody {
+  container: trajectory-list / inline-size;
   position: relative;
   width: 100%;
 }
@@ -116,7 +117,7 @@
 .virtualRow {
   position: absolute;
   top: 0;
-  left: 0;
+  inset-inline-start: 0;
   width: 100%;
   display: flex;
   align-items: stretch;
@@ -134,7 +135,7 @@
   color: var(--foreground);
   font-size: 11px;
   font-weight: 600;
-  text-align: left;
+  text-align: start;
   cursor: default;
 }
 
@@ -143,7 +144,7 @@
 }
 
 .turnSummary {
-  margin-left: auto;
+  margin-inline-start: auto;
   font-weight: 400;
   color: var(--traj-text-secondary);
   font-variant-numeric: tabular-nums;
@@ -166,7 +167,7 @@
 }
 
 .record[data-depth='1'] {
-  padding-left: 18px;
+  padding-inline-start: 18px;
 }
 
 .nestMarker {
@@ -179,6 +180,10 @@
   background: color-mix(in srgb, var(--primary) 10%, transparent);
 }
 
+:global([dir='rtl']) .selected {
+  box-shadow: inset -2px 0 0 var(--primary);
+}
+
 .badge {
   flex-shrink: 0;
   min-width: 58px;
@@ -187,7 +192,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 10px;
+  font-size: 11px;
   color: var(--traj-text-secondary);
   text-transform: none;
 }
@@ -207,15 +212,18 @@
 }
 
 .rowMetrics {
-  font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 10px;
+  flex: none;
+  font-size: 11px;
+  line-height: 15px;
   color: var(--traj-text-secondary);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  text-align: right;
 }
 
-.rowMetrics {
-  min-width: 0;
+.rowMetrics > span {
+  display: block;
+  max-width: 40cqi;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -264,32 +272,37 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--traj-text-secondary);
-  font-size: 10px;
+  font-size: 11px;
+}
+.record .parentNotice,
+.record .foldCount {
+  flex-shrink: 1;
+  min-width: 0;
 }
 .record[data-grouped='true'] {
-  padding-left: 18px;
-}
-.rowMetrics {
-  max-width: 35%;
+  padding-inline-start: 18px;
 }
 .waterfallSlot {
   display: none;
 }
-@container trajectory (min-width: 760px) {
+@container trajectory-list (min-width: 760px) {
   .waterfallSlot {
     display: flex;
     flex: 0 0 36%;
     height: 34px;
   }
   .rowMetrics {
-    flex: 0 0 110px;
+    flex: 0 0 170px;
+  }
+  .rowMetrics > span {
+    max-width: 170px;
   }
   .record[data-grouped='true'],
   .record[data-depth='1'] {
-    padding-left: 6px;
+    padding-inline-start: 6px;
   }
   .record[data-grouped='true'] .badge {
-    padding-left: 12px;
+    padding-inline-start: 12px;
     box-sizing: border-box;
   }
   .nestMarker {
@@ -297,8 +310,20 @@
   }
 }
 @container trajectory (max-width: 479px) {
+  .turnPrompt {
+    flex: 1 1 0;
+  }
+}
+@container trajectory-list (max-width: 479px) {
+  .turnPrompt {
+    flex: 1 1 0;
+  }
   .turnSummary {
-    display: none;
+    flex-shrink: 0;
+    max-width: 62%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 10px;
   }
   .parentNotice,
   .foldCount {
@@ -329,7 +354,7 @@
 .virtualBoundary {
   position: absolute;
   top: 0;
-  left: 0;
+  inset-inline-start: 0;
   width: 100%;
 }
 

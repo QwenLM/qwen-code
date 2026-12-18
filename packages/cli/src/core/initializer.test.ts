@@ -5,6 +5,8 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { LoadedSettings, type SettingsFile } from '../config/settings.js';
 import { connectIdeForStartup, initializeApp } from './initializer.js';
 
 const mockPerformInitialAuth = vi.fn();
@@ -19,7 +21,7 @@ vi.mock('./theme.js', () => ({
   validateTheme: (...args: unknown[]) => mockValidateTheme(...args),
 }));
 
-vi.mock('../i18n/index.js', () => ({
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
   initializeI18n: (...args: unknown[]) => mockInitializeI18n(...args),
   resolveLanguageSetting: (settingsLang?: string) =>
     process.env['QWEN_CODE_LANG'] || settingsLang || 'auto',
@@ -33,7 +35,9 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
   return {
     ...actual,
-    IdeClient: { getInstance: () => mockGetInstance() },
+    IdeClient: {
+      getInstance: (...args: unknown[]) => mockGetInstance(...args),
+    },
     IdeConnectionEvent: vi.fn().mockImplementation((type) => ({ type })),
     IdeConnectionType: { START: 'start' },
     logIdeConnection: (...args: unknown[]) => mockLogIdeConnection(...args),
@@ -138,6 +142,82 @@ describe('initializeApp', () => {
     },
   );
 
+  it.each<{
+    label: string;
+    allow?: boolean;
+    workspace?: SettingsFile['settings'];
+    system?: SettingsFile['settings'];
+    expected?: string;
+  }>([
+    { label: 'model-only override', expected: 'user-model' },
+    { label: 'explicit CLI selection', allow: false },
+    {
+      label: 'empty workspace endpoint',
+      workspace: { model: { name: 'saved-model', baseUrl: '' } },
+      expected: 'user-model',
+    },
+    {
+      label: 'workspace endpoint',
+      workspace: {
+        model: { name: 'saved-model', baseUrl: 'https://example.test/v1' },
+      },
+    },
+    {
+      label: 'workspace authentication',
+      workspace: {
+        security: { auth: { selectedType: AuthType.QWEN_SUBSCRIPTION } },
+      },
+    },
+    { label: 'workspace providers', workspace: { modelProviders: {} } },
+    {
+      label: 'system authentication',
+      system: {
+        security: { auth: { selectedType: AuthType.QWEN_SUBSCRIPTION } },
+      },
+    },
+    {
+      label: 'a policy requiring another authentication type',
+      system: { security: { auth: { enforcedType: AuthType.USE_OPENAI } } },
+    },
+  ])(
+    'resolves the startup subscription fallback for $label',
+    async ({ allow = true, workspace, system, expected }) => {
+      mockConfig
+        .getModelsConfig()
+        .getCurrentAuthType.mockReturnValue(AuthType.QWEN_SUBSCRIPTION);
+      const layer = (
+        settings: SettingsFile['settings'] = {},
+      ): SettingsFile => ({
+        path: '',
+        settings,
+        originalSettings: settings,
+      });
+      const settings = new LoadedSettings(
+        layer(system),
+        layer(),
+        layer({
+          security: { auth: { selectedType: AuthType.QWEN_SUBSCRIPTION } },
+          model: { name: 'user-model' },
+        }),
+        layer({ model: { name: 'saved-model' }, ...workspace }),
+        true,
+        new Set(),
+      );
+
+      await initializeApp(mockConfig as never, settings, {
+        allowSubscriptionStartupFallback: allow,
+        allowUnlistedSubscriptionModel: true,
+      });
+
+      expect(mockPerformInitialAuth).toHaveBeenCalledExactlyOnceWith(
+        mockConfig,
+        AuthType.QWEN_SUBSCRIPTION,
+        expected,
+        true,
+      );
+    },
+  );
+
   it('should return themeError when theme validation fails', async () => {
     mockValidateTheme.mockReturnValue('Theme not found');
 
@@ -216,7 +296,24 @@ describe('initializeApp', () => {
 
     await connectIdeForStartup(mockConfig as never);
 
-    expect(mockGetInstance).toHaveBeenCalled();
+    expect(mockGetInstance).toHaveBeenCalledWith({ sandboxed: false });
+    expect(mockConnect).toHaveBeenCalled();
+    expect(mockLogIdeConnection).toHaveBeenCalled();
+  });
+
+  it('should pass sandboxed option when connecting IDE under executionSandbox', async () => {
+    mockConfig.getIdeMode.mockReturnValue(true);
+    const sandboxedConfig = {
+      ...mockConfig,
+      getShellExecutionSandbox: vi.fn().mockReturnValue({
+        filesystem: 'workspace-write',
+        network: 'closed',
+      }),
+    };
+
+    await connectIdeForStartup(sandboxedConfig as never);
+
+    expect(mockGetInstance).toHaveBeenCalledWith({ sandboxed: true });
     expect(mockConnect).toHaveBeenCalled();
     expect(mockLogIdeConnection).toHaveBeenCalled();
   });

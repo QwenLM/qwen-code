@@ -1,7 +1,7 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitResource;
-import com.alibaba.qwen.code.managedagent.persistence.AutomationLedgerStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcAutomationLedgerStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -29,7 +29,7 @@ class ManagedSchemaJournalAtomicityTest {
     private FaultJdbc jdbc;
     private TransactionTemplate transactions;
     private ExtensionRecordJournal journal;
-    private AutomationLedgerStore automationLedger;
+    private JdbcAutomationLedgerStore automationLedger;
     private final String tenant = "atomic-tenant";
     private final String session = "atomic-session";
 
@@ -39,15 +39,15 @@ class ManagedSchemaJournalAtomicityTest {
                 "jdbc:h2:mem:atomic32-"
                         + UUID.randomUUID()
                         + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        ManagedSchema.initialize(source);
         return source;
     }
 
     @BeforeEach
     void setup() {
         var source = dataSource();
-        ManagedSchema.initialize(source);
         jdbc = new FaultJdbc(source);
-        automationLedger = new AutomationLedgerStore(jdbc);
+        automationLedger = new JdbcAutomationLedgerStore(jdbc);
         transactions = new TransactionTemplate(new DataSourceTransactionManager(source));
         journal =
                 new ExtensionRecordJournal(

@@ -4,23 +4,35 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import process from 'node:process';
 import eslint from '@eslint/js';
 import tseslint from 'typescript-eslint';
 import reactPlugin from 'eslint-plugin-react';
 import reactHooks from 'eslint-plugin-react-hooks';
 import prettierConfig from 'eslint-config-prettier';
 import importPlugin from 'eslint-plugin-import';
+import oxlint from 'eslint-plugin-oxlint';
 import vitest from '@vitest/eslint-plugin';
 import globals from 'globals';
 import checkFile from 'eslint-plugin-check-file';
 import noCoreRootBarrelImport, {
   CORE_BARREL_SPECIFIERS,
+  noCoreRootBarrelTypeSideEffect,
 } from './eslint-rules/no-core-root-barrel-import.js';
 import noUtilsUpwardImport from './eslint-rules/no-utils-upward-import.js';
 import noCoreUtilsUpwardImport from './eslint-rules/no-core-utils-upward-import.js';
 import { legacyFilenames } from './eslint.legacy-filenames.mjs';
 import { legacyCoreBarrelImports } from './eslint.legacy-core-barrel-imports.mjs';
 import noConfigObjectCreate from './eslint-rules/no-config-object-create.js';
+
+const architecturePlugin = {
+  rules: {
+    'no-utils-upward-import': noUtilsUpwardImport,
+    'no-core-root-barrel-import': noCoreRootBarrelImport,
+    'no-core-utils-upward-import': noCoreUtilsUpwardImport,
+    'no-core-root-barrel-type-side-effect': noCoreRootBarrelTypeSideEffect,
+  },
+};
 
 // General syntax restrictions applied to every TS/TSX source file. Hoisted so
 // surface-specific overrides (flat config keeps only the last
@@ -57,11 +69,54 @@ const extraneousDependencyTestFiles = [
   '**/test/**',
   '**/tests/**',
 ];
+
 const extraneousDependencyOptions = {
   devDependencies: true,
   optionalDependencies: true,
   peerDependencies: true,
 };
+
+// Shared by the two core-barrel guards below: the value-import rule exempts
+// tests and legacy entries, the inline-type rule does not.
+const cliServeSettingsSources = [
+  'packages/cli/src/**/*.{ts,tsx}',
+  'packages/serve/src/**/*.{ts,tsx}',
+  'packages/settings/src/**/*.{ts,tsx}',
+];
+
+const oxlintConfigs = oxlint.buildFromOxlintConfigFile(
+  `${import.meta.dirname}/.oxlintrc.json`,
+);
+const oxlintDelegatedRules = new Set(
+  oxlintConfigs.flatMap((config) =>
+    Object.entries(config.rules ?? {})
+      .filter(([, value]) => value === 'off' || value === 0)
+      .map(([rule]) => rule),
+  ),
+);
+const UNUSED_DISABLE_DIRECTIVE_RE =
+  /^Unused eslint-disable directive \(no problems were reported from (.+)\)\.$/;
+
+function isDelegatedUnusedDisableDirective(message) {
+  if (message.ruleId !== null) return false;
+  const match = UNUSED_DISABLE_DIRECTIVE_RE.exec(message.message);
+  if (!match) return false;
+  const rules = [...match[1].matchAll(/'([^']+)'/g)].map(([, name]) => name);
+  return (
+    rules.length > 0 && rules.every((rule) => oxlintDelegatedRules.has(rule))
+  );
+}
+
+const filterDelegatedUnusedDisablesProcessor = {
+  preprocess: (text) => [text],
+  postprocess: ([messages]) =>
+    messages.filter((message) => !isDelegatedUnusedDisableDirective(message)),
+  supportsAutofix: true,
+};
+
+// The previous glob matcher also treated backslashes as separators on Windows.
+const servePathSeparator =
+  process.platform === 'win32' ? String.raw`[/\\]` : '/';
 
 export default tseslint.config(
   {
@@ -69,6 +124,8 @@ export default tseslint.config(
     ignores: [
       'node_modules/*',
       'packages/**/dist/**',
+      // Built host bundle; the glob above needs a literal `dist` segment.
+      'packages/web-shell/dist-managed-host/**',
       'packages/web-templates/src/generated/**',
       // Generated UTS #39 confusables table (6.5k-entry literal): the
       // type-aware rules OOM the eslint heap on it, and generated data
@@ -90,9 +147,12 @@ export default tseslint.config(
       'packages/core/src/skills/bundled/browser-use/runtime/**',
       'packages/desktop/src-tauri/target/**',
       'packages/managed-agent-server/**/target/**',
+      'packages/sdk-java/**/target/**',
       'packages/live-host/**', // standalone Electron app with its own Node test conventions
       'packages/cua-driver/**', // vendored trycua/cua driver (Rust + scripts); not qwen-code TS
       'packages/mobile-mcp/**', // vendored mobile-next/mobile-mcp; has own eslint config
+      'packages/harness/**', // synced from the Harness repository by its scripts/sync-to-qwen-code.mjs
+      'scripts/lib/vendor/**', // vendored single-file CommonMark parser for dependency-free CI scripts
     ],
   },
   eslint.configs.recommended,
@@ -109,8 +169,19 @@ export default tseslint.config(
     },
   },
   {
+    // Keep unused eslint-disable directive enforcement active for every rule
+    // still owned by ESLint; filter out only unused-directive warnings whose
+    // rules are delegated to Oxlint via `oxlintConfigs`.
+    processor: filterDelegatedUnusedDisablesProcessor,
+  },
+  {
     // Import specific config
-    files: ['packages/cli/src/**/*.{ts,tsx}'], // Target only TS/TSX in the cli package
+    // Target only TS/TSX in the cli, serve and settings packages
+    files: [
+      'packages/cli/src/**/*.{ts,tsx}',
+      'packages/serve/src/**/*.{ts,tsx}',
+      'packages/settings/src/**/*.{ts,tsx}',
+    ],
     plugins: {
       import: importPlugin,
     },
@@ -138,7 +209,15 @@ export default tseslint.config(
         {
           patterns: [
             {
-              group: ['**/serve', '**/serve/**'],
+              // A `serve` path segment anywhere, except under the serve
+              // package's support/ directory: a module that serve needs moves
+              // there from the CLI and leaves a re-export at its old path,
+              // which for an acp-integration module is in this directory
+              // (#19476). A gitignore-style `!` negation cannot do this,
+              // because `**/serve` already excludes the parent directory.
+              // The dev loader resolves parent segments with either kind of
+              // separator and also decodes percent-encoded dots.
+              regex: String.raw`^(?!@qwen-code/serve/support/(?!(?:.*[/\\])?(?:\.|%2e){2}(?:[/\\]|$)))(?:.*${servePathSeparator})?serve(?:${servePathSeparator}.*)?$`,
               message:
                 'acp-integration must not import serve/ internals. Put shared, lifecycle-free logic in packages/cli/src/runtime/ instead (#8084).',
             },
@@ -154,11 +233,7 @@ export default tseslint.config(
     // cycle. See #9146.
     files: ['packages/cli/src/utils/**/*.{ts,tsx}'],
     plugins: {
-      architecture: {
-        rules: {
-          'no-utils-upward-import': noUtilsUpwardImport,
-        },
-      },
+      architecture: architecturePlugin,
     },
     rules: {
       'architecture/no-utils-upward-import': 'error',
@@ -300,12 +375,7 @@ export default tseslint.config(
     // share this block without redefining the architecture plugin.
     files: ['packages/core/src/**/*.{ts,tsx}'],
     plugins: {
-      architecture: {
-        rules: {
-          'no-core-root-barrel-import': noCoreRootBarrelImport,
-          'no-core-utils-upward-import': noCoreUtilsUpwardImport,
-        },
-      },
+      architecture: architecturePlugin,
     },
     rules: {
       'architecture/no-core-root-barrel-import': 'error',
@@ -313,12 +383,25 @@ export default tseslint.config(
     },
   },
   {
+    // Under verbatimModuleSyntax an inline `{ type X }` from the core package
+    // root is not erased: it emits a bare side-effect import that evaluates all
+    // of core in every test graph reaching the file (#10908). Tests are where
+    // that cost lands, so no file class is exempt here.
+    files: cliServeSettingsSources,
+    plugins: {
+      architecture: architecturePlugin,
+    },
+    rules: {
+      'architecture/no-core-root-barrel-type-side-effect': 'error',
+    },
+  },
+  {
     // Importing a value from core's package root evaluates all of core in
     // every test whose import graph reaches the importing file, which is
-    // where most cli test time goes (#10908). Type-only imports are erased
-    // and stay allowed. Files that predate this rule are listed in
+    // where most cli test time goes (#10908). Declaration-level `import type`
+    // is erased and stays allowed. Files that predate this rule are listed in
     // eslint.legacy-core-barrel-imports.mjs; drop an entry when migrating it.
-    files: ['packages/cli/src/**/*.{ts,tsx}'],
+    files: cliServeSettingsSources,
     ignores: [
       '**/*.{test,spec}.{ts,tsx}',
       '**/__tests__/**',
@@ -355,19 +438,19 @@ export default tseslint.config(
     },
   },
   {
-    // `peerMessaging/mid-turn-constants.ts` exists only to be importable from
-    // the settings schema without dragging the peer runtime in with it: the
-    // constants are read at schema-definition time, and importing them through
-    // `peer-messaging.ts` reaches core at import time, which breaks the CLI
-    // suites that partially mock core — at collection, with an error naming a
-    // mock rather than this file. So this module imports nothing at runtime:
+    // `settings/config/mid-turn-constants.ts` exists only to be importable
+    // from the settings schema without dragging the peer runtime in with it:
+    // the constants are read at schema-definition time, and importing them
+    // through `peer-messaging.ts` reaches core at import time, which breaks the
+    // CLI suites that partially mock core — at collection, with an error naming
+    // a mock rather than this file. So this module imports nothing at runtime:
     // type-only imports are exempt (erased at compile time, as in the core
     // barrel guard). This block must sit below the cli-wide core-barrel block:
     // flat config keeps only the last setting of a rule per file, so a block
     // above it would lose both this patterns group and the core-barrel paths
     // for the leaf — hence the shared `coreBarrelPaths`. The dynamic-import
     // companion below closes the hole `no-restricted-imports` cannot see.
-    files: ['packages/cli/src/peerMessaging/mid-turn-constants.ts'],
+    files: ['packages/settings/src/config/mid-turn-constants.ts'],
     rules: {
       '@typescript-eslint/no-restricted-imports': [
         'error',
@@ -399,7 +482,7 @@ export default tseslint.config(
     // no-restricted-imports patterns and drag the peer runtime in at call
     // time. Any dynamic import counts — the leaf's contract is to reach no
     // module at runtime.
-    files: ['packages/cli/src/peerMessaging/mid-turn-constants.ts'],
+    files: ['packages/settings/src/config/mid-turn-constants.ts'],
     rules: {
       'no-restricted-syntax': [
         'error',
@@ -422,14 +505,20 @@ export default tseslint.config(
     // Must sit below the cli-wide core-barrel block and carry its paths:
     // flat config keeps only the last setting of a rule per file, so a
     // patterns-only block would strip core-barrel coverage from the config
-    // files. Test files stay exempt, matching the core-barrel block
-    // (config.test.ts legitimately imports peerMessaging/enabled.js), and so
-    // do the legacy core-barrel files the cli-wide block still exempts.
-    files: ['packages/cli/src/config/**/*.{ts,tsx}'],
+    // files. The leaf itself is ignored so its own no-runtime-imports block
+    // above stays the last matching setting for that file. Test files stay
+    // exempt, matching the core-barrel block (config.test.ts legitimately
+    // imports peerMessaging/enabled.js), and so do the legacy core-barrel
+    // files the cli-wide block still exempts.
+    files: [
+      'packages/cli/src/config/**/*.{ts,tsx}',
+      'packages/settings/src/config/**/*.{ts,tsx}',
+    ],
     ignores: [
       '**/*.{test,spec}.{ts,tsx}',
       '**/__tests__/**',
       '**/fixtures/**',
+      '**/mid-turn-constants.ts',
       ...legacyCoreBarrelImports,
     ],
     rules: {
@@ -439,13 +528,10 @@ export default tseslint.config(
           paths: coreBarrelPaths,
           patterns: [
             {
-              group: [
-                '**/peerMessaging/**',
-                '!**/peerMessaging/mid-turn-constants.js',
-              ],
+              group: ['**/peerMessaging/**'],
               allowTypeImports: true,
               message:
-                'config must not import the peer runtime at runtime: the settings schema reads the mid-turn constants through the dependency-free leaf, and any other import evaluates the peer graph at schema-definition time and breaks partially-mocking CLI suites at collection. Import from mid-turn-constants.js, or move the unreadable-value reader into the leaf beside it.',
+                'config must not import the peer runtime at runtime: the settings schema reads the mid-turn constants through the dependency-free leaf, and any other import evaluates the peer graph at schema-definition time and breaks partially-mocking CLI suites at collection. Import from @qwen-code/settings/config/mid-turn-constants.js, or move the unreadable-value reader into the leaf beside it.',
             },
           ],
         },
@@ -557,7 +643,12 @@ export default tseslint.config(
   },
   {
     // Enforce kebab-case filenames
-    files: ['packages/core/src/**/*.ts', 'packages/cli/src/**/*.ts'],
+    files: [
+      'packages/core/src/**/*.ts',
+      'packages/cli/src/**/*.ts',
+      'packages/serve/src/**/*.ts',
+      'packages/settings/src/**/*.ts',
+    ],
     ignores: legacyFilenames.flatMap((name) => [
       `**/${name}.ts`,
       `**/${name}.*.ts`,
@@ -612,6 +703,11 @@ export default tseslint.config(
       'packages/*/scripts/**/*.mjs',
       'packages/*/build.mjs',
       'packages/managed-agent-server/verification/src/test/resources/**/*.mjs',
+      // The same CSI fixtures cold-archived under sdk-java keep the node globals.
+      'packages/sdk-java/managed-kubernetes-archive/verification/src/test/resources/**/*.mjs',
+      // Cold-archived Kubernetes deployment scripts and their tests (#17427).
+      'packages/sdk-java/managed-kubernetes-archive/scripts/**/*.js',
+      'packages/sdk-java/managed-kubernetes-archive/scripts/**/*.mjs',
       // web-templates' export-html template build scripts also run with `node`.
       'packages/*/src/export-html/*.mjs',
       // Verification reproducer scripts under docs/ also run with `node`.
@@ -625,6 +721,30 @@ export default tseslint.config(
       globals: {
         ...globals.node,
         ...globals.browser,
+        process: 'readonly',
+        console: 'readonly',
+      },
+    },
+    rules: {
+      'no-console': 'off', // Allow console in scripts
+      '@typescript-eslint/no-unused-vars': [
+        'error',
+        {
+          argsIgnorePattern: '^_',
+          varsIgnorePattern: '^_',
+          caughtErrorsIgnorePattern: '^_',
+        },
+      ],
+    },
+  },
+  {
+    // The Managed trajectory real-environment rig server runs with `node`
+    // only: browser globals stay undefined so a `window`/`document` typo is
+    // caught here instead of passing as a script global.
+    files: ['packages/web-shell/client/e2e/utils/real-managed-server.mjs'],
+    languageOptions: {
+      globals: {
+        ...globals.node,
         process: 'readonly',
         console: 'readonly',
       },
@@ -711,7 +831,7 @@ export default tseslint.config(
   {
     files: [
       'packages/cli/src/acp-integration/acpAgent.ts',      // console infrastructure for ACP mode
-      'packages/cli/src/utils/stdioHelpers.ts',            // wraps console.clear()
+      'packages/serve/src/support/utils/stdioHelpers.ts',  // wraps console.clear()
     ],
     rules: { 'no-console': 'off' },
   },
@@ -800,4 +920,7 @@ export default tseslint.config(
       'react/react-in-jsx-scope': 'off',
     },
   },
+  // Disable rules already enforced by Oxlint (must stay last so every block
+  // above yields its delegated rules while keeping plugin definitions loaded).
+  ...oxlintConfigs,
 );

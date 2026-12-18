@@ -1,7 +1,9 @@
 package com.alibaba.qwen.code.runtimebroker;
 
 import java.time.Duration;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Pass-through {@link RuntimeBindingRepository} base for test doubles, so a
@@ -38,6 +40,22 @@ public abstract class DelegatingBindingRepository implements RuntimeBindingRepos
     @Override
     public boolean isHarnessDraining(String tenantId, String harnessSessionId) {
         return delegate.isHarnessDraining(tenantId, harnessSessionId);
+    }
+
+    // The legacy-Hook fence is JDBC's: during a Harness drain with no lifecycle
+    // claim it still admits the original Hook control, where the interface
+    // default would refuse every draining admission. Delegate it so a double
+    // over a JDBC repository keeps that distinction.
+    @Override
+    public void requireHookAdmission(RuntimeScope scope, String harnessSessionId,
+            RuntimeLifecycleAuthority authority) {
+        delegate.requireHookAdmission(scope, harnessSessionId, authority);
+    }
+
+    @Override
+    public void requireHookAdmission(RuntimeProvisionRequest bindingRequest, RuntimeScope scope,
+            String harnessSessionId, RuntimeLifecycleAuthority authority) {
+        delegate.requireHookAdmission(bindingRequest, scope, harnessSessionId, authority);
     }
 
     @Override
@@ -104,6 +122,11 @@ public abstract class DelegatingBindingRepository implements RuntimeBindingRepos
     }
 
     @Override
+    public RuntimeBindingRecord findLatestForRequest(RuntimeProvisionRequest request) {
+        return delegate.findLatestForRequest(request);
+    }
+
+    @Override
     public RuntimeBindingRecord findActive(RuntimeProvisionRequest request) {
         return delegate.findActive(request);
     }
@@ -117,6 +140,11 @@ public abstract class DelegatingBindingRepository implements RuntimeBindingRepos
     @Override
     public RuntimeBindingRecord findById(String bindingId) {
         return delegate.findById(bindingId);
+    }
+
+    @Override
+    public Map<String, String> findActiveProvisionRequests(Collection<String> bindingIds) {
+        return delegate.findActiveProvisionRequests(bindingIds);
     }
 
     @Override

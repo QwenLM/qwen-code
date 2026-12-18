@@ -4,22 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export type TranslationValue = string | string[];
-export type TranslationDict = Record<string, TranslationValue>;
-
-export function getTranslationModuleExport(
-  module: Record<string, unknown>,
-): unknown {
-  return Object.prototype.hasOwnProperty.call(module, 'default')
-    ? module['default']
-    : module;
-}
-
-export function isTranslationDict(value: unknown): value is TranslationDict {
-  return (
-    value !== null &&
-    typeof value === 'object' &&
-    !Array.isArray(value) &&
-    Object.keys(value).length > 0
-  );
-}
+// Moved to the serve package (#19476); the old path keeps working for its
+// importers. Mock the module at its new path.
+export * from '@qwen-code/serve/support/i18n/translationDict.js';

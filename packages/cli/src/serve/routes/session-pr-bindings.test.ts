@@ -11,11 +11,11 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PR_BINDING_ROLES } from '@qwen-code/channel-base';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   PR_BINDING_ROLES as CORE_PR_BINDING_ROLES,
-  Storage,
   upsertSessionPr,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import type { BridgeSessionSummary } from '@qwen-code/acp-bridge/bridgeTypes';
 import type {
   WorkspaceEntry,
@@ -23,7 +23,24 @@ import type {
   WorkspaceRuntime,
 } from '../workspace-registry.js';
 import { createWorkspaceGenerationGuard } from '../workspace-registry.js';
-import { registerSessionPrBindingsRoutes } from './session-pr-bindings.js';
+import {
+  hydrateSessionPrsForStatus,
+  registerSessionPrBindingsRoutes,
+  resetWatchDetectionUnavailableWarningsForTesting,
+} from './session-pr-bindings.js';
+
+const watchMocks = vi.hoisted(() => ({
+  collectActivePrWatches: vi.fn(),
+}));
+
+vi.mock('./session-pr-watches.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('./session-pr-watches.js')>();
+  return {
+    ...actual,
+    collectActivePrWatches: watchMocks.collectActivePrWatches,
+  };
+});
 
 const SESSION_A = '00000000-0000-4000-8000-00000000000a';
 const SESSION_B = '00000000-0000-4000-8000-00000000000b';
@@ -39,6 +56,9 @@ beforeEach(async () => {
   );
   process.env['QWEN_RUNTIME_DIR'] = runtimeDir;
   liveSessions = new Map();
+  resetWatchDetectionUnavailableWarningsForTesting();
+  watchMocks.collectActivePrWatches.mockReset();
+  watchMocks.collectActivePrWatches.mockResolvedValue(new Map());
 });
 
 afterEach(async () => {
@@ -221,6 +241,7 @@ function makeEntry(
 function appHarness(opts: {
   entries: WorkspaceEntry[];
   registryError?: Error;
+  daemonLog?: { warn: ReturnType<typeof vi.fn> };
 }) {
   const app = express();
   const sendBridgeError = vi.fn(
@@ -230,12 +251,15 @@ function appHarness(opts: {
   );
   registerSessionPrBindingsRoutes(app, {
     workspaceRegistry: {
+      getEntryByWorkspaceId: (id: string) =>
+        opts.entries.find((entry) => entry.workspaceId === id),
       listAllEntries: () => {
         if (opts.registryError) throw opts.registryError;
         return opts.entries;
       },
     } as never,
     sendBridgeError: sendBridgeError as never,
+    daemonLog: opts.daemonLog as never,
   });
   return { app, sendBridgeError };
 }
@@ -257,6 +281,80 @@ async function fetchBindings(entries: WorkspaceEntry[]): Promise<BindingsBody> {
   expect(res.status).toBe(200);
   return res.body as BindingsBody;
 }
+
+describe('GET /workspaces/:workspace/pr-links', () => {
+  it('projects only the selected runtime and never exposes URL secrets or comment data', async () => {
+    const cwd = await makeWorkspace();
+    const other = await makeWorkspace();
+    await seedBinding(other, SESSION_B, [99]);
+    liveSessions.set(cwd, [
+      liveSummary(cwd, SESSION_A, {
+        prs: [
+          {
+            number: 4,
+            role: 'review',
+            url: 'https://user:secret@ghe.example:8443/O/R/pull/4/files?token=secret',
+            activity: {
+              observedAt: '2026-01-01T00:00:00Z',
+              checks: 'pending',
+              approvedBy: ['secret'],
+            },
+          },
+        ],
+      }),
+    ]);
+    const { app } = appHarness({
+      entries: [
+        makeEntry(makeRuntime(other, { primary: true })),
+        makeEntry(makeRuntime(cwd)),
+      ],
+    });
+    const res = await request(app)
+      .get(`/workspaces/${encodeURIComponent(cwd)}/pr-links`)
+      .expect(200);
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.body).toEqual({
+      partial: false,
+      links: [
+        {
+          sessionId: SESSION_A,
+          kind: 'binding',
+          role: 'review',
+          url: 'https://ghe.example:8443/O/R/pull/4',
+          activity: { observedAt: '2026-01-01T00:00:00Z', checks: 'pending' },
+        },
+      ],
+    });
+    expect(watchMocks.collectActivePrWatches).not.toHaveBeenCalled();
+  });
+
+  it('withholds a scan when its generation closes', async () => {
+    const cwd = await makeWorkspace();
+    const entry = makeEntry(makeRuntime(cwd));
+    await seedBinding(cwd, SESSION_A, [12]);
+    const { app } = appHarness({ entries: [entry] });
+    entry.current!.guard.close();
+    const res = await request(app).get(
+      `/workspaces/${encodeURIComponent(cwd)}/pr-links`,
+    );
+    expect(res.status).toBe(503);
+    expect(res.body.links).toBeUndefined();
+  });
+
+  it('rejects unknown, untrusted primary and draining selectors without fallback', async () => {
+    const { app } = appHarness({
+      entries: [
+        makeEntry(makeRuntime('primary', { primary: true, trusted: false })),
+        makeEntry(makeRuntime('old'), 'draining'),
+      ],
+    });
+    await request(app).get('/workspaces/missing/pr-links').expect(400);
+    await request(app).get('/workspaces/primary/pr-links').expect(403);
+    const res = await request(app).get('/workspaces/old/pr-links');
+    expect(res.status).toBe(503);
+    expect(res.body.links).toBeUndefined();
+  });
+});
 
 describe('GET /sessions/pr-bindings', () => {
   it('keeps the channel-side role vocabulary identical to core', () => {
@@ -288,6 +386,7 @@ describe('GET /sessions/pr-bindings', () => {
               number: 101,
               url: 'https://github.com/acme/widgets/pull/101',
               state: 'open',
+              watching: false,
             },
           ],
         },
@@ -343,11 +442,13 @@ describe('GET /sessions/pr-bindings', () => {
         url: 'https://github.com/acme/widgets/pull/101',
         state: 'open',
         role: 'review',
+        watching: false,
       },
       {
         number: 102,
         url: 'https://github.com/acme/widgets/pull/102',
         state: 'open',
+        watching: false,
       },
     ]);
   });
@@ -532,6 +633,7 @@ describe('GET /sessions/pr-bindings', () => {
               number: 55,
               url: 'https://github.com/acme/widgets/pull/55',
               state: 'open',
+              watching: false,
             },
           ],
         },
@@ -1084,6 +1186,281 @@ describe('GET /sessions/pr-bindings', () => {
       expect.anything(),
       expect.any(Error),
       { route: 'GET /sessions/pr-bindings' },
+    );
+  });
+
+  it('annotates each entry from the session watch set, per PR', async () => {
+    const cwd = await makeWorkspace();
+    await seedTranscript(cwd, SESSION_A);
+    await seedBinding(cwd, SESSION_A, [101, 102], { role: 'verify' });
+    await seedTranscript(cwd, SESSION_B);
+    await seedBinding(cwd, SESSION_B, [101], { role: 'verify' });
+    watchMocks.collectActivePrWatches.mockResolvedValue(
+      new Map([[SESSION_A, new Set(['github.com/acme/widgets#101'])]]),
+    );
+
+    const body = await fetchBindings([makeEntry(makeRuntime(cwd))]);
+
+    expect(body.partial).toBe(false);
+    const bySession = new Map(
+      body.bindings.map((b) => [b.sessionId, b.prs] as const),
+    );
+    expect(bySession.get(SESSION_A)).toEqual([
+      expect.objectContaining({ number: 101, watching: true }),
+      expect.objectContaining({ number: 102, watching: false }),
+    ]);
+    expect(bySession.get(SESSION_B)).toEqual([
+      expect.objectContaining({ number: 101, watching: false }),
+    ]);
+  });
+
+  it('annotates live-merge rows from the same watch set', async () => {
+    const cwd = await makeWorkspace();
+    liveSessions.set(cwd, [
+      liveSummary(cwd, SESSION_A, {
+        prs: [
+          {
+            number: 55,
+            url: 'https://github.com/acme/widgets/pull/55',
+            state: 'open',
+          },
+        ],
+      }),
+    ]);
+    watchMocks.collectActivePrWatches.mockResolvedValue(
+      new Map([[SESSION_A, new Set(['github.com/acme/widgets#55'])]]),
+    );
+
+    const body = await fetchBindings([makeEntry(makeRuntime(cwd))]);
+
+    expect(body.bindings[0]?.prs).toEqual([
+      expect.objectContaining({ number: 55, watching: true }),
+    ]);
+  });
+
+  it('leaves watching absent and the snapshot complete when detection fails', async () => {
+    const cwd = await makeWorkspace();
+    await seedTranscript(cwd, SESSION_A);
+    await seedBinding(cwd, SESSION_A, [101], { role: 'verify' });
+    watchMocks.collectActivePrWatches.mockResolvedValue(undefined);
+    const lines = captureStderr();
+
+    const body = await fetchBindings([makeEntry(makeRuntime(cwd))]);
+
+    expect(body.partial).toBe(false);
+    expect(body.bindings[0]?.prs[0]).not.toHaveProperty('watching');
+    expect(lines).toContainEqual(
+      expect.stringContaining('watch detection unavailable'),
+    );
+  });
+
+  it('deduplicates watch detection unavailable warnings per workspace and re-arms on recovery', async () => {
+    const cwdA = await makeWorkspace();
+    const cwdB = await makeWorkspace();
+    await seedTranscript(cwdA, SESSION_A);
+    await seedBinding(cwdA, SESSION_A, [101], { role: 'verify' });
+    await seedTranscript(cwdB, SESSION_B);
+    await seedBinding(cwdB, SESSION_B, [202], { role: 'verify' });
+    let aFails = true;
+    watchMocks.collectActivePrWatches.mockImplementation(
+      async (cwd: string) => {
+        if (cwd === cwdA) return aFails ? undefined : new Map();
+        if (cwd === cwdB) return undefined;
+        return new Map();
+      },
+    );
+    const lines = captureStderr();
+    const unavailableCount = () =>
+      lines.filter((line) => line.includes('watch detection unavailable'))
+        .length;
+    const entryA = makeEntry(makeRuntime(cwdA));
+    const entryB = makeEntry(makeRuntime(cwdB));
+
+    const firstA = await fetchBindings([entryA]);
+    expect(firstA.bindings[0]?.prs[0]).not.toHaveProperty('watching');
+    expect(unavailableCount()).toBe(1);
+
+    // Sustained failure in the same workspace stays fail-open without spamming stderr.
+    const secondA = await fetchBindings([entryA]);
+    expect(secondA.bindings[0]?.prs[0]).not.toHaveProperty('watching');
+    expect(unavailableCount()).toBe(1);
+
+    // A second workspace has an independent latch: its failure logs even while A is latched.
+    const withBoth = await fetchBindings([entryA, entryB]);
+    expect(
+      withBoth.bindings.find((binding) => binding.sessionId === SESSION_B)
+        ?.prs[0],
+    ).not.toHaveProperty('watching');
+    expect(unavailableCount()).toBe(2);
+
+    // Recovery clears only A's latch; B stays latched.
+    aFails = false;
+    const recovered = await fetchBindings([entryA, entryB]);
+    expect(
+      recovered.bindings.find((binding) => binding.sessionId === SESSION_A)
+        ?.prs[0],
+    ).toEqual(expect.objectContaining({ number: 101, watching: false }));
+    expect(unavailableCount()).toBe(2);
+
+    // A later failure of A emits a fresh warning after recovery.
+    aFails = true;
+    await fetchBindings([entryA, entryB]);
+    expect(unavailableCount()).toBe(3);
+  });
+
+  it('clears the watch detection unavailable latch when a workspace loses all bindings', async () => {
+    const cwd = await makeWorkspace();
+    await seedTranscript(cwd, SESSION_A);
+    const prPath = await seedBinding(cwd, SESSION_A, [101], {
+      role: 'verify',
+    });
+    watchMocks.collectActivePrWatches.mockResolvedValue(undefined);
+    const lines = captureStderr();
+    const unavailableCount = () =>
+      lines.filter((line) => line.includes('watch detection unavailable'))
+        .length;
+    const entry = makeEntry(makeRuntime(cwd));
+
+    await fetchBindings([entry]);
+    expect(unavailableCount()).toBe(1);
+
+    // Empty bindings skip watch detection and clear the latch.
+    await fsp.rm(prPath, { force: true });
+    const empty = await fetchBindings([entry]);
+    expect(empty).toEqual({ partial: false, bindings: [] });
+    expect(watchMocks.collectActivePrWatches).toHaveBeenCalledTimes(1);
+
+    // Re-adding the binding and failing again logs a fresh warning.
+    await seedBinding(cwd, SESSION_A, [101], { role: 'verify' });
+    await fetchBindings([entry]);
+    expect(unavailableCount()).toBe(2);
+  });
+
+  it('skips watch detection when a workspace has no PR bindings', async () => {
+    const cwd = await makeWorkspace();
+    await seedTranscript(cwd, SESSION_A);
+    watchMocks.collectActivePrWatches.mockResolvedValue(undefined);
+    const lines = captureStderr();
+
+    const body = await fetchBindings([makeEntry(makeRuntime(cwd))]);
+
+    expect(body).toEqual({ partial: false, bindings: [] });
+    expect(watchMocks.collectActivePrWatches).not.toHaveBeenCalled();
+    expect(lines).toEqual([]);
+  });
+
+  it('leaves watching absent for an unparseable binding URL, even with an active watch', async () => {
+    // The key lookup cannot place a URL without owner/repo segments (the
+    // sidecar shape check only requires http(s)): stamping watching:false
+    // would ban a session that may hold a live watch. Absent = unknown.
+    const cwd = await makeWorkspace();
+    await seedTranscript(cwd, SESSION_A);
+    const prPath = await seedBinding(cwd, SESSION_A, []);
+    await upsertSessionPr(prPath, {
+      number: 101,
+      url: 'https://github.com',
+      state: 'open',
+      role: 'verify',
+    });
+    watchMocks.collectActivePrWatches.mockResolvedValue(
+      new Map([[SESSION_A, new Set(['github.com/acme/widgets#101'])]]),
+    );
+
+    const body = await fetchBindings([makeEntry(makeRuntime(cwd))]);
+
+    expect(body.partial).toBe(false);
+    expect(body.bindings[0]?.prs[0]).not.toHaveProperty('watching');
+  });
+
+  it('keeps bindings complete and emits one deduped daemonLog warning on malformed sidecar fields', async () => {
+    const cwd = await makeWorkspace();
+    await seedTranscript(cwd, SESSION_A);
+    const prPath = await seedBinding(cwd, SESSION_A, []);
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 19134,
+            url: 'https://github.com/acme/widgets/pull/19134',
+            createdAt: '2026-12-03T22:06:28.323Z',
+            state: 'open',
+            issues: [19110],
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    const daemonLog = { warn: vi.fn() };
+    const { app } = appHarness({
+      entries: [makeEntry(makeRuntime(cwd))],
+      daemonLog,
+    });
+
+    const first = await request(app).get('/sessions/pr-bindings');
+    const second = await request(app).get('/sessions/pr-bindings');
+
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect((first.body as BindingsBody).partial).toBe(false);
+    expect((first.body as BindingsBody).bindings[0]?.prs[0]?.number).toBe(
+      19134,
+    );
+    expect(daemonLog.warn).toHaveBeenCalledTimes(1);
+    expect(daemonLog.warn).toHaveBeenCalledWith(
+      'session PR sidecar dropped malformed field',
+      { sessionId: SESSION_A, dropped: '#19134 (issues)' },
+    );
+    // The durable marker is sidecar bookkeeping, never a published field.
+    expect(JSON.stringify(first.body)).not.toContain('issuesDropped');
+
+    // The status surface reads the same file, so it must share the dedupe
+    // identity with the scan rather than warn a second time for it.
+    await hydrateSessionPrsForStatus(prPath, SESSION_A, {}, daemonLog as never);
+    expect(daemonLog.warn).toHaveBeenCalledTimes(1);
+
+    const entryOf = (extra: Record<string, unknown>) =>
+      JSON.stringify({
+        prs: [
+          {
+            number: 19134,
+            url: 'https://github.com/acme/widgets/pull/19134',
+            createdAt: '2026-12-03T22:06:28.323Z',
+            state: 'open',
+            ...extra,
+          },
+        ],
+      });
+
+    // A clean read re-arms the session: healing then re-breaking the same
+    // shape must warn again rather than stay silent for the daemon's life.
+    await fsp.writeFile(prPath, entryOf({}), 'utf-8');
+    await request(app).get('/sessions/pr-bindings');
+    expect(daemonLog.warn).toHaveBeenCalledTimes(1);
+    await fsp.writeFile(prPath, entryOf({ issues: [19110] }), 'utf-8');
+    await request(app).get('/sessions/pr-bindings');
+    expect(daemonLog.warn).toHaveBeenCalledTimes(2);
+
+    // A different dropped shape is new information and warns immediately.
+    await fsp.writeFile(
+      prPath,
+      entryOf({ activity: { observedAt: 'not-a-time' } }),
+      'utf-8',
+    );
+    await request(app).get('/sessions/pr-bindings');
+    expect(daemonLog.warn).toHaveBeenCalledTimes(3);
+    expect(daemonLog.warn).toHaveBeenLastCalledWith(
+      'session PR sidecar dropped malformed field',
+      { sessionId: SESSION_A, dropped: '#19134 (activity)' },
+    );
+
+    // Off-vocabulary non-routing metadata flows through the same channel.
+    await fsp.writeFile(prPath, entryOf({ source: 'manual' }), 'utf-8');
+    await request(app).get('/sessions/pr-bindings');
+    expect(daemonLog.warn).toHaveBeenCalledTimes(4);
+    expect(daemonLog.warn).toHaveBeenLastCalledWith(
+      'session PR sidecar dropped malformed field',
+      { sessionId: SESSION_A, dropped: '#19134 (source)' },
     );
   });
 });

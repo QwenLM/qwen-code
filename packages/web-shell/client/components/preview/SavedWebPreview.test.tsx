@@ -175,4 +175,97 @@ describe('SavedWebPreview', () => {
     expect(readContent).toHaveBeenCalledTimes(2);
     expect(container.querySelector('iframe')!.srcdoc).toContain('Recovered');
   });
+
+  it('downloads the raw saved HTML document with a sanitized filename', async () => {
+    const rawHtml = '<!doctype html><main><h1>Quarterly Report</h1></main>';
+    readContent.mockResolvedValue(rawHtml);
+    const originalCreateObjectURL = Object.getOwnPropertyDescriptor(
+      URL,
+      'createObjectURL',
+    );
+    const originalRevokeObjectURL = Object.getOwnPropertyDescriptor(
+      URL,
+      'revokeObjectURL',
+    );
+    const createdBlobs: Blob[] = [];
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      value: vi.fn((blob: Blob) => {
+        createdBlobs.push(blob);
+        return 'blob:saved-preview';
+      }),
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      value: vi.fn(),
+    });
+    const downloads: string[] = [];
+    const anchorClick = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        downloads.push(this.download);
+      });
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <I18nProvider language="en">
+            <SavedWebPreview
+              artifact={{ ...artifact('dl'), title: 'Q4 / Report: Summary' }}
+              sourceSessionId="original-session"
+            />
+          </I18nProvider>,
+        ),
+      );
+
+      const buttons = Array.from(container.querySelectorAll('button'));
+      expect(buttons[0]?.dataset.variant).toBe('ghost');
+      const downloadButton = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Download Q4 - Report- Summary.html"]',
+      );
+      expect(downloadButton).not.toBeNull();
+      expect(downloadButton?.dataset.variant).toBe('outline');
+      act(() => downloadButton!.click());
+      expect(downloadButton?.dataset.downloaded).toBe('true');
+
+      expect(downloads).toEqual(['Q4 - Report- Summary.html']);
+      expect(createdBlobs).toHaveLength(1);
+      expect(createdBlobs[0]?.type).toMatch(/^text\/html;\s*charset=utf-8$/);
+      const savedHtml = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ''));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsText(createdBlobs[0]!);
+      });
+      expect(savedHtml).toBe(rawHtml);
+    } finally {
+      anchorClick.mockRestore();
+      if (originalCreateObjectURL) {
+        Object.defineProperty(URL, 'createObjectURL', originalCreateObjectURL);
+      } else {
+        Reflect.deleteProperty(URL, 'createObjectURL');
+      }
+      if (originalRevokeObjectURL) {
+        Object.defineProperty(URL, 'revokeObjectURL', originalRevokeObjectURL);
+      } else {
+        Reflect.deleteProperty(URL, 'revokeObjectURL');
+      }
+    }
+  });
+
+  it('does not render Download when loading or when the request fails', async () => {
+    readContent.mockRejectedValue(new Error('network down'));
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => root.render(view('failed')));
+    expect(
+      Array.from(container.querySelectorAll('button')).find((button) =>
+        button.textContent?.includes('Download'),
+      ),
+    ).toBeUndefined();
+  });
 });
