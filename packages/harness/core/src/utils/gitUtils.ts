@@ -211,6 +211,14 @@ async function canonicalizePath(
   }
 }
 
+function canonicalizePathSync(value: string): string {
+  try {
+    return fs.realpathSync(value);
+  } catch {
+    return path.resolve(value);
+  }
+}
+
 async function classifyGitMarker(
   markerPath: string,
   throwOnError = false,
@@ -744,7 +752,7 @@ export async function readGitHead(
 export function isGitRepository(directory: string): boolean {
   try {
     const ceilings = loadGitCeilingDirectoriesSync();
-    let currentDir = path.resolve(directory);
+    let currentDir = canonicalizePathSync(directory);
 
     while (true) {
       const gitDir = path.join(currentDir, '.git');
@@ -780,7 +788,7 @@ export function isGitRepository(directory: string): boolean {
 export function findGitRoot(directory: string): string | null {
   try {
     const ceilings = loadGitCeilingDirectoriesSync();
-    let currentDir = path.resolve(directory);
+    let currentDir = canonicalizePathSync(directory);
 
     while (true) {
       const gitDir = path.join(currentDir, '.git');

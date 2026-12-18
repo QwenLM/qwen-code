@@ -199,6 +199,7 @@ describe('resolveGitRepositoryLayout', () => {
       link,
       process.platform === 'win32' ? 'junction' : 'dir',
     );
+    const aliasNested = path.join(link, 'sub');
     const previousCeiling = process.env['GIT_CEILING_DIRECTORIES'];
     try {
       process.env['GIT_CEILING_DIRECTORIES'] = link;
@@ -206,6 +207,10 @@ describe('resolveGitRepositoryLayout', () => {
       await expect(findGitRootAsync(nested)).resolves.toBeNull();
       expect(findGitRoot(nested)).toBeNull();
       expect(isGitRepository(nested)).toBe(false);
+      await expect(resolveGitRepositoryLayout(aliasNested)).resolves.toBeNull();
+      await expect(findGitRootAsync(aliasNested)).resolves.toBeNull();
+      expect(findGitRoot(aliasNested)).toBeNull();
+      expect(isGitRepository(aliasNested)).toBe(false);
 
       process.env['GIT_CEILING_DIRECTORIES'] = `${path.delimiter}${link}`;
       await expect(resolveGitRepositoryLayout(nested)).resolves.toMatchObject({
@@ -214,6 +219,12 @@ describe('resolveGitRepositoryLayout', () => {
       await expect(findGitRootAsync(nested)).resolves.toBe(project);
       expect(findGitRoot(nested)).toBe(project);
       expect(isGitRepository(nested)).toBe(true);
+      await expect(
+        resolveGitRepositoryLayout(aliasNested),
+      ).resolves.toMatchObject({ worktreeRoot: project });
+      await expect(findGitRootAsync(aliasNested)).resolves.toBe(project);
+      expect(findGitRoot(aliasNested)).toBe(project);
+      expect(isGitRepository(aliasNested)).toBe(true);
     } finally {
       if (previousCeiling === undefined) {
         delete process.env['GIT_CEILING_DIRECTORIES'];

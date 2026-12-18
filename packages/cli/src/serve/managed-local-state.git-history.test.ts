@@ -4,8 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -27,9 +34,43 @@ async function runGit(cwd: string, args: string[]): Promise<string> {
   return stdout;
 }
 
+function runGitWithInput(cwd: string, args: string[], input: string): string {
+  const result = spawnSync('git', ['-C', cwd, ...args], {
+    env: {
+      PATH: process.env['PATH'],
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_TERMINAL_PROMPT: '0',
+      LC_ALL: 'C',
+    },
+    input,
+    encoding: 'utf8',
+  });
+  if (result.status !== 0) {
+    throw new Error(`git ${args.join(' ')} failed: ${result.stderr}`);
+  }
+  return result.stdout;
+}
+
 async function configureGitIdentity(cwd: string): Promise<void> {
   await runGit(cwd, ['config', 'user.name', 'Test']);
   await runGit(cwd, ['config', 'user.email', 'test@example.com']);
+}
+
+const LARGE_TRACKED_PATHS = Array.from(
+  { length: 750 },
+  (_, index) =>
+    `.qwen/managed-local/overflow-${String(index).padStart(4, '0')}-${'x'.repeat(90)}`,
+);
+
+async function stageManyManagedPaths(fakeHome: string): Promise<void> {
+  const emptyFile = path.join(fakeHome, 'empty-blob');
+  await writeFile(emptyFile, '');
+  const blob = (
+    await runGit(fakeHome, ['hash-object', '-w', emptyFile])
+  ).trim();
+  const indexInfo = `${LARGE_TRACKED_PATHS.map((entry) => `100644 ${blob}\t${entry}`).join('\n')}\n`;
+  runGitWithInput(fakeHome, ['update-index', '--index-info'], indexInfo);
 }
 
 describe.skipIf(process.platform === 'win32')(
@@ -61,6 +102,18 @@ describe.skipIf(process.platform === 'win32')(
       });
       await opened.release();
       return fakeHome;
+    }
+
+    async function openManagedLocalStateError(): Promise<Error | undefined> {
+      try {
+        const handle = await openManagedLocalState(undefined, {
+          cliVersion: '0.30.5',
+        });
+        await handle.release();
+        return undefined;
+      } catch (error) {
+        return error as Error;
+      }
     }
 
     async function commitTrackedOnSideBranch(
@@ -393,6 +446,111 @@ describe.skipIf(process.platform === 'win32')(
         cliVersion: '0.30.5',
       });
       await opened.release();
+    });
+
+    it('uses only the fast-path Git probes on a clean startup with many tag tips', async () => {
+      const fakeHome = await openAmbientHome('home-probe-census');
+      for (let index = 0; index < 24; index += 1) {
+        await runGit(fakeHome, [
+          'commit',
+          '-q',
+          '--allow-empty',
+          '-m',
+          `tip-${index}`,
+        ]);
+        await runGit(fakeHome, ['tag', `tip-${index}`]);
+      }
+      const binDir = path.join(temporary, 'git-shim');
+      await mkdir(binDir, { recursive: true });
+      const logPath = path.join(temporary, 'git-calls.log');
+      const realGit = execFileSync('which', ['git'], {
+        encoding: 'utf8',
+      }).trim();
+      const shimPath = path.join(binDir, 'git');
+      await writeFile(
+        shimPath,
+        `#!/bin/sh\nprintf '%s\\n' "$*" >> '${logPath}'\nexec '${realGit}' "$@"\n`,
+      );
+      await chmod(shimPath, 0o755);
+      vi.stubEnv('PATH', `${binDir}${path.delimiter}${process.env['PATH']}`);
+      const opened = await openManagedLocalState(undefined, {
+        cliVersion: '0.30.5',
+      });
+      await opened.release();
+      const calls = (await readFile(logPath, 'utf8')).trim().split('\n');
+      expect(calls).toHaveLength(4);
+      expect(calls.some((line) => line.includes('ls-files'))).toBe(true);
+      expect(calls.some((line) => line.includes('--absolute-git-dir'))).toBe(
+        true,
+      );
+      expect(calls.some((line) => line.includes('for-each-ref'))).toBe(true);
+      expect(calls.some((line) => line.includes('rev-list'))).toBe(true);
+      expect(calls.some((line) => line.includes('ls-tree'))).toBe(false);
+      expect(calls.some((line) => line.includes('--git-path'))).toBe(false);
+    });
+
+    it('reports index-only remediation when ls-files output exceeds its buffer and HEAD is clean', async () => {
+      const fakeHome = await openAmbientHome('home-index-overflow');
+      await stageManyManagedPaths(fakeHome);
+      expect(
+        (
+          await runGit(fakeHome, [
+            'ls-files',
+            '-z',
+            '--',
+            '.qwen/managed-local',
+          ])
+        ).length,
+      ).toBeGreaterThan(64 * 1024);
+      const error = await openManagedLocalStateError();
+      const message = error?.message ?? '';
+      expect(message).toContain('Remove them from the Git index');
+      expect(message).not.toContain('commit -m "Untrack managed local data"');
+    });
+
+    it('classifies HEAD tree overflow as HEAD-tracked when the index listing is clean', async () => {
+      const fakeHome = await openAmbientHome('home-head-overflow');
+      const baseCommit = (await runGit(fakeHome, ['rev-parse', 'HEAD'])).trim();
+      await stageManyManagedPaths(fakeHome);
+      const tree = (await runGit(fakeHome, ['write-tree'])).trim();
+      const commit = (
+        await runGit(fakeHome, [
+          'commit-tree',
+          tree,
+          '-p',
+          baseCommit,
+          '-m',
+          'Track many managed paths',
+        ])
+      ).trim();
+      await runGit(fakeHome, ['update-ref', 'refs/heads/main', commit]);
+      await runGit(fakeHome, ['read-tree', '--empty']);
+      expect(
+        (
+          await runGit(fakeHome, [
+            'ls-files',
+            '-z',
+            '--',
+            '.qwen/managed-local',
+          ])
+        ).length,
+      ).toBe(0);
+      expect(
+        (
+          await runGit(fakeHome, [
+            'ls-tree',
+            '-r',
+            '--name-only',
+            '-z',
+            'HEAD',
+            '--',
+            '.qwen/managed-local',
+          ])
+        ).length,
+      ).toBeGreaterThan(64 * 1024);
+      const error = await openManagedLocalStateError();
+      const message = error?.message ?? '';
+      expect(message).toContain('in HEAD. Remove them from Git tracking');
     });
   },
 );
