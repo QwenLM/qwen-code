@@ -95,6 +95,53 @@ export function getVisibleHostOverlayRect(
 
 const VIEWPORT_PADDING = 8;
 const CARD_OFFSET = 4;
+const MIN_SIDE_FIT_WIDTH = 160;
+
+export function resolveHoverCardSidePlacement({
+  naturalWidth,
+  popoverLeft,
+  popoverRight,
+  minLeft,
+  maxRight,
+  isRtl,
+}: {
+  naturalWidth: number;
+  popoverLeft: number;
+  popoverRight: number;
+  minLeft: number;
+  maxRight: number;
+  isRtl: boolean;
+}): {
+  side: 'left' | 'right';
+  maxWidth: number;
+  fitsLeft: boolean;
+  fitsRight: boolean;
+} {
+  const boundaryWidth = Math.max(0, maxRight - minLeft);
+  const rightSpace = Math.max(0, maxRight - (popoverRight + CARD_OFFSET));
+  const leftSpace = Math.max(0, popoverLeft - CARD_OFFSET - minLeft);
+  const fitsRight = naturalWidth <= rightSpace;
+  const fitsLeft = naturalWidth <= leftSpace;
+
+  let side: 'left' | 'right' = isRtl ? 'left' : 'right';
+  if (side === 'right' && !fitsRight) {
+    if (fitsLeft || leftSpace > rightSpace) {
+      side = 'left';
+    }
+  } else if (side === 'left' && !fitsLeft) {
+    if (fitsRight || rightSpace > leftSpace) {
+      side = 'right';
+    }
+  }
+
+  const chosenSpace = side === 'left' ? leftSpace : rightSpace;
+  const maxWidth =
+    chosenSpace < naturalWidth && chosenSpace >= MIN_SIDE_FIT_WIDTH
+      ? Math.floor(chosenSpace)
+      : Math.floor(boundaryWidth);
+
+  return { side, maxWidth, fitsLeft, fitsRight };
+}
 
 export function ModelHoverCard({
   item,
@@ -212,27 +259,45 @@ export function ModelHoverCard({
       (boundary?.bottom ?? win.innerHeight) - VIEWPORT_PADDING,
     );
 
+    const boundaryWidth = Math.max(0, maxRight - minLeft);
+    if (boundaryWidth > 0) {
+      card.style.setProperty(
+        '--hover-card-max-width',
+        `${Math.floor(boundaryWidth)}px`,
+      );
+    } else {
+      card.style.removeProperty('--hover-card-max-width');
+    }
+
     const popoverRect = popoverElement.getBoundingClientRect();
     const rowRect = rowElement.getBoundingClientRect();
-    const cardWidth = card.offsetWidth || 304;
-    const cardHeight = card.offsetHeight || 160;
+    const naturalWidth = card.offsetWidth || 304;
+    const placement = resolveHoverCardSidePlacement({
+      naturalWidth,
+      popoverLeft: popoverRect.left,
+      popoverRight: popoverRect.right,
+      minLeft,
+      maxRight,
+      isRtl,
+    });
 
-    const rightCandidate = popoverRect.right + CARD_OFFSET;
-    const leftCandidate = popoverRect.left - cardWidth - CARD_OFFSET;
-    const fitsRight = rightCandidate + cardWidth <= maxRight;
-    const fitsLeft = leftCandidate >= minLeft;
-
-    let preferredSide: 'left' | 'right' = isRtl ? 'left' : 'right';
-    if (preferredSide === 'right' && !fitsRight && fitsLeft) {
-      preferredSide = 'left';
-    } else if (preferredSide === 'left' && !fitsLeft && fitsRight) {
-      preferredSide = 'right';
+    if (placement.maxWidth > 0) {
+      card.style.setProperty(
+        '--hover-card-max-width',
+        `${placement.maxWidth}px`,
+      );
     }
+
+    let preferredSide = placement.side;
+    let cardWidth = card.offsetWidth || naturalWidth;
+    let cardHeight = card.offsetHeight || 160;
+    const rightCandidate = popoverRect.right + CARD_OFFSET;
+    let leftCandidate = popoverRect.left - cardWidth - CARD_OFFSET;
 
     let left =
       preferredSide === 'left'
         ? Math.max(minLeft, leftCandidate)
-        : Math.min(maxRight - cardWidth, rightCandidate);
+        : Math.max(minLeft, Math.min(maxRight - cardWidth, rightCandidate));
     let top = rowRect.top;
 
     // Avoid overlapping legacy host overlays when the host has not migrated to mountItemDetails.
@@ -241,7 +306,16 @@ export function ModelHoverCard({
       if (hostRect) {
         const hostOnRight = hostRect.left >= popoverRect.left;
         if (hostOnRight && preferredSide === 'right') {
-          if (fitsLeft) {
+          if (placement.fitsLeft) {
+            if (boundaryWidth > 0) {
+              card.style.setProperty(
+                '--hover-card-max-width',
+                `${Math.floor(boundaryWidth)}px`,
+              );
+              cardWidth = card.offsetWidth || naturalWidth;
+              cardHeight = card.offsetHeight || 160;
+              leftCandidate = popoverRect.left - cardWidth - CARD_OFFSET;
+            }
             preferredSide = 'left';
             left = Math.max(minLeft, leftCandidate);
           } else {
@@ -255,9 +329,20 @@ export function ModelHoverCard({
                 : Math.max(minTop, hostRect.top - cardHeight - 4);
           }
         } else if (!hostOnRight && preferredSide === 'left') {
-          if (fitsRight) {
+          if (placement.fitsRight) {
+            if (boundaryWidth > 0) {
+              card.style.setProperty(
+                '--hover-card-max-width',
+                `${Math.floor(boundaryWidth)}px`,
+              );
+              cardWidth = card.offsetWidth || naturalWidth;
+              cardHeight = card.offsetHeight || 160;
+            }
             preferredSide = 'right';
-            left = Math.min(maxRight - cardWidth, rightCandidate);
+            left = Math.max(
+              minLeft,
+              Math.min(maxRight - cardWidth, rightCandidate),
+            );
           } else {
             left = Math.max(
               minLeft,
@@ -293,7 +378,16 @@ export function ModelHoverCard({
     updatePosition();
     const card = localCardRef.current;
     const win = card?.ownerDocument.defaultView ?? window;
-    win.addEventListener('resize', updatePosition);
+    let resizeFrame = 0;
+    const handleResize = () => {
+      updatePosition();
+      if (resizeFrame) win.cancelAnimationFrame(resizeFrame);
+      resizeFrame = win.requestAnimationFrame(() => {
+        resizeFrame = 0;
+        updatePosition();
+      });
+    };
+    win.addEventListener('resize', handleResize);
     let observer: MutationObserver | undefined;
     if (!modelPicker?.mountItemDetails && overlayRoot) {
       observer = new MutationObserver(() => updatePosition());
@@ -305,12 +399,14 @@ export function ModelHoverCard({
       });
     }
     return () => {
-      win.removeEventListener('resize', updatePosition);
+      win.removeEventListener('resize', handleResize);
+      if (resizeFrame) win.cancelAnimationFrame(resizeFrame);
       observer?.disconnect();
     };
   }, [
     updatePosition,
     item.id,
+    hasUpper,
     customDetailsActive,
     reasoning,
     modelPicker?.mountItemDetails,
@@ -340,7 +436,7 @@ export function ModelHoverCard({
       aria-label={item.label}
       data-web-shell-model-hover-card=""
       data-web-shell-toolbar-popover=""
-      className={`${styles.card} bg-popover text-popover-foreground shadow-md ring-1 ring-foreground/10${hasContent ? '' : ` ${styles.cardHidden}`}`}
+      className={`${styles.card}${!hasUpper ? ` ${styles.cardReasoningOnly}` : ''} bg-popover text-popover-foreground shadow-md ring-1 ring-foreground/10${hasContent ? '' : ` ${styles.cardHidden}`}`}
       hidden={!hasContent}
       onPointerEnter={onPointerEnter}
       onPointerLeave={onPointerLeave}
