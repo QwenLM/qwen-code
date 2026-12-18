@@ -128,6 +128,28 @@ function pause(signal: AbortSignal, ms: number): Promise<void> {
   });
 }
 
+function waitUntilVisible(signal: AbortSignal): Promise<void> {
+  if (
+    typeof document === 'undefined' ||
+    document.visibilityState !== 'hidden'
+  ) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const done = () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    const onVisible = () => {
+      if (document.visibilityState !== 'hidden') done();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    signal.addEventListener('abort', done, { once: true });
+    if (signal.aborted || document.visibilityState !== 'hidden') done();
+  });
+}
+
 interface ManagedSessionState {
   sessionId?: string;
   summary?: ManagedAgentSessionSummary;
@@ -153,6 +175,7 @@ export function useManagedSession(
     loading: false,
   });
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const [deliverablesVersion, setDeliverablesVersion] = useState(0);
   const itemPagesRef = useRef(false);
   const itemCoverageRef = useRef(new Map<string, number>());
   const lifetime = useRef<AbortController | undefined>(undefined);
@@ -729,6 +752,9 @@ export function useManagedSession(
                 ),
               }));
             }
+            if (event.type === 'artifact_changed') {
+              setDeliverablesVersion((current) => current + 1);
+            }
             if (
               event.type === 'context_changed' ||
               (provider.recovery &&
@@ -747,6 +773,7 @@ export function useManagedSession(
           if (gap) {
             try {
               const head = await snapshot(true);
+              setDeliverablesVersion((current) => current + 1);
               snapshotFailures = 0;
               if (head > lastEventId) {
                 lastEventId = head;
@@ -833,6 +860,7 @@ export function useManagedSession(
       let failures = 0;
       while (!abort.signal.aborted) {
         await pause(abort.signal, failureRetryDelayMs(failures));
+        await waitUntilVisible(abort.signal);
         if (abort.signal.aborted) return;
         try {
           update({
@@ -965,7 +993,10 @@ export function useManagedSession(
       if (!abort.signal.aborted) setLoadingOlder(false);
     }
   }, [provider, clientId, sessionId, loadingOlder]);
-  const reload = useCallback(() => setRevision((current) => current + 1), []);
+  const reload = useCallback(() => {
+    setRevision((current) => current + 1);
+    setDeliverablesVersion((current) => current + 1);
+  }, []);
   const visible =
     state.sessionId === sessionId
       ? state
@@ -984,6 +1015,7 @@ export function useManagedSession(
   const newest = entries.sort((a, b) => b.seq - a.seq)[0];
   return {
     ...visible,
+    deliverablesVersion,
     stoppedReason: standing?.message,
     stoppedLeg: standing?.leg,
     error: newest?.final ? undefined : newest?.message,

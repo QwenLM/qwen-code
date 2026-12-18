@@ -458,6 +458,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/artifacts/workspace-artifact-library-messages.transcript-stub.ts',
     ],
     [
+      './client/components/managed/managed-deliverables-messages.ts',
+      './client/components/managed/managed-deliverables-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/artifacts/turn-output-snapshot-download.ts',
       './client/components/artifacts/turn-output-snapshot-download.transcript-stub.ts',
     ],
