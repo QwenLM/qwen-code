@@ -954,7 +954,7 @@ jobs:
               --publish '127.0.0.1::3306' \
               --mount type=tmpfs,destination=/var/lib/mysql \
               --env MYSQL_ROOT_PASSWORD='runtime-broker' \
-              mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin
+              mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin --transaction-isolation=READ-COMMITTED
             # A probe that is itself broken (image bump, missing mysqladmin)
             # is otherwise indistinguishable from a server still starting.
             probe_out="${RUNNER_TEMP:-/tmp}/readiness-probe-${fork}.out"
@@ -1553,7 +1553,7 @@ jobs:
             --mount type=tmpfs,destination=/var/lib/mysql \
             --env MYSQL_DATABASE='hosted_harness_test' \
             --env MYSQL_ROOT_PASSWORD='hosted-fixture' \
-            mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin
+            mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin --transaction-isolation=READ-COMMITTED
           for attempt in {1..60}; do
             if probe="$(docker exec --env MYSQL_PWD=hosted-fixture "${MYSQL_CONTAINER}" mysql --no-defaults --protocol=TCP --host=127.0.0.1 --user=root --database=hosted_harness_test -e 'SELECT 1' 2>&1)"; then
               break
@@ -2796,7 +2796,7 @@ jobs:
             --mount type=tmpfs,destination=/var/lib/mysql \
             --env MYSQL_DATABASE='event_transport_test' \
             --env MYSQL_ROOT_PASSWORD='multi-node-fixture' \
-            mysql:8.4.6 --innodb-use-native-aio=0
+            mysql:8.4.6 --innodb-use-native-aio=0 --transaction-isolation=READ-COMMITTED
           for attempt in {1..60}; do
             if docker exec "${MYSQL_CONTAINER}" mysqladmin ping --host=127.0.0.1 --user=root --password=multi-node-fixture --silent >/dev/null 2>&1; then
               break
