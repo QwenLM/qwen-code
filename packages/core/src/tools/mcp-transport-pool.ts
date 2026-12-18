@@ -18,6 +18,7 @@ import {
   type PoolEntryOptions,
 } from './mcp-pool-entry.js';
 import { type ConnectionId } from './mcp-pool-events.js';
+import { redactMcpServerError } from './mcp-status.js';
 import {
   connectionIdOf,
   isPoolable,
@@ -607,7 +608,10 @@ export class McpTransportPool {
           return {
             entryIndex: entry.entryIndex,
             restarted: false,
-            reason: String(err instanceof Error ? err.message : err),
+            reason: redactMcpServerError(
+              entry.serverName,
+              String(err instanceof Error ? err.message : err),
+            ),
           };
         }
       }),
@@ -783,7 +787,10 @@ export class McpTransportPool {
           errors.push({
             entryIndex: entry.entryIndex,
             serverName: entry.serverName,
-            error: String(err instanceof Error ? err.message : err),
+            error: redactMcpServerError(
+              entry.serverName,
+              String(err instanceof Error ? err.message : err),
+            ),
           });
         }),
     );
@@ -1079,7 +1086,7 @@ export class McpTransportPool {
     } catch (err) {
       debugLogger.error(
         `Failed to spawn pool entry for '${serverName}' ` +
-          `(id=${id}, transport=${transport}): ${String(err)}`,
+          `(id=${id}, transport=${transport}): ${redactMcpServerError(serverName, String(err))}`,
       );
       // Don't leak the entry. McpClient self-flips status to
       // DISCONNECTED on discoverAndReturn error.

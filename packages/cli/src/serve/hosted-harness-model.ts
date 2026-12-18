@@ -27,6 +27,7 @@ import type { Content, Part } from '@google/genai';
 import { classifyAction } from '@qwen-code/qwen-code-core/permissions/classifier.js';
 import type { ClassifierResult } from '@qwen-code/qwen-code-core/permissions/classifier.js';
 import type { HostedLoopClassifier } from './hosted-loop-session.js';
+import { withHostedStreamingFallback } from './hosted-streaming-fallback.js';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   runWithRuntimeContentGenerator,
@@ -383,7 +384,7 @@ export function createHostedLoopFireClassifier(deps: {
         toolName: 'loop_wakeup',
         toolParams: { delaySeconds, prompt, reason },
         messages: [{ role: 'user', parts: [{ text: prompt }] }],
-        config,
+        config: withHostedStreamingFallback(config),
         signal: fireAbort.signal,
       });
       return {
@@ -1060,7 +1061,7 @@ async function runPreparedHostedHarnessTextTurn(
         toolName: call.name,
         toolParams: call.args,
         messages: [...messages, ...classifierActions],
-        config,
+        config: withHostedStreamingFallback(config),
         signal,
       });
       classifierActions.push({

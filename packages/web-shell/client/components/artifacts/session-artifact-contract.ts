@@ -56,7 +56,7 @@ export interface WebShellArtifactsProvider {
   ): Promise<WebShellArtifactsListResult>;
   readArtifactContent?(
     artifact: WebShellSessionArtifact,
-    options?: { sessionId?: string; signal?: AbortSignal },
+    options?: { sessionId?: string; signal?: AbortSignal; maxBytes?: number },
   ): Promise<Blob>;
   subscribe?(sessionId: string, onChange: () => void): () => void;
 }
