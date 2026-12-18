@@ -9902,8 +9902,15 @@ async function runQwenServeImpl(
               for (const baseDir of targetBaseDirs) {
                 pendingLiveDiscoveryBaseDirs.add(baseDir);
               }
+              const liveDiscoveryUrl = hostedHarnessPullMode
+                ? ''
+                : formatChannelWorkerDaemonUrl(
+                    optsIn.hostname,
+                    actualPort,
+                    tlsOptions !== undefined,
+                  );
               const record = {
-                url,
+                url: liveDiscoveryUrl,
                 ...(token ? { token } : {}),
                 protocolVersion: LIVE_HOST_PROTOCOL_VERSION,
                 pid: process.pid,
