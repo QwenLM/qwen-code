@@ -72,6 +72,7 @@ import {
   writePrWatchState,
   PR_WATCH_PENDING_CAP,
   type PrTransitionType,
+  type PrWatchClaimResult,
   type PrWatchIdentity,
   type PrWatchState,
 } from './pr-watch-store.js';
@@ -1681,6 +1682,18 @@ export type RefreshBoundSessionPrResult =
       retryable: boolean;
     };
 
+function formatPrWatchOwnerBlockedMessage(
+  claim: Extract<PrWatchClaimResult, { kind: 'blocked' }>,
+): string {
+  if (claim.ownerPid !== undefined) {
+    return `The PR watch is owned by another daemon (PID ${claim.ownerPid}); stop that daemon or try again later.`;
+  }
+  if (claim.unverifiedOwner) {
+    return 'The PR watch has an unverified owner record from a previous boot or another host; check the daemon log for recovery steps.';
+  }
+  return 'The PR watch lock could not be claimed; check the daemon log and try again later.';
+}
+
 function sessionPrRefreshError(
   status: 400 | 403 | 404 | 409 | 503,
   code: string,
@@ -1778,7 +1791,7 @@ export async function refreshBoundSessionPr(
     return sessionPrRefreshError(
       503,
       'pr_watch_owner_blocked',
-      'The PR watch is owned by another daemon; try again later.',
+      formatPrWatchOwnerBlockedMessage(claim),
     );
   }
   options.onClaimed();
