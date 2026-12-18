@@ -419,6 +419,29 @@ describe('event-adapter (ServerGeminiStreamEvent -> neutral)', () => {
       );
     });
 
+    it('labels repetitive-tool-calls recovery compaction triggers (#20673)', () => {
+      const map = createEventMapper({ getModelName: () => 'm' });
+      const out = map({
+        type: 'chat_compressed',
+        value: {
+          originalTokenCount: 300,
+          newTokenCount: 120,
+          originalTokenCountIsEstimated: true,
+          newTokenCountIsEstimated: true,
+          triggerReason: 'repetitive_tool_calls',
+        },
+      } as unknown as AnyEv);
+      expect(out).toEqual([
+        { type: 'retry-countdown-clear' },
+        {
+          type: 'info',
+          text: expect.stringContaining(
+            'was rejected for repetitive tool calls by m and was automatically compacted to recover',
+          ),
+        },
+      ]);
+    });
+
     it('maps retry with retryInfo to a structured countdown event', () => {
       const map = createEventMapper();
       const skipDelay = () => {};

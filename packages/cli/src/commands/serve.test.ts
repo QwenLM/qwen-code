@@ -26,6 +26,7 @@ const mockOpenBrowserSecurely = vi.hoisted(() => vi.fn());
 const mockShouldLaunchBrowser = vi.hoisted(() => vi.fn(() => true));
 const mockRunQwenServe = vi.hoisted(() => vi.fn());
 const mockRunManagedWebServe = vi.hoisted(() => vi.fn());
+const mockRunManagedLocalServe = vi.hoisted(() => vi.fn());
 const mockApplyOpenWithAuth = vi.hoisted(() =>
   vi.fn((options: { token?: string }) => {
     options.token ??= 'generated-token';
@@ -56,6 +57,9 @@ vi.mock('../serve/run-qwen-serve.js', () => ({
 }));
 vi.mock('../serve/managed-web-serve.js', () => ({
   runManagedWebServe: mockRunManagedWebServe,
+}));
+vi.mock('../serve/managed-local-serve.js', () => ({
+  runManagedLocalServe: mockRunManagedLocalServe,
 }));
 const mockListLanCandidates = vi.hoisted(() =>
   vi.fn((): Array<{ interfaceName: string; address: string }> => []),
@@ -89,6 +93,7 @@ const sharedMocks = [
   ['shouldLaunchBrowser', mockShouldLaunchBrowser],
   ['runQwenServe', mockRunQwenServe],
   ['runManagedWebServe', mockRunManagedWebServe],
+  ['runManagedLocalServe', mockRunManagedLocalServe],
   ['applyOpenWithAuth', mockApplyOpenWithAuth],
   ['qrcode.generate', mockQr.generate],
   ['qrcode.setErrorLevel', mockQr.setErrorLevel],
@@ -341,10 +346,11 @@ describe('serve command args', () => {
       ).toThrow(/QWEN_MANAGED_HARNESS_WORK_URL/);
     }
     for (const flag of [
-      '--workspace',
-      '--max-sessions=2',
       '--profile=hosted-harness',
-      '--token=secret',
+      '--no-web',
+      '--managed-web-config=/tmp/cfg.json',
+      '--experimental-paired-engines',
+      '--managed-runtime-broker-url=http://127.0.0.1:9',
       '--no-require-auth',
     ]) {
       expect(() => validateManagedLocalFlags(['--managed', flag])).toThrow(
@@ -354,10 +360,11 @@ describe('serve command args', () => {
   });
   it('parses the isolated Managed mode and private data directory', () => {
     const parsed = buildParser().parseSync(
-      '--managed --managed-data-dir /private/data --port 0',
+      '--managed --managed-data-dir /private/data --managed-approval-mode auto-edit --port 0',
     );
     expect(parsed['managed']).toBe(true);
     expect(parsed['managed-data-dir']).toBe('/private/data');
+    expect(parsed['managed-approval-mode']).toBe('auto-edit');
     expect(parsed['port']).toBe(0);
     expect(buildParser().parseSync('')['managed']).toBe(false);
     expect(() => buildParser().parseSync('--managed-data-dir')).toThrow(
@@ -1697,6 +1704,66 @@ describe('serve rate limit env parsing', () => {
     );
     expect(stderr).not.toContain('flag-broker-secret');
   });
+
+  it('rejects --managed-approval-mode without --managed before dispatch', async () => {
+    vi.spyOn(process, 'exit').mockImplementation((code) => {
+      throw new Error(`process.exit(${code}) called`);
+    });
+    const stderrWrites: string[] = [];
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      stderrWrites.push(String(chunk));
+      return true;
+    });
+
+    const handler = serveCommand.handler;
+    if (!handler) throw new Error('serve handler missing');
+    const argv = buildParser().parseSync('--managed-approval-mode auto-edit');
+
+    await expect(
+      handler(argv as Parameters<typeof handler>[0]),
+    ).rejects.toThrow('process.exit(1) called');
+    expect(stderrWrites.join('')).toContain(
+      'qwen serve: --managed-approval-mode requires --managed.',
+    );
+    expect(mockRunQwenServe).not.toHaveBeenCalled();
+    expect(mockRunManagedLocalServe).not.toHaveBeenCalled();
+  });
+
+  it('warns about a managed --token on the command line without echoing it', async () => {
+    const stderrWrites: string[] = [];
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      stderrWrites.push(String(chunk));
+      return true;
+    });
+    // process.exit must throw, not return: a no-op mock would let the handler
+    // fall through the managed branch into the normal serve path and hang.
+    vi.spyOn(process, 'exit').mockImplementation((code) => {
+      throw new Error(`process.exit(${code}) called`);
+    });
+    mockRunManagedLocalServe.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:4170/',
+      finished: Promise.resolve(0),
+      close: vi.fn(),
+    });
+
+    const handler = serveCommand.handler;
+    if (!handler) throw new Error('serve handler missing');
+    const argv = buildParser().parseSync(
+      '--managed --port 0 --token managed-flag-secret',
+    );
+    // The happy path reaches process.exit(0); the managed catch then re-exits 1.
+    await expect(
+      handler(argv as Parameters<typeof handler>[0]),
+    ).rejects.toThrow('process.exit(1) called');
+
+    const stderr = stderrWrites.join('');
+    expect(stderr).toContain(
+      'qwen serve: --token is visible in the process command line',
+    );
+    expect(stderr).toContain('process.exit(0) called');
+    expect(stderr).not.toContain('managed-flag-secret');
+    expect(mockRunManagedLocalServe).toHaveBeenCalledOnce();
+  });
 });
 
 describe('maybeOpenWebShellBrowser', () => {
@@ -2072,5 +2139,32 @@ describe('serve tokenQr resolution', () => {
   it('leaves tokenQr unset by default', async () => {
     await startServeHandlerWithArgs('--no-web');
     expect(mockRunQwenServe.mock.calls[0]?.[0]).not.toHaveProperty('tokenQr');
+  });
+});
+
+describe('serve startup malformed workspace settings', () => {
+  afterEach(async () => {
+    await assertNoLateSharedMockCalls();
+  });
+
+  it('keeps malformed workspace settings intact', async () => {
+    const workspace = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'serve-malformed-'),
+    );
+    const settingsPath = path.join(workspace, '.qwen', 'settings.json');
+    fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
+    const malformed = '{"tools": {';
+    fs.writeFileSync(settingsPath, malformed, 'utf8');
+    mockRunQwenServe.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:4170/',
+      webShellMounted: false,
+    });
+    try {
+      await startServeHandlerWithArgs(`--no-web --workspace ${workspace}`);
+      expect(fs.readFileSync(settingsPath, 'utf8')).toBe(malformed);
+      expect(fs.existsSync(`${settingsPath}.corrupted`)).toBe(false);
+    } finally {
+      fs.rmSync(workspace, { recursive: true, force: true });
+    }
   });
 });

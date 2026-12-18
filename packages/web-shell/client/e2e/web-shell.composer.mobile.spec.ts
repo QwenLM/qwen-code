@@ -421,8 +421,8 @@ test('model sheet rows and search field stay touch-sized, including on a tablet 
   scenario.capabilities.features.push('workspace_model_reload');
   scenario.state.models = {
     currentModelId: scenario.currentModel,
-    availableModels: Array.from({ length: 9 }, (_, index) => ({
-      modelId: index ? `qwen-${index}` : scenario.currentModel,
+    availableModels: Array.from({ length: 40 }, (_, index) => ({
+      modelId: index === 35 ? scenario.currentModel : `qwen-${index}`,
       name: `Qwen Test ${index}`,
     })),
   };
@@ -464,12 +464,20 @@ test('model sheet rows and search field stay touch-sized, including on a tablet 
     })
     .toBe(true);
 
+  const selected = sheet.locator('[data-model-id][aria-pressed="true"]');
+  const expectSelectedInView = async (id: string) => {
+    await expect(selected).toHaveAttribute('data-model-id', id);
+    await expect(selected).toBeInViewport({ ratio: 0.99 });
+    await expect(sheet.getByRole('searchbox')).not.toBeFocused();
+  };
+  await expectSelectedInView(scenario.currentModel);
   const retry = sheet.getByRole('button', { name: 'Try again' });
   await expect(retry).toBeVisible();
   expect((await retry.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   await retry.tap();
   await expect.poll(() => reloads).toBe(2);
   await expect(retry).toBeHidden();
+  await expect(sheet.locator('[data-model-id]').first()).toBeInViewport();
 
   const heightsOf = (locator: ReturnType<typeof page.locator>) =>
     locator.evaluateAll((nodes) =>
@@ -478,7 +486,7 @@ test('model sheet rows and search field stay touch-sized, including on a tablet 
 
   const list = sheet.locator('[data-web-shell-model-sheet-list]');
   const rows = list.locator('[data-model-id]');
-  await expect(rows).toHaveCount(9);
+  await expect(rows).toHaveCount(40);
   for (const height of await heightsOf(rows)) {
     expect(height).toBeGreaterThanOrEqual(44);
   }
@@ -490,12 +498,8 @@ test('model sheet rows and search field stay touch-sized, including on a tablet 
     sheet.getByRole('button', { name: 'Refresh models' }),
   ).toHaveCount(0);
 
-  const section = sheet.locator('[data-web-shell-model-submenu-trigger]');
-  await expect(section).toHaveAttribute('aria-expanded', 'false');
-  expect((await section.boundingBox())!.height).toBeGreaterThanOrEqual(48);
-  await section.tap();
-  const submenu = sheet.locator('[data-web-shell-model-submenu]');
-  const effortRows = submenu.locator('[data-web-shell-effort]');
+  const controls = sheet.locator('[data-web-shell-model-reasoning]');
+  const effortRows = controls.locator('[data-web-shell-effort]');
   await expect(effortRows.first()).toBeVisible();
   const effortHeights = await heightsOf(effortRows);
   expect(effortHeights.length).toBeGreaterThan(0);
@@ -503,64 +507,52 @@ test('model sheet rows and search field stay touch-sized, including on a tablet 
     expect(height).toBeGreaterThanOrEqual(44);
   }
 
-  // The Thinking row is a plain div; the switch inside it is the control, so
-  // its own hit rect has to reach 44px. Tap 11px above the track — outside the
-  // primitive's 8px pad, inside the sheet's 13px one — and require a toggle.
-  const thinking = submenu.locator('[data-web-shell-thinking-toggle]');
-  await expect(thinking).toBeVisible();
-  // The reasoning controls arrive asynchronously and the switch is disabled
+  const slider = controls.locator('[data-web-shell-effort-range]');
+  const sliderWrap = controls.locator('[data-web-shell-effort-slider]');
+  const offStop = controls.locator('[data-web-shell-effort="none"]');
+  const status = controls.locator('[data-web-shell-effort-status]');
+  await expect(sliderWrap).toBeVisible();
+  // The reasoning controls arrive asynchronously and the slider is disabled
   // until they do. Anchor on the fixture's settled value (high) rather than
-  // on whatever the switch happens to read mid-hydration.
+  // on whatever it happens to read mid-hydration.
   await expect(sheet.locator('[data-web-shell-effort="high"]')).toHaveAttribute(
     'aria-pressed',
     'true',
   );
-  await expect(thinking).toBeEnabled();
-  await expect(thinking).toHaveAttribute('data-state', 'checked');
-  const pad = await thinking.evaluate((node) =>
-    parseFloat(getComputedStyle(node, '::after').insetBlockStart),
+  await expect(slider).toBeEnabled();
+  await expect(status).toHaveText('High');
+  const currentRowEffort = list.locator(
+    `[data-model-id="${scenario.currentModel}"] [data-web-shell-model-row-effort]`,
   );
-  const track = (await thinking.boundingBox())!;
-  // The hit rect, not the pad constant: a smaller switch track must not
-  // shrink the target below 44px while the pad still reads 13.
-  expect(track.height + 2 * Math.abs(pad)).toBeGreaterThanOrEqual(44);
-  const thinkingRow = sheet.locator('[data-web-shell-thinking-row]');
-  expect((await thinkingRow.boundingBox())!.height).toBeGreaterThanOrEqual(44);
-  const hit = await page.evaluate(
-    ([x, y]) => {
-      const el = document.elementFromPoint(x as number, y as number);
-      return el?.closest('[data-web-shell-thinking-toggle]')
-        ? 'switch'
-        : (el?.outerHTML.slice(0, 160) ?? 'none');
-    },
-    [track.x + track.width / 2, track.y - 11],
-  );
-  expect(hit).toBe('switch');
-  await page.touchscreen.tap(track.x + track.width / 2, track.y - 11);
+  await expect(currentRowEffort).toHaveText('High');
+  expect((await sliderWrap.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+
+  // Tapping the leftmost Off stop sets value 'none' and keeps the sheet open.
+  await offStop.tap();
   await expect.poll(() => daemon.configOptionRequests().length).toBe(1);
-  // The toggle's own payload, not an effort row's: turning Thinking off sends
-  // 'none'. An effort row would have sent 'low' or 'high'.
   expect(daemon.configOptionRequests()[0]!.body).toEqual({
     configId: 'reasoning_effort',
     value: 'none',
     persistIfUnset: true,
   });
-  await expect(thinking).toHaveAttribute('data-state', 'unchecked');
-  await expect(effortRows).toHaveCount(0);
-  await section.tap();
-  await expect(submenu).toBeHidden();
+  await expect(sheet).toBeVisible();
+  await expect(status).toHaveText('Thinking Off');
+  await expect(currentRowEffort).toHaveCount(0);
+  await expect(offStop).toHaveAttribute('aria-pressed', 'true');
+  await expect(effortRows).toHaveCount(3);
+  await expect(controls.locator('[data-web-shell-effort="low"]')).toBeEnabled();
 
   const done = sheet.locator('[data-web-shell-model-sheet-done]');
   await expect(done).toBeVisible();
   const doneBox = (await done.boundingBox())!;
   expect(doneBox.height).toBeGreaterThanOrEqual(44);
 
-  await search.fill('Qwen Test 8');
+  await search.fill('Qwen Test 28');
   await expect(rows).toHaveCount(1);
   await rows.tap();
   await expect.poll(() => daemon.modelRequests().length).toBe(1);
   await expect(search).toHaveValue('');
-  await expect(rows).toHaveCount(9);
+  await expect(rows).toHaveCount(40);
   await expect(
     sheet.locator('[data-web-shell-model-sheet-footer]'),
   ).toBeFocused();
@@ -574,6 +566,22 @@ test('model sheet rows and search field stay touch-sized, including on a tablet 
   );
   expect(fontSize).toBeGreaterThanOrEqual(16);
   expect((await search.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await done.tap();
+  await expect(sheet).toBeHidden();
+
+  await page.locator('[data-web-shell-model-button]').tap();
+  await expectSelectedInView('qwen-28');
+  await selected.tap();
+  await expect(sheet).toBeVisible();
+  await expect.poll(() => daemon.modelRequests().length).toBe(1);
+  await controls.locator('[data-web-shell-effort="low"]').tap();
+  await expect(sheet).toBeVisible();
+  await expect.poll(() => daemon.configOptionRequests().length).toBe(2);
+  expect(daemon.configOptionRequests()[1]?.body).toEqual({
+    configId: 'reasoning_effort',
+    value: 'low',
+    persistIfUnset: true,
+  });
   await done.tap();
   await expect(sheet).toBeHidden();
 });
@@ -3401,7 +3409,7 @@ test('collapsed mobile composer shows attachment draft dot, suspends during appr
   }
 });
 
-test('shows approval mode and model labels on a dedicated row in narrow new-session viewports without affecting existing sessions @smoke', async ({
+test('shows the approval icon and model label on a dedicated row in narrow new-session viewports without affecting existing sessions @smoke', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -3481,7 +3489,8 @@ test('shows approval mode and model labels on a dedicated row in narrow new-sess
   await expect(controlsRow).toBeVisible();
   await expect(page.locator('[data-web-shell-mode-button]')).toHaveCount(1);
   await expect(page.locator('[data-web-shell-model-button]')).toHaveCount(1);
-  await expect(modeButton).toContainText('完全访问权限');
+  await expect(modeButton).toHaveAccessibleDescription('完全访问权限');
+  await expect(modeButton).toHaveText('');
   await expect(modelButton).toContainText('qwen3.5-plus · 高');
 
   // The relocated approval-mode trigger must still be live, not just painted.
@@ -3499,18 +3508,21 @@ test('shows approval mode and model labels on a dedicated row in narrow new-sess
     'button:not([data-web-shell-mode-sheet-done])',
   );
   await expect.poll(() => modeSheetOptions.count()).toBeGreaterThan(1);
-  const labelBefore = (await modeButton.innerText()).trim();
+  const icon = modeButton.locator('[style*="--mode-icon-url"]');
+  const before = await icon.getAttribute('style');
   await modeSheetOptions.filter({ hasNotText: '完全访问权限' }).first().tap();
   await expect(modeSheet).toHaveCount(0);
-  await expect(modeButton).not.toContainText('完全访问权限');
-  expect((await modeButton.innerText()).trim()).not.toBe(labelBefore);
+  await expect(modeButton).not.toHaveAccessibleDescription('完全访问权限');
+  await expect(icon).toBeVisible();
+  expect(await icon.getAttribute('style')).not.toBe(before);
   // Restore the fixture's mode so the geometry and screenshot cells below keep
   // measuring the same shape.
   await modeButton.tap();
   await expect(modeSheet).toBeVisible();
   await modeSheetOptions.filter({ hasText: '完全访问权限' }).first().tap();
   await expect(modeSheet).toHaveCount(0);
-  await expect(modeButton).toContainText('完全访问权限');
+  await expect(modeButton).toHaveAccessibleDescription('完全访问权限');
+  await expect(modeButton).toHaveText('');
   // The trigger must still reopen after a selection while the editor holds
   // focus — the row-specific dead-control shape found on a live daemon.
   await page.locator('[data-web-shell-composer] textarea').focus();
@@ -3528,8 +3540,8 @@ test('shows approval mode and model labels on a dedicated row in narrow new-sess
       sendButton.boundingBox(),
     ]);
     const textMetrics = await controlsRow.evaluate((row) => {
-      const modeText = row.querySelector<HTMLElement>(
-        '[data-web-shell-mode-button] span:nth-of-type(2)',
+      const modeIcon = row.querySelector<HTMLElement>(
+        '[data-web-shell-mode-button] [style*="--mode-icon-url"]',
       );
       const modelText = row.querySelector<HTMLElement>(
         '[data-web-shell-model-button] span:nth-of-type(2)',
@@ -3548,7 +3560,7 @@ test('shows approval mode and model labels on a dedicated row in narrow new-sess
         rowClientWidth: row.clientWidth,
         rowScrollWidth: row.scrollWidth,
         pageScrollWidth: document.documentElement.scrollWidth,
-        modeText: metric(modeText),
+        modeIcon: metric(modeIcon),
         modelText: metric(modelText),
       };
     });
@@ -3568,9 +3580,9 @@ test('shows approval mode and model labels on a dedicated row in narrow new-sess
   expect(initial.rowBox!.y + initial.rowBox!.height).toBeLessThanOrEqual(
     initial.addBox!.y + 1,
   );
-  expect(initial.textMetrics.modeText!.width).toBeGreaterThan(0);
+  expect(initial.textMetrics.modeIcon!.width).toBeGreaterThan(0);
   expect(initial.textMetrics.modelText!.width).toBeGreaterThan(0);
-  expect(initial.textMetrics.modeText!.display).toBe('block');
+  expect(initial.modeBox!.width).toBe(44);
   expect(initial.textMetrics.modelText!.display).toBe('block');
   expect(initial.textMetrics.rowScrollWidth).toBeLessThanOrEqual(
     initial.textMetrics.rowClientWidth + 1,
@@ -3600,8 +3612,8 @@ test('shows approval mode and model labels on a dedicated row in narrow new-sess
   expect(
     Math.abs(withLongModel.modeBox!.y - withLongModel.modelBox!.y),
   ).toBeLessThanOrEqual(1);
-  expect(withLongModel.textMetrics.modeText!.scrollWidth).toBeLessThanOrEqual(
-    withLongModel.textMetrics.modeText!.clientWidth + 1,
+  expect(withLongModel.textMetrics.modeIcon!.scrollWidth).toBeLessThanOrEqual(
+    withLongModel.textMetrics.modeIcon!.clientWidth + 1,
   );
   expect(withLongModel.textMetrics.modelText!.textOverflow).toBe('ellipsis');
   expect(withLongModel.textMetrics.modelText!.scrollWidth).toBeGreaterThan(
@@ -3626,7 +3638,7 @@ test('shows approval mode and model labels on a dedicated row in narrow new-sess
   await page.setViewportSize({ width: 375, height: 667 });
   const se = await measureGeometry();
   expect(Math.abs(se.modeBox!.y - se.modelBox!.y)).toBeLessThanOrEqual(1);
-  expect(se.textMetrics.modeText!.width).toBeGreaterThan(0);
+  expect(se.textMetrics.modeIcon!.width).toBeGreaterThan(0);
   expect(se.textMetrics.modelText!.width).toBeGreaterThan(0);
   expect(se.textMetrics.pageScrollWidth).toBeLessThanOrEqual(375);
 

@@ -12,9 +12,37 @@ import {
   isRecord,
   isRecoverableAcpCapacityError,
   isAcpChildCapacityError,
+  isModelAuthRequired,
   isSessionLimitExceededError,
   isSystemOverloadedError,
 } from './httpErrors';
+
+it('distinguishes a model challenge from daemon login and other RPC failures', () => {
+  const body = {
+    code: -32000,
+    error:
+      'Authentication required: Use /auth to sign in or configure a model first.',
+    data: { authMethods: [{ id: 'openai' }] },
+  };
+  expect(
+    isModelAuthRequired(
+      new DaemonHttpError(
+        500,
+        { ...body, error: 'Authentication failed: invalid key' },
+        'auth',
+      ),
+    ),
+  ).toBe(false);
+  expect(isModelAuthRequired(new DaemonHttpError(500, body, 'auth'))).toBe(
+    true,
+  );
+  expect(isModelAuthRequired(new DaemonHttpError(401, body, 'login'))).toBe(
+    false,
+  );
+  expect(
+    isModelAuthRequired(new DaemonHttpError(500, { code: -32000 }, 'rpc')),
+  ).toBe(false);
+});
 
 describe('child capacity classification', () => {
   const code = 'acp_child_capacity_exhausted';

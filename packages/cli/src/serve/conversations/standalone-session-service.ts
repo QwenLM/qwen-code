@@ -9,6 +9,7 @@ import {
   isSessionStartupConfigError,
   parseSessionStartupConfig,
   type SessionStartupConfig,
+  SessionStartupConfigError,
 } from '@qwen-code/acp-bridge/sessionStartupConfig';
 import { createHash, randomUUID } from 'node:crypto';
 import fsPromises from 'node:fs/promises';
@@ -202,6 +203,7 @@ export interface CreateStandaloneSessionRequest {
   sessionId: string;
   modelServiceId?: string;
   approvalMode?: ApprovalMode;
+  automaticMemory?: 'default' | 'off';
 }
 
 export interface CreateStandaloneChildSessionRequest
@@ -294,7 +296,13 @@ export type StandaloneSessionLookup =
   | StandaloneSessionCreating;
 
 export interface ListStandaloneSessionsOptions {
-  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt' | 'createdAt';
+  sortBy?:
+    | 'updatedAt'
+    | 'lastUserPromptAt'
+    | 'recencyAt'
+    | 'createdAt'
+    | 'archivedAt'
+    | 'alphabetical';
   cursor?: string;
   size?: number;
   archiveState?: SessionArchiveState;
@@ -615,6 +623,7 @@ function toStandaloneSummary(
     clientCount: 0,
     hasActivePrompt: false,
     isArchived,
+    ...(item.archivedAt !== undefined ? { archivedAt: item.archivedAt } : {}),
   };
 }
 
@@ -3845,6 +3854,9 @@ export class StandaloneSessionService {
         ...(request.approvalMode !== undefined
           ? { approvalMode: request.approvalMode }
           : {}),
+        ...(request.automaticMemory !== undefined
+          ? { automaticMemory: request.automaticMemory }
+          : {}),
       });
     } catch (error) {
       attempt.cause = error;
@@ -3980,6 +3992,18 @@ export class StandaloneSessionService {
                 startupPreparationFailed = isSessionStartupConfigError(error);
                 throw error;
               });
+              if (
+                parentSessionId &&
+                startupConfigApplied.modelServiceId !==
+                  startupConfig.modelServiceId
+              ) {
+                startupPreparationFailed = true;
+                throw new SessionStartupConfigError(
+                  'startup_config_rejected',
+                  'The sub-session did not confirm the inherited model.',
+                  sessionId,
+                );
+              }
               this.assertRuntimeCurrentOrQuarantine(runtime);
               session = {
                 ...session,

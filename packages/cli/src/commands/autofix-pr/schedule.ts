@@ -93,6 +93,7 @@ export function scheduledTask(
       (state.autonomous && state.authorCanPush === true
         ? ' --autonomous'
         : '') +
+      (state.strict === true ? ' --strict' : '') +
       (watch.reply ? '' : ' --no-reply') +
       (watch.resolve === false ? ' --no-resolve' : '') +
       (watch.instructions ? ` -- ${watch.instructions}` : ''),

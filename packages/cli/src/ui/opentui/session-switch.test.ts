@@ -171,6 +171,7 @@ function createFakeConfig(options?: {
       findSessionTitlesByPrefix: async () => [],
       renameSession: async () => true,
       removeSession: async () => true,
+      getSessionTitle: () => undefined,
     }),
   } as unknown as Config;
   return { config, calls };
@@ -253,6 +254,22 @@ describe('handleResumeSession', () => {
       .calls[0]?.[0] as Array<{ type: string }>;
     // The replay always ends with the done event.
     expect(replay.at(-1)?.type).toBe('done');
+  });
+
+  it('shows the title a SessionStart hook gave the resumed session', async () => {
+    const { config } = createFakeConfig();
+    Object.assign(config, {
+      getGeminiClient: () => ({
+        initialize: async () => {
+          vi.mocked(SessionService.prototype.getSessionTitle).mockReturnValue(
+            'Hooked',
+          );
+        },
+      }),
+    });
+    const host = createFakeHost(config);
+    await handleResumeSession(host, 'target-session');
+    expect(host.setSessionName).toHaveBeenCalledWith('Hooked');
   });
 
   it('still completes the swap when usage persistence fails', async () => {
@@ -554,6 +571,7 @@ describe('handleBranchSession', () => {
       renameSession,
       removeSession: vi.fn(async () => true),
       findSessionTitlesByPrefix: async () => [],
+      getSessionTitle: () => undefined,
     };
     (
       config as unknown as { getSessionService: () => unknown }
@@ -592,6 +610,24 @@ describe('handleBranchSession', () => {
     expect(infos.length).toBe(2);
     expect(infos[0].text).toContain('You are now in the branch');
     expect(infos[1].text).toContain('/resume old-session');
+  });
+
+  it('shows the title a SessionStart hook gave the branch', async () => {
+    const { config } = createFakeConfig();
+    const service = config.getSessionService();
+    let title: string | undefined;
+    Object.assign(service, { getSessionTitle: () => title });
+    vi.spyOn(config, 'getSessionService').mockReturnValue(service);
+    Object.assign(config, {
+      getGeminiClient: () => ({
+        initialize: async () => {
+          title = 'Hooked';
+        },
+      }),
+    });
+    const host = createFakeHost(config);
+    await handleBranchSession(host, 'my-branch');
+    expect(host.setSessionName).toHaveBeenLastCalledWith('Hooked');
   });
 
   it('removes the fork and reports the failure when the title write fails', async () => {

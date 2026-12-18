@@ -17,6 +17,8 @@ import {
 export type SettingsScope = 'workspace' | 'user';
 export type LocalSettingKey =
   | 'chatWidth'
+  | 'fontSize'
+  | 'appearance'
   | 'careMode'
   | 'arrowKeyHistory'
   | 'browserNotifications'
@@ -74,6 +76,16 @@ export function isSettingVisibleInScope(
   scope: SettingsScope,
   workspaceSettingsWritable: boolean,
 ): boolean {
+  if (
+    setting.key === 'serve.newSessionModel' ||
+    setting.key === 'serve.subSessionModel'
+  ) {
+    return (
+      scope === 'workspace' &&
+      workspaceSettingsWritable &&
+      isSettingWritableInScope(setting, scope)
+    );
+  }
   if (setting.key === 'general.displayLanguage' && scope !== 'user') {
     return false;
   }
@@ -169,6 +181,25 @@ export function matchesLocalSettingQuery(
   t: TranslateFn,
 ): boolean {
   if (!normalizedQuery) return true;
+  if (localKey === 'appearance') {
+    return [
+      'title',
+      'mode',
+      'system',
+      'theme',
+      'accent',
+      'font',
+      'background',
+      'foreground',
+      'advanced',
+      'reset',
+    ].some(
+      (key) =>
+        t('appearance.' + key)
+          .toLowerCase()
+          .includes(normalizedQuery) || key.includes(normalizedQuery),
+    );
+  }
   if (localKey === 'careMode') {
     const terms = [
       'ui.careMode',
@@ -201,6 +232,24 @@ export function matchesLocalSettingQuery(
       t('settings.description.ui.chatWidth'),
       t('settings.option.ui.chatWidth.1000'),
       t('settings.option.ui.chatWidth.wide'),
+    ];
+    return terms.some((term) => term.toLowerCase().includes(normalizedQuery));
+  }
+  if (localKey === 'fontSize') {
+    const terms = [
+      'ui.fontSize',
+      'font size',
+      'font scale',
+      'text size',
+      '字号',
+      '字体',
+      t('settings.label.ui.fontSize'),
+      t('settings.description.ui.fontSize'),
+      t('fontScale.option.system'),
+      t('fontScale.option.standard'),
+      t('fontScale.option.large'),
+      t('fontScale.option.xlarge'),
+      t('fontScale.option.xxlarge'),
     ];
     return terms.some((term) => term.toLowerCase().includes(normalizedQuery));
   }

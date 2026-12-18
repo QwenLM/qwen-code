@@ -1873,6 +1873,16 @@ describe('AnthropicContentConverter', () => {
       expect(messages).toEqual([user(txt('Hello'))]);
     });
 
+    it('marks only the system prompt when the request asks for it', () => {
+      const { system, messages } = convert(
+        'Hello',
+        { promptCacheSystemOnly: true },
+        'sys',
+      );
+      expect(system).toEqual([txt('sys', EPH)]);
+      expect(messages).toEqual([user(txt('Hello'))]);
+    });
+
     it('marks the last user message with cache_control when its last block is tool_result', () => {
       // Regression: in agentic loops the last user message is usually a
       // tool_result, not text. An earlier guard required a text last block,

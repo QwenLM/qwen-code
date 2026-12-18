@@ -470,6 +470,18 @@ export {
 } from './services/session-turn-state.js';
 export * from './services/session-writer-lease.js';
 export {
+  compactSessionTranscript,
+  inspectSessionTranscriptCompaction,
+  tryAutoCompactOversizedTranscript,
+} from './services/session-transcript-compactor.js';
+export type {
+  CompactSessionTranscriptOptions,
+  SessionTranscriptCompactionInspection,
+  SessionTranscriptCompactResult,
+  SessionTranscriptCompactStatus,
+  TryAutoCompactOptions,
+} from './services/session-transcript-compactor.js';
+export {
   decodeSessionTranscriptCursor,
   decodeSessionTranscriptSnapshot,
   encodeSessionTranscriptCursor,
@@ -621,6 +633,7 @@ export * from './utils/toolResultDisplayCompaction.js';
 // Production code: config.getMemoryManager().method(...)
 // Tests: new MemoryManager()
 export * from './memory/manager.js';
+export * from './memory/automatic-memory-policy.js';
 export { getExtractNoopSkipTurns } from './memory/extract-cadence.js';
 
 // Foundational utilities (paths, storage scaffold, type definitions, constants)

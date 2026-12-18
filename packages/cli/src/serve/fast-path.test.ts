@@ -35,7 +35,7 @@ import {
   preResolveServeFastPathHomeEnvOverrides,
   resetServeFastPathHomeEnvBootstrapForTesting,
 } from './fast-path-settings.js';
-import { resetLoaderKeyRejectionReportingForTesting } from '../config/shared-env-keys.js';
+import { resetLoaderKeyRejectionReportingForTesting } from '@qwen-code/settings/config/shared-env-keys.js';
 import {
   getGlobalQwenDirLite,
   SETTINGS_DIRECTORY_NAME,
@@ -44,7 +44,7 @@ import { RUNTIME_STARTUP_CANCELLED_MESSAGE } from './runtime-startup-errors.js';
 import {
   resetTrustedFoldersForTesting,
   TrustLevel,
-} from '../config/trustedFolders.js';
+} from '@qwen-code/settings/config/trustedFolders.js';
 import { HEADLESS_YOLO_NO_SANDBOX_WARNING } from '@qwen-code/serve/support/utils/headlessSafetyWarnings.js';
 import * as runQwenServeModule from './run-qwen-serve.js';
 import type { ServeFastPathSettings } from './fast-path-settings.js';
@@ -416,14 +416,18 @@ describe('CLI entry import boundary', () => {
     expect(cliSource).not.toContain("import './llm.js'");
     expect(cliSource).not.toContain("import { main } from './llm.js'");
     expect(cliSource).not.toContain("process.argv[2] === 'serve'");
-    expect(cliSource).toContain("await import('./serve/fast-path.js')");
+    expect(cliSource).toContain("import('./serve/fast-path.js')");
   });
 
   it('does not import the full settings loader on the serve fast path', () => {
     const fastPathSource = readFileSync('src/serve/fast-path.ts', 'utf8');
 
-    expect(fastPathSource).not.toContain('../config/settings.js');
-    expect(fastPathSource).not.toContain('../config/environment.js');
+    expect(fastPathSource).not.toContain(
+      '@qwen-code/settings/config/settings.js',
+    );
+    expect(fastPathSource).not.toContain(
+      '@qwen-code/settings/config/environment.js',
+    );
     expect(fastPathSource).not.toContain('@qwen-code/qwen-code-core');
     expect(fastPathSource).toContain('bootSettings: settings');
     expect(fastPathSource).toContain('resolveOnListen: true');
@@ -453,7 +457,10 @@ describe('CLI entry import boundary', () => {
   });
 
   it('keeps settings free of UI imports used before serve can listen', () => {
-    const settingsSource = readFileSync('src/config/settings.ts', 'utf8');
+    const settingsSource = readFileSync(
+      '../settings/src/config/settings.ts',
+      'utf8',
+    );
 
     expect(settingsSource).not.toContain('../ui/');
   });
@@ -810,6 +817,7 @@ describe('serve fast path argument parsing', () => {
     const sampleArgvByOption = new Map<string, string[]>([
       ['managed', ['--managed']],
       ['managed-data-dir', ['--managed-data-dir', '/tmp/qwen-managed-data']],
+      ['managed-approval-mode', ['--managed-approval-mode', 'auto-edit']],
       [
         'managed-web-config',
         ['--managed-web-config', '/etc/qwen-web/gateway.json'],
@@ -863,9 +871,11 @@ describe('serve fast path argument parsing', () => {
       ['mcp-budget-mode', ['--mcp-budget-mode', 'warn']],
       ['allow-origin', ['--allow-origin', 'http://localhost:3000']],
       ['allow-private-auth-base-url', ['--allow-private-auth-base-url']],
+      ['strict-verifier', ['--strict-verifier', '/opt/verify']],
       ['prompt-deadline-ms', ['--prompt-deadline-ms', '1000']],
       ['writer-idle-timeout-ms', ['--writer-idle-timeout-ms', '1000']],
       ['channel-idle-timeout-ms', ['--channel-idle-timeout-ms', '1000']],
+      ['idle-acp-reclaim-after-ms', ['--idle-acp-reclaim-after-ms', '300000']],
       ['initialize-timeout-ms', ['--initialize-timeout-ms', '30000']],
       ['session-restore-timeout-ms', ['--session-restore-timeout-ms', '60000']],
       ['session-reap-interval-ms', ['--session-reap-interval-ms', '1000']],
@@ -954,6 +964,7 @@ describe('serve fast path argument parsing', () => {
       'channel',
       'managed',
       'managed-data-dir',
+      'managed-approval-mode',
       'managed-web-config',
       'profile',
       'hosted-harness-capability-digest',
@@ -1011,6 +1022,18 @@ describe('serve fast path argument parsing', () => {
     expect(fastPathParsed).not.toHaveProperty(
       'options.maxPendingPromptsPerSession',
     );
+  });
+
+  it('parses --idle-acp-reclaim-after-ms value in both flag forms', () => {
+    for (const args of [
+      ['--idle-acp-reclaim-after-ms', '345000'],
+      ['--idle-acp-reclaim-after-ms=345000'],
+    ]) {
+      expect(parseServeFastPathArgs(['serve', ...args])).toMatchObject({
+        kind: 'serve',
+        options: { idleAcpReclaimAfterMs: 345_000 },
+      });
+    }
   });
 
   it('parses --memory-pressure-mode and falls back on an unknown value', () => {
@@ -1933,7 +1956,7 @@ describe('serve fast path environment bootstrap', () => {
     );
     mkdirSync(join(tempWorkspace, '.qwen'));
     const { SETTINGS_VERSION, loadSettings } = await import(
-      '../config/settings.js'
+      '@qwen-code/settings/config/settings.js'
     );
     const versioned = (settings: Record<string, unknown>) => ({
       $version: SETTINGS_VERSION,
@@ -3948,7 +3971,7 @@ describe('serve fast path environment bootstrap', () => {
       const loadedForbidden: string[] = [];
       const forbiddenModules = [
         '@qwen-code/qwen-code-core',
-        '../config/settings.js',
+        '@qwen-code/settings/config/settings.js',
         './server.js',
         '../commands/channel/runtime.js',
       ] as const;
@@ -4029,7 +4052,7 @@ describe('serve fast path environment bootstrap', () => {
     const loadedForbidden: string[] = [];
     const forbiddenModules = [
       '@qwen-code/qwen-code-core',
-      '../config/settings.js',
+      '@qwen-code/settings/config/settings.js',
       './server.js',
       '../commands/channel/runtime.js',
     ] as const;

@@ -21,8 +21,10 @@ const STUB =
   './client/components/dialogs/daemon-status-messages.transcript-stub.ts';
 
 function transcriptStubPairs(): string[][] {
-  // Strip line comments first: a commented-out entry must not satisfy the gate.
-  const source = readFileSync(CONFIG_PATH, 'utf8').replace(/^\s*\/\/.*$/gm, '');
+  // Strip comments first: a commented-out entry must not satisfy the gate.
+  const source = readFileSync(CONFIG_PATH, 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/.*$/gm, '');
   const start = source.indexOf('const TRANSCRIPT_STUBS = new Map(');
   if (start < 0) throw new Error('TRANSCRIPT_STUBS map not found');
   // Bound the scan to the map literal itself, so unrelated two-element arrays
