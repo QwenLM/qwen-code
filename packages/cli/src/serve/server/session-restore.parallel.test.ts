@@ -356,4 +356,35 @@ describe('restoreSessionCore parallel read-only checks', () => {
     });
     expect(release).toHaveBeenCalledOnce();
   });
+
+  it('preserves assertSessionRestorable precedence even if a sibling check throws synchronously', async () => {
+    mocks.assertSessionRestorable.mockRejectedValue(
+      new SessionArchivedError(SESSION_ID),
+    );
+    mocks.readWorktreeSessionStrict.mockImplementation(() => {
+      throw new Error('sync sidecar failure');
+    });
+
+    const bridge = fakeBridge();
+    const { options, release } = buildCoreOptions(fakeRuntime(bridge));
+
+    await expect(restoreSessionCore(options)).rejects.toBeInstanceOf(
+      SessionArchivedError,
+    );
+    expect(bridge.loadSession).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it('skips readRecentPromptTerminals on resume action', async () => {
+    const bridge = fakeBridge();
+    const { options } = buildCoreOptions(fakeRuntime(bridge), {
+      action: 'resume',
+    });
+
+    const result = await restoreSessionCore(options);
+
+    expect(result).toMatchObject({ kind: 'restored' });
+    expect(mocks.hydrateSessionDisplayName).toHaveBeenCalledTimes(1);
+    expect(mocks.readRecentPromptTerminals).not.toHaveBeenCalled();
+  });
 });

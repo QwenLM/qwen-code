@@ -65,8 +65,8 @@ async function readChatsDirIndex(
   try {
     st = await fs.promises.stat(dirPath);
   } catch (error) {
+    chatsDirIndexCache.delete(dirPath);
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      chatsDirIndexCache.delete(dirPath);
       return { kind: 'missing' };
     }
     return { kind: 'uncacheable' };
@@ -93,8 +93,8 @@ async function readChatsDirIndex(
   try {
     fileNames = await fs.promises.readdir(dirPath);
   } catch (error) {
+    chatsDirIndexCache.delete(dirPath);
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      chatsDirIndexCache.delete(dirPath);
       return { kind: 'missing' };
     }
     return { kind: 'uncacheable' };

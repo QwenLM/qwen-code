@@ -11,15 +11,15 @@
 核实了三处具体开销来源：
 
 1. `packages/cli/src/serve/server/session-restore.ts` 的 `restoreSessionCore` 在进入 ACP load 前串行执行三项无副作用只读检查（`assertSessionRestorable`、creation/live 元数据读取与 `readWorktreeSessionStrict`），恢复后又串行执行显示名回填与近期 prompt terminal 读取。
-2. `packages/cli/src/acp-integration/acpAgent.ts` 每次冷 `loadSession` / `unstable_resumeSession` 即使在 `daemonRoot === loadDir` 场景下也重复调用 `realpathSync.native`，并在 `resolvePersistedSessionIdForRestore` 中对 `chats/`（`qwen-code` 含 12,752 文件）与 `chats/archive/` 做全目录 `readdir`。
-3. `acp-session-start-profiler.ts` 默认阈值为 1,000ms 且 `unstable_resumeSession` 遗漏 `profiler.finish()`，导致 500–999ms 慢恢复缺乏阶段拆解日志。
+2. `packages/cli/src/acp-integration/acpAgent.ts` 每次冷 `loadSession` / `resumeSession` 即使在 `daemonRoot === loadDir` 场景下也重复调用 `realpathSync.native`，并在 `resolvePersistedSessionIdForRestore` 中对 `chats/`（`qwen-code` 含 12,752 文件）与 `chats/archive/` 做全目录 `readdir`。
+3. `acp-session-start-profiler.ts` 默认阈值为 1,000ms 且 `resumeSession` 遗漏 `profiler.finish()`，导致 500–999ms 慢恢复缺乏阶段拆解日志。
 
 ## 目标与非目标
 
 ### 目标
 
 - 在 `restoreSessionCore` 中并行化无副作用只读检查与恢复后回填，同时 100% 保持原错误优先级、ownership 锁、archive 协调围栏及 channel/live-conversation 语义。
-- 通过带严格失效围栏的有界目录查找与同目录快路径，消除 ACP 冷 `loadSession` / `unstable_resumeSession` 的冗余 `realpathSync.native` 与全目录 `readdir`，不破坏每请求 settings 新鲜度与多工作区信任隔离。
+- 通过带严格失效围栏的有界目录查找与同目录快路径，消除 ACP 冷 `loadSession` / `resumeSession` 的冗余 `realpathSync.native` 与全目录 `readdir`，不破坏每请求 settings 新鲜度与多工作区信任隔离。
 - 为 `load` 与 `resume` 补齐 `>=500ms` 单行无敏感内容阶段拆解日志（低于阈值静默），同时使 `acpAgent.ts` 净减行数。
 
 ### 非目标
@@ -38,7 +38,7 @@
 
 - `loadSessionSettingsForRestore`：当 `path.resolve(daemonRoot) === path.resolve(loadDir)` 时跳过 `isDaemonOwnWorkspace` 的重复 `realpathSync.native`，直通 `loadSettingsCached`（仍按 settings/`.env` 的 mtime/size/ino 与 trust 状态即时失效）；跨目录/worktree 仍走完整 `loadSessionSettings`。
 - `resolvePersistedSessionIdForRestoreCached`：为 `chats/` 与 `chats/archive/` 维护有界 LRU（上限 32 目录）的小写文件名索引，配 `mtimeMs:ctimeMs:ino` 校验与 50ms racily-clean 窗口；单候选命中时跳过全量 `readdir` 直接经 `getSessionLocation` 校验可读性与项目归属。miss、多候选冲突、新鲜变更目录、异常或局部 mock 一律回退权威 `resolvePersistedSessionIdForRestore`。
-- `createSessionRestoreDiagnosticProfiler`：复用 `createAcpSessionRestoreProfiler` 并将默认阈值设为 **500ms**，超阈值时向 `debugLogger.warn` 与 `stderr` 输出单行阶段拆解（`[ACP] Slow session_restore[load|resume] ...`），低于阈值完全静默；同步为 `unstable_resumeSession` 补齐 `profiler.finish()`。
+- `createSessionRestoreDiagnosticProfiler`：复用 `createAcpSessionRestoreProfiler` 并将默认阈值设为 **500ms**，超阈值时向 `debugLogger.warn` 与 `stderr` 输出单行阶段拆解（`[ACP] Slow session_restore[load|resume] ...`），低于阈值完全静默；同步为 `resumeSession` 补齐 `profiler.finish()`。
 
 ## 设计决策、约束与风险
 

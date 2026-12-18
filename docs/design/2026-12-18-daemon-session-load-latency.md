@@ -11,15 +11,15 @@ On a live `v0.30.6` daemon over 4.9 hours, `POST /session/:id/load` logged 172 c
 Three concrete overhead sources were identified:
 
 1. In `packages/cli/src/serve/server/session-restore.ts`, `restoreSessionCore` ran three independent read-only disk checks sequentially (`assertSessionRestorable`, creation/live metadata read, and `readWorktreeSessionStrict`) before entering ACP load, and ran post-restore display-name hydration and prompt-terminal reads sequentially afterward.
-2. In `packages/cli/src/acp-integration/acpAgent.ts`, every cold `loadSession` / `unstable_resumeSession` repeated `realpathSync.native` inside `loadSessionSettings` even when `daemonRoot === loadDir`, and scanned the entire `chats/` (and `chats/archive/`) directory via `readdir` during `resolvePersistedSessionIdForRestore` (over 12,752 files in `qwen-code`).
-3. `acp-session-start-profiler.ts` defaulted to a 1,000ms threshold and `unstable_resumeSession` never invoked `profiler.finish()`, leaving 500–999ms loads without stage-level breakdown logs.
+2. In `packages/cli/src/acp-integration/acpAgent.ts`, every cold `loadSession` / `resumeSession` repeated `realpathSync.native` inside `loadSessionSettings` even when `daemonRoot === loadDir`, and scanned the entire `chats/` (and `chats/archive/`) directory via `readdir` during `resolvePersistedSessionIdForRestore` (over 12,752 files in `qwen-code`).
+3. `acp-session-start-profiler.ts` defaulted to a 1,000ms threshold and `resumeSession` never invoked `profiler.finish()`, leaving 500–999ms loads without stage-level breakdown logs.
 
 ## Goals and Non-Goals
 
 ### Goals
 
 - Parallelize side-effect-free read checks and post-restore hydration in `restoreSessionCore` while preserving exact error precedence, ownership locks, archive coordinator fencing, and channel/live-conversation semantics.
-- Avoid redundant `realpathSync.native` and full-directory `readdir` scans during ACP cold `loadSession` / `unstable_resumeSession` via a strictly fenced, bounded directory index helper, without breaking per-request settings freshness or multi-workspace trust isolation.
+- Avoid redundant `realpathSync.native` and full-directory `readdir` scans during ACP cold `loadSession` / `resumeSession` via a strictly fenced, bounded directory index helper, without breaking per-request settings freshness or multi-workspace trust isolation.
 - Emit compact single-line stage breakdown diagnostics (`>=500ms`, zero sensitive fields, silent below threshold) for both `load` and `resume` while reducing net line count in `acpAgent.ts`.
 
 ### Non-Goals
@@ -38,7 +38,7 @@ Three concrete overhead sources were identified:
 
 - `loadSessionSettingsForRestore`: when `path.resolve(daemonRoot) === path.resolve(loadDir)`, bypass redundant `isDaemonOwnWorkspace` `realpathSync.native` and call `loadSettingsCached` directly (still invalidated immediately on settings/`.env` mtime/size/ino or trust changes); cross-directory/worktree loads continue through full `loadSessionSettings`.
 - `resolvePersistedSessionIdForRestoreCached`: maintain a bounded LRU (32 directories) mapping lowercase filenames in `chats/` and `chats/archive/`, validated by `mtimeMs:ctimeMs:ino` and a 50ms racily-clean window; single-candidate hits skip full `readdir` and go straight to `getSessionLocation` for readability and project-ownership validation. Misses, multi-candidate collisions, freshly mutated directories, errors, or partial test mocks fall back to authoritative `resolvePersistedSessionIdForRestore`.
-- `createSessionRestoreDiagnosticProfiler`: reuse `createAcpSessionRestoreProfiler` at a **500ms** threshold, logging one compact stage breakdown line (`[ACP] Slow session_restore[load|resume] ...`) to `debugLogger.warn` and `stderr` only when `>=500ms`; wire missing `profiler.finish()` into `unstable_resumeSession`.
+- `createSessionRestoreDiagnosticProfiler`: reuse `createAcpSessionRestoreProfiler` at a **500ms** threshold, logging one compact stage breakdown line (`[ACP] Slow session_restore[load|resume] ...`) to `debugLogger.warn` and `stderr` only when `>=500ms`; wire missing `profiler.finish()` into `resumeSession`.
 
 ## Design Decisions, Constraints, and Risks
 

@@ -9,6 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionLocation } from '@qwen-code/qwen-code-core';
+import { SessionIdCaseConflictError } from '@qwen-code/qwen-code-core/services/session-errors.js';
 import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { clearSettingsCacheForTesting } from '../config/settings-cache.js';
 import {
@@ -98,6 +99,22 @@ describe('session-load-helpers', () => {
       } finally {
         delete process.env[envKey];
       }
+    });
+
+    it('delegates symlinked loadDir to full loadSessionSettings and resolves workspace settings', () => {
+      const daemonRoot = makeTempDir('qwen-s6-symlink-root-');
+      const linkParent = makeTempDir('qwen-s6-symlink-parent-');
+      const linkPath = path.join(linkParent, 'ws-link');
+      fs.mkdirSync(path.join(daemonRoot, '.qwen'), { recursive: true });
+      fs.writeFileSync(
+        path.join(daemonRoot, '.qwen', 'settings.json'),
+        JSON.stringify({ $version: 4, model: { name: 'symlink-model' } }),
+        'utf8',
+      );
+      fs.symlinkSync(daemonRoot, linkPath, 'dir');
+
+      const loaded = loadSessionSettingsForRestore(daemonRoot, linkPath);
+      expect(loaded.workspace.settings.model?.name).toBe('symlink-model');
     });
   });
 
@@ -296,6 +313,218 @@ describe('session-load-helpers', () => {
         ),
       ).resolves.toBe(SESSION_A);
       expect(fallbackResolve).toHaveBeenCalledOnce();
+    });
+
+    it('falls back on same-directory case-spelling twins and preserves default conflict resolution', async () => {
+      const { activeDir, archivedDir } = makeChatsLayout();
+      const lowerPath = path.join(
+        activeDir,
+        `${SESSION_B.toLowerCase()}.jsonl`,
+      );
+      const upperPath = path.join(
+        activeDir,
+        `${SESSION_B.toUpperCase()}.jsonl`,
+      );
+      fs.writeFileSync(lowerPath, '{}\n');
+      fs.writeFileSync(upperPath, '{}\n');
+      // Only assert twin-file behavior on case-sensitive filesystems where both entries exist.
+      if (
+        fs.readdirSync(activeDir).filter((n) => n.endsWith('.jsonl')).length < 2
+      ) {
+        return;
+      }
+
+      const settledNow = () => Date.now() + 5_000;
+      const getSessionLocation = vi.fn(async () => 'active' as const);
+
+      const exactMatchService = createLookupService(
+        activeDir,
+        archivedDir,
+        getSessionLocation,
+        vi.fn(async () => {
+          throw new SessionIdCaseConflictError(
+            SESSION_B.toLowerCase(),
+            SESSION_B.toLowerCase(),
+            'case_conflict',
+          );
+        }),
+      );
+      await expect(
+        resolvePersistedSessionIdForRestoreCached(
+          exactMatchService,
+          SESSION_B.toLowerCase(),
+          undefined,
+          { nowMs: settledNow },
+        ),
+      ).resolves.toBe(SESSION_B.toLowerCase());
+      expect(getSessionLocation).not.toHaveBeenCalled();
+
+      const ambiguousService = createLookupService(
+        activeDir,
+        archivedDir,
+        getSessionLocation,
+        vi.fn(async () => {
+          throw new SessionIdCaseConflictError(
+            SESSION_B.toLowerCase(),
+            undefined,
+            'case_conflict',
+          );
+        }),
+      );
+      await expect(
+        resolvePersistedSessionIdForRestoreCached(
+          ambiguousService,
+          SESSION_B.toLowerCase(),
+          undefined,
+          { nowMs: settledNow },
+        ),
+      ).rejects.toMatchObject({
+        code: -32603,
+        data: {
+          errorKind: 'session_conflict',
+          sessionId: SESSION_B.toLowerCase(),
+        },
+      });
+    });
+
+    it('evicts the least-recently-used directory entry once the 32-entry LRU cap is exceeded', async () => {
+      const settledNow = () => Date.now() + 5_000;
+      const getSessionLocation = vi.fn(async () => 'active' as const);
+      const fallbackResolve = vi.fn(async () => undefined);
+      const dirs: Array<{ activeDir: string; archivedDir: string }> = [];
+
+      // Create 33 distinct workspaces whose archive dir does not exist (missing),
+      // so each workspace occupies exactly 1 LRU entry for its active chats dir.
+      for (let i = 0; i < 33; i++) {
+        const root = makeTempDir(`qwen-s6-lru-${i}-`);
+        const activeDir = path.join(root, 'chats');
+        const archivedDir = path.join(activeDir, 'archive');
+        fs.mkdirSync(activeDir, { recursive: true });
+        fs.writeFileSync(path.join(activeDir, `${SESSION_A}.jsonl`), '{}\n');
+        dirs.push({ activeDir, archivedDir });
+      }
+
+      // Populate entries 0..31 (fills the 32-entry LRU).
+      for (let i = 0; i < 32; i++) {
+        const service = createLookupService(
+          dirs[i]!.activeDir,
+          dirs[i]!.archivedDir,
+          getSessionLocation,
+        );
+        await expect(
+          resolvePersistedSessionIdForRestoreCached(
+            service,
+            SESSION_A,
+            fallbackResolve,
+            { nowMs: settledNow },
+          ),
+        ).resolves.toBe(SESSION_A);
+      }
+
+      // Touch entry 0 so entry 1 becomes the LRU victim.
+      await resolvePersistedSessionIdForRestoreCached(
+        createLookupService(
+          dirs[0]!.activeDir,
+          dirs[0]!.archivedDir,
+          getSessionLocation,
+        ),
+        SESSION_A,
+        fallbackResolve,
+        { nowMs: settledNow },
+      );
+
+      // Insert entry 32 -> evicts entry 1, keeps entry 0.
+      await resolvePersistedSessionIdForRestoreCached(
+        createLookupService(
+          dirs[32]!.activeDir,
+          dirs[32]!.archivedDir,
+          getSessionLocation,
+        ),
+        SESSION_A,
+        fallbackResolve,
+        { nowMs: settledNow },
+      );
+
+      const readdirSpy = vi.spyOn(fs.promises, 'readdir');
+      // Entry 0 was recently refreshed -> cache hit (0 readdir).
+      await resolvePersistedSessionIdForRestoreCached(
+        createLookupService(
+          dirs[0]!.activeDir,
+          dirs[0]!.archivedDir,
+          getSessionLocation,
+        ),
+        SESSION_A,
+        fallbackResolve,
+        { nowMs: settledNow },
+      );
+      expect(readdirSpy).toHaveBeenCalledTimes(0);
+
+      // Entry 1 was evicted -> cache miss (1 readdir).
+      await resolvePersistedSessionIdForRestoreCached(
+        createLookupService(
+          dirs[1]!.activeDir,
+          dirs[1]!.archivedDir,
+          getSessionLocation,
+        ),
+        SESSION_A,
+        fallbackResolve,
+        { nowMs: settledNow },
+      );
+      expect(readdirSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('falls back cleanly when chats path is not a directory or is unreadable', async () => {
+      const root = makeTempDir('qwen-s6-non-dir-');
+      const notADir = path.join(root, 'chats');
+      const archivedDir = path.join(root, 'archive');
+      fs.writeFileSync(notADir, 'not-a-directory');
+
+      const settledNow = () => Date.now() + 5_000;
+      const getSessionLocation = vi.fn(async () => 'active' as const);
+      const fallbackResolve = vi.fn(async () => 'fallback-ok');
+      const service = createLookupService(
+        notADir,
+        archivedDir,
+        getSessionLocation,
+      );
+
+      await expect(
+        resolvePersistedSessionIdForRestoreCached(
+          service,
+          SESSION_A,
+          fallbackResolve,
+          { nowMs: settledNow },
+        ),
+      ).resolves.toBe('fallback-ok');
+      expect(fallbackResolve).toHaveBeenCalledOnce();
+      expect(getSessionLocation).not.toHaveBeenCalled();
+
+      // Verify unreadable directory (EACCES) also clears cache and falls back (non-root POSIX).
+      if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+        const { activeDir, archivedDir: unreadableArchived } =
+          makeChatsLayout();
+        fs.writeFileSync(path.join(activeDir, `${SESSION_A}.jsonl`), '{}\n');
+        fs.chmodSync(activeDir, 0o000);
+        try {
+          const fallbackUnreadable = vi.fn(async () => 'unreadable-fallback');
+          const unreadableService = createLookupService(
+            activeDir,
+            unreadableArchived,
+            getSessionLocation,
+          );
+          await expect(
+            resolvePersistedSessionIdForRestoreCached(
+              unreadableService,
+              SESSION_A,
+              fallbackUnreadable,
+              { nowMs: settledNow },
+            ),
+          ).resolves.toBe('unreadable-fallback');
+          expect(fallbackUnreadable).toHaveBeenCalledOnce();
+        } finally {
+          fs.chmodSync(activeDir, 0o700);
+        }
+      }
     });
   });
 
