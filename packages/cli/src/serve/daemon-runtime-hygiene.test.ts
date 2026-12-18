@@ -141,6 +141,33 @@ describe('daemon-runtime-hygiene', () => {
     expect(fs.existsSync(outside)).toBe(true);
   });
 
+  it('skips a discovery record replaced by another regular file after validation', async () => {
+    const daemonDir = path.join(rootDir, 'daemon');
+    const record = path.join(daemonDir, 'daemon-4170.json');
+    writeFileWithAge(record, 2 * HOUR_MS, discoveryRecord(1001));
+
+    let swapped = false;
+    const result = await cleanupStaleDaemonDiscoveryFiles({
+      daemonDir,
+      currentPid: 5555,
+      minAgeMs: HOUR_MS,
+      isPidAlive: (pid) => {
+        if (pid === 1001 && !swapped) {
+          swapped = true;
+          fs.renameSync(record, `${record}.retired`);
+          fs.writeFileSync(record, discoveryRecord(1002));
+        }
+        return false;
+      },
+    });
+
+    expect(swapped).toBe(true);
+    expect(result.matched).toBe(1);
+    expect(result.removed).toBe(0);
+    expect(result.skipped).toBe(1);
+    expect(fs.statSync(record).isFile()).toBe(true);
+  });
+
   it('supports dryRun and abort for discovery cleanup', async () => {
     const daemonDir = path.join(rootDir, 'daemon');
     const stale = path.join(daemonDir, 'daemon-4170.json');
@@ -355,6 +382,41 @@ describe('daemon-runtime-hygiene', () => {
     expect(result.skipped).toBe(1);
     expect(fs.lstatSync(lease).isSymbolicLink()).toBe(true);
     expect(fs.existsSync(outside)).toBe(true);
+  });
+
+  it('skips a lease replaced by another regular file after validation', async () => {
+    const updatesDir = path.join(rootDir, 'updates', 'npm');
+    const launcher = path.join(updatesDir, '0123456789abcdef');
+    const lease = path.join(launcher, 'leases', '1001.json');
+    writeFileWithAge(
+      lease,
+      2 * HOUR_MS,
+      JSON.stringify({ version: '0.29.0', pid: 1001 }),
+    );
+
+    let swapped = false;
+    const result = await cleanupStaleUpdateLeases({
+      updatesDir,
+      currentPid: 5555,
+      minAgeMs: HOUR_MS,
+      isPidAlive: (pid) => {
+        if (pid === 1001 && !swapped) {
+          swapped = true;
+          fs.renameSync(lease, `${lease}.retired`);
+          fs.writeFileSync(
+            lease,
+            JSON.stringify({ version: '0.29.0', pid: 1002 }),
+          );
+        }
+        return false;
+      },
+    });
+
+    expect(swapped).toBe(true);
+    expect(result.matched).toBe(1);
+    expect(result.removed).toBe(0);
+    expect(result.skipped).toBe(1);
+    expect(fs.statSync(lease).isFile()).toBe(true);
   });
 
   it('skips symlinked updates roots and ancestors when managedRoot is provided', async () => {

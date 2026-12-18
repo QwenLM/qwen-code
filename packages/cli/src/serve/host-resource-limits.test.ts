@@ -466,9 +466,10 @@ describe('createHostResourceLimitsMonitor', () => {
     expect(capped.processTree.ratio).toBeCloseTo(0.9375, 3);
     expect(capped.processTree.level).toBe('critical');
 
+    files.set('/proc/meminfo', 'MemTotal:       2199023255552 kB\n');
     files.set('/sys/fs/cgroup/memory/memory.limit_in_bytes', String(1024 ** 5));
     const unlimited = await monitor.refresh();
-    expect(unlimited.processTree.totalBytes).toBe(67_108_864 * 1024);
+    expect(unlimited.processTree.totalBytes).toBe(2 * 1024 ** 5);
     expect(unlimited.processTree.level).toBe('ok');
   });
 

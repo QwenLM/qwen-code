@@ -471,6 +471,22 @@ describe('Live discovery file', () => {
     await expect(fs.readdir(runtime)).resolves.toEqual([]);
   });
 
+  it('classifies an oversized serialized record as a permanent configuration error', async () => {
+    const runtime = await temporaryRuntime();
+    const oversized = {
+      ...record('daemon_instance_nonce_oversized_01'),
+      url: `http://127.0.0.1:3210/${'a'.repeat(20_000)}`,
+    };
+
+    await expect(
+      writeLiveDiscoveryFile(runtime, oversized),
+    ).rejects.toBeInstanceOf(LiveDiscoveryPermanentError);
+    await expect(
+      fs.access(getLiveDiscoveryPath(runtime)),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(fs.readdir(path.join(runtime, 'live'))).resolves.toEqual([]);
+  });
+
   it('accepts concrete IPv4 loopback addresses in 127/8', async () => {
     const runtime = await temporaryRuntime();
     await expect(
