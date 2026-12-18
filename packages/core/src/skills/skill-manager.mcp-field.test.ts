@@ -94,6 +94,16 @@ describe('SkillManager.parseSkillContent: the mcp field through the real YAML pa
     ).toEqual(['jira', 'confluence']);
   });
 
+  it('keeps a quoted hash in a flow list the simple parser was handed', () => {
+    // #17323 R18-1: a `#` inside the quotes of a list is part of a name;
+    // only a `#` after the list opens the comment.
+    const tabIndented = 'x:\n\ty: 1';
+    expect(mcpServers('mcp: ["jira #1"]\n' + tabIndented)).toEqual(['jira #1']);
+    expect(mcpServers("mcp: ['a # b', c]\n" + tabIndented)).toEqual([
+      'a # b',
+      'c',
+    ]);
+  });
   it('keeps a name the full parser decoded as it is', () => {
     // #17323 R16-1: a `#` or a quote inside a decoded name is data, so the
     // repair for the fallback must not touch it.

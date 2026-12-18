@@ -312,14 +312,22 @@ function parseValue(value: string): unknown {
 }
 
 /**
+ * A quoted scalar, or the whitespace and `#` that open a comment after one.
+ */
+const QUOTED_OR_COMMENT = /"(?:\\.|[^"\\])*"|'(?:''|[^'])*'|(\s#)/g;
+
+/**
  * A value without the comment after it: a `#` at the start or after
- * whitespace opens one, unless the value is a quoted scalar, which ends at
- * its closing quote.
+ * whitespace opens one, unless it sits inside a quoted scalar.
  */
 function stripComment(value: string): string {
-  if (/^["']/.test(value)) {
-    return value;
+  if (value.startsWith('#')) {
+    return '';
   }
-  const comment = value.search(/\s#|^#/);
-  return comment === -1 ? value : value.slice(0, comment).trim();
+  for (const match of value.matchAll(QUOTED_OR_COMMENT)) {
+    if (match[1]) {
+      return value.slice(0, match.index ?? 0).trim();
+    }
+  }
+  return value;
 }

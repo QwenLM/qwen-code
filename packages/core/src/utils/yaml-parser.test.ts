@@ -153,6 +153,19 @@ describe('yaml-parser', () => {
       expect(result['list']).toEqual(['jira', 'confluence']);
     });
 
+    it('should cut a comment outside quotes only in the fallback', () => {
+      // A flow list arrives as text too: a `#` inside its quotes is a
+      // character of a name, and a backslash keeps a quote from closing.
+      const input = [
+        'servers: ["jira #1", confluence] # note',
+        'quoted: "a \\" # b" # note',
+        'broken: [unclosed',
+      ].join('\n');
+      const result = parse(input);
+      expect(result['servers']).toBe('["jira #1", confluence]');
+      expect(result['quoted']).toBe('a " # b');
+    });
+
     it('should keep a value the fallback cannot decode as written', () => {
       const input = [
         "unclosed: 'jira",
