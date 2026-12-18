@@ -6,7 +6,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { SERVE_CONTROL_EXT_METHODS } from './status.js';
-import type { BridgeEvent } from './bridgeTypes.js';
+import type { BridgeEvent } from './eventBus.js';
 import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
 
 describe('updateSessionMetadata folded initial title', () => {
