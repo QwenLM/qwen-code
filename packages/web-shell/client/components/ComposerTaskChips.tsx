@@ -14,6 +14,7 @@ import { createPortal } from 'react-dom';
 import {
   BotIcon,
   CalendarClockIcon,
+  ChevronRightIcon,
   CircleAlertIcon,
   CircleHelpIcon,
   CirclePauseIcon,
@@ -24,6 +25,7 @@ import {
   WorkflowIcon,
 } from 'lucide-react';
 import type { DaemonSessionTaskWithWorkflowStatus } from '@qwen-code/sdk/daemon';
+import { resolveScrollBehavior } from '../hooks/usePrefersReducedMotion';
 import { useI18n } from '../i18n';
 import { useSharedNow } from '../hooks/useSharedNow';
 import { getShadowAwareActiveElement, isFocusUnclaimed } from '../utils/dom';
@@ -224,12 +226,15 @@ export const ComposerTaskChips = forwardRef<
     [includeAgents, tasks],
   );
   const [openKind, setOpenKind] = useState<ComposerTaskChipKind | null>(null);
+  const [canScrollStart, setCanScrollStart] = useState(false);
+  const [canScrollEnd, setCanScrollEnd] = useState(false);
   const openGroup: ComposerTaskChipGroup | undefined = groups.find(
     (group) => group.kind === openKind && group.tasks.length > 1,
   );
   const showScheduledChip =
     activeScheduledCount > 0 && Boolean(onOpenScheduledTasks);
   const rootRef = useRef<HTMLDivElement>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const chipRefs = useRef(new Map<string, HTMLButtonElement>());
   const focusedElementRef = useRef<{ element: HTMLElement; root: Node } | null>(
@@ -257,6 +262,27 @@ export const ComposerTaskChips = forwardRef<
     }),
     [groups, showScheduledChip],
   );
+
+  useLayoutEffect(() => {
+    const toolbar = toolbarRef.current;
+    if (!toolbar || typeof ResizeObserver === 'undefined') return;
+    const update = () => {
+      const max = toolbar.scrollWidth - toolbar.clientWidth;
+      const offset = Math.min(max, Math.abs(toolbar.scrollLeft));
+      setCanScrollStart(offset > 1);
+      setCanScrollEnd(max - offset > 1);
+    };
+    const observer = new ResizeObserver(update);
+    observer.observe(toolbar);
+    toolbar.querySelectorAll(`.${styles.chipWrap}`).forEach((chip) => {
+      observer.observe(chip);
+    });
+    toolbar.addEventListener('scroll', update, { passive: true });
+    return () => {
+      observer.disconnect();
+      toolbar.removeEventListener('scroll', update);
+    };
+  }, [groups, showScheduledChip]);
 
   // A list whose group shrank to one task (or vanished) closes for good,
   // rather than popping back open if the group grows again.
@@ -480,6 +506,27 @@ export const ComposerTaskChips = forwardRef<
     });
   };
 
+  function scrollButton(edge: 'start' | 'end') {
+    return (
+      <button
+        data-edge={edge}
+        type="button"
+        tabIndex={-1}
+        aria-label={t(edge === 'start' ? 'common.previous' : 'common.next')}
+        onClick={() => {
+          const toolbar = toolbarRef.current;
+          const direction = (edge === 'start') === isRtl ? 1 : -1;
+          toolbar?.scrollBy({
+            left: direction * toolbar.clientWidth * 0.8,
+            behavior: resolveScrollBehavior('smooth'),
+          });
+        }}
+      >
+        <ChevronRightIcon size={22} aria-hidden="true" />
+      </button>
+    );
+  }
+
   const listPortalTarget = listContainerRef?.current ?? null;
   const listNode = openGroup ? (
     <div
@@ -562,6 +609,7 @@ export const ComposerTaskChips = forwardRef<
           ? createPortal(listNode, listPortalTarget)
           : listNode)}
       <div
+        ref={toolbarRef}
         className={styles.chips}
         role="toolbar"
         aria-label={t('tasks.title')}
@@ -578,6 +626,10 @@ export const ComposerTaskChips = forwardRef<
           }
         }}
       >
+        <div className={styles.scrollControls}>
+          {canScrollStart && scrollButton('start')}
+          {canScrollEnd && scrollButton('end')}
+        </div>
         {groups.map((group, index) => {
           const moving = group.tasks.some(isMoving);
           const waiting = group.tasks.some(isWaiting);
