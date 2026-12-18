@@ -2,20 +2,41 @@
 
 [English](followup-suggestions.md) | [简体中文](followup-suggestions.zh-CN.md)
 
-The heading, dividers and two arrows per suggestion take up space below
-the latest answer. In `FollowupSuggestions.tsx`, give the group its existing
-localized name through `aria-label`. Show one trailing arrow next to each
-label so the action stays close to the text.
+## Scope
 
-Use content-width buttons with 12px horizontal and 4px vertical padding,
-14px text on a 22px line, a 6px icon gap and 2px between rows. Only the
-hovered row gets a rounded background. Keep keyboard focus visible, mirror
-the arrow in RTL and preserve the 44px minimum touch height.
+A short or truncated label below a reply could send a longer prompt with
+one click. The reply list in `App` and `ChatPane` now puts the full suggestion
+in the composer for review. This applies to model suggestions and PR shortcuts.
+The PR header details, inline completion, status buttons and suggestion
+generation keep their existing behavior.
+
+## Interaction
+
+`FollowupSuggestions` shows a speech bubble before each label below the reply.
+Remove the trailing arrow, edit button and separate send control. Keep the localized group name and
+native keyboard activation. A click, tap, Enter or Space expands a collapsed
+composer and focuses the draft. Append on a new line after any existing
+text so a selection cannot be overwritten. Keep attachments and tags in
+place. Leave shell mode and drafts starting with `!` or `/` alone. Selecting
+the same suggestion again focuses the draft without duplicating its last entry.
+
+`PrSuggestions` checks freshness and fills the full prompt including the
+verified URL. Drafting does not mark a PR action as submitted. Only the
+composer sends the user’s edited draft. The separate PR details view
+retains its direct send and preview actions.
+
+Inset each row by 12px. Leave 6px between the 16px icon and the label
+and 6px between rows. Use 14px text on a 22px line with no vertical padding.
+On hover, darken the icon and text and keep the background transparent.
+Keep keyboard focus visible and preserve the 44px minimum touch height.
 
 At the end of the transcript, the list already leaves 8px above the composer.
 Apply the approval margin only when the slot contains a card so an empty
 slot cannot double that gap.
 
-Verify light and dark themes, two-line truncation on narrow screens and
-the accessible name. Selecting a suggestion must still submit once and
-preserve drafts. Inline completion and suggestion generation are unchanged.
+## Acceptance
+
+Verify the accessible name, two-line truncation, full draft and focus on
+desktop and touch. A selection must make zero prompt requests. Edit the
+draft and send once to verify the final text. Test disabled rows, restored
+lists, selected text, split panes and PR details separately.
