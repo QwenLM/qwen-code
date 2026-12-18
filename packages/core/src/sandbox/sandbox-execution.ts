@@ -8,6 +8,7 @@ import { existsSync, realpathSync, statSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import {
   ShellExecutionService,
@@ -113,6 +114,38 @@ interface SandboxLaunchContext {
   inheritStdin: boolean | undefined;
 }
 
+async function waitForNamespaceStop(statusPath: string): Promise<boolean> {
+  let pid: unknown;
+  try {
+    const record = await readFile(`${statusPath}.namespace-init`, 'utf8');
+    pid = JSON.parse(record)?.['child-pid'];
+  } catch {
+    return false;
+  }
+  if (
+    typeof pid !== 'number' ||
+    !Number.isInteger(pid) ||
+    pid <= 1 ||
+    pid > 0x7fffffff
+  ) {
+    return false;
+  }
+
+  // The original PID namespace init is reaped only after the namespace's
+  // other processes are gone. Observe only: a PID can have been reused.
+  const deadline = performance.now() + 2000;
+  do {
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true;
+      if ((error as NodeJS.ErrnoException).code !== 'EPERM') return false;
+    }
+    await delay(25);
+  } while (performance.now() < deadline);
+  return false;
+}
+
 export async function executeSandboxRelay(
   policy: ExecutionSandboxPolicy,
   payload: ProcessLaunch,
@@ -122,7 +155,10 @@ export async function executeSandboxRelay(
   signal: AbortSignal,
   usePty = false,
   config: ShellExecutionConfig = {},
-  options: ShellExecuteOptions = {},
+  options: ShellExecuteOptions & {
+    onLaunchAttempt?: () => void;
+    verifyBwrapNamespaceStop?: true;
+  } = {},
 ): Promise<SandboxExecutionHandle> {
   if (process.platform !== 'linux')
     throw new Error('Tool execution sandbox requires Linux.');
@@ -267,9 +303,16 @@ export async function executeSandboxRelay(
         // so its existence attests the relay got as far as the spawn call.
         let receiptExisted = false;
         let receiptParsed = false;
-        if (info.aborted || isSignalTermination(info.signal))
+        if (info.aborted || isSignalTermination(info.signal)) {
           status = { state: 'interrupted' };
-        else {
+          if (
+            info.aborted &&
+            options.verifyBwrapNamespaceStop &&
+            (await waitForNamespaceStop(statusPath))
+          ) {
+            status.namespaceStopped = true;
+          }
+        } else {
           try {
             const text = await readFile(statusPath, 'utf8');
             // The file existing at all attests the relay got past its
@@ -352,6 +395,12 @@ export async function executeSandboxRelay(
       stdin,
       inheritStdin,
     });
+    const {
+      onLaunchAttempt,
+      verifyBwrapNamespaceStop: _verifyBwrapNamespaceStop,
+      ...executionOptions
+    } = options;
+    onLaunchAttempt?.();
     const handle = await ShellExecutionService.executeLaunch(
       launch,
       onOutput,
@@ -359,7 +408,7 @@ export async function executeSandboxRelay(
       usePty,
       config,
       {
-        ...options,
+        ...executionOptions,
         postPromote: {
           onData: options.postPromote?.onData,
           onSettle: (info: ShellPostPromoteSettleInfo) => {

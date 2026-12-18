@@ -146,7 +146,14 @@ describe(`DW04: ${renderer === 'opentui' ? 'OpenTUI' : 'Ink'} session Workflow m
       'Workflow mode is enabled for this session.',
     );
     await session!.send('/clear');
-    await session!.idle(1_000);
+    await session!.waitForScreen(
+      (screen) =>
+        !screen.includes('DW04_TUI_DONE_1') &&
+        screen.includes('Type your message'),
+      'the cleared transcript',
+      30_000,
+    );
+    await session!.idle(500);
     await session!.send('/workflows mode status');
     await session!.waitForScreen(
       (screen) => screen.includes('Workflow mode: off'),

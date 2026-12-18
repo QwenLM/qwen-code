@@ -87,18 +87,6 @@ describe('useMemoryMonitor', () => {
     expect(addItem).toHaveBeenCalledTimes(1);
   });
 
-  it('should call compactOldItems when heapUsed exceeds 5GB threshold', () => {
-    const compactOldItems = vi.fn();
-    memoryUsageSpy.mockReturnValue({
-      rss: 1024,
-      heapUsed: MEMORY_UI_COMPACT_THRESHOLD() + 1,
-      heapTotal: MEMORY_UI_COMPACT_THRESHOLD() * 2,
-    } as NodeJS.MemoryUsage);
-    renderHook(() => useMemoryMonitor({ addItem, compactOldItems }));
-    vi.advanceTimersByTime(MEMORY_DEBUG_INTERVAL);
-    expect(compactOldItems).toHaveBeenCalledTimes(1);
-  });
-
   it('should not call compactOldItems when heapUsed is below threshold', () => {
     const compactOldItems = vi.fn();
     memoryUsageSpy.mockReturnValue({

@@ -10,7 +10,6 @@ import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationAdmissionSt
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationDataStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
-import com.alibaba.qwen.code.runtimebroker.persistence.RuntimeAdmissionFences;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
@@ -134,7 +133,7 @@ class ToolPublicationStorageMySqlIT {
             boolean blocked;
             try {
                 assertThat(journal.reserve().path("state").asText()).isEqualTo("OPEN");
-                mutation = executor.submit(() -> journal.jdbc.update("UPDATE ma_storage_owner SET member_count = member_count + 1 WHERE storage_key = ?", PHYSICAL));
+                mutation = executor.submit(() -> journal.jdbc.update("UPDATE ma_storage_owner SET member_count = member_count + 1 WHERE physical_id = ?", PHYSICAL));
                 blocked = waits(mutation);
             } finally {
                 journal.manager.commit(publication);
@@ -169,6 +168,48 @@ class ToolPublicationStorageMySqlIT {
             assertThat(journal.jdbc.queryForList("SELECT journal_revision, committed_sequence FROM ma_session_head WHERE head_kind = 'MANAGED_SESSION'"))
                     .isEqualTo(before);
             assertThat(blocked).as("ordinary generic commits check storage without locking").isFalse();
+        }
+    }
+
+    /**
+     * The receipt joins the journal commit to its own transaction, and a joined call keeps the outer
+     * isolation, so the commit stays READ COMMITTED (#18793) only if the receipt transaction is too.
+     */
+    @Test
+    void receiptCommitsTheJournalAtReadCommitted() throws Exception {
+        fixture(false);
+        var receipt = work("receipt", false);
+        journal.jdbc.execute("CREATE TABLE journal_isolation (isolation_level VARCHAR(32))");
+        journal.jdbc.execute("CREATE TRIGGER journal_isolation BEFORE INSERT ON ma_session_journal_tx FOR EACH ROW"
+                + " INSERT INTO journal_isolation SELECT ISOLATION_LEVEL FROM performance_schema.events_transactions_current"
+                + " WHERE THREAD_ID = PS_CURRENT_THREAD_ID()");
+        assertThat(receipt.call().path("decision").asText()).isEqualTo("blocked");
+        assertThat(journal.jdbc.queryForList("SELECT isolation_level FROM journal_isolation", String.class))
+                .containsExactly("READ COMMITTED");
+    }
+
+    /**
+     * A retried admission that started before the earlier attempt committed must replay that attempt's
+     * candidate: both attempts read the publication before queueing on the Session root.
+     */
+    @Test
+    void concurrentAdmissionAttemptsReplayOneCandidate() throws Exception {
+        fixture(false);
+        var admission = work("admission", false);
+        try (var root = database.source().getConnection(); var executor = Executors.newFixedThreadPool(2)) {
+            root.setAutoCommit(false);
+            try (var statement = root.prepareStatement("SELECT session_id FROM ma_session"
+                    + " WHERE tenant_id = 'tenant-1' AND session_id = 'session-1' FOR UPDATE")) {
+                statement.executeQuery().close();
+            }
+            var first = executor.submit(admission);
+            var second = executor.submit(admission);
+            try {
+                await().atMost(Duration.ofSeconds(10)).until(() -> MySqlLockProbe.lockWaits(journal.jdbc, schema) >= 2);
+            } finally {
+                root.rollback();
+            }
+            assertThat(first.get(10, TimeUnit.SECONDS)).isEqualTo(second.get(10, TimeUnit.SECONDS));
         }
     }
 
@@ -301,23 +342,27 @@ class ToolPublicationStorageMySqlIT {
         journal = sessionIsolated ? PublicationJournalFixture.createSessionIsolated(database.source())
                 : PublicationJournalFixture.create(database.source());
         schema = journal.jdbc.queryForObject("SELECT DATABASE()", String.class);
-        journal.jdbc.update("INSERT INTO ma_storage (alias_key, tenant_key, storage_key, tenant_id, storage_id, physical_key,"
+        journal.jdbc.update("INSERT INTO ma_storage (tenant_id, storage_id, physical_id,"
                         + " storage_kind, registration_state, registration_revision, registration_json)"
-                        + " VALUES (?, ?, ?, 'tenant-1', 'storage', ?, 'LOCAL', 'REGISTERED', 1, '{}')",
-                RuntimeAdmissionFences.storageAliasKey("tenant-1", "storage"),
-                RuntimeAdmissionFences.storageFenceKey("tenant-1"),
-                RuntimeAdmissionFences.storageFenceKey("storage"), PHYSICAL);
-        journal.jdbc.update("INSERT INTO ma_storage_owner (storage_key, physical_key, storage_kind, tenant_id, storage_id, mount_state)"
-                + " VALUES (?, ?, 'LOCAL', 'tenant-1', 'storage', 'READY')", PHYSICAL, PHYSICAL);
+                        + " VALUES ('tenant-1', 'storage', ?, 'LOCAL', 'REGISTERED', 1, '{}')",
+                PHYSICAL);
+        journal.jdbc.update("INSERT INTO ma_storage_owner (physical_id, storage_kind, tenant_id, storage_id, mount_state)"
+                + " VALUES (?, 'LOCAL', 'tenant-1', 'storage', 'READY')", PHYSICAL);
         journal.jdbc.update("UPDATE ma_session SET workspace_storage_id = 'storage' WHERE tenant_id = 'tenant-1'");
     }
 
     private void lock(Connection connection, String row) throws Exception {
-        String sql = "alias".equals(row) ? "SELECT alias_key FROM ma_storage WHERE alias_key = ? FOR UPDATE"
-                : "SELECT storage_key FROM ma_storage_owner WHERE storage_key = ? FOR UPDATE";
+        boolean alias = "alias".equals(row);
+        String sql = alias
+                ? "SELECT tenant_id, storage_id FROM ma_storage WHERE tenant_id = ? AND storage_id = ? FOR UPDATE"
+                : "SELECT physical_id FROM ma_storage_owner WHERE physical_id = ? FOR UPDATE";
         try (var statement = connection.prepareStatement(sql)) {
-            statement.setString(1, "alias".equals(row)
-                    ? RuntimeAdmissionFences.storageAliasKey("tenant-1", "storage") : PHYSICAL);
+            if (alias) {
+                statement.setString(1, "tenant-1");
+                statement.setString(2, "storage");
+            } else {
+                statement.setString(1, PHYSICAL);
+            }
             try (var result = statement.executeQuery()) {
                 assertThat(result.next()).isTrue();
                 assertThat(result.next()).isFalse();
@@ -333,6 +378,6 @@ class ToolPublicationStorageMySqlIT {
     private static String mutationSql(String row) {
         return "alias".equals(row)
                 ? "UPDATE ma_storage SET registration_state = 'RETIRED' WHERE storage_id = 'storage'"
-                : "UPDATE ma_storage_owner SET mount_state = 'FENCED' WHERE storage_key = '" + PHYSICAL + "'";
+                : "UPDATE ma_storage_owner SET mount_state = 'FENCED' WHERE physical_id = '" + PHYSICAL + "'";
     }
 }

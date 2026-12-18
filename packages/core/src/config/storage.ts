@@ -230,6 +230,10 @@ export class Storage {
     return path.join(Storage.getRuntimeBaseDir(), TMP_DIR_NAME);
   }
 
+  static getProjectsDir(): string {
+    return path.join(Storage.getRuntimeBaseDir(), PROJECT_DIR_NAME);
+  }
+
   static getGlobalDebugDir(): string {
     return path.join(Storage.getRuntimeBaseDir(), DEBUG_DIR_NAME);
   }

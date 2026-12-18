@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { getTranslator, type WebShellLanguage } from '../i18n';
+import { useTranslator, type WebShellLanguage } from '../i18n';
 import type { RemoteConnectionFailure } from '../daemon/connection-diagnosis.js';
 import { writeClipboardText } from '../utils/clipboard';
 import { Button } from './ui/button';
@@ -23,7 +23,7 @@ export function CopyPageOriginButton({
 }: {
   language: WebShellLanguage;
 }) {
-  const t = getTranslator(language);
+  const t = useTranslator(language);
   const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle');
 
   return (
@@ -65,7 +65,7 @@ export function DaemonConnectionHelp({
   expanded?: boolean;
   failure?: RemoteConnectionFailure;
 }) {
-  const t = getTranslator(language);
+  const t = useTranslator(language);
   const pageOrigin = window.location.origin;
   const helpKeys = failure ? FAILURE_HELP_KEYS[failure] : DEFAULT_HELP_KEYS;
 

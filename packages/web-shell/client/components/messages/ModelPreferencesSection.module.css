@@ -1,0 +1,119 @@
+.field,
+.context {
+  min-width: 0;
+}
+
+.thinking {
+  width: min(8rem, 100%);
+}
+
+.source,
+.mobile,
+.windowUnit,
+.error,
+.footer {
+  color: var(--model-secondary);
+  font-size: 0.75rem;
+}
+
+.source {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.5rem;
+  margin-top: 0.25rem;
+}
+
+.reset {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.windowControl {
+  display: flex;
+  align-items: center;
+  gap: 0.125rem;
+}
+
+.windowField {
+  min-width: 0;
+  position: relative;
+  inline-size: min(10.5rem, 100%);
+}
+
+.windowField input {
+  padding-inline-end: 3.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.windowUnit {
+  position: absolute;
+  inset-inline-end: 0.625rem;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.info {
+  cursor: help;
+  color: var(--muted-foreground);
+}
+
+.error {
+  color: var(--destructive);
+  overflow-wrap: anywhere;
+}
+
+.footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.875rem 1rem;
+  border-top: 1px solid var(--border);
+}
+
+.footer > span {
+  flex: 1 1 15rem;
+}
+
+.mobile {
+  display: none;
+}
+
+@container models (max-width: 38rem) {
+  .context {
+    grid-column: 1 / -1;
+  }
+
+  .mobile {
+    display: block;
+    margin-bottom: 0.25rem;
+  }
+
+  .footer > div {
+    margin-inline-start: auto;
+  }
+}
+
+@media (pointer: coarse) {
+  .thinking,
+  .info,
+  .windowField input {
+    min-height: 2.75rem;
+  }
+
+  .info {
+    min-width: 2.75rem;
+  }
+
+  .windowField input {
+    font-size: 1rem;
+  }
+}

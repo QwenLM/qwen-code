@@ -143,9 +143,9 @@ hand the daemon token to browsers. Containerised deployments must apply the
 same listener, token, and browser-origin rules. Multi-tenant deployments also
 require an external orchestrator with separate daemons for independent
 security principals — see
-[Deployment and security notes](../users/qwen-serve.md#deployment-and-security-notes)
+[Before you expose it](../users/qwen-serve.md#before-you-expose-it)
 and
-[Multi-session & multi-workspace deployment](../users/qwen-serve.md#multi-session--multi-workspace-deployment)
+[Multi-session & multi-workspace deployment](../users/qwen-serve-sessions.md#multi-session--multi-workspace-deployment)
 in the user guide.
 
 Configured channel webhook ingress (`POST /channels/:channelName/webhooks/:source`)
@@ -196,7 +196,7 @@ every platform `GET /mcp-app-sandbox`. Pass the token by environment rather than
 The Bash examples below pass the Authorization header through a file descriptor
 using the shell's `printf` builtin, keeping the token out of curl's arguments.
 They require Bash, curl, and jq. For cross-device access, terminate TLS as
-described in [HTTPS / TLS for mobile and cross-device access](../users/qwen-serve.md#https--tls-for-mobile--cross-device-access);
+described in [HTTPS / TLS for mobile and cross-device access](../users/qwen-serve-security.md#https--tls);
 the daemon then serves `https://` on the same port, so re-export `DAEMON_URL`
 with the `https://` scheme before running the commands below.
 
@@ -220,6 +220,7 @@ These are the ones a REST integration needs. Treat the rest as internal.
 | Route                                                                                                                                                 | Purpose                                                               |
 | ----------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
 | [`POST /session`](./qwen-serve-protocol.md#post-session)                                                                                              | Create. Send `sessionScope: "thread"` for an independent conversation |
+| [`POST /sessions/catalog`](./qwen-serve-protocol.md#post-sessionscatalog)                                                                             | Independent workspace pages with optional per-member ETag replay      |
 | [`DELETE /session/:id`](./qwen-serve-protocol.md#delete-sessionid)                                                                                    | Close. The persisted session survives and can be reloaded             |
 | [`POST /session/:id/load`](./qwen-serve-protocol.md#post-sessionidload) · [`POST /session/:id/resume`](./qwen-serve-protocol.md#post-sessionidresume) | Restore a persisted session                                           |
 | [`POST /session/:id/heartbeat`](./qwen-serve-protocol.md#post-sessionidheartbeat)                                                                     | Defer the idle reaper                                                 |
@@ -233,10 +234,18 @@ These are the ones a REST integration needs. Treat the rest as internal.
 | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
 | [`POST /session/:id/prompt`](./qwen-serve-protocol.md#post-sessionidprompt)                                                                                             | Submit. Returns `202` on **admission**, not completion                                    |
 | [`POST /session/:id/cancel`](./qwen-serve-protocol.md#post-sessionidcancel)                                                                                             | Cancel the active prompt only                                                             |
+| [`POST /session/:id/retry-now`](./qwen-serve-protocol.md#post-sessionidretry-now)                                                                                       | Skip the active model-retry backoff wait                                                  |
 | [`GET /session/:id/events`](./qwen-serve-protocol.md#get-sessionidevents-sse)                                                                                           | SSE stream. Subscribe **before** prompting                                                |
 | [`GET /session/:id/transcript`](./qwen-serve-protocol.md#get-sessionidtranscript)                                                                                       | Conversation history                                                                      |
 | [`GET /session/:id/context`](./qwen-serve-protocol.md#get-sessionidcontext)                                                                                             | Top-level model, mode, and config-option state; virtual subagents return an empty `state` |
 | [`GET /session/:id/export`](./qwen-serve-protocol.md#get-sessionidexport) · [`GET /session/:id/pending-prompts`](./qwen-serve-protocol.md#get-sessionidpending-prompts) | Export the persisted transcript · list queued prompts                                     |
+
+When a live session is waiting in model-retry backoff, `GET /session/:id/status`
+(and active workspace session rows / live-state) carries an optional
+`retryStatus` object while the session SSE stream emits `retry_status` frames:
+`{sessionId, active: true, attempt, maxRetries, delayMs, retryAt, statusCode?, phase?, errorMessage?}`
+followed by `{sessionId, active: false}` once retrying clears. The state is
+live-only and never persisted; `POST /session/:id/retry-now` skips the wait.
 
 Token usage is not part of this surface: for a top-level session,
 `GET /session/:id/context` returns the live model, mode, and

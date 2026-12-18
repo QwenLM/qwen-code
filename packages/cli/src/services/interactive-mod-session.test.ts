@@ -68,6 +68,14 @@ describe('interactive Mod owner', () => {
       ),
     ).toBeUndefined();
     expect(mocks.create).not.toHaveBeenCalled();
+    // The display translation alone starts them.
+    mocks.create.mockReturnValueOnce({ close: vi.fn() });
+    const translated = createInteractiveModSession(
+      { isInteractive: () => true } as Config,
+      { merged: { general: { displayLanguage: 'zh-CN' } } } as LoadedSettings,
+    );
+    expect(translated).toBeDefined();
+    await translated!.close();
     const first = setup();
     expect(createInteractiveModSession(first.config, settings)).toBe(
       first.owner,
@@ -199,6 +207,16 @@ describe('interactive Mod owner', () => {
     expect(second).toHaveBeenCalledExactlyOnceWith('[Mod mod] next');
     owner.setPresentation({ isFullscreen: true, columns: 120 });
     expect(host.presentation()).toEqual({ isFullscreen: true, columns: 120 });
+    vi.stubEnv('NO_COLOR', '1');
+    try {
+      expect(host.presentation()).toEqual({
+        isFullscreen: true,
+        columns: 120,
+        isColorless: true,
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('sanitizes plugin labels and startup errors without flattening transcript logs', async () => {

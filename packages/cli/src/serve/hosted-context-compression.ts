@@ -42,7 +42,7 @@ import {
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { loadCliConfig, type CliArgs } from '../config/config.js';
 import type { HostedModelConfigReader } from './hosted-model-config.js';
-import { loadSettings } from '../config/settings.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import { getSeparatedHookSettings } from '../config/hook-approvals.js';
 import { applyHostedModelPin } from './hosted-harness-model.js';
 import type { HostedAgentDefinition } from './hosted-agent-definition.js';
@@ -104,6 +104,7 @@ export interface HostedCompressionStatus {
   outcome?: 'compressed' | 'noop';
   compactionRevision: number;
   failureCode?: string;
+  apiErrorDetail?: string;
 }
 
 function digest(value: unknown): string {
@@ -167,6 +168,9 @@ export class HostedContextCompression {
       compactionRevision:
         record.compactionRevision ?? record.expectedCompactionRevision,
       ...(record.failureCode ? { failureCode: record.failureCode } : {}),
+      ...(record.schemaVersion === 3 && record.apiErrorDetail
+        ? { apiErrorDetail: record.apiErrorDetail }
+        : {}),
     };
   }
 
@@ -273,9 +277,9 @@ export class HostedContextCompression {
       if (this.options.busy())
         throw new HostedCompressionRefusal('session_context_busy');
       const record: HistoryMaintenance = {
-        ...(getManagedSessionDiagnostics(this.options.session.authority)
-          ? { schemaVersion: 2 as const, modelStatsRef: null }
-          : { schemaVersion: 1 as const }),
+        schemaVersion: 3 as const,
+        modelStatsRef: null,
+        apiErrorDetail: null,
         kind: 'context_compression',
         operationId: intent.operationId,
         expectedCompactionRevision: intent.expectedCompactionRevision,
@@ -476,7 +480,7 @@ export class HostedContextCompression {
     const session = this.options.session;
     const diagnostics = getManagedSessionDiagnostics(session.authority);
     if (
-      record.schemaVersion === 2 &&
+      record.schemaVersion !== 1 &&
       record.modelStatsRef === null &&
       (record.phase === 'candidate' ||
         record.phase === 'settled' ||
@@ -509,7 +513,7 @@ export class HostedContextCompression {
 
   private async execute(initial: HistoryMaintenance): Promise<void> {
     const diagnostics =
-      initial.schemaVersion === 2
+      initial.schemaVersion !== 1
         ? getManagedSessionDiagnostics(this.options.session.authority)
         : undefined;
     const run = () => this.executeOwned(initial);
@@ -587,6 +591,13 @@ export class HostedContextCompression {
             phase: 'settled',
             outcome: noop ? 'noop' : 'failed',
             failureCode: noop ? null : 'context_compression_failed',
+            ...(current.schemaVersion === 3
+              ? {
+                  apiErrorDetail: noop
+                    ? null
+                    : (result.info.apiErrorDetail ?? null),
+                }
+              : {}),
             compactionRevision: null,
             run: {
               ...current.run,
@@ -613,7 +624,8 @@ export class HostedContextCompression {
         systemPayload: {
           info: candidate.info,
           compressedHistory: candidate.newHistory,
-          summaryPrefixLength: candidate.newHistory.length,
+          summaryPrefixLength:
+            candidate.info.summaryPrefixLength ?? candidate.newHistory.length,
           completedToolCallIds: request.completedToolCallIds,
           promptIds: candidate.promptIds,
           contextPrefixLength: candidate.contextPrefixLength,
