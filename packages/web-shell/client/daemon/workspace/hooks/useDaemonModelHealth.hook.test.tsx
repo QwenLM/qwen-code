@@ -215,6 +215,41 @@ describe('useDaemonModelHealth hook', () => {
     expect(state.modelHealthById.size).toBe(2);
   });
 
+  it('resets the refresh throttle when disabled so an immediate re-enable refetches', async () => {
+    let state!: ReturnType<typeof useDaemonModelHealth>;
+    const load = vi.fn(async () => makeSnapshot());
+    function Host({ enabled }: { enabled: boolean }) {
+      state = useDaemonModelHealth({
+        enabled,
+        models: MODELS,
+        providers: undefined,
+        loadDaemonModelHealth: load,
+      });
+      return null;
+    }
+
+    await act(async () => {
+      root.render(<Host enabled={true} />);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(state.modelHealthById.size).toBe(2);
+
+    await act(async () => {
+      root.render(<Host enabled={false} />);
+    });
+    await act(async () => {
+      root.render(<Host enabled={true} />);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(state.modelHealthById.size).toBe(2);
+  });
+
   it('keeps modelHealthById referentially stable when equivalent lists re-render', async () => {
     let state!: ReturnType<typeof useDaemonModelHealth>;
     const deferred = createDeferred<DaemonModelHealthResponse>();

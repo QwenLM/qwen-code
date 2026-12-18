@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider, type WebShellLanguage } from '../i18n';
 import { ChatEditor } from './ChatEditor';
 import { ToolbarDropdownRow } from './ToolbarDropdownRow';
+import { useModelHealthPickerState } from './ModelHealthBadge';
 import type { WebShellModelRouteHealth } from './model-health';
 import { WebShellPortalRootContext } from '../portalRoot';
 
@@ -344,7 +345,7 @@ describe('ChatEditor model route health UI', () => {
       'button[aria-expanded]',
     )!;
     expect(metric.textContent).toBe('7.5 tok/s');
-    expect(metric.getAttribute('aria-label')).toContain('7.5 tok/s');
+    expect(metric.getAttribute('aria-label')).toMatch(/^7\.5 tok\/s — Model/);
     act(() => metric.click());
     expect(host.textContent).toContain('Source: Model Provider');
     expect(host.textContent).toContain('TTFT');
@@ -355,6 +356,43 @@ describe('ChatEditor model route health UI', () => {
       host.querySelector<HTMLButtonElement>('[data-model-id]')!.click(),
     );
     expect(onSelect).toHaveBeenCalledWith('m');
+  });
+
+  it('flattens sectioned items into health-sorted rows', () => {
+    const items = [
+      { id: 'fav', label: 'Fav', section: 'model.favorites' as const },
+      { id: 'plain', label: 'Plain', section: 'model.section' as const },
+    ];
+    const healthById = new Map<string, WebShellModelRouteHealth>([
+      [
+        'fav',
+        {
+          routeKey: 'openai/fav',
+          modelId: 'fav',
+          authType: 'openai',
+          source: 'local',
+          status: 'healthy',
+          outputTokensPerSec: 10,
+          activeSessions: 0,
+          updatedAt: 0,
+        },
+      ],
+    ]);
+    let state!: ReturnType<
+      typeof useModelHealthPickerState<(typeof items)[number]>
+    >;
+    function Probe() {
+      state = useModelHealthPickerState(items, items, healthById, 'en', false);
+      return null;
+    }
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => root!.render(<Probe />));
+    act(() => state.toggleSortMode());
+    expect(state.sortMode).toBe('health');
+    expect(state.visibleItems[0]?.id).toBe('fav');
+    expect(state.visibleItems.every((item) => item.flat)).toBe(true);
   });
 
   it('omits mobile detail control when health has no usable metric', () => {
