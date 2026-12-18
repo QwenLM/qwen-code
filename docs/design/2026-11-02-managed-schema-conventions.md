@@ -25,9 +25,18 @@ Reference: the MySQL chapter, printed pages 32–35, in the
   `INSERT … ON DUPLICATE KEY UPDATE` followed by a confirming
   `SELECT … FOR UPDATE`, so a held row keeps a record lock alone. Under
   `READ COMMITTED`, a missing-row locking read takes no gap lock and a
-  duplicate-key upsert on concurrent first creation takes an exclusive record
-  lock directly without an `S → X` upgrade, keeping unrelated tenants and
-  concurrent first creators free of gap-lock blocking and deadlocks
+  duplicate-key upsert on concurrent first creation acquires an exclusive lock
+  directly without an `S → X` upgrade. Because InnoDB duplicate checks on a
+  secondary unique index still queue a waiting next-key lock over the gap before
+  the colliding record even under `READ COMMITTED`, `ma_tenant_guard.guard_domain`
+  uses `'placement'` and `'publication'` under the standard ascending
+  `uk_ma_tenant_guard_business_key (tenant_id, guard_domain)` index (avoiding
+  `DESC` index DDL for upstream DMS compatibility). Since `'placement'` sorts
+  before `'publication'` in ascending `utf8mb4_bin` order—matching the global
+  placement-before-publication lock order—a holder's subsequent insert of
+  `'publication'` lands after `'placement'` instead of deadlocking in that gap,
+  keeping unrelated tenants and concurrent first creators free of gap-lock
+  blocking and deadlocks
   ([#21129](https://github.com/QwenLM/qwen-code/issues/21129)). Business
   identities, tenant scoping, idempotency, and fencing continue to use the
   business keys.

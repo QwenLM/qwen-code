@@ -191,6 +191,7 @@ export {
   estimateDaemonTranscriptBlockBytes,
   extractContentPart,
   extractServerTimestamp,
+  extractToolPhaseBreakdown,
   extractTranscriptTiming,
   formatBlockTimestamp,
   findDaemonRewindUserBlock,
@@ -204,6 +205,7 @@ export {
   isTrimmedToolBlockId,
   isUnrecognizedDiagnosticReason,
   normalizeDaemonEvent,
+  normalizeTranscriptTraceId,
   redactDaemonUiSensitiveFields,
   rebuildDaemonTranscriptBlockIndex,
   reduceDaemonTranscriptEvents,
@@ -263,6 +265,7 @@ export type {
   DaemonTranscriptState,
   DaemonTranscriptStore,
   DaemonTranscriptTimingMeta,
+  DaemonTranscriptToolPhaseBreakdown,
   DaemonTranscriptTruncationDetail,
   DaemonTurnUsage,
   DaemonUiAssistantDoneEvent,
@@ -1224,5 +1227,14 @@ export type {
   DaemonHostMemorySnapshot,
   DaemonHostMemorySource,
 } from './host-memory-types.js';
+
+export type {
+  DaemonHostResourceAcpControlRpcSnapshot,
+  DaemonHostResourceFdSnapshot,
+  DaemonHostResourceInotifySnapshot,
+  DaemonHostResourceLevel,
+  DaemonHostResourceLimitsSnapshot,
+  DaemonHostResourceProcessTreeSnapshot,
+} from './host-resource-limits-types.js';
 
 export type { DaemonStatusQuarantinedChannel } from './status-report-types.js';

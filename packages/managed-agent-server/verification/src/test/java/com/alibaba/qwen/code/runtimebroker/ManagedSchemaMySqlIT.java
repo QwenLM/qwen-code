@@ -479,7 +479,7 @@ class ManagedSchemaMySqlIT {
                 assertTrue(rows.getLong(1) > 0);
             }
             // utf8mb4_bin is PAD SPACE, so a trailing-space variant of an
-            // existing session_id is the same primary key: the insert folds
+            // existing session_id is the same unique business key: the insert folds
             // to a duplicate-key error rather than storing a second row.
             assertThrows(SQLException.class,
                     () -> statement.execute(
