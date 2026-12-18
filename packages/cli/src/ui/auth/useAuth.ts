@@ -101,7 +101,8 @@ export const useAuthCommand = (
   const [authError, setAuthError] = useState<string | null>(null);
   const [isAuthenticating, setIsAuthenticating] = useState(false);
   const [isAuthDialogOpen, setIsAuthDialogOpen] = useState(
-    unAuthenticated && !skipStartupDialog,
+    process.env['QWEN_ACP_TERMINAL_AUTH'] === '1' ||
+      (unAuthenticated && !skipStartupDialog),
   );
   const [isAuthDialogDismissible, setIsAuthDialogDismissible] = useState(false);
   const [pendingAuthType, setPendingAuthType] = useState<AuthType | undefined>(
