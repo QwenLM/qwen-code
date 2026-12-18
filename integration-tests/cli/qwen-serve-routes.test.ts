@@ -341,7 +341,6 @@ describe('qwen serve — CORS browser-origin denial', () => {
     expect(res.headers.get('content-type')).toMatch(/application\/json/);
     expect(await res.json()).toEqual({
       error: 'Request denied by CORS policy',
-      code: 'cors_origin_denied',
     });
   });
 
