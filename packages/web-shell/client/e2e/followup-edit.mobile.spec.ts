@@ -13,7 +13,7 @@ import {
   userTextEvent,
 } from './utils/mockDaemon';
 
-test('touch preview sends only the edited model suggestion @smoke', async ({
+test('touch fills the collapsed composer and sends only after editing @smoke', async ({
   page,
 }, info) => {
   const sessionId = 'edit-followup';
@@ -56,29 +56,26 @@ test('touch preview sends only the edited model suggestion @smoke', async ({
       suggestions: ['Compare versions', prompt],
     },
   });
-  const edits = page.locator('[data-web-shell-followup-edit]');
-  await expect(edits).toHaveCount(2);
+  const chips = page.locator('[data-web-shell-followup-chip]');
+  await expect(chips).toHaveCount(2);
+  await expect(chips.locator('svg:first-child')).toHaveCount(2);
+  await expect(page.locator('[data-web-shell-followup-edit]')).toHaveCount(0);
   const editor = page.locator('textarea[data-web-shell-composer-editor]');
   await editor.fill('unsent draft');
-  const target = await edits.last().boundingBox();
+  await page.getByRole('button', { name: 'Hide keyboard' }).tap();
+  await page.locator('[data-web-shell-mobile-collapse-composer]').tap();
+  await expect(editor).toBeHidden();
+  const target = await chips.last().boundingBox();
   expect(target?.height).toBeGreaterThanOrEqual(43.9);
-  expect(target?.width).toBeGreaterThanOrEqual(43.9);
-  await edits.last().tap();
-  const dialog = page.getByRole('dialog', {
-    name: 'Preview and edit suggestion',
-  });
-  const field = dialog.getByRole('textbox');
-  await expect(field).toHaveValue(prompt);
-  await field.fill('  ');
-  const send = dialog.getByRole('button', { name: 'Send' });
-  await expect(send).toBeDisabled();
-  await field.fill('核对版本\n列出变化');
+  await chips.last().tap();
+  await expect(editor).toBeFocused();
+  await expect(editor).toHaveValue('unsent draft\n' + prompt);
+  await expect(chips).toHaveCount(0);
   expect(daemon.promptRequests()).toHaveLength(0);
-  await send.tap();
+  await editor.fill('核对版本\n列出变化');
+  await page.locator('[data-web-shell-composer-submit]').tap();
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
   expect(daemon.promptRequests()[0]?.body).toMatchObject({
     prompt: [{ type: 'text', text: '核对版本\n列出变化' }],
   });
-  await expect(editor).toHaveValue('unsent draft');
-  await expect(edits).toHaveCount(0);
 });
