@@ -118,20 +118,31 @@ describe('diagnoseFastModelSetting', () => {
     });
   });
 
-  it('reports endpoint_pin_mismatch and strips credential-bearing endpoints', () => {
+  it('falls back to the default same-id resolution for a stale pinned endpoint without leaking endpoint data', () => {
     const result = diagnoseFastModelSetting({
       fastModel:
         'openai:fast-model\0https://user:secret@stale.example/v1?token=abc',
       settings: makeSettings(),
       environment: { FAST_API_KEY: 'secret' },
     });
-    expect(result).toEqual({
-      state: 'invalid',
-      issue: 'endpoint_pin_mismatch',
-      model: 'openai:fast-model',
-    });
+    expect(result).toEqual({ state: 'ok', model: 'openai:fast-model' });
     expect(JSON.stringify(result)).not.toContain('secret');
     expect(JSON.stringify(result)).not.toContain('stale.example');
+  });
+
+  it('omits a URL-shaped malformed selector from the diagnostic display', () => {
+    const result = diagnoseFastModelSetting({
+      fastModel: 'https://user:sk-url-secret@stale.example/v1?token=tok999',
+      settings: makeSettings(),
+      environment: { FAST_API_KEY: 'secret' },
+    });
+    expect(result).toEqual({
+      state: 'invalid',
+      issue: 'model_not_found',
+    });
+    expect(JSON.stringify(result)).not.toContain('sk-url-secret');
+    expect(JSON.stringify(result)).not.toContain('stale.example');
+    expect(JSON.stringify(result)).not.toContain('tok999');
   });
 
   it('accepts a pinned endpoint that matches the configured baseUrl', () => {
@@ -189,7 +200,7 @@ describe('diagnoseFastModelSetting', () => {
           {
             id: 'main-model',
             name: 'Main model',
-            envKey: 'FAST_API_KEY',
+            envKey: 'MAIN_API_KEY',
           },
           {
             id: 'fast-model',
@@ -206,6 +217,67 @@ describe('diagnoseFastModelSetting', () => {
         environment: { OTHER_KEY: 'value' },
       }),
     ).toEqual({ state: 'ok', model: 'openai:fast-model' });
+  });
+
+  it('accepts a fast model that inherits the main model environment credential with a different envKey', () => {
+    const settings = {
+      security: { auth: { selectedType: 'openai' } },
+      model: { name: 'main-model' },
+      modelProviders: {
+        openai: [
+          {
+            id: 'main-model',
+            name: 'Main model',
+            envKey: 'MAIN_API_KEY',
+          },
+          {
+            id: 'fast-model',
+            name: 'Fast model',
+            envKey: 'FAST_API_KEY',
+          },
+        ],
+      },
+    } as unknown as Settings;
+    expect(
+      diagnoseFastModelSetting({
+        fastModel: 'openai:fast-model',
+        settings,
+        environment: {
+          MAIN_API_KEY: 'main-env-key',
+          OTHER_KEY: 'value',
+        },
+      }),
+    ).toEqual({ state: 'ok', model: 'openai:fast-model' });
+  });
+
+  it('still reports missing_credential for a cross-auth-type fast model without its own key', () => {
+    const settings = {
+      security: {
+        auth: { selectedType: 'openai', apiKey: 'settings-api-key' },
+      },
+      model: { name: 'main-model' },
+      modelProviders: {
+        openai: [{ id: 'main-model', name: 'Main model' }],
+        anthropic: [
+          {
+            id: 'fast-model',
+            name: 'Fast model',
+            envKey: 'FAST_API_KEY',
+          },
+        ],
+      },
+    } as unknown as Settings;
+    expect(
+      diagnoseFastModelSetting({
+        fastModel: 'anthropic:fast-model',
+        settings,
+        environment: { OTHER_KEY: 'value' },
+      }),
+    ).toEqual({
+      state: 'invalid',
+      issue: 'missing_credential',
+      model: 'anthropic:fast-model',
+    });
   });
 
   it('reports no_active_auth for a bare selector without an active auth type', () => {

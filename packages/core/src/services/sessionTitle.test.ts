@@ -362,6 +362,7 @@ describe('tryGenerateSessionTitle', () => {
           name: 'TimeoutError',
         }),
     ],
+    ['timeout', () => new Error('The operation timed out')],
     [
       'timeout',
       () => Object.assign(new Error('socket'), { code: 'ETIMEDOUT' }),

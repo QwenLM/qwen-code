@@ -35,7 +35,6 @@ export type DaemonFastModelIssue =
   | 'no_active_auth'
   | 'model_not_found'
   | 'unsupported_role'
-  | 'endpoint_pin_mismatch'
   | 'missing_credential';
 
 export interface DaemonFastModelDiagnostic {

@@ -24,7 +24,6 @@ const ISSUE_REASONS: Record<
     no_active_auth: 'no active model authentication',
     model_not_found: 'model is not configured',
     unsupported_role: 'model does not support text generation',
-    endpoint_pin_mismatch: 'pinned endpoint is no longer configured',
     missing_credential: 'missing API key',
   },
   'zh-CN': {
@@ -32,7 +31,6 @@ const ISSUE_REASONS: Record<
     no_active_auth: '未检测到可用的模型认证',
     model_not_found: '模型未配置',
     unsupported_role: '模型不支持文本生成',
-    endpoint_pin_mismatch: '固定端点已失效',
     missing_credential: '缺少 API Key',
   },
   'zh-TW': {
@@ -40,7 +38,6 @@ const ISSUE_REASONS: Record<
     no_active_auth: '未偵測到可用的模型驗證',
     model_not_found: '模型未設定',
     unsupported_role: '模型不支援文字產生',
-    endpoint_pin_mismatch: '固定端點已失效',
     missing_credential: '缺少 API Key',
   },
   ru: {
@@ -48,7 +45,6 @@ const ISSUE_REASONS: Record<
     no_active_auth: 'нет активной аутентификации модели',
     model_not_found: 'модель не настроена',
     unsupported_role: 'модель не поддерживает генерацию текста',
-    endpoint_pin_mismatch: 'закреплённая конечная точка больше не настроена',
     missing_credential: 'отсутствует API-ключ',
   },
   ar: {
@@ -56,7 +52,6 @@ const ISSUE_REASONS: Record<
     no_active_auth: 'لا توجد مصادقة نموذج نشطة',
     model_not_found: 'النموذج غير مضبوط',
     unsupported_role: 'النموذج لا يدعم توليد النص',
-    endpoint_pin_mismatch: 'نقطة النهاية المثبتة لم تعد مضبوطة',
     missing_credential: 'مفتاح API مفقود',
   },
 };

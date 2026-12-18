@@ -36,7 +36,22 @@ function invalid(
 
 function publicModelDisplay(raw: string): string | undefined {
   const selector = publicAuxModelSelectorValue(raw).split('\0', 1)[0]?.trim();
-  return selector || undefined;
+  if (!selector) return undefined;
+  const hasControlChars = Array.from(selector).some((char) => {
+    const code = char.codePointAt(0)!;
+    return code < 0x20 || code === 0x7f;
+  });
+  if (
+    /^[a-z][a-z0-9+.-]*:\/\//i.test(selector) ||
+    /[?#@\s]/.test(selector) ||
+    hasControlChars ||
+    selector.startsWith('/') ||
+    selector.startsWith('\\') ||
+    selector.length > 200
+  ) {
+    return undefined;
+  }
+  return selector;
 }
 
 /**
@@ -113,30 +128,25 @@ export function diagnoseFastModelSetting(
     }
 
     const pinnedEndpoint = raw.split('\0')[1] || undefined;
-    let candidates = usable;
-    if (pinnedEndpoint !== undefined) {
-      candidates = usable.filter((model) => model.baseUrl === pinnedEndpoint);
-      if (candidates.length === 0) {
-        return invalid('endpoint_pin_mismatch', display);
-      }
-    }
+    const pinnedMatches =
+      pinnedEndpoint !== undefined
+        ? usable.filter((model) => model.baseUrl === pinnedEndpoint)
+        : [];
+    // Mirror Config.getFastModel(): a matching pin selects that declared row,
+    // while an unmatched pin is dropped and resolves through the default
+    // first-match path (plain id first), so it is not reported as invalid.
     const chosen =
-      candidates.find((model) => model.registryBaseUrl !== undefined) ??
-      candidates[0]!;
-    const parentModel =
-      resolvedCliConfig.authType && resolvedCliConfig.model
-        ? modelsConfig.getResolvedModel(
-            resolvedCliConfig.authType,
-            resolvedCliConfig.model,
-            resolvedCliConfig.registryBaseUrl ?? undefined,
-          )
-        : undefined;
+      pinnedMatches.length > 0
+        ? (pinnedMatches.find((model) => model.registryBaseUrl !== undefined) ??
+          pinnedMatches[0]!)
+        : (usable.find((model) => model.registryBaseUrl === undefined) ??
+          usable[0]!);
+    // Default side-query routing inherits the main model's resolved credential
+    // whenever the target shares its auth type (applyResolvedModelConfig's
+    // inheritCredentials for non-isolated routes), regardless of envKey.
     const inheritsParentCredential =
       Boolean(resolvedCliConfig.apiKey) &&
-      chosen.authType === resolvedCliConfig.authType &&
-      parentModel !== undefined &&
-      parentModel.envKey === chosen.envKey &&
-      (pinnedEndpoint === undefined || pinnedEndpoint === parentModel.baseUrl);
+      chosen.authType === resolvedCliConfig.authType;
     if (
       !inheritsParentCredential &&
       chosen.envKey &&

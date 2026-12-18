@@ -82,7 +82,6 @@ interface DaemonFastModelDiagnostic {
     | 'no_active_auth'
     | 'model_not_found'
     | 'unsupported_role'
-    | 'endpoint_pin_mismatch'
     | 'missing_credential';
 }
 ```
@@ -95,10 +94,16 @@ and the workspace settings snapshot:
 - a bare selector has no active auth type → `no_active_auth`
 - no configured model id matches → `model_not_found`
 - only voice/image/vision-only matches → `unsupported_role`
-- a pinned endpoint (`\0<baseUrl>`) matching no usable row →
-  `endpoint_pin_mismatch`
+- a pinned endpoint (`\0<baseUrl>`) matching a usable row selects that declared
+  row; an unmatched pin is dropped and resolves through the default first-match
+  path (plain id first), matching `Config.getFastModel`, so it is not reported
+  as invalid
 - matched row declares an `envKey` absent from the runtime environment snapshot
-  (when a non-empty snapshot is available) → `missing_credential`
+  (when a non-empty snapshot is available) and does not share the main model's
+  auth type with a resolved parent credential → `missing_credential`; default
+  side-query routing inherits the main model's resolved credential for a
+  same-auth-type target regardless of `envKey`, while cross-auth-type targets
+  need their own key
 - otherwise → `ok`
 
 No network call is made; unexpected evaluation errors omit the diagnostic
@@ -118,8 +123,10 @@ supports the additional strip.
 ## Constraints
 
 - The selector published in diagnostics must pass through
-  `publicAuxModelSelectorValue` and strip the `\0endpoint` suffix, so no
-  credentials or URL userinfo can leak.
+  `publicAuxModelSelectorValue`, strip the `\0endpoint` suffix, and reject
+  URL-shaped or credential-bearing display values (scheme, query/fragment,
+  userinfo, whitespace, or overlong strings), so no credentials or URL userinfo
+  can leak through the diagnostic payload or sidebar accessibility text.
 - Diagnostic computation must not turn a settings GET into a 500.
 - Warning copy lives in a small language copy module like the existing
   resource/disk strip copy, so no huge i18n catalog coupling is introduced for

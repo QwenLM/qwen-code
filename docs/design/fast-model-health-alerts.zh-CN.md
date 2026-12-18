@@ -73,7 +73,6 @@ interface DaemonFastModelDiagnostic {
     | 'no_active_auth'
     | 'model_not_found'
     | 'unsupported_role'
-    | 'endpoint_pin_mismatch'
     | 'missing_credential';
 }
 ```
@@ -85,9 +84,12 @@ interface DaemonFastModelDiagnostic {
 - 裸选择器没有可用的当前认证类型 → `no_active_auth`
 - 没有配置的模型 id 匹配 → `model_not_found`
 - 只匹配到 voiceOnly/imageOnly/visionOnly 模型 → `unsupported_role`
-- 固定端点（`\0<baseUrl>`）匹配不到可用条目 → `endpoint_pin_mismatch`
-- 匹配条目声明了 `envKey`，且运行时环境快照（非空时）中缺失该变量 →
-  `missing_credential`
+- 固定端点（`\0<baseUrl>`）匹配到可用条目时选择该声明条目；匹配不到时丢弃 pin
+  并回退到默认首个同 id 条目（与 `Config.getFastModel` 一致），因此不判为 invalid
+- 匹配条目声明了 `envKey`，且运行时环境快照（非空时）中缺失该变量，并且该模型
+  与主模型不同认证类型（或主模型没有已解析凭据）→ `missing_credential`；默认
+  side-query 路由对同认证类型目标会继承主模型的已解析凭据（无论 `envKey` 是否
+  相同），跨认证类型目标则需要自身密钥
 - 其他情况 → `ok`
 
 不发起网络请求；诊断评估出现意外错误时省略该字段，不让设置请求失败。
@@ -102,8 +104,10 @@ interface DaemonFastModelDiagnostic {
 
 ## 约束
 
-- 诊断发布的模型选择器必须经过 `publicAuxModelSelectorValue` 处理并去掉
-  `\0endpoint` 后缀，不能泄露凭据或 URL userinfo。
+- 诊断发布的模型选择器必须经过 `publicAuxModelSelectorValue` 处理、去掉
+  `\0endpoint` 后缀，并拒绝 URL 形态或含凭据的展示值（scheme、query/fragment、
+  userinfo、空白或超长字符串），不能通过诊断载荷或侧栏无障碍文案泄露凭据或 URL
+  userinfo。
 - 诊断计算不能把设置 GET 变成 500。
 - 告警条文案放在与现有资源/磁盘条类似的小型多语言 copy 模块中，避免牵动庞大的
   i18n 目录；标题失败文案沿用既有分语言 i18n 目录。
