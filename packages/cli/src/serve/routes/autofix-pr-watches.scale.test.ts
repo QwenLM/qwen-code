@@ -1,0 +1,635 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { execFileSync } from 'node:child_process';
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
+import { devNull, tmpdir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
+import express from 'express';
+import request from 'supertest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as autofixPrState from '../../commands/autofix-pr/state.js';
+import {
+  autofixPrPaths,
+  writeState,
+  type AutofixPrState,
+} from '../../commands/autofix-pr/state.js';
+import * as autofixPrStatus from '../../commands/autofix-pr/status.js';
+import {
+  createWorkspaceGenerationGuard,
+  createWorkspaceRegistry,
+  type WorkspaceRuntime,
+} from '../workspace-registry.js';
+import {
+  AUTOFIX_PR_WATCHES_CACHE_TTL_MS,
+  clearAutofixPrWatchesCacheForTesting,
+  COLD_WORKTREE_REVALIDATE_INTERVAL_MS,
+  HOT_WORKTREE_GRACE_MS,
+  listAutofixPrWatches,
+  RACY_TMP_DIR_WINDOW_MS,
+  registerAutofixPrWatchesRoutes,
+  registerWorkspaceQualifiedAutofixPrWatchesRoutes,
+} from './autofix-pr-watches.js';
+
+const fsProbe = vi.hoisted(() => ({
+  realpathCalls: [] as string[],
+  readdirCalls: [] as string[],
+  statCalls: [] as string[],
+}));
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    realpath: async (...args: Parameters<typeof actual.realpath>) => {
+      fsProbe.realpathCalls.push(String(args[0]));
+      return actual.realpath(...args);
+    },
+    readdir: async (...args: Parameters<typeof actual.readdir>) => {
+      fsProbe.readdirCalls.push(String(args[0]));
+      return actual.readdir(...args);
+    },
+    stat: async (...args: Parameters<typeof actual.stat>) => {
+      fsProbe.statCalls.push(String(args[0]));
+      return actual.stat(...args);
+    },
+  };
+});
+
+const HEAD = 'c'.repeat(40);
+
+let testHome = '';
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      HOME: testHome,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: devNull,
+    },
+  }).trim();
+}
+
+function watchState(patch: Partial<AutofixPrState> = {}): AutofixPrState {
+  return {
+    version: 1,
+    sessionId: 'session-scale',
+    host: 'github.com',
+    owner: 'QwenLM',
+    repo: 'qwen-code',
+    prNumber: 7,
+    remote: 'origin',
+    pushTarget: 'origin',
+    headRefName: 'feat/scale',
+    baseRefName: 'main',
+    branch: 'autofix-pr-7',
+    worktreePath: '/tmp/wt',
+    viewer: 'me',
+    prAuthor: 'me',
+    lastKnownHeadSha: HEAD,
+    pushedShas: [],
+    handledCommentIds: [],
+    postedCommentIds: [],
+    pushCount: 1,
+    needsHuman: [],
+    watch: { every: 2, reply: true, instructions: '', task: 'feedc0ffee12' },
+    ...patch,
+  };
+}
+
+function makeRuntime(
+  id: string,
+  cwd: string,
+  trusted = true,
+  generationGuard?: ReturnType<typeof createWorkspaceGenerationGuard>,
+): WorkspaceRuntime {
+  return {
+    workspaceId: id,
+    workspaceCwd: cwd,
+    primary: id === 'primary',
+    trusted,
+    generationGuard,
+    env: { mode: 'parent-process', overlayKeys: [] },
+    bridge: { publishWorkspaceEvent: vi.fn() },
+  } as unknown as WorkspaceRuntime;
+}
+
+describe('autofix-pr watches scale optimizations (incremental refresh, hot/cold tiers, ETag 304)', () => {
+  let root: string;
+  let extraDirs: string[];
+
+  const addLinkedWorktree = (
+    suffix: string,
+    options?: { ageMs?: number; withTmp?: boolean },
+  ): string => {
+    const wt = join(dirname(root), `${basename(root)}-${suffix}`);
+    extraDirs.push(wt);
+    git(root, 'worktree', 'add', '-q', '--detach', wt);
+    const oldDate =
+      options?.ageMs !== undefined
+        ? new Date(Date.now() - options.ageMs)
+        : undefined;
+    if (options?.withTmp) {
+      const tmpDir = join(wt, '.qwen', 'tmp');
+      mkdirSync(tmpDir, { recursive: true });
+      if (oldDate) {
+        utimesSync(tmpDir, oldDate, oldDate);
+      }
+    }
+    if (oldDate) {
+      utimesSync(wt, oldDate, oldDate);
+    }
+    return wt;
+  };
+
+  beforeEach(() => {
+    clearAutofixPrWatchesCacheForTesting();
+    fsProbe.realpathCalls = [];
+    fsProbe.readdirCalls = [];
+    fsProbe.statCalls = [];
+    extraDirs = [];
+    root = realpathSync(mkdtempSync(join(tmpdir(), 'autofix-scale-')));
+    testHome = mkdtempSync(join(tmpdir(), 'autofix-scale-home-'));
+    git(root, 'init', '-q', '-b', 'main');
+    git(root, 'config', 'user.email', 't@example.com');
+    git(root, 'config', 'user.name', 't');
+    git(root, 'commit', '-q', '--allow-empty', '-m', 'base');
+  });
+
+  afterEach(() => {
+    clearAutofixPrWatchesCacheForTesting();
+    vi.restoreAllMocks();
+    for (const dir of extraDirs) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    rmSync(root, { recursive: true, force: true });
+    rmSync(testHome, { recursive: true, force: true });
+  });
+
+  it('incrementally updates cache on worktree add/remove without re-realpathing or rescanning untouched cold worktrees', async () => {
+    const primaryPaths = autofixPrPaths(root, 7);
+    mkdirSync(dirname(primaryPaths.statePath), { recursive: true });
+    writeState(
+      primaryPaths.statePath,
+      watchState({ prNumber: 7, worktreePath: root }),
+    );
+
+    const dormantAgeMs = HOT_WORKTREE_GRACE_MS + 60_000;
+    const coldWorktrees = Array.from({ length: 6 }, (_, i) =>
+      addLinkedWorktree(`cold-${i}`, {
+        ageMs: dormantAgeMs,
+        withTmp: i % 2 === 0,
+      }),
+    );
+
+    const vouchSpy = vi.spyOn(autofixPrState, 'vouchedScanRootsAsync');
+    const statusSpy = vi.spyOn(autofixPrStatus, 'runStatusAsync');
+
+    // Cold scan warms the clone cache.
+    const initial = await listAutofixPrWatches(root);
+    expect(initial.watches.map((w) => w.pr)).toEqual([7]);
+    expect(vouchSpy).toHaveBeenCalledTimes(1);
+    expect(statusSpy).toHaveBeenCalledTimes(1);
+
+    // Add one new watch-less worktree -> changes `<commonDir>/worktrees`.
+    const addedWt = addLinkedWorktree('added-empty');
+    fsProbe.realpathCalls = [];
+    fsProbe.statCalls = [];
+    fsProbe.readdirCalls = [];
+
+    const afterAdd = await listAutofixPrWatches(root);
+    expect(afterAdd.watches.map((w) => w.pr)).toEqual([7]);
+    // Zero vouch / status re-runs because neither added nor kept worktrees changed watches.
+    expect(vouchSpy).toHaveBeenCalledTimes(1);
+    expect(statusSpy).toHaveBeenCalledTimes(1);
+    // Only the newly added worktree was realpath'd; none of the 6 dormant siblings were.
+    expect(fsProbe.realpathCalls.filter((p) => p === addedWt)).toHaveLength(1);
+    for (const wt of coldWorktrees) {
+      expect(fsProbe.realpathCalls.filter((p) => p === wt)).toEqual([]);
+      expect(
+        fsProbe.statCalls.filter((p) => p === join(wt, '.qwen', 'tmp')),
+      ).toEqual([]);
+      expect(
+        fsProbe.readdirCalls.filter((p) => p === join(wt, '.qwen', 'tmp')),
+      ).toEqual([]);
+    }
+
+    // The newly added worktree is hot: writing a watch inside it is detected immediately.
+    const addedTmp = join(addedWt, '.qwen', 'tmp');
+    mkdirSync(addedTmp, { recursive: true });
+    writeState(
+      join(addedTmp, 'autofix-pr-42-state.json'),
+      watchState({
+        prNumber: 42,
+        branch: 'autofix-pr-42',
+        worktreePath: addedWt,
+      }),
+    );
+    fsProbe.realpathCalls = [];
+    const afterAddedWatch = await listAutofixPrWatches(root);
+    expect(afterAddedWatch.watches.map((w) => w.pr)).toEqual([7, 42]);
+    expect(statusSpy).toHaveBeenCalledTimes(2);
+    // Even on watch rescan, untouched siblings are not re-realpath'd.
+    for (const wt of coldWorktrees) {
+      expect(fsProbe.realpathCalls.filter((p) => p === wt)).toEqual([]);
+    }
+
+    // Removing a watch-less cold worktree reuses the cached watches without rescanning.
+    const removedCold = coldWorktrees.pop()!;
+    git(root, 'worktree', 'remove', '--force', removedCold);
+    fsProbe.realpathCalls = [];
+    const afterRemoveCold = await listAutofixPrWatches(root);
+    expect(afterRemoveCold.watches.map((w) => w.pr)).toEqual([7, 42]);
+    expect(statusSpy).toHaveBeenCalledTimes(2);
+    for (const wt of coldWorktrees) {
+      expect(fsProbe.realpathCalls.filter((p) => p === wt)).toEqual([]);
+    }
+
+    // Removing a watch-holding worktree immediately rescans and drops its watch.
+    git(root, 'worktree', 'remove', '--force', addedWt);
+    fsProbe.realpathCalls = [];
+    const afterRemoveWatched = await listAutofixPrWatches(root);
+    expect(afterRemoveWatched.watches.map((w) => w.pr)).toEqual([7]);
+    expect(statusSpy).toHaveBeenCalledTimes(3);
+    for (const wt of coldWorktrees) {
+      expect(fsProbe.realpathCalls.filter((p) => p === wt)).toEqual([]);
+    }
+  });
+
+  it('batch POST /autofix-pr/watches reuses cached realpaths incrementally when a new worktree is added', async () => {
+    const dormantAgeMs = HOT_WORKTREE_GRACE_MS + 60_000;
+    const coldWorktrees = Array.from({ length: 4 }, (_, i) =>
+      addLinkedWorktree(`batch-cold-${i}`, { ageMs: dormantAgeMs }),
+    );
+    const app = express();
+    app.use(express.json());
+    const registry = createWorkspaceRegistry([
+      makeRuntime('primary', root),
+      makeRuntime('cold-0', coldWorktrees[0]!),
+    ]);
+    registerWorkspaceQualifiedAutofixPrWatchesRoutes(app, {
+      workspaceRegistry: registry,
+    });
+
+    const first = await request(app)
+      .post('/autofix-pr/watches')
+      .send({ workspaces: ['primary', 'cold-0'] });
+    expect(first.status).toBe(200);
+    expect(first.body.clones[root].watches).toEqual([]);
+
+    const addedWt = addLinkedWorktree('batch-added');
+    const addedTmp = join(addedWt, '.qwen', 'tmp');
+    mkdirSync(addedTmp, { recursive: true });
+    writeState(
+      join(addedTmp, 'autofix-pr-55-state.json'),
+      watchState({
+        prNumber: 55,
+        branch: 'autofix-pr-55',
+        worktreePath: addedWt,
+      }),
+    );
+
+    fsProbe.realpathCalls = [];
+    const second = await request(app)
+      .post('/autofix-pr/watches')
+      .send({ workspaces: ['primary', 'cold-0'] });
+    expect(second.status).toBe(200);
+    expect(
+      second.body.clones[root].watches.map((w: { pr: number }) => w.pr),
+    ).toEqual([55]);
+    // Only the newly added worktree required realpath resolution.
+    expect(fsProbe.realpathCalls.filter((p) => p === addedWt)).toHaveLength(1);
+    for (const wt of coldWorktrees.slice(1)) {
+      expect(fsProbe.realpathCalls.filter((p) => p === wt)).toEqual([]);
+    }
+  });
+
+  it('skips cold worktree stats inside the reuse window while validating hot worktrees immediately and rediscovering cold writes on window expiry or direct query', async () => {
+    const t0 = Date.now();
+    let clock = t0;
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+
+    const hotWt = addLinkedWorktree('hot-wt');
+    const hotPaths = autofixPrPaths(hotWt, 11);
+    mkdirSync(dirname(hotPaths.statePath), { recursive: true });
+    writeState(
+      hotPaths.statePath,
+      watchState({
+        prNumber: 11,
+        branch: 'autofix-pr-11',
+        worktreePath: hotWt,
+      }),
+    );
+
+    const dormantAgeMs = HOT_WORKTREE_GRACE_MS + 60_000;
+    const coldA = addLinkedWorktree('tier-cold-a', { ageMs: dormantAgeMs });
+    const coldB = addLinkedWorktree('tier-cold-b', {
+      ageMs: dormantAgeMs,
+      withTmp: true,
+    });
+
+    const initial = await listAutofixPrWatches(root);
+    expect(initial.watches.map((w) => w.pr)).toEqual([11]);
+
+    // Inside the cold reuse window: hot worktree is validated; coldA/coldB are skipped.
+    clock = t0 + 4_000;
+    fsProbe.statCalls = [];
+    const warm1 = await listAutofixPrWatches(root);
+    expect(warm1.watches.map((w) => w.pr)).toEqual([11]);
+    expect(
+      fsProbe.statCalls.filter((p) => p === join(hotWt, '.qwen', 'tmp')),
+    ).toHaveLength(1);
+    expect(
+      fsProbe.statCalls.filter((p) => p === join(coldA, '.qwen', 'tmp')),
+    ).toEqual([]);
+    expect(
+      fsProbe.statCalls.filter((p) => p === join(coldB, '.qwen', 'tmp')),
+    ).toEqual([]);
+
+    // Editing the hot worktree's watch is observed immediately even inside the cold window.
+    clock = t0 + 6_000;
+    writeState(
+      hotPaths.statePath,
+      watchState({
+        prNumber: 11,
+        branch: 'autofix-pr-11',
+        worktreePath: hotWt,
+        pushCount: 4,
+      }),
+    );
+    const afterHotEdit = await listAutofixPrWatches(root);
+    expect(afterHotEdit.watches[0]?.pushes).toBe(4);
+
+    // Write a new watch into coldA at the exact same timestamp as the initial scan
+    // (0ms elapsed): querying from coldA itself must still validate coldA immediately
+    // rather than relying on timestamp inequality.
+    const coldATmp = join(coldA, '.qwen', 'tmp');
+    mkdirSync(coldATmp, { recursive: true });
+    writeState(
+      join(coldATmp, 'autofix-pr-22-state.json'),
+      watchState({
+        prNumber: 22,
+        branch: 'autofix-pr-22',
+        worktreePath: coldA,
+      }),
+    );
+
+    // Querying from coldA itself validates coldA immediately even with 0ms clock delta.
+    clock = t0;
+    const fromColdA = await listAutofixPrWatches(coldA);
+    expect(fromColdA.watches.map((w) => w.pr)).toEqual([11, 22]);
+
+    // Write a new watch into coldB (whose lastValidatedAtMs is still t0 — not extended by hits).
+    const coldBTmp = join(coldB, '.qwen', 'tmp');
+    writeState(
+      join(coldBTmp, 'autofix-pr-33-state.json'),
+      watchState({
+        prNumber: 33,
+        branch: 'autofix-pr-33',
+        worktreePath: coldB,
+      }),
+    );
+
+    // Still before t0 + COLD_WORKTREE_REVALIDATE_INTERVAL_MS: coldB is skipped from root.
+    clock = t0 + COLD_WORKTREE_REVALIDATE_INTERVAL_MS - 1;
+    const beforeExpiry = await listAutofixPrWatches(root);
+    expect(beforeExpiry.watches.map((w) => w.pr)).toEqual([11, 22]);
+
+    // Exactly at t0 + COLD_WORKTREE_REVALIDATE_INTERVAL_MS: coldB revalidates and surfaces PR #33.
+    clock = t0 + COLD_WORKTREE_REVALIDATE_INTERVAL_MS;
+    const atExpiry = await listAutofixPrWatches(root);
+    expect(atExpiry.watches.map((w) => w.pr)).toEqual([11, 22, 33]);
+  });
+
+  it('enforces the racy-git settlement barrier before a newly created worktree can enter the cold skip tier', async () => {
+    const t0 = Date.now();
+    let clock = t0;
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+
+    // Fresh worktree created right at t0 (wtMtimeMs ~= t0).
+    const freshWt = addLinkedWorktree('racy-fresh');
+    const freshTmp = join(freshWt, '.qwen', 'tmp');
+
+    await listAutofixPrWatches(root);
+
+    // Jump past HOT_WORKTREE_GRACE_MS without any intervening revalidation:
+    // the initial observation happened inside the racy window of creation, so
+    // the first poll after grace MUST still stat freshWt to settle it.
+    clock = t0 + HOT_WORKTREE_GRACE_MS + 5_000;
+    fsProbe.statCalls = [];
+    await listAutofixPrWatches(root);
+    expect(fsProbe.statCalls.filter((p) => p === freshTmp)).toHaveLength(1);
+
+    // Now that it has been re-verified past RACY_TMP_DIR_WINDOW_MS, a poll
+    // inside COLD_WORKTREE_REVALIDATE_INTERVAL_MS skips the redundant stat.
+    clock += RACY_TMP_DIR_WINDOW_MS;
+    fsProbe.statCalls = [];
+    await listAutofixPrWatches(root);
+    expect(fsProbe.statCalls.filter((p) => p === freshTmp)).toEqual([]);
+  });
+
+  it('preserves the original absolute TTL ceiling across incremental worktree updates', async () => {
+    const t0 = Date.now();
+    let clock = t0;
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+
+    const dormantAgeMs = HOT_WORKTREE_GRACE_MS + 60_000;
+    const coldWt = addLinkedWorktree('ttl-cold', { ageMs: dormantAgeMs });
+
+    await listAutofixPrWatches(root);
+
+    // Trigger an incremental refresh near the end of the 300s TTL ceiling.
+    clock = t0 + AUTOFIX_PR_WATCHES_CACHE_TTL_MS - 5_000;
+    addLinkedWorktree('ttl-added');
+    fsProbe.realpathCalls = [];
+    await listAutofixPrWatches(root);
+    expect(fsProbe.realpathCalls.filter((p) => p === coldWt)).toEqual([]);
+
+    // Passing the original absolute ceiling forces a full cold scan (not a sliding TTL).
+    clock = t0 + AUTOFIX_PR_WATCHES_CACHE_TTL_MS;
+    fsProbe.realpathCalls = [];
+    await listAutofixPrWatches(root);
+    expect(fsProbe.realpathCalls.filter((p) => p === coldWt)).toHaveLength(1);
+  });
+
+  it('evicts the cached clone and refuses reuse if an added worktree is unobservable or primary swaps clones mid-refresh', async () => {
+    const primaryPaths = autofixPrPaths(root, 7);
+    mkdirSync(dirname(primaryPaths.statePath), { recursive: true });
+    writeState(
+      primaryPaths.statePath,
+      watchState({ prNumber: 7, worktreePath: root }),
+    );
+    await listAutofixPrWatches(root);
+
+    // 1. Added worktree with self-referential `.qwen/tmp` symlink (ELOOP) -> uncacheable & evicts stale entry.
+    const badWt = addLinkedWorktree('bad-symlink');
+    mkdirSync(join(badWt, '.qwen'), { recursive: true });
+    const badTmp = join(badWt, '.qwen', 'tmp');
+    symlinkSync(badTmp, badTmp);
+
+    const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
+    try {
+      const firstAfterBad = await listAutofixPrWatches(root);
+      expect(firstAfterBad.watches.map((w) => w.pr)).toEqual([7]);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+
+      // Next poll must NOT hit any stale cache entry.
+      const secondAfterBad = await listAutofixPrWatches(root);
+      expect(secondAfterBad.watches.map((w) => w.pr)).toEqual([7]);
+      expect(parseSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      rmSync(badTmp, { force: true });
+      git(root, 'worktree', 'remove', '--force', badWt);
+    }
+
+    // 2. Re-warm cache, then swap primary's `.git` to another clone before incremental refresh.
+    await listAutofixPrWatches(root);
+    const otherClone = realpathSync(
+      mkdtempSync(join(tmpdir(), 'autofix-scale-other-')),
+    );
+    extraDirs.push(otherClone);
+    git(otherClone, 'init', '-q', '-b', 'main');
+    git(otherClone, 'config', 'user.email', 't@example.com');
+    git(otherClone, 'config', 'user.name', 't');
+    git(otherClone, 'commit', '-q', '--allow-empty', '-m', 'other');
+
+    const addedForSwap = addLinkedWorktree('swap-trigger');
+    const dotGit = join(root, '.git');
+    const heldGit = join(root, '.git-held-swap');
+    const origParse = autofixPrState.parseWorktreePaths;
+    let swapped = false;
+    const restoreGit = () => {
+      if (!swapped) return;
+      rmSync(dotGit, { force: true });
+      renameSync(heldGit, dotGit);
+      swapped = false;
+    };
+    const swapSpy = vi
+      .spyOn(autofixPrState, 'parseWorktreePaths')
+      .mockImplementationOnce((raw) => {
+        const parsed = origParse(raw);
+        renameSync(dotGit, heldGit);
+        writeFileSync(dotGit, `gitdir: ${join(otherClone, '.git')}\n`);
+        swapped = true;
+        return parsed;
+      });
+    const statusSpy = vi.spyOn(autofixPrStatus, 'runStatusAsync');
+    try {
+      await listAutofixPrWatches(root);
+      // Must NOT silently reuse prevEntry when primary changed clone identity.
+      expect(statusSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      swapSpy.mockRestore();
+      restoreGit();
+      git(root, 'worktree', 'remove', '--force', addedForSwap);
+    }
+  });
+
+  it('serves weak ETags and 304 Not Modified on GET routes while busting on watch edits, time-flag flips, and preserving trust/generation guards', async () => {
+    const baseMs = Date.parse('2026-12-18T10:00:00.000Z');
+    let clock = baseMs;
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+
+    const primaryPaths = autofixPrPaths(root, 7);
+    mkdirSync(dirname(primaryPaths.statePath), { recursive: true });
+    writeState(
+      primaryPaths.statePath,
+      watchState({ prNumber: 7, worktreePath: root }),
+    );
+    writeFileSync(primaryPaths.checkedPath, '');
+    const checkedAt = new Date(baseMs - (4 * 60_000 - 3_000));
+    utimesSync(primaryPaths.checkedPath, checkedAt, checkedAt);
+
+    let trusted = true;
+    const guard = createWorkspaceGenerationGuard();
+    const app = express();
+    registerAutofixPrWatchesRoutes(app, {
+      boundWorkspace: root,
+      isWorkspaceTrusted: () => trusted,
+      captureGenerationAssertion: () => () => guard.assertOpen(),
+    });
+    registerWorkspaceQualifiedAutofixPrWatchesRoutes(app, {
+      workspaceRegistry: createWorkspaceRegistry([
+        makeRuntime('primary', root, true, guard),
+      ]),
+    });
+
+    // 1. Initial GET returns 200 with weak ETag and privacy read headers.
+    const first = await request(app).get('/autofix-pr/watches');
+    expect(first.status).toBe(200);
+    const etag = first.headers['etag'] as string;
+    expect(etag).toMatch(/^W\/"apw-[A-Za-z0-9_-]{27}"$/);
+    expect(first.headers['cache-control']).toBe('no-store');
+    expect(first.headers['x-content-type-options']).toBe('nosniff');
+    expect(first.body.watches[0]?.checkedRecently).toBe(true);
+
+    // 2. Advancing `now` alone (no boolean flip) keeps the weak ETag stable and yields 304 on both GET routes.
+    clock = baseMs + 1_000;
+    const notModPrimary = await request(app)
+      .get('/autofix-pr/watches')
+      .set('If-None-Match', etag);
+    expect(notModPrimary.status).toBe(304);
+    expect(notModPrimary.headers['etag']).toBe(etag);
+    expect(notModPrimary.text).toBe('');
+
+    const notModQualified = await request(app)
+      .get('/workspaces/primary/autofix-pr/watches')
+      .set('If-None-Match', etag);
+    expect(notModQualified.status).toBe(304);
+    expect(notModQualified.headers['etag']).toBe(etag);
+
+    // 3. When `checkedRecently` flips from true -> false, the weak ETag changes and returns 200.
+    clock = baseMs + 5_000;
+    const afterFlip = await request(app)
+      .get('/workspaces/primary/autofix-pr/watches')
+      .set('If-None-Match', etag);
+    expect(afterFlip.status).toBe(200);
+    expect(afterFlip.body.watches[0]?.checkedRecently).toBe(false);
+    const flippedEtag = afterFlip.headers['etag'] as string;
+    expect(flippedEtag).toMatch(/^W\/"apw-[A-Za-z0-9_-]{27}"$/);
+    expect(flippedEtag).not.toBe(etag);
+
+    // 4. Editing the watch file busts the new ETag immediately.
+    writeState(
+      primaryPaths.statePath,
+      watchState({ prNumber: 7, worktreePath: root, pushCount: 9 }),
+    );
+    const afterEdit = await request(app)
+      .get('/autofix-pr/watches')
+      .set('If-None-Match', flippedEtag);
+    expect(afterEdit.status).toBe(200);
+    expect(afterEdit.body.watches[0]?.pushes).toBe(9);
+    expect(afterEdit.headers['etag']).not.toBe(flippedEtag);
+
+    // 5. Untrusted workspace and closed generation still fail closed even with `If-None-Match: *`.
+    trusted = false;
+    const untrustedRes = await request(app)
+      .get('/autofix-pr/watches')
+      .set('If-None-Match', '*');
+    expect(untrustedRes.status).toBe(403);
+    expect(String(untrustedRes.headers['etag'] ?? '')).not.toMatch(/^W\/"apw-/);
+
+    trusted = true;
+    guard.close();
+    const closedRes = await request(app)
+      .get('/workspaces/primary/autofix-pr/watches')
+      .set('If-None-Match', '*');
+    expect(closedRes.status).toBe(503);
+    expect(String(closedRes.headers['etag'] ?? '')).not.toMatch(/^W\/"apw-/);
+  });
+});
