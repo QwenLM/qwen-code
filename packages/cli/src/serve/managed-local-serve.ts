@@ -95,6 +95,13 @@ export function managedLocalJavaEnvironment(
       );
     }),
   );
+  const hasExplicitComponentTimingsEnv = Object.entries(environment).some(
+    ([key, value]) =>
+      key.toUpperCase() ===
+        'QWEN_MANAGED_AGENT_TELEMETRY_SESSION_COMPONENT_TIMINGS_ENABLED' &&
+      typeof value === 'string' &&
+      value.trim().length > 0,
+  );
   return {
     ...environment,
     SPRING_APPLICATION_JSON: JSON.stringify({
@@ -105,6 +112,11 @@ export function managedLocalJavaEnvironment(
         process.platform !== 'win32',
       'qwen.managed-agent.runtime-broker.tool-measurements': true,
       'qwen.managed-agent.runtime-broker.web-terminal': true,
+      ...(hasExplicitComponentTimingsEnv
+        ? {}
+        : {
+            'qwen.managed-agent.telemetry.session-component-timings-enabled': true,
+          }),
       'qwen.managed-agent.model-catalog': models,
       'qwen.managed-agent.definition-models': models.map(
         (model) => model.modelId,
