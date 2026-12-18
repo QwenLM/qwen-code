@@ -4,8 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import type { Content } from '@google/genai';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   appendAutoMemoryContext,
   appendAutoMemorySnapshot,
@@ -13,6 +16,9 @@ import {
   getAutoMemorySnapshot,
   withoutAutoMemorySnapshots,
 } from './request-context.js';
+import { buildAutoMemoryIndexContext } from './prompt.js';
+import { rebuildManagedAutoMemoryIndex } from './indexer.js';
+import { getAutoMemoryIndexPath, getAutoMemoryRoot } from './paths.js';
 import { REATTACH_BOUNDARY_METADATA } from '../services/image-payload-references.js';
 
 const catalog = 'current memory catalog';
@@ -71,6 +77,274 @@ describe('retained memory snapshots', () => {
       history[1],
     ]);
     expect(history).toEqual(original);
+  });
+
+  it('keeps the existing snapshot when entries only reorder within a section', () => {
+    const projectDir = '/workspace/.qwen/memory';
+    const userDir = '/home/user/.qwen/memory';
+    const teamDir = '/workspace/.qwen/team-memory';
+    const entryA =
+      '- [Topic A [v2]](project/a.md) — Alpha notes (also: keep concise)';
+    const entryB = '- [Topic B](project/b.md) — Beta notes';
+    const entryC = '- [Long Link](project/very-long-link.md)';
+    const userA = '- [User A](user/a.md) — First preference';
+    const userB = '- [User B](user/b.md) — Second preference';
+    const teamEntry =
+      '- [Team Rule](feedback/rule.md) — Shared rule (also: feedback/rule2.md)';
+
+    const initialCatalog = buildAutoMemoryIndexContext(
+      projectDir,
+      [entryB, entryA, entryC].join('\n'),
+      { memoryDir: userDir, indexContent: [userB, userA].join('\n') },
+      { memoryDir: teamDir, indexContent: teamEntry },
+    );
+    const reorderedCatalog = buildAutoMemoryIndexContext(
+      projectDir,
+      [entryA, entryC, entryB].join('\n'),
+      { memoryDir: userDir, indexContent: [userA, userB].join('\n') },
+      { memoryDir: teamDir, indexContent: teamEntry },
+    );
+
+    const history: Content[] = [];
+    const first = getAutoMemorySnapshot(history, initialCatalog)!;
+    expect(first).toBeDefined();
+    appendAutoMemorySnapshot(history, first);
+
+    expect(getAutoMemorySnapshot(history, reorderedCatalog)).toBeUndefined();
+  });
+
+  it('emits a new snapshot when an entry moves across sections or changes visible fields', () => {
+    const projectDir = '/workspace/.qwen/memory';
+    const userDir = '/home/user/.qwen/memory';
+    const entryA = '- [Topic A](project/a.md) — Alpha notes';
+    const entryB = '- [Topic B](project/b.md) — Beta notes';
+    const userA = '- [User A](user/a.md) — First note';
+
+    const initialCatalog = buildAutoMemoryIndexContext(
+      projectDir,
+      [entryB, entryA].join('\n'),
+      { memoryDir: userDir, indexContent: userA },
+    );
+    const history: Content[] = [];
+    appendAutoMemorySnapshot(
+      history,
+      getAutoMemorySnapshot(history, initialCatalog)!,
+    );
+
+    // Same total character length, but entryB moved from project to user.
+    const movedSection = buildAutoMemoryIndexContext(projectDir, entryA, {
+      memoryDir: userDir,
+      indexContent: [userA, entryB].join('\n'),
+    });
+    expect(getAutoMemorySnapshot(history, movedSection)).toBeDefined();
+
+    // Same total character length, but visible title changed.
+    const changedTitle = buildAutoMemoryIndexContext(
+      projectDir,
+      ['- [Topic Z](project/a.md) — Alpha notes', entryB].join('\n'),
+      { memoryDir: userDir, indexContent: userA },
+    );
+    expect(getAutoMemorySnapshot(history, changedTitle)).toBeDefined();
+
+    // Same total character length, but visible path changed.
+    const changedPath = buildAutoMemoryIndexContext(
+      projectDir,
+      ['- [Topic A](project/z.md) — Alpha notes', entryB].join('\n'),
+      { memoryDir: userDir, indexContent: userA },
+    );
+    expect(getAutoMemorySnapshot(history, changedPath)).toBeDefined();
+
+    // Same total character length, but visible description changed.
+    const changedDescription = buildAutoMemoryIndexContext(
+      projectDir,
+      ['- [Topic A](project/a.md) — Gamma notes', entryB].join('\n'),
+      { memoryDir: userDir, indexContent: userA },
+    );
+    expect(getAutoMemorySnapshot(history, changedDescription)).toBeDefined();
+
+    // Entry removed.
+    const removedEntry = buildAutoMemoryIndexContext(projectDir, entryB, {
+      memoryDir: userDir,
+      indexContent: userA,
+    });
+    expect(getAutoMemorySnapshot(history, removedEntry)).toBeDefined();
+
+    // Entry added.
+    const addedEntry = buildAutoMemoryIndexContext(
+      projectDir,
+      [entryA, entryB, '- [Topic C](project/c.md) — Gamma'].join('\n'),
+      { memoryDir: userDir, indexContent: userA },
+    );
+    expect(getAutoMemorySnapshot(history, addedEntry)).toBeDefined();
+  });
+
+  it('distinguishes budget-neutral reorders from reorders that change which entries fit', () => {
+    const projectDir = '/workspace/.qwen/memory';
+    const smallWindow = 64_000;
+    const entries = Array.from(
+      { length: 110 },
+      (_, i) =>
+        `- [Topic ${String(i).padStart(3, '0')}](project/t-${String(i).padStart(3, '0')}.md) — Entry description`,
+    );
+
+    const initialCatalog = buildAutoMemoryIndexContext(
+      projectDir,
+      entries.join('\n'),
+      undefined,
+      undefined,
+      smallWindow,
+    );
+    const history: Content[] = [];
+    appendAutoMemorySnapshot(
+      history,
+      getAutoMemorySnapshot(history, initialCatalog)!,
+    );
+
+    // Moving an already-visible entry to the front keeps the exact same visible set.
+    const visibleReorder = [
+      entries[5],
+      ...entries.slice(0, 5),
+      ...entries.slice(6),
+    ];
+    const reorderedVisibleCatalog = buildAutoMemoryIndexContext(
+      projectDir,
+      visibleReorder.join('\n'),
+      undefined,
+      undefined,
+      smallWindow,
+    );
+    expect(
+      getAutoMemorySnapshot(history, reorderedVisibleCatalog),
+    ).toBeUndefined();
+
+    // Moving a previously dropped entry to the front changes which entries fit within the budget.
+    const promotedDropped = [
+      entries[105],
+      ...entries.slice(0, 105),
+      ...entries.slice(106),
+    ];
+    const promotedCatalog = buildAutoMemoryIndexContext(
+      projectDir,
+      promotedDropped.join('\n'),
+      undefined,
+      undefined,
+      smallWindow,
+    );
+    expect(getAutoMemorySnapshot(history, promotedCatalog)).toBeDefined();
+  });
+});
+
+describe('legacy index rebuild on body-only edits', () => {
+  const tempDirs: string[] = [];
+
+  afterEach(async () => {
+    await Promise.all(
+      tempDirs
+        .splice(0)
+        .map((dir) => fs.rm(dir, { recursive: true, force: true })),
+    );
+  });
+
+  it('reorders on-disk MEMORY.md by recency while suppressing redundant conversation snapshots', async () => {
+    const tempDir = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-memory-reorder-'),
+    );
+    tempDirs.push(tempDir);
+    const projectRoot = path.join(tempDir, 'project');
+    const owner = {
+      cwd: projectRoot,
+      memoryBaseDir: path.join(tempDir, 'memory-base'),
+    };
+    const memoryRoot = getAutoMemoryRoot(projectRoot, owner);
+    await fs.mkdir(path.join(memoryRoot, 'project'), { recursive: true });
+
+    const fileA = path.join(memoryRoot, 'project', 'a.md');
+    const fileB = path.join(memoryRoot, 'project', 'b.md');
+    await fs.writeFile(
+      fileA,
+      '---\nname: Topic A\ndescription: Alpha description\ntype: project\n---\n\nInitial body A.\n',
+      'utf-8',
+    );
+    await fs.writeFile(
+      fileB,
+      '---\nname: Topic B\ndescription: Beta description\ntype: project\n---\n\nInitial body B.\n',
+      'utf-8',
+    );
+    await fs.utimes(
+      fileA,
+      new Date(1_700_000_000_000),
+      new Date(1_700_000_000_000),
+    );
+    await fs.utimes(
+      fileB,
+      new Date(1_700_000_060_000),
+      new Date(1_700_000_060_000),
+    );
+
+    const firstIndex = await rebuildManagedAutoMemoryIndex(projectRoot, owner);
+    expect(firstIndex.indexOf('project/b.md')).toBeLessThan(
+      firstIndex.indexOf('project/a.md'),
+    );
+
+    const history: Content[] = [];
+    const firstSnapshot = getAutoMemorySnapshot(
+      history,
+      buildAutoMemoryIndexContext(memoryRoot, firstIndex),
+    )!;
+    appendAutoMemorySnapshot(history, firstSnapshot);
+
+    // Body-only edit to a.md makes it newer than b.md while frontmatter stays intact.
+    await fs.writeFile(
+      fileA,
+      '---\nname: Topic A\ndescription: Alpha description\ntype: project\n---\n\nUpdated body A with extra details.\n',
+      'utf-8',
+    );
+    await fs.utimes(
+      fileA,
+      new Date(1_700_000_120_000),
+      new Date(1_700_000_120_000),
+    );
+
+    const reorderedIndex = await rebuildManagedAutoMemoryIndex(
+      projectRoot,
+      owner,
+    );
+    const onDiskIndex = await fs.readFile(
+      getAutoMemoryIndexPath(projectRoot, owner),
+      'utf-8',
+    );
+    expect(onDiskIndex).toBe(reorderedIndex);
+    expect(reorderedIndex.indexOf('project/a.md')).toBeLessThan(
+      reorderedIndex.indexOf('project/b.md'),
+    );
+    expect(
+      getAutoMemorySnapshot(
+        history,
+        buildAutoMemoryIndexContext(memoryRoot, reorderedIndex),
+      ),
+    ).toBeUndefined();
+
+    // Frontmatter description edit still triggers a new snapshot.
+    await fs.writeFile(
+      fileA,
+      '---\nname: Topic A\ndescription: Revised alpha description\ntype: project\n---\n\nUpdated body A with extra details.\n',
+      'utf-8',
+    );
+    await fs.utimes(
+      fileA,
+      new Date(1_700_000_180_000),
+      new Date(1_700_000_180_000),
+    );
+
+    const updatedIndex = await rebuildManagedAutoMemoryIndex(
+      projectRoot,
+      owner,
+    );
+    const updatedSnapshot = getAutoMemorySnapshot(
+      history,
+      buildAutoMemoryIndexContext(memoryRoot, updatedIndex),
+    );
+    expect(updatedSnapshot?.text).toContain('Revised alpha description');
   });
 });
 

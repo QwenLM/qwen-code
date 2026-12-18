@@ -26,10 +26,9 @@ import java.util.regex.Pattern;
 public final class ManagedSchema {
     public static final String FLYWAY_LOCATION = "classpath:db/managed-schema";
     public static final String RESOURCE = "/db/managed-schema/V1__managed_schema.sql";
-    // Re-pinned to the V1 extended by #20668 before this guard landed in #20604;
-    // the two merged in parallel, so the original pin matched the pre-#20668 V1.
+    // V1 changes in place until the first formal release; re-pin with every change (#21129).
     public static final String FROZEN_V1_SHA256 =
-            "59130f23a0b183db236a33f1930a4b87ee7017b6293e4ead2d99e7acc0d6da93";
+            "0e0654c3acf240c81ecdd3fff6286ec391383bb1e22915fbd5164eb1c1384b42";
 
     private static final String MIGRATION_PATTERN = "classpath*:db/managed-schema/**";
     private static final Pattern MIGRATION_NAME =
@@ -196,8 +195,8 @@ public final class ManagedSchema {
                             + FROZEN_V1_SHA256
                             + ", got "
                             + actual
-                            + ". Do not edit V1__managed_schema.sql in place; add an"
-                            + " incremental V2__<description>.sql migration instead.");
+                            + ". Re-pin FROZEN_V1_SHA256 together with any V1__managed_schema.sql"
+                            + " change, and recreate catalogs created from an earlier V1.");
         }
     }
 

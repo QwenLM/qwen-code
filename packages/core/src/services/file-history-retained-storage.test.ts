@@ -219,6 +219,47 @@ describe('retained history finite consumers', () => {
     ).toBeUndefined();
   });
 
+  it('drains all started tracked files and throws AggregateError when retained makeSnapshot fails', async () => {
+    await fs.writeFile(path.join(directory, 'a'), 'changed-a\n');
+    await fs.writeFile(path.join(directory, 'b'), 'changed-b\n');
+    const started = deferred();
+    const release = deferred();
+    storage.withBackupFile = vi.fn(async (name) => {
+      if (name === 'bak-a') {
+        throw new Error('retained a failure');
+      }
+      started.resolve();
+      await release.promise;
+      throw new Error('retained b failure');
+    });
+    service.restoreFromSnapshots([
+      snapshot('first', { a: backup('bak-a'), b: backup('bak-b') }),
+    ]);
+
+    let settled = false;
+    const snapPromise = service.makeSnapshot('second').finally(() => {
+      settled = true;
+    });
+    void snapPromise.catch(() => {});
+
+    await started.promise;
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    release.resolve();
+    let caught: unknown;
+    try {
+      await snapPromise;
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(AggregateError);
+    expect((caught as AggregateError).message).toBe(
+      'Retained history operation failed.',
+    );
+    expect((caught as AggregateError).errors).toHaveLength(2);
+  });
+
   it('refuses snapshot overflow, unprepared tracking and disabled rewind before storage I/O', async () => {
     await expect(service.trackEdit(path.join(directory, 'a'))).rejects.toThrow(
       'requires a current snapshot',

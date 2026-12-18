@@ -5,9 +5,16 @@
  */
 
 export type {
+  DaemonInboxActionKind,
   DaemonInboxAgentState,
   DaemonInboxAnalysis,
+  DaemonInboxAuditEntry,
+  DaemonInboxAuditStatus,
   DaemonInboxEvent,
+  DaemonInboxExecuteResult,
+  DaemonInboxPlanStats,
+  DaemonInboxProposedAction,
+  DaemonInboxUndoResult,
 } from './inbox-agent.js';
 export type {
   DaemonCleanupCategory,
@@ -177,6 +184,7 @@ export {
   estimateDaemonTranscriptBlockBytes,
   extractContentPart,
   extractServerTimestamp,
+  extractToolPhaseBreakdown,
   extractTranscriptTiming,
   formatBlockTimestamp,
   findDaemonRewindUserBlock,
@@ -190,6 +198,7 @@ export {
   isTrimmedToolBlockId,
   isUnrecognizedDiagnosticReason,
   normalizeDaemonEvent,
+  normalizeTranscriptTraceId,
   redactDaemonUiSensitiveFields,
   rebuildDaemonTranscriptBlockIndex,
   reduceDaemonTranscriptEvents,
@@ -249,6 +258,7 @@ export type {
   DaemonTranscriptState,
   DaemonTranscriptStore,
   DaemonTranscriptTimingMeta,
+  DaemonTranscriptToolPhaseBreakdown,
   DaemonTranscriptTruncationDetail,
   DaemonTurnUsage,
   DaemonUiAssistantDoneEvent,

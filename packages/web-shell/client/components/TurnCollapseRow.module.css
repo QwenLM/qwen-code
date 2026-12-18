@@ -147,7 +147,9 @@
 
 .processedLabel:has(> .executionGroup[data-turn-stat='editedFiles']),
 .desktopSummaryTrigger:has(> .iconStat[data-turn-execution]),
-.narrowPrimaryMain:has(> .iconStat[data-turn-execution]) {
+.narrowPrimaryMain:has(> .iconStat[data-turn-execution]):not(
+    :has(> .narrowTokenMetric)
+  ) {
   flex-wrap: nowrap;
 }
 
@@ -206,16 +208,14 @@
   color: color-mix(in srgb, var(--muted-foreground) 65%, var(--foreground));
 }
 
-.summaryMetricsNarrow {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  row-gap: 2px;
+.narrowTokenMetric {
+  white-space: nowrap;
   font-size: var(
     --web-shell-text-xs,
     calc(12px * var(--web-shell-font-scale, 1))
   );
   line-height: 1.35;
+  font-variant-numeric: tabular-nums;
   color: color-mix(in srgb, var(--muted-foreground) 72%, var(--foreground));
 }
 
@@ -352,5 +352,10 @@
   .collapseRowClickable,
   .backgroundRoundRow {
     min-height: 44px;
+  }
+
+  .collapseRowClickable {
+    padding-top: 12px;
+    padding-bottom: 12px;
   }
 }
