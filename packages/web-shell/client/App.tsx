@@ -22735,6 +22735,8 @@ export function App({
           overloadPaused: overloadPausedRef.current && !managedModeRef.current,
           managedMode: managedModeRef.current,
           text: promptText,
+          draftText: metadata?.draftText,
+          draftTags: metadata?.draftTags,
           images: promptImages,
           files: promptFiles,
           getText: () => submittedPromptText,
