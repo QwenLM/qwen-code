@@ -46,7 +46,10 @@ import {
   type HeartbeatInfo,
 } from '../utils/retry.js';
 import { beginRetryWait } from '../utils/retry-wait.js';
-import { getActiveTurnTiming } from './turn-timing-tracker.js';
+import {
+  runWithActiveCompaction,
+  wrapActiveSamplingStream,
+} from './turn-timing-tracker.js';
 import {
   buildRequestOverrides,
   snapshotBoundRoute,
@@ -4135,32 +4138,30 @@ export class LlmChat {
             compressionStatus: CompressionStatus.NOOP,
           };
         } else {
-          const turnTiming = this.isForkedChat
-            ? undefined
-            : getActiveTurnTiming(prompt_id);
-          const runPreRequestCompress = () =>
-            this.tryCompress(
-              prompt_id,
-              shouldForceFromHard,
-              params.config?.abortSignal,
-              {
-                pendingUserMessage: userContent,
-                precomputedEffectiveTokens: effectiveTokens,
-                requestGenerationConfig: params.config,
-                requestRouteKey,
-                deferChatCompressionRecord:
-                  shouldForceFromHard || canDeferAttachments,
-                // Hard-rescue is force=true to bypass the cheap-gate breaker
-                // but it remains a semantically AUTOMATIC trigger. Tag the
-                // compactTrigger explicitly as 'auto' so PostCompact hooks are
-                // classified correctly while the pending user message preserves
-                // any active tool-call / response pairing.
-                trigger: shouldForceFromHard ? 'auto' : undefined,
-              },
-            );
-          compressionInfo = await (turnTiming
-            ? turnTiming.withCompaction(runPreRequestCompress)
-            : runPreRequestCompress());
+          compressionInfo = await runWithActiveCompaction(
+            prompt_id,
+            this.isForkedChat,
+            () =>
+              this.tryCompress(
+                prompt_id,
+                shouldForceFromHard,
+                params.config?.abortSignal,
+                {
+                  pendingUserMessage: userContent,
+                  precomputedEffectiveTokens: effectiveTokens,
+                  requestGenerationConfig: params.config,
+                  requestRouteKey,
+                  deferChatCompressionRecord:
+                    shouldForceFromHard || canDeferAttachments,
+                  // Hard-rescue is force=true to bypass the cheap-gate breaker
+                  // but it remains a semantically AUTOMATIC trigger. Tag the
+                  // compactTrigger explicitly as 'auto' so PostCompact hooks are
+                  // classified correctly while the pending user message preserves
+                  // any active tool-call / response pairing.
+                  trigger: shouldForceFromHard ? 'auto' : undefined,
+                },
+              ),
+          );
         }
         if (
           options?.suppressedHookContext &&
@@ -5277,43 +5278,42 @@ export class LlmChat {
                   pendingTransportPrefix = transportContinuationParts;
                 }
                 try {
-                  const turnTiming = self.isForkedChat
-                    ? undefined
-                    : getActiveTurnTiming(prompt_id);
-                  const runReactiveCompress = () =>
-                    self.tryCompress(
-                      prompt_id,
-                      true,
-                      params.config?.abortSignal,
-                      {
-                        originalTokenCountOverride: {
-                          count: reactiveOriginalTokenCount,
-                          isEstimated: reactiveOriginalTokenCountIsEstimated,
+                  reactiveInfo = await runWithActiveCompaction(
+                    prompt_id,
+                    self.isForkedChat,
+                    () =>
+                      self.tryCompress(
+                        prompt_id,
+                        true,
+                        params.config?.abortSignal,
+                        {
+                          originalTokenCountOverride: {
+                            count: reactiveOriginalTokenCount,
+                            isEstimated: reactiveOriginalTokenCountIsEstimated,
+                          },
+                          precomputedEffectiveTokens:
+                            reactiveOriginalTokenCount,
+                          // The ceiling this very error reported. Sizing the
+                          // retry against the inferred window instead re-posts the
+                          // oversize history to the server that just rejected it
+                          // (#13432). `limitKind` says whether that number bounds
+                          // the window or only the prompt: an input bound cannot
+                          // size the output budget (#13876).
+                          observedServerCeiling: contextOverflow.limitTokens,
+                          observedServerCeilingKind: contextOverflow.limitKind,
+                          requestGenerationConfig: params.config,
+                          requestRouteKey,
+                          trigger: 'auto',
+                          requestPayloadTooLarge:
+                            requestPayloadOverflow.isTooLarge,
+                          ...rr.buildRepetitiveCompactionOptions(
+                            repetitiveToolCalls.isRepetitiveToolCalls,
+                            currentUserContent,
+                            self.history,
+                          ),
                         },
-                        precomputedEffectiveTokens: reactiveOriginalTokenCount,
-                        // The ceiling this very error reported. Sizing the
-                        // retry against the inferred window instead re-posts the
-                        // oversize history to the server that just rejected it
-                        // (#13432). `limitKind` says whether that number bounds
-                        // the window or only the prompt: an input bound cannot
-                        // size the output budget (#13876).
-                        observedServerCeiling: contextOverflow.limitTokens,
-                        observedServerCeilingKind: contextOverflow.limitKind,
-                        requestGenerationConfig: params.config,
-                        requestRouteKey,
-                        trigger: 'auto',
-                        requestPayloadTooLarge:
-                          requestPayloadOverflow.isTooLarge,
-                        ...rr.buildRepetitiveCompactionOptions(
-                          repetitiveToolCalls.isRepetitiveToolCalls,
-                          currentUserContent,
-                          self.history,
-                        ),
-                      },
-                    );
-                  reactiveInfo = await (turnTiming
-                    ? turnTiming.withCompaction(runReactiveCompress)
-                    : runReactiveCompress());
+                      ),
+                  );
 
                   if (
                     reactiveInfo.compressionStatus ===
@@ -6464,101 +6464,83 @@ export class LlmChat {
     // is the caller's explicit opt-in for the primary model only.
     const persistentMode =
       (overrides?.allowPersistentRetry ?? !overrides) && isUnattendedMode();
-    const turnTiming = this.isForkedChat
-      ? undefined
-      : getActiveTurnTiming(prompt_id);
-    const endSampling = turnTiming?.beginSampling();
-    const pendingStream = retryWithBackoff(apiCall, {
-      shouldRetryOnError: (error: unknown) => {
-        if (error instanceof ResponsesHttpError) {
-          return error.shouldRetry(extraRetryErrorCodes);
-        }
-
-        if (error instanceof Error) {
-          if (isSchemaDepthError(error.message)) return false;
-          if (isInvalidArgumentError(error.message)) return false;
-        }
-
-        const status = getErrorStatus(error);
-        if (status === 400) {
-          // A provider-body-less 400 wrapping a low-level network failure
-          // ("network error for request ...") classifies as transport and is
-          // transient; genuine client 400s stay kind 'http' and fail fast.
-          return (
-            classifyRetryError(error, { authType, extraRetryErrorCodes })
-              .kind === 'transport'
-          );
-        }
-        if (status === 429) return true;
-        if (status && status >= 500 && status < 600) return true;
-
-        // Everything an HTTP status cannot decide — provider rate-limit codes
-        // (e.g. DashScope), transport failures (ECONNRESET, ETIMEDOUT, …), and
-        // upstream error bodies the provider traced with its own request id.
-        // Shared with defaultShouldRetry, which a custom predicate like this
-        // one bypasses, so the two paths cannot drift apart.
-        return isRetryableUpstreamError(error, extraRetryErrorCodes);
-      },
-      authType,
-      extraRetryErrorCodes,
-      persistentMode,
-      signal: params.config?.abortSignal,
-      ...(persistentMode
-        ? {
-            heartbeatFn: (info: HeartbeatInfo) => {
-              process.stderr.write(
-                `[qwen-code] Waiting for API capacity... attempt ${info.attempt}, retry in ${Math.ceil(info.remainingMs / 1000)}s\n`,
-              );
-            },
+    return wrapActiveSamplingStream(prompt_id, this.isForkedChat, async () => {
+      const pendingStream = retryWithBackoff(apiCall, {
+        shouldRetryOnError: (error: unknown) => {
+          if (error instanceof ResponsesHttpError) {
+            return error.shouldRetry(extraRetryErrorCodes);
           }
-        : {}),
-      onRetry: (info) => {
-        logApiRetry(
-          this.config,
-          new ApiRetryEvent({
-            model,
-            promptId: prompt_id,
-            attemptNumber: info.attempt,
-            error: info.error,
-            statusCode: info.errorStatus,
-            retryDelayMs: info.delayMs,
-            subagentName: subagentNameContext.getStore(),
-          }),
-        );
-      },
-    });
 
-    let streamResponse: AsyncGenerator<GenerateContentResponse>;
-    try {
-      streamResponse = await abortableProviderStream(
+          if (error instanceof Error) {
+            if (isSchemaDepthError(error.message)) return false;
+            if (isInvalidArgumentError(error.message)) return false;
+          }
+
+          const status = getErrorStatus(error);
+          if (status === 400) {
+            // A provider-body-less 400 wrapping a low-level network failure
+            // ("network error for request ...") classifies as transport and is
+            // transient; genuine client 400s stay kind 'http' and fail fast.
+            return (
+              classifyRetryError(error, { authType, extraRetryErrorCodes })
+                .kind === 'transport'
+            );
+          }
+          if (status === 429) return true;
+          if (status && status >= 500 && status < 600) return true;
+
+          // Everything an HTTP status cannot decide — provider rate-limit codes
+          // (e.g. DashScope), transport failures (ECONNRESET, ETIMEDOUT, …), and
+          // upstream error bodies the provider traced with its own request id.
+          // Shared with defaultShouldRetry, which a custom predicate like this
+          // one bypasses, so the two paths cannot drift apart.
+          return isRetryableUpstreamError(error, extraRetryErrorCodes);
+        },
+        authType,
+        extraRetryErrorCodes,
+        persistentMode,
+        signal: params.config?.abortSignal,
+        ...(persistentMode
+          ? {
+              heartbeatFn: (info: HeartbeatInfo) => {
+                process.stderr.write(
+                  `[qwen-code] Waiting for API capacity... attempt ${info.attempt}, retry in ${Math.ceil(info.remainingMs / 1000)}s\n`,
+                );
+              },
+            }
+          : {}),
+        onRetry: (info) => {
+          logApiRetry(
+            this.config,
+            new ApiRetryEvent({
+              model,
+              promptId: prompt_id,
+              attemptNumber: info.attempt,
+              error: info.error,
+              statusCode: info.errorStatus,
+              retryDelayMs: info.delayMs,
+              subagentName: subagentNameContext.getStore(),
+            }),
+          );
+        },
+      });
+
+      const streamResponse = await abortableProviderStream(
         pendingStream,
         params.config?.abortSignal,
       );
-    } catch (error) {
-      endSampling?.();
-      throw error;
-    }
-    const processedStream = this.processStreamResponse(
-      model,
-      rejectDegradedPlaceholderResponse(streamResponse),
-      routeKey,
-      fixedInputVersion,
-      goalContext,
-      transportContinuationPrefix,
-      acceptQuietToolResultCompletion,
-      params.config?.abortSignal,
-      { authType, extraRetryErrorCodes },
-    );
-    if (!endSampling) {
-      return processedStream;
-    }
-    return (async function* () {
-      try {
-        yield* processedStream;
-      } finally {
-        endSampling();
-      }
-    })();
+      return this.processStreamResponse(
+        model,
+        rejectDegradedPlaceholderResponse(streamResponse),
+        routeKey,
+        fixedInputVersion,
+        goalContext,
+        transportContinuationPrefix,
+        acceptQuietToolResultCompletion,
+        params.config?.abortSignal,
+        { authType, extraRetryErrorCodes },
+      );
+    });
   }
 
   private async *makeFallbackStream(

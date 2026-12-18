@@ -104,7 +104,7 @@ import type {
 } from '@qwen-code/qwen-code-core/core/agent-loop.js';
 import { findPlanModeEntryBatchBoundaryIndex } from '@qwen-code/qwen-code-core/core/plan-mode-entry-policy.js';
 import {
-  finishTurnTiming,
+  finishHeldTurnTiming,
   getActiveTurnTiming,
 } from '@qwen-code/qwen-code-core/core/turn-timing-tracker.js';
 import { logAgentLoopEntry } from '@qwen-code/qwen-code-core/config/agent-loop-rollout.js';
@@ -1781,13 +1781,11 @@ export const useLlmStream = (
     }
     const activeInteractionPromptId = activeInteractionPromptIdRef.current;
     const activeInteractionOwner = activeInteractionOwnerRef.current;
-    const activeTurnTimingOwner = activeTurnTimingOwnerRef.current;
-    if (activeInteractionPromptId && activeTurnTimingOwner) {
-      finishTurnTiming(activeInteractionPromptId, 'cancelled', {
-        expectedOwner: activeTurnTimingOwner,
-      });
-      activeTurnTimingOwnerRef.current = undefined;
-    }
+    finishHeldTurnTiming(
+      activeTurnTimingOwnerRef,
+      activeInteractionPromptId,
+      'cancelled',
+    );
     if (
       activeInteractionPromptId &&
       activeInteractionOwner &&
@@ -3361,12 +3359,8 @@ export const useLlmStream = (
             activeInteractionOwnerRef.current ??= streamInteractionOwner;
           }
         }
-        if (
-          trackInteractionOwner &&
-          promptId &&
-          !activeTurnTimingOwnerRef.current
-        ) {
-          activeTurnTimingOwnerRef.current = getActiveTurnTiming(promptId);
+        if (trackInteractionOwner && promptId) {
+          activeTurnTimingOwnerRef.current ??= getActiveTurnTiming(promptId);
         }
         dualOutput?.processEvent(event);
         const modTurn = modTurnRef.current;
@@ -6381,15 +6375,8 @@ export const useLlmStream = (
         ) {
           abortControllerRef.current = null;
         }
-        if (
-          promptId &&
-          activeInteractionPromptIdRef.current === promptId &&
-          activeTurnTimingOwnerRef.current
-        ) {
-          finishTurnTiming(promptId, status, {
-            expectedOwner: activeTurnTimingOwnerRef.current,
-          });
-          activeTurnTimingOwnerRef.current = undefined;
+        if (activeInteractionPromptIdRef.current === promptId) {
+          finishHeldTurnTiming(activeTurnTimingOwnerRef, promptId, status);
         }
         if (
           !promptId ||

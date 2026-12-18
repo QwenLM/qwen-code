@@ -480,6 +480,62 @@ export function getActiveTurnTiming(
 }
 
 /**
+ * Runs `fn` inside the active tracker's compaction phase when `skip` is false
+ * and a tracker is registered for `promptId`.
+ */
+export function runWithActiveCompaction<T>(
+  promptId: string | undefined,
+  skip: boolean,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const tracker = skip ? undefined : getActiveTurnTiming(promptId);
+  return tracker ? tracker.withCompaction(fn) : fn();
+}
+
+/**
+ * Wraps opening and draining a streaming model call in the active tracker's
+ * sampling phase when `skip` is false and a tracker exists for `promptId`.
+ */
+export async function wrapActiveSamplingStream<T>(
+  promptId: string | undefined,
+  skip: boolean,
+  openStream: () => Promise<AsyncGenerator<T>>,
+): Promise<AsyncGenerator<T>> {
+  const endSampling = skip
+    ? undefined
+    : getActiveTurnTiming(promptId)?.beginSampling();
+  let stream: AsyncGenerator<T>;
+  try {
+    stream = await openStream();
+  } catch (error) {
+    endSampling?.();
+    throw error;
+  }
+  if (!endSampling) return stream;
+  return (async function* () {
+    try {
+      yield* stream;
+    } finally {
+      endSampling();
+    }
+  })();
+}
+
+/**
+ * Finalizes a tracker stored in a mutable ref holder (`{ current }`) when
+ * present and clears the ref.
+ */
+export function finishHeldTurnTiming(
+  holder: { current: TurnTimingTracker | undefined },
+  promptId: string | undefined,
+  status: TurnTimingStatus,
+): void {
+  if (!promptId || !holder.current) return;
+  finishTurnTiming(promptId, status, { expectedOwner: holder.current });
+  holder.current = undefined;
+}
+
+/**
  * Finalizes and unregisters the active tracker for `promptId`.
  * When `expectedOwner` is supplied, mismatches are ignored so a stale turn
  * cannot close a newer tracker registered under the same `promptId`.

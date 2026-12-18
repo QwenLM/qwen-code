@@ -188,6 +188,12 @@ export class SchedulerTurnTimingAdapter {
     this.handle?.batch.recordIncomplete('code_mode_nested_concurrency');
   }
 
+  markCodeModePending(parentCallId: string, pending: number): void {
+    if (pending > 1) {
+      this.markCodeModeNestedConcurrency(parentCallId);
+    }
+  }
+
   finishCall(callId: string, at: number = this.now()): void {
     const call = this.calls.get(callId);
     if (!call) return;
@@ -197,12 +203,15 @@ export class SchedulerTurnTimingAdapter {
   }
 
   completeBatch(
-    completedCallIds: readonly string[],
+    completedCalls: ReadonlyArray<
+      string | { readonly request: { readonly callId: string } }
+    >,
     at: number = this.now(),
   ): void {
     const handle = this.handle;
     if (!handle) return;
-    for (const callId of completedCallIds) {
+    for (const item of completedCalls) {
+      const callId = typeof item === 'string' ? item : item.request.callId;
       this.finishCall(callId, at);
     }
     handle.commit(at);

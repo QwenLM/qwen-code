@@ -2180,9 +2180,7 @@ export class CoreToolScheduler {
     });
     if (timing) {
       timing.pending++;
-      if (timing.pending > 1) {
-        this.turnTiming.markCodeModeNestedConcurrency(parent.callId);
-      }
+      this.turnTiming.markCodeModePending(parent.callId, timing.pending);
       const remove = () => timing.pending--;
       void settled.then(remove, remove);
     }
@@ -2348,7 +2346,6 @@ export class CoreToolScheduler {
     auxiliaryData?: unknown,
     executionStatus?: ToolExecutionStatus,
   ): void {
-    let transitioned = false;
     this.toolCalls = this.toolCalls.map((currentCall) => {
       if (
         currentCall.request.callId !== targetCallId ||
@@ -2358,7 +2355,6 @@ export class CoreToolScheduler {
       ) {
         return currentCall;
       }
-      transitioned = true;
 
       // currentCall is a non-terminal state here and should have startTime and tool.
       const existingStartTime = currentCall.startTime;
@@ -2527,9 +2523,7 @@ export class CoreToolScheduler {
         }
       }
     });
-    if (transitioned) {
-      this.turnTiming.onStatusTransition(targetCallId, newStatus);
-    }
+    this.turnTiming.onStatusTransition(targetCallId, newStatus);
     this.notifyToolCallsUpdate();
     void this.checkAndNotifyCompletion().catch((error: unknown) => {
       debugLogger.warn(
@@ -4458,26 +4452,24 @@ export class CoreToolScheduler {
               canonicalName,
               toolParams,
             );
-            const decision = await this.turnTiming.wrapAutoReview(
-              reqInfo.callId,
-              () =>
-                this.withToolApiTiming(reqInfo, () =>
-                  runInRequestGoalContext(reqInfo, () =>
-                    evaluateAutoMode({
-                      ctx: pmCtx,
-                      pmForcedAsk,
-                      forceReview:
-                        invocation.requiresAutoReviewOnAllow?.() === true,
-                      toolParams,
-                      ...classifierCtx,
-                      config: this.config,
-                      signal,
-                      skipClassifierReason: fallback.fallback
-                        ? fallback.reason
-                        : undefined,
-                    }),
-                  ),
+            const decision = await this.withToolApiTiming(reqInfo, () =>
+              runInRequestGoalContext(reqInfo, () =>
+                this.turnTiming.wrapAutoReview(reqInfo.callId, () =>
+                  evaluateAutoMode({
+                    ctx: pmCtx,
+                    pmForcedAsk,
+                    forceReview:
+                      invocation.requiresAutoReviewOnAllow?.() === true,
+                    toolParams,
+                    ...classifierCtx,
+                    config: this.config,
+                    signal,
+                    skipClassifierReason: fallback.fallback
+                      ? fallback.reason
+                      : undefined,
+                  }),
                 ),
+              ),
             );
             if (
               this.cancelPreExecutionIfAborted(reqInfo.callId, signal, toolSpan)
@@ -6049,8 +6041,7 @@ export class CoreToolScheduler {
         this.hookReplacedInputCallIds,
       );
 
-      for (let batchIndex = 0; batchIndex < batches.length; batchIndex++) {
-        const batch = batches[batchIndex]!;
+      for (const [batchIndex, batch] of batches.entries()) {
         this.turnTiming.onSubBatchStart(batchIndex === 0);
         try {
           if (batch.concurrent && batch.calls.length > 1) {
@@ -9008,9 +8999,7 @@ export class CoreToolScheduler {
         // next tool call arrived (#9420). Placed immediately before the
         // callback (no await in between) so the clear and the history commit
         // land in the same React render.
-        this.turnTiming.completeBatch(
-          completedCalls.map((call) => call.request.callId),
-        );
+        this.turnTiming.completeBatch(completedCalls);
         this.notifyToolCallsUpdate();
         if (this.onAllToolCallsComplete) {
           await this.onAllToolCallsComplete(completedCalls);
@@ -9393,11 +9382,11 @@ export class CoreToolScheduler {
               pendingTool.request.name,
               toolParams,
             );
-          const decision = await this.turnTiming.wrapAutoReview(
-            pendingTool.request.callId,
+          const decision = await this.withToolApiTiming(
+            pendingTool.request,
             () =>
-              this.withToolApiTiming(pendingTool.request, () =>
-                runInRequestGoalContext(pendingTool.request, () =>
+              runInRequestGoalContext(pendingTool.request, () =>
+                this.turnTiming.wrapAutoReview(pendingTool.request.callId, () =>
                   evaluateAutoMode({
                     ctx: pmCtx,
                     pmForcedAsk,
