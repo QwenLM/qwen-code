@@ -441,10 +441,11 @@ async function loadCachedTelemetrySidecar(
         current.estimatedBytes = prevEstimated + parsed.completeEstimatedBytes;
         sidecarCacheStatsForTest.incrementalReads += 1;
 
-        const cacheUnchanged =
-          sidecarInvalidationGeneration === generationBefore &&
-          telemetrySidecarCache.get(key) === current;
-        if (cacheUnchanged) {
+        // Per-entry invalidation stamp: the map identity of the entry captured
+        // at load start proves THIS entry was never removed, so an unrelated
+        // session bumping the global generation must not skip its accounting.
+        const entryStillCached = telemetrySidecarCache.get(key) === current;
+        if (entryStillCached) {
           telemetrySidecarCacheTotalBytes = Math.max(
             0,
             telemetrySidecarCacheTotalBytes -

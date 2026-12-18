@@ -19,7 +19,7 @@ Production profiling of a 4.9-hour `v0.30.6` daemon revealed four interacting tr
 
 - Serve `readProjectedHookTurn` with sidecar `hook_lifecycle` records directly from `CompactTurnHookProjection` with **0 calls to `loadFullIndex()`** on the steady path, preserving exact deletion and active-branch filtering semantics.
 - Add a bounded incremental `(dev, ino, parsedBytes)` LRU cache for `.telemetry.json` sidecars with per-file serialization and torn-tail immunity.
-- Explicitly bound the main daemon process's `indexCache` limits according to host memory budget without polluting the pre-listen fast-path bundle.
+- Explicitly bound the main daemon process's `indexCache` limits via two budget tiers selected from the daemon memory budget (not continuous host-RAM scaling), without polluting the pre-listen fast-path bundle.
 - Coalesce and debounce `.v4.json` / `.v4.proj.json` disk writes off the HTTP read path while preserving synchronous writes for short-lived CLI commands and flushing cleanly on daemon shutdown.
 
 ### Non-Goals
@@ -43,7 +43,7 @@ Production profiling of a 4.9-hour `v0.30.6` daemon revealed four interacting tr
 
 ### 3. Main Daemon `indexCache` Budget (`run-qwen-serve.ts`)
 
-- In deferred runtime loading (`loadServeRuntimeModules`), call `configureSessionTranscriptIndexCacheLimits` (`32 MiB / 64 MiB` on normal hosts, `16 MiB / 32 MiB` under `<=1024 MiB` or `insufficientMemory`, plus `persistedWriteDebounceMs: 5_000`) and flush pending writes during daemon shutdown via `flushPersistedTranscriptIndexWrites()`.
+- In deferred runtime loading (`loadServeRuntimeModules`), call `configureSessionTranscriptIndexCacheLimits` with a two-tier step function of the daemon memory budget: `16 MiB / 32 MiB` when `effectiveBudgetMb <= 1024` or `insufficientMemory`, otherwise `32 MiB / 64 MiB`. When `daemonMemoryBudget` is absent, the generous `32 MiB / 64 MiB` tier always applies regardless of actual host RAM. Also set `persistedWriteDebounceMs: 5_000` and flush pending writes during daemon shutdown via `flushPersistedTranscriptIndexWrites()`.
 
 ### 4. Coalesced Debounced Index Persistence (`session-transcript-persist-scheduler.ts`)
 

@@ -84,6 +84,61 @@ function makeHookRecord(
   );
 }
 
+// Holds the next fs.promises.open of targetPath so a test can interleave an
+// unrelated write while a cached load is suspended mid-await. no-follow-open
+// binds node:fs through the default import, so this spy intercepts it.
+function gateNextOpenOf(targetPath: string): {
+  opened: Promise<void>;
+  release: () => void;
+  restore: () => void;
+} {
+  let releaseGate!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    releaseGate = resolve;
+  });
+  let signalOpened!: () => void;
+  const opened = new Promise<void>((resolve) => {
+    signalOpened = resolve;
+  });
+  const realOpen = fs.promises.open;
+  let armed = true;
+  const spy = vi
+    .spyOn(fs.promises, 'open')
+    .mockImplementation(async (filePath, flags, mode) => {
+      if (armed && filePath === targetPath) {
+        armed = false;
+        signalOpened();
+        await gate;
+      }
+      return realOpen.call(fs.promises, filePath, flags, mode);
+    });
+  return { opened, release: releaseGate, restore: () => spy.mockRestore() };
+}
+
+function bulkTelemetryLines(targetBytes: number, tag: string): string[] {
+  const lines: string[] = [];
+  let bytes = 0;
+  for (let i = 0; bytes < targetBytes; i += 1) {
+    const line = `${JSON.stringify(
+      makeTelemetryRecord(`${tag}-${i}`, 'a1', {
+        'event.name': 'tool_call',
+        note: 'x'.repeat(4000),
+      }),
+    )}\n`;
+    lines.push(line);
+    bytes += Buffer.byteLength(line);
+  }
+  return lines;
+}
+
+function hookExecIds(records: ChatRecord[]): string[] {
+  return records.map(
+    (r) =>
+      (r.systemPayload as unknown as { uiEvent: { executionId: string } })
+        .uiEvent.executionId,
+  );
+}
+
 beforeEach(() => {
   clearSessionTelemetrySidecarCacheForTest();
 });
@@ -408,5 +463,248 @@ describe('session telemetry sidecar incremental LRU cache', () => {
     const after = getSessionTelemetrySidecarCacheStatsForTest();
     expect(after.fullReads).toBe(before.fullReads + 1);
     expect(after.incrementalReads).toBe(before.incrementalReads);
+  });
+
+  it('accounts grown entry bytes when an unrelated session bumps the invalidation generation mid-load', async () => {
+    const dir = await makeTempDir();
+    const pathA = sessionTelemetrySidecarPath(dir, 'sA');
+    const pathB = sessionTelemetrySidecarPath(dir, 'sB');
+    await fsp.writeFile(
+      pathA,
+      `${JSON.stringify(makeHookRecord('hk-a1', 'a1', 'p1', 'exec-a1', 'sA'))}\n`,
+      'utf8',
+    );
+    expect(
+      (await readSessionTelemetrySidecarRecords(pathA)).map((r) => r.uuid),
+    ).toEqual(['hk-a1']);
+    const before = getSessionTelemetrySidecarCacheStatsForTest();
+    expect(before.entries).toBe(1);
+
+    const appendedLine = `${JSON.stringify(makeHookRecord('hk-a2', 'a1', 'p1', 'exec-a2', 'sA'))}\n`;
+    await fsp.appendFile(pathA, appendedLine, 'utf8');
+
+    const gate = gateNextOpenOf(pathA);
+    try {
+      const load = readSessionTelemetrySidecarHookRecords(pathA, 'sA', 'p1');
+      await gate.opened;
+      // Unrelated session B invalidates while A's incremental load is mid-await.
+      await writeSessionTelemetrySidecarRecords(pathB, [
+        makeHookRecord('hk-b1', 'a1', 'p1', 'exec-b1', 'sB'),
+      ]);
+      gate.release();
+      expect((await load).map((r) => r.uuid)).toEqual(['hk-a1', 'hk-a2']);
+    } finally {
+      gate.restore();
+    }
+
+    const after = getSessionTelemetrySidecarCacheStatsForTest();
+    expect(after.incrementalReads).toBe(1);
+    expect(after.entries).toBe(1);
+    const appendedEstimate =
+      Buffer.byteLength(appendedLine.trim(), 'utf8') * 3 + 128;
+    expect(after.totalBytes).toBe(before.totalBytes + appendedEstimate);
+  });
+
+  it('still evicts a grown entry past the 16 MiB entry cap when an unrelated session invalidates mid-load', async () => {
+    const dir = await makeTempDir();
+    const pathA = sessionTelemetrySidecarPath(dir, 'sA');
+    const pathB = sessionTelemetrySidecarPath(dir, 'sB');
+    const estimateOfLine = (line: string): number =>
+      Buffer.byteLength(line.trim(), 'utf8') * 3 + 128;
+    const fillerLine = (i: number): string =>
+      `${JSON.stringify(
+        makeTelemetryRecord(
+          `t-${i}`,
+          'a1',
+          { 'event.name': 'qwen-code.api_response', note: 'x'.repeat(400) },
+          'sA',
+        ),
+      )}\n`;
+
+    const seedLines = [
+      `${JSON.stringify(makeHookRecord('hk-seed', 'a1', 'p1', 'exec-seed', 'sA'))}\n`,
+    ];
+    let seedEstimate = 256 + estimateOfLine(seedLines[0]!);
+    for (let i = 0; seedEstimate < 15 * 1024 * 1024; i += 1) {
+      const line = fillerLine(i);
+      seedLines.push(line);
+      seedEstimate += estimateOfLine(line);
+    }
+    await fsp.writeFile(pathA, seedLines.join(''), 'utf8');
+    expect((await fsp.stat(pathA)).size).toBeLessThan(8 * 1024 * 1024);
+    expect((await readSessionTelemetrySidecarRecords(pathA)).length).toBe(
+      seedLines.length,
+    );
+    const before = getSessionTelemetrySidecarCacheStatsForTest();
+    expect(before.entries).toBe(1);
+    expect(before.totalBytes).toBe(seedEstimate);
+
+    const appendLines = [
+      `${JSON.stringify(makeHookRecord('hk-appended', 'a1', 'p1', 'exec-appended', 'sA'))}\n`,
+    ];
+    let grownEstimate = seedEstimate + estimateOfLine(appendLines[0]!);
+    for (let i = 0; grownEstimate <= 16 * 1024 * 1024; i += 1) {
+      const line = fillerLine(100_000 + i);
+      appendLines.push(line);
+      grownEstimate += estimateOfLine(line);
+    }
+    await fsp.appendFile(pathA, appendLines.join(''), 'utf8');
+    expect((await fsp.stat(pathA)).size).toBeLessThan(8 * 1024 * 1024);
+
+    const gate = gateNextOpenOf(pathA);
+    try {
+      const load = readSessionTelemetrySidecarHookRecords(pathA, 'sA', 'p1');
+      await gate.opened;
+      await writeSessionTelemetrySidecarRecords(pathB, [
+        makeHookRecord('hk-b1', 'a1', 'p1', 'exec-b1', 'sB'),
+      ]);
+      gate.release();
+      expect((await load).map((r) => r.uuid)).toEqual([
+        'hk-seed',
+        'hk-appended',
+      ]);
+    } finally {
+      gate.restore();
+    }
+
+    const after = getSessionTelemetrySidecarCacheStatsForTest();
+    expect(after.incrementalReads).toBe(1);
+    expect(after.entries).toBe(0);
+    expect(after.totalBytes).toBe(0);
+  });
+
+  it('full-rereads a warm entry replaced cross-process via temp+rename even when the tail looks append-only', async () => {
+    const dir = await makeTempDir();
+    const sidecarPath = sessionTelemetrySidecarPath(dir, 's1');
+    const seed: ChatRecord[] = [
+      makeTelemetryRecord('t-head', 'a1', {
+        'event.name': 'tool_call',
+        note: 'h'.repeat(400),
+      }),
+      makeHookRecord('hk-1', 'a1', 'p1', 'exec-old'),
+    ];
+    for (let i = 0; i < 40; i += 1) {
+      seed.push(
+        makeTelemetryRecord(`t-${i}`, 'a1', {
+          'event.name': 'tool_call',
+          note: 'x'.repeat(400),
+        }),
+      );
+    }
+    const original = `${seed.map((r) => JSON.stringify(r)).join('\n')}\n`;
+    await fsp.writeFile(sidecarPath, original, 'utf8');
+    expect(
+      hookExecIds(
+        await readSessionTelemetrySidecarHookRecords(sidecarPath, 's1', 'p1'),
+      ),
+    ).toEqual(['exec-old']);
+    const before = getSessionTelemetrySidecarCacheStatsForTest();
+    expect(before.entries).toBe(1);
+
+    // Cross-process-style atomic replacement: identical head/tail fingerprint
+    // bytes, larger size, newer mtime — only dev/ino reveals the inode swap.
+    const replaced =
+      original.replace('exec-old', 'exec-new') +
+      `${JSON.stringify(makeHookRecord('hk-2', 'a1', 'p1', 'exec-appended'))}\n`;
+    const tempPath = path.join(dir, 'replacement.tmp');
+    fs.writeFileSync(tempPath, replaced, 'utf8');
+    const futureSec = (await fsp.stat(sidecarPath)).mtimeMs / 1000 + 10;
+    fs.utimesSync(tempPath, futureSec, futureSec);
+    fs.renameSync(tempPath, sidecarPath);
+
+    expect(
+      hookExecIds(
+        await readSessionTelemetrySidecarHookRecords(sidecarPath, 's1', 'p1'),
+      ),
+    ).toEqual(['exec-new', 'exec-appended']);
+    const after = getSessionTelemetrySidecarCacheStatsForTest();
+    expect(after.fullReads).toBe(before.fullReads + 1);
+    expect(after.incrementalReads).toBe(before.incrementalReads);
+    expect(after.entries).toBe(1);
+  });
+
+  it('bypasses the cache and evicts the warm entry when an append grows the sidecar past 8 MiB', async () => {
+    const dir = await makeTempDir();
+    const sidecarPath = sessionTelemetrySidecarPath(dir, 's1');
+    const seedLines = [
+      `${JSON.stringify(makeHookRecord('hk-seed', 'a1', 'p1', 'exec-seed'))}\n`,
+      ...bulkTelemetryLines(4.5 * 1024 * 1024, 'seed'),
+    ];
+    await fsp.writeFile(sidecarPath, seedLines.join(''), 'utf8');
+    expect((await readSessionTelemetrySidecarRecords(sidecarPath)).length).toBe(
+      seedLines.length,
+    );
+    const warm = getSessionTelemetrySidecarCacheStatsForTest();
+    expect(warm.entries).toBe(1);
+    expect(warm.fullReads).toBe(1);
+
+    const appendLines = [
+      `${JSON.stringify(makeHookRecord('hk-appended', 'a1', 'p1', 'exec-appended'))}\n`,
+      ...bulkTelemetryLines(3.6 * 1024 * 1024, 'grow'),
+    ];
+    await fsp.appendFile(sidecarPath, appendLines.join(''), 'utf8');
+    expect((await fsp.stat(sidecarPath)).size).toBeGreaterThan(8 * 1024 * 1024);
+
+    // The fast-path bypass must stream without a cached-load open: exactly
+    // one async open (the streaming reader's), not two.
+    const openSpy = vi.spyOn(fs.promises, 'open');
+    const hooks = await readSessionTelemetrySidecarHookRecords(
+      sidecarPath,
+      's1',
+      'p1',
+    );
+    const openCalls = openSpy.mock.calls.length;
+    openSpy.mockRestore();
+    expect(hooks.map((r) => r.uuid)).toEqual(['hk-seed', 'hk-appended']);
+    expect(openCalls).toBe(1);
+    const after = getSessionTelemetrySidecarCacheStatsForTest();
+    expect(after.entries).toBe(0);
+    expect(after.totalBytes).toBe(0);
+    expect(after.hits).toBe(warm.hits);
+    expect(after.fullReads).toBe(warm.fullReads);
+    expect(after.incrementalReads).toBe(warm.incrementalReads);
+    expect(after.bytesReadTotal).toBe(warm.bytesReadTotal);
+  });
+
+  it('bypasses the cache when the sidecar grows past 8 MiB between the fast stat and the open', async () => {
+    const dir = await makeTempDir();
+    const sidecarPath = sessionTelemetrySidecarPath(dir, 's1');
+    const seedLines = [
+      `${JSON.stringify(makeHookRecord('hk-seed', 'a1', 'p1', 'exec-seed'))}\n`,
+      ...bulkTelemetryLines(4.5 * 1024 * 1024, 'seed'),
+    ];
+    await fsp.writeFile(sidecarPath, seedLines.join(''), 'utf8');
+
+    const gate = gateNextOpenOf(sidecarPath);
+    try {
+      const load = readSessionTelemetrySidecarHookRecords(
+        sidecarPath,
+        's1',
+        'p1',
+      );
+      await gate.opened;
+      await fsp.appendFile(
+        sidecarPath,
+        [
+          `${JSON.stringify(makeHookRecord('hk-appended', 'a1', 'p1', 'exec-appended'))}\n`,
+          ...bulkTelemetryLines(3.6 * 1024 * 1024, 'grow'),
+        ].join(''),
+        'utf8',
+      );
+      gate.release();
+      expect((await load).map((r) => r.uuid)).toEqual([
+        'hk-seed',
+        'hk-appended',
+      ]);
+    } finally {
+      gate.restore();
+    }
+
+    const after = getSessionTelemetrySidecarCacheStatsForTest();
+    expect(after.entries).toBe(0);
+    expect(after.hits).toBe(0);
+    expect(after.fullReads).toBe(0);
+    expect(after.incrementalReads).toBe(0);
+    expect(after.bytesReadTotal).toBe(0);
   });
 });

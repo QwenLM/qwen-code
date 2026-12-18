@@ -19,7 +19,7 @@
 
 - 让含 sidecar `hook_lifecycle` 记录的 `readProjectedHookTurn` 直接基于 `CompactTurnHookProjection` 完成过滤与缓存，稳态 **0 次调用 `loadFullIndex()`**，且删除/活跃分支过滤语义 100% 等价。
 - 为 `.telemetry.json` 增加有界 LRU `(dev, ino, parsedBytes)` 增量解析缓存，具备单文件串行化与半行免疫能力。
-- 在主 Daemon 进程按内存预算显式封顶 `indexCache` 上限，且不污染 pre-listen fast-path bundle。
+- 在主 Daemon 进程按内存预算选取两档预算档位显式封顶 `indexCache` 上限（非随宿主内存连续缩放），且不污染 pre-listen fast-path bundle。
 - 将 `.v4.json` / `.v4.proj.json` 落盘改为按文件合并的去抖后台写，同时保持短生命周期 CLI 默认同步语义并在 Daemon 关闭时完整刷盘。
 
 ### 非目标
@@ -43,7 +43,7 @@
 
 ### 3. 主 Daemon 显式 `indexCache` 限额（`run-qwen-serve.ts`）
 
-- 在延迟加载路径 `loadServeRuntimeModules` 调用 `configureSessionTranscriptIndexCacheLimits`（常规主机 `32 MiB / 64 MiB`，低内存预算 `<=1024 MiB` 或 `insufficientMemory` 时 `16 MiB / 32 MiB`，去抖 `persistedWriteDebounceMs: 5_000`），并在退出阶段并发调用 `flushPersistedTranscriptIndexWrites()`。
+- 在延迟加载路径 `loadServeRuntimeModules` 调用 `configureSessionTranscriptIndexCacheLimits`，按内存预算取两档阶梯档位：`effectiveBudgetMb <= 1024` 或 `insufficientMemory` 时为 `16 MiB / 32 MiB`，否则为 `32 MiB / 64 MiB`；未提供 `daemonMemoryBudget` 时无论实际宿主内存多大，一律取宽松的 `32 MiB / 64 MiB` 档。去抖 `persistedWriteDebounceMs: 5_000`，并在退出阶段并发调用 `flushPersistedTranscriptIndexWrites()`。
 
 ### 4. 按文件去抖合并异步落盘（`session-transcript-persist-scheduler.ts`）
 
