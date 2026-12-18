@@ -4,15 +4,31 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { X } from 'lucide-react';
+import {
+  GitBranchIcon,
+  GitPullRequestIcon,
+  ListChecksIcon,
+  ListXIcon,
+  X,
+} from 'lucide-react';
 import { useEffect, useState, type ReactNode, type RefObject } from 'react';
 import type { EditorHandle } from '../../hooks/useComposerCore';
 import type { WebShellLanguage } from '../../i18n-language';
+import { FollowupButton } from '../FollowupSuggestions';
 import { SessionActionSheet } from '../sidebar/SessionActionSheet';
 import { Button } from '../ui/button';
 import { statusActions, type StatusInput } from './actions';
 import { statusMessages } from './messages';
 import { usePrSuggestions, type PrSuggestionOptions } from './PrSuggestions';
+
+const statusIcons = {
+  review: GitPullRequestIcon,
+  checks: GitPullRequestIcon,
+  conflict: GitPullRequestIcon,
+  git: GitBranchIcon,
+  failed: ListXIcon,
+  draft: ListChecksIcon,
+};
 
 interface Settings {
   settings: readonly { key: string; values: { effective?: unknown } }[];
@@ -120,20 +136,20 @@ export function useStatusTail(options: Options) {
   const leadingTail = (
     <>
       {leading}
-      {quick?.tail}
-      {items.length > 0 && (
+      {items.length > 0 ? (
         <div
           role="group"
           aria-label={text.title}
-          className="mt-3 flex min-w-0 flex-wrap items-center gap-1 text-sm"
+          className="group/status relative mt-3 flex min-w-0 flex-col items-start gap-1.5 pe-8 *:mt-0 pointer-coarse:pe-[44px]"
         >
-          <span className="text-muted-foreground">{text.title}</span>
+          {quick?.tail}
           {items.map(({ kind, number, expires }) => (
-            <Button
+            <FollowupButton
               key={kind}
-              variant="outline"
-              type="button"
-              className="h-auto min-h-9 max-w-full whitespace-normal break-words pointer-coarse:min-h-[44px]"
+              icon={statusIcons[kind]}
+              label={
+                number === undefined ? text[kind] : `${text[kind]} · #${number}`
+              }
               onClick={(event) => {
                 event.stopPropagation();
                 if (Date.now() >= expires) return;
@@ -146,21 +162,20 @@ export function useStatusTail(options: Options) {
                   editor.insertText(text.prompt);
                 } else setTrigger(event.currentTarget);
               }}
-            >
-              {text[kind]}
-              {number !== undefined && ` · #${number}`}
-            </Button>
+            />
           ))}
           <Button
             variant="ghost"
             type="button"
-            className="size-9 pointer-coarse:size-[44px]"
+            className="absolute end-0 top-0 size-6 text-muted-foreground opacity-0 group-hover/status:opacity-100 group-focus-within/status:opacity-100 pointer-coarse:size-[44px] pointer-coarse:opacity-100"
             aria-label={text.dismiss}
             onClick={() => setDismissed(sessionKey)}
           >
             <X aria-hidden="true" />
           </Button>
         </div>
+      ) : (
+        quick?.tail
       )}
       {pr && summary && trigger && (
         <SessionActionSheet

@@ -14,6 +14,7 @@ enum HarnessFeature {
     PERMISSION_RULES("permission-rules/1", APPROVAL_SELECTION),
     AGENT_DEFINITION_APPROVAL_SELECTION("agent-definition-approval-selection/1", APPROVAL_SELECTION),
     PUBLIC_CHILD_AGENTS("public-child-agents/1", APPROVAL_SELECTION),
+    EXTERNAL_PACKAGE_CHILDREN("external-workspace-package-children/1", PUBLIC_CHILD_AGENTS),
     PLAN_MODE("plan-mode/1", null),
     MODEL_SELECTION("model-selection/1", null),
     MODEL_CONFIGURATION("session-model-config/1", null),

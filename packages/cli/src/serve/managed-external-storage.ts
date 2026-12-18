@@ -11,9 +11,9 @@ import {
   parseManagedContextBoot,
   type ManagedContextBoot,
 } from './managed-context-envelope.js';
+import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
 import { publisherFields } from './managed-shell-publisher.js';
 import { realpathDeepestExisting } from './managed-runtime-tool-executor.js';
-import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
 import {
   EXTERNAL_SHELL_CAPABILITY_DIGEST,
   isWorkspaceToolCapability,

@@ -729,7 +729,7 @@ class JournalLockContractTest {
     }
 
     private long roots() {
-        return trace.successful(TENANT, SESSION).stream().filter(event -> event.sql().startsWith("select tenant_id, session_id from ma_session ")
+        return trace.successful(TENANT, SESSION).stream().filter(event -> event.sql().startsWith("select is_publication_retention_registered from ma_session ")
                 || event.sql().contains("is_publication_retention_registered, retired_at from ma_session ")).count();
     }
 
