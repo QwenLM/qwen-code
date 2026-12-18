@@ -28,7 +28,10 @@
   background: color-mix(in srgb, var(--muted) 55%, transparent);
   color: var(--foreground);
   font: inherit;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 18px;
   cursor: pointer;
   white-space: nowrap;
@@ -57,7 +60,10 @@
 :global([data-web-shell-mobile-composer]) .item {
   min-height: 44px;
   padding: 6px 12px;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
 }
 
 @media (pointer: coarse) {

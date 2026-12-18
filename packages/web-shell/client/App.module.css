@@ -1628,7 +1628,10 @@
   background: color-mix(in srgb, var(--primary) 14%, transparent);
   color: var(--primary);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 700;
   line-height: 1;
 }
