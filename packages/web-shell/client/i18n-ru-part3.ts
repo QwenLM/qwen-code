@@ -766,7 +766,6 @@ export const RU_PART3: Record<
   'sidebar.more': 'Ещё',
   'sidebar.navigation': 'Основная навигация',
   'sidebar.toggleMenu': 'Переключить меню',
-  'sidebar.newChat': 'Новый чат',
   'sidebar.newTask': 'Новая сессия',
   'sidebar.overloadPaused': 'Система перегружена — новые задачи приостановлены',
   'sidebar.overloadDetail': (v) =>

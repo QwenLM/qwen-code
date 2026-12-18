@@ -89,7 +89,7 @@ function renderChips(options: {
       )}
       <ComposerTaskChips
         tasks={options.tasks}
-        sessionKey={options.sessionKey ?? options.fleet.sessionKey}
+        sessionKey={options.sessionKey}
         includeAgents={false}
         onSelectTask={onSelectTask}
         subSessionFleet={options.fleet}
@@ -108,7 +108,7 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
     const single = makeSubSession({ id: 'one', status: 'running' });
     const { onSelectTask } = renderChips({
       tasks: [single],
-      fleet: { sessionKey: 'parent-1', subSessions: [single] },
+      fleet: { subSessions: [single] },
     });
 
     const chip = container.querySelector<HTMLButtonElement>(
@@ -126,7 +126,7 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
     const doneB = makeSubSession({ id: 'b', status: 'cancelled' });
     renderChips({
       tasks: [doneA, doneB],
-      fleet: { sessionKey: 'parent-1', subSessions: [doneA, doneB] },
+      fleet: { subSessions: [doneA, doneB] },
     });
     expect(
       container.querySelector('[data-testid="composer-task-chips"]'),
@@ -144,7 +144,7 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
 
     renderChips({
       tasks: [...allTen, makeShell('s-1')],
-      fleet: { sessionKey: 'parent-1', subSessions: allTen },
+      fleet: { subSessions: allTen },
     });
 
     const chips = Array.from(
@@ -167,7 +167,7 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
     ];
     renderChips({
       tasks: failedFleet,
-      fleet: { sessionKey: 'parent-1', subSessions: failedFleet },
+      fleet: { subSessions: failedFleet },
     });
     const failedChip = container.querySelector<HTMLButtonElement>(
       'button[data-kind="session"]',
@@ -185,7 +185,7 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
     ];
     renderChips({
       tasks: mixedFleet,
-      fleet: { sessionKey: 'parent-1', subSessions: mixedFleet },
+      fleet: { subSessions: mixedFleet },
     });
     const waitingChip = container.querySelector<HTMLButtonElement>(
       'button[data-kind="session"]',
@@ -201,7 +201,7 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
     ];
     renderChips({
       tasks: runningFailedFleet,
-      fleet: { sessionKey: 'parent-1', subSessions: runningFailedFleet },
+      fleet: { subSessions: runningFailedFleet },
     });
     const runningFailedChip = container.querySelector<HTMLButtonElement>(
       'button[data-kind="session"]',
@@ -270,7 +270,6 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
       onSelectTask,
       withPortalSlot: true,
       fleet: {
-        sessionKey: 'parent-1',
         subSessions: fleetTasks,
         baseWorkspaceCwd: '/work/qwen-code',
         catalogSummaries: summaries,
@@ -366,7 +365,6 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
       onSelectTask,
       withPortalSlot: true,
       fleet: {
-        sessionKey: 'parent-1',
         subSessions: [a, b],
         onOpenSubSession,
       },
@@ -377,12 +375,12 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
     )!;
     act(() => chip.click());
     const slot = container.querySelector('[data-testid="portal-slot"]')!;
-    const open = slot.querySelector<HTMLButtonElement>(
+    const openButtons = slot.querySelectorAll<HTMLButtonElement>(
       '[data-testid="composer-task-open"]',
-    )!;
-    act(() => open.click());
+    );
+    act(() => openButtons[1]!.click());
 
-    expect(onOpenSubSession).toHaveBeenCalledWith(a);
+    expect(onOpenSubSession).toHaveBeenCalledWith(b);
     expect(onSelectTask).not.toHaveBeenCalled();
     expect(slot.querySelector('[data-testid="composer-task-list"]')).toBeNull();
   });
@@ -407,7 +405,6 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
     renderChips({
       tasks: [local, ...getRemoteRunChipTasks([remoteRun])],
       fleet: {
-        sessionKey: 'parent-1',
         subSessions: [local, done],
       },
     });
@@ -415,7 +412,74 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
     const chip = container.querySelector<HTMLButtonElement>(
       'button[data-kind="session"]',
     )!;
-    expect(chip.textContent).toBe('1 sub-session waiting (1/2)');
+    expect(chip.textContent).toBe('1 sub-session (1/2) · 1 run waiting');
+    expect(chip.getAttribute('title')).toContain('1 run waiting');
+    act(() => chip.click());
+    const slot = container.querySelector('[data-testid="composer-task-list"]')!;
+    expect(slot.textContent).toContain('1 run waiting');
+    expect(
+      slot.querySelector('[role="progressbar"]')?.getAttribute('aria-label'),
+    ).toContain('1 run waiting');
+  });
+
+  it('keeps the sub-session failure count and failed styling when a remote run is waiting', () => {
+    const failed = makeSubSession({
+      id: 'failed',
+      sessionId: 'sess-failed',
+      status: 'failed',
+    });
+    const done = makeSubSession({
+      id: 'done',
+      sessionId: 'sess-done',
+      status: 'completed',
+    });
+    const remoteRun: SessionAgentRunFrame = {
+      type: 'run',
+      sessionId: 'parent-1',
+      runId: 'remote-wait',
+      author: { agentId: 'reviewer', name: 'Reviewer' },
+      executionMode: 'managed-host',
+      status: 'awaiting_approval',
+      activityAt: 100,
+    };
+    renderChips({
+      tasks: [failed, ...getRemoteRunChipTasks([remoteRun])],
+      fleet: { subSessions: [failed, done] },
+    });
+
+    const chip = container.querySelector<HTMLButtonElement>(
+      'button[data-kind="session"]',
+    )!;
+    expect(chip.textContent).toBe('1 sub-session failed (1/2) · 1 run waiting');
+    expect(chip.hasAttribute('data-failed')).toBe(true);
+    expect(chip.hasAttribute('data-waiting')).toBe(false);
+  });
+
+  it('opens the fleet popover with only one chip-eligible session task', () => {
+    const running = makeSubSession({ id: 'run', status: 'running' });
+    const done = makeSubSession({
+      id: 'done',
+      status: 'completed',
+      endTime: 5,
+    });
+    renderChips({
+      tasks: [running, done],
+      fleet: { subSessions: [running, done] },
+    });
+
+    const chip = container.querySelector<HTMLButtonElement>(
+      'button[data-kind="session"]',
+    )!;
+    expect(chip.textContent).toBe('1 sub-session (1/2)');
+    act(() => chip.click());
+
+    const list = container.querySelector<HTMLElement>(
+      '[data-testid="composer-task-list"]',
+    );
+    expect(list).not.toBeNull();
+    expect(
+      list!.querySelectorAll('[data-testid="composer-task-row"]'),
+    ).toHaveLength(2);
   });
 
   it('resets popover state on session switch, supports zh-CN, and keeps coexisting remote-run rows', () => {
@@ -442,9 +506,9 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
     const onCancel = vi.fn();
     renderChips({
       language: 'zh-CN',
+      sessionKey: 'parent-1',
       tasks: [a, b, ...getRemoteRunChipTasks([remoteRun])],
       fleet: {
-        sessionKey: 'parent-1',
         subSessions: [a, b],
         cancellingSubSessionIds: new Set(['sess-a']),
         onCancelSubSession: onCancel,
@@ -473,9 +537,9 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
     // Switching sessions collapses the open popover.
     renderChips({
       language: 'zh-CN',
+      sessionKey: 'parent-2',
       tasks: [a, b],
       fleet: {
-        sessionKey: 'parent-2',
         subSessions: [a, b],
       },
     });

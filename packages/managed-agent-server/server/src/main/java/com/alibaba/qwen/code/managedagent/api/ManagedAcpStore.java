@@ -956,27 +956,27 @@ public final class ManagedAcpStore {
                 Long.class, connectionHash);
         if (!emittedRows.isEmpty() && emittedRows.getFirst() != null && emittedRows.getFirst() > 0L) {
             long maxDeliveredEventId = emittedRows.getFirst();
-            List<Long> delivered = jdbc.queryForList(
+            List<Long> cutoff = jdbc.queryForList(
                     "SELECT emitted_event_id FROM ma_acp_control_request WHERE connection_hash = ?"
                             + " AND stream_scope = 'CONTROL' AND state IN ('COMPLETED', 'FAILED')"
                             + " AND emitted_event_id IS NOT NULL AND emitted_event_id <= ?"
-                            + " ORDER BY emitted_event_id DESC",
-                    Long.class, connectionHash, maxDeliveredEventId);
-            if (delivered.size() > CONTROL_RETAIN_DELIVERED) {
-                long keepMinEventId = delivered.get(CONTROL_RETAIN_DELIVERED - 1);
+                            + " ORDER BY emitted_event_id DESC LIMIT 1 OFFSET ?",
+                    Long.class, connectionHash, maxDeliveredEventId, CONTROL_RETAIN_DELIVERED - 1);
+            if (!cutoff.isEmpty()) {
+                long keepMinEventId = cutoff.getFirst();
                 jdbc.update("DELETE FROM ma_acp_control_request WHERE connection_hash = ?"
                                 + " AND stream_scope = 'CONTROL' AND state IN ('COMPLETED', 'FAILED')"
                                 + " AND emitted_event_id IS NOT NULL AND emitted_event_id < ?",
                         connectionHash, keepMinEventId);
             }
         }
-        List<Long> deliveredSession = jdbc.queryForList(
+        List<Long> sessionCutoff = jdbc.queryForList(
                 "SELECT id FROM ma_acp_control_request WHERE connection_hash = ? AND stream_scope = 'SESSION'"
                         + " AND state IN ('COMPLETED', 'FAILED') AND emitted_event_id IS NOT NULL"
-                        + " ORDER BY id DESC",
-                Long.class, connectionHash);
-        if (deliveredSession.size() > CONTROL_RETAIN_DELIVERED) {
-            long keepMinId = deliveredSession.get(CONTROL_RETAIN_DELIVERED - 1);
+                        + " ORDER BY id DESC LIMIT 1 OFFSET ?",
+                Long.class, connectionHash, CONTROL_RETAIN_DELIVERED - 1);
+        if (!sessionCutoff.isEmpty()) {
+            long keepMinId = sessionCutoff.getFirst();
             jdbc.update("DELETE FROM ma_acp_control_request WHERE connection_hash = ? AND stream_scope = 'SESSION'"
                             + " AND state IN ('COMPLETED', 'FAILED') AND emitted_event_id IS NOT NULL AND id < ?",
                     connectionHash, keepMinId);

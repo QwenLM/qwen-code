@@ -154,7 +154,7 @@ Web Shell surfaces leave two blind spots:
   `session-catalog-store` for matching `workspaceCwd + sessionId` (zero extra
   network calls) to surface `gitBranch` and `prSignal`.
 - Computes aggregate counts (`total`, `completed`, `running`, `waiting`,
-  `failed`, `cancelled`) and `shouldShowBanner = total >= 2 && (running > 0 || waiting > 0 || failed > 0)`.
+  `failed`, `cancelled`) and `shouldShowFleetChip = total >= 2 && (running > 0 || waiting > 0 || failed > 0)`.
 - Preserves input ordering within the same priority bucket so existing
   `EnvironmentPanel` contracts remain intact.
 
@@ -172,11 +172,15 @@ Web Shell surfaces leave two blind spots:
   (`!task.daemonLink`).
 - Instead of mounting a separate top banner above the transcript, `ComposerTaskChips`
   upgrades its bottom `session` chip into a compact sub-session fleet chip
-  whenever `shouldShowBanner` is true (showing waiting, running, or failed counts
+  whenever `shouldShowFleetChip` is true (showing waiting, running, or failed counts
   alongside `(completed/total)` progress). Expanding the chip opens the shared
   popover above the composer with a segmented progress bar, priority-sorted rows
   (location tag, PR quick signal, inline stop for local running/waiting launches),
   and a one-tap `Fleet panel` button to open the full right environment panel.
+- The chip and popover progress counts stay sub-session-only; waiting
+  managed-host runs are appended as a separate `N runs waiting` attention suffix
+  in the chip label, chip tooltip, popover header, and progressbar aria-label.
+  They no longer suppress the sub-session failed count or failed styling.
 
 ### 3. Independent i18n Module & Transcript Bundle Protection
 

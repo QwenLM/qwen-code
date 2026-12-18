@@ -481,7 +481,6 @@ describe('App sub-sessions in the environment panel', () => {
     ).toBeNull();
     expect(testState.latestTaskChipsSessionKey).toBe('session-1');
     expect(testState.latestTaskChipsSubSessionFleet).toMatchObject({
-      sessionKey: 'session-1',
       subSessions: [
         expect.objectContaining({ id: 'child-1', sessionId: 'child-1' }),
         expect.objectContaining({ id: 'child-2', sessionId: 'child-2' }),

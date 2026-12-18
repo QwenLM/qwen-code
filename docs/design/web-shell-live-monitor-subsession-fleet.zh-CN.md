@@ -128,7 +128,7 @@
 - 通过只读读取已缓存的 `session-catalog-store`（按 `workspaceCwd + sessionId` 匹配，
   **零新增网络请求**）为子会话补充 `gitBranch` 与 `prSignal`。
 - 计算汇总计数（`total`、`completed`、`running`、`waiting`、`failed`、`cancelled`）
-  与横幅可见性条件 `shouldShowBanner = total >= 2 && (running > 0 || waiting > 0 || failed > 0)`。
+  与集群胶囊可见性条件 `shouldShowFleetChip = total >= 2 && (running > 0 || waiting > 0 || failed > 0)`。
 - 同一状态优先级桶内保持传入顺序，完全兼容既有 `EnvironmentPanel` 单测契约。
 
 #### 面板与底部任务胶囊集群入口（`SubSessionFleetPanel.tsx`、`ComposerTaskChips.tsx`）
@@ -141,10 +141,13 @@
   快速信号，并在主按钮外侧以兄弟按钮形式为本地运行/待干预子会话提供原地「停止」操作
   （杜绝按钮嵌套，且远端 `daemonLink` 子会话不显示停止按钮）。
 - 不再在聊天区顶部额外渲染横幅，改为由底部的 `ComposerTaskChips` 在满足
-  `shouldShowBanner` 时将 `session` 胶囊升级为紧凑子任务集群胶囊（展示待处理/运行中/
+  `shouldShowFleetChip` 时将 `session` 胶囊升级为紧凑子任务集群胶囊（展示待处理/运行中/
   失败数与 `(已完成/总数)` 进度）；点击后在输入框上方共享弹层内展示分段进度条、按
   状态优先级排序的列表（含位置标签、PR 快速信号、本地运行/待干预行的原地停止按钮）
   以及一键打开右侧集群面板按钮，兼顾桌面与移动端单手操作体验。
+- 胶囊与弹层进度计数只统计子会话；处于待批准状态的托管主机运行会以独立的
+  `N 个远程任务待处理` 注意后缀追加到胶囊文案、悬停提示、弹层标题计数与进度条
+  `aria-label` 中，且不再掩盖子会话的失败计数或失败样式。
 
 ### 3. 独立 i18n 模块与只读 Transcript 产物体积保护
 
