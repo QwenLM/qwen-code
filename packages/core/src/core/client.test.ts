@@ -13553,11 +13553,16 @@ Other open files:
           turnEnded = true;
         })();
 
-        // Wait for the stream to reach the hook request and then give any
-        // wrong early return a chance to be observed as turnEnded.
+        // Wait for the dispatch rather than counting microtasks: the depth
+        // grows whenever sendMessageStream gains an await.
         await vi.waitFor(() => {
           expect(mockMessageBus.request).toHaveBeenCalledTimes(1);
         });
+        // Then give the generator ample time to run to its end if it (wrongly)
+        // didn't wait for the hook delivery.
+        for (let i = 0; i < 100; i++) {
+          await Promise.resolve();
+        }
         // Regression: in a short-lived process (headless -p), returning here
         // would drop the queued is_final payload on process exit.
         expect(turnEnded).toBe(false);
