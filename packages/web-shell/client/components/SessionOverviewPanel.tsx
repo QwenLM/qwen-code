@@ -127,11 +127,13 @@ import {
   isCancellableCard,
   isCurrentSession,
   isLiveVoiceCard,
+  isStackBlockingCard,
   matchesOverviewFilter,
   openSessionContext,
-  readGroupByParentPreference,
-  writeGroupByParentPreference,
+  readOverviewGroupingPreference,
+  writeOverviewGroupingPreference,
   type OverviewDisplayRow,
+  type OverviewGrouping,
   type SessionCard,
   type SessionCardStatus,
   type SessionIdentity,
@@ -143,6 +145,7 @@ import {
   OverviewRowStatusCue,
   OverviewStatusCell,
 } from './overview/OverviewProgressBadges';
+import { OverviewStackBadge } from './overview/OverviewStackBadge';
 import {
   overviewViewport,
   OverviewWithSideSession,
@@ -587,6 +590,10 @@ function SessionOverviewPanelInner({
       fallbackStatusSessions,
     ],
   );
+  const cardsById = useMemo(
+    () => new Map(cards.map((card) => [card.sessionId, card])),
+    [cards],
+  );
   const sideSession = useOverviewSideSession({
     host: sideSessionHost,
     cards,
@@ -607,9 +614,12 @@ function SessionOverviewPanelInner({
   const [overviewViewState, setOverviewViewState] =
     useState<(typeof overviewViews)[number]>('sessions');
   const [overviewRefreshVersion, setOverviewRefreshVersion] = useState(0);
-  const [groupByParent, setGroupByParent] = useState<boolean>(() =>
-    readGroupByParentPreference(),
+  const [grouping, setGrouping] = useState<OverviewGrouping>(() =>
+    readOverviewGroupingPreference(),
   );
+  const groupByParent = grouping === 'parent';
+  const groupByStack = grouping === 'stack';
+  const [stackOnly, setStackOnly] = useState(false);
   const [expandedParentIds, setExpandedParentIds] = useState<Set<string>>(
     () => new Set(),
   );
@@ -734,10 +744,17 @@ function SessionOverviewPanelInner({
     }
     return list;
   }, [modelCards, excludedWorkspaceCwds, searchQuery]);
+  const stackScopedCards = useMemo(
+    () =>
+      stackOnly
+        ? searchedCards.filter((card) => Boolean(card.stack))
+        : searchedCards,
+    [searchedCards, stackOnly],
+  );
   const clearLocalSelection = useCallback(() => setRowSelection({}), []);
   const localFilterCounts = useMemo(
-    () => countOverviewFilters(searchedCards),
-    [searchedCards],
+    () => countOverviewFilters(stackScopedCards),
+    [stackScopedCards],
   );
   const managed = useOverviewManagedFleet({
     managedFleet,
@@ -768,21 +785,44 @@ function SessionOverviewPanelInner({
     if (managed.providerFilter === 'managed') setOverviewViewState('sessions');
   }, [managed.providerFilter]);
   const triage = useMemo(
-    () => deriveOverviewTriage(searchedCards),
-    [searchedCards],
+    () => deriveOverviewTriage(stackScopedCards),
+    [stackScopedCards],
   );
   const filteredCards = useMemo(() => {
-    let list = searchedCards.filter((card) =>
+    let list = stackScopedCards.filter((card) =>
       matchesOverviewFilter(card, statusFilter),
     );
     if (triageFilter === null) return list;
     list = list.filter((card) => matchesOverviewTriage(card, triageFilter));
     if (sorting.length === 0) list = sortCardsForTriage(list, triageFilter);
     return list;
-  }, [searchedCards, statusFilter, triageFilter, sorting]);
-  const updateGroupByParent = useCallback((next: boolean) => {
-    setGroupByParent(next);
-    writeGroupByParentPreference(next);
+  }, [stackScopedCards, statusFilter, triageFilter, sorting]);
+  const handleGroupByParentChange = useCallback((enabled: boolean) => {
+    setGrouping((prev) => {
+      const next: OverviewGrouping = enabled
+        ? 'parent'
+        : prev === 'parent'
+          ? 'flat'
+          : prev;
+      if (next === prev) return prev;
+      writeOverviewGroupingPreference(next);
+      return next;
+    });
+  }, []);
+  const handleGroupByStackChange = useCallback((enabled: boolean) => {
+    setGrouping((prev) => {
+      const next: OverviewGrouping = enabled
+        ? 'stack'
+        : prev === 'stack'
+          ? 'flat'
+          : prev;
+      if (next === prev) return prev;
+      writeOverviewGroupingPreference(next);
+      return next;
+    });
+  }, []);
+  const handleStackOnlyChange = useCallback((enabled: boolean) => {
+    setStackOnly(enabled);
   }, []);
   const handleStatusFilterChange = (next: SessionOverviewFilter) => {
     setStatusFilter(next);
@@ -798,9 +838,16 @@ function SessionOverviewPanelInner({
     }
   }, [isNarrowOverview, localSessionsView]);
   const toggleGroupByParent = useCallback(() => {
-    setGroupByParent((prev) => {
-      const next = !prev;
-      writeGroupByParentPreference(next);
+    setGrouping((prev) => {
+      const next = prev === 'parent' ? 'flat' : 'parent';
+      writeOverviewGroupingPreference(next);
+      return next;
+    });
+  }, []);
+  const toggleGroupByStack = useCallback(() => {
+    setGrouping((prev) => {
+      const next = prev === 'stack' ? 'flat' : 'stack';
+      writeOverviewGroupingPreference(next);
       return next;
     });
   }, []);
@@ -1848,10 +1895,11 @@ function SessionOverviewPanelInner({
     () =>
       buildOverviewDisplayRows(filteredCards, {
         groupByParent,
+        groupByStack,
         expandedParentIds,
         sortByTime,
       }),
-    [expandedParentIds, filteredCards, groupByParent, sortByTime],
+    [expandedParentIds, filteredCards, groupByParent, groupByStack, sortByTime],
   );
 
   // User-driven filters reset the view; live status/catalog updates keep the
@@ -1863,7 +1911,8 @@ function SessionOverviewPanelInner({
     setDetailsOpen(null);
   }, [
     excludedWorkspaceCwds,
-    groupByParent,
+    grouping,
+    stackOnly,
     searchQuery,
     statusFilter,
     triageFilter,
@@ -1878,6 +1927,7 @@ function SessionOverviewPanelInner({
     excludedWorkspaceCwds,
     searchQuery,
     statusFilter,
+    stackOnly,
     triageFilter,
     model,
     channel,
@@ -1970,6 +2020,7 @@ function SessionOverviewPanelInner({
             card,
             depth,
             isGroupParent,
+            groupKind,
             isExpanded,
             childAggregate,
             isOrphanChild,
@@ -1996,9 +2047,13 @@ function SessionOverviewPanelInner({
                     )}
                     aria-expanded={isExpanded}
                     aria-label={t(
-                      isExpanded
-                        ? 'sessionsOverview.collapseGroup'
-                        : 'sessionsOverview.expandGroup',
+                      groupKind === 'stack'
+                        ? isExpanded
+                          ? 'sessionsOverview.collapseStackGroup'
+                          : 'sessionsOverview.expandStackGroup'
+                        : isExpanded
+                          ? 'sessionsOverview.collapseGroup'
+                          : 'sessionsOverview.expandGroup',
                       { name: card.label },
                     )}
                     data-web-shell-overview-group-expand
@@ -2059,7 +2114,7 @@ function SessionOverviewPanelInner({
                     />
                   </form>
                 ) : (
-                  <div className="flex min-w-0 flex-1 items-center gap-1 px-1 font-semibold text-current">
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1 px-1 font-semibold text-current">
                     <OverviewRowStatusCue card={card} t={t} />
                     <SessionDetailsTooltip {...sessionDetailsProps(card)}>
                       <button
@@ -2095,6 +2150,43 @@ function SessionOverviewPanelInner({
                         {t('sessionsOverview.current')}
                       </Badge>
                     )}
+                    {card.stack && (
+                      <OverviewStackBadge
+                        stack={card.stack}
+                        currentSessionId={card.sessionId}
+                        cardsById={cardsById}
+                        onOpenCard={openSession}
+                        t={t}
+                      />
+                    )}
+                    {card.stackImpact &&
+                      card.stackImpact.blockedUpstreamCount > 0 && (
+                        <Badge
+                          variant="outline"
+                          className="shrink-0 text-[10px] font-normal text-muted-foreground"
+                          data-web-shell-overview-waiting-upstream={
+                            card.stackImpact.blockedUpstreamCount
+                          }
+                        >
+                          {t('sessionsOverview.waitingUpstream')}
+                        </Badge>
+                      )}
+                    {card.stackImpact &&
+                      card.stackImpact.downstreamCount > 0 &&
+                      isStackBlockingCard(card) &&
+                      !(isGroupParent && groupKind === 'stack') && (
+                        <Badge
+                          variant="outline"
+                          className="shrink-0 text-[10px] font-normal text-muted-foreground"
+                          data-web-shell-overview-downstream-impact={
+                            card.stackImpact.downstreamCount
+                          }
+                        >
+                          {t('sessionsOverview.downstreamImpactCount', {
+                            count: card.stackImpact.downstreamCount,
+                          })}
+                        </Badge>
+                      )}
                     {isOrphanChild && (
                       <Badge
                         variant="outline"
@@ -2105,7 +2197,11 @@ function SessionOverviewPanelInner({
                       </Badge>
                     )}
                     {childAggregate && (
-                      <OverviewGroupBadges aggregate={childAggregate} t={t} />
+                      <OverviewGroupBadges
+                        aggregate={childAggregate}
+                        groupKind={groupKind}
+                        t={t}
+                      />
                     )}
                   </div>
                 )}
@@ -2212,6 +2308,7 @@ function SessionOverviewPanelInner({
               <OverviewMobileProgressStrip
                 card={card}
                 childAggregate={childAggregate}
+                groupKind={groupKind}
                 t={t}
               />
             </div>
@@ -2519,6 +2616,7 @@ function SessionOverviewPanelInner({
     [
       batchBusy,
       busyIds,
+      cardsById,
       canArchiveCard,
       canCancelCard,
       canDeleteCard,
@@ -2564,6 +2662,8 @@ function SessionOverviewPanelInner({
     activeIdentity: sideSession.sideOpen ? sideSession.activeIdentity : null,
     excludedWorkspaceCwds,
     groupByParent,
+    groupByStack,
+    stackOnly,
     searchQuery,
     statusFilter,
     triageFilter,
@@ -2718,6 +2818,7 @@ function SessionOverviewPanelInner({
       cardCount={cards.length}
       searchQuery={searchQuery}
       statusFilter={statusFilter}
+      stackOnly={stackOnly}
       excludedWorkspaceCount={excludedWorkspaceCwds.size}
     />
   );
@@ -2854,7 +2955,11 @@ function SessionOverviewPanelInner({
             excludedWorkspaceCwds={excludedWorkspaceCwds}
             onExcludedWorkspaceCwdsChange={setExcludedWorkspaceCwds}
             groupByParent={groupByParent}
-            onGroupByParentChange={updateGroupByParent}
+            onGroupByParentChange={handleGroupByParentChange}
+            groupByStack={groupByStack}
+            onGroupByStackChange={handleGroupByStackChange}
+            stackOnly={stackOnly}
+            onStackOnlyChange={handleStackOnlyChange}
             sorting={sorting}
             onSortingChange={setSorting}
             pageSize={pagination.pageSize}
@@ -2960,6 +3065,10 @@ function SessionOverviewPanelInner({
           filterCounts={filterCounts}
           groupByParent={groupByParent}
           onGroupByParentChange={toggleGroupByParent}
+          groupByStack={groupByStack}
+          onGroupByStackChange={toggleGroupByStack}
+          stackOnly={stackOnly}
+          onStackOnlyChange={() => setStackOnly((prev) => !prev)}
           isManagedOnly={managed.providerFilter === 'managed'}
         />
       )}
@@ -3073,6 +3182,7 @@ function SessionOverviewPanelInner({
                     }
                     emptyContent={emptyListContent}
                     activeIdentity={sideSession.activeIdentity}
+                    cardsById={cardsById}
                     registeredWorkspaces={registeredWorkspaces}
                     modelEnabled={modelEnabled}
                     modelRows={modelRows}
@@ -3497,6 +3607,7 @@ function SessionOverviewPanelInner({
       sideSession={sideSession}
       host={sideSessionHost}
       displayRows={overviewView === 'supervisor' ? [] : displayRows}
+      cardsById={cardsById}
       sessionByIdentity={sessionByIdentity}
       registeredWorkspaces={registeredWorkspaces}
       scopeByWorkspace={multiWorkspace || Boolean(workspaceCwd)}
