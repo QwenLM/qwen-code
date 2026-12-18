@@ -231,6 +231,27 @@ export async function analyzeDreamCompaction(
   };
 }
 
+/**
+ * Measure the library, reporting an unavailable measurement as `undefined`.
+ * Callers that report or persist the numbers use this so a failed scan is
+ * never mistaken for a genuine zero-topic library.
+ */
+export async function measureDreamCompaction(
+  memoryRoot: string,
+  scope: Extract<AutoMemoryScope, 'project' | 'user'>,
+  options: {
+    owner?: ProjectMemoryOwner;
+    batchLimit?: number;
+  } = {},
+): Promise<DreamCompactionPlan | undefined> {
+  try {
+    return await analyzeDreamCompaction(memoryRoot, scope, options);
+  } catch (error) {
+    debugLogger.warn('Dream compaction analysis failed:', error);
+    return undefined;
+  }
+}
+
 export async function analyzeDreamCompactionSafe(
   memoryRoot: string,
   scope: Extract<AutoMemoryScope, 'project' | 'user'>,
@@ -239,12 +260,10 @@ export async function analyzeDreamCompactionSafe(
     batchLimit?: number;
   } = {},
 ): Promise<DreamCompactionPlan> {
-  try {
-    return await analyzeDreamCompaction(memoryRoot, scope, options);
-  } catch (error) {
-    debugLogger.warn('Dream compaction analysis failed:', error);
-    return emptyCompactionPlan();
-  }
+  return (
+    (await measureDreamCompaction(memoryRoot, scope, options)) ??
+    emptyCompactionPlan()
+  );
 }
 
 export function evaluateDreamCompactionPressure(

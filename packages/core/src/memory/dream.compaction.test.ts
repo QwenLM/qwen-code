@@ -21,6 +21,7 @@ import {
 } from './dream-compaction.js';
 import { DREAM_OPERATIONS_FILENAME } from './dream-operations.js';
 import { readProjectMemoryMetadata } from './project-commit.js';
+import * as memoryScan from './scan.js';
 import { ensureAutoMemoryScaffold } from './store.js';
 
 vi.mock('./dreamAgentPlanner.js', () => ({
@@ -411,5 +412,62 @@ describe('Dream compaction acceptance and recoverability', () => {
     ).rejects.toThrow('delete protected memory');
 
     await expect(fs.readFile(pinnedFile, 'utf-8')).resolves.toBe(original);
+  });
+
+  it('reports unavailable metrics instead of a fabricated empty library when the post-run scan fails', async () => {
+    const memoryRoot = getAutoMemoryRoot(projectRoot);
+    const topicFile = path.join(memoryRoot, 'project', 'topic.md');
+    await fs.mkdir(path.dirname(topicFile), { recursive: true });
+    await fs.writeFile(
+      topicFile,
+      structuredDoc({
+        type: 'project',
+        name: 'Topic',
+        description: 'A durable topic',
+        body: 'Durable fact.',
+      }),
+    );
+
+    // Only the post-run measurement may fail, so the run still gets a real
+    // before plan and the failure cannot be blamed on the whole pipeline.
+    let failScan = false;
+    const scanDocuments = memoryScan.scanAutoMemoryIndexDocumentsFromRoot;
+    const scanSpy = vi
+      .spyOn(memoryScan, 'scanAutoMemoryIndexDocumentsFromRoot')
+      .mockImplementation(async (...args) => {
+        if (failScan) throw new Error('library scan unavailable');
+        return scanDocuments(...args);
+      });
+    try {
+      vi.mocked(planManagedAutoMemoryDreamByAgent).mockImplementationOnce(
+        async () => {
+          failScan = true;
+          return { status: 'completed', filesTouched: [] };
+        },
+      );
+
+      const run = await runManagedAutoMemoryDream(
+        projectRoot,
+        new Date('2026-12-18T12:00:00.000Z'),
+        mockConfig,
+        undefined,
+        { trigger: 'manual', recordMetadata: true, sessionId: 'sess-scan' },
+      );
+
+      expect(run.compactionReport).toBeUndefined();
+      expect(run.libraryFingerprint).toBeUndefined();
+      expect(run.systemMessage).toBe(
+        'Managed auto-memory dream (agent): compaction metrics unavailable.',
+      );
+
+      const metadata = await readProjectMemoryMetadata(projectRoot);
+      expect(metadata.lastDreamLibraryFingerprint).toBeUndefined();
+      expect(metadata.lastDreamActiveTopicCount).toBeUndefined();
+      await expect(fs.readFile(topicFile, 'utf-8')).resolves.toContain(
+        'Durable fact.',
+      );
+    } finally {
+      scanSpy.mockRestore();
+    }
   });
 });

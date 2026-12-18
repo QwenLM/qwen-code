@@ -45,6 +45,7 @@ import {
   countShortenedDreamEntries,
   formatDreamCompactionSummary,
   isProtectedDreamRelativePath,
+  measureDreamCompaction,
   type DreamCompactionReport,
 } from './dream-compaction.js';
 
@@ -510,7 +511,8 @@ async function runDreamByAgent(
     // rebuild gate needs the unfiltered diff.
     const changes = diffDreamSnapshots(before, after, writtenPaths);
     const observed = diffDreamSnapshots(before, after);
-    const afterPlan = await analyzeDreamCompactionSafe(memoryRoot, 'project', {
+    // Unmeasured is not zero: never report or persist the fallback plan.
+    const afterPlan = await measureDreamCompaction(memoryRoot, 'project', {
       owner,
     });
     const shortenedEntries = countShortenedDreamEntries(
@@ -518,13 +520,15 @@ async function runDreamByAgent(
       after,
       writtenPaths,
     );
-    const compactionReport = buildDreamCompactionReport({
-      beforePlan,
-      afterPlan,
-      shortenedEntries,
-      mergedEntries: operations.dedupedEntries,
-      archivedEntries: operations.archivedEntries,
-    });
+    const compactionReport = afterPlan
+      ? buildDreamCompactionReport({
+          beforePlan,
+          afterPlan,
+          shortenedEntries,
+          mergedEntries: operations.dedupedEntries,
+          archivedEntries: operations.archivedEntries,
+        })
+      : undefined;
     return {
       ...changes,
       ...(baseline && {
@@ -534,9 +538,12 @@ async function runDreamByAgent(
       splitEntries: operations.splitEntries,
       archivedEntries: operations.archivedEntries,
       shortenedEntries,
-      deferredEntries: compactionReport.deferredEntries,
-      compactionReport,
-      libraryFingerprint: afterPlan.fingerprint,
+      ...(afterPlan &&
+        compactionReport && {
+          deferredEntries: compactionReport.deferredEntries,
+          compactionReport,
+          libraryFingerprint: afterPlan.fingerprint,
+        }),
       hasFilesystemChanges:
         observed.createdEntries +
           observed.updatedEntries +
@@ -546,10 +553,12 @@ async function runDreamByAgent(
         // never see a hand-written index; its rebuild trigger comes from
         // the reported write set.
         writtenPaths.has(AUTO_MEMORY_INDEX_FILENAME),
-      systemMessage: formatDreamCompactionSummary(
-        'Managed auto-memory dream (agent)',
-        compactionReport,
-      ),
+      systemMessage: compactionReport
+        ? formatDreamCompactionSummary(
+            'Managed auto-memory dream (agent)',
+            compactionReport,
+          )
+        : 'Managed auto-memory dream (agent): compaction metrics unavailable.',
     };
   } catch (error) {
     await fs

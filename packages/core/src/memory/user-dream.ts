@@ -25,6 +25,7 @@ import {
   countShortenedDreamEntries,
   evaluateDreamCompactionPressure,
   formatDreamCompactionSummary,
+  measureDreamCompaction,
   type DreamCompactionPlan,
 } from './dream-compaction.js';
 import {
@@ -262,7 +263,7 @@ export async function completeUserAutoMemoryDream(
   const documentCount = await countUserDocuments();
   const compactionPlan =
     documentCount > 0
-      ? await analyzeDreamCompactionSafe(getUserAutoMemoryRoot(), 'user')
+      ? await measureDreamCompaction(getUserAutoMemoryRoot(), 'user')
       : undefined;
   return mutateUserMetadata(now, (metadata) => {
     metadata.dirtyMutations = Math.max(
@@ -399,32 +400,40 @@ export async function runManagedUserAutoMemoryDream(
   if (!abortSignal?.aborted) {
     await rebuildAutoMemoryIndexAtRoot(memoryRoot, 'user');
   }
-  const afterPlan = await analyzeDreamCompactionSafe(memoryRoot, 'user');
+  // Unmeasured is not zero: never report or persist the fallback plan.
+  const afterPlan = await measureDreamCompaction(memoryRoot, 'user');
   const shortenedEntries = countShortenedDreamEntries(
     before,
     after,
     writtenPaths,
   );
-  const compactionReport = buildDreamCompactionReport({
-    beforePlan,
-    afterPlan,
-    shortenedEntries,
-    mergedEntries: operations.dedupedEntries,
-    archivedEntries: operations.archivedEntries,
-  });
+  const compactionReport = afterPlan
+    ? buildDreamCompactionReport({
+        beforePlan,
+        afterPlan,
+        shortenedEntries,
+        mergedEntries: operations.dedupedEntries,
+        archivedEntries: operations.archivedEntries,
+      })
+    : undefined;
   const result: AutoMemoryDreamResult = {
     ...changes,
     dedupedEntries: operations.dedupedEntries,
     splitEntries: operations.splitEntries,
     archivedEntries: operations.archivedEntries,
     shortenedEntries,
-    deferredEntries: compactionReport.deferredEntries,
-    compactionReport,
-    libraryFingerprint: afterPlan.fingerprint,
-    systemMessage: formatDreamCompactionSummary(
-      'Managed User Memory dream',
-      compactionReport,
-    ),
+    ...(afterPlan &&
+      compactionReport && {
+        deferredEntries: compactionReport.deferredEntries,
+        compactionReport,
+        libraryFingerprint: afterPlan.fingerprint,
+      }),
+    systemMessage: compactionReport
+      ? formatDreamCompactionSummary(
+          'Managed User Memory dream',
+          compactionReport,
+        )
+      : 'Managed User Memory dream: compaction metrics unavailable.',
   };
 
   return result;
