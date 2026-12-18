@@ -520,6 +520,7 @@ describe('OverviewMobileList grouping touch targets and signal row contracts', (
     expect(badges.getAttribute('title')).toBe(
       [
         t('sessionsOverview.childCount', { count: 7 }),
+        t('sessionsOverview.groupBlockedCount', { count: 4 }),
         t('sessionsOverview.childAttentionCount', { count: 2 }),
         t('sessionsOverview.childErrorCount', { count: 1 }),
         t('sessionsOverview.childRunningCount', { count: 1 }),
@@ -530,6 +531,7 @@ describe('OverviewMobileList grouping touch targets and signal row contracts', (
     const pills = Array.from(badges.children).map((pill) => pill.textContent);
     expect(pills).toEqual([
       '7 sub-sessions',
+      '4 blocked',
       '2 waiting',
       '1 error',
       '1 running',
@@ -607,5 +609,96 @@ describe('OverviewMobileList grouping touch targets and signal row contracts', (
         t('sessionsOverview.childPrAttentionCount', { count: 4 }),
       );
     }
+  });
+
+  it('renders stack pills, impact signals, and stack-group badges on mobile rows', () => {
+    const stackChain = ['stack-a', 'stack-b', 'stack-c'];
+    const root = makeCard('stack-a', {
+      label: 'Stack root',
+      status: 'needsApproval',
+      stack: {
+        upstreamSessionIds: [],
+        downstreamSessionIds: ['stack-b', 'stack-c'],
+        stackPosition: 1,
+        stackSize: 3,
+        stackChain,
+      },
+      stackImpact: { blockedUpstreamCount: 0, downstreamCount: 2 },
+    });
+    const middle = makeCard('stack-b', {
+      label: 'Stack middle',
+      stack: {
+        upstreamSessionIds: ['stack-a'],
+        downstreamSessionIds: ['stack-c'],
+        stackPosition: 2,
+        stackSize: 3,
+        stackChain,
+      },
+      stackImpact: { blockedUpstreamCount: 1, downstreamCount: 0 },
+    });
+    const leaf = makeCard('stack-c', {
+      label: 'Stack leaf',
+      stack: {
+        upstreamSessionIds: ['stack-b'],
+        downstreamSessionIds: [],
+        stackPosition: 3,
+        stackSize: 3,
+        stackChain,
+      },
+      stackImpact: { blockedUpstreamCount: 1, downstreamCount: 0 },
+    });
+    const cards = [root, middle, leaf];
+    const cardsById = new Map(cards.map((card) => [card.sessionId, card]));
+
+    mount(
+      <MobileListHarness
+        data={buildOverviewDisplayRows(cards, {
+          groupByParent: false,
+          groupByStack: false,
+          expandedParentIds: new Set(),
+        })}
+        listProps={{ cardsById }}
+      />,
+    );
+    const flatRows = mobileRows();
+    expect(flatRows).toHaveLength(3);
+    expect(
+      q(flatRows[0]!, '[data-web-shell-overview-stack="1/3"]'),
+    ).not.toBeNull();
+    expect(
+      q(flatRows[0]!, '[data-web-shell-overview-downstream-impact="2"]'),
+    ).not.toBeNull();
+    expect(
+      q(flatRows[0]!, '[data-web-shell-overview-waiting-upstream]'),
+    ).toBeNull();
+    expect(
+      q(flatRows[1]!, '[data-web-shell-overview-waiting-upstream="1"]'),
+    ).not.toBeNull();
+    expect(
+      q(flatRows[1]!, '[data-web-shell-overview-downstream-impact]'),
+    ).toBeNull();
+
+    mount(
+      <MobileListHarness
+        data={buildOverviewDisplayRows(cards, {
+          groupByParent: false,
+          groupByStack: true,
+          expandedParentIds: new Set(),
+        })}
+        listProps={{ cardsById }}
+      />,
+    );
+    expect(mobileRows()).toHaveLength(1);
+    const groupRow = mobileRows()[0]!;
+    const groupBadges = q(
+      groupRow,
+      '[data-web-shell-overview-mobile-child-alerts]',
+    )!;
+    expect(groupBadges.textContent).toContain('3 stacked sessions');
+    expect(groupBadges.getAttribute('title')).toContain('3 stacked sessions');
+    expect(
+      q(groupRow, '[data-web-shell-overview-downstream-impact]'),
+    ).toBeNull();
+    expect(q(groupRow, '[data-web-shell-overview-stack="1/3"]')).not.toBeNull();
   });
 });
