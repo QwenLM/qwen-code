@@ -2242,16 +2242,14 @@ describe('Session', () => {
           outcome: { outcome: 'selected', optionId: 'proceed_once' },
           answers: { '0': 'Polling' },
         } as const,
-        reject: false,
       },
       {
         label: 'rejects after the abort',
         permissionResult: new Error('permission transport closed'),
-        reject: true,
       },
     ])(
       'does not persist a restored ask_user_question whose permission wait is aborted ($label)',
-      async ({ permissionResult, reject }) => {
+      async ({ permissionResult }) => {
         mockChat.getHistory = vi.fn().mockReturnValue(danglingAuqHistory());
         mockToolRegistry.getTool.mockReturnValue(
           mockConfirmingTool('ask_user_question', vi.fn()),
@@ -2259,7 +2257,7 @@ describe('Session', () => {
         vi.mocked(mockClient.requestPermission).mockImplementation(async () => {
           // Lifecycle interruption carries no permissionCancelReason meta.
           await session.cancelPendingPrompt('qwen:prompt-interrupted');
-          if (reject) throw permissionResult;
+          if (permissionResult instanceof Error) throw permissionResult;
           return permissionResult;
         });
 
