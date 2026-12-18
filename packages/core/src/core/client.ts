@@ -1831,7 +1831,6 @@ export class LlmClient {
     // A previous recall may still be pending (slow side-query, new user turn
     // arrived before it settled). Abort it before installing the new handle so
     // the orphan doesn't keep running indefinitely.
-    this.config.getMemoryManager().usage?.beginTurn();
     this.cancelPendingMemoryPrefetch('new_query');
     const controller = new AbortController();
     // Bridge the caller's signal into the prefetch controller so a user abort
@@ -4986,6 +4985,7 @@ export class LlmClient {
           await this.activatePreparedMemoryRecallTransition();
         }
         this.config.getMemoryManager().resetExhaustedBodyRefsForCurrentTurn();
+        this.config.getMemoryManager().usage?.beginTurn();
         this.beginManagedAutoMemoryRecall(
           options?.memoryRecallQuery ??
             preHookUserPromptText ??

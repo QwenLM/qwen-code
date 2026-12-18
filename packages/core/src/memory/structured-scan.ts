@@ -800,7 +800,10 @@ export async function scanAutoMemoryIndexDocumentsFromRoot(
   const ranked =
     scope === 'team' || deterministic
       ? docs
-      : rankPrivateIndex(docs, (await readMemoryUsage(root, owner)).entries);
+      : rankPrivateIndex(
+          docs,
+          (await readMemoryUsage(root, owner, scope)).entries,
+        );
   return {
     docs: ranked.slice(0, MAX_SCANNED_MEMORY_FILES),
     omitted: ranked.slice(MAX_SCANNED_MEMORY_FILES),

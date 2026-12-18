@@ -21,22 +21,27 @@ export function rankPrivateIndex(
   const read = [];
   const recent = [];
   const rest = [];
+  const imported = [];
   for (const doc of docs) {
     const usage = entries.get(doc.relativePath);
-    if (doc.relativePath.startsWith('imported/')) rest.push(doc);
-    else if (usage?.readCount) {
+    if (doc.relativePath.startsWith('imported/')) {
+      imported.push(doc);
+    } else if (
+      recent.length < FRESH_RESERVE &&
+      now - doc.mtimeMs <= FRESH_WINDOW_MS &&
+      (!usage?.readCount || doc.mtimeMs > usage.lastReadAt)
+    ) {
+      recent.push(doc);
+    } else if (usage?.readCount) {
       const days = Math.max(0, Math.floor((now - usage.lastReadAt) / DAY_MS));
       read.push({
         doc,
         score: usage.readCount / (1 + days / DECAY_DAYS),
         last: usage.lastReadAt,
       });
-    } else if (
-      recent.length < FRESH_RESERVE &&
-      now - doc.mtimeMs <= FRESH_WINDOW_MS
-    )
-      recent.push(doc);
-    else rest.push(doc);
+    } else {
+      rest.push(doc);
+    }
   }
   if (!read.length) return docs;
   read.sort(
@@ -55,5 +60,5 @@ export function rankPrivateIndex(
       ranked.push(recent[i++]!);
     }
   }
-  return [...ranked, ...recent.slice(i), ...rest];
+  return [...ranked, ...recent.slice(i), ...rest, ...imported];
 }
