@@ -54,3 +54,4 @@
 ## 后续工作
 
 - 可选将 `mcp-client-manager.ts` 中的内置 `generated-ui` 懒生命周期辅助抽离至独立 `packages/core/src/tools/mcp-bundled-generated-ui.ts`，消除非阻断棘轮 Advisory。
+- 独立验证变异矩阵披露的覆盖残留：单分支变异 `m13`（忽略断连抑制）与 `m24`（移除 release 重发布）在已覆盖的 standalone 路径上是冗余防御——仅其组合 `m26` 承重且由验证 harness 钉死；`m04`/`m21`/`m23` 同为冗余单分支，其组合已被提交套件杀死。不为冗余单分支新增提交测试。

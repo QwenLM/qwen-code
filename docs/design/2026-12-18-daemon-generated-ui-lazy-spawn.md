@@ -54,3 +54,4 @@ This happened because `bundledGeneratedUi` was registered as a standard stdio MC
 ## Follow-up Work
 
 - Optionally extract the bundled `generated-ui` lazy lifecycle helpers from `mcp-client-manager.ts` into a dedicated `packages/core/src/tools/mcp-bundled-generated-ui.ts` module to clear the non-blocking ratchet Advisory.
+- Coverage residuals disclosed by the independent verify mutation matrix: the single-branch mutants `m13` (disconnect suppress ignored) and `m24` (release republish removed) are redundant defenses on exercised standalone paths — only their combination `m26` is load-bearing and it is pinned by the verify harness; `m04`/`m21`/`m23` are likewise redundant single branches whose combinations the committed suite kills. No committed test is added for redundant single branches.
