@@ -181,6 +181,11 @@ export interface DaemonTurnNavigationSession {
   sessionId?: string;
   supported: boolean;
   client?: DaemonTurnNavigationClient;
+  /**
+   * When true (freshly created empty session), initialize an empty index
+   * locally instead of issuing an initial `GET /session/:id/turn-index`.
+   */
+  skipInitialRefresh?: boolean;
 }
 
 export interface DaemonPromptAdmission {
@@ -307,6 +312,7 @@ export function createDaemonTurnNavigationStore(
   let client: DaemonTurnNavigationClient | undefined;
   let clientOwner: object | undefined;
   let clientWasConnected = false;
+  let skippedInitialRefresh = false;
   let sessionEpoch = 0;
   let chainEpoch = 0;
   let selectionGeneration = 0;
@@ -490,6 +496,7 @@ export function createDaemonTurnNavigationStore(
     client = undefined;
     clientOwner = undefined;
     clientWasConnected = false;
+    skippedInitialRefresh = false;
     pages = new Map();
     provisionals = [];
     removedPromptIds.clear();
@@ -663,8 +670,27 @@ export function createDaemonTurnNavigationStore(
     client = next.client;
     clientOwner = next.client.owner;
     clientWasConnected = true;
+    if (next.skipInitialRefresh === true) {
+      if (shouldRefresh) {
+        skippedInitialRefresh = true;
+        publish({
+          mode: 'ready',
+          fallbackReason: undefined,
+          totalTurns: 0,
+          error: undefined,
+        });
+      }
+      return;
+    }
+    const resumeSkippedRefresh = skippedInitialRefresh && pages.size === 0;
+    skippedInitialRefresh = false;
     if (shouldRefresh) publish();
-    if (!shouldRefresh || snapshot.fallbackReason === 'too_large') return;
+    if (
+      (!shouldRefresh && !resumeSkippedRefresh) ||
+      snapshot.fallbackReason === 'too_large'
+    ) {
+      return;
+    }
     if (pages.size === 0)
       publish({ mode: 'loading', fallbackReason: undefined });
     void refreshHead();
@@ -822,12 +848,13 @@ export function createDaemonTurnNavigationStore(
       void refreshHead();
       return;
     }
-    if (
-      type === 'turn_complete' ||
-      type === 'turn_error' ||
-      type === 'replay_complete' ||
-      type === 'session.replay_complete'
-    ) {
+    if (type === 'turn_complete' || type === 'turn_error') {
+      skippedInitialRefresh = false;
+      void refreshHead();
+      return;
+    }
+    if (type === 'replay_complete' || type === 'session.replay_complete') {
+      if (skippedInitialRefresh) return;
       void refreshHead();
     }
   }

@@ -104,6 +104,8 @@ interface UseQueuedPromptsArgs {
   /** Keep ordinary submissions local until the Goal is paused, cleared, or the
    * user explicitly inserts one into the current turn. */
   holdQueuedPromptsLocally?: boolean;
+  /** Skip initial reconciliation GETs for a freshly created empty session. */
+  skipInitialReconcile?: boolean;
   sessionActions: DaemonSessionActions;
   store: DaemonTranscriptStore;
   editorRef: RefBox<EditorHandle | null>;
@@ -539,6 +541,7 @@ export function useQueuedPrompts({
   streamingState,
   sessionHasActivePrompt = false,
   holdQueuedPromptsLocally = false,
+  skipInitialReconcile = false,
   sessionActions: unguardedSessionActions,
   store,
   editorRef,
@@ -2027,6 +2030,7 @@ export function useQueuedPrompts({
       prevPendingVersionRef.current !== pendingPromptVersion;
     prevPendingVersionRef.current = pendingPromptVersion;
     if (!versionChanged) {
+      if (skipInitialReconcile && queuedPromptsRef.current.length === 0) return;
       if (!canQueryMidTurn && queuedPromptsRef.current.length > 0) return;
       if (!sessionActive && !canQueryMidTurn) return;
       if (initialRefreshSessionIdRef.current === sessionId) return;
@@ -2044,6 +2048,7 @@ export function useQueuedPrompts({
     sessionId,
     sessionActive,
     canQueryMidTurn,
+    skipInitialReconcile,
     ownerToken,
     refreshPendingPrompts,
     reconcileMidTurnMessages,
@@ -3833,6 +3838,7 @@ export function useQueuedPrompts({
       }
     }
     if (!canQueryMidTurn) return;
+    if (skipInitialReconcile && queuedPromptsRef.current.length === 0) return;
     // Query-capable daemons own accepted rows. Never POST them again at idle;
     // only project the authoritative mid-turn and pending snapshots.
     const reconcileCtrl = new AbortController();
@@ -3851,6 +3857,7 @@ export function useQueuedPrompts({
     writeBlocked,
     holdForLocalQueue,
     canQueryMidTurn,
+    skipInitialReconcile,
     releaseChainedPrompt,
     submitPendingPrompt,
     restoreQueuedPromptsToEditor,
