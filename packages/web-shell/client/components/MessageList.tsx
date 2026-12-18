@@ -6350,7 +6350,6 @@ export const MessageList = memo(
           setShouldFollow(true);
         } else if (!followPausedByUserRef.current) {
           cancelTranscriptReload();
-          followPausedByUserRef.current = true;
           setShouldFollow(false);
         }
         return;
