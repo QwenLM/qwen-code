@@ -485,8 +485,8 @@ describe('Session', () => {
       expect(result.stopReason).toBe('end_turn');
       expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
       expect(send).toHaveBeenCalledOnce();
-      // The kernel getter's ACP reads must pass 'acp' too, so a wrong
-      // label at any of the three ACP kernel sites is also caught.
+      // The kernel getter's ACP reads must pass 'acp', so a wrong label
+      // at any of the three ACP kernel sites is caught.
       const kernelCalls = (
         mockConfig.isEventBusAgentLoopEnabled as ReturnType<typeof vi.fn>
       ).mock.calls;
@@ -2547,8 +2547,8 @@ describe('Session', () => {
         );
         await vi.waitFor(() => expect(agentText()).toContain('cron result'));
         expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
-        // The kernel getter's ACP reads must pass 'acp' too, so a wrong
-        // label at any of the three ACP kernel sites is also caught.
+        // The kernel getter's ACP reads must pass 'acp', so a wrong label
+        // at any of the three ACP kernel sites is caught.
         const kernelCalls = (
           mockConfig.isEventBusAgentLoopEnabled as ReturnType<typeof vi.fn>
         ).mock.calls;
@@ -2842,8 +2842,8 @@ describe('Session', () => {
         ).toEqual(['agent done', '']);
         // Not streamed piece by piece as a prompt's response is.
         expect(agentText()).not.toContain('agent ');
-        // The kernel getter's ACP reads must pass 'acp' too, so a wrong
-        // label at any of the three ACP kernel sites is also caught.
+        // The kernel getter's ACP reads must pass 'acp', so a wrong label
+        // at any of the three ACP kernel sites is caught.
         const kernelCalls = (
           mockConfig.isEventBusAgentLoopEnabled as ReturnType<typeof vi.fn>
         ).mock.calls;

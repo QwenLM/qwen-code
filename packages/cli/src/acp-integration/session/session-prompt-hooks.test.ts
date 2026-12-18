@@ -3262,7 +3262,7 @@ describe('Session', () => {
             },
           });
         });
-        it('adds the recovery hint to a legacy Stop-hook continuation failure', async () => {
+        it('adds the recovery hint to a Stop-hook continuation failure', async () => {
           mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
           mockConfig.hasHooksForEvent = vi
             .fn()
