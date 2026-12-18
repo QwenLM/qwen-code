@@ -2819,7 +2819,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.more': 'More',
   'sidebar.navigation': 'Main navigation',
   'sidebar.toggleMenu': 'Toggle menu',
-  'sidebar.newChat': 'New chat',
   'sidebar.newTask': 'New session',
   'sidebar.overloadPaused': 'System overloaded — new tasks paused',
   'sidebar.overloadDetail': (v) =>
@@ -3346,6 +3345,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'background.peerProcess': (v) => `Process (${v?.who ?? ''})`,
   'background.source': 'Source',
   'background.pending': 'Awaiting processing',
+  'background.pendingCompact': 'Pending',
   'background.rounds.shell': (v) => `${v?.count ?? 0} background shell rounds`,
   'background.rounds.monitor': (v) => `${v?.count ?? 0} monitor rounds`,
   'background.rounds.agent': (v) => `${v?.count ?? 0} background agent rounds`,

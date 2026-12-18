@@ -47,7 +47,11 @@ import {
   toolCallIdContext,
 } from '@qwen-code/qwen-code-core/utils/promptIdContext.js';
 import { sessionIdContext } from '@qwen-code/qwen-code-core/utils/sessionIdContext.js';
-import { executeManagedExtensionCommandHook } from './managed-extension-hook.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import {
+  executeManagedExtensionCommandHook,
+  type ManagedExtensionCommandStage,
+} from './managed-extension-hook.js';
 
 export interface ManagedHookDefinition
   extends Omit<ManagedHookDescriptor, 'config' | 'handler' | 'plannerKey'> {
@@ -203,6 +207,7 @@ function settleAbandoned(
   entry.view = { operationId: entry.view.operationId, ...view };
 }
 
+const debugLogger = createDebugLogger('MANAGED_HOOK');
 const identifier = /^[a-zA-Z0-9:_.-]{1,512}$/u;
 const MAX_OPERATIONS = 4096;
 const MAX_BYTES = 60 * 1024;
@@ -654,6 +659,7 @@ export class ManagedHookRuntime {
     runtimeSessionId: string,
     value: unknown,
   ): Promise<ManagedHookOperationView> {
+    const receivedAt = performance.now();
     const control = parseManagedHookControl(value);
     if (
       control.sessionKey.tenantId !== this.workspace.tenantId ||
@@ -802,6 +808,11 @@ export class ManagedHookRuntime {
     };
     this.operations.set(key, entry);
     if (!atRunningLimit) {
+      // Stage offsets from receipt of the control, kept in the order they
+      // happen, go to the Session's debug log to attribute Hook latency.
+      const stages = new Map<string, number>();
+      const mark = (stage: string) =>
+        stages.set(stage, performance.now() - receivedAt);
       let answer!: () => void;
       const answered = new Promise<void>((resolve) => {
         answer = resolve;
@@ -813,17 +824,35 @@ export class ManagedHookRuntime {
       // soon as that owner has started.
       const timer = setTimeout(answer, 250);
       timer.unref?.();
+      mark('admitted');
       const done = this.execute(
         entry,
         definition,
         control,
         directory,
-        definition.async ? answer : undefined,
+        (stage) => {
+          mark(stage);
+          if (stage === 'started' && definition.async) answer();
+        },
       );
       entry.done = done;
-      void done.finally(answer);
+      void done.finally(() => {
+        mark('settled');
+        answer();
+      });
       await answered;
       clearTimeout(timer);
+      mark('answered');
+      void done.then(() => {
+        const timing = [...stages]
+          .map(([stage, ms]) => `${stage}=${ms.toFixed(1)}`)
+          .join(' ');
+        sessionIdContext.run(control.sessionKey.sessionId, () =>
+          debugLogger.debug(
+            `Hook execution timing (ms): operation=${control.operationId} hook=${control.hookId} async=${definition.async} state=${entry.view.state} ${timing}`,
+          ),
+        );
+      });
     }
     return structuredClone(entry.view);
   }
@@ -990,7 +1019,7 @@ export class ManagedHookRuntime {
     definition: ManagedHookDefinition,
     control: ManagedHookExecute,
     directory: string,
-    onStarted?: () => void,
+    onStage: (stage: 'dispatched' | ManagedExtensionCommandStage) => void,
   ): Promise<void> {
     let dispatched = false;
     let functionCompletion: Promise<boolean> | undefined;
@@ -1109,6 +1138,7 @@ export class ManagedHookRuntime {
           : undefined,
       );
       dispatched = true;
+      onStage('dispatched');
       const hookPromptId =
         'prompt_id' in control.input &&
         typeof control.input.prompt_id === 'string' &&
@@ -1148,7 +1178,7 @@ export class ManagedHookRuntime {
                     },
                     entry.controller.signal,
                     managedExtensionEnvironment(process.env, directory),
-                    onStarted,
+                    onStage,
                   )
                 : runner.executeHook(
                     config,
