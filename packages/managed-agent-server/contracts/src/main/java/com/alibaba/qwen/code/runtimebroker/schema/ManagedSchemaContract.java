@@ -171,8 +171,8 @@ public final class ManagedSchemaContract {
     }
 
     public enum GuardDomain {
-        RUNTIME_PLACEMENT("runtime_placement"),
-        OUTPUT_PUBLICATION("output_publication");
+        RUNTIME_PLACEMENT("placement"),
+        OUTPUT_PUBLICATION("publication");
 
         private final String value;
 

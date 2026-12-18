@@ -2643,6 +2643,13 @@ export function deriveConfig(
   return Object.defineProperty(derived, DERIVED_CONFIG, { value: true });
 }
 
+const AUTOFIX_PR_PROMPT_TRIGGER =
+  /(?:^|[\s"'`([])\/autofix-pr(?=$|[\s"'`)\],.:;!?])/;
+
+export function shouldAutoEnableAutofixPrTool(prompt: string): boolean {
+  return AUTOFIX_PR_PROMPT_TRIGGER.test(prompt);
+}
+
 export class Config {
   private shellExecutionSandbox:
     | Readonly<ShellExecutionSandboxPolicy>
@@ -11568,6 +11575,21 @@ export class Config {
     if (await this.registerAutofixPrTool(registry)) {
       await this.getLlmClient()?.setTools();
     }
+  }
+
+  /**
+   * Idempotently activates `autofix_pr` before sending a prompt that invokes
+   * `/autofix-pr` (including `Run /autofix-pr tick ...` and `after-fix`),
+   * preserving all safety gates in {@link enableAutofixPrTool}.
+   */
+  async enableAutofixPrToolForPrompt(prompt: string): Promise<void> {
+    if (!shouldAutoEnableAutofixPrTool(prompt)) return;
+    if (
+      this.getToolRegistry()?.getAllToolNames().includes(ToolNames.AUTOFIX_PR)
+    ) {
+      return;
+    }
+    await this.enableAutofixPrTool();
   }
 
   /**

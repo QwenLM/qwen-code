@@ -744,3 +744,14 @@ it('shows when a tool started and ended to the millisecond', async () => {
   expect(range).toContain(new Date(startedAt).toLocaleDateString('en'));
   expect(range).toMatch(/:\d\d\.000 → .*:\d\d\.060$/);
 });
+
+it.each([
+  ['tool', tool({}, 'ok'), 'tool'],
+  ['request', request(), 'request'],
+] as const)(
+  'exposes the %s row kind on its facts list',
+  async (_name, row, kind) => {
+    const container = await render(row as TrajectoryRow);
+    expect(container.querySelector('dl')?.getAttribute('data-kind')).toBe(kind);
+  },
+);

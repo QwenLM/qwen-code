@@ -112,6 +112,21 @@ class ManagedSchemaMySqlIT {
                 var validationError = assertThrows(IllegalStateException.class, () -> ManagedSchema.validate(source));
                 assertTrue(validationError.getCause().getMessage().contains("requires strict SQL mode"));
                 assertEquals(before, catalogTables(database.source(), connection.getCatalog()));
+                statement.execute("SET SESSION sql_mode = 'STRICT_TRANS_TABLES'");
+                statement.execute("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+                try {
+                    var initIsolationError = assertThrows(IllegalStateException.class,
+                            () -> ManagedSchema.initialize(source));
+                    assertTrue(initIsolationError.getCause().getMessage()
+                            .contains("requires READ COMMITTED transaction isolation"));
+                    var validateIsolationError = assertThrows(IllegalStateException.class,
+                            () -> ManagedSchema.validate(source));
+                    assertTrue(validateIsolationError.getCause().getMessage()
+                            .contains("requires READ COMMITTED transaction isolation"));
+                    assertEquals(before, catalogTables(database.source(), connection.getCatalog()));
+                } finally {
+                    statement.execute("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED");
+                }
             } finally {
                 try (var restore = connection.prepareStatement("SET SESSION sql_mode = ?")) {
                     restore.setString(1, originalMode);
@@ -464,7 +479,7 @@ class ManagedSchemaMySqlIT {
                 assertTrue(rows.getLong(1) > 0);
             }
             // utf8mb4_bin is PAD SPACE, so a trailing-space variant of an
-            // existing session_id is the same primary key: the insert folds
+            // existing session_id is the same unique business key: the insert folds
             // to a duplicate-key error rather than storing a second row.
             assertThrows(SQLException.class,
                     () -> statement.execute(
