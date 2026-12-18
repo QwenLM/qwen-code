@@ -31,13 +31,15 @@ import type { RestoreToolResponseBinding } from '../utils/restore-tool-response.
 import type { PartListUnion } from '@google/genai';
 import { createElement } from 'react';
 import {
-  createDebugLogger,
   logSlashCommand,
-  makeSlashCommandEvent,
   recordSkillInvocation,
+} from '@qwen-code/qwen-code-core/telemetry/loggers.js';
+import {
+  makeSlashCommandEvent,
   SlashCommandStatus,
-  ToolConfirmationOutcome,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/telemetry/types.js';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
   MessageType,
   type HistoryItem,

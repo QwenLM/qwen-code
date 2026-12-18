@@ -10,24 +10,39 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SessionWriterLease } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
-  SessionIdCaseConflictError,
-  SessionService,
-  SessionStorageEntryError,
-  SessionWriterConflictError,
-  SessionWriterLostError,
-  GitWorktreeService,
-  readWorktreeSnapshotMeta,
-  restoreWorktreeSnapshot,
-  type SessionWriterLease,
-  Storage,
   getCronFilePath,
-  getSessionWriterLockPath,
-  readSessionPrs,
   readCronTasks,
   updateCronTasks,
+} from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import {
+  SessionIdCaseConflictError,
+  SessionStorageEntryError,
+} from '@qwen-code/qwen-code-core/services/session-errors.js';
+import {
+  readSessionPrs,
   writeSessionPrs,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import {
+  SessionWriterConflictError,
+  SessionWriterLostError,
+  getSessionWriterLockPath,
+} from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import {
+  readWorktreeSnapshotMeta,
+  restoreWorktreeSnapshot,
+  buildWorktreeSnapshotMeta,
+  captureWorktreeSnapshot,
+  selectWorktreeSnapshot,
+} from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
+import {
+  readWorktreeSessionStrict,
+  writeWorktreeSession,
+} from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import { openManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import {
   danglingInFlightPromptIds,
@@ -73,13 +88,6 @@ import {
 import * as worktreeOwnership from './worktree-ownership-op.js';
 import { restoreWorktreeFromSessionSnapshot } from './session-worktree-restore.js';
 import { moveWorktreeSnapshotsWithSession } from './worktree-snapshot-pairs.js';
-import {
-  buildWorktreeSnapshotMeta,
-  captureWorktreeSnapshot,
-  readWorktreeSessionStrict,
-  selectWorktreeSnapshot,
-  writeWorktreeSession,
-} from '@qwen-code/qwen-code-core';
 
 describe('assertSessionLoadable', () => {
   let runtimeDir: string;

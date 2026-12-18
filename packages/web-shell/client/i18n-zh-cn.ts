@@ -49,6 +49,7 @@ import { LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_ZH } from './components/managed
 import { WORKSPACE_PRS_S1_MESSAGES_ZH } from './components/dialogs/workspace-prs-s1-messages.js';
 import { WORKSPACE_PRS_S2_MESSAGES_ZH } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_ZH } from './components/dialogs/workspace-prs-s3-messages.js';
+import { WORKSPACE_PRS_S4_MESSAGES_ZH } from './components/dialogs/workspace-prs-s4-messages.js';
 import { WATCH_FLEET_MESSAGES_ZH } from './components/autofixPr/watch-fleet-messages.js';
 import { WATCH_FIX_CHECK_MESSAGES_ZH } from './components/watch-fix-check-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH } from './components/managed/managed-local-ops-messages.js';
@@ -3205,6 +3206,7 @@ export const ZH: Messages = {
   'background.peerProcess': (v) => `进程（${v?.who ?? ''}）`,
   'background.source': '来源',
   'background.pending': '等待处理',
+  'background.pendingCompact': '待处理',
   'background.rounds.shell': (v) => `${v?.count ?? 0} 轮后台 Shell 任务`,
   'background.rounds.monitor': (v) => `${v?.count ?? 0} 轮后台监视任务`,
   'background.rounds.agent': (v) => `${v?.count ?? 0} 轮后台智能体任务`,
@@ -5703,6 +5705,7 @@ export const ZH: Messages = {
   ...WORKSPACE_PRS_S1_MESSAGES_ZH,
   ...WORKSPACE_PRS_S2_MESSAGES_ZH,
   ...WORKSPACE_PRS_S3_MESSAGES_ZH,
+  ...WORKSPACE_PRS_S4_MESSAGES_ZH,
   ...WATCH_FLEET_MESSAGES_ZH,
   ...WATCH_FIX_CHECK_MESSAGES_ZH,
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH,
