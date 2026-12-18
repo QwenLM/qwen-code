@@ -26,9 +26,7 @@ export function FollowupEditor({
   disabled,
   source,
   onSend,
-  onOpen,
 }: {
-  onOpen?: () => void;
   label: string;
   prompt: string;
   disabled: boolean;
@@ -43,10 +41,9 @@ export function FollowupEditor({
   return (
     <Dialog
       open={!!edit}
-      onOpenChange={(open) => {
-        if (open) onOpen?.();
-        setEdit(open ? { source, text: prompt } : undefined);
-      }}
+      onOpenChange={(open) =>
+        setEdit(open ? { source, text: prompt } : undefined)
+      }
     >
       <DialogTrigger asChild>
         <Button

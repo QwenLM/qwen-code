@@ -51,12 +51,14 @@ async function mountWithTasks(
     baseURL: String(testInfo.project.use.baseURL),
   });
   const now = Date.now();
+  let taskRequests = 0;
   await page.route(
     (url) =>
       url.pathname.endsWith(`/session/${sessionId}/tasks`) &&
       url.searchParams.get('includeSubSessions') === 'true',
-    (route) =>
-      route.fulfill({
+    (route) => {
+      taskRequests += 1;
+      return route.fulfill({
         json: {
           v: 1,
           sessionId,
@@ -64,7 +66,8 @@ async function mountWithTasks(
           tasks: [],
           subSessions,
         },
-      }),
+      });
+    },
   );
   await page.goto(`/session/${sessionId}?lang=en`);
   await daemon.sse.waitForConnection(sessionId);
@@ -72,7 +75,7 @@ async function mountWithTasks(
   await expect(
     page.getByText('Subtasks reported.', { exact: false }).first(),
   ).toBeVisible();
-  return daemon;
+  return { daemon, taskRequests: () => taskRequests };
 }
 
 const editorValue = (page: import('@playwright/test').Page) =>
@@ -99,32 +102,37 @@ for (const mobile of [false, true]) {
       const sessionId = `s6-completed-${mobile ? 'touch' : 'desktop'}`;
       const workspaceCwd = `/tmp/${sessionId}`;
       const now = Date.now();
-      const daemon = await mountWithTasks(page, info, sessionId, [
-        {
-          kind: 'session',
-          id: 'one',
-          sessionId: 'child-one',
-          workspaceCwd,
-          label: 'Release notes',
-          status: 'completed',
-          startTime: now - 2000,
-          endTime: now,
-          runtimeMs: 2000,
-          byPerson: false,
-        },
-        {
-          kind: 'session',
-          id: 'two',
-          sessionId: 'child-two',
-          workspaceCwd,
-          label: 'Docs check',
-          status: 'completed',
-          startTime: now - 1500,
-          endTime: now - 500,
-          runtimeMs: 1000,
-          byPerson: false,
-        },
-      ]);
+      const { daemon, taskRequests } = await mountWithTasks(
+        page,
+        info,
+        sessionId,
+        [
+          {
+            kind: 'session',
+            id: 'one',
+            sessionId: 'child-one',
+            workspaceCwd,
+            label: 'Release notes',
+            status: 'completed',
+            startTime: now - 2000,
+            endTime: now,
+            runtimeMs: 2000,
+            byPerson: false,
+          },
+          {
+            kind: 'session',
+            id: 'two',
+            sessionId: 'child-two',
+            workspaceCwd,
+            label: 'Docs check',
+            status: 'completed',
+            startTime: now - 1500,
+            endTime: now - 500,
+            runtimeMs: 1000,
+            byPerson: false,
+          },
+        ],
+      );
       const group = page.getByRole('group', { name: 'From session status' });
       await expect(group).toBeVisible();
       const summary = group.getByRole('button', {
@@ -135,6 +143,21 @@ for (const mobile of [false, true]) {
       });
       await expect(summary).toHaveCount(1);
       await expect(integration).toHaveCount(1);
+      const input = page.locator(
+        mobile
+          ? 'textarea[data-web-shell-composer-editor]'
+          : '[data-web-shell-composer-editor] .cm-content',
+      );
+      await input.click();
+      const callsBeforeSpace = taskRequests();
+      await input.press('Space');
+      await expect(summary).toHaveCount(0, { timeout: 2000 });
+      await expect(integration).toHaveCount(0, { timeout: 2000 });
+      expect(taskRequests()).toBe(callsBeforeSpace);
+      await input.press('Backspace');
+      await expect(summary).toBeVisible({ timeout: 2000 });
+      await expect(integration).toBeVisible({ timeout: 2000 });
+      expect(taskRequests()).toBe(callsBeforeSpace);
       if (!mobile) {
         const editor = page.locator(
           '[data-web-shell-composer-editor] .cm-content',
@@ -161,11 +184,6 @@ for (const mobile of [false, true]) {
       await expect(summary).toHaveCount(0);
       await expect(integration).toHaveCount(0);
       await expect.poll(() => editorValue(page)).toBe(inserted);
-      const input = page.locator(
-        mobile
-          ? 'textarea[data-web-shell-composer-editor]'
-          : '[data-web-shell-composer-editor] .cm-content',
-      );
       await input.focus();
       await input.press('Control+A');
       await input.press('Space');
@@ -182,7 +200,7 @@ for (const mobile of [false, true]) {
       const sessionId = `s6-partial-${mobile ? 'touch' : 'desktop'}`;
       const workspaceCwd = `/tmp/${sessionId}`;
       const now = Date.now();
-      const daemon = await mountWithTasks(page, info, sessionId, [
+      const { daemon } = await mountWithTasks(page, info, sessionId, [
         {
           kind: 'session',
           id: 'one',
