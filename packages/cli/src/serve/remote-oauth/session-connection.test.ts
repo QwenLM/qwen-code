@@ -129,4 +129,37 @@ describe('RemoteOAuthSessionStore connection revocation', () => {
     expect(unregistered).not.toHaveBeenCalled();
     expect(remaining).toHaveBeenCalledTimes(1);
   });
+
+  it('reports a throwing revocation listener through onWarning', () => {
+    const onWarning = vi.fn();
+    const store = createStore({ onWarning });
+    const s1 = createSession(store);
+    store.registerSessionConnection(s1.session.id, () => {
+      throw new Error('teardown boom');
+    });
+
+    expect(store.revokeById(s1.session.id)).toBe(true);
+    expect(onWarning).toHaveBeenCalledTimes(1);
+    expect(onWarning.mock.calls[0]![0]).toContain('teardown boom');
+  });
+
+  it('revokes an expired session via the periodic sweep without any store call', () => {
+    vi.useFakeTimers();
+    try {
+      let now = 1_000_000;
+      const store = createStore({ now: () => now });
+      const s1 = createSession(store);
+      const l1 = vi.fn();
+      store.registerSessionConnection(s1.session.id, l1);
+
+      // Advance the injected clock past sessionIdleTtlMs (600_000) without
+      // calling any store method; only the background sweep may revoke.
+      now += 600_001;
+      expect(l1).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(60_000);
+      expect(l1).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

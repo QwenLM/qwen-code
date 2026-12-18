@@ -9,12 +9,12 @@ import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { afterEach, describe, expect, it } from 'vitest';
 import { bearerAuth } from '../auth.js';
-import { CredentialStore } from '../local-control/credentials.js';
-import { resolveRemoteOAuthConfig } from './config.js';
+import { registerRemoteOAuthSessionRoutes } from './routes.js';
 import {
-  createRemoteOAuthRuntime,
-  registerRemoteOAuthSessionRoutes,
-} from './routes.js';
+  cookieOf,
+  createOAuthTestFixture,
+  withTimeout,
+} from './revoke-disconnect.test-helpers.js';
 
 const activeServers: http.Server[] = [];
 
@@ -30,25 +30,6 @@ interface SseStream {
   closed: Promise<void>;
   isClosed(): boolean;
   close(): void;
-}
-
-function withTimeout<T>(promise: Promise<T>, ms = 2_000): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error('Timed out waiting for event')),
-      ms,
-    );
-    promise.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      (err) => {
-        clearTimeout(timer);
-        reject(err);
-      },
-    );
-  });
 }
 
 function openSse(
@@ -102,23 +83,10 @@ async function mountFixture() {
   const { port } = server.address() as AddressInfo;
   const origin = `http://127.0.0.1:${port}`;
 
-  const config = resolveRemoteOAuthConfig({
-    enabled: true,
-    publicOrigin: origin,
-    allowBearer: true,
-    persistSessions: false,
-    providers: [
-      {
-        id: 'github',
-        type: 'github',
-        clientId: 'cid',
-        clientSecret: 'csec',
-        allowedSubjects: ['42'],
-      },
-    ],
-  })!;
-  const runtime = createRemoteOAuthRuntime({ config });
-  const credentials = new CredentialStore('bearer-tok', runtime.authenticator);
+  const { runtime, credentials, createSession } = createOAuthTestFixture(
+    origin,
+    'bearer-tok',
+  );
 
   app.use(bearerAuth(credentials));
   registerRemoteOAuthSessionRoutes(app, runtime, {
@@ -136,19 +104,7 @@ async function mountFixture() {
     res.json({ ok: true });
   });
 
-  const createSession = () =>
-    runtime.sessionStore.createSession({
-      providerId: 'github',
-      providerType: 'github',
-      subject: '42',
-      displayName: '@alice',
-    });
-
   return { origin, credentials, runtime, createSession };
-}
-
-function cookieOf(cookieValue: string): string {
-  return `qwen_session=${cookieValue}`;
 }
 
 describe('OAuth session revocation disconnects HTTP/SSE connections', () => {

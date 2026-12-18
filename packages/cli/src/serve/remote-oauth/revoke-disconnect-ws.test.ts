@@ -5,18 +5,20 @@
  */
 
 import http from 'node:http';
+import net from 'node:net';
+import crypto from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
 import WebSocket from 'ws';
 import { afterEach, describe, expect, it } from 'vitest';
 import { mountAcpHttp } from '../acp-http/index.js';
 import { bearerAuth } from '../auth.js';
-import { CredentialStore } from '../local-control/credentials.js';
-import { resolveRemoteOAuthConfig } from './config.js';
+import { registerRemoteOAuthSessionRoutes } from './routes.js';
 import {
-  createRemoteOAuthRuntime,
-  registerRemoteOAuthSessionRoutes,
-} from './routes.js';
+  cookieOf,
+  createOAuthTestFixture,
+  withTimeout,
+} from './revoke-disconnect.test-helpers.js';
 
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -30,25 +32,6 @@ interface WsHandle {
   ws: WebSocket;
   closed: Promise<{ code: number; reason: string }>;
   isClosed(): boolean;
-}
-
-function withTimeout<T>(promise: Promise<T>, ms = 2_000): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error('Timed out waiting for WS close')),
-      ms,
-    );
-    promise.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      (err) => {
-        clearTimeout(timer);
-        reject(err);
-      },
-    );
-  });
 }
 
 function openWs(
@@ -83,6 +66,61 @@ async function expectWsStillOpen(handle: WsHandle): Promise<void> {
   expect(handle.ws.readyState).toBe(WebSocket.OPEN);
 }
 
+/**
+ * A raw WebSocket client that completes the upgrade handshake but then never
+ * parses or answers any server frame — in particular it never replies to the
+ * server's Close frame. Used to prove the server force-tears-down a revoked
+ * connection instead of waiting for the peer's Close handshake.
+ */
+function openRawWsIgnoringClose(
+  wsUrl: string,
+  headers: Record<string, string>,
+): Promise<{ socket: net.Socket; closed: Promise<void> }> {
+  return new Promise((resolve, reject) => {
+    const url = new URL(wsUrl);
+    const key = crypto.randomBytes(16).toString('base64');
+    let resolveClosed!: () => void;
+    const closed = new Promise<void>((r) => {
+      resolveClosed = r;
+    });
+    const socket = net.connect(Number(url.port), url.hostname, () => {
+      socket.write(
+        [
+          `GET ${url.pathname} HTTP/1.1`,
+          `Host: ${url.host}`,
+          'Upgrade: websocket',
+          'Connection: Upgrade',
+          `Sec-WebSocket-Key: ${key}`,
+          'Sec-WebSocket-Version: 13',
+          ...Object.entries(headers).map(([k, v]) => `${k}: ${v}`),
+          '',
+          '',
+        ].join('\r\n'),
+      );
+    });
+    let buf = Buffer.alloc(0);
+    let upgraded = false;
+    socket.on('data', (chunk: Buffer) => {
+      if (upgraded) return; // deliberately ignore all post-upgrade frames
+      buf = Buffer.concat([buf, chunk]);
+      const idx = buf.indexOf('\r\n\r\n');
+      if (idx < 0) return;
+      const statusLine = buf.subarray(0, idx).toString().split('\r\n')[0];
+      if (!statusLine.includes('101')) {
+        reject(new Error(`WS handshake failed: ${statusLine}`));
+        socket.destroy();
+        return;
+      }
+      upgraded = true;
+      resolve({ socket, closed });
+    });
+    socket.once('close', () => resolveClosed());
+    socket.once('error', (err) => {
+      if (!upgraded) reject(err);
+    });
+  });
+}
+
 async function mountFixture() {
   const app = express();
   app.use(express.json());
@@ -91,25 +129,9 @@ async function mountFixture() {
   const { port } = server.address() as AddressInfo;
   const origin = `http://127.0.0.1:${port}`;
 
-  const config = resolveRemoteOAuthConfig({
-    enabled: true,
-    publicOrigin: origin,
-    allowBearer: true,
-    persistSessions: false,
-    providers: [
-      {
-        id: 'github',
-        type: 'github',
-        clientId: 'cid',
-        clientSecret: 'csec',
-        allowedSubjects: ['42'],
-      },
-    ],
-  })!;
-  const runtime = createRemoteOAuthRuntime({ config });
-  const credentials = new CredentialStore(
+  const { runtime, credentials, createSession } = createOAuthTestFixture(
+    origin,
     'static-bearer',
-    runtime.authenticator,
   );
 
   app.use(bearerAuth(credentials));
@@ -141,24 +163,12 @@ async function mountFixture() {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
-  const createSession = () =>
-    runtime.sessionStore.createSession({
-      providerId: 'github',
-      providerType: 'github',
-      subject: '42',
-      displayName: '@alice',
-    });
-
   return {
     origin,
     wsUrl: `ws://127.0.0.1:${port}/acp`,
     runtime,
     createSession,
   };
-}
-
-function cookieOf(cookieValue: string): string {
-  return `qwen_session=${cookieValue}`;
 }
 
 describe('OAuth session revocation disconnects WebSocket connections', () => {
@@ -293,5 +303,36 @@ describe('OAuth session revocation disconnects WebSocket connections', () => {
     await withTimeout(unregistered);
 
     expect(fixture.runtime.sessionStore.revokeById(s1.session.id)).toBe(true);
+  });
+
+  it('force-tears-down a revoked WS whose peer never answers the Close frame', async () => {
+    const fixture = await mountFixture();
+    const s1 = fixture.createSession();
+    const s2 = fixture.createSession();
+    const raw = await openRawWsIgnoringClose(fixture.wsUrl, {
+      Origin: fixture.origin,
+      Cookie: cookieOf(s1.cookieValue),
+    });
+    cleanups.push(async () => {
+      raw.socket.destroy();
+    });
+
+    const del = await fetch(
+      `${fixture.origin}/auth/oauth/sessions/${s1.session.id}`,
+      {
+        method: 'DELETE',
+        headers: {
+          Cookie: cookieOf(s2.cookieValue),
+          Origin: fixture.origin,
+        },
+      },
+    );
+    expect(del.status).toBe(204);
+
+    // The peer never replies to the 4401 Close frame, so the server must
+    // force-tear-down the socket promptly instead of waiting out ws's 30s
+    // close timeout (during which a revoked session could keep driving ACP).
+    await withTimeout(raw.closed, 1_500);
+    expect(raw.socket.destroyed).toBe(true);
   });
 });

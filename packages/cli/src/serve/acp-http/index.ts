@@ -1903,6 +1903,20 @@ export function mountAcpHttp(
       let browserSessionWs: WebSocket | undefined;
       let browserSessionRevoked = false;
       let unregisterBrowserSessionConnection: (() => void) | undefined;
+      // Send the 4401 Close frame, then force teardown if the peer never
+      // completes the Close handshake. Without this a revoked session keeps
+      // its socket, ACP connection and admission slot for ws's default 30s
+      // close timeout. The grace timer is unref'd and cleared on close.
+      const teardownRevokedWs = (ws: WebSocket): void => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.close(4401, 'Session revoked');
+          const timer = setTimeout(() => ws.terminate(), 1_000);
+          timer.unref?.();
+          ws.once('close', () => clearTimeout(timer));
+        } else if (ws.readyState === WebSocket.CONNECTING) {
+          socket.destroy();
+        }
+      };
       if (browserSession) {
         unregisterBrowserSessionConnection =
           upgradeCredentials.registerBrowserSessionConnection?.(
@@ -1914,11 +1928,7 @@ export function mountAcpHttp(
                 socket.destroy();
                 return;
               }
-              if (ws.readyState === WebSocket.OPEN) {
-                ws.close(4401, 'Session revoked');
-              } else if (ws.readyState === WebSocket.CONNECTING) {
-                socket.destroy();
-              }
+              teardownRevokedWs(ws);
             },
             upgradeListenerIdentity,
           );
@@ -1933,7 +1943,7 @@ export function mountAcpHttp(
           ws.once('close', unregisterBrowserSessionConnection);
         }
         if (browserSessionRevoked) {
-          ws.close(4401, 'Session revoked');
+          teardownRevokedWs(ws);
         }
       };
 
@@ -2191,6 +2201,11 @@ export function mountAcpHttp(
         async function handleWsMessage(
           rawData: Buffer | string,
         ): Promise<void> {
+          // A revoked session must not keep driving ACP work while the Close
+          // handshake (or the forced-teardown grace timer) is still pending.
+          if (browserSessionRevoked) {
+            return;
+          }
           if (disposed) {
             ws.close(1012, 'Server shutting down');
             return;

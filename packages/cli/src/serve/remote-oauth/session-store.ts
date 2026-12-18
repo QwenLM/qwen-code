@@ -172,6 +172,8 @@ export class RemoteOAuthSessionStore {
     Set<OAuthSessionRevokeListener>
   >();
   #lastPersistedAt = 0;
+  /** Unref'd expiry sweep, alive only while a connection listener exists. */
+  #sweepTimer: ReturnType<typeof setInterval> | undefined;
 
   constructor(options: RemoteOAuthSessionStoreOptions) {
     this.#secureCookies = options.secureCookies;
@@ -400,6 +402,7 @@ export class RemoteOAuthSessionStore {
     }
     const entry = listeners;
     entry.add(onRevoke);
+    this.#syncSweep();
     let unregistered = false;
     return () => {
       if (unregistered) return;
@@ -408,6 +411,7 @@ export class RemoteOAuthSessionStore {
       if (entry.size === 0 && this.#revokeListeners.get(sessionId) === entry) {
         this.#revokeListeners.delete(sessionId);
       }
+      this.#syncSweep();
     };
   }
 
@@ -443,11 +447,19 @@ export class RemoteOAuthSessionStore {
     const listeners = this.#revokeListeners.get(sessionId);
     if (!listeners) return;
     this.#revokeListeners.delete(sessionId);
+    this.#syncSweep();
     for (const listener of [...listeners]) {
       try {
         listener();
-      } catch {
-        // A failing connection teardown must not block other connections.
+      } catch (err) {
+        // A failing connection teardown must not block other connections,
+        // but it must not vanish silently either: the session is already
+        // gone, so surface it through the same sink as persistence failures.
+        this.#onWarning?.(
+          `OAuth session revocation listener failed: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
       }
     }
   }
@@ -456,6 +468,40 @@ export class RemoteOAuthSessionStore {
     for (const sessionId of sessionIds) {
       this.#notifySessionRevoked(sessionId);
     }
+  }
+
+  /**
+   * Keep an unref'd expiry sweep alive only while a connection listener
+   * exists, so an open WS/SSE stream cannot outlive its session just because
+   * no unrelated store call happens to prune. The interval reads the
+   * configured TTLs and the injectable clock, and stops itself once the last
+   * listener unregisters; being unref'd it never keeps the process alive.
+   */
+  #syncSweep(): void {
+    if (this.#revokeListeners.size === 0) {
+      if (this.#sweepTimer !== undefined) {
+        clearInterval(this.#sweepTimer);
+        this.#sweepTimer = undefined;
+      }
+      return;
+    }
+    if (this.#sweepTimer !== undefined) return;
+    const intervalMs = Math.min(
+      60_000,
+      Math.max(
+        1_000,
+        Math.floor(Math.min(this.#sessionIdleTtlMs, this.#sessionTtlMs) / 2),
+      ),
+    );
+    const timer = setInterval(() => {
+      const removed = this.#pruneSessions(this.#now());
+      if (removed.length > 0) {
+        this.#notifySessionsRevoked(removed);
+        this.#persistToDisk(true);
+      }
+    }, intervalMs);
+    timer.unref?.();
+    this.#sweepTimer = timer;
   }
 
   #prunePending(now: number): void {
