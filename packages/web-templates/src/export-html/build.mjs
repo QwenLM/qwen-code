@@ -589,7 +589,14 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // x64 (component CSS 2,013,224), +63 over main's 2,170,952 pin; the
 // FORBIDDEN_DOCUMENT_INPUTS guard passes. Both sides' ledger rows are kept, so
 // re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_171_015;
+// Merging main 1936bfe1be36 (#20963 ACP quarantine/shard/multi-workspace
+// diagnostics, the dev/managed-agent merge #20691 with managed deliverables
+// catalogs, and #21100 empty-session GET coalescing) on top of this PR's
+// compression feedback/cancel work measures 2,171,047 injected JS bytes on
+// Node 22.23.4 x64 (component CSS 2,013,707), +32 over the 2,171,015 row;
+// the FORBIDDEN_DOCUMENT_INPUTS guard passes. Both sides' ledger rows are
+// kept, so re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_171_047;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
