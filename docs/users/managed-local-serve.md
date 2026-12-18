@@ -205,8 +205,11 @@ your home directory itself (`~/.git`) or a non-symlink `~/.qwen` (`~/.qwen/.git`
 contains Git metadata—for example a dotfiles repository—an untracked data
 directory beneath it is allowed and automatically isolated with a private
 `.gitignore` (`*`) and `GIT_CEILING_DIRECTORIES`; data tracked in the index,
-`HEAD`, or any branch, tag, or remote ref (for example, a path `git reset
---hard` could restore) and project repositories remain rejected. One launcher
+`HEAD`, any branch, tag, or remote ref, reachable history, or pseudo-refs (for
+example, a path `git reset --hard` could restore) and project repositories
+remain rejected. Removing current tracking does not erase reachable history;
+if the path was ever committed there, rewrite that history or choose a
+different data directory. One launcher
 may use it at a time; Java also holds an exclusive database file lock. Private
 service ports and credentials remain stable across restarts. A private port
 occupied by another application causes startup to fail; choose a different
