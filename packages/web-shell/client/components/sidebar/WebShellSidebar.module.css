@@ -4084,7 +4084,7 @@ button.livePendingSession:hover {
   min-height: var(--sidebar-touch-target-lg, 44px);
   padding: 6px 12px;
   border-radius: 8px;
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
   line-height: 20px;
 }
 
@@ -4133,7 +4133,7 @@ button.livePendingSession:hover {
   margin-block: 2px;
   padding: 8px 0;
   border-radius: 8px;
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
   line-height: 20px;
   text-align: start;
   display: flex;
@@ -4184,7 +4184,7 @@ button.livePendingSession:hover {
     margin-block: 2px;
     padding: 8px 0;
     border-radius: 8px;
-    font-size: 13px;
+    font-size: var(--web-shell-text-sm, 13px);
     line-height: 20px;
     text-align: start;
     display: flex;
