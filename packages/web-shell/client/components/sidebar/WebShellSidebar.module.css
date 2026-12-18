@@ -1911,6 +1911,12 @@ button.livePendingSession:hover {
   color: var(--success-color, #3fb950);
 }
 
+/* Backoff waits use the same dot slot in amber so a stuck channel is visible
+   without adding row width. */
+.sessionStatusDotRetrying {
+  color: var(--warning-color, #d29922);
+}
+
 .sessionSourceIcon {
   width: 28px;
   height: 28px;
