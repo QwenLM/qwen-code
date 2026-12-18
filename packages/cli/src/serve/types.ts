@@ -111,6 +111,7 @@ export interface ServeArgs {
   'experimental-managed-runtime-url'?: string;
   'experimental-managed-runtime-token'?: string;
   'managed-runtime-broker-url'?: string;
+  'managed-runtime-broker-require-tls': 'true' | 'false';
   'managed-runtime-broker-token'?: string;
   'writer-idle-timeout-ms'?: number;
   'channel-idle-timeout-ms'?: number;
@@ -486,6 +487,8 @@ export interface ServeOptions {
   experimentalManagedRuntimeToken?: string;
   /** Java Runtime Broker origin used only by the Hosted Harness profile. */
   managedRuntimeBrokerUrl?: string;
+  /** Require HTTPS for a non-loopback Broker origin. Defaults to true. */
+  managedRuntimeBrokerRequireTls?: boolean;
   /** Service credential used only for Harness-to-Broker calls. */
   managedRuntimeBrokerToken?: string;
   /** Deployment-generated digest for the Hosted Harness private contract. */

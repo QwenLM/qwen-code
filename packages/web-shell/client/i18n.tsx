@@ -22,6 +22,7 @@ import { READ_ALOUD_MESSAGES_EN } from './read-aloud/messages.js';
 import { WORKSPACE_REGISTRATION_MESSAGES_EN } from './components/managed/managed-workspace-messages.js';
 import { ARTIFACT_LIBRARY_MESSAGES_EN } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN } from './components/artifacts/workspace-artifact-library-messages.js';
+import { MANAGED_DELIVERABLES_MESSAGES_EN } from './components/managed/managed-deliverables-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages.js';
 import { SESSION_STACK_MESSAGES_EN } from './components/sidebar/session-stack-lifecycle-messages.js';
@@ -2818,7 +2819,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.more': 'More',
   'sidebar.navigation': 'Main navigation',
   'sidebar.toggleMenu': 'Toggle menu',
-  'sidebar.newChat': 'New chat',
   'sidebar.newTask': 'New session',
   'sidebar.overloadPaused': 'System overloaded — new tasks paused',
   'sidebar.overloadDetail': (v) =>
@@ -6003,6 +6003,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...WORKSPACE_REGISTRATION_MESSAGES_EN,
   ...ARTIFACT_LIBRARY_MESSAGES_EN,
   ...WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN,
+  ...MANAGED_DELIVERABLES_MESSAGES_EN,
   ...MANAGED_MCP_MESSAGES_EN,
   ...MANAGED_EXTENSION_MESSAGES_EN,
   ...TRAJECTORY_EXECUTION_MESSAGES_EN,

@@ -2509,6 +2509,17 @@ export function createBootstrapServeApp(input: {
       res.status(400).json({ error: detail.error, code: detail.code });
       return;
     }
+    if (detail.workspace !== undefined) {
+      // No workspace registry exists before the runtime app mounts. Fail
+      // closed rather than answering with the primary workspace's details.
+      res.setHeader('Retry-After', '1');
+      res.status(503).json({
+        error:
+          'Workspace diagnostics are unavailable while the runtime starts.',
+        code: 'workspace_runtime_unavailable',
+      });
+      return;
+    }
     const runtimeError = getRuntimeError();
     const runtimeFailed = runtimeError !== undefined;
     const issue: DaemonStatusIssue = runtimeError

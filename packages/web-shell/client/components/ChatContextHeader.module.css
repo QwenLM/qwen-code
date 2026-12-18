@@ -287,6 +287,10 @@ button.stackEntry:focus-visible {
   margin-inline: 8px;
 }
 
+.location:empty {
+  display: none;
+}
+
 .actions {
   display: flex;
   flex: 0 0 auto;
@@ -471,8 +475,7 @@ button.workspaceIcon {
 
   .header[data-compact] .action,
   .header[data-compact] button.workspaceIcon,
-  .action[aria-haspopup='menu'],
-  .action[data-testid='chat-header-new-session'] {
+  .action[aria-haspopup='menu'] {
     min-width: 44px;
   }
 }
