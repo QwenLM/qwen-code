@@ -22,16 +22,19 @@ import {
   XIcon,
 } from 'lucide-react';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
-import type {
-  DaemonGitHubPullRequest,
-  DaemonGitHubPullRequestFile,
-  DaemonGitHubPullRequestFiles,
+import {
+  WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
+  type DaemonGitHubPrDecision,
+  type DaemonGitHubPullRequest,
+  type DaemonGitHubPullRequestFile,
+  type DaemonGitHubPullRequestFiles,
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { getDaemonErrorCode } from '../../daemon/session/session-context';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { timeAgo } from '../../utils/timeAgo';
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
+import { PrDecisionConsole } from './PrDecisionConsole';
 import styles from './GitHubPrDetailView.module.css';
 
 function daemonErrorMessage(err: unknown): string | null {
@@ -99,6 +102,7 @@ export interface GitHubPrDetailViewProps {
   now: number;
   onBack: () => void;
   onActionTriggered?: () => void;
+  onDecisionMutated?: () => void;
   /** Extension slot reserved for follow-up PR mutation actions (e.g. #20346). */
   extraActions?: ReactNode;
   /** Extension slot reserved for follow-up detail panels (e.g. #20282). */
@@ -113,10 +117,15 @@ export function GitHubPrDetailView({
   now,
   onBack,
   onActionTriggered,
+  onDecisionMutated,
   extraActions,
   extraSections,
 }: GitHubPrDetailViewProps) {
-  const { client } = useWorkspace();
+  const { client, capabilities } = useWorkspace();
+  const decisionSupported =
+    capabilities?.features?.includes(
+      WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
+    ) === true;
   const { t, language } = useI18n();
   const openExternalLink = useExternalLinkOpener();
   const backButtonRef = useRef<HTMLButtonElement>(null);
@@ -125,6 +134,8 @@ export function GitHubPrDetailView({
   });
   const [reloadNonce, setReloadNonce] = useState(0);
   const [filterQuery, setFilterQuery] = useState('');
+  const [liveDecision, setLiveDecision] =
+    useState<DaemonGitHubPrDecision | null>(null);
 
   useEffect(() => {
     backButtonRef.current?.focus();
@@ -132,6 +143,7 @@ export function GitHubPrDetailView({
 
   useEffect(() => {
     setFilterQuery('');
+    setLiveDecision(null);
   }, [pr.number, workspaceCwd]);
 
   useEffect(() => {
@@ -175,23 +187,31 @@ export function GitHubPrDetailView({
     );
   }, [filesState, trimmedQuery]);
 
+  const effectiveState = liveDecision?.state ?? pr.state;
+  const effectiveReviewDecision =
+    liveDecision !== null
+      ? (liveDecision.reviewDecision ?? null)
+      : pr.reviewDecision;
+  const effectiveChecks = liveDecision?.checks.overall ?? pr.checks;
+
   const needsAutofixAttention =
-    pr.checks === 'failing' || pr.reviewDecision === 'changes_requested';
+    effectiveChecks === 'failing' ||
+    effectiveReviewDecision === 'changes_requested';
 
   const stateBadge =
-    pr.state === 'merged'
+    effectiveState === 'merged'
       ? {
           className: styles.stateMerged,
           label: t('githubPrDetail.state.merged'),
           icon: <GitMergeIcon size={13} aria-hidden="true" />,
         }
-      : pr.state === 'closed'
+      : effectiveState === 'closed'
         ? {
             className: styles.stateClosed,
             label: t('githubPrDetail.state.closed'),
             icon: <GitPullRequestClosedIcon size={13} aria-hidden="true" />,
           }
-        : pr.state === 'draft'
+        : effectiveState === 'draft'
           ? {
               className: styles.stateDraft,
               label: t('githubPrDetail.state.draft'),
@@ -204,17 +224,17 @@ export function GitHubPrDetailView({
             };
 
   const reviewBadge =
-    pr.reviewDecision === 'approved'
+    effectiveReviewDecision === 'approved'
       ? {
           className: styles.reviewApproved,
           label: t('githubPrs.reviewApproved'),
         }
-      : pr.reviewDecision === 'changes_requested'
+      : effectiveReviewDecision === 'changes_requested'
         ? {
             className: styles.reviewChanges,
             label: t('githubPrs.reviewChanges'),
           }
-        : pr.reviewDecision === 'review_required'
+        : effectiveReviewDecision === 'review_required'
           ? {
               className: styles.reviewRequired,
               label: t('githubPrs.reviewRequired'),
@@ -222,19 +242,19 @@ export function GitHubPrDetailView({
           : null;
 
   const checksBadge =
-    pr.checks === 'passing'
+    effectiveChecks === 'passing'
       ? {
           className: styles.checksPassing,
           label: t('githubPrs.checksPassing'),
           icon: <CheckCircle2Icon size={12} aria-hidden="true" />,
         }
-      : pr.checks === 'failing'
+      : effectiveChecks === 'failing'
         ? {
             className: styles.checksFailing,
             label: t('githubPrs.checksFailing'),
             icon: <XCircleIcon size={12} aria-hidden="true" />,
           }
-        : pr.checks === 'pending'
+        : effectiveChecks === 'pending'
           ? {
               className: styles.checksPending,
               label: t('githubPrs.checksPending'),
@@ -277,7 +297,7 @@ export function GitHubPrDetailView({
           <AutofixPrActionButton
             prNumber={pr.number}
             prUrl={pr.url}
-            prState={pr.state}
+            prState={effectiveState}
             workspaceCwd={workspaceCwd}
             prominent={needsAutofixAttention}
             onTriggered={onActionTriggered}
@@ -328,6 +348,18 @@ export function GitHubPrDetailView({
           <span>{checksBadge.label}</span>
         </span>
       </div>
+
+      {decisionSupported && (
+        <PrDecisionConsole
+          pr={pr}
+          workspaceCwd={workspaceCwd}
+          gitCwd={gitCwd}
+          gitSessionId={gitSessionId}
+          now={now}
+          onDecisionMutated={onDecisionMutated}
+          onDecisionLoaded={setLiveDecision}
+        />
+      )}
 
       <section
         className={styles.filesSection}
