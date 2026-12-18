@@ -413,7 +413,6 @@ import type {
   DaemonModelPreferencesPatch,
   DaemonModelProviderRuntimeSyncResult,
   DaemonModelDeleteRequest,
-  DaemonModelDeleteResult,
   DaemonVoiceAudioInput,
   DaemonWorkspaceVoiceStatus,
   DaemonWorkspaceVoiceTranscribeOptions,
@@ -6684,18 +6683,8 @@ export class DaemonClient {
     );
   }
 
-  updateModelPreferences(
-    patch: DaemonModelPreferencesPatch,
-  ): Promise<DaemonModelPreferences> {
-    return this.jsonRequest(
-      '/workspace/model-preferences',
-      'PATCH /workspace/model-preferences',
-      {
-        method: 'PATCH',
-        body: patch,
-        mode: 'rest',
-      },
-    );
+  updateModelPreferences(patch: DaemonModelPreferencesPatch) {
+    return modelConfigRequests.updatePrimaryModelPrefs(this, patch);
   }
 
   async modelConfigurations(): Promise<{ models: DaemonModelConfiguration[] }> {
@@ -6704,22 +6693,13 @@ export class DaemonClient {
 
   /** @internal */
   sendModelMutation<T>(
-    path: string,
-    method: 'POST' | 'PATCH' | 'DELETE',
-    label: string,
-    body: unknown,
-    clientId?: string,
-    mode?: 'transport' | 'rest',
+    req: modelConfigRequests.ModelMutationRequest,
   ): Promise<T> {
-    return this.jsonRequest(path, label, {
-      method,
-      body,
-      clientId,
-      mode,
-      timeoutMs: this.hasExplicitFetchTimeout
+    const timeoutMs =
+      req.providerTimeout === false || this.hasExplicitFetchTimeout
         ? undefined
-        : DEFAULT_PROVIDER_MUTATION_TIMEOUT_MS,
-    });
+        : DEFAULT_PROVIDER_MUTATION_TIMEOUT_MS;
+    return this.jsonRequest(req.path, req.label, { ...req, timeoutMs });
   }
 
   updateModelConfiguration(
@@ -6742,17 +6722,8 @@ export class DaemonClient {
     return modelConfigRequests.testPrimaryModelConn(this, key, opts);
   }
 
-  deleteModel(
-    target: DaemonModelDeleteRequest,
-    opts?: { clientId?: string },
-  ): Promise<DaemonModelDeleteResult> {
-    return this.sendModelMutation(
-      '/workspace/models',
-      'DELETE',
-      'DELETE /workspace/models',
-      target,
-      opts?.clientId,
-    );
+  deleteModel(target: DaemonModelDeleteRequest, opts?: { clientId?: string }) {
+    return modelConfigRequests.deletePrimaryModel(this, target, opts);
   }
 
   async workspaceVoice(
@@ -9534,9 +9505,10 @@ export class WorkspaceDaemonClient {
     patch: DaemonModelConfigurationPatch,
     opts?: { clientId?: string },
   ) {
+    const sel = this.workspaceSelector;
     return modelConfigRequests.updateWorkspaceModelConfig(
       this.client,
-      this.workspaceSelector,
+      sel,
       key,
       patch,
       opts,
@@ -9560,17 +9532,12 @@ export class WorkspaceDaemonClient {
     );
   }
 
-  deleteModel(
-    target: DaemonModelDeleteRequest,
-    opts?: { clientId?: string },
-  ): Promise<DaemonModelDeleteResult> {
-    return this.client.sendModelMutation(
-      `/workspaces/${this.workspaceSelector}/models`,
-      'DELETE',
-      'DELETE /workspaces/:workspace/models',
+  deleteModel(target: DaemonModelDeleteRequest, opts?: { clientId?: string }) {
+    return modelConfigRequests.deleteWorkspaceModel(
+      this.client,
+      this.workspaceSelector,
       target,
-      opts?.clientId,
-      'rest',
+      opts,
     );
   }
 

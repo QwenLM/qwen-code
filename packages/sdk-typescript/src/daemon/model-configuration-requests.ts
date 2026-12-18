@@ -9,16 +9,39 @@ import type {
   DaemonModelConfigurationUpdateResult,
   DaemonModelConnectionTestResult,
 } from './model-configuration-types.js';
+import type {
+  DaemonModelDeleteRequest,
+  DaemonModelDeleteResult,
+  DaemonModelPreferences,
+  DaemonModelPreferencesPatch,
+} from './types.js';
+
+export interface ModelMutationRequest {
+  path: string;
+  method: 'POST' | 'PATCH' | 'DELETE';
+  label: string;
+  body: unknown;
+  clientId?: string;
+  mode?: 'transport' | 'rest';
+  providerTimeout?: boolean;
+}
 
 export interface ModelMutationClient {
-  sendModelMutation<T>(
-    path: string,
-    method: 'POST' | 'PATCH' | 'DELETE',
-    label: string,
-    body: unknown,
-    clientId?: string,
-    mode?: 'transport' | 'rest',
-  ): Promise<T>;
+  sendModelMutation<T>(req: ModelMutationRequest): Promise<T>;
+}
+
+export function updatePrimaryModelPrefs(
+  client: ModelMutationClient,
+  patch: DaemonModelPreferencesPatch,
+): Promise<DaemonModelPreferences> {
+  return client.sendModelMutation({
+    path: '/workspace/model-preferences',
+    method: 'PATCH',
+    label: 'PATCH /workspace/model-preferences',
+    body: patch,
+    mode: 'rest',
+    providerTimeout: false,
+  });
 }
 
 export function updatePrimaryModelConfig(
@@ -27,13 +50,13 @@ export function updatePrimaryModelConfig(
   patch: DaemonModelConfigurationPatch,
   opts?: { clientId?: string },
 ): Promise<DaemonModelConfigurationUpdateResult> {
-  return client.sendModelMutation(
-    '/workspace/models',
-    'PATCH',
-    'PATCH /workspace/models',
-    { key, ...patch },
-    opts?.clientId,
-  );
+  return client.sendModelMutation({
+    path: '/workspace/models',
+    method: 'PATCH',
+    label: 'PATCH /workspace/models',
+    body: { key, ...patch },
+    clientId: opts?.clientId,
+  });
 }
 
 export function testPrimaryModelConn(
@@ -41,13 +64,13 @@ export function testPrimaryModelConn(
   key: string,
   opts?: { clientId?: string },
 ): Promise<DaemonModelConnectionTestResult> {
-  return client.sendModelMutation(
-    '/workspace/models/test',
-    'POST',
-    'POST /workspace/models/test',
-    { key },
-    opts?.clientId,
-  );
+  return client.sendModelMutation({
+    path: '/workspace/models/test',
+    method: 'POST',
+    label: 'POST /workspace/models/test',
+    body: { key },
+    clientId: opts?.clientId,
+  });
 }
 
 export function updateWorkspaceModelConfig(
@@ -57,14 +80,28 @@ export function updateWorkspaceModelConfig(
   patch: DaemonModelConfigurationPatch,
   opts?: { clientId?: string },
 ): Promise<DaemonModelConfigurationUpdateResult> {
-  return client.sendModelMutation(
-    `/workspaces/${selector}/models`,
-    'PATCH',
-    'PATCH /workspaces/:workspace/models',
-    { key, ...patch },
-    opts?.clientId,
-    'rest',
-  );
+  return client.sendModelMutation({
+    path: `/workspaces/${selector}/models`,
+    method: 'PATCH',
+    label: 'PATCH /workspaces/:workspace/models',
+    body: { key, ...patch },
+    clientId: opts?.clientId,
+    mode: 'rest',
+  });
+}
+
+export function deletePrimaryModel(
+  client: ModelMutationClient,
+  target: DaemonModelDeleteRequest,
+  opts?: { clientId?: string },
+): Promise<DaemonModelDeleteResult> {
+  return client.sendModelMutation({
+    path: '/workspace/models',
+    method: 'DELETE',
+    label: 'DELETE /workspace/models',
+    body: target,
+    clientId: opts?.clientId,
+  });
 }
 
 export function testWorkspaceModelConn(
@@ -73,12 +110,28 @@ export function testWorkspaceModelConn(
   key: string,
   opts?: { clientId?: string },
 ): Promise<DaemonModelConnectionTestResult> {
-  return client.sendModelMutation(
-    `/workspaces/${selector}/models/test`,
-    'POST',
-    'POST /workspaces/:workspace/models/test',
-    { key },
-    opts?.clientId,
-    'rest',
-  );
+  return client.sendModelMutation({
+    path: `/workspaces/${selector}/models/test`,
+    method: 'POST',
+    label: 'POST /workspaces/:workspace/models/test',
+    body: { key },
+    clientId: opts?.clientId,
+    mode: 'rest',
+  });
+}
+
+export function deleteWorkspaceModel(
+  client: ModelMutationClient,
+  selector: string,
+  target: DaemonModelDeleteRequest,
+  opts?: { clientId?: string },
+): Promise<DaemonModelDeleteResult> {
+  return client.sendModelMutation({
+    path: `/workspaces/${selector}/models`,
+    method: 'DELETE',
+    label: 'DELETE /workspaces/:workspace/models',
+    body: target,
+    clientId: opts?.clientId,
+    mode: 'rest',
+  });
 }

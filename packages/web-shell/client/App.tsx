@@ -63,12 +63,12 @@ import {
 import type { WebShellPage } from './utils/navigationUrl';
 import {
   buildSettingsModelManagementProps,
-  reloadModelCatalogs,
   dispatchSettingsSubDialog,
   reconcileNonUrlPanelNavigation,
   resolveSettingsCrossLinkGates,
   useSettingsPanelNavigation,
 } from './hooks/use-settings-panel-navigation';
+import { useSettingsModelActions } from './hooks/use-settings-model-actions';
 import { SettingsWorkspaceSelector } from './components/messages/SettingsWorkspaceSelector';
 import { getSourceEntries } from './components/sources/sourceEntries';
 import { openSourceEntry } from './components/panels/SourcesSection';
@@ -150,7 +150,6 @@ import type {
   DaemonSessionAttachmentReference,
   DaemonSessionClient,
   DaemonTranscriptBlock,
-  DaemonModelConfigurationPatch,
   DaemonSessionMonitorTaskStatus,
   DaemonSessionShellTaskStatus,
   DaemonSessionTaskWithWorkflowStatus,
@@ -25395,87 +25394,40 @@ export function App({
     [setPendingReasoningIntent],
   );
 
-  const reloadModelManagementCatalogs = useCallback(
-    (includeSettings: boolean, includeSecondarySettings = includeSettings) =>
-      reloadModelCatalogs({
-        includeSettings,
-        includeSecondary: Boolean(secondarySettingsWorkspaceCwdRef.current),
-        reloadModelConfigurations,
-        reloadProviders,
-        reloadWorkspaceSettings,
-        reloadSecondaryModelConfigurations: secondaryModelConfigurations.reload,
-        reloadSecondaryProviders: settingsCatalogProviders.reload,
-        reloadSecondarySettings: includeSecondarySettings
-          ? secondarySettingsReloadRef.current
-          : undefined,
-        bumpCatalogVersion: () => setModelCatalogVersion((v) => v + 1),
-      }),
-    [
-      reloadModelConfigurations,
-      reloadProviders,
-      reloadWorkspaceSettings,
-      secondaryModelConfigurations.reload,
-      settingsCatalogProviders.reload,
-    ],
+  const bumpModelCatalogVersion = useCallback(
+    () => setModelCatalogVersion((v) => v + 1),
+    [],
   );
-
-  const handleDeleteModel = useCallback(
-    (target: {
-      key?: string;
-      authType: string;
-      modelId: string;
-      baseUrl?: string;
-    }) => {
-      if (!modelManagementRef.current.allowDelete) return;
-      const owner = sessionOwnerGuard.capture();
-      const modelActionToken = ++modelActionTokenRef.current;
-      const targetCwd = secondarySettingsWorkspaceCwdRef.current;
-      setModelActionBusy(true);
-      (targetCwd
-        ? workspace.client.workspaceByCwd(targetCwd).deleteModel(target)
-        : workspaceActions.deleteModel(target)
-      )
-        .then((result) => {
-          if (owner.isCurrent() && result?.runtimeSync?.status === 'failed') {
-            store.dispatch([
-              {
-                type: 'status',
-                promptId: `local-command:${randomUUID()}`,
-                text: t('settings.models.runtimeSyncFailed'),
-              },
-            ]);
-          }
-          if (owner.isCurrent() && result?.requiresRestart) {
-            store.dispatch([
-              {
-                type: 'status',
-                promptId: `local-command:${randomUUID()}`,
-                text: t('settings.requiresRestart'),
-              },
-            ]);
-          }
-          void reloadModelManagementCatalogs(true);
-        })
-        .catch((error: unknown) => {
-          if (!owner.isCurrent()) return;
-          reportError(error, t('settings.models.deleteFailed'));
-        })
-        .finally(() => {
-          if (modelActionTokenRef.current === modelActionToken) {
-            setModelActionBusy(false);
-          }
-        });
+  const dispatchStatusMessage = useCallback(
+    (msg: { type: 'status'; promptId: string; text: string }) => {
+      store.dispatch([msg]);
     },
-    [
-      workspace.client,
-      workspaceActions,
-      reloadModelManagementCatalogs,
-      reportError,
-      sessionOwnerGuard,
-      store,
-      t,
-    ],
+    [store],
   );
+  const {
+    reloadModelManagementCatalogs,
+    handleDeleteModel,
+    handleModelConfigurationUpdate,
+    handleTestModelConnection,
+  } = useSettingsModelActions({
+    client: workspace.client,
+    deletePrimaryModel: workspaceActions.deleteModel,
+    modelManagementRef,
+    modelActionTokenRef,
+    secondarySettingsWorkspaceCwdRef,
+    secondarySettingsReloadRef,
+    setModelActionBusy,
+    bumpCatalogVersion: bumpModelCatalogVersion,
+    reloadModelConfigurations,
+    reloadProviders,
+    reloadWorkspaceSettings,
+    reloadSecondaryModelConfigurations: secondaryModelConfigurations.reload,
+    reloadSecondaryProviders: settingsCatalogProviders.reload,
+    sessionOwnerGuard,
+    dispatchStatus: dispatchStatusMessage,
+    reportError,
+    t,
+  });
 
   const handleCloseAuthDialog = useCallback(() => {
     setShowAuthDialog(false);
@@ -25789,32 +25741,6 @@ export function App({
       });
   };
 
-  const handleModelConfigurationUpdate = async (
-    key: string,
-    patch: DaemonModelConfigurationPatch,
-  ) => {
-    const token = ++modelActionTokenRef.current;
-    const targetCwd = secondarySettingsWorkspaceCwdRef.current;
-    setModelActionBusy(true);
-    try {
-      const result = targetCwd
-        ? await workspace.client
-            .workspaceByCwd(targetCwd)
-            .updateModelConfiguration(key, patch)
-        : await workspace.client.updateModelConfiguration(key, patch);
-      await reloadModelManagementCatalogs(false);
-      return result;
-    } finally {
-      if (modelActionTokenRef.current === token) setModelActionBusy(false);
-    }
-  };
-
-  const handleTestModelConnection = (key: string) => {
-    const targetCwd = secondarySettingsWorkspaceCwdRef.current;
-    return targetCwd
-      ? workspace.client.workspaceByCwd(targetCwd).testModelConnection(key)
-      : workspace.client.testModelConnection(key);
-  };
   const modelDialogModels: Partial<
     Record<ModelDialogMode, ModelDialogModel[]>
   > = {
