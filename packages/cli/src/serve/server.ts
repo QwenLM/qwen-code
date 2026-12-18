@@ -1482,13 +1482,14 @@ export function createServeApp(
     );
   }
   const nonLoopbackHttpOrigin = findNonLoopbackHttpOrigin(parsedAllowOrigins);
-  if (nonLoopbackHttpOrigin && !opts.token) {
+  if (nonLoopbackHttpOrigin && !authConfigured) {
     throw new Error(
       `Refusing to start with --allow-origin ${JSON.stringify(
         nonLoopbackHttpOrigin,
       )} but no bearer token configured. Non-loopback HTTP(S) browser ` +
         `origins can drive the full operator API, including code execution ` +
-        `as the daemon user. Set a token or use a loopback origin.`,
+        `as the daemon user. Set a token, configure remote OAuth, or use a ` +
+        `loopback origin.`,
     );
   }
   if (deps.managedLocalWeb) {
@@ -1617,6 +1618,7 @@ export function createServeApp(
                 defaultSessionOwnerIndex.handleBridgeSessionLifecycle,
             }
           : {}),
+        onControlRpcOutcome: healthMonitors.recordAcpControlRpcOutcome,
         maxPendingPromptsPerSession: opts.maxPendingPromptsPerSession,
         eventRingSize: opts.eventRingSize,
         eventRingMaxBytes: opts.eventRingMaxBytes,
@@ -3049,6 +3051,7 @@ export function createServeApp(
     getLoadAdmissionSnapshot: healthMonitors.getLoadAdmissionSnapshot,
     getHostMemorySnapshot: healthMonitors.getHostMemorySnapshot,
     getDiskSpaceSnapshot: healthMonitors.getDiskSpaceSnapshot,
+    getHostResourceLimitsSnapshot: healthMonitors.getHostResourceLimitsSnapshot,
     getChildHeapPolicySnapshot: deps.managedChildProcesses
       ? () => deps.managedChildProcesses!.policy.snapshot()
       : deps.getChildHeapPolicySnapshot,
@@ -4991,7 +4994,8 @@ export function createServeApp(
   if (
     healthMonitors.loadAdmission ||
     healthMonitors.diskSpace ||
-    healthMonitors.hostMemory
+    healthMonitors.hostMemory ||
+    healthMonitors.hostResources
   ) {
     serveAppLifecycle.addAppDrain(async () => {
       healthMonitors.dispose();
