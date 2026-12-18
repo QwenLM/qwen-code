@@ -54,17 +54,28 @@ export function waitForManagedExtensionMembership(
   return new Promise((resolve, reject) => {
     let output = '';
     let decided = false;
+    const fd3 = child.stdio[3];
     const decide = (joined: boolean) => {
       if (decided) return;
       decided = true;
       clearTimeout(timer);
       child.off('exit', onExit);
+      fd3?.off('data', onData);
+      fd3?.off('close', onClose);
       if (joined) resolve();
       else reject(new Error('Extension process membership is unproven.'));
     };
     const check = () => {
       if (output.includes('joined\n')) decide(true);
       else if (output.includes('unavailable\n')) decide(false);
+    };
+    const onData = (chunk: Buffer) => {
+      output += chunk.toString();
+      check();
+    };
+    const onClose = () => {
+      check();
+      decide(false);
     };
     // The exit can be handled before the read of fd 3 that became ready in
     // the same loop turn, so the membership proof is checked once more after.
@@ -74,10 +85,8 @@ export function waitForManagedExtensionMembership(
         decide(false);
       });
     const timer = setTimeout(() => decide(false), timeoutMs);
-    child.stdio[3]?.on('data', (chunk: Buffer) => {
-      output += chunk.toString();
-      check();
-    });
+    fd3?.on('data', onData);
+    fd3?.once('close', onClose);
     child.once('exit', onExit);
     if (child.exitCode !== null || child.signalCode !== null) onExit();
   });
@@ -226,6 +235,13 @@ export class ManagedExtensionProcessOwners {
     );
     child.on('error', () => undefined);
     child.stdio[3]?.on('error', () => undefined);
+    // Attach the fd-3 listener before yielding for saveOwner: a fast launcher
+    // can write `joined\n` and exit while the owner record is written, and
+    // Node discards unread bytes on a child pipe once the process exits.
+    const membership = unit
+      ? waitForManagedExtensionMembership(child)
+      : undefined;
+    void membership?.catch(() => undefined);
     // Capture output from the instant the child exists: the membership wait
     // below (and the durable save before it) yields the event loop, so a fast
     // command can write and exit before the caller installs its own listeners.
@@ -281,8 +297,8 @@ export class ManagedExtensionProcessOwners {
     try {
       input.onSpawned?.();
       await this.saveOwner(owner);
-      if (unit) {
-        await waitForManagedExtensionMembership(child);
+      if (membership) {
+        await membership;
       } else {
         if (!child.pid) throw new Error('Extension process failed to start.');
         this.options.ledger!.addGroup({

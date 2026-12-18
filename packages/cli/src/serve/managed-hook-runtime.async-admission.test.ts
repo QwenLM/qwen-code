@@ -14,6 +14,7 @@ import {
   HookType,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 import type { ManagedHookExecute } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-protocol.js';
+import { sessionIdContext } from '@qwen-code/qwen-code-core/utils/sessionIdContext.js';
 import type {
   ManagedExtensionProcessOwners,
   ManagedExtensionProcessReceipt,
@@ -53,10 +54,15 @@ const pin = {
 };
 let directory: string;
 let runtimes: ManagedHookRuntime[];
+let loggedSessionId: string | undefined;
 beforeEach(async () => {
   directory = await mkdtemp(path.join(tmpdir(), 'managed-hook-admission-'));
   runtimes = [];
-  hookDebug.mockClear();
+  loggedSessionId = undefined;
+  hookDebug.mockReset();
+  hookDebug.mockImplementation(() => {
+    loggedSessionId = sessionIdContext.getStore();
+  });
   // Timeouts are faked and nothing advances them before a first answer, so
   // that answer comes from the owner start or from the execution's end, never
   // from the 250 ms bound.
@@ -250,6 +256,7 @@ describe('ManagedHookRuntime first answer', () => {
 describe('ManagedHookRuntime execution timing', () => {
   async function loggedStages() {
     await vi.waitFor(() => expect(hookDebug).toHaveBeenCalledOnce());
+    expect(loggedSessionId).toBe(key.sessionId);
     const line = String(hookDebug.mock.calls[0]![0]);
     const stages = [...line.matchAll(/ (\w+)=(\d+\.\d)/g)];
     const offsets = stages.map(([, , ms]) => Number(ms));
