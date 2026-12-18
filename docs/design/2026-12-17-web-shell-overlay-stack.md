@@ -150,10 +150,15 @@ if (e.key === 'Escape' && (dispatchOverlayEscape(e) || hasOpenOverlay())) {
 Radix `Dialog` (`DialogShell`) and `vaul` `Drawer` (`DrawerContent`) listen on
 `document` capture via `@radix-ui/react-dismissable-layer`.
 
-- `DialogShell` registers in band `'modal'` with `preserveImeEscape: true` and
-  `dismissOnEscape: dismissible`, keeping `onEscape` undefined so Radix owns
-  normal dismiss (including non-cancelable synthetic test events and unmigrated
-  Radix children).
+- `DialogShell` registers in band `'modal'` with `preserveImeEscape: true`,
+  `dismissOnEscape: dismissible`, and an `onEscape` callback (present only while
+  `dismissible`, closing through the latest `onCloseRef`) so a modal-band top
+  can be dismissed when a later-mounted Radix layer delegates Escape upward.
+  The shell's own Radix `onEscapeKeyDown` still owns normal top-layer dismiss;
+  it records the handled event so a non-cancelable synthetic Escape cannot
+  close twice through the window stack listener. While `dismissible` is false,
+  both `dismissOnEscape` and `onEscape` stay off and Escape leaves the shell
+  open.
 - `isTopDialogShellId(shellId)` delegates to `isTopOverlay(shellId)` so both
   `DialogShell`'s `onEscapeKeyDown` and `useListboxKeyboard` yield whenever a
   higher `'popup'` or newer `'modal'` sits above the shell.
@@ -161,10 +166,14 @@ Radix `Dialog` (`DialogShell`) and `vaul` `Drawer` (`DrawerContent`) listen on
   `onEscapeKeyDown`:
   - `isImeComposingEscape(event)` explicitly calls `event.preventDefault()`
     before returning so Radix never falls through to `onDismiss()`.
-  - When `!isTopOverlay(layerId)`, the handler delegates to
-    `dispatchOverlayEscape(event)` and calls `event.preventDefault()` so a
-    lower-band Radix/vaul layer can neither close itself nor swallow Escape
-    intended for a higher-band declarative overlay.
+  - When `!isTopOverlay(layerId)`, the handler calls
+    `delegateOverlayEscape(event)` (which dispatches through
+    `dispatchOverlayEscape(event)`). If delegation handled the event, it calls
+    `event.preventDefault()`; if the higher layer is locked
+    (`dismissOnEscape === false`) or declined via `canHandleEscape`, it also
+    calls `event.preventDefault()` so a lower-band Radix/vaul layer cannot
+    dismiss itself behind it. Only an externally managed top (dismissible,
+    without `onEscape`) leaves the event to Radix's native dismissal.
 - `DialogShell` preserves its mount-captured `modalRestoreFocusRef` /
   `previouslyFocused` focus restoration when the last `'modal'` closes, and
   refocuses the remaining top `[data-keyboard-scope]` panel when nested modals
@@ -238,13 +247,13 @@ cancel:
 
 ## Risks & Mitigations
 
-| Risk                                                                                                                        | Mitigation                                                                                                                                                   |
-| --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| React 18/19 `<StrictMode>` double-mount or error-boundary unmount leaking stack entries or IME ref counts                   | Idempotent unregister/release handles; unit tests explicitly cover `<StrictMode>`, `active` toggling, and ErrorBoundary crash unmounts.                      |
-| Non-cancelable synthetic `KeyboardEvent` in existing tests causing double close if Radix dialogs also registered `onEscape` | `DialogShell` keeps `onEscape` undefined (externally managed by Radix), preventing double close and protecting unmigrated Radix children.                    |
-| `window`/`document`-targeted Escape crashing `canHandleEscape` via missing `.closest` or missing Shadow DOM retargeting     | `App.tsx` predicates resolve `event.composedPath()[0] ?? event.target` and guard `target instanceof Element`.                                                |
-| Managed-host bundle accidentally importing daemon code                                                                      | `overlay-stack.ts` imports only `'react'`; enforced by `chat-core/boundary.test.ts` and `build:managed-host`.                                                |
-| `App.tsx` file-size ratchet regression                                                                                      | Removing duplicated IME mask and imperative Escape branches yields a strict net line reduction in `App.tsx`, verified by `scripts/ts-file-size-ratchet.mjs`. |
+| Risk                                                                                                                             | Mitigation                                                                                                                                                   |
+| -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| React 18/19 `<StrictMode>` double-mount or error-boundary unmount leaking stack entries or IME ref counts                        | Idempotent unregister/release handles; unit tests explicitly cover `<StrictMode>`, `active` toggling, and ErrorBoundary crash unmounts.                      |
+| Non-cancelable synthetic `KeyboardEvent` in existing tests causing double close now that `DialogShell` also registers `onEscape` | `DialogShell` records the event handled by its Radix `onEscapeKeyDown` and skips the same event when the window-level stack delegates it afterward.          |
+| `window`/`document`-targeted Escape crashing `canHandleEscape` via missing `.closest` or missing Shadow DOM retargeting          | `App.tsx` predicates resolve `event.composedPath()[0] ?? event.target` and guard `target instanceof Element`.                                                |
+| Managed-host bundle accidentally importing daemon code                                                                           | `overlay-stack.ts` imports only `'react'`; enforced by `chat-core/boundary.test.ts` and `build:managed-host`.                                                |
+| `App.tsx` file-size ratchet regression                                                                                           | Removing duplicated IME mask and imperative Escape branches yields a strict net line reduction in `App.tsx`, verified by `scripts/ts-file-size-ratchet.mjs`. |
 
 ## Acceptance Criteria
 

@@ -7,6 +7,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider } from '../../i18n';
 import { ThemeProvider } from '../../themeContext';
 import {
+  dispatchOverlayEscape,
   hasOpenOverlay,
   overlayStack,
   registerOverlay,
@@ -169,6 +170,43 @@ describe('DialogShell', () => {
       ),
     );
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('can be dismissed through overlay stack delegation only when dismissible', () => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const onClose = vi.fn();
+
+    act(() => render(false, onClose));
+    const event = new KeyboardEvent('keydown', {
+      bubbles: true,
+      cancelable: true,
+      key: 'Escape',
+    });
+    expect(dispatchOverlayEscape(event)).toBe(true);
+    expect(event.defaultPrevented).toBe(true);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <ThemeProvider value="dark">
+            <DialogShell title="Locked" onClose={onClose} dismissible={false}>
+              <button type="button">locked</button>
+            </DialogShell>
+          </ThemeProvider>
+        </I18nProvider>,
+      );
+    });
+    const lockedEvent = new KeyboardEvent('keydown', {
+      bubbles: true,
+      cancelable: true,
+      key: 'Escape',
+    });
+    expect(dispatchOverlayEscape(lockedEvent)).toBe(false);
+    expect(lockedEvent.defaultPrevented).toBe(false);
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it('sizes the auto dialog to its content instead of a fixed step', () => {

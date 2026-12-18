@@ -12,6 +12,7 @@ import {
   ESCAPE_BANDS,
   acquireImeEscapeMask,
   createOverlayStack,
+  delegateOverlayEscape,
   dispatchOverlayEscape,
   getSnapshot,
   hasOpenOverlay,
@@ -874,6 +875,126 @@ describe('overlay-stack', () => {
       expect(onEscape).toHaveBeenCalledTimes(1);
     } finally {
       unreg();
+    }
+  });
+
+  it('delegates Radix Escape up the stack and keeps locked or declined tops consuming it', () => {
+    const unregExternal = overlayStack.register({
+      id: 'external',
+      band: 'modal',
+    });
+    try {
+      const externalEvent = createEscapeEvent();
+      delegateOverlayEscape(externalEvent);
+      expect(externalEvent.defaultPrevented).toBe(false);
+
+      const onLocked = vi.fn();
+      overlayStack.update('external', {
+        dismissOnEscape: false,
+        onEscape: onLocked,
+      });
+      const lockedEvent = createEscapeEvent();
+      delegateOverlayEscape(lockedEvent);
+      expect(lockedEvent.defaultPrevented).toBe(true);
+      expect(onLocked).not.toHaveBeenCalled();
+
+      const onDeclined = vi.fn();
+      overlayStack.update('external', {
+        dismissOnEscape: true,
+        canHandleEscape: () => false,
+        onEscape: onDeclined,
+      });
+      const declinedEvent = createEscapeEvent();
+      delegateOverlayEscape(declinedEvent);
+      expect(declinedEvent.defaultPrevented).toBe(true);
+      expect(onDeclined).not.toHaveBeenCalled();
+
+      const onHandled = vi.fn();
+      overlayStack.update('external', {
+        canHandleEscape: undefined,
+        onEscape: onHandled,
+      });
+      const handledEvent = createEscapeEvent();
+      delegateOverlayEscape(handledEvent);
+      expect(handledEvent.defaultPrevented).toBe(true);
+      expect(onHandled).toHaveBeenCalledTimes(1);
+    } finally {
+      unregExternal();
+    }
+  });
+
+  it('acquires and releases the IME Escape mask across update() transitions', () => {
+    const stack = createOverlayStack();
+    const observedAtDocumentCapture: string[] = [];
+    const observedAtInput: string[] = [];
+    const onDocumentCapture = (event: KeyboardEvent) => {
+      observedAtDocumentCapture.push(event.key);
+    };
+    const onInput = (event: KeyboardEvent) => {
+      observedAtInput.push(event.key);
+    };
+    document.addEventListener('keydown', onDocumentCapture, { capture: true });
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+    input.addEventListener('keydown', onInput);
+    const unreg = stack.register({
+      id: 'masked',
+      band: 'drawer',
+      preserveImeEscape: false,
+    });
+
+    try {
+      stack.update('masked', { preserveImeEscape: true });
+      const masked = createEscapeEvent({ isComposing: true });
+      input.dispatchEvent(masked);
+      expect(observedAtDocumentCapture).toEqual(['Process']);
+      expect(observedAtInput).toEqual(['Escape']);
+      expect(masked.key).toBe('Escape');
+
+      stack.update('masked', { preserveImeEscape: false });
+      input.dispatchEvent(createEscapeEvent({ isComposing: true }));
+      expect(observedAtDocumentCapture).toEqual(['Process', 'Escape']);
+      expect(observedAtInput).toEqual(['Escape', 'Escape']);
+
+      stack.update('masked', { preserveImeEscape: undefined });
+      input.dispatchEvent(createEscapeEvent({ isComposing: true }));
+      expect(observedAtDocumentCapture).toEqual([
+        'Process',
+        'Escape',
+        'Escape',
+      ]);
+
+      stack.update('masked', { preserveImeEscape: true });
+      input.dispatchEvent(createEscapeEvent({ isComposing: true }));
+      expect(observedAtDocumentCapture).toEqual([
+        'Process',
+        'Escape',
+        'Escape',
+        'Process',
+      ]);
+      stack.update('masked', { preserveImeEscape: undefined });
+      input.dispatchEvent(createEscapeEvent({ isComposing: true }));
+      expect(observedAtDocumentCapture).toEqual([
+        'Process',
+        'Escape',
+        'Escape',
+        'Process',
+        'Escape',
+      ]);
+      expect(observedAtInput).toEqual([
+        'Escape',
+        'Escape',
+        'Escape',
+        'Escape',
+        'Escape',
+      ]);
+    } finally {
+      unreg();
+      input.removeEventListener('keydown', onInput);
+      input.remove();
+      document.removeEventListener('keydown', onDocumentCapture, {
+        capture: true,
+      });
     }
   });
 });

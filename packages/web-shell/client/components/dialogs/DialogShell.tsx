@@ -22,7 +22,7 @@ import {
   DialogTitle,
 } from '../ui/dialog';
 import {
-  dispatchOverlayEscape,
+  delegateOverlayEscape,
   hasOpenOverlay,
   isImeComposingEscape,
   isTopOverlay,
@@ -131,6 +131,11 @@ export function DialogShell({
   const backdropPressEndedRef = useRef(false);
   const dismissibleRef = useRef(dismissible);
   dismissibleRef.current = dismissible;
+  const handledRadixEscapeRef = useRef<KeyboardEvent | null>(null);
+  const handleOverlayEscape = useCallback((event: KeyboardEvent) => {
+    if (handledRadixEscapeRef.current === event) return;
+    if (dismissibleRef.current) onCloseRef.current();
+  }, []);
   const shellIdRef = useRef<object | null>(null);
   if (shellIdRef.current === null) shellIdRef.current = {};
 
@@ -141,6 +146,7 @@ export function DialogShell({
       band: 'modal',
       dismissOnEscape: dismissibleRef.current,
       preserveImeEscape: true,
+      onEscape: dismissibleRef.current ? handleOverlayEscape : undefined,
     });
     // Captured at mount: the caller's restore target (e.g. the row menu
     // trigger) is already set by the gesture that opened this dialog.
@@ -168,11 +174,14 @@ export function DialogShell({
       );
       (preferred ?? topPanel)?.focus();
     };
-  }, [modalRestoreFocusRef, previouslyFocused]);
+  }, [handleOverlayEscape, modalRestoreFocusRef, previouslyFocused]);
 
   useEffect(() => {
-    overlayStack.update(shellIdRef.current!, { dismissOnEscape: dismissible });
-  }, [dismissible]);
+    overlayStack.update(shellIdRef.current!, {
+      dismissOnEscape: dismissible,
+      onEscape: dismissible ? handleOverlayEscape : undefined,
+    });
+  }, [dismissible, handleOverlayEscape]);
 
   const handleBackdropMouseDown = (event: ReactMouseEvent<HTMLDivElement>) => {
     backdropPressStartedRef.current = event.target === event.currentTarget;
@@ -234,12 +243,14 @@ export function DialogShell({
               return;
             }
             if (!isTopDialogShellId(shellIdRef.current)) {
-              dispatchOverlayEscape(event);
-              event.preventDefault();
+              delegateOverlayEscape(event);
               return;
             }
             event.preventDefault();
-            if (dismissible) onCloseRef.current();
+            if (dismissible) {
+              handledRadixEscapeRef.current = event;
+              onCloseRef.current();
+            }
           }}
           onOpenAutoFocus={(event) => {
             event.preventDefault();

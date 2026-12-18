@@ -135,17 +135,24 @@ Radix `Dialog`（`DialogShell`）与 `vaul` `Drawer`（`DrawerContent`）通过
 `@radix-ui/react-dismissable-layer` 在 `document` 捕获阶段监听 Escape。
 
 - `DialogShell` 注册到 `'modal'` 分层（`preserveImeEscape: true`、
-  `dismissOnEscape: dismissible`），保持 `onEscape` 为空由 Radix 主导正常关闭
-  （兼容测试中不可取消的合成事件及尚未迁移的 Radix 子浮层）。
+  `dismissOnEscape: dismissible`，并仅在 `dismissible` 为真时提供 `onEscape`
+  回调，经最新的 `onCloseRef` 关闭），使后挂载的 Radix 层向上委托 Escape 时
+  modal 顶层可被正常关闭。`DialogShell` 自身的 Radix `onEscapeKeyDown` 仍负责
+  顶层正常关闭，并记录已处理事件，避免不可取消的合成 Escape 再经 `window`
+  栈监听重复关闭。`dismissible` 为 false 时 `dismissOnEscape` 与 `onEscape` 均
+  关闭，Escape 不关闭该 shell。
 - `isTopDialogShellId(shellId)` 委托给 `isTopOverlay(shellId)`，使
   `DialogShell.onEscapeKeyDown` 与 `useListboxKeyboard` 在更高层 `'popup'` 或
   更新 `'modal'` 存在时均正确让渡。
 - 在 `DialogShell` 与 `App.tsx` 的 `DrawerContent` `onEscapeKeyDown` 中：
   - `isImeComposingEscape(event)` 分支显式调用 `event.preventDefault()` 后返回，
     防止 Radix 随后触发 `onDismiss()`。
-  - 当 `!isTopOverlay(layerId)` 时，主动调用 `dispatchOverlayEscape(event)` 并
-    `event.preventDefault()`，确保低层 Radix/vaul 覆盖层既不自我关闭，也不会吞掉
-    高层声明式覆盖层的 Escape。
+  - 当 `!isTopOverlay(layerId)` 时，调用 `delegateOverlayEscape(event)`（内部经
+    `dispatchOverlayEscape(event)` 分发）：若委托已处理则调用
+    `event.preventDefault()`；若更高层被锁定（`dismissOnEscape === false`）或经
+    `canHandleEscape` 拒绝，同样调用 `event.preventDefault()`，确保低层
+    Radix/vaul 覆盖层不会在高层背后自我关闭。只有更高层为外部托管（可关闭但
+    未提供 `onEscape`）时，才把事件交还 Radix 原生关闭路径。
 - `DialogShell` 完整保留挂载期捕获的 `modalRestoreFocusRef` /
   `previouslyFocused` 焦点恢复语义：最后一个 `'modal'` 关闭时恢复到触发源，嵌套
   弹窗关闭时将焦点回退到剩余顶层 `[data-keyboard-scope]` 面板。
@@ -209,13 +216,13 @@ Radix 与 vaul 在 `document` 捕获阶段仅判断 `event.key === 'Escape'`，�
 
 ## 风险与缓解
 
-| 风险                                                                                          | 缓解措施                                                                                                   |
-| --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| React 18/19 `<StrictMode>` 双次挂载或 ErrorBoundary 异常卸载导致栈条目或 IME 引用计数泄漏     | 注册/释放句柄全部幂等；单测直接覆盖 `<StrictMode>`、`active` 往返切换与异常卸载。                          |
-| 现有测试中不可取消合成 `KeyboardEvent` 若由 `DialogShell` 同时注册 `onEscape` 会触发双关      | `DialogShell` 保持 `onEscape` 未设置（由 Radix 托管），避免双关并保护未迁移 Radix 子浮层。                 |
-| `window`/`document` 派发的 Escape 在 `canHandleEscape` 调用 `.closest` 抛错或 Shadow DOM 失准 | `App.tsx` 统一经 `event.composedPath()[0] ?? event.target` 取目标并校验 `instanceof Element`。             |
-| `managed-host` 产物误引入 daemon 耦合依赖                                                     | `overlay-stack.ts` 仅导入 `'react'`，由 `chat-core/boundary.test.ts` 与 `build:managed-host` 门禁守护。    |
-| `App.tsx` 文件体积棘轮超限                                                                    | 移除重复 IME 掩码与命令式 Escape 分支后 `App.tsx` 严格净减行，由 `scripts/ts-file-size-ratchet.mjs` 验收。 |
+| 风险                                                                                          | 缓解措施                                                                                                        |
+| --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| React 18/19 `<StrictMode>` 双次挂载或 ErrorBoundary 异常卸载导致栈条目或 IME 引用计数泄漏     | 注册/释放句柄全部幂等；单测直接覆盖 `<StrictMode>`、`active` 往返切换与异常卸载。                               |
+| `DialogShell` 同时注册 `onEscape` 后，现有测试中不可取消的合成 `KeyboardEvent` 可能触发双关   | `DialogShell` 记录其 Radix `onEscapeKeyDown` 已处理的事件；随后 `window` 层栈委托同一事件时跳过，避免重复关闭。 |
+| `window`/`document` 派发的 Escape 在 `canHandleEscape` 调用 `.closest` 抛错或 Shadow DOM 失准 | `App.tsx` 统一经 `event.composedPath()[0] ?? event.target` 取目标并校验 `instanceof Element`。                  |
+| `managed-host` 产物误引入 daemon 耦合依赖                                                     | `overlay-stack.ts` 仅导入 `'react'`，由 `chat-core/boundary.test.ts` 与 `build:managed-host` 门禁守护。         |
+| `App.tsx` 文件体积棘轮超限                                                                    | 移除重复 IME 掩码与命令式 Escape 分支后 `App.tsx` 严格净减行，由 `scripts/ts-file-size-ratchet.mjs` 验收。      |
 
 ## 验收标准
 

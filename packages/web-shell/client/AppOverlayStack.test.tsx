@@ -44,6 +44,113 @@ function pressWindowEscape(): KeyboardEvent {
   return event;
 }
 
+async function dispatchEscapeOn(target: Element | null): Promise<void> {
+  await act(async () => {
+    target?.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    await Promise.resolve();
+  });
+  await flush();
+}
+
+function installDockMatchMedia(initial: boolean) {
+  const dockQuery = '(min-width: 1001px)';
+  let dockMatches = initial;
+  const dockChangeListeners = new Set<(event: { matches: boolean }) => void>();
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    value: vi.fn().mockImplementation((query: string) => ({
+      matches: query === dockQuery ? dockMatches : query.includes('min-width'),
+      media: query,
+      addEventListener: vi.fn((type: string, handler: unknown) => {
+        if (type === 'change' && query === dockQuery) {
+          dockChangeListeners.add(
+            handler as (event: { matches: boolean }) => void,
+          );
+        }
+      }),
+      removeEventListener: vi.fn((type: string, handler: unknown) => {
+        if (type === 'change' && query === dockQuery) {
+          dockChangeListeners.delete(
+            handler as (event: { matches: boolean }) => void,
+          );
+        }
+      }),
+    })),
+  });
+  return {
+    set(next: boolean) {
+      dockMatches = next;
+      act(() => {
+        dockChangeListeners.forEach((handler) => handler({ matches: next }));
+      });
+    },
+  };
+}
+
+async function openDockedPanelAndMountDialog(dismissible = true) {
+  const dockMedia = installDockMatchMedia(true);
+  const { container } = renderApp();
+  await flush();
+
+  act(() => {
+    container
+      .querySelector<HTMLButtonElement>(
+        'button[aria-label="Toggle right panel"]',
+      )
+      ?.click();
+  });
+  await flush();
+  expect(
+    container.querySelector('[class*="artifactPanelDock"]'),
+  ).not.toBeNull();
+
+  const dialogHost = document.createElement('div');
+  document.body.appendChild(dialogHost);
+  const dialogRoot = createRoot(dialogHost);
+  extraRoots.push({ root: dialogRoot, host: dialogHost });
+  const onDialogClose = vi.fn(() => {
+    act(() => {
+      dialogRoot.render(null);
+    });
+  });
+  act(() => {
+    dialogRoot.render(
+      <I18nProvider language="en">
+        <ThemeProvider value="dark">
+          <DialogShell
+            title="Handover modal"
+            dismissible={dismissible}
+            onClose={onDialogClose}
+          >
+            <button type="button" data-testid="handover-modal-btn">
+              ok
+            </button>
+          </DialogShell>
+        </ThemeProvider>
+      </I18nProvider>,
+    );
+  });
+  await flush();
+  expect(hasOpenOverlay('modal')).toBe(true);
+
+  // Cross the dock breakpoint: the dock unmounts and the floating drawer
+  // mounts after the already-open dialog.
+  dockMedia.set(false);
+  await flush();
+  expect(container.querySelector('[class*="artifactPanelDock"]')).toBeNull();
+  expect(hasOpenOverlay('drawer')).toBe(true);
+  return { onDialogClose };
+}
+
+const ARTIFACT_DRAWER_ASIDE =
+  '[data-web-shell-portal-root] aside[aria-label="Right panel"]';
+
 describe('App overlay stack layering and Escape boundaries', () => {
   it('closes modal -> page in order on Escape without falling through, then allows two-press turn cancel', async () => {
     const { container, rerender } = renderApp();
@@ -295,5 +402,40 @@ describe('App overlay stack layering and Escape boundaries', () => {
     pressWindowEscape();
     expect(status()?.getAttribute('data-cancel-armed')).toBe('true');
     expect(mockSessionActions.cancel).not.toHaveBeenCalled();
+  });
+
+  it('dismisses a DialogShell then the floating drawer across a dock hand-over', async () => {
+    const { onDialogClose } = await openDockedPanelAndMountDialog(true);
+    const drawerAside = document.querySelector(ARTIFACT_DRAWER_ASIDE);
+    expect(drawerAside).not.toBeNull();
+
+    // The drawer is the highest Radix layer and delegates upward to the modal.
+    await dispatchEscapeOn(drawerAside);
+    expect(onDialogClose).toHaveBeenCalledTimes(1);
+    expect(hasOpenOverlay('modal')).toBe(false);
+    expect(hasOpenOverlay('drawer')).toBe(true);
+    expect(document.querySelector(ARTIFACT_DRAWER_ASIDE)).not.toBeNull();
+
+    // The modal is gone, so the next Escape dismisses the drawer itself.
+    await dispatchEscapeOn(document.querySelector(ARTIFACT_DRAWER_ASIDE));
+    expect(hasOpenOverlay('drawer')).toBe(false);
+    expect(document.querySelector(ARTIFACT_DRAWER_ASIDE)).toBeNull();
+  });
+
+  it('keeps a locked DialogShell and the floating drawer open across a dock hand-over', async () => {
+    const { onDialogClose } = await openDockedPanelAndMountDialog(false);
+    const drawerAside = document.querySelector(ARTIFACT_DRAWER_ASIDE);
+    expect(drawerAside).not.toBeNull();
+
+    await dispatchEscapeOn(drawerAside);
+    expect(onDialogClose).not.toHaveBeenCalled();
+    expect(hasOpenOverlay('modal')).toBe(true);
+    expect(hasOpenOverlay('drawer')).toBe(true);
+    expect(document.querySelector(ARTIFACT_DRAWER_ASIDE)).not.toBeNull();
+
+    await dispatchEscapeOn(document.querySelector(ARTIFACT_DRAWER_ASIDE));
+    expect(onDialogClose).not.toHaveBeenCalled();
+    expect(hasOpenOverlay('modal')).toBe(true);
+    expect(hasOpenOverlay('drawer')).toBe(true);
   });
 });

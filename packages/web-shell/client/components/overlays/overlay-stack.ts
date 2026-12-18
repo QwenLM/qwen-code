@@ -143,23 +143,20 @@ export function acquireImeEscapeMask(): () => void {
   };
 }
 
-function createEmptyBands(): Record<EscapeBand, InternalOverlayRecord[]> {
-  return {
-    popup: [],
-    modal: [],
-    drawer: [],
-    page: [],
-    fallback: [],
-  };
+function createBandRecord<T>(
+  createValue: (band: EscapeBand) => T,
+): Record<EscapeBand, T> {
+  return Object.fromEntries(
+    ESCAPE_BANDS.map((band) => [band, createValue(band)]),
+  ) as Record<EscapeBand, T>;
 }
 
 export class OverlayStack {
-  private readonly bands: Record<EscapeBand, InternalOverlayRecord[]> =
-    createEmptyBands();
+  private readonly bands = createBandRecord<InternalOverlayRecord[]>(() => []);
   private readonly listeners = new Set<() => void>();
   private snapshot: OverlaySnapshot = {
     entries: [],
-    counts: { popup: 0, modal: 0, drawer: 0, page: 0, fallback: 0 },
+    counts: createBandRecord<number>(() => 0),
     topId: null,
   };
 
@@ -332,13 +329,7 @@ export class OverlayStack {
 
   private commit(): void {
     const entries: OverlayLayerOptions[] = [];
-    const counts: Record<EscapeBand, number> = {
-      popup: 0,
-      modal: 0,
-      drawer: 0,
-      page: 0,
-      fallback: 0,
-    };
+    const counts = createBandRecord<number>(() => 0);
     for (const band of ESCAPE_BANDS) {
       const list = this.bands[band];
       counts[band] = list.length;
@@ -386,6 +377,22 @@ export function dispatchOverlayEscape(
   stack: OverlayStack = overlayStack,
 ): boolean {
   return stack.dispatchEscape(event);
+}
+
+/**
+ * Escape delegation for a Radix/vaul dismiss layer that is not the stack top.
+ * Consumes the event when delegation handled it, or when the higher layer is
+ * locked or declined; only a dismissible externally managed top (no `onEscape`)
+ * leaves the event to Radix's native dismissal.
+ */
+export function delegateOverlayEscape(event: KeyboardEvent): void {
+  if (!dispatchOverlayEscape(event)) {
+    const top = overlayStack.getTopEntry();
+    if (top && top.dismissOnEscape !== false && top.onEscape === undefined) {
+      return;
+    }
+  }
+  event.preventDefault();
 }
 
 export const subscribe = overlayStack.subscribe;

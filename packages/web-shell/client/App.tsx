@@ -416,6 +416,7 @@ import { ApprovalModeDialog } from './components/dialogs/ApprovalModeDialog';
 import { ResumeDialog } from './components/dialogs/ResumeDialog';
 import { DialogShell } from './components/dialogs/DialogShell';
 import {
+  delegateOverlayEscape,
   dispatchOverlayEscape,
   hasOpenOverlay,
   isImeComposingEscape,
@@ -31759,8 +31760,7 @@ export function App({
                       return;
                     }
                     if (!isTopOverlay(artifactDrawerLayerId)) {
-                      dispatchOverlayEscape(event);
-                      event.preventDefault();
+                      delegateOverlayEscape(event);
                       return;
                     }
                     const target = event.composedPath()[0];
