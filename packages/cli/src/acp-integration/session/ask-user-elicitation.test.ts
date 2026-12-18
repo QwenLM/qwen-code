@@ -352,11 +352,18 @@ describe('ask-user-elicitation', () => {
           content: { q0: '   ', q1: ['', 'Dark mode'] },
         }),
       ).toBeUndefined();
-      // Values outside the offered choices.
+      // Values outside the offered choices, one question at a time so the
+      // single-select and the multi-select label check are each pinned alone.
       expect(
         resolveAskUserElicitationResult(questions, {
           action: 'accept',
-          content: { q0: 'moment', q1: ['Dark mode', 'Notifications'] },
+          content: { q0: 'moment', q1: ['Dark mode'] },
+        }),
+      ).toBeUndefined();
+      expect(
+        resolveAskUserElicitationResult(questions, {
+          action: 'accept',
+          content: { q0: 'date-fns', q1: ['Dark mode', 'Notifications'] },
         }),
       ).toBeUndefined();
       // More entries than the generated maxItems allows, even when every entry
@@ -680,6 +687,64 @@ describe('ask-user-elicitation', () => {
       // The cancelled prompt never reached the wire, and the third prompt
       // started only after the active one finished.
       expect(order).toEqual(['active:start', 'third:start']);
+      expect(queue.hasPending()).toBe(false);
+    });
+
+    it('aborts a queued prompt when answering the active one closes the session', async () => {
+      const queue = new SessionPermissionQueue();
+      const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+      const queuedController = new AbortController();
+      const elicitationParams = buildAskUserElicitationRequest(
+        'session-1',
+        'call-1',
+        createDetails([
+          {
+            header: 'Color',
+            question: 'Pick a color',
+            options: [{ label: 'Blue', description: 'Cool' }],
+          },
+        ]),
+      );
+
+      let resolveActive!: (value: CreateElicitationResponse) => void;
+      const activeResponse = new Promise<CreateElicitationResponse>(
+        (resolve) => {
+          resolveActive = resolve;
+        },
+      );
+      const active = queue.runElicitation(
+        {
+          unstable_createElicitation: vi.fn().mockReturnValue(activeResponse),
+        },
+        elicitationParams,
+        new AbortController().signal,
+        vi.fn(),
+      );
+
+      // A closing session handles the answer in the continuation that awaited
+      // it, so that is where the prompts still queued behind it get aborted.
+      const closing = active.then(() => {
+        queuedController.abort(new Error('session closed'));
+      });
+
+      const queuedRequest = vi.fn();
+      const queued = queue.runElicitation(
+        { unstable_createElicitation: queuedRequest },
+        elicitationParams,
+        queuedController.signal,
+        vi.fn(),
+      );
+
+      await flush();
+      // The second prompt is still waiting behind the first one.
+      expect(queuedRequest).not.toHaveBeenCalled();
+
+      resolveActive({ action: 'accept', content: { q0: 'Blue' } });
+      await closing;
+      await expect(queued).rejects.toThrow('session closed');
+      await flush();
+      // The queued prompt is cancelled before it can reach the wire.
+      expect(queuedRequest).not.toHaveBeenCalled();
       expect(queue.hasPending()).toBe(false);
     });
   });
