@@ -415,8 +415,9 @@ public class ManagedTurnTimelineService {
                 .anyMatch(actionId -> !requestedAtByAction.containsKey(actionId));
         if (page.hasMore()) {
             Long earliest = earliestEventAt;
-            boolean missesTurnStart = earliest != null
-                    && turns.stream().anyMatch(turn -> turn.createdAt() < earliest);
+            boolean missesTurnStart = earliest == null
+                    ? !turns.isEmpty()
+                    : turns.stream().anyMatch(turn -> turn.createdAt() <= earliest);
             if (missesTurnStart || hasOrphanResolution) {
                 eventsTruncated = true;
                 coverageReasons.add("approval_events_truncated");
@@ -522,7 +523,7 @@ public class ManagedTurnTimelineService {
                             || turn.createdAt() <= modelCollection.earliestStartMs());
             boolean approvalTruncatedForTurn = approvalCollection.truncated()
                     && (approvalCollection.earliestEventAt() == null
-                            || turn.createdAt() < approvalCollection.earliestEventAt());
+                            || turn.createdAt() <= approvalCollection.earliestEventAt());
             boolean openApprovalForTurn = approvalCollection.turnsWithOpenApproval().contains(turn.turnId())
                     || hasUnattributedOpenApprovalInWindow(turn, approvalCollection.unattributedOpenApprovalTimes());
 
@@ -535,12 +536,12 @@ public class ManagedTurnTimelineService {
                 if (span.startMs() < turn.createdAt() || span.startMs() > upperBound) {
                     continue;
                 }
-                if (firstObservedStartMs == null || span.startMs() < firstObservedStartMs) {
-                    firstObservedStartMs = span.startMs();
-                }
                 long clippedEnd = Math.min(span.endMs(), upperBound);
                 if (clippedEnd <= span.startMs()) {
                     continue;
+                }
+                if (firstObservedStartMs == null || span.startMs() < firstObservedStartMs) {
+                    firstObservedStartMs = span.startMs();
                 }
                 if ("wait".equals(span.kind()) && "approval_wait".equals(span.category())) {
                     approvalIntervals.add(new Interval(span.startMs(), clippedEnd));

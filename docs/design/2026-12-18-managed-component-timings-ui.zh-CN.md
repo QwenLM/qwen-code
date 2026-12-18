@@ -2,7 +2,7 @@
 
 [English](2026-12-18-managed-component-timings-ui.md) | [简体中文](2026-12-18-managed-component-timings-ui.zh-CN.md)
 
-- **状态**：已实现（S3 独立切片，待父会话接线）
+- **状态**：已实现（S3 切片；已在同一 PR 中完成父端接线）
 - **日期**：2026-12-18
 - **所属包**：`packages/web-shell`
 

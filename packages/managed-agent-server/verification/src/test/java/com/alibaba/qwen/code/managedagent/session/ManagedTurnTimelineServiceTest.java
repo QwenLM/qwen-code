@@ -436,6 +436,63 @@ class ManagedTurnTimelineServiceTest {
         assertThat(reasons).contains("tool_activity_rebuilding", "approval_timestamps_incomplete");
     }
 
+    @Test
+    void treatsSameMillisecondEarliestEventAsApprovalTruncationBoundary() {
+        TurnSummary turn = new TurnSummary(SESSION, "turn_1", "COMPLETED", 1_000L, 5_000L, null);
+        when(sessionQueries.listTurns(TENANT, SESSION, null, null, ManagedTurnTimelineService.MAX_TURNS))
+                .thenReturn(new TurnPage(List.of(turn), false));
+
+        String actionId = "tool_approval_" + "a".repeat(32);
+        EventRecord requested = new EventRecord(
+                TENANT, SESSION, 1L, "evt-1", null, "action.updated",
+                Map.of("actionId", actionId, "state", "requested"), false, "k1", 1_000L);
+        EventRecord decided = new EventRecord(
+                TENANT, SESSION, 2L, "evt-2", null, "action.updated",
+                Map.of("actionId", actionId, "state", "decided"), false, "k2", 2_000L);
+        when(eventStore.findTranscriptEvents(TENANT, SESSION, null, ManagedTurnTimelineService.MAX_EVENT_SCAN))
+                .thenReturn(new EventPage(List.of(requested, decided), true));
+        when(actions.find(TENANT, SESSION, actionId)).thenReturn(Optional.empty());
+
+        JsonNode result = service.timeline(TENANT, ACTOR, SESSION);
+
+        assertThat(result.path("availability").asText()).isEqualTo("partial");
+        List<String> reasons = new ArrayList<>();
+        result.path("coverageReasons").forEach(n -> reasons.add(n.asText()));
+        assertThat(reasons).contains("approval_events_truncated");
+        assertThat(result.path("spans")).hasSize(1);
+        assertThat(result.path("turns").get(0).path("approvalWaitMs").isNull()).isTrue();
+    }
+
+    @Test
+    void ignoresZeroOverlapSpanAtCompletionBoundaryForSetupWait() {
+        TurnSummary turn = new TurnSummary(SESSION, "turn_1", "COMPLETED", 1_000L, 5_000L, null);
+        when(sessionQueries.listTurns(TENANT, SESSION, null, null, ManagedTurnTimelineService.MAX_TURNS))
+                .thenReturn(new TurnPage(List.of(turn), false));
+
+        String actionId = "tool_approval_" + "c".repeat(32);
+        EventRecord requested = new EventRecord(
+                TENANT, SESSION, 1L, "evt-1", null, "action.updated",
+                Map.of("actionId", actionId, "state", "requested"), false, "k1", 5_000L);
+        EventRecord decided = new EventRecord(
+                TENANT, SESSION, 2L, "evt-2", null, "action.updated",
+                Map.of("actionId", actionId, "state", "decided"), false, "k2", 6_000L);
+        when(eventStore.findTranscriptEvents(TENANT, SESSION, null, ManagedTurnTimelineService.MAX_EVENT_SCAN))
+                .thenReturn(new EventPage(List.of(requested, decided), false));
+        ObjectNode actionOptions = JsonNodeFactory.instance.objectNode()
+                .put("toolName", "run_shell_command")
+                .put("turnId", "prompt_1");
+        when(actions.find(TENANT, SESSION, actionId))
+                .thenReturn(Optional.of(new Action(actionId, "decided", actionOptions, "rcpt-1", "dig-1")));
+        when(actions.publicTurnId(TENANT, SESSION, "prompt_1")).thenReturn(Optional.of("turn_1"));
+
+        JsonNode result = service.timeline(TENANT, ACTOR, SESSION);
+
+        assertThat(result.path("turns").get(0).path("setupWaitMs").isNull()).isTrue();
+        List<String> spanIds = new ArrayList<>();
+        result.path("spans").forEach(span -> spanIds.add(span.path("id").asText()));
+        assertThat(spanIds).doesNotContain("wait:setup:turn_1");
+    }
+
     private static ObjectNode modelStatistics(
             boolean samplesTruncated,
             List<ObjectNode> recentSamples,

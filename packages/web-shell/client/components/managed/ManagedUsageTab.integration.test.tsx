@@ -36,6 +36,7 @@ afterEach(async () => {
     container.remove();
   }
   mounted.length = 0;
+  window.localStorage.clear();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -283,9 +284,19 @@ describe('ManagedUsageTab S1-S4 integration', () => {
     expect(getTurnTimeline).toHaveBeenCalledWith('s1', {
       clientId: 'client-a',
     });
-    expect(
-      container.querySelector('[data-testid="token-usage-timeline"]'),
-    ).not.toBeNull();
+    const timelineDetails = container.querySelector<HTMLDetailsElement>(
+      '[data-testid="token-usage-timeline"]',
+    );
+    expect(timelineDetails).not.toBeNull();
+    await act(async () => {
+      if (timelineDetails) {
+        timelineDetails.open = true;
+        timelineDetails.dispatchEvent(new Event('toggle'));
+      }
+    });
+    await act(async () => {});
+    expect(container.textContent).toContain('Setup & queue');
+    expect(container.textContent).toContain('qwen3-coder-plus');
 
     const failingDiagnostics = {
       getStatistics: vi.fn().mockResolvedValue(diagnosticStats),

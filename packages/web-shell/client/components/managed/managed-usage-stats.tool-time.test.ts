@@ -608,4 +608,33 @@ describe('managedDiagnosticStatsToPanelSnapshot — activity tool timing', () =>
       expect(snapshot.toolTimingPartial).toBe(true);
     }
   });
+
+  it('marks self-scope tool fallback partial when the model rollup is partial or has coverage gaps', () => {
+    for (const rollupGap of [
+      { availability: 'partial' as const, coverageReasons: [] as string[] },
+      {
+        availability: 'available' as const,
+        coverageReasons: ['child_session_unreadable'],
+      },
+    ]) {
+      const statsWithGap: ManagedDiagnosticStats = {
+        ...diagnosticStats,
+        rollup: {
+          scope: 'subtree',
+          childSessionsIncluded: 0,
+          childSessionsOmitted: 0,
+          truncated: false,
+          sources: [],
+          statistics: diagnosticStats.statistics!,
+          ...rollupGap,
+        },
+      };
+      const snapshot = managedDiagnosticStatsToPanelSnapshot(
+        statsWithGap,
+        labels,
+        { activityStats: makeActivity(), includeChildren: true },
+      );
+      expect(snapshot.toolTimingPartial).toBe(true);
+    }
+  });
 });

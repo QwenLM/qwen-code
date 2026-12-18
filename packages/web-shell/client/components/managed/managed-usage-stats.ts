@@ -777,7 +777,7 @@ function projectActivityTools(
   activityStats: ManagedDiagnosticActivityStats | null | undefined,
   labels: ManagedUsagePanelLabels | undefined,
   includeChildren: boolean,
-  modelRollupHasChildren: boolean,
+  modelRollupHasGaps: boolean,
 ): ProjectedToolTiming | undefined {
   if (
     !activityStats ||
@@ -793,7 +793,7 @@ function projectActivityTools(
       return projectedRollup;
     }
   }
-  return projectActivitySelf(activityStats, labels, modelRollupHasChildren);
+  return projectActivitySelf(activityStats, labels, modelRollupHasGaps);
 }
 
 function projectRollupSources(
@@ -875,11 +875,14 @@ export function managedDiagnosticStatsToPanelSnapshot(
   const sources = usableModelRollup
     ? projectRollupSources(usableModelRollup)
     : undefined;
-  const modelRollupHasChildren =
+  const modelRollupHasGaps =
     usableModelRollup !== undefined &&
     (usableModelRollup.childSessionsIncluded > 0 ||
       usableModelRollup.childSessionsOmitted > 0 ||
-      usableModelRollup.truncated === true);
+      usableModelRollup.truncated === true ||
+      usableModelRollup.availability === 'partial' ||
+      (Array.isArray(usableModelRollup.coverageReasons) &&
+        usableModelRollup.coverageReasons.length > 0));
   const allowActivityRollup =
     includeChildren &&
     (stats.rollup === undefined || usableModelRollup !== undefined);
@@ -888,7 +891,7 @@ export function managedDiagnosticStatsToPanelSnapshot(
     options?.activityStats,
     labels,
     allowActivityRollup,
-    modelRollupHasChildren,
+    modelRollupHasGaps,
   );
   return {
     sessionId: stats.sessionId,

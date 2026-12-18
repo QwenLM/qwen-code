@@ -2,7 +2,7 @@
 
 [English](2026-12-18-managed-turn-timeline.md) | [简体中文](2026-12-18-managed-turn-timeline.zh-CN.md)
 
-- **状态**：已实现（S4 切片——独立后端服务/控制器与 Web Shell 客户端/投影模块已完成，待父会话集成）
+- **状态**：已实现（S4 切片——独立后端服务/控制器与 Web Shell 客户端/投影模块；已在同一 PR 中完成父端集成）
 - **日期**：2026-12-18
 
 ## 问题背景
@@ -30,7 +30,7 @@ Managed Agent 会话目前已提供聚合的 token/耗时统计（`ManagedSessio
   - `ManagedTurnTimelineService` 与 `ManagedTurnTimelineController`（暴露 `POST /api/agent/web-shell/v1/session-turn-timeline/query` 与 `GET /v1/agents/sessions/{sessionId}/turn-timeline`，响应头带 `Cache-Control: no-store, private`）。
   - Web Shell 独立文件：`managed-usage-timeline-types.ts`、`managed-usage-timeline-client.ts`、`managed-usage-timeline.ts` 及其单元测试。
   - Java 单元测试（`ManagedTurnTimelineServiceTest`）、Spring Boot + H2 MockMvc 集成测试（`ManagedTurnTimelineControllerTest`）、`ModuleArchitectureTest`、双套 Checkstyle 与 SpotBugs。
-- **本切片范围外（交由父会话与 S1/S2/S3 合并集成）**：
+- **本切片范围外（已在同一 PR 中由父端集成完成）**：
   - 数据库 DDL 变更（`V1__managed_schema.sql`）。
   - 共享契约文件更新（`managed-agent-public-api.openapi.json`、`ApiModels.java`、`SurfaceRegistry.java`、`capability-parity/managed-surface.txt`）。
   - `ManagedUsageTab.tsx`、`TokenUsagePanel.tsx` 与国际化文案表的界面接线。

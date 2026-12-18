@@ -4557,6 +4557,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tokenUsage.allModels': '全部模型',
   'tokenUsage.otherModels': '其他模型',
   'tokenUsage.otherTools': '其他工具',
+  'tokenUsage.timelineSetupQueue': '準備與排隊',
+  'tokenUsage.timelineApprovalWait': '等待核准',
+  'tokenUsage.timelineModelHook': 'Hook 呼叫',
+  'tokenUsage.timelineModelCompression': '上下文壓縮',
+  'tokenUsage.timelineChildAgent': '子智慧體',
+  'tokenUsage.timelineWorkflow': '工作流程',
   'tokenUsage.cachedDetailMeasured': (v) =>
     `快取：${v?.count ?? 0}（已統計 ${v?.measured ?? 0} 的 ${v?.percent ?? '0.0'}%）`,
   'tokenUsage.tokenCompositionPartialCache': (v) =>

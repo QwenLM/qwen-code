@@ -181,6 +181,12 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
   'tokenUsage.allModels': 'All models',
   'tokenUsage.otherModels': 'Other models',
   'tokenUsage.otherTools': 'Other tools',
+  'tokenUsage.timelineSetupQueue': 'Setup & queue',
+  'tokenUsage.timelineApprovalWait': 'Approval wait',
+  'tokenUsage.timelineModelHook': 'Hook call',
+  'tokenUsage.timelineModelCompression': 'Context compression',
+  'tokenUsage.timelineChildAgent': 'Sub-agent',
+  'tokenUsage.timelineWorkflow': 'Workflow',
   'tokenUsage.cachedDetailMeasured': (v) =>
     `Cache: ${v?.count ?? 0} (${v?.percent ?? '0.0'}% of ${v?.measured ?? 0})`,
   'tokenUsage.tokenCompositionPartialCache': (v) =>
@@ -351,6 +357,12 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
   'tokenUsage.allModels': '全部模型',
   'tokenUsage.otherModels': '其他模型',
   'tokenUsage.otherTools': '其他工具',
+  'tokenUsage.timelineSetupQueue': '准备与排队',
+  'tokenUsage.timelineApprovalWait': '等待审批',
+  'tokenUsage.timelineModelHook': 'Hook 调用',
+  'tokenUsage.timelineModelCompression': '上下文压缩',
+  'tokenUsage.timelineChildAgent': '子智能体',
+  'tokenUsage.timelineWorkflow': '工作流',
   'tokenUsage.cachedDetailMeasured': (v) =>
     `缓存：${v?.count ?? 0}（已统计 ${v?.measured ?? 0} 的 ${v?.percent ?? '0.0'}%）`,
   'tokenUsage.tokenCompositionPartialCache': (v) =>
@@ -532,6 +544,12 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
   'tokenUsage.allModels': 'Все модели',
   'tokenUsage.otherModels': 'Другие модели',
   'tokenUsage.otherTools': 'Другие инструменты',
+  'tokenUsage.timelineSetupQueue': 'Подготовка и очередь',
+  'tokenUsage.timelineApprovalWait': 'Ожидание подтверждения',
+  'tokenUsage.timelineModelHook': 'Вызов хука',
+  'tokenUsage.timelineModelCompression': 'Сжатие контекста',
+  'tokenUsage.timelineChildAgent': 'Субагент',
+  'tokenUsage.timelineWorkflow': 'Рабочий процесс',
   'tokenUsage.cachedDetailMeasured': (v) =>
     `Кэш: ${v?.count ?? 0} (${v?.percent ?? '0.0'}% из ${v?.measured ?? 0})`,
   'tokenUsage.tokenCompositionPartialCache': (v) =>
@@ -711,6 +729,12 @@ export const TOKEN_USAGE_MESSAGES_AR: Record<string, TokenUsageMessage> = {
   'tokenUsage.allModels': 'جميع النماذج',
   'tokenUsage.otherModels': 'نماذج أخرى',
   'tokenUsage.otherTools': 'أدوات أخرى',
+  'tokenUsage.timelineSetupQueue': 'التهيئة والانتظار',
+  'tokenUsage.timelineApprovalWait': 'انتظار الموافقة',
+  'tokenUsage.timelineModelHook': 'استدعاء Hook',
+  'tokenUsage.timelineModelCompression': 'ضغط السياق',
+  'tokenUsage.timelineChildAgent': 'وكيل فرعي',
+  'tokenUsage.timelineWorkflow': 'سير العمل',
   'tokenUsage.cachedDetailMeasured': (v) =>
     `التخزين المؤقت: ${v?.count ?? 0} (${v?.percent ?? '0.0'}% من ${v?.measured ?? 0})`,
   'tokenUsage.tokenCompositionPartialCache': (v) =>

@@ -115,7 +115,14 @@ export function ManagedUsageTab({
             includeChildren: true,
           },
         );
-        return mergeManagedTimelineIntoPanelSnapshot(panelSnapshot, timeline);
+        return mergeManagedTimelineIntoPanelSnapshot(panelSnapshot, timeline, {
+          setupOrQueue: t('tokenUsage.timelineSetupQueue'),
+          approvalWait: t('tokenUsage.timelineApprovalWait'),
+          modelHook: t('tokenUsage.timelineModelHook'),
+          modelCompression: t('tokenUsage.timelineModelCompression'),
+          childAgent: t('tokenUsage.timelineChildAgent'),
+          workflow: t('tokenUsage.timelineWorkflow'),
+        });
       },
     }),
     [diagnostics, sessionId, clientId, t],

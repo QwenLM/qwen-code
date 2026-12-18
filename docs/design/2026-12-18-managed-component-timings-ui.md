@@ -2,7 +2,7 @@
 
 [English](2026-12-18-managed-component-timings-ui.md) | [简体中文](2026-12-18-managed-component-timings-ui.zh-CN.md)
 
-- **Status**: Implemented (S3 standalone slice; ready for parent wiring)
+- **Status**: Implemented (S3 slice; parent integration completed in the same PR)
 - **Date**: 2026-12-18
 - **Package**: `packages/web-shell`
 
