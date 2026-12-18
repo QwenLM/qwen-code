@@ -159,4 +159,25 @@ describe('App background task cold-start signal', () => {
       store.applyLiveState('/tmp/project', []);
     });
   });
+
+  it('falls back to the session summary when a live row omits hasRunningBackgroundTasks', async () => {
+    const store = getSessionCatalogStore(mockWorkspace.client);
+    mockWorkspace.client.sessionStatus.mockResolvedValue({
+      workspaceCwd: '/tmp/project',
+      hasRunningBackgroundTasks: true,
+    });
+    act(() => {
+      store.applyLiveState('/tmp/project', [
+        { ...liveSession(true), hasRunningBackgroundTasks: undefined },
+      ]);
+    });
+
+    renderApp();
+    await flush();
+    expect(testState.latestHasRunningBackgroundTasks).toBe(true);
+
+    act(() => {
+      store.applyLiveState('/tmp/project', []);
+    });
+  });
 });

@@ -986,7 +986,7 @@ describe('useBackgroundTasks', () => {
     expect(latestTasks).toEqual([runningB]);
   });
 
-  it('does not disarm the empty-poll budget while hasRunningBackgroundTasks stays true', async () => {
+  it('keeps polling through empty snapshots while hasRunningBackgroundTasks stays true', async () => {
     taskActivityKey = '';
     taskActivityActive = false;
     hasRunningBackgroundTasks = true;

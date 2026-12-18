@@ -188,11 +188,14 @@ describe('firstShellLine', () => {
     expect(
       firstShellLine('& "C:\\Program Files\\My  App\\tool.exe" --flag'),
     ).toBe('& "C:\\Program Files\\My  App\\tool.exe" --flag');
+    expect(firstShellLine('  npm test\nnext')).toBe('  npm test');
+    expect(firstShellLine('npm test\r\nnext')).toBe('npm test');
   });
 
-  it('falls back to the first non-empty line when the command is comment-only', () => {
+  it('falls back to the trimmed command when the command is comment-only', () => {
     expect(firstShellLine('# only a comment')).toBe('# only a comment');
     expect(firstShellLine('\n# only a comment')).toBe('# only a comment');
+    expect(firstShellLine('# first\n# second')).toBe('# first\n# second');
   });
 
   it('never collapses a bare continuation character into an empty label', () => {
