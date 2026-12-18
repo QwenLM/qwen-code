@@ -228,8 +228,7 @@ interface CommandMention {
 const PR_URL_FORM_PATTERN =
   /[ \t]+[^\n"\\]*?(https?:\/\/[A-Za-z0-9][^\s"'<>)]*\/pull\/(\d{1,9})(?!\d))/;
 const PR_COMMAND_URL_PATTERN = new RegExp(
-  String.raw`^\s*\/(?:review|verify-pr|autofix-pr)` +
-    PR_URL_FORM_PATTERN.source,
+  String.raw`^\s*\/(?:review|verify-pr)` + PR_URL_FORM_PATTERN.source,
 );
 // One glued flag link — the single source of truth for the number tail and
 // the qualifier chain, so the two can never disagree on what a link is.
