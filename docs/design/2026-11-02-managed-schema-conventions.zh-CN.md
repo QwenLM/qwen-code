@@ -46,9 +46,32 @@ Server 和 Broker 必须继续在 MySQL 8.4 与 H2 上初始化和校验同一�
 - 短判别字符串保留完整索引：覆盖查询和有序查询需要完整值，截短会丢失信息。
   较长的主机身份查询使用有界前缀。通过 MySQL 可执行注释声明前缀，H2 使用对应完整列索引。
 
+## V3 索引命名
+
+`V3__managed_index_names.sql` 替换冻结基线中的四个普通索引。
+索引列、列顺序和唯一性保持不变。MySQL 和 H2 共用同一份 SQL。
+先建好四个新索引，再删除旧索引，确保迁移期间各项查询始终有索引可用。
+新旧索引同时存在时 MySQL 8.4 会报告 1831 警告，迁移完成后只保留新索引。
+
+| 表                   | 原索引名                            | 新索引名                          |
+| -------------------- | ----------------------------------- | --------------------------------- |
+| `ma_journal_pack`    | `ix_ma_journal_pack_through`        | `idx_ma_journal_pack_through`     |
+| `ma_journal_pack`    | `ix_ma_journal_pack_state`          | `idx_ma_journal_pack_state`       |
+| `ma_runtime_binding` | `qwen_runtime_harness_bindings_idx` | `idx_ma_runtime_harness_bindings` |
+| `ma_runtime_binding` | `qwen_runtime_storage_bindings_idx` | `idx_ma_runtime_storage_bindings` |
+
+有版本历史的库由 Flyway 在升级前校验已应用的迁移，应保留旧索引直至 Flyway 执行。
+对于无 Flyway 历史的外部托管库，先完成 V2，在启动新版前建好新索引，
+等旧版 Server 和 Broker 实例全部下线后再删除旧索引。
+如果库仍无版本历史，重启旧版前需恢复原索引名。若 Flyway 已记录 V3，
+即使恢复原索引名，V2 Server 也会拒绝该版本，应前向修复或恢复兼容的数据库快照。
+
+在 MySQL 8.4 和 H2 上验证从 V2 升级及新建库，核对索引列顺序，
+并确认 MySQL 的普通索引全部以 `idx_` 开头。
+
 ## 数据库校验
 
-标准资源继续使用 V1。已有开发数据库需要重建，不引入修复、升级迁移或历史改写。
+以冻结的 V1 为基线，按顺序执行增量迁移，保留既有迁移历史。
 校验必须拒绝缺失的行 ID、错误的主键或业务唯一键、缺少自增行为、错误的整数类型或符号属性，
 以及变化的索引前缀。继续拒绝旧版、不完整及包含其他业务对象的数据库。
 Server/Broker 共享准入和校验入口，在写入结构前拒绝非严格模式或非 `READ COMMITTED` 的
@@ -58,7 +81,7 @@ MySQL 或 MariaDB 会话。应用连接行为由会话设置决定，因此允�
 （保留其他会话模式）并设置 `READ COMMITTED` 事务隔离级别。这样应用无需修改共享实例的全局设置。
 依赖快照一致性的只读路径以及依赖间隙锁的回收器按事务显式固定 `REPEATABLE READ`。
 自定义 DataSource 调用方仍负责为每条连接初始化严格模式和 `READ COMMITTED`，并在整个运行期间保持；
-启动检查不控制之后的模式或隔离级别变更。不修改全局 SQL 设置、结构对象或数据库版本。
+启动检查不控制之后的模式或隔离级别变更。连接池配置不修改全局 SQL 设置。
 MariaDB 现有的全局及会话 CHECK 执行要求继续保留。
 
 ## 验证与验收

@@ -1661,12 +1661,15 @@ public final class ManagedAgentPreflight {
                 + " at " + (StringUtils.isBlank(managedAgentOrigin)
                         ? "the Managed Agent internal origin" : managedAgentOrigin);
         HarnessBrokerUrl.Result read = HarnessBrokerUrl.read(url);
+        if (read.verdict() == HarnessBrokerUrl.Verdict.PLAIN_OUTSIDE_LOOPBACK) {
+            return new Check("broker-url", Status.WARN,
+                    url + " uses remote HTTP; preflight cannot see the Hosted Harness startup arguments",
+                    "use HTTPS or pass --managed-runtime-broker-require-tls=false to the Hosted Harness");
+        }
         String refusal = switch (read.verdict()) {
             case INVALID -> ", which is not a valid URL";
             case NOT_ORIGIN -> ", which is not an http or https origin";
-            case PLAIN_OUTSIDE_LOOPBACK -> ", because it uses plain http"
-                    + " outside the loopback interface";
-            case ACCEPTED, UNCLASSIFIED -> null;
+            case ACCEPTED, UNCLASSIFIED, PLAIN_OUTSIDE_LOOPBACK -> null;
         };
         if (refusal != null) {
             return new Check("broker-url", Status.FAIL,

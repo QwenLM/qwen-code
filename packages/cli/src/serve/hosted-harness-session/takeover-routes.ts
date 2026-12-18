@@ -470,13 +470,16 @@ export function registerHostedTakeoverRoutes({
                 },
                 ...identity,
               });
+            const wakeIngest = () =>
+              session.eventIngests?.get(promptId)?.wake();
             const deltas = new HostedTextDeltaStream(
               session.managed,
               promptId,
-              () => session.eventIngests?.get(promptId)?.wake(),
+              wakeIngest,
               session.stores?.supportsEphemeralTextDeltas?.() === true
                 ? ensureHostedPromptDeltaBuffer(session, promptId)
                 : undefined,
+              wakeIngest,
             );
             const commit = async (
               type: 'assistant' | 'tool_result',
@@ -536,8 +539,20 @@ export function registerHostedTakeoverRoutes({
                   : undefined,
                 extensionAgents: extensionAgentsOf(session),
                 allowedToolNames: session.extensionAgentTools,
+                processChildMember: !!(
+                  session.externalPackageChildren &&
+                  session.publicChildExtensionAgent
+                ),
+                extensionChild: session.externalPackageChildren
+                  ? session.publicChildExtensionAgent?.extensionAgent
+                  : undefined,
                 profile: session.toolProfile,
                 foregroundOnly: session.foregroundOnly,
+                deliverables: session.stores?.deliverables,
+                deliverableTracking: (() => {
+                  session.deliverableTracking?.untrackedWorkspacePaths.clear();
+                  return session.deliverableTracking;
+                })(),
                 childRuns: session.childRuns,
                 monitors: session.monitors,
                 loops: session.loops,

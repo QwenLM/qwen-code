@@ -28,6 +28,15 @@ public final class ManagedDataSourceDefaults {
     public static void applyMySqlDefaults(DruidDataSource source) {
         if (isMySqlFamily(source.getUrl())) {
             source.setConnectionInitSqls(List.of(INIT_STRICT_SQL_MODE, INIT_READ_COMMITTED));
+            if (source.getConnectTimeout() <= 0) {
+                source.setConnectTimeout(5_000);
+            }
+            if (source.getSocketTimeout() <= 0) {
+                source.setSocketTimeout(30_000);
+            }
+            if (source.getValidationQueryTimeout() <= 0) {
+                source.setValidationQueryTimeout(3);
+            }
         }
         MySqlStatementCache.fillDefaults(source);
     }

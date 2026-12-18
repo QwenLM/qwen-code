@@ -12,7 +12,7 @@ DataWorks and other product-specific integrations outside this module. Preserve
 the ownership boundary between control-plane lifecycle state, Runtime Broker
 execution bindings, and Hosted Harness execution:
 
-- The reactor builds twelve production modules plus unpublished `verification`;
+- The reactor builds thirteen production modules plus unpublished `verification`;
   preserve the dependency and package-ownership matrix in the
   [README module table](README.md#maven-modules-and-java-packages) and
   `ModuleArchitectureTest` (each production Java package belongs to one module;
