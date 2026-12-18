@@ -905,6 +905,7 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
       hasActivePrompt: boolean;
       activeWorkState?: 'active' | 'idle' | 'unknown' | 'unsupported';
       backgroundTurn?: Public.DaemonBackgroundTurn;
+      retryStatus?: Public.DaemonSessionRetryStatus;
       hasRunningBackgroundTasks?: boolean;
       isWaitingForPermission: boolean;
       isWaitingForUserQuestion: boolean;

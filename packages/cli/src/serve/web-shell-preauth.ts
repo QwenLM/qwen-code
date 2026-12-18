@@ -44,6 +44,7 @@ export const WEB_SHELL_PAGE_PATHS = [
   '/plugins',
   '/channels',
   '/channel-events',
+  '/event-inbox',
   '/live',
   '/scheduled-tasks',
   '/pr-watches',
