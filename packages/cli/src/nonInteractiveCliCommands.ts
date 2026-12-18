@@ -10,16 +10,16 @@ import {
   parseSlashCommand,
   parseStackedSlashCommands,
 } from './ui/commands/commands.js';
-import {
-  Logger,
-  uiTelemetryService,
-  type Config,
-  type GoalStateCause,
-  type GoalStateResponse,
-  type ToolArtifact,
-  createDebugLogger,
-  recordSkillInvocation,
+import type {
+  Config,
+  GoalStateCause,
+  GoalStateResponse,
+  ToolArtifact,
 } from '@qwen-code/qwen-code-core';
+import { Logger } from '@qwen-code/qwen-code-core/core/logger.js';
+import { recordSkillInvocation } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
+import { uiTelemetryService } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { CommandService } from './services/CommandService.js';
 import type { ICommandLoader } from './services/types.js';
 import { commandRestrictionNames } from './services/commandUtils.js';
