@@ -248,12 +248,20 @@ class ManagedSchemaCatalogTest {
         String body = "\n    CONSTRAINT ck_absent CHECK (state <> 'NEW')," + BODY;
         try (var data = fixture(true); var statement = data.createStatement()) {
             ManagedSchemaCatalog.validateChecks(data, "ma_operation", body);
+            statement.execute("UPDATE catalog_fixture.table_constraints SET enforced='NO'");
+            assertThrows(SQLException.class,
+                    () -> ManagedSchemaCatalog.validateChecks(data, "ma_operation", body));
+            statement.execute("UPDATE catalog_fixture.table_constraints SET enforced='YES'");
             statement.execute("UPDATE catalog_fixture.check_constraints SET check_clause='1 = 0'");
             assertThrows(SQLException.class,
                     () -> ManagedSchemaCatalog.validateChecks(data, "ma_operation", body));
             statement.execute("DELETE FROM catalog_fixture.check_constraints");
             assertThrows(SQLException.class,
                     () -> ManagedSchemaCatalog.validateChecks(data, "ma_operation", body));
+            statement.execute("DELETE FROM catalog_fixture.table_constraints");
+            ManagedSchemaCatalog.validateChecks(data, "ma_operation", body);
+            ManagedSchemaCatalog.validateChecks(
+                    mariaDb(data, "MySQL", 1, 1), "ma_operation", body);
         }
     }
 

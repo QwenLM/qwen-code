@@ -12,6 +12,7 @@ import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -20,6 +21,7 @@ import java.util.TreeMap;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -401,6 +403,28 @@ class ManagedSchemaTest {
             try (var result = statement.executeQuery(
                     "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS"
                             + " WHERE LOWER(CONSTRAINT_NAME) IN ('ck_ma_operation_kind', 'ck_ma_session_resource_gc')")) {
+                assertTrue(result.next());
+                assertEquals(0, result.getInt(1));
+            }
+            List<String[]> remainingChecks = new ArrayList<>();
+            try (var result = statement.executeQuery(
+                    "SELECT TABLE_NAME, CONSTRAINT_NAME FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS"
+                            + " WHERE CONSTRAINT_TYPE = 'CHECK'"
+                            + " AND LOWER(CONSTRAINT_NAME) LIKE 'ck_ma_%'")) {
+                while (result.next()) {
+                    remainingChecks.add(new String[] {result.getString(1), result.getString(2)});
+                }
+            }
+            assertFalse(remainingChecks.isEmpty());
+            for (String[] check : remainingChecks) {
+                statement.execute("ALTER TABLE " + check[0] + " DROP CONSTRAINT " + check[1]);
+            }
+            ManagedSchema.validate(source);
+            ManagedSchema.initialize(source);
+            try (var result = statement.executeQuery(
+                    "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS"
+                            + " WHERE CONSTRAINT_TYPE = 'CHECK'"
+                            + " AND LOWER(CONSTRAINT_NAME) LIKE 'ck_ma_%'")) {
                 assertTrue(result.next());
                 assertEquals(0, result.getInt(1));
             }
