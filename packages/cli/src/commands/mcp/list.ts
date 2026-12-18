@@ -24,6 +24,13 @@ import {
   sanitizeStderrText,
   truncateMiddleSafeUtf16,
 } from '@qwen-code/qwen-code-core';
+import {
+  collectExpandedMcpSecretValues,
+  resolveProjectMcpServerEnvVars,
+} from '@qwen-code/qwen-code-core/tools/mcp-env-resolver.js';
+import { setMCPServerExpandedSecrets } from '@qwen-code/qwen-code-core/tools/mcp-status.js';
+import { matchesAnyServerPattern } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
+import { isSafeModeEnv } from '@qwen-code/qwen-code-core/utils/safe-mode.js';
 import { isWorkspaceTrusted } from '../../config/trustedFolders.js';
 import { assembleMcpServers } from '../../config/mcpServers.js';
 import { loadMcpApprovals } from '../../config/mcpApprovals.js';
@@ -96,6 +103,8 @@ async function getMcpServersFromConfig(): Promise<{
   servers: Record<string, MCPServerConfig>;
   display: Record<string, MCPServerConfig>;
   isTrusted: boolean;
+  allowedMcpServers: string[] | undefined;
+  excludedMcpServers: string[] | undefined;
 }> {
   const settings = loadSettings();
   const isTrusted = isWorkspaceTrusted(settings.merged).isTrusted === true;
@@ -136,7 +145,13 @@ async function getMcpServersFromConfig(): Promise<{
       });
     }
   }
-  return { servers: mcpServers, display: displayServers, isTrusted };
+  return {
+    servers: mcpServers,
+    display: displayServers,
+    isTrusted,
+    allowedMcpServers: settings.merged.mcp?.allowed,
+    excludedMcpServers: settings.merged.mcp?.excluded,
+  };
 }
 
 async function testMCPConnection(
@@ -198,11 +213,19 @@ async function getServerStatus(
   return await testMCPConnection(serverName, server);
 }
 
-export async function listMcpServers(): Promise<void> {
+export async function listMcpServers(argv?: {
+  safeMode?: boolean;
+}): Promise<void> {
+  // Honour both the --safe-mode flag (argv) and the QWEN_CODE_SAFE_MODE env
+  // form; the flag is resolved by loadCliConfig for sessions but this standalone
+  // command receives argv directly.
+  const safeMode = argv?.safeMode === true || isSafeModeEnv();
   const {
     servers: mcpServers,
     display: displayServers,
     isTrusted,
+    allowedMcpServers,
+    excludedMcpServers,
   } = await getMcpServersFromConfig();
   const serverNames = Object.keys(mcpServers);
 
@@ -259,7 +282,59 @@ export async function listMcpServers(): Promise<void> {
       continue;
     }
 
-    const { status, timedOut } = await getServerStatus(serverName, server);
+    // Mirror the runtime's admission gates before expanding/probing. Approvals
+    // are keyed by project root + config hash and never consult trust, so an
+    // approval granted while trusted survives a later trust revocation (or a
+    // fresh untrusted clone at the same path). The runtime refuses untrusted,
+    // excluded, and not-allowed servers; expanding here would otherwise read
+    // process.env and connect for a server the runtime itself never reaches.
+    if (!isTrusted && isGatedMcpScope(server.scope)) {
+      writeStdoutLine(
+        `${COLOR_YELLOW}●${RESET_COLOR} ${serverInfo} - Untrusted workspace`,
+      );
+      continue;
+    }
+    // Safe mode refuses every non-top-tier server (the session keeps only
+    // explicit --mcp-config entries). This list map is assembled from settings
+    // with no top-tier survivors, so under safe mode none of it may be expanded
+    // or probed — regardless of scope. Both the --safe-mode flag and the env
+    // form are honoured.
+    if (safeMode) {
+      writeStdoutLine(
+        `${COLOR_YELLOW}●${RESET_COLOR} ${serverInfo} - Safe mode`,
+      );
+      continue;
+    }
+    if (matchesAnyServerPattern(serverName, excludedMcpServers)) {
+      writeStdoutLine(
+        `${COLOR_YELLOW}●${RESET_COLOR} ${serverInfo} - Excluded (mcp.excluded)`,
+      );
+      continue;
+    }
+    if (
+      allowedMcpServers &&
+      !matchesAnyServerPattern(serverName, allowedMcpServers)
+    ) {
+      writeStdoutLine(
+        `${COLOR_YELLOW}●${RESET_COLOR} ${serverInfo} - Not in mcp.allowed`,
+      );
+      continue;
+    }
+
+    const connectConfig =
+      server.scope === 'project'
+        ? resolveProjectMcpServerEnvVars(server)
+        : server;
+    if (connectConfig !== server) {
+      setMCPServerExpandedSecrets(
+        serverName,
+        collectExpandedMcpSecretValues(server, connectConfig),
+      );
+    }
+    const { status, timedOut } = await getServerStatus(
+      serverName,
+      connectConfig,
+    );
 
     let statusIndicator = '';
     let statusText = '';
@@ -301,7 +376,13 @@ export async function listMcpServers(): Promise<void> {
 export const listCommand: CommandModule = {
   command: 'list',
   describe: 'List all configured MCP servers',
-  handler: async () => {
-    await listMcpServers();
+  builder: (yargs) =>
+    yargs.option('safe-mode', {
+      type: 'boolean',
+      describe:
+        'List configured servers without expanding placeholders or connecting',
+    }),
+  handler: async (argv) => {
+    await listMcpServers(argv as { safeMode?: boolean });
   },
 };
