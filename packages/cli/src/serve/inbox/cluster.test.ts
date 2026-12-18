@@ -105,6 +105,7 @@ describe('dedupeInboxEvents & matchEventPrEvidence', () => {
   });
 });
 const ids = (xs: readonly TriageEvent[]) => xs.map((e) => e.id);
+const eq = (a: unknown, b: unknown) => expect(a).toEqual(b);
 const prOf = (
   role: InboxPrEvidence['role'],
   signal: InboxPrEvidence['signal'],
@@ -128,23 +129,25 @@ describe('clusterInboxEvents', () => {
       ['human-pr-merged', k, 's7', { state: 'busy' }, h],
       ['mismatched', k, 's8', { sessionId: 'wrong-session' }, c],
     ]);
-    const res = clusterInboxEvents(events, evidence);
-    expect([
-      ids(res.autoCleanEvents),
-      ids(res.suppressedEvents),
-      ids(res.modelCandidates).sort(),
-      res.stats,
-    ]).toEqual([
-      ['clean-no-wt', 'clean-removed-wt', 'clean-status-only'],
-      ['watching-merged', 'busy-merged'],
-      ['active-wt', 'human-pr-merged', 'mismatched', 'unknown-watch-merged'],
-      {
-        totalEvents: 9,
-        clusteredCount: 0,
-        autoCleanCandidates: 3,
-        suppressedActiveCount: 2,
-      },
+    const r = clusterInboxEvents(events, evidence);
+    eq(ids(r.autoCleanEvents), [
+      'clean-no-wt',
+      'clean-removed-wt',
+      'clean-status-only',
     ]);
+    eq(ids(r.suppressedEvents), ['watching-merged', 'busy-merged']);
+    eq(ids(r.modelCandidates).sort(), [
+      'active-wt',
+      'human-pr-merged',
+      'mismatched',
+      'unknown-watch-merged',
+    ]);
+    eq(r.stats, {
+      totalEvents: 9,
+      clusteredCount: 0,
+      autoCleanCandidates: 3,
+      suppressedActiveCount: 2,
+    });
   });
 
   it('suppresses busy/waiting/watching and review/verify observer PRs while never suppressing blockers', () => {
@@ -168,16 +171,21 @@ describe('clusterInboxEvents', () => {
       ],
       ['missing-pr', p, 's9', { state: 'busy' }],
     ]);
-    const res = clusterInboxEvents(events, evidence);
-    expect([
-      ids(res.suppressedEvents),
-      ids(res.modelCandidates),
-      res.stats.suppressedActiveCount,
-    ]).toEqual([
-      ['busy-turn', 'waiting-turn', 'watching-pr', 'review-pr', 'verify-pr'],
-      ['perm', 'question', 'merge-ready', 'missing-pr'],
-      5,
+    const r = clusterInboxEvents(events, evidence);
+    eq(ids(r.suppressedEvents), [
+      'busy-turn',
+      'waiting-turn',
+      'watching-pr',
+      'review-pr',
+      'verify-pr',
     ]);
+    eq(ids(r.modelCandidates), [
+      'perm',
+      'question',
+      'merge-ready',
+      'missing-pr',
+    ]);
+    eq(r.stats.suppressedActiveCount, 5);
   });
 
   it('clusters duplicate PR URL bindings across sessions and keeps the highest-priority representative', () => {
@@ -198,8 +206,8 @@ describe('clusterInboxEvents', () => {
       ['observer-wt', 'pr_merged_cleanup', 's3', wt, prC, 300],
       ['owner-create', 'pr_attention', 's1', {}, prA, 100],
     ]);
-    const res = clusterInboxEvents(events, evidence);
-    expect(res.clusters).toEqual([
+    const r = clusterInboxEvents(events, evidence);
+    eq(r.clusters, [
       {
         clusterId: createHash('sha256').update(can).digest('hex'),
         canonicalUrl: can,
@@ -210,20 +218,14 @@ describe('clusterInboxEvents', () => {
         duplicateEventIds: ['owner-other', 'observer-wt'],
       },
     ]);
-    expect([
-      ids(res.modelCandidates),
-      ids(res.clusteredDuplicates),
-      res.stats,
-    ]).toEqual([
-      ['owner-create'],
-      ['owner-other', 'observer-wt'],
-      {
-        totalEvents: 3,
-        clusteredCount: 2,
-        autoCleanCandidates: 0,
-        suppressedActiveCount: 0,
-      },
-    ]);
+    eq(ids(r.modelCandidates), ['owner-create']);
+    eq(ids(r.clusteredDuplicates), ['owner-other', 'observer-wt']);
+    eq(r.stats, {
+      totalEvents: 3,
+      clusteredCount: 2,
+      autoCleanCandidates: 0,
+      suppressedActiveCount: 0,
+    });
   });
 
   it('never collapses interaction blockers into PR clusters even if PR URLs match', () => {
@@ -232,49 +234,33 @@ describe('clusterInboxEvents', () => {
       ['perm-1', 'permission_requested', 's1', {}, { url }],
       ['perm-2', 'permission_requested', 's2', {}, { url }],
     ]);
-    const res = clusterInboxEvents(events, evidence);
-    expect([
-      res.clusters,
-      ids(res.modelCandidates),
-      res.stats.clusteredCount,
-    ]).toEqual([[], ['perm-1', 'perm-2'], 0]);
+    const r = clusterInboxEvents(events, evidence);
+    eq(
+      [r.clusters, ids(r.modelCandidates), r.stats.clusteredCount],
+      [[], ['perm-1', 'perm-2'], 0],
+    );
   });
 
   it('guards open PRs on merged sessions, honors PR-level watch, and prioritizes evidenced events over missing evidence', () => {
     const c: Partial<InboxPrEvidence> = { signal: 'merged', status: 'clear' };
+    const f = (watching: boolean) => prOf('create', 'failingCi', { watching });
     const { events, evidence } = build([
       ['open-flag', 'pr_merged_cleanup', 's1', { hasOpenPr: true }, c],
-      [
-        'unwatched-pr',
-        'pr_attention',
-        's2',
-        { watching: true },
-        prOf('create', 'failingCi', { watching: false }),
-      ],
-      [
-        'watched-pr',
-        'pr_attention',
-        's2',
-        { watching: true },
-        prOf('create', 'failingCi', { watching: true }),
-      ],
+      ['unwatched-pr', 'pr_attention', 's2', { watching: true }, f(false)],
+      ['watched-pr', 'pr_attention', 's2', { watching: true }, f(true)],
       ['done-ev', 'sub_session_completed', 's3', {}],
     ]);
     events.push(
       mkEvent({ id: 'no-ev', kind: 'pr_attention', occurredAt: 999 }),
       mkEvent({ id: 'unk-ev', kind: 'future_kind', occurredAt: 999 }),
     );
-    const res = clusterInboxEvents(events, evidence);
-    expect([
-      res.autoCleanEvents,
-      ids(res.suppressedEvents),
-      res.suppressionReasonByEventId.get('open-flag'),
-      ids(res.modelCandidates),
-    ]).toEqual([
-      [],
-      ['open-flag', 'watched-pr'],
+    const r = clusterInboxEvents(events, evidence);
+    eq(r.autoCleanEvents, []);
+    eq(ids(r.suppressedEvents), ['open-flag', 'watched-pr']);
+    eq(
+      r.suppressionReasonByEventId.get('open-flag'),
       'Session has open pull request',
-      ['unwatched-pr', 'done-ev', 'no-ev', 'unk-ev'],
-    ]);
+    );
+    eq(ids(r.modelCandidates), ['unwatched-pr', 'done-ev', 'no-ev', 'unk-ev']);
   });
 });

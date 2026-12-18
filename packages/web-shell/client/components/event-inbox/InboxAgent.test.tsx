@@ -71,14 +71,17 @@ const mkAnalysis = (
       'ws-untrusted',
     ],
   ];
+  type Kind = Sdk.DaemonInboxProposedAction['kind'];
+  type Risk = Sdk.DaemonInboxProposedAction['risk'];
   const a = (
     actionId: string,
-    kind: Sdk.DaemonInboxProposedAction['kind'],
-    risk: Sdk.DaemonInboxProposedAction['risk'],
+    kind: Kind,
+    risk: Risk,
     title: string,
     x: Partial<Sdk.DaemonInboxProposedAction>,
   ) => mkAct({ actionId, kind, risk, title, ...x });
   const pbX = { ...s(2), playbookId: 'pr-ci-fix', promptPreview: prev };
+  const e3 = { ...s(3), ...no };
   const uX = { ...s(4), ...no, workspaceId: 'ws-untrusted' };
   const actions = [
     mkAct(),
@@ -89,10 +92,7 @@ const mkAnalysis = (
       'Fix PR #102 flaky CI',
       pbX,
     ),
-    a('act-escalate', 'escalate_human', 'high', 'Approve deploy', {
-      ...s(3),
-      ...no,
-    }),
+    a('act-escalate', 'escalate_human', 'high', 'Approve deploy', e3),
     a(
       'act-escalate-untrusted',
       'escalate_human',
@@ -113,16 +113,15 @@ const mkAnalysis = (
       occurredAt: T0 + off,
     }),
   );
+  const g = {
+    title: 'Build error',
+    reason: 'Needs check',
+    disposition: 'human' as const,
+    eventIds: ['evt-3'],
+  };
   return {
     answer: 'Prepared an action plan for 4 inbox events.',
-    groups: [
-      {
-        title: 'Build error',
-        reason: 'Needs check',
-        disposition: 'human',
-        eventIds: ['evt-3'],
-      },
-    ],
+    groups: [g],
     events,
     stats: {
       totalEvents: 14,
@@ -188,13 +187,14 @@ const stOf = (el: Element) => el.getAttribute('data-state');
 
 const ov = (id: string) => v(`inbox-action-outcome-${id}`);
 const eq = (a: unknown, b: unknown) => expect(a).toEqual(b);
+const mount = (cl: unknown, o?: Partial<Sdk.DaemonInboxAgentState>) =>
+  render(wrap(cl, mkInit(o)));
+const selAll = () => btn('Select all executable');
 
 describe('InboxAgent Copilot UI', () => {
   it('pre-selects matching defaultModelId, ignores unmatched defaultModelId, and keeps manual switches', () => {
     const client = mkClient();
-    const { rerender } = render(
-      wrap(client, mkInit({ defaultModelId: 'model-b' })),
-    );
+    const { rerender } = mount(client, { defaultModelId: 'model-b' });
     const sel = screen.getByRole('combobox') as HTMLSelectElement;
     eq([sel.value, btn('Analyze').disabled], ['model-b', false]);
     fireEvent.change(sel, { target: { value: 'model-a' } });
@@ -202,7 +202,7 @@ describe('InboxAgent Copilot UI', () => {
     rerender(wrap(client, mkInit({ defaultModelId: 'model-b' })));
     expect(sel.value).toBe('model-a');
     cleanup();
-    render(wrap(client, mkInit({ defaultModelId: 'missing-model' })));
+    mount(client, { defaultModelId: 'missing-model' });
     const sel2 = screen.getByRole('combobox') as HTMLSelectElement;
     eq([sel2.value, btn('Analyze').disabled], ['', true]);
   });
@@ -221,37 +221,36 @@ describe('InboxAgent Copilot UI', () => {
     const [cleanCb, pbCb] = [cb('act-clean'), cb('act-playbook')];
     eq([stOf(cleanCb), stOf(pbCb)], ['checked', 'unchecked']);
     const preview = byId('inbox-action-prompt-act-playbook');
-    eq(
-      preview.textContent,
-      'Inspect failing shard for PR #102. <script>alert(1)</script>',
-    );
-    expect(preview.querySelector('script')).toBeNull();
+    const expPrev =
+      'Inspect failing shard for PR #102. <script>alert(1)</script>';
+    eq([preview.textContent, preview.querySelector('script')], [expPrev, null]);
     const esc = byId('inbox-agent-escalations');
     const uBtn = within(esc).getByRole('button', {
       name: /Untrusted workspace prompt/,
     }) as HTMLButtonElement;
+    const defCbs = within(byId('inbox-agent-deferred')).queryAllByRole(
+      'checkbox',
+    );
     eq(
       [
         within(esc).queryAllByRole('checkbox').length,
         esc.querySelector('[data-variant="destructive"]'),
         uBtn.disabled,
-        within(byId('inbox-agent-deferred')).queryAllByRole('checkbox').length,
+        defCbs.length,
       ],
       [0, null, true, 0],
     );
     const approve = btnById('inbox-agent-approve-run');
     expect(approve.textContent).toBe('Approve & run (1)');
-    click(btn('Select all executable'));
+    click(selAll());
     eq([approve.textContent, stOf(pbCb)], ['Approve & run (2)', 'checked']);
     click(btn('Clear'));
     eq([approve.textContent, approve.disabled], ['Approve & run (0)', true]);
-    click(btn('Select all executable'));
+    click(selAll());
     click(approve);
     click(approve);
-    eq(
-      [client.executeInboxActions.mock.calls.length, approve.disabled],
-      [1, true],
-    );
+    const execCalls = client.executeInboxActions.mock.calls.length;
+    eq([execCalls, approve.disabled], [1, true]);
     expect(client.executeInboxActions).toHaveBeenCalledWith(
       { actionIds: ['act-clean', 'act-playbook'], confirmed: true },
       expect.any(AbortSignal),
@@ -269,24 +268,17 @@ describe('InboxAgent Copilot UI', () => {
     await act(async () => execDef.resolve({ results: [mkAudit(), pbRes] }));
     await waitFor(() => expect(out('act-clean').textContent).toBe('Succeeded'));
     eq(
+      [ov('act-clean'), out('act-playbook').textContent, ov('act-playbook')],
+      ['secondary', 'Skipped (busy)', 'outline'],
+    );
+    eq(
       [
-        ov('act-clean'),
-        out('act-playbook').textContent,
-        ov('act-playbook'),
         cleanCb.disabled,
         approve.textContent,
         init.mergeAudit.mock.calls.length,
         Boolean(byId('inbox-agent-audit')),
       ],
-      [
-        'secondary',
-        'Skipped (busy)',
-        'outline',
-        true,
-        'Approve & run (0)',
-        1,
-        true,
-      ],
+      [true, 'Approve & run (0)', 1, true],
     );
     client.undoInboxAction.mockResolvedValueOnce({
       entry: mkAudit({ status: 'undone', undoneAt: T0 + 5000, canUndo: false }),
@@ -295,8 +287,21 @@ describe('InboxAgent Copilot UI', () => {
     await waitFor(() => expect(out('act-clean').textContent).toBe('Undone'));
     eq(
       [ov('act-clean'), cleanCb.disabled, stOf(cleanCb)],
-      ['outline', false, 'unchecked'],
+      ['outline', true, 'unchecked'],
     );
+    click(selAll());
+    eq(
+      [cleanCb.disabled, stOf(cleanCb), stOf(pbCb), approve.textContent],
+      [true, 'unchecked', 'checked', 'Approve & run (1)'],
+    );
+    client.executeInboxActions.mockResolvedValueOnce({
+      results: [mkAudit({ ...pbRes, status: 'succeeded' })],
+    });
+    click(approve);
+    await waitFor(() =>
+      expect(out('act-playbook').textContent).toBe('Succeeded'),
+    );
+    eq([selAll().disabled, approve.disabled], [true, true]);
   });
 
   it('uses destructive badge only for failed status and preserves selection on RPC error', async () => {
@@ -329,7 +334,7 @@ describe('InboxAgent Copilot UI', () => {
           r('e-watch', 'a-watch', 'skipped_watching'),
         ],
       });
-    render(wrap(client, mkInit({ defaultModelId: 'model-a' })));
+    mount(client, { defaultModelId: 'model-a' });
     click(btn('Analyze'));
     const approve = await screen.findByTestId('inbox-agent-approve-run');
     expect(approve.textContent).toBe('Approve & run (3)');
@@ -355,121 +360,105 @@ describe('InboxAgent Copilot UI', () => {
 
   it('locks undo per entry independently, updates to undone, and surfaces undo errors', async () => {
     const client = mkClient();
-    const [uA, uB] = [
-      Promise.withResolvers<Sdk.DaemonInboxUndoResult>(),
-      Promise.withResolvers<Sdk.DaemonInboxUndoResult>(),
-    ];
+    const res = () => Promise.withResolvers<Sdk.DaemonInboxUndoResult>();
+    const [uA, uB] = [res(), res()];
     client.undoInboxAction
       .mockReturnValueOnce(uA.promise)
       .mockReturnValueOnce(uB.promise);
-    const eA = mkAudit({
-      executionId: 'exec-a',
-      actionId: 'act-a',
-      title: 'Archive A',
-      executedAt: T0 + 2000,
-    });
-    const eB = mkAudit({
-      executionId: 'exec-b',
-      actionId: 'act-b',
-      title: 'Archive B',
-      executedAt: T0 + 1000,
-    });
-    const eC = mkAudit({
-      executionId: 'exec-c',
-      actionId: 'act-c',
-      title: 'Playbook C',
+    const e = (
+      id: string,
+      title: string,
+      x?: Partial<Sdk.DaemonInboxAuditEntry>,
+    ) =>
+      mkAudit({
+        executionId: `exec-${id}`,
+        actionId: `act-${id}`,
+        title,
+        ...x,
+      });
+    const eA = e('a', 'Archive A', { executedAt: T0 + 2000 });
+    const eB = e('b', 'Archive B', { executedAt: T0 + 1000 });
+    const eC = e('c', 'Playbook C', {
       kind: 'dispatch_playbook',
       canUndo: false,
     });
-    render(
-      wrap(client, mkInit({ defaultModelId: 'model-a', audit: [eA, eB, eC] })),
+    mount(client, { defaultModelId: 'model-a', audit: [eA, eB, eC] });
+    const uId = (s: string) => `inbox-audit-undo-exec-${s}`;
+    const entId = (s: string) => `inbox-audit-entry-exec-${s}`;
+    expect(qId(uId('c'))).toBeNull();
+    const [btnA, btnB] = [btnById(uId('a')), btnById(uId('b'))];
+    click(btnA);
+    click(btnA);
+    const uCalls = client.undoInboxAction.mock.calls;
+    eq([uCalls.length, btnA.disabled, btnB.disabled], [1, true, false]);
+    click(btnB);
+    eq(
+      uCalls.map(([r]) => r),
+      [{ executionId: 'exec-a' }, { executionId: 'exec-b' }],
     );
-    expect(qId('inbox-audit-undo-exec-c')).toBeNull();
-    const [btnA, btnB] = [
-      btnById('inbox-audit-undo-exec-a'),
-      btnById('inbox-audit-undo-exec-b'),
-    ];
-    fireEvent.click(btnA);
-    fireEvent.click(btnA);
-    expect([
-      client.undoInboxAction.mock.calls.length,
-      btnA.disabled,
-      btnB.disabled,
-    ]).toEqual([1, true, false]);
-    fireEvent.click(btnB);
-    expect(client.undoInboxAction.mock.calls.map(([r]) => r)).toEqual([
-      { executionId: 'exec-a' },
-      { executionId: 'exec-b' },
-    ]);
+    const undoneA = {
+      ...eA,
+      status: 'undone' as const,
+      undoneAt: T0 + 10_000,
+      canUndo: false,
+    };
     await act(async () => {
-      uA.resolve({
-        entry: {
-          ...eA,
-          status: 'undone',
-          undoneAt: T0 + 10_000,
-          canUndo: false,
-        },
-      });
+      uA.resolve({ entry: undoneA });
       uB.reject(new Error('undo failed'));
     });
     await waitFor(() =>
-      expect(byId('inbox-audit-status-exec-a').textContent).toBe('Undone'),
+      eq(byId('inbox-audit-status-exec-a').textContent, 'Undone'),
     );
-    expect([
-      qId('inbox-audit-undo-exec-a'),
-      btnById('inbox-audit-undo-exec-b').disabled,
-    ]).toEqual([null, false]);
-    expect(
-      within(byId('inbox-audit-entry-exec-b')).getByRole('alert').textContent,
-    ).toContain('Undo failed');
+    eq([qId(uId('a')), btnById(uId('b')).disabled], [null, false]);
+    expect(within(byId(entId('b'))).getByRole('alert').textContent).toContain(
+      'Undo failed',
+    );
     const toggle = byId('inbox-agent-audit-toggle');
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
-    fireEvent.click(toggle);
-    expect([
-      toggle.getAttribute('aria-expanded'),
-      qId('inbox-audit-entry-exec-a'),
-    ]).toEqual(['false', null]);
+    click(toggle);
+    eq(
+      [toggle.getAttribute('aria-expanded'), qId(entId('a'))],
+      ['false', null],
+    );
   });
 
   it('degrades gracefully on older SDK mocks without execute/undo methods', async () => {
-    const legacyReply = {
-      answer: 'Legacy summary',
-      groups: [
-        {
-          title: 'Legacy group',
-          reason: 'Check manually',
-          disposition: 'human',
-          eventIds: [],
-        },
-      ],
-      events: [],
+    const g = {
+      title: 'Legacy group',
+      reason: 'Check manually',
+      disposition: 'human',
+      eventIds: [],
     };
     const legacy = {
       analyzeInbox: vi
         .fn()
-        .mockResolvedValueOnce(legacyReply)
+        .mockResolvedValueOnce({
+          answer: 'Legacy summary',
+          groups: [g],
+          events: [],
+        })
         .mockResolvedValueOnce(mkAnalysis()),
       workspaceById: vi.fn(),
     };
-    render(
-      wrap(legacy, mkInit({ defaultModelId: 'model-a', audit: [mkAudit()] })),
+    mount(legacy, { defaultModelId: 'model-a', audit: [mkAudit()] });
+    eq(
+      [
+        qId('inbox-audit-undo-exec-1'),
+        Boolean(screen.getByText(/Read-only\./)),
+      ],
+      [null, true],
     );
-    expect(qId('inbox-audit-undo-exec-1')).toBeNull();
-    expect(screen.getByText(/Read-only\./)).toBeTruthy();
-    fireEvent.click(btn('Analyze'));
+    click(btn('Analyze'));
     await screen.findByText('Legacy group');
-    expect([qId('inbox-agent-stats'), qId('inbox-agent-action-plan')]).toEqual([
-      null,
-      null,
-    ]);
-    fireEvent.click(btn('Analyze'));
+    eq(
+      [qId('inbox-agent-stats'), qId('inbox-agent-action-plan')],
+      [null, null],
+    );
+    click(btn('Analyze'));
     const approve = (await screen.findByTestId(
       'inbox-agent-approve-run',
     )) as HTMLButtonElement;
-    expect([
-      approve.disabled,
-      btnById('inbox-action-checkbox-act-clean').disabled,
-    ]).toEqual([true, true]);
+    eq([approve.disabled, cb('act-clean').disabled], [true, true]);
     expect(
       screen.getByText('Action execution is unavailable on this daemon.'),
     ).toBeTruthy();

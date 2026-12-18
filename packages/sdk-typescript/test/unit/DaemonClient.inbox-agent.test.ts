@@ -96,51 +96,50 @@ it('supports copilot state, action plan, executeInboxActions, and undoInboxActio
     defaultModelId: 'm-fast',
     audit: [mkAudit()],
   };
+  const ev1 = {
+    id: 'evt-1',
+    version: 'v1',
+    kind: 'pr_merged_cleanup',
+    workspaceId: 'ws-1',
+    sessionId: 'sess-1',
+    summary: 'PR #123 merged',
+    occurredAt: 1_700_000_000_000,
+  };
+  const stStats = (
+    totalEvents: number,
+    clusteredCount = 0,
+    autoCleanCandidates = 0,
+    suppressedActiveCount = 0,
+  ) => ({
+    totalEvents,
+    clusteredCount,
+    autoCleanCandidates,
+    suppressedActiveCount,
+  });
+  const a = (
+    actionId: string,
+    kind: Sdk.DaemonInboxProposedAction['kind'],
+    risk: Sdk.DaemonInboxProposedAction['risk'],
+    title: string,
+    x?: Partial<Sdk.DaemonInboxProposedAction>,
+  ) => mkAct({ actionId, kind, risk, title, ...x });
+  const pbX = {
+    playbookId: 'ci-retry',
+    promptPreview: 'Check CI logs and fix flaky test.',
+  };
   const analysis: Sdk.DaemonInboxAnalysis = {
     answer: 'Found 1 cleanup and 1 playbook dispatch.',
     groups: [],
-    events: [
-      {
-        id: 'evt-1',
-        version: 'v1',
-        kind: 'pr_merged_cleanup',
-        workspaceId: 'ws-1',
-        sessionId: 'sess-1',
-        summary: 'PR #123 merged',
-        occurredAt: 1_700_000_000_000,
-      },
-    ],
+    events: [ev1],
     actions: [
       mkAct(),
-      mkAct({
-        actionId: 'act-2',
-        kind: 'dispatch_playbook',
-        risk: 'medium',
-        title: 'Retry flaky CI',
-        playbookId: 'ci-retry',
-        promptPreview: 'Check CI logs and fix flaky test.',
-      }),
-      mkAct({
-        actionId: 'act-3',
-        kind: 'escalate_human',
-        risk: 'high',
-        title: 'Review perm',
+      a('act-2', 'dispatch_playbook', 'medium', 'Retry flaky CI', pbX),
+      a('act-3', 'escalate_human', 'high', 'Review perm', {
         executable: false,
       }),
-      mkAct({
-        actionId: 'act-4',
-        kind: 'defer',
-        risk: 'low',
-        title: 'Wait build',
-        executable: false,
-      }),
+      a('act-4', 'defer', 'low', 'Wait build', { executable: false }),
     ],
-    stats: {
-      totalEvents: 12,
-      clusteredCount: 4,
-      autoCleanCandidates: 2,
-      suppressedActiveCount: 3,
-    },
+    stats: stStats(12, 4, 2, 3),
   };
   const execRes: Sdk.DaemonInboxExecuteResult = {
     results: [
@@ -212,6 +211,12 @@ it('rejects malformed history, ambiguous events, invalid copilot payloads, and n
     summary: 'Failure',
     occurredAt: 1,
   };
+  const [E_ST, E_AN, E_EX, E_UN] = [
+    'Invalid inbox agent state',
+    'Invalid inbox analysis',
+    'Invalid inbox execute result',
+    'Invalid inbox undo result',
+  ];
   const badReq = async (
     list: unknown[],
     fn: () => Promise<unknown>,
@@ -235,7 +240,7 @@ it('rejects malformed history, ambiguous events, invalid copilot payloads, and n
       st({ audit: [mkAudit(), mkAudit()] }),
     ],
     () => client.getInboxAgent(),
-    'Invalid inbox agent state',
+    E_ST,
   );
   await badReq(
     [
@@ -254,7 +259,7 @@ it('rejects malformed history, ambiguous events, invalid copilot payloads, and n
       }),
     ],
     () => client.analyzeInbox({ modelServiceId: 'm' }),
-    'Invalid inbox analysis',
+    E_AN,
   );
   await badReq(
     [
@@ -263,7 +268,7 @@ it('rejects malformed history, ambiguous events, invalid copilot payloads, and n
       { results: [mkAudit(), mkAudit()] },
     ],
     () => client.executeInboxActions({ actionIds: ['act-1'], confirmed: true }),
-    'Invalid inbox execute result',
+    E_EX,
   );
   await badReq(
     [
@@ -272,41 +277,28 @@ it('rejects malformed history, ambiguous events, invalid copilot payloads, and n
       { entry: mkAudit({ executionId: '' }) },
     ],
     () => client.undoInboxAction({ executionId: 'exec-1' }),
-    'Invalid inbox undo result',
+    E_UN,
   );
   client.dispose();
+  const s = (o: Partial<Sdk.DaemonInboxAuditEntry>) =>
+    st({ audit: [mkAudit(o)] });
   const vals: Array<[() => unknown, string]> = [
-    [
-      () =>
-        val.validateInboxState(
-          st({ audit: [mkAudit({ executedAt: Number.NaN })] }),
-        ),
-      'Invalid inbox agent state',
-    ],
-    [
-      () =>
-        val.validateInboxState(
-          st({ audit: [mkAudit({ undoneAt: Infinity })] }),
-        ),
-      'Invalid inbox agent state',
-    ],
-    [
-      () => val.validateInboxAnalysis(an({ stats: stats(Infinity) })),
-      'Invalid inbox analysis',
-    ],
+    [() => val.validateInboxState(s({ executedAt: Number.NaN })), E_ST],
+    [() => val.validateInboxState(s({ undoneAt: Infinity })), E_ST],
+    [() => val.validateInboxAnalysis(an({ stats: stats(Infinity) })), E_AN],
     [
       () =>
         val.validateInboxExecuteResult({
           results: [mkAudit({ executedAt: -Infinity })],
         }),
-      'Invalid inbox execute result',
+      E_EX,
     ],
     [
       () =>
         val.validateInboxUndoResult({
           entry: mkAudit({ undoneAt: Number.NaN }),
         }),
-      'Invalid inbox undo result',
+      E_UN,
     ],
   ];
   for (const [fn, msg] of vals) expect(fn).toThrow(msg);

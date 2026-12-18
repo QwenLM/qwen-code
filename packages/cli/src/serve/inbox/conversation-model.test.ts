@@ -9,7 +9,13 @@ import * as http from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
 import * as cm from './conversation-model.js';
 import { deferred, sig } from './inbox-fixtures.test-helper.js';
-const { complete, inboxRoutes, resolveDefaultInboxModelId } = cm;
+const {
+  complete,
+  INBOX_PROMPT_MAX_BYTES,
+  inboxRoutes,
+  promptText,
+  resolveDefaultInboxModelId,
+} = cm;
 type Req = {
   method?: string;
   url?: string;
@@ -151,6 +157,10 @@ describe('inboxRoutes', () => {
       env: { O: 'o', A: 'a', G: 'g' },
     });
     const gm = (b: string, id: string) => `${b}/models/${id}:generateContent`;
+    const g1 = gm(`${g}/v1beta`, 'gemini-flash');
+    const g2 = gm(`${g}/v1beta`, 'shared');
+    const g3 = gm(`${px}/gemini/v1beta`, 'models%2Fgemini-custom');
+    const g4 = gm(`${px}/google/v1beta`, 'gemini-proxy-base');
     const rows: Array<[cm.InboxModelProtocol, string, string, string]> = [
       ['openai', 'gpt-mini', `${o}/v1/chat/completions`, 'o'],
       ['openai', 'shared', `${o}/v1/chat/completions`, 'o'],
@@ -159,26 +169,15 @@ describe('inboxRoutes', () => {
       ['anthropic', 'shared', `${a}/v1/messages`, 'a'],
       ['anthropic', 'claude-proxy-slash', `${px}/anthropic/v1/messages`, 'a'],
       ['anthropic', 'claude-proxy-base', `${px}/myv1/v1/messages`, 'a'],
-      ['gemini', 'gemini-flash', gm(`${g}/v1beta`, 'gemini-flash'), 'g'],
-      ['gemini', 'shared', gm(`${g}/v1beta`, 'shared'), 'g'],
-      [
-        'gemini',
-        'models/gemini-custom',
-        gm(`${px}/gemini/v1beta`, 'models%2Fgemini-custom'),
-        'g',
-      ],
-      [
-        'gemini',
-        'gemini-proxy-base',
-        gm(`${px}/google/v1beta`, 'gemini-proxy-base'),
-        'g',
-      ],
+      ['gemini', 'gemini-flash', g1, 'g'],
+      ['gemini', 'shared', g2, 'g'],
+      ['gemini', 'models/gemini-custom', g3, 'g'],
+      ['gemini', 'gemini-proxy-base', g4, 'g'],
     ];
-    expect(routes).toEqual(
-      rows.map(([p, m, endpoint, apiKey]) =>
-        mkRoute(p, m, { endpoint, apiKey }),
-      ),
+    const exp = rows.map(([p, m, endpoint, apiKey]) =>
+      mkRoute(p, m, { endpoint, apiKey }),
     );
+    expect(routes).toEqual(exp);
   });
 
   it('preserves all safety gates across protocols and excludes unsupported auth types', () => {
@@ -262,14 +261,11 @@ describe('resolveDefaultInboxModelId', () => {
   ];
 
   it('resolves default selectors, exact IDs, protocol qualifiers, and ambiguous/missing cases', () => {
-    const undef = [
-      undefined,
-      ...'|   \t |nonexistent|qwen-oauth:coder-model|openai:dup-model|gemini:claude-haiku|openai:|shared|dup-model'.split(
-        '|',
-      ),
-    ];
-    for (const s of undef)
-      expect(resolveDefaultInboxModelId(routes, s)).toBeUndefined();
+    const r = resolveDefaultInboxModelId;
+    const raw =
+      '|   \t |nonexistent|qwen-oauth:coder-model|openai:dup-model|gemini:claude-haiku|openai:|shared|dup-model';
+    for (const s of [undefined, ...raw.split('|')])
+      expect(r(routes, s)).toBeUndefined();
     const hits: Array<[string, string]> = [
       ['  claude-haiku(anthropic)  ', 'claude-haiku(anthropic)'],
       ['qwen-route:v1:dup-b', 'qwen-route:v1:dup-b'],
@@ -283,16 +279,13 @@ describe('resolveDefaultInboxModelId', () => {
       ['gemini-flash', 'gemini-flash(gemini)'],
       ['qwen3:32b', 'qwen3:32b(openai)'],
     ];
-    for (const [s, exp] of hits)
-      expect(resolveDefaultInboxModelId(routes, s)).toBe(exp);
-    expect(resolveDefaultInboxModelId([], 'claude-haiku')).toBeUndefined();
+    for (const [s, exp] of hits) expect(r(routes, s)).toBe(exp);
+    expect(r([], 'claude-haiku')).toBeUndefined();
     const prec = [
       mkRoute('anthropic', 'other', { id: 'openai:exact-first' }),
       mkRoute('openai', 'exact-first'),
     ];
-    expect(resolveDefaultInboxModelId(prec, 'openai:exact-first')).toBe(
-      'openai:exact-first',
-    );
+    expect(r(prec, 'openai:exact-first')).toBe('openai:exact-first');
   });
 });
 
@@ -326,9 +319,8 @@ describe('complete', () => {
       endpoint: `${srv.baseUrl}/v1/chat/completions`,
       apiKey: 'oai-token',
     };
-    expect(
-      await complete(oRoute, [msg('user', 'hello', { extra: 'strip' })], sig()),
-    ).toBe('openai-ok');
+    const stripHello = [msg('user', 'hello', { extra: 'strip' })];
+    expect(await complete(oRoute, stripHello, sig())).toBe('openai-ok');
     expect(srv.requests.at(-1)).toMatchObject({
       url: '/v1/chat/completions',
       headers: {
@@ -341,6 +333,14 @@ describe('complete', () => {
         max_tokens: 4096,
       },
     });
+    const bigPrompt = 'p'.repeat(40 * 1024);
+    expect(await complete(oRoute, [msg('user', bigPrompt)], sig())).toBe(
+      'openai-ok',
+    );
+    const sentBody = srv.requests.at(-1)?.body as {
+      messages: Array<{ content: string }>;
+    };
+    expect(sentBody.messages[0]?.content).toBe(bigPrompt);
     await checkStrict(oRoute, srv, [
       { choices: [] },
       { choices: [{ message: m('a') }, { message: m('b') }] },
@@ -349,6 +349,7 @@ describe('complete', () => {
       oai(m('ok', { function_call: {} })),
       oai(msg('user', 'ok')),
       oai(m('   ')),
+      oai(m('a'.repeat(32 * 1024 + 1))),
       oai(m('字'.repeat(12000))),
     ]);
     // 2. Anthropic
@@ -388,14 +389,8 @@ describe('complete', () => {
       ant([txt('a'.repeat(32 * 1024 + 1))]),
     ]);
     // 3. Gemini
-    run({
-      candidates: [
-        {
-          content: { role: 'model', parts: [txt('hello '), txt('gemini')] },
-          finishReason: 'STOP',
-        },
-      ],
-    });
+    const gContent = { role: 'model', parts: [txt('hello '), txt('gemini')] };
+    run({ candidates: [{ content: gContent, finishReason: 'STOP' }] });
     const [gRoute] = inboxRoutes({
       modelProviders: {
         gemini: [pm('gemini-flash', 'T', `${srv.baseUrl}/v1beta/`)],
@@ -422,10 +417,7 @@ describe('complete', () => {
     const fc = { name: 'bash', args: {} };
     const fr = { name: 'bash', response: {} };
     const img = { inlineData: { mimeType: 'image/png', data: 'abc' } };
-    const [cA, cB] = [
-      gem([{ text: 'a' }]).candidates[0],
-      gem([{ text: 'b' }]).candidates[0],
-    ];
+    const [cA, cB] = ['a', 'b'].map((t) => gem([{ text: t }]).candidates[0]);
     await checkStrict(gRoute, srv, [
       { candidates: [] },
       { candidates: [cA, cB] },
@@ -484,5 +476,23 @@ describe('complete', () => {
     ctrl.abort();
     await expect(inflight).rejects.toMatchObject({ name: 'AbortError' });
     held.end();
+  });
+
+  it('enforces promptText 96 KiB UTF-8 byte boundary while rejecting blank or oversized prompts', () => {
+    expect(INBOX_PROMPT_MAX_BYTES).toBe(96 * 1024);
+    const u = '字'.repeat(INBOX_PROMPT_MAX_BYTES / 3);
+    const rows: Array<[string, boolean]> = [
+      ['a'.repeat(32 * 1024 + 1), true],
+      ['a'.repeat(INBOX_PROMPT_MAX_BYTES), true],
+      [u, true],
+      ['a'.repeat(INBOX_PROMPT_MAX_BYTES + 1), false],
+      [`${u}a`, false],
+      ['字'.repeat(INBOX_PROMPT_MAX_BYTES / 3 + 1), false],
+      ['', false],
+      ['   \n\t ', false],
+    ];
+    expect(rows.map(([v]) => promptText.safeParse(v).success)).toEqual(
+      rows.map(([, ok]) => ok),
+    );
   });
 });

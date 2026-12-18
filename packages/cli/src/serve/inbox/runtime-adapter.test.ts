@@ -21,6 +21,9 @@ const { gh, mkColdChats, mkRt, mkSum, sig } = fx;
 const { computePrEventId, createInboxRuntimeExecutorDeps } = ra;
 const { createInboxRuntimeInspector, resolveInboxAuditFilePath } = ra;
 const { resolveInboxFastModelId } = ra;
+const uid = (d: string) =>
+  `${d.repeat(8)}-${d.repeat(4)}-4${d.repeat(3)}-8${d.repeat(3)}-${d.repeat(12)}`;
+const eq = (a: unknown, b: unknown) => expect(a).toEqual(b);
 const mkRoute = (
   protocol: InboxModelRoute['protocol'],
   model: string,
@@ -73,8 +76,7 @@ describe('resolveInboxFastModelId', () => {
       [`gemini:gemini-flash\0${G}`, 'gemini-flash(gemini)'],
       [`anthropic:local-claude\0${L}`, 'local-claude(anthropic)'],
     ];
-    for (const [s, e] of hits)
-      expect(resolveInboxFastModelId(routes, s)).toBe(e);
+    for (const [s, e] of hits) eq(resolveInboxFastModelId(routes, s), e);
     const bads = [
       'openai:flash',
       'openai:flash\0https://deleted.example.com/v1',
@@ -87,7 +89,8 @@ describe('resolveInboxFastModelId', () => {
       `openai:flash\0${A}\0extra`,
       'openai:flash\0not-a-url',
     ];
-    expect(bads.map((s) => resolveInboxFastModelId(routes, s))).toEqual(
+    eq(
+      bads.map((s) => resolveInboxFastModelId(routes, s)),
       bads.map(() => undefined),
     );
   });
@@ -99,7 +102,7 @@ describe('resolveInboxAuditFilePath', () => {
     const [p1, p2, p3] = [4170, 4170, 4171].map((port) =>
       resolveInboxAuditFilePath({ primary }, port, '/tmp/runtime'),
     );
-    expect([p1 === p2, p1 !== p3]).toEqual([true, true]);
+    eq([p1 === p2, p1 !== p3], [true, true]);
     expect(p1).toMatch(
       /^\/tmp\/runtime\/serve\/inbox\/[a-f0-9]{64}\.audit\.json$/,
     );
@@ -114,16 +117,14 @@ describe('createInboxRuntimeInspector', () => {
         mkSum({ sessionId: 's2', displayName: 'Two' }),
       ],
     });
-    const collectPrWatches = vi.fn(
-      async () => new Map([['s2', new Set(['pr:1'])]]),
-    );
+    const w = vi.fn(async () => new Map([['s2', new Set(['pr:1'])]]));
     const inspect = createInboxRuntimeInspector(
       { getByWorkspaceId: (id) => (id === 'ws-a' ? rt : undefined) },
       () => [],
-      { collectPrWatches, readSidecarPrs: async () => undefined },
+      { collectPrWatches: w, readSidecarPrs: async () => undefined },
     );
-    const run = (sessionId: string) =>
-      inspect({ workspaceId: 'ws-a', sessionId, signal: sig() });
+    const run = (s: string) =>
+      inspect({ workspaceId: 'ws-a', sessionId: s, signal: sig() });
     expect(await run('s1')).toMatchObject({
       state: 'idle',
       watching: false,
@@ -134,14 +135,15 @@ describe('createInboxRuntimeInspector', () => {
       watching: true,
       title: 'Two',
     });
-    expect([
-      (rt.bridge.listWorkspaceSessions as ReturnType<typeof vi.fn>).mock.calls
-        .length,
-      collectPrWatches.mock.calls.length,
-    ]).toEqual([1, 1]);
+    const listCalls = (
+      rt.bridge.listWorkspaceSessions as ReturnType<typeof vi.fn>
+    ).mock.calls.length;
+    eq([listCalls, w.mock.calls.length], [1, 1]);
   });
 
   it('fails closed on untrusted, mismatched, unknown activeWorkState, or archived sessions', async () => {
+    const s = (sessionId: string, x?: Parameters<typeof mkSum>[0]) =>
+      mkSum({ sessionId, ...x });
     const map = new Map([
       ['ws-u', mkRt({ workspaceId: 'ws-u', trusted: false })],
       [
@@ -149,10 +151,10 @@ describe('createInboxRuntimeInspector', () => {
         mkRt({
           workspaceId: 'ws-a',
           sessions: [
-            mkSum({ sessionId: 'archived', isArchived: true }),
-            mkSum({ sessionId: 'unknown', activeWorkState: 'unknown' }),
-            mkSum({ sessionId: 'unsupported', activeWorkState: 'unsupported' }),
-            mkSum({ sessionId: 'wrong-cwd', workspaceCwd: '/ws/other' }),
+            s('archived', { isArchived: true }),
+            s('unknown', { activeWorkState: 'unknown' }),
+            s('unsupported', { activeWorkState: 'unsupported' }),
+            s('wrong-cwd', { workspaceCwd: '/ws/other' }),
           ],
         }),
       ],
@@ -173,11 +175,8 @@ describe('createInboxRuntimeInspector', () => {
       ['ws-a', 'unsupported'],
       ['ws-a', 'wrong-cwd'],
     ];
-    for (const [workspaceId, sessionId] of cases) {
-      expect(
-        await inspect({ workspaceId, sessionId, signal: sig() }),
-      ).toBeUndefined();
-    }
+    for (const [workspaceId, sessionId] of cases)
+      eq(await inspect({ workspaceId, sessionId, signal: sig() }), undefined);
   });
 
   it('derives PR evidence signals, roles, worktreeRemoved object, and merges sidecar updates', async () => {
@@ -281,40 +280,31 @@ describe('createInboxRuntimeInspector', () => {
   it('inspects cold active disk sessions with worktree/title/hasOpenPr/per-PR watch while rejecting symlinks and corrupt worktree fail-closed', async () => {
     const f = await mkColdChats('inbox-cold-');
     try {
-      const u = (d: string) =>
-        `${d.repeat(8)}-${d.repeat(4)}-4${d.repeat(3)}-8${d.repeat(3)}-${d.repeat(12)}`;
-      const [idOk, idBad, idSym, idAbs] = ['1', '2', '3', '4'].map(u);
+      const [idOk, idBad, idSym, idAbs] = ['1', '2', '3', '4'].map(uid);
+      const wj = (n: string, v: unknown) => f.write(n, JSON.stringify(v));
       await f.writeRec(idOk);
       await f.writeRec(idBad);
       await f.write(`${idBad}.worktree.json`, '{broken');
       await f.write(`${idBad}.pr.json`, '{broken');
       const ts = '2026-12-17T00:00:00Z';
-      const prRec = (n: number, state: string, activity?: unknown) => ({
-        number: n,
-        url: gh(n),
+      const prRec = (number: number, state: string, activity?: unknown) => ({
+        number,
+        url: gh(number),
         state,
         source: 'create',
         createdAt: ts,
         ...(activity ? { activity } : {}),
       });
-      await f.write(
-        `${idOk}.title.json`,
-        JSON.stringify({
-          version: 1,
-          displayName: 'Cold Title',
-          source: 'manual',
-          updatedAt: ts,
-        }),
-      );
-      await f.write(
-        `${idOk}.pr.json`,
-        JSON.stringify({
-          prs: [
-            prRec(10, 'open', { observedAt: ts, checks: 'failing' }),
-            prRec(11, 'merged'),
-          ],
-        }),
-      );
+      await wj(`${idOk}.title.json`, {
+        version: 1,
+        displayName: 'Cold Title',
+        source: 'manual',
+        updatedAt: ts,
+      });
+      const openAct = { observedAt: ts, checks: 'failing' };
+      await wj(`${idOk}.pr.json`, {
+        prs: [prRec(10, 'open', openAct), prRec(11, 'merged')],
+      });
       await f.linkRec(idSym);
       const evs = [10, 11].map((n) => ({
         id: computePrEventId('ws-a', idOk, gh(n)),
@@ -325,13 +315,11 @@ describe('createInboxRuntimeInspector', () => {
         summary: `#${n}`,
         occurredAt: n,
       }));
+      const watches = new Map([[idOk, new Set(['github.com/org/repo#10'])]]);
       const inspect = createInboxRuntimeInspector(
         { getByWorkspaceId: () => f.rt },
         () => evs,
-        {
-          collectPrWatches: async () =>
-            new Map([[idOk, new Set(['github.com/org/repo#10'])]]),
-        },
+        { collectPrWatches: async () => watches },
       );
       const go = (sid: string) =>
         inspect({ workspaceId: 'ws-a', sessionId: sid, signal: sig() });
@@ -343,18 +331,18 @@ describe('createInboxRuntimeInspector', () => {
         watching: true,
         title: 'Cold Title',
       });
-      expect([
-        ok?.prs?.map((p) => [p.number, p.watching]),
-        await go(idSym),
-        await go(idAbs),
-      ]).toEqual([
+      const prs = ok?.prs?.map((p) => [p.number, p.watching]);
+      eq(
+        [prs, await go(idSym), await go(idAbs)],
         [
-          [10, true],
-          [11, false],
+          [
+            [10, true],
+            [11, false],
+          ],
+          undefined,
+          undefined,
         ],
-        undefined,
-        undefined,
-      ]);
+      );
       expect(await go(idBad)).toMatchObject({
         hasWorktree: true,
         worktreeRemoved: false,
@@ -417,49 +405,47 @@ describe('createInboxRuntimeExecutorDeps', () => {
       .mockResolvedValueOnce(new Map())
       .mockResolvedValueOnce(new Map([['idle-s', new Set(['pr:1'])]]))
       .mockResolvedValueOnce(undefined);
+    const e1 = {
+      id: 'e1',
+      version: 'v1',
+      kind: 'pr_attention',
+      summary: 'x',
+      occurredAt: 1,
+    };
     const deps = mkD(rt, {
       workspaceRegistry: reg,
-      events: () => [
-        {
-          id: 'e1',
-          version: 'v1',
-          kind: 'pr_attention',
-          summary: 'x',
-          occurredAt: 1,
-        },
-      ],
+      events: () => [e1],
       collectPrWatches,
     });
+    const sids = ['idle-s', 'busy-s', 'unknown-s', 'perm-s', 'missing'];
     const idleRes = await Promise.all(
-      ['idle-s', 'busy-s', 'unknown-s', 'perm-s', 'missing'].map((s) =>
-        deps.isSessionIdle(rt, s),
-      ),
+      sids.map((s) => deps.isSessionIdle(rt, s)),
     );
-    const scoped = mkD(rt, {
-      collectPrWatches: async () =>
-        new Map([['idle-s', new Set(['github.com/org/repo#10'])]]),
-    });
-    expect([
+    const w10 = new Map([['idle-s', new Set(['github.com/org/repo#10'])]]);
+    const scoped = mkD(rt, { collectPrWatches: async () => w10 });
+    const hw = (d: typeof deps, k?: string) =>
+      d.hasActivePrWatch(rt, 'idle-s', k);
+    eq(
       ['ws-a', 'ws-u', 'missing'].map((id) => deps.getTrustedRuntime(id)),
-      ['v1', 'v2'].map((v) => deps.isEventVersionCurrent('e1', v)),
-      idleRes,
-      [
-        await deps.hasActivePrWatch(rt, 'idle-s'),
-        await deps.hasActivePrWatch(rt, 'idle-s'),
-        await deps.hasActivePrWatch(rt, 'idle-s'),
-      ],
-      [
-        await scoped.hasActivePrWatch(rt, 'idle-s', 'github.com/org/repo#10'),
-        await scoped.hasActivePrWatch(rt, 'idle-s', 'github.com/org/repo#11'),
-        await scoped.hasActivePrWatch(rt, 'idle-s'),
-      ],
-    ]).toEqual([
       [rt, undefined, undefined],
+    );
+    eq(
+      ['v1', 'v2'].map((v) => deps.isEventVersionCurrent('e1', v)),
       [true, false],
-      [true, false, false, false, false],
+    );
+    eq(idleRes, [true, false, false, false, false]);
+    eq(
+      [await hw(deps), await hw(deps), await hw(deps)],
       [false, true, undefined],
+    );
+    eq(
+      [
+        await hw(scoped, 'github.com/org/repo#10'),
+        await hw(scoped, 'github.com/org/repo#11'),
+        await hw(scoped),
+      ],
       [true, false, true],
-    ]);
+    );
   });
 
   it('admits playbook prompt under shared archive lock with generation guard and live owner check', async () => {
@@ -471,7 +457,7 @@ describe('createInboxRuntimeExecutorDeps', () => {
     const coord = mkCoord();
     const deps = mkD(rt, { archiveCoordinator: coord });
     const p = 'Canonical prompt text';
-    expect(await deps.dispatchPrompt(rt, 's1', p, 'inbox:test-key-1')).toEqual({
+    eq(await deps.dispatchPrompt(rt, 's1', p, 'inbox:test-key-1'), {
       ok: true,
     });
     expect(coord.runSharedMany).toHaveBeenCalledWith(
@@ -488,34 +474,35 @@ describe('createInboxRuntimeExecutorDeps', () => {
       expect.objectContaining({ submittedPrompt: p, userPrompt: true }),
     );
     guard.close();
-    expect([
+    const r = [
       (await deps.dispatchPrompt(rt, 's1', p, 'inbox:test-key-2')).ok,
       (await deps.archiveSession(rt, 's1')).ok,
       (await deps.unarchiveSession(rt, 's1')).ok,
-    ]).toEqual([false, false, false]);
+    ];
+    eq(r, [false, false, false]);
     expect(rt.bridge.sendPrompt).toHaveBeenCalledTimes(1);
   });
 
   it('rejects dispatchPrompt for internal/standalone runtimes and non-live sessions, and restores cold active sessions', async () => {
     const internal = mkRt({ provenance: 'live-conversation' });
-    expect(
+    eq(
       await mkD(internal).dispatchPrompt(internal, 's1', 'prompt', 'inbox:k1'),
-    ).toEqual({
-      ok: false,
-      reason: 'This action is not supported in a standalone session',
-    });
-    const normal = mkRt();
-    const d2 = mkD(normal, {
-      workspaceRegistry: mkReg(normal, {
-        resolveLiveSessionOwner: vi.fn(() => ({ kind: 'not_found' as const })),
-      }),
-    });
-    expect(await d2.dispatchPrompt(normal, 's1', 'prompt', 'inbox:k2')).toEqual(
       {
         ok: false,
-        reason: 'Session is not currently live',
+        reason: 'This action is not supported in a standalone session',
       },
     );
+    const normal = mkRt();
+    const notFound = { kind: 'not_found' as const };
+    const d2 = mkD(normal, {
+      workspaceRegistry: mkReg(normal, {
+        resolveLiveSessionOwner: vi.fn(() => notFound),
+      }),
+    });
+    eq(await d2.dispatchPrompt(normal, 's1', 'prompt', 'inbox:k2'), {
+      ok: false,
+      reason: 'Session is not currently live',
+    });
     const sessions: Array<ReturnType<typeof mkSum>> = [];
     let pending = false;
     let live = false;
@@ -527,28 +514,50 @@ describe('createInboxRuntimeExecutorDeps', () => {
       live = true;
       sessions.push(mkSum({ sessionId: 'cold-s', activeWorkState: 'unknown' }));
     });
+    const owner = vi.fn(() =>
+      live ? { kind: 'found' as const, runtime: coldRt } : notFound,
+    );
     const d3 = mkD(coldRt, {
-      workspaceRegistry: mkReg(coldRt, {
-        resolveLiveSessionOwner: vi.fn(() =>
-          live
-            ? { kind: 'found' as const, runtime: coldRt }
-            : { kind: 'not_found' as const },
-        ),
-      }),
+      workspaceRegistry: mkReg(coldRt, { resolveLiveSessionOwner: owner }),
       isColdSessionActive: async (_r, sid) => sid === 'cold-s',
       restoreSession,
     });
-    expect(await d3.isSessionIdle(coldRt, 'cold-s')).toBe(true);
+    const dp = (sid: string, k: string) =>
+      d3.dispatchPrompt(coldRt, sid, 'p', k);
+    eq(await d3.isSessionIdle(coldRt, 'cold-s'), true);
     pending = true;
-    expect([
-      await d3.isSessionIdle(coldRt, 'cold-s'),
-      await d3.dispatchPrompt(coldRt, 'cold-s', 'p', 'inbox:k3'),
-    ]).toEqual([false, { ok: false, reason: 'Session is no longer idle' }]);
+    eq(
+      [
+        await d3.isSessionIdle(coldRt, 'cold-s'),
+        await dp('cold-s', 'inbox:k3'),
+      ],
+      [false, { ok: false, reason: 'Session is no longer idle' }],
+    );
     pending = false;
-    expect([
-      await d3.dispatchPrompt(coldRt, 'missing-s', 'p', 'inbox:k4'),
-      await d3.dispatchPrompt(coldRt, 'cold-s', 'p', 'inbox:k5'),
-    ]).toEqual([{ ok: false, reason: 'Session not found' }, { ok: true }]);
+    eq(
+      [await dp('missing-s', 'inbox:k4'), await dp('cold-s', 'inbox:k5')],
+      [{ ok: false, reason: 'Session not found' }, { ok: true }],
+    );
     expect(restoreSession).toHaveBeenCalledWith(coldRt, 'cold-s');
+  });
+
+  it('uses production isActiveRegularDiskSession to accept regular active transcripts and reject symlink, empty, absent, or unsafe IDs', async () => {
+    const f = await mkColdChats('inbox-exec-cold-');
+    try {
+      const [ok, sym, empty, abs] = ['a', 'b', 'c', 'd'].map(uid);
+      await f.writeRec(ok);
+      await f.linkRec(sym);
+      await f.write(`${empty}.jsonl`, '');
+      const trap = `{"sessionId":"escape","cwd":${JSON.stringify(f.ws)}}\n`;
+      await f.write('../escape.jsonl', trap);
+      const deps = mkD(f.rt);
+      const ids = [ok, sym, empty, abs, '../escape'];
+      const res = await Promise.all(
+        ids.map((s) => deps.isSessionIdle(f.rt, s)),
+      );
+      eq(res, [true, false, false, false, false]);
+    } finally {
+      await rm(f.base, { recursive: true, force: true });
+    }
   });
 });

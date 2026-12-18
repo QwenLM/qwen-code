@@ -118,6 +118,15 @@ export function startInbox(
       });
     return saving;
   }
+  function removeSession(runtime: WorkspaceRuntime, sessionId: string) {
+    events.removeSession(runtime.workspaceId, sessionId);
+    const seen = observedSidecars.get(runtime);
+    if (!seen) return;
+    const prefix = `${sessionId}:`;
+    for (const key of seen) {
+      if (key.startsWith(prefix)) seen.delete(key);
+    }
+  }
   function sample() {
     for (const runtime of registry.list()) {
       if (!runtime.trusted) continue;
@@ -127,7 +136,7 @@ export function startInbox(
         )) {
           if (row.workspaceCwd !== runtime.workspaceCwd) continue;
           if (row.isArchived) {
-            events.removeSession(runtime.workspaceId, row.sessionId);
+            removeSession(runtime, row.sessionId);
             continue;
           }
           events.session(runtime.workspaceId, row);
@@ -192,7 +201,7 @@ export function startInbox(
               continue;
             }
             if (!nowLiveActive) {
-              events.removeSession(runtime.workspaceId, sessionId);
+              removeSession(runtime, sessionId);
             }
           }
         }
@@ -262,7 +271,7 @@ export function startInbox(
           !isLiveActive &&
           !isRegularActiveTranscriptSync(runtime, sessionId)
         ) {
-          events.removeSession(runtime.workspaceId, sessionId);
+          removeSession(runtime, sessionId);
           return;
         }
       }

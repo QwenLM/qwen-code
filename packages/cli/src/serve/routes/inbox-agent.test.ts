@@ -233,43 +233,38 @@ describe('Inbox Agent HTTP', () => {
       ],
       ['/undo', [{}, { executionId: '' }, { executionId: 'e', x: 1 }]],
     ];
-    for (const [suffix, list] of bads) {
-      for (const body of list) {
+    for (const [suffix, list] of bads)
+      for (const body of list)
         expect((await request(body, 'test', undefined, suffix)).status).toBe(
           400,
         );
-      }
-    }
     expect(analyze).not.toHaveBeenCalled();
   });
 
   it('retains only same-model follow-ups with current evidence and credential, and returns defaultModelId', async () => {
-    const d0 = await (
-      await (
-        await start({
-          includeAnthropic: true,
-          fastModel: 'anthropic:claude-fast\0https://anth.invalid/v1',
-        })
-      ).request()
-    ).json();
+    const s0 = await start({
+      includeAnthropic: true,
+      fastModel: 'anthropic:claude-fast\0https://anth.invalid/v1',
+    });
+    const d0 = await (await s0.request()).json();
     expect(d0.defaultModelId).toBe('claude-fast(anthropic)');
-    expect(d0.models.map((m: { id: string }) => m.id)).toContain(
-      'claude-fast(anthropic)',
-    );
+    const mIds = d0.models.map((m: { id: string }) => m.id);
+    expect(mIds).toContain('claude-fast(anthropic)');
 
     const { request, analyze, events, env } = await start();
     const json = async (b?: unknown) => (await request(b)).json();
     const first = await json({ ...input, question: 'first' });
+    const zStats = {
+      totalEvents: 1,
+      clusteredCount: 0,
+      autoCleanCandidates: 0,
+      suppressedActiveCount: 0,
+    };
     expect(first).toMatchObject({
       answer: answer.answer,
       groups: answer.groups,
       events: [baseEvent],
-      stats: {
-        totalEvents: 1,
-        clusteredCount: 0,
-        autoCleanCandidates: 0,
-        suppressedActiveCount: 0,
-      },
+      stats: zStats,
       reset: true,
     });
     expect(first.actions).toHaveLength(1);
@@ -279,7 +274,8 @@ describe('Inbox Agent HTTP', () => {
     ];
     expect((await json()).messages).toEqual(msgs);
     expect((await json({ ...input, question: 'why' })).reset).toBe(false);
-    expect(analyze.mock.calls[1]![1].slice(0, -1)).toEqual(
+    const sent = analyze.mock.calls[1]![1].slice(0, -1);
+    expect(sent).toEqual(
       msgs.map(({ role, text }) => ({ role, content: text })),
     );
     expect((await json({ modelServiceId: 'beta(openai)' })).reset).toBe(true);
@@ -331,24 +327,26 @@ describe('Inbox Agent HTTP', () => {
 
   it('plans, executes archive + server-rendered playbook with per-event optimistic lock, exposes audit, and supports undo', async () => {
     const [mUrl, cUrl, sUrl] = [gh(77), gh(88), gh(99)];
-    const mId = computePrEventId('ws-1', 's-merged', mUrl);
-    const cId = computePrEventId('ws-1', 's-conflict', cUrl);
-    const sId = computePrEventId('ws-1', 's-stale', sUrl);
+    const [mId, cId, sId] = [
+      ['s-merged', mUrl],
+      ['s-conflict', cUrl],
+      ['s-stale', sUrl],
+    ].map(([s, u]) => computePrEventId('ws-1', s, u));
     const mk = (
       id: string,
-      version: string,
-      kind: string,
-      sessionId: string,
-      summary: string,
-      occurredAt: number,
+      v: string,
+      k: string,
+      s: string,
+      sum: string,
+      at: number,
     ): InboxEvent => ({
       id,
-      version,
-      kind,
+      version: v,
+      kind: k,
       workspaceId: 'ws-1',
-      sessionId,
-      summary,
-      occurredAt,
+      sessionId: s,
+      summary: sum,
+      occurredAt: at,
     });
     let liveEvents = [
       mk(mId, 'v-merged-1', 'pr_merged_cleanup', 's-merged', 'Merged #77', 10),
@@ -362,31 +360,30 @@ describe('Inbox Agent HTTP', () => {
       ),
       mk(sId, 'v-stale-1', 'pr_merged_cleanup', 's-stale', 'Merged #99', 15),
     ];
+    const sum = (sessionId: string, prs: SessionPrInfo[]) =>
+      mkSum({ sessionId, workspaceCwd: '/ws/1', prs });
+    const mergedPr = (number: number, url: string): SessionPrInfo => ({
+      number,
+      url,
+      state: 'merged',
+      source: 'create',
+    });
     const rt = mkRt({
       workspaceId: 'ws-1',
       workspaceCwd: '/ws/1',
       primary: true,
       sessions: [
-        mkSum({
-          sessionId: 's-merged',
-          workspaceCwd: '/ws/1',
-          prs: [{ number: 77, url: mUrl, state: 'merged', source: 'create' }],
-        }),
-        mkSum({
-          sessionId: 's-conflict',
-          workspaceCwd: '/ws/1',
-          prs: [conflictPr(88, cUrl)],
-        }),
-        mkSum({
-          sessionId: 's-stale',
-          workspaceCwd: '/ws/1',
-          prs: [{ number: 99, url: sUrl, state: 'merged', source: 'create' }],
-        }),
+        sum('s-merged', [mergedPr(77, mUrl)]),
+        sum('s-conflict', [conflictPr(88, cUrl)]),
+        sum('s-stale', [mergedPr(99, sUrl)]),
       ],
     });
-    const archiveSession = vi.fn(async () => ({ ok: true as const }));
-    const unarchiveSession = vi.fn(async () => ({ ok: true as const }));
-    const dispatchPrompt = vi.fn(async () => ({ ok: true as const }));
+    const ok = async () => ({ ok: true as const });
+    const [archiveSession, unarchiveSession, dispatchPrompt] = [
+      vi.fn(ok),
+      vi.fn(ok),
+      vi.fn(ok),
+    ];
     const hasActivePrWatch = vi.fn(async () => false as boolean | undefined);
     const { request, analyze, events } = await start({
       includeAnthropic: true,
@@ -439,14 +436,9 @@ describe('Inbox Agent HTTP', () => {
     });
     expect(execRes.status).toBe(200);
     const execBody = await execRes.json();
+    type ResRow = { actionId: string; status: string; canUndo: boolean };
     expect(
-      execBody.results.map(
-        (r: { actionId: string; status: string; canUndo: boolean }) => [
-          r.actionId,
-          r.status,
-          r.canUndo,
-        ],
-      ),
+      execBody.results.map((r: ResRow) => [r.actionId, r.status, r.canUndo]),
     ).toEqual([
       [archM.actionId, 'succeeded', true],
       [dispC.actionId, 'succeeded', false],
@@ -484,17 +476,16 @@ describe('Inbox Agent HTTP', () => {
   it('fails closed to skipped_watching when PR watch probe returns undefined', async () => {
     const url = gh(55);
     const cId = computePrEventId('ws-1', 's-watch', url);
+    const s = mkSum({
+      sessionId: 's-watch',
+      workspaceCwd: '/ws/1',
+      prs: [conflictPr(55, url)],
+    });
     const rt = mkRt({
       workspaceId: 'ws-1',
       workspaceCwd: '/ws/1',
       primary: true,
-      sessions: [
-        mkSum({
-          sessionId: 's-watch',
-          workspaceCwd: '/ws/1',
-          prs: [conflictPr(55, url)],
-        }),
-      ],
+      sessions: [s],
     });
     const dispatchPrompt = vi.fn(async () => ({ ok: true as const }));
     const ev: InboxEvent = {
@@ -506,23 +497,20 @@ describe('Inbox Agent HTTP', () => {
       summary: 'Attention #55',
       occurredAt: 1,
     };
+    const deps = mkExec(rt, {
+      hasActivePrWatch: async () => undefined,
+      dispatchPrompt,
+    });
     const { request, analyze } = await start({
       initialEvents: [ev],
       runtimes: [rt],
-      executorDeps: mkExec(rt, {
-        hasActivePrWatch: async () => undefined,
-        dispatchPrompt,
-      }),
+      executorDeps: deps,
     });
     analyze.mockResolvedValueOnce(conflictPlanReply(cId, 55));
     const actionId = (await (await request(input)).json()).actions[0].actionId;
+    const body = { actionIds: [actionId], confirmed: true };
     const exec = await (
-      await request(
-        { actionIds: [actionId], confirmed: true },
-        'test',
-        undefined,
-        '/execute',
-      )
+      await request(body, 'test', undefined, '/execute')
     ).json();
     expect(exec.results[0]).toMatchObject({
       actionId,

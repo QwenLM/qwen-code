@@ -35,6 +35,10 @@ function isExecutableAction(action: DaemonInboxProposedAction): boolean {
   );
 }
 
+function isActionSettled(status?: DaemonInboxAuditStatus): boolean {
+  return status === 'succeeded' || status === 'undone';
+}
+
 function resolveDefaultModelId(
   state: Pick<DaemonInboxAgentState, 'models' | 'defaultModelId'>,
 ): string {
@@ -259,7 +263,7 @@ export function InboxAgent({
   const runnableExecutableIds = useMemo(
     () =>
       executableActions
-        .filter((a) => actionOutcomes[a.actionId]?.status !== 'succeeded')
+        .filter((a) => !isActionSettled(actionOutcomes[a.actionId]?.status))
         .map((a) => a.actionId),
     [executableActions, actionOutcomes],
   );
@@ -556,7 +560,7 @@ export function InboxAgent({
                   <div className="mt-2 space-y-2">
                     {executableActions.map((action) => {
                       const outcome = actionOutcomes[action.actionId];
-                      const isDone = outcome?.status === 'succeeded';
+                      const isDone = isActionSettled(outcome?.status);
                       const checked =
                         !isDone && selectedActionIds.has(action.actionId);
                       const sourceEvent = events.get(action.eventId);

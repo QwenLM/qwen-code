@@ -329,10 +329,22 @@ function restoreAudit(
     );
     if (!parsed.success) return [];
     const seen = new Set<string>();
+    const seenArchiveTargets = new Set<string>();
     const restored: InboxAuditEntry[] = [];
     for (const entry of parsed.data.entries) {
       if (seen.has(entry.executionId)) continue;
       seen.add(entry.executionId);
+      if (
+        entry.kind === 'archive_session' &&
+        (entry.status === 'succeeded' || entry.status === 'undone')
+      ) {
+        const key = makeTargetKey(entry.workspaceId, entry.sessionId);
+        if (seenArchiveTargets.has(key)) {
+          entry.canUndo = false;
+        } else {
+          seenArchiveTargets.add(key);
+        }
+      }
       restored.push(entry);
       if (restored.length >= maxAuditEntries) break;
     }
@@ -412,6 +424,18 @@ export function createInboxActionExecutor<TRuntime = unknown>(
   }
 
   function recordAudit(entry: InboxAuditEntry): InboxAuditEntry {
+    if (entry.kind === 'archive_session' && entry.status === 'succeeded') {
+      for (const existing of auditEntries) {
+        if (
+          existing.canUndo &&
+          existing.kind === 'archive_session' &&
+          existing.workspaceId === entry.workspaceId &&
+          existing.sessionId === entry.sessionId
+        ) {
+          existing.canUndo = false;
+        }
+      }
+    }
     auditEntries.unshift(entry);
     if (auditEntries.length > maxAuditEntries) {
       auditEntries.length = maxAuditEntries;

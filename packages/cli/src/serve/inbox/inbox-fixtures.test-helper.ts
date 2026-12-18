@@ -76,33 +76,31 @@ export const mkSum = (
   ...o,
 });
 
-export function mkRt(
-  o: Partial<
-    Pick<
-      WorkspaceRuntime,
-      | 'workspaceId'
-      | 'workspaceCwd'
-      | 'sessionRuntimeBaseDir'
-      | 'trusted'
-      | 'primary'
-      | 'provenance'
-      | 'generationGuard'
-    >
-  > & {
-    sessions?: BridgeSessionSummary[];
-    bridge?: Partial<AcpSessionBridge>;
-  } = {},
-): WorkspaceRuntime {
+type RtOpts = Partial<
+  Pick<
+    WorkspaceRuntime,
+    | 'workspaceId'
+    | 'workspaceCwd'
+    | 'sessionRuntimeBaseDir'
+    | 'trusted'
+    | 'primary'
+    | 'provenance'
+    | 'generationGuard'
+  >
+> & { sessions?: BridgeSessionSummary[]; bridge?: Partial<AcpSessionBridge> };
+
+export function mkRt(o: RtOpts = {}): WorkspaceRuntime {
   const workspaceCwd = o.workspaceCwd ?? '/ws/a';
   const sessions = o.sessions ?? [mkSum({ workspaceCwd })];
+  const send = vi.fn((_i, _r, _s, opt?: { onPromptAdmitted?: () => void }) => {
+    opt?.onPromptAdmitted?.();
+    return Promise.resolve({ stopReason: 'end_turn' as const });
+  });
   const bridge = {
     listWorkspaceSessions: vi.fn(() => sessions),
     getSessionLastEventId: vi.fn(() => 7),
     getSessionEventEpoch: vi.fn(() => 'epoch-1'),
-    sendPrompt: vi.fn((_i, _r, _s, opt?: { onPromptAdmitted?: () => void }) => {
-      opt?.onPromptAdmitted?.();
-      return Promise.resolve({ stopReason: 'end_turn' as const });
-    }),
+    sendPrompt: send,
     markSessionCatalogChanged: vi.fn(),
     ...o.bridge,
   } as unknown as AcpSessionBridge;

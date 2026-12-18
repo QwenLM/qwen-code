@@ -56,6 +56,7 @@ Slice C3 delivers a pure, dependency-injected execution engine and audit/undo le
 
 ### 4. Guarded Undo (`undo`) and Immutable Audit Ledger (`listAudit`)
 
+- Only the newest completed `archive_session` per `(workspaceId, sessionId)` may retain `canUndo: true`: when a newer `archive_session` succeeds for the same target, any earlier `canUndo: true` `archive_session` entries for that `(workspaceId, sessionId)` are demoted to `canUndo: false` before persisting, so undoing a stale archive entry cannot reverse a later archive instance. `restoreAudit` enforces the same single-undoable-archive-per-target invariant when loading persisted ledgers.
 - `undo(executionId)` validates that the entry exists (`404`), has `kind === 'archive_session'` (`400`), is not already undone or non-undoable (`409`), and is not currently undergoing undo (`inFlightUndos`, `409`).
 - Acquires both `inFlightUndos` and the per-target lock `${workspaceId}\0${sessionId}`, re-verifies `getTrustedRuntime(workspaceId)` (`403`), and invokes `unarchiveSession(runtime, sessionId)`.
 - Only on `{ ok: true }` does the entry transition to `status: 'undone'`, `canUndo: false`, `undoneAt: now()`, followed by atomic persistence. Failed unarchive attempts leave `status: 'succeeded'` and `canUndo: true` intact so operators can retry.
@@ -83,7 +84,7 @@ Verified in `packages/cli/src/serve/inbox/executor.test.ts`:
 4. Untrusted workspace returns `failed`; non-idle session returns `skipped_busy`; active (`true`), unreadable (`undefined`), and throwing `hasActivePrWatch` probes all fail closed to `skipped_watching` for `dispatch_playbook` while `archive_session` skips PR watch probing.
 5. Per-target lock rejects overlapping executions on the same `(workspaceId, sessionId)` with `skipped_busy` while unrelated sessions and workspaces proceed concurrently without blocking.
 6. `dispatchPrompt` receives the exact deterministic `inbox:<sha256>` idempotency key; failure details strip stack traces and never exceed 200 characters.
-7. `archive_session` sets `canUndo: true`, `undo(executionId)` calls `unarchiveSession` and transitions to `undone` + `canUndo: false`, concurrent and repeated undos reject with `409`, `dispatch_playbook` undo rejects with `400`, and failed unarchive preserves `canUndo: true`.
+7. `archive_session` sets `canUndo: true` and demotes any earlier `canUndo: true` archive entry for the same `(workspaceId, sessionId)` (including on `restoreAudit`), `undo(executionId)` calls `unarchiveSession` and transitions to `undone` + `canUndo: false`, concurrent/repeated/demoted undos reject with `409`, `dispatch_playbook` undo rejects with `400`, and failed unarchive preserves `canUndo: true`.
 8. `auditFilePath` persists with mode `0o600`, restores cleanly across restarts (including cross-restart undo), enforces `maxAuditEntries`, and fails closed on corrupt JSON, tampered schemas, `0o644` permissions, and planted symlinks without modifying symlink targets.
 
 ## Open Questions

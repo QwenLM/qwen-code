@@ -20,18 +20,15 @@ const grp = (
   eventIds: string[],
   reason = 'Reason',
 ) => ({ title, reason, disposition, eventIds });
-const prop = (id: string, kind: string, x: Record<string, unknown> = {}) => ({
-  eventId: id,
+const prop = (eventId: string, kind: string, x?: Record<string, unknown>) => ({
+  eventId,
   kind,
   title: kind,
   reason: 'Reason',
   ...x,
 });
-const reply = (
-  answer: string,
-  groups: Array<ReturnType<typeof grp>>,
-  proposals: Array<Record<string, unknown>>,
-) => JSON.stringify({ answer, groups, proposals });
+const reply = (answer: string, groups: unknown[], proposals: unknown[]) =>
+  JSON.stringify({ answer, groups, proposals });
 const ESC = { kind: 'escalate_human', risk: 'high', executable: false };
 const DEF = { kind: 'defer', risk: 'low', executable: false };
 const ARC = { kind: 'archive_session', risk: 'low', executable: true };
@@ -46,18 +43,19 @@ const ev = (
   sessionId = 's1',
   x?: Partial<TriageEvent>,
 ) => mkEvent({ id, kind, sessionId, ...x });
+const dRun = async () =>
+  reply(
+    'Planned.',
+    [grp('Done', 'info', ['e1'])],
+    [prop('e1', 'archive_session')],
+  );
 const runPlan = (o: Partial<PlanInboxOptions> = {}) =>
   planInboxActions({
     events: [mkEvent()],
     signal: sig(),
     trustedWorkspaceIds: new Set(['w1']),
     inspect: async () => mkEv(),
-    run: async () =>
-      reply(
-        'Planned.',
-        [grp('Done', 'info', ['e1'])],
-        [prop('e1', 'archive_session')],
-      ),
+    run: dRun,
     ...o,
   });
 function mkBuilder() {
@@ -92,10 +90,11 @@ describe('renderPlaybookPrompt & computeActionId', () => {
       'summarize_sub_session',
     ] as const satisfies readonly InboxPlaybookId[];
     for (const id of pbs) {
-      const a = renderPlaybookPrompt(id, { prNumber: 42 });
-      const b = renderPlaybookPrompt(id);
-      expect(a.length).toBeGreaterThan(20);
-      expect(b.length).toBeGreaterThan(20);
+      const [a, b] = [
+        renderPlaybookPrompt(id, { prNumber: 42 }),
+        renderPlaybookPrompt(id),
+      ];
+      expect([a.length > 20, b.length > 20]).toEqual([true, true]);
       if (id !== 'retry_transient_error' && id !== 'summarize_sub_session') {
         expect(a).toContain('PR #42');
         expect(b).toContain('the pull request');
@@ -103,8 +102,10 @@ describe('renderPlaybookPrompt & computeActionId', () => {
     }
     for (const bad of [0, -7, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
       const out = renderPlaybookPrompt('investigate_pr_ci', { prNumber: bad });
-      expect(out).toContain('the pull request');
-      expect(out).not.toContain(String(bad));
+      expect([
+        out.includes('the pull request'),
+        out.includes(String(bad)),
+      ]).toEqual([true, false]);
     }
     const base = {
       kind: 'dispatch_playbook' as const,
@@ -119,8 +120,10 @@ describe('renderPlaybookPrompt & computeActionId', () => {
     ) as typeof base;
     const a = computeActionId(base);
     expect(a).toMatch(/^[a-f0-9]{64}$/);
-    expect(a).toBe(computeActionId(rev));
-    expect(a).not.toBe(computeActionId({ ...base, eventVersion: 'v2' }));
+    expect([
+      a === computeActionId(rev),
+      a === computeActionId({ ...base, eventVersion: 'v2' }),
+    ]).toEqual([true, false]);
   });
 });
 
@@ -128,85 +131,51 @@ describe('planInboxActions', () => {
   it('accepts all 6 playbooks and model archive_session with server previews', async () => {
     const { events, evMap, add } = mkBuilder();
     const pr = (
-      number: number,
+      n: number,
       role: InboxPrEvidence['role'],
       signal: InboxPrEvidence['signal'],
       x?: Partial<InboxPrEvidence>,
-    ): Partial<InboxPrEvidence> => ({
-      number,
-      url: gh(number),
-      role,
-      signal,
-      ...x,
-    });
+    ) => ({ number: n, url: gh(n), role, signal, ...x });
     const wt = { hasWorktree: true, worktreeRemoved: false };
     const noWt = { hasWorktree: false };
-    const pbs: Array<
-      [
-        string,
-        string,
-        InboxPlaybookId,
-        number?,
-        Partial<InboxPrEvidence>?,
-        Partial<InboxSessionEvidence>?,
-      ]
-    > = [
-      [
-        'pr-conflict',
-        'pr_attention',
-        'resolve_pr_conflict',
-        11,
-        pr(11, 'create', 'conflict'),
-      ],
-      [
-        'pr-ci',
-        'pr_attention',
-        'investigate_pr_ci',
-        12,
-        pr(12, 'create', 'failingCi', { failingChecks: ['unit-tests'] }),
-      ],
-      [
-        'pr-review',
-        'pr_attention',
-        'address_pr_review',
-        13,
-        pr(13, 'other', 'changesRequested'),
-      ],
-      [
-        'wt-cleanup',
-        'pr_merged_cleanup',
-        'post_merge_worktree_cleanup',
-        14,
-        pr(14, 'create', 'merged', { status: 'clear' }),
-        wt,
-      ],
+    const PA = 'pr_attention';
+    const pbs: Array<[string, string, InboxPlaybookId, number?]> = [
+      ['pr-conflict', PA, 'resolve_pr_conflict', 11],
+      ['pr-ci', PA, 'investigate_pr_ci', 12],
+      ['pr-review', PA, 'address_pr_review', 13],
+      ['wt-cleanup', 'pr_merged_cleanup', 'post_merge_worktree_cleanup', 14],
       ['turn-err', 'turn_errored', 'retry_transient_error'],
       ['sub-fail', 'sub_session_failed', 'retry_transient_error'],
       ['sub-done', 'sub_session_completed', 'summarize_sub_session'],
     ];
-    for (const [id, k, , , p, e] of pbs) add(id, k, p, e);
+    add('pr-conflict', PA, pr(11, 'create', 'conflict'));
+    add(
+      'pr-ci',
+      PA,
+      pr(12, 'create', 'failingCi', { failingChecks: ['unit-tests'] }),
+    );
+    add('pr-review', PA, pr(13, 'other', 'changesRequested'));
+    const clr = { status: 'clear' as const };
+    add('wt-cleanup', 'pr_merged_cleanup', pr(14, 'create', 'merged', clr), wt);
+    for (const [id, k] of pbs.slice(4)) add(id, k);
     add('sub-arch', 'sub_session_completed', undefined, noWt);
     add('turn-done', 'turn_completed', undefined, noWt);
-    const gs = [
-      grp('PR follow-ups', 'watch', ['pr-conflict', 'pr-ci', 'pr-review']),
-      grp('Sessions', 'info', [
-        'wt-cleanup',
-        'turn-err',
-        'sub-fail',
-        'sub-done',
-        'sub-arch',
-        'turn-done',
-      ]),
-    ];
+    const idOf = (r: (typeof pbs)[number]) => r[0];
+    const g1 = grp('PR follow-ups', 'watch', pbs.slice(0, 3).map(idOf));
+    const g2 = grp('Sessions', 'info', [
+      ...pbs.slice(3).map(idOf),
+      'sub-arch',
+      'turn-done',
+    ]);
     const ps = [
-      ...pbs.map(([id, , playbookId]) => pbProp(id, playbookId)),
+      ...pbs.map(([id, , pId]) => pbProp(id, pId)),
       prop('sub-arch', 'archive_session'),
       prop('turn-done', 'archive_session'),
     ];
     const res = await runPlan({
       events,
       inspect: async ({ sessionId }) => evMap.get(sessionId),
-      run: async () => reply('Nine actionable items planned.', gs, ps),
+      run: async () => reply('Nine actionable items planned.', [g1, g2], ps),
     });
     expect(res.incomplete).toBeUndefined();
     const byEv = new Map(res.actions.map((a) => [a.eventId, a]));
@@ -237,16 +206,17 @@ describe('planInboxActions', () => {
         role: 'create' | 'other' = 'create',
         url = gh(n),
       ) => ({ number: n, url, role, signal: 'failingCi' }) as const;
-      for (let i = 0; i < 400; i++) {
-        const p = {
-          number: 1000 + i,
-          url: gh(1000 + i),
-          role: 'create' as const,
-          status: 'clear' as const,
-          signal: 'merged' as const,
-        };
-        add(`clean-${i}`, 'pr_merged_cleanup', p, { hasWorktree: false });
-      }
+      const mg = (n: number) =>
+        ({
+          number: n,
+          url: gh(n),
+          role: 'create',
+          status: 'clear',
+          signal: 'merged',
+        }) as const;
+      const noWt = { hasWorktree: false };
+      for (let i = 0; i < 400; i++)
+        add(`clean-${i}`, 'pr_merged_cleanup', mg(1000 + i), noWt);
       for (let i = 0; i < 20; i++)
         add(`owned-pr-${i}`, 'pr_attention', ci(2000 + i));
       for (let i = 0; i < 50; i++) {
@@ -265,17 +235,16 @@ describe('planInboxActions', () => {
         'daemon_issue',
         'permission_requested',
       ] as const;
+      const mr = (n: number) =>
+        ({
+          number: n,
+          url: gh(n),
+          role: 'create',
+          signal: 'mergeReady',
+        }) as const;
       for (let i = 0; i < blockers; i++) {
         const k = bKinds[i];
-        const r =
-          k === 'pr_ready_to_merge'
-            ? {
-                number: 3000 + i,
-                url: gh(3000 + i),
-                role: 'create' as const,
-                signal: 'mergeReady' as const,
-              }
-            : undefined;
+        const r = k === 'pr_ready_to_merge' ? mr(3000 + i) : undefined;
         add(
           `blocker-${i}`,
           k,
@@ -299,18 +268,15 @@ describe('planInboxActions', () => {
           ...bIds.map((id) => prop(id, 'escalate_human')),
           ...pIds.map((id) => pbProp(id, 'investigate_pr_ci')),
         ];
-        return reply(
-          `Planned ${batch.length} items.`,
-          [grp('Blockers', 'human', bIds), grp('Owned PRs', 'watch', pIds)],
-          ps,
-        );
+        const gs = [
+          grp('Blockers', 'human', bIds),
+          grp('Owned PRs', 'watch', pIds),
+        ];
+        return reply(`Planned ${batch.length} items.`, gs, ps);
       });
-      const result = await runPlan({
-        events,
-        inspect: async ({ sessionId }) => evMap.get(sessionId),
-        run,
-      });
-      return { result, run };
+      const inspect = async ({ sessionId }: { sessionId: string }) =>
+        evMap.get(sessionId);
+      return { result: await runPlan({ events, inspect, run }), run };
     };
     const cnt = (r: Awaited<ReturnType<typeof runPlan>>, k: string) =>
       r.actions.filter((a) => a.kind === k && a.executable).length;
@@ -353,16 +319,12 @@ describe('planInboxActions', () => {
 
   it('blocks adversarial replies downgrading blockers, untrusted workspaces, watching, observers, or invalid playbooks', async () => {
     const { events, evMap, add } = mkBuilder();
-    const mR: Partial<InboxPrEvidence> = {
-      role: 'create',
-      signal: 'mergeReady',
-    };
-    const fCi: Partial<InboxPrEvidence> = {
-      role: 'create',
-      signal: 'failingCi',
-    };
+    const mR = { role: 'create', signal: 'mergeReady' } as const;
+    const fCi = { role: 'create', signal: 'failingCi' } as const;
     const wt = { hasWorktree: true, worktreeRemoved: false };
     const uW = { watching: undefined };
+    const obsR = { role: 'review', signal: 'changesRequested' } as const;
+    const obsV = { role: 'verify', signal: 'failingCi' } as const;
     const rows: Array<Parameters<typeof add>> = [
       ['perm', 'permission_requested'],
       ['question', 'question_asked'],
@@ -372,12 +334,8 @@ describe('planInboxActions', () => {
       ['watching', 'pr_attention', fCi, { watching: true }],
       ['unknown-watch', 'pr_attention', fCi, uW],
       ['unknown-watch-archive', 'turn_completed', undefined, uW],
-      [
-        'review-role',
-        'pr_attention',
-        { role: 'review', signal: 'changesRequested' },
-      ],
-      ['verify-role', 'pr_attention', { role: 'verify', signal: 'failingCi' }],
+      ['review-role', 'pr_attention', obsR],
+      ['verify-role', 'pr_attention', obsV],
       ['missing-pr', 'pr_attention'],
       ['wrong-pb', 'turn_errored'],
       ['wt-archive', 'turn_completed', undefined, wt],
@@ -393,9 +351,7 @@ describe('planInboxActions', () => {
     const pick = (id: string) =>
       id === 'wrong-pb' || id === 'stale-ready'
         ? pbProp(id, 'resolve_pr_conflict')
-        : id === 'wt-archive' ||
-            id === 'untrusted' ||
-            id === 'unknown-watch-archive'
+        : ['wt-archive', 'untrusted', 'unknown-watch-archive'].includes(id)
           ? prop(id, 'archive_session')
           : id === 'bad-defer'
             ? prop(id, 'defer')
@@ -427,26 +383,17 @@ describe('planInboxActions', () => {
       res.actions.some((a) => a.executable),
     ]).toEqual([true, false, false]);
     const byEv = new Map(res.actions.map((a) => [a.eventId, a]));
-    const humanIds = [
-      'perm',
-      'question',
-      'merge-ready',
-      'daemon',
-      'untrusted',
-      'missing-pr',
-      'bad-defer',
-    ];
+    const humanIds =
+      'perm|question|merge-ready|daemon|untrusted|missing-pr|bad-defer'.split(
+        '|',
+      );
     const watchIds = ['watching', 'review-role', 'verify-role'];
-    const escIds = [
-      ...humanIds,
-      'wrong-pb',
-      'wt-archive',
-      'stale-ready',
-      'extra-pb',
-      'unknown-watch',
-      'unknown-watch-archive',
-    ];
-    for (const id of escIds) expect(byEv.get(id)).toMatchObject(ESC);
+    const extraEsc =
+      'wrong-pb|wt-archive|stale-ready|extra-pb|unknown-watch|unknown-watch-archive'.split(
+        '|',
+      );
+    for (const id of [...humanIds, ...extraEsc])
+      expect(byEv.get(id)).toMatchObject(ESC);
     for (const id of watchIds) expect(byEv.get(id)).toMatchObject(DEF);
     const disp = new Map(
       res.groups.flatMap((g) =>
@@ -505,8 +452,10 @@ describe('planInboxActions', () => {
   });
 
   it('degrades cleanly on errors/malformed/oversized/incomplete JSON while preserving L0 archives', async () => {
-    const clean = ev('clean', 'pr_merged_cleanup', 's-c');
-    const attn = ev('attn', 'pr_attention', 's-a');
+    const [clean, attn] = [
+      ev('clean', 'pr_merged_cleanup', 's-c'),
+      ev('attn', 'pr_attention', 's-a'),
+    ];
     const mPr = {
       number: 1,
       status: 'clear' as const,
@@ -522,15 +471,16 @@ describe('planInboxActions', () => {
       's-a': prEv('s-a', 'attn', fPr),
     };
     const g = grp('x', 'watch', ['attn']);
-    const forged = pbProp('attn', 'investigate_pr_ci', {
-      promptPreview: 'rm -rf /',
-    });
-    const bads: Array<string | null> = [
+    const bads = [
       null,
       'not json',
       ' '.repeat(64_001),
       reply('ok', [g], []),
-      reply('ok', [g], [forged]),
+      reply(
+        'ok',
+        [g],
+        [pbProp('attn', 'investigate_pr_ci', { promptPreview: 'rm -rf /' })],
+      ),
       reply(
         'ok',
         [grp('x', 'watch', ['attn', 'fake'])],
@@ -538,24 +488,22 @@ describe('planInboxActions', () => {
       ),
     ];
     for (const out of bads) {
-      const run = async () => {
-        if (out === null) throw new Error('secret-api-key-leak');
-        return out;
-      };
       const res = await runPlan({
         events: [clean, attn],
         inspect: async ({ sessionId }) => evMap[sessionId],
-        run,
+        run: async () => {
+          if (out === null) throw new Error('secret-api-key-leak');
+          return out;
+        },
       });
       const byEv = new Map(res.actions.map((a) => [a.eventId, a]));
-      expect(res.incomplete).toBe(true);
-      expect(JSON.stringify(res)).not.toContain('secret-api-key-leak');
+      expect([
+        res.incomplete,
+        JSON.stringify(res).includes('secret-api-key-leak'),
+        res.groups.flatMap((x) => x.eventIds).sort(),
+      ]).toEqual([true, false, ['attn', 'clean']]);
       expect(byEv.get('clean')).toMatchObject(ARC);
       expect(byEv.get('attn')).toMatchObject(ESC);
-      expect(res.groups.flatMap((x) => x.eventIds).sort()).toEqual([
-        'attn',
-        'clean',
-      ]);
     }
   });
 
@@ -568,9 +516,8 @@ describe('planInboxActions', () => {
     expect([runSkip.mock.calls.length, noQ.incomplete]).toEqual([0, undefined]);
     expect(noQ.answer).toContain('1 merged session(s) ready to archive');
     expect(noQ.actions[0]).toMatchObject(ARC);
-    const runAsk = vi.fn(async () =>
-      reply('PR #7 is merged and ready to archive.', [], []),
-    );
+    const ans = 'PR #7 is merged and ready to archive.';
+    const runAsk = vi.fn(async () => reply(ans, [], []));
     const withQ = await runPlan({
       events: [clean],
       question: 'Anything left to fix?',
@@ -580,7 +527,7 @@ describe('planInboxActions', () => {
     expect([runAsk.mock.calls.length, withQ.incomplete, withQ.answer]).toEqual([
       1,
       undefined,
-      'PR #7 is merged and ready to archive.',
+      ans,
     ]);
     const emptyRun = vi.fn(async () => 'unused');
     const empty = await runPlan({ events: [], run: emptyRun });
@@ -593,6 +540,7 @@ describe('planInboxActions', () => {
   it('isolates snapshots by workspace, keeps clustered merge-ready human, rejects prs > 24, and honors AbortSignal', async () => {
     const by = (r: Awaited<ReturnType<typeof runPlan>>, id: string) =>
       r.actions.find((a) => a.eventId === id);
+    const oc = (x: Record<string, unknown>) => expect.objectContaining(x);
     const inspect = vi.fn(
       async ({
         workspaceId: w,
@@ -632,12 +580,7 @@ describe('planInboxActions', () => {
       by(iso, 'c'),
       noTrustInspect.mock.calls.length,
       noTrust.actions[0],
-    ]).toEqual([
-      2,
-      expect.objectContaining(DEF),
-      0,
-      expect.objectContaining(ESC),
-    ]);
+    ]).toEqual([2, oc(DEF), 0, oc(ESC)]);
     const dupMerge = await runPlan({
       events: [
         ev('mr1', 'pr_ready_to_merge', 's1'),
@@ -657,31 +600,31 @@ describe('planInboxActions', () => {
           [prop('mr1', 'escalate_human')],
         ),
     });
+    const allEsc = dupMerge.actions.every(
+      (a) => a.kind === 'escalate_human' && a.risk === 'high' && !a.executable,
+    );
     expect([
       dupMerge.stats.clusteredCount,
       dupMerge.actions.length,
-      dupMerge.actions.every(
-        (a) =>
-          a.kind === 'escalate_human' && a.risk === 'high' && !a.executable,
-      ),
+      allEsc,
       dupMerge.groups[0],
     ]).toEqual([
       1,
       2,
       true,
-      expect.objectContaining({
-        disposition: 'human',
-        eventIds: ['mr1', 'mr2'],
-      }),
+      oc({ disposition: 'human', eventIds: ['mr1', 'mr2'] }),
     ]);
     const prs25 = Array.from({ length: 25 }, (_, i) =>
       mkPr(i === 0 ? 'over' : `other-${i}`, { status: 'clear' }),
     );
-    const over = await runPlan({
-      events: [ev('over', 'pr_attention')],
-      inspect: async () => mkEv({ prs: prs25 }),
-    });
-    expect(over.actions[0]).toMatchObject(ESC);
+    expect(
+      (
+        await runPlan({
+          events: [ev('over', 'pr_attention')],
+          inspect: async () => mkEv({ prs: prs25 }),
+        })
+      ).actions[0],
+    ).toMatchObject(ESC);
     const ciPr = {
       number: 55,
       url: gh(55),
@@ -710,18 +653,12 @@ describe('planInboxActions', () => {
           (e) => e.id,
         );
         expect(ids.slice(0, 2)).toEqual(['pr-u', 'arch-o']);
-        return reply(
-          'ok',
-          [grp('g', 'human', ids)],
-          ids.map((id) =>
-            id === 'pr-u'
-              ? pbProp(id, 'investigate_pr_ci')
-              : prop(
-                  id,
-                  id === 'arch-o' ? 'archive_session' : 'escalate_human',
-                ),
-          ),
+        const ps = ids.map((id) =>
+          id === 'pr-u'
+            ? pbProp(id, 'investigate_pr_ci')
+            : prop(id, id === 'arch-o' ? 'archive_session' : 'escalate_human'),
         );
+        return reply('ok', [grp('g', 'human', ids)], ps);
       },
     });
     expect([
@@ -729,13 +666,13 @@ describe('planInboxActions', () => {
       by(openB, 'arch-o'),
       by(openB, 'arch-w'),
     ]).toEqual([
-      expect.objectContaining({
+      oc({
         kind: 'dispatch_playbook',
         playbookId: 'investigate_pr_ci',
         executable: true,
       }),
-      expect.objectContaining(ESC),
-      expect.objectContaining(DEF),
+      oc(ESC),
+      oc(DEF),
     ]);
     for (const stage of ['before', 'inspect', 'run'] as const) {
       const ctrl = new AbortController();

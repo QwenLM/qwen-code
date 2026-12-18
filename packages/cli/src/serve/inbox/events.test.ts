@@ -288,4 +288,45 @@ describe('daemon sampling', () => {
       await rm(f.base, { recursive: true, force: true });
     }
   });
+
+  it('purges observedSidecars on removeSession so archive then unarchive re-ingests row.prs on next sample', async () => {
+    vi.useFakeTimers();
+    const root = await mkdtemp(join(tmpdir(), 'inbox-unarchive-'));
+    const other: BridgeSessionSummary = {
+      ...idle,
+      sessionId: 'other',
+      prs: [pr],
+    };
+    let rows: BridgeSessionSummary[] = [{ ...idle, prs: [pr] }, other];
+    const rt = {
+      workspaceId: 'a',
+      workspaceCwd: idle.workspaceCwd,
+      trusted: true,
+      bridge: { listWorkspaceSessions: () => rows },
+    } as unknown as WorkspaceRuntime;
+    const reg = {
+      primary: rt,
+      list: () => [rt],
+      getByWorkspaceId: () => rt,
+    } as unknown as WorkspaceRegistry;
+    const c = startInbox(reg, root, 33333, async () => [], vi.fn());
+    const ids = () =>
+      c
+        .current()
+        .map((e) => `${e.sessionId}:${e.kind}`)
+        .sort();
+    try {
+      const merged = [{ ...pr, state: 'merged' as const }];
+      for (const sid of ['s', 'other']) c.observePrs(rt, sid, merged);
+      rows = [{ ...idle, isArchived: true, prs: [pr] }, other];
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(ids()).toEqual(['other:pr_merged_cleanup']);
+      rows = [{ ...idle, isArchived: false, prs: [pr] }, other];
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(ids()).toEqual(['other:pr_merged_cleanup', 's:pr_attention']);
+    } finally {
+      await c.stop();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });

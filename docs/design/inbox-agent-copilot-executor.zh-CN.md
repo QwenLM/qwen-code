@@ -56,6 +56,7 @@
 
 ### 4. 受保护撤销（`undo`）与不可变审计账本（`listAudit`）
 
+- 每个 `(workspaceId, sessionId)` 仅允许最新一次已完成的 `archive_session` 保留 `canUndo: true`：当同一目标的新 `archive_session` 成功后，系统会在落盘前将同目标更早的 `canUndo: true` 归档记录降级为 `canUndo: false`，防止撤销陈旧归档条目时误撤销后续新的归档实例；`restoreAudit` 在恢复持久化账本时同样强制执行该单目标唯一可撤销不变量。
 - `undo(executionId)` 校验记录存在（`404`）、`kind === 'archive_session'`（`400`）、未被撤销且处于可撤销状态（`409`），且当前无同 `executionId` 的并发撤销（`inFlightUndos`，`409`）。
 - 同时获取 `inFlightUndos` 与按目标锁 `${workspaceId}\0${sessionId}`，重新校验 `getTrustedRuntime(workspaceId)`（`403`），随后调用 `unarchiveSession(runtime, sessionId)`。
 - 仅在返回 `{ ok: true }` 后将记录更新为 `status: 'undone'`、`canUndo: false`、`undoneAt: now()` 并原子持久化。取消归档失败时保持 `status: 'succeeded'` 与 `canUndo: true`，允许操作者重试。
@@ -83,7 +84,7 @@
 4. 不受信任工作区返回 `failed`；非空闲会话返回 `skipped_busy`；`hasActivePrWatch` 返回 `true`、`undefined` 或抛错时，`dispatch_playbook` 均 fail-closed 返回 `skipped_watching`，而 `archive_session` 不触发 PR watch 探测。
 5. 按目标并发锁对同一 `(workspaceId, sessionId)` 的重叠执行立即返回 `skipped_busy`，同时无关会话与不同工作区的执行并发推进不被阻塞。
 6. `dispatchPrompt` 收到精确的确定性 `inbox:<sha256>` 幂等键；失败 `detail` 剥离堆栈且长度不超过 200 字符。
-7. `archive_session` 成功后 `canUndo: true`，`undo(executionId)` 调用 `unarchiveSession` 并转为 `undone` 与 `canUndo: false`，并发双撤销与重复撤销报 `409`，对 `dispatch_playbook` 撤销报 `400`，取消归档失败时保留 `canUndo: true`。
+7. `archive_session` 成功后 `canUndo: true` 并将同一 `(workspaceId, sessionId)` 更早的 `canUndo: true` 归档条目降级为 `canUndo: false`（`restoreAudit` 恢复时同样强制执行），`undo(executionId)` 调用 `unarchiveSession` 并转为 `undone` 与 `canUndo: false`，并发双撤销、重复撤销与已降级条目的撤销报 `409`，对 `dispatch_playbook` 撤销报 `400`，取消归档失败时保留 `canUndo: true`。
 8. `auditFilePath` 以 `0o600` 落盘，支持跨重启恢复与跨重启撤销，强制执行 `maxAuditEntries` 上限，并对损坏 JSON、篡改 schema、`0o644` 权限过宽及预置符号链接 fail-closed 且不触碰符号链接目标。
 
 ## 待决问题
