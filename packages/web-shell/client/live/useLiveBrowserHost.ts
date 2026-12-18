@@ -5,6 +5,7 @@
  */
 
 import { randomUUID } from '../utils/random-uuid.js';
+import { resumeAudioContextAfterMic } from '../utils/audio-context-resume.js';
 import {
   useCallback,
   useEffect,
@@ -54,25 +55,6 @@ const MAX_SOCKET_BUFFERED_BYTES = 256 * 1024;
 // every 64 ms frame. Reported state holds for this long after the last frame
 // actually dropped, so it changes a couple of times a second at most.
 const DROPPING_HOLD_MS = 500;
-const POST_MIC_RESUME_TIMEOUT_MS = 500;
-
-async function resumeContextBestEffort(
-  context: AudioContext,
-  timeoutMs: number,
-): Promise<void> {
-  if (context.state === 'running') return;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    await Promise.race([
-      context.resume().catch(() => undefined),
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, timeoutMs);
-      }),
-    ]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
-}
 // The daemon fails a call that receives audio before its realtime session is
 // open, so nothing is sent while the call is still `starting`.
 const STREAMING_STATES: ReadonlySet<DaemonLiveStatus['state']> = new Set([
@@ -536,8 +518,8 @@ export function useLiveBrowserHost({
         // getUserMedia switches AVAudioSession to PlayAndRecord.
         if (capture.state !== 'running' || playback.state !== 'running') {
           await Promise.all([
-            resumeContextBestEffort(capture, POST_MIC_RESUME_TIMEOUT_MS),
-            resumeContextBestEffort(playback, POST_MIC_RESUME_TIMEOUT_MS),
+            resumeAudioContextAfterMic(capture),
+            resumeAudioContextAfterMic(playback),
           ]);
           if (!isCurrent()) return;
         }

@@ -333,6 +333,33 @@ describe('useVoiceCapture', () => {
     expect(capture?.status).toBe('recording');
   });
 
+  it('resumes a context interrupted while microphone permission is pending', async () => {
+    const getUserMedia = vi.fn(async () => {
+      const context = MockAudioContext.latest!;
+      context.state = 'interrupted';
+      context.resume.mockImplementationOnce(async () => {
+        context.state = 'running';
+      });
+      return { getTracks: () => [track] };
+    });
+    Object.defineProperty(navigator, 'mediaDevices', {
+      value: { getUserMedia },
+      configurable: true,
+    });
+    const result = await renderHookHost();
+
+    await act(async () => {
+      result.start();
+    });
+    await vi.waitFor(() => expect(MockWebSocket.latest).toBeDefined());
+
+    expect(MockAudioContext.latest!.resume).toHaveBeenCalledOnce();
+    await act(async () => {
+      MockWebSocket.latest!.onopen?.();
+    });
+    expect(capture?.status).toBe('recording');
+  });
+
   function stallAudioResume() {
     const close = vi.fn(async () => {});
     class StalledAudioContext extends MockAudioContext {
