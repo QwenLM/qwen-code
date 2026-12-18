@@ -82,21 +82,28 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
 
   return (
     <div
-      className="mt-3 w-full min-w-0"
+      className="mt-2 w-full min-w-0"
       data-web-shell-followup-chips
       role="group"
       aria-label={t('chat.followupSuggestions')}
     >
-      <ul role="list" className="m-0 flex list-none flex-col gap-0.5 p-0">
+      <ul
+        role="list"
+        className="m-0 flex list-none flex-col gap-1.5 p-0 pointer-coarse:gap-2"
+      >
         {items.map(({ key, text, prompt }) => (
-          <li key={key} className="flex min-w-0 items-center">
+          <li
+            key={key}
+            data-web-shell-followup-row
+            className={`flex w-full min-w-0 items-stretch rounded-lg border border-border/70 bg-muted/35 transition-colors dark:bg-muted/25${disabled ? '' : ' hover:border-border'}`}
+          >
             <Button
               type="button"
               variant="ghost"
               disabled={disabled}
               title={text}
               data-web-shell-followup-chip
-              className="h-auto min-w-0 shrink cursor-pointer gap-1.5 rounded-[20px] border-0 px-3 py-1 text-start text-[14px] font-normal leading-[22px] text-[#696d7d] whitespace-normal transition-colors hover:bg-[#f3f4f6] hover:text-(--agent-gray-800) disabled:opacity-55 active:translate-y-0 pointer-coarse:min-h-[44px] dark:text-foreground/70 dark:hover:bg-accent dark:hover:text-foreground"
+              className="relative isolate h-auto min-h-8 min-w-0 flex-1 shrink cursor-pointer justify-between gap-2 rounded-none rounded-s-[calc(var(--radius-lg)-1px)] border-0 bg-transparent ps-3 pe-2 py-1.5 text-start text-sm font-normal leading-[1.43] text-foreground/80 whitespace-normal transition-colors before:pointer-events-none before:absolute before:inset-0 before:-z-10 before:rounded-s-[calc(var(--radius-lg)-1px)] before:content-[''] before:transition-colors hover:bg-transparent hover:text-foreground hover:before:bg-muted/80 active:not-aria-[haspopup]:translate-y-0 active:before:bg-muted focus-visible:border-transparent focus-visible:ring-0 focus-visible:before:ring-2 focus-visible:before:ring-ring/50 focus-visible:before:ring-inset disabled:opacity-55 pointer-coarse:-my-[5px] pointer-coarse:min-h-[44px] pointer-coarse:py-[11px] pointer-coarse:before:inset-y-[5px] dark:hover:bg-transparent dark:hover:before:bg-muted/60"
               onMouseDown={(event) => event.preventDefault()}
               onClick={(event) => {
                 event.stopPropagation();
@@ -108,15 +115,20 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
                 size={16}
                 strokeWidth={1.8}
                 aria-hidden="true"
-                className="size-4 text-[#b9bccb] transition-colors group-hover/button:text-(--agent-gray-500) rtl:-scale-x-100 dark:text-muted-foreground/70 dark:group-hover/button:text-muted-foreground"
+                className="size-4 shrink-0 text-muted-foreground/75 transition-colors group-hover/button:text-foreground rtl:-scale-x-100"
               />
             </Button>
+            <span
+              aria-hidden="true"
+              className="my-1.5 w-px shrink-0 bg-border/70"
+            />
             <FollowupEditor
               key={prompt}
               label={text}
               prompt={prompt}
               disabled={disabled}
               source={typeof suggestions[0] === 'string' ? suggestions : prompt}
+              attached
               onSend={(edited) => select(text, edited)}
             />
           </li>
