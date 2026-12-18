@@ -86,6 +86,8 @@ CREATE TABLE ma_session (
 
 CREATE INDEX idx_ma_harness_owner ON ma_session (harness_instance_id, harness_owner_boot_id, harness_placement_state, tenant_id, session_id);
 
+CREATE INDEX idx_ma_session_session_id ON ma_session (session_id);
+
 CREATE INDEX idx_ma_harness_claim_demand ON ma_session (harness_claim_requested_at, harness_claim_reserved_until);
 
 CREATE INDEX idx_ma_session_retirement ON ma_session (retired_at, is_recovery_protected);
