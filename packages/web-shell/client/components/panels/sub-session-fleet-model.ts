@@ -66,6 +66,9 @@ export function classifySubSessionBucket(
   if (task.status === 'running') {
     return task.waitingForInput ? 'waiting' : 'running';
   }
+  if (task.status === 'interrupted') {
+    return 'failed';
+  }
   return task.status;
 }
 

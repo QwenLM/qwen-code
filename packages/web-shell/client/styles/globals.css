@@ -4,7 +4,7 @@
 @import 'tw-animate-css';
 @import 'shadcn/tailwind.css';
 
-@custom-variant dark (&:is(.dark *));
+@custom-variant dark (&:is(:where([data-web-shell-root], [data-web-shell-portal-root]).dark *));
 
 @theme inline {
   --color-background: var(--background);
@@ -151,6 +151,14 @@
   background: var(--scrollbar-thumb-hover);
 }
 
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-ui-font]
+  :is(button, select, [role='menu'], [role='option'], [role='menuitem']) {
+  font-family: var(--font-ui);
+}
+
 /*
  * Defensive selection-highlight rule for message content. #8214.
  *
@@ -208,11 +216,11 @@
 }
 
 /*
- * vaul injects unlayered 500ms slide/fade animations on [data-vaul-drawer] and
- * [data-vaul-overlay] without a prefers-reduced-motion media query. Honor
- * reduced motion inside the Web Shell root and portal root so drawers snap
- * open/closed and Radix Presence unmounts immediately instead of suspending on
- * animationend.
+ * Honor prefers-reduced-motion inside the Web Shell root and portal root so
+ * drawers, overlays (dialogs/popovers/tooltips/menus), panel transitions,
+ * spinners, and CSS smooth-scrolling disable motion without affecting host
+ * pages. Keeping animation: none lets Radix Presence unmount immediately
+ * instead of waiting on animationend.
  */
 @media (prefers-reduced-motion: reduce) {
   :is(
@@ -222,5 +230,29 @@
     :is([data-vaul-drawer], [data-vaul-overlay]) {
     animation: none !important;
     transition: none !important;
+  }
+
+  :is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  ),
+  :is(
+      [data-web-shell-root]:where([data-web-shell-shadcn]),
+      [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+    )
+    *,
+  :is(
+      [data-web-shell-root]:where([data-web-shell-shadcn]),
+      [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+    )
+    ::before,
+  :is(
+      [data-web-shell-root]:where([data-web-shell-shadcn]),
+      [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+    )
+    ::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
   }
 }

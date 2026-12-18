@@ -3079,12 +3079,19 @@
               },
               "sortBy": {
                 "type": "string",
+                "description": "Ordering key for session summaries. `archivedAt` is valid only when `archiveState` is `archived` (otherwise the route returns `400`).",
                 "enum": [
                   "updatedAt",
                   "lastUserPromptAt",
                   "recencyAt",
-                  "createdAt"
+                  "createdAt",
+                  "archivedAt",
+                  "alphabetical"
                 ]
+              },
+              "groupByParent": {
+                "type": "boolean",
+                "description": "Rank active parents by descendant activity before pagination; requires `session_parent_activity_sort` and only applies to `updatedAt`, `recencyAt`, or `lastUserPromptAt` sorting."
               },
               "parentSessionId": {
                 "type": "string",
@@ -3097,6 +3104,22 @@
               "sourceId": {
                 "type": "string"
               }
+            },
+            "if": {
+              "properties": {
+                "sortBy": {
+                  "const": "archivedAt"
+                }
+              },
+              "required": ["sortBy"]
+            },
+            "then": {
+              "properties": {
+                "archiveState": {
+                  "const": "archived"
+                }
+              },
+              "required": ["archiveState"]
             },
             "additionalProperties": false
           },
@@ -3186,6 +3209,11 @@
             "type": "string",
             "format": "date-time",
             "description": "Latest logical turn start, independent of output and maintenance writes."
+          },
+          "groupSortAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Derived ISO activity time for an ancestor promoted by a descendant when groupByParent is enabled; the session's stored activity fields are unchanged."
           },
           "displayName": {
             "type": "string"
@@ -3296,6 +3324,11 @@
           },
           "isArchived": {
             "type": "boolean"
+          },
+          "archivedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "ISO 8601 timestamp when the session was archived. Absent for active sessions and pre-upgrade legacy archives."
           },
           "isPinned": {
             "type": "boolean"

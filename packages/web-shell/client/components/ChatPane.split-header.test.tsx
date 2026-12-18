@@ -19,10 +19,12 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 // and the connection-loss Reconnect control, split out of the oversized
 // ChatPane suite with the same mock seams that suite uses.
 let connectionState: any;
+let latestChatEditorProps: any;
 let streamingStateValue: string;
 let pendingPermission: any;
 let blocksState: any[] = [];
 let messagesState: any[];
+let latestTranscriptProps: any;
 let sessionHasActivePromptValue: boolean;
 let paneWorkspaceContext: any;
 
@@ -185,6 +187,7 @@ vi.mock('./TranscriptViewport', () => ({
     props: any,
     ref: any,
   ) {
+    latestTranscriptProps = props;
     useImperativeHandle(ref, () => ({
       scrollToBottom: transcriptScrollToBottom,
     }));
@@ -250,7 +253,8 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
 });
 
 vi.mock('./ChatEditor', () => ({
-  ChatEditor: forwardRef(function MockChatEditor(_props: any, ref: any) {
+  ChatEditor: forwardRef(function MockChatEditor(props: any, ref: any) {
+    latestChatEditorProps = props;
     useImperativeHandle(ref, () => ({
       insertText: vi.fn(),
       focus: vi.fn(),
@@ -313,6 +317,7 @@ beforeEach(() => {
   streamingStateValue = 'idle';
   pendingPermission = null;
   blocksState = [];
+  latestTranscriptProps = undefined;
   messagesState = [{ id: 'm1', role: 'user', content: 'hi' }];
   sessionHasActivePromptValue = false;
   paneWorkspaceContext = undefined;
@@ -352,6 +357,41 @@ function rerender(props: Record<string, unknown> = {}): void {
 }
 
 describe('ChatPane split header and reconnect', () => {
+  it('deliberately omits user shell card actions in panes without shell dispatch', () => {
+    messagesState = [
+      {
+        id: 'sh1',
+        role: 'user_shell',
+        command: 'pwd',
+        output: '/w',
+        status: 'completed',
+        exitCode: 0,
+      },
+    ];
+    render();
+    expect(
+      latestTranscriptProps?.messages?.some(
+        (message: { role?: string }) => message.role === 'user_shell',
+      ),
+    ).toBe(true);
+    expect(latestTranscriptProps?.userShellActions).toBeUndefined();
+  });
+
+  it('shows the /compress argument hint on the daemon path', () => {
+    connectionState.commands = [
+      { name: 'compress', source: 'builtin-command' },
+    ];
+    render();
+    expect(
+      latestChatEditorProps.commands.find(
+        (c: { name: string }) => c.name === 'compress',
+      ),
+    ).toMatchObject({
+      argumentHint: '[focus instructions]',
+      autoSubmit: false,
+    });
+  });
+
   it('surfaces a connection-loss banner with a working Reconnect button that guards double-clicks and reports failures', async () => {
     let settleFirst!: () => void;
     let rejectFirst!: (err: Error) => void;
@@ -397,9 +437,9 @@ describe('ChatPane split header and reconnect', () => {
     expect(reconnect().textContent).toContain('Reconnecting…');
     // Disabling the focused button (and later unmounting the banner) must not
     // drop focus to <body>: it is parked on the pane instead.
-    expect(document.activeElement).toBe(
-      container!.querySelector('[data-testid="chat-pane"]'),
-    );
+    const pane = container!.querySelector('[data-testid="chat-pane"]');
+    expect(pane?.hasAttribute('data-web-shell-chat-pane')).toBe(true);
+    expect(document.activeElement).toBe(pane);
 
     // A second click while in-flight (even dispatched directly bypassing native
     // disabled filtering) must not race a duplicate loadSession call.
