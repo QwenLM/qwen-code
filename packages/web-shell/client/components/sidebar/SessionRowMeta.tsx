@@ -30,6 +30,7 @@ export interface SessionRowMetaProps {
   leftShowsRunningStatus: boolean;
   busyLabel: string;
   gitIcon: ReactNode;
+  gitTitle?: string;
   worktreeLabel?: string;
   /**
    * Compact stack-position pill for a stacked child row. Desktop keeps it in
@@ -86,6 +87,7 @@ export function SessionRowMeta({
   leftShowsRunningStatus,
   busyLabel,
   gitIcon,
+  gitTitle,
   worktreeLabel,
   stackMarker,
   actionsContent,
@@ -160,7 +162,9 @@ export function SessionRowMeta({
     !needsContinuation &&
     secondaryStatusBadge?.kind !== 'error' &&
     gitIcon ? (
-      <span className={styles.sessionGitIcon}>{gitIcon}</span>
+      <span className={styles.sessionGitIcon} title={gitTitle}>
+        {gitIcon}
+      </span>
     ) : null;
 
   if (!useActionSheet && !details) {

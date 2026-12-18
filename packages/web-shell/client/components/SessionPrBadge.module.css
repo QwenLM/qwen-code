@@ -64,7 +64,9 @@
 }
 
 .sessionPrBadgeWatchIconOnly
-  .watchSignal:not([data-autofix-pr-badge-state='needsHuman'])
+  .watchSignal:not([data-autofix-pr-badge-state='needsHuman']):not(
+    [data-autofix-pr-badge-state='overdue']
+  )
   > span {
   display: none;
 }
@@ -109,6 +111,24 @@
   font-size: 10px;
   font-weight: 600;
   line-height: 1;
+}
+
+.attentionOverflow {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: color-mix(
+    in srgb,
+    var(--muted-foreground, #6b7280) 14%,
+    transparent
+  );
+  color: var(--muted-foreground, #6b7280);
+  font-size: var(--web-shell-text-3xs, 10px);
+  font-weight: 600;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
 }
 
 .attentionGroup .attentionItem svg {

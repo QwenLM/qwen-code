@@ -7203,9 +7203,11 @@ export function WebShellSidebar({
       const gitIcon = session.branch ? (
         <GitBranchIcon aria-label={session.branch.name} />
       ) : null;
+      const gitTitle = session.branch?.name;
       const scheduledTaskMarker = isScheduledTaskSession(session) ? (
         <span
           className={styles.sessionSourceIcon}
+          title={t('sidebar.scheduledTasks')}
           data-web-shell-scheduled-task-session
         >
           <CalendarClockIcon aria-label={t('sidebar.scheduledTasks')} />
@@ -7380,7 +7382,9 @@ export function WebShellSidebar({
               {goalMarker}
               {scheduledTaskMarker}
               {gitIcon && (
-                <span className={styles.sessionGitIcon}>{gitIcon}</span>
+                <span className={styles.sessionGitIcon} title={gitTitle}>
+                  {gitIcon}
+                </span>
               )}
             </div>
             {archivedTimestamp && archivedTimeDisplay && (
@@ -7822,6 +7826,7 @@ export function WebShellSidebar({
                 leftShowsRunningStatus={!showUnread}
                 busyLabel={busyLabel}
                 gitIcon={gitIcon}
+                gitTitle={gitTitle}
                 worktreeLabel={worktreeLabel}
                 stackMarker={stackMarker}
                 actionsContent={

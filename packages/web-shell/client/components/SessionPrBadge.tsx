@@ -11,6 +11,7 @@ import {
   useMemo,
   useState,
   useSyncExternalStore,
+  type ReactElement,
 } from 'react';
 import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
 import {
@@ -533,10 +534,14 @@ export function PrAttentionDetailList({
   );
 }
 
+const COMPACT_MAX_INLINE_ATTENTION_SIGNALS = 2;
+
 export function PrAttentionSignals({
   attention,
+  maxSignals,
 }: {
   attention: PrAttentionState;
+  maxSignals?: number;
 }) {
   if (!hasVisiblePrAttention(attention)) return null;
   const ConflictIcon = SIGNAL_ICONS.conflict;
@@ -548,91 +553,131 @@ export function PrAttentionSignals({
   const ApprovedIcon = SIGNAL_ICONS.approved;
   const CommentIcon = SIGNAL_ICONS.comment;
   const RemoteIcon = SIGNAL_ICONS.remote;
+
+  const entries: ReactElement[] = [];
+  if (attention.hasConflict) {
+    entries.push(
+      <span
+        key="conflict"
+        className={`${styles.attentionItem} ${styles.attentionDanger}`}
+        data-pr-signal="conflict"
+      >
+        <ConflictIcon />
+      </span>,
+    );
+  }
+  if (attention.hasFailingCi) {
+    entries.push(
+      <span
+        key="ci"
+        className={`${styles.attentionItem} ${styles.attentionDanger}`}
+        data-pr-signal="ci"
+      >
+        <CiIcon />
+        {attention.failingChecksCount > 0 ? attention.failingChecksCount : null}
+      </span>,
+    );
+  }
+  if (!attention.hasFailingCi && attention.hasPendingCi) {
+    entries.push(
+      <span
+        key="ci_pending"
+        className={`${styles.attentionItem} ${styles.attentionMuted}`}
+        data-pr-signal="ci_pending"
+      >
+        <CiPendingIcon />
+        {attention.pendingChecksCount > 0 ? attention.pendingChecksCount : null}
+      </span>,
+    );
+  }
+  if (attention.unresolvedReviewThreadsCount > 0) {
+    entries.push(
+      <span
+        key="unresolved_threads"
+        className={`${styles.attentionItem} ${styles.attentionWarning}`}
+        data-pr-signal="unresolved_threads"
+      >
+        <UnresolvedThreadsIcon />
+        {attention.unresolvedReviewThreadsTruncated
+          ? `${attention.unresolvedReviewThreadsCount}+`
+          : attention.unresolvedReviewThreadsCount}
+      </span>,
+    );
+  }
+  if (attention.reviewDecision === 'changes_requested') {
+    entries.push(
+      <span
+        key="changes_requested"
+        className={`${styles.attentionItem} ${styles.attentionWarning}`}
+        data-pr-signal="changes_requested"
+      >
+        <ChangesRequestedIcon />
+      </span>,
+    );
+  }
+  if (attention.isMergeReady) {
+    entries.push(
+      <span
+        key="ready_to_merge"
+        className={`${styles.attentionItem} ${styles.attentionSuccess}`}
+        data-pr-signal="ready_to_merge"
+      >
+        <ReadyToMergeIcon />
+      </span>,
+    );
+  }
+  if (!attention.isMergeReady && attention.reviewDecision === 'approved') {
+    entries.push(
+      <span
+        key="approved"
+        className={`${styles.attentionItem} ${styles.attentionSuccess}`}
+        data-pr-signal="approved"
+      >
+        <ApprovedIcon />
+      </span>,
+    );
+  }
+  if (attention.hasNewComment) {
+    entries.push(
+      <span
+        key="comment"
+        className={`${styles.attentionItem} ${styles.attentionInfo}`}
+        data-pr-signal="comment"
+      >
+        <CommentIcon />
+      </span>,
+    );
+  }
+  if (attention.hasRemoteUpdate) {
+    entries.push(
+      <span
+        key="remote"
+        className={`${styles.attentionItem} ${styles.attentionInfo}`}
+        data-pr-signal="remote"
+      >
+        <RemoteIcon />
+      </span>,
+    );
+  }
+
+  const limit =
+    maxSignals !== undefined && maxSignals > 0 ? maxSignals : entries.length;
+  const visible = entries.slice(0, limit);
+  const overflow = entries.length - visible.length;
+
   return (
     <span
       className={styles.attentionGroup}
       data-web-shell-pr-attention=""
       aria-hidden="true"
     >
-      {attention.hasConflict ? (
+      {visible}
+      {overflow > 0 ? (
         <span
-          className={`${styles.attentionItem} ${styles.attentionDanger}`}
-          data-pr-signal="conflict"
+          className={styles.attentionOverflow}
+          data-pr-signal-overflow={overflow}
         >
-          <ConflictIcon />
-        </span>
-      ) : null}
-      {attention.hasFailingCi ? (
-        <span
-          className={`${styles.attentionItem} ${styles.attentionDanger}`}
-          data-pr-signal="ci"
-        >
-          <CiIcon />
-          {attention.failingChecksCount > 0
-            ? attention.failingChecksCount
-            : null}
-        </span>
-      ) : null}
-      {!attention.hasFailingCi && attention.hasPendingCi ? (
-        <span
-          className={`${styles.attentionItem} ${styles.attentionMuted}`}
-          data-pr-signal="ci_pending"
-        >
-          <CiPendingIcon />
-          {attention.pendingChecksCount > 0
-            ? attention.pendingChecksCount
-            : null}
-        </span>
-      ) : null}
-      {attention.unresolvedReviewThreadsCount > 0 ? (
-        <span
-          className={`${styles.attentionItem} ${styles.attentionWarning}`}
-          data-pr-signal="unresolved_threads"
-        >
-          <UnresolvedThreadsIcon />
-          {attention.unresolvedReviewThreadsTruncated
-            ? `${attention.unresolvedReviewThreadsCount}+`
-            : attention.unresolvedReviewThreadsCount}
-        </span>
-      ) : null}
-      {attention.reviewDecision === 'changes_requested' ? (
-        <span
-          className={`${styles.attentionItem} ${styles.attentionWarning}`}
-          data-pr-signal="changes_requested"
-        >
-          <ChangesRequestedIcon />
-        </span>
-      ) : null}
-      {attention.isMergeReady ? (
-        <span
-          className={`${styles.attentionItem} ${styles.attentionSuccess}`}
-          data-pr-signal="ready_to_merge"
-        >
-          <ReadyToMergeIcon />
-        </span>
-      ) : null}
-      {!attention.isMergeReady && attention.reviewDecision === 'approved' ? (
-        <span
-          className={`${styles.attentionItem} ${styles.attentionSuccess}`}
-          data-pr-signal="approved"
-        >
-          <ApprovedIcon />
-        </span>
-      ) : null}
-      {attention.hasNewComment ? (
-        <span
-          className={`${styles.attentionItem} ${styles.attentionInfo}`}
-          data-pr-signal="comment"
-        >
-          <CommentIcon />
-        </span>
-      ) : null}
-      {attention.hasRemoteUpdate ? (
-        <span
-          className={`${styles.attentionItem} ${styles.attentionInfo}`}
-          data-pr-signal="remote"
-        >
-          <RemoteIcon />
+          +{overflow}
         </span>
       ) : null}
     </span>
@@ -888,7 +933,10 @@ export function SessionPrBadge({
       {primary.number}
       {multiple ? ` +${ordered.length - 1}` : ''}
       {watch?.signal}
-      <PrAttentionSignals attention={attention} />
+      <PrAttentionSignals
+        attention={attention}
+        maxSignals={compact ? COMPACT_MAX_INLINE_ATTENTION_SIGNALS : undefined}
+      />
     </>
   );
   return (

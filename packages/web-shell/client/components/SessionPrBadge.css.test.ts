@@ -55,6 +55,12 @@ describe('SessionPrBadge.module.css watchIconOnly scoping', () => {
     for (const selector of hiddenWatchSelectors) {
       expect(selector).toContain('.sessionPrBadgeWatchIconOnly');
       expect(selector).not.toContain('.sessionPrBadgeCompact');
+      expect(selector).toMatch(
+        /:not\(\s*\[data-autofix-pr-badge-state='needsHuman'\]\s*\)/,
+      );
+      expect(selector).toMatch(
+        /:not\(\s*\[data-autofix-pr-badge-state='overdue'\]\s*\)/,
+      );
     }
   });
 });
