@@ -1009,6 +1009,7 @@ interface PaneArtifactSnapshot {
 const BOUND_RUN_SWITCH_TIMEOUT_MS = 30_000;
 
 const HIDE_TIPS_SETTING_KEY = 'ui.hideTips';
+const NOOP = () => {};
 
 /** Maps each ModelDialogMode to its i18n title key — single source of truth. */
 const MODE_TITLE_KEY: Record<ModelDialogMode, string> = {
@@ -4267,10 +4268,9 @@ export function App({
     workspace.capabilities?.features?.includes(
       'workspace_model_preferences',
     ) === true;
-  const shellCommandEnabled =
-    workspace.capabilities?.features?.includes(
-      SESSION_SHELL_COMMAND_FEATURE,
-    ) === true;
+  const shellCommandEnabled = Boolean(
+    workspace.capabilities?.features?.includes(SESSION_SHELL_COMMAND_FEATURE),
+  );
   const [skillsSource, setSkillsSource] = useState<{
     client: typeof workspace.client;
     cwd: string;
@@ -24574,15 +24574,17 @@ export function App({
   const userShellActions = useMemo(
     () => ({
       ...(connection.clientId ? { clientId: connection.clientId } : {}),
-      onRerunCommand: (command: string) => {
-        handleSubmitRef.current(`!${command}`, undefined, undefined, () => {});
-      },
-      onEditCommand: (command: string) => {
-        expandMobileComposerIfCollapsed();
-        const editor = editorRef.current;
-        editor?.editShellCommand(command);
-        editor?.focus();
-      },
+      onRerunCommand: shellCommandEnabled
+        ? (command: string) =>
+            handleSubmitRef.current(`!${command}`, undefined, undefined, NOOP)
+        : undefined,
+      onEditCommand: shellCommandEnabled
+        ? (command: string) => {
+            expandMobileComposerIfCollapsed();
+            editorRef.current?.editShellCommand(command);
+            editorRef.current?.focus();
+          }
+        : undefined,
       onCancelCommand: (command?: string, executionId?: string) =>
         executionId !== undefined
           ? sessionActions.cancelShellCommand?.(command, executionId)
@@ -24594,6 +24596,7 @@ export function App({
       expandMobileComposerIfCollapsed,
       openTerminalTab,
       sessionActions,
+      shellCommandEnabled,
       webTerminalAvailable,
     ],
   );

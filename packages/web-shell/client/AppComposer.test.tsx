@@ -2999,7 +2999,6 @@ describe('App shell command queueing', () => {
       ],
     } as typeof mockWorkspace.capabilities;
   });
-
   it('skips prompt preparation for locally handled slash and shell commands', async () => {
     const prepareSubmit = vi.fn(async () => undefined);
     const onThemeChange = vi.fn();

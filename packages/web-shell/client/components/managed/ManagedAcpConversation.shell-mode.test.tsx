@@ -5,11 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EditorView } from '@codemirror/view';
 import { I18nProvider } from '../../i18n';
 import { ManagedAcpConversation } from './ManagedAcpConversation';
-
 describe('ManagedAcpConversation shell mode gating', () => {
   let container: HTMLDivElement;
   let root: Root;
-
   beforeEach(() => {
     (
       globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -18,7 +16,6 @@ describe('ManagedAcpConversation shell mode gating', () => {
     document.body.appendChild(container);
     root = createRoot(container);
   });
-
   afterEach(async () => {
     await act(async () => {
       root.unmount();
@@ -26,7 +23,6 @@ describe('ManagedAcpConversation shell mode gating', () => {
     container.remove();
     vi.restoreAllMocks();
   });
-
   it('keeps bang input literal and renders no shell chip', async () => {
     const encoder = new TextEncoder();
     let control!: ReadableStreamDefaultController<Uint8Array>;
@@ -78,7 +74,6 @@ describe('ManagedAcpConversation shell mode gating', () => {
       }
       return new Response(null, { status: 202 });
     });
-
     await act(async () => {
       root.render(
         <I18nProvider language="en">
@@ -99,7 +94,6 @@ describe('ManagedAcpConversation shell mode gating', () => {
       content = container.querySelector<HTMLElement>('.cm-content');
       expect(content).not.toBeNull();
     });
-
     const view = EditorView.findFromDOM(content!)!;
     const handled = view.state
       .facet(EditorView.inputHandler)

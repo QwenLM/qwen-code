@@ -821,7 +821,6 @@ describe('QueuedPromptDisplay', () => {
     expect(insert?.disabled).toBe(false);
     expect(insert?.title).toBe(t('queue.insertTip'));
   });
-
   it('keeps insert enabled for multiline bang prose when shell commands are supported', () => {
     const { container } = setup({
       prompts: [{ id: 1, text: '!quoted snippet\nsecond line' }],
@@ -833,7 +832,6 @@ describe('QueuedPromptDisplay', () => {
     expect(insert?.disabled).toBe(false);
     expect(insert?.title).toBe(t('queue.insertTip'));
   });
-
   it('disables the insert action for a command prompt', () => {
     const { container } = setup({
       prompts: [{ id: 1, text: '/help me' }],

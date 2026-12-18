@@ -9,7 +9,6 @@ import {
   startsWithShellBang,
   stripLeadingShellBang,
 } from './shell-mode-input';
-
 describe('shell-mode-input', () => {
   it('recognizes half-width and full-width bangs', () => {
     expect(isShellBang('!')).toBe(true);
@@ -22,7 +21,6 @@ describe('shell-mode-input', () => {
     expect(stripLeadingShellBang('!!git status')).toBe('git status');
     expect(stripLeadingShellBang('！git status')).toBe('git status');
   });
-
   it('resolves mobile change transitions', () => {
     const base = {
       shellModeEnabled: true,
@@ -207,7 +205,6 @@ describe('shell-mode-input', () => {
       }),
     ).toBeNull();
   });
-
   it('resolves CodeMirror insert transitions', () => {
     const base = {
       shellModeEnabled: true,
@@ -338,7 +335,6 @@ describe('shell-mode-input', () => {
       }),
     ).toEqual({ handled: false, enter: false });
   });
-
   it('resolves shell paste transitions', () => {
     const base = {
       shellModeEnabled: true,
@@ -415,7 +411,6 @@ describe('shell-mode-input', () => {
       }),
     ).toBeNull();
   });
-
   it('resolves IME composition commits of leading bangs', () => {
     expect(
       resolveShellComposition({
@@ -530,12 +525,10 @@ describe('shell-mode-input', () => {
       }),
     ).toEqual({ consume: false, enter: false });
   });
-
   it('removes mobile shell draft items in pending, tags, files, images order', () => {
     const removeTag = vi.fn();
     const removeFile = vi.fn();
     const removeImage = vi.fn();
-
     expect(
       removeLastMobileShellDraftItem({
         pendingBatches: 1,
@@ -550,7 +543,6 @@ describe('shell-mode-input', () => {
     expect(removeTag).not.toHaveBeenCalled();
     expect(removeFile).not.toHaveBeenCalled();
     expect(removeImage).not.toHaveBeenCalled();
-
     expect(
       removeLastMobileShellDraftItem({
         pendingBatches: 0,
@@ -565,7 +557,6 @@ describe('shell-mode-input', () => {
     expect(removeTag).toHaveBeenCalledWith('t1');
     expect(removeFile).not.toHaveBeenCalled();
     expect(removeImage).not.toHaveBeenCalled();
-
     removeTag.mockClear();
     expect(
       removeLastMobileShellDraftItem({
@@ -581,7 +572,6 @@ describe('shell-mode-input', () => {
     expect(removeTag).not.toHaveBeenCalled();
     expect(removeFile).toHaveBeenCalledWith(1);
     expect(removeImage).not.toHaveBeenCalled();
-
     removeFile.mockClear();
     expect(
       removeLastMobileShellDraftItem({
@@ -595,7 +585,6 @@ describe('shell-mode-input', () => {
       }),
     ).toBe(true);
     expect(removeImage).toHaveBeenCalledWith(1);
-
     removeImage.mockClear();
     expect(
       removeLastMobileShellDraftItem({

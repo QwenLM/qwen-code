@@ -695,7 +695,6 @@ describe('useQueuedPrompts optimistic plain-text mid-turn submission', () => {
       await harness.dispose();
     }
   });
-
   it('inserts a bang prompt mid-turn when shell commands are unsupported', async () => {
     const harness = createHarness();
     try {
@@ -711,7 +710,6 @@ describe('useQueuedPrompts optimistic plain-text mid-turn submission', () => {
       await harness.dispose();
     }
   });
-
   it('inserts a held bang prompt when shell commands are unsupported', async () => {
     const harness = createHarness();
     try {

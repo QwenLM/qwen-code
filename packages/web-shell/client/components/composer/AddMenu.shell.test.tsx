@@ -5,13 +5,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
 import { AddMenu, type AddMenuProps } from './AddMenu';
-
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 let portalRoot: HTMLDivElement | null = null;
-
 afterEach(() => {
   act(() => root?.unmount());
   container?.remove();
@@ -20,7 +17,6 @@ afterEach(() => {
   container = null;
   portalRoot = null;
 });
-
 function workspaceActions() {
   return {
     listDirectory: vi.fn().mockResolvedValue([]),
@@ -30,7 +26,6 @@ function workspaceActions() {
     loadMcpStatus: vi.fn().mockResolvedValue({ servers: [] }),
   };
 }
-
 function baseProps(overrides: Partial<AddMenuProps> = {}): AddMenuProps {
   return {
     availabilityKey: 'default',
@@ -45,7 +40,6 @@ function baseProps(overrides: Partial<AddMenuProps> = {}): AddMenuProps {
     ...overrides,
   };
 }
-
 function renderWith(props: AddMenuProps): void {
   container = document.createElement('div');
   portalRoot = document.createElement('div');
@@ -63,7 +57,6 @@ function renderWith(props: AddMenuProps): void {
     ),
   );
 }
-
 function rerenderWith(props: AddMenuProps): void {
   act(() =>
     root!.render(
@@ -75,7 +68,6 @@ function rerenderWith(props: AddMenuProps): void {
     ),
   );
 }
-
 async function openMenu(): Promise<void> {
   const trigger = container!.querySelector(
     '[data-testid="composer-add-menu-trigger"]',
@@ -89,17 +81,14 @@ async function openMenu(): Promise<void> {
     );
   });
 }
-
 async function settle(): Promise<void> {
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
   });
 }
-
 function menuItem(testId: string): HTMLElement | null {
   return portalRoot!.querySelector(`[data-testid="${testId}"]`);
 }
-
 function mobileProps(overrides: Partial<AddMenuProps> = {}): AddMenuProps {
   return baseProps({
     getWorkspaceActions: workspaceActions,
@@ -115,7 +104,6 @@ function mobileProps(overrides: Partial<AddMenuProps> = {}): AddMenuProps {
     ...overrides,
   });
 }
-
 describe('AddMenu shell mode', () => {
   it('renders the desktop Run command entry with description and shortcut', async () => {
     const onToggle = vi.fn();
@@ -123,11 +111,29 @@ describe('AddMenu shell mode', () => {
       baseProps({
         btw: { onSelect: vi.fn() },
         plan: { checked: false, onToggle: vi.fn() },
+        workflow: {
+          workflowModeStatus: 'ready',
+          workflowMode: { requested: false, available: true, effective: false },
+          onWorkflowModeChange: vi.fn(),
+        },
         onHistory: vi.fn(),
         shell: { active: false, onToggle },
       }),
     );
     await openMenu();
+    const ordered = [
+      'composer-add-menu-btw',
+      'composer-add-menu-shell',
+      'composer-add-menu-history',
+      'composer-add-menu-plan',
+      'composer-add-menu-workflow',
+    ];
+    const order = Array.from(
+      portalRoot!.querySelectorAll('[data-testid^="composer-add-menu-"]'),
+    )
+      .map((element) => element.getAttribute('data-testid'))
+      .filter((id): id is string => id !== null && ordered.includes(id));
+    expect(order).toEqual(ordered);
     const row = menuItem('composer-add-menu-shell')!;
     expect(row).not.toBeNull();
     expect(row.getAttribute('aria-label')).toBe('Run command');
@@ -145,7 +151,6 @@ describe('AddMenu shell mode', () => {
     await settle();
     expect(onToggle).toHaveBeenCalledOnce();
   });
-
   it('shows selected exit state and hides incompatible desktop items in shell mode', async () => {
     const props = baseProps({
       btw: { onSelect: vi.fn() },
@@ -184,7 +189,6 @@ describe('AddMenu shell mode', () => {
       menuItem('composer-add-menu-shell')!.getAttribute('aria-label'),
     ).toBe('Run command');
   });
-
   it('shows the mobile shell entry with the same copy and respects shellEnabled', async () => {
     renderWith(mobileProps());
     await openMenu();
@@ -197,7 +201,6 @@ describe('AddMenu shell mode', () => {
     expect(shell.querySelector('svg')).not.toBeNull();
     expect(portalRoot!.textContent).toContain('Photos');
     unmountAndReset();
-
     renderWith(
       mobileProps({
         mobileActions: {
@@ -212,7 +215,6 @@ describe('AddMenu shell mode', () => {
     await openMenu();
     expect(menuItem('composer-add-menu-shell')).toBeNull();
   });
-
   it('hides incompatible mobile items and shows exit state in shell mode', async () => {
     const onToggle = vi.fn();
     const props = mobileProps({
@@ -269,7 +271,6 @@ describe('AddMenu shell mode', () => {
     await settle();
     expect(onToggle).toHaveBeenCalledOnce();
   });
-
   it('disables the add trigger when disabled shell mode hides the workflow row', async () => {
     const workflow = {
       workflowModeStatus: 'ready' as const,
@@ -288,7 +289,6 @@ describe('AddMenu shell mode', () => {
     ) as HTMLButtonElement;
     expect(desktopTrigger.disabled).toBe(true);
     unmountAndReset();
-
     renderWith(
       mobileProps({
         disabled: true,
@@ -306,7 +306,6 @@ describe('AddMenu shell mode', () => {
     ) as HTMLButtonElement;
     expect(mobileTrigger.disabled).toBe(true);
   });
-
   it('keeps the exit row and input history reachable in simple mode while shell mode is active', async () => {
     const onToggle = vi.fn();
     renderWith(
@@ -327,7 +326,6 @@ describe('AddMenu shell mode', () => {
     expect(shell.getAttribute('aria-label')).toBe('Exit shell mode');
     expect(portalRoot!.textContent).toContain('Input history');
   });
-
   it('hides the mobile empty state alongside shell rows in simple mode', async () => {
     const emptyMobileSimple = (shellMode: boolean) =>
       mobileProps({
@@ -344,20 +342,17 @@ describe('AddMenu shell mode', () => {
           shellMode,
         },
       });
-
     renderWith(emptyMobileSimple(false));
     await openMenu();
     expect(menuItem('composer-add-menu-empty')).not.toBeNull();
     expect(menuItem('composer-add-menu-shell')).toBeNull();
     unmountAndReset();
-
     renderWith(emptyMobileSimple(true));
     await openMenu();
     expect(menuItem('composer-add-menu-empty')).toBeNull();
     expect(menuItem('composer-add-menu-shell')).not.toBeNull();
     expect(portalRoot!.textContent).toContain('Input history');
   });
-
   it('hides the desktop Run command row and keeps empty state in the simple composer variant', async () => {
     const onToggle = vi.fn();
     const emptyDesktopSimple = (active: boolean) =>
@@ -370,13 +365,11 @@ describe('AddMenu shell mode', () => {
         skills: [],
         shell: { active, onToggle },
       });
-
     renderWith(emptyDesktopSimple(false));
     await openMenu();
     expect(menuItem('composer-add-menu-shell')).toBeNull();
     expect(menuItem('composer-add-menu-empty')).not.toBeNull();
     unmountAndReset();
-
     renderWith(emptyDesktopSimple(true));
     await openMenu();
     expect(menuItem('composer-add-menu-empty')).toBeNull();
@@ -385,7 +378,6 @@ describe('AddMenu shell mode', () => {
     ).toBe('Exit shell mode');
   });
 });
-
 function unmountAndReset() {
   act(() => root?.unmount());
   container?.remove();

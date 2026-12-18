@@ -12,12 +12,10 @@ import {
   renderApp,
   testState,
 } from './test/app-fixture';
-
 type ShellCapabilityProps = {
   shellModeEnabled?: boolean;
   oneShotShellMode?: boolean;
 };
-
 describe('App daemon shell capability gating', () => {
   beforeEach(() => {
     mockWorkspace.capabilities = {
@@ -26,7 +24,6 @@ describe('App daemon shell capability gating', () => {
     mockSessionActions.sendPrompt.mockClear();
     mockSessionActions.sendShellCommand.mockClear();
   });
-
   it('disables shell mode when the daemon does not advertise session_shell_command', async () => {
     const { unmount } = renderApp();
     await flush();
@@ -36,7 +33,6 @@ describe('App daemon shell capability gating', () => {
     expect(props?.oneShotShellMode).toBe(true);
     unmount();
   });
-
   it('enables shell mode with one-shot submission when the daemon advertises the capability', async () => {
     mockWorkspace.capabilities = {
       ...mockWorkspace.capabilities,
@@ -50,7 +46,6 @@ describe('App daemon shell capability gating', () => {
     expect(props?.oneShotShellMode).toBe(true);
     unmount();
   });
-
   it('routes bang-prefixed submissions to shell commands only when the capability is advertised', async () => {
     mockWorkspace.capabilities = {
       ...mockWorkspace.capabilities,
@@ -67,7 +62,6 @@ describe('App daemon shell capability gating', () => {
     expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
     enabled.unmount();
   });
-
   it('keeps bang-prefixed text on the ordinary prompt path without the capability', async () => {
     const { unmount } = renderApp();
     await flush();
@@ -83,7 +77,6 @@ describe('App daemon shell capability gating', () => {
     );
     unmount();
   });
-
   it('treats multiline bang text as prose unless the composer marks shell mode', async () => {
     mockWorkspace.capabilities = {
       ...mockWorkspace.capabilities,
@@ -122,7 +115,6 @@ describe('App daemon shell capability gating', () => {
       unmount();
     }
   });
-
   it('refuses a shell submit with staged attachments in App', async () => {
     mockWorkspace.capabilities = {
       ...mockWorkspace.capabilities,
@@ -187,7 +179,6 @@ describe('App daemon shell capability gating', () => {
       unmount();
     }
   });
-
   it('shows the welcome placeholder for a bang prompt when shell commands are unsupported', async () => {
     const previousSessionId = mockConnection.sessionId;
     mockConnection.sessionId = undefined;
@@ -216,7 +207,6 @@ describe('App daemon shell capability gating', () => {
       unmount();
     }
   });
-
   it('does not show a welcome placeholder for a shell command when the capability is advertised', async () => {
     mockWorkspace.capabilities = {
       ...mockWorkspace.capabilities,
@@ -249,7 +239,6 @@ describe('App daemon shell capability gating', () => {
       unmount();
     }
   });
-
   it('keeps queued bang-prefixed prose insertable when the capability is absent', async () => {
     const features = mockConnection.capabilities.features;
     mockConnection.capabilities.features = [

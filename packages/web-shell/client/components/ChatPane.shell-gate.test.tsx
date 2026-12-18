@@ -4,9 +4,7 @@ import { act, forwardRef, useImperativeHandle } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { DAEMON_APPROVAL_MODES } from '../test/sidebarHarness';
 import { I18nProvider } from '../i18n';
-
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-
 /* eslint-disable @typescript-eslint/no-explicit-any */
 let connectionState: any;
 let streamingStateValue: string;
@@ -17,7 +15,6 @@ let sessionHasActivePromptValue: boolean;
 let latestChatEditorProps: any;
 let ownerIsCurrent: boolean;
 let paneOnError: ReturnType<typeof vi.fn>;
-
 const loadSession = vi.fn(async () => {});
 const catalogController = {
   invalidateWorkspace: vi.fn(),
@@ -81,7 +78,6 @@ const ownerGuard = {
   capture: vi.fn(() => ({ isCurrent: () => ownerIsCurrent })),
 };
 const transcriptScrollToBottom = vi.fn();
-
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   DAEMON_APPROVAL_MODES,
   useActions: () => daemonActions,
@@ -120,7 +116,6 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useWorkspaceEventSignals: () => ({ artifactsVersion: 0 }),
   useDaemonSessionOwnerGuard: () => ownerGuard,
 }));
-
 vi.mock(
   '../daemon/session/DaemonSessionProvider.js',
   async (importOriginal) => ({
@@ -135,12 +130,10 @@ vi.mock(
     useDaemonPromptSettled: () => {},
   }),
 );
-
 vi.mock('../session-catalog/session-catalog-hooks', () => ({
   useSessionCatalogController: () => catalogController,
   useDaemonActivePromptBridge: () => sessionHasActivePromptValue,
 }));
-
 vi.mock('../hooks/useQueuedPrompts', () => ({
   useQueuedPrompts: () => ({
     queuedPrompts: [],
@@ -153,20 +146,16 @@ vi.mock('../hooks/useQueuedPrompts', () => ({
     clearQueuedPrompts: vi.fn(() => false),
   }),
 }));
-
 vi.mock('../hooks/useMessages', () => ({
   useMessages: () => messagesState,
   useMessagesFromBlocks: () => messagesState,
 }));
-
 vi.mock('../hooks/useAnimationFrameTranscriptBlocks', () => ({
   useAnimationFrameTranscriptSnapshot: () => ({ blocks: blocksState.slice() }),
 }));
-
 vi.mock('../adapters/transcriptAdapter', () => ({
   extractPendingPermission: () => pendingPermission,
 }));
-
 vi.mock('../monitorDetailsContext', async () => {
   const React = await import('react');
   return {
@@ -174,7 +163,6 @@ vi.mock('../monitorDetailsContext', async () => {
       React.createElement(React.Fragment, null, props.children),
   };
 });
-
 vi.mock('./TranscriptViewport', () => ({
   TranscriptViewport: forwardRef(function MockTranscriptViewport(
     props: any,
@@ -186,57 +174,7 @@ vi.mock('./TranscriptViewport', () => ({
     return <div data-testid="pane-messages">{props.messages.length}</div>;
   }),
 }));
-
 vi.mock('./StreamingStatus', () => ({ StreamingStatus: () => null }));
-
-vi.mock('../hooks/useComposerCore', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('../hooks/useComposerCore')>();
-  return {
-    ...actual,
-    useComposerCore: () => {
-      const noop = vi.fn();
-      const fallback: ProxyHandler<object> = {
-        get: (target, property) =>
-          Reflect.has(target, property) ? Reflect.get(target, property) : noop,
-      };
-      return new Proxy(
-        {
-          containerRef: { current: null },
-          viewRef: { current: null },
-          handle: new Proxy({ hasAttachments: () => false }, fallback),
-          searchState: new Proxy(
-            {
-              searchMode: false,
-              searchInputRef: { current: null },
-              searchUiRef: { current: null },
-            },
-            fallback,
-          ),
-          imageTransferHandlers: {},
-          pastedImages: [],
-          composerTags: [],
-          hasAttachments: false,
-          hasContent: false,
-          canSubmit: false,
-          pendingImageBatchCount: 0,
-          imageDragActive: false,
-          mobileComposer: null,
-          shellMode: false,
-          currentMode: 'default',
-          showShortcutHints: false,
-          disabled: false,
-          submitBlocked: false,
-          followupState: { isVisible: false, suggestion: '' },
-          slashMenu: null,
-          atMenu: null,
-        },
-        fallback,
-      );
-    },
-  };
-});
-
 vi.mock('./ChatEditor', () => ({
   ChatEditor: forwardRef(function MockChatEditor(props: any, ref: any) {
     latestChatEditorProps = props;
@@ -247,24 +185,18 @@ vi.mock('./ChatEditor', () => ({
     return <div data-web-shell-composer />;
   }),
 }));
-
 vi.mock('./QueuedPromptDisplay', () => ({
   QueuedPromptDisplay: () => <div data-testid="pane-queue" />,
 }));
-
 vi.mock('./messages/ToolApproval', () => ({
   ToolApproval: () => <div data-testid="tool-approval" />,
 }));
-
 vi.mock('./messages/AskUserQuestion', () => ({
   AskUserQuestion: () => <div data-testid="ask-approval" />,
 }));
-
 const { ChatPane } = await import('./ChatPane');
-
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
-
 beforeEach(() => {
   connectionState = {
     status: 'connected',
@@ -294,14 +226,12 @@ beforeEach(() => {
   catalogController.invalidateWorkspace.mockClear();
   transcriptScrollToBottom.mockClear();
 });
-
 afterEach(() => {
   act(() => root?.unmount());
   container?.remove();
   root = null;
   container = null;
 });
-
 function renderTree(): void {
   act(() =>
     root!.render(
@@ -311,18 +241,15 @@ function renderTree(): void {
     ),
   );
 }
-
 function render(): void {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
   renderTree();
 }
-
 function rerender(): void {
   renderTree();
 }
-
 describe('ChatPane shell capability gating', () => {
   it('disables shell mode when features are empty or capabilities are missing', () => {
     connectFeatures([]);
@@ -331,20 +258,17 @@ describe('ChatPane shell capability gating', () => {
     expect(latestChatEditorProps.oneShotShellMode).toBe(true);
     act(() => root?.unmount());
     container?.remove();
-
     connectionState.capabilities = undefined;
     render();
     expect(latestChatEditorProps.shellModeEnabled).toBe(false);
     expect(latestChatEditorProps.oneShotShellMode).toBe(true);
   });
-
   it('enables shell mode when the daemon advertises session_shell_command', () => {
     connectFeatures(['session_shell_command']);
     render();
     expect(latestChatEditorProps.shellModeEnabled).toBe(true);
     expect(latestChatEditorProps.oneShotShellMode).toBe(true);
   });
-
   it('dispatches shell-mode bang submissions through sendShellCommand when enabled', async () => {
     connectFeatures(['session_shell_command']);
     render();
@@ -357,7 +281,6 @@ describe('ChatPane shell capability gating', () => {
     expect(daemonActions.sendShellCommand).toHaveBeenCalledWith('ls');
     expect(daemonActions.sendPrompt).not.toHaveBeenCalled();
   });
-
   it('keeps bang-prefixed text on the ordinary prompt path when the capability is absent', async () => {
     connectFeatures([]);
     render();
@@ -371,7 +294,6 @@ describe('ChatPane shell capability gating', () => {
       expect.anything(),
     );
   });
-
   it('routes unprefixed text to the prompt path even when the capability is advertised', async () => {
     connectFeatures(['session_shell_command']);
     render();
@@ -385,7 +307,6 @@ describe('ChatPane shell capability gating', () => {
       expect.anything(),
     );
   });
-
   it('reports rejected shell commands only while the owner is current', async () => {
     connectFeatures(['session_shell_command']);
     render();
@@ -401,7 +322,6 @@ describe('ChatPane shell capability gating', () => {
     );
     expect(catalogController.invalidateWorkspace).toHaveBeenCalledWith('/w');
     paneOnError.mockClear();
-
     let reject!: (reason?: unknown) => void;
     daemonActions.sendShellCommand.mockImplementationOnce(
       () =>
@@ -417,7 +337,6 @@ describe('ChatPane shell capability gating', () => {
     });
     expect(paneOnError).not.toHaveBeenCalled();
   });
-
   it.each(['!', '! '])(
     'refuses a bang-only draft %j without dispatching',
     async (text) => {
@@ -433,7 +352,6 @@ describe('ChatPane shell capability gating', () => {
       expect(daemonActions.sendPrompt).not.toHaveBeenCalled();
     },
   );
-
   it('refuses a shell submit with staged attachments and reports the reason', async () => {
     connectFeatures(['session_shell_command']);
     render();
@@ -493,7 +411,6 @@ describe('ChatPane shell capability gating', () => {
       'Remove attachments before running a shell command.',
     );
   });
-
   it('treats multiline bang text as prose unless the composer marks shell mode', async () => {
     connectFeatures(['session_shell_command']);
     render();
@@ -506,7 +423,6 @@ describe('ChatPane shell capability gating', () => {
       '![diagram](a.png)\nexplain this',
       expect.anything(),
     );
-
     daemonActions.sendPrompt.mockClear();
     await act(async () => {
       latestChatEditorProps.onSubmit(
@@ -521,7 +437,6 @@ describe('ChatPane shell capability gating', () => {
     expect(daemonActions.sendShellCommand).toHaveBeenCalledWith('git\nstatus');
     expect(daemonActions.sendPrompt).not.toHaveBeenCalled();
   });
-
   it('refuses shell dispatch while a turn streams and allows it after settling', async () => {
     connectFeatures(['session_shell_command']);
     streamingStateValue = 'streaming';
@@ -536,7 +451,6 @@ describe('ChatPane shell capability gating', () => {
       expect.any(Error),
       'Wait for the current response to finish before running a shell command.',
     );
-
     streamingStateValue = 'idle';
     rerender();
     await act(async () => {
@@ -545,7 +459,21 @@ describe('ChatPane shell capability gating', () => {
     });
     expect(daemonActions.sendShellCommand).toHaveBeenCalledWith('ls');
   });
-
+  it('refuses shell dispatch while a session prompt is active', () => {
+    connectFeatures(['session_shell_command']);
+    sessionHasActivePromptValue = true;
+    render();
+    let accepted: boolean | void;
+    act(() => {
+      accepted = latestChatEditorProps.onSubmit('!ls');
+    });
+    expect(accepted).toBe(false);
+    expect(daemonActions.sendShellCommand).not.toHaveBeenCalled();
+    expect(paneOnError).toHaveBeenCalledWith(
+      expect.any(Error),
+      'Wait for the current response to finish before running a shell command.',
+    );
+  });
   it('follows capability updates after mount for both the composer prop and dispatch', async () => {
     connectFeatures([]);
     render();
@@ -561,7 +489,6 @@ describe('ChatPane shell capability gating', () => {
     expect(daemonActions.sendPrompt).not.toHaveBeenCalled();
   });
 });
-
 function connectFeatures(features: string[]) {
   connectionState.capabilities = { features };
 }

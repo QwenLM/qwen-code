@@ -79,8 +79,9 @@ export function useComposerShellModeInput(
   const handleMobileChange = useCallback(
     (target: HTMLTextAreaElement, nextValue: string) => {
       const current = latestRef.current;
+      const previous = current.mobileTextRef.current;
       const change = resolveMobileShellChange({
-        previousValue: current.mobileTextRef.current,
+        previousValue: previous,
         nextValue,
         shellMode: current.shellModeRef.current,
         shellModeEnabled: current.shellModeEnabledRef.current,
@@ -89,19 +90,19 @@ export function useComposerShellModeInput(
       if (!change) {
         const normalizedNext = nextValue.replace(/\r?\n$/, '');
         if (
+          !current.composingRef.current &&
           current.shellModeRef.current &&
-          current.mobileTextRef.current !== '' &&
+          previous !== '' &&
           normalizedNext !== '' &&
           stripLeadingShellBang(normalizedNext) === ''
         ) {
-          const previous = current.mobileTextRef.current;
           const selectionStart =
             typeof target.selectionStart === 'number'
               ? target.selectionStart
               : previous.length;
           const caret = Math.min(
             previous.length,
-            Math.max(0, selectionStart - 1),
+            Math.max(0, selectionStart - nextValue.length),
           );
           target.value = previous;
           target.setSelectionRange?.(caret, caret);
@@ -111,6 +112,18 @@ export function useComposerShellModeInput(
           return true;
         }
         return false;
+      }
+      if (
+        current.shellModeRef.current &&
+        change.text !== previous &&
+        previous.endsWith(change.text)
+      ) {
+        target.value = previous;
+        target.setSelectionRange?.(0, 0);
+        current.setMobileText(previous);
+        current.mobileSelectionRef.current = [0, 0];
+        current.pendingMobileCaretRef.current = 0;
+        return true;
       }
       const removed = nextValue.length - change.text.length;
       const selectionStart =

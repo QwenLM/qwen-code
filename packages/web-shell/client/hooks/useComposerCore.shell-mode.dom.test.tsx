@@ -12,17 +12,13 @@ import type {
   ComposerSubmitMetadata,
   UseComposerCoreReturn,
 } from './useComposerCore';
-
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-
 let latest: UseComposerCoreReturn | null = null;
-
 afterEach(() => {
   unmountComposerMount();
   restoreComposerPointerDevice();
   latest = null;
 });
-
 async function mount(
   options: Partial<ComposerHarnessProps> & { coarse?: boolean } = {},
 ) {
@@ -39,11 +35,9 @@ async function mount(
   });
   return { harness, onSubmit, core: () => latest! };
 }
-
 function editorView(harness: Awaited<ReturnType<typeof mount>>['harness']) {
   return EditorView.findFromDOM(harness.getCodeMirrorContent() as HTMLElement)!;
 }
-
 function dispatchEditorInsert(
   harness: Awaited<ReturnType<typeof mount>>['harness'],
   insert: string,
@@ -67,7 +61,6 @@ function dispatchEditorInsert(
   });
   return handled;
 }
-
 function dispatchEditorPaste(
   harness: Awaited<ReturnType<typeof mount>>['harness'],
   text: string,
@@ -81,7 +74,6 @@ function dispatchEditorPaste(
   });
   return event;
 }
-
 function pressEditorKey(
   harness: Awaited<ReturnType<typeof mount>>['harness'],
   key: string,
@@ -97,7 +89,6 @@ function pressEditorKey(
     );
   });
 }
-
 function changeTextarea(
   target: HTMLTextAreaElement,
   value: string,
@@ -111,11 +102,9 @@ function changeTextarea(
   target.setSelectionRange(selection, selection);
   target.dispatchEvent(new Event('input', { bubbles: true }));
 }
-
 function getSessionDraftKey(sessionId: string): string {
   return `qwen-web-shell-session-draft:${encodeURIComponent(sessionId)}`;
 }
-
 describe('useComposerCore shell mode input transitions', () => {
   it('enters shell mode for half-width and full-width bangs on an empty editor', async () => {
     const { harness, core } = await mount();
@@ -128,14 +117,12 @@ describe('useComposerCore shell mode input transitions', () => {
       expect(core().getText()).toBe('');
     }
   });
-
   it('consumes a leading bang inside shell mode without toggling or doubling it', async () => {
     const { harness, core } = await mount();
     act(() => core().setShellMode(true));
     expect(dispatchEditorInsert(harness, '!')).toBe(true);
     expect(core().shellMode).toBe(true);
     expect(core().getText()).toBe('');
-
     act(() => {
       core().setText('git status');
       const view = editorView(harness);
@@ -145,7 +132,6 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(core().shellMode).toBe(true);
     expect(core().getText()).toBe('git status');
   });
-
   it('swallows a shell-mode bang typed over a partial selection from the start', async () => {
     const { harness, core } = await mount();
     act(() => core().setShellMode(true));
@@ -161,7 +147,6 @@ describe('useComposerCore shell mode input transitions', () => {
     const selection = editorView(harness).state.selection.main;
     expect([selection.from, selection.to]).toEqual([0, 0]);
   });
-
   it('keeps persistent shell mode when typing a bang after the empty editor blurs', async () => {
     const { core } = await mount({ oneShotShellMode: false });
     act(() => core().setShellMode(true));
@@ -178,7 +163,6 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(core().shellMode).toBe(true);
     expect(core().getText()).toBe('');
   });
-
   it('swallows a window-typed bang in shell mode over a draft selection at the start', async () => {
     const { harness, core } = await mount({ oneShotShellMode: false });
     act(() => core().setShellMode(true));
@@ -204,14 +188,12 @@ describe('useComposerCore shell mode input transitions', () => {
       expect([collapsed.from, collapsed.to]).toEqual([0, 0]);
     }
   });
-
   it('leaves bangs literal when shell mode is unavailable or input is not empty', async () => {
     const disabled = await mount({ shellModeEnabled: false });
     expect(dispatchEditorInsert(disabled.harness, '!')).toBe(false);
     expect(disabled.core().shellMode).toBe(false);
     expect(disabled.core().getText()).toBe('');
     unmountComposerMount();
-
     const enabled = await mount();
     act(() => enabled.core().setText('draft'));
     act(() => {
@@ -221,19 +203,16 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(dispatchEditorInsert(enabled.harness, '!')).toBe(false);
     expect(enabled.core().shellMode).toBe(false);
   });
-
   it('exits shell mode on Backspace in an empty editor', async () => {
     const { harness, core } = await mount();
     act(() => core().setShellMode(true));
     pressEditorKey(harness, 'Backspace');
     expect(core().shellMode).toBe(false);
-
     act(() => core().setShellMode(true));
     act(() => core().setText('cmd'));
     pressEditorKey(harness, 'Backspace');
     expect(core().shellMode).toBe(true);
   });
-
   it('strips a leading bang from single-line paste and enters shell mode', async () => {
     const { harness, core } = await mount();
     const event = dispatchEditorPaste(harness, '!git status');
@@ -241,7 +220,6 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(core().shellMode).toBe(true);
     expect(core().getText()).toBe('git status');
   });
-
   it('strips a leading bang from shell-mode paste', async () => {
     const { harness, core } = await mount();
     act(() => core().setShellMode(true));
@@ -250,7 +228,6 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(core().shellMode).toBe(true);
     expect(core().getText()).toBe('git status');
   });
-
   it('strips a leading bang from a caret-0 shell-mode multiline paste', async () => {
     const { harness, core } = await mount();
     act(() => core().setShellMode(true));
@@ -259,7 +236,6 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(core().shellMode).toBe(true);
     expect(core().getText()).toBe('git\nstatus');
   });
-
   it('keeps a multiline shell-mode paste inserted at a non-zero caret', async () => {
     const { harness, core } = await mount();
     act(() => core().setShellMode(true));
@@ -269,7 +245,6 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(core().shellMode).toBe(true);
     expect(core().getText()).toBe('old!git\nstatus');
   });
-
   it('swallows a bang-only desktop paste over a selection without deleting the draft', async () => {
     const { harness, core } = await mount();
     act(() => core().setShellMode(true));
@@ -285,7 +260,6 @@ describe('useComposerCore shell mode input transitions', () => {
       expect(core().getText()).toBe('git status');
     }
   });
-
   it('restores a shell-mode draft when an IME bang replaces a selection at 0', async () => {
     const { harness, core } = await mount();
     const content = harness.getCodeMirrorContent() as HTMLElement;
@@ -305,7 +279,6 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(core().getText()).toBe('git status');
     expect(core().shellMode).toBe(true);
   });
-
   it('strips an IME bang inserted at caret 0 of a shell-mode draft', async () => {
     const { harness, core } = await mount();
     const content = harness.getCodeMirrorContent() as HTMLElement;
@@ -321,7 +294,6 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(core().getText()).toBe('git status');
     expect(core().shellMode).toBe(true);
   });
-
   it('retries an IME composition commit after CodeMirror applies the composed text', async () => {
     const { harness, core } = await mount();
     const content = harness.getCodeMirrorContent() as HTMLElement;
@@ -338,7 +310,6 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(core().shellMode).toBe(true);
     expect(core().getText()).toBe('');
   });
-
   it('marks a multiline shell history search submit as shell mode', async () => {
     const { core, onSubmit } = await mount({ sessionId: 's1' });
     act(() => core().setShellMode(true));
@@ -357,7 +328,6 @@ describe('useComposerCore shell mode input transitions', () => {
       expect.objectContaining({ shellMode: true }),
     );
   });
-
   it('marks shell paste as input so draft persistence resumes after history browse', async () => {
     const sessionId = 'session-history';
     const { harness, core } = await mount({ sessionId });
@@ -373,7 +343,6 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(localStorage.getItem(getSessionDraftKey(sessionId))).toBe(
       'shell draft',
     );
-
     pressEditorKey(harness, 'ArrowUp');
     expect(core().getText()).toBe('stored cmd');
     act(() => {
@@ -391,7 +360,6 @@ describe('useComposerCore shell mode input transitions', () => {
       'git status',
     );
   });
-
   it('resets shell mode when the session or workspace changes', async () => {
     const { harness, core } = await mount({
       sessionId: 'session-a',
@@ -401,7 +369,6 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(core().shellMode).toBe(true);
     await harness.rerender({ sessionId: 'session-b' });
     expect(core().shellMode).toBe(false);
-
     act(() => core().setShellMode(true));
     expect(core().shellMode).toBe(true);
     await harness.rerender({
@@ -410,7 +377,6 @@ describe('useComposerCore shell mode input transitions', () => {
     });
     expect(core().shellMode).toBe(false);
   });
-
   it('exits one-shot shell mode after submitting a shell command', async () => {
     const { harness, core, onSubmit } = await mount({
       oneShotShellMode: true,
@@ -428,7 +394,6 @@ describe('useComposerCore shell mode input transitions', () => {
     );
     expect(core().shellMode).toBe(false);
   });
-
   it('keeps shell mode when one-shot mode is explicitly disabled', async () => {
     const { core } = await mount({ oneShotShellMode: false });
     act(() => core().setShellMode(true));
@@ -436,27 +401,22 @@ describe('useComposerCore shell mode input transitions', () => {
     act(() => core().submitText());
     expect(core().shellMode).toBe(true);
   });
-
   it('handles mobile bang typing, paste, Backspace, and IME full-width commit', async () => {
     const { harness, core } = await mount({ coarse: true });
     const textarea = harness.getTextarea();
-
     act(() => changeTextarea(textarea, '!'));
     expect(core().shellMode).toBe(true);
     expect(core().mobileComposer!.value).toBe('');
     expect(textarea.value).toBe('');
-
     act(() => core().setShellMode(false));
     act(() => changeTextarea(textarea, ''));
     act(() => changeTextarea(textarea, '!git status\n'));
     expect(core().shellMode).toBe(true);
     expect(core().mobileComposer!.value).toBe('git status');
     expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([10, 10]);
-
     act(() => changeTextarea(textarea, '!git status'));
     expect(core().mobileComposer!.value).toBe('git status');
     expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([10, 10]);
-
     act(() => {
       textarea.dispatchEvent(
         new KeyboardEvent('keydown', {
@@ -468,7 +428,6 @@ describe('useComposerCore shell mode input transitions', () => {
       );
     });
     expect(core().shellMode).toBe(true);
-
     act(() => core().setShellMode(true));
     act(() => changeTextarea(textarea, ''));
     act(() => {
@@ -482,7 +441,6 @@ describe('useComposerCore shell mode input transitions', () => {
       );
     });
     expect(core().shellMode).toBe(false);
-
     act(() => core().setComposing(true));
     act(() => changeTextarea(textarea, '！'));
     expect(core().shellMode).toBe(false);
@@ -490,7 +448,6 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(core().shellMode).toBe(true);
     expect(core().mobileComposer!.value).toBe('');
     expect(textarea.value).toBe('');
-
     act(() => core().setShellMode(true));
     act(() => changeTextarea(textarea, 'ls'));
     let escapeEvent!: KeyboardEvent;
@@ -507,7 +464,6 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(core().shellMode).toBe(false);
     expect(core().mobileComposer!.value).toBe('ls');
   });
-
   it('exits shell mode on desktop Escape with text present', async () => {
     const { harness, core } = await mount();
     act(() => core().setShellMode(true));
@@ -516,7 +472,6 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(core().shellMode).toBe(false);
     expect(core().getText()).toBe('echo hi');
   });
-
   it('keeps persistent shell mode when a submitted draft materializes its session', async () => {
     const onSubmit = vi.fn(() => false);
     const { harness, core } = await mount({
@@ -536,21 +491,37 @@ describe('useComposerCore shell mode input transitions', () => {
     });
     expect(core().shellMode).toBe(true);
   });
-
+  it('resets shell mode when a submitted draft materializes a different session', async () => {
+    const onSubmit = vi.fn(() => false);
+    const { harness, core } = await mount({
+      oneShotShellMode: false,
+      onSubmit,
+    });
+    act(() => core().setShellMode(true));
+    act(() => core().setText('echo hi'));
+    act(() => core().submitText());
+    const metadata = onSubmit.mock.calls[0][4] as ComposerSubmitMetadata;
+    await metadata.retainDraftDuringSessionCreation!(async (onAllocated) => {
+      onAllocated('assigned-session');
+      await harness.rerender({
+        sessionId: 'materialized-session',
+        atWorkspaceCwd: '/repo/a',
+      });
+    });
+    expect(core().shellMode).toBe(false);
+  });
   it('resets shell mode when navigating from the welcome page to an existing session', async () => {
     const { harness, core } = await mount({ atWorkspaceCwd: '/repo/a' });
     act(() => core().setShellMode(true));
     await harness.rerender({ sessionId: 'existing-session' });
     expect(core().shellMode).toBe(false);
   });
-
   it('keeps persistent shell mode when only the workspace scope is established', async () => {
     const { harness, core } = await mount({ oneShotShellMode: false });
     act(() => core().setShellMode(true));
     await harness.rerender({ atWorkspaceCwd: '/repo/a' });
     expect(core().shellMode).toBe(true);
   });
-
   it('removes a staged image before exiting shell mode on Backspace', async () => {
     const { harness, core } = await mount({ onImageIngestionNotice: vi.fn() });
     act(() => core().setShellMode(true));
@@ -571,7 +542,6 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(core().pastedImages).toEqual([]);
     expect(core().shellMode).toBe(true);
   });
-
   it('removes a staged image before exiting shell mode on mobile Backspace', async () => {
     const { harness, core } = await mount({
       coarse: true,
@@ -616,7 +586,6 @@ describe('useComposerCore shell mode input transitions', () => {
     });
     expect(core().shellMode).toBe(false);
   });
-
   it('keeps shell mode on Backspace while a staged image batch is still pending', async () => {
     const { harness, core } = await mount({ onImageIngestionNotice: vi.fn() });
     act(() => core().setShellMode(true));
@@ -647,7 +616,6 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(core().shellMode).toBe(true);
     expect(core().pastedImages).toHaveLength(1);
   });
-
   it('routes expanded mobile textarea keys through the composer key handler', async () => {
     const { harness, core } = await mount({ coarse: true, expanded: true });
     act(() => core().setShellMode(true));
@@ -665,7 +633,6 @@ describe('useComposerCore shell mode input transitions', () => {
     });
     expect(core().shellMode).toBe(false);
   });
-
   it('swallows a select-all bang replacement on mobile without losing the draft', async () => {
     const { harness, core } = await mount({ coarse: true });
     const textarea = harness.getTextarea();
@@ -681,9 +648,30 @@ describe('useComposerCore shell mode input transitions', () => {
       expect(core().shellMode).toBe(true);
       expect(core().mobileComposer!.value).toBe('git status');
       expect(textarea.value).toBe('git status');
+      expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([0, 0]);
     }
   });
-
+  it('keeps the draft when a mobile bang replacement covers a prefix selection', async () => {
+    const { harness, core } = await mount({ coarse: true });
+    const textarea = harness.getTextarea();
+    act(() => core().setShellMode(true));
+    act(() => changeTextarea(textarea, 'git status'));
+    act(() => changeTextarea(textarea, '!status', 1));
+    expect(core().shellMode).toBe(true);
+    expect(textarea.value).toBe('git status');
+    expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([0, 0]);
+  });
+  it('defers a lone composing bang in shell mode until compositionend', async () => {
+    const { harness, core } = await mount({ coarse: true });
+    const textarea = harness.getTextarea();
+    act(() => core().setShellMode(true));
+    act(() => changeTextarea(textarea, 'git status', 0));
+    act(() => core().setComposing(true));
+    act(() => changeTextarea(textarea, '！', 1));
+    expect(core().mobileComposer!.value).toBe('！');
+    act(() => core().setComposing(false));
+    expect(core().mobileComposer!.value).toBe('git status');
+  });
   it('preserves the draft when a mobile shell-mode replacement is a bang plus newline', async () => {
     const { harness, core, onSubmit } = await mount({ coarse: true });
     const textarea = harness.getTextarea();
@@ -694,6 +682,7 @@ describe('useComposerCore shell mode input transitions', () => {
       expect(core().shellMode).toBe(true);
       expect(core().mobileComposer!.value).toBe('git status');
       expect(textarea.value).toBe('git status');
+      expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([0, 0]);
     }
     act(() => core().submitText());
     expect(onSubmit).toHaveBeenCalledWith(
@@ -704,7 +693,6 @@ describe('useComposerCore shell mode input transitions', () => {
       expect.objectContaining({ shellMode: true }),
     );
   });
-
   it('strips a mobile IME bang committed at caret 0 in shell mode', async () => {
     const { harness, core } = await mount({ coarse: true });
     const textarea = harness.getTextarea();
@@ -718,7 +706,6 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(textarea.value).toBe('git status');
     expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([0, 0]);
   });
-
   it('keeps the caret after a committed IME bang plus text', async () => {
     const { harness, core } = await mount({ coarse: true });
     const textarea = harness.getTextarea();
@@ -729,7 +716,6 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(textarea.value).toBe('foo');
     expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([3, 3]);
   });
-
   it('strips a leading bang from a mobile shell-mode replacement before submit', async () => {
     const { harness, core, onSubmit } = await mount({ coarse: true });
     const textarea = harness.getTextarea();
@@ -749,7 +735,6 @@ describe('useComposerCore shell mode input transitions', () => {
       expect.objectContaining({ shellMode: true }),
     );
   });
-
   it('submits mobile shell commands and exits one-shot mode', async () => {
     const { harness, core, onSubmit } = await mount({
       coarse: true,

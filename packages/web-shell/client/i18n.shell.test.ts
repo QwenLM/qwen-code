@@ -4,7 +4,6 @@ import { ZH } from './i18n-zh-cn';
 import { ZH_TW } from './i18n-zh-tw';
 import { RU } from './i18n-ru';
 import { AR } from './i18n-ar';
-
 const SHELL_MODE_KEYS = [
   'composerAdd.shell.label',
   'composerAdd.shell.exitLabel',
@@ -15,7 +14,6 @@ const SHELL_MODE_KEYS = [
   'composerShell.attachmentsUnsupported',
   'composerShell.busy',
 ];
-
 describe('shell mode i18n catalogs', () => {
   it('defines every shell-mode string with cwd interpolation in each non-English catalog', () => {
     const en = getTranslator('en');

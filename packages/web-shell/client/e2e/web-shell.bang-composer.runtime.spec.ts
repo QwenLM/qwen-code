@@ -8,16 +8,13 @@ import {
   spawnDaemon,
   type SpawnedDaemon,
 } from '../../../../integration-tests/cli/_daemon-harness.js';
-
 const repoRoot = fileURLToPath(new URL('../../../../', import.meta.url));
 const cliBin = process.env['TEST_CLI_PATH'] ?? join(repoRoot, 'dist/cli.js');
 const token = 'bang-composer-runtime-test';
 const editorSelector =
   '[data-web-shell-composer-editor] .cm-content, textarea[data-web-shell-composer-editor]';
-
 test.skip(process.platform === 'win32', 'Daemon harness requires POSIX');
 test.setTimeout(120_000);
-
 async function startRuntime(enableShell: boolean) {
   const root = await realpath(
     await mkdtemp(join(tmpdir(), 'qwen-bang-composer-runtime-')),
@@ -117,44 +114,20 @@ async function startRuntime(enableShell: boolean) {
     throw error;
   }
 }
-
 async function frameStyle(page: Page) {
   return page.evaluate(() => {
-    const shell = document.querySelector(
-      '[data-web-shell-shell-mode]',
+    const element = document.querySelector(
+      '[data-web-shell-composer-content]',
     ) as HTMLElement | null;
-    const editor = document.querySelector(
-      '[data-web-shell-composer-editor]',
-    ) as HTMLElement | null;
-    const nodes: HTMLElement[] = [];
-    let current: HTMLElement | null = editor;
-    for (let i = 0; current && i < 10; i++, current = current.parentElement) {
-      nodes.push(current);
-    }
-    if (shell) {
-      nodes.push(...(Array.from(shell.querySelectorAll('*')) as HTMLElement[]));
-    }
-    for (const element of nodes) {
-      const style = getComputedStyle(element);
-      const box = element.getBoundingClientRect();
-      if (
-        box.width < 200 ||
-        style.borderTopWidth === '0px' ||
-        style.borderTopStyle === 'none' ||
-        style.borderTopColor === 'rgba(0, 0, 0, 0)'
-      ) {
-        continue;
-      }
-      return {
-        border: style.borderTopColor,
-        background: style.backgroundColor,
-        className: String(element.className),
-      };
-    }
-    return null;
+    if (!element) return null;
+    const style = getComputedStyle(element);
+    return {
+      border: style.borderTopColor,
+      background: style.backgroundColor,
+      className: String(element.className),
+    };
   });
 }
-
 test('real qwen serve shells the composer on desktop and exits one-shot mode', async ({
   browser,
 }) => {
@@ -194,7 +167,6 @@ test('real qwen serve shells the composer on desktop and exits one-shot mode', a
       await expect(row).toBeVisible();
       await expect(row).toHaveAttribute('aria-label', 'Run command');
       await row.click();
-
       const chip = page.locator('[data-web-shell-shell-mode-exit]');
       await expect(chip).toBeVisible();
       await expect(chip).toHaveAttribute(
@@ -225,7 +197,6 @@ test('real qwen serve shells the composer on desktop and exits one-shot mode', a
       expect(before).not.toBeNull();
       expect(after!.border).not.toBe(before!.border);
       expect(after!.background).not.toBe(before!.background);
-
       const editor = page.locator(
         '[data-web-shell-composer-editor] .cm-content',
       );
@@ -238,7 +209,6 @@ test('real qwen serve shells the composer on desktop and exits one-shot mode', a
       expect(focused).not.toBeNull();
       expect(focused!.border).toBe(after!.border);
       expect(focused!.background).toBe(after!.background);
-
       await editor.fill('printf real-shell-ok');
       await page
         .getByRole('button', { name: 'Send message', exact: true })
@@ -253,7 +223,6 @@ test('real qwen serve shells the composer on desktop and exits one-shot mode', a
         page.locator('[data-web-shell-shell-mode-chip]'),
       ).toHaveCount(0);
       expect(promptRequests).toHaveLength(0);
-
       await page.getByTestId('composer-add-menu-trigger').click();
       await page.getByTestId('composer-add-menu-shell').click();
       await expect(
@@ -270,7 +239,6 @@ test('real qwen serve shells the composer on desktop and exits one-shot mode', a
       await expect(
         page.locator('[data-web-shell-shell-mode-chip]'),
       ).toBeVisible();
-
       await editor.click();
       await page.keyboard.press('Backspace');
       await expect(
@@ -283,7 +251,6 @@ test('real qwen serve shells the composer on desktop and exits one-shot mode', a
     await runtime.close();
   }
 });
-
 test('real qwen serve keeps the mobile shell chip at 44px and styles the expanded editor', async ({
   browser,
 }) => {
@@ -311,7 +278,6 @@ test('real qwen serve keeps the mobile shell chip at 44px and styles the expande
         (element) => getComputedStyle(element).fontFamily,
       );
       expect(fontFamily).toMatch(/mono|Menlo|Consolas|Courier/i);
-
       await page
         .getByRole('button', { name: 'Expand editor', exact: true })
         .tap();
@@ -333,7 +299,6 @@ test('real qwen serve keeps the mobile shell chip at 44px and styles the expande
     await runtime.close();
   }
 });
-
 test('real qwen serve without the capability keeps bang text on the ordinary prompt path', async ({
   browser,
 }) => {
