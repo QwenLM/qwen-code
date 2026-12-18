@@ -51,6 +51,7 @@ export function useBackgroundTasks(
    */
   scheduledTaskActivityKey = '',
   onSnapshotReceived?: (at: number) => void,
+  skipInitialRefresh = false,
 ): DaemonSessionTaskWithWorkflowStatus[] {
   const available = useDaemonAvailability() === 'available';
   const availability = useDaemonAvailabilityController();
@@ -59,6 +60,13 @@ export function useBackgroundTasks(
   const ownerRef = useRef(ownerGuard.capture());
   if (!ownerRef.current?.isCurrent()) ownerRef.current = ownerGuard.capture();
   const owner = ownerRef.current;
+  const freshBaselineRef = useRef<{
+    owner: typeof owner;
+    refreshTrigger: number;
+  } | null>(null);
+  if (freshBaselineRef.current?.owner !== owner) {
+    freshBaselineRef.current = { owner, refreshTrigger };
+  }
   const onScheduledTasksRef = useRef(onScheduledTasks);
   onScheduledTasksRef.current = onScheduledTasks;
   const onSnapshotReceivedRef = useRef(onSnapshotReceived);
@@ -89,10 +97,13 @@ export function useBackgroundTasks(
   }, [sessionId]);
 
   useEffect(() => {
+    const hasFreshTrigger = !skipInitialRefresh
+      ? refreshTrigger > 0
+      : refreshTrigger !== freshBaselineRef.current?.refreshTrigger;
     if (
       !connected ||
       !sessionId ||
-      (!taskActivityKey && !scheduledTaskActivityKey && refreshTrigger === 0)
+      (!taskActivityKey && !scheduledTaskActivityKey && !hasFreshTrigger)
     ) {
       return;
     }
@@ -104,6 +115,7 @@ export function useBackgroundTasks(
     refreshTrigger,
     scheduledTaskActivityKey,
     sessionId,
+    skipInitialRefresh,
     taskActivityActive,
     taskActivityKey,
     workflowsEnabled,
