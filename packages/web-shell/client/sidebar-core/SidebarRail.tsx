@@ -103,7 +103,7 @@ export interface SidebarRailProps {
   healthStrips?: ReactNode;
   overloadInRail: boolean;
   diskInRail: boolean;
-  /** Exact health-strip count rendered above Home (0–3); falls back to the two legacy booleans. */
+  /** Exact health-strip count rendered above Home (0–4); falls back to the two legacy booleans. */
   healthStripCount?: number;
   hasBaseMoreContent: boolean;
   moreOpen: boolean;

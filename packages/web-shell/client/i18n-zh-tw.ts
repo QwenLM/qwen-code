@@ -2966,6 +2966,18 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.renameAiSuggesting': '正在產生標題…',
   'sidebar.renameAiSuggestEmpty': '對話內容不足，無法產生標題',
   'sidebar.renameAiSuggestTooLarge': '對話內容過大，無法產生標題',
+  'sidebar.renameAiSuggestNoModel':
+    '沒有可用的快速模型，請在模型設定中設定後重試',
+  'sidebar.renameAiSuggestRateLimited':
+    '快速模型被限流或額度不足，請稍後重試或在模型設定中更換快速模型',
+  'sidebar.renameAiSuggestAuthError':
+    '快速模型驗證失敗，請檢查 API Key 或在模型設定中更換快速模型',
+  'sidebar.renameAiSuggestNetworkError':
+    '無法連線到快速模型服務，請檢查網路或服務位址後重試',
+  'sidebar.renameAiSuggestTimeout':
+    '快速模型回應逾時，請稍後重試或在模型設定中更換快速模型',
+  'sidebar.renameAiSuggestInvalidResponse':
+    '快速模型回傳了無法辨識的內容，請重試或在模型設定中更換快速模型',
   'sidebar.renameAiSuggestFailed': '產生標題失敗',
   'sidebar.deleteFailed': '刪除會話失敗',
   'sidebar.newSessionFailed': '建立新會話失敗',

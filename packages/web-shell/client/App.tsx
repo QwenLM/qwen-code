@@ -28447,6 +28447,21 @@ export function App({
                   loadAdmission={activeLoadAdmission}
                   hostMemory={activeHostMemory}
                   diskSpace={activeDiskSpace}
+                  fastModelDiagnostic={
+                    projectFeaturesAvailable && !managedMode
+                      ? workspaceSettingsState.status?.fastModelDiagnostic
+                      : undefined
+                  }
+                  onOpenFastModelSettings={
+                    projectFeaturesAvailable
+                      ? () => {
+                          closeMobileDrawer();
+                          setModelSettingScope('workspace');
+                          setModelSettingWorkspaceCwd(undefined);
+                          setModelDialogMode('fast');
+                        }
+                      : undefined
+                  }
                   showResourceStrip={showSidebarResourceStrip}
                   onInspectDiskSpace={() => {
                     closeMobileDrawer();

@@ -1,0 +1,224 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it } from 'vitest';
+import type { Settings } from '@qwen-code/settings/config/settings.js';
+import { diagnoseFastModelSetting } from './fast-model-diagnostic.js';
+
+function makeSettings(overrides: Partial<Record<string, unknown>> = {}) {
+  return {
+    security: { auth: { selectedType: 'openai' } },
+    model: { name: 'main-model' },
+    modelProviders: {
+      openai: [
+        { id: 'main-model', name: 'Main model' },
+        {
+          id: 'fast-model',
+          name: 'Fast model',
+          baseUrl: 'https://fast.example/v1',
+          envKey: 'FAST_API_KEY',
+        },
+        { id: 'voice-only', name: 'Voice only', voiceOnly: true },
+      ],
+    },
+    ...overrides,
+  } as unknown as Settings;
+}
+
+describe('diagnoseFastModelSetting', () => {
+  it('reports unset for absent or blank fastModel values', () => {
+    const settings = makeSettings();
+    expect(
+      diagnoseFastModelSetting({
+        fastModel: undefined,
+        settings,
+        environment: {},
+      }),
+    ).toEqual({ state: 'unset' });
+    expect(
+      diagnoseFastModelSetting({
+        fastModel: '  ',
+        settings,
+        environment: {},
+      }),
+    ).toEqual({ state: 'unset' });
+  });
+
+  it('reports malformed_selector for invalid values and self-reference', () => {
+    const settings = makeSettings();
+    expect(
+      diagnoseFastModelSetting({
+        fastModel: 42,
+        settings,
+        environment: {},
+      }),
+    ).toEqual({ state: 'invalid', issue: 'malformed_selector' });
+    expect(
+      diagnoseFastModelSetting({
+        fastModel: 'openai:',
+        settings,
+        environment: {},
+      }),
+    ).toEqual({
+      state: 'invalid',
+      issue: 'malformed_selector',
+      model: 'openai:',
+    });
+    expect(
+      diagnoseFastModelSetting({
+        fastModel: 'fast',
+        settings,
+        environment: {},
+      }),
+    ).toEqual({
+      state: 'invalid',
+      issue: 'malformed_selector',
+      model: 'fast',
+    });
+  });
+
+  it('reports ok for a configured model with credentials', () => {
+    expect(
+      diagnoseFastModelSetting({
+        fastModel: 'openai:fast-model',
+        settings: makeSettings(),
+        environment: { FAST_API_KEY: 'secret' },
+      }),
+    ).toEqual({ state: 'ok', model: 'openai:fast-model' });
+  });
+
+  it('reports model_not_found with a sanitized selector', () => {
+    expect(
+      diagnoseFastModelSetting({
+        fastModel: 'openai:missing',
+        settings: makeSettings(),
+        environment: { FAST_API_KEY: 'secret' },
+      }),
+    ).toEqual({
+      state: 'invalid',
+      issue: 'model_not_found',
+      model: 'openai:missing',
+    });
+  });
+
+  it('reports unsupported_role for voice/image/vision-only models', () => {
+    expect(
+      diagnoseFastModelSetting({
+        fastModel: 'openai:voice-only',
+        settings: makeSettings(),
+        environment: { FAST_API_KEY: 'secret' },
+      }),
+    ).toEqual({
+      state: 'invalid',
+      issue: 'unsupported_role',
+      model: 'openai:voice-only',
+    });
+  });
+
+  it('reports endpoint_pin_mismatch and strips credential-bearing endpoints', () => {
+    const result = diagnoseFastModelSetting({
+      fastModel:
+        'openai:fast-model\0https://user:secret@stale.example/v1?token=abc',
+      settings: makeSettings(),
+      environment: { FAST_API_KEY: 'secret' },
+    });
+    expect(result).toEqual({
+      state: 'invalid',
+      issue: 'endpoint_pin_mismatch',
+      model: 'openai:fast-model',
+    });
+    expect(JSON.stringify(result)).not.toContain('secret');
+    expect(JSON.stringify(result)).not.toContain('stale.example');
+  });
+
+  it('accepts a pinned endpoint that matches the configured baseUrl', () => {
+    expect(
+      diagnoseFastModelSetting({
+        fastModel: 'openai:fast-model\0https://fast.example/v1',
+        settings: makeSettings(),
+        environment: { FAST_API_KEY: 'secret' },
+      }),
+    ).toEqual({ state: 'ok', model: 'openai:fast-model' });
+  });
+
+  it('treats an empty endpoint suffix like an unpinned selector', () => {
+    expect(
+      diagnoseFastModelSetting({
+        fastModel: 'openai:fast-model\0',
+        settings: makeSettings(),
+        environment: { FAST_API_KEY: 'secret' },
+      }),
+    ).toEqual({ state: 'ok', model: 'openai:fast-model' });
+  });
+
+  it('reports missing_credential when the envKey is absent from the environment snapshot', () => {
+    expect(
+      diagnoseFastModelSetting({
+        fastModel: 'openai:fast-model',
+        settings: makeSettings(),
+        environment: { OTHER_KEY: 'value' },
+      }),
+    ).toEqual({
+      state: 'invalid',
+      issue: 'missing_credential',
+      model: 'openai:fast-model',
+    });
+  });
+
+  it('skips missing_credential when the environment snapshot is empty', () => {
+    expect(
+      diagnoseFastModelSetting({
+        fastModel: 'openai:fast-model',
+        settings: makeSettings(),
+        environment: {},
+      }),
+    ).toEqual({ state: 'ok', model: 'openai:fast-model' });
+  });
+
+  it('accepts a fast model that inherits the main model credential from settings', () => {
+    const settings = {
+      security: {
+        auth: { selectedType: 'openai', apiKey: 'settings-api-key' },
+      },
+      model: { name: 'main-model' },
+      modelProviders: {
+        openai: [
+          {
+            id: 'main-model',
+            name: 'Main model',
+            envKey: 'FAST_API_KEY',
+          },
+          {
+            id: 'fast-model',
+            name: 'Fast model',
+            envKey: 'FAST_API_KEY',
+          },
+        ],
+      },
+    } as unknown as Settings;
+    expect(
+      diagnoseFastModelSetting({
+        fastModel: 'openai:fast-model',
+        settings,
+        environment: { OTHER_KEY: 'value' },
+      }),
+    ).toEqual({ state: 'ok', model: 'openai:fast-model' });
+  });
+
+  it('reports no_active_auth for a bare selector without an active auth type', () => {
+    expect(
+      diagnoseFastModelSetting({
+        fastModel: 'fast-model',
+        settings: makeSettings({ security: {} }),
+        environment: {},
+      }),
+    ).toEqual({
+      state: 'invalid',
+      issue: 'no_active_auth',
+      model: 'fast-model',
+    });
+  });
+});

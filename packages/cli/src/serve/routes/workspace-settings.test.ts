@@ -861,6 +861,24 @@ describe('POST /workspace/settings', () => {
       }
     });
 
+    it('publishes a credential-free fastModelDiagnostic on GET /workspace/settings', async () => {
+      const { app } = makeApp({
+        userSettings: {
+          fastModel: 'openai:missing\0https://user:sk-secret@host.example/v1',
+        },
+      });
+
+      const res = await request(app).get('/workspace/settings');
+
+      expect(res.status).toBe(200);
+      expect(JSON.stringify(res.body)).not.toContain('sk-secret');
+      expect(res.body.fastModelDiagnostic).toEqual({
+        state: 'invalid',
+        issue: 'model_not_found',
+        model: 'openai:missing',
+      });
+    });
+
     it('persists the raw selector but answers and broadcasts the scrubbed value', async () => {
       const { app, persistSetting, broadcastSettingsChanged } = makeApp();
 

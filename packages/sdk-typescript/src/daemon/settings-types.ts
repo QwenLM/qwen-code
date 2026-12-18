@@ -30,6 +30,21 @@ export interface DaemonSettingDescriptor {
   };
 }
 
+export type DaemonFastModelIssue =
+  | 'malformed_selector'
+  | 'no_active_auth'
+  | 'model_not_found'
+  | 'unsupported_role'
+  | 'endpoint_pin_mismatch'
+  | 'missing_credential';
+
+export interface DaemonFastModelDiagnostic {
+  state: 'ok' | 'unset' | 'invalid';
+  /** Credential-free model selector display. */
+  model?: string;
+  issue?: DaemonFastModelIssue;
+}
+
 export interface DaemonWorkspaceSettingsStatus {
   v: 1;
   warnings?: Array<{
@@ -37,6 +52,7 @@ export interface DaemonWorkspaceSettingsStatus {
     recovered: boolean;
   }>;
   settings: DaemonSettingDescriptor[];
+  fastModelDiagnostic?: DaemonFastModelDiagnostic;
 }
 
 export interface DaemonWorkspaceSettingWriteOptions {

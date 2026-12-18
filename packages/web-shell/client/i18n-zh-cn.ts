@@ -3033,6 +3033,18 @@ export const ZH: Messages = {
   'sidebar.renameAiSuggesting': '正在生成标题…',
   'sidebar.renameAiSuggestEmpty': '对话内容不足，无法生成标题',
   'sidebar.renameAiSuggestTooLarge': '对话内容过大，无法生成标题',
+  'sidebar.renameAiSuggestNoModel':
+    '没有可用的快速模型，请在模型设置中配置后重试',
+  'sidebar.renameAiSuggestRateLimited':
+    '快速模型被限流或额度不足，请稍后重试或在模型设置中更换快速模型',
+  'sidebar.renameAiSuggestAuthError':
+    '快速模型鉴权失败，请检查 API Key 或在模型设置中更换快速模型',
+  'sidebar.renameAiSuggestNetworkError':
+    '无法连接快速模型服务，请检查网络或服务地址后重试',
+  'sidebar.renameAiSuggestTimeout':
+    '快速模型响应超时，请稍后重试或在模型设置中更换快速模型',
+  'sidebar.renameAiSuggestInvalidResponse':
+    '快速模型返回了无法识别的内容，请重试或在模型设置中更换快速模型',
   'sidebar.renameAiSuggestFailed': '生成标题失败',
   'sidebar.deleteFailed': '删除会话失败',
   'sidebar.newSessionFailed': '创建新会话失败',

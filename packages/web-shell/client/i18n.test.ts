@@ -308,6 +308,12 @@ describe('web-shell i18n catalog', () => {
       'sidebar.renameAiSuggesting',
       'sidebar.renameAiSuggestEmpty',
       'sidebar.renameAiSuggestTooLarge',
+      'sidebar.renameAiSuggestNoModel',
+      'sidebar.renameAiSuggestRateLimited',
+      'sidebar.renameAiSuggestAuthError',
+      'sidebar.renameAiSuggestNetworkError',
+      'sidebar.renameAiSuggestTimeout',
+      'sidebar.renameAiSuggestInvalidResponse',
       'sidebar.renameAiSuggestFailed',
     ] as const;
     for (const key of keys) {

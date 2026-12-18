@@ -237,6 +237,8 @@ export type {
   DaemonWorkspaceSkillStatus,
   DaemonWorkspaceToolStatus,
   DaemonSettingDescriptor,
+  DaemonFastModelDiagnostic,
+  DaemonFastModelIssue,
   DaemonWorkspaceSettingsStatus,
   DaemonSettingUpdateResult,
   DaemonWorkspaceProvidersStatus,

@@ -700,6 +700,77 @@ describe('DaemonResourcePills & SidebarHealthStrips resource headroom', () => {
     }
   });
 
+  it('shows a fast-model warning strip only for an invalid diagnostic and opens settings on click', () => {
+    const onOpenFastModelSettings = vi.fn();
+    const invalidDiagnostic = {
+      state: 'invalid' as const,
+      issue: 'model_not_found' as const,
+      model: 'openai:missing',
+    };
+    const summary = resolveSidebarResourceSummary({
+      overloadPaused: false,
+      ...healthySnapshots,
+      fastModelDiagnostic: invalidDiagnostic,
+      showResourceStrip: false,
+      language: 'zh-CN',
+    });
+    expect(summary.hasRailAlert).toBe(true);
+    expect(summary.hasStrips).toBe(true);
+    expect(summary.railStripCount).toBe(1);
+
+    const el = renderNode(
+      <SidebarHealthStrips
+        overloadPaused={false}
+        overloadLabel="系统过载"
+        onInspectOverload={vi.fn()}
+        loadAdmission={healthySnapshots.loadAdmission}
+        hostMemory={healthySnapshots.hostMemory}
+        diskSpace={healthySnapshots.diskSpace}
+        fastModelDiagnostic={invalidDiagnostic}
+        onOpenFastModelSettings={onOpenFastModelSettings}
+        onInspectDiskSpace={vi.fn()}
+        showResourceStrip={false}
+        language="zh-CN"
+        showLabel={true}
+        styles={{}}
+      />,
+    );
+    const strip = el.querySelector<HTMLButtonElement>(
+      '[data-web-shell-fast-model-strip]',
+    )!;
+    expect(strip).not.toBeNull();
+    expect(strip.dataset.issue).toBe('model_not_found');
+    expect(strip.textContent).toContain('快速模型不可用');
+    expect(strip.getAttribute('aria-label')).toContain('openai:missing');
+    expect(strip.getAttribute('aria-label')).toContain('模型未配置');
+    act(() => strip.click());
+    expect(onOpenFastModelSettings).toHaveBeenCalledTimes(1);
+
+    act(() => root!.unmount());
+    root = null;
+    container?.remove();
+    container = null;
+
+    const healthy = renderNode(
+      <SidebarHealthStrips
+        overloadPaused={false}
+        overloadLabel="系统过载"
+        onInspectOverload={vi.fn()}
+        loadAdmission={healthySnapshots.loadAdmission}
+        hostMemory={healthySnapshots.hostMemory}
+        diskSpace={healthySnapshots.diskSpace}
+        fastModelDiagnostic={{ state: 'ok', model: 'openai:fast-model' }}
+        onOpenFastModelSettings={onOpenFastModelSettings}
+        onInspectDiskSpace={vi.fn()}
+        showResourceStrip={false}
+        language="zh-CN"
+        showLabel={true}
+        styles={{}}
+      />,
+    );
+    expect(healthy.innerHTML).toBe('');
+  });
+
   it('isolates Arabic summary numerals with LRI/PDI while leaving LTR locales bare', () => {
     const headroom = buildDaemonResourceHeadroom(healthySnapshots);
     const arLine = formatResourceSummaryLine(headroom, 'ar')!;
