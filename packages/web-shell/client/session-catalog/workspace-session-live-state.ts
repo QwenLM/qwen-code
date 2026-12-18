@@ -120,6 +120,7 @@ function liveSessionsDigest(
         s.activeWorkState ?? null,
         s.hasRunningBackgroundTasks ?? false,
         s.backgroundTurn ?? null,
+        s.retryStatus ?? null,
         s.isWaitingForPermission,
         s.isWaitingForUserQuestion,
         s.hasTurnError ?? false,

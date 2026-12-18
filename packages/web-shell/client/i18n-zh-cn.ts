@@ -8,6 +8,7 @@ import { MANAGED_EXTENSION_MESSAGES_ZH } from './components/managed/managed-exte
 import { MANAGED_LIFECYCLE_MESSAGES_ZH } from './components/managed/managed-lifecycle-messages.js';
 import { ACTIVITY_MESSAGES_ZH } from './components/sidebar/activity-messages.js';
 import { MESSAGE_DELETION_MESSAGES_ZH } from './components/message-deletion-messages.js';
+import { TURN_BOOKMARKS_MESSAGES_ZH } from './components/turn-bookmarks-messages.js';
 import { TRAJECTORY_EXECUTION_MESSAGES_ZH } from './trajectory/execution-messages.js';
 import { FILES_MESSAGES_ZH } from './components/artifacts/files-messages.js';
 import { TOKEN_USAGE_MESSAGES_ZH } from './components/artifacts/token-usage-messages.js';
@@ -3043,6 +3044,10 @@ export const ZH: Messages = {
     `确定删除“${v?.['name'] ?? ''}”吗？删除后不可恢复。`,
   'sidebar.clients': (v) => `${v?.count ?? 0} 个客户端`,
   'sidebar.running': '运行中',
+  'retryStatus.compact': (v) => {
+    const reason = v?.['reason'];
+    return `重试中 (${v?.attempt ?? 0}/${v?.maxRetries ?? 0}${reason ? ` · ${reason}` : ''})`;
+  },
   'sidebar.activeWork': '有活动任务',
   'sidebar.activityUnknown': '后台活动状态未知',
   'sidebar.waitingForApproval': '等待批准',
@@ -4445,6 +4450,11 @@ export const ZH: Messages = {
   'status.disconnected': '断开连接',
   'stream.cancel': '按 Esc 取消',
   'stream.cancelArmed': '再按一次 Esc 停止',
+  'stream.retryNow': '立即重试',
+  'stream.retryStatus': (v) =>
+    `重试中 ${v?.attempt ?? 0}/${v?.maxRetries ?? 0} · ${v?.remaining ?? '0s'}`,
+  'stream.retryStatusTitle': (v) =>
+    `重试中（第 ${v?.attempt ?? 0}/${v?.maxRetries ?? 0} 次），${v?.remaining ?? '0s'} 后重试`,
   'stream.duration': (v) => {
     const hours = Number(v?.hours ?? 0);
     const minutes = Number(v?.minutes ?? 0);
@@ -4669,6 +4679,7 @@ export const ZH: Messages = {
   'userMessage.edit': '编辑消息',
   'message.moreActions': '更多操作',
   ...MESSAGE_DELETION_MESSAGES_ZH,
+  ...TURN_BOOKMARKS_MESSAGES_ZH,
   'userMessage.editSubmit': '发送',
   'userMessage.editSending': '发送中…',
   'userMessage.editBusy': '请先等待当前轮次结束再编辑。',
