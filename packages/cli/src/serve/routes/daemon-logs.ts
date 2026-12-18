@@ -51,7 +51,7 @@ const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 // secret values via `?search=`. Closing quotes are optional at end-of-line so
 // truncated log lines with unclosed quotes still redact through the line end.
 const ESCAPED_QUOTED_VALUE =
-  '(?:"(?:[^"\\\\\\r\\n]|\\\\.)*(?:"|$)|\'(?:[^\'\\\\\\r\\n]|\\\\.)*(?:\'|$))';
+  '(?:"(?:[^"\\\\\\r\\n]|\\\\.)*(?:"|\\\\?$)|\'(?:[^\'\\\\\\r\\n]|\\\\.)*(?:\'|\\\\?$))';
 const BEARER_OR_BASIC_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi;
 // Bounded scheme length (RFC 3986 schemes are short) keeps worst-case matching
 // linear even on adversarial hyphenated text with no `://`.
@@ -73,7 +73,7 @@ const COOKIE_HEADER_UNQUOTED_RE = new RegExp(
   'gi',
 );
 const SENSITIVE_KEY_ALT =
-  '(?:aws[_-]?secret[_-]?access[_-]?key|secret[_-]?access[_-]?key|access[_-]?key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|runtime[_-]?token|session[_-]?token|bearer[_-]?token|csrf[_-]?token|token|password|passwd|pwd|secret|client[_-]?secret|private[_-]?key|cookie|set-cookie|x-api-key|x-auth-token)';
+  '(?:secret[_-]?key|aws[_-]?secret[_-]?access[_-]?key|secret[_-]?access[_-]?key|access[_-]?key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|runtime[_-]?token|session[_-]?token|bearer[_-]?token|csrf[_-]?token|token|password|passwd|pwd|secret|client[_-]?secret|private[_-]?key|cookie|set-cookie|x-api-key|x-auth-token)';
 const SENSITIVE_KV_QUOTED_RE = new RegExp(
   `((?:["']|(?<![A-Za-z0-9]))${SENSITIVE_KEY_ALT}["']?\\s*[:=]\\s*)${ESCAPED_QUOTED_VALUE}`,
   'gi',
@@ -88,8 +88,23 @@ const GITHUB_PAT_RE = /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g;
 const AWS_KEY_RE = /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g;
 const JWT_TOKEN_RE =
   /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
-const PEM_PRIVATE_KEY_BEGIN_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/i;
-const PEM_PRIVATE_KEY_END_RE = /-----END [A-Z0-9 ]*PRIVATE KEY-----/i;
+const PEM_PRIVATE_KEY_BEGIN_RE =
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/i;
+const PEM_PRIVATE_KEY_BEGIN_SCAN_RE =
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/gi;
+const PEM_PRIVATE_KEY_END_SCAN_RE =
+  /-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/gi;
+
+function findFrom(
+  re: RegExp,
+  text: string,
+  from: number,
+): RegExpExecArray | null {
+  re.lastIndex = from;
+  const match = re.exec(text);
+  re.lastIndex = 0;
+  return match;
+}
 
 function redactSingleLogLine(line: string): string {
   return line
@@ -112,46 +127,49 @@ function redactPemAwareLine(
   line: string,
   inPemPrivateKey: boolean,
 ): { redacted: string; inPemPrivateKey: boolean } {
-  const beginMatch = PEM_PRIVATE_KEY_BEGIN_RE.exec(line);
-  const endMatch = PEM_PRIVATE_KEY_END_RE.exec(line);
+  // Handles any number of PEM blocks on one line iteratively by index, so a
+  // line packed with blocks costs linear time and no call stack.
+  let prefix = '';
+  let pos = 0;
+  let inPem = inPemPrivateKey;
 
-  if (inPemPrivateKey) {
-    if (endMatch) {
-      const endStart = endMatch.index;
-      const endFinish = endStart + endMatch[0].length;
-      const beforeEnd = endStart > 0 ? '[REDACTED] ' : '';
-      const afterEnd = redactSingleLogLine(line.slice(endFinish));
+  for (;;) {
+    if (inPem) {
+      const endMatch = findFrom(PEM_PRIVATE_KEY_END_SCAN_RE, line, pos);
+      if (!endMatch) {
+        return { redacted: `${prefix}[REDACTED]`, inPemPrivateKey: true };
+      }
+      if (endMatch.index > pos) {
+        prefix += '[REDACTED] ';
+      }
+      prefix += endMatch[0];
+      pos = endMatch.index + endMatch[0].length;
+      inPem = false;
+      continue;
+    }
+
+    const beginMatch = findFrom(PEM_PRIVATE_KEY_BEGIN_SCAN_RE, line, pos);
+    if (!beginMatch) {
       return {
-        redacted: `${beforeEnd}${endMatch[0]}${afterEnd}`,
+        redacted: `${prefix}${redactSingleLogLine(line.slice(pos))}`,
         inPemPrivateKey: false,
       };
     }
-    return { redacted: '[REDACTED]', inPemPrivateKey: true };
-  }
-
-  if (beginMatch) {
-    const beginStart = beginMatch.index;
-    const beginFinish = beginStart + beginMatch[0].length;
-    const prefix = redactSingleLogLine(line.slice(0, beginStart));
-    const afterBegin = line.slice(beginFinish);
-    const sameLineEnd = PEM_PRIVATE_KEY_END_RE.exec(afterBegin);
+    if (beginMatch.index > pos) {
+      prefix += redactSingleLogLine(line.slice(pos, beginMatch.index));
+    }
+    prefix += beginMatch[0];
+    pos = beginMatch.index + beginMatch[0].length;
+    const sameLineEnd = findFrom(PEM_PRIVATE_KEY_END_SCAN_RE, line, pos);
     if (sameLineEnd) {
-      const suffix = redactSingleLogLine(
-        afterBegin.slice(sameLineEnd.index + sameLineEnd[0].length),
-      );
-      return {
-        redacted: `${prefix}${beginMatch[0]} [REDACTED] ${sameLineEnd[0]}${suffix}`,
-        inPemPrivateKey: false,
-      };
+      prefix += ' [REDACTED] ';
+      prefix += sameLineEnd[0];
+      pos = sameLineEnd.index + sameLineEnd[0].length;
+      continue;
     }
-    const trailing = afterBegin.trim().length > 0 ? ' [REDACTED]' : '';
-    return {
-      redacted: `${prefix}${beginMatch[0]}${trailing}`,
-      inPemPrivateKey: true,
-    };
+    const trailing = line.slice(pos).trim().length > 0 ? ' [REDACTED]' : '';
+    return { redacted: `${prefix}${trailing}`, inPemPrivateKey: true };
   }
-
-  return { redacted: redactSingleLogLine(line), inPemPrivateKey: false };
 }
 
 export function redactDaemonLogText(text: string): string {

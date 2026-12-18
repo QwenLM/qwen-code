@@ -492,6 +492,64 @@ describe('registerDaemonLogsRoutes', () => {
     expect(directPem).toContain('[REDACTED]');
   });
 
+  it('redacts trailing-backslash unclosed quotes, secret_key aliases, PGP blocks, and second same-line PEM blocks', async () => {
+    const dir = await makeTempDir();
+    const logPath = path.join(dir, 'more-secrets.log');
+    const lines = [
+      '2026-12-18T00:00:01.000Z [WARN] [DAEMON] runId=e2 pid=9 port=4170 payload={"password":"abcTrailSecret\\',
+      "2026-12-18T00:00:02.000Z [WARN] [DAEMON] runId=e2 pid=9 port=4170 password='abcTrailSingleSecret\\",
+      '2026-12-18T00:00:03.000Z [WARN] [DAEMON] runId=e2 pid=9 port=4170 Cookie: sid="abcTrailCookieSecret\\',
+      '2026-12-18T00:00:04.000Z [WARN] [DAEMON] runId=e2 pid=9 port=4170 secret_key=secretKeyVal aws_secret_key=awsSecretKeyVal secretKey=camelSecretKeyVal',
+      '2026-12-18T00:00:05.000Z [ERROR] [DAEMON] runId=e2 pid=9 port=4170 pgp dump:',
+      '-----BEGIN PGP PRIVATE KEY BLOCK-----',
+      'PgpSecretBodyLine',
+      '-----END PGP PRIVATE KEY BLOCK-----',
+      '2026-12-18T00:00:06.000Z [INFO] [DAEMON] runId=e2 pid=9 port=4170 post-pgp benign record ok',
+      '2026-12-18T00:00:07.000Z [ERROR] [DAEMON] runId=e2 pid=9 port=4170 inline=-----BEGIN PRIVATE KEY----- FirstInlineSecret -----END PRIVATE KEY----- -----BEGIN PRIVATE KEY----- SecondInlineSecret -----END PRIVATE KEY----- tail',
+    ];
+    await fs.writeFile(logPath, `${lines.join('\n')}\n`);
+
+    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const res = await fetch(`${url}/daemon/logs`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as DaemonLogsResponse;
+    const combined = body.entries.map((e) => e.raw).join('\n');
+
+    for (const leaked of [
+      'abcTrailSecret',
+      'abcTrailSingleSecret',
+      'abcTrailCookieSecret',
+      'secretKeyVal',
+      'awsSecretKeyVal',
+      'camelSecretKeyVal',
+      'PgpSecretBodyLine',
+      'FirstInlineSecret',
+      'SecondInlineSecret',
+    ]) {
+      expect(combined).not.toContain(leaked);
+    }
+
+    expect(body.entries[4]?.raw).toContain(
+      '-----END PGP PRIVATE KEY BLOCK-----',
+    );
+    expect(body.entries[5]?.raw).toContain('post-pgp benign record ok');
+    expect(body.entries[6]?.raw).toContain('-----END PRIVATE KEY-----');
+    expect(body.entries[6]?.raw).toContain('tail');
+
+    for (const probe of [
+      'abcTrailSecret',
+      'secretKeyVal',
+      'PgpSecretBodyLine',
+      'SecondInlineSecret',
+    ]) {
+      const probeRes = await fetch(
+        `${url}/daemon/logs?search=${encodeURIComponent(probe)}`,
+      );
+      const probeBody = (await probeRes.json()) as DaemonLogsResponse;
+      expect(probeBody.returnedCount).toBe(0);
+    }
+  });
+
   it('runs redaction in linear time on adversarial inputs without ReDoS', () => {
     const adversarial = [
       `Authorization:${' '.repeat(50_000)}x`,
