@@ -78,6 +78,10 @@ import { useMessagesFromBlocks } from '../hooks/useMessages';
 import { useSessionArtifacts } from '../hooks/useSessionArtifacts';
 import { ReportedArtifactRegistration } from './ReportedArtifactRegistration';
 import {
+  SplitPaneDragHandle,
+  SplitPaneMoveButtons,
+} from './SplitPaneOrderControls';
+import {
   useFillFollowup,
   useFollowupTranscriptTail,
 } from './FollowupSuggestions';
@@ -349,6 +353,16 @@ export interface ChatPaneProps {
   onToggleMaximize?: () => void;
   /** Whether this pane is currently the maximized (solo) one. */
   isMaximized?: boolean;
+  /** 0-based position in SplitView when pane reordering is enabled. */
+  paneOrderIndex?: number;
+  /** Total open panes in SplitView when pane reordering is enabled. */
+  paneOrderCount?: number;
+  /** Move this pane earlier (-1) or later (+1) in SplitView. */
+  onMovePane?: (direction: -1 | 1) => void;
+  /** Grid uses the labelled move buttons rather than diagonal arrow moves. */
+  keyboardReorderEnabled?: boolean;
+  onPaneDragStart?: (event: React.DragEvent<HTMLButtonElement>) => void;
+  onPaneDragEnd?: (event: React.DragEvent<HTMLButtonElement>) => void;
   onError?: (error: unknown, fallback: string) => void;
   onImageIngestionNotice?: (tone: 'warning' | 'error', message: string) => void;
   /** Host slash-command callback shared with the main chat composer. */
@@ -413,6 +427,12 @@ export function ChatPane({
   onClose,
   onToggleMaximize,
   isMaximized = false,
+  paneOrderIndex,
+  paneOrderCount,
+  onMovePane,
+  keyboardReorderEnabled,
+  onPaneDragStart,
+  onPaneDragEnd,
   onError,
   onImageIngestionNotice,
   onSlashCommand,
@@ -2565,6 +2585,13 @@ export function ChatPane({
     workspace.workspaceCwd,
   ]);
 
+  const showReorderControls =
+    Boolean(onMovePane) &&
+    paneOrderIndex !== undefined &&
+    paneOrderCount !== undefined &&
+    paneOrderCount > 1 &&
+    !isMaximized;
+
   return (
     <section
       ref={paneRootRef}
@@ -2601,6 +2628,18 @@ export function ChatPane({
         <header
           className={`${styles.header} ${workspaceAccentClass ?? ''}`.trim()}
         >
+          {/* Single gate keeps the grip, move buttons and trailing slot aligned. */}
+          {showReorderControls && (
+            <SplitPaneDragHandle
+              title={headerLabel}
+              canMoveEarlier={paneOrderIndex > 0}
+              canMoveLater={paneOrderIndex + 1 < paneOrderCount}
+              onMove={onMovePane!}
+              keyboardReorderEnabled={keyboardReorderEnabled}
+              onDragStart={onPaneDragStart}
+              onDragEnd={onPaneDragEnd}
+            />
+          )}
           {paneStatusLabel && (
             <span
               role="img"
@@ -2673,8 +2712,18 @@ export function ChatPane({
             meta={headerMeta}
             status={paneStatus}
             trailing={
-              onOpenInChat || onToggleMaximize || onClose ? (
+              showReorderControls ||
+              onOpenInChat ||
+              onToggleMaximize ||
+              onClose ? (
                 <>
+                  {showReorderControls && (
+                    <SplitPaneMoveButtons
+                      canMoveEarlier={paneOrderIndex > 0}
+                      canMoveLater={paneOrderIndex + 1 < paneOrderCount}
+                      onMove={onMovePane!}
+                    />
+                  )}
                   {onOpenInChat && (
                     <button
                       type="button"

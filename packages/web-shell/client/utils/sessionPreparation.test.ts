@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createAndAttachSessionForPrompt } from './sessionPreparation';
+import {
+  createAndAttachSessionForPrompt,
+  runSessionCreatedCallback,
+} from './sessionPreparation';
 
 type CreateSessionArgs = Parameters<typeof createAndAttachSessionForPrompt>[0];
 const sessionResult = { sessionId: 'session-1' };
@@ -30,6 +33,49 @@ function prepareSession(
     ...args,
   });
 }
+
+describe('runSessionCreatedCallback', () => {
+  it('listens for abort before invoking the callback and ignores its late rejection', async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    let rejectHost!: (reason?: unknown) => void;
+    const hostPromise = new Promise<void>((_, reject) => {
+      rejectHost = reject;
+    });
+    const waiting = runSessionCreatedCallback(() => {
+      controller.abort();
+      return hostPromise;
+    }, controller.signal);
+
+    await expect(waiting).resolves.toBeUndefined();
+    rejectHost(new Error('late host rejection'));
+    await Promise.resolve();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('does not invoke a callback with an already-aborted signal', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const callback = vi.fn();
+
+    await expect(
+      runSessionCreatedCallback(callback, controller.signal),
+    ).resolves.toBeUndefined();
+    expect(callback).not.toHaveBeenCalled();
+  });
+
+  it('keeps the host callback timeout when the signal never aborts', async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const waiting = runSessionCreatedCallback(
+      () => new Promise<void>(() => {}),
+      controller.signal,
+    );
+    const rejection = waiting.catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await rejection).toEqual(new Error('onSessionCreated timed out'));
+  });
+});
 
 describe('createAndAttachSessionForPrompt', () => {
   it('folds the approval mode into createSession and applies the model after attach', async () => {

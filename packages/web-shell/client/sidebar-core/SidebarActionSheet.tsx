@@ -71,7 +71,8 @@ export function SidebarActionSheet({
   const [activeSubpageId, setActiveSubpageId] = useState<string | null>(null);
   const [loadingSubpageId, setLoadingSubpageId] = useState<string | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
-  const pendingCloseActionRef = useRef<(() => void) | null>(null);
+  const openRef = useRef(open);
+  const pendingCloseActionRef = useRef<(() => boolean | void) | null>(null);
   const returnFocusOnCloseRef = useRef(true);
   const lastReturnFocusElRef = useRef<HTMLElement | null>(null);
   const loadRequestRef = useRef(0);
@@ -88,8 +89,8 @@ export function SidebarActionSheet({
     pendingCloseActionRef.current = null;
     lastReturnFocusElRef.current = null;
     if (action) {
-      action();
-      return;
+      // A deferred action can be invalidated while the sheet is closing.
+      if (action() !== false) return;
     }
     if (returnFocusOnCloseRef.current && focusTarget?.isConnected) {
       focusTarget.focus({ preventScroll: true });
@@ -97,7 +98,10 @@ export function SidebarActionSheet({
   }, []);
 
   useEffect(() => {
+    openRef.current = open;
     if (open) {
+      // Finish the previous close before replacing its action's focus anchor.
+      if (pendingCloseActionRef.current) finishClose();
       returnFocusOnCloseRef.current = true;
       lastReturnFocusElRef.current = returnFocusEl ?? null;
       return undefined;
@@ -107,7 +111,7 @@ export function SidebarActionSheet({
       return () => window.clearTimeout(timer);
     }
     return undefined;
-  }, [finishClose, open, returnFocusEl]);
+  }, [finishClose, open, returnFocusEl, targetId]);
 
   useEffect(() => {
     loadRequestRef.current += 1;
@@ -136,7 +140,7 @@ export function SidebarActionSheet({
     return () => window.cancelAnimationFrame(raf);
   }, [activeSubpageId, open]);
 
-  const closeAndRun = (action: () => void) => {
+  const closeAndRun = (action: () => boolean | void) => {
     pendingCloseActionRef.current = action;
     onOpenChange(false);
   };
@@ -278,7 +282,8 @@ export function SidebarActionSheet({
         }}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
-          finishClose();
+          // Ignore a previous sheet's delayed unmount event after a reopen.
+          if (!openRef.current) finishClose();
         }}
       >
         <div className="flex items-start gap-2 px-3 pt-1 pb-1.5">

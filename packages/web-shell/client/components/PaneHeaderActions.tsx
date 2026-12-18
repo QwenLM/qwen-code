@@ -203,12 +203,24 @@ export function PaneHeaderActions({
     const header = rootRef.current?.parentElement;
     if (!header) return;
 
+    let observedReorderHandle: HTMLElement | null = null;
     const update = () => {
       if (metaRef.current) {
         preferredMetaWidthRef.current = metaRef.current.scrollWidth;
       }
       if (hostRef.current) {
         preferredWidthRef.current = hostRef.current.scrollWidth;
+      }
+      // Hidden panes can remove the grip while both content widths are zero.
+      const reorderHandle = header.querySelector<HTMLElement>(
+        '[data-testid="pane-drag-handle"]',
+      );
+      if (observedReorderHandle !== reorderHandle) {
+        if (observedReorderHandle) {
+          observer.unobserve(observedReorderHandle);
+        }
+        observedReorderHandle = reorderHandle;
+        if (reorderHandle) observer.observe(reorderHandle);
       }
       const neededMeta = hasMeta ? preferredMetaWidthRef.current : 0;
       const neededHost = hasHostActions ? preferredWidthRef.current : 0;
@@ -240,6 +252,7 @@ export function PaneHeaderActions({
       );
       const statusDotWidth = statusDot?.offsetWidth ?? 0;
       const statusDotGap = statusDotWidth > 0 ? headerGap : 0;
+      const reorderHandleWidth = reorderHandle?.offsetWidth ?? 0;
       const available =
         header.clientWidth -
         padding -
@@ -247,6 +260,8 @@ export function PaneHeaderActions({
         statusDotGap -
         workspaceTagWidth -
         workspaceTagGap -
+        reorderHandleWidth -
+        (reorderHandleWidth > 0 ? headerGap : 0) -
         TITLE_MIN_WIDTH_PX -
         trailingWidth -
         headerGap -
@@ -258,15 +273,19 @@ export function PaneHeaderActions({
       setCollapsed(neededHost > 0 && neededHost > available);
     };
 
-    update();
     const observer = new ResizeObserver(update);
+    const mutationObserver = new MutationObserver(update);
+    update();
     observer.observe(header);
+    mutationObserver.observe(header, { childList: true });
     if (metaRef.current) observer.observe(metaRef.current);
     if (hostRef.current) observer.observe(hostRef.current);
     if (trailingRef.current) observer.observe(trailingRef.current);
-    return () => observer.disconnect();
-    // The status dot is a sibling outside every observed box, so its
-    // appearance/disappearance changes the budget without resizing any of them.
+    return () => {
+      observer.disconnect();
+      mutationObserver.disconnect();
+    };
+    // Status and the reorder grip are siblings outside every observed box.
   }, [hasHostActions, hasMeta, status]);
 
   return (

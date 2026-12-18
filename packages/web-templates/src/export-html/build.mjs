@@ -451,15 +451,32 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // plus this PR's restart-recovery dismissal keys measures 2,159,098 injected
 // JS bytes on both Node 22.23.4 and 26.12.1 (component CSS 1,989,262), +2,535
 // over the 2,156,563 row above. Re-track with the same 713 / 1,713 margins.
-// Merging the model-hover-effort branch on top of that baseline measures
+// Split View slice 2 merged with latest main 34a1c49a609e measures 2,159,315
+// injected JS bytes on CI's Build unit-test tree (run 49816135743) and
+// identically on local Node 22.23.4 x64 (component CSS 1,992,678, separate).
+// The merged tree crosses the previous 2,159,300 ceiling by 15 bytes after
+// upstream Web Shell growth since 1c293b1b4210; the Split View slice 2
+// interactive catalogs remain transcript-stubbed (their new splitView.* keys
+// are absent from transcript.js), the third-party input mix is unchanged and
+// FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713 margins.
+// Merging the model-hover-effort branch on top of the 2,157,587 row measures
 // 2,159,505 injected JS bytes (+1,918 bytes from the added reasoning.effort.*
 // keys in the EN/ZH-CN/AR i18n catalogs inlined into transcript; third-party
 // inputs unchanged and FORBIDDEN_DOCUMENT_INPUTS passes). Re-track with the
 // same 713 / 1,713 margins.
+// Merging model-hover-effort (2,159,505) and Split View slice 2 onto the
+// shared tree measures 2,159,661 injected JS bytes on local Node 22.23.4 x64
+// (component CSS 1,993,022, separate). The Split View slice 2 interactive
+// catalogs remain transcript-stubbed, third-party inputs are unchanged and
+// FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713 margins.
+// Merging latest main 7ee86c378e30 adds 14 bytes from the archived-sessions
+// Arabic transcript stub (#20938), measuring 2,159,675 injected JS bytes
+// (component CSS 1,994,617, separate). Third-party inputs are unchanged and
+// FORBIDDEN_DOCUMENT_INPUTS passes; re-track with the same 713 / 1,713 margins.
 // Merging main 775bbd39b7e7 (the 2,159,505 model-hover-effort row) on top of
 // the 2,159,098 row plus this PR's restart-recovery dismissal keys measures
 // 2,160,152 injected JS bytes on both Node 22.23.4 and 26.12.1 (component CSS
-// 1,994,617), +647 over the 2,159,505 row above. The four dismissal keys
+// 1,994,617), +647 over the 2,159,505 model-hover-effort row. The four dismissal keys
 // remain this PR's catalog delta in the document entry and
 // FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713 margins.
 // Merging main 93a7bbdb7732 (#20818 task-notification XML filter, #20938
@@ -491,11 +508,54 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // and its five locale catalogs measures 2,170,740 injected JS bytes on Node
 // 22.23.4 (component CSS 2,009,288). Re-track with the same 713 / 1,713
 // margins.
-// Merging main 665c1bee1bab (through #21109) with this PR's turn-bookmark
-// transcript stubs and catalog entries measures 2,170,952 injected JS bytes on
-// Node 24.22.1 (component CSS 2,012,738), +212 over the 2,170,740 row above.
+// Merging latest main a970e3191a13 (after #21113 and later renderer trims)
+// into Split View slice 2 measures 2,170,037 injected JS bytes identically on
+// Node 22.23.4 and 26.12.1 x64 (component CSS 2,009,288, separate; first-party
+// pre-minify 2,197,734). The Split View slice 2 interactive catalogs remain
+// transcript-stubbed, third-party input mix is unchanged and
+// FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713 margins.
+// Merging latest main ccc65fa28da4 (#20989 retry visibility) into Split View
+// slice 2 measures 2,170,768 injected JS bytes on Node 22.23.4 x64 (component
+// CSS 2,009,288, separate; first-party pre-minify 2,198,958), +28 over main's
+// 2,170,740 row. The Split View slice 2 interactive catalogs remain
+// transcript-stubbed, third-party input mix is unchanged and
+// FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713 margins.
+// Merging latest main 812d5fc9092e (#21109 typography tokens, #21068 browser
+// notification diagnostics, #21120 follow-up suggestions, #21127 inline model
+// defaults) into Split View slice 2 measures 2,170,769 injected JS bytes on
+// Node 22.23.4 x64 (component CSS 2,011,447, separate; first-party pre-minify
+// 2,198,959), +1 over the 2,170,768 row above. The Split View slice 2
+// interactive catalogs remain transcript-stubbed, third-party input mix is
+// unchanged and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same
+// 713 / 1,713 margins.
+// Merging latest main c210e107072f (#21124 editable follow-up suggestions,
+// #21202 static-import command-metadata test, #21119 serve MCP restart session
+// restore) into Split View slice 2 measures 2,170,769 injected JS bytes on
+// Node 22.23.4 x64, unchanged over the 812d5fc9092e row above (component CSS
+// 2,011,872, separate; first-party pre-minify 2,198,959). The Split View slice 2
+// interactive catalogs remain transcript-stubbed, third-party input mix is
+// unchanged and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same
+// 713 / 1,713 margins.
+// Merging main 665c1bee1bab (through #21109) with turn-bookmark transcript
+// stubs and catalog entries measures 2,170,952 injected JS bytes on
+// Node 24.22.1 (component CSS 2,012,738), +212 over the 2,170,740 row.
 // Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_170_952;
+// Merging latest main c3709123f441 (turn bookmarks, mobile Session Overview,
+// core auto-compaction, SDK 0.22.1, a11y scale follow-ups) into Split View
+// slice 2 with both split-view and turn-bookmark transcript stubs measures
+// 2,170,980 injected JS bytes on Node 22.23.4 x64 (component CSS 2,013,369,
+// separate; first-party pre-minify 2,200,257), +28 over the 2,170,952 row
+// above. The Split View slice 2 interactive catalogs remain transcript-stubbed,
+// third-party input mix is unchanged and FORBIDDEN_DOCUMENT_INPUTS passes.
+// Re-track with the same 713 / 1,713 margins.
+// Merging latest main 8b2e45df6317 (fresh empty session coalescing, ACP
+// quarantine/shard diagnostics, inline follow-up visibility, raw-px residual
+// guard) into Split View slice 2 measures 2,170,953 injected JS bytes on
+// Node 22.23.4 x64 (component CSS 2,014,443, separate; first-party pre-minify
+// 2,200,415), +1 over main's 2,170,952 row. The Split View slice 2 interactive
+// catalogs remain transcript-stubbed, third-party input mix is unchanged and
+// FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_170_953;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

@@ -12,6 +12,7 @@ import type { DaemonSessionActions } from '@qwen-code/web-shell/daemon-react-sdk
 import { I18nProvider } from '../i18n';
 import { WebShellPortalRootContext } from '../portalRoot';
 import { PaneHeaderActions } from './PaneHeaderActions';
+import { SplitPaneDragHandle } from './SplitPaneOrderControls';
 import { renderSplitPaneUsageActions } from './SplitPaneUsageActions';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -76,6 +77,7 @@ function stubWidths(opts: {
   trailing?: number;
   workspaceTag?: number;
   statusDot?: number;
+  reorderGrip?: number;
 }): void {
   const header = container!.querySelector('header') as HTMLElement;
   const host = hostEl();
@@ -129,6 +131,15 @@ function stubWidths(opts: {
       });
     }
   }
+  const grip = container!.querySelector<HTMLElement>(
+    '[data-testid="pane-drag-handle"]',
+  );
+  if (grip && opts.reorderGrip != null) {
+    Object.defineProperty(grip, 'offsetWidth', {
+      configurable: true,
+      value: opts.reorderGrip,
+    });
+  }
 }
 
 function collapse(): void {
@@ -171,6 +182,91 @@ describe('PaneHeaderActions', () => {
     expect(
       container!.querySelector('[data-testid="host-action"]')?.textContent,
     ).toBe('Share');
+  });
+
+  it('accounts for the real reorder grip when computing the overflow threshold', () => {
+    render(
+      <header>
+        <SplitPaneDragHandle title="Threshold pane" onMove={vi.fn()} />
+        <span>Title that needs its reserved space</span>
+        <PaneHeaderActions
+          trailing={
+            <button type="button" data-testid="pane-close">
+              x
+            </button>
+          }
+        >
+          <button type="button">Host action</button>
+        </PaneHeaderActions>
+      </header>,
+    );
+    // 340 - 20 padding - 64 title - 100 trailing - 8 header gap - 4 action gap
+    // is 144. The 22px grip and its 8px gap leave only 114 for the 120px host.
+    container!.querySelector<HTMLElement>('header')!.style.padding = '0 10px';
+    container!.querySelector<HTMLElement>('header')!.style.gap = '8px';
+    container!.querySelector<HTMLElement>(
+      '[data-testid="pane-header-actions"]',
+    )!.style.gap = '4px';
+    stubWidths({
+      header: 340,
+      hostActions: 120,
+      trailing: 100,
+      reorderGrip: 22,
+    });
+    act(() => {
+      resizeCallback?.([], {} as ResizeObserver);
+    });
+    expect(
+      container!.querySelector('[data-testid="pane-header-overflow"]'),
+    ).not.toBeNull();
+    expect(
+      container!.querySelector('[data-testid="pane-header-actions-inline"]'),
+    ).toBeNull();
+  });
+
+  it('releases replaced DOM observation targets', async () => {
+    const observed = new Set<Element>();
+    vi.spyOn(globalThis, 'ResizeObserver').mockImplementation((callback) => {
+      resizeCallback = callback;
+      return {
+        observe(target) {
+          observed.add(target);
+        },
+        unobserve(target) {
+          observed.delete(target);
+        },
+        disconnect() {
+          observed.clear();
+        },
+      };
+    });
+    render(
+      <header>
+        <SplitPaneDragHandle title="Observed pane" onMove={vi.fn()} />
+        <PaneHeaderActions>
+          <button type="button">Host action</button>
+        </PaneHeaderActions>
+      </header>,
+    );
+    stubWidths({ header: 400, hostActions: 80 });
+    act(() => {
+      resizeCallback?.([], {} as ResizeObserver);
+    });
+    const previous = container!.querySelector<HTMLElement>(
+      '[data-testid="pane-drag-handle"]',
+    )!;
+    expect(observed.has(previous)).toBe(true);
+
+    await act(async () => {
+      previous.replaceWith(previous.cloneNode(true));
+    });
+
+    const replacement = container!.querySelector<HTMLElement>(
+      '[data-testid="pane-drag-handle"]',
+    )!;
+    expect(replacement).not.toBe(previous);
+    expect(observed.has(replacement)).toBe(true);
+    expect(observed.has(previous)).toBe(false);
   });
 
   it('collapses host actions into an overflow menu with menuitems', async () => {

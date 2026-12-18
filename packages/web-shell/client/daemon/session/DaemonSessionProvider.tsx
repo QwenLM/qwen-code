@@ -2413,6 +2413,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   undefined,
                   current.errorStatus,
                 ),
+                sessionClosed: undefined,
               }));
             }
             const getWorkspaceCapabilities =
@@ -2730,6 +2731,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 errorStatus: undefined,
                 missingSession: false,
                 sessionArchived: undefined,
+                sessionClosed: undefined,
                 transcriptTooLarge: retainTranscriptTooLarge(
                   current.transcriptTooLarge,
                   targetSessionId,
@@ -2906,7 +2908,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               freshSession.markIfFresh(nextSession);
             }
             loadingRequestedSession = false;
-            inFlight.set(nextSession);
+            inFlight.attach(nextSession);
             if (!legacyClientIdDependency && nextSession.clientId) {
               clientIdRef.current = nextSession.clientId;
               persistStableClientId(
@@ -3817,6 +3819,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             workflowModePending: false,
             status: 'connected',
             sessionId: activeSession.sessionId,
+            sessionClosed: undefined,
             freshEmptySession: isFreshEmptySession ? true : undefined,
             followupScope,
             sessionContext: activeProductSessionContext,
@@ -5130,6 +5133,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               errorStatus: undefined,
               missingSession: false,
               sessionArchived: undefined,
+              sessionClosed: true,
               transcriptTooLarge: undefined,
             }));
             return;
@@ -5468,6 +5472,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 ),
                 transcriptTooLarge: undefined,
                 missingSession: false,
+                sessionClosed: undefined,
                 capabilities: capabilities ?? current.capabilities,
                 loadingTranscript: undefined,
                 catchingUp: undefined,
@@ -5509,6 +5514,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               missingSession:
                 missingLoadedSession || current.missingSession === true,
               sessionArchived: isSessionArchivedHttpError(error) || undefined,
+              sessionClosed: undefined,
               transcriptTooLarge: parseTranscriptTooLargeError(error),
               capabilities: capabilities ?? current.capabilities,
               loadingTranscript: undefined,
@@ -5596,6 +5602,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             ),
             missingSession: false,
             sessionArchived: undefined,
+            sessionClosed: undefined,
             transcriptTooLarge: retainTranscriptTooLarge(
               current.transcriptTooLarge,
               recoverySessionId,
@@ -5902,6 +5909,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   ),
                   transcriptTooLarge: undefined,
                   missingSession,
+                  sessionClosed: undefined,
                   ...(authFailure || missingSession
                     ? {
                         sessionId: undefined,
@@ -6825,6 +6833,14 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     };
   }, [appSession, connection.sessionId, viewStateSupported]);
 
+  const connectionContextValue = useMemo(
+    () =>
+      hasSessionAdapter || workspace?.hasSessionAdapter
+        ? { ...connection, hasSessionAdapter: true as const }
+        : connection,
+    [connection, hasSessionAdapter, workspace?.hasSessionAdapter],
+  );
+
   return (
     <GeneratedUiScopeContext.Provider value={generatedUiScopeContext}>
       <McpAppGeneratedUiOwnerContext.Provider value={generatedUiOwner}>
@@ -6835,7 +6851,9 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 <DaemonTurnNavigationContext.Provider
                   value={turnNavigationStore}
                 >
-                  <DaemonConnectionContext.Provider value={connection}>
+                  <DaemonConnectionContext.Provider
+                    value={connectionContextValue}
+                  >
                     <DaemonPromptStatusContext.Provider value={promptStatus}>
                       <DaemonSessionNoticesContext.Provider
                         value={noticesValue}

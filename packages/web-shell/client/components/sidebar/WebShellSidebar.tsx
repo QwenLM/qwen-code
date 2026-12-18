@@ -52,6 +52,8 @@ import {
   type SessionMetadataResult,
 } from '@qwen-code/sdk/daemon';
 import type { ManagedArchivedSessionsStatus } from '../managed/ManagedArchivedSessions';
+import { useSidebarSplitCoordination } from '../../hooks/useSidebarSplitCoordination';
+import type { SplitViewProps } from '../SplitView';
 import {
   appendManagedArchivedWorkspaceOptions,
   isManagedWorkspaceFilter,
@@ -117,7 +119,6 @@ import {
 } from '../../utils/navigationUrl';
 import { requestToast } from '../ToastHost';
 import { SessionActionMenuItems } from './SessionActionMenuItems';
-import { MAX_SPLIT_PANES } from '../../utils/splitUrl';
 import { McpAppGeneratedUiOwnerContext } from '../../mcpAppHostContext';
 import { Input } from '../ui/input';
 import { Button } from '../ui/button';
@@ -416,6 +417,7 @@ interface ActionSheetTarget {
   standalone?: StandaloneSessionRowAdapter;
   recent?: boolean;
   ambiguousId?: boolean;
+  isArchived?: boolean;
   workspaceLabel?: string;
   childSessionCount?: number;
   stack?: SessionStackInfo;
@@ -747,8 +749,11 @@ interface WebShellSidebarProps {
   onOpenWorkspacesOverview?: () => void;
   onOpenSplitView: () => void;
   onAddSessionToSplitView?: (sessionId: string) => void;
+  onFocusSplitPane?: (sessionId: string) => void;
   onForkSessionToManaged?: (target: ForkToManagedSessionTarget) => void;
   splitSessionIds?: readonly string[];
+  pendingIntentIdsRef?: SplitViewProps['pendingIntentIdsRef'];
+  splitPaneWorkspaceCwds?: ReadonlyMap<string, string>;
   /** Whether to offer the in-window split view (large screens only). */
   canOpenSplitView?: boolean;
   onNewSession: (workspaceCwd?: string) => Promise<boolean> | boolean;
@@ -1303,8 +1308,11 @@ export function WebShellSidebar({
   onOpenWorkspacesOverview,
   onOpenSplitView,
   onAddSessionToSplitView,
+  onFocusSplitPane,
   onForkSessionToManaged,
   splitSessionIds,
+  pendingIntentIdsRef,
+  splitPaneWorkspaceCwds,
   canOpenSplitView,
   onNewSession,
   overloadPaused = false,
@@ -3188,6 +3196,14 @@ export function WebShellSidebar({
       workspaces,
     ],
   );
+  const { appendTouchItems, appendMenuItem, getRowIndicator } =
+    useSidebarSplitCoordination({
+      splitSessionIds,
+      pendingIntentIdsRef,
+      splitPaneWorkspaceCwds,
+      onFocusSplitPane,
+      onAddSessionToSplitView,
+    });
   const getSessionWorkspaceCwd = useCallback(
     (session: DaemonSessionSummary) =>
       resolveSessionWorkspaceScope(session).cwd,
@@ -6785,7 +6801,13 @@ export function WebShellSidebar({
         recent,
         touch,
         ambiguousId,
-      }: { recent?: boolean; touch?: boolean; ambiguousId?: boolean },
+        isArchived,
+      }: {
+        recent?: boolean;
+        touch?: boolean;
+        ambiguousId?: boolean;
+        isArchived?: boolean;
+      },
     ) => {
       const items: SessionActionSheetItem[] = [];
       const branchAction = !standalone && getBranchAction(session);
@@ -6885,33 +6907,25 @@ export function WebShellSidebar({
           ));
       const collidesStandalone =
         !standalone && standaloneSessionIds.has(session.sessionId);
-      if (
+      const splitEligible =
         !standalone &&
         !ambiguousId &&
         !conflictsPrimary &&
         !collidesStandalone &&
-        (!recent || scope.kind === 'primary') &&
         (session.sessionId !== connection.sessionId || isCurrent) &&
         canUseWorkspaceQualifiedActions(scope) &&
-        isSplitViewSessionSource(session.sourceType) &&
+        isSplitViewSessionSource(session.sourceType);
+      const splitContext = { sessionId: session.sessionId, isCurrent, busy, t };
+      const canSplit =
+        splitEligible &&
+        !isArchived &&
         canOpenSplitView &&
-        onAddSessionToSplitView &&
-        sessionActionItems.has('split')
-      ) {
-        const reason = splitSessionIds?.includes(session.sessionId)
-          ? t('sidebar.splitAlreadyOpen')
-          : (splitSessionIds?.length ?? 0) >= MAX_SPLIT_PANES
-            ? t('sidebar.splitAtCapacity', { max: MAX_SPLIT_PANES })
-            : isCurrent && !splitSessionIds
-              ? t('sidebar.splitCurrentDisabled')
-              : undefined;
-        items.push({
-          id: 'split',
-          label: t('sidebar.addToSplitView'),
-          disabled: busy || Boolean(reason),
-          disabledTitle: reason,
-          onSelect: () => onAddSessionToSplitView(session.sessionId),
-        });
+        sessionActionItems.has('split');
+      if (canSplit && !recent && touch) {
+        appendTouchItems(items, splitContext, scope.cwd);
+      }
+      if (canSplit && (!recent || scope.kind === 'primary')) {
+        appendMenuItem(items, splitContext);
       }
       const forkAction = buildForkToManagedAction(
         session,
@@ -7116,13 +7130,13 @@ export function WebShellSidebar({
       registeredPrimaryWorkspace?.id,
       t,
       canOpenSplitView,
-      onAddSessionToSplitView,
       onForkSessionToManaged,
       canUseWorkspaceQualifiedActions,
       sessions,
       primaryPinnedSessions,
       standaloneSessionIds,
-      splitSessionIds,
+      appendTouchItems,
+      appendMenuItem,
       canRenameSession,
       openRenameDialog,
       handleRenameFromMenu,
@@ -7602,6 +7616,14 @@ export function WebShellSidebar({
       const menuActions = actions.filter(
         (item) => !inlineActions.includes(item),
       );
+      const hasSplitAction = actions.some((action) => action.id === 'split');
+      const { indicator: splitIndicator, hasSplitIndicator } = getRowIndicator({
+        sessionId: session.sessionId,
+        sessionLabel: label,
+        workspaceCwd: resolveSessionWorkspaceScope(session).cwd,
+        allowIndicator: !standalone && !selectionMode && !options.ambiguousId,
+        canAddToSplit: hasSplitAction && !useActionSheet && !busy,
+      });
       const showMoreActions = menuActions.length > 0;
       const sessionActionCount =
         (recent ? 2 : inlineActions.length) + Number(showMoreActions);
@@ -7615,6 +7637,7 @@ export function WebShellSidebar({
           standalone,
           recent,
           ambiguousId: options.ambiguousId,
+          isArchived: options.isArchived,
           workspaceLabel: standalone ? t('sidebar.noWorkspace') : undefined,
           childSessionCount: tree?.childCount || undefined,
           stack: tree?.stack ?? stacksById.get(session.sessionId),
@@ -7658,10 +7681,11 @@ export function WebShellSidebar({
       // need the slot held at the hover actions' width at rest so hover reveal
       // never slides them under the pointer. In detailed rows PR, goal, and
       // stack badges move to the second line, leaving only the tree toggle
-      // adjacent to the slot.
+      // and any split badge adjacent to the slot.
       const reserveActionsWidth = details
-        ? Boolean(tree && tree.childCount > 0)
-        : hasPrBadge ||
+        ? hasSplitIndicator || Boolean(tree && tree.childCount > 0)
+        : hasSplitIndicator ||
+          hasPrBadge ||
           hasGoalMarker ||
           Boolean(stackInfo) ||
           Boolean(tree && tree.childCount > 0);
@@ -7793,6 +7817,7 @@ export function WebShellSidebar({
               <SessionRowMeta
                 details={details}
                 useActionSheet={useActionSheet}
+                splitIndicator={splitIndicator}
                 reserveActionsWidth={reserveActionsWidth}
                 actionsWidthPx={
                   useActionSheet
@@ -8043,6 +8068,7 @@ export function WebShellSidebar({
       openGroupMenuFromAnchor,
       invalidateGroupCatalogRequests,
       currentSessionActive,
+      getRowIndicator,
       resolveSessionWorkspaceScope,
       saveRename,
       sessionActionItems,
@@ -9481,6 +9507,7 @@ export function WebShellSidebar({
       touch: true,
       recent: actionSheetTarget.recent,
       ambiguousId,
+      isArchived: actionSheetTarget.isArchived,
     });
     const showGroup = items.some((item) => item.id === 'group');
     const watch = describeSessionWatch(

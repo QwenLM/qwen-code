@@ -586,7 +586,15 @@ test('navigates hidden tool and question approvals without answering them @smoke
     },
   });
   await expect(onePending).toHaveCount(0);
-  await expect(split.locator(':scope > header [role="status"]')).toBeEmpty();
+  // Scope each live region by its own test id: the header hosts both the
+  // pending-count region and the share-confirmation region, so an unscoped
+  // role="status" locator is ambiguous under strict mode.
+  await expect(
+    split.locator('[role="status"][data-testid="split-view-pending-status"]'),
+  ).toBeEmpty();
+  await expect(
+    split.locator('[role="status"][data-testid="split-share-status"]'),
+  ).toBeEmpty();
   await expect(
     split.getByRole('button', { name: 'back', exact: true }),
   ).toBeFocused();

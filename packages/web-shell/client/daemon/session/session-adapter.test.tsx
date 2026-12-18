@@ -463,4 +463,88 @@ describe('WebShellSessionAdapter provider lifecycle', () => {
       ),
     ).toHaveLength(0);
   });
+
+  it.each([
+    ['workspace adapter only', true, false, true],
+    ['session adapter only', false, true, true],
+    ['no adapter', false, false, undefined],
+  ] as const)(
+    'publishes adapter presence through the existing connection for %s',
+    async (_label, workspaceBacked, sessionBacked, expected) => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        new Response('{}', { status: 404 }),
+      );
+      const baseClient = new FakeAdapterClient({
+        baseUrl: 'http://host.example',
+      });
+      const adapter: WebShellSessionAdapter = {
+        createClient: () => baseClient,
+        create: async (client) =>
+          new DaemonSessionClient({
+            client,
+            session: {
+              sessionId: 'marker-created',
+              attached: false,
+              context: { kind: 'standalone' },
+            },
+          }),
+        load: async (client, sessionId) =>
+          new DaemonSessionClient({
+            client,
+            session: {
+              sessionId,
+              attached: false,
+              context: { kind: 'standalone' },
+            },
+          }),
+        submitPrompt: async () => ({
+          promptId: 'unused',
+          completion: Promise.resolve(),
+        }),
+      };
+      let connection: DaemonSessionContextValue['connection'] | undefined;
+      function Harness() {
+        connection = useDaemonSession().connection;
+        return null;
+      }
+      container = document.createElement('div');
+      document.body.appendChild(container);
+      root = createRoot(container);
+      await act(async () => {
+        root!.render(
+          <DaemonWorkspaceProvider
+            baseUrl="http://host.example"
+            {...(workspaceBacked
+              ? {
+                  sessionAdapter: {
+                    ...adapter,
+                    supportsWorkspace: true as const,
+                  },
+                }
+              : {})}
+          >
+            <DaemonSessionProvider
+              sessionContext={
+                sessionBacked
+                  ? { kind: 'standalone' }
+                  : { kind: 'workspace', cwd: '/workspace/example' }
+              }
+              autoConnect={false}
+              {...(sessionBacked ? { sessionAdapter: adapter } : {})}
+            >
+              <Harness />
+            </DaemonSessionProvider>
+          </DaemonWorkspaceProvider>,
+        );
+      });
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+      await vi.waitFor(() => expect(connection).toBeDefined());
+      if (expected) {
+        expect(connection?.hasSessionAdapter).toBe(expected);
+      } else {
+        expect(connection).not.toHaveProperty('hasSessionAdapter');
+      }
+      await act(async () => root!.unmount());
+    },
+  );
 });

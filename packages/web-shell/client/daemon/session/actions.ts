@@ -476,6 +476,7 @@ export function getConnectionAfterSessionClear(
     delete next.backgroundTurn;
     delete next.finishedBackgroundTurnId;
     delete next.backgroundTurnObservedAt;
+    delete next.sessionClosed;
     delete next.retryStatus;
     delete next.standaloneSession;
     // Drop the session-scoped raw snapshots (both carry the cleared
@@ -3426,6 +3427,7 @@ export function createDaemonSessionActions({
             errorStatus: undefined,
             transcriptTooLarge: undefined,
             missingSession: false,
+            sessionClosed: undefined,
           };
         });
         return nextSession;
@@ -3564,6 +3566,7 @@ export function createDaemonSessionActions({
         missingSession: false,
         error: undefined,
         errorStatus: undefined,
+        sessionClosed: undefined,
         transcriptTooLarge: undefined,
       }));
       setNewSessionNonce((nonce) => nonce + 1);

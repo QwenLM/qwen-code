@@ -19,6 +19,7 @@ import {
 } from '../availability.js';
 import {
   abortSessionEventStream,
+  claimCreatedPanePageHideHandoff,
   clearSessionEventStream,
   createInFlightSessionGuard,
   createSessionEventStreamControls,
@@ -27,6 +28,7 @@ import {
   detachOutgoingSession,
   isReconnectSuperseded,
   isSessionEventStreamLive,
+  registerCreatedPanePageHideHandoff,
   registerSessionPageHideRelease,
   restartSessionEventStream,
   waitForSessionEventStreamReconnect,
@@ -876,6 +878,143 @@ describe('session-event-stream helpers', () => {
         expect(restoredDetach).toHaveBeenCalledWith({ keepalive: true });
       } finally {
         unregister();
+      }
+    });
+
+    it('transfers creation ownership only after the provider registers its attachment', async () => {
+      const adapterOwned = new WeakSet<DaemonSessionClient>();
+      const attachment = {
+        sessionId: 'created-provider-pending',
+        clientId: 'created-provider-client',
+        detach: vi.fn(async () => undefined),
+      } as unknown as DaemonSessionClient;
+      adapterOwned.add(attachment);
+      const creatorState = createSessionPageHideState(
+        'http://provider.invalid',
+        'creator-token',
+      );
+      const providerState = createSessionPageHideState(
+        'http://provider.invalid',
+        'provider-token',
+      );
+      const creatorGuard = createInFlightSessionGuard(
+        creatorState,
+        adapterOwned,
+      );
+      const providerGuard = createInFlightSessionGuard(
+        providerState,
+        adapterOwned,
+      );
+      const handoff = vi.fn(() => creatorGuard.take(attachment));
+      const forgetHandoff = registerCreatedPanePageHideHandoff({
+        sessionId: attachment.sessionId,
+        clientId: attachment.clientId,
+        baseUrl: 'http://provider.invalid',
+        handoff,
+      });
+      creatorGuard.set(attachment);
+      const releaseCreator = registerSessionPageHideRelease({
+        sessionRef: { current: undefined },
+        teardownRef: { current: creatorState },
+        eventStreamRef: { current: undefined },
+        reconnectAbortRef: { current: undefined },
+        pendingSessionLoadRef: { current: undefined },
+        adapterOwnedSessions: adapterOwned,
+      });
+      const releaseProvider = registerSessionPageHideRelease({
+        sessionRef: { current: undefined },
+        teardownRef: { current: providerState },
+        eventStreamRef: { current: undefined },
+        reconnectAbortRef: { current: undefined },
+        pendingSessionLoadRef: { current: undefined },
+        adapterOwnedSessions: adapterOwned,
+      });
+      try {
+        expect(
+          claimCreatedPanePageHideHandoff({
+            sessionId: 'another-session',
+            clientId: attachment.clientId,
+            baseUrl: 'http://provider.invalid',
+          }),
+        ).toBe(false);
+        expect(creatorState.inFlightSessions.has(attachment)).toBe(true);
+
+        expect(handoff).not.toHaveBeenCalled();
+        providerGuard.attach(attachment);
+        expect(handoff).toHaveBeenCalledOnce();
+        expect(creatorState.inFlightSessions.has(attachment)).toBe(false);
+        expect(providerState.inFlightSessions.has(attachment)).toBe(true);
+
+        window.dispatchEvent(new Event('pagehide'));
+        window.dispatchEvent(new Event('pagehide'));
+        await Promise.resolve();
+        expect(attachment.detach).toHaveBeenCalledExactlyOnceWith({
+          keepalive: true,
+        });
+        expect(
+          claimCreatedPanePageHideHandoff({
+            sessionId: attachment.sessionId,
+            clientId: attachment.clientId,
+          }),
+        ).toBe(false);
+      } finally {
+        forgetHandoff();
+        releaseCreator();
+        releaseProvider();
+      }
+    });
+
+    it('keeps same-name handoffs isolated per daemon endpoint', () => {
+      const create = () =>
+        vi.fn(() => {
+          handoffCalls.push(created);
+          return true;
+        });
+      const handoffCalls: string[] = [];
+      let created = 'a';
+      const handoffA = create();
+      created = 'b';
+      const handoffB = create();
+      const identity = {
+        sessionId: 'same-session',
+        clientId: 'same-client',
+      };
+      const forgetA = registerCreatedPanePageHideHandoff({
+        ...identity,
+        baseUrl: 'https://daemon-a.invalid',
+        handoff: handoffA,
+      });
+      const forgetB = registerCreatedPanePageHideHandoff({
+        ...identity,
+        baseUrl: 'https://daemon-b.invalid',
+        handoff: handoffB,
+      });
+      try {
+        expect(
+          claimCreatedPanePageHideHandoff({
+            ...identity,
+            baseUrl: 'https://daemon-c.invalid',
+          }),
+        ).toBe(false);
+        expect(handoffA).not.toHaveBeenCalled();
+        expect(
+          claimCreatedPanePageHideHandoff({
+            ...identity,
+            baseUrl: 'https://daemon-b.invalid',
+          }),
+        ).toBe(true);
+        expect(handoffA).not.toHaveBeenCalled();
+        expect(handoffB).toHaveBeenCalledOnce();
+        expect(
+          claimCreatedPanePageHideHandoff({
+            ...identity,
+            baseUrl: 'https://daemon-a.invalid',
+          }),
+        ).toBe(true);
+        expect(handoffA).toHaveBeenCalledOnce();
+      } finally {
+        forgetA();
+        forgetB();
       }
     });
   });

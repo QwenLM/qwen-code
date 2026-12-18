@@ -12,6 +12,7 @@ export interface SessionRowMetaProps {
   reserveActionsWidth: boolean;
   actionsWidthPx: number;
   hasPrBadge: boolean;
+  splitIndicator?: ReactNode;
   prBadge: ReactNode;
   goalMarker: ReactNode;
   scheduledTaskMarker: ReactNode;
@@ -62,6 +63,7 @@ export function SessionRowMeta({
   reserveActionsWidth,
   actionsWidthPx,
   hasPrBadge,
+  splitIndicator,
   prBadge,
   goalMarker,
   scheduledTaskMarker,
@@ -123,6 +125,7 @@ export function SessionRowMeta({
   if (!useActionSheet && !details) {
     return (
       <>
+        {splitIndicator}
         {stackMarker}
         {prBadge}
         {goalMarker}
@@ -161,6 +164,9 @@ export function SessionRowMeta({
 
   return (
     <>
+      {splitIndicator ? (
+        <span className={styles.sessionSplitIndicator}>{splitIndicator}</span>
+      ) : null}
       <div
         className={cx(
           styles.sessionMetaSlot,

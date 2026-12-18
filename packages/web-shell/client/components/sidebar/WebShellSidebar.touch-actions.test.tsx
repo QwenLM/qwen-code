@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type {
   DaemonSessionGroupCatalog,
@@ -86,6 +86,9 @@ const { WebShellPortalRootContext } = await import('../../portalRoot');
 const { AutofixPrContext } = await import('../autofixPr/AutofixPrContext');
 const { indexAutofixPrWatches } = await import('../../utils/autofixPrWatches');
 const { WebShellSidebar } = await import('./WebShellSidebar');
+const { SidebarActionSheet } = await import(
+  '../../sidebar-core/SidebarActionSheet'
+);
 
 installSidebarDomShims();
 
@@ -1246,4 +1249,325 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     });
     expect(startInNewSession).not.toHaveBeenCalled();
   });
+
+  it('hands off focus from a touch ActionSheet without loading single chat', async () => {
+    vi.useFakeTimers();
+    setTouchMedia(true);
+    active.sessions = [
+      makeSession('alpha', {
+        displayName: 'Alpha pane',
+        workspaceCwd: '/tmp/project',
+      }),
+      makeSession('beta', {
+        displayName: 'Beta pane',
+        workspaceCwd: '/tmp/project',
+      }),
+    ];
+    const paneFocusTarget = document.createElement('button');
+    paneFocusTarget.textContent = 'Target pane';
+    document.body.appendChild(paneFocusTarget);
+    const onFocusSplitPane = vi.fn(() => {
+      paneFocusTarget.focus({ preventScroll: true });
+    });
+    const onAddSessionToSplitView = vi.fn();
+    const portalRoot = document.createElement('div');
+    document.body.appendChild(portalRoot);
+
+    act(() => {
+      root?.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={portalRoot}>
+            <WebShellSidebar
+              collapsed={false}
+              onCollapsedChange={() => {}}
+              onOpenSettings={() => {}}
+              onOpenDaemonStatus={() => {}}
+              onOpenScheduledTasks={() => {}}
+              onOpenGoals={() => {}}
+              onOpenSessions={() => {}}
+              onOpenSplitView={() => {}}
+              canOpenSplitView
+              splitSessionIds={['alpha', 'beta']}
+              splitPaneWorkspaceCwds={
+                new Map([
+                  ['alpha', '/tmp/project'],
+                  ['beta', '/tmp/project'],
+                ])
+              }
+              onAddSessionToSplitView={onAddSessionToSplitView}
+              onFocusSplitPane={onFocusSplitPane}
+              onNewSession={() => false}
+              onLoadSession={loadSession}
+              onError={() => {}}
+            />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    await flushSidebar();
+
+    const moreButtons = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(
+        'button[aria-label="More actions"]',
+      ),
+    );
+    act(() => {
+      click(moreButtons[1]!);
+    });
+
+    const sheet = portalRoot.querySelector<HTMLElement>(
+      '[data-web-shell-session-action-sheet]',
+    )!;
+    expect(sheet).not.toBeNull();
+    const focusAction = Array.from(sheet.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Focus pane 2'),
+    );
+    expect(focusAction).toBeDefined();
+    await act(async () => {
+      click(focusAction!);
+      await Promise.resolve();
+    });
+    act(() => {
+      vi.runAllTimers();
+    });
+    expect(onFocusSplitPane).toHaveBeenCalledExactlyOnceWith('beta');
+    expect(document.activeElement).toBe(paneFocusTarget);
+    expect(loadSession).not.toHaveBeenCalled();
+    paneFocusTarget.remove();
+    portalRoot.remove();
+  });
+
+  it.each([
+    'workspace',
+    'pane membership',
+    'focus handler',
+    'focus handler replacement',
+  ] as const)(
+    'revalidates deferred touch focus when the %s changes',
+    async (change) => {
+      vi.useFakeTimers();
+      setTouchMedia(true);
+      active.sessions = [
+        makeSession('alpha', {
+          displayName: 'Alpha pane',
+          workspaceCwd: '/tmp/project',
+        }),
+        makeSession('beta', {
+          displayName: 'Beta pane',
+          workspaceCwd: '/tmp/project',
+        }),
+      ];
+      const paneFocusTarget = document.createElement('button');
+      paneFocusTarget.textContent = 'Target pane';
+      document.body.appendChild(paneFocusTarget);
+      const onFocusSplitPane = vi.fn(() => {
+        paneFocusTarget.focus({ preventScroll: true });
+      });
+      const replacementPaneFocusTarget = document.createElement('button');
+      replacementPaneFocusTarget.textContent = 'Replacement target pane';
+      document.body.appendChild(replacementPaneFocusTarget);
+      const replacementFocusHandler = vi.fn(() => {
+        replacementPaneFocusTarget.focus({ preventScroll: true });
+      });
+      const portalRoot = document.createElement('div');
+      document.body.appendChild(portalRoot);
+      const renderForPaneOwner = (
+        paneCwd: string,
+        {
+          paneIds = ['alpha', 'beta'],
+          focusHandler = onFocusSplitPane,
+        }: {
+          paneIds?: readonly string[];
+          focusHandler?: ((sessionId: string) => void) | null;
+        } = {},
+      ) => {
+        act(() => {
+          root?.render(
+            <I18nProvider language="en">
+              <WebShellPortalRootContext.Provider value={portalRoot}>
+                <WebShellSidebar
+                  collapsed={false}
+                  onCollapsedChange={() => {}}
+                  onOpenSettings={() => {}}
+                  onOpenDaemonStatus={() => {}}
+                  onOpenScheduledTasks={() => {}}
+                  onOpenGoals={() => {}}
+                  onOpenSessions={() => {}}
+                  onOpenSplitView={() => {}}
+                  canOpenSplitView
+                  splitSessionIds={paneIds}
+                  splitPaneWorkspaceCwds={
+                    new Map([
+                      ['alpha', paneCwd],
+                      ['beta', paneCwd],
+                    ])
+                  }
+                  onAddSessionToSplitView={vi.fn()}
+                  onFocusSplitPane={focusHandler ?? undefined}
+                  onNewSession={() => false}
+                  onLoadSession={loadSession}
+                  onError={() => {}}
+                />
+              </WebShellPortalRootContext.Provider>
+            </I18nProvider>,
+          );
+        });
+      };
+      try {
+        renderForPaneOwner('/tmp/project');
+        await flushSidebar();
+        const moreButtons = Array.from(
+          container.querySelectorAll<HTMLButtonElement>(
+            'button[aria-label="More actions"]',
+          ),
+        );
+        act(() => {
+          click(moreButtons[1]!);
+        });
+        const sheet = portalRoot.querySelector<HTMLElement>(
+          '[data-web-shell-session-action-sheet]',
+        )!;
+        const focusAction = Array.from(sheet.querySelectorAll('button')).find(
+          (b) => b.textContent?.includes('Focus pane 2'),
+        );
+        expect(focusAction).toBeDefined();
+        await act(async () => {
+          click(focusAction!);
+          await Promise.resolve();
+        });
+
+        switch (change) {
+          case 'workspace':
+            renderForPaneOwner('/tmp/other-workspace');
+            break;
+          case 'pane membership':
+            renderForPaneOwner('/tmp/project', { paneIds: ['alpha'] });
+            break;
+          case 'focus handler':
+            renderForPaneOwner('/tmp/project', { focusHandler: null });
+            break;
+          case 'focus handler replacement':
+            renderForPaneOwner('/tmp/project', {
+              focusHandler: replacementFocusHandler,
+            });
+            break;
+        }
+        expect(onFocusSplitPane).not.toHaveBeenCalled();
+        act(() => {
+          vi.runAllTimers();
+        });
+        expect(onFocusSplitPane).not.toHaveBeenCalled();
+        expect(document.activeElement).not.toBe(paneFocusTarget);
+        if (change === 'focus handler replacement') {
+          expect(replacementFocusHandler).toHaveBeenCalledExactlyOnceWith(
+            'beta',
+          );
+          expect(document.activeElement).toBe(replacementPaneFocusTarget);
+        } else {
+          expect(replacementFocusHandler).not.toHaveBeenCalled();
+          expect(document.activeElement).toBe(moreButtons[1]);
+        }
+        expect(loadSession).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+        paneFocusTarget.remove();
+        replacementPaneFocusTarget.remove();
+        portalRoot.remove();
+      }
+    },
+  );
+
+  it.each([undefined, false] as const)(
+    'consumes a deferred action on reopen without leaking it into the next close (result=%s)',
+    (result) => {
+      vi.useFakeTimers();
+      const timeline: string[] = [];
+      const anchorA = document.createElement('button');
+      const anchorB = document.createElement('button');
+      document.body.append(anchorA, anchorB);
+      const focusA = anchorA.focus.bind(anchorA);
+      const focusB = anchorB.focus.bind(anchorB);
+      vi.spyOn(anchorA, 'focus').mockImplementation((options) => {
+        timeline.push('focus:A');
+        focusA(options);
+      });
+      vi.spyOn(anchorB, 'focus').mockImplementation((options) => {
+        timeline.push('focus:B');
+        focusB(options);
+      });
+      const actionA = vi.fn(() => {
+        timeline.push('action:A');
+        return result;
+      });
+      let reopenB!: () => void;
+      let closeB!: () => void;
+
+      function ControlledSheet() {
+        const [state, setState] = useState({ open: true, target: 'A' });
+        reopenB = () => {
+          timeline.push('reopen:B');
+          setState({ open: true, target: 'B' });
+        };
+        closeB = () => {
+          timeline.push('close:B');
+          setState((current) => ({ ...current, open: false }));
+        };
+        const targetA = state.target === 'A';
+        return (
+          <I18nProvider language="en">
+            <WebShellPortalRootContext.Provider value={portalRoot}>
+              <SidebarActionSheet
+                open={state.open}
+                onOpenChange={(open) =>
+                  setState((current) => ({ ...current, open }))
+                }
+                targetId={state.target}
+                label={state.target}
+                returnFocusEl={targetA ? anchorA : anchorB}
+                actions={[
+                  {
+                    id: targetA ? 'a' : 'b',
+                    label: targetA ? 'Deferred A' : 'Deferred B',
+                    icon: null,
+                    opensDialog: true,
+                    onSelect: targetA ? actionA : vi.fn(),
+                  },
+                ]}
+              />
+            </WebShellPortalRootContext.Provider>
+          </I18nProvider>
+        );
+      }
+
+      try {
+        act(() => root?.render(<ControlledSheet />));
+        const deferredA = Array.from(
+          portalRoot.querySelectorAll<HTMLButtonElement>('button'),
+        ).find((button) => button.textContent === 'Deferred A')!;
+        act(() => click(deferredA));
+        act(() => reopenB());
+        expect(actionA).toHaveBeenCalledTimes(1);
+        const reopenedTimeline =
+          result === false
+            ? ['reopen:B', 'action:A', 'focus:A']
+            : ['reopen:B', 'action:A'];
+
+        // A's FocusScope timer runs before B closes; it must not consume B's
+        // focus anchor while B is open. B's own close still restores it once.
+        expect(actionSheet().textContent).toContain('Deferred B');
+        act(() => vi.advanceTimersToNextTimer());
+        expect(actionSheet()).toHaveProperty('dataset.state', 'open');
+        expect(timeline).toEqual(reopenedTimeline);
+
+        act(() => closeB());
+        act(() => vi.runAllTimers());
+
+        expect(actionA).toHaveBeenCalledTimes(1);
+        expect(timeline).toEqual([...reopenedTimeline, 'close:B', 'focus:B']);
+      } finally {
+        anchorA.remove();
+        anchorB.remove();
+      }
+    },
+  );
 });

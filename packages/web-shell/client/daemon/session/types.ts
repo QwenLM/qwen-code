@@ -191,6 +191,8 @@ export interface DaemonConnectionState {
   supportedCommands?: DaemonSessionSupportedCommandsStatus;
   context?: DaemonSessionContextStatus;
   capabilities?: DaemonCapabilities;
+  /** Native creation must not replace a host-provided adapter on this path. */
+  hasSessionAdapter?: true;
   /** True while the current session transcript is being loaded. */
   loadingTranscript?: boolean;
   /** True while replaying buffered events after a reconnect. */
@@ -248,6 +250,8 @@ export interface DaemonConnectionState {
    * `session_archived` answer for the session it tried to load.
    */
   sessionArchived?: boolean;
+  /** True after the daemon authoritatively closed this attachment. */
+  sessionClosed?: boolean;
   /**
    * Structured metadata for a terminal `413 transcript_too_large` answer, so
    * the view can render a localized recovery card instead of the raw daemon

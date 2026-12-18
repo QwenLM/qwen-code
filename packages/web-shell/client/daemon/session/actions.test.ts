@@ -1168,6 +1168,7 @@ describe('getConnectionAfterSessionClear', () => {
         error: 'old error',
         errorStatus: 404,
         missingSession: true,
+        sessionClosed: true,
       } as DaemonConnectionState,
       'session-a',
     );
@@ -1196,6 +1197,7 @@ describe('getConnectionAfterSessionClear', () => {
     expect(next).not.toHaveProperty('finishedBackgroundTurnId');
     expect(next).not.toHaveProperty('supportedCommands');
     expect(next).not.toHaveProperty('context');
+    expect(next).not.toHaveProperty('sessionClosed');
     // Workspace-scoped slash commands and skills survive a clear so skill-backed
     // commands (e.g. /review) keep autocompleting in the fresh deferred session
     // before its first prompt creates a session (mirrors #6153 / #6066).

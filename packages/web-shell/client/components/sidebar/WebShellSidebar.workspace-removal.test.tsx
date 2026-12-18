@@ -382,6 +382,7 @@ function renderSidebar(
     standaloneSessionsReloadToken?: number;
     onLoadSession?: (sessionId: string, workspaceCwd?: string) => void;
     onAddSessionToSplitView?: (sessionId: string) => void;
+    onFocusSplitPane?: (sessionId: string) => void;
     canOpenSplitView?: boolean;
     splitSessionIds?: readonly string[];
     onLoadStandaloneSession?: (sessionId: string) => void;
@@ -430,6 +431,7 @@ function renderSidebar(
           onOpenSessions={() => {}}
           onOpenSplitView={() => {}}
           onAddSessionToSplitView={overrides.onAddSessionToSplitView}
+          onFocusSplitPane={overrides.onFocusSplitPane}
           canOpenSplitView={overrides.canOpenSplitView}
           splitSessionIds={overrides.splitSessionIds}
           onNewSession={overrides.onNewSession ?? (() => false)}
@@ -1033,6 +1035,30 @@ describe('WebShellSidebar session split action', () => {
     expect(item.title).toBe('This session is already open in Split View');
     await act(async () => click(item));
     expect(onAddSessionToSplitView).not.toHaveBeenCalled();
+  });
+
+  it('hides quick-add while a row is busy archiving', async () => {
+    let done!: (v: unknown) => void;
+    active.archiveSession.mockReturnValueOnce(new Promise((r) => (done = r)));
+    active.sessions.push(
+      { sessionId: 'current', workspaceCwd: '/tmp/project' },
+      {
+        sessionId: 'departing',
+        workspaceCwd: '/tmp/project',
+        displayName: 'Departing session',
+      },
+    );
+    renderSidebar({
+      canOpenSplitView: true,
+      splitSessionIds: ['current'],
+      onAddSessionToSplitView: vi.fn(),
+    });
+    await ensureWorkspaceExpanded('project');
+    const q = '[data-testid="sidebar-split-quick-add"]';
+    expect(container!.querySelector(q)).not.toBeNull();
+    await selectSessionMenuItem('Departing session', 'Archive');
+    expect(container!.querySelector(q)).toBeNull();
+    await act(async () => void done(undefined));
   });
 
   it('allows sessions from a trusted secondary workspace', async () => {

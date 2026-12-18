@@ -349,6 +349,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/message-deletion-messages.transcript-stub.ts',
     ],
     [
+      './client/components/split-view-messages.ts',
+      './client/components/split-view-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/turn-bookmarks-messages.ts',
       './client/components/turn-bookmarks-messages.transcript-stub.ts',
     ],

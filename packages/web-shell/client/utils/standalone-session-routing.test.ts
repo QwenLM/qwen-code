@@ -6,11 +6,28 @@ import {
   type DaemonCapabilities,
 } from '@qwen-code/sdk/daemon';
 
-import { keepWorkspaceSplitSessionIds } from './standalone-session-routing';
+import {
+  classifyWorkspaceSession,
+  keepWorkspaceSplitSessionIds,
+} from './standalone-session-routing';
 
 const capable = {
   features: [STANDALONE_SESSIONS_CAPABILITY],
 } as DaemonCapabilities;
+
+describe('classifyWorkspaceSession', () => {
+  it('keeps legacy workspace ids without probing a daemon without standalone support', async () => {
+    const getStandaloneSession = vi.fn();
+    await expect(
+      classifyWorkspaceSession(
+        { getStandaloneSession } as unknown as DaemonClient,
+        { features: [] } as unknown as DaemonCapabilities,
+        'workspace-session',
+      ),
+    ).resolves.toBe('workspace');
+    expect(getStandaloneSession).not.toHaveBeenCalled();
+  });
+});
 
 describe('keepWorkspaceSplitSessionIds', () => {
   it('fails closed while capabilities are unresolved', async () => {

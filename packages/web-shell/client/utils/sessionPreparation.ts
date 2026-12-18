@@ -15,6 +15,32 @@ import { isAbortError } from './errorDetail.js';
 
 const SESSION_CREATED_CALLBACK_TIMEOUT_MS = 30_000;
 
+/** Apply the same host lifecycle deadline to both creation entry points. */
+export async function runSessionCreatedCallback(
+  callback?: () => Promise<void> | void,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (!callback || signal?.aborted) return;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<void>((resolve) => {
+    onAbort = resolve;
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+  const timedOut = new Promise<never>((_, reject) => {
+    timeout = setTimeout(
+      () => reject(new Error('onSessionCreated timed out')),
+      SESSION_CREATED_CALLBACK_TIMEOUT_MS,
+    );
+  });
+  try {
+    await Promise.race([aborted, timedOut, callback()]);
+  } finally {
+    clearTimeout(timeout);
+    if (onAbort) signal?.removeEventListener('abort', onAbort);
+  }
+}
+
 type CreatedPromptSession = {
   sessionId: string;
   worktree?: { slug: string; path: string; branch: string };
@@ -234,20 +260,9 @@ export async function createAndAttachSessionForPrompt({
   try {
     if (onSessionCreated) {
       preparationStep = 'run onSessionCreated';
-      let timeout: ReturnType<typeof setTimeout> | undefined;
-      try {
-        await Promise.race([
-          onSessionCreated(sessionId, getDetachedSession(), created),
-          new Promise<never>((_, reject) => {
-            timeout = setTimeout(
-              () => reject(new Error('onSessionCreated timed out')),
-              SESSION_CREATED_CALLBACK_TIMEOUT_MS,
-            );
-          }),
-        ]);
-      } finally {
-        clearTimeout(timeout);
-      }
+      await runSessionCreatedCallback(() =>
+        onSessionCreated(sessionId, getDetachedSession(), created),
+      );
     }
     if (navigationOutcome.bound) {
       preparationStep = 'verify session identity';

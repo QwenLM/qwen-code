@@ -147,7 +147,7 @@ export interface SessionEndpoint {
 
 export interface SessionPageHideState {
   effectAbort: AbortController | undefined;
-  inFlightSessions: Map<DaemonSessionClient, SessionEndpoint>;
+  inFlightSessions: Map<DetachableDaemonSession, SessionEndpoint>;
   // A session outlives the endpoint props (kept across a same-session reload,
   // or created while the host moves to another daemon), so releasing it must
   // not follow the live endpoint.
@@ -271,7 +271,7 @@ export function createSessionEventStreamControls(opts: {
 
 export function detachDaemonSessionBestEffort(opts: {
   session: DetachableDaemonSession;
-  adapterOwnedSessions: WeakSet<DaemonSessionClient>;
+  adapterOwnedSessions: WeakSet<object>;
   baseUrl: string | undefined;
   token: string | undefined;
   warnOnFailure?: boolean;
@@ -336,26 +336,82 @@ export function detachOutgoingSession(
     .finally(releaseRetained);
 }
 
-export function createInFlightSessionGuard(
+// The creator and provider have different page-hide registries. Link them by
+// the daemon's attachment identity, never merely by a pane becoming visible.
+const createdPanePageHideHandoffs = new Map<
+  string,
+  { sessionId: string; handoff: () => boolean }
+>();
+
+function createdPanePageHideHandoffKey(
+  baseUrl: string | undefined,
+  clientId: string,
+): string {
+  return JSON.stringify([baseUrl ?? null, clientId]);
+}
+
+export function registerCreatedPanePageHideHandoff(opts: {
+  clientId?: string;
+  sessionId: string;
+  baseUrl?: string;
+  handoff: () => boolean;
+}): () => void {
+  const { clientId, sessionId, baseUrl, handoff } = opts;
+  if (!clientId) return () => undefined;
+  const key = createdPanePageHideHandoffKey(baseUrl, clientId);
+  if (createdPanePageHideHandoffs.has(key)) return () => undefined;
+  createdPanePageHideHandoffs.set(key, { sessionId, handoff });
+  return () => {
+    if (createdPanePageHideHandoffs.get(key)?.handoff === handoff) {
+      createdPanePageHideHandoffs.delete(key);
+    }
+  };
+}
+
+export function claimCreatedPanePageHideHandoff(opts: {
+  sessionId: string;
+  clientId?: string;
+  baseUrl?: string;
+}): boolean {
+  if (!opts.clientId) return false;
+  const key = createdPanePageHideHandoffKey(opts.baseUrl, opts.clientId);
+  const pending = createdPanePageHideHandoffs.get(key);
+  if (!pending || pending.sessionId !== opts.sessionId) return false;
+  createdPanePageHideHandoffs.delete(key);
+  return pending.handoff();
+}
+
+export function createInFlightSessionGuard<
+  Session extends DetachableDaemonSession,
+>(
   teardown: SessionPageHideState,
-  adapterOwnedSessions: WeakSet<DaemonSessionClient>,
+  adapterOwnedSessions: WeakSet<object>,
   endpoint: SessionEndpoint = {
     baseUrl: teardown.baseUrl,
     token: teardown.token,
   },
 ) {
-  let owned: DaemonSessionClient | undefined;
+  let owned: Session | undefined;
   return {
-    set(session: DaemonSessionClient) {
+    set(session: Session) {
       owned = session;
       teardown.inFlightSessions.set(session, endpoint);
       rememberSessionEndpoint(teardown, session, endpoint);
     },
-    take(expectedSession: DaemonSessionClient): boolean {
+    attach(session: Session) {
+      this.set(session);
+      const { sessionId, clientId } = session;
+      claimCreatedPanePageHideHandoff({
+        sessionId,
+        clientId,
+        baseUrl: endpoint.baseUrl,
+      });
+    },
+    take(expectedSession: Session): boolean {
       if (owned === expectedSession) owned = undefined;
       return teardown.inFlightSessions.delete(expectedSession);
     },
-    release(expectedSession?: DaemonSessionClient): boolean {
+    release(expectedSession?: Session): boolean {
       const target = expectedSession ?? owned;
       if (!target) return false;
       if (owned === target) owned = undefined;
@@ -410,7 +466,8 @@ export function registerSessionPageHideRelease(opts: {
   eventStreamRef: { current: SessionEventStreamHandle | undefined };
   reconnectAbortRef: { current: AbortController | undefined };
   pendingSessionLoadRef: { current: PageHidePendingLoad | undefined };
-  adapterOwnedSessions: WeakSet<DaemonSessionClient>;
+  adapterOwnedSessions: WeakSet<object>;
+  onTerminalPageHide?: () => void;
 }): () => void {
   if (typeof window === 'undefined') return () => undefined;
   const onPageHide = (event: PageTransitionEvent) => {
@@ -449,6 +506,7 @@ export function registerSessionPageHideRelease(opts: {
         keepalive: true,
       });
     }
+    opts.onTerminalPageHide?.();
   };
   window.addEventListener('pagehide', onPageHide);
   return () => window.removeEventListener('pagehide', onPageHide);

@@ -84,13 +84,51 @@ export function disambiguateWorkspaceLabels<
   for (const entry of entries) {
     counts.set(entry.label, (counts.get(entry.label) ?? 0) + 1);
   }
-  return entries.map((entry) => {
+  const disambiguated = entries.map((entry) => {
     if ((counts.get(entry.label) ?? 0) < 2) return entry;
     const parent = entry.cwd
       .split(/[\\/]+/)
       .filter(Boolean)
       .at(-2);
     return parent ? { ...entry, label: `${entry.label} (${parent})` } : entry;
+  });
+  const candidateCounts = new Map<string, number>();
+  for (const entry of disambiguated) {
+    candidateCounts.set(
+      entry.label,
+      (candidateCounts.get(entry.label) ?? 0) + 1,
+    );
+  }
+  const fullLabels = disambiguated.map((entry) => {
+    if ((candidateCounts.get(entry.label) ?? 0) < 2) return entry;
+    if (!entry.cwd || entry.cwd === entry.label) return entry;
+    const suffix = ` (${entry.cwd})`;
+    return entry.label.endsWith(suffix)
+      ? entry
+      : { ...entry, label: `${entry.label}${suffix}` };
+  });
+  const finalCounts = new Map<string, number>();
+  for (const entry of fullLabels) {
+    finalCounts.set(entry.label, (finalCounts.get(entry.label) ?? 0) + 1);
+  }
+  // Resolve suffix-created-name collisions after complete labels are formed.
+  // A known cwd is appended at most once, never repeated as redundant metadata.
+  const usedLabels = new Set(fullLabels.map((entry) => entry.label));
+  return fullLabels.map((entry) => {
+    if ((finalCounts.get(entry.label) ?? 0) < 2) return entry;
+    const suffix = entry.cwd ? ` (${entry.cwd})` : '';
+    if (!suffix || entry.cwd === entry.label || entry.label.endsWith(suffix)) {
+      return entry;
+    }
+    let label = `${entry.label}${suffix}`;
+    if (usedLabels.has(label)) {
+      // The suffix may collide with a label that was originally unique.
+      let ordinal = 2;
+      while (usedLabels.has(`${label} (${ordinal})`)) ordinal += 1;
+      label = `${label} (${ordinal})`;
+    }
+    usedLabels.add(label);
+    return { ...entry, label };
   });
 }
 

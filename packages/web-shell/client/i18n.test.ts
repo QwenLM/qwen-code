@@ -2654,10 +2654,12 @@ describe('settings validation and scope-policy catalog parity', () => {
           en.indexOf(String(vars.max)),
         );
       }
+
       for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
         const translated = getTranslator(language)(key, vars);
         expect(translated).not.toBe(key);
         expect(translated).not.toBe(en);
+
         if (vars?.min !== undefined) {
           expect(translated).toContain(String(vars.min));
         }
@@ -2669,6 +2671,7 @@ describe('settings validation and scope-policy catalog parity', () => {
             translated.indexOf(String(vars.max)),
           );
         }
+
         if (language === 'zh-TW') {
           expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
         }

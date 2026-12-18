@@ -2285,6 +2285,27 @@ button.livePendingSession:hover {
   margin-block: -4px;
 }
 
+.detailedRow .sessionSplitIndicator {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  align-self: center;
+}
+
+.detailedRow:has(.sessionSplitIndicator) {
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+}
+
+.detailedRow:has(.sessionSplitIndicator):not(:has(.sessionTreeToggle)) {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+.detailedRow:has(.sessionSplitIndicator):has(.sessionTreeToggle)
+  .sessionMetaSlot {
+  grid-column: 4;
+}
+
 .detailedRow .sessionStatusSlot {
   top: calc(6px + var(--web-shell-text-sm, 13px) * 1.38462 / 2);
 }

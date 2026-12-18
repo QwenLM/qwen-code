@@ -39,6 +39,7 @@ import { WATCH_FLEET_MESSAGES_ZH_TW } from './components/autofixPr/watch-fleet-m
 import { WATCH_FIX_CHECK_MESSAGES_ZH_TW } from './components/watch-fix-check-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH_TW } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_ZH_TW } from './components/monitor/monitor-messages.js';
+import { SPLIT_VIEW_MESSAGES_ZH_TW } from './components/split-view-messages.js';
 import { WORKTREE_LOCK_MESSAGES_ZH_TW } from './components/dialogs/worktree-lock-messages.js';
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_ZH_TW } from './components/tasks/task-observability-messages.js';
@@ -2893,6 +2894,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.splitAtCapacity': (v) =>
     `分屏檢視已顯示 ${v?.max ?? 6} 個會話 — 請先關閉一個面板再新增`,
   'sidebar.splitAlreadyOpen': '該會話已在分屏檢視中開啟',
+  ...SPLIT_VIEW_MESSAGES_ZH_TW,
   'sidebar.splitCurrentDisabled': '分屏檢視關閉時，無法新增當前會話',
   'sidebar.settings': '設定',
   'update.button': '更新',

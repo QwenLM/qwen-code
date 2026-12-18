@@ -190,6 +190,7 @@ import {
 } from './utils/appSkills';
 import { useDaemonPromptSettled } from './daemon/session/DaemonSessionProvider';
 import {
+  classifyWorkspaceSession,
   keepWorkspaceSplitSessionIds,
   type SplitSessionClassification,
   type SplitSessionOutcome,
@@ -299,6 +300,8 @@ import {
   runBackendCompressSlashCommand,
   useAppContextUsageRegistry,
 } from './hooks/useBackendContextUsageSync';
+import { useSplitViewBridge } from './hooks/useSplitViewBridge';
+import type { SplitIntentReconcile } from './hooks/useSplitViewBridge';
 import { useAppWorkspaceLiveState } from './session-catalog/use-app-workspace-live-state';
 import { isAbsolutePath } from './components/sidebar/WorkspaceSection';
 import { useLiveVoiceSetup } from './live/useLiveVoiceSetup';
@@ -1350,6 +1353,8 @@ export interface WebShellProps extends ThemePresetOptions {
   onSessionCreated?: (sessionId: string) => Promise<void> | void;
   /** Explicit Managed Agent backend. Omit to keep the daemon provider unchanged. */
   managedAgentProvider?: ManagedAgentProvider;
+  /** Embedded host session adapter (native pane creation fails closed). */
+  sessionAdapter?: import('./daemon/session/session-adapter.js').SessionAdapter;
   enableDeploymentUpgrade?: boolean;
   canForkLocalToManaged?: boolean;
   /**
@@ -3634,6 +3639,7 @@ export function App({
   onModelChange,
   onSessionCreated,
   managedAgentProvider,
+  sessionAdapter,
   enableDeploymentUpgrade,
   canForkLocalToManaged,
   theme: providedTheme,
@@ -4452,14 +4458,30 @@ export function App({
   const [splitPaneWorkspaces, setSplitPaneWorkspaces] = useState<
     readonly string[]
   >([]);
-  const reportSplitPaneWorkspaces = useCallback((cwds: readonly string[]) => {
-    setSplitPaneWorkspaces((current) =>
-      current.length === cwds.length &&
-      current.every((cwd, index) => cwd === cwds[index])
-        ? current
-        : cwds,
-    );
-  }, []);
+  const [splitPaneWorkspaceCwds, setSplitPaneWorkspaceCwds] = useState<
+    ReadonlyMap<string, string>
+  >(new Map());
+  const reportSplitPaneWorkspaces = useCallback(
+    (
+      cwds: readonly string[],
+      workspaceCwdById: ReadonlyMap<string, string> = new Map(),
+    ) => {
+      setSplitPaneWorkspaceCwds((current) =>
+        current.size === workspaceCwdById.size &&
+        [...workspaceCwdById].every(([id, cwd]) => current.get(id) === cwd)
+          ? current
+          : workspaceCwdById,
+      );
+      if (sidebarOptions.enabled) return;
+      setSplitPaneWorkspaces((current) =>
+        current.length === cwds.length &&
+        current.every((cwd, index) => cwd === cwds[index])
+          ? current
+          : cwds,
+      );
+    },
+    [sidebarOptions.enabled],
+  );
   const [overviewLiveStateWorkspaceCwds, setOverviewLiveStateWorkspaceCwds] =
     useState<readonly string[]>([]);
   const reportOverviewLiveStateWorkspaceCwds = useCallback(
@@ -11527,11 +11549,6 @@ export function App({
   // Sessions to seed the split view with (e.g. the selection from the overview).
   const [splitSessionIds, setSplitSessionIds] = useState<string[]>([]);
   const [outerSplitPanePending, setOuterSplitPanePending] = useState(false);
-  const handleSplitPendingPanesChange = useCallback(
-    (ids: string[]) =>
-      setOuterSplitPanePending(ids.includes(connection.sessionId ?? '')),
-    [connection.sessionId],
-  );
   // False until the split bootstrap has decided whether a split view is
   // coming (URL deep link, per-tab sessionStorage, or controlled prop). The
   // pane-tab reclaim below must wait for it: at restore-commit time
@@ -12342,15 +12359,12 @@ export function App({
           STANDALONE_SESSIONS_CAPABILITY,
         )
       ) {
-        // Capability-absent fast path: every id is eligible, nothing to cache.
         return Promise.resolve('workspace');
       }
-      const outcome = workspace.client.getStandaloneSession(sessionId).then(
-        () => 'standalone' as const,
-        (error) =>
-          (isStandaloneSessionNotFoundError(error)
-            ? 'workspace'
-            : 'failed') as SplitSessionOutcome,
+      const outcome = classifyWorkspaceSession(
+        workspace.client,
+        workspace.capabilities,
+        sessionId,
       );
       const entry = { promise: outcome, settled: false };
       outcome.then((result) => {
@@ -12523,15 +12537,18 @@ export function App({
       projectFeaturesAvailable,
     ],
   );
-  const externalSplitSignature = useMemo(() => {
-    const requested = Array.from(
-      new Set((externalSplitSessionIds ?? []).filter(Boolean)),
-    ).slice(0, MAX_SPLIT_PANES);
-    return requested.join('\0');
-  }, [externalSplitSessionIds]);
+  const externalSplitRequestedIds = useMemo(
+    () =>
+      Array.from(
+        new Set((externalSplitSessionIds ?? []).filter(Boolean)),
+      ).slice(0, MAX_SPLIT_PANES),
+    [externalSplitSessionIds],
+  );
+  const externalSplitSignature = externalSplitRequestedIds.join('\0');
   const externalSplitControlled = externalSplitSessionIds !== undefined;
   const onSplitSessionIdsChangeRef = useRef(onSplitSessionIdsChange);
   onSplitSessionIdsChangeRef.current = onSplitSessionIdsChange;
+  const splitIntentRef = useRef<SplitIntentReconcile | undefined>(undefined);
   // The pane list a fresh split seeds with when the user picks no explicit
   // sessions: the current session, but only in a workspace context — a
   // standalone/live session is its own pane and must not be duplicated.
@@ -12617,15 +12634,21 @@ export function App({
         pushToast('info', t('session.splitAddFailed'));
       }
       const kept = result.kept;
+      const reconciledIntents =
+        splitIntentRef.current?.(requested, kept) ?? kept;
+      const accepted = new Set(requested);
+      const paneSessionIds = reconciledIntents.filter((id) => accepted.has(id));
       setSplitSessionIds((previous) =>
-        areSessionIdsEqual(previous, kept) ? previous : kept,
+        areSessionIdsEqual(previous, paneSessionIds)
+          ? previous
+          : paneSessionIds,
       );
       if (!areSessionIdsEqual(requested, kept)) {
-        onSplitSessionIdsChangeRef.current?.(kept);
+        onSplitSessionIdsChangeRef.current?.(reconciledIntents);
       }
-      if (kept.length > 0) {
-        setActivePanel((previous) => (previous === null ? previous : null));
-        setMainView((previous) => (previous === 'split' ? previous : 'split'));
+      if (reconciledIntents.length > 0) {
+        setActivePanel(null);
+        setMainView('split');
       } else {
         setMainView((previous) => (previous === 'split' ? 'chat' : previous));
       }
@@ -12643,20 +12666,22 @@ export function App({
     workspace.status,
     workspaceCapabilitiesReady,
   ]);
-  const handleSplitPanesChange = useCallback(
-    (sessionIds: string[]) => {
-      const nextIds = new Set(sessionIds);
-      closeUsageTabs(
-        splitSessionIdsRef.current.filter((id) => !nextIds.has(id)),
-        true,
-      );
-      if (!externalSplitControlled) {
-        setSplitSessionIds(sessionIds);
-      }
-      onSplitSessionIdsChangeRef.current?.(sessionIds);
-    },
-    [closeUsageTabs, externalSplitControlled],
-  );
+  const closeUsageTabsRef = useRef(closeUsageTabs);
+  closeUsageTabsRef.current = closeUsageTabs;
+  const splitBridge = useSplitViewBridge({
+    mainView,
+    overloadPaused: overloadPaused && !managedMode,
+    sessionId: connection.sessionId,
+    closeUsageTabsRef,
+    splitSessionIdsRef,
+    externalSplitControlled,
+    externalSplitRequestedIds,
+    setSplitSessionIds,
+    setOuterSplitPanePending,
+    reconcileExternalSplitIntentRef: splitIntentRef,
+    onSplitSessionIdsChangeRef,
+  });
+  const { onPanesChange: splitPanesChange } = splitBridge;
   const addSessionToSplitView = useCallback(
     (sessionId: string) => {
       if (!isLargeScreen || !projectFeaturesAvailable) return;
@@ -12676,17 +12701,16 @@ export function App({
       }
       closeMobileDrawer();
       if (mainView === 'split' && previous) {
-        handleSplitPanesChange([...previous, sessionId]);
+        splitPanesChange([...previous, sessionId]);
         return;
       }
-      const requested = Array.from(
-        new Set([...(previous ?? splitSeedIds()), sessionId]),
+      requestSplitWithIds(
+        Array.from(new Set([...(previous ?? splitSeedIds()), sessionId])),
       );
-      requestSplitWithIds(requested);
     },
     [
       closeMobileDrawer,
-      handleSplitPanesChange,
+      splitPanesChange,
       isLargeScreen,
       mainView,
       projectFeaturesAvailable,
@@ -13650,6 +13674,10 @@ export function App({
   } | null>(null);
   const onSessionCreatedRef = useRef(onSessionCreated);
   onSessionCreatedRef.current = onSessionCreated;
+  const onSplitSessionCreated = useCallback(
+    (sessionId: string) => onSessionCreatedRef.current?.(sessionId),
+    [],
+  );
   /**
    * The session a failed Goal creation left behind.
    *
@@ -27641,6 +27669,7 @@ export function App({
       workspace.capabilities?.workspaces || lockedWorkspaceCapability
         ? ordinaryWorkspaces
         : undefined,
+    sessionAdapter,
     sessionWorkflowEnabled,
   };
 
@@ -28402,6 +28431,8 @@ export function App({
                   onOpenSplitView={openSplitViewFromSidebar}
                   canOpenSplitView={canOpenSplitView}
                   onAddSessionToSplitView={addSessionToSplitView}
+                  {...splitBridge.sidebarProps}
+                  splitPaneWorkspaceCwds={splitPaneWorkspaceCwds}
                   onForkSessionToManaged={forkToManaged.openFork}
                   splitSessionIds={
                     mainView === 'split'
@@ -30257,13 +30288,10 @@ export function App({
                         // and re-entering restores the same panes. Keep this
                         // callback stable to avoid looping SplitView's reporting
                         // effect.
-                        onPanesChange={handleSplitPanesChange}
-                        onPaneWorkspacesChange={
-                          sidebarOptions.enabled
-                            ? undefined
-                            : reportSplitPaneWorkspaces
-                        }
-                        onPendingPanesChange={handleSplitPendingPanesChange}
+                        onPanesChange={splitBridge.onPanesChange}
+                        onSessionCreated={onSplitSessionCreated}
+                        onPaneWorkspacesChange={reportSplitPaneWorkspaces}
+                        onPendingPanesChange={splitBridge.onPendingPanesChange}
                         includeOtherWorkspaces={!lockedWorkspaceCwd}
                         workspaceCwd={lockedWorkspaceCwd}
                         onExit={handleSplitExit}
@@ -30276,6 +30304,8 @@ export function App({
                           ) : undefined
                         }
                         renderPaneHeaderActions={resolvedPaneHeaderActions}
+                        workspaces={embeddedChatPaneProps.voiceWorkspaces}
+                        {...splitBridge.paneProps}
                       />
                     </McpAppVisibilityContext.Provider>
                   </WebShellCustomizationProvider>
