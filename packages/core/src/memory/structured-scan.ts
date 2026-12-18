@@ -7,6 +7,8 @@
 import * as fs from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import * as path from 'node:path';
+import { rankPrivateIndex } from './index-ranking.js';
+import { readMemoryUsage } from './usage-ledger.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { isMap, isScalar, isSeq, parseDocument } from 'yaml';
 import { parse as parseYaml } from '../utils/yaml-parser.js';
@@ -790,9 +792,13 @@ export async function scanAutoMemoryIndexDocumentsFromRoot(
       projectMemoryOwner: owner,
     },
   );
+  const ranked =
+    scope === 'team' || deterministic
+      ? docs
+      : rankPrivateIndex(docs, (await readMemoryUsage(root, owner)).entries);
   return {
-    docs: docs.slice(0, MAX_SCANNED_MEMORY_FILES),
-    omitted: docs.slice(MAX_SCANNED_MEMORY_FILES),
+    docs: ranked.slice(0, MAX_SCANNED_MEMORY_FILES),
+    omitted: ranked.slice(MAX_SCANNED_MEMORY_FILES),
     skipped,
   };
 }

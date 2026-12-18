@@ -34,6 +34,7 @@
 
 import * as fs from 'node:fs/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { MemoryUsageRecorder, flushMemoryUsage } from './usage-ledger.js';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Content, Part } from '@google/genai';
@@ -638,6 +639,7 @@ async function releaseUserDreamLock(): Promise<void> {
  * `config.getMemoryManager()`. Tests pass a fresh `new MemoryManager()`.
  */
 export class MemoryManager {
+  readonly usage = new MemoryUsageRecorder();
   // ── Task records ────────────────────────────────────────────────────────────
   private readonly tasks = new Map<string, MemoryTaskRecord>();
   // ── Subscribers (useSyncExternalStore / custom listeners) ────────────────
@@ -879,8 +881,7 @@ export class MemoryManager {
 
   /** Wait for all in-flight tasks to settle, with optional timeout. */
   async drain(options: DrainOptions = {}): Promise<boolean> {
-    const promises = [...this.inFlight.values()];
-    if (promises.length === 0) return true;
+    const promises = [...this.inFlight.values(), flushMemoryUsage()];
     const waitAll = Promise.allSettled(promises).then(() => true);
     if (!options.timeoutMs || options.timeoutMs <= 0) return waitAll;
     return Promise.race<boolean>([

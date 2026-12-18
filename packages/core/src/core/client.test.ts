@@ -8038,6 +8038,10 @@ Other open files:
     });
 
     it('records fast-delivery dedup state only after delivery is committed', async () => {
+      const record = vi.fn();
+      Object.assign(mockMemoryManager, {
+        usage: { record, beginTurn: vi.fn() },
+      });
       const fast = {
         treeSnapshot: fastTreeSnapshot('pending-revision'),
         focusedPrompt: '## Memory focus for this turn\n\nPending focus',
@@ -8069,7 +8073,13 @@ Other open files:
 
       const retryDelivery =
         await client.consumeManagedAutoMemoryRecall('initial');
+      expect(record).not.toHaveBeenCalled();
       client.commitManagedAutoMemoryRecallDelivery(retryDelivery);
+      expect(record).toHaveBeenCalledExactlyOnceWith(
+        mockConfig,
+        '/m/pending.md',
+        'surfaced',
+      );
       expect(handle.fastDelivered).toBe(true);
       expect(handle.fastDeliveredRefs).toEqual(new Set(['user:pending.md']));
     });
