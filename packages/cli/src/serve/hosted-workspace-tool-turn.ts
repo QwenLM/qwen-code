@@ -110,6 +110,7 @@ import {
   HOSTED_WORKSPACE_READ_PROFILE,
   isHostedWorkspaceProfile,
   isHostedWorkspaceShellProfile,
+  isHostedWorkspaceExternalProfile,
   isHostedWorkspaceExternalShellProfile,
   isHostedWorkspacePublicShellProfile,
   isHostedWorkspaceSearchProfile,
@@ -117,6 +118,16 @@ import {
   isHostedWorkspaceReadProfile,
   type HostedWorkspaceToolProfile,
 } from './hosted-workspace-profiles.js';
+import {
+  HOSTED_RECORD_ARTIFACT_TOOL,
+  HostedDeliverablePublisher,
+  checkHostedRecordArtifactInput,
+  createHostedDeliverableTrackingState,
+  hostedDeliverableTrackingOptions,
+  isHostedRecordArtifactEnabled,
+  type HostedDeliverablePublishContext,
+  type HostedDeliverableTrackingState,
+} from './hosted-deliverable-publisher.js';
 import {
   LoopWakeupError,
   type HostedLoopSession,
@@ -130,7 +141,10 @@ import {
   ManagedSessionStoreHttpError,
   ManagedSessionStoreTransportError,
   HTTP_MANAGED_SESSION_STORE_CONTRACT,
+  type HttpToolPublicationOwner,
+  type ManagedDeliverableStoreClient,
 } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
+import type { ToolArtifact } from '@qwen-code/qwen-code-core/tools/tools.js';
 import type { FunctionDeclaration, Part } from '@google/genai';
 import {
   buildHostedPostToolHookInputs,
@@ -169,7 +183,6 @@ import {
   parseToolPublicationBinding,
   type ToolPublicationBinding,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-publication.js';
-import type { HttpToolPublicationOwner } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import {
   parseToolResultEnvelope,
   type ToolResultEnvelope,
@@ -225,10 +238,12 @@ import type {
   HostedPromptHookRunner,
 } from './hosted-hook-session.js';
 import type { HostedChildRunSession } from './hosted-child-run-session.js';
-import type {
-  PublicChildLaunchSnapshot,
-  PublicChildModelRoute,
-  PublicChildExtensionAgent,
+import {
+  admitsPublicChildMcpTool,
+  type PublicChildLaunchSnapshot,
+  type PublicChildModelRoute,
+  type PublicChildExtensionAgent,
+  type PublicChildMcpGrant,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-operations.js';
 import type { HostedChildAgentSession } from './hosted-child-agent-session.js';
 import {
@@ -1842,6 +1857,7 @@ export class HostedWorkspaceToolTurn {
     );
   }
   private readonly warmed: Promise<void>;
+  private readonly childDispatchRequired: boolean;
   private acquired = false;
   private cleanupOwed = false;
   private cleanedUp = false;
@@ -1892,6 +1908,7 @@ export class HostedWorkspaceToolTurn {
   private readonly childWait: () => () => void;
   private childModelRoute?: { modelId: string; route: PublicChildModelRoute };
   private readonly publicChildren: boolean;
+  private readonly externalPackageChildren: boolean;
   private readonly childLaunchEnabled: () => boolean;
   private readonly childSnapshot?: (
     promptId: string,
@@ -1909,9 +1926,15 @@ export class HostedWorkspaceToolTurn {
     approvalMode?: string;
     tools?: readonly string[];
     disallowedTools?: readonly string[];
+    mcpServers?: ReadonlyArray<{
+      serverName: string;
+      definitionDigest: string;
+    }>;
     descriptor: PublicChildExtensionAgent;
   }>;
   private readonly allowedToolNames?: readonly string[];
+  private readonly extensionChild?: PublicChildExtensionAgent;
+  private readonly childMcpAliases = new Map<string, PublicChildMcpGrant>();
   private readonly childDepth: number;
   private readonly childWorkspaces: boolean;
   private readonly childSnapshots: boolean;
@@ -1923,6 +1946,8 @@ export class HostedWorkspaceToolTurn {
   private readonly skills?: HostedSkillCatalog;
   private readonly skillGrants?: HostedSkillGrantRuntime;
   private readonly extensionConfig?: HostedExtensionToolConfig;
+  private readonly deliverablePublisher?: HostedDeliverablePublisher;
+  private readonly recordArtifactEnabled: boolean;
   private toolOutputBudget = DEFAULT_TOOL_OUTPUT_BATCH_BUDGET;
   /** b3b: whether this Session's run carries a member preamble (once read). */
   private memberPreamble?: boolean;
@@ -1976,6 +2001,7 @@ export class HostedWorkspaceToolTurn {
       profile?: string;
       foregroundOnly?: boolean;
       childDepth?: number;
+      processChildMember?: boolean;
       childRuns?: HostedChildRunSession;
       monitors?: HostedMonitorSession;
       loops?: HostedLoopSession;
@@ -1985,6 +2011,7 @@ export class HostedWorkspaceToolTurn {
       childAgents?: {
         readonly funnel: HostedChildAgentSession;
         readonly publicChildren?: boolean;
+        readonly externalPackageChildren?: boolean;
         readonly launchEnabled?: boolean | (() => boolean);
         readonly snapshot?: (
           promptId: string,
@@ -2014,9 +2041,14 @@ export class HostedWorkspaceToolTurn {
         approvalMode?: string;
         tools?: readonly string[];
         disallowedTools?: readonly string[];
+        mcpServers?: ReadonlyArray<{
+          serverName: string;
+          definitionDigest: string;
+        }>;
         descriptor: PublicChildExtensionAgent;
       }>;
       allowedToolNames?: readonly string[];
+      extensionChild?: PublicChildExtensionAgent;
       /**
        * H4e-b3 decisions 5/9: this run's first input carried an unescaped
        * `plan-mode="required"` preamble; its calls admit reads only.
@@ -2024,6 +2056,10 @@ export class HostedWorkspaceToolTurn {
       memberPlanMode?: boolean;
       publicPlanMode?: boolean;
       recoveryBroker?: HostedWorkspaceBroker;
+      deliverables?: ManagedDeliverableStoreClient;
+      deliverableTracking?: HostedDeliverableTrackingState;
+      recordArtifactEnabled?: boolean;
+      deliverableMaxContentBytes?: number;
     },
   ) {
     const externalShellLane = isHostedWorkspaceExternalShellProfile(
@@ -2090,6 +2126,9 @@ export class HostedWorkspaceToolTurn {
       ? undefined
       : extras?.childAgents?.funnel;
     this.publicChildren = extras?.childAgents?.publicChildren === true;
+    this.externalPackageChildren =
+      extras?.childAgents?.externalPackageChildren === true ||
+      extras?.extensionChild !== undefined;
     const launchEnabled = extras?.childAgents?.launchEnabled;
     this.childLaunchEnabled =
       typeof launchEnabled === 'function'
@@ -2108,8 +2147,30 @@ export class HostedWorkspaceToolTurn {
     this.commands = this.foregroundOnly ? undefined : extras?.commands;
     this.skills = extras?.skills;
     this.skillGrants = this.foregroundOnly ? undefined : extras?.skillGrants;
+    this.recordArtifactEnabled = isHostedRecordArtifactEnabled(
+      extras?.recordArtifactEnabled,
+    );
+    this.deliverablePublisher = extras?.deliverables
+      ? new HostedDeliverablePublisher(
+          extras.deliverables,
+          (chunk, chunkSignal) =>
+            this.broker.readDeliverableFileChunk(chunk, chunkSignal),
+          extras.deliverableMaxContentBytes,
+          {
+            ...hostedDeliverableTrackingOptions(
+              extras.deliverableTracking ??
+                createHostedDeliverableTrackingState(false),
+            ),
+            canReadWorkspace: () =>
+              (this.acquired || this.broker.acquired) &&
+              !this.confined &&
+              !this.memoryOnly,
+          },
+        )
+      : undefined;
     this.extensionAgents = extras?.extensionAgents ?? [];
     this.allowedToolNames = extras?.allowedToolNames;
+    this.extensionChild = extras?.extensionChild;
     this.memberPlanMode = extras?.memberPlanMode === true;
     this.publicPlanMode = extras?.publicPlanMode === true;
     this.planning = this.publicPlanMode;
@@ -2155,7 +2216,7 @@ export class HostedWorkspaceToolTurn {
         this.broker.runtimeSessionId !== hostedRuntimeSessionId(promptId))
     )
       throw new Error('Invalid question recovery Broker.');
-    this.warmed =
+    const warming =
       this.memoryOnly || extras?.recoveryBroker
         ? Promise.resolve()
         : this.mcp
@@ -2170,7 +2231,19 @@ export class HostedWorkspaceToolTurn {
                 return this.broker.warm();
               })
             : this.broker.warm();
-    // Warmup runs alongside inference; a text-only answer need not wait for it.
+    this.childDispatchRequired = this.childDepth === 1 && !this.memoryOnly;
+    this.warmed = this.childDispatchRequired
+      ? warming.then(async () => {
+          if (extras?.processChildMember) {
+            if (!this.broker.externalPackageProcessRuntime)
+              throw new Error('The child process Runtime is unavailable.');
+          } else if (!this.broker.sharedLocalRuntime) {
+            return;
+          }
+          await this.broker.recordChildDispatch(promptId);
+        })
+      : warming;
+    // Ordinary text-only Turns may finish without waiting for warmup.
     void this.warmed.catch(() => undefined);
   }
 
@@ -2201,6 +2274,27 @@ export class HostedWorkspaceToolTurn {
       this.profile === HOSTED_WORKSPACE_SHELL_PROFILE_V3 ||
       this.profile === HOSTED_WORKSPACE_SHELL_PROFILE_V4
     );
+  }
+
+  private declaresRecordArtifactTool(): boolean {
+    return (
+      this.recordArtifactEnabled &&
+      !this.confined &&
+      !this.residentWorkspace &&
+      !this.memoryOnly &&
+      !this.planning &&
+      !isHostedWorkspaceReadProfile(this.profile) &&
+      !isHostedWorkspaceExternalProfile(this.profile)
+    );
+  }
+
+  private async publishDeliverables(
+    context: HostedDeliverablePublishContext,
+    artifacts: readonly ToolArtifact[],
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (!this.deliverablePublisher || artifacts.length === 0) return;
+    await this.deliverablePublisher.publish(context, artifacts, signal);
   }
 
   private declaresLoopTool(): boolean {
@@ -2299,6 +2393,14 @@ export class HostedWorkspaceToolTurn {
       this.childLaunchEnabled() &&
       (this.shell !== undefined || this.backgroundLane !== undefined) &&
       this.childDepth === 0 &&
+      (this.externalPackageChildren
+        ? this.publicChildren &&
+          this.profile === HOSTED_WORKSPACE_SHELL_PROFILE &&
+          !this.publicPlanMode &&
+          (!this.hooks || this.hooks.hasOnlyPromptHooks) &&
+          this.broker.externalPackageProcessRuntime &&
+          this.extensionAgents.length > 0
+        : this.broker.provisionerKind !== 'external-workspace') &&
       childAgentAdmissionsEnabled()
     );
   }
@@ -2344,6 +2446,14 @@ export class HostedWorkspaceToolTurn {
 
   async declarations(signal: AbortSignal): Promise<FunctionDeclaration[]> {
     signal.throwIfAborted();
+    if (
+      this.childDispatchRequired ||
+      (this.externalPackageChildren &&
+        this.publicChildren &&
+        this.childDepth === 0 &&
+        this.childLaunchEnabled())
+    )
+      await waitForTurn(this.warmed, signal);
     if (this.confined) {
       await waitForTurn(this.warmed, signal);
       this.advertised = [
@@ -2451,6 +2561,7 @@ export class HostedWorkspaceToolTurn {
     const memberCommands = await this.memberCommandsDeclared();
     const skill = this.skills?.declaration();
     const todoTool = this.declaresTodoTool();
+    const recordArtifactTool = this.declaresRecordArtifactTool();
     const clientFilesTools = this.clientFilesDeclarations();
     const loopTool = this.declaresLoopTool();
     const cronTools = this.declaresCronTools();
@@ -2462,6 +2573,7 @@ export class HostedWorkspaceToolTurn {
           : [...HOSTED_WORKSPACE_FILE_TOOLS, HOSTED_WEB_FETCH_TOOL]),
         ...(search ? [HOSTED_GLOB_TOOL] : []),
         ...(todoTool ? [HOSTED_TODO_WRITE_TOOL] : []),
+        ...(recordArtifactTool ? [HOSTED_RECORD_ARTIFACT_TOOL] : []),
         ...(loopTool ? [HOSTED_LOOP_WAKEUP_TOOL] : []),
         ...(cronCreate ? [HOSTED_CRON_CREATE_TOOL] : []),
         ...(cronTools ? [HOSTED_CRON_LIST_TOOL, HOSTED_CRON_DELETE_TOOL] : []),
@@ -2610,8 +2722,17 @@ export class HostedWorkspaceToolTurn {
           ? tool
           : {
               ...tool,
+              ...(this.externalPackageChildren
+                ? {
+                    description:
+                      'Delegate a task to a named agent from the active extension packages. The child shares this Workspace.',
+                  }
+                : {}),
               parametersJsonSchema: {
                 ...(tool.parametersJsonSchema as Record<string, unknown>),
+                ...(this.externalPackageChildren
+                  ? { required: ['description', 'prompt', 'subagent_type'] }
+                  : {}),
                 properties: {
                   ...((tool.parametersJsonSchema as Record<string, unknown>)[
                     'properties'
@@ -2625,10 +2746,26 @@ export class HostedWorkspaceToolTurn {
               },
             },
       );
-    if (this.allowedToolNames)
-      this.advertised = this.advertised.filter((tool) =>
-        this.allowedToolNames!.includes(tool.name ?? ''),
+    if (this.allowedToolNames) {
+      this.childMcpAliases.clear();
+      if (this.extensionChild && this.mcp) {
+        for (const grant of this.extensionChild.mcpGrants ?? []) {
+          const live = this.mcp.packageTool(
+            this.extensionChild.pin.extensionId,
+            grant.serverName,
+            grant.operationName,
+            grant.definitionDigest,
+          );
+          if (live?.grant.inputSchemaDigest === grant.inputSchemaDigest)
+            this.childMcpAliases.set(live.alias, grant);
+        }
+      }
+      this.advertised = this.advertised.filter(
+        (tool) =>
+          this.allowedToolNames!.includes(tool.name ?? '') ||
+          this.childMcpAliases.has(tool.name ?? ''),
       );
+    }
     return this.planning
       ? this.advertised.filter(
           (tool) =>
@@ -2638,6 +2775,25 @@ export class HostedWorkspaceToolTurn {
               HOSTED_MEMORY_READS.has(tool.name ?? '')),
         )
       : this.advertised;
+  }
+
+  private admitsChildMcpCall(
+    alias: string,
+    configurationRefDigest: string,
+  ): boolean {
+    const grant = this.childMcpAliases.get(alias);
+    if (!grant || !this.extensionChild || !this.mcp) return false;
+    const live = this.mcp.packageTool(
+      this.extensionChild.pin.extensionId,
+      grant.serverName,
+      grant.operationName,
+      grant.definitionDigest,
+    );
+    return (
+      live?.alias === alias &&
+      live.configurationRefDigest === configurationRefDigest &&
+      live.grant.inputSchemaDigest === grant.inputSchemaDigest
+    );
   }
 
   async todoInstructions(): Promise<string> {
@@ -3482,6 +3638,20 @@ export class HostedWorkspaceToolTurn {
           failed ? HookEventName.PostToolUseFailure : HookEventName.PostToolUse,
           result,
         );
+      const hookArtifacts = output?.getArtifacts() ?? [];
+      if (hookArtifacts.length > 0) {
+        await this.publishDeliverables(
+          {
+            promptId: this.promptId,
+            toolCallId: call.callId,
+            toolName: call.name,
+            source: 'hook',
+            hookEventName: event,
+          },
+          hookArtifacts,
+          signal,
+        );
+      }
       if (output?.shouldStopExecution())
         this.hookStopReason ??=
           output.getEffectiveReason() || 'Stopped by Hook.';
@@ -4060,7 +4230,9 @@ export class HostedWorkspaceToolTurn {
         if (
           !isDeepStrictEqual(
             definition,
-            item.call.name === 'agent' && this.publicChildren
+            item.call.name === 'agent' &&
+              this.publicChildren &&
+              !this.externalPackageChildren
               ? HOSTED_AGENT_TOOL
               : declarations.find((tool) => tool.name === item.call.name),
           )
@@ -4217,6 +4389,7 @@ export class HostedWorkspaceToolTurn {
               'edit',
               'glob',
               'todo_write',
+              ...(this.declaresRecordArtifactTool() ? ['record_artifact'] : []),
               'web_fetch',
             ].includes(request.call.name)
           ),
@@ -4451,7 +4624,14 @@ export class HostedWorkspaceToolTurn {
           this.skills !== undefined;
         if (
           (this.allowedToolNames !== undefined &&
-            !this.allowedToolNames.includes(call.name)) ||
+            !this.allowedToolNames.includes(call.name) &&
+            !(
+              mcpInput &&
+              this.admitsChildMcpCall(
+                call.name,
+                mcpInput.input.grant.resourceScope.recordRef.digest,
+              )
+            )) ||
           (!declarations.some((tool) => tool.name === call.name) &&
             !(skill && call.isClientInitiated)) ||
           ids.has(call.callId) ||
@@ -4740,6 +4920,17 @@ export class HostedWorkspaceToolTurn {
           const check = checkHostedTodoWriteInput(call.args);
           input = check.input;
           if (check.error) validationError = check.error;
+        } else if (call.name === 'record_artifact') {
+          if (!this.declaresRecordArtifactTool()) {
+            validationError = denied(
+              'Hosted record_artifact is unavailable on this Session profile.',
+            );
+            input = { ...call.args };
+          } else {
+            const check = checkHostedRecordArtifactInput(call.args);
+            input = check.input;
+            if (check.error) validationError = check.error;
+          }
         } else if (call.name === 'loop_wakeup') {
           const args = call.args;
           const delaySeconds = args['delaySeconds'];
@@ -4895,6 +5086,13 @@ export class HostedWorkspaceToolTurn {
           } else if (this.publicChildren && args['isolation'] !== undefined) {
             validationError =
               'Public child agents share this Workspace; isolation is unavailable.';
+          } else if (
+            this.externalPackageChildren &&
+            !sharedExtensionWorkspace
+          ) {
+            validationError = denied(
+              'Select a named extension agent from the active pinned configuration.',
+            );
           } else if (unsupportedKey !== undefined) {
             validationError = `Hosted child agent received unsupported argument ${JSON.stringify(unsupportedKey)}. This profile runs only the Session's own definition, without nesting: fork_*, working_dir, ${teamsOn ? '' : 'name, '}model and subagent_type belong to the legacy Agent tool.`;
           } else if (
@@ -5786,6 +5984,18 @@ export class HostedWorkspaceToolTurn {
             request.runtimeCallId,
           )!;
           const payload = JSON.parse(request.payloadJson) as typeof renewed;
+          if (
+            this.extensionChild &&
+            (!this.admitsChildMcpCall(
+              request.call.name,
+              renewed.input.grant.resourceScope.recordRef.digest,
+            ) ||
+              !isDeepStrictEqual(
+                withoutMcpGrant(renewed.input),
+                withoutMcpGrant(payload.input),
+              ))
+          )
+            throw new Error('External child MCP binding changed.');
           Object.assign(
             request,
             this.encodeToolInput({
@@ -6308,11 +6518,12 @@ export class HostedWorkspaceToolTurn {
           continue;
         }
         const startResponses = responses.length;
+        let pendingDeliverables: readonly ToolArtifact[] | undefined;
         await this.toolSpans.runExecution(
           request.call,
           signal,
-          () =>
-            this.executeNativeToolCall(
+          async () => {
+            pendingDeliverables = await this.executeNativeToolCall(
               index,
               request,
               model,
@@ -6325,10 +6536,23 @@ export class HostedWorkspaceToolTurn {
               shellBindings,
               renewGrants,
               loopState,
-            ),
+            );
+          },
           () => responses.slice(startResponses),
           resolveHostedToolSpanMeta(request),
         );
+        if (pendingDeliverables && pendingDeliverables.length > 0) {
+          await this.publishDeliverables(
+            {
+              promptId: this.promptId,
+              toolCallId: request.call.callId,
+              toolName: request.call.name,
+              source: 'tool',
+            },
+            pendingDeliverables,
+            signal,
+          );
+        }
       }
       if (paths.length) {
         const state = await this.broker.fileHistory({
@@ -6657,7 +6881,7 @@ export class HostedWorkspaceToolTurn {
         failure: HostedWorkspaceBrokerRejection,
       ) => void;
     },
-  ): Promise<void> {
+  ): Promise<readonly ToolArtifact[] | undefined> {
     if (request.agent) {
       responses.push(
         ...(await this.acceptChildAgent(request, model, signal, messageId)),
@@ -7289,6 +7513,11 @@ export class HostedWorkspaceToolTurn {
     await this.harness.resolveAwaitRuntime(executionCallId, outcomeRef);
     if (receipt) await this.broker.acknowledge(executionCallId, receipt);
     responses.push(...converted);
+    return result.executionStatus === 'success' &&
+      Array.isArray(result.artifacts) &&
+      result.artifacts.length > 0
+      ? result.artifacts
+      : undefined;
   }
 
   /**
@@ -8025,7 +8254,12 @@ export class HostedWorkspaceToolTurn {
     const description = (request.call.args['description'] as string).trim();
     const prompt = request.call.args['prompt'] as string;
     const childRunId = this.childRunIdFor(request.call.callId);
-    if (!this.agentsAdmitted() && children.record(childRunId) === undefined) {
+    if (
+      (!this.agentsAdmitted() && children.record(childRunId) === undefined) ||
+      (this.externalPackageChildren &&
+        (!this.broker.externalPackageProcessRuntime ||
+          !this.extensionChildCanShareWorkspace(request.call)))
+    ) {
       this.noteDiagnostic(request.call.callId, {
         admission: 'denied',
         execution: 'not_started',
@@ -8106,9 +8340,31 @@ export class HostedWorkspaceToolTurn {
         : this.extensionAgents.find(
             (agent) => agent.name === request.call.args['subagent_type'],
           );
-    const childModel = extensionAgent?.model
-      ? await this.childModelResolver?.(extensionAgent.model)
-      : this.childModelRoute;
+    if (
+      this.externalPackageChildren &&
+      (!this.childModelRoute ||
+        this.childModelRoute.route.origin ||
+        (extensionAgent?.model &&
+          extensionAgent.model !== 'inherit' &&
+          extensionAgent.model !== this.childModelRoute.modelId))
+    ) {
+      const refused = convertToFunctionErrorResponse(
+        request.call.name,
+        request.call.callId,
+        [],
+        'This extension agent requires the active parent model and provider.',
+      );
+      this.noteDiagnostic(request.call.callId, {
+        admission: 'denied',
+        execution: 'not_started',
+      });
+      await this.commit('tool_result', refused, model);
+      return refused;
+    }
+    const childModel =
+      extensionAgent?.model && !this.externalPackageChildren
+        ? await this.childModelResolver?.(extensionAgent.model)
+        : this.childModelRoute;
     if (extensionAgent?.model && !childModel)
       throw new Error('Extension agent model is unavailable.');
     // Client-files tool names are generation-scoped and vanish with the
@@ -8125,14 +8381,59 @@ export class HostedWorkspaceToolTurn {
             name === 'glob' ||
             name === 'skill' ||
             name === 'todo_write' ||
-            this.mcp?.tools().some((tool) => tool.name === name)) &&
-          (!extensionAgent?.tools || extensionAgent.tools.includes(name)) &&
+            (!this.externalPackageChildren &&
+              this.mcp?.tools().some((tool) => tool.name === name))) &&
+          (extensionAgent?.tools
+            ? extensionAgent.tools.includes(name)
+            : !this.externalPackageChildren) &&
           !extensionAgent?.disallowedTools?.includes(name),
       );
+    const mcpGrants: PublicChildMcpGrant[] = [];
+    if (this.externalPackageChildren && extensionAgent && this.mcp) {
+      const extensionId = extensionAgent.descriptor.pin.extensionId;
+      const seenMcpGrants = new Set<string>();
+      for (const name of new Set(extensionAgent.tools)) {
+        const match =
+          /^mcp__([A-Za-z0-9_.:-]{1,169}?)__([A-Za-z0-9_.-]{1,128})$/u.exec(
+            name,
+          );
+        const rawServer = match?.[1];
+        const operationName = match?.[2];
+        if (!rawServer || !operationName) continue;
+        const server = extensionAgent.mcpServers?.find(
+          (entry) =>
+            entry.serverName === rawServer ||
+            `${extensionId}:${entry.serverName}` === rawServer,
+        );
+        if (!server) continue;
+        const grantKey = `${server.serverName}\0${operationName}`;
+        if (seenMcpGrants.has(grantKey)) continue;
+        if (
+          !admitsPublicChildMcpTool(
+            server.serverName,
+            operationName,
+            extensionAgent.tools,
+            extensionAgent.disallowedTools,
+            extensionId,
+          )
+        )
+          continue;
+        seenMcpGrants.add(grantKey);
+        const live = this.mcp.packageTool(
+          extensionId,
+          server.serverName,
+          operationName,
+          server.definitionDigest,
+        );
+        if (live && this.advertised?.some((tool) => tool.name === live.alias))
+          mcpGrants.push(live.grant);
+      }
+    }
     const descriptor = extensionAgent
       ? {
           ...extensionAgent.descriptor,
           toolNames: allowed,
+          ...(mcpGrants.length ? { mcpGrants } : {}),
         }
       : undefined;
     const publicLaunch = this.publicChildren
@@ -10123,15 +10424,29 @@ export class HostedWorkspaceToolTurn {
               permission_mode: current['permission_mode'],
             })),
           );
-          if (
-            output &&
-            createHookOutput(
-              failed
-                ? HookEventName.PostToolUseFailure
-                : HookEventName.PostToolUse,
-              output,
-            ).shouldStopExecution()
-          ) {
+          const hookOutput = output
+            ? createHookOutput(
+                failed
+                  ? HookEventName.PostToolUseFailure
+                  : HookEventName.PostToolUse,
+                output,
+              )
+            : undefined;
+          const hookArtifacts = hookOutput?.getArtifacts() ?? [];
+          if (hookArtifacts.length > 0) {
+            await this.publishDeliverables(
+              {
+                promptId: this.promptId,
+                toolCallId: id,
+                toolName: name === 'shell' ? 'run_shell_command' : name,
+                source: 'hook',
+                hookEventName: event,
+              },
+              hookArtifacts,
+              signal,
+            );
+          }
+          if (hookOutput?.shouldStopExecution()) {
             this.hookStopReason ??=
               'Command preprocessing was stopped by a Hook.';
             throw new HostedCommandExpansionRefusedError(
@@ -10473,7 +10788,10 @@ export class HostedWorkspaceToolTurn {
           policyRevision: HOSTED_TOOL_APPROVAL_POLICY,
           options: HOSTED_APPROVAL_OPTIONS,
           ...(continuationRef ? { continuationRef } : {}),
-          ...(HOSTED_INPUT_PREVIEW_TOOLS.includes(call.name)
+          ...(HOSTED_INPUT_PREVIEW_TOOLS.includes(call.name) ||
+          (this.externalPackageChildren &&
+            this.childDepth === 1 &&
+            this.nativeBatch?.requests[ordinal]?.mcp === true)
             ? { inputRef }
             : {}),
           ...(requiresHumanDecision
@@ -10750,6 +11068,7 @@ export class HostedWorkspaceToolTurn {
   }
 
   async finish(): Promise<void> {
+    if (this.childDispatchRequired) await this.warmed;
     if (this.uncertain)
       throw new HostedToolRecoveryRequiredError('Tool outcome is unknown.');
     if (!this.acquired && !this.retiredOwnerResults && !this.cleanupOwed)

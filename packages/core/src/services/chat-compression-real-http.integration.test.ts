@@ -774,6 +774,73 @@ describe('ChatCompressionService real local HTTP/SSE integration', () => {
     expect(JSON.stringify(result.newHistory)).toContain('recovered after 429');
   });
 
+  it('bounds shared Qwen thinking and recovers from HTTP 400 with one cold summary', async () => {
+    const model = 'qwen4-max';
+    const { baseUrl, requests } = await startMockGateway((_req, res, index) => {
+      if (index === 0) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({ error: { message: 'Invalid shared request' } }),
+        );
+        return;
+      }
+      writeSse(res, [
+        sseDeltaChunk(
+          model,
+          {
+            role: 'assistant',
+            content: '<state_snapshot>recovered</state_snapshot>',
+          },
+          'stop',
+        ),
+        sseUsageChunk(model, {
+          prompt_tokens: 1800,
+          completion_tokens: 40,
+          total_tokens: 1840,
+        }),
+      ]);
+    });
+    const { config, service } = createRealRuntime({
+      baseUrl,
+      model,
+      contextWindowSize: 1_000_000,
+      extraBody: { enable_thinking: true, thinking_budget: 131_072 },
+    });
+    const chat = createFakeChat([
+      { role: 'user', parts: [{ text: 'summarize this session' }] },
+      { role: 'model', parts: [{ text: 'working on it' }] },
+    ]);
+    chat.getLastPromptTokenCount = () => 860_000;
+    config.getAutoCompactThreshold = () => undefined;
+    const result = await service.compress(chat, {
+      promptId: 'auto-shared-400',
+      force: false,
+      trigger: 'auto',
+      config,
+      consecutiveFailures: 0,
+      originalTokenCount: 860_000,
+      signal: new AbortController().signal,
+    });
+
+    expect(requests).toHaveLength(2);
+    expect(requests[0]!.body['max_tokens']).toBe(COMPACT_MAX_OUTPUT_TOKENS);
+    const sharedDirective = 'tool execution is disabled for this request';
+    expect(JSON.stringify(requests[0]!.body['messages'])).toContain(
+      sharedDirective,
+    );
+    expect(JSON.stringify(requests[1]!.body['messages'])).not.toContain(
+      sharedDirective,
+    );
+    for (const { body } of requests) {
+      expect(body['thinking_budget']).toBeUndefined();
+      expect(body['chat_template_kwargs']).toMatchObject({
+        enable_thinking: false,
+      });
+    }
+    expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+    expect(JSON.stringify(result.newHistory)).toContain('recovered');
+  });
+
   it('keeps auto compaction single-attempt on real HTTP 429 and surfaces allowlisted apiErrorDetail', async () => {
     const model = 'custom-rate-limited-auto-model';
     const { baseUrl, requests } = await startMockGateway((_req, res) => {

@@ -20,6 +20,15 @@ files-only 工具档案。保留 `external-workspace` provisioner，执行档案
 扩展包 pin 和 publication binding 仍是授权依据。外部存储由所属 provider
 校验，不再作为控制面本机挂载处理。共享 Worker 退役要求存储 fence 和成员 drain。
 
+顶层 Session 可以使用内置 Agent 或固定版本的自定义定义。自定义定义须明确选择
+部署允许的公开 Shell 工具档；ID、revision、digest、模型、指令和审批模式仍归
+该定义，创建请求不能覆盖其工具档。创建、Turn 准入、Worker 绑定和存储归属
+均核对同一身份及已注册的扩展执行能力。文件工具档不会因携带扩展包引用自动获得执行权限。
+
+定义准备和初始化包下载不等于扩展已激活。宿主使用既有包导入/发布 API，把
+已授权的 Suite 引用解析为精确包 pin，再在建会话或既有扩展配置操作中选择这些 pin。
+Harness 和 Worker 沿用已有 prepare/activate 与恢复协议。
+
 ## 启用条件与兼容性
 
 执行能力要求完整启用既有配置：使用 `external-workspace` provisioner；开启
