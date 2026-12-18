@@ -4540,13 +4540,10 @@ export class LlmChat {
           allowPersistentRetry:
             options?.preparedRequest?.allowPersistentRetry === true,
           preparedRequestPresent: options?.preparedRequest !== undefined,
-          buildChannelSnapshot: (configForSnapshot) =>
-            options?.onChannelSample
-              ? chatChannel.snapshotChatChannel(
-                  self.config,
-                  configForSnapshot ?? self.config.getContentGeneratorConfig(),
-                )
-              : undefined,
+          buildChannelSnapshot: chatChannel.createChannelSnapshotBuilder(
+            self.config,
+            options?.onChannelSample,
+          ),
           defaults: RATE_LIMIT_RETRY_OPTIONS,
         });
         const refreshRetryRoute = (): RefreshedRetryRoute | undefined =>
@@ -6408,35 +6405,12 @@ export class LlmChat {
       active.request.config?.systemInstruction,
     );
     const fixedInputVersion = this.toolBudgetFixedInputVersion;
-    let channelModel = active.model;
-    let channelOverrides = active.overrides;
-    let channelAttempt = chatChannel.createChatChannelAttempt(
-      this.config,
-      active.model,
-      active.config,
+    const channelTracker = chatChannel.createChatChannelTracker({
+      config: this.config,
+      route: active,
       onChannelSample,
-      active.overrides?.channelSnapshot,
-      params.config?.abortSignal,
-    );
-    const syncChannelAttempt = () => {
-      if (
-        active.model === channelModel &&
-        active.overrides === channelOverrides
-      ) {
-        return;
-      }
-      channelAttempt?.fail();
-      channelModel = active.model;
-      channelOverrides = active.overrides;
-      channelAttempt = chatChannel.createChatChannelAttempt(
-        this.config,
-        active.model,
-        active.config,
-        onChannelSample,
-        active.overrides?.channelSnapshot,
-        params.config?.abortSignal,
-      );
-    };
+      abortSignal: params.config?.abortSignal,
+    });
     if (onPreparedRequest) {
       const initialConfig = active.config;
       const {
@@ -6487,7 +6461,7 @@ export class LlmChat {
             nextRequest.config?.systemInstruction,
           ),
       );
-      syncChannelAttempt();
+      channelTracker.sync(active);
       const groups = new Map<ToolOutputProvenance, Part[]>();
       for (const content of requestContents)
         for (const part of content.parts ?? []) {
@@ -6551,7 +6525,7 @@ export class LlmChat {
       onModelRequestDispatched?.();
       return chatChannel.observeChatChannelDispatch(
         this.config.getSessionId(),
-        channelAttempt,
+        channelTracker.current,
         () => active.generator.generateContentStream(active.request, prompt_id),
       );
     };
@@ -6603,17 +6577,10 @@ export class LlmChat {
       },
     });
 
-    let streamResponse: AsyncGenerator<GenerateContentResponse>;
-    try {
-      streamResponse = await chatChannel.awaitChannelProviderStream(
-        undefined,
-        pendingStream,
-        params.config?.abortSignal,
-      );
-    } catch (error) {
-      channelAttempt?.fail();
-      throw error;
-    }
+    const streamResponse = await channelTracker.awaitProviderStream(
+      pendingStream,
+      params.config?.abortSignal,
+    );
     const processedStream = this.processStreamResponse(
       active.model,
       rejectDegradedPlaceholderResponse(streamResponse),
@@ -6630,7 +6597,7 @@ export class LlmChat {
     );
     return chatChannel.trackProcessedStreamChannel(
       processedStream,
-      channelAttempt,
+      channelTracker.current,
     );
   }
 

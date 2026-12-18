@@ -100,6 +100,73 @@ export function createChatChannelAttempt(
   return createModelChannelAttempt(channelKey, onChannelSample, abortSignal);
 }
 
+export interface ChatChannelRouteState {
+  model: string;
+  config?: ContentGeneratorConfig;
+  overrides?: { channelSnapshot?: ChatChannelSnapshot };
+}
+
+export interface ChatChannelTracker {
+  readonly current: ChannelAttempt | undefined;
+  sync(route: ChatChannelRouteState): void;
+  awaitProviderStream(
+    pending: Promise<AsyncGenerator<GenerateContentResponse>>,
+    signal?: AbortSignal,
+  ): Promise<AsyncGenerator<GenerateContentResponse>>;
+}
+
+export function createChannelSnapshotBuilder(
+  config: Config,
+  onChannelSample: ((sample: ChannelSample) => void) | undefined,
+) {
+  if (!onChannelSample) return undefined;
+  return (routeConfig?: ContentGeneratorConfig) =>
+    snapshotChatChannel(
+      config,
+      routeConfig ?? config.getContentGeneratorConfig(),
+    );
+}
+
+export function createChatChannelTracker(options: {
+  config: Config;
+  route: ChatChannelRouteState;
+  onChannelSample?: (sample: ChannelSample) => void;
+  abortSignal?: AbortSignal;
+}): ChatChannelTracker {
+  const create = (route: ChatChannelRouteState) =>
+    createChatChannelAttempt(
+      options.config,
+      route.model,
+      route.config,
+      options.onChannelSample,
+      route.overrides?.channelSnapshot,
+      options.abortSignal,
+    );
+  let model = options.route.model;
+  let overrides = options.route.overrides;
+  let attempt = create(options.route);
+  return {
+    get current() {
+      return attempt;
+    },
+    sync(route) {
+      if (route.model === model && route.overrides === overrides) return;
+      attempt?.fail();
+      model = route.model;
+      overrides = route.overrides;
+      attempt = create(route);
+    },
+    async awaitProviderStream(pending, signal) {
+      try {
+        return await abortableProviderStream(pending, signal);
+      } catch (error) {
+        attempt?.fail();
+        throw error;
+      }
+    },
+  };
+}
+
 export function observeChatChannelDispatch<T>(
   sessionId: string,
   attempt: ChannelAttempt | undefined,
