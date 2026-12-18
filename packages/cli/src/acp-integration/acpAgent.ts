@@ -18829,6 +18829,7 @@ class QwenAgent implements Agent {
             });
           }
         : undefined,
+      this.clientCapabilities,
     );
     if (options.deferAutomaticWorkUntilCwdRestore) {
       session.deferAutomaticWorkUntilCwdRestore();
