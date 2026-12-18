@@ -1163,6 +1163,7 @@ export function SettingsMessage({
       appliedInitialCategoryRef.current = undefined;
     }
     if (categories.length === 0) return;
+    if (showInitialLoading && activeCategory) return;
     if (
       initialCategory &&
       initialCategory !== appliedInitialCategoryRef.current &&
@@ -1183,7 +1184,7 @@ export function SettingsMessage({
       }
       setActiveCategory(preferred);
     }
-  }, [activeCategory, categories, initialCategory]);
+  }, [activeCategory, categories, initialCategory, showInitialLoading]);
 
   // A deep link this panel cannot show must not linger in the URL. This lives
   // outside the selection fallback above because the real app hydrates

@@ -14,7 +14,9 @@ import {
   cleanupMounted,
   makeModelManagement,
   makeState,
+  mounted,
   renderPanel,
+  settingsPanel,
   subDialogSetting,
 } from '../../test/settingsMessageHarness';
 
@@ -238,5 +240,48 @@ describe('SettingsMessage Model category session defaults promotion', () => {
     const impact = document.querySelector('[data-testid="delete-impact"]');
     expect(impact?.textContent).toContain('~/.qwen/settings.json');
     expect(impact?.textContent).toContain('Fast Model · User');
+  });
+
+  it('keeps the selected Model category across a secondary workspace initial loading transition', () => {
+    const settings = [newSessionModelSetting(), subDialogSetting()];
+    const modelProps = makeModelManagement();
+    const container = renderPanel(makeState(settings, vi.fn()), {
+      modelManagementSectionProps: modelProps,
+      initialCategory: 'Model',
+      initialScope: 'workspace',
+    });
+    expect(
+      container.querySelector('[data-testid="model-management"]'),
+    ).not.toBeNull();
+
+    const { root } = mounted[0]!;
+    // Simulate switching Settings workspace selector to a secondary workspace whose
+    // settings are briefly loading with an empty descriptor list (showInitialLoading = true).
+    act(() => {
+      root.render(
+        settingsPanel(
+          { ...makeState([], vi.fn()), loading: true },
+          {
+            modelManagementSectionProps: modelProps,
+            initialCategory: 'Model',
+            initialScope: 'workspace',
+          },
+        ),
+      );
+    });
+    act(() => {
+      root.render(
+        settingsPanel(makeState(settings, vi.fn()), {
+          modelManagementSectionProps: modelProps,
+          initialCategory: 'Model',
+          initialScope: 'workspace',
+        }),
+      );
+    });
+
+    expect(
+      container.querySelector('[data-testid="model-management"]'),
+    ).not.toBeNull();
+    expect(container.textContent).toContain('Session defaults');
   });
 });
