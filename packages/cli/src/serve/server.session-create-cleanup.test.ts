@@ -998,7 +998,10 @@ describe('createServeApp', () => {
 
         try {
           const http = await import('node:http');
-          const body = JSON.stringify({ worktree: { slug: 'kept-wt' } });
+          const body = JSON.stringify({
+            worktree: { slug: 'kept-wt' },
+            displayName: 'Kept title',
+          });
           const httpReq = http.request({
             host: '127.0.0.1',
             port,
@@ -1039,6 +1042,17 @@ describe('createServeApp', () => {
               clientCount,
             });
           }
+          await vi.waitFor(() =>
+            expect(bridge.updateMetadataCalls).toEqual([
+              expect.objectContaining({
+                metadata: expect.objectContaining({
+                  displayName: 'Kept title',
+                  titleSource: 'auto',
+                  initialTitle: true,
+                }),
+              }),
+            ]),
+          );
         } finally {
           releaseSpawn();
           mockWt.realpath = undefined;
