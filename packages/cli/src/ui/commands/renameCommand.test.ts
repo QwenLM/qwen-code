@@ -11,15 +11,10 @@ import { createMockCommandContext } from '../../test-utils/mockCommandContext.js
 
 const tryGenerateSessionTitleMock = vi.fn();
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const original =
-    (await importOriginal()) as typeof import('@qwen-code/qwen-code-core');
-  return {
-    ...original,
-    tryGenerateSessionTitle: (...args: unknown[]) =>
-      tryGenerateSessionTitleMock(...args),
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/services/sessionTitle.js', () => ({
+  tryGenerateSessionTitle: (...args: unknown[]) =>
+    tryGenerateSessionTitleMock(...args),
+}));
 
 describe('renameCommand', () => {
   let mockContext: CommandContext;
