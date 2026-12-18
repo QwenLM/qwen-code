@@ -473,7 +473,7 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
     }
   });
 
-  it('switches MessageList turn headers to compact icon-plus-count + right duration + cache-percent layout below 640px', () => {
+  it('keeps narrow turn headers single-row while collapsed and reveals compact token metrics only when expanded', () => {
     const originalClientWidth = Object.getOwnPropertyDescriptor(
       HTMLElement.prototype,
       'clientWidth',
@@ -519,24 +519,109 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
         <MessageList messages={messages} isResponding={false} />,
         'zh-CN',
       );
+      const toggleRow = container.querySelector<HTMLElement>(
+        '[role="button"][aria-expanded]',
+      )!;
       const label = container.querySelector<HTMLElement>(
         `.${turnCollapseStyles.processedLabel}`,
       )!;
+      expect(toggleRow.getAttribute('aria-expanded')).toBe('false');
       expect(
         label.querySelector('[data-turn-execution-mode="icons"]'),
       ).not.toBeNull();
       expect(label.querySelector('[data-turn-duration]')?.textContent).toBe(
         '6小时11分',
       );
-      const metrics = label.querySelector(
-        `.${turnCollapseStyles.summaryMetrics}`,
-      )!;
-      expect(metrics.textContent).toBe(
-        '↑337.4M (98% 缓存) ↓921.5k · 思考 1 次',
-      );
-      expect(metrics.textContent).not.toContain('331.0M');
+      expect(
+        label.querySelector(`.${turnCollapseStyles.summaryMetrics}`),
+      ).toBeNull();
+      expect(label.textContent).not.toContain('↑337.4M');
+      expect(label.textContent).not.toContain('思考');
       expect(label.title).toContain('6小时11分22秒');
       expect(label.title).toContain('331.0M 缓存, 98%');
+      expect(label.title).toContain('思考 1 次');
+
+      act(() => toggleRow.click());
+      expect(toggleRow.getAttribute('aria-expanded')).toBe('true');
+      const expandedMetrics = label.querySelector(
+        `.${turnCollapseStyles.summaryMetrics}`,
+      )!;
+      expect(expandedMetrics.textContent).toBe('↑337.4M (98% 缓存) ↓921.5k');
+      expect(expandedMetrics.textContent).not.toContain('331.0M');
+      expect(expandedMetrics.textContent).not.toContain('思考');
+
+      act(() => toggleRow.click());
+      expect(toggleRow.getAttribute('aria-expanded')).toBe('false');
+      expect(
+        label.querySelector(`.${turnCollapseStyles.summaryMetrics}`),
+      ).toBeNull();
+
+      // Live and thought-only turns without token usage stay single-row even when expanded.
+      const liveContainer = renderNode(
+        <MessageList
+          messages={[
+            { id: 'u2', role: 'user', content: 'Run checks', timestamp: 1_000 },
+            {
+              id: 'th2',
+              role: 'thinking',
+              content: 'First check',
+              timestamp: 2_000,
+            },
+            {
+              id: 'g2',
+              role: 'tool_group',
+              content: '',
+              timestamp: 3_000,
+              tools: [makeTool('s1', 'run_shell_command', 'completed')],
+            },
+            {
+              id: 'th3',
+              role: 'thinking',
+              content: 'Second check',
+              timestamp: 4_000,
+            },
+          ]}
+          isResponding={true}
+        />,
+        'en',
+      );
+      const liveToggle = liveContainer.querySelector<HTMLElement>(
+        '[role="button"][aria-expanded]',
+      )!;
+      const liveLabel = liveContainer.querySelector<HTMLElement>(
+        `.${turnCollapseStyles.processedLabel}`,
+      )!;
+      expect(liveToggle.getAttribute('aria-expanded')).toBe('true');
+      expect(
+        liveLabel.querySelector(`.${turnCollapseStyles.summaryMetrics}`),
+      ).toBeNull();
+      expect(liveLabel.textContent).not.toContain('thought');
+      expect(liveLabel.title).toContain('2 thoughts');
+
+      // Step-less turns without a toggle stay single-row while keeping token usage in title.
+      const stepLessContainer = renderNode(
+        <MessageList
+          messages={[
+            { id: 'u3', role: 'user', content: 'Hi', timestamp: 1_000 },
+            {
+              id: 'a3',
+              role: 'assistant',
+              content: 'Hello',
+              timestamp: 2_000,
+              usage: { inputTokens: 1_200, outputTokens: 45 },
+            },
+          ]}
+          isResponding={false}
+        />,
+        'en',
+      );
+      const stepLessLabel = stepLessContainer.querySelector<HTMLElement>(
+        `.${turnCollapseStyles.processedLabel}`,
+      )!;
+      expect(
+        stepLessLabel.querySelector(`.${turnCollapseStyles.summaryMetrics}`),
+      ).toBeNull();
+      expect(stepLessLabel.title).toContain('↑1.2k ↓45');
     } finally {
       if (originalClientWidth) {
         Object.defineProperty(

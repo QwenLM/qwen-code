@@ -2630,6 +2630,17 @@ const SETTINGS_SCHEMA = {
           },
         },
       },
+      autoCompactTokenLimit: {
+        type: 'integer',
+        label: 'Auto-Compact Token Limit',
+        category: 'Context',
+        requiresRestart: true,
+        default: undefined as number | undefined,
+        minimum: 1,
+        description:
+          'Optional token limit for automatic context compaction. The percentage threshold and summary reserve can trigger compaction earlier.',
+        showInDialog: false,
+      },
       autoCompactThreshold: {
         type: 'number',
         label: 'Auto-Compact Threshold',

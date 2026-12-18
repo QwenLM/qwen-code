@@ -47,7 +47,7 @@ import {
   getReasoningRowLabel,
 } from './ComposerReasoningControls';
 import { useModelHoverCard } from './ModelHoverCard';
-import { useComposerHover, revealSelectedModel } from './use-composer-hover';
+import { useComposerHover, useDesktopModelReveal } from './use-composer-hover';
 import { useComposerEffort, type SelectionResult } from './use-composer-effort';
 import type {
   DaemonReasoningControls,
@@ -401,8 +401,6 @@ interface ChatEditorProps {
   /** Show the context-usage breakdown, exactly like typing /context. */
   onShowContextUsage?: () => void;
   onOpenContextUsage?: () => void;
-  /** Open Settings → Context so the auto-compaction threshold can be edited. */
-  onOpenCompactionSettings?: () => void;
   contextUsageControls?: ContextCompressionControls;
   modelRefresh?: ModelRefreshState;
   modelHealthById?: ReadonlyMap<string, WebShellModelRouteHealth>;
@@ -981,6 +979,7 @@ function ToolbarPopover({
     onSelectEffort,
     popoverHoverContent: hover?.content,
   });
+  useDesktopModelReveal(popoverElement, hoverEnabled);
 
   useEffect(() => {
     if (!open || !searchable) setSearchQuery('');
@@ -1078,7 +1077,6 @@ function ToolbarPopover({
         }
       }}
       className={`${styles.dropdownList} ${hasRichItems ? styles.dropdownRich : pickerContext ? styles.dropdownCheck : ''}`}
-      data-mobile-model-list={pickerContext && mobileSheet ? '' : undefined}
       data-desktop-model-list={pickerContext && !mobileSheet ? '' : undefined}
       onScroll={hoverEnabled ? hoverCard.handleListScroll : undefined}
     >
@@ -1174,10 +1172,7 @@ function ToolbarPopover({
           style={{ touchAction: 'pan-y' }}
           className="max-h-[min(85dvh,calc(100dvh-var(--web-shell-visual-viewport-inset-bottom,0px)-16px))]! pb-[max(1rem,env(safe-area-inset-bottom))]"
           onClick={(event) => event.stopPropagation()}
-          onOpenAutoFocus={(event) => {
-            event.preventDefault();
-            if (!modePopover) revealSelectedModel(event.target as HTMLElement);
-          }}
+          onOpenAutoFocus={(event) => event.preventDefault()}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             if (modePopover && selectionRef.current) {
@@ -1287,7 +1282,6 @@ function ToolbarPopover({
         onOpenAutoFocus={(event) => {
           if (!pickerContext) return;
           event.preventDefault();
-          revealSelectedModel(event.target as HTMLElement);
           if (!hover?.active)
             (searchInputRef.current ?? (event.target as HTMLElement)).focus();
         }}
@@ -1984,7 +1978,6 @@ export const ChatEditor = memo(
       contextUsageKnown,
       onShowContextUsage,
       onOpenContextUsage,
-      onOpenCompactionSettings,
       contextUsageControls,
       modelRefresh,
       modelHealthById,
@@ -2841,7 +2834,6 @@ export const ChatEditor = memo(
       workspace: false,
       gitBranchDetails: false,
       gitBranch: false,
-      mode: false,
       plan: false,
       workflow: false,
       model: false,
@@ -3704,14 +3696,6 @@ export const ChatEditor = memo(
                 },
               ]
             : []),
-          ...(showModeAction
-            ? [
-                {
-                  id: 'mode',
-                  expansionWidth: expansionWidth('mode'),
-                },
-              ]
-            : []),
           ...(showPlanToolbarControl
             ? [{ id: 'plan', expansionWidth: expansionWidth('plan') }]
             : []),
@@ -3780,7 +3764,6 @@ export const ChatEditor = memo(
           workspace: itemVisibility.workspace ?? false,
           gitBranchDetails: itemVisibility.gitBranchDetails ?? false,
           gitBranch: itemVisibility.gitBranch ?? false,
-          mode: itemVisibility.mode ?? false,
           plan: itemVisibility.plan ?? false,
           workflow: itemVisibility.workflow ?? false,
           model: itemVisibility.model ?? false,
@@ -3852,7 +3835,6 @@ export const ChatEditor = memo(
       isSimple,
       isMobile,
       showMobileControlsRow,
-      modeLabel,
       planLabel,
       normalizedModelChipLabel,
       sessionName,
@@ -4009,9 +3991,7 @@ export const ChatEditor = memo(
       <>
         {showModeAction && (
           <div
-            className={`${styles.dropdownWrapper} ${
-              mobileControls.showModeLabel ? '' : styles.dropdownWrapperCompact
-            }`}
+            className={`${styles.dropdownWrapper} ${styles.dropdownWrapperCompact}`}
             onFocus={(event) => {
               modeControlHadFocusRef.current = true;
               if (event.target instanceof HTMLElement) {
@@ -4045,9 +4025,7 @@ export const ChatEditor = memo(
               tooltip={modeLabel}
               trigger={
                 <button
-                  className={`${styles.toolBtn} ${styles.modeToolBtn} ${
-                    mobileControls.showModeLabel ? '' : styles.toolBtnCompact
-                  } ${currentMode === 'yolo' ? styles.modeToolBtnDanger : ''}`}
+                  className={`${styles.toolBtn} ${styles.modeToolBtn} ${styles.toolBtnCompact} ${currentMode === 'yolo' ? styles.modeToolBtnDanger : ''}`}
                   data-web-shell-mode-button
                   {...touchDownGuard}
                   disabled={modeControlGone}
@@ -4058,15 +4036,10 @@ export const ChatEditor = memo(
                     core.closeAtMenu();
                   }}
                   aria-label={t('status.mode')}
+                  aria-description={modeLabel}
                 >
                   <span className={styles.toolBtnModeIcon}>
                     <ModeIcon mode={currentMode} />
-                  </span>
-                  {mobileControls.showModeLabel && (
-                    <span className={styles.toolBtnText}>{modeLabel}</span>
-                  )}
-                  <span className={styles.toolBtnArrow}>
-                    <ChevronDownIcon />
                   </span>
                 </button>
               }
@@ -4444,7 +4417,6 @@ export const ChatEditor = memo(
               known={contextUsageKnown}
               controls={contextUsageControls}
               onOpenDetails={onOpenContextUsage}
-              onOpenCompactionSettings={onOpenCompactionSettings}
               onShowSnapshot={contextRingHint ? onShowContextUsage : undefined}
             >
               <button
@@ -5582,30 +5554,6 @@ export const ChatEditor = memo(
                   {renderGitBranchMeasure(false, true, 'gitBranch:expanded')}
                 </>
               )}
-              <span
-                data-toolbar-measure="mode:collapsed"
-                className={`${styles.toolBtn} ${styles.modeToolBtn} ${styles.toolBtnCompact}`}
-              >
-                <span className={styles.toolBtnModeIcon}>
-                  <ModeIcon mode={currentMode} />
-                </span>
-                <span className={styles.toolBtnText}>{modeLabel}</span>
-                <span className={styles.toolBtnArrow}>
-                  <ChevronDownIcon />
-                </span>
-              </span>
-              <span
-                data-toolbar-measure="mode:expanded"
-                className={`${styles.toolBtn} ${styles.modeToolBtn}`}
-              >
-                <span className={styles.toolBtnModeIcon}>
-                  <ModeIcon mode={currentMode} />
-                </span>
-                <span className={styles.toolBtnText}>{modeLabel}</span>
-                <span className={styles.toolBtnArrow}>
-                  <ChevronDownIcon />
-                </span>
-              </span>
               {showPlanChip && (
                 <>
                   <span

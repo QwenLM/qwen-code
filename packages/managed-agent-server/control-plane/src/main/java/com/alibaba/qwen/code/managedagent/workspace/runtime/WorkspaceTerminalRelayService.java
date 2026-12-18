@@ -53,6 +53,14 @@ public final class WorkspaceTerminalRelayService {
         sessions.admitTerminalSession(tenantId, actorId, sessionId);
         RuntimeBindingRecord binding =
                 broker.findLatestBindingByHarnessSession(tenantId, sessionId);
+        if (binding == null && externalUserShell) {
+            try {
+                binding = broker.findBindingForHarnessSession(tenantId, sessionId)
+                        .toCompletableFuture().join();
+            } catch (RuntimeException ignored) {
+                binding = null;
+            }
+        }
         if (binding == null
                 || binding.getState() != RuntimeBindingRecord.State.READY
                 || binding.isDrainRequested()
@@ -83,6 +91,14 @@ public final class WorkspaceTerminalRelayService {
         requireEnabled();
         RuntimeBindingRecord binding =
                 broker.findLatestBindingByHarnessSession(tenantId, sessionId);
+        if (binding == null) {
+            try {
+                binding = broker.findBindingForHarnessSession(tenantId, sessionId)
+                        .toCompletableFuture().join();
+            } catch (RuntimeException ignored) {
+                binding = null;
+            }
+        }
         if (binding == null
                 || binding.getState() != RuntimeBindingRecord.State.READY
                 || binding.isDrainRequested()

@@ -22,6 +22,7 @@ import type {
   ReasoningSelection,
 } from '@qwen-code/sdk/daemon';
 import { peekKnownSessionDisplayName } from '../../session-catalog/session-catalog-store.js';
+import { parseDaemonRetryStatusEvent } from './retry-status.js';
 import type {
   DaemonCommandInfo,
   DaemonConnectionState,
@@ -603,12 +604,31 @@ export function mergeCommands(
   return [...byName.values()];
 }
 
+function clearConnectionRetryStatus(
+  setConnection: Dispatch<SetStateAction<DaemonConnectionState>>,
+): void {
+  setConnection((current) =>
+    current.retryStatus === undefined
+      ? current
+      : { ...current, retryStatus: null },
+  );
+}
+
 export function updateConnectionFromDaemonEvent(
   event: DaemonEvent,
   setConnection: Dispatch<SetStateAction<DaemonConnectionState>>,
 ): void {
   if (event.type === 'session_update') {
     const update = getRecord(getRecord(event.data)?.['update']);
+    const sessionUpdateType = getString(update, 'sessionUpdate');
+    if (
+      sessionUpdateType === 'agent_message_chunk' ||
+      sessionUpdateType === 'agent_thought_chunk' ||
+      sessionUpdateType === 'tool_call' ||
+      sessionUpdateType === 'tool_call_update'
+    ) {
+      clearConnectionRetryStatus(setConnection);
+    }
     const meta = getRecord(update?.['_meta']);
     if (
       update?.['sessionUpdate'] === 'session_info_update' &&
@@ -664,7 +684,7 @@ export function updateConnectionFromDaemonEvent(
         goalState: selectGoalState(current.goalState, goalState),
       }));
     }
-    if (getString(update, 'sessionUpdate') === 'available_commands_update') {
+    if (sessionUpdateType === 'available_commands_update') {
       const { commands, skills } = mapAvailableCommandsUpdate(update);
       // An available_commands_update is the daemon's authoritative snapshot of
       // the current slash commands, so assign it directly (matching `skills`)
@@ -681,6 +701,31 @@ export function updateConnectionFromDaemonEvent(
   }
 
   switch (event.type) {
+    case 'retry_status': {
+      const data = getRecord(event.data);
+      const eventSessionId = getString(data, 'sessionId');
+      setConnection((current) => {
+        if (
+          eventSessionId &&
+          current.sessionId &&
+          eventSessionId !== current.sessionId
+        ) {
+          return current;
+        }
+        const parsed = parseDaemonRetryStatusEvent(data);
+        if (!parsed) return current;
+        if (!parsed.active) {
+          return current.retryStatus === null
+            ? current
+            : { ...current, retryStatus: null };
+        }
+        return { ...current, retryStatus: parsed.status };
+      });
+      break;
+    }
+    case 'prompt_cancelled':
+      clearConnectionRetryStatus(setConnection);
+      break;
     case 'turn_complete':
     case 'turn_error': {
       const data = getRecord(event.data);
@@ -691,9 +736,11 @@ export function updateConnectionFromDaemonEvent(
           : undefined;
       setConnection((current) => {
         const clearBackground = current.backgroundTurn?.turnId === promptId;
-        if (!clearBackground && !usageUpdate) return current;
+        const clearRetry = current.retryStatus !== undefined;
+        if (!clearBackground && !usageUpdate && !clearRetry) return current;
         return {
           ...current,
+          ...(clearRetry ? { retryStatus: null } : {}),
           ...(clearBackground
             ? {
                 backgroundTurn: undefined,

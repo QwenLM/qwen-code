@@ -1431,6 +1431,11 @@
             }
           }
         },
+        "autoCompactTokenLimit": {
+          "description": "Optional token limit for automatic context compaction. The percentage threshold and summary reserve can trigger compaction earlier.",
+          "type": "integer",
+          "minimum": 1
+        },
         "autoCompactThreshold": {
           "type": "number",
           "minimum": 0.01,

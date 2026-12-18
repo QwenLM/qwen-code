@@ -3042,6 +3042,8 @@ export default {
     'Выбранная модель Advisor недоступна.',
   'Advisor configuration is unavailable.': 'Конфигурация Advisor недоступна.',
   'No compression needed.': 'Сжатие не требуется.',
+  'Context tokens (prompt / auto / hard): {{prompt}} / {{auto}} / {{hard}}':
+    'Токены контекста (ввод / автосжатие / жёсткий лимит): {{prompt}} / {{auto}} / {{hard}}',
   'Session duration: {{duration}}': 'Длительность сессии: {{duration}}',
   'Prompts: {{count}}': 'Запросы: {{count}}',
   'API requests: {{count}}': 'Запросы API: {{count}}',
