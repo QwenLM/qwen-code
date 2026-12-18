@@ -229,6 +229,8 @@ import type {
   DeleteSessionResponse,
   CloseSessionRequest,
   CloseSessionResponse,
+  ForkSessionRequest,
+  ForkSessionResponse,
   InitializeRequest,
   InitializeResponse,
   ListSessionsRequest,
@@ -306,6 +308,7 @@ import {
 import { formatBtwToolCallNotice } from '../ui/utils/btw-view.js';
 import { deleteSession } from './session-delete.js';
 import { handleSessionRecap } from './session-recap-ext.js';
+import { forkSession } from './acp-agent-fork-session.js';
 import {
   abortControllerMaps,
   cancelSessionTitleSuggestion,
@@ -5972,6 +5975,7 @@ class QwenAgent implements Agent {
         sessionCapabilities: {
           delete: {},
           close: {},
+          fork: {},
           list: {},
           resume: {},
         },
@@ -7456,6 +7460,28 @@ class QwenAgent implements Agent {
       this.closeStoredSession(sessionId, { cancelReason: 'user' }),
     );
     return {};
+  }
+
+  async unstable_forkSession(
+    params: ForkSessionRequest,
+  ): Promise<ForkSessionResponse> {
+    return forkSession(
+      {
+        hostExecutionEngine: this.hostExecutionEngine,
+        requestedExecutionEngine,
+        resolvePersistedSessionIdForRestore,
+        daemonWorkspaceRoot: () => this.config.getTargetDir(),
+        getLiveSession: (sessionId) => this.sessions.get(sessionId),
+        assertLiveSessionScope: (config, settings, cwd) =>
+          this.assertLiveSessionScope(config, settings, cwd),
+        runExclusiveHistoryMutation: (sessionId, operation) =>
+          this.runExclusiveHistoryMutation(sessionId, operation),
+        runWithPinnedRuntimeBaseDir: (settings, cwd, operation) =>
+          this.runWithPinnedRuntimeBaseDir(settings, cwd, operation),
+        resumeSession: (request) => this.resumeSession(request),
+      },
+      params,
+    );
   }
 
   async listSessions(
