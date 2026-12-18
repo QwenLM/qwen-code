@@ -1,0 +1,309 @@
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 68%, transparent);
+  background: color-mix(in srgb, var(--muted) 42%, transparent);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
+  color: var(--muted-foreground);
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+.cardRunning {
+  border-color: color-mix(
+    in srgb,
+    var(--agent-blue-500, #4a9eff) 40%,
+    var(--border)
+  );
+}
+
+.cardError {
+  border-color: color-mix(
+    in srgb,
+    var(--destructive, #ef4444) 45%,
+    var(--border)
+  );
+}
+
+.cardNeedsHuman {
+  border-color: color-mix(
+    in srgb,
+    var(--status-warning, #f59e0b) 45%,
+    var(--border)
+  );
+}
+
+.cardClickable {
+  cursor: pointer;
+  user-select: none;
+}
+
+.cardClickable:hover,
+.cardClickable:focus-visible {
+  background: color-mix(in srgb, var(--muted) 70%, transparent);
+  border-color: var(--border);
+  color: var(--foreground);
+  outline: none;
+}
+
+.cardClickable:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.primaryRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  column-gap: 8px;
+  row-gap: 4px;
+  width: 100%;
+  min-width: 0;
+}
+
+.collapseIcon {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 16px;
+}
+
+.chevronRight,
+.chevronDown {
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+}
+
+.chevronRight {
+  transform: rotate(-45deg);
+}
+
+:global([dir='rtl']) .chevronRight {
+  transform: rotate(135deg);
+}
+
+.chevronDown {
+  transform: rotate(45deg);
+  margin-top: -2px;
+}
+
+.prBadge {
+  flex-shrink: 0;
+  font-family: var(--font-mono, monospace);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground);
+  white-space: nowrap;
+}
+
+.stages {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  column-gap: 4px;
+  row-gap: 3px;
+  min-width: 0;
+}
+
+.stage {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+}
+
+.stageCompleted {
+  color: var(--foreground);
+}
+
+.stageActive {
+  color: var(--agent-blue-500, #4a9eff);
+  font-weight: 600;
+}
+
+.stageError {
+  color: var(--destructive, #ef4444);
+  font-weight: 600;
+}
+
+.stageSkipped {
+  opacity: 0.55;
+}
+
+.stagePending {
+  opacity: 0.72;
+}
+
+.stageDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  border: 1.5px solid currentColor;
+  background: transparent;
+}
+
+.stageCompleted .stageDot {
+  background: var(--status-success, #10b981);
+  border-color: var(--status-success, #10b981);
+}
+
+.stageActive .stageDot {
+  background: var(--agent-blue-500, #4a9eff);
+  border-color: var(--agent-blue-500, #4a9eff);
+  animation: watchFixStagePulse 1.4s ease-in-out infinite;
+}
+
+.stageError .stageDot {
+  background: var(--destructive, #ef4444);
+  border-color: var(--destructive, #ef4444);
+}
+
+.stageSkipped .stageDot {
+  border-style: dashed;
+}
+
+.stageConnector {
+  width: 10px;
+  height: 1px;
+  background: color-mix(in srgb, var(--border) 85%, transparent);
+  flex-shrink: 0;
+}
+
+.meta {
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.stepCount {
+  color: var(--muted-foreground);
+}
+
+.duration {
+  color: color-mix(in srgb, var(--muted-foreground) 78%, var(--foreground));
+}
+
+.secondaryRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-inline-start: 20px;
+  min-width: 0;
+}
+
+.activeHint {
+  color: var(--agent-blue-500, #4a9eff);
+  font-weight: 500;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  background: color-mix(in srgb, var(--background) 65%, transparent);
+  color: var(--foreground);
+  font-size: var(
+    --web-shell-text-2xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chipMono {
+  font-family: var(--font-mono, monospace);
+  font-variant-numeric: tabular-nums;
+}
+
+.chipSuccess {
+  border-color: color-mix(
+    in srgb,
+    var(--status-success, #10b981) 42%,
+    transparent
+  );
+  color: var(--status-success, #10b981);
+}
+
+.chipWarn {
+  border-color: color-mix(
+    in srgb,
+    var(--status-warning, #f59e0b) 48%,
+    transparent
+  );
+  color: var(--status-warning, #d97706);
+}
+
+.chipError {
+  border-color: color-mix(
+    in srgb,
+    var(--destructive, #ef4444) 48%,
+    transparent
+  );
+  color: var(--destructive, #ef4444);
+}
+
+@keyframes watchFixStagePulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.82);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stageActive .stageDot {
+    animation: none;
+  }
+}
+
+@container turn-status (max-width: 599px) {
+  .card {
+    padding: 7px 10px;
+  }
+
+  .stageConnector {
+    width: 6px;
+  }
+
+  .secondaryRow {
+    padding-inline-start: 0;
+  }
+}
+
+@media (pointer: coarse) {
+  .cardClickable {
+    min-height: 44px;
+    justify-content: center;
+  }
+}
