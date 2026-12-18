@@ -160,6 +160,11 @@ export function stageManagedExtensionManifests(input: {
               ? { matcher: group['matcher'] }
               : {}),
             sequential: group['sequential'] === true,
+            ...(group['sequential'] === true
+              ? {
+                  sequentialGroup: `${pkg.pin.extensionId}:${event}:${groupIndex}`,
+                }
+              : {}),
             onceKey:
               config['once'] === true
                 ? `${pkg.pin.extensionId}:${event}:${groupIndex}:${index}`

@@ -577,7 +577,7 @@
 
 .navigationSheet .navigationPair .footerButtonLabel,
 .navigationSheet .navigationPair .collapseButton > span,
-.navigationSheet .navigationPair .moreLocalFiles::after,
+.navigationSheet .navigationPair .moreLocalFiles [data-web-shell-more-label],
 .navigationSheet .navigationPair .version {
   flex-basis: auto;
   white-space: normal;
@@ -595,7 +595,8 @@
 }
 
 .navigationSheet .navIcon svg,
-.navigationSheet .collapseButton > svg {
+.navigationSheet .collapseButton > svg,
+.navigationSheet .moreLocalFiles > svg {
   width: 18px;
   height: 18px;
   stroke-width: 1.65;
@@ -3909,15 +3910,22 @@ button.livePendingSession:hover {
   overflow-y: auto;
 }
 
+.moreMenu:not(.navigationSheet) {
+  gap: 0;
+  padding: 6px;
+}
+
 .moreMenu .footer,
 .moreMenu .footerVersion,
 .moreMenu .footerPrimary,
-.moreMenu .footerActions {
+.moreMenu .footerActions,
+.moreMenu .moreBridgeSection,
+.moreMenu .moreAppearanceSection {
   position: static;
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 4px;
+  gap: 2px;
   margin: 0;
   padding: 0;
   border: 0;
@@ -3927,8 +3935,58 @@ button.livePendingSession:hover {
 }
 
 .moreMenu .footerVersion:empty,
-.moreMenu .footerPrimary:empty {
+.moreMenu .footerPrimary:empty,
+.moreMenu .footerVersion > div:empty,
+.moreMenu .moreBridgeSection > div:empty,
+.moreMenu [data-web-shell-more-section='views']:not(:has(button)),
+.moreMenu [data-web-shell-more-section='bridge']:not(:has(button)),
+.moreMenu
+  [data-web-shell-more-section='appearance']:not(
+    :has(button, [data-web-shell-font-scale-switcher])
+  ),
+.moreMenu [data-web-shell-more-section='meta']:not(:has(.version, button)) {
   display: none;
+}
+
+.moreMenu .footerVersion > div:not(:empty),
+.moreMenu .moreBridgeSection > div:not(:empty) {
+  display: contents;
+}
+
+.moreMenu:not(.navigationSheet)
+  .footer
+  > :is(
+    [data-web-shell-more-section='views']:has(button),
+    [data-web-shell-more-section='bridge']:has(button),
+    [data-web-shell-more-section='appearance']:has(
+      button,
+      [data-web-shell-font-scale-switcher]
+    )
+  )
+  ~ :is(
+    [data-web-shell-more-section='bridge']:has(button),
+    [data-web-shell-more-section='appearance']:has(
+      button,
+      [data-web-shell-font-scale-switcher]
+    ),
+    [data-web-shell-more-section='meta']:has(.version, button)
+  ) {
+  margin-top: 4px;
+  padding-top: 5px;
+  border-top: 1px solid var(--sidebar-border);
+}
+
+.moreMenu:not(.navigationSheet) .footerVersion {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+  padding: 2px 8px;
+}
+
+.moreMenu:not(.navigationSheet) .footerVersion .version {
+  padding: 0;
 }
 
 .moreMenu .footerButton,
@@ -3950,11 +4008,33 @@ button.livePendingSession:hover {
   text-align: start;
 }
 
+.moreMenu:not(.navigationSheet) .footerVersion [data-web-shell-update] {
+  width: auto;
+  min-height: 24px;
+  height: 24px;
+  padding: 0 8px;
+  gap: 4px;
+  flex: 0 0 auto;
+  font-size: var(--web-shell-text-xs, 12px);
+  background: var(--secondary);
+  color: var(--secondary-foreground);
+}
+
+.moreMenu:not(.navigationSheet)
+  .footerVersion
+  [data-web-shell-update]:hover:where(:not(:disabled)),
+.moreMenu:not(.navigationSheet)
+  .footerVersion
+  [data-web-shell-update]:focus-visible {
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+
 .moreOverflowNav {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 4px;
+  gap: 2px;
   width: 100%;
 }
 
@@ -3965,7 +4045,15 @@ button.livePendingSession:hover {
   background: var(--sidebar-border);
 }
 
-.moreMenu .footerButton[aria-current='page'] {
+.moreMenu:not(.navigationSheet)
+  .moreMenuDivider:has(
+    + .footer:not(:has(button, .version, [data-web-shell-font-scale-switcher]))
+  ) {
+  display: none;
+}
+
+.moreMenu .footerButton[aria-current='page'],
+.moreMenu .collapseButton[aria-current='page'] {
   background: var(--accent);
   color: var(--accent-foreground);
 }
@@ -4004,9 +4092,9 @@ button.livePendingSession:hover {
   opacity: 0.48;
 }
 
-.moreLocalFiles::after {
-  content: attr(aria-label);
+.moreLocalFiles [data-web-shell-more-label] {
   min-width: 0;
+  flex: 1 1 auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
