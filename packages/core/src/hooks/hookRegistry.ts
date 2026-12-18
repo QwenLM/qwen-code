@@ -123,6 +123,8 @@ export interface HookRegistryEntry {
   eventName: HookEventName;
   matcher?: string;
   sequential?: boolean;
+  /** Declaring-group identifier shared by hooks in one `sequential: true` definition. */
+  sequentialGroup?: string;
   enabled: boolean;
   /** Persistently disabled by settings, distinct from an in-memory toggle. */
   settingsDisabled?: boolean;
@@ -513,12 +515,17 @@ export class HookRegistry {
       }
 
       for (const [index, definition] of definitions.entries()) {
+        const sequentialGroup =
+          definition?.sequential === true
+            ? `${agentScope ?? source}:${sourceLabel}:${eventName}:${index}`
+            : undefined;
         this.processHookDefinition(
           definition,
           eventName,
           source,
           `entry #${index + 1} ${location}`,
           agentScope,
+          sequentialGroup,
         );
       }
     }
@@ -533,6 +540,7 @@ export class HookRegistry {
     source: HooksConfigSource,
     location: string,
     agentScope?: string,
+    sequentialGroup?: string,
   ): void {
     if (
       !definition ||
@@ -601,6 +609,7 @@ export class HookRegistry {
         eventName,
         matcher: definition.matcher,
         sequential: definition.sequential,
+        ...(sequentialGroup !== undefined ? { sequentialGroup } : {}),
         enabled: !persistentlyDisabled,
         ...(agentScope === undefined && persistentlyDisabled
           ? { settingsDisabled: true }

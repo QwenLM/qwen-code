@@ -1794,7 +1794,7 @@ See [FileChanged hooks](file-changed-hooks.md) for configuration, a memory-direc
 
 ## Hook Configuration
 
-Hooks are configured in Qwen Code settings, typically in `.qwen/settings.json` or user configuration files. Hooks in the system settings files (System and SystemDefaults) load with the source System and, like user hooks, regardless of folder trust. Within one event, sequential hooks from settings and extensions run in this order: Project, User, System, Extension.
+Hooks are configured in Qwen Code settings, typically in `.qwen/settings.json` or user configuration files. Hooks in the system settings files (System and SystemDefaults) load with the source System and, like user hooks, regardless of folder trust. Within one event, hook results from settings and extensions are aggregated in this order: Project, User, System, Extension.
 
 ### Approving project hooks
 
@@ -1843,8 +1843,8 @@ The approval applies whether or not [Trusted Folders](../configuration/trusted-f
 ### Parallel vs Sequential Execution
 
 - By default, hooks execute in parallel for better performance
-- Use `sequential: true` in hook definition to enforce order-dependent execution
-- Sequential hooks can modify input for subsequent hooks in the chain
+- Use `sequential: true` on a hook definition (matcher group) to enforce order-dependent execution for the hooks within that group; unrelated groups and extensions still execute concurrently while preserving deterministic source-order aggregation
+- Sequential hooks can modify input for subsequent hooks within the same sequential group
 
 ### Async Hooks
 

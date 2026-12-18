@@ -958,17 +958,21 @@ describe('HookEventHandler', () => {
       expect(mockHookRunner.executeHooksParallel).not.toHaveBeenCalled();
     });
 
-    it('matches sequential registry and session hooks against their updated input', async () => {
+    it('matches sequential hooks within their group against updated input without serializing unrelated session hooks', async () => {
       const rewrite = commandHook('format-note');
       const draft = { file_path: 'notes/draft.md' };
       const prepared = { file_path: 'notes/prepared.md' };
       const draftHook = guard('Edit(notes/draft.md)', 'inspect-draft');
       const preparedHook = guard('Edit(notes/prepared.md)', 'inspect-prepared');
-      arrange([rewrite, draftHook], { sequential: true });
+      const sessionPreparedHook = guard(
+        'Edit(notes/prepared.md)',
+        'session-inspect-prepared',
+      );
+      arrange([rewrite, draftHook, preparedHook], { sequential: true });
       vi.mocked(mockSessionHooksManager.getMatchingHooks).mockReturnValue([
         {
           ...createSessionHookEntry(HookEventName.PreToolUse, 'write_file'),
-          config: preparedHook,
+          config: sessionPreparedHook,
         },
       ]);
 

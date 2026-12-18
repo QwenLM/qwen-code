@@ -161,19 +161,22 @@ export class HookPlanner {
       context?.phase,
     );
 
-    // Extract hook configs
+    // Extract hook configs and per-hook sequential group identifiers
     const hookConfigs = deduplicatedEntries.map((entry) => entry.config);
-
-    // Determine execution strategy - if ANY hook definition has sequential=true, run all sequentially
-    const sequential = deduplicatedEntries.some(
-      (entry) => entry.sequential === true,
+    const sequentialGroups = deduplicatedEntries.map((entry) =>
+      entry.sequential === true
+        ? (entry.sequentialGroup ?? 'legacy-sequential')
+        : undefined,
     );
+
+    const sequential = sequentialGroups.some((group) => group !== undefined);
 
     const plan: HookExecutionPlan = {
       eventName,
       hookConfigs,
       hookSources: deduplicatedEntries.map((entry) => entry.source),
       sequential,
+      sequentialGroups,
     };
 
     return plan;

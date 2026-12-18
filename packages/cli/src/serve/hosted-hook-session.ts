@@ -107,9 +107,64 @@ interface HookPlan {
   readonly inputRef?: ManagedSessionDurableRef;
   readonly hooks: readonly ManagedHookDescriptor[];
   readonly sequential: boolean;
+  /**
+   * Marks plans executed with group-scoped sequential semantics. Untagged saved
+   * plans belong to the earlier event-wide sequential mode and resume/settle
+   * under that mode.
+   */
+  readonly sequentialScope?: 'group';
   readonly messagesRef?: ManagedSessionDurableRef;
   readonly refusedInputDigest?: string;
   readonly toolInputOrder?: HostedToolInputOrder;
+}
+
+interface HostedHookExecutionLane {
+  readonly sequential: boolean;
+  readonly entries: ReadonlyArray<{
+    readonly index: number;
+    readonly hook: ManagedHookDescriptor;
+  }>;
+}
+
+function partitionHostedHookPlan(plan: HookPlan): HostedHookExecutionLane[] {
+  if (!plan.sequential) {
+    return plan.hooks.map((hook, index) => ({
+      sequential: false,
+      entries: [{ index, hook }],
+    }));
+  }
+  if (plan.sequentialScope !== 'group') {
+    return plan.hooks.length > 0
+      ? [
+          {
+            sequential: true,
+            entries: plan.hooks.map((hook, index) => ({ index, hook })),
+          },
+        ]
+      : [];
+  }
+  const lanes: HostedHookExecutionLane[] = [];
+  const sequentialLanes = new Map<
+    string,
+    Array<{ readonly index: number; readonly hook: ManagedHookDescriptor }>
+  >();
+  for (const [index, hook] of plan.hooks.entries()) {
+    if (!hook.sequential) {
+      lanes.push({ sequential: false, entries: [{ index, hook }] });
+      continue;
+    }
+    const group = hook.sequentialGroup
+      ? `${hook.source ?? ''}\0${hook.sequentialGroup}`
+      : '__legacy_sequential__';
+    let entries = sequentialLanes.get(group);
+    if (!entries) {
+      entries = [];
+      sequentialLanes.set(group, entries);
+      lanes.push({ sequential: true, entries });
+    }
+    entries.push({ index, hook });
+  }
+  return lanes;
 }
 
 const HOOK_RESOURCE_LIMIT_BYTES = 60 * 1024;
@@ -1379,10 +1434,12 @@ export class HostedHookSession {
             ) === index,
         );
       const inputBytes = Buffer.from(JSON.stringify(input));
+      const sequential = hooks.some((hook) => hook.sequential);
       const basePlan = {
         registrationId: this.registration!.registrationId,
         hooks,
-        sequential: hooks.some((hook) => hook.sequential),
+        sequential,
+        ...(sequential ? { sequentialScope: 'group' as const } : {}),
         ...(toolInputOrder ? { toolInputOrder } : {}),
       };
       let limitExceeded =
@@ -1497,37 +1554,57 @@ export class HostedHookSession {
       };
       await this.commit('hook_execution', occurrenceId, marker);
     }
-    const results: HookExecutionResult[] = [];
-    let effectiveInput: HookInput = {
-      ...structuredClone(planInput),
-    };
-    let inputModified = false;
+    const lanes = partitionHostedHookPlan(plan);
+    const resultsByIndex = new Map<number, HookExecutionResult>();
+    const laneMalformedInputs = new Map<number, HookInput>();
     let inputLimitExceeded = plan.refusedInputDigest !== undefined;
     const execute = async (
       hook: ManagedHookDescriptor,
       index: number,
+      input: HookInput,
+      reusedInputRef?: ManagedSessionDurableRef,
     ): Promise<HookExecutionResult> => {
       const result = await this.executeHook(
         marker,
         hook,
         index + 1,
-        plan.sequential ? effectiveInput : planInput,
+        input,
         signal,
         prompt,
-        !plan.sequential || !inputModified ? marker.inputRef : undefined,
+        reusedInputRef,
       );
       return hookExecutionResult(result, hook, event);
     };
     const runPlanHooks = async (): Promise<HookOutput | undefined> => {
-      if (plan.sequential) {
-        const reservedBytes = await this.messagesByteLength(plan.messagesRef);
-        for (const [index, hook] of plan.hooks.entries()) {
+      const reservedBytes = plan.sequential
+        ? await this.messagesByteLength(plan.messagesRef)
+        : 0;
+      const runLane = async (
+        lane: HostedHookExecutionLane,
+        laneIndex: number,
+      ): Promise<void> => {
+        if (!lane.sequential) {
+          const { index, hook } = lane.entries[0]!;
+          resultsByIndex.set(
+            index,
+            await execute(hook, index, planInput, marker.inputRef),
+          );
+          return;
+        }
+        let effectiveInput: HookInput = { ...structuredClone(planInput) };
+        let inputModified = false;
+        for (const { index, hook } of lane.entries) {
           if (exceedsHookInputBudget(effectiveInput, reservedBytes)) {
             inputLimitExceeded = true;
             break;
           }
-          const result = await execute(hook, index);
-          results.push(result);
+          const result = await execute(
+            hook,
+            index,
+            effectiveInput,
+            !inputModified ? marker.inputRef : undefined,
+          );
+          resultsByIndex.set(index, result);
           const nextInput = sequentialInput(effectiveInput, result, event);
           if (
             !inputModified &&
@@ -1536,13 +1613,29 @@ export class HostedHookSession {
           )
             inputModified = true;
           effectiveInput = nextInput;
-          if (malformedShellInput(effectiveInput, event)) break;
+          if (malformedShellInput(effectiveInput, event)) {
+            laneMalformedInputs.set(laneIndex, effectiveInput);
+            break;
+          }
         }
-      } else {
-        const settled = await Promise.allSettled(plan.hooks.map(execute));
-        for (const result of settled) {
-          if (result.status === 'rejected') throw result.reason;
-          results.push(result.value);
+      };
+      const settled = await Promise.allSettled(
+        lanes.map((lane, laneIndex) => runLane(lane, laneIndex)),
+      );
+      for (const outcome of settled) {
+        if (outcome.status === 'rejected') throw outcome.reason;
+      }
+      const results: HookExecutionResult[] = [];
+      for (let index = 0; index < plan.hooks.length; index++) {
+        const result = resultsByIndex.get(index);
+        if (result) results.push(result);
+      }
+      let malformedInput: HookInput | undefined;
+      for (let laneIndex = 0; laneIndex < lanes.length; laneIndex++) {
+        const candidate = laneMalformedInputs.get(laneIndex);
+        if (candidate) {
+          malformedInput = candidate;
+          break;
         }
       }
       const cancelled =
@@ -1553,7 +1646,7 @@ export class HostedHookSession {
           ? byteLimitOutput(event)
           : shellRefusalOutput(
               this.aggregateOutput(results, event),
-              effectiveInput,
+              malformedInput ?? planInput,
               event,
             );
     };
@@ -2231,48 +2324,63 @@ export class HostedHookSession {
     record: HookExecution,
   ): Promise<HookExecution> {
     const plan = await this.read<HookPlan>(record.planRef);
-    const results: HookExecutionResult[] = [];
     const event = record.eventName as HookEventName;
-    let effectiveInput = await readHostedHookPlanInput(
+    const planInput = await readHostedHookPlanInput(
       this.session.resources,
       plan,
     );
+    const lanes = partitionHostedHookPlan(plan);
+    const resultsByIndex = new Map<number, HookExecutionResult>();
+    let malformedInput: HookInput | undefined;
     let inputLimitExceeded = plan.refusedInputDigest !== undefined;
     const reservedBytes = plan.sequential
       ? await this.messagesByteLength(plan.messagesRef)
       : 0;
-    for (const [index, hook] of plan.hooks.entries()) {
-      if (
-        plan.sequential &&
-        exceedsHookInputBudget(effectiveInput, reservedBytes)
-      ) {
-        inputLimitExceeded = true;
-        break;
-      }
-      const id = `hook-${digest([record.occurrenceId, index + 1])}`;
-      const saved = this.session.authority.extensionRecord(
-        'hook_execution',
-        id,
-      );
-      if (!saved) return record;
-      const child = parseHookExecution(saved.record);
-      if (
-        !child.resultRef &&
-        !(
-          child.run.state === 'cancelled' &&
-          child.run.execution === 'not_started_proven'
+    for (const lane of lanes) {
+      let effectiveInput: HookInput = lane.sequential
+        ? { ...structuredClone(planInput) }
+        : planInput;
+      for (const { index, hook } of lane.entries) {
+        if (
+          lane.sequential &&
+          exceedsHookInputBudget(effectiveInput, reservedBytes)
+        ) {
+          inputLimitExceeded = true;
+          break;
+        }
+        const id = `hook-${digest([record.occurrenceId, index + 1])}`;
+        const saved = this.session.authority.extensionRecord(
+          'hook_execution',
+          id,
+        );
+        if (!saved) return record;
+        const child = parseHookExecution(saved.record);
+        if (
+          !child.resultRef &&
+          !(
+            child.run.state === 'cancelled' &&
+            child.run.execution === 'not_started_proven'
+          )
         )
-      )
-        return record;
-      const result = child.resultRef
-        ? await this.read<ManagedHookResult>(child.resultRef)
-        : cancelledResult();
-      const execution = hookExecutionResult(result, hook, event);
-      results.push(execution);
-      if (plan.sequential) {
-        effectiveInput = sequentialInput(effectiveInput, execution, event);
-        if (malformedShellInput(effectiveInput, event)) break;
+          return record;
+        const result = child.resultRef
+          ? await this.read<ManagedHookResult>(child.resultRef)
+          : cancelledResult();
+        const execution = hookExecutionResult(result, hook, event);
+        resultsByIndex.set(index, execution);
+        if (lane.sequential) {
+          effectiveInput = sequentialInput(effectiveInput, execution, event);
+          if (malformedShellInput(effectiveInput, event)) {
+            malformedInput ??= effectiveInput;
+            break;
+          }
+        }
       }
+    }
+    const results: HookExecutionResult[] = [];
+    for (let index = 0; index < plan.hooks.length; index++) {
+      const result = resultsByIndex.get(index);
+      if (result) results.push(result);
     }
     if (record.run.execution === 'intent') {
       await this.commit('hook_execution', record.hookExecutionId, (latest) =>
@@ -2292,7 +2400,7 @@ export class HostedHookSession {
       ? byteLimitOutput(event)
       : shellRefusalOutput(
           this.aggregateOutput(results, event),
-          effectiveInput,
+          malformedInput ?? planInput,
           event,
         );
     const resultRef = await this.publish('managed-hook-result', {

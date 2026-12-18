@@ -1131,9 +1131,20 @@ export class HookEventHandler {
         sessionHookConfigs.push(config);
         sessionHookEntries.push(entry);
       }
-      const sequential =
-        (plan?.sequential ?? false) ||
-        sessionHooks.some((entry) => entry.sequential === true);
+      const registrySequentialGroups =
+        plan?.sequentialGroups ??
+        (plan?.sequential
+          ? registryHookConfigs.map(() => 'legacy-sequential')
+          : registryHookConfigs.map(() => undefined));
+      const sessionSequentialGroups = sessionHookEntries.map((entry) =>
+        entry.sequential === true
+          ? `session:${entry.skillRoot ?? 'default'}`
+          : undefined,
+      );
+      const candidateGroups: Array<string | undefined> = [
+        ...registrySequentialGroups,
+        ...sessionSequentialGroups,
+      ];
       const candidates = [...registryHookConfigs, ...sessionHookConfigs];
       const breaker = this.hookRunner.getCircuitBreaker?.();
       const shouldSkip = (config: HookConfig): boolean =>
@@ -1145,8 +1156,10 @@ export class HookEventHandler {
         ) ??
           false);
       const hasIf = candidates.some((config) => 'if' in config && config.if);
-      const checkBeforeStart =
-        hasIf && sequential && eventName === HookEventName.PreToolUse;
+      const deferIfCheck = (candidateIndex: number): boolean =>
+        hasIf &&
+        eventName === HookEventName.PreToolUse &&
+        candidateGroups[candidateIndex] !== undefined;
       const conditionRuntime = {
         getProjectRoot: () => this.config.getProjectRoot(),
       };
@@ -1170,7 +1183,7 @@ export class HookEventHandler {
               return;
             }
             if (
-              !checkBeforeStart ||
+              !deferIfCheck(index) ||
               (timeoutTracking && blocksOnFailure(config, eventName))
             ) {
               initialMatches[index] = await runsForIf(config, input);
@@ -1183,7 +1196,7 @@ export class HookEventHandler {
       for (const [index, config] of candidates.entries()) {
         if (
           shouldSkip(config) ||
-          (!checkBeforeStart && initialMatches[index] === false)
+          (!deferIfCheck(index) && initialMatches[index] === false)
         )
           continue;
         if (isPortableHook(config)) {
@@ -1338,28 +1351,115 @@ export class HookEventHandler {
       const native = portable.length
         ? allHookConfigs.slice(0, nativeCount)
         : allHookConfigs;
-      const results = !nativeCount
-        ? []
-        : sequential
-          ? await this.hookRunner.executeHooksSequential(
-              native,
-              eventName,
-              input,
-              onHookStart,
-              onHookEnd,
-              signal,
-              functionContext,
-              checkBeforeStart ? runsForIf : undefined,
-            )
-          : await this.hookRunner.executeHooksParallel(
-              native,
-              eventName,
-              input,
-              onHookStart,
-              onHookEnd,
-              signal,
-              functionContext,
-            );
+      const parallelItems: Array<{ config: HookConfig; batchIndex: number }> =
+        [];
+      const sequentialUnits = new Map<
+        string,
+        Array<{ config: HookConfig; batchIndex: number }>
+      >();
+      for (let batchIndex = 0; batchIndex < nativeCount; batchIndex++) {
+        const item = selected[batchIndex];
+        const group = candidateGroups[item.index];
+        if (group === undefined) {
+          parallelItems.push({ config: item.config, batchIndex });
+        } else {
+          let members = sequentialUnits.get(group);
+          if (!members) {
+            members = [];
+            sequentialUnits.set(group, members);
+          }
+          members.push({ config: item.config, batchIndex });
+        }
+      }
+      const checkSequentialIf =
+        hasIf && eventName === HookEventName.PreToolUse ? runsForIf : undefined;
+      let results: HookExecutionResult[];
+      if (!nativeCount) {
+        results = [];
+      } else if (sequentialUnits.size === 0) {
+        results = await this.hookRunner.executeHooksParallel(
+          native,
+          eventName,
+          input,
+          onHookStart,
+          onHookEnd,
+          signal,
+          functionContext,
+        );
+      } else if (parallelItems.length === 0 && sequentialUnits.size === 1) {
+        results = await this.hookRunner.executeHooksSequential(
+          native,
+          eventName,
+          input,
+          onHookStart,
+          onHookEnd,
+          signal,
+          functionContext,
+          checkSequentialIf,
+        );
+      } else {
+        const tasks: Array<
+          Promise<Array<{ batchIndex: number; result: HookExecutionResult }>>
+        > = [];
+        if (parallelItems.length > 0) {
+          tasks.push(
+            this.hookRunner
+              .executeHooksParallel(
+                parallelItems.map(({ config }) => config),
+                eventName,
+                input,
+                (config, i) => onHookStart(config, parallelItems[i].batchIndex),
+                (config, result, i) =>
+                  onHookEnd(config, result, parallelItems[i].batchIndex),
+                signal,
+                functionContext,
+              )
+              .then((unitResults) =>
+                unitResults.map((result, i) => ({
+                  batchIndex:
+                    parallelItems[i]?.batchIndex ??
+                    parallelItems[parallelItems.length - 1].batchIndex,
+                  result,
+                })),
+              ),
+          );
+        }
+        for (const groupItems of sequentialUnits.values()) {
+          const endedBatchIndices: number[] = [];
+          tasks.push(
+            this.hookRunner
+              .executeHooksSequential(
+                groupItems.map(({ config }) => config),
+                eventName,
+                input,
+                (config, i) => onHookStart(config, groupItems[i].batchIndex),
+                (config, result, i) => {
+                  const batchIndex = groupItems[i].batchIndex;
+                  endedBatchIndices.push(batchIndex);
+                  onHookEnd(config, result, batchIndex);
+                },
+                signal,
+                functionContext,
+                checkSequentialIf,
+              )
+              .then((unitResults) =>
+                unitResults.map((result, i) => ({
+                  batchIndex:
+                    endedBatchIndices.length === unitResults.length
+                      ? endedBatchIndices[i]
+                      : (groupItems[i]?.batchIndex ??
+                        groupItems[groupItems.length - 1].batchIndex),
+                  result,
+                })),
+              ),
+          );
+        }
+        const settled = await Promise.all(tasks);
+        results = settled
+          .flat()
+          .sort((a, b) => a.batchIndex - b.batchIndex)
+          .map(({ result }) => result);
+      }
       if (portable.length && !signal?.aborted) {
         const replacement =
           eventName === HookEventName.PreToolUse && results.length

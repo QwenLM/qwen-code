@@ -44,6 +44,8 @@ export interface ManagedHookDescriptor {
   readonly eventName: HookEventName;
   readonly matcher?: string;
   readonly sequential: boolean;
+  /** Declaring-group identifier shared by hooks in one `sequential: true` definition. */
+  readonly sequentialGroup?: string;
   readonly onceKey: string | null;
   readonly failClosed: boolean;
   readonly async: boolean;

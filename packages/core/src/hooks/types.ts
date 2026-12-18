@@ -1631,6 +1631,7 @@ export interface HookExecutionPlan {
   hookConfigs: HookConfig[];
   hookSources?: HooksConfigSource[];
   sequential: boolean;
+  sequentialGroups?: Array<string | undefined>;
 }
 
 /**
