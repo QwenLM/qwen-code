@@ -398,6 +398,13 @@ const EXPECTED_SESSION_ROUTES: readonly RouteEntry[] = [
     'default',
     'middleware|ownerMutableHandler',
   ],
+  [
+    'POST',
+    '/session/:id/retry-now',
+    2,
+    'default',
+    'middleware|ownerMutableHandler',
+  ],
   ['DELETE', '/session/:id', 1, 'none', '<anon>'],
   ['POST', '/sessions/delete', 2, 'default', 'middleware|<anon>'],
   ['POST', '/sessions/archive', 2, 'default', 'middleware|<anon>'],

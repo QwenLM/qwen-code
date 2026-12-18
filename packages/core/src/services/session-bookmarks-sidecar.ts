@@ -57,6 +57,16 @@ export function sessionBookmarksSidecarPath(
   return path.join(chatsDir, `${sessionId}${SESSION_BOOKMARKS_SIDECAR_SUFFIX}`);
 }
 
+export function sessionBookmarksSidecarPathForTranscript(
+  transcriptPath: string,
+): string {
+  const suffix = '.jsonl';
+  const base = transcriptPath.endsWith(suffix)
+    ? transcriptPath.slice(0, -suffix.length)
+    : transcriptPath;
+  return `${base}${SESSION_BOOKMARKS_SIDECAR_SUFFIX}`;
+}
+
 function parseSessionBookmarksSidecar(raw: string): PersistedSessionBookmark[] {
   let parsed: unknown;
   try {
