@@ -47,7 +47,7 @@ import {
   getReasoningRowLabel,
 } from './ComposerReasoningControls';
 import { useModelHoverCard } from './ModelHoverCard';
-import { useComposerHover, revealDesktopModel } from './use-composer-hover';
+import { useComposerHover, useDesktopModelReveal } from './use-composer-hover';
 import { useComposerEffort, type SelectionResult } from './use-composer-effort';
 import type {
   DaemonReasoningControls,
@@ -396,8 +396,6 @@ interface ChatEditorProps {
   /** Show the context-usage breakdown, exactly like typing /context. */
   onShowContextUsage?: () => void;
   onOpenContextUsage?: () => void;
-  /** Open Settings → Context so the auto-compaction threshold can be edited. */
-  onOpenCompactionSettings?: () => void;
   contextUsageControls?: ContextCompressionControls;
   modelRefresh?: ModelRefreshState;
   modelShortcutsKey?: string;
@@ -964,6 +962,7 @@ function ToolbarPopover({
     onSelectEffort,
     popoverHoverContent: hover?.content,
   });
+  useDesktopModelReveal(popoverElement, hoverEnabled);
 
   useEffect(() => {
     if (!open || !searchable) setSearchQuery('');
@@ -1271,7 +1270,6 @@ function ToolbarPopover({
         onOpenAutoFocus={(event) => {
           if (!pickerContext) return;
           event.preventDefault();
-          revealDesktopModel(event.target as HTMLElement);
           if (!hover?.active)
             (searchInputRef.current ?? (event.target as HTMLElement)).focus();
         }}
@@ -1968,7 +1966,6 @@ export const ChatEditor = memo(
       contextUsageKnown,
       onShowContextUsage,
       onOpenContextUsage,
-      onOpenCompactionSettings,
       contextUsageControls,
       modelRefresh,
       modelPickerScope,
@@ -4407,7 +4404,6 @@ export const ChatEditor = memo(
               known={contextUsageKnown}
               controls={contextUsageControls}
               onOpenDetails={onOpenContextUsage}
-              onOpenCompactionSettings={onOpenCompactionSettings}
               onShowSnapshot={contextRingHint ? onShowContextUsage : undefined}
             >
               <button

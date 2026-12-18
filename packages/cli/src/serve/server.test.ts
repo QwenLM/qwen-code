@@ -29,7 +29,7 @@ import {
 } from './server.js';
 import { getServeAppLifecycle } from './serve-app-lifecycle.js';
 import { ChannelDeliveryAuthorizationStore } from './channel-delivery-authorization.js';
-import { updateCronTasks } from '@qwen-code/qwen-code-core';
+import { updateCronTasks } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import {
   SessionNotFoundError,
   CancelSentinelCollisionError,
@@ -1699,7 +1699,7 @@ describe('--allow-origin CORS allowlist (T2.4 #4514)', () => {
       createServeApp(remoteOpts, () => 4170, {
         bridge: fakeBridge(),
       }),
-    ).toThrow(/Non-loopback HTTP\(S\).*code execution/);
+    ).toThrow(/Non-loopback HTTP\(S\).*code execution.*configure remote OAuth/);
   });
 
   it('rejects an embedded loopback port wildcard without a token', () => {

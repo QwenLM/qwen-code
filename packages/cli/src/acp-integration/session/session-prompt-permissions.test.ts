@@ -225,7 +225,10 @@ describe('Session', () => {
             update.toolCallId === 'call-1' &&
             update.status === 'in_progress' &&
             'rawInput' in update &&
-            update.rawInput?.['file_path'] === 'a.sql',
+            typeof update.rawInput === 'object' &&
+            update.rawInput !== null &&
+            'file_path' in update.rawInput &&
+            update.rawInput.file_path === 'a.sql',
         );
 
         expect(preparingIndex).toBeGreaterThanOrEqual(0);
@@ -2151,7 +2154,7 @@ describe('Session', () => {
         core.ToolConfirmationOutcome.ProceedOnce,
         core.ToolConfirmationOutcome.Cancel,
       ]);
-      expect(permissionRequest.toolCall.content[0]).toMatchObject({
+      expect(permissionRequest.toolCall.content?.[0]).toMatchObject({
         content: {
           text: expect.stringContaining('exact invocation once'),
         },

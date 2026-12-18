@@ -151,16 +151,119 @@ export type ComposerHoverContent = ReturnType<
   typeof useComposerHover
 >['hover']['model']['content'];
 
-export function revealDesktopModel(panel: HTMLElement) {
+export function revealDesktopModel(panel: HTMLElement): boolean {
   const list = panel.querySelector<HTMLElement>('[data-desktop-model-list]');
   const row = list?.querySelector<HTMLElement>(
     '[data-model-id][aria-pressed="true"]',
   );
-  if (!row || !list) return;
+  if (!row || !list) return false;
   const bounds = list.getBoundingClientRect();
   const selected = row.getBoundingClientRect();
+  const boundsHeight = bounds.bottom - bounds.top;
+  const selectedHeight = selected.bottom - selected.top;
+  if (boundsHeight <= 0 || selectedHeight <= 0) return false;
   if (selected.top < bounds.top || selected.bottom > bounds.bottom) {
-    list.scrollTop +=
-      selected.top - bounds.top - (list.clientHeight - selected.height) / 2;
+    const scale = list.clientHeight > 0 ? boundsHeight / list.clientHeight : 1;
+    const offsetTop = (selected.top - bounds.top) / scale;
+    const rowHeight = selectedHeight / scale;
+    const viewHeight = list.clientHeight > 0 ? list.clientHeight : boundsHeight;
+    list.scrollTop += offsetTop - (viewHeight - rowHeight) / 2;
+    return true;
   }
+  return false;
+}
+
+export function useDesktopModelReveal(
+  panel: HTMLElement | null,
+  enabled: boolean,
+) {
+  useLayoutEffect(() => {
+    if (!panel || !enabled) return;
+    const list = panel.querySelector<HTMLElement>('[data-desktop-model-list]');
+    if (!list) return;
+
+    let stopped = false;
+    let rafId: number | undefined;
+    let observer: MutationObserver | undefined;
+
+    revealDesktopModel(panel);
+    let expectedScrollTop = list.scrollTop;
+
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      observer?.disconnect();
+      observer = undefined;
+      if (rafId !== undefined) {
+        window.cancelAnimationFrame(rafId);
+        rafId = undefined;
+      }
+      list.removeEventListener('wheel', stop);
+      list.removeEventListener('pointerdown', stop);
+      list.removeEventListener('touchstart', stop);
+      list.removeEventListener('keydown', stop);
+      panel.removeEventListener('input', stop, true);
+    };
+
+    const recheck = () => {
+      if (stopped || !panel.isConnected || !list.isConnected) {
+        stop();
+        return;
+      }
+      const search = panel.querySelector<HTMLInputElement>(
+        'input[type="search"]',
+      );
+      if (search?.value || Math.abs(list.scrollTop - expectedScrollTop) > 1) {
+        stop();
+        return;
+      }
+      if (revealDesktopModel(panel)) {
+        expectedScrollTop = list.scrollTop;
+      }
+    };
+
+    const scheduleFinalCheck = () => {
+      if (stopped || rafId !== undefined) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = undefined;
+        recheck();
+        stop();
+      });
+    };
+
+    list.addEventListener('wheel', stop, { passive: true });
+    list.addEventListener('pointerdown', stop, { passive: true });
+    list.addEventListener('touchstart', stop, { passive: true });
+    list.addEventListener('keydown', stop);
+    panel.addEventListener('input', stop, true);
+
+    const wrapper = panel.closest<HTMLElement>(
+      '[data-radix-popper-content-wrapper]',
+    );
+    const hasAvailableHeight = () =>
+      Boolean(
+        wrapper?.style
+          .getPropertyValue('--radix-popper-available-height')
+          .trim(),
+      );
+
+    if (!wrapper || hasAvailableHeight()) {
+      scheduleFinalCheck();
+    } else {
+      // Radix writes --radix-popper-available-height asynchronously after mount,
+      // which can shrink the list below its 420px mount fallback and clip a row
+      // that appeared visible (or was centered for 420px) on the first frame.
+      observer = new MutationObserver(() => {
+        if (!hasAvailableHeight()) return;
+        recheck();
+        scheduleFinalCheck();
+      });
+      observer.observe(wrapper, {
+        attributes: true,
+        attributeFilter: ['style'],
+      });
+    }
+
+    return stop;
+  }, [panel, enabled]);
 }
