@@ -405,4 +405,45 @@ describe('User Memory dream', () => {
       apply.mockRestore();
     }
   });
+
+  it('reports unavailable metrics instead of fabricated zero before-counts when the pre-run scan fails', async () => {
+    const topicFile = path.join(getUserAutoMemoryRoot(), 'user', 'role.md');
+    await fs.mkdir(path.dirname(topicFile), { recursive: true });
+    await fs.writeFile(
+      topicFile,
+      '---\ntype: user\nname: Role\ndescription: Durable role\ncategory: basic_information\nkeywords:\n  - platform engineer\n  - user role\nusage_scenarios:\n  - Personalizing technical answers\n---\n\nThe user is a platform engineer.\n',
+    );
+
+    // Only the pre-run measurement fails. A recovered post-run scan must not
+    // turn the missing baseline into a fabricated zero-topic library.
+    let failScan = true;
+    const scanDocuments = memoryScan.scanAutoMemoryIndexDocumentsFromRoot;
+    const scanSpy = vi
+      .spyOn(memoryScan, 'scanAutoMemoryIndexDocumentsFromRoot')
+      .mockImplementation(async (...args) => {
+        if (failScan) throw new Error('library scan unavailable');
+        return scanDocuments(...args);
+      });
+    try {
+      vi.mocked(planUserAutoMemoryDreamByAgent).mockImplementationOnce(
+        async () => {
+          failScan = false;
+          return {
+            status: 'completed',
+            finalText: 'No changes.',
+            filesTouched: [],
+          };
+        },
+      );
+
+      const result = await runManagedUserAutoMemoryDream(projectRoot, config);
+
+      expect(result.compactionReport).toBeUndefined();
+      expect(result.systemMessage).toBe(
+        'Managed User Memory dream: compaction metrics unavailable.',
+      );
+    } finally {
+      scanSpy.mockRestore();
+    }
+  });
 });

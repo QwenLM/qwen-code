@@ -23,6 +23,7 @@ import {
   analyzeDreamCompactionSafe,
   buildDreamCompactionReport,
   countShortenedDreamEntries,
+  emptyCompactionPlan,
   evaluateDreamCompactionPressure,
   formatDreamCompactionSummary,
   measureDreamCompaction,
@@ -334,14 +335,15 @@ export async function runManagedUserAutoMemoryDream(
     force: true,
   });
   const before = await snapshotDreamFiles(memoryRoot, 'user');
-  const beforePlan = await analyzeDreamCompactionSafe(memoryRoot, 'user');
+  const beforePlan = await measureDreamCompaction(memoryRoot, 'user');
   let agent;
   try {
     agent = await planUserAutoMemoryDreamByAgent(
       config,
       projectRoot,
       abortSignal,
-      { compactionPlan: beforePlan },
+      // Planning tolerates an unmeasured library; reporting does not.
+      { compactionPlan: beforePlan ?? emptyCompactionPlan() },
     );
   } catch (error) {
     const partial = await snapshotDreamFiles(memoryRoot, 'user').catch(
@@ -407,15 +409,16 @@ export async function runManagedUserAutoMemoryDream(
     after,
     writtenPaths,
   );
-  const compactionReport = afterPlan
-    ? buildDreamCompactionReport({
-        beforePlan,
-        afterPlan,
-        shortenedEntries,
-        mergedEntries: operations.dedupedEntries,
-        archivedEntries: operations.archivedEntries,
-      })
-    : undefined;
+  const compactionReport =
+    afterPlan && beforePlan
+      ? buildDreamCompactionReport({
+          beforePlan,
+          afterPlan,
+          shortenedEntries,
+          mergedEntries: operations.dedupedEntries,
+          archivedEntries: operations.archivedEntries,
+        })
+      : undefined;
   const result: AutoMemoryDreamResult = {
     ...changes,
     dedupedEntries: operations.dedupedEntries,

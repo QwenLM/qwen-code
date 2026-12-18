@@ -40,9 +40,9 @@ import {
   DREAM_OPERATIONS_FILENAME,
 } from './dream-operations.js';
 import {
-  analyzeDreamCompactionSafe,
   buildDreamCompactionReport,
   countShortenedDreamEntries,
+  emptyCompactionPlan,
   formatDreamCompactionSummary,
   isProtectedDreamRelativePath,
   measureDreamCompaction,
@@ -442,7 +442,7 @@ async function runDreamByAgent(
   }
   // Analyzed after the no-delta skip so an early return does not pay for the
   // library scan, index build and fingerprint hash.
-  const beforePlan = await analyzeDreamCompactionSafe(memoryRoot, 'project', {
+  const beforePlan = await measureDreamCompaction(memoryRoot, 'project', {
     owner,
   });
   let result;
@@ -453,7 +453,8 @@ async function runDreamByAgent(
       abortSignal,
       {
         ...options,
-        compactionPlan: beforePlan,
+        // Planning tolerates an unmeasured library; reporting does not.
+        compactionPlan: beforePlan ?? emptyCompactionPlan(),
         ...(delta && { delta }),
       },
     );
@@ -540,15 +541,16 @@ async function runDreamByAgent(
       after,
       writtenPaths,
     );
-    const compactionReport = afterPlan
-      ? buildDreamCompactionReport({
-          beforePlan,
-          afterPlan,
-          shortenedEntries,
-          mergedEntries: operations.dedupedEntries,
-          archivedEntries: operations.archivedEntries,
-        })
-      : undefined;
+    const compactionReport =
+      afterPlan && beforePlan
+        ? buildDreamCompactionReport({
+            beforePlan,
+            afterPlan,
+            shortenedEntries,
+            mergedEntries: operations.dedupedEntries,
+            archivedEntries: operations.archivedEntries,
+          })
+        : undefined;
     return {
       ...changes,
       ...(baseline && {

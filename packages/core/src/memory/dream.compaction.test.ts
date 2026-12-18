@@ -503,4 +503,54 @@ describe('Dream compaction acceptance and recoverability', () => {
       scanSpy.mockRestore();
     }
   });
+
+  it('reports unavailable metrics instead of fabricated zero before-counts when the pre-run scan fails', async () => {
+    const memoryRoot = getAutoMemoryRoot(projectRoot);
+    const topicFile = path.join(memoryRoot, 'project', 'topic.md');
+    await fs.mkdir(path.dirname(topicFile), { recursive: true });
+    await fs.writeFile(
+      topicFile,
+      structuredDoc({
+        type: 'project',
+        name: 'Topic',
+        description: 'A durable topic',
+        body: 'Durable fact.',
+      }),
+    );
+
+    // Only the pre-run measurement fails. A recovered post-run scan must not
+    // turn the missing baseline into a fabricated zero-topic library.
+    let failScan = true;
+    const scanDocuments = memoryScan.scanAutoMemoryIndexDocumentsFromRoot;
+    const scanSpy = vi
+      .spyOn(memoryScan, 'scanAutoMemoryIndexDocumentsFromRoot')
+      .mockImplementation(async (...args) => {
+        if (failScan) throw new Error('library scan unavailable');
+        return scanDocuments(...args);
+      });
+    try {
+      vi.mocked(planManagedAutoMemoryDreamByAgent).mockImplementationOnce(
+        async () => {
+          failScan = false;
+          return { status: 'completed', filesTouched: [] };
+        },
+      );
+
+      const run = await runManagedAutoMemoryDream(
+        projectRoot,
+        new Date('2026-12-18T14:00:00.000Z'),
+        mockConfig,
+        undefined,
+        { trigger: 'manual', recordMetadata: true, sessionId: 'sess-before' },
+      );
+
+      expect(run.compactionReport).toBeUndefined();
+      expect(run.libraryFingerprint).toBeUndefined();
+      expect(run.systemMessage).toBe(
+        'Managed auto-memory dream (agent): compaction metrics unavailable.',
+      );
+    } finally {
+      scanSpy.mockRestore();
+    }
+  });
 });

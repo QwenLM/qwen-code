@@ -82,7 +82,7 @@ export function isProtectedDreamRelativePath(relativePath: string): boolean {
   );
 }
 
-function emptyCompactionPlan(): DreamCompactionPlan {
+export function emptyCompactionPlan(): DreamCompactionPlan {
   return {
     metrics: {
       activeTopics: 0,
