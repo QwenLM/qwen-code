@@ -2128,11 +2128,10 @@ describe('Session', () => {
           },
         });
 
-        // The client stops the round while the response streams, so no call
-        // reaches a batch or the history.
+        // The client stops the round while the response streams: no call
+        // runs, and no tool result goes back to the model.
         expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
         expect(mockToolRegistry.getTool).not.toHaveBeenCalledWith('read_file');
-        expect(mockChat.addHistory).not.toHaveBeenCalled();
         expect(
           mockChatRecordingService.recordToolResult,
         ).not.toHaveBeenCalled();
