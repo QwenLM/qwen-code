@@ -478,7 +478,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
               <WebShellCustomizationProvider value={customization}>
                 <TodoContextsProvider timeline={emptyMap} details={emptyMap}>
                   <CompactModeContext.Provider value={false}>
-                    <FontScaleProvider>
+                    <FontScaleProvider careModeEnabled={props.careMode}>
                       <div
                         ref={setShellRoot}
                         className={`${shellStyles.app} ${shellStyles.managedHome} ${theme === WebShellThemeId.Dark ? `${shellStyles.themeDark} dark` : shellStyles.themeLight} ${className ?? ''}`}
