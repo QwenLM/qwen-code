@@ -284,9 +284,30 @@ async function resolveRollbackFilePath(
 }
 
 /**
- * Resolve where a protected file this run removed has to be recreated. Its
- * parent directory must still exist and pass the same symlink and containment
- * checks as an existing rollback target.
+ * Recreate the directories a failed run removed along with a protected file.
+ * What may be written stays `resolveRollbackFilePath`'s decision: it rejects a
+ * path that is still missing, a symlink, a file, or outside the memory root.
+ */
+async function restoreRemovedParentDirs(
+  memoryRoot: string,
+  relativeDir: string,
+): Promise<void> {
+  const realRoot = await fs.realpath(memoryRoot).catch(() => undefined);
+  if (!realRoot) return;
+  let current = realRoot;
+  for (const segment of relativeDir.split('/')) {
+    current = path.join(current, segment);
+    const stats = await fs.lstat(current).catch(() => undefined);
+    if (stats && !stats.isDirectory()) return;
+    if (!stats) await fs.mkdir(current).catch(() => undefined);
+  }
+}
+
+/**
+ * Resolve where a protected file this run removed has to be recreated. A run
+ * that removed the file with its directory gets that directory back, and the
+ * result still passes the same symlink and containment checks as an existing
+ * rollback target.
  */
 async function resolveRemovedRollbackFilePath(
   memoryRoot: string,
@@ -295,10 +316,9 @@ async function resolveRemovedRollbackFilePath(
   const segments = relativePath.split('/');
   const basename = segments.pop();
   if (!basename || segments.length === 0) return undefined;
-  const parentDir = await resolveRollbackFilePath(
-    memoryRoot,
-    segments.join('/'),
-  );
+  const parent = segments.join('/');
+  await restoreRemovedParentDirs(memoryRoot, parent);
+  const parentDir = await resolveRollbackFilePath(memoryRoot, parent);
   return parentDir && path.join(parentDir, basename);
 }
 
