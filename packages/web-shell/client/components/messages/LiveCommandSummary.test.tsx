@@ -122,15 +122,49 @@ it('accepts a single trailing line terminator on a literal sleep', () => {
 });
 
 it('caps the command prefix scan at 256 characters', () => {
-  const button = render({
+  const withoutDescription = render({
+    ...shell,
+    args: {
+      command: `${' '.repeat(300)}npm run build --secret`,
+    },
+  });
+  expect(withoutDescription.querySelector('code')?.textContent).toBe('Shell');
+  expect(withoutDescription.outerHTML).not.toContain('secret');
+
+  const withDescription = render({
     ...shell,
     args: {
       ...shell.args,
       command: `${' '.repeat(300)}npm run build --secret`,
     },
   });
-  expect(button.querySelector('code')?.textContent).toBe('Shell');
-  expect(button.outerHTML).not.toContain('secret');
+  expect(withDescription.textContent).toContain('Build project');
+  expect(withDescription.querySelector('code')).toBeNull();
+  expect(withDescription.outerHTML).not.toContain('secret');
+});
+
+it('omits the redundant generic Shell second row when a description exists and inlines commands without descriptions', () => {
+  const describedGeneric = render({
+    ...shell,
+    args: {
+      description: 'Search bundle for disk warnings',
+      command: 'TOKEN="private" rg disk dist/',
+    },
+  });
+  expect(describedGeneric.textContent).toContain(
+    'Search bundle for disk warnings',
+  );
+  expect(describedGeneric.querySelector('code')).toBeNull();
+  expect(describedGeneric.querySelector('time')?.textContent).toBe('0:09');
+
+  const undescribed = render({
+    ...shell,
+    args: { command: 'git diff --stat' },
+  });
+  const inlineCode = undescribed.querySelector('code');
+  expect(inlineCode?.textContent).toBe('git diff');
+  expect(inlineCode?.parentElement?.querySelector('time')).toBeNull();
+  expect(inlineCode?.parentElement?.textContent).toContain('Running');
 });
 
 it.each([
