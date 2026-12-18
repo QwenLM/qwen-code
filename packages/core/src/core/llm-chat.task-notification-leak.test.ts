@@ -174,6 +174,17 @@ describe('LlmChat background task notification XML leak filtering (#20807)', () 
       ],
       'prompt-id-task-notification-full-tail',
     ],
+    [
+      'strips a user-prefixed notification split across text deltas',
+      [
+        textChunk('The background check has finished.\n'),
+        textChunk('us'),
+        textChunk('er<task-not'),
+        textChunk('ification>\n<task-id>example</task-id>\n'),
+        textChunk('</task-notification>', 'STOP'),
+      ],
+      'prompt-id-task-notification-user-prefix',
+    ],
   ])('%s', async (_title, chunks, promptId) => {
     const {
       chat,

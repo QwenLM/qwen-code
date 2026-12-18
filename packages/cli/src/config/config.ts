@@ -970,6 +970,22 @@ function parseMcpConfig(
 }
 
 /**
+ * Strips any caller-supplied `scope` from top-tier (session / `--mcp-config`)
+ * server configs: scope is loader-assigned so only loader-loaded entries can
+ * be gated and expanded, never client-provided additions.
+ */
+function stripTopTierMcpScope(
+  servers: Record<string, MCPServerConfig>,
+): Record<string, MCPServerConfig> {
+  const stripped: Record<string, MCPServerConfig> = {};
+  for (const [name, server] of Object.entries(servers)) {
+    const { scope: _scope, ...rest } = server;
+    stripped[name] = rest;
+  }
+  return stripped;
+}
+
+/**
  * Builds the live-read closure for `Config.getDisabledSkillNames()`.
  *
  * The returned function reads through `loadedSettings.merged` on every
@@ -2127,11 +2143,11 @@ export async function loadCliConfig(
         );
   const topTierMcpServers =
     !agentHostReadOnly && (sessionMcpServers || cliMcpServers || mem0Server)
-      ? {
+      ? stripTopTierMcpScope({
           ...(mem0Server ? { 'external-context': mem0Server } : {}),
           ...sessionMcpServers,
           ...(cliMcpServers ?? {}),
-        }
+        })
       : undefined;
   // Only operator-owned configuration conflicts with `memory.mem0`. An entry a
   // checked-in `.qwen/settings.json` ('workspace') or `.mcp.json` ('project')

@@ -110,7 +110,7 @@ describe('App automatic recap', () => {
     expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(1);
   });
 
-  it('only cues predictions after dismissing a matching task action', async () => {
+  it('keeps the inline cue alongside task actions and hides the ranked list', async () => {
     const original = tasks.useEnvironmentSubSessions;
     const spy = vi
       .spyOn(tasks, 'useEnvironmentSubSessions')
@@ -135,24 +135,24 @@ describe('App automatic recap', () => {
       const { prompt, draft, dismiss } = statusMessages.en;
       mockFollowup.inline = prompt;
       mockFollowup.followupSuggestions = [prompt, 'Other'];
-      const { recap, container, rerender } = await triggerAutoRecap();
+      const { recap, container } = await triggerAutoRecap();
       await act(async () => {
         recap.resolve({ sessionId: 'session-1', recap: prompt });
         await recap.promise;
       });
       expect(container.textContent).toContain(draft);
       expect(container.textContent).not.toContain('Other');
-      expect(getAutoRecap(container)?.textContent).toContain(prompt);
-      mockFollowup.followupSuggestions = [];
-      rerender();
-      expect(getAutoRecap(container)?.textContent).toContain(prompt);
+      expect(getAutoRecap(container)?.textContent).toBe(
+        'Next step in composer',
+      );
       act(() =>
         container
           .querySelector<HTMLButtonElement>(`[aria-label="${dismiss}"]`)!
           .click(),
       );
+      expect(container.textContent).toContain('Other');
       expect(getAutoRecap(container)?.textContent).toBe(
-        'Next step in composer',
+        'Next steps below reply',
       );
       expect(mockSessionActions.recapSession).toHaveBeenCalledOnce();
     } finally {
