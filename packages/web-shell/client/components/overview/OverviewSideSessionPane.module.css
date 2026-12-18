@@ -248,7 +248,7 @@
   justify-content: space-between;
   gap: 8px;
   padding: 6px 12px;
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   color: var(--muted-foreground);
   background: color-mix(in srgb, var(--muted) 70%, var(--background));
   border-bottom: 1px solid var(--border);
