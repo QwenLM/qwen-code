@@ -115,19 +115,23 @@ export class StreamingToolCallParser {
     if (
       !id &&
       !validName &&
-      JSON_WHITESPACE_ONLY.test(chunk) &&
+      WHITESPACE_LIKE_ONLY.test(chunk) &&
       thoughtSignature === undefined
     ) {
       const targetIndex = this.pendingIndexRemaps.get(index) ?? index;
       const existingBuffer = this.buffers.get(targetIndex);
-      const depth = this.depths.get(targetIndex) ?? 0;
-      const inString = this.inStrings.get(targetIndex) ?? false;
-      if (
-        existingBuffer === undefined ||
-        chunk.length === 0 ||
-        (depth === 0 && !inString && existingBuffer.trim().length > 0)
-      ) {
+      if (existingBuffer === undefined) {
         return { complete: false };
+      }
+      if (JSON_WHITESPACE_ONLY.test(chunk)) {
+        const depth = this.depths.get(targetIndex) ?? 0;
+        const inString = this.inStrings.get(targetIndex) ?? false;
+        if (
+          chunk.length === 0 ||
+          (depth === 0 && !inString && existingBuffer.trim().length > 0)
+        ) {
+          return { complete: false };
+        }
       }
     }
 

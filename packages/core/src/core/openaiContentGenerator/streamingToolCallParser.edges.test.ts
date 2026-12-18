@@ -92,10 +92,59 @@ describe('StreamingToolCallParser identity and whitespace edges', () => {
     expect(parser.addChunk(0, '')).toEqual({ complete: false });
   });
 
-  it('does not create a phantom buffer for a leading id-less whitespace chunk', () => {
-    parser.addChunk(0, '   ');
-    expect(parser.getBuffer(0)).toBe('');
-    parser.addChunk(0, '', undefined, 'read_file');
-    expect(parser.hasInvalidToolCallArguments()).toBe(false);
-  });
+  it.each([
+    '   ',
+    '\u00A0',
+    '\u000B',
+    '\u000C',
+    '\uFEFF',
+    '\u2003',
+    '\u2028',
+    '\u200B',
+    '\u0085',
+  ])(
+    'does not create a phantom buffer for a leading id-less whitespace chunk %j',
+    (whitespace) => {
+      expect(parser.addChunk(0, whitespace)).toEqual({ complete: false });
+      expect(parser.getBuffer(0)).toBe('');
+      expect(parser.hasNamelessToolCall()).toBe(false);
+
+      parser.addChunk(0, '', 'call_1', 'read_file');
+      const done = parser.addChunk(0, '{"a":1}');
+      expect(done).toMatchObject({ complete: true, value: { a: 1 } });
+      expect(parser.hasInvalidToolCallArguments()).toBe(false);
+      expect(parser.getCompletedToolCalls()).toEqual([
+        toolCall('call_1', 'read_file', { a: 1 }, 0),
+      ]);
+    },
+  );
+
+  it.each([
+    '\u00A0',
+    '\u000B',
+    '\u000C',
+    '\uFEFF',
+    '\u2003',
+    '\u2028',
+    '\u200B',
+    '\u0085',
+  ])(
+    'matches single-chunk validation when non-JSON whitespace %j follows an empty opener',
+    (whitespace) => {
+      const single = new StreamingToolCallParser();
+      single.addChunk(0, `${whitespace}{"a":1}`, 'call_1', 'read_file');
+
+      const split = new StreamingToolCallParser();
+      split.addChunk(0, '', 'call_1', 'read_file');
+      split.addChunk(0, whitespace);
+      split.addChunk(0, '{"a":1}');
+
+      expect(split.hasInvalidToolCallArguments()).toBe(
+        single.hasInvalidToolCallArguments(),
+      );
+      expect(split.getCompletedToolCalls()).toEqual(
+        single.getCompletedToolCalls(),
+      );
+    },
+  );
 });
