@@ -81,7 +81,10 @@ import {
   SplitPaneDragHandle,
   SplitPaneMoveButtons,
 } from './SplitPaneOrderControls';
-import { useFollowupTranscriptTail } from './FollowupSuggestions';
+import {
+  useFillFollowup,
+  useFollowupTranscriptTail,
+} from './FollowupSuggestions';
 import { useAsyncUserQuestionTail } from './messages/AsyncUserQuestions';
 import { useBackgroundTasks } from '../hooks/useBackgroundTasks';
 import { extractPendingPermission } from '../adapters/transcriptAdapter';
@@ -970,12 +973,13 @@ export function ChatPane({
       : failedPromptBlock;
   const hidePredictions =
     readOnly || approvalActive || !!visibleFailedPromptBlock;
+  const fillFollowup = useFillFollowup(editorRef);
   const { tailContent: followupTailContent, tailKey: followupTailKey } =
     useFollowupTranscriptTail({
       suggestions: followupSuggestions,
       hidden: hidePredictions,
       disabled: tailDisabled,
-      editorRef,
+      onFill: fillFollowup,
       onCommitFollowup: clearFollowup,
     });
   const artifactsByTurn = useMemo(

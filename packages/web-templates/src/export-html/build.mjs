@@ -528,6 +528,14 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // interactive catalogs remain transcript-stubbed, third-party input mix is
 // unchanged and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same
 // 713 / 1,713 margins.
+// Merging latest main c210e107072f (#21124 editable follow-up suggestions,
+// #21202 static-import command-metadata test, #21119 serve MCP restart session
+// restore) into Split View slice 2 measures 2,170,769 injected JS bytes on
+// Node 22.23.4 x64, unchanged over the 812d5fc9092e row above (component CSS
+// 2,011,872, separate; first-party pre-minify 2,198,959). The Split View slice 2
+// interactive catalogs remain transcript-stubbed, third-party input mix is
+// unchanged and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same
+// 713 / 1,713 margins.
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_170_769;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
