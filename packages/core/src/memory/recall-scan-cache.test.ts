@@ -1036,6 +1036,60 @@ describe('auto-memory recall scan cache & optimizations', () => {
       expect(recovered.ready).toBe(true);
     });
 
+    it('refuses a ready:true status at the store API even when the caller supplies one', async () => {
+      // The scan only stores non-ready states, so this guard is unreachable
+      // through it. Pin the exported contract directly: a ready:true corpus
+      // must never become cacheable, because serving one would drive the
+      // one-way legacy -> structured switch without a full verification sweep.
+      clearAutoMemoryScanCaches();
+      const memRoot = getAutoMemoryRoot(projectRoot);
+      const witnessFile = path.join(memRoot, 'project', 'store-guard.md');
+      await fs.mkdir(path.dirname(witnessFile), { recursive: true });
+      await fs.writeFile(witnessFile, legacyTopic('Store Guard'), 'utf-8');
+      await ageTreeBackAndSettle(tempDir);
+      const stat = await fs.lstat(witnessFile, { bigint: true });
+      const startedAtMs = Date.now();
+      const readyStatus = {
+        ready: true,
+        revision: 'ready-revision',
+        files: 1,
+        legacyFiles: 0,
+        legacyByScope: { project: 0, user: 0, team: 0 },
+      };
+      const key = 'store-guard-ready';
+
+      expect(
+        storeCachedCorpusStatus(
+          key,
+          {
+            roots: [],
+            directories: [],
+            witnesses: [{ resolvedPath: witnessFile, stat }],
+            status: readyStatus,
+          },
+          startedAtMs,
+        ),
+      ).toBe(false);
+      expect(await lookupCachedCorpusStatus(key)).toBeUndefined();
+      expect(getAutoMemoryScanCacheStats().corpusStatuses).toBe(0);
+
+      // The same entry with a non-ready status is accepted, so the refusal
+      // above is attributable to `ready` and not to the fixture.
+      expect(
+        storeCachedCorpusStatus(
+          key,
+          {
+            roots: [],
+            directories: [],
+            witnesses: [{ resolvedPath: witnessFile, stat }],
+            status: { ...readyStatus, ready: false, legacyFiles: 1 },
+          },
+          startedAtMs,
+        ),
+      ).toBe(true);
+      expect((await lookupCachedCorpusStatus(key))?.ready).toBe(false);
+    });
+
     it('pins unsettled racy rejection, MAX_WATCHED_DIRS_PER_ROOT cap, allRootsCacheable, watched-dir invalidation, multi-scope witness cap, setLru eviction, and document dev guard', async () => {
       // 1. Unsettled directory & witness timestamps must NOT be cached (R1-5).
       // Clear caches first (beforeEach's ensureAutoMemoryScaffold can run >50ms
