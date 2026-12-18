@@ -59,15 +59,20 @@ export class SessionPermissionQueue {
     });
     // Release the caller when its transport settles OR when its signal aborts —
     // an orphaned RPC must not wedge later requests.
-    Promise.race([transportSettled, aborted]).finally(() => {
+    const released = Promise.race([transportSettled, aborted]).finally(() => {
       decrementPending();
       onSettled();
       if (abortListener) signal.removeEventListener('abort', abortListener);
     });
     // The queue, unlike the caller, only honours an abort once the predecessor
     // has finished; otherwise a request queued behind an active prompt would
-    // let the next one overlap that prompt.
-    this.#tail = Promise.race([transportSettled, prior.then(() => aborted)]);
+    // let the next one overlap that prompt. Either way a successor starts only
+    // after this release is booked, so a prompt answered by a closing session
+    // aborts its queued successors instead of starting them.
+    this.#tail = Promise.race([
+      transportSettled,
+      prior.then(() => aborted),
+    ]).then(() => released);
     return runWithAbort(() => transportRequest, signal).finally(
       decrementPending,
     );
