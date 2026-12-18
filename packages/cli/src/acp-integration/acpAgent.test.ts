@@ -1247,7 +1247,7 @@ vi.mock('./session/Session.js', () => {
     }),
   };
 });
-vi.mock('../i18n/languageUtils.js', () => ({
+vi.mock('@qwen-code/serve/support/i18n/languageUtils.js', () => ({
   updateOutputLanguageFile: vi.fn(),
   writeOutputLanguageAndRegisterPath: vi.fn(
     (
@@ -1272,8 +1272,11 @@ vi.mock('../i18n/languageUtils.js', () => ({
   ),
   OUTPUT_LANGUAGE_AUTO: 'auto',
 }));
-vi.mock('../i18n/index.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../i18n/index.js')>();
+vi.mock('@qwen-code/serve/support/i18n/index.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@qwen-code/serve/support/i18n/index.js')
+    >();
   return {
     ...actual,
     setLanguageAsync: vi.fn().mockResolvedValue(undefined),
@@ -1411,8 +1414,11 @@ import {
   resolveOutputLanguageOrPreserveAuto,
   updateOutputLanguageFile,
   writeOutputLanguageAndRegisterPath,
-} from '../i18n/languageUtils.js';
-import { getCurrentLanguage, setLanguageAsync } from '../i18n/index.js';
+} from '@qwen-code/serve/support/i18n/languageUtils.js';
+import {
+  getCurrentLanguage,
+  setLanguageAsync,
+} from '@qwen-code/serve/support/i18n/index.js';
 import {
   ACTIVE_WORK_HEARTBEAT_META_KEY,
   ACTIVE_WORK_HEARTBEAT_MIN_INTERVAL_MS,
@@ -31272,6 +31278,7 @@ describe('QwenAgent sessionIdContext binding', () => {
       cancelPendingPrompt?: ReturnType<typeof vi.fn>;
       releaseTodoStopGuardQueuedPromptWait?: ReturnType<typeof vi.fn>;
       sendMidTurnInputNow?: ReturnType<typeof vi.fn>;
+      skipRetryDelay?: ReturnType<typeof vi.fn>;
     } = {},
   ) {
     const id = overrides.sessionId ?? sessionId;
@@ -31294,6 +31301,8 @@ describe('QwenAgent sessionIdContext binding', () => {
         overrides.releaseTodoStopGuardQueuedPromptWait ??
         vi.fn().mockReturnValue(true),
       sendMidTurnInputNow: overrides.sendMidTurnInputNow ?? vi.fn(),
+      skipRetryDelay:
+        overrides.skipRetryDelay ?? vi.fn().mockReturnValue(false),
     };
   }
 
@@ -31324,6 +31333,28 @@ describe('QwenAgent sessionIdContext binding', () => {
     );
 
     runSpy.mockRestore();
+    mockConnectionState.resolve();
+    await agentPromise;
+  });
+
+  it('routes _qwencode/skip_retry_delay to the session', async () => {
+    const { agent, agentPromise } = await bootAgent();
+    await agent.initialize({ clientCapabilities: {} });
+    const skipRetryDelay = vi
+      .fn()
+      .mockReturnValueOnce(true)
+      .mockReturnValue(false);
+    (agent as unknown as { sessions: Map<string, unknown> }).sessions.set(
+      sessionId,
+      makeSession({ skipRetryDelay }),
+    );
+    await expect(
+      agent.extMethod('_qwencode/skip_retry_delay', { sessionId }),
+    ).resolves.toEqual({ skipped: true });
+    await expect(
+      agent.extMethod('_qwencode/skip_retry_delay', { sessionId }),
+    ).resolves.toEqual({ skipped: false });
+    expect(skipRetryDelay).toHaveBeenCalledTimes(2);
     mockConnectionState.resolve();
     await agentPromise;
   });
@@ -39751,6 +39782,33 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     expect(approveMcpServerForSession).toHaveBeenCalledWith('docs');
     expect(discoverToolsForServer).toHaveBeenCalledWith('docs');
 
+    mockConnectionState.resolve();
+    await agentPromise;
+  });
+
+  it('revokes stored credentials on MCP clear-auth', async () => {
+    const { MCPOAuthProvider } = await import(
+      '@qwen-code/qwen-code-core/mcp/oauth-provider.js'
+    );
+    const revoke = vi
+      .spyOn(MCPOAuthProvider.prototype, 'revokeAndClearCredentials')
+      .mockResolvedValue(undefined);
+    const disconnectServer = vi.fn().mockResolvedValue(undefined);
+    const oauth = { enabled: true, clientId: 'cid' };
+    const url = 'https://mcp.example/mcp';
+    mockConfig = {
+      ...mockConfig,
+      getMcpServers: vi.fn().mockReturnValue({ docs: { httpUrl: url, oauth } }),
+      getToolRegistry: vi.fn().mockReturnValue({ disconnectServer }),
+    } as unknown as Config;
+    const { agent, agentPromise } = await getAgent();
+    await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceMcpManage, {
+      serverName: 'docs',
+      action: 'clear-auth',
+    });
+    expect(revoke).toHaveBeenCalledWith('docs', oauth, url);
+    expect(disconnectServer).toHaveBeenCalledWith('docs');
+    revoke.mockRestore();
     mockConnectionState.resolve();
     await agentPromise;
   });

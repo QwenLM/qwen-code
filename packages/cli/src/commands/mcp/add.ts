@@ -45,12 +45,15 @@ async function addMcpServer(
     description?: string;
     includeTools?: string[];
     excludeTools?: string[];
+    oauthEnabled?: boolean;
     oauthClientId?: string;
     oauthClientSecret?: string;
     oauthRedirectUri?: string;
     oauthAuthorizationUrl?: string;
     oauthTokenUrl?: string;
     oauthScopes?: unknown[];
+    oauthAudience?: unknown[];
+    oauthRegistrationUrl?: string;
   },
 ) {
   const {
@@ -63,12 +66,15 @@ async function addMcpServer(
     description,
     includeTools,
     excludeTools,
+    oauthEnabled,
     oauthClientId,
     oauthClientSecret,
     oauthRedirectUri,
     oauthAuthorizationUrl,
     oauthTokenUrl,
     oauthScopes,
+    oauthAudience,
+    oauthRegistrationUrl,
   } = options;
 
   const settings = loadSettings(process.cwd());
@@ -87,14 +93,18 @@ async function addMcpServer(
   let newServer: Partial<MCPServerConfig> = {};
 
   const scopes = splitCommaList(oauthScopes);
+  const audiences = splitCommaList(oauthAudience);
 
   const hasOAuth = Boolean(
-    oauthClientId ||
+    oauthEnabled ||
+      oauthClientId ||
       oauthClientSecret ||
       oauthRedirectUri ||
       oauthAuthorizationUrl ||
       oauthTokenUrl ||
-      (scopes && scopes.length > 0),
+      (scopes && scopes.length > 0) ||
+      (audiences && audiences.length > 0) ||
+      oauthRegistrationUrl,
   );
 
   // OAuth only applies to remote HTTP/SSE transports. Reject mixing with stdio
@@ -117,6 +127,10 @@ async function addMcpServer(
         }),
         ...(oauthTokenUrl && { tokenUrl: oauthTokenUrl }),
         ...(scopes && scopes.length > 0 && { scopes }),
+        ...(audiences && audiences.length > 0 && { audiences }),
+        ...(oauthRegistrationUrl && {
+          registrationUrl: oauthRegistrationUrl,
+        }),
       }
     : undefined;
 
@@ -281,6 +295,11 @@ export const addCommand: CommandModule = {
         type: 'array',
         string: true,
       })
+      .option('oauth-enabled', {
+        describe:
+          'Enable OAuth for the MCP server (for example to use OAuth discovery without other --oauth-* options)',
+        type: 'boolean',
+      })
       .option('oauth-client-id', {
         describe: 'OAuth client ID for MCP server authentication',
         type: 'string',
@@ -306,6 +325,15 @@ export const addCommand: CommandModule = {
         describe: 'OAuth scopes (comma-separated)',
         type: 'array',
         string: true,
+      })
+      .option('oauth-audience', {
+        describe: 'OAuth audiences (comma-separated)',
+        type: 'array',
+        string: true,
+      })
+      .option('oauth-registration-url', {
+        describe: 'OAuth dynamic client registration URL',
+        type: 'string',
       })
       .middleware((argv) => {
         // Handle -- separator args as server args if present
@@ -343,6 +371,7 @@ export const addCommand: CommandModule = {
         excludeTools: splitCommaList(
           argv['excludeTools'] as unknown[] | undefined,
         ),
+        oauthEnabled: argv['oauthEnabled'] as boolean | undefined,
         oauthClientId: argv['oauthClientId'] as string | undefined,
         oauthClientSecret: argv['oauthClientSecret'] as string | undefined,
         oauthRedirectUri: argv['oauthRedirectUri'] as string | undefined,
@@ -351,6 +380,10 @@ export const addCommand: CommandModule = {
           | undefined,
         oauthTokenUrl: argv['oauthTokenUrl'] as string | undefined,
         oauthScopes: argv['oauthScopes'] as unknown[] | undefined,
+        oauthAudience: argv['oauthAudience'] as unknown[] | undefined,
+        oauthRegistrationUrl: argv['oauthRegistrationUrl'] as
+          | string
+          | undefined,
       },
     );
   },

@@ -884,4 +884,55 @@ describe('ChatContextHeader', () => {
         .matches(phoneTitleHidingSelector()),
     ).toBe(false);
   });
+
+  it('bounds the location slot with overflow clipping and zero-basis content so badges cannot overlap trailing actions', () => {
+    const css = readFileSync(
+      resolve(__dirname, 'ChatContextHeader.module.css'),
+      'utf8',
+    );
+    const root = postcss.parse(css);
+    const rootDecls = (selector: string): Record<string, string> => {
+      const decls: Record<string, string> = {};
+      root.walkRules((rule) => {
+        if (rule.parent?.type !== 'root' || rule.selector !== selector) return;
+        rule.walkDecls((decl) => {
+          decls[decl.prop] = decl.value;
+        });
+      });
+      return decls;
+    };
+
+    const contentDecls = rootDecls('.content');
+    expect(contentDecls['min-width']).toBe('0');
+    expect(contentDecls['flex']).toBe('1 1 0%');
+
+    const locationDecls = rootDecls('.location');
+    expect(locationDecls['display']).toBe('flex');
+    expect(locationDecls['min-width']).toBe('0');
+    expect(locationDecls['max-width']).toBe('40%');
+    expect(locationDecls['flex']).toBe('0 1 auto');
+    expect(locationDecls['align-items']).toBe('center');
+    expect(locationDecls['overflow']).toBe('hidden');
+    expect(locationDecls['margin-inline']).toBe('8px');
+
+    let phoneLocationDecls: Record<string, string> | undefined;
+    root.walkAtRules('media', (atRule) => {
+      if (!atRule.params.includes('max-width: 420px')) return;
+      atRule.walkRules((rule) => {
+        if (rule.selector !== '.location') return;
+        phoneLocationDecls = {};
+        rule.walkDecls((decl) => {
+          phoneLocationDecls![decl.prop] = decl.value;
+        });
+      });
+    });
+    expect(phoneLocationDecls?.['margin-inline']).toBe('4px');
+
+    const view = mount({
+      location: <span data-testid="status-pill">Thinking / responding</span>,
+    });
+    const slot = view.querySelector('[data-testid="chat-header-location"]');
+    expect(slot).not.toBeNull();
+    expect(slot?.className).toContain(styles.location);
+  });
 });
