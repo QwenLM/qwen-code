@@ -1064,6 +1064,68 @@ describe('useVoiceCapture', () => {
     ]);
   });
 
+  it('flushes audio buffered before the socket opens and then streams live frames', async () => {
+    const mic = deferGetUserMedia();
+    const result = await renderHookHost();
+
+    act(() => {
+      result.start();
+    });
+    const ws = MockWebSocket.latest;
+    if (!ws) throw new Error('WebSocket was not created');
+    ws.readyState = 0;
+
+    await act(async () => {
+      mic.resolve({ getTracks: () => [track] });
+      await Promise.resolve();
+    });
+    expect(capture?.status).toBe('connecting');
+
+    const processor = MockAudioContext.latestProcessor;
+    if (!processor?.onaudioprocess) {
+      throw new Error('Audio processor was not ready');
+    }
+    await act(async () => {
+      processor.onaudioprocess?.({
+        inputBuffer: {
+          getChannelData: () => new Float32Array([0.5, -0.5]),
+        },
+      } as AudioProcessingEvent);
+      processor.onaudioprocess?.({
+        inputBuffer: {
+          getChannelData: () => new Float32Array([0.25, -0.25]),
+        },
+      } as AudioProcessingEvent);
+    });
+    expect(ws.sent).toEqual([]);
+
+    ws.readyState = MockWebSocket.OPEN;
+    await act(async () => {
+      ws.onopen?.();
+    });
+    expect(capture?.status).toBe('recording');
+    expect(ws.sent).toHaveLength(3);
+    expect(ws.sent[0]).toBe(JSON.stringify({ type: 'start' }));
+    expect(Array.from(new Int16Array(ws.sent[1] as ArrayBuffer))).toEqual([
+      16383, -16384,
+    ]);
+    expect(Array.from(new Int16Array(ws.sent[2] as ArrayBuffer))).toEqual([
+      8191, -8192,
+    ]);
+
+    await act(async () => {
+      processor.onaudioprocess?.({
+        inputBuffer: {
+          getChannelData: () => new Float32Array([0.125, -0.125]),
+        },
+      } as AudioProcessingEvent);
+    });
+    expect(ws.sent).toHaveLength(4);
+    expect(Array.from(new Int16Array(ws.sent[3] as ArrayBuffer))).toEqual([
+      4095, -4096,
+    ]);
+  });
+
   it('closes the parallel WebSocket when getUserMedia rejects', async () => {
     const mic = deferGetUserMedia();
     const result = await renderHookHost();

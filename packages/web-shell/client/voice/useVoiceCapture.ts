@@ -401,11 +401,12 @@ export function useVoiceCapture({
     const bufferedPcm: ArrayBuffer[] = [];
     let bufferedPcmBytes = 0;
     let wsOpen = false;
-    let audioReady = false;
     let serverResponded = false;
 
     const completeConnectionIfReady = () => {
-      if (!wsOpen || !audioReady || !snapshotIsCurrent(snapshot)) return;
+      if (!wsOpen || !audioReadyRef.current || !snapshotIsCurrent(snapshot)) {
+        return;
+      }
       clearTranscribeTimeout();
       if (stopWhenConnectedRef.current) {
         stopWhenConnectedRef.current = false;
@@ -437,11 +438,10 @@ export function useVoiceCapture({
         }
         return;
       }
-      if (wsOpen) return;
       try {
         ws.send(JSON.stringify({ type: 'start' }));
         wsOpen = true;
-        if (audioReady && bufferedPcm.length > 0) {
+        if (bufferedPcm.length > 0) {
           for (const pcm of bufferedPcm) {
             if (!snapshotIsCurrent(snapshot)) return;
             ws.send(pcm);
@@ -577,7 +577,6 @@ export function useVoiceCapture({
           sink.connect(context.destination);
         }
 
-        audioReady = true;
         audioReadyRef.current = true;
         completeConnectionIfReady();
       } catch (error) {
