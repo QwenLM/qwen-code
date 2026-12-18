@@ -83,6 +83,7 @@ import { OpenTuiErrorBoundary } from './opentui-error-boundary.js';
 import { formatInlineToolArgsJson } from '../components/messages/ToolMessage.js';
 import {
   getCachedStringWidth,
+  sanitizeFilenameForDisplay,
   sanitizeTerminalText,
 } from '../utils/textUtils.js';
 import { getCompressionStatusText } from '../utils/compression-text.js';
@@ -1718,7 +1719,7 @@ function arenaFileList(files: string[]): string {
     files.length > ARENA_MAX_FILE_ITEMS
       ? `, +${files.length - ARENA_MAX_FILE_ITEMS} more`
       : '';
-  return `${visible.join(', ')}${suffix}`;
+  return `${visible.map(sanitizeFilenameForDisplay).join(', ')}${suffix}`;
 }
 
 function arenaFileGroups(

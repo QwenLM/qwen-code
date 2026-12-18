@@ -90,6 +90,18 @@ rename to "\344\272\214.txt"`);
     });
   });
 
+  it('uses the new path when Git quotes only the old path', () => {
+    const summary =
+      summarizeUnifiedDiff(String.raw`diff --git "a/\344\270\200.txt" b/plain.txt
+similarity index 100%
+rename from "\344\270\200.txt"
+rename to plain.txt`);
+
+    expect(summary.files).toEqual([
+      { path: 'plain.txt', additions: 0, deletions: 0 },
+    ]);
+  });
+
   it('counts changed lines that look like file headers', () => {
     const summary = summarizeUnifiedDiff(`diff --git a/query.sql b/query.sql
 index 111..222 100644
