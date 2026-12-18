@@ -2115,7 +2115,9 @@ export function applyTurnCollapse(
     // streaming, while background work is still active, or when the latest
     // turn is incomplete; otherwise it collapses once a newer turn starts. A
     // step-less turn (e.g. a plain "hi" reply) has nothing to fold, so it stays
-    // expanded and shows a chevron-less metrics line. An explicit user toggle
+    // expanded: desktop shows a chevron-less metrics line, while narrow
+    // viewports inline the compact token metric on the header's first line and
+    // keep the full metrics in title/aria-description. An explicit user toggle
     // always wins; a turn whose tail was shown before pagination finished its
     // head stays open so that content never vanishes mid-read.
     const shouldStayOpen =
@@ -3025,9 +3027,11 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
     const nextExpanded = turnCollapse.collapsed;
     onToggleCollapse(turnCollapse.turnId, nextExpanded);
   };
-  const desktopSummaryData = !narrow
-    ? deriveDesktopTurnSummary(tools, turnCollapse, displayElapsedMs, t)
-    : undefined;
+  const turnSummaryData =
+    !narrow || hasToggle
+      ? deriveDesktopTurnSummary(tools, turnCollapse, displayElapsedMs, t)
+      : undefined;
+  const desktopSummaryData = !narrow ? turnSummaryData : undefined;
 
   return (
     <div
@@ -3046,9 +3050,7 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
             : t('turn.collapse')
           : undefined
       }
-      aria-description={
-        hasToggle ? desktopSummaryData?.fallbackTitle : undefined
-      }
+      aria-description={hasToggle ? turnSummaryData?.fallbackTitle : undefined}
       onClick={hasToggle ? toggleExpanded : undefined}
       onPointerDown={hasToggle ? () => setRowFocusVisible(false) : undefined}
       onFocus={
@@ -3097,7 +3099,6 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
         displayElapsedMs={displayElapsedMs}
         isLive={liveStartedAt !== undefined}
         narrow={narrow}
-        expanded={hasToggle && !turnCollapse.collapsed}
         interactiveParent={hasToggle}
         rowFocusVisible={!narrow && rowFocusVisible}
         desktopSummaryData={desktopSummaryData}
