@@ -2726,7 +2726,6 @@ export const ZH: Messages = {
   'sidebar.more': '更多',
   'sidebar.navigation': '主导航',
   'sidebar.toggleMenu': '切换菜单',
-  'sidebar.newChat': '新对话',
   'sidebar.newTask': '新建会话',
   'sidebar.overloadPaused': '系统过载 · 暂停新建',
   'sidebar.overloadDetail': (v) =>

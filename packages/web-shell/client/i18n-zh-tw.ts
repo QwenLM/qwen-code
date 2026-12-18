@@ -2648,7 +2648,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.more': '更多',
   'sidebar.navigation': '主導航',
   'sidebar.toggleMenu': '切換選單',
-  'sidebar.newChat': '新對話',
   'sidebar.newTask': '新建會話',
   'sidebar.overloadPaused': '系統過載 · 暫停新建',
   'sidebar.overloadDetail': (v) =>
