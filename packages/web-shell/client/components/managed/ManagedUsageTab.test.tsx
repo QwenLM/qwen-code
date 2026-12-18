@@ -238,5 +238,15 @@ describe('ManagedUsageTab', () => {
       historyDetails!.dispatchEvent(new Event('toggle'));
     });
     expect(historyDetails!.textContent).toContain('700ms');
+    // Managed does not record per-Turn tool counts: the column must read as
+    // unavailable, never as "0 tools".
+    const turnRow = Array.from(historyDetails!.querySelectorAll('tr')).find(
+      (row) => row.textContent?.includes('700ms'),
+    );
+    expect(turnRow).toBeTruthy();
+    const cells = Array.from(turnRow!.querySelectorAll('td')).map(
+      (cell) => cell.textContent,
+    );
+    expect(cells[3]).toBe('—');
   });
 });

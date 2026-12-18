@@ -262,7 +262,7 @@ export function UsageHistory({ status }: { status: Status }) {
                       </td>
                       <td className="px-1 py-1">{turn.requests}</td>
                       <td className="px-1 py-1">{turn.errors}</td>
-                      <td className="px-1 py-1">{turn.tools}</td>
+                      <td className="px-1 py-1">{turn.tools ?? '—'}</td>
                       <td className="pl-1 py-1 text-end">
                         {!turn.requests ? (
                           '—'

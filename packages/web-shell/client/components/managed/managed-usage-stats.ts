@@ -500,7 +500,6 @@ function projectUsageHistory(
       startMs: turn.startMs,
       requests: turn.requests,
       errors: turn.errors,
-      tools: 0,
       slowestMs: turn.slowestMs,
     })),
   };

@@ -284,11 +284,11 @@ describe('managed-usage-stats P0-2 telemetry parity', () => {
           startMs: 1_766_000_000_000,
           requests: 2,
           errors: 1,
-          tools: 0,
           slowestMs: 900,
         },
       ],
     });
+    expect(panel.usageHistory!.turns[0]).not.toHaveProperty('tools');
   });
 
   it('keeps coarse http bucket when fine-grained window does not cover all HTTP failures', () => {
