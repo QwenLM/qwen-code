@@ -308,7 +308,7 @@ test('configures qwen3.8-max reasoning from the model hover card @smoke', async 
   expect(daemon.configOptionRequests()).toHaveLength(4);
 });
 
-test('keeps all six desktop effort stops on a single row and avoids overlapping the picker', async ({
+test('keeps all six desktop effort stops on a single row and avoids overlapping the picker @smoke', async ({
   page,
 }, testInfo) => {
   const sixStopOptions = [
@@ -348,7 +348,8 @@ test('keeps all six desktop effort stops on a single row and avoids overlapping 
     const opts = Array.from(
       cardEl.querySelectorAll<HTMLElement>('[data-web-shell-effort]'),
     );
-    const tops = opts.map((el) => Math.round(el.getBoundingClientRect().top));
+    const rects = opts.map((el) => el.getBoundingClientRect());
+    const tops = rects.map((rect) => Math.round(rect.top));
     const extraHigh = cardEl.querySelector<HTMLElement>(
       '[data-web-shell-effort="xhigh"] span',
     )!;
@@ -358,17 +359,55 @@ test('keeps all six desktop effort stops on a single row and avoids overlapping 
       tops,
       minTop: Math.min(...tops),
       maxTop: Math.max(...tops),
+      maxColumnGap: Math.max(
+        ...rects.slice(1).map((rect, index) => rect.left - rects[index]!.right),
+      ),
       extraHighHeight: extraHigh.getBoundingClientRect().height,
       scrollOverflowX: cardEl.scrollWidth > cardEl.clientWidth + 1,
     };
   });
 
   expect(layout.maxTop - layout.minTop).toBeLessThanOrEqual(1);
+  expect(layout.maxColumnGap).toBeLessThanOrEqual(6);
   expect(layout.extraHighHeight).toBeLessThan(28);
   expect(layout.scrollOverflowX).toBe(false);
   expect(layout.cardRect.left).toBeGreaterThanOrEqual(
     layout.pickerRect.right - 1,
   );
+
+  // Resize while the hover card stays mounted: the popover and composer keep
+  // transitioning after the resize event, so the card must keep re-syncing
+  // until the picker settles instead of latching mid-transition coordinates.
+  await page.setViewportSize({ width: 1024, height: 720 });
+  await expect(hoverCard).toBeVisible();
+  await expect
+    .poll(async () => {
+      const state = await page.evaluate(() => {
+        const pickerEl = document.querySelector(
+          '[data-web-shell-model-picker]',
+        );
+        const cardEl = document.querySelector(
+          '[data-web-shell-model-hover-card]',
+        );
+        if (!pickerEl || !cardEl) return null;
+        const p = pickerEl.getBoundingClientRect();
+        const c = cardEl.getBoundingClientRect();
+        const rightGap = c.left - p.right;
+        const leftGap = p.left - c.right;
+        return {
+          nonOverlapping: rightGap >= -1 || leftGap >= -1,
+          anchored: Math.max(rightGap, leftGap) <= 10,
+          withinViewport: c.left >= 0 && c.right <= window.innerWidth + 1,
+        };
+      });
+      return (
+        state !== null &&
+        state.nonOverlapping &&
+        state.anchored &&
+        state.withinViewport
+      );
+    })
+    .toBe(true);
 
   // Shrink the desktop viewport (still above the 639px mobile sheet cutoff)
   // so neither side has room for the full single-row width: the hover card
@@ -411,7 +450,7 @@ test('keeps all six desktop effort stops on a single row and avoids overlapping 
     .toBe(true);
 });
 
-test('sizes two-stop reasoning-only hover cards compactly instead of pinning 304px', async ({
+test('sizes two-stop reasoning-only hover cards compactly instead of pinning 304px @smoke', async ({
   page,
 }, testInfo) => {
   const toggleOnlyOptions = [

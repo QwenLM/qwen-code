@@ -96,6 +96,10 @@ export function getVisibleHostOverlayRect(
 const VIEWPORT_PADDING = 8;
 const CARD_OFFSET = 4;
 const MIN_SIDE_FIT_WIDTH = 160;
+// The anchored popover and composer layout transition for up to ~150ms after
+// a window resize; keep re-syncing across that window instead of latching
+// mid-transition coordinates on the first frame.
+const RESIZE_SETTLE_FRAMES = 24;
 
 export function resolveHoverCardSidePlacement({
   naturalWidth,
@@ -380,12 +384,14 @@ export function ModelHoverCard({
     const win = card?.ownerDocument.defaultView ?? window;
     let resizeFrame = 0;
     const handleResize = () => {
-      updatePosition();
       if (resizeFrame) win.cancelAnimationFrame(resizeFrame);
-      resizeFrame = win.requestAnimationFrame(() => {
-        resizeFrame = 0;
+      let remaining = RESIZE_SETTLE_FRAMES;
+      const sync = () => {
         updatePosition();
-      });
+        remaining -= 1;
+        resizeFrame = remaining > 0 ? win.requestAnimationFrame(sync) : 0;
+      };
+      sync();
     };
     win.addEventListener('resize', handleResize);
     let observer: MutationObserver | undefined;
