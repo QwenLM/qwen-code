@@ -393,7 +393,6 @@ function isToolPendingApproval(
 ): boolean {
   if (!pendingApprovalCallId) return false;
   return (
-    tool.callId === pendingApprovalCallId ||
     tool.toolCallId === pendingApprovalCallId ||
     toolContainsCallId(tool, pendingApprovalCallId)
   );
@@ -1067,13 +1066,67 @@ export function applyWatchFixRoundProgress<
     const expanded = options.overrides?.get(postTurn.turnId) === true;
     const collapsed = !expanded;
 
-    // Collect turn_outputs and assistant turnCollapse metrics from post-collapse slice.
+    // Collect turn_outputs, preserved collapse rows, and assistant turnCollapse
+    // metrics from the post-collapse slice.
+    const sourceCollapseKeys = new Set<string>();
+    for (const srcItem of sourceSlice) {
+      if (
+        srcItem.type === 'watch_fix_check_collapse' ||
+        srcItem.type === 'background_round_collapse'
+      ) {
+        sourceCollapseKeys.add(`${srcItem.type}:${String(srcItem.key ?? '')}`);
+      }
+    }
+
     const postOutputs: T[] = [];
+    const preservedBgCollapses: T[] = [];
+    const preservedCheckCollapses: T[] = [];
+    const bgCollapseAtMessageId = new Map<string, T>();
+    const bgHiddenMessageIds = new Set<string>();
     const turnCollapseByAssistantId = new Map<string, unknown>();
     for (let i = postTurn.start + 1; i < postTurn.end; i += 1) {
       const postItem = items[i]!;
       if (postItem.type === 'turn_outputs') {
         postOutputs.push(postItem);
+      } else if (
+        postItem.type === 'background_round_collapse' &&
+        !sourceCollapseKeys.has(
+          `background_round_collapse:${String(postItem.key ?? '')}`,
+        )
+      ) {
+        preservedBgCollapses.push(postItem);
+        const bgSummary = (
+          postItem as {
+            backgroundRoundCollapse?: {
+              groupId?: string;
+              collapsed?: boolean;
+              hiddenMessageIds?: readonly string[];
+              hiddenMessageIdSet?: ReadonlySet<string>;
+            };
+          }
+        ).backgroundRoundCollapse;
+        const anchorId = bgSummary?.groupId ?? bgSummary?.hiddenMessageIds?.[0];
+        if (anchorId && !bgCollapseAtMessageId.has(anchorId)) {
+          bgCollapseAtMessageId.set(anchorId, postItem);
+        }
+        if (bgSummary?.collapsed !== false) {
+          if (bgSummary?.hiddenMessageIdSet) {
+            for (const id of bgSummary.hiddenMessageIdSet) {
+              bgHiddenMessageIds.add(id);
+            }
+          } else if (bgSummary?.hiddenMessageIds) {
+            for (const id of bgSummary.hiddenMessageIds) {
+              bgHiddenMessageIds.add(id);
+            }
+          }
+        }
+      } else if (
+        postItem.type === 'watch_fix_check_collapse' &&
+        !sourceCollapseKeys.has(
+          `watch_fix_check_collapse:${String(postItem.key ?? '')}`,
+        )
+      ) {
+        preservedCheckCollapses.push(postItem);
       } else if (
         isMessageItem(postItem) &&
         postItem.message.role === 'assistant' &&
@@ -1092,6 +1145,7 @@ export function applyWatchFixRoundProgress<
 
     const hiddenMessageIds = new Set<string>();
     const hiddenToolCallIds = new Set<string>();
+    const emittedBgCollapses = new Set<T>();
     const bodyItems: T[] = [];
     let actualFoldedTools = 0;
 
@@ -1099,6 +1153,14 @@ export function applyWatchFixRoundProgress<
       for (let i = 1; i < sourceSlice.length; i += 1) {
         const srcItem = sourceSlice[i]!;
         if (postOutputs.length > 0 && srcItem.type === 'turn_outputs') continue;
+        if (isMessageItem(srcItem)) {
+          const anchoredBg = bgCollapseAtMessageId.get(srcItem.message.id);
+          if (anchoredBg && !emittedBgCollapses.has(anchoredBg)) {
+            emittedBgCollapses.add(anchoredBg);
+            bodyItems.push(anchoredBg);
+          }
+          if (bgHiddenMessageIds.has(srcItem.message.id)) continue;
+        }
         bodyItems.push(
           attachPreservedTurnCollapse(srcItem, turnCollapseByAssistantId),
         );
@@ -1107,6 +1169,14 @@ export function applyWatchFixRoundProgress<
       for (let i = 1; i < sourceSlice.length; i += 1) {
         const srcItem = sourceSlice[i]!;
         if (postOutputs.length > 0 && srcItem.type === 'turn_outputs') continue;
+        if (isMessageItem(srcItem)) {
+          const anchoredBg = bgCollapseAtMessageId.get(srcItem.message.id);
+          if (anchoredBg && !emittedBgCollapses.has(anchoredBg)) {
+            emittedBgCollapses.add(anchoredBg);
+            bodyItems.push(anchoredBg);
+          }
+          if (bgHiddenMessageIds.has(srcItem.message.id)) continue;
+        }
         if (isParallelAgentsItem(srcItem)) {
           const visibleAgents: ACPToolCall[] = [];
           const hiddenAgents: ACPToolCall[] = [];
@@ -1211,19 +1281,13 @@ export function applyWatchFixRoundProgress<
     for (const outputItem of postOutputs) {
       result.push(outputItem);
     }
-
-    const sourceKeys = new Set(
-      sourceSlice.map((item) => String(item.key ?? '')),
-    );
-    for (let i = postTurn.start + 1; i < postTurn.end; i += 1) {
-      const postItem = items[i]!;
-      if (
-        (postItem.type === 'watch_fix_check_collapse' ||
-          postItem.type === 'background_round_collapse') &&
-        !sourceKeys.has(String(postItem.key ?? ''))
-      ) {
-        result.push(postItem);
+    for (const bgItem of preservedBgCollapses) {
+      if (!emittedBgCollapses.has(bgItem)) {
+        result.push(bgItem);
       }
+    }
+    for (const checkItem of preservedCheckCollapses) {
+      result.push(checkItem);
     }
 
     cursor = postTurn.end;
