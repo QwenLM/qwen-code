@@ -13,25 +13,27 @@ import type {
   SlashCommandActionReturn,
 } from './types.js';
 import { CommandKind } from './types.js';
+import type {
+  Config,
+  ArenaModelConfig,
+  ArenaAgentErrorEvent,
+  ArenaAgentCompleteEvent,
+  ArenaAgentStartEvent,
+  ArenaSessionCompleteEvent,
+  ArenaSessionErrorEvent,
+  ArenaSessionStartEvent,
+  ArenaSessionUpdateEvent,
+} from '@qwen-code/qwen-code-core';
+import { ArenaEventType } from '@qwen-code/qwen-code-core/agents/arena/arena-events.js';
+import { ArenaManager } from '@qwen-code/qwen-code-core/agents/arena/ArenaManager.js';
+import { ArenaSessionStatus } from '@qwen-code/qwen-code-core/agents/arena/types.js';
 import {
-  ArenaManager,
-  ArenaEventType,
   isTerminalStatus,
   isSuccessStatus,
-  ArenaSessionStatus,
-  AuthType,
-  createDebugLogger,
-  stripStartupContext,
-  type Config,
-  type ArenaModelConfig,
-  type ArenaAgentErrorEvent,
-  type ArenaAgentCompleteEvent,
-  type ArenaAgentStartEvent,
-  type ArenaSessionCompleteEvent,
-  type ArenaSessionErrorEvent,
-  type ArenaSessionStartEvent,
-  type ArenaSessionUpdateEvent,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/agents/runtime/agent-types.js';
+import { stripStartupContext } from '@qwen-code/qwen-code-core/core/environmentContext.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
   MessageType,
   type ArenaAgentCardData,
