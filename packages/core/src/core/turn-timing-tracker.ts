@@ -267,10 +267,14 @@ export class TurnTimingTracker {
           : Math.max(batchStart, this.segmentStart);
         const completion = batch.complete();
         if (completion.complete) {
+          const workEnd = Math.max(
+            batchStart,
+            Math.min(resolvedEnd, completion.endedAt),
+          );
           this.path = joinCriticalPath(
             this.path,
             batchStart,
-            resolvedEnd,
+            workEnd,
             completion.path,
             'tools',
             this.maxDepth,

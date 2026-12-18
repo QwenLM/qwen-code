@@ -358,4 +358,88 @@ describe('AcpToolBatchTimingHelper', () => {
       reasons: ['unattributed_tool_batch'],
     });
   });
+
+  it('attributes empty tool batches and post-completion commit tails to overhead rather than tools', () => {
+    // 1. Direct tracker empty batch (zero started calls)
+    let clock = 1000;
+    const emptyTracker = startTurnTiming('empty-direct', { now: () => clock });
+    const emptyBatch = emptyTracker!.beginToolBatch(1000);
+    clock = 1150;
+    emptyBatch!.commit(1150);
+    clock = 1200;
+    const emptySnap = finishTurnTiming('empty-direct', 'ok', {
+      expectedOwner: emptyTracker,
+    });
+    expect(emptySnap?.report).toEqual({
+      status: 'complete',
+      durations: {
+        durationMs: 200,
+        samplingMs: 0,
+        retryBackoffMs: 0,
+        compactionMs: 0,
+        autoReviewMs: 0,
+        userWaitMs: 0,
+        toolsMs: 0,
+        overheadMs: 200,
+        unknownMs: 0,
+      },
+    });
+
+    // 2. ACP helper empty batch (all calls skipped/duplicate)
+    clock = 5000;
+    const acpTracker = startTurnTiming('empty-acp', {
+      ownerKind: 'host',
+      now: () => clock,
+    });
+    const acpHelper = beginAcpToolBatchTiming('empty-acp', 5000);
+    clock = 5100;
+    acpHelper!.commit(5100);
+    clock = 5200;
+    const acpSnap = finishTurnTiming('empty-acp', 'ok', {
+      expectedOwner: acpTracker,
+    });
+    expect(acpSnap?.report).toEqual({
+      status: 'complete',
+      durations: {
+        durationMs: 200,
+        samplingMs: 0,
+        retryBackoffMs: 0,
+        compactionMs: 0,
+        autoReviewMs: 0,
+        userWaitMs: 0,
+        toolsMs: 0,
+        overheadMs: 200,
+        unknownMs: 0,
+      },
+    });
+
+    // 3. Post-completion framework tail (PostToolBatch hooks / budgeting) after last tool finishes
+    clock = 2000;
+    const tailTracker = startTurnTiming('post-tail', { now: () => clock });
+    const tailBatch = tailTracker!.beginToolBatch(2000);
+    const call = tailBatch!.batch.startCall({ startedAt: 2000 });
+    clock = 2150;
+    call.finish(2150);
+    // 50ms post-completion framework work before commit at 2200
+    clock = 2200;
+    tailBatch!.commit(2200);
+    clock = 2250;
+    const tailSnap = finishTurnTiming('post-tail', 'ok', {
+      expectedOwner: tailTracker,
+    });
+    expect(tailSnap?.report).toEqual({
+      status: 'complete',
+      durations: {
+        durationMs: 250,
+        samplingMs: 0,
+        retryBackoffMs: 0,
+        compactionMs: 0,
+        autoReviewMs: 0,
+        userWaitMs: 0,
+        toolsMs: 150,
+        overheadMs: 100, // 50ms post-completion tail + 50ms post-commit
+        unknownMs: 0,
+      },
+    });
+  });
 });
