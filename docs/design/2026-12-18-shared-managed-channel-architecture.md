@@ -1,0 +1,84 @@
+# Shared Channel Architecture Between Legacy Daemon and Managed Agent
+
+[English](2026-12-18-shared-managed-channel-architecture.md) | [简体中文](2026-12-18-shared-managed-channel-architecture.zh-CN.md)
+
+Status: implemented (Phase 1 — shared ledger store, shared managed channel driver, WeCom/DingTalk protocol extraction, and unified `qwen channel managed <name>` dispatcher).
+
+## Problem
+
+Qwen Code maintains 13 real platform channel packages under `packages/channels/` (`aone`, `dingtalk`, `dws`, `email`, `feishu`, `generic-webhook`, `github`, `gitlab`, `msteams`, `qqbot`, `telegram`, `wecom`, `weixin`). Before this change, only 4 (`email`, `dingtalk`, `github`, `wecom`) were wired to the Managed Agent H5 channel runtime, yet those 4 adapters already accumulated ~8,800 non-test lines of TypeScript because of two distinct layers of duplication:
+
+1. **Per-provider copy-paste of the managed reliability state machine and ledger store.** Each of the 4 managed adapters duplicated atomic tmp+fsync+rename ledger persistence, entry-vs-registration keying, legacy `managed-state.json` archival, `ensureRegistered`, `pending` re-drive with `INSTANCE_SCOPED_REFUSALS` stall/recovery, `pullOutbox` pre-send persistence, receipt settlement, orphan receipt replay, and poll-loop pacing.
+2. **Protocol/codec coupling inside `ChannelBase` subclasses.** Platform constants, markdown chunking, URL/credential validation, and inbound frame decoding lived inside heavy `ChannelBase` subclasses, forcing managed adapters to either re-implement them or import the Legacy `ChannelBase` subclass directly (pulling the entire `ChannelBase` dependency tree into the managed path).
+
+Scaling that pattern across the remaining 9 channel packages would create 20,000+ lines of parallel, drift-prone code.
+
+## Why `ChannelBase` Cannot Be Reused Directly for Production Managed Channels
+
+The Legacy daemon path (`ChannelBase`) and the production Managed Agent H5 path have opposite orchestration semantics:
+
+- **Legacy (`ChannelBase`)** drives the model directly via `ChannelAgentBridge`, holding routing tables, per-session queues, streaming card state, pairing stores, slash commands, loops, and channel memory in process memory and local files.
+- **Managed (H5)** never drives a model. It stages inbound platform events to disk before submitting them to `/internal/managed-channels/v1` and drains claimed outbound deliveries with a pre-send ledger and explicit `accepted` / `rejected` / `unknown` receipts so restarts never double-admit or double-send.
+
+A bridge adapter (`ManagedChannelBridge implements ChannelAgentBridge`) remains viable only as an optional best-effort compatibility layer (e.g., for single-host local `qwen serve --managed`), never as a replacement for the H5 durable-ledger contract.
+
+## Architecture: Three-Layer Sharing
+
+```text
+                ┌──────────────────────────────────────────────┐
+                │  Layer 1: Platform Protocol & Codec (shared) │
+                │  - Credential/URL validation & constants     │
+                │  - Markdown chunking & outbound send helpers │
+                │  - Raw frame identity/text decoding          │
+                │  (Zero dependency on ChannelBase)            │
+                └──────────────┬────────────────┬──────────────┘
+                               │                │
+         ┌─────────────────────▼────┐      ┌────▼──────────────────────────┐
+         │ Layer 2a: Daemon Adapter │      │ Layer 2b: ManagedChannelDriver │
+         │ extends ChannelBase      │      │ + ManagedLedgerStore           │
+         │ (streaming, pairing,     │      │ (shared in channel-base for    │
+         │  commands, loops, memory)│      │  all managed channel adapters) │
+         └──────────────────────────┘      └───────────────────────────────┘
+```
+
+### Layer 1: Shared Platform Protocol Modules (Zero `ChannelBase` Dependency)
+
+Each channel package places protocol constants, URL/config validation, markdown chunking/sending helpers, and frame decoding into a lightweight `<platform>-protocol.ts` module that does not import `ChannelBase`:
+
+- `packages/channels/wecom/src/wecom-protocol.ts` — shared by `WeComChannel` (Daemon), `managed-wecom-deps.ts`, and `ManagedWecomAdapter` (`WECOM_AUTHENTICATION_TIMEOUT_MS`, `WECOM_MARKDOWN_CHUNK_BYTES`, `WECOM_MARKDOWN_MAX_CHUNK_BYTES`, `isSecureWeComWsUrl`, `createWeComSdkLogger`, `splitWeComMarkdown`, `sendWeComMarkdownChunks`, `extractWeComInboundIdentity`, `extractWeComTextFrameContent`).
+- `packages/channels/dingtalk/src/dingtalk-protocol.ts` — shared by `DingtalkChannel` (Daemon, which re-exports the constants for backward compatibility), `managed-dingtalk-deps.ts`, and `ManagedDingtalkAdapter` (`TOKEN_API`, `ROBOT_MESSAGE_HOSTS`, `PERMANENT_TOKEN_ERROR_CODES`, `extractDingtalkString`, `extractDingtalkTextContent`). Managed DingTalk deps no longer import `DingtalkAdapter.ts`.
+
+### Layer 2b: Shared Managed Infrastructure in `@qwen-code/channel-base`
+
+- **`ManagedLedgerStore<TState>`** (`packages/channels/base/src/managed-ledger-store.ts`):
+  - Derives entry-scoped lock directories (`managedChannelEntryDir`) and registration-scoped ledger files (`managedChannelLedgerFile`).
+  - Implements atomic `wx` + `fsync` + `rename` writes, fail-closed `load()` with distinct read/JSON/schema errors carrying `cause`, `readStrandedLegacy()`, `archiveStrandedLegacy()`, `scanSiblingLedgers()`, `countUnsettledManagedOutbound()`, and `isManagedLegacyLedgerShape()`.
+  - Adopted by all four existing managed state stores: `wecom`, `dingtalk`, `email`, and `github`.
+- **`ManagedChannelDriver`** (`packages/channels/base/src/managed-channel-driver.ts`):
+  - Centralizes shared constants (`MANAGED_CLAIM_BATCH`, `MANAGED_PENDING_LIMIT`, `MANAGED_RECENT_LIMIT`, poll interval bounds, `MANAGED_INSTANCE_SCOPED_REFUSALS`), validation/classification helpers (`isValidManagedCredential`, `resolveManagedPollInterval`, `resolveManagedPrivatePolicy`, `isManagedSenderAllowed`, `isManagedRegistrationRefusal`, `isManagedDeterministicInboundRefusal`, `isManagedDeterministicReceiptRefusal`), and the full control-plane state machine (`ensureRegistered`, `resubmitPending`, `submitPending`, `pullOutbox`, `reportOrphanedOutbound`, `runPollLoop`).
+  - Exposes narrow hooks (`canClaim`, `resolveTarget`, `onDeliveryRejected`, `prepareSegment` with rollback, `sendSegment`, `onSegmentOutcome`, `onSegmentReported`, `onOrphanSettled`) so provider-specific mechanics such as DingTalk card progress and webhook eviction plug in without copying the state machine.
+  - Adopted in Phase 1 by `ManagedWecomAdapter` and `ManagedDingtalkAdapter`.
+
+### Layer 3: Unified CLI Dispatch
+
+- `packages/cli/src/commands/channel/managed-channel-command.ts` widens `adapterType` to `string` and provides `createManagedChannelDispatcherCommand`.
+- `packages/cli/src/commands/channel/managed.ts` exposes `qwen channel managed <name>`, which dispatches by configured `channel.config.type` to the registered adapter spec.
+- Existing per-platform commands (`managed-email`, `managed-dingtalk`, `managed-github`, `managed-wecom`) remain intact and share the exact same spec objects.
+
+## Constraints and Invariants
+
+- All existing file paths, ledger filenames, error messages, and wire contracts with the Java control plane remain unchanged (zero Java changes required).
+- Pre-send ledger persistence and rollback on persist failure remain mandatory before every provider send.
+- Lock ownership loss (`ownershipLost`) and WeCom server kicks (`displaced`) continue to prevent post-loss writes and channel row deregistration.
+
+## Validation Plan and Acceptance Criteria
+
+- `@qwen-code/channel-base` unit tests cover `ManagedLedgerStore` and `ManagedChannelDriver` directly.
+- Full unit test suites pass with zero behavior regressions across `@qwen-code/channel-wecom`, `@qwen-code/channel-dingtalk`, `@qwen-code/channel-email`, `@qwen-code/channel-github`, and `@qwen-code/qwen-code` channel CLI commands.
+- `npm run build`, `npm run typecheck`, and `npm run lint` pass cleanly.
+
+## Follow-up Work
+
+1. Migrate `ManagedEmailAdapter` and `ManagedGithubAdapter` control-plane loops onto `ManagedChannelDriver` (preserving Email's `uidValidity` epoch bumps and GitHub's PR-watch loop).
+2. Extract shared protocol/client modules for remaining platforms (`feishu`, `telegram`, `weixin`, `qqbot`, `msteams`, `gitlab`) before wiring them to `ManagedChannelDriver`.
+3. Evaluate a best-effort `ManagedChannelBridge` or worker supervisor integration for local single-host `qwen serve --managed`.

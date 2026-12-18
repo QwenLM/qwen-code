@@ -263,3 +263,42 @@ export {
   CHANNEL_INBOUND_TRUNCATION_NOTICE,
   fitInboundText,
 } from './managed-channel.js';
+export {
+  ManagedLedgerStore,
+  countUnsettledManagedOutbound,
+  isManagedLegacyLedgerShape,
+  managedChannelEntryDir,
+  managedChannelLedgerFile,
+} from './managed-ledger-store.js';
+export type {
+  ManagedLedgerStoreOptions,
+  StrandedLegacyLedgerRaw,
+} from './managed-ledger-store.js';
+export {
+  MANAGED_CLAIM_BATCH,
+  MANAGED_DEFAULT_POLL_INTERVAL,
+  MANAGED_INSTANCE_REFUSAL_DROP_LIMIT,
+  MANAGED_INSTANCE_SCOPED_REFUSALS,
+  MANAGED_MAX_POLL_INTERVAL,
+  MANAGED_MIN_POLL_INTERVAL,
+  MANAGED_PENDING_LIMIT,
+  MANAGED_RECENT_LIMIT,
+  ManagedChannelDriver,
+  isManagedDeterministicInboundRefusal,
+  isManagedDeterministicReceiptRefusal,
+  isManagedRegistrationRefusal,
+  isManagedSenderAllowed,
+  isValidManagedCredential,
+  managedPersistErrorText,
+  managedSettledDeliveryState,
+  resolveManagedPollInterval,
+  resolveManagedPrivatePolicy,
+} from './managed-channel-driver.js';
+export type {
+  ManagedChannelDriverOptions,
+  ManagedLedgerState,
+  ManagedOutboxCallbacks,
+  ManagedOutboundRecord,
+  ManagedPendingRecord,
+  ManagedPreparedSegment,
+} from './managed-channel-driver.js';
