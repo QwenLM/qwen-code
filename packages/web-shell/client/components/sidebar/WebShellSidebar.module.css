@@ -510,6 +510,16 @@
   margin-inline-end: 4px;
 }
 
+.mobileDrawerClose {
+  display: inline-flex;
+  margin: -8px -4px;
+}
+
+.mobileDrawerClose .collapseButton {
+  width: 44px;
+  height: 44px;
+}
+
 .moreMenu.navigationSheet {
   width: 100%;
   min-width: 0;
