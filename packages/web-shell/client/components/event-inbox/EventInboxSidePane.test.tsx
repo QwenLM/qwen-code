@@ -235,4 +235,18 @@ describe('EventInboxSidePane embedded reporters and provider defaults', () => {
     unmount();
     expect(onTerminalArchived).toHaveBeenCalledTimes(1);
   });
+
+  it('clears the live session report when a connected pane unmounts', () => {
+    const onLiveSessionChange = vi.fn();
+    const { unmount } = render(pane({ onLiveSessionChange }));
+    expect(onLiveSessionChange).toHaveBeenLastCalledWith({
+      sessionId: 'sess-1',
+      workspaceCwd: '/repo/alpha',
+      isStandalone: false,
+    });
+
+    unmount();
+    expect(onLiveSessionChange).toHaveBeenLastCalledWith(null);
+    expect(onLiveSessionChange).toHaveBeenCalledTimes(2);
+  });
 });

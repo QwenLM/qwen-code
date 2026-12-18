@@ -30,6 +30,18 @@ describe('side pane shared helpers', () => {
     expect(canEmbedCardInSidePane(card({ sourceType: 'standalone' }))).toEqual({
       ok: true,
     });
+    expect(
+      canEmbedCardInSidePane(
+        card({
+          worktree: {
+            slug: 'wt-active',
+            path: '/ws-wt-active',
+            branch: 'feat/active',
+            canRestore: true,
+          },
+        }),
+      ),
+    ).toEqual({ ok: true });
     expect(canEmbedCardInSidePane(card({ sourceType: 'qwen-live' }))).toEqual({
       ok: false,
       reason: 'liveVoice',
