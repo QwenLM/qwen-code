@@ -41,7 +41,7 @@ Out of scope: background polling, scheduled inference, autonomous dispatch, dura
 
 - Create one `createSupervisorTriage()` per daemon. Call it only on explicit request with `trustedWorkspaceId`, `sessions`, `config`, `modelServiceId`, and `signal`.
 - Copy `workspaceId`, `sessionId`, and `version` locally and preserve input order. Human input always maps to `decision`; busy, waiting, and error map locally to `running`, `waiting`, and `followup`. Mixed workspace scope blocks inference.
-- Analyze idle sessions with a verified goal and reply (including `excerpted: true` read-only excerpts) even without PR signals. Send only selected fields as untrusted JSON via Inbox `complete`, without Inbox conversation history and without `tools`.
+- Analyze idle sessions with a verified goal and reply (including `excerpted: true` read-only excerpts) even without PR signals. Send only selected fields as untrusted JSON through the supervisor completion path in `conversation-model.ts`, without Inbox conversation history and without `tools`.
 - In `excerpt.ts` and `triage.ts`, restrict the role-colon injection detector (`^[\t >]*(?:system|assistant|developer)\s*:`) to line starts (allowing leading tabs, spaces, or markdown `>` quotes) and evaluate `suspect` on raw multiline fields (`goal`, `lastReply`, `prSignals`) alongside raw redacted text in `snapshot.ts`. This avoids false positives on inline technical mentions (such as `` `system:` ``, `filesystem:`, or JSON snippets) while blocking multiline role spoofing in linear time.
 - Request optional `followUpIntent` (`clarify_blocker` | `check_delivery`) only for `followup` items.
 
@@ -70,14 +70,14 @@ Out of scope: background polling, scheduled inference, autonomous dispatch, dura
 ## Model routing and Anthropic protocol support
 
 - `scope.ts` binds a selection to one trusted ordinary runtime and one explicit Inbox model route using the trusted workspace provider settings and selected runtime environment (matching the scoped model picker rather than substituting an operator route by name). Reject SSH, standalone, and managed scratch runtimes. Hash the resolved route including credentials as an internal revision.
-- In `packages/cli/src/serve/inbox/conversation-model.ts`, `inboxRoutes` discovers both `AuthType.USE_OPENAI` and `AuthType.USE_ANTHROPIC` via `buildAcpModelOptions`, preserving identical `modelId` and `registryRouteKey` mapping with `workspace-providers-status.ts`.
+- In `packages/cli/src/serve/inbox/conversation-model.ts`, `inboxRoutes` discovers the registered OpenAI, Anthropic, and Gemini routes via `buildAcpModelOptions`, preserving identical `modelId` and `registryRouteKey` mapping with `workspace-providers-status.ts`.
 - Both protocols enforce the same URL and credential guards: reject `visionOnly`, missing explicit `registryBaseUrl` or `envKey`, credentials/query/hash in URL, redirects (`redirect: 'error'`), and any non-HTTPS URL except loopback `127.0.0.1` / `[::1]`.
-- Construct the Anthropic endpoint as `${pathname.replace(/\/$/, '')}/v1/messages`.
+- Use the shared `buildEndpoint` normalization: Anthropic appends `/messages` when the path already ends with `/v1`, otherwise appends `/v1/messages`.
 - Align Anthropic request headers with `packages/core/src/core/anthropicContentGenerator/`:
   - Always send `Content-Type: application/json` and `anthropic-version: 2023-06-01`.
   - Native Anthropic hosts (`api.anthropic.com` or `*.anthropic.com`): send `x-api-key: <apiKey>` and a truthful `QwenCode` `User-Agent`, omitting `Authorization` and `x-app`.
   - Non-native proxies (e.g. IdeaLab, loopback): send `Authorization: Bearer <apiKey>`, `x-app: cli`, and `claude-cli/<version> (external, cli)` `User-Agent`, omitting `x-api-key`.
-- Lift `system` messages to the top-level `system` string, send only `user`/`assistant` turns in `messages`, set `max_tokens: 8192` for both OpenAI and Anthropic routes (preventing output truncation on reasoning models with thinking enabled), and never include `tools`.
+- Lift `system` messages to the top-level `system` string for Anthropic (and `systemInstruction` for Gemini), send only `user`/`assistant` turns in `messages`/`contents`, set `max_tokens: 8192` (or `maxOutputTokens: 8192` for Gemini) across routes (preventing output truncation on reasoning models with thinking enabled), and never include `tools`.
 - Response validation enforces the 256 KiB streaming cap and requires `role: 'assistant'` and `stop_reason: 'end_turn'` (`max_tokens` truncation remains `invalid`). Permit `type: 'thinking'` and `type: 'redacted_thinking'` blocks alongside `type: 'text'` blocks: ignore thinking payloads completely, concatenate only `type: 'text'` blocks, and require at least one `type: 'text'` block yielding non-empty text ≤ 32 KiB. Any other block type (`tool_use`, `server_tool_use`, `mcp_tool_use`, or unknown) invalidates the entire reply even when mixed with `thinking` and `text`.
 - Classify transport and HTTP failures without exposing response text.
 

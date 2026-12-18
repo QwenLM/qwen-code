@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { goalBytes, omission, replyBytes, suspect } from './excerpt.js';
 import {
-  complete,
+  completeSupervisor,
   CompletionError,
   inboxRoutes,
   type InboxModelConfig,
@@ -301,7 +301,7 @@ export function createSupervisorTriage({
           batchDeadline.addEventListener('abort', onAbort, { once: true });
         });
         try {
-          const pending = complete(
+          const pending = completeSupervisor(
             route,
             [
               { role: 'system', content: instructions },

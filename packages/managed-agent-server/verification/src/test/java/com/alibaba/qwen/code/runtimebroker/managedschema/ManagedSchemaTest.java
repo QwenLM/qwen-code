@@ -142,11 +142,7 @@ class ManagedSchemaTest {
                         primaryKey.put(keys.getInt("KEY_SEQ"), keys.getString("COLUMN_NAME"));
                     }
                 }
-                List<String> expectedPrimary = switch (table) {
-                    case "ma_session", "ma_tenant_guard" -> BUSINESS_KEYS.get(table);
-                    default -> List.of("id");
-                };
-                assertEquals(expectedPrimary, List.copyOf(primaryKey.values()), table + " primary key");
+                assertEquals(List.of("id"), List.copyOf(primaryKey.values()), table + " primary key");
                 try (var keys = connection.getMetaData().getImportedKeys(null, null, table)) {
                     assertTrue(!keys.next(), table);
                 }

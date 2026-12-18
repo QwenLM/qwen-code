@@ -41,7 +41,7 @@
 
 - 每个 daemon 创建一个 `createSupervisorTriage()`，仅在用户主动请求时传入 `trustedWorkspaceId`、`sessions`、`config`、`modelServiceId` 与 `signal`。
 - 本地复制 `workspaceId`、`sessionId` 与 `version` 并保持输入顺序。人工输入始终映射为 `decision`；忙碌、等待与错误在本地分别映射为 `running`、`waiting` 与 `followup`。混合工作区禁止推理。
-- 对具备已核实目标和答复的 idle 会话（含 `excerpted: true` 只读摘录）执行语义判断，不要求存在 PR 信号。仅将选定字段作为不可信 JSON 交给 Inbox `complete`，不携带 Inbox 对话历史，也不携带 `tools`。
+- 对具备已核实目标和答复的 idle 会话（含 `excerpted: true` 只读摘录）执行语义判断，不要求存在 PR 信号。仅将选定字段作为不可信 JSON 交给 `conversation-model.ts` 的 supervisor 补全路径，不携带 Inbox 对话历史，也不携带 `tools`。
 - `excerpt.ts` 与 `triage.ts` 将角色冒号注入检测收紧为仅匹配行首（`^[\t >]*(?:system|assistant|developer)\s*:`，允许前导制表符、空格或 markdown 引用 `>`），并在 `triage.ts` 中对原始多行字段（`goal`、`lastReply`、`prSignals`）与 `snapshot.ts` 中对原始脱敏文本调用 `suspect`。由此消除对行内技术文本（如 `` `system:` ``、`filesystem:` 或 JSON 片段）的误杀，同时以线性复杂度继续拦截多行角色伪造。
 - 仅针对 `followup` 条目请求可选的 `followUpIntent`（`clarify_blocker` | `check_delivery`）。
 
@@ -70,14 +70,14 @@
 ## 模型路由与 Anthropic 协议支持
 
 - `scope.ts` 将选定会话绑定到单个可信普通 runtime 和一条显式 Inbox 模型路由，使用可信工作区提供方配置与选定 runtime 环境（与工作区选模器一致，不替换为同名运营方渠道）。拒绝 SSH、独立会话与托管临时工作区。对含凭证的实际模型路由取哈希作为内部修订号。
-- `packages/cli/src/serve/inbox/conversation-model.ts` 中的 `inboxRoutes` 通过 `buildAcpModelOptions` 同时发现 `AuthType.USE_OPENAI` 与 `AuthType.USE_ANTHROPIC`，保持与 `workspace-providers-status.ts` 完全一致的 `modelId` 与 `registryRouteKey` 映射。
+- `packages/cli/src/serve/inbox/conversation-model.ts` 中的 `inboxRoutes` 通过 `buildAcpModelOptions` 发现已注册的 OpenAI、Anthropic 与 Gemini 路由，保持与 `workspace-providers-status.ts` 完全一致的 `modelId` 与 `registryRouteKey` 映射。
 - 两种协议复用同一套 URL 与凭据守卫：拒绝 `visionOnly`、缺失显式 `registryBaseUrl` 或 `envKey`、URL 含凭据／查询串／片段、重定向（`redirect: 'error'`），且仅允许 `https:` 或回环 `127.0.0.1` / `[::1]`。
-- Anthropic 端点按 `${pathname.replace(/\/$/, '')}/v1/messages` 拼接。
+- 复用共享 `buildEndpoint` 归一化：Anthropic 路径已以 `/v1` 结尾时追加 `/messages`，否则追加 `/v1/messages`。
 - Anthropic 请求头与 `packages/core/src/core/anthropicContentGenerator/` 对齐：
   - 始终发送 `Content-Type: application/json` 与 `anthropic-version: 2023-06-01`。
   - 原生 Anthropic 域名（`api.anthropic.com` 或 `*.anthropic.com`）：发送 `x-api-key: <apiKey>` 与真实 `QwenCode` `User-Agent`，不发送 `Authorization` 与 `x-app`。
   - 非原生代理（如 IdeaLab、本地回环）：发送 `Authorization: Bearer <apiKey>`、`x-app: cli` 与 `claude-cli/<version> (external, cli)` `User-Agent`，不发送 `x-api-key`。
-- 请求体将 `system` 消息提升到顶层 `system` 字符串，`messages` 仅含 `user`/`assistant` 轮次，OpenAI 与 Anthropic 路由统一使用 `max_tokens: 8192`（防止默认开启 thinking 的推理模型触发输出截断），且绝不携带 `tools`。
+- 请求体将 `system` 消息提升到 Anthropic 顶层 `system` 字符串（Gemini 使用 `systemInstruction`），`messages`/`contents` 仅含 `user`/`assistant` 轮次，各协议路由统一使用 8192 输出上限（`max_tokens: 8192`，Gemini 为 `maxOutputTokens: 8192`，防止默认开启 thinking 的推理模型触发输出截断），且绝不携带 `tools`。
 - 响应校验维持 256 KiB 流式字节上限，要求 `role: 'assistant'` 且 `stop_reason: 'end_turn'`（`max_tokens` 截断仍判 `invalid`）。放行 `type: 'thinking'` 与 `type: 'redacted_thinking'` 块并彻底忽略其内容，仅拼接 `type: 'text'` 块，且要求至少存在一个 `type: 'text'` 块、拼接结果非空且 ≤ 32 KiB；任何其他块类型（`tool_use`、`server_tool_use`、`mcp_tool_use` 或未知类型，即使与 `thinking` 和 `text` 混在一起）一律整条判废。
 - 对传输与 HTTP 失败分类处理，不暴露响应原文。
 
