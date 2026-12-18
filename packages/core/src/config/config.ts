@@ -5159,7 +5159,11 @@ export class Config {
       if (this.isMcpServerPendingApproval(name)) {
         continue;
       }
-      if (getMCPServerStatus(name) !== MCPServerStatus.CONNECTED) {
+      const status = this.isBundledGeneratedUiServer(name)
+        ? (this.toolRegistry?.getMcpClientManager()?.getServerStatus(name) ??
+          getMCPServerStatus(name))
+        : getMCPServerStatus(name);
+      if (status !== MCPServerStatus.CONNECTED) {
         failed.push(name);
       }
     }
