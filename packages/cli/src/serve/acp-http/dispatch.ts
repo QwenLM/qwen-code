@@ -2848,6 +2848,9 @@ export class AcpDispatcher {
                 : {}),
               hasRunningBackgroundTasks: s.hasRunningBackgroundTasks,
               ...(s.backgroundTurn ? { backgroundTurn: s.backgroundTurn } : {}),
+              ...(s.retryStatus !== undefined
+                ? { retryStatus: s.retryStatus }
+                : {}),
               isArchived: s.isArchived === true,
               ...(s.archivedAt !== undefined
                 ? { archivedAt: s.archivedAt }

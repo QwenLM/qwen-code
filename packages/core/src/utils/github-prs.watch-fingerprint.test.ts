@@ -530,10 +530,55 @@ describe('github-prs watch fingerprints & workflow supplements', () => {
     expect(failed.kind).toBe('ok');
     if (failed.kind === 'ok') {
       expect(failed.supplements.approvalLookupFailed).toBe(true);
+      expect(failed.supplements.unfinishedLookupFailed).toBe(false);
       expect(failed.supplements.approvalChecks).toEqual([
         {
           name: 'Workflow approval status',
           status: 'action-required',
+          placeholder: true,
+        },
+      ]);
+    }
+
+    // Same-repo unfinished-run lookup failure also fails closed with a
+    // pending placeholder so queued runs are not silently dropped or turned
+    // into a spurious `no_checks` timeout.
+    const unfinishedFailed = await fetchGitHubWorkflowRunSupplements(
+      {
+        url: 'https://github.com/o/r/pull/5',
+        headSha: sha,
+        isCrossRepository: false,
+        checkApprovals: false,
+        checkUnfinished: true,
+      },
+      tmpDir,
+      baseEnv,
+    );
+    expect(unfinishedFailed.kind).toBe('ok');
+    if (unfinishedFailed.kind === 'ok') {
+      expect(unfinishedFailed.supplements.approvalLookupFailed).toBe(false);
+      expect(unfinishedFailed.supplements.unfinishedLookupFailed).toBe(true);
+      expect(unfinishedFailed.supplements.unfinishedChecks).toEqual([
+        {
+          name: 'Workflow run status',
+          status: 'pending',
+          placeholder: true,
+        },
+      ]);
+      // Placeholder entries must survive merge even if a real check shares the name.
+      const collidingBase: GitHubPullRequestCheckEntry[] = [
+        { name: 'Workflow run status', status: 'pending' },
+      ];
+      expect(
+        mergeWorkflowRunSupplements(
+          collidingBase,
+          unfinishedFailed.supplements,
+        ),
+      ).toEqual([
+        ...collidingBase,
+        {
+          name: 'Workflow run status',
+          status: 'pending',
           placeholder: true,
         },
       ]);
