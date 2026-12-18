@@ -1353,5 +1353,59 @@ describe('auto-memory recall scan cache & optimizations', () => {
         beforeMissingAppears.legacyFiles + 1,
       );
     });
+
+    it('bounds in-flight file stats during the corpus scan and still counts every file', async () => {
+      const memRoot = getAutoMemoryRoot(projectRoot);
+      const bucket = path.join(memRoot, 'corpus-concurrency');
+      await fs.mkdir(bucket, { recursive: true });
+      const bucketReal = await fs.realpath(bucket);
+      await Promise.all(
+        Array.from({ length: 120 }, (_, i) =>
+          fs.writeFile(
+            path.join(bucket, `topic-${String(i).padStart(3, '0')}.md`),
+            legacyTopic(`Corpus ${i}`),
+            'utf-8',
+          ),
+        ),
+      );
+      await ageTreeBackAndSettle(tempDir);
+      clearAutoMemoryScanCaches();
+
+      let inFlight = 0;
+      let peak = 0;
+      const originalStat = fs.stat.bind(fs);
+      const statSpy = vi
+        .spyOn(fs, 'stat')
+        .mockImplementation(async (...args) => {
+          const target = String(args[0]);
+          const isTopic =
+            target.startsWith(bucketReal) || target.startsWith(bucket);
+          if (isTopic) {
+            inFlight += 1;
+            peak = Math.max(peak, inFlight);
+          }
+          try {
+            if (isTopic) {
+              await new Promise<void>((resolve) => setImmediate(resolve));
+            }
+            return await originalStat(...args);
+          } finally {
+            if (isTopic) inFlight -= 1;
+          }
+        });
+      try {
+        const status = await scanMemoryMetadataCorpusStatus({
+          projectRoot,
+          teamMemoryEnabled: false,
+          trustedProject: true,
+        });
+        expect(status.files).toBe(120);
+        expect(status.legacyFiles).toBe(120);
+      } finally {
+        statSpy.mockRestore();
+      }
+      expect(peak).toBeGreaterThan(1);
+      expect(peak).toBeLessThanOrEqual(32);
+    });
   });
 });
