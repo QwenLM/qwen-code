@@ -224,6 +224,7 @@ export function AutofixPrActionButton({
       return null;
     } else if (entry && entry.phase === 'idle' && !fleet?.preferences.strict) {
       const resumeCwd = watchCwd ?? surfaceCwd;
+      if (!isAutofixWatchStateReady(ctx, resumeCwd)) return null;
       if (!ctx.canStartInWorkspace(resumeCwd)) return null;
       decision = {
         kind: 'resume',
@@ -240,7 +241,7 @@ export function AutofixPrActionButton({
       };
     } else {
       const startCwd = entry ? (watchCwd ?? surfaceCwd) : surfaceCwd;
-      if (!entry && !isAutofixWatchStateReady(ctx, startCwd)) return null;
+      if (!isAutofixWatchStateReady(ctx, startCwd)) return null;
       if (!ctx.canStartInWorkspace(startCwd)) return null;
       const startPrompt = entry
         ? buildAutofixPrRestartCommand({

@@ -344,6 +344,40 @@ describe('AutofixPrActionButton', () => {
     });
   });
 
+  it('withholds retained resume and restart actions while watch state is not ready', () => {
+    const idle = makeWatch({ checkedRecently: false });
+    expect(
+      renderButton(makeContext([idle], { isWatchStateReady: () => false })),
+    ).toBeNull();
+    act(() => root?.unmount());
+    expect(
+      renderButton(
+        makeContext(
+          [
+            makeWatch({
+              checkedRecently: false,
+              watch: null,
+              ended: { at: '2026-12-06T00:00:00Z', reason: 'branch held' },
+            }),
+          ],
+          { isWatchStateReady: () => false },
+        ),
+      ),
+    ).toBeNull();
+    act(() => root?.unmount());
+    expect(
+      renderButton(makeContext([idle], { isWatchStateReady: () => false }), {
+        targetSession: { sessionId: idle.session },
+      }),
+    ).toBeNull();
+    act(() => root?.unmount());
+    expect(
+      renderButton(
+        makeContext([makeWatch()], { isWatchStateReady: () => false }),
+      )?.textContent,
+    ).toBe('Watching');
+  });
+
   it('suppresses start buttons when watch state is merged/closed, still loading, errored, or URL is malformed, and canonicalizes sub-page URLs', async () => {
     // Terminal watch state suppresses button even when session PR state is stale 'open'.
     expect(

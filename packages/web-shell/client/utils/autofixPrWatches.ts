@@ -611,10 +611,11 @@ export function resolveSessionAutofixPrAction({
   // Somebody else's watch cannot be resumed or restarted from this session.
   // Do not fall back to the index-elected entry.
   if (entry && !ownEntry) return null;
-  // Fresh in-place starts require a git repository (`available: true`) in this
-  // session's workspace so we do not dispatch a command `prepare` immediately
-  // rejects on `git rev-parse --show-toplevel`.
-  if (!ownEntry && (!watchStateReady || !sessionWatchList?.available)) {
+  // Unready watch state (such as a failed refresh that retained stale entries)
+  // withholds resume and restart too. A fresh in-place start also requires a
+  // git repository (`available: true`) so `prepare` is not rejected on
+  // `git rev-parse --show-toplevel`.
+  if (!watchStateReady || !sessionWatchList?.available) {
     return null;
   }
   if (!canStartInWorkspace) return null;
