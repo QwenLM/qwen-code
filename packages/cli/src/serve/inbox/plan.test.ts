@@ -398,6 +398,18 @@ describe('planInboxActions', () => {
         { watching: true },
       ],
       [
+        'unknown-watch',
+        'pr_attention',
+        { role: 'create', signal: 'failingCi' },
+        { watching: undefined },
+      ],
+      [
+        'unknown-watch-archive',
+        'turn_completed',
+        undefined,
+        { watching: undefined },
+      ],
+      [
         'review-role',
         'pr_attention',
         { role: 'review', signal: 'changesRequested' },
@@ -421,7 +433,11 @@ describe('planInboxActions', () => {
         return prop(id, 'dispatch_playbook', {
           playbookId: 'resolve_pr_conflict',
         });
-      if (id === 'wt-archive' || id === 'untrusted')
+      if (
+        id === 'wt-archive' ||
+        id === 'untrusted' ||
+        id === 'unknown-watch-archive'
+      )
         return prop(id, 'archive_session');
       if (id === 'bad-defer') return prop(id, 'defer');
       if (id === 'extra-pb')
@@ -470,6 +486,8 @@ describe('planInboxActions', () => {
       'wt-archive',
       'stale-ready',
       'extra-pb',
+      'unknown-watch',
+      'unknown-watch-archive',
     ])
       expect(byEv.get(id)).toMatchObject(ESC);
     for (const id of watchIds) expect(byEv.get(id)).toMatchObject(DEF);

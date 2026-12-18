@@ -342,11 +342,11 @@ describe('complete', () => {
         authorization: 'Bearer oai-token',
         'content-type': 'application/json',
       },
-      body: {
-        model: 'demo',
-        messages: [msg('user', 'hello')],
-        max_tokens: 4096,
-      },
+    });
+    expect(srv.requests[0].body).toEqual({
+      model: 'demo',
+      messages: [msg('user', 'hello')],
+      max_tokens: 4096,
     });
 
     await checkStrict(route, srv, [
@@ -397,7 +397,11 @@ describe('complete', () => {
     expect(srv.requests[0]).toMatchObject({
       url: '/v1/messages',
       headers: { 'x-api-key': 'ant-token', 'anthropic-version': '2023-06-01' },
-      body: { model: 'claude-haiku', max_tokens: 4096, messages: clean },
+    });
+    expect(srv.requests[0].body).toEqual({
+      model: 'claude-haiku',
+      max_tokens: 4096,
+      messages: clean,
     });
 
     const proxyOk = JSON.stringify({
@@ -453,14 +457,14 @@ describe('complete', () => {
     expect(srv.requests[0]).toMatchObject({
       url: '/v1beta/models/gemini-flash:generateContent',
       headers: { 'x-goog-api-key': 'gem-token' },
-      body: {
-        contents: [
-          { role: 'user', parts: [{ text: 'q1' }] },
-          { role: 'model', parts: [{ text: 'a1' }] },
-          { role: 'user', parts: [{ text: 'q2' }] },
-        ],
-        generationConfig: { maxOutputTokens: 4096 },
-      },
+    });
+    expect(srv.requests[0].body).toEqual({
+      contents: [
+        { role: 'user', parts: [{ text: 'q1' }] },
+        { role: 'model', parts: [{ text: 'a1' }] },
+        { role: 'user', parts: [{ text: 'q2' }] },
+      ],
+      generationConfig: { maxOutputTokens: 4096 },
     });
 
     srv.setHandler((r) => r.end(JSON.stringify(gem([{ text: 'no-role-ok' }]))));

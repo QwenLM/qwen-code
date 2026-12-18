@@ -15,6 +15,7 @@ import {
   type InboxPrEvidence,
   type InboxSessionEvidence,
 } from './cluster.js';
+import { INBOX_PROMPT_MAX_BYTES } from './conversation-model.js';
 import type { TriageEvent } from './triage.js';
 
 export type InboxPlaybookId =
@@ -75,7 +76,6 @@ export interface InboxPlanResult {
 }
 
 const MODEL_BATCH_LIMIT = 24;
-const MAX_PROMPT_CHARS = 96_000;
 const MAX_REPLY_CHARS = 64_000;
 
 const playbookIdSchema = z.enum([
@@ -306,7 +306,7 @@ function isTrustedIdleSession(
       evidence.workspaceId === event.workspaceId &&
       evidence.sessionId === event.sessionId &&
       evidence.state === 'idle' &&
-      evidence.watching !== true,
+      evidence.watching === false,
   );
 }
 
@@ -666,7 +666,7 @@ export async function planInboxActions({
     ].join('\n');
 
     try {
-      if (prompt.length <= MAX_PROMPT_CHARS) {
+      if (Buffer.byteLength(prompt) <= INBOX_PROMPT_MAX_BYTES) {
         modelResult = parseModelReply(
           await run(prompt),
           batchEntries.map((entry) => entry.event.id),

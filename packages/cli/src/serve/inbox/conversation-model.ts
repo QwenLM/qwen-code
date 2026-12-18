@@ -175,9 +175,18 @@ export function resolveDefaultInboxModelId(
   return byModel.length === 1 ? byModel[0].id : undefined;
 }
 
+export const INBOX_PROMPT_MAX_BYTES = 96 * 1024;
+
 export const text = z
   .string()
   .refine((value) => !!value.trim() && Buffer.byteLength(value) <= 32 * 1024);
+
+export const promptText = z
+  .string()
+  .refine(
+    (value) =>
+      !!value.trim() && Buffer.byteLength(value) <= INBOX_PROMPT_MAX_BYTES,
+  );
 
 const strictMessages = z
   .array(

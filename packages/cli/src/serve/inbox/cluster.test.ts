@@ -124,6 +124,7 @@ describe('clusterInboxEvents', () => {
       ['clean-status-only', k, 's3', {}, { status: 'clear' }],
       ['active-wt', k, 's4', wt(false), c],
       ['watching-merged', k, 's5', { watching: true }, c],
+      ['unknown-watch-merged', k, 's9', { watching: undefined }, c],
       ['busy-merged', k, 's6', { state: 'busy' }, c],
       ['human-pr-merged', k, 's7', { state: 'busy' }, h],
       ['mismatched', k, 's8', { sessionId: 'wrong-session' }, c],
@@ -143,9 +144,10 @@ describe('clusterInboxEvents', () => {
       'active-wt',
       'human-pr-merged',
       'mismatched',
+      'unknown-watch-merged',
     ]);
     expect(res.stats).toEqual({
-      totalEvents: 8,
+      totalEvents: 9,
       clusteredCount: 0,
       autoCleanCandidates: 3,
       suppressedActiveCount: 2,

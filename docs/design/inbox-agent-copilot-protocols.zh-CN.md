@@ -59,6 +59,7 @@
 - 固定使用 `method: 'POST'` 与 `redirect: 'error'`。
 - 对原始响应体实施 `256 * 1024` 字节（`256 KiB`）上限（`Oversized inbox response`）。
 - 对最终文本回复执行导出的 `text` Zod 校验器（`.trim()` 后非空且 `Buffer.byteLength(value) <= 32 * 1024`）。
+- 对传入的规划提示词执行导出的 `promptText` Zod 校验器（`.trim()` 后非空且 `Buffer.byteLength(value) <= 96 * 1024`）；32 KiB 的 `text` 上限仍适用于回复与持久化的助手轮次。
 - 当旧调用方传入不含 `protocol` 的路由对象时，默认按 `'openai'` 处理。
 - 仅抛出通用错误消息（`Invalid inbox messages`、`Inbox model failed`、`Oversized inbox response`、`Invalid inbox response`），绝不回显提供方响应体、重定向目标、Zod 详情或 API 密钥。
 

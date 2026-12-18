@@ -35,7 +35,7 @@
 `clusterInboxEvents(events, evidenceByEventId)` 对去重后的事件（按最新 `occurredAt` 胜出；同时间戳下 `permission_requested` 与 `question_asked` 优先）执行四阶段确定性流水线：
 
 1. **身份核验与唯一 PR 匹配**：仅当 `evidence.workspaceId === event.workspaceId && evidence.sessionId === event.sessionId` 时采信 `evidenceByEventId` 中的证据。关联 PR 证据（`matchEventPrEvidence`）要求在 `evidence.prs` 中存在唯一的 `(eventId, version)` 匹配项。
-2. **L0 确定性清理归档分离（`autoCleanEvents`）**：将满足以下全部条件的 `pr_merged_cleanup` 事件分离出来：具备受信任且通过校验的证据、`state === 'idle'`、`!watching`、存在唯一 PR 匹配且 `pr.status !== 'human'` 且满足 `pr.signal === 'merged'`（或旧式 `pr.signal === undefined && pr.status === 'clear'`），以及 `!hasWorktree || worktreeRemoved === true`。仍带有未清理活跃 worktree（`hasWorktree && !worktreeRemoved`）的已合并 PR **不会**进入自动清理，而是留在 `modelCandidates` 中，以便规划器提出 `post_merge_worktree_cleanup`。
+2. **L0 确定性清理归档分离（`autoCleanEvents`）**：将满足以下全部条件的 `pr_merged_cleanup` 事件分离出来：具备受信任且通过校验的证据、`state === 'idle'`、`watching === false`（watch 探测失败或未知时同样按已监视 fail-closed）、存在唯一 PR 匹配且 `pr.status !== 'human'` 且满足 `pr.signal === 'merged'`（或旧式 `pr.signal === undefined && pr.status === 'clear'`），以及 `!hasWorktree || worktreeRemoved === true`。仍带有未清理活跃 worktree（`hasWorktree && !worktreeRemoved`）的已合并 PR **不会**进入自动清理，而是留在 `modelCandidates` 中，以便规划器提出 `post_merge_worktree_cleanup`。
 3. **活跃与观察者抑制（`suppressedEvents`）**：对满足 `evidence.state === 'busy' || evidence.state === 'waiting' || evidence.watching === true` 的非阻塞事件，或唯一匹配 PR 的 `role === 'review' || role === 'verify'` 的 `pr_attention` 事件进行抑制。硬阻塞项（`permission_requested`、`question_asked`、`pr_ready_to_merge`、`daemon_issue`、未知事件类型、缺证据、`evidence.state === 'human'`、缺少唯一 PR 证据的 `pr_*` 事件，或 `pr.status === 'human'` 的 `pr_merged_cleanup`）**永不**被抑制。
 4. **PR URL 聚类（`clusters`、`clusteredDuplicates`、`modelCandidates`）**：
    - `canonicalPrUrlKey(url)` 大小写不敏感地归一化主机与路径，去除查询串、片段、尾斜杠以及 `/files`、`/commits`、`.diff`、`.patch` 后缀，严格线性时间 $O(n)$，不使用可能导致灾难性回溯的正则。
@@ -65,16 +65,16 @@
    - `autoCleanEvents` 直接生成 `kind: 'archive_session', risk: 'low', executable: true`，归入 `'info'` 分组 `"Ready to archive merged sessions"`。
    - `suppressedEvents` 直接生成 `kind: 'defer', risk: 'low', executable: false`，归入 `'watch'` 分组。
    - 若 `modelCandidates` 为空且未传入 `question`，`planInboxActions` 跳过 `run` 调用并返回简洁的确定性摘要；若传入了非空 `question`，仍调用一次 `run` 回答问题，同时完整保留 L0 动作。
-3. **单次有界模型调用（`<= 24` 候选）**：以不可信数据隔离框架封装 JSON（提示词上限 96,000 字符；回复上限 64,000 字符），要求返回严格 JSON `{ answer, groups, proposals }`。出现未知键、批次外 ID 或重复 ID 时整份回复被安全拒绝。
+3. **单次有界模型调用（`<= 24` 候选）**：以不可信数据隔离框架封装 JSON（提示词上限 96 KiB 字节；回复上限 64,000 字符），要求返回严格 JSON `{ answer, groups, proposals }`。出现未知键、批次外 ID 或重复 ID 时整份回复被安全拒绝。
 4. **本地 fail-closed 策略执行**：
    - 硬阻塞项始终强制 `disposition: 'human'` 与 `kind: 'escalate_human', risk: 'high', executable: false`。
-   - 模型返回的 `dispatch_playbook` 仅在目标会话属于受信任工作区、处于 `idle` 且未 `watching`，且 playbook 与事件类型及 PR/worktree 前提严格匹配时才接受为 `risk: 'medium', executable: true`：
+   - 模型返回的 `dispatch_playbook` 仅在目标会话属于受信任工作区、处于 `idle` 且 `watching === false`，且 playbook 与事件类型及 PR/worktree 前提严格匹配时才接受为 `risk: 'medium', executable: true`：
      - `resolve_pr_conflict` / `investigate_pr_ci` / `address_pr_review`：仅限 `pr_attention`，且具备唯一 PR 匹配、`role !== 'review' && role !== 'verify'`、`signal !== 'merged' && signal !== 'mergeReady'`。
      - `post_merge_worktree_cleanup`：仅限 `pr_merged_cleanup`，且具备唯一 PR 匹配（`status !== 'human'`、`signal` 为空或 `'merged'`）及 `hasWorktree === true && !worktreeRemoved`。
      - `retry_transient_error`：仅限 `turn_errored` 或 `sub_session_failed`。
      - `summarize_sub_session`：仅限 `sub_session_completed`。
    - `promptPreview` 始终由服务端 `renderPlaybookPrompt(...)` 生成；模型回复若私自携带 `promptPreview` 字段会被 `z.strictObject` 拒绝。
-   - 模型返回的 `archive_session` 仅在会话 `idle`、未 `watching`、无未清理活跃 worktree，且事件类型为 `pr_merged_cleanup`、`turn_completed` 或 `sub_session_completed` 时才接受为 `risk: 'low', executable: true`。
+   - 模型返回的 `archive_session` 仅在会话 `idle`、`watching === false`、无未清理活跃 worktree，且事件类型为 `pr_merged_cleanup`、`turn_completed` 或 `sub_session_completed` 时才接受为 `risk: 'low', executable: true`。
    - 被策略拒绝、缺失、畸形或超出 24 条上限的候选项一律确定性回退为 `escalate_human`（`risk: 'high', executable: false`）。当模型报错或存在被拒/缺失输出时，返回 `incomplete: true` 与安全回退摘要，同时保留全部 L0 动作且绝不泄露原始异常信息。
    - 聚类折叠的重复事件在满足最低处置等级时附着到其代表事件所在分组，否则落入独立回退分组，并生成 `defer`（非阻塞项）或 `escalate_human`（阻塞项），保证全部唯一事件 ID 精确覆盖一次。
 

@@ -291,6 +291,7 @@ describe('InboxAgent Copilot UI', () => {
     ]);
 
     fireEvent.click(btn('Select all executable'));
+    expect(approve.textContent).toBe('Approve & run (2)');
     fireEvent.click(approve);
     fireEvent.click(approve);
     expect(client.executeInboxActions).toHaveBeenCalledTimes(1);

@@ -207,7 +207,7 @@ function isAutoCleanCandidate(
   if (event.kind !== 'pr_merged_cleanup') return false;
   if (!event.workspaceId || !event.sessionId) return false;
   if (!evidence || !pr) return false;
-  if (evidence.state !== 'idle' || evidence.watching === true) return false;
+  if (evidence.state !== 'idle' || evidence.watching !== false) return false;
   if (evidence.hasWorktree && evidence.worktreeRemoved !== true) return false;
   if (pr.status === 'human') return false;
   return (

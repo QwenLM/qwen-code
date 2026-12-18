@@ -43,6 +43,7 @@ export const mkEv = (
   workspaceId: 'w1',
   sessionId: 's1',
   state: 'idle',
+  watching: false,
   ...o,
 });
 

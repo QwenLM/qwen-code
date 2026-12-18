@@ -59,6 +59,7 @@ Shared transport invariants across all protocols:
 - Use `method: 'POST'` and `redirect: 'error'`.
 - Enforce a `256 * 1024` byte (`256 KiB`) raw response body cap (`Oversized inbox response`).
 - Enforce the exported `text` Zod validator on the final text reply (non-empty after `.trim()`, `Buffer.byteLength(value) <= 32 * 1024`).
+- Enforce the exported `promptText` Zod validator on incoming planner prompts (non-empty after `.trim()`, `Buffer.byteLength(value) <= 96 * 1024`); the 32 KiB `text` cap still applies to replies and persisted assistant turns.
 - Default `route.protocol` to `'openai'` when a legacy caller omits `protocol`.
 - Emit only generic errors (`Invalid inbox messages`, `Inbox model failed`, `Oversized inbox response`, `Invalid inbox response`) so provider response bodies, redirect targets, Zod diagnostics, and API keys are never echoed.
 
