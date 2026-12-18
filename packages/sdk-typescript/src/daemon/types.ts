@@ -44,6 +44,12 @@ import type { DaemonWorkspaceCapability } from './workspace-capability.js';
 import type { DaemonWorkspaceProviderModel } from './workspace-provider-model.js';
 import type { DaemonPendingInteraction } from './pending-interaction-types.js';
 import type { DaemonSessionArtifactTurnAttribution } from './session-artifacts.js';
+import type { DaemonSessionRetryStatus } from './retry-status-types.js';
+export type {
+  DaemonSessionRetryStatus,
+  DaemonRetryStatusEventData,
+  DaemonRetryStatusEvent,
+} from './retry-status-types.js';
 import type { DaemonSessionPrInfo } from './session-pr-types.js';
 import type { DaemonSessionTurnIndexPageOptions } from './session-turn-chapter-types.js';
 import type {
@@ -53,6 +59,8 @@ import type {
 import type { DaemonWorktreeInfo } from './worktree-types.js';
 
 export type {
+  DaemonSessionTurnBookmark,
+  DaemonSessionTurnBookmarksResult,
   DaemonSessionTurnChapter,
   DaemonSessionTurnChapterTitleRequest,
   DaemonSessionTurnIndexEntry,
@@ -1217,7 +1225,7 @@ export interface DaemonStatusReport {
     loading?: boolean;
     /** Present when the daemon runtime failed to start. */
     error?: string;
-    sessions: { active: number };
+    sessions: { active: number; admissionInFlight?: number };
     permissions: { pending: number; policy: string };
     /**
      * Load-based fresh-session admission state. Additive — older daemons
@@ -1471,6 +1479,16 @@ export interface DaemonStatusReport {
   /** Present only when requested with `detail=full`. */
   full?: {
     sessions: DaemonStatusReportSession[];
+    /**
+     * Which workspace `full.workspace` diagnostics describe. Present only when
+     * requested with `?workspace=`; absent for the default primary read.
+     */
+    workspaceTarget?: {
+      id: string;
+      cwd: string;
+      displayName?: string;
+      primary: boolean;
+    };
     /** Additive; absent when reading full status from an older daemon. */
     acpMounts?: Array<{
       workspaceId: string | null;
@@ -1852,6 +1870,8 @@ export interface DaemonSessionSummary {
     code?: string;
     errorKind?: string;
   };
+  /** Live model-retry backoff state; absent outside an active retry wait. */
+  retryStatus?: DaemonSessionRetryStatus;
   /** Present for live sessions in status and workspace-list responses. */
   pendingInteractions?: DaemonPendingInteraction[];
   isArchived?: boolean;
@@ -2135,6 +2155,7 @@ export interface DaemonSessionLiveState {
   /** Absent when talking to an older daemon. */
   activeWorkState?: 'active' | 'idle' | 'unknown' | 'unsupported';
   backgroundTurn?: DaemonBackgroundTurn;
+  retryStatus?: DaemonSessionRetryStatus;
   hasRunningBackgroundTasks?: boolean;
   isWaitingForPermission: boolean;
   isWaitingForUserQuestion: boolean;

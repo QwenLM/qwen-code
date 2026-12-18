@@ -481,16 +481,26 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // f72a1b0d0158, which measures 2,170,686 injected JS bytes on Node 26.12.1,
 // component CSS 2,009,288) with this PR's CJK-aware bare-URL boundary plugin
 // inlined into the managed-session export entry measures 2,173,789 injected
-// JS bytes on Node 26.12.1: +3,103 over that base, all first-party
-// (first-party pre-minify 2,195,682 -> 2,200,468), third-party mix unchanged
-// and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713
+// JS bytes on Node 26.12.1. Re-track with the same 713 / 1,713 margins.
+// Merging main up to 5d89fe194a9c plus the model-retry visibility UI and its
+// five locale catalogs (including the Channels activity-log transcript stubs)
+// measures 2,170,188 injected JS bytes on Node 22.23.4 (component CSS
+// 2,009,288). Re-track with the same 713 / 1,713 margins.
+// Merging main up to 31cac98697a2 (Watch and Fix transcript folding, OAuth
+// re-login, and the dialog scaling ratchet) plus the model-retry visibility UI
+// and its five locale catalogs measures 2,170,740 injected JS bytes on Node
+// 22.23.4 (component CSS 2,009,288). Re-track with the same 713 / 1,713
 // margins.
-// Merging main 4c2fcd2aeec5 with the trajectory polish branch measures
-// 2,170,740 injected JS bytes on this host's full build (Node 22.22.2,
-// component CSS 2,009,311); the FORBIDDEN_DOCUMENT_INPUTS guard passes and
+// Merging main 665c1bee1bab (through #21109) with this PR's turn-bookmark
+// transcript stubs and catalog entries measures 2,170,952 injected JS bytes on
+// Node 24.22.1 (component CSS 2,012,738), +212 over the 2,170,740 row above.
+// Re-track with the same 713 / 1,713 margins.
+// Merging main a1b2e60442e9 with the trajectory polish branch measures
+// 2,172,208 injected JS bytes on this host's full build (Node 22.22.2,
+// component CSS 2,014,416); the FORBIDDEN_DOCUMENT_INPUTS guard passes and
 // the third-party input mix is unchanged. Re-track to the merged measurement
-// with the derived 713 / 1,713 warning and ceiling margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_170_740;
+// with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_172_208;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

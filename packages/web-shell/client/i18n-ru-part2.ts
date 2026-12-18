@@ -342,6 +342,7 @@ export const RU_PART2: Record<
   'common.add': 'добавить',
   'common.cancel': 'отмена',
   'common.close': 'закрыть',
+  'common.done': 'Готово',
   'common.fullscreen': 'На весь экран',
   'common.exitFullscreen': 'Выйти из полноэкранного режима',
   'common.continue': 'продолжить',
