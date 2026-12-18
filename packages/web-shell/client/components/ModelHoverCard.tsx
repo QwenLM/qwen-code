@@ -379,16 +379,19 @@ export function ModelHoverCard({
     onSideChange,
   ]);
 
+  const updatePositionRef = useRef(updatePosition);
   useLayoutEffect(() => {
-    updatePosition();
-    const card = localCardRef.current;
-    const win = card?.ownerDocument.defaultView ?? window;
+    updatePositionRef.current = updatePosition;
+  }, [updatePosition]);
+
+  useLayoutEffect(() => {
+    const win = localCardRef.current?.ownerDocument.defaultView ?? window;
     let resizeFrame = 0;
     const handleResize = () => {
       if (resizeFrame) win.cancelAnimationFrame(resizeFrame);
       const deadline = win.performance.now() + RESIZE_SETTLE_MS;
       const sync = () => {
-        updatePosition();
+        updatePositionRef.current();
         resizeFrame =
           win.performance.now() < deadline
             ? win.requestAnimationFrame(sync)
@@ -397,6 +400,14 @@ export function ModelHoverCard({
       sync();
     };
     win.addEventListener('resize', handleResize);
+    return () => {
+      win.removeEventListener('resize', handleResize);
+      if (resizeFrame) win.cancelAnimationFrame(resizeFrame);
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    updatePosition();
     let observer: MutationObserver | undefined;
     if (!modelPicker?.mountItemDetails && overlayRoot) {
       observer = new MutationObserver(() => updatePosition());
@@ -408,8 +419,6 @@ export function ModelHoverCard({
       });
     }
     return () => {
-      win.removeEventListener('resize', handleResize);
-      if (resizeFrame) win.cancelAnimationFrame(resizeFrame);
       observer?.disconnect();
     };
   }, [
