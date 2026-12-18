@@ -1450,7 +1450,6 @@ export function AutofixPrWatchesDialog({
         : row.owner?.trim() && row.ownerCwd;
     const canResume = Boolean(
       recoverable &&
-        !error &&
         resumeCwd?.trim() &&
         canStartInCwd(resumeCwd, true) &&
         watchStateReadyFor(resumeCwd) &&
@@ -1464,7 +1463,6 @@ export function AutofixPrWatchesDialog({
     const showManualRecovery = recoverable && !canResume && !recoveryBlocked;
     const canAct =
       rowStateReady &&
-      !error &&
       (isOwned ||
         (!health && !elsewhere && rowCanStart) ||
         ((phase === 'ended' ||
