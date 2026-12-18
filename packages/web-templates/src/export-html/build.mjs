@@ -628,7 +628,16 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // outside the transcript entry and this PR's transcript stubs keep the bundle
 // below main's own pin. The FORBIDDEN_DOCUMENT_INPUTS guard passes; pin
 // unchanged, re-tracked with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_172_736;
+// Merging main 413b106e907d onto this PR measures 2,173,321 injected JS bytes
+// on a Node 26.12.1 full workspace build (component CSS 2,017,260), +478 over
+// the 2,172,843 row. Re-track with the same 713 / 1,713 margins.
+// Merging main a13497a89386 (2 commits since 8aa5ee62ecc8: #21229 core
+// repetitive-call compaction recovery, #20280 PR comment excerpts) with this
+// PR's compression feedback/cancel work measures 2,173,252 injected JS bytes
+// on Node 22.23.4 x64 (component CSS 2,016,642), +516 over the 2,172,736 row;
+// the FORBIDDEN_DOCUMENT_INPUTS guard passes. Both sides' ledger rows are
+// kept, so re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_173_252;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
