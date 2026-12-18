@@ -4,15 +4,33 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { realpathSync } from 'node:fs';
 import * as path from 'node:path';
 
 const excludeMutationTails = new Map<string, Promise<void>>();
+
+function canonicalLockKey(excludePath: string): string {
+  const resolved = path.resolve(excludePath);
+  const pending: string[] = [];
+  let current = resolved;
+  for (;;) {
+    try {
+      const real = realpathSync.native(current);
+      return pending.length > 0 ? path.join(real, ...pending.reverse()) : real;
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) return resolved;
+      pending.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
 
 export async function withExcludeMutationLock<T>(
   excludePath: string,
   fn: () => Promise<T>,
 ): Promise<T> {
-  const key = path.resolve(excludePath);
+  const key = canonicalLockKey(excludePath);
   const previous = excludeMutationTails.get(key) ?? Promise.resolve();
   let release!: () => void;
   const settled = new Promise<void>((resolve) => {
