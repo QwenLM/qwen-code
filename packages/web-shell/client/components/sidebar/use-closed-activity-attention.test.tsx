@@ -75,6 +75,7 @@ describe('useClosedActivityAttention', () => {
   let listSessionsByCwd: ReturnType<typeof vi.fn>;
   let client: DaemonClient;
   let sessions: readonly DaemonSessionSummary[];
+  const cleanups: Array<() => void> = [];
   beforeEach(() => {
     listSessionsByCwd = vi.fn(async (cwd: string) => ({
       sessions: cwd === '/work/collapsed' ? [waitingSession] : [],
@@ -89,6 +90,7 @@ describe('useClosedActivityAttention', () => {
     root = createRoot(document.body.appendChild(document.createElement('div')));
   });
   afterEach(() => {
+    cleanups.splice(0).forEach((cleanup) => cleanup());
     act(() => root.unmount());
     document.body.replaceChildren();
   });
@@ -141,18 +143,17 @@ describe('useClosedActivityAttention', () => {
       if (liveByCwd[cwd]) store.applyLiveState(cwd, liveByCwd[cwd]);
       return release;
     });
+    cleanups.push(() => {
+      releases.forEach((release) => release());
+      unsubscribe();
+    });
     const poll = async (settle = 20, cwd = '/work/collapsed') => {
       await act(async () => {
         store.commitWorkspaceRefresh(await store.stageWorkspaceRefresh(cwd));
         await flush(settle);
       });
     };
-    return {
-      store,
-      unsubscribe,
-      release: () => releases.forEach((release) => release()),
-      poll,
-    };
+    return { store, poll };
   }
   function pageChain(pages: Record<number, DaemonSessionSummary[]>): void {
     listSessionsByCwd.mockImplementation(
@@ -185,29 +186,24 @@ describe('useClosedActivityAttention', () => {
     expect(listSessionsByCwd).toHaveBeenCalledTimes(1);
   });
   it('subscribes nothing on live-state daemons when no unloaded session needs attention', async () => {
-    const { store, release, unsubscribe } = openCatalog(
-      ['/work/idle', '/work/collapsed'],
-      {
-        '/work/idle': [],
-        '/work/collapsed': [
-          live('running-only', {
-            clientCount: 1,
-            hasActivePrompt: true,
-            isWaitingForPermission: false,
-          }),
-        ],
-      },
-    );
+    const { store } = openCatalog(['/work/idle', '/work/collapsed'], {
+      '/work/idle': [],
+      '/work/collapsed': [
+        live('running-only', {
+          clientCount: 1,
+          hasActivePrompt: true,
+          isWaitingForPermission: false,
+        }),
+      ],
+    });
     await renderProbe({ workspaceCwds: ['/work/idle', '/work/collapsed'] });
     expect(sessions).toEqual([]);
     expectRefresh(store, false, '/work/idle');
     expectRefresh(store, false);
     expect(listSessionsByCwd).not.toHaveBeenCalled();
-    release();
-    unsubscribe();
   });
   it('skips the compatibility root when the live attention session is already in a loaded catalog page', async () => {
-    const { store, release, unsubscribe } = openCatalog();
+    const { store } = openCatalog();
     listSessionsByCwd.mockResolvedValueOnce({
       sessions: [waitingSession],
     } satisfies DaemonSessionListPage);
@@ -222,14 +218,12 @@ describe('useClosedActivityAttention', () => {
     expect(sessions).toEqual([]);
     expectRefresh(store, false);
     expect(listSessionsByCwd).not.toHaveBeenCalled();
-    release();
-    unsubscribe();
   });
   it('loads the unfiltered root only for a workspace with an unloaded live attention session after its active page settles', async () => {
-    const { store, release, unsubscribe, poll } = openCatalog(
-      ['/work/idle', '/work/collapsed'],
-      { '/work/idle': [], '/work/collapsed': [live(waitingSession.sessionId)] },
-    );
+    const { store, poll } = openCatalog(['/work/idle', '/work/collapsed'], {
+      '/work/idle': [],
+      '/work/collapsed': [live(waitingSession.sessionId)],
+    });
     // Wait for the filtered active page to settle before loading the compat root.
     await renderProbe({ workspaceCwds: ['/work/idle', '/work/collapsed'] });
     expectRefresh(store, false);
@@ -251,14 +245,11 @@ describe('useClosedActivityAttention', () => {
     // Clearing attention in live state drops the compatibility subscription.
     await applyLiveState(store, []);
     expect(sessions).toEqual([]);
-    release();
-    unsubscribe();
   });
   it('R5-7: follows nextCursor when the attention session is past the truncated root page', async () => {
-    const { store, release, unsubscribe, poll } = openCatalog(
-      ['/work/collapsed'],
-      { '/work/collapsed': [live(waitingSession.sessionId)] },
-    );
+    const { store, poll } = openCatalog(['/work/collapsed'], {
+      '/work/collapsed': [live(waitingSession.sessionId)],
+    });
     const subscribeSpy = vi.spyOn(store, 'subscribe');
     const page2Key = getSessionCatalogQueryKey({
       routeKind: 'qualified',
@@ -313,16 +304,13 @@ describe('useClosedActivityAttention', () => {
     expect(cursorReads('page3')).toHaveLength(0);
     expect(surfaced(waitingSession.sessionId)).toBe(true);
     subscribeSpy.mockRestore();
-    release();
-    unsubscribe();
   });
   it('R10-1: reaches a deep attention session with one read per cursor page, not a triangular re-read storm', async () => {
     const depth = 12;
     const deepWaiting = compatRow('deep-waiting');
-    const { store, release, unsubscribe, poll } = openCatalog(
-      ['/work/collapsed'],
-      { '/work/collapsed': [live(deepWaiting.sessionId)] },
-    );
+    const { store, poll } = openCatalog(['/work/collapsed'], {
+      '/work/collapsed': [live(deepWaiting.sessionId)],
+    });
     const pages: Record<number, DaemonSessionSummary[]> = {
       [depth]: [deepWaiting],
     };
@@ -372,14 +360,12 @@ describe('useClosedActivityAttention', () => {
       await poll();
     }
     expect(surfaced(laterWaiting.sessionId)).toBe(true);
-    release();
-    unsubscribe();
   });
   it('DEF-1: keeps walking past the first page that holds an attention row so a second one is surfaced too', async () => {
     const depth = 12;
     const firstWaiting = compatRow('attention-first');
     const deepWaiting = compatRow('attention-target');
-    const { release, unsubscribe, poll } = openCatalog(['/work/collapsed'], {
+    const { poll } = openCatalog(['/work/collapsed'], {
       '/work/collapsed': [
         live(firstWaiting.sessionId),
         live(deepWaiting.sessionId),
@@ -394,8 +380,6 @@ describe('useClosedActivityAttention', () => {
       expect.arrayContaining([firstWaiting.sessionId, deepWaiting.sessionId]),
     );
     expect(cursorReads(`page${depth}`).length).toBeGreaterThan(0);
-    release();
-    unsubscribe();
   });
   it.each([
     {
@@ -409,10 +393,9 @@ describe('useClosedActivityAttention', () => {
   ])('$name', async ({ secondPage }) => {
     const firstId = 'early-waiting';
     const secondId = 'late-waiting';
-    const { store, release, unsubscribe, poll } = openCatalog(
-      ['/work/collapsed'],
-      { '/work/collapsed': [live(firstId)] },
-    );
+    const { store, poll } = openCatalog(['/work/collapsed'], {
+      '/work/collapsed': [live(firstId)],
+    });
     pageChain({
       2: [compatRow(firstId)],
       [secondPage]: [compatRow(secondId)],
@@ -432,8 +415,6 @@ describe('useClosedActivityAttention', () => {
     expect(ids()).toEqual(expect.arrayContaining([firstId, secondId]));
     expect(cursorReads(`page${secondPage}`)).toHaveLength(1);
     expect(cursors().some((cursor) => !settledCursors.has(cursor))).toBe(true);
-    release();
-    unsubscribe();
   });
   it.each([
     [
@@ -450,7 +431,7 @@ describe('useClosedActivityAttention', () => {
   ])(
     'arms the compatibility root after a pending active page errors when live state reports a %s',
     async (_label, liveSession) => {
-      const { store, release, unsubscribe } = openCatalog(['/work/collapsed'], {
+      const { store } = openCatalog(['/work/collapsed'], {
         '/work/collapsed': [liveSession],
       });
       await renderProbe();
@@ -464,8 +445,6 @@ describe('useClosedActivityAttention', () => {
         await flush(10);
       });
       expectRefresh(store, true);
-      release();
-      unsubscribe();
     },
   );
   it('drops foreign-workspace and archived rows from compatibility pages', async () => {

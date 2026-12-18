@@ -356,21 +356,27 @@ describe('WebShellSidebar primary workspace cursor pagination', () => {
     expect(findButtonByText('Load more')).toBeUndefined();
   });
 
-  it('keeps the primary pinned fallback subscribed after loading the final cursor page', async () => {
+  async function openSecondPrimaryPage(
+    session: DaemonSessionSummary,
+  ): Promise<void> {
     enableLiveStatePrimary();
     mocks.workspace.client.listWorkspaceSessionsPage.mockResolvedValueOnce({
-      sessions: [makeSession('p2-1')],
+      sessions: [session],
       nextCursor: undefined,
     });
     renderSidebar();
     expect(pinnedHookCalls.at(-1)?.enabled).toBe(true);
-
+    expect(container.querySelector('[data-activity-attention]')).toBeNull();
     const loadMoreBtn = findButtonByText('Load more');
     expect(loadMoreBtn).toBeTruthy();
     await act(async () => {
       loadMoreBtn!.click();
       await Promise.resolve();
     });
+  }
+
+  it('keeps the primary pinned fallback subscribed after loading the final cursor page', async () => {
+    await openSecondPrimaryPage(makeSession('p2-1'));
     expect(container.textContent).toContain('Primary p2-1');
     // Page 2 returned no cursor, so the paged chain is exhausted; the pinned
     // fallback still stays enabled because it follows the committed first
@@ -385,21 +391,9 @@ describe('WebShellSidebar primary workspace cursor pagination', () => {
   });
 
   it('does not light the closed Activity bell from unpatched extra-page session state', async () => {
-    enableLiveStatePrimary();
-    mocks.workspace.client.listWorkspaceSessionsPage.mockResolvedValueOnce({
-      sessions: [
-        makeSession('p2-stale-wait', { isWaitingForPermission: true }),
-      ],
-      nextCursor: undefined,
-    });
-    renderSidebar();
-    expect(container.querySelector('[data-activity-attention]')).toBeNull();
-    const loadMoreBtn = findButtonByText('Load more');
-    expect(loadMoreBtn).toBeTruthy();
-    await act(async () => {
-      loadMoreBtn!.click();
-      await Promise.resolve();
-    });
+    await openSecondPrimaryPage(
+      makeSession('p2-stale-wait', { isWaitingForPermission: true }),
+    );
     expect(container.textContent).toContain('Primary p2-stale-wait');
     expect(container.querySelector('[data-activity-attention]')).toBeNull();
   });

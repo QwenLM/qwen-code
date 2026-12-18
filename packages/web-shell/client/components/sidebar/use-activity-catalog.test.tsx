@@ -139,6 +139,7 @@ describe('activity controller', () => {
   let currentKey: string | undefined;
   let open = true;
   let liveStateEnabled = true;
+  let activityEnabled = true;
   const client = {
     workspaceByCwd: vi.fn(() => ({
       updateSessionOrganization: organizationWrite,
@@ -151,7 +152,7 @@ describe('activity controller', () => {
     controller = useActivityCatalog({
       client,
       workspaceCwds: ['/work'],
-      enabled: true,
+      enabled: activityEnabled,
       open,
       liveStateEnabled,
       sortBy,
@@ -188,6 +189,7 @@ describe('activity controller', () => {
     currentKey = activityKey('/work', 'one');
     open = true;
     liveStateEnabled = true;
+    activityEnabled = true;
     fixtures.byCursor = undefined;
     fixtures.pollIntervals = [];
     container = document.createElement('div');
@@ -293,35 +295,16 @@ describe('activity controller', () => {
     );
   });
   it('forwards activity enable and open flags to closed attention', async () => {
-    let activityEnabled = false;
     const attention = vi.mocked(useClosedActivityAttention);
-    attention.mockClear();
-    const client = { workspaceByCwd: vi.fn() } as unknown as DaemonClient;
-    function Probe() {
-      useActivityCatalog({
-        client,
-        workspaceCwds: ['/work'],
-        enabled: activityEnabled,
-        open: false,
-        liveStateEnabled: true,
-        sortBy: 'recencyAt',
-        onArchivedCurrent: vi.fn(),
-      });
-      return null;
-    }
-    const render = async () => {
-      await act(async () => {
-        root.render(<Probe />);
-        await Promise.resolve();
-      });
-    };
-    await render();
+    activityEnabled = false;
+    open = false;
+    await render('recencyAt');
     expect(attention).toHaveBeenCalled();
     expect(
       attention.mock.calls.every(([input]) => input.activityEnabled === false),
     ).toBe(true);
     activityEnabled = true;
-    await render();
+    await render('recencyAt');
     expect(attention.mock.lastCall?.[0]).toEqual(
       expect.objectContaining({
         activityEnabled: true,

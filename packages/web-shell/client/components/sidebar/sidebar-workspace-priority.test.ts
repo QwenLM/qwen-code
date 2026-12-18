@@ -12,7 +12,6 @@ import type {
 import { SESSION_LIST_PAGE_SIZE } from '../../constants/sessions';
 import {
   getSessionCatalogQueryKey,
-  type SessionCatalogQuery,
   type SessionCatalogSnapshot,
 } from '../../session-catalog/session-catalog-store';
 import {
@@ -131,63 +130,34 @@ describe('sidebar-workspace-priority', () => {
       '/work/qwen-code',
     ]);
   });
-  it('matches WorkspaceSection session catalog query keys when sortBy is aligned', () => {
-    const [secondaryQuery] = buildSecondaryActiveQueries(['/work/qwen-code'], {
-      sortBy: 'recencyAt',
-      sourceType: 'default',
-      organizationEnabled: true,
-    });
-    const workspaceSectionQuery: SessionCatalogQuery = {
-      routeKind: 'qualified',
-      workspaceCwd: '/work/qwen-code',
-      options: {
-        pageSize: SESSION_LIST_PAGE_SIZE,
-        archiveState: 'active',
-        sortBy: 'recencyAt',
+  it.each([undefined, false, true] as const)(
+    'forwards groupByParent only when enabled (%s) and matches the WorkspaceSection query key',
+    (groupByParent) => {
+      const enabled = groupByParent === true;
+      const [query] = buildSecondaryActiveQueries(['/work/qwen-code'], {
+        ...QUERY_OPTIONS,
         sourceType: 'default',
-        view: 'organized',
-        group: 'all',
-      },
-    };
-    expect(getSessionCatalogQueryKey(secondaryQuery!)).toBe(
-      getSessionCatalogQueryKey(workspaceSectionQuery),
-    );
-  });
-  it('forwards groupByParent only when enabled and matches the grouped WorkspaceSection query key', () => {
-    const [grouped] = buildSecondaryActiveQueries(['/work/qwen-code'], {
-      ...QUERY_OPTIONS,
-      sourceType: 'default',
-      groupByParent: true,
-    });
-    const [ungrouped] = buildSecondaryActiveQueries(['/work/qwen-code'], {
-      ...QUERY_OPTIONS,
-      sourceType: 'default',
-    });
-    const [explicitFalse] = buildSecondaryActiveQueries(['/work/qwen-code'], {
-      ...QUERY_OPTIONS,
-      sourceType: 'default',
-      groupByParent: false,
-    });
-    expect(grouped!.options.groupByParent).toBe(true);
-    expect(ungrouped!.options).not.toHaveProperty('groupByParent');
-    expect(explicitFalse!.options).not.toHaveProperty('groupByParent');
-    const groupedSectionQuery: SessionCatalogQuery = {
-      routeKind: 'qualified',
-      workspaceCwd: '/work/qwen-code',
-      options: {
-        pageSize: SESSION_LIST_PAGE_SIZE,
-        archiveState: 'active',
-        groupByParent: true,
-        sortBy: 'recencyAt',
-        sourceType: 'default',
-        view: 'organized',
-        group: 'all',
-      },
-    };
-    expect(getSessionCatalogQueryKey(grouped!)).toBe(
-      getSessionCatalogQueryKey(groupedSectionQuery),
-    );
-  });
+        ...(groupByParent === undefined ? {} : { groupByParent }),
+      });
+      if (enabled) expect(query!.options.groupByParent).toBe(true);
+      else expect(query!.options).not.toHaveProperty('groupByParent');
+      expect(getSessionCatalogQueryKey(query!)).toBe(
+        getSessionCatalogQueryKey({
+          routeKind: 'qualified',
+          workspaceCwd: '/work/qwen-code',
+          options: {
+            pageSize: SESSION_LIST_PAGE_SIZE,
+            archiveState: 'active',
+            ...(enabled ? { groupByParent: true } : {}),
+            sortBy: 'recencyAt',
+            sourceType: 'default',
+            view: 'organized',
+            group: 'all',
+          },
+        }),
+      );
+    },
+  );
   it('omits secondary pinned queries on live-state daemons unless the active page is truncated', () => {
     const cwds = ['/work/a', '/work/b', '/work/c', '/work/d'];
     const queries = queriesFor(...cwds);
@@ -211,30 +181,41 @@ describe('sidebar-workspace-priority', () => {
         (q) => q.workspaceCwd,
       ),
     ).toEqual(['/work/b', '/work/c']);
-    expect(
-      buildSecondaryPinnedQueries(selected, 'default', {
-        groupByParent: true,
-        sortBy: 'recencyAt',
-      }).map((q) => q.options),
-    ).toEqual([
-      expect.objectContaining({ groupByParent: true, sortBy: 'recencyAt' }),
-      expect.objectContaining({ groupByParent: true, sortBy: 'recencyAt' }),
-    ]);
+    for (const query of buildSecondaryPinnedQueries(selected, 'default', {
+      groupByParent: true,
+      sortBy: 'recencyAt',
+    })) {
+      expect(query.options.groupByParent).toBe(true);
+      expect(query.options.sortBy).toBe('recencyAt');
+    }
   });
-  it('attributes a truncated page to its own query cwd when the query order differs from the workspace list', () => {
-    // Only the middle workspace is truncated and query order differs from workspace order.
-    const cwds = ['/work/z', '/work/m', '/work/a'];
+  it.each([
+    {
+      name: 'attributes a truncated page to its own query cwd when query order differs',
+      cwds: ['/work/z', '/work/m', '/work/a'],
+      snapshotCount: 3,
+      truncatedIndex: 1,
+      expected: ['/work/m'],
+    },
+    {
+      name: 'skips workspaces whose snapshot has not arrived instead of shifting later pages',
+      cwds: ['/work/a', '/work/b', '/work/c'],
+      snapshotCount: 1,
+      truncatedIndex: 0,
+      expected: ['/work/a'],
+    },
+  ])('$name', ({ cwds, snapshotCount, truncatedIndex, expected }) => {
     const queries = queriesFor(...cwds);
-    const snapshots = [
-      emptySnapshot(),
-      emptySnapshot({ nextCursor: 'more' }),
-      emptySnapshot(),
-    ];
+    const snapshots = cwds
+      .slice(0, snapshotCount)
+      .map((_, index) =>
+        emptySnapshot(index === truncatedIndex ? { nextCursor: 'more' } : {}),
+      );
     const covered = new Set(cwds);
     expect(
       selectSecondaryPinnedWorkspaceCwds(queries, snapshots, covered),
-    ).toEqual(['/work/m']);
-    // Negative control: no truncated page subscribes nothing.
+    ).toEqual(expected);
+    // Negative controls: no truncated page or no snapshots subscribes nothing.
     expect(
       selectSecondaryPinnedWorkspaceCwds(
         queries,
@@ -242,18 +223,6 @@ describe('sidebar-workspace-priority', () => {
         covered,
       ),
     ).toEqual([]);
-  });
-  it('skips workspaces whose snapshot has not arrived instead of shifting later pages onto them', () => {
-    const queries = queriesFor('/work/a', '/work/b', '/work/c');
-    const covered = new Set(['/work/a', '/work/b', '/work/c']);
-    // A short snapshot array must not credit index 1 to a missing workspace.
-    expect(
-      selectSecondaryPinnedWorkspaceCwds(
-        queries,
-        [emptySnapshot({ nextCursor: 'more' })],
-        covered,
-      ),
-    ).toEqual(['/work/a']);
     expect(selectSecondaryPinnedWorkspaceCwds(queries, [], covered)).toEqual(
       [],
     );

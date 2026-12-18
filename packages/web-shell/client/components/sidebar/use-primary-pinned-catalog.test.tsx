@@ -63,20 +63,22 @@ function Probe({
 describe('usePrimaryPinnedCatalog wiring', () => {
   it('arms the pinned fetch only for the failing and attempted-loading arms', async () => {
     await act(async () => {
-      root.render(<Probe error={false} />);
+      root.render(<Probe error={false} groupByParent sortBy="recencyAt" />);
       await Promise.resolve();
     });
     expect(fixtures.calls.at(-1)).toEqual(
       expect.objectContaining({ enabled: false, autoLoad: false }),
     );
     await act(async () => {
-      root.render(<Probe error={true} />);
+      root.render(<Probe error={true} groupByParent sortBy="recencyAt" />);
       await Promise.resolve();
     });
     expect(fixtures.calls.at(-1)).toEqual(
       expect.objectContaining({
         enabled: true,
         autoLoad: true,
+        groupByParent: true,
+        sortBy: 'recencyAt',
         view: 'organized',
         group: 'pinned',
         archiveState: 'active',
@@ -105,23 +107,6 @@ describe('usePrimaryPinnedCatalog wiring', () => {
     });
     expect(fixtures.calls.at(-1)).toEqual(
       expect.objectContaining({ enabled: true, autoLoad: false }),
-    );
-  });
-  it('forwards groupByParent and sortBy into the pinned query', async () => {
-    await act(async () => {
-      root.render(
-        <Probe error={false} truncated groupByParent sortBy="recencyAt" />,
-      );
-      await Promise.resolve();
-    });
-    expect(fixtures.calls.at(-1)).toEqual(
-      expect.objectContaining({
-        enabled: true,
-        autoLoad: true,
-        groupByParent: true,
-        sortBy: 'recencyAt',
-        group: 'pinned',
-      }),
     );
   });
 });
