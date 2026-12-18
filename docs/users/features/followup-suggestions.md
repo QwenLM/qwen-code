@@ -31,7 +31,7 @@ On desktop, press `Tab` or `Right Arrow`, or click the suggested text, to fill t
 
 Keyboard completion requires a visible hint, a caret at the end of the draft and no selection. On touch, once typing hides the suggestion, the editing row’s right arrow moves the caret instead of completing the draft.
 
-Use the chips above the composer to open PR details, local conflicts or failed subtasks. Opening a panel keeps the single inline suggestion available. PR prompts and subtask summaries stay below the reply and fill an editable draft. While status actions are available, the ranked list of model suggestions stays hidden.
+Use the task toolbar above the composer to open PR details, local conflicts or failed subtasks. Use the left and right arrow keys to move between tasks and shortcuts. Dismissing status suggestions leaves your tasks and inline suggestion available. PR prompts and subtask summaries stay below the reply and fill an editable draft. While status actions are available, the ranked list of model suggestions stays hidden.
 
 ## Clickable follow-up chips
 

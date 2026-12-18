@@ -52,6 +52,12 @@
   }
 }
 
+@media (pointer: coarse) {
+  .chips:has([data-web-shell-intent-chips]) .chip {
+    min-height: 44px;
+  }
+}
+
 .chip:hover,
 .chip:focus-visible,
 .chip[aria-expanded='true'] {

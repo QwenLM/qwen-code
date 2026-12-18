@@ -164,68 +164,51 @@ export function useStatusTail(options: Options) {
   ) : (
     quick?.tail
   );
-  const intents = views.length > 0 && (
-    <div
-      role="group"
-      aria-label={text.title}
-      data-web-shell-intent-chips
-      className="group/status relative mb-2 flex min-w-0 flex-wrap items-center gap-1.5 pe-8 pointer-coarse:pe-[44px]"
-    >
-      {views.map(({ kind, number, expires }) => {
-        const Icon = statusIcons[kind];
-        return (
-          <Button
-            key={kind}
-            type="button"
-            variant="outline"
-            size="sm"
-            className="h-auto min-h-7 max-w-full cursor-pointer rounded-full bg-card px-3 text-start whitespace-normal text-foreground/80 pointer-coarse:min-h-[44px]"
-            onClick={(event) => {
-              event.stopPropagation();
-              if (Date.now() >= expires) return;
-              if (kind === 'git') options.onGit();
-              else if (kind === 'failed') onTasks?.();
-              else setTrigger(event.currentTarget);
-            }}
-          >
-            <Icon
-              aria-hidden="true"
-              className="size-3.5 text-muted-foreground"
-            />
-            <span className="min-w-0 break-words">
-              {number === undefined ? text[kind] : `${text[kind]} · #${number}`}
-            </span>
-          </Button>
-        );
-      })}
-      {dismiss}
-      {pr && summary && trigger && (
-        <SessionActionSheet
-          open
-          onOpenChange={(open) => {
-            if (!open) setTrigger(null);
-          }}
-          session={summary}
-          label={summary.displayName || summary.sessionId}
-          time=""
-          completedUnread={false}
-          showDetails
-          readOnly
-          actions={[]}
-          returnFocusEl={trigger}
-        />
-      )}
-    </div>
+  const intents = views.length
+    ? {
+        title: text.title,
+        dismiss,
+        items: views.map(({ kind, number, expires }) => ({
+          kind,
+          icon: statusIcons[kind],
+          label:
+            number === undefined ? text[kind] : `${text[kind]} · #${number}`,
+          onSelect(button: HTMLButtonElement) {
+            if (Date.now() >= expires) return;
+            if (kind === 'git') options.onGit();
+            else if (kind === 'failed') onTasks?.();
+            else setTrigger(button);
+          },
+        })),
+      }
+    : undefined;
+  const sheet = pr && summary && trigger && (
+    <SessionActionSheet
+      open
+      onOpenChange={(open) => {
+        if (!open) setTrigger(null);
+      }}
+      session={summary}
+      label={summary.displayName || summary.sessionId}
+      time=""
+      completedUnread={false}
+      showDetails
+      readOnly
+      actions={[]}
+      returnFocusEl={trigger}
+    />
   );
   return {
-    leadingTail: prompts ? (
-      <>
-        {leading}
-        {prompts}
-      </>
-    ) : (
-      leading
-    ),
+    leadingTail:
+      prompts || sheet ? (
+        <>
+          {leading}
+          {prompts}
+          {sheet}
+        </>
+      ) : (
+        leading
+      ),
     intents,
     prDetails: quick?.details,
     hasStatusActions: !!quick || items.length > 0,

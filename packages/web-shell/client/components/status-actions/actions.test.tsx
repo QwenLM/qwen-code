@@ -16,6 +16,7 @@ import { resetPrAttentionAckForTests } from '../../utils/prAttention';
 import { statusActions, type StatusInput } from './actions';
 import { statusMessages } from './messages';
 import { useStatusTail } from './StatusTail';
+import { ComposerTaskChips } from '../ComposerTaskChips';
 
 const now = Date.parse('2026-12-15T02:00:00Z');
 const observedAt = new Date(now).toISOString();
@@ -173,7 +174,16 @@ it.each(WEB_SHELL_LANGUAGES)(
         <I18nProvider language={props.language}>
           <div data-priority={hasStatusActions}>
             {showDetails ? prDetails : leadingTail}
-            {!showDetails && <div data-composer>{intents}</div>}
+            {!showDetails && (
+              <div data-composer>
+                <ComposerTaskChips
+                  tasks={[]}
+                  includeAgents
+                  onSelectTask={vi.fn()}
+                  intents={intents}
+                />
+              </div>
+            )}
           </div>
         </I18nProvider>
       );

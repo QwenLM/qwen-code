@@ -31121,10 +31121,11 @@ export function App({
                               {t('editor.escClearHint')}
                             </div>
                           ) : null}
-                          {!CustomFooter && (
+                          {(!CustomFooter || intents) && (
                             <ComposerTaskChips
                               ref={composerTaskChipsRef}
-                              tasks={composerChipTasks}
+                              tasks={CustomFooter ? [] : composerChipTasks}
+                              intents={intents}
                               taskSnapshotAt={
                                 connection.status === 'connected' ? taskSnapshotAt : 0
                               }
@@ -31137,7 +31138,7 @@ export function App({
                               onExplainTask={explainComposerTask}
                               onReturnToInput={handleReturnToEditor}
                               activeScheduledCount={
-                                sessionScheduledTasks.activeSessionCount
+                                CustomFooter ? 0 : sessionScheduledTasks.activeSessionCount
                               }
                               onOpenScheduledTasks={
                                 environmentPanelReachable &&
@@ -31149,7 +31150,6 @@ export function App({
                             />
                           )}
                         </div>
-                        {intents}
                         {(queuedPrompts.length > 0 ||
                           liveGoalSnapshot?.goal) && (
                           <ComposerStatusStack
