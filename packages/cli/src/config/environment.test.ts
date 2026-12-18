@@ -582,12 +582,12 @@ describe('relaunch environment provenance', () => {
       }
       loadEnvironment(settings, workspace);
       expect(JSON.parse(process.env[PRIVATE_RELAUNCH_ENV_PROVENANCE]!)).toEqual(
-        { dotEnv: [], settingsEnv: [] },
+        { dotEnv: [], settingsEnv: [], workspace: [] },
       );
       expect(process.env[keys[1]]).not.toBe(forged);
       reloadEnvironment(settings, workspace);
       expect(JSON.parse(process.env[PRIVATE_RELAUNCH_ENV_PROVENANCE]!)).toEqual(
-        { dotEnv: [], settingsEnv: [] },
+        { dotEnv: [], settingsEnv: [], workspace: [] },
       );
       expect(process.env[keys[1]]).not.toBe(forged);
       const snapshot = buildRuntimeEnvironment(settings, workspace, {});

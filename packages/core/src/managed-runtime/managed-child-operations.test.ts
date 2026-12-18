@@ -21,6 +21,7 @@ import {
 import {
   MANAGED_CHILD_LIMITS,
   admitChildLaunch,
+  admitsPublicChildMcpTool,
   childAcceptanceBody,
   childAcceptanceConsumedBody,
   childAttachBody,
@@ -985,6 +986,97 @@ describe('managed workflow child operations (#13803)', () => {
         target: 'session',
         state: 'cancelled',
       });
+    });
+  });
+
+  describe('admitsPublicChildMcpTool', () => {
+    it('matches both qualified serverId and package-local server names and enforces denials across both', () => {
+      expect(
+        admitsPublicChildMcpTool(
+          'demo',
+          'echo',
+          ['mcp__review:demo__echo'],
+          [],
+          'review',
+        ),
+      ).toBe(true);
+      expect(
+        admitsPublicChildMcpTool(
+          'demo',
+          'echo',
+          ['mcp__demo__echo'],
+          [],
+          'review',
+        ),
+      ).toBe(true);
+      expect(
+        admitsPublicChildMcpTool(
+          'demo',
+          'echo',
+          ['mcp__review:demo__echo'],
+          ['mcp__review:demo__*'],
+          'review',
+        ),
+      ).toBe(false);
+      expect(
+        admitsPublicChildMcpTool(
+          'demo',
+          'echo',
+          ['mcp__review:demo__echo'],
+          ['mcp__demo__echo'],
+          'review',
+        ),
+      ).toBe(false);
+      expect(
+        admitsPublicChildMcpTool(
+          'demo',
+          'echo',
+          ['mcp__demo__echo'],
+          ['mcp__review:demo'],
+          'review',
+        ),
+      ).toBe(false);
+    });
+
+    it('treats flattened and dotted server spellings as one deny form', () => {
+      expect(
+        admitsPublicChildMcpTool(
+          'files',
+          'read',
+          ['mcp__suite:files__read'],
+          ['mcp__suite_files__*'],
+          'suite',
+        ),
+      ).toBe(false);
+      expect(
+        admitsPublicChildMcpTool(
+          'files',
+          'read',
+          ['mcp__suite:files__read'],
+          ['mcp__suite.files__*'],
+          'suite',
+        ),
+      ).toBe(false);
+    });
+
+    it('denies every MCP tool for the mcp__* and mcp__*__* spellings', () => {
+      expect(
+        admitsPublicChildMcpTool(
+          'demo',
+          'echo',
+          ['mcp__demo__echo'],
+          ['mcp__*__*'],
+        ),
+      ).toBe(false);
+      expect(
+        admitsPublicChildMcpTool(
+          'demo',
+          'echo',
+          ['mcp__review:demo__echo'],
+          ['mcp__*'],
+          'review',
+        ),
+      ).toBe(false);
     });
   });
 });
