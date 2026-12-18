@@ -9,7 +9,6 @@ import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EventBus, type BridgeEvent } from '@qwen-code/acp-bridge/eventBus';
-import { StreamDeltaCoalescer } from '../../acp-integration/session/emitters/stream-delta-coalescer.js';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import {
@@ -378,11 +377,11 @@ describe('SSE coalescing edge guards, ACP cadence, and queue-overflow relief', (
     expect(cleared500Timers.size).toBe(1);
   });
 
-  it('delivers pre-batched ACP StreamDeltaCoalescer chunks without adding an egress window hold penalty (F1)', async () => {
+  it('delivers pre-batched 24ms ACP-cadence chunks without adding an egress window hold penalty (F1)', async () => {
     const bus = new EventBus(512, 16);
     // Use an 80ms window so a fixed-delay implementation would hold the first
-    // ACP batch for ~80ms, while idle leading-edge microtask flush delivers it
-    // immediately (< 40ms even on loaded CI runners).
+    // pre-batched chunk for ~80ms, while idle leading-edge microtask flush delivers
+    // it immediately (< 40ms even on loaded CI runners).
     const { baseUrl } = await startRouteServer({
       sessions: new Map([['sess-acp', bus]]),
       sseCoalesceWindowMs: 80,
@@ -398,13 +397,51 @@ describe('SSE coalescing edge guards, ACP cadence, and queue-overflow relief', (
     const decoder = new TextDecoder();
     let buf = '';
 
-    const acpCoalescer = new StreamDeltaCoalescer(async (update) => {
+    const publishUpdate = (text: string) => {
       bus.publish({
         type: 'session_update',
         promptId: 'p-acp',
-        data: { sessionId: 'sess-acp', update },
+        data: {
+          sessionId: 'sess-acp',
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text },
+          },
+        },
       });
-    });
+    };
+
+    // Mirror the upstream ACP emitter cadence for these tiny tokens (first delta
+    // immediate, subsequent deltas batched over a 24ms window) without importing
+    // acp-integration from serve tests (enforced by scripts/check-serve-boundary.mjs).
+    let firstSent = false;
+    let pendingText = '';
+    let batchTimer: ReturnType<typeof setTimeout> | undefined;
+    const flushBatch = () => {
+      if (batchTimer !== undefined) {
+        clearTimeout(batchTimer);
+        batchTimer = undefined;
+      }
+      if (pendingText.length === 0) return;
+      const text = pendingText;
+      pendingText = '';
+      publishUpdate(text);
+    };
+    const enqueuePreBatcher = (text: string) => {
+      if (!firstSent) {
+        firstSent = true;
+        publishUpdate(text);
+        return;
+      }
+      pendingText += text;
+      if (batchTimer === undefined) {
+        batchTimer = setTimeout(() => {
+          batchTimer = undefined;
+          flushBatch();
+        }, 24);
+        batchTimer.unref?.();
+      }
+    };
 
     const t0 = Date.now();
     let firstDeltaMs: number | undefined;
@@ -413,13 +450,10 @@ describe('SSE coalescing edge guards, ACP cadence, and queue-overflow relief', (
       for (let i = 1; i <= 25; i += 1) {
         const tok = `tok${i}-`;
         expected.push(tok);
-        await acpCoalescer.enqueue({
-          sessionUpdate: 'agent_message_chunk',
-          content: { type: 'text', text: tok },
-        });
+        enqueuePreBatcher(tok);
         await new Promise((r) => setTimeout(r, 5));
       }
-      await acpCoalescer.flush();
+      flushBatch();
       bus.close();
     })();
 
