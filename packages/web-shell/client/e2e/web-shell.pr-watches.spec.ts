@@ -240,14 +240,31 @@ for (const width of [390, 1280]) {
         .click();
       const rows = page
         .getByTestId('pr-watches-page')
-        .getByTestId('autofix-pr-watch');
+        .locator('[data-testid="watch-compact-row"][data-kind="watch"]');
       await expect(rows).toHaveCount(9);
+      const detailGroups = page
+        .getByTestId('pr-watches-page')
+        .locator('details');
+      const detailCount = await detailGroups.count();
+      for (let i = 0; i < detailCount; i += 1) {
+        const detail = detailGroups.nth(i);
+        if (!(await detail.evaluate((el) => (el as HTMLDetailsElement).open))) {
+          await detail.locator('summary').first().click();
+        }
+      }
+      const toggles = page
+        .getByTestId('pr-watches-page')
+        .getByTestId('watch-compact-toggle');
+      const toggleCount = await toggles.count();
+      for (let i = 0; i < toggleCount; i += 1) await toggles.nth(i).click();
       for (const [i, label] of [
         ...Object.values(labels),
         'Not checked recently',
       ].entries()) {
         const row = rows.filter({ hasText: `widgets#${12 + i}` });
-        await expect(row.locator('[data-phase]')).toHaveText(label, {
+        await expect(
+          row.getByTestId('autofix-pr-watch').locator('[data-phase]'),
+        ).toHaveText(label, {
           timeout: 5000,
         });
         await expect(row).toContainText(
