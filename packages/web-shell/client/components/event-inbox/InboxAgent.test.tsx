@@ -34,99 +34,97 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const TRUSTED_WORKSPACES: DaemonWorkspaceCapability[] = [
+const WS: DaemonWorkspaceCapability[] = [
   { id: 'ws-1', cwd: '/repo/alpha', primary: true, trusted: true },
   { id: 'ws-untrusted', cwd: '/repo/beta', primary: false, trusted: false },
 ];
+const T0 = 1_700_000_000_000;
 
-function makeAuditEntry(
-  overrides: Partial<DaemonInboxAuditEntry> = {},
-): DaemonInboxAuditEntry {
-  return {
-    executionId: 'exec-1',
-    actionId: 'act-clean',
-    kind: 'archive_session',
-    workspaceId: 'ws-1',
-    sessionId: 'sess-1',
-    eventId: 'evt-1',
-    eventVersion: 'v1',
-    title: 'Archive merged PR #101',
-    status: 'succeeded',
-    executedAt: 1_700_000_000_000,
-    canUndo: true,
-    ...overrides,
+const mkAudit = (
+  o: Partial<DaemonInboxAuditEntry> = {},
+): DaemonInboxAuditEntry => ({
+  executionId: 'exec-1',
+  actionId: 'act-clean',
+  kind: 'archive_session',
+  workspaceId: 'ws-1',
+  sessionId: 'sess-1',
+  eventId: 'evt-1',
+  eventVersion: 'v1',
+  title: 'Archive merged PR #101',
+  status: 'succeeded',
+  executedAt: T0,
+  canUndo: true,
+  ...o,
+});
+
+const mkAct = (
+  o: Partial<DaemonInboxProposedAction> = {},
+): DaemonInboxProposedAction => ({
+  actionId: 'act-clean',
+  kind: 'archive_session',
+  risk: 'low',
+  title: 'Archive merged PR #101',
+  reason: 'PR #101 is merged and session has been idle.',
+  workspaceId: 'ws-1',
+  sessionId: 'sess-1',
+  eventId: 'evt-1',
+  eventVersion: 'v1',
+  executable: true,
+  ...o,
+});
+
+const mkAnalysis = (
+  o: Partial<DaemonInboxAnalysis> = {},
+): DaemonInboxAnalysis => {
+  const evRows: Array<[string, string, string, string, number, string?]> = [
+    ['evt-1', 'pr_merged_cleanup', 'sess-1', 'PR #101 merged', 0],
+    ['evt-2', 'pr_attention', 'sess-2', 'PR #102 CI failed', 1000],
+    ['evt-3', 'permission_requested', 'sess-3', 'Needs shell approval', 2000],
+    [
+      'evt-4',
+      'permission_requested',
+      'sess-4',
+      'Untrusted workspace prompt',
+      3000,
+      'ws-untrusted',
+    ],
+  ];
+  const prev = 'Inspect failing shard for PR #102. <script>alert(1)</script>';
+  const pbX = {
+    sessionId: 'sess-2',
+    eventId: 'evt-2',
+    playbookId: 'pr-ci-fix',
+    promptPreview: prev,
   };
-}
-
-function makeAction(
-  overrides: Partial<DaemonInboxProposedAction> = {},
-): DaemonInboxProposedAction {
-  return {
-    actionId: 'act-clean',
-    kind: 'archive_session',
-    risk: 'low',
-    title: 'Archive merged PR #101',
-    reason: 'PR #101 is merged and session has been idle.',
-    workspaceId: 'ws-1',
-    sessionId: 'sess-1',
-    eventId: 'evt-1',
-    eventVersion: 'v1',
-    executable: true,
-    ...overrides,
+  const e1X = { sessionId: 'sess-3', eventId: 'evt-3', executable: false };
+  const e2X = {
+    workspaceId: 'ws-untrusted',
+    sessionId: 'sess-4',
+    eventId: 'evt-4',
+    executable: false,
   };
-}
-
-function makeAnalysis(
-  overrides: Partial<DaemonInboxAnalysis> = {},
-): DaemonInboxAnalysis {
+  const dfX = { eventId: 'evt-2', executable: false };
   return {
     answer: 'Prepared an action plan for 4 inbox events.',
     groups: [
       {
         title: 'Build error',
-        reason: 'Needs investigation',
+        reason: 'Needs check',
         disposition: 'human',
         eventIds: ['evt-3'],
       },
     ],
-    events: [
-      {
-        id: 'evt-1',
+    events: evRows.map(
+      ([id, kind, sessionId, summary, off, workspaceId = 'ws-1']) => ({
+        id,
         version: 'v1',
-        kind: 'pr_merged_cleanup',
-        workspaceId: 'ws-1',
-        sessionId: 'sess-1',
-        summary: 'PR #101 merged',
-        occurredAt: 1_700_000_000_000,
-      },
-      {
-        id: 'evt-2',
-        version: 'v1',
-        kind: 'pr_attention',
-        workspaceId: 'ws-1',
-        sessionId: 'sess-2',
-        summary: 'PR #102 CI failed',
-        occurredAt: 1_700_000_001_000,
-      },
-      {
-        id: 'evt-3',
-        version: 'v1',
-        kind: 'permission_requested',
-        workspaceId: 'ws-1',
-        sessionId: 'sess-3',
-        summary: 'Needs shell approval',
-        occurredAt: 1_700_000_002_000,
-      },
-      {
-        id: 'evt-4',
-        version: 'v1',
-        kind: 'permission_requested',
-        workspaceId: 'ws-untrusted',
-        sessionId: 'sess-4',
-        summary: 'Untrusted workspace prompt',
-        occurredAt: 1_700_000_003_000,
-      },
-    ],
+        kind,
+        workspaceId,
+        sessionId,
+        summary,
+        occurredAt: T0 + off,
+      }),
+    ),
     stats: {
       totalEvents: 14,
       clusteredCount: 5,
@@ -134,66 +132,47 @@ function makeAnalysis(
       suppressedActiveCount: 2,
     },
     actions: [
-      makeAction(),
-      makeAction({
+      mkAct(),
+      mkAct({
         actionId: 'act-playbook',
         kind: 'dispatch_playbook',
         risk: 'medium',
         title: 'Fix PR #102 flaky CI',
-        reason: 'CI failed on known flaky shard.',
-        sessionId: 'sess-2',
-        eventId: 'evt-2',
-        playbookId: 'pr-ci-fix',
-        promptPreview:
-          'Inspect failing shard for PR #102. <script>alert(1)</script>',
-        executable: true,
+        ...pbX,
       }),
-      makeAction({
+      mkAct({
         actionId: 'act-escalate',
         kind: 'escalate_human',
         risk: 'high',
-        title: 'Approve deployment command',
-        reason: 'Requires explicit human confirmation.',
-        sessionId: 'sess-3',
-        eventId: 'evt-3',
-        executable: false,
+        title: 'Approve deploy',
+        ...e1X,
       }),
-      makeAction({
+      mkAct({
         actionId: 'act-escalate-untrusted',
         kind: 'escalate_human',
         risk: 'high',
-        title: 'Review untrusted repo alert',
-        reason: 'Workspace is not trusted.',
-        workspaceId: 'ws-untrusted',
-        sessionId: 'sess-4',
-        eventId: 'evt-4',
-        executable: false,
+        title: 'Untrusted alert',
+        ...e2X,
       }),
-      makeAction({
+      mkAct({
         actionId: 'act-defer',
         kind: 'defer',
         risk: 'low',
-        title: 'Wait for active build',
-        reason: 'Still running checks.',
-        eventId: 'evt-2',
-        executable: false,
+        title: 'Wait build',
+        ...dfX,
       }),
     ],
-    ...overrides,
+    ...o,
   };
-}
+};
 
-function makeMockClient(overrides: Record<string, unknown> = {}) {
+function mkClient(o: Record<string, unknown> = {}) {
+  const data = {
+    sessionUpdate: 'agent_message_chunk',
+    content: { type: 'text', text: 'Readonly session transcript body' },
+  };
   const getSessionTranscriptPage = vi.fn().mockResolvedValue({
-    events: [
-      {
-        type: 'session_update',
-        data: {
-          sessionUpdate: 'agent_message_chunk',
-          content: { type: 'text', text: 'Readonly session transcript body' },
-        },
-      },
-    ],
+    events: [{ type: 'session_update', data }],
     hasMore: false,
   });
   return {
@@ -203,394 +182,274 @@ function makeMockClient(overrides: Record<string, unknown> = {}) {
     undoInboxAction: vi.fn(),
     workspaceById: vi.fn(() => ({ getSessionTranscriptPage })),
     getSessionTranscriptPage,
-    ...overrides,
+    ...o,
   };
 }
 
-function makeInitial(overrides: Partial<DaemonInboxAgentState> = {}) {
-  return {
-    models: [
-      { id: 'model-a', label: 'Model A' },
-      { id: 'model-b', label: 'Model B' },
-    ],
-    messages: [],
-    append: vi.fn(),
-    replace: vi.fn(),
-    mergeAudit: vi.fn(),
-    ...overrides,
-  };
-}
+const mkInit = (o: Partial<DaemonInboxAgentState> = {}) => ({
+  models: [
+    { id: 'model-a', label: 'Model A' },
+    { id: 'model-b', label: 'Model B' },
+  ],
+  messages: [],
+  append: vi.fn(),
+  replace: vi.fn(),
+  mergeAudit: vi.fn(),
+  ...o,
+});
+
+const wrap = (client: unknown, initial: ReturnType<typeof mkInit>) => (
+  <I18nProvider language="en">
+    <InboxAgent
+      client={client as DaemonClient}
+      initial={initial}
+      workspaces={WS}
+      narrow={false}
+      onClose={vi.fn()}
+    />
+  </I18nProvider>
+);
+
+const byId = (id: string) => screen.getByTestId(id);
+const qId = (id: string) => screen.queryByTestId(id);
+const btnById = (id: string) => byId(id) as HTMLButtonElement;
+const btn = (name: string | RegExp) =>
+  screen.getByRole('button', { name }) as HTMLButtonElement;
+const v = (id: string) => byId(id).getAttribute('data-variant');
 
 describe('InboxAgent Copilot UI', () => {
   it('pre-selects matching defaultModelId, ignores unmatched defaultModelId, and keeps manual switches', () => {
-    const client = makeMockClient();
-    const initialA = makeInitial({ defaultModelId: 'model-b' });
+    const client = mkClient();
     const { rerender } = render(
-      <I18nProvider language="en">
-        <InboxAgent
-          client={client as unknown as DaemonClient}
-          initial={initialA}
-          workspaces={TRUSTED_WORKSPACES}
-          narrow={false}
-          onClose={vi.fn()}
-        />
-      </I18nProvider>,
+      wrap(client, mkInit({ defaultModelId: 'model-b' })),
     );
+    const sel = screen.getByRole('combobox') as HTMLSelectElement;
+    expect([sel.value, btn('Analyze').disabled]).toEqual(['model-b', false]);
 
-    const select = screen.getByRole('combobox') as HTMLSelectElement;
-    expect(select.value).toBe('model-b');
-    expect(
-      (screen.getByRole('button', { name: 'Analyze' }) as HTMLButtonElement)
-        .disabled,
-    ).toBe(false);
-
-    fireEvent.change(select, { target: { value: 'model-a' } });
-    expect(select.value).toBe('model-a');
-
-    rerender(
-      <I18nProvider language="en">
-        <InboxAgent
-          client={client as unknown as DaemonClient}
-          initial={makeInitial({ defaultModelId: 'model-b' })}
-          workspaces={TRUSTED_WORKSPACES}
-          narrow={false}
-          onClose={vi.fn()}
-        />
-      </I18nProvider>,
-    );
-    expect(select.value).toBe('model-a');
+    fireEvent.change(sel, { target: { value: 'model-a' } });
+    expect(sel.value).toBe('model-a');
+    rerender(wrap(client, mkInit({ defaultModelId: 'model-b' })));
+    expect(sel.value).toBe('model-a');
 
     cleanup();
-
-    render(
-      <I18nProvider language="en">
-        <InboxAgent
-          client={client as unknown as DaemonClient}
-          initial={makeInitial({ defaultModelId: 'missing-model' })}
-          workspaces={TRUSTED_WORKSPACES}
-          narrow={false}
-          onClose={vi.fn()}
-        />
-      </I18nProvider>,
-    );
-    expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('');
-    expect(
-      (screen.getByRole('button', { name: 'Analyze' }) as HTMLButtonElement)
-        .disabled,
-    ).toBe(true);
+    render(wrap(client, mkInit({ defaultModelId: 'missing-model' })));
+    const sel2 = screen.getByRole('combobox') as HTMLSelectElement;
+    expect([sel2.value, btn('Analyze').disabled]).toEqual(['', true]);
   });
 
-  it('renders denoising stats, action plan checklist, plain-text prompt preview, read-only escalations, and executes with double-submit guard', async () => {
-    const client = makeMockClient();
-    client.analyzeInbox.mockResolvedValueOnce(makeAnalysis());
-    const execDeferred = Promise.withResolvers<DaemonInboxExecuteResult>();
-    client.executeInboxActions.mockReturnValueOnce(execDeferred.promise);
+  it('renders stats, checklist, plain-text prompt preview, read-only escalations, execute double-submit guard, and undo', async () => {
+    const client = mkClient();
+    client.analyzeInbox.mockResolvedValueOnce(mkAnalysis());
+    const execDef = Promise.withResolvers<DaemonInboxExecuteResult>();
+    client.executeInboxActions.mockReturnValueOnce(execDef.promise);
 
-    const initial = makeInitial({ defaultModelId: 'model-a' });
-    render(
-      <I18nProvider language="en">
-        <InboxAgent
-          client={client as unknown as DaemonClient}
-          initial={initial}
-          workspaces={TRUSTED_WORKSPACES}
-          narrow={false}
-          onClose={vi.fn()}
-        />
-      </I18nProvider>,
-    );
+    const init = mkInit({ defaultModelId: 'model-a' });
+    render(wrap(client, init));
+    fireEvent.click(btn('Analyze'));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Analyze' }));
-
-    const stats = await screen.findByTestId('inbox-agent-stats');
-    expect(stats.textContent).toBe(
+    expect((await screen.findByTestId('inbox-agent-stats')).textContent).toBe(
       '14 events · 5 clustered · 3 auto-clean · 2 active suppressed',
     );
+    const [cleanCb, pbCb] = [
+      btnById('inbox-action-checkbox-act-clean'),
+      btnById('inbox-action-checkbox-act-playbook'),
+    ];
+    expect([
+      cleanCb.getAttribute('data-state'),
+      pbCb.getAttribute('data-state'),
+    ]).toEqual(['checked', 'unchecked']);
 
-    const cleanCheckbox = screen.getByTestId(
-      'inbox-action-checkbox-act-clean',
-    ) as HTMLButtonElement;
-    const playbookCheckbox = screen.getByTestId(
-      'inbox-action-checkbox-act-playbook',
-    ) as HTMLButtonElement;
-    expect(cleanCheckbox.getAttribute('data-state')).toBe('checked');
-    expect(playbookCheckbox.getAttribute('data-state')).toBe('unchecked');
-
-    const promptPreview = screen.getByTestId(
-      'inbox-action-prompt-act-playbook',
-    );
-    expect(promptPreview.textContent).toBe(
+    const preview = byId('inbox-action-prompt-act-playbook');
+    expect(preview.textContent).toBe(
       'Inspect failing shard for PR #102. <script>alert(1)</script>',
     );
-    expect(promptPreview.querySelector('script')).toBeNull();
+    expect(preview.querySelector('script')).toBeNull();
 
-    const escalations = screen.getByTestId('inbox-agent-escalations');
-    expect(within(escalations).queryAllByRole('checkbox')).toHaveLength(0);
+    const esc = byId('inbox-agent-escalations');
+    expect(within(esc).queryAllByRole('checkbox')).toHaveLength(0);
+    expect(esc.querySelector('[data-variant="destructive"]')).toBeNull();
+    const uBtn = within(esc).getByRole('button', {
+      name: /Untrusted workspace prompt/,
+    });
+    expect((uBtn as HTMLButtonElement).disabled).toBe(true);
     expect(
-      escalations.querySelector('[data-variant="destructive"]'),
-    ).toBeNull();
-    expect(
-      (
-        within(escalations).getByRole('button', {
-          name: /Untrusted workspace prompt/,
-        }) as HTMLButtonElement
-      ).disabled,
-    ).toBe(true);
-    expect(
-      within(screen.getByTestId('inbox-agent-deferred')).queryAllByRole(
-        'checkbox',
-      ),
+      within(byId('inbox-agent-deferred')).queryAllByRole('checkbox'),
     ).toHaveLength(0);
 
-    const approveBtn = screen.getByTestId(
-      'inbox-agent-approve-run',
-    ) as HTMLButtonElement;
-    expect(approveBtn.textContent).toBe('Approve & run (1)');
+    const approve = btnById('inbox-agent-approve-run');
+    expect(approve.textContent).toBe('Approve & run (1)');
 
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Select all executable' }),
-    );
-    expect(approveBtn.textContent).toBe('Approve & run (2)');
-    expect(playbookCheckbox.getAttribute('data-state')).toBe('checked');
+    fireEvent.click(btn('Select all executable'));
+    expect([approve.textContent, pbCb.getAttribute('data-state')]).toEqual([
+      'Approve & run (2)',
+      'checked',
+    ]);
+    fireEvent.click(btn('Clear'));
+    expect([approve.textContent, approve.disabled]).toEqual([
+      'Approve & run (0)',
+      true,
+    ]);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
-    expect(approveBtn.textContent).toBe('Approve & run (0)');
-    expect(approveBtn.disabled).toBe(true);
-
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Select all executable' }),
-    );
-    expect(approveBtn.textContent).toBe('Approve & run (2)');
-
-    fireEvent.click(approveBtn);
-    fireEvent.click(approveBtn);
+    fireEvent.click(btn('Select all executable'));
+    fireEvent.click(approve);
+    fireEvent.click(approve);
     expect(client.executeInboxActions).toHaveBeenCalledTimes(1);
     expect(client.executeInboxActions).toHaveBeenCalledWith(
       { actionIds: ['act-clean', 'act-playbook'], confirmed: true },
       expect.any(AbortSignal),
     );
-    expect(approveBtn.disabled).toBe(true);
+    expect(approve.disabled).toBe(true);
 
-    await act(async () => {
-      execDeferred.resolve({
-        results: [
-          makeAuditEntry({
-            executionId: 'exec-1',
-            actionId: 'act-clean',
-            status: 'succeeded',
-            canUndo: true,
-          }),
-          makeAuditEntry({
-            executionId: 'exec-2',
-            actionId: 'act-playbook',
-            kind: 'dispatch_playbook',
-            title: 'Fix PR #102 flaky CI',
-            status: 'skipped_busy',
-            detail: 'Session is currently running a turn',
-            canUndo: false,
-            executedAt: 1_700_000_000_500,
-          }),
-        ],
-      });
+    const pbRes = mkAudit({
+      executionId: 'exec-2',
+      actionId: 'act-playbook',
+      kind: 'dispatch_playbook',
+      title: 'Fix PR #102 flaky CI',
+      status: 'skipped_busy',
+      detail: 'Session is currently running a turn',
+      canUndo: false,
+      executedAt: T0 + 500,
     });
+    await act(async () => execDef.resolve({ results: [mkAudit(), pbRes] }));
 
-    await waitFor(() => {
-      expect(
-        screen.getByTestId('inbox-action-outcome-act-clean').textContent,
-      ).toBe('Succeeded');
-    });
-    const skippedBadge = screen.getByTestId(
-      'inbox-action-outcome-act-playbook',
+    await waitFor(() =>
+      expect(byId('inbox-action-outcome-act-clean').textContent).toBe(
+        'Succeeded',
+      ),
     );
-    expect(skippedBadge.textContent).toBe('Skipped (busy)');
-    expect(skippedBadge.getAttribute('data-variant')).toBe('outline');
-    expect(
-      screen
-        .getByTestId('inbox-action-outcome-act-clean')
-        .getAttribute('data-variant'),
-    ).toBe('secondary');
-    expect(cleanCheckbox.disabled).toBe(true);
-    expect(approveBtn.textContent).toBe('Approve & run (0)');
-    expect(initial.mergeAudit).toHaveBeenCalledTimes(1);
-    expect(screen.getByTestId('inbox-agent-audit')).toBeTruthy();
+    expect([
+      v('inbox-action-outcome-act-clean'),
+      byId('inbox-action-outcome-act-playbook').textContent,
+      v('inbox-action-outcome-act-playbook'),
+      cleanCb.disabled,
+      approve.textContent,
+    ]).toEqual([
+      'secondary',
+      'Skipped (busy)',
+      'outline',
+      true,
+      'Approve & run (0)',
+    ]);
+    expect(init.mergeAudit).toHaveBeenCalledTimes(1);
+    expect(byId('inbox-agent-audit')).toBeTruthy();
 
     client.undoInboxAction.mockResolvedValueOnce({
-      entry: makeAuditEntry({
-        executionId: 'exec-1',
-        actionId: 'act-clean',
-        status: 'undone',
-        undoneAt: 1_700_000_005_000,
+      entry: mkAudit({ status: 'undone', undoneAt: T0 + 5000, canUndo: false }),
+    });
+    fireEvent.click(byId('inbox-audit-undo-exec-1'));
+    await waitFor(() =>
+      expect(byId('inbox-action-outcome-act-clean').textContent).toBe('Undone'),
+    );
+    expect([
+      v('inbox-action-outcome-act-clean'),
+      cleanCb.disabled,
+      cleanCb.getAttribute('data-state'),
+    ]).toEqual(['outline', false, 'unchecked']);
+  });
+
+  it('uses destructive badge only for failed status and preserves selection on RPC error', async () => {
+    const client = mkClient();
+    const actions = [
+      mkAct({ actionId: 'a-fail' }),
+      mkAct({ actionId: 'a-stale', title: 'Stale item' }),
+      mkAct({ actionId: 'a-watch', title: 'Watched item' }),
+    ];
+    client.analyzeInbox.mockResolvedValueOnce(mkAnalysis({ actions }));
+    const results = [
+      mkAudit({
+        executionId: 'e-fail',
+        actionId: 'a-fail',
+        status: 'failed',
+        detail: 'Denied',
         canUndo: false,
       }),
-    });
-    fireEvent.click(screen.getByTestId('inbox-audit-undo-exec-1'));
-    await waitFor(() => {
-      expect(
-        screen.getByTestId('inbox-action-outcome-act-clean').textContent,
-      ).toBe('Undone');
-    });
-    expect(
-      screen
-        .getByTestId('inbox-action-outcome-act-clean')
-        .getAttribute('data-variant'),
-    ).toBe('outline');
-    expect(cleanCheckbox.disabled).toBe(false);
-    expect(cleanCheckbox.getAttribute('data-state')).toBe('unchecked');
-  });
-
-  it('uses destructive badge only for failed status and preserves selection on execute RPC error', async () => {
-    const client = makeMockClient();
-    client.analyzeInbox.mockResolvedValueOnce(
-      makeAnalysis({
-        actions: [
-          makeAction({ actionId: 'a-fail', risk: 'low' }),
-          makeAction({ actionId: 'a-stale', risk: 'low', title: 'Stale item' }),
-          makeAction({
-            actionId: 'a-watch',
-            risk: 'low',
-            title: 'Watched item',
-          }),
-        ],
+      mkAudit({
+        executionId: 'e-stale',
+        actionId: 'a-stale',
+        status: 'skipped_stale',
+        canUndo: false,
       }),
-    );
+      mkAudit({
+        executionId: 'e-watch',
+        actionId: 'a-watch',
+        status: 'skipped_watching',
+        canUndo: false,
+      }),
+    ];
     client.executeInboxActions
       .mockRejectedValueOnce(new Error('network down'))
-      .mockResolvedValueOnce({
-        results: [
-          makeAuditEntry({
-            executionId: 'e-fail',
-            actionId: 'a-fail',
-            status: 'failed',
-            detail: 'Permission denied',
-            canUndo: false,
-          }),
-          makeAuditEntry({
-            executionId: 'e-stale',
-            actionId: 'a-stale',
-            status: 'skipped_stale',
-            canUndo: false,
-          }),
-          makeAuditEntry({
-            executionId: 'e-watch',
-            actionId: 'a-watch',
-            status: 'skipped_watching',
-            canUndo: false,
-          }),
-        ],
-      });
+      .mockResolvedValueOnce({ results });
 
-    render(
-      <I18nProvider language="en">
-        <InboxAgent
-          client={client as unknown as DaemonClient}
-          initial={makeInitial({ defaultModelId: 'model-a' })}
-          workspaces={TRUSTED_WORKSPACES}
-          narrow={false}
-          onClose={vi.fn()}
-        />
-      </I18nProvider>,
-    );
+    render(wrap(client, mkInit({ defaultModelId: 'model-a' })));
+    fireEvent.click(btn('Analyze'));
+    const approve = await screen.findByTestId('inbox-agent-approve-run');
+    expect(approve.textContent).toBe('Approve & run (3)');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Analyze' }));
-    const approveBtn = await screen.findByTestId('inbox-agent-approve-run');
-    expect(approveBtn.textContent).toBe('Approve & run (3)');
-
-    fireEvent.click(approveBtn);
-    await waitFor(() => {
+    fireEvent.click(approve);
+    await waitFor(() =>
       expect(screen.getByRole('alert').textContent).toContain(
         'Execution failed',
-      );
-    });
-    expect(approveBtn.textContent).toBe('Approve & run (3)');
+      ),
+    );
+    expect(approve.textContent).toBe('Approve & run (3)');
 
-    fireEvent.click(approveBtn);
-    await waitFor(() => {
-      expect(
-        screen.getByTestId('inbox-action-outcome-a-fail').textContent,
-      ).toBe('Failed');
-    });
-    expect(
-      screen
-        .getByTestId('inbox-action-outcome-a-fail')
-        .getAttribute('data-variant'),
-    ).toBe('destructive');
-    expect(
-      screen
-        .getByTestId('inbox-action-outcome-a-stale')
-        .getAttribute('data-variant'),
-    ).toBe('outline');
-    expect(
-      screen
-        .getByTestId('inbox-action-outcome-a-watch')
-        .getAttribute('data-variant'),
-    ).toBe('outline');
-    expect(
-      screen
-        .getByTestId('inbox-audit-status-e-fail')
-        .getAttribute('data-variant'),
-    ).toBe('destructive');
+    fireEvent.click(approve);
+    await waitFor(() =>
+      expect(byId('inbox-action-outcome-a-fail').textContent).toBe('Failed'),
+    );
+    expect([
+      v('inbox-action-outcome-a-fail'),
+      v('inbox-action-outcome-a-stale'),
+      v('inbox-action-outcome-a-watch'),
+      v('inbox-audit-status-e-fail'),
+    ]).toEqual(['destructive', 'outline', 'outline', 'destructive']);
   });
 
-  it('locks undo per entry independently, updates entry to undone, and surfaces undo errors', async () => {
-    const client = makeMockClient();
-    const undoA = Promise.withResolvers<DaemonInboxUndoResult>();
-    const undoB = Promise.withResolvers<DaemonInboxUndoResult>();
+  it('locks undo per entry independently, updates to undone, and surfaces undo errors', async () => {
+    const client = mkClient();
+    const uA = Promise.withResolvers<DaemonInboxUndoResult>();
+    const uB = Promise.withResolvers<DaemonInboxUndoResult>();
     client.undoInboxAction
-      .mockReturnValueOnce(undoA.promise)
-      .mockReturnValueOnce(undoB.promise);
+      .mockReturnValueOnce(uA.promise)
+      .mockReturnValueOnce(uB.promise);
 
-    const entryA = makeAuditEntry({
+    const eA = mkAudit({
       executionId: 'exec-a',
       actionId: 'act-a',
-      title: 'Archive session A',
-      executedAt: 1_700_000_002_000,
-      canUndo: true,
+      title: 'Archive A',
+      executedAt: T0 + 2000,
     });
-    const entryB = makeAuditEntry({
+    const eB = mkAudit({
       executionId: 'exec-b',
       actionId: 'act-b',
-      title: 'Archive session B',
-      executedAt: 1_700_000_001_000,
-      canUndo: true,
+      title: 'Archive B',
+      executedAt: T0 + 1000,
     });
-    const entryNoUndo = makeAuditEntry({
+    const eC = mkAudit({
       executionId: 'exec-c',
       actionId: 'act-c',
-      title: 'Dispatch playbook C',
+      title: 'Playbook C',
       kind: 'dispatch_playbook',
-      executedAt: 1_700_000_000_000,
       canUndo: false,
     });
-
     render(
-      <I18nProvider language="en">
-        <InboxAgent
-          client={client as unknown as DaemonClient}
-          initial={makeInitial({
-            defaultModelId: 'model-a',
-            audit: [entryA, entryB, entryNoUndo],
-          })}
-          workspaces={TRUSTED_WORKSPACES}
-          narrow={false}
-          onClose={vi.fn()}
-        />
-      </I18nProvider>,
+      wrap(client, mkInit({ defaultModelId: 'model-a', audit: [eA, eB, eC] })),
     );
 
-    expect(screen.queryByTestId('inbox-audit-undo-exec-c')).toBeNull();
-    const undoBtnA = screen.getByTestId(
-      'inbox-audit-undo-exec-a',
-    ) as HTMLButtonElement;
-    const undoBtnB = screen.getByTestId(
-      'inbox-audit-undo-exec-b',
-    ) as HTMLButtonElement;
+    expect(qId('inbox-audit-undo-exec-c')).toBeNull();
+    const [btnA, btnB] = [
+      btnById('inbox-audit-undo-exec-a'),
+      btnById('inbox-audit-undo-exec-b'),
+    ];
+    fireEvent.click(btnA);
+    fireEvent.click(btnA);
+    expect([
+      client.undoInboxAction.mock.calls.length,
+      btnA.disabled,
+      btnB.disabled,
+    ]).toEqual([1, true, false]);
 
-    fireEvent.click(undoBtnA);
-    fireEvent.click(undoBtnA);
-    expect(client.undoInboxAction).toHaveBeenCalledTimes(1);
-    expect(undoBtnA.disabled).toBe(true);
-    expect(undoBtnB.disabled).toBe(false);
-
-    fireEvent.click(undoBtnB);
+    fireEvent.click(btnB);
     expect(client.undoInboxAction).toHaveBeenCalledTimes(2);
     expect(client.undoInboxAction).toHaveBeenNthCalledWith(
       1,
@@ -604,110 +463,94 @@ describe('InboxAgent Copilot UI', () => {
     );
 
     await act(async () => {
-      undoA.resolve({
+      uA.resolve({
         entry: {
-          ...entryA,
+          ...eA,
           status: 'undone',
-          undoneAt: 1_700_000_010_000,
+          undoneAt: T0 + 10_000,
           canUndo: false,
         },
       });
-      undoB.reject(new Error('undo failed'));
+      uB.reject(new Error('undo failed'));
     });
 
-    await waitFor(() => {
-      expect(screen.getByTestId('inbox-audit-status-exec-a').textContent).toBe(
-        'Undone',
-      );
-    });
-    expect(screen.queryByTestId('inbox-audit-undo-exec-a')).toBeNull();
+    await waitFor(() =>
+      expect(byId('inbox-audit-status-exec-a').textContent).toBe('Undone'),
+    );
+    expect(qId('inbox-audit-undo-exec-a')).toBeNull();
     expect(
-      within(screen.getByTestId('inbox-audit-entry-exec-b')).getByRole('alert')
-        .textContent,
+      within(byId('inbox-audit-entry-exec-b')).getByRole('alert').textContent,
     ).toContain('Undo failed');
-    expect(
-      (screen.getByTestId('inbox-audit-undo-exec-b') as HTMLButtonElement)
-        .disabled,
-    ).toBe(false);
+    expect(btnById('inbox-audit-undo-exec-b').disabled).toBe(false);
 
-    const toggle = screen.getByTestId('inbox-agent-audit-toggle');
+    const toggle = byId('inbox-agent-audit-toggle');
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     fireEvent.click(toggle);
-    expect(toggle.getAttribute('aria-expanded')).toBe('false');
-    expect(screen.queryByTestId('inbox-audit-entry-exec-a')).toBeNull();
+    expect([
+      toggle.getAttribute('aria-expanded'),
+      qId('inbox-audit-entry-exec-a'),
+    ]).toEqual(['false', null]);
   });
 
-  it('degrades gracefully on older SDK mocks without executeInboxActions or undoInboxAction and preserves legacy view', async () => {
-    const legacyClient = {
+  it('degrades gracefully on older SDK mocks without execute/undo methods', async () => {
+    const legacyReply = {
+      answer: 'Legacy summary',
+      groups: [
+        {
+          title: 'Legacy group',
+          reason: 'Check manually',
+          disposition: 'human',
+          eventIds: [],
+        },
+      ],
+      events: [],
+    };
+    const legacy = {
       analyzeInbox: vi
         .fn()
-        .mockResolvedValueOnce({
-          answer: 'Legacy summary',
-          groups: [
-            {
-              title: 'Legacy group',
-              reason: 'Check manually',
-              disposition: 'human',
-              eventIds: [],
-            },
-          ],
-          events: [],
-        })
-        .mockResolvedValueOnce(makeAnalysis()),
+        .mockResolvedValueOnce(legacyReply)
+        .mockResolvedValueOnce(mkAnalysis()),
       workspaceById: vi.fn(),
     };
 
     render(
-      <I18nProvider language="en">
-        <InboxAgent
-          client={legacyClient as unknown as DaemonClient}
-          initial={makeInitial({
-            defaultModelId: 'model-a',
-            audit: [makeAuditEntry({ canUndo: true })],
-          })}
-          workspaces={TRUSTED_WORKSPACES}
-          narrow={false}
-          onClose={vi.fn()}
-        />
-      </I18nProvider>,
+      wrap(legacy, mkInit({ defaultModelId: 'model-a', audit: [mkAudit()] })),
     );
-
-    expect(screen.queryByTestId('inbox-audit-undo-exec-1')).toBeNull();
+    expect(qId('inbox-audit-undo-exec-1')).toBeNull();
     expect(screen.getByText(/Read-only\./)).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Analyze' }));
+    fireEvent.click(btn('Analyze'));
     await screen.findByText('Legacy group');
-    expect(screen.queryByTestId('inbox-agent-stats')).toBeNull();
-    expect(screen.queryByTestId('inbox-agent-action-plan')).toBeNull();
+    expect([qId('inbox-agent-stats'), qId('inbox-agent-action-plan')]).toEqual([
+      null,
+      null,
+    ]);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Analyze' }));
-    const approveBtn = (await screen.findByTestId(
+    fireEvent.click(btn('Analyze'));
+    const approve = (await screen.findByTestId(
       'inbox-agent-approve-run',
     )) as HTMLButtonElement;
-    expect(approveBtn.disabled).toBe(true);
-    expect(
-      (
-        screen.getByTestId(
-          'inbox-action-checkbox-act-clean',
-        ) as HTMLButtonElement
-      ).disabled,
-    ).toBe(true);
+    expect([
+      approve.disabled,
+      btnById('inbox-action-checkbox-act-clean').disabled,
+    ]).toEqual([true, true]);
     expect(
       screen.getByText('Action execution is unavailable on this daemon.'),
     ).toBeTruthy();
   });
 
-  it('supports narrow-screen source preview from escalation action, Escape restoration, and audit persistence across overlay reopen via useInboxAgent', async () => {
-    const client = makeMockClient();
-    client.getInboxAgent.mockResolvedValueOnce({
+  it('supports narrow-screen source preview, Escape restoration, and audit persistence via useInboxAgent', async () => {
+    const client = mkClient();
+    const state = {
       models: [{ id: 'model-a', label: 'Model A' }],
       messages: [],
       defaultModelId: 'model-a',
       audit: [],
-    });
-    client.analyzeInbox.mockResolvedValueOnce(makeAnalysis());
+    };
+    client.getInboxAgent.mockResolvedValueOnce(state);
+    client.analyzeInbox.mockResolvedValueOnce(mkAnalysis());
     client.executeInboxActions.mockResolvedValueOnce({
-      results: [makeAuditEntry({ executionId: 'exec-persist', canUndo: true })],
+      results: [mkAudit({ executionId: 'exec-persist' })],
     });
 
     function Harness() {
@@ -722,7 +565,7 @@ describe('InboxAgent Copilot UI', () => {
             <InboxAgent
               client={client as unknown as DaemonClient}
               initial={agent}
-              workspaces={TRUSTED_WORKSPACES}
+              workspaces={WS}
               narrow={true}
               onClose={() => setOpen(false)}
             />
@@ -736,35 +579,31 @@ describe('InboxAgent Copilot UI', () => {
         <Harness />
       </I18nProvider>,
     );
-
     const analyzeBtn = await screen.findByRole('button', { name: 'Analyze' });
     expect(client.getInboxAgent).toHaveBeenCalledTimes(1);
     fireEvent.click(analyzeBtn);
 
-    const escalations = await screen.findByTestId('inbox-agent-escalations');
+    const esc = await screen.findByTestId('inbox-agent-escalations');
     fireEvent.click(
-      within(escalations).getByRole('button', { name: /Needs shell approval/ }),
+      within(esc).getByRole('button', { name: /Needs shell approval/ }),
     );
-
     await screen.findByText('Readonly session transcript body');
     expect(client.workspaceById).toHaveBeenCalledWith('ws-1');
 
     const region = screen.getByRole('region', { name: 'Inbox Agent' });
     fireEvent.keyDown(region, { key: 'Escape' });
-    await waitFor(() => {
-      expect(screen.queryByTestId('inbox-source-back')).toBeNull();
-    });
-    expect(screen.getByTestId('inbox-agent-action-plan')).toBeTruthy();
+    await waitFor(() => expect(qId('inbox-source-back')).toBeNull());
+    expect(byId('inbox-agent-action-plan')).toBeTruthy();
 
-    fireEvent.click(screen.getByTestId('inbox-agent-approve-run'));
+    fireEvent.click(byId('inbox-agent-approve-run'));
     await screen.findByTestId('inbox-audit-entry-exec-persist');
 
     fireEvent.keyDown(region, { key: 'Escape' });
-    await waitFor(() => {
-      expect(screen.queryByRole('region', { name: 'Inbox Agent' })).toBeNull();
-    });
+    await waitFor(() =>
+      expect(screen.queryByRole('region', { name: 'Inbox Agent' })).toBeNull(),
+    );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Reopen' }));
+    fireEvent.click(btn('Reopen'));
     expect(
       await screen.findByTestId('inbox-audit-entry-exec-persist'),
     ).toBeTruthy();

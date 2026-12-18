@@ -246,6 +246,8 @@ function buildRequest(
   protocol: InboxModelProtocol,
   messages: ReadonlyArray<{ role: string; content: string }>,
 ): { headers: Record<string, string>; body: string } {
+  const parsed = strictMessages.safeParse(messages);
+  if (!parsed.success) throw new Error('Invalid inbox messages');
   switch (protocol) {
     case 'openai':
       return {
@@ -255,13 +257,11 @@ function buildRequest(
         },
         body: JSON.stringify({
           model: route.model,
-          messages,
+          messages: parsed.data,
           max_tokens: MAX_TOKENS,
         }),
       };
-    case 'anthropic': {
-      const parsed = strictMessages.safeParse(messages);
-      if (!parsed.success) throw new Error('Invalid inbox messages');
+    case 'anthropic':
       return {
         headers: {
           'Content-Type': 'application/json',
@@ -274,10 +274,7 @@ function buildRequest(
           messages: parsed.data,
         }),
       };
-    }
-    case 'gemini': {
-      const parsed = strictMessages.safeParse(messages);
-      if (!parsed.success) throw new Error('Invalid inbox messages');
+    case 'gemini':
       return {
         headers: {
           'Content-Type': 'application/json',
@@ -291,7 +288,6 @@ function buildRequest(
           generationConfig: { maxOutputTokens: MAX_TOKENS },
         }),
       };
-    }
     default:
       throw new Error('Inbox model failed');
   }

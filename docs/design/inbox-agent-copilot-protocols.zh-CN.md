@@ -65,6 +65,7 @@
 各协议线契约：
 
 - **`'openai'`**：
+  - 发送前校验输入：非空 `messages` 数组，每项严格为 `{ role: 'user' | 'assistant', content: string }`（拒绝空数组及 `system` / `tool` / 未知角色，剥离额外字段）。
   - 请求头：`Content-Type: application/json`、`Authorization: Bearer ${route.apiKey}`。
   - 请求体：`{ model: route.model, messages, max_tokens: 4096 }`。
   - 响应校验：单元素 `choices` 元组；可选 `finish_reason: 'stop'`；`message.role === 'assistant'`；`message.content` 通过 `text` 校验；`tool_calls` 与 `function_call` 必须为 `null` 或 `undefined`。

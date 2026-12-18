@@ -24,51 +24,49 @@ import {
   type InboxActionCandidate,
   type InboxExecutorDeps,
 } from './executor.js';
+import { deferred } from './inbox-fixtures.test-helper.js';
 
-interface FakeRuntime {
+interface FakeRt {
   workspaceId: string;
 }
 
-function deferred<T>() {
-  let resolve!: (value: T | PromiseLike<T>) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
-
-function makeCandidate(
-  overrides: Partial<InboxActionCandidate> = {},
-): InboxActionCandidate {
-  const kind = overrides.kind ?? 'archive_session';
+const c = (
+  actionId = 'action-1',
+  sessionId = 'sess-1',
+  o: Partial<InboxActionCandidate> = {},
+): InboxActionCandidate => {
+  const kind = o.kind ?? 'archive_session';
+  const pbX =
+    kind === 'dispatch_playbook'
+      ? { playbookId: 'pb-fix-ci', promptText: 'Check CI logs and fix tests.' }
+      : {};
   return {
-    actionId: 'action-1',
+    actionId,
     kind,
     workspaceId: 'ws-1',
-    sessionId: 'sess-1',
+    sessionId,
     eventId: 'evt-1',
     eventVersion: 'ver-1',
     title: kind === 'archive_session' ? 'Archive session' : 'Run playbook',
     reason: 'Session completed cleanly',
     issuedAt: 10_000,
-    ...(kind === 'dispatch_playbook'
-      ? { playbookId: 'pb-fix-ci', promptText: 'Check CI logs and fix tests.' }
-      : {}),
-    ...overrides,
+    ...pbX,
+    ...o,
   };
-}
+};
+const pb = (
+  id: string,
+  sid = 'sess-1',
+  o: Partial<InboxActionCandidate> = {},
+) => c(id, sid, { kind: 'dispatch_playbook', ...o });
 
-function makeDeps(overrides: Partial<InboxExecutorDeps<FakeRuntime>> = {}) {
-  const runtimes = new Map<string, FakeRuntime>([
+function mkDeps(o: Partial<InboxExecutorDeps<FakeRt>> = {}) {
+  const rts = new Map<string, FakeRt>([
     ['ws-1', { workspaceId: 'ws-1' }],
     ['ws-2', { workspaceId: 'ws-2' }],
   ]);
-  const deps: InboxExecutorDeps<FakeRuntime> = {
-    getTrustedRuntime: vi.fn((workspaceId: string) =>
-      runtimes.get(workspaceId),
-    ),
+  const deps: InboxExecutorDeps<FakeRt> = {
+    getTrustedRuntime: vi.fn((id: string) => rts.get(id)),
     isEventVersionCurrent: vi.fn(() => true),
     isSessionIdle: vi.fn(async () => true),
     hasActivePrWatch: vi.fn(async () => false),
@@ -76,73 +74,64 @@ function makeDeps(overrides: Partial<InboxExecutorDeps<FakeRuntime>> = {}) {
     unarchiveSession: vi.fn(async () => ({ ok: true as const })),
     dispatchPrompt: vi.fn(async () => ({ ok: true as const })),
     now: () => 10_000,
-    ...overrides,
+    ...o,
   };
-  return { deps, runtimes };
+  return { deps, rts };
 }
 
-const tempDirs: string[] = [];
+type Exec = ReturnType<typeof createInboxActionExecutor<FakeRt>>;
+const run = (ex: Exec, actionIds: string[], confirmed = true) =>
+  ex.execute({ actionIds, confirmed });
+const reg = (ex: Exec, ...items: InboxActionCandidate[]) =>
+  ex.registerCandidates(items);
+const err = (p: Promise<unknown>, status: number, message?: string) =>
+  expect(p).rejects.toMatchObject({
+    name: 'InboxExecutionError',
+    status,
+    ...(message ? { message } : {}),
+  });
+const rows = (res: Awaited<ReturnType<Exec['execute']>>) =>
+  res.map((r) => [r.actionId, r.status, r.detail, r.canUndo]);
 
-function createTempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'inbox-executor-'));
-  tempDirs.push(dir);
-  return dir;
-}
-
+const dirs: string[] = [];
+const tmp = () => {
+  const d = mkdtempSync(join(tmpdir(), 'inbox-executor-'));
+  dirs.push(d);
+  return d;
+};
 afterEach(() => {
   vi.restoreAllMocks();
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true });
-  }
+  while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
 });
 
 describe('createInboxActionExecutor', () => {
   it('rejects unconfirmed, empty, malformed, and oversized batches without consuming candidates', async () => {
-    const { deps } = makeDeps();
-    const executor = createInboxActionExecutor(deps);
-    executor.registerCandidates([makeCandidate({ actionId: 'a1' })]);
-
-    await expect(
-      executor.execute({ actionIds: ['a1'], confirmed: false }),
-    ).rejects.toMatchObject({
-      name: 'InboxExecutionError',
-      status: 400,
-    });
-    await expect(
-      executor.execute({ actionIds: [], confirmed: true }),
-    ).rejects.toBeInstanceOf(InboxExecutionError);
-    await expect(
-      executor.execute({
-        actionIds: Array.from({ length: 101 }, (_, i) => `a-${i}`),
-        confirmed: true,
-      }),
-    ).rejects.toMatchObject({ status: 400 });
-    await expect(
-      executor.execute({ actionIds: ['   '], confirmed: true }),
-    ).rejects.toMatchObject({ status: 400 });
-
+    const { deps } = mkDeps();
+    const ex = createInboxActionExecutor(deps);
+    reg(ex, c('a1'));
+    const over = Array.from({ length: 101 }, (_, i) => `a-${i}`);
+    for (const [ids, ok] of [
+      [['a1'], false],
+      [[], true],
+      [over, true],
+      [['   '], true],
+    ] as Array<[string[], boolean]>) {
+      await err(run(ex, ids, ok), 400);
+    }
     expect(deps.archiveSession).not.toHaveBeenCalled();
 
-    // Candidates were not consumed by rejected requests; dedup preserves request order.
-    executor.registerCandidates([
-      makeCandidate({ actionId: 'a2', sessionId: 'sess-2' }),
-    ]);
-    const entries = await executor.execute({
-      actionIds: ['a2', 'a1', 'a2', 'a1'],
-      confirmed: true,
-    });
-    expect(entries.map((e) => [e.actionId, e.status, e.canUndo])).toEqual([
-      ['a2', 'succeeded', true],
-      ['a1', 'succeeded', true],
+    reg(ex, c('a2', 'sess-2'));
+    expect(rows(await run(ex, ['a2', 'a1', 'a2', 'a1']))).toEqual([
+      ['a2', 'succeeded', undefined, true],
+      ['a1', 'succeeded', undefined, true],
     ]);
     expect(deps.archiveSession).toHaveBeenCalledTimes(2);
   });
 
-  it('validates candidates atomically and isolates stored fields from caller mutation or client payload forgery', async () => {
-    const { deps } = makeDeps();
-    const executor = createInboxActionExecutor(deps);
-
-    const invalidCases: Array<Partial<InboxActionCandidate>> = [
+  it('validates candidates atomically and isolates stored fields from mutation or payload forgery', async () => {
+    const { deps } = mkDeps();
+    const ex = createInboxActionExecutor(deps);
+    const bads: Array<Partial<InboxActionCandidate>> = [
       { actionId: '' },
       { kind: 'delete_session' as InboxActionCandidate['kind'] },
       { workspaceId: '   ' },
@@ -156,33 +145,23 @@ describe('createInboxActionExecutor', () => {
       { kind: 'dispatch_playbook', promptText: undefined },
       { kind: 'dispatch_playbook', promptText: '   ' },
     ];
-    for (const bad of invalidCases) {
+    for (const bad of bads) {
       expect(() =>
-        executor.registerCandidates([
-          makeCandidate({ actionId: 'good-in-bad-batch' }),
-          makeCandidate({ actionId: 'bad', ...bad }),
-        ]),
+        reg(ex, c('good-in-bad-batch'), c('bad', 'sess-1', bad)),
       ).toThrow(InboxExecutionError);
     }
+    expect((await run(ex, ['good-in-bad-batch']))[0].status).toBe(
+      'skipped_stale',
+    );
 
-    // Atomic validation: valid sibling in a rejected registerCandidates call was not registered.
-    const [unregistered] = await executor.execute({
-      actionIds: ['good-in-bad-batch'],
-      confirmed: true,
-    });
-    expect(unregistered.status).toBe('skipped_stale');
-
-    const candidate = makeCandidate({
-      actionId: 'pb-1',
-      kind: 'dispatch_playbook',
+    const item = pb('pb-1', 'sess-1', {
       promptText: 'Original canonical prompt',
     });
-    executor.registerCandidates([candidate]);
-    candidate.promptText = 'Mutated prompt';
-    candidate.workspaceId = 'ws-2';
-    candidate.sessionId = 'sess-evil';
-
-    const forgedRequest = {
+    reg(ex, item);
+    item.promptText = 'Mutated prompt';
+    item.workspaceId = 'ws-2';
+    item.sessionId = 'sess-evil';
+    const forged = {
       actionIds: ['pb-1'],
       confirmed: true,
       promptText: 'Client-injected prompt',
@@ -190,11 +169,13 @@ describe('createInboxActionExecutor', () => {
       sessionId: 'sess-evil',
       kind: 'archive_session',
     };
-    const [result] = await executor.execute(forgedRequest);
-    expect(result.status).toBe('succeeded');
-    expect(result.kind).toBe('dispatch_playbook');
-    expect(result.workspaceId).toBe('ws-1');
-    expect(result.sessionId).toBe('sess-1');
+    const [res] = await ex.execute(forged as Parameters<Exec['execute']>[0]);
+    expect(res).toMatchObject({
+      status: 'succeeded',
+      kind: 'dispatch_playbook',
+      workspaceId: 'ws-1',
+      sessionId: 'sess-1',
+    });
     expect(deps.dispatchPrompt).toHaveBeenCalledWith(
       { workspaceId: 'ws-1' },
       'sess-1',
@@ -203,85 +184,54 @@ describe('createInboxActionExecutor', () => {
     );
   });
 
-  it('returns skipped_stale for forged, expired, evicted, and replayed actionIds without aborting siblings', async () => {
+  it('returns skipped_stale for forged, expired, evicted, and replayed actionIds', async () => {
     let clock = 10_000;
-    const { deps } = makeDeps({
+    const { deps } = mkDeps({
       now: () => clock,
       candidateTtlMs: 5_000,
       maxCandidates: 2,
     });
-    const executor = createInboxActionExecutor(deps);
-
-    executor.registerCandidates([
-      makeCandidate({ actionId: 'oldest', sessionId: 's1', issuedAt: 10_000 }),
-      makeCandidate({ actionId: 'mid', sessionId: 's2', issuedAt: 10_100 }),
-      makeCandidate({ actionId: 'newest', sessionId: 's3', issuedAt: 10_101 }),
-    ]);
-
-    // 'oldest' was evicted by maxCandidates=2; at 15_100, 'mid' hits exact TTL (5_000) while 'newest' is TTL - 1 (4_999).
+    const ex = createInboxActionExecutor(deps);
+    reg(
+      ex,
+      c('oldest', 's1', { issuedAt: 10_000 }),
+      c('mid', 's2', { issuedAt: 10_100 }),
+      c('newest', 's3', { issuedAt: 10_101 }),
+    );
     clock = 15_100;
-    const results = await executor.execute({
-      actionIds: ['forged-id', 'oldest', 'mid', 'newest'],
-      confirmed: true,
-    });
-
-    expect(results.map((r) => [r.actionId, r.status, r.canUndo])).toEqual([
-      ['forged-id', 'skipped_stale', false],
-      ['oldest', 'skipped_stale', false],
-      ['mid', 'skipped_stale', false],
-      ['newest', 'succeeded', true],
+    const exp = 'Action expired or already executed';
+    expect(
+      rows(await run(ex, ['forged-id', 'oldest', 'mid', 'newest'])),
+    ).toEqual([
+      ['forged-id', 'skipped_stale', exp, false],
+      ['oldest', 'skipped_stale', exp, false],
+      ['mid', 'skipped_stale', exp, false],
+      ['newest', 'succeeded', undefined, true],
     ]);
-    expect(results[0].detail).toBe('Action expired or already executed');
-    expect(results[2].detail).toBe('Action expired or already executed');
-
-    // Replaying 'newest' returns skipped_stale and never re-invokes archiveSession.
-    const [replay] = await executor.execute({
-      actionIds: ['newest'],
-      confirmed: true,
-    });
-    expect(replay.status).toBe('skipped_stale');
-    expect(replay.detail).toBe('Action expired or already executed');
+    expect(rows(await run(ex, ['newest']))).toEqual([
+      ['newest', 'skipped_stale', exp, false],
+    ]);
     expect(deps.archiveSession).toHaveBeenCalledTimes(1);
   });
 
-  it('enforces per-event optimistic lock without blocking sibling actions in the same batch', async () => {
-    const versions = new Map<string, string>([
+  it('enforces per-event optimistic lock without blocking sibling actions', async () => {
+    const vers = new Map([
       ['evt-1', 'ver-2'],
       ['evt-2', 'ver-1'],
     ]);
-    const { deps } = makeDeps({
-      isEventVersionCurrent: vi.fn(
-        (eventId, eventVersion) => versions.get(eventId) === eventVersion,
-      ),
+    const { deps } = mkDeps({
+      isEventVersionCurrent: vi.fn((id, v) => vers.get(id) === v),
     });
-    const executor = createInboxActionExecutor(deps);
-    executor.registerCandidates([
-      makeCandidate({
-        actionId: 'a1',
-        sessionId: 'sess-1',
-        eventId: 'evt-1',
-        eventVersion: 'ver-1',
-      }),
-      makeCandidate({
-        actionId: 'a2',
-        sessionId: 'sess-2',
-        eventId: 'evt-2',
-        eventVersion: 'ver-1',
-      }),
+    const ex = createInboxActionExecutor(deps);
+    reg(
+      ex,
+      c('a1', 'sess-1', { eventId: 'evt-1' }),
+      c('a2', 'sess-2', { eventId: 'evt-2' }),
+    );
+    expect(rows(await run(ex, ['a1', 'a2']))).toEqual([
+      ['a1', 'skipped_stale', 'Event changed since planning', false],
+      ['a2', 'succeeded', undefined, true],
     ]);
-
-    const results = await executor.execute({
-      actionIds: ['a1', 'a2'],
-      confirmed: true,
-    });
-
-    expect(results.map((r) => r.status)).toEqual([
-      'skipped_stale',
-      'succeeded',
-    ]);
-    expect(results[0].detail).toBe('Event changed since planning');
-    expect(results[0].canUndo).toBe(false);
-    expect(results[1].canUndo).toBe(true);
     expect(deps.archiveSession).toHaveBeenCalledTimes(1);
     expect(deps.archiveSession).toHaveBeenCalledWith(
       { workspaceId: 'ws-1' },
@@ -290,510 +240,281 @@ describe('createInboxActionExecutor', () => {
   });
 
   it('fails closed on untrusted workspace, non-idle session, and active or unreadable PR watch', async () => {
-    const idleBySession = new Map<string, boolean>([
-      ['sess-busy', false],
-      ['sess-watch-true', true],
-      ['sess-watch-undef', true],
-      ['sess-watch-throw', true],
-      ['sess-archive', true],
-    ]);
-    const watchBySession = new Map<string, boolean | undefined>([
+    const watch = new Map<string, boolean | undefined>([
       ['sess-watch-true', true],
       ['sess-watch-undef', undefined],
     ]);
-    const { deps } = makeDeps({
-      isSessionIdle: vi.fn(async (_rt, sid) => idleBySession.get(sid) ?? true),
+    const { deps } = mkDeps({
+      isSessionIdle: vi.fn(async (_rt, sid) => sid !== 'sess-busy'),
       hasActivePrWatch: vi.fn(async (_rt, sid) => {
         if (sid === 'sess-watch-throw') throw new Error('gh probe failed');
-        return watchBySession.get(sid);
+        return watch.get(sid);
       }),
     });
-    const executor = createInboxActionExecutor(deps);
-    executor.registerCandidates([
-      makeCandidate({
-        actionId: 'untrusted',
-        workspaceId: 'ws-untrusted',
-        sessionId: 'sess-u',
-      }),
-      makeCandidate({
-        actionId: 'busy',
-        sessionId: 'sess-busy',
-      }),
-      makeCandidate({
-        actionId: 'watch-true',
-        kind: 'dispatch_playbook',
-        sessionId: 'sess-watch-true',
-      }),
-      makeCandidate({
-        actionId: 'watch-undef',
-        kind: 'dispatch_playbook',
-        sessionId: 'sess-watch-undef',
-      }),
-      makeCandidate({
-        actionId: 'watch-throw',
-        kind: 'dispatch_playbook',
-        sessionId: 'sess-watch-throw',
-      }),
-      makeCandidate({
-        actionId: 'archive-ok',
-        kind: 'archive_session',
-        sessionId: 'sess-archive',
-      }),
-    ]);
-
-    const results = await executor.execute({
-      actionIds: [
-        'untrusted',
-        'busy',
+    const ex = createInboxActionExecutor(deps);
+    reg(
+      ex,
+      c('untrusted', 'sess-u', { workspaceId: 'ws-untrusted' }),
+      c('busy', 'sess-busy'),
+      pb('watch-true', 'sess-watch-true'),
+      pb('watch-undef', 'sess-watch-undef'),
+      pb('watch-throw', 'sess-watch-throw'),
+      c('archive-ok', 'sess-archive'),
+    );
+    const ids = [
+      'untrusted',
+      'busy',
+      'watch-true',
+      'watch-undef',
+      'watch-throw',
+      'archive-ok',
+    ];
+    expect(rows(await run(ex, ids))).toEqual([
+      ['untrusted', 'failed', 'Workspace unavailable or untrusted', false],
+      ['busy', 'skipped_busy', 'Session is no longer idle', false],
+      [
         'watch-true',
-        'watch-undef',
-        'watch-throw',
-        'archive-ok',
+        'skipped_watching',
+        'Active PR watch owns this session',
+        false,
       ],
-      confirmed: true,
-    });
-
-    expect(
-      results.map((r) => ({
-        actionId: r.actionId,
-        status: r.status,
-        detail: r.detail,
-        canUndo: r.canUndo,
-      })),
-    ).toEqual([
-      {
-        actionId: 'untrusted',
-        status: 'failed',
-        detail: 'Workspace unavailable or untrusted',
-        canUndo: false,
-      },
-      {
-        actionId: 'busy',
-        status: 'skipped_busy',
-        detail: 'Session is no longer idle',
-        canUndo: false,
-      },
-      {
-        actionId: 'watch-true',
-        status: 'skipped_watching',
-        detail: 'Active PR watch owns this session',
-        canUndo: false,
-      },
-      {
-        actionId: 'watch-undef',
-        status: 'skipped_watching',
-        detail: 'PR watch status unavailable',
-        canUndo: false,
-      },
-      {
-        actionId: 'watch-throw',
-        status: 'skipped_watching',
-        detail: 'PR watch status unavailable',
-        canUndo: false,
-      },
-      {
-        actionId: 'archive-ok',
-        status: 'succeeded',
-        detail: undefined,
-        canUndo: true,
-      },
+      ['watch-undef', 'skipped_watching', 'PR watch status unavailable', false],
+      ['watch-throw', 'skipped_watching', 'PR watch status unavailable', false],
+      ['archive-ok', 'succeeded', undefined, true],
     ]);
     expect(deps.dispatchPrompt).not.toHaveBeenCalled();
     expect(deps.archiveSession).toHaveBeenCalledTimes(1);
-    // archive_session must not invoke hasActivePrWatch.
     expect(deps.hasActivePrWatch).not.toHaveBeenCalledWith(
       expect.anything(),
       'sess-archive',
     );
   });
 
-  it('rejects overlapping execution on the same (workspaceId, sessionId) without blocking unrelated sessions', async () => {
+  it('rejects overlapping execution on the same target without blocking unrelated targets', async () => {
     const gate = deferred<{ ok: true }>();
     const started = deferred<void>();
-    const { deps } = makeDeps({
-      dispatchPrompt: vi.fn(async (rt, sessionId) => {
-        if (rt.workspaceId === 'ws-1' && sessionId === 'sess-1') {
+    const { deps } = mkDeps({
+      dispatchPrompt: vi.fn(async (rt, sid) => {
+        if (rt.workspaceId === 'ws-1' && sid === 'sess-1') {
           started.resolve();
           return gate.promise;
         }
         return { ok: true as const };
       }),
     });
-    const executor = createInboxActionExecutor(deps);
-    executor.registerCandidates([
-      makeCandidate({
-        actionId: 'prior-archive',
-        kind: 'archive_session',
-        workspaceId: 'ws-1',
-        sessionId: 'sess-1',
-      }),
-    ]);
-    const [priorArchive] = await executor.execute({
-      actionIds: ['prior-archive'],
-      confirmed: true,
-    });
-    executor.registerCandidates([
-      makeCandidate({
-        actionId: 'a1',
-        kind: 'dispatch_playbook',
-        workspaceId: 'ws-1',
-        sessionId: 'sess-1',
-      }),
-      makeCandidate({
-        actionId: 'a2',
-        kind: 'dispatch_playbook',
-        workspaceId: 'ws-1',
-        sessionId: 'sess-1',
-      }),
-      makeCandidate({
-        actionId: 'a3',
-        kind: 'dispatch_playbook',
-        workspaceId: 'ws-1',
-        sessionId: 'sess-2',
-      }),
-      makeCandidate({
-        actionId: 'a4',
-        kind: 'dispatch_playbook',
-        workspaceId: 'ws-2',
-        sessionId: 'sess-1',
-      }),
-    ]);
-
-    const first = executor.execute({ actionIds: ['a1'], confirmed: true });
+    const ex = createInboxActionExecutor(deps);
+    reg(ex, c('prior-archive'));
+    const [prior] = await run(ex, ['prior-archive']);
+    reg(
+      ex,
+      pb('a1', 'sess-1'),
+      pb('a2', 'sess-1'),
+      pb('a3', 'sess-2'),
+      pb('a4', 'sess-1', { workspaceId: 'ws-2' }),
+    );
+    const first = run(ex, ['a1']);
     await started.promise;
 
-    // Conflicting execute returns skipped_busy and conflicting undo rejects with 409 while unrelated targets proceed.
-    const [conflict] = await executor.execute({
-      actionIds: ['a2'],
-      confirmed: true,
-    });
-    expect(conflict.status).toBe('skipped_busy');
-    await expect(executor.undo(priorArchive.executionId)).rejects.toMatchObject(
-      { name: 'InboxExecutionError', status: 409 },
-    );
-
-    const [otherSession, otherWorkspace] = await executor.execute({
-      actionIds: ['a3', 'a4'],
-      confirmed: true,
-    });
-    expect(otherSession.status).toBe('succeeded');
-    expect(otherWorkspace.status).toBe('succeeded');
-
-    gate.resolve({ ok: true });
-    const [firstResult] = await first;
-    expect(firstResult.status).toBe('succeeded');
-
-    // Same-batch collision on the same (workspaceId, sessionId) rejects only the second colliding item.
-    executor.registerCandidates([
-      makeCandidate({
-        actionId: 'b1',
-        kind: 'archive_session',
-        workspaceId: 'ws-1',
-        sessionId: 'sess-1',
-      }),
-      makeCandidate({
-        actionId: 'b2',
-        kind: 'archive_session',
-        workspaceId: 'ws-1',
-        sessionId: 'sess-1',
-      }),
-      makeCandidate({
-        actionId: 'b3',
-        kind: 'archive_session',
-        workspaceId: 'ws-1',
-        sessionId: 'sess-2',
-      }),
+    expect((await run(ex, ['a2']))[0].status).toBe('skipped_busy');
+    await err(ex.undo(prior.executionId), 409);
+    expect((await run(ex, ['a3', 'a4'])).map((r) => r.status)).toEqual([
+      'succeeded',
+      'succeeded',
     ]);
-    const batchResults = await executor.execute({
-      actionIds: ['b1', 'b2', 'b3'],
-      confirmed: true,
-    });
-    expect(batchResults.map((r) => [r.actionId, r.status])).toEqual([
+    gate.resolve({ ok: true });
+    expect((await first)[0].status).toBe('succeeded');
+
+    reg(ex, c('b1'), c('b2'), c('b3', 'sess-2'));
+    expect(
+      (await run(ex, ['b1', 'b2', 'b3'])).map((r) => [r.actionId, r.status]),
+    ).toEqual([
       ['b1', 'succeeded'],
       ['b2', 'skipped_busy'],
       ['b3', 'succeeded'],
     ]);
   });
 
-  it('computes deterministic idempotencyKey and sanitizes failure details without leaking stack traces', async () => {
-    const dispatchKeys: string[] = [];
-    const { deps } = makeDeps({
-      dispatchPrompt: vi.fn(async (_rt, sid, _prompt, key) => {
-        dispatchKeys.push(key);
-        if (sid === 'sess-reason') {
-          return {
-            ok: false as const,
-            reason: `\u001b[31mBad\u0007 ${'X'.repeat(250)}\n    at internalHandler (/secret/path/file.ts:42:10)`,
-          };
-        }
-        if (sid === 'sess-throw') {
+  it('computes deterministic idempotencyKey and sanitizes failure details', async () => {
+    const keys: string[] = [];
+    const dirty = `\u001b[31mBad\u0007 ${'X'.repeat(250)}\n    at fn (/secret/path/file.ts:42:10)`;
+    const { deps } = mkDeps({
+      dispatchPrompt: vi.fn(async (_rt, sid, _p, key) => {
+        keys.push(key);
+        if (sid === 'sess-reason') return { ok: false as const, reason: dirty };
+        if (sid === 'sess-throw')
           throw new Error(
-            'Bearer sk-secret-token\n    at secretFn (/internal/stack.ts:9:3)',
+            'Bearer sk-secret-token\n    at fn (/internal/stack.ts:9:3)',
           );
-        }
         return { ok: true as const };
       }),
     });
-    const executor = createInboxActionExecutor(deps);
-    executor.registerCandidates([
-      makeCandidate({
-        actionId: 'pb-with-id',
-        kind: 'dispatch_playbook',
-        workspaceId: 'ws-1',
-        sessionId: 'sess-1',
-        eventId: 'evt-1',
-        eventVersion: 'ver-1',
-        playbookId: 'pb-ci',
-        promptText: 'Fix CI',
-      }),
-      makeCandidate({
-        actionId: 'pb-no-id',
-        kind: 'dispatch_playbook',
-        workspaceId: 'ws-1',
-        sessionId: 'sess-2',
-        eventId: 'evt-2',
-        eventVersion: 'ver-2',
-        playbookId: undefined,
-        promptText: 'Inspect',
-      }),
-      makeCandidate({
-        actionId: 'pb-reason',
-        kind: 'dispatch_playbook',
-        workspaceId: 'ws-1',
-        sessionId: 'sess-reason',
-        promptText: 'Check',
-      }),
-      makeCandidate({
-        actionId: 'pb-throw',
-        kind: 'dispatch_playbook',
-        workspaceId: 'ws-1',
-        sessionId: 'sess-throw',
-        promptText: 'Check',
-      }),
+    const ex = createInboxActionExecutor(deps);
+    const noId = {
+      eventId: 'evt-2',
+      eventVersion: 'ver-2',
+      playbookId: undefined,
+      promptText: 'Inspect',
+    };
+    reg(
+      ex,
+      pb('pb-with-id', 'sess-1', { playbookId: 'pb-ci', promptText: 'Fix CI' }),
+      pb('pb-no-id', 'sess-2', noId),
+      pb('pb-reason', 'sess-reason', { promptText: 'Check' }),
+      pb('pb-throw', 'sess-throw', { promptText: 'Check' }),
+    );
+    const res = await run(ex, [
+      'pb-with-id',
+      'pb-no-id',
+      'pb-reason',
+      'pb-throw',
     ]);
-
-    const results = await executor.execute({
-      actionIds: ['pb-with-id', 'pb-no-id', 'pb-reason', 'pb-throw'],
-      confirmed: true,
+    const hash = (parts: string[]) =>
+      `inbox:${createHash('sha256').update(JSON.stringify(parts)).digest('hex')}`;
+    expect(keys.slice(0, 2)).toEqual([
+      hash(['ws-1', 'sess-1', 'evt-1', 'ver-1', 'pb-ci']),
+      hash(['ws-1', 'sess-2', 'evt-2', 'ver-2', '']),
+    ]);
+    expect([res[0].canUndo, res[2].status]).toEqual([false, 'failed']);
+    expect(res[2].detail!.length).toBeLessThanOrEqual(200);
+    expect(res[2].detail).not.toContain('/secret/path');
+    expect(res[2].detail).not.toMatch(/\p{Cc}/u);
+    expect(res[3]).toMatchObject({
+      status: 'failed',
+      detail: 'Failed to dispatch playbook prompt',
     });
-
-    const expectedKey1 =
-      'inbox:' +
-      createHash('sha256')
-        .update(JSON.stringify(['ws-1', 'sess-1', 'evt-1', 'ver-1', 'pb-ci']))
-        .digest('hex');
-    const expectedKey2 =
-      'inbox:' +
-      createHash('sha256')
-        .update(JSON.stringify(['ws-1', 'sess-2', 'evt-2', 'ver-2', '']))
-        .digest('hex');
-    expect(dispatchKeys[0]).toBe(expectedKey1);
-    expect(dispatchKeys[1]).toBe(expectedKey2);
-    expect(results[0].canUndo).toBe(false);
-
-    expect(results[2].status).toBe('failed');
-    expect(results[2].detail).toBeDefined();
-    expect(results[2].detail!.length).toBeLessThanOrEqual(200);
-    expect(results[2].detail).not.toContain('/secret/path');
-    expect(results[2].detail).not.toMatch(/\p{Cc}/u);
-
-    expect(results[3].status).toBe('failed');
-    expect(results[3].detail).toBe('Failed to dispatch playbook prompt');
-    expect(results[3].detail).not.toContain('sk-secret-token');
-    expect(results[3].detail).not.toContain('/internal/stack.ts');
   });
 
   it('fails closed without leaking thrown probe or archive/unarchive errors', async () => {
-    const { deps } = makeDeps({
-      isEventVersionCurrent: vi.fn((eventId) => {
-        if (eventId === 'evt-ver-throw') throw new Error('internal-secret-ver');
-        return true;
-      }),
-      isSessionIdle: vi.fn(async (_rt, sid) => {
-        if (sid === 'sess-idle-throw') throw new Error('internal-secret-idle');
-        return true;
-      }),
-      archiveSession: vi.fn(async (_rt, sid) => {
-        if (sid === 'sess-arch-throw') throw new Error('internal-secret-arch');
-        return { ok: true as const };
-      }),
-      unarchiveSession: vi.fn(async () => {
-        throw new Error('internal-secret-unarch');
-      }),
+    const boom = (m: string): never => {
+      throw new Error(m);
+    };
+    const { deps } = mkDeps({
+      isEventVersionCurrent: vi.fn((id) =>
+        id === 'evt-ver-throw' ? boom('internal-secret-ver') : true,
+      ),
+      isSessionIdle: vi.fn(async (_rt, sid) =>
+        sid === 'sess-idle-throw' ? boom('internal-secret-idle') : true,
+      ),
+      archiveSession: vi.fn(async (_rt, sid) =>
+        sid === 'sess-arch-throw'
+          ? boom('internal-secret-arch')
+          : { ok: true as const },
+      ),
+      unarchiveSession: vi.fn(async () => boom('internal-secret-unarch')),
     });
-    const executor = createInboxActionExecutor(deps);
-    executor.registerCandidates([
-      makeCandidate({
-        actionId: 'ver-throw',
-        sessionId: 's1',
-        eventId: 'evt-ver-throw',
-      }),
-      makeCandidate({ actionId: 'idle-throw', sessionId: 'sess-idle-throw' }),
-      makeCandidate({ actionId: 'arch-throw', sessionId: 'sess-arch-throw' }),
-      makeCandidate({ actionId: 'arch-ok', sessionId: 'sess-ok' }),
+    const ex = createInboxActionExecutor(deps);
+    reg(
+      ex,
+      c('ver-throw', 's1', { eventId: 'evt-ver-throw' }),
+      c('idle-throw', 'sess-idle-throw'),
+      c('arch-throw', 'sess-arch-throw'),
+      c('arch-ok', 'sess-ok'),
+    );
+    const res = await run(ex, [
+      'ver-throw',
+      'idle-throw',
+      'arch-throw',
+      'arch-ok',
     ]);
-
-    const results = await executor.execute({
-      actionIds: ['ver-throw', 'idle-throw', 'arch-throw', 'arch-ok'],
-      confirmed: true,
-    });
-    expect(results.map((r) => [r.actionId, r.status, r.detail])).toEqual([
-      ['ver-throw', 'skipped_stale', 'Event changed since planning'],
-      ['idle-throw', 'failed', 'Failed to verify session state'],
-      ['arch-throw', 'failed', 'Failed to archive session'],
-      ['arch-ok', 'succeeded', undefined],
+    expect(rows(res)).toEqual([
+      ['ver-throw', 'skipped_stale', 'Event changed since planning', false],
+      ['idle-throw', 'failed', 'Failed to verify session state', false],
+      ['arch-throw', 'failed', 'Failed to archive session', false],
+      ['arch-ok', 'succeeded', undefined, true],
     ]);
-    for (const r of results) {
+    for (const r of res)
       expect(r.detail ?? '').not.toContain('internal-secret');
-    }
-
-    await expect(executor.undo(results[2].executionId)).rejects.toMatchObject({
-      name: 'InboxExecutionError',
-      status: 409,
-    });
-    await expect(executor.undo(results[3].executionId)).rejects.toMatchObject({
-      name: 'InboxExecutionError',
-      status: 502,
-      message: 'Failed to unarchive session',
-    });
-    expect(executor.listAudit()[0].canUndo).toBe(true);
+    await err(ex.undo(res[2].executionId), 409);
+    await err(ex.undo(res[3].executionId), 502, 'Failed to unarchive session');
+    expect(ex.listAudit()[0].canUndo).toBe(true);
   });
 
-  it('supports undo for succeeded archive_session and guards against invalid, double, and concurrent undo', async () => {
+  it('supports undo for succeeded archive_session and guards against invalid/double/concurrent/failing undo', async () => {
     let clock = 20_000;
-    const unarchiveGate = deferred<{ ok: true }>();
-    const unarchiveStarted = deferred<void>();
-    const { deps } = makeDeps({
+    const gate = deferred<{ ok: true }>();
+    const started = deferred<void>();
+    const { deps } = mkDeps({
       now: () => clock,
       unarchiveSession: vi.fn(async () => {
-        unarchiveStarted.resolve();
-        return unarchiveGate.promise;
+        started.resolve();
+        return gate.promise;
       }),
     });
-    const executor = createInboxActionExecutor(deps);
-    executor.registerCandidates([
-      makeCandidate({
-        actionId: 'arch-1',
-        kind: 'archive_session',
-        sessionId: 'sess-1',
-        issuedAt: 20_000,
-      }),
-      makeCandidate({
-        actionId: 'pb-1',
-        kind: 'dispatch_playbook',
-        sessionId: 'sess-2',
-        issuedAt: 20_000,
-      }),
-    ]);
-
-    const [archived, dispatched] = await executor.execute({
-      actionIds: ['arch-1', 'pb-1'],
-      confirmed: true,
-    });
-    expect(archived.canUndo).toBe(true);
-    expect(dispatched.canUndo).toBe(false);
-
-    await expect(executor.undo('missing-id')).rejects.toMatchObject({
-      name: 'InboxExecutionError',
-      status: 404,
-    });
-    await expect(executor.undo(dispatched.executionId)).rejects.toMatchObject({
-      name: 'InboxExecutionError',
-      status: 400,
-    });
+    const ex = createInboxActionExecutor(deps);
+    reg(
+      ex,
+      c('arch-1', 'sess-1', { issuedAt: 20_000 }),
+      pb('pb-1', 'sess-2', { issuedAt: 20_000 }),
+    );
+    const [arch, disp] = await run(ex, ['arch-1', 'pb-1']);
+    expect([arch.canUndo, disp.canUndo]).toEqual([true, false]);
+    await err(ex.undo('missing-id'), 404);
+    await err(ex.undo(disp.executionId), 400);
 
     clock = 25_000;
-    const firstUndo = executor.undo(archived.executionId);
-    await unarchiveStarted.promise;
+    const firstUndo = ex.undo(arch.executionId);
+    await started.promise;
+    await err(ex.undo(arch.executionId), 409);
+    reg(ex, c('arch-during-undo', 'sess-1', { issuedAt: 25_000 }));
+    expect((await run(ex, ['arch-during-undo']))[0].status).toBe(
+      'skipped_busy',
+    );
 
-    // Concurrent double-undo on the same executionId is rejected immediately.
-    await expect(executor.undo(archived.executionId)).rejects.toMatchObject({
-      name: 'InboxExecutionError',
-      status: 409,
-    });
-
-    // Execution targeting the same session while undo is in flight yields skipped_busy.
-    executor.registerCandidates([
-      makeCandidate({
-        actionId: 'arch-during-undo',
-        kind: 'archive_session',
-        sessionId: 'sess-1',
-        issuedAt: 25_000,
-      }),
-    ]);
-    const [duringUndo] = await executor.execute({
-      actionIds: ['arch-during-undo'],
-      confirmed: true,
-    });
-    expect(duringUndo.status).toBe('skipped_busy');
-
-    unarchiveGate.resolve({ ok: true });
-    const undone = await firstUndo;
-    expect(undone.status).toBe('undone');
-    expect(undone.canUndo).toBe(false);
-    expect(undone.undoneAt).toBe(25_000);
-    expect(deps.unarchiveSession).toHaveBeenCalledTimes(1);
-
-    // Second undo after completion is rejected.
-    await expect(executor.undo(archived.executionId)).rejects.toMatchObject({
-      name: 'InboxExecutionError',
-      status: 409,
+    gate.resolve({ ok: true });
+    expect(await firstUndo).toMatchObject({
+      status: 'undone',
+      canUndo: false,
+      undoneAt: 25_000,
     });
     expect(deps.unarchiveSession).toHaveBeenCalledTimes(1);
-  });
+    await err(ex.undo(arch.executionId), 409);
+    expect(deps.unarchiveSession).toHaveBeenCalledTimes(1);
 
-  it('keeps archive entry undoable when unarchive fails or workspace is temporarily untrusted', async () => {
-    const { deps, runtimes } = makeDeps({
+    const { deps: fDeps, rts } = mkDeps({
       unarchiveSession: vi.fn(async () => ({
         ok: false as const,
         reason: 'Bridge temporarily unavailable',
       })),
     });
-    const executor = createInboxActionExecutor(deps);
-    executor.registerCandidates([makeCandidate({ actionId: 'arch-1' })]);
-    const [archived] = await executor.execute({
-      actionIds: ['arch-1'],
-      confirmed: true,
+    const fEx = createInboxActionExecutor(fDeps);
+    reg(fEx, c('arch-retry'));
+    const [retryable] = await run(fEx, ['arch-retry']);
+    await err(
+      fEx.undo(retryable.executionId),
+      409,
+      'Bridge temporarily unavailable',
+    );
+    expect(fEx.listAudit()[0]).toMatchObject({
+      status: 'succeeded',
+      canUndo: true,
     });
-
-    await expect(executor.undo(archived.executionId)).rejects.toMatchObject({
-      status: 409,
-      message: 'Bridge temporarily unavailable',
-    });
-    expect(executor.listAudit()[0].status).toBe('succeeded');
-    expect(executor.listAudit()[0].canUndo).toBe(true);
-
-    runtimes.delete('ws-1');
-    await expect(executor.undo(archived.executionId)).rejects.toMatchObject({
-      status: 403,
-    });
-    expect(executor.listAudit()[0].canUndo).toBe(true);
+    rts.delete('ws-1');
+    await err(fEx.undo(retryable.executionId), 403);
+    expect(fEx.listAudit()[0].canUndo).toBe(true);
   });
 
-  it('persists audit ledger atomically with 0600, restores across restarts, and resists corruption or unsafe files', async () => {
-    const dir = createTempDir();
+  it('persists audit ledger with 0600, restores across restarts, and resists corruption or unsafe files', async () => {
+    const dir = tmp();
     const auditFilePath = join(dir, 'nested', 'inbox-audit.json');
     let clock = 50_000;
-    const { deps } = makeDeps({
+    const { deps } = mkDeps({
       auditFilePath,
       now: () => clock,
       maxAuditEntries: 3,
     });
 
     const first = createInboxActionExecutor(deps);
-    first.registerCandidates([
-      makeCandidate({ actionId: 'a1', sessionId: 's1', issuedAt: 50_000 }),
-      makeCandidate({ actionId: 'a2', sessionId: 's2', issuedAt: 50_000 }),
-    ]);
-    const [e1] = await first.execute({ actionIds: ['a1'], confirmed: true });
+    reg(
+      first,
+      c('a1', 's1', { issuedAt: 50_000 }),
+      c('a2', 's2', { issuedAt: 50_000 }),
+    );
+    const [e1] = await run(first, ['a1']);
     clock = 51_000;
-    const [e2] = await first.execute({ actionIds: ['a2'], confirmed: true });
-
-    if (process.platform !== 'win32') {
+    const [e2] = await run(first, ['a2']);
+    if (process.platform !== 'win32')
       expect(statSync(auditFilePath).mode & 0o777).toBe(0o600);
-    }
 
-    // listAudit is newest-first and returns immutable shallow copies.
     const listed = first.listAudit();
     expect(listed.map((e) => e.executionId)).toEqual([
       e2.executionId,
@@ -801,111 +522,87 @@ describe('createInboxActionExecutor', () => {
     ]);
     listed[0].status = 'failed';
     listed.pop();
-    expect(first.listAudit()).toHaveLength(2);
-    expect(first.listAudit()[0].status).toBe('succeeded');
+    expect([first.listAudit().length, first.listAudit()[0].status]).toEqual([
+      2,
+      'succeeded',
+    ]);
 
-    // Restart restores ledger and allows undo of prior archive_session.
     clock = 52_000;
     const restored = createInboxActionExecutor(deps);
     expect(restored.listAudit().map((e) => e.executionId)).toEqual([
       e2.executionId,
       e1.executionId,
     ]);
-    const undone = await restored.undo(e1.executionId);
-    expect(undone.status).toBe('undone');
-    expect(undone.canUndo).toBe(false);
-
-    // Third instance observes persisted undone status and rejects re-undo.
-    const afterUndo = createInboxActionExecutor(deps);
-    const persistedE1 = afterUndo
-      .listAudit()
-      .find((e) => e.executionId === e1.executionId);
-    expect(persistedE1?.status).toBe('undone');
-    expect(persistedE1?.canUndo).toBe(false);
-    expect(persistedE1?.undoneAt).toBe(52_000);
-    await expect(afterUndo.undo(e1.executionId)).rejects.toMatchObject({
-      status: 409,
+    expect(await restored.undo(e1.executionId)).toMatchObject({
+      status: 'undone',
+      canUndo: false,
     });
 
-    // Bounded audit ledger drops oldest beyond maxAuditEntries (3).
-    afterUndo.registerCandidates([
-      makeCandidate({ actionId: 'a3', sessionId: 's3', issuedAt: 52_000 }),
-      makeCandidate({ actionId: 'a4', sessionId: 's4', issuedAt: 52_000 }),
-    ]);
-    await afterUndo.execute({ actionIds: ['a3'], confirmed: true });
-    await afterUndo.execute({ actionIds: ['a4'], confirmed: true });
+    const afterUndo = createInboxActionExecutor(deps);
+    const p1 = afterUndo
+      .listAudit()
+      .find((e) => e.executionId === e1.executionId);
+    expect(p1).toMatchObject({
+      status: 'undone',
+      canUndo: false,
+      undoneAt: 52_000,
+    });
+    await err(afterUndo.undo(e1.executionId), 409);
+
+    reg(
+      afterUndo,
+      c('a3', 's3', { issuedAt: 52_000 }),
+      c('a4', 's4', { issuedAt: 52_000 }),
+    );
+    await run(afterUndo, ['a3']);
+    await run(afterUndo, ['a4']);
     expect(afterUndo.listAudit().map((e) => e.actionId)).toEqual([
       'a4',
       'a3',
       'a2',
     ]);
 
-    // Corruption resilience: malformed JSON, oversized file, and tampered schema fail closed to empty ledger.
-    writeFileSync(auditFilePath, '{not-json', { mode: 0o600 });
-    expect(createInboxActionExecutor(deps).listAudit()).toEqual([]);
-
-    writeFileSync(auditFilePath, ' '.repeat(1024 * 1024 + 1), { mode: 0o600 });
-    expect(createInboxActionExecutor(deps).listAudit()).toEqual([]);
-
-    writeFileSync(
-      auditFilePath,
-      JSON.stringify({
-        version: 1,
-        entries: [
-          {
-            executionId: 'bad-1',
-            actionId: 'a1',
-            kind: 'dispatch_playbook',
-            workspaceId: 'ws-1',
-            sessionId: 's1',
-            eventId: 'e1',
-            eventVersion: 'v1',
-            title: 'Tampered',
-            status: 'succeeded',
-            executedAt: 1000,
-            canUndo: true,
-          },
-        ],
-      }),
-      { mode: 0o600 },
-    );
-    expect(createInboxActionExecutor(deps).listAudit()).toEqual([]);
+    const bad = {
+      version: 1,
+      entries: [
+        {
+          ...e2,
+          executionId: 'bad-1',
+          kind: 'dispatch_playbook',
+          canUndo: true,
+        },
+      ],
+    };
+    for (const raw of [
+      '{not-json',
+      ' '.repeat(1024 * 1024 + 1),
+      JSON.stringify(bad),
+    ]) {
+      writeFileSync(auditFilePath, raw, { mode: 0o600 });
+      expect(createInboxActionExecutor(deps).listAudit()).toEqual([]);
+    }
 
     if (process.platform !== 'win32') {
-      // Over-permissive 0o644 file is refused on restore and healed to 0o600 on write.
       writeFileSync(
         auditFilePath,
         JSON.stringify({ version: 1, entries: [e2] }),
         { mode: 0o600 },
       );
       chmodSync(auditFilePath, 0o644);
-      const fromPermissive = createInboxActionExecutor(deps);
-      expect(fromPermissive.listAudit()).toEqual([]);
-      fromPermissive.registerCandidates([
-        makeCandidate({ actionId: 'heal', sessionId: 's5', issuedAt: 52_000 }),
-      ]);
-      await fromPermissive.execute({ actionIds: ['heal'], confirmed: true });
+      const fromPerm = createInboxActionExecutor(deps);
+      expect(fromPerm.listAudit()).toEqual([]);
+      reg(fromPerm, c('heal', 's5', { issuedAt: 52_000 }));
+      await run(fromPerm, ['heal']);
       expect(statSync(auditFilePath).mode & 0o777).toBe(0o600);
 
-      // Symlink at auditFilePath is refused on restore and atomically replaced without touching target.
       const decoy = join(dir, 'decoy.txt');
       writeFileSync(decoy, 'do-not-touch', { mode: 0o600 });
       rmSync(auditFilePath, { force: true });
       symlinkSync(decoy, auditFilePath);
-
-      const fromSymlink = createInboxActionExecutor(deps);
-      expect(fromSymlink.listAudit()).toEqual([]);
-      fromSymlink.registerCandidates([
-        makeCandidate({
-          actionId: 'replace-link',
-          sessionId: 's6',
-          issuedAt: 52_000,
-        }),
-      ]);
-      await fromSymlink.execute({
-        actionIds: ['replace-link'],
-        confirmed: true,
-      });
+      const fromLink = createInboxActionExecutor(deps);
+      expect(fromLink.listAudit()).toEqual([]);
+      reg(fromLink, c('replace-link', 's6', { issuedAt: 52_000 }));
+      await run(fromLink, ['replace-link']);
       expect(lstatSync(auditFilePath).isSymbolicLink()).toBe(false);
       expect(statSync(auditFilePath).mode & 0o777).toBe(0o600);
       expect(readFileSync(decoy, 'utf8')).toBe('do-not-touch');

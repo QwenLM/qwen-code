@@ -11,335 +11,140 @@ import {
   clusterInboxEvents,
   dedupeInboxEvents,
   matchEventPrEvidence,
+  type InboxPrEvidence,
   type InboxSessionEvidence,
 } from './cluster.js';
+import { mkEv, mkEvent } from './inbox-fixtures.test-helper.js';
 import type { TriageEvent } from './triage.js';
 
-function makeEvent(overrides: Partial<TriageEvent> = {}): TriageEvent {
-  return {
-    id: 'e1',
-    version: 'v1',
-    kind: 'pr_attention',
-    workspaceId: 'w1',
-    sessionId: 's1',
-    summary: 'Pull request needs attention #42',
-    occurredAt: 100,
-    ...overrides,
-  };
-}
+type Row = [
+  string,
+  string,
+  string,
+  Partial<InboxSessionEvidence>?,
+  Partial<InboxPrEvidence>?,
+  number?,
+];
 
-function makeEvidence(
-  overrides: Partial<InboxSessionEvidence> = {},
-): InboxSessionEvidence {
-  return {
-    workspaceId: 'w1',
-    sessionId: 's1',
-    state: 'idle',
-    ...overrides,
-  };
+function build(rows: Row[]) {
+  const events: TriageEvent[] = [];
+  const evidence = new Map<string, InboxSessionEvidence | undefined>();
+  for (const [id, kind, sessionId, ev, pr, at] of rows) {
+    const patch = at !== undefined ? { occurredAt: at } : {};
+    events.push(mkEvent({ id, kind, sessionId, ...patch }));
+    const prs = pr
+      ? [{ eventId: id, version: 'v1', status: 'human' as const, ...pr }]
+      : undefined;
+    evidence.set(id, mkEv({ sessionId, ...ev, ...(prs ? { prs } : {}) }));
+  }
+  return { events, evidence };
 }
 
 describe('canonicalPrUrlKey', () => {
-  it('normalizes host/path case, trailing slashes, suffixes, query and fragment', () => {
-    const expected = 'https://github.com/qwenlm/qwen-code/pull/1234';
-    expect(
-      canonicalPrUrlKey('HTTPS://GitHub.COM/QwenLM/Qwen-Code/PULL/1234'),
-    ).toBe(expected);
-    expect(
-      canonicalPrUrlKey('https://github.com/QwenLM/qwen-code/pull/1234///'),
-    ).toBe(expected);
-    expect(
-      canonicalPrUrlKey(
-        '  https://github.com/QwenLM/qwen-code/pull/1234/files/?w=1#diff-1  ',
-      ),
-    ).toBe(expected);
-    expect(
-      canonicalPrUrlKey('https://github.com/QwenLM/qwen-code/pull/1234/FILES'),
-    ).toBe(expected);
-    expect(
-      canonicalPrUrlKey(
-        'https://github.com/QwenLM/qwen-code/pull/1234/commits/',
-      ),
-    ).toBe(expected);
-    expect(
-      canonicalPrUrlKey('https://github.com/QwenLM/qwen-code/pull/1234.diff'),
-    ).toBe(expected);
-    expect(
-      canonicalPrUrlKey('https://github.com/QwenLM/qwen-code/pull/1234.PATCH'),
-    ).toBe(expected);
+  const exp = 'https://github.com/qwenlm/qwen-code/pull/1234';
+  it.each([
+    'HTTPS://GitHub.COM/QwenLM/Qwen-Code/PULL/1234',
+    'https://github.com/QwenLM/qwen-code/pull/1234///',
+    '  https://github.com/QwenLM/qwen-code/pull/1234/files/?w=1#diff-1  ',
+    'https://github.com/QwenLM/qwen-code/pull/1234/FILES',
+    'https://github.com/QwenLM/qwen-code/pull/1234/commits/',
+    'https://github.com/QwenLM/qwen-code/pull/1234.diff',
+    'https://github.com/QwenLM/qwen-code/pull/1234.PATCH',
+  ])('normalizes %s', (raw) => {
+    expect(canonicalPrUrlKey(raw)).toBe(exp);
   });
 
-  it('handles blank strings, scheme-less URLs, and long trailing slashes in linear time', () => {
+  it('handles blank strings, scheme-less URLs, and long trailing slashes', () => {
     expect(canonicalPrUrlKey('   ')).toBe('');
     expect(canonicalPrUrlKey('GitHub.com/Org/Repo/pull/7/files/?a=1#b')).toBe(
       'github.com/org/repo/pull/7',
     );
-    const adversarial = `https://github.com/org/repo/pull/7${'/'.repeat(50_000)}`;
-    const start = Date.now();
-    expect(canonicalPrUrlKey(adversarial)).toBe(
-      'https://github.com/org/repo/pull/7',
-    );
-    expect(Date.now() - start).toBeLessThan(200);
+    const t0 = Date.now();
+    const u = `https://github.com/org/repo/pull/7${'/'.repeat(50_000)}`;
+    expect(canonicalPrUrlKey(u)).toBe('https://github.com/org/repo/pull/7');
+    expect(Date.now() - t0).toBeLessThan(200);
   });
 });
 
 describe('dedupeInboxEvents & matchEventPrEvidence', () => {
-  it('keeps latest occurredAt and breaks equal-timestamp ties in favor of interaction blockers', () => {
-    const older = makeEvent({
+  it('keeps latest occurredAt and favors blockers on equal-timestamp ties', () => {
+    const old = mkEvent({
       id: 'a',
       version: 'v1',
       kind: 'permission_requested',
       occurredAt: 10,
     });
-    const newer = makeEvent({
+    const cur = mkEvent({
       id: 'a',
       version: 'v2',
       kind: 'turn_completed',
       occurredAt: 20,
     });
-    expect(dedupeInboxEvents([older, newer])).toEqual([newer]);
+    expect(dedupeInboxEvents([old, cur])).toEqual([cur]);
 
-    const nonBlocker = makeEvent({
-      id: 'b',
-      kind: 'turn_completed',
-      occurredAt: 10,
-    });
-    const blocker = makeEvent({
-      id: 'b',
-      kind: 'question_asked',
-      occurredAt: 10,
-    });
-    expect(dedupeInboxEvents([nonBlocker, blocker])).toEqual([blocker]);
-    expect(dedupeInboxEvents([blocker, nonBlocker])).toEqual([blocker]);
+    const done = mkEvent({ id: 'b', kind: 'turn_completed', occurredAt: 10 });
+    const ask = mkEvent({ id: 'b', kind: 'question_asked', occurredAt: 10 });
+    expect(dedupeInboxEvents([done, ask])).toEqual([ask]);
+    expect(dedupeInboxEvents([ask, done])).toEqual([ask]);
   });
 
   it('requires a unique (eventId, version) match in session PR evidence', () => {
-    const event = makeEvent({ id: 'e1', version: 'v2' });
-    expect(
-      matchEventPrEvidence(
-        event,
-        makeEvidence({
-          prs: [
-            { eventId: 'e1', version: 'v1', status: 'clear' },
-            { eventId: 'e2', version: 'v2', status: 'clear' },
-          ],
-        }),
-      ),
-    ).toBeUndefined();
-
-    expect(
-      matchEventPrEvidence(
-        event,
-        makeEvidence({
-          prs: [
-            { eventId: 'e1', version: 'v2', status: 'clear' },
-            { eventId: 'e1', version: 'v2', status: 'clear' },
-          ],
-        }),
-      ),
-    ).toBeUndefined();
-
-    expect(
-      matchEventPrEvidence(
-        event,
-        makeEvidence({
-          prs: [{ eventId: 'e1', version: 'v2', status: 'clear', number: 42 }],
-        }),
-      ),
-    ).toEqual({ eventId: 'e1', version: 'v2', status: 'clear', number: 42 });
+    const ev = mkEvent({ id: 'e1', version: 'v2', kind: 'pr_attention' });
+    const p1: InboxPrEvidence = {
+      eventId: 'e1',
+      version: 'v1',
+      status: 'clear',
+    };
+    const p2: InboxPrEvidence = {
+      eventId: 'e2',
+      version: 'v2',
+      status: 'clear',
+    };
+    const ok: InboxPrEvidence = {
+      eventId: 'e1',
+      version: 'v2',
+      status: 'clear',
+      number: 42,
+    };
+    expect(matchEventPrEvidence(ev, mkEv({ prs: [p1, p2] }))).toBeUndefined();
+    expect(matchEventPrEvidence(ev, mkEv({ prs: [ok, ok] }))).toBeUndefined();
+    expect(matchEventPrEvidence(ev, mkEv({ prs: [ok] }))).toEqual(ok);
   });
 });
 
 describe('clusterInboxEvents', () => {
   it('separates L0 clean-archive candidates only when merged, idle, unwatched, and without active worktree', () => {
-    const cleanNoWt = makeEvent({
-      id: 'clean-no-wt',
-      kind: 'pr_merged_cleanup',
-      sessionId: 's1',
-    });
-    const cleanRemovedWt = makeEvent({
-      id: 'clean-removed-wt',
-      kind: 'pr_merged_cleanup',
-      sessionId: 's2',
-    });
-    const cleanStatusOnly = makeEvent({
-      id: 'clean-status-only',
-      kind: 'pr_merged_cleanup',
-      sessionId: 's3',
-    });
-    const activeWt = makeEvent({
-      id: 'active-wt',
-      kind: 'pr_merged_cleanup',
-      sessionId: 's4',
-    });
-    const watchingMerged = makeEvent({
-      id: 'watching-merged',
-      kind: 'pr_merged_cleanup',
-      sessionId: 's5',
-    });
-    const busyMerged = makeEvent({
-      id: 'busy-merged',
-      kind: 'pr_merged_cleanup',
-      sessionId: 's6',
-    });
-    const humanPrMerged = makeEvent({
-      id: 'human-pr-merged',
-      kind: 'pr_merged_cleanup',
-      sessionId: 's7',
-    });
-    const mismatchedIdentity = makeEvent({
-      id: 'mismatched',
-      kind: 'pr_merged_cleanup',
-      sessionId: 's8',
-    });
-
-    const evidence = new Map<string, InboxSessionEvidence | undefined>([
-      [
-        'clean-no-wt',
-        makeEvidence({
-          sessionId: 's1',
-          hasWorktree: false,
-          prs: [
-            {
-              eventId: 'clean-no-wt',
-              version: 'v1',
-              status: 'clear',
-              signal: 'merged',
-            },
-          ],
-        }),
-      ],
-      [
-        'clean-removed-wt',
-        makeEvidence({
-          sessionId: 's2',
-          hasWorktree: true,
-          worktreeRemoved: true,
-          prs: [
-            {
-              eventId: 'clean-removed-wt',
-              version: 'v1',
-              status: 'clear',
-              signal: 'merged',
-            },
-          ],
-        }),
-      ],
-      [
-        'clean-status-only',
-        makeEvidence({
-          sessionId: 's3',
-          prs: [
-            { eventId: 'clean-status-only', version: 'v1', status: 'clear' },
-          ],
-        }),
-      ],
-      [
-        'active-wt',
-        makeEvidence({
-          sessionId: 's4',
-          hasWorktree: true,
-          worktreeRemoved: false,
-          prs: [
-            {
-              eventId: 'active-wt',
-              version: 'v1',
-              status: 'clear',
-              signal: 'merged',
-            },
-          ],
-        }),
-      ],
-      [
-        'watching-merged',
-        makeEvidence({
-          sessionId: 's5',
-          watching: true,
-          prs: [
-            {
-              eventId: 'watching-merged',
-              version: 'v1',
-              status: 'clear',
-              signal: 'merged',
-            },
-          ],
-        }),
-      ],
-      [
-        'busy-merged',
-        makeEvidence({
-          sessionId: 's6',
-          state: 'busy',
-          prs: [
-            {
-              eventId: 'busy-merged',
-              version: 'v1',
-              status: 'clear',
-              signal: 'merged',
-            },
-          ],
-        }),
-      ],
-      [
-        'human-pr-merged',
-        makeEvidence({
-          sessionId: 's7',
-          state: 'busy',
-          prs: [
-            {
-              eventId: 'human-pr-merged',
-              version: 'v1',
-              status: 'human',
-              signal: 'merged',
-            },
-          ],
-        }),
-      ],
-      [
-        'mismatched',
-        makeEvidence({
-          sessionId: 'wrong-session',
-          prs: [
-            {
-              eventId: 'mismatched',
-              version: 'v1',
-              status: 'clear',
-              signal: 'merged',
-            },
-          ],
-        }),
-      ],
+    const c: Partial<InboxPrEvidence> = { status: 'clear', signal: 'merged' };
+    const h: Partial<InboxPrEvidence> = { status: 'human', signal: 'merged' };
+    const k = 'pr_merged_cleanup';
+    const wt = (r: boolean) => ({ hasWorktree: true, worktreeRemoved: r });
+    const { events, evidence } = build([
+      ['clean-no-wt', k, 's1', { hasWorktree: false }, c],
+      ['clean-removed-wt', k, 's2', wt(true), c],
+      ['clean-status-only', k, 's3', {}, { status: 'clear' }],
+      ['active-wt', k, 's4', wt(false), c],
+      ['watching-merged', k, 's5', { watching: true }, c],
+      ['busy-merged', k, 's6', { state: 'busy' }, c],
+      ['human-pr-merged', k, 's7', { state: 'busy' }, h],
+      ['mismatched', k, 's8', { sessionId: 'wrong-session' }, c],
     ]);
 
-    const result = clusterInboxEvents(
-      [
-        cleanNoWt,
-        cleanRemovedWt,
-        cleanStatusOnly,
-        activeWt,
-        watchingMerged,
-        busyMerged,
-        humanPrMerged,
-        mismatchedIdentity,
-      ],
-      evidence,
-    );
-
-    expect(result.autoCleanEvents.map((e) => e.id)).toEqual([
+    const res = clusterInboxEvents(events, evidence);
+    expect(res.autoCleanEvents.map((e) => e.id)).toEqual([
       'clean-no-wt',
       'clean-removed-wt',
       'clean-status-only',
     ]);
-    expect(result.suppressedEvents.map((e) => e.id)).toEqual([
+    expect(res.suppressedEvents.map((e) => e.id)).toEqual([
       'watching-merged',
       'busy-merged',
     ]);
-    expect(result.modelCandidates.map((e) => e.id).sort()).toEqual([
+    expect(res.modelCandidates.map((e) => e.id).sort()).toEqual([
       'active-wt',
       'human-pr-merged',
       'mismatched',
     ]);
-    expect(result.stats).toEqual({
+    expect(res.stats).toEqual({
       totalEvents: 8,
       clusteredCount: 0,
       autoCleanCandidates: 3,
@@ -348,254 +153,87 @@ describe('clusterInboxEvents', () => {
   });
 
   it('suppresses busy/waiting/watching and review/verify observer PRs while never suppressing blockers', () => {
-    const busyTurn = makeEvent({
-      id: 'busy-turn',
-      kind: 'turn_completed',
-      sessionId: 's1',
-    });
-    const waitingTurn = makeEvent({
-      id: 'waiting-turn',
-      kind: 'turn_errored',
-      sessionId: 's2',
-    });
-    const watchingPr = makeEvent({
-      id: 'watching-pr',
-      kind: 'pr_attention',
-      sessionId: 's3',
-    });
-    const reviewPr = makeEvent({
-      id: 'review-pr',
-      kind: 'pr_attention',
-      sessionId: 's4',
-    });
-    const verifyPr = makeEvent({
-      id: 'verify-pr',
-      kind: 'pr_attention',
-      sessionId: 's5',
-    });
-    const permBlocker = makeEvent({
-      id: 'perm',
-      kind: 'permission_requested',
-      sessionId: 's6',
-    });
-    const questionBlocker = makeEvent({
-      id: 'question',
-      kind: 'question_asked',
-      sessionId: 's7',
-    });
-    const mergeReady = makeEvent({
-      id: 'merge-ready',
-      kind: 'pr_ready_to_merge',
-      sessionId: 's8',
-    });
-    const missingPrEvidence = makeEvent({
-      id: 'missing-pr',
-      kind: 'pr_attention',
-      sessionId: 's9',
-    });
-
-    const evidence = new Map<string, InboxSessionEvidence | undefined>([
-      ['busy-turn', makeEvidence({ sessionId: 's1', state: 'busy' })],
-      ['waiting-turn', makeEvidence({ sessionId: 's2', state: 'waiting' })],
-      [
-        'watching-pr',
-        makeEvidence({
-          sessionId: 's3',
-          state: 'idle',
-          watching: true,
-          prs: [
-            {
-              eventId: 'watching-pr',
-              version: 'v1',
-              role: 'create',
-              status: 'human',
-              signal: 'failingCi',
-            },
-          ],
-        }),
-      ],
-      [
-        'review-pr',
-        makeEvidence({
-          sessionId: 's4',
-          state: 'idle',
-          prs: [
-            {
-              eventId: 'review-pr',
-              version: 'v1',
-              role: 'review',
-              status: 'human',
-              signal: 'changesRequested',
-            },
-          ],
-        }),
-      ],
-      [
-        'verify-pr',
-        makeEvidence({
-          sessionId: 's5',
-          state: 'idle',
-          prs: [
-            {
-              eventId: 'verify-pr',
-              version: 'v1',
-              role: 'verify',
-              status: 'human',
-              signal: 'failingCi',
-            },
-          ],
-        }),
-      ],
-      [
-        'perm',
-        makeEvidence({ sessionId: 's6', state: 'busy', watching: true }),
-      ],
-      [
-        'question',
-        makeEvidence({ sessionId: 's7', state: 'waiting', watching: true }),
-      ],
-      [
-        'merge-ready',
-        makeEvidence({
-          sessionId: 's8',
-          state: 'busy',
-          watching: true,
-          prs: [
-            {
-              eventId: 'merge-ready',
-              version: 'v1',
-              role: 'create',
-              status: 'human',
-              signal: 'mergeReady',
-            },
-          ],
-        }),
-      ],
-      ['missing-pr', makeEvidence({ sessionId: 's9', state: 'busy' })],
+    const p = 'pr_attention';
+    const bw = { state: 'busy' as const, watching: true };
+    const ww = { state: 'waiting' as const, watching: true };
+    const fail: Partial<InboxPrEvidence> = {
+      role: 'create',
+      signal: 'failingCi',
+    };
+    const rev: Partial<InboxPrEvidence> = {
+      role: 'review',
+      signal: 'changesRequested',
+    };
+    const ver: Partial<InboxPrEvidence> = {
+      role: 'verify',
+      signal: 'failingCi',
+    };
+    const ready: Partial<InboxPrEvidence> = {
+      role: 'create',
+      signal: 'mergeReady',
+    };
+    const { events, evidence } = build([
+      ['busy-turn', 'turn_completed', 's1', { state: 'busy' }],
+      ['waiting-turn', 'turn_errored', 's2', { state: 'waiting' }],
+      ['watching-pr', p, 's3', { watching: true }, fail],
+      ['review-pr', p, 's4', {}, rev],
+      ['verify-pr', p, 's5', {}, ver],
+      ['perm', 'permission_requested', 's6', bw],
+      ['question', 'question_asked', 's7', ww],
+      ['merge-ready', 'pr_ready_to_merge', 's8', bw, ready],
+      ['missing-pr', p, 's9', { state: 'busy' }],
     ]);
 
-    const result = clusterInboxEvents(
-      [
-        busyTurn,
-        waitingTurn,
-        watchingPr,
-        reviewPr,
-        verifyPr,
-        permBlocker,
-        questionBlocker,
-        mergeReady,
-        missingPrEvidence,
-      ],
-      evidence,
-    );
-
-    expect(result.suppressedEvents.map((e) => e.id)).toEqual([
+    const res = clusterInboxEvents(events, evidence);
+    expect(res.suppressedEvents.map((e) => e.id)).toEqual([
       'busy-turn',
       'waiting-turn',
       'watching-pr',
       'review-pr',
       'verify-pr',
     ]);
-    expect(result.modelCandidates.map((e) => e.id)).toEqual([
+    expect(res.modelCandidates.map((e) => e.id)).toEqual([
       'perm',
       'question',
       'merge-ready',
       'missing-pr',
     ]);
-    expect(result.stats.suppressedActiveCount).toBe(5);
+    expect(res.stats.suppressedActiveCount).toBe(5);
   });
 
   it('clusters duplicate PR URL bindings across sessions and keeps the highest-priority representative', () => {
-    const urlA = 'https://github.com/QwenLM/qwen-code/pull/99';
-    const urlB = 'HTTPS://GitHub.COM/QwenLM/Qwen-Code/PULL/99/files/';
-    const urlC = 'https://github.com/qwenlm/qwen-code/pull/99.diff';
-
-    const ownerCreate = makeEvent({
-      id: 'owner-create',
-      kind: 'pr_attention',
-      sessionId: 's1',
-      occurredAt: 100,
-    });
-    const ownerOther = makeEvent({
-      id: 'owner-other',
-      kind: 'pr_attention',
-      sessionId: 's2',
-      occurredAt: 200,
-    });
-    const observerMerge = makeEvent({
-      id: 'observer-wt',
-      kind: 'pr_merged_cleanup',
-      sessionId: 's3',
-      occurredAt: 300,
-    });
-
-    const evidence = new Map<string, InboxSessionEvidence | undefined>([
-      [
-        'owner-create',
-        makeEvidence({
-          sessionId: 's1',
-          prs: [
-            {
-              eventId: 'owner-create',
-              version: 'v1',
-              url: urlA,
-              role: 'create',
-              status: 'human',
-              signal: 'failingCi',
-            },
-          ],
-        }),
-      ],
-      [
-        'owner-other',
-        makeEvidence({
-          sessionId: 's2',
-          prs: [
-            {
-              eventId: 'owner-other',
-              version: 'v1',
-              url: urlB,
-              role: 'other',
-              status: 'human',
-              signal: 'conflict',
-            },
-          ],
-        }),
-      ],
-      [
-        'observer-wt',
-        makeEvidence({
-          sessionId: 's3',
-          hasWorktree: true,
-          worktreeRemoved: false,
-          prs: [
-            {
-              eventId: 'observer-wt',
-              version: 'v1',
-              url: urlC,
-              role: 'review',
-              status: 'clear',
-              signal: 'merged',
-            },
-          ],
-        }),
-      ],
+    const uA = 'https://github.com/QwenLM/qwen-code/pull/99';
+    const uB = 'HTTPS://GitHub.COM/QwenLM/Qwen-Code/PULL/99/files/';
+    const uC = 'https://github.com/qwenlm/qwen-code/pull/99.diff';
+    const wt = { hasWorktree: true, worktreeRemoved: false };
+    const prA: Partial<InboxPrEvidence> = {
+      url: uA,
+      role: 'create',
+      signal: 'failingCi',
+    };
+    const prB: Partial<InboxPrEvidence> = {
+      url: uB,
+      role: 'other',
+      signal: 'conflict',
+    };
+    const prC: Partial<InboxPrEvidence> = {
+      url: uC,
+      role: 'review',
+      status: 'clear',
+      signal: 'merged',
+    };
+    const { events, evidence } = build([
+      ['owner-other', 'pr_attention', 's2', {}, prB, 200],
+      ['observer-wt', 'pr_merged_cleanup', 's3', wt, prC, 300],
+      ['owner-create', 'pr_attention', 's1', {}, prA, 100],
     ]);
 
-    const result = clusterInboxEvents(
-      [ownerOther, observerMerge, ownerCreate],
-      evidence,
-    );
-
-    const expectedCanonical = 'https://github.com/qwenlm/qwen-code/pull/99';
-    const expectedClusterId = createHash('sha256')
-      .update(expectedCanonical)
-      .digest('hex');
-
-    expect(result.clusters).toEqual([
+    const res = clusterInboxEvents(events, evidence);
+    const canonical = 'https://github.com/qwenlm/qwen-code/pull/99';
+    expect(res.clusters).toEqual([
       {
-        clusterId: expectedClusterId,
-        canonicalUrl: expectedCanonical,
+        clusterId: createHash('sha256').update(canonical).digest('hex'),
+        canonicalUrl: canonical,
         representativeEventId: 'owner-create',
         ownerEventIds: ['owner-create', 'owner-other'],
         observerEventIds: ['observer-wt'],
@@ -603,12 +241,12 @@ describe('clusterInboxEvents', () => {
         duplicateEventIds: ['owner-other', 'observer-wt'],
       },
     ]);
-    expect(result.modelCandidates.map((e) => e.id)).toEqual(['owner-create']);
-    expect(result.clusteredDuplicates.map((e) => e.id)).toEqual([
+    expect(res.modelCandidates.map((e) => e.id)).toEqual(['owner-create']);
+    expect(res.clusteredDuplicates.map((e) => e.id)).toEqual([
       'owner-other',
       'observer-wt',
     ]);
-    expect(result.stats).toEqual({
+    expect(res.stats).toEqual({
       totalEvents: 3,
       clusteredCount: 2,
       autoCleanCandidates: 0,
@@ -617,40 +255,14 @@ describe('clusterInboxEvents', () => {
   });
 
   it('never collapses interaction blockers into PR clusters even if PR URLs match', () => {
-    const perm1 = makeEvent({
-      id: 'perm-1',
-      kind: 'permission_requested',
-      sessionId: 's1',
-    });
-    const perm2 = makeEvent({
-      id: 'perm-2',
-      kind: 'permission_requested',
-      sessionId: 's2',
-    });
     const url = 'https://github.com/org/repo/pull/5';
-    const evidence = new Map<string, InboxSessionEvidence | undefined>([
-      [
-        'perm-1',
-        makeEvidence({
-          sessionId: 's1',
-          prs: [{ eventId: 'perm-1', version: 'v1', url, status: 'human' }],
-        }),
-      ],
-      [
-        'perm-2',
-        makeEvidence({
-          sessionId: 's2',
-          prs: [{ eventId: 'perm-2', version: 'v1', url, status: 'human' }],
-        }),
-      ],
+    const { events, evidence } = build([
+      ['perm-1', 'permission_requested', 's1', {}, { url }],
+      ['perm-2', 'permission_requested', 's2', {}, { url }],
     ]);
-
-    const result = clusterInboxEvents([perm1, perm2], evidence);
-    expect(result.clusters).toEqual([]);
-    expect(result.modelCandidates.map((e) => e.id)).toEqual([
-      'perm-1',
-      'perm-2',
-    ]);
-    expect(result.stats.clusteredCount).toBe(0);
+    const res = clusterInboxEvents(events, evidence);
+    expect(res.clusters).toEqual([]);
+    expect(res.modelCandidates.map((e) => e.id)).toEqual(['perm-1', 'perm-2']);
+    expect(res.stats.clusteredCount).toBe(0);
   });
 });

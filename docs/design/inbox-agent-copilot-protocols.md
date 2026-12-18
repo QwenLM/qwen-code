@@ -65,6 +65,7 @@ Shared transport invariants across all protocols:
 Protocol wire contracts:
 
 - **`'openai'`**:
+  - Input validation before fetch: non-empty `messages` array strictly shaped as `{ role: 'user' | 'assistant', content: string }[]` (reject empty arrays and `system` / `tool` / unknown roles; strip unexpected keys).
   - Headers: `Content-Type: application/json`, `Authorization: Bearer ${route.apiKey}`.
   - Body: `{ model: route.model, messages, max_tokens: 4096 }`.
   - Response: single-element `choices` tuple; optional `finish_reason: 'stop'`; `message.role === 'assistant'`; `message.content` passes `text`; `tool_calls` and `function_call` must be `null` or `undefined`.
