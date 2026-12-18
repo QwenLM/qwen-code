@@ -1566,9 +1566,12 @@ describe('web-shell settings alias drift', () => {
     );
 
     // The panel drops HIDDEN/LIVE keys before rendering; parse both sets from
-    // the component so a change on either side is caught here.
+    // the formatting module so a change on either side is caught here.
     const panelSource = readFileSync(
-      join(webShellClientDir, 'components/messages/SettingsMessage.tsx'),
+      join(
+        webShellClientDir,
+        'components/messages/settings/settings-formatting.ts',
+      ),
       'utf8',
     );
     const hidden = parseKeySet(panelSource, 'HIDDEN_SETTING_KEYS');

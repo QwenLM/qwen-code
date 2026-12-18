@@ -907,7 +907,7 @@ export function TrajectoryDetail({
             row.kind === 'message' ||
             row.kind === 'user' ||
             missing === row) && (
-            <div className={styles.callout}>
+            <div className={styles.chatLink}>
               {onLocateChat &&
               (row.kind === 'tool' ||
                 row.kind === 'message' ||
@@ -991,7 +991,7 @@ export function TrajectoryDetail({
         ) : (
           <>
             {content.facts.length > 0 && (
-              <dl className={styles.facts}>
+              <dl className={styles.facts} data-kind={row?.kind}>
                 {content.facts.map((fact) => (
                   <div key={fact.label} className={styles.fact}>
                     <dt>{fact.label}</dt>
