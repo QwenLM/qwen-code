@@ -56,6 +56,7 @@ export interface OtherWorkspaceSessionsResult {
   notReadyCwds: string[];
   /** The subset of `queriedCwds` whose last catalog fetch settled with an error. */
   erroredCwds: string[];
+  stale: boolean;
   reload: () => Promise<void>;
 }
 
@@ -191,6 +192,17 @@ export function useOtherWorkspaceSessions(
     });
     return errored;
   }, [enabled, liveStateErrors, queries, snapshots]);
+  const stale = useMemo(
+    () =>
+      enabled &&
+      snapshots.some(
+        (snapshot) =>
+          snapshot.page !== undefined &&
+          snapshot.error !== undefined &&
+          snapshot.loading !== true,
+      ),
+    [enabled, snapshots],
+  );
   const reload = useCallback(async () => {
     if (queries.length === 0) return;
     await Promise.allSettled(queries.map((query) => store.refresh(query)));
@@ -202,6 +214,7 @@ export function useOtherWorkspaceSessions(
     queriedCwds,
     notReadyCwds,
     erroredCwds,
+    stale,
     reload,
   };
 }

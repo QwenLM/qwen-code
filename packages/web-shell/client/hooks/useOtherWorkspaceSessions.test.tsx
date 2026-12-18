@@ -345,6 +345,7 @@ describe('useOtherWorkspaceSessions', () => {
     await flush();
     // A fresh, complete page: absence can be proven.
     expect(latest.notReadyCwds).toEqual([]);
+    expect(latest.stale).toBe(false);
     // A failed refresh retains the page but marks it stale: it is no longer a
     // fresh answer from the daemon, so absence from it proves nothing.
     await act(async () => {
@@ -352,6 +353,7 @@ describe('useOtherWorkspaceSessions', () => {
     });
     await flush();
     expect(latest.notReadyCwds).toEqual(['/b']);
+    expect(latest.stale).toBe(true);
     expect(latest.sessions.map((s) => s.sessionId)).toEqual(['b1']);
     warn.mockRestore();
   });
@@ -376,6 +378,7 @@ describe('useOtherWorkspaceSessions', () => {
       void latest.reload();
     });
     expect(latest.notReadyCwds).toEqual(['/b']);
+    expect(latest.stale).toBe(false);
     expect(latest.sessions.map((s) => s.sessionId)).toEqual(['b1']);
   });
 
