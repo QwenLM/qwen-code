@@ -507,6 +507,51 @@ describe('useLiveBrowserHost', () => {
     }
   });
 
+  it('does not build audio nodes when an outage ends connect during post-mic resume', async () => {
+    availabilityMock.enabled = true;
+    availabilityMock.available = true;
+    vi.useFakeTimers();
+    try {
+      getUserMedia.mockImplementationOnce(async () => {
+        const playback = MockAudioContext.instances[1]!;
+        (playback as { state: string }).state = 'interrupted';
+        playback.resume.mockImplementationOnce(
+          () => new Promise<void>(() => undefined),
+        );
+        return {
+          getTracks: () => [track],
+          getAudioTracks: () => [track],
+        } as unknown as MediaStream;
+      });
+
+      await render();
+      act(() => {
+        host!.connect();
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(MockAudioContext.instances[1]!.resume).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        availabilityMock.available = false;
+        availabilityMock.listener?.();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+
+      expect(host!.phase).toBe('error');
+      expect(
+        MockAudioContext.instances[0]!.createMediaStreamSource,
+      ).not.toHaveBeenCalled();
+      expect(MockWebSocket.instances).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('proceeds with audioOutput false when post-mic resume rejects', async () => {
     getUserMedia.mockImplementationOnce(async () => {
       const playback = MockAudioContext.instances[1]!;
