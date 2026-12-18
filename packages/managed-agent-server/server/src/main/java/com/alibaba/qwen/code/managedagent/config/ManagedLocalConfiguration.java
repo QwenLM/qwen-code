@@ -94,8 +94,13 @@ public class ManagedLocalConfiguration {
     }
 
     private static void requireLoopbackUrl(String value) {
-        URI uri = URI.create(value);
-        if (!"http".equals(uri.getScheme())
+        URI uri;
+        try {
+            uri = value == null ? null : URI.create(value);
+        } catch (IllegalArgumentException malformed) {
+            uri = null;
+        }
+        if (uri == null || !"http".equals(uri.getScheme())
                 || uri.getHost() == null
                 || !Set.of("127.0.0.1", "localhost", "[::1]").contains(uri.getHost())
                 || uri.getPort() < 1 || uri.getUserInfo() != null

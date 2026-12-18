@@ -20,6 +20,15 @@ public final class ManagedDataSourceDefaults {
         if (url != null && (url.startsWith("jdbc:mysql:") || url.startsWith("jdbc:mariadb:"))) {
             source.setConnectionInitSqls(List.of("SET SESSION sql_mode ="
                     + " CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'STRICT_TRANS_TABLES')"));
+            if (source.getConnectTimeout() <= 0) {
+                source.setConnectTimeout(5_000);
+            }
+            if (source.getSocketTimeout() <= 0) {
+                source.setSocketTimeout(30_000);
+            }
+            if (source.getValidationQueryTimeout() <= 0) {
+                source.setValidationQueryTimeout(3);
+            }
         }
         MySqlStatementCache.fillDefaults(source);
     }
