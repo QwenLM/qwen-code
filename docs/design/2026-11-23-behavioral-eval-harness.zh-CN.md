@@ -37,10 +37,13 @@
   `{ name, prompt, params?, assert(rig, result), log? }`。
 - `evals/llm-judge.ts` — `LLMJudge` 基于 core 的 `runSideQuery` 助手
   （`packages/core/src/utils/sideQuery.ts`），模型解析、`promptId` 派生与
-  JSON schema 校验由它负责：`judgeYesNo(question, options)` 返回
-  `{ verdict, reasoning, votes }`，`selfConsistencyRuns`（默认 1，多数投票用
-  3 或 5）与可选的评审模型覆盖。评审默认取助手解析出的模型，即配置的快速
-  模型（`fastModel`）；系统提示词严格要求裸 `YES`/`NO`。
+  JSON schema 校验由它负责：`judgeYesNo(question, options)` 按 schema 要求
+  `{ verdict, reasoning }`，回复要么是合法的 `YES`/`NO` 判定，要么算作没有
+  判定，并返回 `{ verdict, reasoning, votes }`；`selfConsistencyRuns` 取奇数
+  （默认 1；多数投票用 3 或 5），评审模型可以覆盖。评审沿用助手默认——配置
+  了快速模型（`fastModel`）就用它，否则是工作模型——并传入
+  `skipOutputLanguagePreference: true`，使用户的输出语言偏好不被追加进
+  提示词。
 - `evals/*.eval.ts` — 用例本身，一个行为一个文件。
 - `evals/README.md` — 撰写规则（镜像上游：场景真实但小、断言无歧义、
   fail-first、less-is-more）。
@@ -68,9 +71,9 @@ bundle），复用 `integration-tests/` 已验证的交互模式（行为可从�
 
 - `PASS` / `FAIL`：运行完成，断言或评审模型给出了判定。
 - `INDETERMINATE`：harness 或评审模型无法判定——运行超时、评审调用出错、
-  评审回复不是裸 `YES`/`NO`，或自一致性投票平局。它与 `FAIL` 分开上报，CI
-  抖动或 API 故障不会被读成行为回归；它既不延长也不打断晋升 streak：下一个
-  夜间运行重新测量该用例。
+  回复未通过校验，或已判定的票数平局（运行次数为奇数，只有出现失败调用才
+  会平局）。它与 `FAIL` 分开上报，CI 抖动或 API 故障不会被读成行为回归；
+  它既不延长也不打断晋升 streak：下一个夜间运行重新测量该用例。
 
 结果记录把“运行产出了什么”与“是否被接受”分开保存。`produced` 在运行落定
 时即填入；`accepted` 在断言或评审模型给出判定前保持 `null`，`INDETERMINATE`
@@ -81,7 +84,8 @@ bundle），复用 `integration-tests/` 已验证的交互模式（行为可从�
 评测调用真实模型。控制手段：
 
 - `USUALLY_PASSES` 只在夜间跑；`ALWAYS_PASSES` 保持小且用短提示。
-- 评审用配置的快速模型（`fastModel`），不用工作模型。
+- 评审沿用 side-query 默认：配置了快速模型（`fastModel`）就用它，否则是
+  工作模型。夜间 lane 会设置 `fastModel`，评审在那里不会落到工作模型上。
 - 没有 API key 时评测带原因跳过而非失败——无 key 的本地开发保持绿。CI
   通过 secret 提供 key，是唯一真正执行这些套件的地方。
 - 夜间 lane 遵守仓库的 CI 预算门禁。
@@ -121,14 +125,11 @@ bundle），复用 `integration-tests/` 已验证的交互模式（行为可从�
 - `evalTest` + `LLMJudge` 有单元测试；解析与投票用 mock client 验证。
 - 无 API key 时评测套件干净跳过，所有既有 lane 保持绿。
 - 有 key 时三条种子评测可运行并产出每评测结果。
-- 运行超时、评审 API 出错、评审回复不是裸 `YES`/`NO`、自一致性投票平局，
-  各自落定为 `INDETERMINATE` 且 `accepted: null`，不改变通过率。
+- 运行超时、评审 API 出错、回复未通过校验、已判定的票数平局，各自落定为
+  `INDETERMINATE` 且 `accepted: null`，不改变通过率。
 - 夜间 workflow 发布通过率产物；晋升/降级规则成文且被遵守。
 - PR CI lane 只跑已晋升的（`ALWAYS_PASSES`）评测。
 
 ## 待定问题
 
 1. 夜间单次运行的预算上限（提案：时间盒，预算耗尽时 fail-open 而非报红）。
-2. v1 是让 `ALWAYS_PASSES` 从空集开始等首次晋升，还是种一条平凡用例把
-   lane 端到端打通？
-3. 外部贡献者的 key 供给——仅 CI，还是文档化的本地路径？

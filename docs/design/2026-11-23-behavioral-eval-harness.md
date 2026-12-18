@@ -45,11 +45,14 @@ mechanical:
 - `evals/llm-judge.ts` — `LLMJudge` built on the core `runSideQuery` helper
   (`packages/core/src/utils/sideQuery.ts`), which already resolves the model,
   derives the `promptId`, and validates a JSON schema:
-  `judgeYesNo(question, options)` returns `{ verdict, reasoning, votes }`,
-  with `selfConsistencyRuns` (default 1, use 3 or 5 for majority voting) and
-  an optional judge-model override. The judge takes the helper's default, the
-  configured fast model (`fastModel`), and its system instruction demands a
-  bare `YES`/`NO`.
+  `judgeYesNo(question, options)` asks for `{ verdict, reasoning }` under a
+  schema, so a reply is either a valid `YES`/`NO` verdict or no verdict at
+  all, and returns `{ verdict, reasoning, votes }`; `selfConsistencyRuns` is
+  an odd count (default 1; 3 or 5 for majority voting) and the judge model
+  can be overridden. The judge takes the helper's default — the fast model
+  (`fastModel`) when one is configured, otherwise the working model — and
+  passes `skipOutputLanguagePreference: true`, so the user's output-language
+  preference is not appended to the prompt.
 - `evals/*.eval.ts` — the cases themselves, one behavior per file.
 - `evals/README.md` — the authoring rules (mirroring upstream's: realistic
   but small scenarios, unambiguous assertions, fail-first, less-is-more).
@@ -83,11 +86,11 @@ model:
 - `PASS` / `FAIL`: the run completed and the assertion or the judge reached a
   decision.
 - `INDETERMINATE`: the harness or the judge could not decide — the run timed
-  out, the judge call errored, the judge's reply was not a bare `YES`/`NO`, or
-  a self-consistency vote split evenly. It is
-  reported apart from `FAIL`, so a CI flake or an API outage is never read as a
-  behavioral regression, and it neither extends nor breaks a promotion streak:
-  the next nightly run measures the case again.
+  out, the judge call errored, the reply did not validate, or the decided
+  votes split evenly, which takes a failed call since the run count is odd.
+  It is reported apart from `FAIL`, so a CI flake or an API outage is never
+  read as a behavioral regression, and it neither extends nor breaks a
+  promotion streak: the next nightly run measures the case again.
 
 A result record keeps what the run produced apart from whether that was
 accepted. `produced` is filled in as soon as the run settles; `accepted` stays
@@ -100,7 +103,9 @@ Evals call real models. Controls:
 
 - `USUALLY_PASSES` runs only nightly; `ALWAYS_PASSES` stays small and uses
   short prompts.
-- Judging uses the configured fast model (`fastModel`), not the working model.
+- Judging takes the side-query default: the fast model (`fastModel`) when one
+  is configured, otherwise the working model. The nightly lane sets
+  `fastModel`, so judging never lands on the working model there.
 - When no API key is present, evals skip with a logged reason rather than
   fail — local development without keys stays green. CI provides the key via
   a secret and is the only place the suites actually execute.
@@ -148,9 +153,9 @@ Evals call real models. Controls:
 - Without an API key, the eval suites skip cleanly and every existing lane
   stays green.
 - With a key, the three seed evals run and produce per-eval results.
-- A run timeout, a judge API error, a judge reply that is not a bare
-  `YES`/`NO`, and an even self-consistency vote each settle `INDETERMINATE`
-  with `accepted: null`, and leave the pass rate unchanged.
+- A run timeout, a judge API error, a reply that fails validation, and an
+  even split of the decided votes each settle `INDETERMINATE` with
+  `accepted: null`, and leave the pass rate unchanged.
 - Nightly workflow publishes the pass-rate artifact; promotion/demotion rules
   are documented and followed.
 - The PR CI lane runs only promoted (`ALWAYS_PASSES`) evals.
@@ -159,7 +164,3 @@ Evals call real models. Controls:
 
 1. Nightly budget cap per run (proposed: time-boxed, fail-open on budget
    exhaustion rather than red).
-2. Does v1 ship with an empty `ALWAYS_PASSES` set until the first promotion,
-   or seed one trivial case to exercise the lane end to end?
-3. Key provisioning for external contributors — CI-only, or a documented
-   local path?
