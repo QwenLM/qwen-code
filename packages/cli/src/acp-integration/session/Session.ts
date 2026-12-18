@@ -11679,6 +11679,13 @@ export class Session implements SessionContext {
       );
     }
 
+    if (options.newTurn && !message.some((part) => part.functionResponse)) {
+      const promptText = message
+        .map((part) => (typeof part.text === 'string' ? part.text : ''))
+        .join('\n');
+      await this.config.enableAutofixPrToolForPrompt?.(promptText);
+    }
+
     const chat = this.#getCurrentChat();
     const request = {
       message,
@@ -14299,9 +14306,7 @@ export class Session implements SessionContext {
     void this.#emitBackgroundNotificationDisplay(
       item,
       'background_task_completed',
-    ).catch((error) => {
-      debugLogger.warn('Failed to publish background task completion:', error);
-    });
+    );
     this.#activeWorkChanged();
     void this.#drainNotificationQueue();
   }
@@ -14699,14 +14704,7 @@ export class Session implements SessionContext {
             [{ text: droppedSummary.modelText }],
             droppedSummary.displayText,
           );
-        try {
-          await this.#emitDroppedNotificationSummary(droppedSummary);
-        } catch (error) {
-          debugLogger.warn(
-            'Failed to display dropped notification summary:',
-            error,
-          );
-        }
+        await this.#emitDroppedNotificationSummary(droppedSummary);
       }
       const recorder = this.config.getChatRecordingService();
       if (recorder && item.recordedBy === recorder) {
@@ -14726,14 +14724,7 @@ export class Session implements SessionContext {
         );
       }
       parts.push({ text: item.modelText });
-      try {
-        await this.#emitBackgroundNotificationDisplay(item);
-      } catch (error) {
-        debugLogger.warn(
-          'Failed to display consumed background result:',
-          error,
-        );
-      }
+      await this.#emitBackgroundNotificationDisplay(item);
     }
     if (parts.length > 0) this.#activeWorkChanged();
     return parts;
@@ -15510,6 +15501,8 @@ export class Session implements SessionContext {
     );
   }
 
+  // Notices are best-effort: one the client fails to show must not keep what
+  // it announces from the model or the session record (#21116).
   async #emitDroppedNotificationSummary(summary: {
     displayText: string;
     status: 'dropped' | 'recorded';
@@ -15522,6 +15515,11 @@ export class Session implements SessionContext {
         qwenDiscreteMessage: true,
         backgroundTask: { kind: 'queue', status: summary.status },
       },
+    }).catch((error: unknown) => {
+      debugLogger.warn(
+        'Failed to display dropped notification summary:',
+        error,
+      );
     });
   }
 
@@ -15544,6 +15542,8 @@ export class Session implements SessionContext {
           ...item.structured,
         },
       },
+    }).catch((error: unknown) => {
+      debugLogger.warn(`Failed to display ${source}:`, error);
     });
   }
 
