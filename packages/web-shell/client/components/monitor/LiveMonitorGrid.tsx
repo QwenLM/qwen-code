@@ -5,7 +5,6 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ReactNode } from 'react';
 import {
   Columns2Icon,
   FolderClosedIcon,
@@ -58,7 +57,6 @@ export interface LiveMonitorGridProps {
   canStopCard?: (card: LiveMonitorCard) => boolean;
   onOpenSplit?: (sessionIds: string[]) => void;
   compact?: boolean;
-  headerAction?: ReactNode;
   state?: LiveMonitorGridState;
   onStateChange?: (state: LiveMonitorGridState) => void;
   onVisibleCardsChange?: (cards: readonly LiveMonitorCard[]) => void;
@@ -77,7 +75,6 @@ export function LiveMonitorGrid({
   canStopCard,
   onOpenSplit,
   compact = false,
-  headerAction,
   state,
   onStateChange,
   onVisibleCardsChange,
@@ -323,7 +320,6 @@ export function LiveMonitorGrid({
           </div>
 
           <div className="ms-auto flex flex-wrap items-center gap-1.5">
-            {headerAction}
             {viewMode !== 'attention' && (
               <Button
                 type="button"

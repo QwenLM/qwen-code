@@ -119,6 +119,33 @@ export function sessionCardMatchesMonitorCard(
   );
 }
 
+export type SessionCardIndex = ReadonlyMap<string, readonly SessionCard[]>;
+
+export function indexSessionCardsBySessionId(
+  cards: readonly SessionCard[],
+): SessionCardIndex {
+  const index = new Map<string, SessionCard[]>();
+  for (const card of cards) {
+    const group = index.get(card.sessionId);
+    if (group) group.push(card);
+    else index.set(card.sessionId, [card]);
+  }
+  return index;
+}
+
+export function findSessionCardForMonitorCard(
+  index: SessionCardIndex,
+  monitorCard: {
+    sessionId: string;
+    workspaceCwd: string;
+    isStandalone: boolean;
+  },
+): SessionCard | undefined {
+  return index
+    .get(monitorCard.sessionId)
+    ?.find((card) => sessionCardMatchesMonitorCard(card, monitorCard));
+}
+
 export function getWorkspaceScopeKey(
   card: Pick<SessionCard, 'workspaceCwd' | 'sourceType'>,
 ): string {

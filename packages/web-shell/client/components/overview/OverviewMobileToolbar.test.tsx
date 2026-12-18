@@ -973,6 +973,55 @@ describe('SessionOverviewPanel narrow viewport wiring', () => {
     expect(cardsSwitch?.getAttribute('data-state')).toBe('on');
   });
 
+  it('drops the active mobile triage filter and renders all searched cards in cards view', async () => {
+    sessionsState = {
+      loading: false,
+      sessions: [
+        {
+          sessionId: 'q-1',
+          workspaceCwd: '/ws-primary',
+          displayName: 'Question session',
+          updatedAt: '2026-12-17T10:00:00.000Z',
+          hasActivePrompt: true,
+          isWaitingForUserQuestion: true,
+        },
+        {
+          sessionId: 'p-1',
+          workspaceCwd: '/ws-primary',
+          displayName: 'Plain session',
+          updatedAt: '2026-12-17T09:00:00.000Z',
+          hasActivePrompt: true,
+        },
+      ],
+    };
+    await mountOverview(true);
+    clickSel(container, '[data-web-shell-overview-triage-filter="question"]');
+    expect(
+      Array.from(
+        container.querySelectorAll('[data-web-shell-session-title]'),
+      ).map((el) => el.textContent?.trim()),
+    ).toEqual(['Question session']);
+
+    clickSel(container, '[data-testid="overview-view-cards"]');
+    expect(
+      container.querySelector('[data-testid="live-monitor-grid"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelectorAll('[data-testid="live-monitor-card"]'),
+    ).toHaveLength(2);
+    expect(
+      container.querySelector('[data-web-shell-overview-triage]'),
+    ).toBeNull();
+    clickSel(container, '[data-web-shell-overview-mobile-filter-trigger]');
+    const sheet = byAttr(portalRoot, '[data-web-shell-overview-filter-sheet]');
+    expect(
+      byAttr(sheet, '[data-web-shell-overview-filter-apply]').textContent,
+    ).toBe('Done');
+    expect(
+      sheet.querySelector('[data-web-shell-overview-sheet-section="status"]'),
+    ).toBeNull();
+  });
+
   it('keeps the full desktop toolbar intact at 768px and above', async () => {
     await mountOverview(false);
 

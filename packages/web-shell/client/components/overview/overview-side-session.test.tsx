@@ -1461,6 +1461,16 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
       loading: false,
     };
     await renderPanel();
+    const timeSortButton = () => {
+      const header = Array.from(container!.querySelectorAll('th')).find((th) =>
+        th.textContent?.includes('Time'),
+      );
+      const button = header?.querySelector<HTMLButtonElement>('button');
+      if (!button) throw new Error('Time sort button not found');
+      return button;
+    };
+    act(() => click(timeSortButton()));
+    act(() => click(timeSortButton()));
     act(() =>
       click(container!.querySelector('[data-testid="overview-view-cards"]')!),
     );

@@ -140,7 +140,7 @@ catalog.
 
 - `LiveMonitorGrid` becomes a controlled presentation component: it accepts
   `cards`, `loading`, `error`, `notReadyCwds`, a host-owned `searchQuery`,
-  `compact`, `headerAction`, action callbacks (`onOpenCard`, `onStopCard`,
+  `compact`, action callbacks (`onOpenCard`, `onStopCard`,
   `canStopCard`, `onOpenSplit`), and `onVisibleCardsChange`. Its former
   self-fetching hooks,
   standalone pagination, refresh button, and internal search input are removed.

@@ -104,7 +104,7 @@
 ### 4. 嵌入监控网格与共享数据
 
 - `LiveMonitorGrid` 变为受控展示组件：接收 `cards`、`loading`、`error`、
-  `notReadyCwds`、宿主持有的 `searchQuery`、`compact`、`headerAction` 与动作回调
+  `notReadyCwds`、宿主持有的 `searchQuery`、`compact` 与动作回调
   （`onOpenCard`、`onStopCard`、`canStopCard`、`onOpenSplit`），以及
   `onVisibleCardsChange`。原先的自行取数 hook、独立会话分页、刷新按钮与内置搜索框
   全部移除；可见卡片通知按身份序列签名去重，避免宿主重渲染造成更新回环。

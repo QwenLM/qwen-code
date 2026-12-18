@@ -5,7 +5,6 @@
  */
 
 import { useMemo } from 'react';
-import type { ReactNode } from 'react';
 import type {
   DaemonSessionSummary,
   DaemonStandaloneSessionSummary,
@@ -21,7 +20,8 @@ import {
   type LiveMonitorCard,
 } from '../monitor/live-monitor-model';
 import {
-  sessionCardMatchesMonitorCard,
+  findSessionCardForMonitorCard,
+  indexSessionCardsBySessionId,
   type SessionCard,
 } from './overview-model';
 
@@ -38,7 +38,6 @@ export interface OverviewMonitorCardsProps {
   searchQuery: string;
   searchedCards: readonly SessionCard[];
   compact?: boolean;
-  headerAction?: ReactNode;
   gridState?: LiveMonitorGridState;
   onGridStateChange?: (state: LiveMonitorGridState) => void;
   onOpenCard: (card: LiveMonitorCard) => void;
@@ -61,7 +60,6 @@ export function OverviewMonitorCards({
   searchQuery,
   searchedCards,
   compact,
-  headerAction,
   gridState,
   onGridStateChange,
   onOpenCard,
@@ -94,16 +92,11 @@ export function OverviewMonitorCards({
     ],
   );
   const cards = useMemo(() => {
-    const searchedBySessionId = new Map<string, SessionCard[]>();
-    for (const card of searchedCards) {
-      const list = searchedBySessionId.get(card.sessionId);
-      if (list) list.push(card);
-      else searchedBySessionId.set(card.sessionId, [card]);
-    }
-    return allCards.filter((monitorCard) =>
-      searchedBySessionId
-        .get(monitorCard.sessionId)
-        ?.some((card) => sessionCardMatchesMonitorCard(card, monitorCard)),
+    const searchedBySessionId = indexSessionCardsBySessionId(searchedCards);
+    return allCards.filter(
+      (monitorCard) =>
+        findSessionCardForMonitorCard(searchedBySessionId, monitorCard) !==
+        undefined,
     );
   }, [allCards, searchedCards]);
 
@@ -117,7 +110,6 @@ export function OverviewMonitorCards({
       erroredCwds={erroredCwds}
       searchQuery={searchQuery}
       compact={compact}
-      headerAction={headerAction}
       state={gridState}
       onStateChange={onGridStateChange}
       onOpenCard={onOpenCard}

@@ -173,3 +173,36 @@ it('reports a live-state failure that lands before the catalog query subscribes 
   expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(1);
   expect(latest.erroredCwds).toEqual(['/b']);
 });
+
+it('clears a recorded live-state error once a fallback catalog page commits', async () => {
+  const store = getSessionCatalogStore(
+    client as unknown as Parameters<typeof getSessionCatalogStore>[0],
+  );
+  const release = store.retainWorkspaceLiveState('/b');
+  store.recordLiveStateFailure('/b');
+  store.recordLiveStateError('/b', new Error('live down'));
+  expect(store.getLiveStateError('/b')).toBeDefined();
+
+  listWorkspaceSessionsPage.mockResolvedValue({
+    sessions: [secondarySession],
+  });
+  const unsubscribe = store.subscribe(
+    {
+      routeKind: 'legacy',
+      workspaceCwd: '/b',
+      options: {
+        pageSize: 100,
+        archiveState: 'active',
+        sourceType: 'default',
+      },
+    },
+    () => {},
+    { autoLoad: true },
+  );
+  await flush();
+
+  expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(1);
+  expect(store.getLiveStateError('/b')).toBeUndefined();
+  unsubscribe();
+  release();
+});

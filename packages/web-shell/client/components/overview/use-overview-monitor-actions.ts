@@ -4,13 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import type { DaemonProductSessionContext } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
-  sessionCardMatchesMonitorCard,
+  findSessionCardForMonitorCard,
+  indexSessionCardsBySessionId,
   type SessionCard,
+  type SessionCardIndex,
 } from './overview-model';
 import type { LiveMonitorCard } from '../monitor/live-monitor-model';
+
+const EMPTY_SESSION_CARD_INDEX: SessionCardIndex = new Map();
 
 type MonitorCancelClient = {
   cancel?: (
@@ -22,6 +26,7 @@ type MonitorCancelClient = {
 
 export interface OverviewMonitorActionsOptions {
   cards: readonly SessionCard[];
+  cardsBySessionId?: SessionCardIndex;
   openSession: (card: SessionCard) => void;
   onOpenSession: (
     sessionId: string,
@@ -41,6 +46,7 @@ export interface OverviewMonitorActionsOptions {
 
 export function useOverviewMonitorActions({
   cards,
+  cardsBySessionId,
   openSession,
   onOpenSession,
   canCancelCard,
@@ -53,10 +59,16 @@ export function useOverviewMonitorActions({
   reloadData,
   actionUnavailableMessage,
 }: OverviewMonitorActionsOptions) {
+  const fallbackIndex = useMemo(
+    () => (cardsBySessionId ? undefined : indexSessionCardsBySessionId(cards)),
+    [cards, cardsBySessionId],
+  );
+  const cardIndex =
+    cardsBySessionId ?? fallbackIndex ?? EMPTY_SESSION_CARD_INDEX;
   const findSessionCard = useCallback(
     (monitorCard: LiveMonitorCard): SessionCard | undefined =>
-      cards.find((card) => sessionCardMatchesMonitorCard(card, monitorCard)),
-    [cards],
+      findSessionCardForMonitorCard(cardIndex, monitorCard),
+    [cardIndex],
   );
 
   const openMonitorCard = useCallback(

@@ -123,14 +123,15 @@ import {
   buildOverviewDisplayRows,
   countOverviewFilters,
   deriveSessionCards,
+  findSessionCardForMonitorCard,
   getSessionIdentity,
+  indexSessionCardsBySessionId,
   isCancellableCard,
   isCurrentSession,
   isLiveVoiceCard,
   matchesOverviewFilter,
   openSessionContext,
   readGroupByParentPreference,
-  sessionCardMatchesMonitorCard,
   writeGroupByParentPreference,
   type OverviewDisplayRow,
   type SessionCard,
@@ -597,6 +598,10 @@ function SessionOverviewPanelInner({
       currentContextKind,
       fallbackStatusSessions,
     ],
+  );
+  const cardsBySessionId = useMemo(
+    () => indexSessionCardsBySessionId(cards),
+    [cards],
   );
   const sideSession = useOverviewSideSession({
     host: sideSessionHost,
@@ -1448,6 +1453,7 @@ function SessionOverviewPanelInner({
   const { openMonitorCard, canStopMonitorCard, stopMonitorCard } =
     useOverviewMonitorActions({
       cards,
+      cardsBySessionId,
       openSession,
       onOpenSession,
       canCancelCard,
@@ -1915,22 +1921,22 @@ function SessionOverviewPanelInner({
       visibleMonitorCards === null
         ? searchedCards
         : visibleMonitorCards.flatMap((monitorCard) => {
-            const card = cards.find((candidate) =>
-              sessionCardMatchesMonitorCard(candidate, monitorCard),
+            const card = findSessionCardForMonitorCard(
+              cardsBySessionId,
+              monitorCard,
             );
             return card ? [card] : [];
           });
     return buildOverviewDisplayRows(visible, {
       groupByParent: false,
       expandedParentIds: new Set<string>(),
-      sortByTime,
+      sortByTime: undefined,
     });
   }, [
     activeCardsView,
-    cards,
+    cardsBySessionId,
     displayRows,
     searchedCards,
-    sortByTime,
     visibleMonitorCards,
   ]);
 
@@ -2972,14 +2978,19 @@ function SessionOverviewPanelInner({
                 : undefined
             }
             resultCount={
-              localSessionsView && triageFilter !== null
-                ? filteredCards.length +
+              activeCardsView
+                ? searchedCards.length +
                   (managed.providerFilter === 'all' ? managedCount : 0)
-                : undefined
+                : localSessionsView && triageFilter !== null
+                  ? filteredCards.length +
+                    (managed.providerFilter === 'all' ? managedCount : 0)
+                  : undefined
             }
-            triageFilter={localSessionsView ? triageFilter : null}
+            triageFilter={
+              localSessionsView && !activeCardsView ? triageFilter : null
+            }
             onClearTriageFilter={
-              localSessionsView
+              localSessionsView && !activeCardsView
                 ? () => handleTriageFilterChange(null)
                 : undefined
             }
