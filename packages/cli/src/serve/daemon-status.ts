@@ -39,7 +39,9 @@ import type {
 } from '@qwen-code/acp-bridge/childHeapPolicy';
 import {
   computeDaemonMemoryPressure,
+  computeDaemonTreeMemoryPressure,
   type DaemonMemoryPressure,
+  type DaemonTreeMemoryPressure,
 } from './daemon-memory-pressure.js';
 import type { DaemonCleanupSnapshot } from './daemon-cleanup.js';
 import { isLoopbackBind } from './loopback-binds.js';
@@ -176,11 +178,17 @@ export type ParseDaemonStatusQueryResult =
       detail: DaemonStatusDetail;
       includeMetrics: boolean;
       metricsSince?: number;
+      workspace?: string;
     }
   | {
       ok: false;
       error: string;
-      code: 'invalid_detail' | 'invalid_metrics' | 'invalid_metrics_since';
+      code:
+        | 'invalid_detail'
+        | 'invalid_metrics'
+        | 'invalid_metrics_since'
+        | 'invalid_workspace'
+        | 'workspace_requires_full_detail';
     };
 
 export interface BuildDaemonStatusOptions {
@@ -189,6 +197,11 @@ export interface BuildDaemonStatusOptions {
   bridge: AcpSessionBridge;
   workspaceRegistry?: WorkspaceRegistry;
   workspace: DaemonWorkspaceService;
+  /**
+   * Active, trusted workspace runtime selected by `?detail=full&workspace=`.
+   * When absent, every full workspace diagnostic reads the primary runtime.
+   */
+  workspaceTarget?: WorkspaceRuntime;
   daemonLog?: DaemonLogger;
   qwenCodeVersion?: string;
   acpHandle?: AcpHttpHandle;
@@ -211,7 +224,10 @@ export interface BuildDaemonStatusOptions {
   getSlowRoutes?: () => DaemonSlowRouteSummary[];
   /** When false, omit `runtime.metrics` (`series` and `slowRoutes`). Defaults to true. */
   includeMetrics?: boolean;
-  /** Optional timestamp (ms); returns only `runtime.metrics.series` buckets with `t > metricsSince`. */
+  /**
+   * Optional timestamp (ms); returns only `runtime.metrics.series` buckets with `t > metricsSince`.
+   * Without it, `summary` keeps only the latest bucket while `full` keeps the entire series.
+   */
   metricsSince?: number;
   getTotalSessionAdmissionSnapshot?: () => TotalSessionAdmissionSnapshot;
   getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
@@ -309,11 +325,20 @@ interface DaemonStatusSection<T> {
 
 type WorkspaceStatusSection = DaemonStatusSection<unknown>;
 
+export interface DaemonStatusWorkspaceTarget {
+  id: string;
+  cwd: string;
+  displayName?: string;
+  primary: boolean;
+}
+
 interface FullDaemonStatus {
   sessions: BridgeDaemonStatusSnapshot['sessions'];
   acpMounts: AcpHttpSnapshot['mounts'];
   acpConnections: AcpHttpSnapshot['connections'];
   workspace: Record<string, WorkspaceStatusSection>;
+  /** Present when `?workspace=` selected the full diagnostics target. */
+  workspaceTarget?: DaemonStatusWorkspaceTarget;
   auth: {
     supportedDeviceFlowProviders: string[];
     pendingDeviceFlowCount: number;
@@ -732,6 +757,9 @@ interface DaemonStatusRuntimeMemory {
    * `limits.memory.availableMemoryMb`, repeated here in bytes so the ratio can
    * be checked without cross-referencing.
    *
+   * `treePressure` below is the additive process-tree reading (root plus
+   * sampled ACP children); this field remains root-only.
+   *
    * Nested here rather than at `runtime`, so it is absent whenever no budget
    * resolved — even though the heap half of the signal needs no budget. That
    * reaches direct-embed callers, and also the bootstrap `/daemon/status`
@@ -745,6 +773,13 @@ interface DaemonStatusRuntimeMemory {
    * the reading.
    */
   pressure: DaemonMemoryPressure & { mode: 'off' | 'observe' };
+  /**
+   * Daemon root plus sampled ACP children RSS, classified against the same
+   * denominator as `pressure`. Present only when at least one child
+   * contributed a reading; see `coverageComplete` for whether the sum is a
+   * floor. `pressure` remains root-only.
+   */
+  treePressure?: DaemonTreeMemoryPressure;
 }
 
 export interface DaemonPipeStatsSnapshot {
@@ -866,6 +901,25 @@ export function parseDaemonStatusQuery(
       code: 'invalid_metrics_since',
     };
   }
+  const rawWorkspace = query['workspace'];
+  let workspace: string | undefined;
+  if (rawWorkspace !== undefined) {
+    if (typeof rawWorkspace !== 'string' || rawWorkspace.trim() === '') {
+      return {
+        ok: false,
+        error: 'workspace must be a non-empty workspace id or absolute path',
+        code: 'invalid_workspace',
+      };
+    }
+    if (detail.detail !== 'full') {
+      return {
+        ok: false,
+        error: 'workspace is only supported with detail=full',
+        code: 'workspace_requires_full_detail',
+      };
+    }
+    workspace = rawWorkspace.trim();
+  }
   return {
     ok: true,
     detail: detail.detail,
@@ -873,6 +927,7 @@ export function parseDaemonStatusQuery(
     ...(metricsSince.metricsSince !== undefined
       ? { metricsSince: metricsSince.metricsSince }
       : {}),
+    ...(workspace !== undefined ? { workspace } : {}),
   };
 }
 
@@ -1048,10 +1103,13 @@ export async function buildDaemonStatusResponse(
       if (children === 0) continue;
       const snapshot = runtime.bridge.getChildResourceSnapshot?.();
       if (!snapshot) continue;
-      childRssBytesTotal += snapshot.rssBytes;
       // Capped by the same count `activeAcpChildCount` added for this runtime.
       const sampled = Math.min(children, snapshot.children ?? 1);
-      childRssSampled += sampled;
+      // Invalid readings must not count toward coverage or poison the sum.
+      if (Number.isFinite(snapshot.rssBytes) && snapshot.rssBytes >= 0) {
+        childRssBytesTotal += snapshot.rssBytes;
+        childRssSampled += sampled;
+      }
       // Absent on bridges predating the field; such a child still counts
       // toward the sum, it just cannot say how old its reading is.
       if (snapshot.ageMs !== undefined) {
@@ -1143,6 +1201,19 @@ export async function buildDaemonStatusResponse(
         // shape ever grows a field of this name.
         mode: pressureMode,
       },
+      ...(childRssSampled > 0
+        ? {
+            treePressure: computeDaemonTreeMemoryPressure({
+              rootRssBytes: pressureMemory.rss,
+              childrenRssBytes: childRssBytesTotal,
+              childrenSampled: childRssSampled,
+              activeAcpChildren: activeAcpChildCount,
+              heapUsedBytes: pressureMemory.heapUsed,
+              availableBytes: memoryBudget.availableMemoryMb * 1024 * 1024,
+              availableMemorySource: memoryBudget.availableMemorySource,
+            }),
+          }
+        : {}),
     };
   }
   const aggregatedLastActivity = workspaceSnapshots.reduce<number | null>(
@@ -1540,7 +1611,9 @@ export async function buildDaemonStatusResponse(
         const series =
           input.metricsSince !== undefined
             ? rawSeries.filter((bucket) => bucket.t > input.metricsSince!)
-            : rawSeries;
+            : detail === 'full'
+              ? rawSeries
+              : rawSeries.slice(-1);
         return {
           metrics: {
             series,
@@ -1592,50 +1665,56 @@ async function buildFullStatus(
   acpSnapshot: AcpHttpSnapshot | undefined,
   sessions: BridgeDaemonStatusSnapshot['sessions'],
 ): Promise<FullDaemonStatus> {
+  const targetRuntime = input.workspaceTarget;
+  const targetWorkspaceCwd =
+    targetRuntime?.workspaceCwd ?? input.boundWorkspace;
   const ctx: WorkspaceRequestContext = {
     route: 'GET /daemon/status',
-    workspaceCwd: input.boundWorkspace,
+    workspaceCwd: targetWorkspaceCwd,
   };
+  const workspaceService = targetRuntime?.workspaceService ?? input.workspace;
+  const toolsBridge = targetRuntime?.bridge ?? input.bridge;
   const primaryEntry = input.workspaceRegistry?.primaryEntry;
   const primaryEnv =
     primaryEntry?.state === 'active'
       ? primaryEntry.current?.runtime.env
       : undefined;
+  const envMetadata = targetRuntime ? targetRuntime.env : primaryEnv;
   const hooksEnvironment =
-    primaryEnv === undefined
+    envMetadata === undefined
       ? undefined
-      : primaryEnv.mode === 'runtime-overlay'
-        ? (primaryEnv.effectiveEnv ?? {})
-        : primaryEnv.effectiveEnv;
+      : envMetadata.mode === 'runtime-overlay'
+        ? (envMetadata.effectiveEnv ?? {})
+        : envMetadata.effectiveEnv;
   const [mcp, skills, tools, providers, env, preflight, hooks, extensions] =
     await Promise.all([
       collectSection('workspace.mcp', () =>
-        input.workspace.getWorkspaceMcpStatus(ctx),
+        workspaceService.getWorkspaceMcpStatus(ctx),
       ),
       collectSection('workspace.skills', () =>
-        input.workspace.getWorkspaceSkillsStatus(ctx),
+        workspaceService.getWorkspaceSkillsStatus(ctx),
       ),
       collectSection('workspace.tools', () =>
-        input.bridge.getWorkspaceToolsStatus(),
+        toolsBridge.getWorkspaceToolsStatus(),
       ),
       collectSection('workspace.providers', () =>
-        input.workspace.getWorkspaceProvidersStatus(ctx),
+        workspaceService.getWorkspaceProvidersStatus(ctx),
       ),
       collectSection('workspace.env', () =>
-        input.workspace.getWorkspaceEnvStatus(ctx),
+        workspaceService.getWorkspaceEnvStatus(ctx),
       ),
       collectSection('workspace.preflight', () =>
-        input.workspace.getWorkspacePreflightStatus(ctx),
+        workspaceService.getWorkspacePreflightStatus(ctx),
       ),
       collectSection('workspace.hooks', () =>
         hooksEnvironment !== undefined
-          ? input.workspace.getWorkspaceHooksStatus(ctx, {
+          ? workspaceService.getWorkspaceHooksStatus(ctx, {
               environment: hooksEnvironment,
             })
-          : input.workspace.getWorkspaceHooksStatus(ctx),
+          : workspaceService.getWorkspaceHooksStatus(ctx),
       ),
       collectSection('workspace.extensions', () =>
-        input.workspace.getWorkspaceExtensionsStatus(ctx),
+        workspaceService.getWorkspaceExtensionsStatus(ctx),
       ),
     ]);
 
@@ -1666,6 +1745,18 @@ async function buildFullStatus(
       hooks,
       extensions,
     },
+    ...(targetRuntime
+      ? {
+          workspaceTarget: {
+            id: targetRuntime.workspaceId,
+            cwd: targetRuntime.workspaceCwd,
+            ...(targetRuntime.displayName !== undefined
+              ? { displayName: targetRuntime.displayName }
+              : {}),
+            primary: targetRuntime.primary,
+          },
+        }
+      : {}),
     auth: {
       supportedDeviceFlowProviders: [...input.supportedDeviceFlowProviders],
       pendingDeviceFlowCount: input.deviceFlowRegistry.listPending().length,

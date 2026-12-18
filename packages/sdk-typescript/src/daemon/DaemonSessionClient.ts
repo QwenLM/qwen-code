@@ -39,6 +39,7 @@ import type {
   DaemonSessionAttachmentReference,
   DaemonSessionTranscriptPage,
   DaemonSessionTranscriptPageOptions,
+  DaemonSessionTurnBookmarksResult,
   DaemonSessionTurnChapterTitleRequest,
   DaemonSessionTurnIndexPage,
   DaemonSessionTurnIndexPageOptions,
@@ -1119,6 +1120,10 @@ export class DaemonSessionClient {
     }
   }
 
+  retryNow(): Promise<{ skipped: boolean }> {
+    return this.client.retryNow(this.sessionId, this.clientId);
+  }
+
   /**
    * Bump the daemon's last-seen bookkeeping for this session. Adapters
    * with a long-lived view of a session (TUI/IDE/web) can fire this on
@@ -1486,6 +1491,24 @@ export class DaemonSessionClient {
     return this.client.getSessionTurnChapterTitle(
       this.sessionId,
       chapter,
+      this.clientId,
+    );
+  }
+
+  addTurnBookmark(turnId: string): Promise<DaemonSessionTurnBookmarksResult> {
+    return this.client.addSessionTurnBookmark(
+      this.sessionId,
+      turnId,
+      this.clientId,
+    );
+  }
+
+  removeTurnBookmark(
+    turnId: string,
+  ): Promise<DaemonSessionTurnBookmarksResult> {
+    return this.client.removeSessionTurnBookmark(
+      this.sessionId,
+      turnId,
       this.clientId,
     );
   }

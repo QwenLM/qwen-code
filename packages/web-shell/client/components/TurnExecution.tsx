@@ -11,10 +11,32 @@ import {
   localizeToolDisplayName,
   sanitizeControlChars,
 } from './messages/toolFormatting';
+import {
+  TurnSummaryTooltip,
+  TurnTooltipProvider,
+  useTurnTooltipEnabled,
+} from './TurnSummaryTooltip';
 import turnCollapseStyles from './TurnCollapseRow.module.css';
+
+export { TurnTooltipProvider };
 
 type Translate = ReturnType<typeof useI18n>['t'];
 type TurnStatIconKind = ToolSummaryKind | 'total';
+
+interface TurnStatItem {
+  kind: TurnStatIconKind;
+  count: number;
+  label: string;
+}
+
+interface TurnExecutionSummary {
+  singleEdit?: {
+    name: string;
+    label: string;
+  };
+  stats: TurnStatItem[];
+  textParts: string[];
+}
 
 export interface TurnHeaderMetrics {
   inputTokens?: number;
@@ -75,10 +97,9 @@ function turnMetricParts(
   t: Translate,
   duration: string,
   includeCount = true,
-  compactTokens = false,
 ): string[] {
   const parts: string[] = duration ? [duration] : [];
-  const tokenMetric = tokenMetricText(collapse, t, compactTokens);
+  const tokenMetric = tokenMetricText(collapse, t, false);
   if (tokenMetric) parts.push(tokenMetric);
   if (includeCount && collapse.toolCallCount) {
     parts.push(t('turn.toolCalls', { count: collapse.toolCallCount }));
@@ -175,14 +196,10 @@ function singleEditName(tools: ACPToolCall[]) {
   return sanitizeControlChars(name) === name ? name : undefined;
 }
 
-export const TurnExecution = memo(function TurnExecution({
-  tools,
-  compactIcons = false,
-}: {
-  tools: ACPToolCall[];
-  compactIcons?: boolean;
-}) {
-  const { t } = useI18n();
+function buildTurnExecutionSummary(
+  tools: ACPToolCall[],
+  t: Translate,
+): TurnExecutionSummary {
   const completed: ACPToolCall[] = [];
   const settled: ACPToolCall[] = [];
   for (const tool of tools) {
@@ -204,32 +221,20 @@ export const TurnExecution = memo(function TurnExecution({
     const name = singleEditName(completed);
     if (name) {
       const label = `${localizeToolDisplayName('edit', t)} ${name}`;
-      return (
-        <span
-          data-turn-execution
-          data-turn-execution-mode={compactIcons ? 'icons' : undefined}
-          data-turn-stat="editedFiles"
-          className={
-            compactIcons
-              ? turnCollapseStyles.iconStat
-              : turnCollapseStyles.executionGroup
-          }
-          title={label}
-          aria-label={label}
-        >
-          {compactIcons && <TurnStatIcon kind="editedFiles" />}
-          <span className={turnCollapseStyles.editName}>
-            {compactIcons ? name : label}
-          </span>
-        </span>
-      );
+      return {
+        singleEdit: { name, label },
+        stats: [
+          {
+            kind: 'editedFiles',
+            count: actions[0].count,
+            label,
+          },
+        ],
+        textParts: [label],
+      };
     }
   }
-  const stats: Array<{
-    kind: TurnStatIconKind;
-    count: number;
-    label: string;
-  }> = actions.map((action) => ({
+  const stats: TurnStatItem[] = actions.map((action) => ({
     kind: action.kind,
     count: action.count,
     label: action.text,
@@ -240,6 +245,40 @@ export const TurnExecution = memo(function TurnExecution({
       count: tools.length,
       label: t('turn.toolCalls', { count: tools.length }),
     });
+  }
+
+  return {
+    stats,
+    textParts: stats.map((stat) => stat.label),
+  };
+}
+
+function renderTurnExecutionSummary(
+  summary: TurnExecutionSummary,
+  compactIcons: boolean,
+  hideTitles: boolean,
+) {
+  const { singleEdit, stats } = summary;
+  if (singleEdit) {
+    return (
+      <span
+        data-turn-execution
+        data-turn-execution-mode={compactIcons ? 'icons' : undefined}
+        data-turn-stat="editedFiles"
+        className={
+          compactIcons
+            ? turnCollapseStyles.iconStat
+            : turnCollapseStyles.executionGroup
+        }
+        title={hideTitles ? undefined : singleEdit.label}
+        aria-label={singleEdit.label}
+      >
+        {compactIcons && <TurnStatIcon kind="editedFiles" />}
+        <span className={turnCollapseStyles.editName}>
+          {compactIcons ? singleEdit.name : singleEdit.label}
+        </span>
+      </span>
+    );
   }
 
   if (compactIcons) {
@@ -254,7 +293,7 @@ export const TurnExecution = memo(function TurnExecution({
             key={stat.kind}
             data-turn-stat={stat.kind}
             className={turnCollapseStyles.iconStat}
-            title={stat.label}
+            title={hideTitles ? undefined : stat.label}
             aria-label={stat.label}
           >
             <TurnStatIcon kind={stat.kind} />
@@ -272,7 +311,69 @@ export const TurnExecution = memo(function TurnExecution({
       <TurnSummaryItems items={stats.map((stat) => stat.label)} />
     </span>
   );
+}
+
+export const TurnExecution = memo(function TurnExecution({
+  tools,
+  compactIcons = false,
+}: {
+  tools: ACPToolCall[];
+  compactIcons?: boolean;
+}) {
+  const { t } = useI18n();
+  return renderTurnExecutionSummary(
+    buildTurnExecutionSummary(tools, t),
+    compactIcons,
+    false,
+  );
 });
+
+export interface DesktopTurnSummaryData {
+  executionSummary: TurnExecutionSummary | undefined;
+  executionDetailText: string;
+  metricsDetailText: string;
+  fallbackTitle: string | undefined;
+}
+
+export function isFocusVisibleElement(element: HTMLElement): boolean {
+  try {
+    return element.matches(':focus-visible');
+  } catch {
+    return true;
+  }
+}
+
+export function deriveDesktopTurnSummary(
+  tools: ACPToolCall[],
+  turnCollapse: TurnHeaderMetrics,
+  displayElapsedMs: number | undefined,
+  t: Translate,
+): DesktopTurnSummaryData {
+  const fullDuration = durationMetricText(displayElapsedMs, t);
+  const executionSummary =
+    tools.length > 0 ? buildTurnExecutionSummary(tools, t) : undefined;
+  const executionDetailText = executionSummary
+    ? executionSummary.textParts.join(' · ')
+    : '';
+  const executionShowsTotalOnly =
+    executionSummary?.stats.length === 1 &&
+    executionSummary.stats[0]?.kind === 'total';
+  const metricsDetailText = turnMetricParts(
+    turnCollapse,
+    t,
+    fullDuration,
+    !executionShowsTotalOnly,
+  ).join(' · ');
+  const fallbackTitle =
+    [executionDetailText, metricsDetailText].filter(Boolean).join(' · ') ||
+    undefined;
+  return {
+    executionSummary,
+    executionDetailText,
+    metricsDetailText,
+    fallbackTitle,
+  };
+}
 
 export function TurnCollapseLabel({
   tools,
@@ -280,27 +381,34 @@ export function TurnCollapseLabel({
   displayElapsedMs,
   isLive,
   narrow = false,
+  expanded = false,
+  interactiveParent = false,
+  rowFocusVisible = false,
+  desktopSummaryData,
 }: {
   tools: ACPToolCall[];
   turnCollapse: TurnHeaderMetrics;
   displayElapsedMs: number | undefined;
   isLive: boolean;
   narrow?: boolean;
+  expanded?: boolean;
+  interactiveParent?: boolean;
+  rowFocusVisible?: boolean;
+  desktopSummaryData?: DesktopTurnSummaryData;
 }) {
   const { t } = useI18n();
-  const fullDuration = durationMetricText(displayElapsedMs, t);
+  const tooltipEnabled = useTurnTooltipEnabled();
   const displayDuration = turnHeaderDurationText(displayElapsedMs, t, isLive);
   const actionFirst = tools.length > 0 && !isLive;
-  const fullTitle = turnMetricParts(
-    turnCollapse,
-    t,
-    fullDuration,
-    true,
-    false,
-  ).join(' · ');
 
   if (narrow) {
-    const narrowMetricParts = turnMetricParts(turnCollapse, t, '', false, true);
+    const fullDuration = durationMetricText(displayElapsedMs, t);
+    const fullTitle = turnMetricParts(turnCollapse, t, fullDuration, true).join(
+      ' · ',
+    );
+    const narrowTokenMetric = expanded
+      ? tokenMetricText(turnCollapse, t, true)
+      : '';
     return (
       <span
         className={`${turnCollapseStyles.processedLabel} ${turnCollapseStyles.processedLabelNarrow}`}
@@ -324,26 +432,39 @@ export function TurnCollapseLabel({
             </span>
           )}
         </span>
-        {narrowMetricParts.length > 0 && (
+        {narrowTokenMetric && (
           <span
             className={`${turnCollapseStyles.summaryMetrics} ${turnCollapseStyles.summaryMetricsNarrow}`}
           >
-            <TurnSummaryItems items={narrowMetricParts} />
+            <TurnSummaryItems items={[narrowTokenMetric]} />
           </span>
         )}
       </span>
     );
   }
 
-  const wideMetricParts = turnMetricParts(
-    turnCollapse,
-    t,
-    actionFirst ? displayDuration : '',
-    false,
-    false,
-  );
-  return (
-    <span className={turnCollapseStyles.processedLabel} title={fullTitle}>
+  const {
+    executionSummary,
+    executionDetailText,
+    metricsDetailText,
+    fallbackTitle,
+  } =
+    desktopSummaryData ??
+    deriveDesktopTurnSummary(tools, turnCollapse, displayElapsedMs, t);
+  const hasDetailText = Boolean(executionDetailText || metricsDetailText);
+  const useRichTooltip =
+    tooltipEnabled &&
+    typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+    hasDetailText;
+  const standaloneFocusable = useRichTooltip && !interactiveParent;
+
+  const desktopSummary = (
+    <span
+      className={turnCollapseStyles.desktopSummaryTrigger}
+      data-turn-summary-trigger
+      tabIndex={standaloneFocusable ? 0 : undefined}
+      aria-description={!interactiveParent ? fallbackTitle : undefined}
+    >
       {!actionFirst && (
         <span className={turnCollapseStyles.statusSegment}>
           <span className={turnCollapseStyles.summaryItem}>
@@ -357,17 +478,39 @@ export function TurnCollapseLabel({
           )}
         </span>
       )}
-      {tools.length > 0 && <TurnExecution tools={tools} />}
-      {wideMetricParts.length > 0 && (
-        <span className={turnCollapseStyles.summaryMetrics}>
-          <span
-            className={turnCollapseStyles.metricsLeadSep}
-            aria-hidden="true"
-          >
+      {executionSummary &&
+        renderTurnExecutionSummary(executionSummary, true, useRichTooltip)}
+      {actionFirst && displayDuration && (
+        <>
+          <span className={turnCollapseStyles.itemSep} aria-hidden="true">
             {' · '}
           </span>
-          <TurnSummaryItems items={wideMetricParts} />
-        </span>
+          <span
+            className={turnCollapseStyles.desktopDuration}
+            data-turn-duration
+          >
+            {displayDuration}
+          </span>
+        </>
+      )}
+    </span>
+  );
+
+  return (
+    <span
+      className={turnCollapseStyles.processedLabel}
+      title={useRichTooltip ? undefined : fallbackTitle}
+    >
+      {useRichTooltip ? (
+        <TurnSummaryTooltip
+          executionDetailText={executionDetailText}
+          metricsDetailText={metricsDetailText}
+          forceOpen={rowFocusVisible}
+        >
+          {desktopSummary}
+        </TurnSummaryTooltip>
+      ) : (
+        desktopSummary
       )}
     </span>
   );

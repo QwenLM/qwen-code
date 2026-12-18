@@ -173,7 +173,7 @@ export async function applySessionStartupConfig(
   const modelServiceId = model.configOptions?.find(
     (option) => option.id === 'model',
   )?.currentValue;
-  if (!modelServiceId) {
+  if (typeof modelServiceId !== 'string' || !modelServiceId) {
     throw new SessionStartupConfigError(
       'startup_config_rejected',
       'The session did not confirm its model selection.',

@@ -28,7 +28,10 @@
   border-radius: 7px;
   background: transparent;
   color: inherit;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   padding: 4px;
 }
 
@@ -47,7 +50,10 @@
   align-items: center;
   gap: 4px;
   padding: 0 6px;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-variant-numeric: tabular-nums;
   text-align: end;
   color: var(--muted-foreground);
@@ -108,7 +114,10 @@ button.dayRow {
   background: transparent;
   color: var(--muted-foreground);
   font: inherit;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   padding: 5px 16px;
   border-radius: 7px;
@@ -133,6 +142,7 @@ button.dayRow {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 16px;
   border: 1px solid color-mix(in srgb, var(--border) 74%, transparent);
   border-radius: 12px;
@@ -145,7 +155,10 @@ button.dayRow {
 }
 
 .heroLabel {
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.08em;
@@ -154,7 +167,11 @@ button.dayRow {
 
 .heroNumber {
   font-family: var(--font-mono, monospace);
-  font-size: clamp(26px, 8vw, 44px);
+  font-size: clamp(
+    28px,
+    calc(min(8vw, 44px) * var(--web-shell-font-scale, 1)),
+    calc(44px * var(--web-shell-font-scale, 1))
+  );
   overflow-wrap: anywhere;
   font-weight: 700;
   line-height: 1.1;
@@ -165,7 +182,10 @@ button.dayRow {
 }
 
 .heroSub {
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
 }
 
@@ -176,7 +196,10 @@ button.dayRow {
   background: transparent;
   color: var(--foreground);
   font: inherit;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   padding: 6px 12px;
   cursor: pointer;
 }
@@ -205,7 +228,7 @@ button.dayRow {
 
 .statValue {
   font-family: var(--font-mono, monospace);
-  font-size: 22px;
+  font-size: clamp(22px, calc(22px * var(--web-shell-font-scale, 1)), 32px);
   font-weight: 700;
   color: var(--foreground);
   font-variant-numeric: tabular-nums;
@@ -213,7 +236,10 @@ button.dayRow {
 }
 
 .statLabel {
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--muted-foreground);
@@ -229,7 +255,10 @@ button.dayRow {
 
 .sectionTitle {
   margin: 0;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -237,7 +266,10 @@ button.dayRow {
 }
 
 .sectionSub {
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
   margin-top: -4px;
 }
@@ -285,7 +317,10 @@ button.dayRow {
 }
 
 .metricLabel {
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--muted-foreground);
@@ -293,7 +328,7 @@ button.dayRow {
 
 .metricValue {
   font-family: var(--font-mono, monospace);
-  font-size: 26px;
+  font-size: clamp(26px, calc(26px * var(--web-shell-font-scale, 1)), 36px);
   font-weight: 700;
   color: var(--foreground);
   font-variant-numeric: tabular-nums;
@@ -302,7 +337,10 @@ button.dayRow {
 }
 
 .metricHint {
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
 }
 
@@ -315,7 +353,10 @@ button.dayRow {
   padding: 24px 12px;
   text-align: center;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
 }
 
 /* Model share */
@@ -339,7 +380,10 @@ button.dayRow {
 
 .modelRank {
   font-family: var(--font-mono, monospace);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 700;
   min-width: 24px;
   text-align: center;
@@ -355,7 +399,10 @@ button.dayRow {
 
 .modelName {
   font-family: var(--font-mono, monospace);
-  font-size: 14px;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   color: var(--foreground);
   overflow: hidden;
@@ -364,14 +411,20 @@ button.dayRow {
 }
 
 .modelSub {
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
 }
 
 .modelShare {
   flex: none;
   font-family: var(--font-mono, monospace);
-  font-size: 15px;
+  font-size: var(
+    --web-shell-text-md,
+    calc(15px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 700;
 }
 
@@ -403,7 +456,10 @@ button.dayRow {
 
 .skillTable th {
   text-align: start;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--muted-foreground);
@@ -415,7 +471,10 @@ button.dayRow {
 .skillTable td {
   overflow-wrap: anywhere;
   font-family: var(--font-mono, monospace);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   color: var(--foreground);
   padding: 8px 4px;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 35%, transparent);
@@ -461,6 +520,9 @@ button.dayRow {
 .barsCaption {
   display: flex;
   justify-content: space-between;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
 }

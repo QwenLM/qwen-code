@@ -60,7 +60,7 @@ import type {
   TextFileMutation,
 } from '../services/fileSystemService.js';
 import type { Stats } from 'node:fs';
-import { createPatchSmart, getDiffStat } from './diffOptions.js';
+import { createPatchSmart, createPatchAndDiffStat } from './diffOptions.js';
 import {
   checkPriorRead,
   StructuredToolError,
@@ -1033,16 +1033,10 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
       const fileName = path.basename(this.params.file_path);
       const originallyProposedContent =
         this.params.ai_proposed_content || editData.newContent;
-      const diffStat = getDiffStat(
+      const { fileDiff, diffStat } = createPatchAndDiffStat(
         fileName,
         editData.currentContent ?? '',
         originallyProposedContent,
-        editData.newContent,
-      );
-
-      const fileDiff = createPatchSmart(
-        fileName,
-        editData.currentContent ?? '',
         editData.newContent,
         'Current',
         'Proposed',

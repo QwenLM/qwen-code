@@ -1330,6 +1330,16 @@ export type BridgePendingInteraction =
   | BridgePendingUserQuestionInteraction;
 
 /** Wire-format mirror of the SDK's `DaemonSessionSummary`; keep fields synchronized. */
+export interface SessionRetryStatus {
+  attempt: number;
+  maxRetries: number;
+  delayMs: number;
+  retryAt: number;
+  statusCode?: number;
+  phase?: 'http' | 'rate_limit';
+  errorMessage?: string;
+}
+
 export interface BridgeSessionSummary {
   sessionId: string;
   workspaceCwd: string;
@@ -1383,6 +1393,8 @@ export interface BridgeSessionSummary {
     code?: string;
     errorKind?: string;
   };
+  /** Live model-retry backoff state; absent outside an active retry wait. */
+  retryStatus?: SessionRetryStatus;
   /**
    * Pending approvals/questions that can be resolved through the vote API.
    * Present for live sessions in status and workspace-list responses.
@@ -2696,6 +2708,17 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     req?: CancelNotification,
     context?: BridgeClientRequestContext,
   ): Promise<void>;
+
+  /**
+   * Skip the active model-retry backoff wait for the session. Idempotent:
+   * returns `{ skipped: false }` when no wait is active or the child runtime
+   * does not support the extension. Throws `SessionNotFoundError` when the
+   * id is unknown.
+   */
+  skipRetryDelay(
+    sessionId: string,
+    context?: BridgeClientRequestContext,
+  ): Promise<{ skipped: boolean }>;
 
   /**
    * Subscribe to the session's event stream. Throws

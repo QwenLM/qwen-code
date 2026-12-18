@@ -9,6 +9,20 @@ import type {
   DaemonSessionListPageOptions,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
+import {
+  applyOptimisticCreatedSessionToPage,
+  buildOptimisticCreatedSession,
+  selectOptimisticCreatedEntries,
+  SESSION_CATALOG_CREATED_SYNC_DEBOUNCE_MS,
+  type OptimisticCreatedSessionInput,
+} from './session-catalog-optimistic.js';
+
+export {
+  SESSION_CATALOG_CREATED_SYNC_DEBOUNCE_MS,
+  type OptimisticCreatedSessionInput,
+};
+
+import { sessionFamilyEntries } from '../components/sidebar/session-family-time.js';
 
 export type SessionCatalogRouteKind = 'legacy' | 'qualified';
 
@@ -134,6 +148,7 @@ export function getSessionCatalogQueryKey(query: SessionCatalogQuery): string {
     query.routeKind,
     query.workspaceCwd,
     options?.sortBy ?? 'updatedAt',
+    options?.groupByParent ?? false,
     options?.pageSize ?? null,
     options?.cursor ?? null,
     options?.archiveState ?? null,
@@ -169,7 +184,7 @@ function compareSessionsByActivity(
   organized: boolean,
   a: DaemonSessionSummary,
   b: DaemonSessionSummary,
-  sortBy?: DaemonSessionListPageOptions['sortBy'],
+  sortBy?: 'updatedAt' | 'recencyAt',
 ): number {
   if (organized) {
     const byPinned = Number(b.isPinned === true) - Number(a.isPinned === true);
@@ -206,6 +221,8 @@ function liveSessionSnapshotsEqual(
       prior.hasRunningBackgroundTasks !== session.hasRunningBackgroundTasks ||
       JSON.stringify(prior.backgroundTurn) !==
         JSON.stringify(session.backgroundTurn) ||
+      JSON.stringify(prior.retryStatus) !==
+        JSON.stringify(session.retryStatus) ||
       prior.isWaitingForPermission !== session.isWaitingForPermission ||
       prior.isWaitingForUserQuestion !== session.isWaitingForUserQuestion ||
       prior.hasTurnError !== session.hasTurnError ||
@@ -256,6 +273,7 @@ export class SessionCatalogStore {
     string,
     ReturnType<typeof setTimeout>
   >();
+  private readonly createdSyncPendingWorkspaces = new Set<string>();
   private readonly liveStateWorkspaceUsers = new Map<string, number>();
   private liveStateWorkspaceVersion = 0;
   private disposeGeneration = 0;
@@ -304,6 +322,7 @@ export class SessionCatalogStore {
       for (const timer of this.trailingRefreshTimers.values())
         clearTimeout(timer);
       this.trailingRefreshTimers.clear();
+      this.createdSyncPendingWorkspaces.clear();
     }
     for (const entry of this.entries.values()) {
       this.clearPollTimer(entry);
@@ -917,6 +936,7 @@ export class SessionCatalogStore {
     workspaceCwd: string,
     options: { background?: boolean; interactive?: boolean } = {},
   ): void {
+    this.createdSyncPendingWorkspaces.delete(workspaceCwd);
     const background = options.background === true;
     const hidden = this.isHidden();
     const liveStateEnabled = this.isWorkspaceLiveStateEnabled(workspaceCwd);
@@ -1234,7 +1254,7 @@ export class SessionCatalogStore {
       const acceptsActivity = ownsActivityReorder(entry);
       let changed = false;
       let activityAdvanced = false;
-      const sessions = entry.snapshot.page.sessions.map((session) => {
+      let sessions = entry.snapshot.page.sessions.map((session) => {
         // A page can hold sessions from another workspace (the daemon merges
         // live runtime state); a workspace-scoped live-state response cannot
         // list them, so applying it would zero their volatile state.
@@ -1290,6 +1310,8 @@ export class SessionCatalogStore {
             live?.hasRunningBackgroundTasks &&
           JSON.stringify(session.backgroundTurn) ===
             JSON.stringify(live?.backgroundTurn) &&
+          JSON.stringify(session.retryStatus) ===
+            JSON.stringify(live?.retryStatus) &&
           session.isWaitingForPermission === isWaitingForPermission &&
           session.isWaitingForUserQuestion === isWaitingForUserQuestion &&
           session.hasTurnError === hasTurnError &&
@@ -1312,6 +1334,7 @@ export class SessionCatalogStore {
           hasActivePrompt,
           activeWorkState,
           backgroundTurn: live?.backgroundTurn,
+          retryStatus: live?.retryStatus,
           hasRunningBackgroundTasks: live?.hasRunningBackgroundTasks,
           isWaitingForPermission,
           isWaitingForUserQuestion,
@@ -1322,21 +1345,34 @@ export class SessionCatalogStore {
         };
       });
       if (!changed) continue;
+      const { groupByParent, sortBy, view } = entry.query.options;
       if (
         activityAdvanced &&
-        entry.query.options.sortBy !== 'lastUserPromptAt' &&
-        entry.query.options.sortBy !== 'createdAt' &&
-        entry.query.options.sortBy !== 'archivedAt' &&
-        entry.query.options.sortBy !== 'alphabetical'
+        (sortBy === undefined ||
+          sortBy === 'updatedAt' ||
+          sortBy === 'recencyAt')
       ) {
-        sessions.sort((a, b) =>
-          compareSessionsByActivity(
-            entry.query.options.view === 'organized',
-            a,
-            b,
-            entry.query.options.sortBy,
-          ),
-        );
+        if (groupByParent) {
+          sessions = sessionFamilyEntries(sessions, sortBy)
+            .sort((a, b) => {
+              if (view === 'organized') {
+                const byPinned =
+                  Number(b.session.isPinned === true) -
+                  Number(a.session.isPinned === true);
+                if (byPinned !== 0) return byPinned;
+              }
+              return (
+                b.time - a.time ||
+                b.height - a.height ||
+                a.session.sessionId.localeCompare(b.session.sessionId)
+              );
+            })
+            .map((entry) => entry.session);
+        } else {
+          sessions.sort((a, b) =>
+            compareSessionsByActivity(view === 'organized', a, b, sortBy),
+          );
+        }
       }
       this.setSnapshot(entry, {
         ...entry.snapshot,
@@ -1551,6 +1587,65 @@ export class SessionCatalogStore {
     return true;
   }
 
+  insertCreatedSession(
+    workspaceCwd: string,
+    sessionId: string,
+    metadata?: OptimisticCreatedSessionInput,
+  ): boolean {
+    if (!workspaceCwd || !sessionId) return false;
+    const pendingTitle = this.pendingSessionTitles
+      .get(workspaceCwd)
+      ?.get(sessionId);
+    const displayName = metadata?.displayName?.trim() || pendingTitle;
+    if (displayName) {
+      this.rememberSessionDisplayName(sessionId, displayName, workspaceCwd);
+    }
+    const optimistic = buildOptimisticCreatedSession(
+      workspaceCwd,
+      sessionId,
+      displayName,
+      metadata,
+    );
+    const matching = selectOptimisticCreatedEntries(
+      this.entries.values(),
+      workspaceCwd,
+      optimistic,
+    );
+    if (matching.length === 0) return false;
+    for (const entry of matching) {
+      const page = entry.snapshot.page;
+      if (!page) continue;
+      entry.lastCommittedSeq = ++this.commitSeq;
+      this.setSnapshot(entry, {
+        ...entry.snapshot,
+        page: applyOptimisticCreatedSessionToPage(
+          page,
+          workspaceCwd,
+          sessionId,
+          optimistic,
+          displayName,
+          metadata,
+          entry.query.options?.pageSize,
+        ),
+      });
+    }
+    this.notifyWorkspacePageListeners(workspaceCwd);
+    return true;
+  }
+
+  hasPendingCreatedSync(workspaceCwd: string): boolean {
+    return this.createdSyncPendingWorkspaces.has(workspaceCwd);
+  }
+
+  scheduleCreatedWorkspaceSync(
+    workspaceCwd: string,
+    delayMs = SESSION_CATALOG_CREATED_SYNC_DEBOUNCE_MS,
+  ): void {
+    if (this.paused) return;
+    this.createdSyncPendingWorkspaces.add(workspaceCwd);
+    this.scheduleWorkspaceRefresh(workspaceCwd, delayMs);
+  }
+
   scheduleWorkspaceRefresh(
     workspaceCwd: string,
     delayMs = SESSION_CATALOG_TRAILING_REFRESH_MS,
@@ -1560,6 +1655,7 @@ export class SessionCatalogStore {
     if (current !== undefined) clearTimeout(current);
     const timer = setTimeout(() => {
       this.trailingRefreshTimers.delete(workspaceCwd);
+      this.createdSyncPendingWorkspaces.delete(workspaceCwd);
       this.invalidateWorkspace(workspaceCwd, { background: true });
     }, delayMs);
     this.trailingRefreshTimers.set(workspaceCwd, timer);
@@ -1577,6 +1673,7 @@ export class SessionCatalogStore {
     for (const timer of this.trailingRefreshTimers.values())
       clearTimeout(timer);
     this.trailingRefreshTimers.clear();
+    this.createdSyncPendingWorkspaces.clear();
     const hadLiveStateUsers = this.liveStateWorkspaceUsers.size > 0;
     this.disposeGeneration += 1;
     this.liveStateWorkspaceUsers.clear();
@@ -2159,6 +2256,8 @@ export class SessionCatalogStore {
     if ((candidate.group ?? null) !== (options.group ?? null)) return false;
     if ((candidate.view ?? null) !== (options.view ?? null)) return false;
     if ((candidate.sortBy ?? null) !== (options.sortBy ?? null)) return false;
+    if ((candidate.groupByParent ?? false) !== (options.groupByParent ?? false))
+      return false;
     if ((candidate.sourceType ?? null) !== (options.sourceType ?? null)) {
       return false;
     }

@@ -117,9 +117,10 @@ describe('session startup configuration', () => {
       [],
       options().filter((option) => option.id !== 'model'),
       options('high', ''),
+      [{ id: 'model', name: 'Model', type: 'boolean', currentValue: true }],
     ].map((configOptions) => ({ configOptions })),
   )(
-    'rejects a missing model confirmation for model-only startup',
+    'rejects a missing or invalid model confirmation for model-only startup',
     async ({ configOptions }) => {
       const setSessionConfigOption = vi
         .fn()

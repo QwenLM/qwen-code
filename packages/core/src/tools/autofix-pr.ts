@@ -12,7 +12,7 @@
  * confirmed run its commands without asking.
  */
 
-import { accessSync, constants, statSync } from 'node:fs';
+import { accessSync, constants, lstatSync, mkdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { Config } from '../config/config.js';
 import { ApprovalMode } from '../config/approval-mode.js';
@@ -27,6 +27,7 @@ import {
   type ShellOutputEvent,
 } from '../services/shellExecutionService.js';
 import { resolveInteractionMode } from '../core/prompts.js';
+import { atomicWriteFileSync } from '../utils/atomicFileWrite.js';
 import { getErrorMessage } from '../utils/errors.js';
 import { getJsInterpreterCommand } from '../utils/runtime-info.js';
 import { sanitizeChildEnv } from '../utils/sanitize-child-env.js';
@@ -99,11 +100,14 @@ export interface AutofixPrParams {
   auto_workspace?: boolean;
   watch?: boolean;
   autonomous?: boolean;
+  strict?: boolean;
   task?: string;
   run_id?: string;
   job_ids?: number[];
   lines?: number;
+  no_brief?: boolean;
   plan?: string;
+  plan_data?: Record<string, unknown>;
   no_post?: boolean;
   no_resolve?: boolean;
   discard?: boolean;
@@ -128,16 +132,18 @@ const OPTIONS: Readonly<Record<AutofixPrCommand, readonly OptionName[]>> = {
     'auto_workspace',
     'watch',
     'autonomous',
+    'strict',
   ],
   snapshot: ['repo', 'host', 'task'],
   'ci-log': ['run_id', 'job_ids', 'lines', 'task'],
   push: ['task', 'snapshot_round'],
   sync: ['discard', 'task'],
-  reply: ['plan', 'no_post', 'no_resolve', 'task'],
+  reply: ['plan', 'plan_data', 'no_post', 'no_resolve', 'task'],
   rerun: ['run_id', 'task'],
-  'round-begin': ['discard', 'lines', 'task'],
+  'round-begin': ['discard', 'lines', 'no_brief', 'task'],
   'round-finish': [
     'plan',
+    'plan_data',
     'task',
     'snapshot_round',
     'skip_push',
@@ -156,12 +162,13 @@ const OPTIONS: Readonly<Record<AutofixPrCommand, readonly OptionName[]>> = {
 /** Shared with `ci-log --job-ids`; a test pins the two to the same value. */
 export const MAX_JOB_IDS = 100;
 
+/** Upper bound on serialized `plan_data` payload size written to disk. */
+const MAX_PLAN_DATA_BYTES = 2 * 1024 * 1024;
+
 const REQUIRED: Partial<Record<AutofixPrCommand, readonly OptionName[]>> = {
   prepare: ['repo'],
   'ci-log': ['run_id'],
-  reply: ['plan'],
   rerun: ['run_id'],
-  'round-finish': ['plan'],
   'fix-end': ['attempt'],
 };
 
@@ -171,6 +178,8 @@ const BOOLEAN_OPTIONS = new Set<OptionName>([
   'auto_workspace',
   'watch',
   'autonomous',
+  'strict',
+  'no_brief',
   'no_post',
   'no_resolve',
   'discard',
@@ -274,6 +283,24 @@ export function validateAutofixPrParams(
       if (new Set(value).size > MAX_JOB_IDS) {
         return `"job_ids" accepts at most ${MAX_JOB_IDS} job ids.`;
       }
+    } else if (option === 'plan_data') {
+      if (
+        typeof value !== 'object' ||
+        value === null ||
+        Array.isArray(value) ||
+        Object.keys(value).length === 0
+      ) {
+        return '"plan_data" must be a non-empty JSON object.';
+      }
+      let serialized: string;
+      try {
+        serialized = JSON.stringify(value);
+      } catch {
+        return '"plan_data" must be a JSON-serializable object.';
+      }
+      if (Buffer.byteLength(serialized, 'utf8') > MAX_PLAN_DATA_BYTES) {
+        return `"plan_data" exceeds the ${MAX_PLAN_DATA_BYTES} byte limit.`;
+      }
     } else {
       if (typeof value !== 'string' || value === '') {
         return `"${key}" must be a non-empty string.`;
@@ -290,6 +317,14 @@ export function validateAutofixPrParams(
   for (const option of REQUIRED[command] ?? []) {
     if (params[option] === undefined) {
       return `"${command}" needs "${option}".`;
+    }
+  }
+  if (command === 'reply' || command === 'round-finish') {
+    if (params.plan !== undefined && params.plan_data !== undefined) {
+      return '"plan" and "plan_data" cannot both be set.';
+    }
+    if (params.plan === undefined && params.plan_data === undefined) {
+      return `"${command}" needs "plan" (or "plan_data").`;
     }
   }
   if (
@@ -364,6 +399,8 @@ export function autofixPrArgs(params: AutofixPrParams): string[] {
   flag('watch', params.watch);
   if (params.autonomous === false) args.push('--no-autonomous');
   else flag('autonomous', params.autonomous);
+  flag('strict', params.strict);
+  flag('no-brief', params.no_brief);
   flag('no-post', params.no_post);
   flag('discard', params.discard);
   flag('skip-push', params.skip_push);
@@ -896,8 +933,33 @@ class AutofixPrInvocation extends BaseToolInvocation<
     return this.config.getApprovalMode() === ApprovalMode.YOLO;
   }
 
+  private expectedPlanPath(): string | null {
+    if (this.params.plan !== undefined) return this.params.plan;
+    if (this.params.plan_data === undefined || this.params.pr === undefined) {
+      return null;
+    }
+    const pr = this.params.pr;
+    const watch = preparedWatch(this.config, pr);
+    const planDir = watch
+      ? watch.inPlace
+        ? path.join(watch.worktree, '.qwen', 'tmp')
+        : path.dirname(watch.worktree)
+      : path.join(this.config.getTargetDir(), '.qwen', 'tmp');
+    return path.join(planDir, `autofix-pr-${pr}-plan.json`);
+  }
+
+  private effectiveParams(): AutofixPrParams {
+    if (this.params.plan !== undefined || this.params.plan_data === undefined) {
+      return this.params;
+    }
+    const plan = this.expectedPlanPath();
+    return plan && isPlanPath(plan, this.params.pr)
+      ? { ...this.params, plan }
+      : this.params;
+  }
+
   getDescription(): string {
-    return `autofix-pr ${autofixPrArgs(this.params).join(' ')}`;
+    return `autofix-pr ${autofixPrArgs(this.effectiveParams()).join(' ')}`;
   }
 
   /**
@@ -939,7 +1001,7 @@ class AutofixPrInvocation extends BaseToolInvocation<
    * does, so matching the top-level command alone would let it through.
    */
   private shellCommands(): string[] {
-    const p = this.params;
+    const p = this.effectiveParams();
     const inner: AutofixPrParams[] = [];
     if (p.command === 'round-begin') {
       // `syncForRoundBegin` runs plain `sync` and, outside in-place, escalates
@@ -1362,9 +1424,24 @@ class AutofixPrInvocation extends BaseToolInvocation<
         error: { message: misplaced, type: ToolErrorType.INVALID_TOOL_PARAMS },
       };
     }
+    let execParams = this.params;
+    if (this.params.plan_data !== undefined) {
+      const materialized = this.materializePlanData();
+      if ('error' in materialized) {
+        return {
+          llmContent: materialized.error,
+          returnDisplay: materialized.error,
+          error: {
+            message: materialized.error,
+            type: materialized.type,
+          },
+        };
+      }
+      execParams = { ...this.params, plan: materialized.planPath };
+    }
     const run = await runAutofixPrHelper(
       this.config,
-      autofixPrArgs(this.params),
+      autofixPrArgs(execParams),
       signal,
     );
     const out =
@@ -1575,8 +1652,10 @@ class AutofixPrInvocation extends BaseToolInvocation<
    * watch's tmp is the worktree's parent; an in-place watch's worktree IS
    * the user's checkout, so its tmp is inside it.
    */
-  private misplacedPlan(): string | null {
-    if (this.params.plan === undefined) return null;
+  private misplacedPlan(
+    planPath: string | undefined = this.params.plan,
+  ): string | null {
+    if (planPath === undefined) return null;
     const pr = this.params.pr!;
     const watch = preparedWatch(this.config, pr);
     if (!watch) return null;
@@ -1585,12 +1664,58 @@ class AutofixPrInvocation extends BaseToolInvocation<
       : path.dirname(watch.worktree);
     const expected = path.join(planDir, `autofix-pr-${pr}-plan.json`);
     const given = path.join(
-      canonicalWorktreePath(path.dirname(this.params.plan)),
-      path.basename(this.params.plan),
+      canonicalWorktreePath(path.dirname(planPath)),
+      path.basename(planPath),
     );
     return given === expected
       ? null
       : `"plan" must be ${expected}, the reply plan beside the worktree of PR #${pr}.`;
+  }
+
+  /**
+   * Atomically writes inline `plan_data` to the allowed
+   * `.qwen/tmp/autofix-pr-<pr>-plan.json` location with no-symlink enforcement.
+   */
+  private materializePlanData():
+    | { planPath: string }
+    | { error: string; type: ToolErrorType } {
+    const pr = this.params.pr;
+    const planPath = this.expectedPlanPath();
+    if (!planPath || !isPlanPath(planPath, pr)) {
+      return {
+        error: `"plan_data" cannot resolve a safe plan path (<clone>/.qwen/tmp/autofix-pr-${pr ?? '<pr>'}-plan.json beside the worktree).`,
+        type: ToolErrorType.INVALID_TOOL_PARAMS,
+      };
+    }
+    const tmpDir = path.dirname(planPath);
+    const qwenDir = path.dirname(tmpDir);
+    try {
+      for (const dir of [qwenDir, tmpDir]) {
+        const st = lstatSync(dir, { throwIfNoEntry: false });
+        if (st) {
+          if (st.isSymbolicLink() || !st.isDirectory()) {
+            return {
+              error: `Refusing to write inline plan through non-directory or symlink: ${dir}`,
+              type: ToolErrorType.EXECUTION_DENIED,
+            };
+          }
+        } else {
+          mkdirSync(dir);
+        }
+      }
+      const misplaced = this.misplacedPlan(planPath);
+      if (misplaced) {
+        return { error: misplaced, type: ToolErrorType.INVALID_TOOL_PARAMS };
+      }
+      const serialized = `${JSON.stringify(this.params.plan_data, null, 2)}\n`;
+      atomicWriteFileSync(planPath, serialized, { noFollow: true });
+      return { planPath };
+    } catch (err) {
+      return {
+        error: `Failed to write inline plan to ${planPath}: ${getErrorMessage(err)}`,
+        type: ToolErrorType.EXECUTION_FAILED,
+      };
+    }
   }
 
   /**
@@ -1785,6 +1910,11 @@ export class AutofixPrTool extends BaseDeclarativeTool<
             description:
               '--watch (prepare, with --in-place or --auto-workspace): record consent for scheduled rounds.',
           },
+          strict: {
+            type: 'boolean',
+            description:
+              '--strict (prepare): require full-PR audits and real-environment verification without changing approval mode.',
+          },
           autonomous: {
             type: 'boolean',
             description:
@@ -1809,9 +1939,20 @@ export class AutofixPrTool extends BaseDeclarativeTool<
             type: 'integer',
             description: 'ci-log / round-begin --lines.',
           },
+          no_brief: {
+            type: 'boolean',
+            description:
+              'round-begin --no-brief: disable automatic generation of .qwen/tmp/autofix-pr-<pr>-brief.md.',
+          },
           plan: {
             type: 'string',
-            description: 'Path of the reply plan (reply, round-finish).',
+            description:
+              'Path of the reply plan (reply, round-finish). Omit when passing inline `plan_data`.',
+          },
+          plan_data: {
+            type: 'object',
+            description:
+              'Inline reply plan JSON object (reply, round-finish); atomically written to .qwen/tmp/autofix-pr-<pr>-plan.json when `plan` is omitted.',
           },
           no_post: {
             type: 'boolean',
