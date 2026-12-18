@@ -464,18 +464,19 @@ describe('NotebookEditTool', () => {
       const parse = vi.spyOn(JSON, 'parse');
       const stringify = vi.spyOn(JSON, 'stringify');
 
-      applyNotebookEdit(raw, {
+      const { updatedContent } = applyNotebookEdit(raw, {
         notebook_path: '/tmp/samples.ipynb',
         cell_id: 'a',
         new_source: 'x = 2',
       });
 
-      expect(parse).toHaveBeenCalledWith(raw, undefined);
-      expect(stringify).toHaveBeenCalledWith(
-        expect.objectContaining({ nbformat: 4 }),
-        undefined,
-        undefined,
+      expect(parse.mock.calls.every(([, fn]) => !fn)).toBe(true);
+      expect(stringify.mock.calls.every(([, fn]) => !fn)).toBe(true);
+      const updated = JSON.parse(updatedContent);
+      expect(updated.cells[0].source).toEqual(
+        Array.isArray(input.source) ? ['x = 2'] : 'x = 2',
       );
+      expect(updated.metadata.samples).toEqual([0, -2, 0.125]);
     },
   );
 

@@ -420,6 +420,7 @@ describe('notebook utilities', () => {
     '[\n  1E2\n]',
     '[0,\n  1e400\n]',
     '9007199254740993',
+    String.raw`{"path":"dir\\","id":9007199254740993}`,
     '{"__proto__":1.00,"constructor":-0,"values":[1.0,2,3.00]}',
     '-0',
   ])('preserves the numeric literal in %s after editing a cell', (value) => {
@@ -435,6 +436,19 @@ describe('notebook utilities', () => {
     );
     expect(serialized).toContain('"source":"# Updated"');
     expect(serialized).toContain(`"sample":${value.replace(/\s/g, '')}}`);
+  });
+
+  it('keeps numeric edits even when only the sign of zero changes', () => {
+    const numberSources: NotebookNumberSources = new Map();
+    const notebook = parseNotebook(
+      '{"cells":[],"metadata":{"count":1.00,"zero":-0}}',
+      numberSources,
+    );
+    notebook.metadata!['count'] = 2;
+    notebook.metadata!['zero'] = 0;
+
+    const serialized = serializeNotebook(notebook, undefined, numberSources);
+    expect(JSON.parse(serialized).metadata).toEqual({ count: 2, zero: 0 });
   });
 
   it('should infer inserted source style from adjacent cells', () => {
