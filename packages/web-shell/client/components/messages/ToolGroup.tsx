@@ -2626,7 +2626,7 @@ export const ToolGroup = memo(function ToolGroup({
             )}
             {import.meta.env.MODE !== 'transcript' &&
               singleTool &&
-              !compactToolLines && (
+              !(compactToolLines && showGroupContent) && (
                 <BackgroundShellSummaryBadge tool={singleTool} />
               )}
           </span>

@@ -3767,10 +3767,10 @@ button.livePendingSession:hover {
   align-items: center;
   gap: 3px;
   flex: 0 0 auto;
-  height: 16px;
+  height: calc(16px * var(--web-shell-font-scale, 1));
   padding: 0 5px;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: var(--web-shell-text-3xs, 10px);
   font-weight: 600;
   line-height: 1;
   white-space: nowrap;

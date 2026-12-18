@@ -79,6 +79,14 @@ describe('composerTaskHelpers', () => {
 
     // When description merely copies raw command, still strip boilerplate.
     expect(formatShellTaskSummary(chained, chained)).toBe('npm test -- foo');
+    expect(formatShellTaskSummary('FOO=1 && npm test')).toBe('npm test');
+    expect(formatShellTaskSummary('NODE_ENV=production && npm test')).toBe(
+      'npm test',
+    );
+    expect(formatShellTaskSummary('A=1 B="two words"; ./run.sh')).toBe(
+      './run.sh',
+    );
+    expect(formatShellTaskSummary('FOO=1 && BAR=2')).toBe('FOO=1 && BAR=2');
     expect(formatShellTaskSummary('umask 077 && ./deploy.sh')).toBe(
       './deploy.sh',
     );

@@ -15,6 +15,8 @@ const LEADING_ENV_ASSIGNMENT_RE =
   /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s]+)\s+)+/;
 const LEADING_BOILERPLATE_SEGMENT_RE =
   /^(?:export\s+.+|set\s+[-+].+|shopt\s+[-+].+|unset\s+.+|umask\s+.+|cd\s+.+)$/;
+const PURE_ENV_ASSIGNMENT_SEGMENT_RE =
+  /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s]+)(?:\s+|$))+$/;
 
 function splitChainedSegments(line: string): string[] {
   const segments: string[] = [];
@@ -352,7 +354,8 @@ export function formatShellTaskSummary(
     const meaningful = segments.find(
       (segment) =>
         hasUnquotedPipeOrBackground(segment) ||
-        !LEADING_BOILERPLATE_SEGMENT_RE.test(segment),
+        (!LEADING_BOILERPLATE_SEGMENT_RE.test(segment) &&
+          !PURE_ENV_ASSIGNMENT_SEGMENT_RE.test(segment)),
     );
     if (!meaningful) continue;
     if (

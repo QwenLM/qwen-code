@@ -727,6 +727,42 @@ describe('BackgroundShellCard & ToolGroup integration', () => {
     ).toHaveLength(1);
   });
 
+  it('shows the badge on a collapsed single-tool group with folded thoughts', () => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <ShellDetailsProvider
+            onOpen={vi.fn().mockResolvedValue(true)}
+            getTask={() => makeLiveShellTask()}
+          >
+            <ToolGroup
+              tools={[makeBgShellTool()]}
+              thoughts={[{ id: 't-1', content: 'planning' }]}
+            />
+          </ShellDetailsProvider>
+        </I18nProvider>,
+      );
+    });
+    expect(
+      container.querySelectorAll('[data-testid="bg-shell-summary-badge"]'),
+    ).toHaveLength(1);
+    expect(
+      container.querySelector('[data-testid="bg-shell-summary-badge"]')
+        ?.textContent,
+    ).toContain('Running');
+
+    const summaryButton = container.querySelector(
+      'button[class*="chatSummary"]',
+    ) as HTMLButtonElement;
+    act(() => summaryButton.click());
+    expect(
+      container.querySelectorAll('[data-testid="bg-shell-summary-badge"]'),
+    ).toHaveLength(1);
+  });
+
   it('keeps the summary badge on its plain document label in document mode', () => {
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -836,6 +872,48 @@ describe('BackgroundShellCard & ToolGroup integration', () => {
         }),
       ),
     ).toEqual({ taskId: 'bg_2', pid: undefined, outputFile: undefined });
+    expect(
+      parseBackgroundShellMeta(
+        makeBgShellTool({
+          rawOutput: [
+            'Background shell started.',
+            'id: bg_x',
+            'real output',
+            'pid: 4242',
+            'more',
+          ].join('\n'),
+        }),
+      ),
+    ).toEqual({ taskId: 'bg_x', pid: undefined, outputFile: undefined });
+    expect(
+      parseBackgroundShellMeta(
+        makeBgShellTool({
+          rawOutput: [
+            'Background shell started.',
+            'id: bg_x',
+            'real output',
+            'output file: ./build.log',
+          ].join('\n'),
+        }),
+      ),
+    ).toEqual({ taskId: 'bg_x', pid: undefined, outputFile: undefined });
+    expect(
+      parseBackgroundShellMeta(
+        makeBgShellTool({
+          rawOutput: [
+            'Background shell started.',
+            'id: bg_x',
+            'pid: 98765',
+            'output file: /tmp/qwen-shell-bg_x.log',
+            'real output',
+          ].join('\n'),
+        }),
+      ),
+    ).toEqual({
+      taskId: 'bg_x',
+      pid: '98765',
+      outputFile: '/tmp/qwen-shell-bg_x.log',
+    });
     expect(
       parseBackgroundShellMeta(
         makeBgShellTool({

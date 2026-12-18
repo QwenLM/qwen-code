@@ -7,7 +7,7 @@
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--muted);
-  font-size: 11.5px;
+  font-size: var(--web-shell-text-2xs, 11px);
   color: var(--muted-foreground);
 }
 
@@ -40,7 +40,7 @@
   align-items: center;
   padding: 1px 6px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   font-weight: 600;
   color: var(--warning-color);
   background: color-mix(in srgb, var(--warning-color) 15%, transparent);
@@ -57,7 +57,7 @@
   background: var(--background);
   color: var(--foreground);
   font: inherit;
-  font-size: 11.5px;
+  font-size: var(--web-shell-text-2xs, 11px);
   cursor: pointer;
   white-space: nowrap;
 }
@@ -138,7 +138,7 @@
   background: var(--background);
   color: var(--error-color);
   font: inherit;
-  font-size: 11.5px;
+  font-size: var(--web-shell-text-2xs, 11px);
   font-weight: 500;
   cursor: pointer;
 }
@@ -155,5 +155,5 @@
 .abandonError {
   flex: 1 0 100%;
   color: var(--error-color);
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
 }

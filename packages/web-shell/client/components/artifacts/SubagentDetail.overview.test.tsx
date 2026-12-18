@@ -61,7 +61,13 @@ const {
     hydrated: false,
     refresh: async () => {},
   },
-  registrationActions: { addArtifact: vi.fn(async () => ({})) },
+  registrationActions: {
+    addArtifact: vi.fn(async () => ({})),
+    getTasks: vi.fn(async () => ({
+      sessionId: 'subagent-session',
+      tasks: [],
+    })),
+  },
   latestMessageListProps: {
     current: undefined as Record<string, unknown> | undefined,
   },

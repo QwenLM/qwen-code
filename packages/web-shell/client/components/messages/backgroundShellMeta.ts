@@ -20,6 +20,8 @@ const BANNER_ENVELOPE_RE =
   /^Background shell(?:\s+(\S+))?\s+started\b(?:\s*\(pid\s+(\d+)\))?\.$/i;
 const OUTPUT_FILE_ENVELOPE_RE =
   /^(?:output file|Output snapshot at promote time saved to):[ \t]*([^ \t\r\n].*)$/im;
+const LEGACY_HEADER_PREFIX_RE =
+  /^(?:id:|status file:|To check whether this process is still running,|To inspect:)/;
 
 export function isBackgroundShellBannerLine(line: string): boolean {
   return BANNER_ENVELOPE_RE.test(line);
@@ -33,6 +35,21 @@ export function isBackgroundShellOutputFileLine(line: string): boolean {
   return OUTPUT_FILE_ENVELOPE_RE.test(line);
 }
 
+function isLegacyHeaderLine(line: string): boolean {
+  return (
+    LEGACY_HEADER_PREFIX_RE.test(line) ||
+    isBackgroundShellPidLine(line) ||
+    isBackgroundShellOutputFileLine(line)
+  );
+}
+
+function legacyEnvelopeHeader(raw: string): string {
+  const lines = raw.split(/\r?\n/);
+  let end = 1;
+  while (end < lines.length && isLegacyHeaderLine(lines[end]!)) end += 1;
+  return lines.slice(0, end).join('\n');
+}
+
 export function parseBackgroundShellMeta(
   tool: ACPToolCall,
 ): BackgroundShellMeta | undefined {
@@ -41,9 +58,11 @@ export function parseBackgroundShellMeta(
   const raw = typeof tool.rawOutput === 'string' ? tool.rawOutput.trim() : '';
   const banner = STARTED_BANNER_RE.exec(raw);
   const legacy = Boolean(banner && !banner[1]);
-  const pid = banner?.[2] ?? (legacy ? PID_LINE_RE.exec(raw)?.[1] : undefined);
+  const legacyHeader = legacy ? legacyEnvelopeHeader(raw) : '';
+  const pid =
+    banner?.[2] ?? (legacy ? PID_LINE_RE.exec(legacyHeader)?.[1] : undefined);
   const outputFile = legacy
-    ? OUTPUT_FILE_ENVELOPE_RE.exec(raw)?.[1]?.trim()
+    ? OUTPUT_FILE_ENVELOPE_RE.exec(legacyHeader)?.[1]?.trim()
     : undefined;
   return { taskId, pid, outputFile };
 }

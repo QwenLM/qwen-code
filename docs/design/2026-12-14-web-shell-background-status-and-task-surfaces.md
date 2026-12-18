@@ -15,9 +15,9 @@ Today, four presentation gaps force operators to hover tooltips or jump across p
 1. **Sidebar & session details conflate background residency with main-chat activity**:
    - The sidebar distinguishes "background tasks only" solely via a 6px dot (`sessionBackgroundRunning`) whose text lives in a hover `title` (unreachable on touch devices), and an active prompt dot masks concurrent background tasks.
    - `SessionDetailsTooltip` shows a single relative timestamp without separating "last main chat activity" from "background tasks running", making a session whose conversation ended 2h40m ago easy to misread as recently replying.
-2. **`ComposerTaskChips` hides single-task identity, live runtime, and quick stop**:
-   - When exactly one task runs, the pill shows only `1 shell` (with raw `command` hidden in `title`, ignoring `description` and exposing boilerplate like `export PATH=...`).
-   - There is no live ticking elapsed time on single-task pills, no indication that the main conversation is idle while background work runs, and no inline quick-stop button.
+2. **`ComposerTaskChips` lacks background identity and inline quick stop**:
+   - Shell labels fall back to the raw `command` when no description is supplied, exposing boilerplate like `export PATH=...`, and background-only residency has no explicit `BG` tag distinguishing it from concurrent foreground work.
+   - Task pills have no inline quick-stop button for running or paused background work.
 3. **Transcript lacks a direct entry point to `ShellTaskDetail` and exposes CLI TUI boilerplate**:
    - `ToolGroup` supports opening detail panels for subagents (`SubagentDetailsProvider`) and monitors (`MonitorDetailsProvider`), but not background shells.
    - Background shell tool results render raw CLI TUI instructions (`"To inspect: /tasks (text) or the interactive Background tasks dialog (focus the footer Background tasks pill, then Enter...)"`) and do not reflect whether the shell is still running or has already exited.

@@ -5,6 +5,7 @@ import { isDaemonUnavailableError } from '../../daemon/availability.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DaemonSessionProvider,
+  useActions,
   useConnection,
   useWorkspace,
 } from '@qwen-code/web-shell/daemon-react-sdk';
@@ -23,8 +24,22 @@ import {
 import type { ACPToolCall, Message } from '../../adapters/types';
 import { WEB_SHELL_MAX_TRANSCRIPT_BLOCKS } from '../../constants/sessions';
 import { useAnimationFrameTranscriptSnapshot } from '../../hooks/useAnimationFrameTranscriptBlocks';
+import { useBackgroundTasks } from '../../hooks/useBackgroundTasks';
 import { useMessagesFromBlocks } from '../../hooks/useMessages';
 import { useSessionArtifacts } from '../../hooks/useSessionArtifacts';
+import {
+  OptionalShellDetailsProvider,
+  useShellDetailsOpener,
+  useShellDetailsValue,
+} from '../../shellDetailsContext';
+import {
+  resolveWebShellBackendCapabilities,
+  useWebShellCustomization,
+} from '../../customization';
+import {
+  getTaskActivityKey,
+  hasActiveTaskActivity,
+} from '../../utils/taskActivity';
 import { ReportedArtifactRegistration } from '../ReportedArtifactRegistration';
 import { useI18n } from '../../i18n';
 import {
@@ -146,9 +161,40 @@ function SubagentDetailContent({
 }) {
   const { t } = useI18n();
   const connection = useConnection();
+  const actions = useActions();
   const { blocks, blockChangeSummary } = useAnimationFrameTranscriptSnapshot();
   const messages = useMessagesFromBlocks(t, blocks, blockChangeSummary);
   const { artifacts, hydrated, refresh } = useSessionArtifacts();
+  const shellDetailsOpener = useShellDetailsOpener();
+  const { backendCapabilities } = useWebShellCustomization();
+  const tasksSupported = useMemo(
+    () => resolveWebShellBackendCapabilities(backendCapabilities).tasks,
+    [backendCapabilities],
+  );
+  const workflowsEnabled =
+    connection.supportedCommands?.workflowsEnabled === true;
+  const taskActivityKey = useMemo(
+    () => getTaskActivityKey(messages),
+    [messages],
+  );
+  const taskActivityActive = useMemo(
+    () => hasActiveTaskActivity(messages, { workflowsEnabled }),
+    [messages, workflowsEnabled],
+  );
+  const sessionTasks = useBackgroundTasks(
+    connection.sessionId,
+    taskActivityKey,
+    taskActivityActive,
+    tasksSupported && connection.status === 'connected',
+    0,
+    workflowsEnabled,
+  );
+  const shellDetails = useShellDetailsValue({
+    tasks: sessionTasks,
+    sessionId: connection.sessionId,
+    sessionActions: actions,
+    onOpenShell: shellDetailsOpener,
+  });
   const artifactsByTurn = useMemo(
     () =>
       getArtifactsByTurn(messages, artifacts, connection.workspaceCwd || ''),
@@ -247,23 +293,25 @@ function SubagentDetailContent({
   };
 
   const transcript = (
-    <MessageList
-      messages={messages}
-      pendingApproval={null}
-      loadingTranscript={connection.loadingTranscript}
-      catchingUp={connection.catchingUp}
-      isResponding={isRunning}
-      activeTurnStartedAt={isRunning ? rootTool.startTime : undefined}
-      workspaceCwd={connection.workspaceCwd || ''}
-      hideSessionTimeline
-      firstTurnMetrics={metrics}
-      includeSubagentToolUsageInMetrics={false}
-      turnFileChanges={fileChangesByTurn}
-      sourceSessionId={connection.sessionId}
-      turnArtifacts={artifactsByTurn}
-      onTurnOutputOpen={handleRightPanelOpen}
-      onError={onError}
-    />
+    <OptionalShellDetailsProvider value={shellDetails}>
+      <MessageList
+        messages={messages}
+        pendingApproval={null}
+        loadingTranscript={connection.loadingTranscript}
+        catchingUp={connection.catchingUp}
+        isResponding={isRunning}
+        activeTurnStartedAt={isRunning ? rootTool.startTime : undefined}
+        workspaceCwd={connection.workspaceCwd || ''}
+        hideSessionTimeline
+        firstTurnMetrics={metrics}
+        includeSubagentToolUsageInMetrics={false}
+        turnFileChanges={fileChangesByTurn}
+        sourceSessionId={connection.sessionId}
+        turnArtifacts={artifactsByTurn}
+        onTurnOutputOpen={handleRightPanelOpen}
+        onError={onError}
+      />
+    </OptionalShellDetailsProvider>
   );
 
   return (

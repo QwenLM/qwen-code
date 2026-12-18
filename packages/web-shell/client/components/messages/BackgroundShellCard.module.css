@@ -6,7 +6,7 @@
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--web-shell-text-xs, 12px);
   color: var(--foreground);
 }
 
@@ -47,7 +47,7 @@
   gap: 5px;
   flex: 0 0 auto;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   line-height: 1.3;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
@@ -98,7 +98,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 12px;
-  font-size: 11.5px;
+  font-size: var(--web-shell-text-2xs, 11px);
   color: var(--muted-foreground);
 }
 
@@ -121,7 +121,7 @@
 
 .metaCode {
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   color: var(--foreground);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -134,7 +134,7 @@
   border-radius: 6px;
   background: var(--background);
   border: 1px solid var(--border);
-  font-size: 11.5px;
+  font-size: var(--web-shell-text-2xs, 11px);
   line-height: 1.45;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -158,7 +158,7 @@
   background: var(--background);
   color: var(--foreground);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   font-weight: 500;
   cursor: pointer;
 }
@@ -179,18 +179,18 @@
 }
 
 .unavailableHint {
-  font-size: 11.5px;
+  font-size: var(--web-shell-text-2xs, 11px);
   color: var(--muted-foreground);
 }
 
 .documentSummary {
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   line-height: 1.45;
   color: var(--muted-foreground);
 }
 
 .documentPath {
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   word-break: break-all;
 }

@@ -838,3 +838,26 @@ describe('detailed row branch badge truncation', () => {
     ).not.toContain(prHoverSelector);
   });
 });
+
+describe('background status tag stylesheet contract', () => {
+  it('pins the trailing grid column rules for :has(.sessionBackgroundTag)', () => {
+    expect(
+      declsOf('.sessionRow.detailedRow:has(.sessionBackgroundTag)').get(
+        'grid-template-columns',
+      ),
+    ).toBe('minmax(0, 1fr) auto auto auto');
+    expect(
+      declsOf('.detailedRow:has(.sessionBackgroundTag) .sessionMetaSlot').get(
+        'grid-column',
+      ),
+    ).toBe('4');
+  });
+
+  it('scales the tag box and typography with --web-shell-font-scale', () => {
+    const tag = declsOf('.sessionBackgroundTag');
+    expect(tag.get('font-size')).toBe('var(--web-shell-text-3xs, 10px)');
+    expect(tag.get('height')).toBe(
+      'calc(16px * var(--web-shell-font-scale, 1))',
+    );
+  });
+});

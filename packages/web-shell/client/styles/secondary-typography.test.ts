@@ -598,6 +598,26 @@ describe('secondary typography floor, scaling, and anti-clipping contracts', () 
     expect(declaredTokens.size).toBe(8);
   });
 
+  it('keeps the background status surfaces on scale-aware typography tokens', () => {
+    const tag = getRuleDecls(
+      '../components/sidebar/WebShellSidebar.module.css',
+      '.sessionBackgroundTag',
+    )[0]!;
+    expect(tag.get('font-size')).toBe('var(--web-shell-text-3xs, 10px)');
+    expect(tag.get('height')).toContain('--web-shell-font-scale');
+    for (const relPath of [
+      '../components/messages/BackgroundShellCard.module.css',
+      '../components/artifacts/SubagentOverviewBar.module.css',
+    ]) {
+      postcss.parse(readCss(relPath)).walkDecls('font-size', (decl) => {
+        expect(
+          decl.value,
+          `${relPath} font-size must use a --web-shell-text-* token`,
+        ).toMatch(/^var\(--web-shell-text-(?:3xs|2xs|xs), \d+px\)$/);
+      });
+    }
+  });
+
   it('replaces fixed clipping heights and pixel line-heights on key secondary rows and pills', () => {
     // DiffView .line: unitless line-height + scaled min-height
     const diffLine = getRuleDecls(

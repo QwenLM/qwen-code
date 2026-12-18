@@ -15,9 +15,9 @@
 1. **侧栏与会话详情混同后台驻留与主对话活跃度**：
    - 侧栏仅靠一个 6px 圆点 `sessionBackgroundRunning` 区分「仅后台运行」，文字藏在 hover `title` 中（触屏不可达）；主对话运行中时，左侧绿点还会掩盖并发后台任务的存在。
    - `SessionDetailsTooltip` 仅展示单一相对时间，未把「上次对话时间」与「后台任务运行中」拆开，极易把 2h40m 前结束的对话误判为近期正在交互。
-2. **`ComposerTaskChips` 隐藏了单任务摘要、实时走秒与快捷停止**：
-   - 仅 1 个任务运行时，胶囊只显示 `1 shell`（任务名藏在 `title` 中，且 Shell 直接取原始 `command` 而不是 `description`，常被 `export PATH=...` 等样板占满）。
-   - 单任务胶囊没有实时走秒，未传达「主对话空闲、仅后台驻留」语义，也不能直接行内停止。
+2. **`ComposerTaskChips` 缺少后台标识与行内快捷停止**：
+   - 缺少 `description` 时，Shell 胶囊直接取原始 `command`（透出 `export PATH=...` 等样板），且仅后台驻留时没有显式 `BG` 标记来区别于主对话并发任务。
+   - 任务胶囊没有行内快捷停止按钮来停止运行中或已暂停的后台任务。
 3. **聊天转录区缺少后台 Shell 的详情直达入口，且透出 CLI TUI 样板文案**：
    - `ToolGroup` 已支持点击打开子代理（`SubagentDetailsProvider`）与监视器（`MonitorDetailsProvider`），唯独缺失后台 Shell 的直达入口。
    - 后台 Shell 启动结果直接展示面向终端 TUI 的英文提示（`"To inspect: /tasks (text) or the interactive Background tasks dialog (focus the footer Background tasks pill, then Enter...)"`），也看不出该后台 Shell 当前仍在运行还是已经退出。
@@ -107,8 +107,8 @@
     - 实时 / 总耗时（`running`/`pending` 时用 `useSharedNow` 平滑走秒，`paused`/终态显示固定耗时）；
     - 工具调用数（优先 `agentTask.stats.toolUses`，回退至 `executionSummary.totalToolCalls`、`subTools` 或转录工具数）；
     - Token 消耗（从 `executionSummary` 的 `totalTokens` 或输入 + 输出 + 思考 token 推导，绝不把已含在输入中的 `cachedTokens` 重复累加），缺省时回退为总 Token 数；
-    - 父子嵌套层级（`depth` / `parentName`）与 `[blocking]` 标记（`role="img"` 配无障碍名称，`isBackgrounded === false`）；
-    - 运行中的当前活动提示（`agentTask.recentActivities` 末条或 `getAgentCurrentToolHint`，经 `sanitizeControlChars` 净化）；渲染的父级名称、`resumeBlockedReason` 与放弃错误消息同样经过 `sanitizeControlChars`。
+    - 父子嵌套层级（`depth` / `parentName`）与 `[blocking]` 标记（`role="img"` 配无障碍名称，`isBackgrounded === false`（来自 `agentTask` 或 `rootTool`））；
+    - 运行中的当前活动提示（`agentTask.recentActivities` 末条或 `getAgentCurrentToolHint(rootTool, t)`，经 `sanitizeControlChars` 净化）；渲染的父级名称、`resumeBlockedReason` 与放弃错误消息同样经过 `sanitizeControlChars`。
   - `paused` 态闭环：
     - 展示 `agentTask.resumeBlockedReason` 提示条（缺省时显示通用暂停说明）；
     - 提供「放弃」操作按钮，经由宿主 `onCancelAgentTask`（复用既有 `cancelTask` 路径）或兜底的 `cancelSubagentSession` 执行，带防重入与失败提示，并在成功后清理/重新观测 resolution 以关闭暂停态并反映外部恢复；`not_running`/`not_found` 良性竞态静默处理（刷新已触发），已知拒绝显示本地化放弃失败文案，未知错误文本经过净化。
