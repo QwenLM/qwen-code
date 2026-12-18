@@ -17,16 +17,25 @@ import type {
   DaemonSessionSummary,
   DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
-import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
+import {
+  AlertCircleIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  CircleHelpIcon,
+  LoaderCircleIcon,
+  ShieldAlertIcon,
+} from 'lucide-react';
 import { useI18n } from '../../i18n';
 import {
   getSessionCatalogStore,
   peekSessionCatalogSummary,
 } from '../../session-catalog/session-catalog-store';
 import {
+  SESSION_TREE_CHILD_STATUS_ORDER,
   countSessionTreeRoots,
   sliceSessionTreeRows,
   type SessionTreeChildStatus,
+  type SessionTreeChildStatusCounts,
   type SessionTreeRenderOptions,
   type SessionTreeRow,
 } from './sessionTree';
@@ -132,6 +141,77 @@ export function sessionTreeChildStatusLabel(
   }
 }
 
+function formatChildStatusBreakdown(
+  counts: SessionTreeChildStatusCounts | undefined,
+  t: Translate,
+): string | undefined {
+  if (!counts) return undefined;
+  const parts: string[] = [];
+  for (const key of SESSION_TREE_CHILD_STATUS_ORDER) {
+    const count = counts[key];
+    if (!count) continue;
+    const label = sessionTreeChildStatusLabel(key, t);
+    if (label) parts.push(`${count} ${label}`);
+  }
+  return parts.length > 1 ? parts.join(' · ') : undefined;
+}
+
+function renderChildStatusIndicator(
+  status: Exclude<SessionTreeChildStatus, null>,
+  dotClassName: string,
+) {
+  switch (status) {
+    case 'approval':
+      return (
+        <span
+          className={dotClassName}
+          data-web-shell-tree-status-icon="approval"
+          aria-hidden="true"
+        >
+          <ShieldAlertIcon size={10} strokeWidth={2.2} aria-hidden="true" />
+        </span>
+      );
+    case 'input':
+      return (
+        <span
+          className={dotClassName}
+          data-web-shell-tree-status-icon="question"
+          aria-hidden="true"
+        >
+          <CircleHelpIcon size={10} strokeWidth={2.2} aria-hidden="true" />
+        </span>
+      );
+    case 'error':
+      return (
+        <span
+          className={dotClassName}
+          data-web-shell-tree-status-icon="error"
+          aria-hidden="true"
+        >
+          <AlertCircleIcon size={10} strokeWidth={2.2} aria-hidden="true" />
+        </span>
+      );
+    case 'running':
+      return (
+        <span
+          className={dotClassName}
+          data-web-shell-tree-status-icon="running"
+          aria-hidden="true"
+        >
+          <LoaderCircleIcon size={10} strokeWidth={2.2} aria-hidden="true" />
+        </span>
+      );
+    case 'unread':
+      return (
+        <span
+          className={dotClassName}
+          data-web-shell-tree-status-icon="unread"
+          aria-hidden="true"
+        />
+      );
+  }
+}
+
 export interface SessionTreeToggleButtonProps {
   tree: SessionTreeRenderOptions | undefined;
   className: string;
@@ -152,7 +232,11 @@ export function SessionTreeToggleButton({
   const { t } = useI18n();
   if (!tree || tree.childCount <= 0) return null;
   const collapsedStatus = !tree.expanded ? tree.childStatus : null;
-  const statusText = sessionTreeChildStatusLabel(collapsedStatus, t);
+  const breakdown = !tree.expanded
+    ? formatChildStatusBreakdown(tree.childStatusCounts, t)
+    : undefined;
+  const statusText =
+    breakdown ?? sessionTreeChildStatusLabel(collapsedStatus, t);
   const countLabel = t('sidebar.subSessions', { count: tree.childCount });
   const accessibleLabel = statusText
     ? `${countLabel} · ${statusText}`
@@ -180,9 +264,9 @@ export function SessionTreeToggleButton({
         }
       }}
     >
-      {collapsedStatus ? (
-        <span className={dotClassName} aria-hidden="true" />
-      ) : null}
+      {collapsedStatus
+        ? renderChildStatusIndicator(collapsedStatus, dotClassName)
+        : null}
       <span aria-hidden="true">{tree.childCount}</span>
       {tree.expanded ? (
         <ChevronDownIcon size={11} strokeWidth={2} aria-hidden="true" />

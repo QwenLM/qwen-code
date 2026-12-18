@@ -256,7 +256,10 @@ import {
 } from './SessionDetailsTooltip';
 import {
   SessionStatusIcon,
+  countSidebarSessionStatuses,
+  matchesSidebarSessionStatusFilter,
   resolveSidebarSessionStatus,
+  type SessionStatusFilter,
 } from './SessionStatusIcon';
 import {
   formatRetryShortLabel,
@@ -1807,6 +1810,7 @@ export function WebShellSidebar({
     writeWorkspaceFilter(sortHost, value);
     setWorkspaceFilterPreference({ host: sortHost, value });
   };
+  const [statusFilter, setStatusFilter] = useState<SessionStatusFilter>('all');
   // Display-only ordering preference, scoped per daemon host so two hosts
   // never share one list. Workspaces the stored order does not mention (new
   // registrations) keep the daemon's order after the listed ones.
@@ -6352,12 +6356,35 @@ export function WebShellSidebar({
       pinnedSectionIdentities.has(getIdentityForSession(session)),
     [getIdentityForSession, pinnedSectionIdentities],
   );
+  const isSessionUnread = useCallback(
+    (s: DaemonSessionSummary) =>
+      !isCurrentSession(s) && completedUnreadIds.has(getIdentityForSession(s)),
+    [completedUnreadIds, getIdentityForSession, isCurrentSession],
+  );
+  const sessionStatusCounts = useMemo(
+    () => countSidebarSessionStatuses(statusSessions, isSessionUnread),
+    [isSessionUnread, statusSessions],
+  );
+  const matchesStatusFilter = useMemo(
+    () =>
+      statusFilter === 'all'
+        ? undefined
+        : (session: DaemonSessionSummary) =>
+            matchesSidebarSessionStatusFilter(
+              session,
+              isSessionUnread(session),
+              statusFilter,
+            ),
+    [isSessionUnread, statusFilter],
+  );
   const filteredSessions = useMemo(() => {
     const unpinnedSessions =
       selectedSessionSource === 'channel'
         ? sourceScopedSessions
         : sourceScopedSessions.filter((session) => !session.isPinned);
-    const nextSessions = unpinnedSessions.slice();
+    const nextSessions = matchesStatusFilter
+      ? unpinnedSessions.filter(matchesStatusFilter)
+      : unpinnedSessions.slice();
     if (
       organizationEnabled ||
       groupByParent ||
@@ -6383,15 +6410,10 @@ export function WebShellSidebar({
     sessionSort,
     organizationEnabled,
     groupByParent,
+    matchesStatusFilter,
     sourceScopedSessions,
     selectedSessionSource,
   ]);
-
-  const isSessionUnread = useCallback(
-    (s: DaemonSessionSummary) =>
-      !isCurrentSession(s) && completedUnreadIds.has(getIdentityForSession(s)),
-    [completedUnreadIds, getIdentityForSession, isCurrentSession],
-  );
   const {
     tree: sessionTree,
     primaryActiveSessionId,
@@ -10352,6 +10374,9 @@ export function WebShellSidebar({
                         recencyEnabled={recencySortSupported}
                         createdAtEnabled={createdAtEnabled}
                         questionEnabled={questionSortSupported}
+                        statusFilter={statusFilter}
+                        onStatusFilterChange={setStatusFilter}
+                        statusCounts={sessionStatusCounts}
                         triggerClassName={sessionActionButtonClassName}
                       />
                     )}
@@ -10605,9 +10630,10 @@ export function WebShellSidebar({
                   />
                   {pinnedExpanded && (
                     <div className={styles.pinnedSessionList}>
-                      {pinnedSessions.map((session) =>
-                        renderSessionRow(session),
-                      )}
+                      {(matchesStatusFilter
+                        ? pinnedSessions.filter(matchesStatusFilter)
+                        : pinnedSessions
+                      ).map((session) => renderSessionRow(session))}
                     </div>
                   )}
                 </>
@@ -10671,6 +10697,9 @@ export function WebShellSidebar({
                           recencyEnabled={recencySortSupported}
                           createdAtEnabled={createdAtEnabled}
                           questionEnabled={questionSortSupported}
+                          statusFilter={statusFilter}
+                          onStatusFilterChange={setStatusFilter}
+                          statusCounts={sessionStatusCounts}
                           triggerClassName={styles.projectsHeaderAction}
                         />
                       )}
@@ -10776,7 +10805,13 @@ export function WebShellSidebar({
                       {activityDateMode && (
                         <ActivityDateSessions
                           key={activityOperationScope}
-                          entries={activityDateEntries}
+                          entries={
+                            matchesStatusFilter
+                              ? activityDateEntries.filter((entry) =>
+                                  matchesStatusFilter(entry.session),
+                                )
+                              : activityDateEntries
+                          }
                           sortBy={sessionSort}
                           loading={activity.loading}
                           unavailable={activity.unavailable || !daemonAvailable}
@@ -10856,6 +10891,7 @@ export function WebShellSidebar({
                             groupByParent={groupByParent}
                             activeSessionId={activeSessionIdFor(ws.cwd)}
                             isSessionUnread={isSessionUnread}
+                            sessionFilter={matchesStatusFilter}
                             workspace={ws}
                             expansionRequest={
                               workspaceExpansionRequest?.scope ===

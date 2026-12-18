@@ -25,8 +25,15 @@ import {
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
 import type { SessionSort } from './session-family-time';
+import {
+  SIDEBAR_STATUS_FILTER_ORDER,
+  SessionStatusIcon,
+  type SessionStatusFilter,
+  type SessionStatusFilterCounts,
+  type SidebarSessionStatusKind,
+} from './SessionStatusIcon';
 
-export type { SessionSort };
+export type { SessionSort, SessionStatusFilter, SessionStatusFilterCounts };
 export type SessionGroupBy = 'workspace' | 'activityDate';
 export type WorkspaceFilter =
   | 'all'
@@ -163,6 +170,30 @@ export function writeWorkspaceFilter(
   }
 }
 
+function statusFilterLabel(
+  value: SessionStatusFilter,
+  t: ReturnType<typeof useI18n>['t'],
+): string {
+  switch (value) {
+    case 'all':
+      return t('sidebar.filterAll');
+    case 'approval':
+      return t('sidebar.waitingForApproval');
+    case 'question':
+      return t('sidebar.userInputNeeded');
+    case 'error':
+      return t('sessionsOverview.status.error');
+    case 'retrying':
+      return t('sessionsOverview.status.retrying');
+    case 'running':
+      return t('sidebar.running');
+    case 'background':
+      return t('sessionsOverview.progress.background');
+    case 'unread':
+      return t('sidebar.completedUnread');
+  }
+}
+
 export function SessionSortMenu({
   detailed,
   onDetailedChange,
@@ -179,6 +210,9 @@ export function SessionSortMenu({
   recencyEnabled = false,
   createdAtEnabled = false,
   questionEnabled = true,
+  statusFilter = 'all',
+  onStatusFilterChange,
+  statusCounts,
   triggerClassName = 'rounded-lg p-2 hover:bg-accent',
 }: {
   detailed: boolean;
@@ -196,6 +230,9 @@ export function SessionSortMenu({
   recencyEnabled?: boolean;
   createdAtEnabled?: boolean;
   questionEnabled?: boolean;
+  statusFilter?: SessionStatusFilter;
+  onStatusFilterChange?: (value: SessionStatusFilter) => void;
+  statusCounts?: SessionStatusFilterCounts;
   triggerClassName?: string;
 }) {
   const { t } = useI18n();
@@ -240,6 +277,11 @@ export function SessionSortMenu({
               : workspaceLabel(selectedWorkspace)
             : (selectedWorkspaceCwd ?? t('sidebar.filterAll'));
 
+  const currentStatusLabel = statusFilterLabel(
+    onStatusFilterChange ? statusFilter : 'all',
+    t,
+  );
+
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -248,6 +290,11 @@ export function SessionSortMenu({
           className={triggerClassName}
           aria-label={t('sidebar.sessionDisplay')}
           title={t('sidebar.sessionDisplay')}
+          data-status-filter-active={
+            onStatusFilterChange && statusFilter !== 'all'
+              ? statusFilter
+              : undefined
+          }
         >
           <ListFilterIcon size={18} strokeWidth={1.5} />
         </button>
@@ -388,6 +435,57 @@ export function SessionSortMenu({
             </DropdownMenuRadioGroup>
           </DropdownMenuSubContent>
         </DropdownMenuSub>
+        {onStatusFilterChange && (
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger data-web-shell-status-filter-trigger="">
+              <span className="flex min-w-0 flex-1 items-center gap-2">
+                <span>{t('sessionsOverview.statusColumn')}</span>
+                <span className="ms-auto min-w-0 truncate text-muted-foreground">
+                  {currentStatusLabel}
+                </span>
+              </span>
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent
+              className="w-56"
+              data-web-shell-status-filter-menu=""
+            >
+              <DropdownMenuRadioGroup
+                value={statusFilter}
+                onValueChange={(next) =>
+                  onStatusFilterChange(next as SessionStatusFilter)
+                }
+              >
+                <DropdownMenuRadioItem value="all">
+                  {t('sidebar.filterAll')}
+                </DropdownMenuRadioItem>
+                <DropdownMenuSeparator />
+                {SIDEBAR_STATUS_FILTER_ORDER.map(
+                  (kind: SidebarSessionStatusKind) => (
+                    <DropdownMenuRadioItem
+                      key={kind}
+                      value={kind}
+                      data-web-shell-status-filter-option={kind}
+                    >
+                      <span className="flex min-w-0 flex-1 items-center gap-2">
+                        <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center">
+                          <SessionStatusIcon kind={kind} decorative />
+                        </span>
+                        <span className="min-w-0 truncate">
+                          {statusFilterLabel(kind, t)}
+                        </span>
+                        {statusCounts && (
+                          <span className="ms-auto tabular-nums text-muted-foreground">
+                            {statusCounts[kind] ?? 0}
+                          </span>
+                        )}
+                      </span>
+                    </DropdownMenuRadioItem>
+                  ),
+                )}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        )}
         <DropdownMenuSub>
           <DropdownMenuSubTrigger>
             <span className="flex min-w-0 flex-1 items-center gap-2">
@@ -418,6 +516,7 @@ export function SessionSortMenu({
             onGroupChange('workspace');
             onWorkspaceChange('all');
             onChange(recencyEnabled ? 'recencyAt' : 'updatedAt');
+            onStatusFilterChange?.('all');
           }}
         >
           {t('sidebar.restoreDefaults')}

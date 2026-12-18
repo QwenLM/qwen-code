@@ -24,6 +24,46 @@ export type SidebarSessionStatusKind =
   | 'background'
   | 'unread';
 
+export type SessionStatusFilter = 'all' | SidebarSessionStatusKind;
+
+export type SessionStatusFilterCounts = Partial<
+  Record<SidebarSessionStatusKind, number>
+>;
+
+export const SIDEBAR_STATUS_FILTER_ORDER: readonly SidebarSessionStatusKind[] =
+  [
+    'approval',
+    'question',
+    'error',
+    'retrying',
+    'running',
+    'background',
+    'unread',
+  ];
+
+export function countSidebarSessionStatuses<
+  T extends SidebarSessionStatusSource,
+>(
+  sessions: readonly T[],
+  isUnread: (session: T) => boolean,
+): SessionStatusFilterCounts {
+  const counts: SessionStatusFilterCounts = {};
+  for (const session of sessions) {
+    const kind = resolveSidebarSessionStatus(session, isUnread(session));
+    if (kind) counts[kind] = (counts[kind] ?? 0) + 1;
+  }
+  return counts;
+}
+
+export function matchesSidebarSessionStatusFilter(
+  session: SidebarSessionStatusSource,
+  completedUnread: boolean,
+  filter: SessionStatusFilter,
+): boolean {
+  if (filter === 'all') return true;
+  return resolveSidebarSessionStatus(session, completedUnread) === filter;
+}
+
 export type SidebarSessionStatusSource = Pick<
   DaemonSessionSummary,
   | 'isWaitingForPermission'

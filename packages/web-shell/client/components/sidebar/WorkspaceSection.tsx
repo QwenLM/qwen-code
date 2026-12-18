@@ -311,6 +311,8 @@ interface WorkspaceSectionProps {
   isTouchActions?: boolean;
   /** Propagates open state of touch group header menus to sidebar overlay guards. */
   onGroupMenuOpenChange?: (open: boolean) => void;
+  /** Optional predicate applied to displayed sessions (e.g. sidebar status filter). */
+  sessionFilter?: (session: DaemonSessionSummary) => boolean;
   /**
    * Selection-mode toggle for selecting or clearing every currently visible
    * selectable session rendered under this workspace.
@@ -387,6 +389,7 @@ export function WorkspaceSection({
   isSessionUnread,
   editingSessionId,
   isPinnedSectionMember,
+  sessionFilter,
   onOpenPathLocally,
   onOpenTerminalLocally,
   onOpenGitDiff,
@@ -968,7 +971,7 @@ export function WorkspaceSection({
     });
     // Merge daemon transcript-content hits into the local fast-path
     // matches (shared with WebShellSidebar's copy — see sessionSearch).
-    return orderSessionFamilies(
+    const merged = orderSessionFamilies(
       mergeSessionContentHits(
         scopedSessions,
         localMatches,
@@ -979,11 +982,13 @@ export function WorkspaceSection({
       sortBy,
       true,
     );
+    return sessionFilter ? merged.filter(sessionFilter) : merged;
   }, [
     contentSearchHits,
     mapSession,
     scopedSessions,
     searchQuery,
+    sessionFilter,
     sourceType,
     sortBy,
   ]);
