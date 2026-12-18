@@ -2958,13 +2958,14 @@ export function registerSessionRoutes(
             .json({ error: slugError, code: 'worktree_invalid_slug' });
           return;
         }
-        const baseBranch = await wtService
-          .getCurrentBranch()
-          .catch(() => undefined);
+        const [baseBranch, headCommit] = await Promise.all([
+          wtService.getCurrentBranch().catch(() => undefined),
+          getHeadCommit(workspaceCwd),
+        ]);
         // Record the base the worktree starts from: the handoff back to
         // local promotes a branch only when HEAD moved past this commit.
         worktreeBaseBranch = baseBranch;
-        worktreeBaseCommit = await getHeadCommit(workspaceCwd);
+        worktreeBaseCommit = headCommit;
         if (!worktreeBaseCommit) {
           // An unborn HEAD (no commits yet) has no base to detach from;
           // git worktree add would fail with a generic error.
@@ -7544,6 +7545,18 @@ export function registerSessionRoutes(
     ),
   );
 
+  app.post(
+    '/session/:id/retry-now',
+    mutate(),
+    withOwnerMutableSession(
+      'POST /session/:id/retry-now',
+      async (_req, res, sessionId, runtime) => {
+        const result = await runtime.bridge.skipRetryDelay(sessionId);
+        res.status(200).json(result);
+      },
+    ),
+  );
+
   app.delete('/session/:id', async (req, res) => {
     const sessionId = req.params['id'];
     if (rejectActiveLiveSessionMutation(res, [sessionId])) return;
@@ -8993,6 +9006,7 @@ export function registerSessionRoutes(
         ...(session.backgroundTurn
           ? { backgroundTurn: session.backgroundTurn }
           : {}),
+        ...(session.retryStatus ? { retryStatus: session.retryStatus } : {}),
         isWaitingForPermission: session.isWaitingForPermission ?? false,
         isWaitingForUserQuestion: session.isWaitingForUserQuestion ?? false,
         hasTurnError: session.hasTurnError ?? false,

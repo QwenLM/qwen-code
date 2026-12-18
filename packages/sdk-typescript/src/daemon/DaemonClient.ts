@@ -28,6 +28,12 @@ export { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 import { postDaemonJsonNoTimeout } from './restJson.js';
 import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
 import type * as Cleanup from './cleanup-types.js';
+import {
+  validateInboxState,
+  validateInboxAnalysis,
+  type DaemonInboxAgentState,
+  type DaemonInboxAnalysis,
+} from './inbox-agent.js';
 import type {
   DaemonSessionTitleSuggestionOptions,
   DaemonSessionTitleSuggestionResult,
@@ -1677,6 +1683,28 @@ export class DaemonClient {
       'POST /daemon/update/restart',
       { method: 'POST', body: {}, mode: 'rest' },
     );
+  }
+
+  getInboxAgent(signal?: AbortSignal): Promise<DaemonInboxAgentState> {
+    return this.jsonRequest('/daemon/inbox/agent', 'GET /daemon/inbox/agent', {
+      mode: 'rest',
+      signal,
+      validate: validateInboxState,
+    });
+  }
+
+  analyzeInbox(
+    request: { modelServiceId: string; question?: string },
+    signal?: AbortSignal,
+  ): Promise<DaemonInboxAnalysis> {
+    return this.jsonRequest('/daemon/inbox/agent', 'POST /daemon/inbox/agent', {
+      method: 'POST',
+      body: request,
+      mode: 'rest',
+      signal,
+      timeoutMs: 120_000,
+      validate: validateInboxAnalysis,
+    });
   }
 
   /** Read the daemon cleanup controller status and supported categories. */
@@ -8032,6 +8060,26 @@ export class DaemonClient {
         } catch {
           /* body already consumed or no body */
         }
+      },
+    );
+  }
+
+  async retryNow(
+    sessionId: string,
+    clientId?: string,
+  ): Promise<{ skipped: boolean }> {
+    return await this.fetchWithTimeout(
+      `${this.baseUrl}/session/${urlEncode(sessionId)}/retry-now`,
+      {
+        method: 'POST',
+        headers: this.headers({ 'Content-Type': 'application/json' }, clientId),
+        body: '{}',
+      },
+      async (res) => {
+        if (!res.ok) {
+          throw await this.failOnError(res, 'POST /session/:id/retry-now');
+        }
+        return (await res.json()) as { skipped: boolean };
       },
     );
   }

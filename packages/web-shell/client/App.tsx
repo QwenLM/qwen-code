@@ -84,7 +84,10 @@ import {
 import { useVisualViewportInset } from './hooks/useVisualViewportInset';
 import { countUserTurns, getLatestUserBlock } from './utils/userBlocks';
 import { useAutomaticRecap } from './hooks/use-automatic-recap';
-import { useFollowupTranscriptTail } from './components/FollowupSuggestions';
+import {
+  useFillFollowup,
+  useFollowupTranscriptTail,
+} from './components/FollowupSuggestions';
 import { useStatusTail } from './components/status-actions/StatusTail';
 import { useAsyncUserQuestionTail } from './components/messages/AsyncUserQuestions';
 import {
@@ -369,8 +372,7 @@ import {
 } from './components/panels/EnvironmentPanel';
 import {
   AgentsManagerPage,
-  ChannelEventsPage,
-  ChannelsManagerPage,
+  ChannelsHubPage,
   DaemonConnectionsSettings,
   DaemonStatusDialog,
   ExtensionsManagerPage,
@@ -773,6 +775,7 @@ import {
   isSystemOverloadedError,
 } from './daemon/session/httpErrors.js';
 import { formatWorktreeGitLockedMessage } from './daemon/session/worktree-lock-error.js';
+import { resolveSessionRetryStatus } from './daemon/session/retry-status.js';
 import { formatWorktreeRestoreIntegrityMessage } from './daemon/session/worktree-restore-error.js';
 import { branchSavedSession } from './daemon/session/branch-saved-session';
 import { mapSupportedCommands } from './daemon/session/mappers';
@@ -4952,6 +4955,10 @@ export function App({
   const [currentSessionSummary, setCurrentSessionSummary] = useState<
     DaemonSessionSummary | undefined
   >(undefined);
+  const activeSessionRetryStatus = resolveSessionRetryStatus(
+    connection.retryStatus,
+    currentSessionSummary?.retryStatus,
+  );
   const currentSessionSummaryRef = useRef(currentSessionSummary);
   currentSessionSummaryRef.current = currentSessionSummary;
   // Tracks the logical session from the latest effect run. In-flight fetches
@@ -12029,7 +12036,17 @@ export function App({
     sidebarOptions.primaryNav?.items?.includes('live') !== false;
   const channelNavigationEnabled =
     projectFeaturesAvailable &&
-    (sidebarOptions.primaryNav?.items?.includes('channelEvents') ?? true);
+    sidebarOptions.primaryNav?.items?.includes('channelEvents') === true;
+  const channelEventsRouteAllowed =
+    projectFeaturesAvailable &&
+    (sidebarOptions.primaryNav?.items?.some(
+      (item) => item === 'channels' || item === 'channelEvents',
+    ) ??
+      false);
+  // `/channel-events` is the legacy deep link into the Channels hub's logs
+  // tab; both panels render and key the same hub instance.
+  const channelsHubActive =
+    activePanel === 'channels' || activePanel === 'channel-events';
   useEffect(() => {
     setSidebarSection((current) =>
       liveSidebarEnabled && connection.sessionContext?.kind === 'live'
@@ -12044,8 +12061,12 @@ export function App({
     liveSidebarEnabled,
   ]);
   useEffect(() => {
-    if (activePanel === 'channels' || activePanel === 'live') {
-      setSidebarSection(activePanel);
+    if (channelsHubActive) {
+      setSidebarSection('channels');
+      return;
+    }
+    if (activePanel === 'live') {
+      setSidebarSection('live');
       return;
     }
     // Closing a panel returns to the chat. Keep a still-valid current
@@ -12067,6 +12088,7 @@ export function App({
     }
   }, [
     activePanel,
+    channelsHubActive,
     channelSidebarEnabled,
     connection.sessionContext?.kind,
     liveSidebarEnabled,
@@ -12089,7 +12111,9 @@ export function App({
     activePanel === 'agents' ||
     activePanel === 'extensions'
       ? 'home'
-      : activePanel) ??
+      : channelsHubActive && !channelNavigationEnabled
+        ? 'channels'
+        : activePanel) ??
     (mainView === 'chat' || mainView === 'cockpit' || mainView === 'split'
       ? (sidebarSection === 'channels' && channelSidebarEnabled) ||
         (sidebarSection === 'live' && liveSidebarEnabled)
@@ -12198,9 +12222,11 @@ export function App({
             (page !== 'live' || liveSidebarEnabled) &&
             (page !== 'pr-watches' || prWatchesAvailable) &&
             (page !== 'artifacts' || workspaceArtifactLibraryAvailable) &&
-            (page !== 'channel-events' || channelNavigationEnabled) &&
-            (hostSidebar?.primaryNav?.items?.some(
-              (item) => item === primaryItem,
+            (page !== 'channel-events' || channelEventsRouteAllowed) &&
+            (hostSidebar?.primaryNav?.items?.some((item) =>
+              page === 'channel-events'
+                ? item === 'channels' || item === 'channelEvents'
+                : item === primaryItem,
             ) ??
               true)) ||
           // An explicit scheduled-tasks opening can also come from the task
@@ -12259,7 +12285,7 @@ export function App({
     liveSidebarEnabled,
     prWatchesAvailable,
     workspaceArtifactLibraryAvailable,
-    channelNavigationEnabled,
+    channelEventsRouteAllowed,
     workspaceCapabilitiesReady,
   ]);
   useEffect(() => {
@@ -13023,7 +13049,7 @@ export function App({
     activePanel === 'skills' ||
     activePanel === 'agents' ||
     activePanel === 'plugins' ||
-    activePanel === 'channels' ||
+    channelsHubActive ||
     activePanel === 'event-inbox' ||
     activePanel === 'live' ||
     activePanel === 'workspaces' ||
@@ -13032,7 +13058,7 @@ export function App({
     activePanel === 'plugins'
       ? pluginTabRef
       : activePanel === 'extensions' ||
-          activePanel === 'channels' ||
+          channelsHubActive ||
           activePanel === 'event-inbox' ||
           activePanel === 'live' ||
           activePanel === 'workspaces'
@@ -21485,6 +21511,7 @@ export function App({
     ],
   );
   const autofixPrFleet = useAutofixPrFleet({
+    strictUnavailableMessage: t('watchFleet.option.strictUnavailable'),
     enabled: autofixPrEnabled,
     activeView: mainView === 'prWatches' || mainView === 'scheduledTasks',
     baseUrl: workspace.baseUrl,
@@ -26542,6 +26569,10 @@ export function App({
     sidebarRailLayout: sidebarRailEnabled,
     sidebarPage,
   });
+  const fillFollowup = useFillFollowup(
+    editorRef,
+    effectiveComposerCollapsed ? expandMobileComposerIfCollapsed : undefined,
+  );
   const { leadingTail, prDetails, hasStatusActions } = useStatusTail({
     language: selectedLanguage,
     prOptions:
@@ -26562,6 +26593,7 @@ export function App({
               !activePanel,
             preparing:
               isPreparingPrompt && connected && !sessionHasActivePrompt,
+            fill: fillFollowup,
             submit: (prompt, commit) =>
               editorRef.current?.selectFollowupChip(prompt, commit) ?? false,
             clear: clearFollowup,
@@ -26635,7 +26667,7 @@ export function App({
       leadingTailKey: 'session-agent-runs',
       suggestions: followupSuggestions,
       disabled: tailDisabled,
-      editorRef,
+      onFill: fillFollowup,
       onCommitFollowup: clearFollowup,
     });
   const transcriptTail = useAsyncUserQuestionTail({
@@ -29082,6 +29114,8 @@ export function App({
                                 ? t('plugins.title')
                               : activePanel === 'channels'
                                 ? t('sidebar.channelSettings')
+                              : activePanel === 'channel-events'
+                                ? t('channels.tabs.logs')
                               : activePanel === 'live'
                                 ? t('sidebar.liveSettings')
                                 : activePanel === 'workspaces'
@@ -29196,7 +29230,10 @@ export function App({
                         ? styles.customPanelBody
                         : styles.panelBody
                     }
-                    key={activeCustomPanel?.panelKey ?? activePanel}
+                    key={
+                      activeCustomPanel?.panelKey ??
+                      (channelsHubActive ? 'channels' : activePanel)
+                    }
                   >
                     <ShadowDomBoundary
                       enabled={
@@ -29450,26 +29487,24 @@ export function App({
                           workspaceId: managedWorkspaceId ?? undefined,
                         } : undefined}
                       />
-                    ) : activePanel === 'channels' ? (
-                      <ChannelsManagerPage
+                    ) : channelsHubActive ? (
+                      <ChannelsHubPage
                         channelSetupTypes={channelSetupTypes}
+                        activeTab={
+                          activePanel === 'channel-events' ? 'logs' : 'settings'
+                        }
+                        onTabChange={(tab) =>
+                          openPanel(tab === 'logs' ? 'channel-events' : 'channels')
+                        }
                         onClose={
-                          channelSidebarEnabled && navigationRailVisible
+                          (channelSidebarEnabled || channelNavigationEnabled) &&
+                          navigationRailVisible
                             ? undefined
                             : returnToChat
                         }
                         initialFocusRef={panelHeadingRef}
                         initialWorkspaceCwd={channelsWorkspaceCwd}
                         navigationRequest={channelsNavigationRequest}
-                      />
-                    ) : activePanel === 'channel-events' ? (
-                      <ChannelEventsPage
-                        onClose={
-                          channelNavigationEnabled && navigationRailVisible
-                            ? undefined
-                            : returnToChat
-                        }
-                        initialFocusRef={panelHeadingRef}
                       />
                     ) : activePanel === 'live' ? (
                       <div className="-mx-5 -mt-4" data-testid="live-settings-page">
@@ -31033,6 +31068,12 @@ export function App({
                                 showResponseTokensPerSecond={showResponseTokensPerSecond && !approvalOverlayActive}
                                 startedAt={failedPromptRetry?.startedAt ?? activeTurnStartedAt}
                                 hasActivePrompt={sessionHasActivePrompt}
+                                retryStatus={activeSessionRetryStatus}
+                                onRetryNow={() => {
+                                  void sessionActions
+                                    .retryNow()
+                                    .catch(() => undefined);
+                                }}
                                 onCancel={() => {
                                   handleCancel();
                                   // The status line unmounts when the turn
