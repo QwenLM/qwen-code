@@ -3038,7 +3038,7 @@ export interface GitHubWorkflowRunSupplements {
   approvalChecks: GitHubPullRequestCheckEntry[];
   unfinishedChecks: GitHubPullRequestCheckEntry[];
   approvalLookupFailed: boolean;
-  unfinishedLookupFailed?: boolean;
+  unfinishedLookupFailed: boolean;
 }
 
 export type FetchGitHubWorkflowRunSupplementsResult =
