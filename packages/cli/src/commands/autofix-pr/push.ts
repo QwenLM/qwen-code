@@ -402,12 +402,14 @@ function pushLocked(
     // else's push — an IDE's pull, a second session, the user's own `git
     // pull` — satisfies the ancestry and remote checks above just as this
     // round's own commit does, and adopting it would let `reply` resolve
-    // review threads on work this round never did. Authorship is asked of
-    // the reflog, the one witness that tells the two apart.
+    // review threads on work this round never did. Authorship of the head
+    // itself is asked of the reflog, the one witness that tells the two apart;
+    // a range that only has to hold one local commit also holds the foreign
+    // revert pushed on top of it.
     if (!createdInCheckout(worktree, roundSnap.headSha, head)) {
       return {
         pushed: false,
-        reason: `cannot adopt: this checkout created none of the commits ${roundSnap.headSha.slice(0, 12)}..${head.slice(0, 12)}, so ${head.slice(0, 12)} is not this round's work`,
+        reason: `cannot adopt: HEAD ${head.slice(0, 12)} was not created in this checkout, so it is not this round's work`,
       };
     }
   } else {

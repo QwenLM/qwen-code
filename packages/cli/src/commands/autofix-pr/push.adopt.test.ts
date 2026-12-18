@@ -694,10 +694,106 @@ describe.skipIf(process.platform === 'win32')(
       );
       expect(refused).toMatchObject({
         pushed: false,
-        reason: expect.stringContaining('created none of the commits'),
+        reason: expect.stringContaining('was not created in this checkout'),
       });
       expect(refused['adopted']).toBeUndefined();
       expect(readState(paths.statePath)?.lastPush).toBeUndefined();
+      expect(threadResolved('PRRT_901')).toBe(false);
+    });
+
+    it("refuses a foreign revert pushed on top of this round's own commit", async () => {
+      await cli(
+        'prepare',
+        '7',
+        '--repo',
+        'o/r',
+        '--host',
+        'ghe.example.com',
+        '--in-place',
+      );
+      const [snap] = await cli('snapshot', '7');
+      const roundId = snap['roundId'] as string;
+      const paths = autofixPrPaths(clone, 7);
+
+      // The round commits its fix here; the user pushes it out of band.
+      const fix = commitFix(
+        clone,
+        'export const sum = (a, b) => a + b;\n',
+        'Fix off-by-one',
+      );
+      run(clone, 'push', '-q', 'origin', 'feat');
+
+      // Someone reverts that fix on the PR branch and another client of this
+      // same checkout fast-forwards onto the revert. The snapshot range now
+      // mixes a commit this checkout created with a foreign head that undoes
+      // it, so a witness satisfied by any local commit in the range adopts the
+      // revert and resolves the very thread it reverted.
+      const other = join(dir, 'other-revert');
+      run(dir, 'clone', '-q', '-b', 'feat', bare, other);
+      writeFileSync(
+        join(other, 'sum.js'),
+        'export const sum = (a, b) => a + b + 1;\n',
+      );
+      run(other, 'commit', '-q', '-am', 'Revert the off-by-one fix');
+      run(other, 'push', '-q', 'origin', 'feat');
+      const reverted = run(other, 'rev-parse', 'HEAD');
+      run(clone, 'fetch', '-q', 'origin', 'feat');
+      run(clone, 'merge', '-q', '--ff-only', 'FETCH_HEAD');
+      expect(run(clone, 'rev-parse', 'HEAD')).toBe(reverted);
+      expect(() =>
+        run(clone, 'merge-base', '--is-ancestor', fix, 'HEAD'),
+      ).not.toThrow();
+
+      const planPath = writePlan({
+        replies: [
+          {
+            replyTo: 901,
+            body: 'Fixed.',
+            handled: ['PRRC_901'],
+            resolve: true,
+          },
+        ],
+      });
+
+      // `round-finish` adopts on its own when sync reports the checkout is
+      // already on the new remote head: never for a head it did not create.
+      const [finished] = await cli(
+        'round-finish',
+        '7',
+        planPath,
+        '--snapshot-round',
+        roundId,
+      );
+      expect(finished).toMatchObject({ phase: 'push', pushed: false });
+      expect(finished['adopted']).toBeUndefined();
+      expect(readState(paths.statePath)?.lastPush).toBeUndefined();
+      expect(threadResolved('PRRT_901')).toBe(false);
+
+      // Nor may an explicit `--adopt` authorize the resolution.
+      const [refused] = await cli(
+        'push',
+        '7',
+        '--adopt',
+        '--snapshot-round',
+        roundId,
+      );
+      expect(refused).toMatchObject({
+        pushed: false,
+        reason: expect.stringContaining('was not created in this checkout'),
+      });
+      expect(refused['adopted']).toBeUndefined();
+      expect(readState(paths.statePath)?.lastPush).toBeUndefined();
+      expect(threadResolved('PRRT_901')).toBe(false);
+
+      // Nor may either recovery channel recommend the adoption just refused.
+      const [plain] = await cli('push', '7', '--snapshot-round', roundId);
+      expect(plain['adoptCommand']).toBeUndefined();
+      const [skipped] = await cli('reply', '7', planPath);
+      const [skip] = skipped['resolveSkipped'] as Array<
+        Record<string, unknown>
+      >;
+      expect(skip).toMatchObject({ replyTo: 901, reason: 'not_pushed' });
+      expect(skip['hint']).toBeUndefined();
       expect(threadResolved('PRRT_901')).toBe(false);
     });
 

@@ -628,13 +628,16 @@ export function hasUncommittedChanges(worktreePath: string): boolean {
 }
 
 /**
- * Whether this checkout created any of the commits in `base..head`. HEAD's
- * reflog is the witness: git writes a `commit…` entry only for a commit made
- * here, and a `pull`/`merge`/`checkout`/`reset` entry for one that arrived
- * from elsewhere — the difference ancestry and the remote cannot tell, since
- * a commit another client fetched into this checkout is indistinguishable by
- * content from one this checkout made. False when git cannot answer, so a
- * caller that grants review-thread resolution on it fails closed.
+ * Whether this checkout created `head` itself, which also has to be ahead of
+ * `base`. HEAD's reflog is the witness: git writes a `commit…` entry only for
+ * a commit made here, and a `pull`/`merge`/`checkout`/`reset` entry for one
+ * that arrived from elsewhere — the difference ancestry and the remote cannot
+ * tell, since a commit another client fetched into this checkout is
+ * indistinguishable by content from one this checkout made. The head, not
+ * merely some commit between: a foreign revert pushed on top of this round's
+ * own fix leaves that fix inside the range, and adopting the revert would
+ * resolve the threads it undid. False when git cannot answer, so a caller that
+ * grants review-thread resolution on it fails closed.
  */
 export function createdInCheckout(
   worktreePath: string,
@@ -658,17 +661,20 @@ export function createdInCheckout(
   } catch {
     return false;
   }
-  const created = new Set<string>();
   for (const line of log.split('\n')) {
     const tab = line.indexOf('\t');
     // `commit`, `commit (amend)`, `commit (merge)`: git's own entries for a
     // commit made here. Lossy decoding is fine — only the SHA before the tab
     // and the first six bytes of the subject are read.
-    if (tab > 0 && line.startsWith('commit', tab + 1)) {
-      created.add(line.slice(0, tab));
+    if (
+      tab > 0 &&
+      line.startsWith('commit', tab + 1) &&
+      line.slice(0, tab) === head
+    ) {
+      return true;
     }
   }
-  return range.split('\n').some((sha) => created.has(sha));
+  return false;
 }
 
 /**
@@ -697,12 +703,12 @@ export function isAncestor(
 
 /**
  * Whether `push --adopt` could succeed on this checkout's own evidence: HEAD
- * builds on the round snapshot head, and this checkout created at least one of
- * the commits in between. Those are the two local questions `push --adopt`
- * answers before it asks the remote, and a helper that prints a recovery
- * command asks them too — a hint naming a command that cannot succeed sends
- * the round down a dead end. Presence is not origin: a commit another client
- * pulled into this checkout sits on the PR head exactly like this round's own.
+ * builds on the round snapshot head, and this checkout created HEAD. Those are
+ * the two local questions `push --adopt` answers before it asks the remote,
+ * and a helper that prints a recovery command asks them too — a hint naming a
+ * command that cannot succeed sends the round down a dead end. Presence is not
+ * origin: a commit another client pulled into this checkout sits on the PR
+ * head exactly like this round's own.
  *
  * Fail-closed, because the answer is advice: no confirmed trust anchor, a
  * worktree whose git directory the clone does not keep, and any git answer
