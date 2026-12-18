@@ -40,14 +40,14 @@ final class ManagedSchemaCatalogSnapshot {
     private static final String CHECKS_SQL_ENFORCED =
             "SELECT t.TABLE_NAME, t.CONSTRAINT_NAME, c.CHECK_CLAUSE, t.ENFORCED"
                     + " FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS t"
-                    + " JOIN INFORMATION_SCHEMA.CHECK_CONSTRAINTS c"
+                    + " LEFT JOIN INFORMATION_SCHEMA.CHECK_CONSTRAINTS c"
                     + " ON c.CONSTRAINT_SCHEMA = t.CONSTRAINT_SCHEMA"
                     + " AND c.CONSTRAINT_NAME = t.CONSTRAINT_NAME"
                     + " WHERE t.TABLE_SCHEMA = ? AND t.CONSTRAINT_TYPE = 'CHECK'";
     private static final String CHECKS_SQL_MARIADB =
             "SELECT t.TABLE_NAME, t.CONSTRAINT_NAME, c.CHECK_CLAUSE, 'YES'"
                     + " FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS t"
-                    + " JOIN INFORMATION_SCHEMA.CHECK_CONSTRAINTS c"
+                    + " LEFT JOIN INFORMATION_SCHEMA.CHECK_CONSTRAINTS c"
                     + " ON c.CONSTRAINT_SCHEMA = t.CONSTRAINT_SCHEMA"
                     + " AND c.CONSTRAINT_NAME = t.CONSTRAINT_NAME"
                     + " WHERE t.TABLE_SCHEMA = ? AND t.CONSTRAINT_TYPE = 'CHECK'";
@@ -164,14 +164,15 @@ final class ManagedSchemaCatalogSnapshot {
                 connection.getCatalog(), connection.getSchema(), "%", "%")) {
             while (rows.next()) {
                 String rawTable = rows.getString("TABLE_NAME");
-                if (rawTable == null) {
+                String rawColumn = rows.getString("COLUMN_NAME");
+                if (rawTable == null || rawColumn == null) {
                     continue;
                 }
                 String table = lower(rawTable);
                 if (!expectedTables.contains(table)) {
                     continue;
                 }
-                String column = lower(rows.getString("COLUMN_NAME"));
+                String column = lower(rawColumn);
                 ColumnMeta meta = new ColumnMeta(
                         rows.getInt("COLUMN_SIZE"),
                         rows.getInt("DATA_TYPE"),
@@ -199,14 +200,15 @@ final class ManagedSchemaCatalogSnapshot {
             try (var rows = statement.executeQuery()) {
                 while (rows.next()) {
                     String rawTable = rows.getString(1);
-                    if (rawTable == null) {
+                    String rawColumn = rows.getString(2);
+                    if (rawTable == null || rawColumn == null) {
                         continue;
                     }
                     String table = lower(rawTable);
                     if (!expectedTables.contains(table)) {
                         continue;
                     }
-                    String column = lower(rows.getString(2));
+                    String column = lower(rawColumn);
                     if (nativeDatabase) {
                         String columnType = rows.getString(3);
                         unsignedColumns.computeIfAbsent(table, ignored -> new HashMap<>())
@@ -356,15 +358,18 @@ final class ManagedSchemaCatalogSnapshot {
             try (var rows = statement.executeQuery()) {
                 while (rows.next()) {
                     String rawTable = rows.getString(1);
-                    if (rawTable == null || !"YES".equalsIgnoreCase(rows.getString(4))) {
+                    String rawConstraint = rows.getString(2);
+                    if (rawTable == null || rawConstraint == null) {
                         continue;
                     }
                     String table = lower(rawTable);
                     if (!expectedTables.contains(table)) {
                         continue;
                     }
+                    // A disabled or unreadable CHECK is present and must still fail validation.
+                    boolean enforced = "YES".equalsIgnoreCase(rows.getString(4));
                     result.computeIfAbsent(table, ignored -> new HashMap<>())
-                            .put(lower(rows.getString(2)), rows.getString(3));
+                            .put(lower(rawConstraint), enforced ? rows.getString(3) : null);
                 }
             }
         }
