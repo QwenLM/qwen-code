@@ -1,0 +1,62 @@
+# Daemon 会话列表 Fast-ETag 与 Sidecar 位图性能优化
+
+[English](2026-12-18-daemon-session-list-etag-sidecar-perf.md) | [简体中文](2026-12-18-daemon-session-list-etag-sidecar-perf.zh-CN.md)
+
+状态：已实现并完成本地验证（基线 `812d5fc9092e`，切片提交 `219f6d40f7a7`，集成 A/B `05ab03514824`）。
+
+## 问题背景
+
+对连续运行 4.9 小时的本机 `v0.30.6` Daemon（24 个工作区）的线上剖析显示，`GET /workspaces/:ws/sessions` 占全站非 SSE HTTP 总耗时的 55% 以上（1,846 次累计 800s；仅 `qwen-code` 工作区 1,103 次 `200 OK` 即达 P50 666ms、P95 1,154ms、Max 3,162ms），`POST /sessions/catalog` 亦累计 851 次 139s。
+
+在 `origin/main` 上核实了三重叠加根因：
+
+1. `session-list-etag.ts` 只要返回页中存在任意 `sourceType === 'scheduled_task'` 会话，就直接放弃写入 `fastEtagEntries`。活跃工作区首页常态包含定时任务（Top 50 含 4 条、Top 200 含 14 条），导致带 `If-None-Match` 的轮询与 `POST /sessions/catalog` 100% 穿透 fast-304，每次都重跑全量排序、sidecar 读取与响应体 SHA-256。
+2. 即便页面不含 `scheduled_task` 命中了 `fastEtagEntries`，`worktreeTargetsStillMatch` 仍对页内每个 worktree 独立执行完整祖先目录链 `lstat`，使同一 `.qwen/worktrees` 下的多个 worktree 在单次 304 校验中产生 100–300 次重复 `lstat` syscall。
+3. `session-list.ts` 在 `WATCHED_PERSISTED_SIDECAR_TTL_MS`（15s）到期时直接删除 `persistedSidecarMasks` 且永不重建，导致后续请求永久退化为对不存在的 `.goal.json` / `.artifacts.json` / `.worktree.json` 执行全量 `ENOENT` 探测，直至下一次整目录重扫。
+
+## 目标与非目标
+
+### 目标
+
+- 解除 `scheduled_task` 对 `fastEtagEntries` 的一票否决，使含定时任务的页面正常命中 fast-304，同时在 cron 任务文件变更时立即失效。
+- 在单次请求校验与录制内去重共享祖先目录 `lstat`，同时完整保留逐请求的 symlink 替换防护。
+- 在 15s watchdog 全量 sidecar 探测完成后，于 watcher 健康且探测期无并发脏事件时安全重建 `persistedSidecarMasks`。
+
+### 非目标
+
+- 不越界改动 `packages/core/src/services/sessionService.ts` 的归档冷扫路径（`archive-meta.jsonl` 流式读取），留作独立 core 后续切片。
+- 不引入跨请求的 worktree `lstat` 缓存，避免掩盖请求间的 symlink 替换。
+
+## 方案设计
+
+### 1. 用 Cron 文件印记围栏替代 `scheduled_task` 一票否决
+
+- 在 `session-list-etag.ts` 中对 `getCronFilePath(workspaceCwd)` 采集 no-follow `lstat` 印记（常规文件记录 `(dev, ino, size, mtimeMs, ctimeMs)`，不存在时记录缺失标记与父目录身份）。
+- 遇到符号链接或不可读错误一律 fail-closed（返回 `undefined`），跳过 fast-ETag 录制。
+- 在 `captureSessionListEtagBefore` 与 `recordSessionListResponseEtag` 之间执行 before/after TOCTOU 围栏及 `COARSE_FS_CLOCK_TICK_MS`（50ms）时钟沉降校验；在 `checkFastSessionListNotModified` 中校验 `cronTasksStamp`，同步覆盖 `GET /workspaces/:ws/sessions` 与 `POST /sessions/catalog`。
+
+### 2. 单次请求作用域的 Worktree 祖先 `lstat` 去重
+
+- 在 `worktreeTargetsStillMatch` 与 ETag 录制阶段引入严格限于单次调用的 `DirectoryAncestorStampCache`，使共享 `.qwen/worktrees` 的同批 worktree 每轮仅对每个唯一祖先目录 `lstat` 一次。
+- 将单调用方 `AbortSignal` 与共享单飞 Promise 隔离，避免单个取消的请求污染兄弟校验。
+
+### 3. 15s Watchdog 探测后安全重建 `persistedSidecarMasks`
+
+- 为 PR、worktree、artifacts、goal、prompt-ledger 五类 sidecar 读取器补充 `onObservedFile` 回调：文件存在或非 abort 读失败均置位（fail-safe，绝不将读失败误判为缺失）。
+- 为每个工作区槽位维护单调递增的 `sidecarMaskDirtyEpoch`。全量探测（`activeMask === undefined`）完成后，仅在 `isWatcherHealthy()` 成立、当前 load 未被替换且探测期间 `sidecarMaskDirtyEpoch` 未推进时写回重建位图。
+
+## 设计决策、约束与风险
+
+- **禁止跨请求缓存 symlink 检查**：`DirectoryAncestorStampCache` 严格绑定单次校验或录制周期，保持逐请求 symlink 替换检测语义不变。
+- **粗粒度时钟沉降窗口**：`scheduled_tasks.json` 写入后 50ms 内跳过 fast-ETag 录制，期间请求仍正常返回 200/304。
+- **文件行数约束**：`session-list.ts` 当前约 4,970 行（本次净增 +72 行，位于棘轮绿色区间内），后续切片若继续修改需先抽离同级 helper。
+
+## 验证计划与验收标准
+
+- 单元测试（`packages/cli`）：8 个 session-list 套件全部通过（51/51），新增 `session-list-etag.s1-perf.test.ts` 覆盖 `scheduled_task` fast-304 命中与 cron 变更失效、worktree 祖先 `lstat` 去重及 symlink 替换失效、15s 后 mask 重建与竞态围栏。
+- Build、typecheck、ESLint、Prettier 与 `scripts/ts-file-size-ratchet.mjs --base 812d5fc9092e` 全部通过。
+- 打包 Daemon 真机 A/B（集成提交 `05ab03514824` vs 基线 `812d5fc9092e`，首页含 4 条 `scheduled_task`）：304 中位延迟由 `12.7ms` 降至 `3.6ms`（加速 3.5×）。
+
+## 后续工作
+
+- 在独立 core 切片中优化 `packages/core/src/services/sessionService.ts` 的 `archiveState=archived&sortBy=archivedAt` 冷扫（`archive-meta.jsonl` 流式读取及冷 `enrichPromptTimes` 读取）。
