@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, matchesGlob } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import {
@@ -30,12 +30,32 @@ const SHARED_NON_PROD_IGNORES = [
   '**/*.spec.*',
   '**/__tests__/**',
   '**/__mocks__/**',
-  '**/test-utils/**',
   '**/test-support/**',
   '**/__fixtures__/**',
   '**/fixtures/**',
   '**/*.stories.*',
 ];
+
+const loadConfig = (name) => {
+  const configPath = `.github/codeql/javascript-${name}.yml`;
+  expect(existsSync(configPath), `${configPath} must exist`).toBe(true);
+  return parse(readFileSync(configPath, 'utf8'));
+};
+
+// Both entry points re-export their `test-utils` modules, so those files ship to
+// users. Asserting against `paths-ignore` is the only check that fails when an
+// exclusion drops shipped code; SHARED_NON_PROD_IGNORES is inclusion-only.
+const SHIPPED_TEST_UTILS_ENTRIES = [
+  { leg: 'primary', entry: 'packages/core/src/index.ts' },
+  { leg: 'harness', entry: 'packages/harness/core/index.ts' },
+];
+
+const TEST_UTILS_REEXPORT = /from '(\.[^']*\/test-utils\/[^']*)'/g;
+
+// CodeQL reads a bare directory pattern as covering everything beneath it,
+// which `matchesGlob` on its own does not.
+const isIgnored = (file, pattern) =>
+  matchesGlob(file, pattern) || matchesGlob(file, `${pattern}/**`);
 
 describe('CodeQL workflow failure reporting', () => {
   const report = yml.jobs.report_failure;
@@ -106,12 +126,6 @@ describe('CodeQL workflow failure reporting', () => {
       "${{ matrix.language == 'javascript' && format('.github/codeql/javascript-{0}.yml', matrix.name || 'primary') || '' }}",
     );
 
-    const loadConfig = (name) => {
-      const configPath = `.github/codeql/javascript-${name}.yml`;
-      expect(existsSync(configPath), `${configPath} must exist`).toBe(true);
-      return parse(readFileSync(configPath, 'utf8'));
-    };
-
     const primaryConfig = loadConfig('primary');
     const harnessConfig = loadConfig('harness');
     const webShellConfig = loadConfig('web-shell');
@@ -147,6 +161,28 @@ describe('CodeQL workflow failure reporting', () => {
 
     expect(init.with['trap-caching']).toBe(false);
     expect(analysis.with.category).toBe('${{ matrix.category }}');
+  });
+
+  it('keeps the test-utils modules a package entry point ships inside the scan', () => {
+    for (const { leg, entry } of SHIPPED_TEST_UTILS_ENTRIES) {
+      const source = readFileSync(entry, 'utf8');
+      const shipped = [...source.matchAll(TEST_UTILS_REEXPORT)].map((match) =>
+        join(dirname(entry), `${match[1].replace(/\.js$/, '')}.ts`),
+      );
+      expect(
+        shipped.length,
+        `${entry} must re-export test-utils modules`,
+      ).toBeGreaterThan(0);
+
+      const patterns = loadConfig(leg)['paths-ignore'];
+      for (const file of shipped) {
+        expect(existsSync(file), `${file} must exist`).toBe(true);
+        expect(
+          patterns.filter((pattern) => isIgnored(file, pattern)),
+          `${file} ships from ${entry}, so the ${leg} leg must scan it`,
+        ).toEqual([]);
+      }
+    }
   });
 
   it('routes scans to ECS off-peak with hosted fallback, host guards, ARM64-capable CodeQL action, and bounded resources', () => {
@@ -188,7 +224,7 @@ describe('CodeQL workflow failure reporting', () => {
       "${{ runner.environment == 'self-hosted' }}",
     );
 
-    // v4.39.7 adds native linux-arm64 bundle selection needed on ARM64 ECS hosts.
+    // v4.39.7: Node 24 runtime; linux-arm64 bundle selection is forward cover.
     const expectedCodeqlSha = '536ab0cf61cdc964bbc218ac93b5274e7c297b2c';
     expect(steps[initIndex].uses).toBe(
       `github/codeql-action/init@${expectedCodeqlSha}`,

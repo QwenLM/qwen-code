@@ -85,9 +85,9 @@ jobs:
         run: 'bash .github/scripts/check-disk-floor.sh "${GITHUB_WORKSPACE}" "${RUNNER_TEMP:-/tmp}"'
 
       - name: 'Initialize CodeQL'
-        # Pin to v4.39.7: Node 24 runtime and native linux-arm64 bundle selection
-        # (`getBundlePlatform`), required because the `ecs-qwen` pool includes
-        # ARM64 hosts (v3.29.9 hardcoded `linux64` for all Linux).
+        # Pin to v4.39.7 for the Node 24 runtime and native linux-arm64 bundle
+        # selection (`getBundlePlatform`). The arm64 half is forward cover: the
+        # `ecs-qwen` fleet above is x64 and the ARM64 fleet has no such label.
         uses: 'github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c' # ratchet:github/codeql-action/init@v4
         with:
           languages: '${{ matrix.language }}'
