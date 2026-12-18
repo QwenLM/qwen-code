@@ -4,7 +4,7 @@
   justify-content: center;
   width: 20px;
   height: 20px;
-  font-size: 16px;
+  font-size: var(--web-shell-text-lg, 16px);
   line-height: 1;
 }
 

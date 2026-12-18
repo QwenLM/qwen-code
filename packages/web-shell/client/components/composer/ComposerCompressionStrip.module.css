@@ -8,7 +8,7 @@
   min-height: 42px;
   padding: 8px 12px;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
   line-height: 1.25;
 }
 
@@ -109,7 +109,7 @@
 .iconButton {
   min-width: 28px;
   padding: 0;
-  font-size: 16px;
+  font-size: var(--web-shell-text-lg, 16px);
   line-height: 1;
 }
 
