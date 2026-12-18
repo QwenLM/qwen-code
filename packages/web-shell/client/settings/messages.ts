@@ -110,6 +110,13 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.modelPreferences.catalogChanged':
     'The model catalog changed. Reload models to review your edits.',
   'settings.modelPreferences.reload': 'Reload models',
+  'settings.modelPreferences.unsavedIndicator': 'Unsaved changes',
+  'settings.modelPreferences.unsavedDialogTitle':
+    'Unsaved model default changes',
+  'settings.modelPreferences.unsavedDialogDescription':
+    'You have unsaved model default changes. Leaving now will discard them.',
+  'settings.modelPreferences.continueEditing': 'Continue editing',
+  'settings.modelPreferences.discardChanges': 'Discard changes',
   'settings.models.windowHint':
     'Leave empty to infer the limit from the model ID. Existing sessions need a restart to use the new limit.',
   'settings.models.windowSaved': 'Saved. Restart existing sessions to apply.',
@@ -381,6 +388,12 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.modelPreferences.catalogChanged':
     '模型列表已变更，请重新加载模型并检查你的修改。',
   'settings.modelPreferences.reload': '重新加载模型',
+  'settings.modelPreferences.unsavedIndicator': '有未保存更改',
+  'settings.modelPreferences.unsavedDialogTitle': '有未保存的模型默认设置',
+  'settings.modelPreferences.unsavedDialogDescription':
+    '你有尚未保存的模型默认设置更改。现在离开将放弃这些更改。',
+  'settings.modelPreferences.continueEditing': '继续编辑',
+  'settings.modelPreferences.discardChanges': '放弃更改',
   'settings.models.windowHint':
     '留空根据模型 ID 自动推断。已有会话需重启后使用新窗口大小。',
   'settings.models.windowSaved': '已保存，重启已有会话后生效。',
@@ -944,6 +957,13 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.modelPreferences.catalogChanged':
     'Список моделей изменился. Обновите его и проверьте свои изменения.',
   'settings.modelPreferences.reload': 'Обновить список моделей',
+  'settings.modelPreferences.unsavedIndicator': 'Есть несохранённые изменения',
+  'settings.modelPreferences.unsavedDialogTitle':
+    'Несохранённые настройки моделей',
+  'settings.modelPreferences.unsavedDialogDescription':
+    'У вас есть несохранённые изменения настроек моделей. Если уйти сейчас, они будут потеряны.',
+  'settings.modelPreferences.continueEditing': 'Продолжить редактирование',
+  'settings.modelPreferences.discardChanges': 'Отменить изменения',
   'settings.models.windowHint':
     'Оставьте пустым, чтобы вывести лимит из ID модели. Существующим сессиям нужен перезапуск, чтобы использовать новый лимит.',
   'settings.models.windowSaved':
@@ -1526,6 +1546,13 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.modelPreferences.catalogChanged':
     'تغيّرت قائمة النماذج. أعد تحميلها لمراجعة تعديلاتك.',
   'settings.modelPreferences.reload': 'إعادة تحميل النماذج',
+  'settings.modelPreferences.unsavedIndicator': 'تغييرات غير محفوظة',
+  'settings.modelPreferences.unsavedDialogTitle':
+    'تغييرات غير محفوظة في إعدادات النماذج الافتراضية',
+  'settings.modelPreferences.unsavedDialogDescription':
+    'لديك تغييرات غير محفوظة في إعدادات النماذج الافتراضية. ستُفقد هذه التغييرات إذا غادرت الآن.',
+  'settings.modelPreferences.continueEditing': 'متابعة التعديل',
+  'settings.modelPreferences.discardChanges': 'تجاهل التغييرات',
   'settings.models.windowHint':
     'اتركه فارغاً للاستنتاج من معرّف النموذج. تحتاج الجلسات الحالية إلى إعادة تشغيل لاستخدام الحد الجديد.',
   'settings.models.windowSaved':
