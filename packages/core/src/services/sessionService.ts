@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createSessionArchiveMetaHelper } from './session-archive-metadata.js';
 import {
   finalizeSessionRecencyFallback,
   initializeSessionRecency,
@@ -164,7 +165,6 @@ import {
 } from './session-fork-record-remap.js';
 import { SessionOrganizationService } from './session-organization-service.js';
 import {
-  readDeletedTelemetryIds,
   TELEMETRY_DELETION_FIELDS,
   type TelemetryDeletionIds,
 } from '../utils/message-group-deletion.js';
@@ -195,6 +195,15 @@ import {
   removeSessionAttributionSidecar,
   sessionAttributionSidecarPath,
 } from './session-attribution-sidecar.js';
+import {
+  moveSessionTelemetrySidecar,
+  removeSessionTelemetrySidecar,
+  sessionTelemetrySidecarPath,
+} from './session-telemetry-sidecar.js';
+import {
+  copyForkTelemetrySidecar,
+  restoreSessionTelemetry,
+} from './session-telemetry-lifecycle.js';
 import type { AttributionSnapshot } from './commitAttribution.js';
 import {
   SESSION_FILE_PATTERN,
@@ -231,6 +240,7 @@ import {
 import {
   copySessionCwdSidecar,
   moveSessionCwdSidecar,
+  readSessionCwdSidecar,
   removeSessionCwdSidecar,
   sessionCwdSidecarPath,
 } from './session-cwd-sidecar.js';
@@ -390,6 +400,7 @@ export interface SessionListItem {
   sourceId?: string;
   /** True when the item was read from the archive directory. */
   isArchived?: boolean;
+  archivedAt?: string;
 }
 
 export type SessionArchiveState = 'active' | 'archived';
@@ -1564,6 +1575,26 @@ export class SessionService {
     return this.readCreationMetadataInternal(sessionId, [state], true);
   }
 
+  /** Reads a session's durable cwd from its cwd sidecar or transcript head. */
+  async readSessionRecordedCwdIfReadable(
+    sessionId: string,
+    state: SessionArchiveState,
+  ): Promise<string | undefined> {
+    const cwdSidecar = readSessionCwdSidecar(
+      sessionCwdSidecarPath(this.getChatsDirForState(state), sessionId),
+    );
+    if (cwdSidecar) return cwdSidecar.cwd;
+    try {
+      const head = await this.readProjectSessionHead(
+        sessionId,
+        this.getSessionFilePath(sessionId, state),
+      );
+      return typeof head?.cwd === 'string' ? head.cwd : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   async readSessionReferenceSource(sessionId: string, signal: AbortSignal) {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return undefined;
     const filePath = this.getSessionFilePath(sessionId, 'active');
@@ -2259,15 +2290,14 @@ export class SessionService {
     removeSessionPromptTimeSidecar(
       this.getPromptTimeSidecarPathForState(sessionId, droppedState),
     );
+    const droppedDir = this.getChatsDirForState(droppedState);
     removeSessionAttributionSidecar(
-      sessionAttributionSidecarPath(
-        this.getChatsDirForState(droppedState),
-        sessionId,
-      ),
+      sessionAttributionSidecarPath(droppedDir, sessionId),
     );
-    removeSessionCwdSidecar(
-      sessionCwdSidecarPath(this.getChatsDirForState(droppedState), sessionId),
+    removeSessionTelemetrySidecar(
+      sessionTelemetrySidecarPath(droppedDir, sessionId),
     );
+    removeSessionCwdSidecar(sessionCwdSidecarPath(droppedDir, sessionId));
   }
 
   // The kept transcript's Goal is authoritative. Unlike a title label, an
@@ -2452,6 +2482,12 @@ export class SessionService {
       moveSessionAttributionSidecar(
         sessionAttributionSidecarPath(srcChatsDir, sessionId),
         sessionAttributionSidecarPath(dstChatsDir, sessionId),
+      ),
+    );
+    moveOptionalSidecar('telemetry sidecar', () =>
+      moveSessionTelemetrySidecar(
+        sessionTelemetrySidecarPath(srcChatsDir, sessionId),
+        sessionTelemetrySidecarPath(dstChatsDir, sessionId),
       ),
     );
     moveOptionalSidecar('cwd sidecar', () =>
@@ -2762,12 +2798,32 @@ export class SessionService {
    * preferring user messages. Returns an empty string if none found.
    */
   private extractFirstPromptFromRecords(records: ChatRecord[]): string {
+    let mentionFallback = '';
     for (const record of records) {
-      if (record.type !== 'user' || record.subtype !== undefined) continue;
-      const prompt = firstPromptLabelText(record);
-      if (prompt) return this.truncatePromptForDisplay(prompt);
+      if (record.type !== 'user') continue;
+      if (record.subtype === undefined) {
+        const prompt = firstPromptLabelText(record);
+        if (prompt) return this.truncatePromptForDisplay(prompt);
+        continue;
+      }
+      if (
+        !mentionFallback &&
+        record.subtype === 'agent_mention' &&
+        record.provenance !== 'external_agent'
+      ) {
+        const payload = record.systemPayload as
+          | { displayText?: unknown; author?: unknown }
+          | undefined;
+        if (
+          payload?.author === undefined &&
+          typeof payload?.displayText === 'string' &&
+          payload.displayText.trim().length > 0
+        ) {
+          mentionFallback = this.truncatePromptForDisplay(payload.displayText);
+        }
+      }
     }
-    return '';
+    return mentionFallback;
   }
 
   private extractGoalObjectiveFromRecords(
@@ -3114,6 +3170,7 @@ export class SessionService {
         size,
       });
       if (rustResult !== undefined) {
+        if (isArchived) await this.archiveMeta.all(rustResult.items, signal);
         return rustResult;
       }
     }
@@ -3251,6 +3308,7 @@ export class SessionService {
       if (item) items.push(item);
     }
     signal?.throwIfAborted();
+    if (isArchived) await this.archiveMeta.all(items, signal);
 
     const nextCursor =
       hasMoreFiles &&
@@ -3375,6 +3433,7 @@ export class SessionService {
       excludeSourceTypes?: readonly string[];
       signal?: AbortSignal;
       scratchBuffer?: Buffer;
+      archiveMetadata?: ReadonlyMap<string, string>;
     } = {},
   ): Promise<SessionListItem | null | undefined> {
     const { excludeSourceTypes, signal, scratchBuffer } = options;
@@ -3426,7 +3485,7 @@ export class SessionService {
       MAX_PROMPT_SCAN_LINES,
     );
     try {
-      return await this.buildSessionListItemFromRecords(
+      const item = await this.buildSessionListItemFromRecords(
         filePath,
         mtime,
         records,
@@ -3439,6 +3498,12 @@ export class SessionService {
         catalog ?? undefined,
         fallback?.tailSource,
         true,
+      );
+      return await this.archiveMeta.one(
+        item,
+        archiveState,
+        options.archiveMetadata,
+        signal,
       );
     } catch {
       signal?.throwIfAborted();
@@ -3680,7 +3745,7 @@ export class SessionService {
       options.onSidecarRead?.();
       return lookup.value;
     }
-    const item = await this.getSessionListItem(sessionId, state);
+    const item = await this.getSessionListItem(sessionId, state, false);
     signal?.throwIfAborted();
     if (!item) return undefined;
     const opts = { signal, allowSidecarWrite };
@@ -3758,6 +3823,7 @@ export class SessionService {
   async getSessionListItem(
     sessionId: string,
     archiveState: SessionArchiveState = 'active',
+    includeArchiveMeta = true,
   ): Promise<SessionListItem | undefined> {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return undefined;
     const filePath = this.getSessionFilePath(sessionId, archiveState);
@@ -3822,7 +3888,7 @@ export class SessionService {
         (sidecar && sidecar.source !== 'prompt'
           ? sidecar.displayName
           : undefined);
-      return {
+      const item: SessionListItem = {
         sessionId: firstRecord.sessionId,
         cwd: firstRecord.cwd,
         startTime: firstRecord.timestamp,
@@ -3849,6 +3915,9 @@ export class SessionService {
         ...(source.sourceId !== undefined ? { sourceId: source.sourceId } : {}),
         isArchived: archiveState === 'archived',
       };
+      return includeArchiveMeta
+        ? this.archiveMeta.one(item, archiveState)
+        : item;
     } finally {
       await handle?.close().catch(() => undefined);
     }
@@ -4802,24 +4871,21 @@ export class SessionService {
       }
     }
     const fileHistorySnapshots = fileHistoryAccumulator.finish();
-    const deletedTelemetry: TelemetryDeletionIds = {};
-    for (const field of TELEMETRY_DELETION_FIELDS) {
-      const deletedIds = new Set<string>();
-      for (const record of records) {
-        if (record.sessionId !== sessionId) continue;
-        for (const id of readDeletedTelemetryIds(record, field) ?? []) {
-          deletedIds.add(id);
-        }
-      }
-      if (deletedIds.size > 0) deletedTelemetry[field] = [...deletedIds];
-    }
+    const telemetry = await restoreSessionTelemetry({
+      storage: this.storage,
+      chatsDir: path.dirname(filePath),
+      sessionId,
+      records,
+      activeMessages: messages,
+    });
+    conversation.messages = telemetry.messages;
 
     return {
       conversation,
       filePath,
       ...(archiveReadIdentity ? { archiveReadIdentity } : {}),
       lastCompletedUuid: lastMessage.uuid,
-      ...deletedTelemetry,
+      ...telemetry.deletedTelemetry,
       fileHistorySnapshots,
       ...(sourceReadComplete
         ? restoreSessionSources(records, firstRecord.sessionId)
@@ -5221,6 +5287,7 @@ export class SessionService {
     this.cleanupRemovedSessionFiles(sessionId, options);
     const assertCleanupOwned =
       options.assertCleanupOwned ?? options.assertCanMutate;
+    await this.archiveMeta.del(sessionId, assertCleanupOwned);
     assertCleanupOwned?.();
     await this.removeSessionOrganization(
       sessionId,
@@ -5269,6 +5336,9 @@ export class SessionService {
       ),
     );
     removeSidecar((d) =>
+      removeSessionTelemetrySidecar(sessionTelemetrySidecarPath(d, sessionId)),
+    );
+    removeSidecar((d) =>
       removeSessionCwdSidecar(sessionCwdSidecarPath(d, sessionId)),
     );
     assertCleanupOwned?.();
@@ -5284,9 +5354,17 @@ export class SessionService {
 
   private async removeSessionFiles(sessionId: string): Promise<boolean> {
     const removed = await this.removeSessionTranscripts(sessionId);
-    if (removed) this.cleanupRemovedSessionFiles(sessionId, {});
+    if (removed) {
+      this.cleanupRemovedSessionFiles(sessionId, {});
+      await this.archiveMeta.del(sessionId);
+    }
     return removed;
   }
+
+  private readonly archiveMeta = createSessionArchiveMetaHelper(
+    () => this.getArchiveChatsDir(),
+    (m) => this.warn(m),
+  );
 
   private async acquireArchiveWriteLock(activePath: string) {
     try {
@@ -5410,6 +5488,7 @@ export class SessionService {
               `archiveSessions: failed to reconcile branch sidecar for ${sessionId}: ${branchSidecarError}`,
             );
           }
+          await this.archiveMeta.keep(sessionId, options.assertCleanupOwned);
           archived.push(sessionId);
           resolvedConflicts.push(sessionId);
           continue;
@@ -5434,6 +5513,7 @@ export class SessionService {
           'archive',
           options.assertCleanupOwned,
         );
+        await this.archiveMeta.set(sessionId, options.assertCleanupOwned);
         archived.push(sessionId);
       } catch (error) {
         if (
@@ -5889,6 +5969,7 @@ export class SessionService {
               `unarchiveSessions: failed to reconcile branch sidecar for ${sessionId}: ${branchSidecarError}`,
             );
           }
+          await this.archiveMeta.del(sessionId, options.assertCleanupOwned);
           unarchived.push(sessionId);
           resolvedConflicts.push(sessionId);
           continue;
@@ -5918,6 +5999,7 @@ export class SessionService {
           'unarchive',
           options.assertCleanupOwned,
         );
+        await this.archiveMeta.del(sessionId, options.assertCleanupOwned);
         unarchived.push(sessionId);
       } catch (error) {
         if (
@@ -6582,6 +6664,18 @@ export class SessionService {
         newSessionId,
         activeMessages,
         atRecordId: options.atRecordId,
+        warn: (message) => this.warn(message),
+      });
+      await copyForkTelemetrySidecar({
+        storage: this.storage,
+        chatsDir,
+        sessionId: sourceSessionId,
+        records: boundedRecords,
+        activeMessages,
+        newSessionId,
+        projectRoot: this.projectRoot,
+        forked,
+        nearestRetainedPredecessor,
         warn: (message) => this.warn(message),
       });
       try {

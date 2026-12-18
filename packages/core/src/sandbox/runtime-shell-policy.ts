@@ -29,6 +29,25 @@ export function assertShellSandboxCwd(
   }
 }
 
+export function isShellSandboxWritablePath(
+  policy: Readonly<ShellExecutionSandboxPolicy>,
+  filePath: string,
+): boolean {
+  if (policy.filesystem !== 'workspace-write' || !path.isAbsolute(filePath)) {
+    return false;
+  }
+  try {
+    const canonical = realpathNearestExisting(filePath);
+    if (!isSubpath(policy.workspace, canonical)) return false;
+    if (policy.maskedPaths?.some((masked) => isSubpath(masked, canonical))) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function admitShellSandbox(
   params: ConfigParameters,
   runtimeRoot: string,

@@ -13,6 +13,13 @@ import { OAUTH_SESSION_MESSAGES_AR } from '../components/oauth-session-messages.
  */
 export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   ...OAUTH_SESSION_MESSAGES_AR,
+  'runningCommands.history.succeeded': (v) => `نجح: ${v?.count}`,
+  'runningCommands.history.failed': (v) => `فشل: ${v?.count}`,
+  'runningCommands.history.cancelled': (v) => `أُلغي: ${v?.count}`,
+  'runningCommands.history.unknown': (v) => `غير معروف: ${v?.count}`,
+  'runningCommands.history.first': 'الانتقال إلى أول أمر فشل',
+  'runningCommands.history.poll': (v) =>
+    `مرات الانتظار: ${v?.waits} · عمليات الفحص: ${v?.checks}`,
   'subscription.entryTitle': 'حساب Qwen مع اشتراك',
   'subscription.entryDescription':
     'افتح Qwen Code + Agent مع باقة Plus/Pro عبر chat.qwen.ai',
@@ -1267,9 +1274,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'contextUsage.unattributed': 'غير منسوب',
   'contextUsage.noSession':
     'لا توجد جلسة نشطة بعد. أرسل رسالتك الأولى قبل عرض استخدام السياق.',
-  'contextUsage.accessibleUsage': (v) =>
-    `تم استخدام ${v?.['used'] ?? 0} من أصل ${v?.['total'] ?? 0} رمز`,
-  'contextUsage.viewInConversation': 'انقر لعرض التفصيل في المحادثة.',
   'daemon.title': 'حالة الخدمة الخلفية',
   'daemon.connection.title': 'الاتصالات',
   'daemon.connection.target': 'الهدف الحالي',
@@ -1362,6 +1366,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'daemon.runtime.memory': 'الذاكرة (RSS / heap)',
   'daemon.transport.title': 'النقل',
   'daemon.transport.restSse': 'تدفقات REST SSE',
+  'daemon.transport.sseAdmission': 'قبول SSE (المستخدم / الحد)',
   'daemon.transport.acpDisabled': 'نقل ACP معطّل',
   'daemon.transport.acpConnections': 'اتصالات ACP',
   'daemon.transport.acpStreams': 'تدفقات ACP (جلسة/SSE/WS)',
@@ -1621,6 +1626,16 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'editor.historyCancel': 'إلغاء',
   'editor.historyDeletePrompt': 'هل تريد إزالة هذا الإدخال من السجل؟',
   'editor.historyDeleteConfirm': 'إزالة',
+  'editor.longSessionHintShort': 'جرّب محادثة جديدة',
+  'editor.longSessionHint':
+    'المحادثة طويلة. قد تحصل على نتائج أفضل في محادثة جديدة.',
+  'editor.continuationTitle':
+    'متابعة المهمة في محادثة جديدة مع الإشارة إلى هذه المحادثة',
+  'editor.continuationPrompt': 'اقرأ المحادثة السابقة ثم تابع من حيث توقفنا.',
+  'editor.continuationUnavailable':
+    'تعذرت قراءة المحادثة السابقة. أعد المحاولة أو أزل الإشارة.',
+  'editor.continuationAttachments':
+    'يمكن نقل النص ومراجع الملفات فقط. راجع المرفقات الأخرى أولا.',
   'editor.newSessionSuggestionTitle': 'يبدو هذا موضوعًا جديدًا',
   'editor.newSessionSuggestionStart': 'إرسال في جلسة جديدة',
   'editor.btwSuggestionTitle': 'يبدو هذا سؤالًا جانبيًا',
@@ -3121,6 +3136,17 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'recap.loading': 'جارٍ توليد الملخص...',
   'recap.empty': 'لا يوجد سياق محادثة كافٍ لتوليد ملخص بعد.',
   'recap.failed': 'فشل توليد الملخص',
+  'recap.unavailable': 'لا يتوفر ملخص.',
+  'recap.goal': 'الهدف (الطلب)',
+  'recap.done': 'تم إنجازه',
+  'recap.blocked': 'العوائق',
+  'recap.next': 'الخطوة التالية',
+  'recap.request': 'عرض الطلب',
+  'recap.answer': 'عرض الرد',
+  'recap.draft': 'إضافة الخطوة التالية إلى المسودة',
+  'recap.sourceMissing': 'المصدر لم يعد متاحًا. أعد تشغيل ‎/recap.',
+  'recap.draftBlocked':
+    'لم تتغير المسودة. تحقق من المصدر واستخدم حقل رسالة فارغًا.',
   'rewind.action': 'إرجاع',
   'rewind.confirm': 'تأكيد الإرجاع',
   'rewind.empty': 'لا تتوفر لقطات إرجاع لهذه الجلسة.',
@@ -3613,13 +3639,14 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'model.recent': 'المستخدمة مؤخرًا',
   'model.pin': 'إضافة إلى المفضلة',
   'model.unpin': 'إزالة من المفضلة',
-  'model.shortcuts': 'اختصارات النماذج',
   'model.section': 'النموذج',
   'model.search': 'البحث عن النماذج',
   'reasoning.options': 'الخيارات',
   'reasoning.thinking': 'التفكير',
   'reasoning.thinkingOff': 'إيقاف التفكير',
   'reasoning.effort': 'الجهد',
+  'reasoning.effort.none': 'إيقاف',
+  'reasoning.effort.default': 'تشغيل',
   'reasoning.effort.low': 'منخفض',
   'reasoning.effort.medium': 'متوسط',
   'reasoning.effort.high': 'مرتفع',
@@ -5189,6 +5216,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'تجاهل المسودة؛ الإبقاء على الإصدارات المحفوظة',
   'managed.install.discarded':
     'تم تجاهل المسودة. تبقى أي مراجعات محفوظة للحزم أو الإعدادات متاحة في مساحة العمل هذه.',
+  'restartRecovery.dismiss': 'تجاهل',
+  'restartRecovery.dismissAll': 'تجاهل الكل',
+  'restartRecovery.dismissFailed': 'تعذر التجاهل',
+  'restartRecovery.dismissBatchStopped':
+    'لا يوجد رد من daemon. قد تكون عمليات التجاهل السابقة قد حُفظت بالفعل؛ حدّث القائمة قبل إعادة المحاولة.',
   'markdownTable.readability.cellDialogTitle': (v) =>
     v?.column ? `قيمة الحقل الحالية · ${v.column}` : 'قيمة الحقل الحالية',
 };

@@ -1,0 +1,111 @@
+# Web Shell Remaining Dialogs Typography Scaling & Raw-px Font-Size Ratchet (Wave 2, Slice 5)
+
+Languages: **English** | [简体中文](./web-shell-a11y-dialogs-ratchet.zh-CN.md)
+
+- **Status**: Implemented (Wave 2, Slice 5 of Web Shell Senior-Friendly & Typography Readability Initiative)
+- **Scope**: Typography scaling and 150% anti-clipping for 17 remaining high-frequency dialogs/secondary surfaces, plus a repository-wide upper-bound PostCSS ratchet guard blocking new raw-`px` `font-size` declarations across `packages/web-shell/client/**/*.css`.
+
+## 1. Motivation & Problem Statement
+
+Wave 1 (PRs `#20460`, `#20462`, `#20455`) established the `--web-shell-font-scale` / `--web-shell-text-*` token ladder, contrast upgrades, and Care Mode across core reading surfaces and the initial set of secondary CSS Modules. However, two structural gaps remain:
+
+1. **Unscaled high-frequency dialogs and secondary surfaces**: 17 frequently used dialogs, popovers, task detail panels, channel managers, review panels, and ops cards still carry 305 hardcoded `px` `font-size` declarations, `10px–11.5px` micro-labels, fixed pixel `line-height`s, and fixed `height` boxes that clip text at `150%` (`xxlarge`) scale.
+2. **No automated anti-regression guard**: Within days of Wave 1 landing, newly merged Web Shell pages introduced over a hundred additional hardcoded `px` `font-size` declarations. Manual catch-up sweeps cannot prevent drift.
+
+## 2. Goals & Orthogonal Scope Boundaries
+
+### In Scope (Slice 5)
+
+1. Convert all 17 targeted CSS Modules (305 raw-`px` `font-size` declarations) to `--web-shell-text-*` / `--web-shell-font-scale` semantic scaling with a `>= 12px` text floor at `1.0x`, unitless `line-height`, and non-clipping `min-height` / `height: auto` boxes at `150%`.
+2. Register all 17 modules in `packages/web-shell/client/styles/secondary-typography.test.ts` (`SCOPED_SECONDARY_STYLESHEETS`) with wave-2 anti-clipping contract assertions, and keep existing component CSS unit tests aligned.
+3. Introduce a repository-wide PostCSS AST guard (`packages/web-shell/client/styles/raw-px-font-size-ratchet.test.ts`) backed by an upper-bound legacy allowlist (`packages/web-shell/client/styles/raw-px-font-size-ratchet.json`).
+
+### Explicitly Out of Scope (Orthogonal to Slice 4)
+
+- Do **not** modify `client/typography/*`, `client/care-mode/*`, `App.tsx`, `ManagedAgentWebShell.tsx`, `settings.ts`, `SettingsMessage.tsx`, `e2e/web-shell.care-mode.spec.ts`, `e2e/web-shell.font-scale.spec.ts`, or the 8 CSS Modules owned by parallel Slice 4 (`ToolApproval.module.css`, `AskUserQuestion.module.css`, `PlanExecutionView.module.css`, `WorkflowExecutionView.module.css`, `EventInboxPanel.module.css`, `SubSessionsOverview.module.css`, `SplitView.module.css`, `Editor.module.css`).
+- Do **not** add or edit i18n copy (`0` byte growth to the `web-templates` document runtime bundle).
+
+## 3. Targeted 17 Dialogs & Secondary Surfaces
+
+All 17 stylesheets below are migrated to zero raw-`px` `font-size` declarations and added to `SCOPED_SECONDARY_STYLESHEETS`:
+
+1. `packages/web-shell/client/components/dialogs/ScheduledTasksDialog.module.css`
+2. `packages/web-shell/client/components/workflow/SessionWorkflowInspector.module.css`
+3. `packages/web-shell/client/components/channels/ChannelEditorDialog.module.css`
+4. `packages/web-shell/client/components/channels/ChannelsManagerPage.module.css`
+5. `packages/web-shell/client/components/BranchPickerPopover.module.css`
+6. `packages/web-shell/client/components/GitModePopover.module.css`
+7. `packages/web-shell/client/components/dialogs/UsageDashboardTab.module.css`
+8. `packages/web-shell/client/components/tasks/tasks-detail.module.css`
+9. `packages/web-shell/client/components/dialogs/GitHubPrDetailView.module.css`
+10. `packages/web-shell/client/components/dialogs/GitHubPrsDialog.module.css`
+11. `packages/web-shell/client/components/dialogs/GoalsDialog.module.css`
+12. `packages/web-shell/client/components/dialogs/GitDialog.module.css`
+13. `packages/web-shell/client/components/dialogs/GitLogDialog.module.css`
+14. `packages/web-shell/client/components/dialogs/worktree-cleanup/WorktreeCleanup.module.css`
+15. `packages/web-shell/client/components/artifacts/CodeReviewArtifactDetail.module.css`
+16. `packages/web-shell/client/components/workspace-agents/ThreadsPage.module.css`
+17. `packages/web-shell/client/components/managed/ManagedLocalOpsCard.module.css`
+
+### Scaling & Anti-Clipping Rules Applied
+
+- **Semantic token mapping**:
+  - `10px–12px` → `var(--web-shell-text-xs, calc(12px * var(--web-shell-font-scale, 1)))` (enforcing the `>= 12px` text floor at `1.0x`)
+  - `13px` → `var(--web-shell-text-sm, calc(13px * var(--web-shell-font-scale, 1)))`
+  - `14px` → `var(--web-shell-text-base, calc(14px * var(--web-shell-font-scale, 1)))`
+  - `15px` → `var(--web-shell-text-md, calc(15px * var(--web-shell-font-scale, 1)))`
+  - `16px` → `var(--web-shell-text-lg, calc(16px * var(--web-shell-font-scale, 1)))`
+  - Large display KPI numbers (`18px–44px` in `UsageDashboardTab` and `CodeReviewArtifactDetail`) → `clamp(<base>, calc(<base> * var(--web-shell-font-scale, 1)), <cap>)` so figures grow smoothly without blowing out card grids.
+  - Coarse-pointer iOS anti-zoom inputs (`BranchPickerPopover`, `GitModePopover`) → `max(16px, var(--web-shell-text-lg, calc(16px * var(--web-shell-font-scale, 1))))`, preserving the `>= 16px` touch floor at `1.0x` while still growing at `150%`.
+- **Anti-clipping & overflow protection**:
+  - Replace fixed clipping `height` values with `min-height` + `height: auto` (or scaled `min-width` / `min-height`) on pills, icon action buttons, toolbar controls, badges, and inputs (e.g., `.expandButton`, `.runtimeBadge`, `.chip`, `.filterInput`, `.toolbarButton`, `.linkedSessionBadge`, `.resetFiltersBtn`, `.iconAction`, `.platformMark`, `.stepIndex`, `.dependencyNumber`, `.activityAvatar`, `.fileStatusBadge`).
+  - Convert pixel `line-height` declarations (`16px`, `18px`) to unitless ratios (`1.35`–`1.5`) so `150%` text never clips vertically.
+  - Ensure dense flex/grid rows and card tracks allow wrapping or shrinkable tracks (`flex-wrap: wrap`, `minmax(min(100%, ...), 1fr)`, `auto` badge columns) to prevent horizontal overflow at `150%`.
+
+## 4. Repository-Wide Upper-Bound Ratchet Guard
+
+### Architecture
+
+- **Guard test**: `packages/web-shell/client/styles/raw-px-font-size-ratchet.test.ts`
+- **Legacy allowlist data**: `packages/web-shell/client/styles/raw-px-font-size-ratchet.json` (kept as standalone JSON so the test file remains concise and well below the diff-scoped test size gate).
+
+### Detection Rules (PostCSS AST)
+
+The guard recursively parses every `*.css` file under `packages/web-shell/client/` (skipping `node_modules` and dotfiles) via PostCSS and inspects every `font-size` and `font` declaration (case-insensitive property matching):
+
+1. CSS-wide keywords (`inherit`, `initial`, `unset`, `revert`, `revert-layer`) and non-`px` relative lengths (such as `em`) are allowed.
+2. Any declaration containing a `px` length literal (`/\b\d+(?:\.\d+)?px\b/i`) is considered scaled only if it references a live scaling token:
+   - `--web-shell-text-(3xs|2xs|xs|sm|base|md|lg|code)` or `--web-shell-font-scale` (rejecting trivial zero-multiplier bypasses like `0px * var(--web-shell-font-scale, 1)`).
+   - `--web-shell-care-font-scale` is accepted **only** inside `care-mode/care-mode.css`.
+3. Every remaining `px` `font-size` / `font` declaration counts as a raw-`px` violation.
+
+### Upper-Bound Semantics & Merge-Order Safety
+
+- **Unlisted files (including all migrated files and every future new CSS file)**: `allowedMax = 0`. Any raw-`px` declaration immediately fails CI with file, line number, selector, declaration value, and remediation hint.
+- **Legacy allowlisted files (`raw-px-font-size-ratchet.json`, currently 95 files / 540 declarations)**: Enforces `actual <= allowedMax` (**upper-bound**, not strict equality).
+  - Adding even one raw-`px` declaration to a legacy file fails CI (`actual > allowedMax`).
+  - Reducing or zeroing out a legacy file (such as parallel Slice 4 migrating its 8 files to `0`) keeps the guard **100% green regardless of whether Slice 4 or Slice 5 merges first**.
+  - Once a legacy file reaches `0`, its follow-up cleanup simply removes the entry from `raw-px-font-size-ratchet.json` (and ideally adds it to `SCOPED_SECONDARY_STYLESHEETS`).
+
+### Explicit Exemptions & Health Checks
+
+- **Infrastructure exemptions (`EXEMPT_ROOT_STYLESHEETS`)**:
+  - `styles/preflight.css`: Root reset binding `--web-shell-text-base` and resetting descendants with `font: inherit`.
+  - `styles/globals.css`: Token definitions (`--web-shell-text-*`) and the `@supports (-webkit-touch-callout: none)` iOS Safari `max(16px, var(--web-shell-text-base, 14px))` anti-zoom rule.
+  - A dedicated test still scans both exempt files to verify they contain zero unscaled raw-`px` `font-size` rules.
+- **Allowlist health checks**:
+  - Every key in `raw-px-font-size-ratchet.json` must exist on disk, must not be in `EXEMPT_ROOT_STYLESHEETS`, must be a positive integer (`> 0`), and keys must stay sorted in deterministic code-point order.
+
+## 5. Validation Plan & Acceptance Criteria
+
+1. **Unit & contract tests**:
+   - `secondary-typography.test.ts` passes with all 17 added stylesheets (`0` raw `px`, `>= 12px` floor at `1.0x`, strictly increasing at `1.5x`, anti-clipping assertions).
+   - `raw-px-font-size-ratchet.test.ts` passes across all 170 client CSS files.
+   - All existing CSS and component unit tests covering the 17 surfaces pass.
+   - **Positive/negative mutation check**: Temporarily inserting `font-size: 11px` into a guarded stylesheet causes both guards to fail immediately; simulating Slice 4 dropping `ToolApproval.module.css` to `0` keeps the ratchet guard green; restoring files returns all tests to green.
+2. **Build, typecheck, and static gates**:
+   - `npm run build` and `npm run typecheck` succeed cleanly.
+   - `prettier --experimental-cli --check`, `oxlint`, `eslint`, and diff-scoped TS/test file size checks pass on all changed files.
+3. **Real-browser Playwright verification**:
+   - Serve the built production bundle via `vite preview` (independent port, zero inotify watchers) and pass `web-shell.a11y-scale.spec.ts`.
+   - Render 8 representative migrated dialogs/panels (`GitHubPrsDialog`, `GitHubPrDetailView`, `GitLogDialog`, `BranchPickerPopover`, `GoalsDialog`, `ScheduledTasksDialog`, `ChannelsManagerPage`, `ChannelEditorDialog`) at `1.0x` vs `1.5x` in real headless Chromium, verifying computed `fontSize` scaling, zero vertical clipping (`scrollHeight <= clientHeight + 2`), and zero horizontal page/dialog overflow, capturing side-by-side verification screenshots.

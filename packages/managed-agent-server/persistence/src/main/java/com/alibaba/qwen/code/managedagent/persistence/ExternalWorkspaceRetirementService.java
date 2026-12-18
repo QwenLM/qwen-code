@@ -350,7 +350,7 @@ public final class ExternalWorkspaceRetirementService {
                     && request.workspaceId().equals(member.get("workspace_storage_id")));
             String session = (String) member.get("session_id");
             var heads = WorkspaceOperations.rows(jdbc, "SELECT phase, operation_id, recovery_status, state FROM ma_session_head"
-                    + " WHERE tenant_id = ? AND session_id = ? FOR UPDATE", request.tenantId(), session);
+                    + " WHERE tenant_id = ? AND session_id = ?" + shareLock, request.tenantId(), session);
             for (var head : heads) {
                 // Settled heads keep their drain/lifecycle phase: close writes
                 // DRAINING and lifecycle writes LIFECYCLE_ONLY, and neither is
@@ -370,13 +370,13 @@ public final class ExternalWorkspaceRetirementService {
                 throw blocked();
             }
             empty("SELECT turn_id FROM ma_turn WHERE tenant_id = ? AND session_id = ?"
-                    + " AND status NOT IN ('COMPLETED','FAILED','CANCELLED') LIMIT 1 FOR UPDATE", request.tenantId(), session);
+                    + " AND status NOT IN ('COMPLETED','FAILED','CANCELLED') LIMIT 1" + shareLock, request.tenantId(), session);
             // A decided approval is a recorded decision: any continuation it
             // names can only run behind a nonterminal Turn or operation, and
             // both fences below already refuse those. Only an undecided
             // (requested) approval is unfinished work.
             empty("SELECT record_id FROM ma_session_record WHERE tenant_id = ? AND session_id = ? AND record_kind = 'ACTION'"
-                    + " AND (state IS NULL OR state NOT IN ('decided','expired','cancelled')) LIMIT 1 FOR UPDATE", request.tenantId(), session);
+                    + " AND (state IS NULL OR state NOT IN ('decided','expired','cancelled')) LIMIT 1" + shareLock, request.tenantId(), session);
             // FAILED/CANCELLED operations deliberately retain BLOCKED delivery so
             // the relay never redispatches them. That delivery marker does not make
             // a terminal operation an unfinished effect; only nonterminal states

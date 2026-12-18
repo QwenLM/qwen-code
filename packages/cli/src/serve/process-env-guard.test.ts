@@ -376,10 +376,11 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/cli/src/serve/managed-local-serve.ts',
     {
       reason:
-        'The foreground Managed launcher starts its private Java and Hosted Harness processes from its own deployment environment, before any Workspace environment is resolved, and derives the Hosted Harness OTEL_SERVICE_NAME from the launcher deployment env.',
+        'The foreground Managed launcher starts its private Java and Hosted Harness processes from its own deployment environment, before any Workspace environment is resolved, and derives the Hosted Harness OTEL_SERVICE_NAME from the launcher deployment env. It also reads the deployment-owned QWEN_SERVER_TOKEN override for the fused front-door bearer token without forwarding it to the private Java or Hosted Harness children.',
       accesses: {
         'key:OTEL_SERVICE_NAME': 2,
         'key:QWEN_HOSTED_HARNESS_OTEL_SERVICE_NAME': 1,
+        'key:QWEN_SERVER_TOKEN': 1,
         whole: 2,
       },
     },
@@ -475,6 +476,26 @@ const allowedProcessEnvAccesses = normalizeAllowances([
       reason:
         'The fixture launches a real Runtime worker CLI child and builds its environment from a snapshot of the test process environment minus VITEST_*; unlike the *.test.ts cases it was extracted from, this file is inside the scanned roots.',
       accesses: { whole: 1 },
+    },
+  ],
+  [
+    'packages/cli/src/serve/__tests__/server-session-fixture.ts',
+    {
+      reason:
+        'Session list and transcript tests isolate QWEN_RUNTIME_DIR per test and restore or delete it during teardown.',
+      accesses: { 'key:QWEN_RUNTIME_DIR': 4 },
+    },
+  ],
+  [
+    'packages/cli/src/serve/__tests__/server-test-fixture.ts',
+    {
+      reason:
+        'The serve fixture saves and overrides QWEN_HOME and QWEN_RUNTIME_DIR for suite isolation, then restores or deletes each key during teardown.',
+      accesses: {
+        'key:QWEN_HOME': 2,
+        'key:QWEN_RUNTIME_DIR': 2,
+        'computed:key': 2,
+      },
     },
   ],
   [

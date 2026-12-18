@@ -45,16 +45,9 @@ export function ManagedChildSessionView({
     if (detail.signals?.session) setDiagnosticsOpen(false);
   }, [detail.signals?.session]);
   const projector = useMemo(() => createManagedMessageProjector(), []);
-  const userShellLabels = useMemo(
-    () => ({
-      timedOut: t('managed.userShell.timedOut'),
-      exitCode: (code: number) => t('managed.userShell.exitCode', { code }),
-    }),
-    [t],
-  );
   const messages = useMemo(
-    () => projector(detail.events, t('managed.truncated'), userShellLabels),
-    [projector, detail.events, t, userShellLabels],
+    () => projector(detail.events, t('managed.truncated')),
+    [projector, detail.events, t],
   );
   const loadDetails = useMemo<ToolDetailsLoader | undefined>(() => {
     const reader = provider.toolDetails;

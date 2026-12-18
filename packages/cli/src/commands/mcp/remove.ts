@@ -8,6 +8,7 @@
 import type { CommandModule } from 'yargs';
 import { loadSettings, SettingScope } from '../../config/settings.js';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
+import { MCPOAuthProvider } from '@qwen-code/qwen-code-core/mcp/oauth-provider.js';
 import { MCPOAuthTokenStorage } from '@qwen-code/qwen-code-core/mcp/oauth-token-storage.js';
 
 async function removeMcpServer(
@@ -24,7 +25,8 @@ async function removeMcpServer(
   const existingSettings = settings.forScope(settingsScope).settings;
   const mcpServers = existingSettings.mcpServers || {};
 
-  if (!mcpServers[name]) {
+  const serverConfig = mcpServers[name];
+  if (!serverConfig) {
     writeStdoutLine(`Server "${name}" not found in ${scope} settings.`);
     return;
   }
@@ -33,10 +35,14 @@ async function removeMcpServer(
 
   settings.setValue(settingsScope, 'mcpServers', mcpServers);
 
-  // Clean up any stored OAuth tokens for this server
+  // Clean up any stored OAuth tokens for this server, revoking remotely first
   try {
-    const tokenStorage = new MCPOAuthTokenStorage();
-    await tokenStorage.deleteCredentials(name);
+    const authProvider = new MCPOAuthProvider(new MCPOAuthTokenStorage());
+    await authProvider.revokeAndClearCredentials(
+      name,
+      serverConfig.oauth,
+      serverConfig.httpUrl || serverConfig.url,
+    );
   } catch {
     // Token cleanup is best-effort; don't fail the remove operation
   }

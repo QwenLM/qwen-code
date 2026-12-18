@@ -90,7 +90,7 @@ for (const theme of ['light', 'dark']) {
     const surface = page.locator('[data-web-shell-composer-surface]');
     const composer = page.locator('[data-web-shell-composer-content]');
     const restingColor =
-      theme === 'dark' ? 'rgb(42, 45, 52)' : 'rgb(212, 215, 226)';
+      theme === 'dark' ? 'rgb(42, 45, 52)' : 'rgb(205, 211, 221)';
     const { focusColor, rawAccentColor } = await composer.evaluate(
       (element) => {
         const probe = document.createElement('div');
@@ -110,6 +110,10 @@ for (const theme of ['light', 'dark']) {
       (document.activeElement as HTMLElement | null)?.blur(),
     );
     await expect(composer).toHaveCSS('border-top-color', restingColor);
+    await expect(composer).toHaveCSS(
+      'box-shadow',
+      theme === 'dark' ? 'none' : 'rgba(23, 43, 80, 0.06) 0px 2px 9px 0px',
+    );
     for (const trigger of [
       page.locator('[data-web-shell-mode-button]'),
       page.locator('[data-web-shell-model-button]'),
@@ -155,7 +159,7 @@ for (const theme of ['light', 'dark']) {
     const usage = page.locator('[data-web-shell-context-usage]');
     const percentage = usage.getByText('60.0%', { exact: true });
     const secondaryColor =
-      theme === 'dark' ? 'rgb(188, 192, 202)' : 'rgb(76, 79, 71)';
+      theme === 'dark' ? 'rgb(188, 192, 202)' : 'rgb(80, 87, 101)';
     const errorColor =
       theme === 'dark' ? 'rgb(252, 129, 129)' : 'rgb(192, 54, 44)';
     await expect(percentage).toBeVisible();
