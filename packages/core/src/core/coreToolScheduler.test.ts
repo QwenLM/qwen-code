@@ -13823,6 +13823,26 @@ describe('CoreToolScheduler telemetry spans', () => {
     );
   });
 
+  it.each([
+    [ToolErrorType.EXECUTION_DENIED, 'Permission denied for tool'],
+    [ToolErrorType.EXECUTION_TIMEOUT, 'Tool execution timed out'],
+    [ToolErrorType.EXECUTION_FAILED, 'Tool execution failed with exception'],
+  ])('execution sub-span: sanitizes a thrown %s', async (type, message) => {
+    await runSingleTool({
+      execute: async () => {
+        throw new StructuredToolError('sensitive /secret', type);
+      },
+    });
+
+    expect(definedExecutionSpan().endMetadata).toMatchObject({
+      success: false,
+      cancelled: false,
+      error: message,
+      errorType: type,
+      executionStatus: 'error',
+    });
+  });
+
   it('execution sub-span: NOT created when pre-hook denies execution', async () => {
     const { call } = await runSingleTool({
       hooks: sequencedHookBus(
