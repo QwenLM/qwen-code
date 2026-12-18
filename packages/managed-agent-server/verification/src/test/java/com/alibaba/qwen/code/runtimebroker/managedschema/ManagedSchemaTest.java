@@ -379,7 +379,7 @@ class ManagedSchemaTest {
     }
 
     @Test
-    void rejectsColumnAndConstraintDriftWithoutRepairingIt() throws Exception {
+    void rejectsColumnDriftWithoutRepairingIt() throws Exception {
         DataSource source = initialized();
         try (var connection = source.getConnection();
                 var statement = connection.createStatement()) {
@@ -387,13 +387,24 @@ class ManagedSchemaTest {
             statement.execute("ALTER TABLE ma_read_lease DROP COLUMN expires_at");
         }
         assertThrows(IllegalStateException.class, () -> ManagedSchema.initialize(source));
-        DataSource missingConstraint = initialized();
-        try (var connection = missingConstraint.getConnection();
+    }
+
+    @Test
+    void acceptsMissingChecksWithoutRecreatingThem() throws Exception {
+        DataSource source = initialized();
+        try (var connection = source.getConnection();
                 var statement = connection.createStatement()) {
             statement.execute("ALTER TABLE ma_operation DROP CONSTRAINT ck_ma_operation_kind");
+            statement.execute("ALTER TABLE ma_session DROP CONSTRAINT ck_ma_session_resource_gc");
+            ManagedSchema.validate(source);
+            ManagedSchema.initialize(source);
+            try (var result = statement.executeQuery(
+                    "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS"
+                            + " WHERE LOWER(CONSTRAINT_NAME) IN ('ck_ma_operation_kind', 'ck_ma_session_resource_gc')")) {
+                assertTrue(result.next());
+                assertEquals(0, result.getInt(1));
+            }
         }
-        assertThrows(
-                IllegalStateException.class, () -> ManagedSchema.initialize(missingConstraint));
     }
 
     @Test
@@ -419,14 +430,6 @@ class ManagedSchemaTest {
                     "ALTER TABLE ma_runtime_binding ALTER COLUMN storage_id SET NOT NULL");
         }
         assertThrows(IllegalStateException.class, () -> ManagedSchema.initialize(source));
-        DataSource missingCompletionCheck = initialized();
-        try (var connection = missingCompletionCheck.getConnection();
-                var statement = connection.createStatement()) {
-            statement.execute("ALTER TABLE ma_session DROP CONSTRAINT ck_ma_session_resource_gc");
-        }
-        assertThrows(
-                IllegalStateException.class,
-                () -> ManagedSchema.initialize(missingCompletionCheck));
     }
 
     @Test

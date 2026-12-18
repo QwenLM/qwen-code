@@ -108,6 +108,14 @@ history. Validation must reject missing row IDs, incorrect
 primary or business keys, missing auto-increment behavior, changed integer
 types or signedness, and changed index prefixes. It must continue rejecting
 legacy, partial, and foreign catalogs.
+
+External schema tools can omit some or all `CHECK` constraints. Startup and
+preflight accept missing checks without adding them. When a baseline check is
+present by name, validation still requires enforcement and a readable clause
+and applies the existing expression comparison for the database engine.
+Fresh installations keep all baseline checks. An omitted check leaves its
+rule unenforced by the database.
+
 Shared Server/Broker admission and validation refuse non-strict or
 non-`READ COMMITTED` MySQL or MariaDB sessions before schema writes. They accept
 non-strict or `REPEATABLE READ` global defaults because session settings control

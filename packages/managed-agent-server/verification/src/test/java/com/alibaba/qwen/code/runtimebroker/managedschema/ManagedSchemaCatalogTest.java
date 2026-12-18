@@ -244,6 +244,20 @@ class ManagedSchemaCatalogTest {
     }
 
     @Test
+    void missingCheckDoesNotHideAnInvalidOrUnreadableSibling() throws Exception {
+        String body = "\n    CONSTRAINT ck_absent CHECK (state <> 'NEW')," + BODY;
+        try (var data = fixture(true); var statement = data.createStatement()) {
+            ManagedSchemaCatalog.validateChecks(data, "ma_operation", body);
+            statement.execute("UPDATE catalog_fixture.check_constraints SET check_clause='1 = 0'");
+            assertThrows(SQLException.class,
+                    () -> ManagedSchemaCatalog.validateChecks(data, "ma_operation", body));
+            statement.execute("DELETE FROM catalog_fixture.check_constraints");
+            assertThrows(SQLException.class,
+                    () -> ManagedSchemaCatalog.validateChecks(data, "ma_operation", body));
+        }
+    }
+
+    @Test
     void stillRejectsMySqlNotEnforcedAndBothEnginesExpressionDrift() throws Exception {
         try (var data = fixture(true); var statement = data.createStatement()) {
             ManagedSchemaCatalog.validateChecks(data, "ma_operation", BODY);
