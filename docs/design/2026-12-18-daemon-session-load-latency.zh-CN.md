@@ -37,7 +37,7 @@
 ### 2. ACP 侧有界恢复辅助模块（`packages/cli/src/acp-integration/session-load-helpers.ts`、`acpAgent.ts`）
 
 - `loadSessionSettingsForRestore`：当 `path.resolve(daemonRoot) === path.resolve(loadDir)` 时跳过 `isDaemonOwnWorkspace` 的重复 `realpathSync.native`，直通 `loadSettingsCached`（仍按 settings/`.env` 的 mtime/size/ino 与 trust 状态即时失效）；跨目录/worktree 仍走完整 `loadSessionSettings`。
-- `resolvePersistedSessionIdForRestoreCached`：为 `chats/` 与 `chats/archive/` 维护有界 LRU（上限 32 目录）的小写文件名索引，配 `mtimeMs:ctimeMs:ino` 校验与 50ms racily-clean 窗口；单候选命中时跳过全量 `readdir` 直接经 `getSessionLocation` 校验可读性与项目归属。miss、多候选冲突、新鲜变更目录、异常或局部 mock 一律回退权威 `resolvePersistedSessionIdForRestore`。
+- `resolvePersistedSessionIdForRestoreCached`：为 `chats/` 与 `chats/archive/` 维护有界 LRU（全局上限 32 目录）的小写文件名索引，配 `mtimeMs:ctimeMs:ino` 校验、50ms racily-clean 窗口，以及 **fill 时间围栏**：仅当目录最近一次 mtime/ctime 变化早于缓存 fill 时间超过一个粗刻度（`CHATS_DIR_TIMESTAMP_TICK_MS = 1000`）才信任缓存——粗刻度卷上 fill 之后的变更可能报告同一刻度而使 sig 不变；否则重读并以新 fill 时间重新入缓存。保留字节按两个互不挤占的 LRU 类预算（镜像转录索引模式）：≤`CHATS_DIR_INDEX_CACHE_MAX_BYTES = 16 MiB` 的条目共享该预算，更大条目使用 `CHATS_DIR_INDEX_CACHE_OVERSIZED_MAX_BYTES = 64 MiB`，单目录估算超 64 MiB 不缓存（估算 = Σ 小写键长度×2 + 136 B/文件 + 512 B/条目）。单候选命中时跳过全量 `readdir` 直接经 `getSessionLocation` 校验可读性与项目归属。miss、多候选冲突、新鲜变更目录、异常或局部 mock 一律回退权威 `resolvePersistedSessionIdForRestore`。
 - `createSessionRestoreDiagnosticProfiler`：复用 `createAcpSessionRestoreProfiler` 并将默认阈值设为 **500ms**，超阈值时向 `debugLogger.warn` 与 `stderr` 输出单行阶段拆解（`[ACP] Slow session_restore[load|resume] ...`），低于阈值完全静默；同步为 `resumeSession` 补齐 `profiler.finish()`。
 
 ## 设计决策、约束与风险
@@ -48,7 +48,7 @@
 
 ## 验证计划与验收标准
 
-- 单元测试（`packages/cli`）：7 个恢复/辅助套件（203/203 通过，含新增 `session-restore.parallel.test.ts` 与 `session-load-helpers.test.ts`）+ `acpAgent.test.ts` load/resume 套件（`env -u QWEN_CODE_SERVE` 下 133/133 通过）。辅助套件同时固定了同路径 settings 快路径（零次 `realpathSync.native`）、非 `ENOENT` chats 索引缓存淘汰以及 `resumeSession` 慢恢复诊断接线。
+- 单元测试（`packages/cli`）：恢复/辅助套件含 `session-restore.parallel.test.ts`、`session-load-helpers.test.ts`（20/20）、新增 `session-load-helpers.byte-budget-classes.test.ts`（2/2：字节预算类隔离、>64 MiB 不缓存规则保留已缓存超尺寸条目）与新增 `acp-session-start-profiler.test.ts`（3/3：`summaryLabel` 合成）+ `acpAgent.test.ts` load/resume 套件（`env -u QWEN_CODE_SERVE` 下 133/133 通过）。辅助套件同时固定了同路径 settings 快路径（零次 `realpathSync.native`）、非 `ENOENT` chats 索引缓存淘汰、粗刻度 fill 围栏、字节预算 LRU 淘汰以及 `resumeSession` 慢恢复诊断接线。
 - 单 PR 切片真机 A/B（合并基点 `8b2e45df` vs head `fc201892`，打包 Daemon，12,002 个 chat 文件，每臂 25 次暖加载，独立验证方实测）：暖加载中位 `26.29ms → 25.55ms`（**快 2.8%**；均值 2.1%），0 文件对照组 `22.31ms → 21.15ms`（**快 5.2%**），第 2 次冷加载持平（`132.4ms → 131.7ms`）。新的 `chats/` 索引 helper 在重复查找下为 `1.024ms` / 0 次 `readdir`，基线等价实现为 `9.928ms` / 每次 `readdir` 2 次（100 次查找共 200 次）。
 - 此前的首启冷加载 `827.0ms → 781.5ms`、暖后段加载 `69.6–70.1ms → 50.4–52.4ms`（降约 25%）数据来自 6 切片合集分支 `05ab03514824` 对比旧基线 `812d5fc9092e`，其中还包含 S4 内置 generated-ui 懒启动改动（混杂因素），并非单 PR 切片的实测结果。
 
@@ -56,4 +56,4 @@
 
 - 依托新增的 `>=500ms` `[ACP] Slow session_restore` 阶段耗时线上日志，按实际主耗时阶段（`config_setup` 或 `history_replay`）开展后续定向优化。
 - 将 `chats/` 索引查找缓存扩展到 Daemon 暖加载 `POST /session/:id/load` 路径（目前每次加载仍两次未缓存 `readdir`），留作独立切片；本切片刻意不扩界以控制 diff。
-- 收口头变异见证：关闭同路径 settings 快路径、移除 chats 索引非 `ENOENT` 淘汰、移除 `resumeSession` 的 `profiler.finish()`，均使已提交的 helper/acpAgent 夹具变红。
+- 收口头变异见证：关闭同路径 settings 快路径、移除 chats 索引非 `ENOENT` 淘汰、移除 `resumeSession` 的 `profiler.finish()`、合并两个字节预算类、禁用 >64 MiB 不缓存守卫，均使已提交的 helper/profiler 夹具变红。
