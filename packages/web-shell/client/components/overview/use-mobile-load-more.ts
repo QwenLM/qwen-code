@@ -74,6 +74,8 @@ export interface UseMobileLoadMoreOptions {
   readonly activeIdentity: string | null;
   readonly excludedWorkspaceCwds: ReadonlySet<string>;
   readonly groupByParent: boolean;
+  readonly groupByStack?: boolean;
+  readonly stackOnly?: boolean;
   readonly searchQuery: string;
   readonly statusFilter: string;
   readonly triageFilter: string | null;
@@ -95,6 +97,8 @@ export function useMobileLoadMore({
   activeIdentity,
   excludedWorkspaceCwds,
   groupByParent,
+  groupByStack = false,
+  stackOnly = false,
   searchQuery,
   statusFilter,
   triageFilter,
@@ -119,6 +123,8 @@ export function useMobileLoadMore({
   }, [
     excludedWorkspaceCwds,
     groupByParent,
+    groupByStack,
+    stackOnly,
     searchQuery,
     statusFilter,
     triageFilter,
