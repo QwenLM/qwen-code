@@ -1383,6 +1383,63 @@ it('re-probes an origin-denied remote failure after 15 s', async () => {
   expect(diagnosisCallCount(fetch)).toBe(1);
 });
 
+it('classifies a readable 403 cors_origin_denied probe response without a preflight', async () => {
+  vi.useFakeTimers();
+  const fetch = vi.fn().mockResolvedValue(
+    stubResponse({
+      status: 403,
+      body: {
+        error: 'Request denied by CORS policy',
+        code: 'cors_origin_denied',
+      },
+    }),
+  );
+  vi.stubGlobal('fetch', fetch);
+  await mount();
+  const origin = window.location.origin;
+  const message = `The target daemon refused this page’s origin: ${origin} (CORS). Add this origin under “Settings → Connections → Advanced connection settings → Additional page origins” on the target daemon, then retry.`;
+  expect(container.querySelector('[role="status"]')?.textContent).toBe(message);
+  const details = container.querySelector('details');
+  expect(details?.open).toBe(true);
+  expect(details?.textContent).toContain(HELP_ENTRY_COPY.setupOrigins.en);
+  expect(details?.textContent).not.toContain(HELP_ENTRY_COPY.setupCommand.en);
+  expect(
+    Array.from(container.querySelectorAll('button')).filter(
+      (button) => button.textContent === 'Copy page origin',
+    ),
+  ).toHaveLength(1);
+  const link = Array.from(container.querySelectorAll('a')).find(
+    (anchor) => anchor.textContent === 'Open target in new tab',
+  );
+  expect(link?.getAttribute('href')).toBe('http://daemon.test');
+  expect(link?.getAttribute('target')).toBe('_blank');
+  expect(link?.getAttribute('rel')).toBe('noopener noreferrer');
+  expect(probeCallCount(fetch)).toBe(1);
+  expect(diagnosisCallCount(fetch)).toBe(0);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  await expectNextProbeAfter(fetch, 1, 15_000);
+  expect(probeCallCount(fetch)).toBe(2);
+  expect(diagnosisCallCount(fetch)).toBe(0);
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it('keeps the policy-blocked copy for a readable 403 without the CORS denial code', async () => {
+  const fetch = vi.fn().mockResolvedValue(
+    stubResponse({
+      status: 403,
+      body: { error: 'Request denied by CORS policy' },
+    }),
+  );
+  vi.stubGlobal('fetch', fetch);
+  await mount();
+  expect(container.textContent).toContain('HTTP 403');
+  expect(container.textContent).toContain('Host policy');
+  expect(container.querySelector('details')?.open).toBe(true);
+  expect(container.querySelector('a')).toBeNull();
+  expect(probeCallCount(fetch)).toBe(1);
+  expect(diagnosisCallCount(fetch)).toBe(0);
+});
+
 it('re-probes a cross-origin-blocked remote failure after 15 s', async () => {
   vi.useFakeTimers();
   const fetch = diagnosisFetch({

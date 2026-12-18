@@ -50,9 +50,12 @@ daemon `https://30.220.88.158:14170`，目标白名单缺少该来源，且目�
 
 ### S1 — 源侧失败分类
 
-`packages/web-shell/client/daemon/connection-diagnosis.ts` 只在认证探针失败后、且
-目标跨源（`baseUrl` 与 `window.location.origin` 不同；同源保持原有 `unreachable`
-文案）时运行。每一步 5 秒超时，`AbortController` 同时关联 `retireProbe`/手动
+`packages/web-shell/client/daemon/connection-diagnosis.ts` 只在认证探针以不透明错误
+失败后、且目标跨源（`baseUrl` 与 `window.location.origin` 不同；同源保持原有
+`unreachable` 文案）时运行。当探针本身可读地返回 `code: 'cors_origin_denied'` 的
+`403`（无 token 的首次连接路径）时，门禁直接将它路由到同一个 `origin-denied`
+状态、缓存与重试节奏，不运行诊断阶梯；其它或非 JSON `403` 保留通用
+`policy-blocked` 文案。每一步 5 秒超时，`AbortController` 同时关联 `retireProbe`/手动
 重试/卸载的中止。
 
 1. 简单 `GET ${baseUrl}/capabilities`，`credentials: 'omit'`、`cache: 'no-store'`
@@ -85,7 +88,8 @@ rel="noopener noreferrer">`）。`DaemonConnectionHelp` 接收失败分类：不
 ### S3 — 重试策略
 
 - 配置类失败（`origin-denied`、`cross-origin-blocked`）改为固定 15 秒重探测，不再
-  走 2 秒循环；目标配置修好后仍自动恢复。
+  走 2 秒循环；目标配置修好后仍自动恢复。探针直接返回可读
+  `cors_origin_denied` `403` 的情况同样适用。
 - 自动重试复用当前目标的已缓存失败分类，不再重复运行诊断阶梯：配置类每个 15 秒
   周期只发送认证探针（每 15 秒一个被拒请求，约每分钟 4 次）。若目标在重试期间
   失败模式发生变化，门禁保持上一次分类，直到用户主动重试或目标地址变化。
@@ -112,7 +116,8 @@ rel="noopener noreferrer">`）。`DaemonConnectionHelp` 接收失败分类：不
 ### S5 — 被拒来源记录与一键允许
 
 `RemoteAccessService` 用有界内存表记录被拒绝的页面来源（最多 8 条，每条含
-`count` 与 `lastSeenAt`，30 分钟 TTL 惰性清理）。只记录规范的 `http(s)` 来源且
+`count` 与 `lastSeenAt`，30 分钟 TTL 惰性清理）。`count` 按被拒的 HTTP 请求
+（简单请求与预检）递增，而不是按用户层的连接尝试计数。只记录规范的 `http(s)` 来源且
 长度 ≤ 512 字符；`null` 与非法值忽略。钩子只挂在 `remote-access` 监听器的 CORS
 墙拒绝分支（通过监听器标识标签上的回调；`updateOrigins` 重新打标签时同样带上）。
 

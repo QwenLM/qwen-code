@@ -68,10 +68,14 @@ Non-goals:
 
 ### S1 — Source-side failure classification
 
-`packages/web-shell/client/daemon/connection-diagnosis.ts` runs only after the
-authenticated probe fails and only for cross-origin targets (`baseUrl` differs
-from `window.location.origin`; same-origin keeps the existing `unreachable`
-copy). Each step has a 5-second timeout driven by an `AbortController` that is
+`packages/web-shell/client/daemon/connection-diagnosis.ts` runs after the
+authenticated probe fails as an opaque error and only for cross-origin targets
+(`baseUrl` differs from `window.location.origin`; same-origin keeps the
+existing `unreachable` copy). When the probe itself resolves as a readable
+`403` with `code: 'cors_origin_denied'` — the tokenless first-connection path —
+the gate routes it into the same `origin-denied` state, cache, and retry
+cadence without running the ladder; other or non-JSON `403` responses keep the
+generic `policy-blocked` copy. Each step has a 5-second timeout driven by an `AbortController` that is
 also linked to `retireProbe`/manual retry/unmount aborts.
 
 1. Simple `GET ${baseUrl}/capabilities` with `credentials: 'omit'`,
@@ -114,7 +118,9 @@ failure, all four generic entries remain.
 
 - Configuration-class failures (`origin-denied`, `cross-origin-blocked`) use a
   fixed 15-second re-probe instead of the 2-second loop; the gate still
-  recovers automatically when the target configuration is fixed.
+  recovers automatically when the target configuration is fixed. This also
+  covers a probe that resolves directly as a readable `cors_origin_denied`
+  `403`.
 - Automatic retries reuse the cached failure classification for the current
   target instead of re-running the diagnostic ladder, so a configuration-class
   cycle sends only the authenticated probe (one rejected request per 15s,
@@ -151,7 +157,8 @@ classification therefore uses a simple GET first.
 
 `RemoteAccessService` records rejected page origins in a bounded in-memory map
 (at most 8 entries; per-entry `count` and `lastSeenAt`; 30-minute TTL pruned
-lazily). Only origins that are canonical `http(s)` origins of at most 512
+lazily). Each `count` increments per rejected HTTP request (simple requests and
+preflights), not per user-level connection attempt. Only origins that are canonical `http(s)` origins of at most 512
 characters are recorded; `null` and invalid values are ignored. Recording is
 hooked from the CORS wall only for `remote-access` listeners (through a
 callback carried on the listener identity tag, re-attached when `updateOrigins`

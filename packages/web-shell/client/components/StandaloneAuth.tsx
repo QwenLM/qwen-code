@@ -780,10 +780,38 @@ export function StandaloneAuth({
                 : copyRef.current.enterToken,
           );
         } else if (response.status === 403) {
-          setBusy(false);
-          setNeedsToken(false);
-          setHelpContext({ kind: 'policy-blocked' });
-          setStatus(copyRef.current.policyBlocked);
+          const body: unknown = await response.json().catch(() => undefined);
+          if (controllerRef.current !== controller) return;
+          const code =
+            typeof body === 'object' && body !== null
+              ? (body as { code?: unknown }).code
+              : undefined;
+          if (code === 'cors_origin_denied') {
+            const retry = nextRemoteFailureRetry(
+              'origin-denied',
+              remoteFailureStepRef.current,
+            );
+            remoteFailureStepRef.current = retry.step;
+            remoteFailureCacheRef.current = { failure: 'origin-denied' };
+            setNeedsToken(false);
+            setHelpContext({
+              kind: 'remote-failure',
+              failure: 'origin-denied',
+            });
+            retryIn(
+              retry.delayMs,
+              remoteFailureMessage(
+                copyRef.current,
+                'origin-denied',
+                window.location.origin,
+              ),
+            );
+          } else {
+            setBusy(false);
+            setNeedsToken(false);
+            setHelpContext({ kind: 'policy-blocked' });
+            setStatus(copyRef.current.policyBlocked);
+          }
         } else {
           // The daemon discriminates permanent startup failure by body.code,
           // not by the absence of Retry-After: front proxies and the rate
