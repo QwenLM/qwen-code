@@ -184,16 +184,19 @@ vi.mock('../../../nonInteractiveCliCommands.js', () => ({
   handleSlashCommand: vi.fn(),
 }));
 
-vi.mock('../../../services/voice-transcriber.js', async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import('../../../services/voice-transcriber.js')
-    >();
-  return {
-    ...actual,
-    transcribeVoiceAudio: transcribeVoiceAudioSpy,
-  };
-});
+vi.mock(
+  '@qwen-code/serve/support/services/voice-transcriber.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/services/voice-transcriber.js')
+      >();
+    return {
+      ...actual,
+      transcribeVoiceAudio: transcribeVoiceAudioSpy,
+    };
+  },
+);
 
 function chatRecord(overrides: Record<string, unknown>): ChatRecord {
   return {
@@ -409,6 +412,7 @@ let mockChatRecordingService: {
   getRewindTurnIndex: ReturnType<typeof vi.fn>;
   getRewindDaemonPromptId: ReturnType<typeof vi.fn>;
   rewindRecording: ReturnType<typeof vi.fn>;
+  setSummaryCountChangedCallback: ReturnType<typeof vi.fn>;
   setTitleRecordedCallback: ReturnType<typeof vi.fn>;
   setLastUserPromptRecordedCallback: ReturnType<typeof vi.fn>;
   getBranchCheckpointCursor: ReturnType<typeof vi.fn>;
@@ -1180,6 +1184,7 @@ export function setupSessionTests() {
       ),
       getRewindDaemonPromptId: vi.fn(),
       rewindRecording: vi.fn(),
+      setSummaryCountChangedCallback: vi.fn(),
       setTitleRecordedCallback: vi.fn(),
       setLastUserPromptRecordedCallback: vi.fn(),
       getBranchCheckpointCursor: vi.fn().mockReturnValue({

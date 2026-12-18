@@ -539,6 +539,7 @@ export interface DaemonGoalList {
  * lists it (`GET /autofix-pr/watches`, advertised as `autofix_pr_watches`).
  */
 export interface DaemonAutofixPrWatch {
+  strict?: boolean;
   activity?: {
     events: Array<{ kind: string; at: string }>;
     lastFix?: { kind: string; at: string };
@@ -792,6 +793,7 @@ export interface DaemonWorkspaceActions
   // Token-usage dashboard (read-only)
   loadUsageDashboard(opts?: {
     range?: DaemonUsageRange;
+    date?: string;
     heatmapDays?: number;
     refresh?: boolean;
   }): Promise<DaemonUsageDashboard>;

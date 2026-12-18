@@ -13,6 +13,7 @@ import {
   type Ref,
 } from 'react';
 import {
+  ActivityIcon,
   AlertCircleIcon,
   ArrowLeftIcon,
   EllipsisVerticalIcon,
@@ -114,6 +115,10 @@ interface ChannelsManagerPageProps {
   initialFocusRef?: Ref<HTMLHeadingElement>;
   initialWorkspaceCwd?: string;
   navigationRequest?: number;
+  embedded?: boolean;
+  workspaceCwd?: string;
+  onWorkspaceCwdChange?: (cwd: string) => void;
+  onInspectLogs?: (channelName: string, workspaceCwd?: string) => void;
 }
 
 type ChannelAction = 'start' | 'stop' | 'restart' | 'startup';
@@ -155,6 +160,10 @@ export function ChannelsManagerPage({
   initialFocusRef,
   initialWorkspaceCwd,
   navigationRequest,
+  embedded = false,
+  workspaceCwd: controlledWorkspaceCwd,
+  onWorkspaceCwdChange,
+  onInspectLogs,
 }: ChannelsManagerPageProps) {
   const { t } = useI18n();
   const connection = useConnection();
@@ -209,11 +218,20 @@ export function ChannelsManagerPage({
     registeredWorkspaces[0];
   const [managementWorkspaceCwd, setManagementWorkspaceCwd] = useState<
     string | undefined
-  >(() => initialWorkspaceCwd);
+  >(() => controlledWorkspaceCwd ?? initialWorkspaceCwd);
+  const effectiveManagementWorkspaceCwd =
+    controlledWorkspaceCwd ?? managementWorkspaceCwd;
   const selectedManagementWorkspace =
     registeredWorkspaces.find(
-      (entry) => entry.cwd === managementWorkspaceCwd,
+      (entry) => entry.cwd === effectiveManagementWorkspaceCwd,
     ) ?? defaultWorkspace;
+  const handleSelectWorkspace = useCallback(
+    (cwd: string) => {
+      setManagementWorkspaceCwd(cwd);
+      onWorkspaceCwdChange?.(cwd);
+    },
+    [onWorkspaceCwdChange],
+  );
   const [editor, setEditor] = useState<{
     workspaceCwd: string;
     descriptor: DaemonChannelTypeDescriptor;
@@ -532,23 +550,29 @@ export function ChannelsManagerPage({
   };
 
   return (
-    <div className={styles.page}>
-      <header className={styles.pageHeader}>
-        {onClose && (
-          <Button
-            variant="ghost"
-            size="icon"
-            className={styles.backButton}
-            onClick={onClose}
-            aria-label={t('channels.action.back')}
-          >
-            <ArrowLeftIcon className="rtl:-scale-x-100" />
-          </Button>
-        )}
-        <h1 ref={initialFocusRef} tabIndex={-1} className={styles.title}>
-          {t('sidebar.channelSettings')}
-        </h1>
-      </header>
+    <div
+      className={
+        embedded ? `${styles.page} ${styles.pageEmbedded}` : styles.page
+      }
+    >
+      {!embedded ? (
+        <header className={styles.pageHeader}>
+          {onClose && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className={styles.backButton}
+              onClick={onClose}
+              aria-label={t('channels.action.back')}
+            >
+              <ArrowLeftIcon className="rtl:-scale-x-100" />
+            </Button>
+          )}
+          <h1 ref={initialFocusRef} tabIndex={-1} className={styles.title}>
+            {t('sidebar.channelSettings')}
+          </h1>
+        </header>
+      ) : null}
 
       <div className={styles.pageBody}>
         <div className={styles.toolbar}>
@@ -559,7 +583,7 @@ export function ChannelsManagerPage({
                 disabled={
                   !supportsManagement || Boolean(editor) || loading || deleting
                 }
-                onValueChange={(cwd) => setManagementWorkspaceCwd(cwd)}
+                onValueChange={handleSelectWorkspace}
               >
                 <SelectTrigger
                   className={styles.workspacePickerTrigger}
@@ -747,6 +771,22 @@ export function ChannelsManagerPage({
                       </div>
                       <CardAction className={styles.cardActionGroup}>
                         {renderPrimaryAction(channel)}
+                        {onInspectLogs ? (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={!supportsManagement}
+                            aria-label={t('channels.action.viewLogsNamed', {
+                              name: channel.name,
+                            })}
+                            onClick={() =>
+                              onInspectLogs(channel.name, activeWorkspaceCwd)
+                            }
+                          >
+                            <ActivityIcon />
+                            {t('channels.action.viewLogs')}
+                          </Button>
+                        ) : null}
                         {descriptor ? (
                           <Button
                             size="sm"

@@ -1132,6 +1132,7 @@ describe('getConnectionAfterSessionClear', () => {
         displayName: 'Session A',
         titleSource: 'manual',
         tokenCount: 42,
+        contextSummaryCount: 12,
         goalState: { v: 2, goal: null, activity: 'idle' },
         restoredArtifacts: [
           {
@@ -1186,6 +1187,7 @@ describe('getConnectionAfterSessionClear', () => {
     expect(next).not.toHaveProperty('displayName');
     expect(next).not.toHaveProperty('titleSource');
     expect(next).not.toHaveProperty('tokenCount');
+    expect(next).not.toHaveProperty('contextSummaryCount');
     expect(next).not.toHaveProperty('goalState');
     expect(next).not.toHaveProperty('restoredArtifacts');
     expect(next).not.toHaveProperty('restoredArtifactsSessionId');

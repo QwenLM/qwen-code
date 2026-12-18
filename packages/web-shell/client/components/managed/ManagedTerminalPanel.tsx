@@ -5,11 +5,13 @@
  */
 
 import { useEffect, useRef } from 'react';
-import { useTheme } from '../../themeContext';
+import { usePresetId } from '../../themeContext';
+import { presets } from '../../themes/presets';
 import { useI18n } from '../../i18n';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../ui/dialog';
 import {
   CONTROL_FRAME_PREFIX,
+  xtermTheme,
   NON_RETRYABLE_CLOSE_CODES,
   RECONNECT_INITIAL_MS,
   RECONNECT_MAX_MS,
@@ -81,7 +83,7 @@ function ManagedTerminalSurface({
   releaseOnUnmount,
   onRegisterRelease,
 }: ManagedTerminalSurfaceProps) {
-  const theme = useTheme();
+  const theme = presets[usePresetId()].terminal;
   const { t } = useI18n();
   const runtime = useTerminalRuntime();
   const tRef = useRef(t);
@@ -383,7 +385,7 @@ function ManagedTerminalSurface({
         className="min-h-0 flex-1 overflow-hidden rounded-md"
         style={{
           padding: '0.25rem 0.5rem',
-          background: theme === 'light' ? '#ffffff' : '#0a0a0a',
+          background: xtermTheme(theme).background,
         }}
       >
         {(!runtime || runtime === 'failed') && (

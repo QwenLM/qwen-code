@@ -25,26 +25,70 @@ import '../styles/standalone.css';
 
 const params = new URLSearchParams(location.search);
 const compactModels = params.has('compactModels');
+const vendorDemo = params.has('vendors');
 const alpha = 'model-alpha(openai)';
 const beta = 'model-beta(anthropic)';
 const gamma = 'model-gamma(openai)';
-const models = [
-  { id: alpha, label: 'Example Alpha' },
-  ...(compactModels
-    ? [
-        'qwen3.5-max-preview-thinking-2026-05-01-1630-extended-context',
-        'qwen3.5-max-preview-thinking-2026-06-15-0930-extended-context',
-        'qwen3.5-max-preview-thinking-2026-07-30-2215-extended-context',
-      ].map((label) => ({ id: `${label}(openai)`, label }))
-    : []),
-  ...(params.has('manyModels')
-    ? Array.from({ length: 20 }, (_, index) => ({
-        id: `model-extra-${index}(openai)`,
-        label: `Example Extra ${index + 1}`,
-      }))
-    : []),
-  { id: beta, label: 'Example Beta' },
+// Provider-prefixed names as a multi-provider daemon reports them, plus one
+// dated snapshot long enough to exceed the picker's width cap.
+const longNames = [
+  '[OpenRouter] DeepSeek/deepseek-v4.1-flash',
+  '[DashScope] deepseek-v4.1-flash-1214',
+  '[Gateway] gemini-4-hydrogen-xhigh',
+  'qwen3.5-max-preview-thinking-2026-05-01-1630-extended-context',
 ];
+const vendorModels: Array<{
+  id: string;
+  label: string;
+  authType?: string;
+}> = [
+  { id: 'qwen3.8-max(openai)', label: 'qwen3.8-max' },
+  {
+    id: 'deepseek-v4.1-flash(anthropic)',
+    label: 'DeepSeek/deepseek-v4.1-flash',
+    authType: 'anthropic',
+  },
+  { id: 'claude-sonnet-4-5(anthropic)', label: 'claude-sonnet-4-5' },
+  { id: 'gpt-5-codex(openai)', label: 'gpt-5-codex' },
+  { id: 'gemini-2.5-pro(gemini)', label: 'gemini-2.5-pro' },
+  { id: 'glm-4.6(openai)', label: 'glm-4.6' },
+  { id: 'kimi-k2(openai)', label: 'kimi-k2' },
+  { id: 'opaque-model(openai)', label: 'opaque-model' },
+];
+const models = vendorDemo
+  ? vendorModels
+  : [
+      { id: alpha, label: 'Example Alpha' },
+      ...(compactModels
+        ? [
+            'qwen3.5-max-preview-thinking-2026-05-01-1630-extended-context',
+            'qwen3.5-max-preview-thinking-2026-06-15-0930-extended-context',
+            'qwen3.5-max-preview-thinking-2026-07-30-2215-extended-context',
+          ].map((label) => ({ id: `${label}(openai)`, label }))
+        : []),
+      ...(params.has('longNames')
+        ? longNames.map((label) => ({
+            id: `${label}(openai)`,
+            label,
+            ...(params.get('reasoning') === '1'
+              ? {
+                  reasoningPreview: {
+                    enabled: true,
+                    effort: 'xhigh',
+                    efforts: ['low', 'medium', 'xhigh'],
+                  },
+                }
+              : {}),
+          }))
+        : []),
+      ...(params.has('manyModels')
+        ? Array.from({ length: 20 }, (_, index) => ({
+            id: `model-extra-${index}(openai)`,
+            label: `Example Extra ${index + 1}`,
+          }))
+        : []),
+      { id: beta, label: 'Example Beta' },
+    ];
 const unavailableModels = [
   {
     id: gamma,
@@ -396,7 +440,9 @@ function Demo() {
                       commands={[]}
                       currentModel={current[name]}
                       availableModels={models}
-                      unavailableModels={unavailableModels}
+                      unavailableModels={
+                        vendorDemo ? undefined : unavailableModels
+                      }
                       visibleToolbarActions={['model']}
                       attachmentsEnabled={false}
                       workspaceFeaturesEnabled={false}
