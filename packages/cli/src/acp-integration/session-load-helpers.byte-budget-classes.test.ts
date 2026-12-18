@@ -7,7 +7,15 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type MockInstance,
+} from 'vitest';
 import type { SessionLocation } from '@qwen-code/qwen-code-core';
 import {
   clearChatsDirIndexCacheForTesting,
@@ -33,7 +41,7 @@ describe('chats-dir index byte-budget classes', () => {
   const tempDirs: string[] = [];
   const syntheticNamesByDir = new Map<string, string[]>();
   const readdirCalls = new Map<string, number>();
-  let readdirSpy: ReturnType<typeof vi.spyOn>;
+  let readdirSpy: MockInstance<typeof fs.promises.readdir>;
 
   beforeEach(() => {
     clearChatsDirIndexCacheForTesting();
