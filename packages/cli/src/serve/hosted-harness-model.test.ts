@@ -461,9 +461,10 @@ describe('Hosted Harness model boundary', () => {
       expect(classify).toHaveBeenCalledWith(
         expect.objectContaining({
           toolParams: call.args,
-          config: state.config,
         }),
       );
+      // The classifier receives a streaming-fallback proxy of state.config.
+      expect(classify.mock.calls[0][0].config.getModel()).toBe('test-model');
       const messages = classify.mock.calls[0][0].messages;
       const serialized = JSON.stringify(messages);
       expect(serialized).toContain('prior genuine user request');

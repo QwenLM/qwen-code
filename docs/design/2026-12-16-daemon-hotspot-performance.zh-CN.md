@@ -2,7 +2,7 @@
 
 [English](2026-12-16-daemon-hotspot-performance.md) | [简体中文](2026-12-16-daemon-hotspot-performance.zh-CN.md)
 
-**状态：** 已在 PR #20937（`perf/daemon-hotspots-integrated`，2026-12-16）完成实现与集成。全部四个平台（`x64-linux`、`riscv64-linux`、`arm64-linux`、`arm64-darwin`）的 `qwen-session-scan` 二进制均已同步并通过嵌入源码摘要校验（`14/14`）。
+**状态：** 已通过 PR #20937 合入 `main`（`83fb626f1eb6`，2026-12-17）。全部四个平台（`x64-linux`、`riscv64-linux`、`arm64-linux`、`arm64-darwin`）的 `qwen-session-scan` 二进制均已同步并通过嵌入源码摘要校验。
 
 ## 问题陈述
 

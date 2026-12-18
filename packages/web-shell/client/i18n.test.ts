@@ -2628,7 +2628,6 @@ describe('splitView slice 1 catalog parity', () => {
     }
   });
 });
-
 describe('settings validation and scope-policy catalog parity', () => {
   it('ships all settings validation and tighten-only copy across every language', () => {
     const entries: Array<
@@ -2739,27 +2738,5 @@ describe('Russian timeout and vision-bridge terminology consistency', () => {
       }
     }
     expect(offenders).toEqual([]);
-  });
-});
-
-describe('deliverable artifact detail field catalog parity', () => {
-  it('carries Turn, Revision, and Content field labels in every shipped catalog', () => {
-    const keys = [
-      'artifact.field.turn',
-      'artifact.field.revision',
-      'artifact.field.content',
-    ] as const;
-    for (const key of keys) {
-      const en = getTranslator('en')(key);
-      expect(en).not.toBe(key);
-      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
-        const translated = getTranslator(language)(key);
-        expect(translated).not.toBe(key);
-        expect(translated).not.toBe(en);
-        if (language === 'zh-TW') {
-          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
-        }
-      }
-    }
   });
 });

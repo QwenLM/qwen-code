@@ -21,7 +21,6 @@ export function ContextUsagePopover({
   known: observedKnown,
   controls,
   onOpenDetails,
-  onOpenCompactionSettings,
   onShowSnapshot,
   children,
 }: {
@@ -30,7 +29,6 @@ export function ContextUsagePopover({
   known?: boolean;
   controls?: ContextCompressionControls;
   onOpenDetails?: () => void;
-  onOpenCompactionSettings?: () => void;
   onShowSnapshot?: () => void;
   children: ReactElement;
 }) {
@@ -102,7 +100,6 @@ export function ContextUsagePopover({
     if (
       !controls?.canCompress &&
       !onOpenDetails &&
-      !onOpenCompactionSettings &&
       !onShowSnapshot &&
       !(instructionsOpen && controls?.supportsCustomInstructions)
     )
@@ -141,10 +138,6 @@ export function ContextUsagePopover({
   const openDetails = () => {
     closeFromAction();
     onOpenDetails?.();
-  };
-  const openCompactionSettings = () => {
-    closeFromAction();
-    onOpenCompactionSettings?.();
   };
   const showSnapshot = () => {
     closeFromAction();
@@ -353,9 +346,6 @@ export function ContextUsagePopover({
         <ContextCompressionActions
           controls={controls}
           onOpenDetails={onOpenDetails ? openDetails : undefined}
-          onOpenCompactionSettings={
-            onOpenCompactionSettings ? openCompactionSettings : undefined
-          }
           onShowSnapshot={onShowSnapshot ? showSnapshot : undefined}
           preserveFocus={preserveFocus}
           onRequestPin={pinOpen}

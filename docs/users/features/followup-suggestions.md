@@ -31,7 +31,7 @@ On desktop, press `Tab` or `Right Arrow`, or click the suggested text, to fill t
 
 Keyboard completion requires a visible hint, a caret at the end of the draft and no selection. On touch, once typing hides the suggestion, the editing row’s right arrow moves the caret instead of completing the draft.
 
-When Web Shell prioritizes a PR or task action, it hides both the inline prediction and the list of model suggestions. You cannot accept a hidden prediction with a shortcut.
+PR, branch and subtask actions can appear below a reply while the composer shows a single suggestion. Opening a status panel leaves the suggestion available. With multiple model suggestions enabled, status actions take their place below the reply.
 
 ## Clickable follow-up chips
 
