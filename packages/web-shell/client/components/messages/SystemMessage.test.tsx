@@ -1319,7 +1319,7 @@ describe('background continuation', () => {
       expect(toggle).not.toBeNull();
       expect(toggle?.getAttribute('aria-expanded')).toBe('false');
       expect(toggle?.textContent).toContain('Explore');
-      expect(toggle?.textContent).toContain('Queued');
+      expect(toggle?.textContent).toContain('Pending');
       expect(toggle?.textContent).not.toContain('Background agent');
       expect(
         container.querySelector('[role="img"]')?.getAttribute('title'),
@@ -1354,7 +1354,7 @@ describe('background continuation', () => {
     ) as HTMLButtonElement;
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(toggle.textContent).toContain(commandLabel);
-    expect(toggle.textContent).toContain('Queued');
+    expect(toggle.textContent).toContain('Pending');
     expect(toggle.textContent).not.toContain('Background shell');
     expect(toggle.textContent).not.toContain('Awaiting processing');
 
@@ -1368,7 +1368,7 @@ describe('background continuation', () => {
     act(() => toggle.click());
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(toggle.textContent).not.toContain('Background shell');
-    expect(toggle.textContent).toContain('Queued');
+    expect(toggle.textContent).toContain('Pending');
   });
 
   it('uses compact zh-CN pending copy when collapsed and restores full monitor details when expanded', () => {
