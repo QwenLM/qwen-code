@@ -208,7 +208,7 @@
   padding: 5px 10px;
   border: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
   background: color-mix(in srgb, var(--accent) 65%, transparent);
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
   line-height: 1.4;
   cursor: pointer;
   transition: background-color 0.12s ease;
@@ -258,7 +258,7 @@
 .backgroundTaskStatus {
   margin-inline-start: auto;
   flex-shrink: 0;
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   line-height: 1.2;
   color: var(--muted-foreground);
 }
@@ -276,9 +276,17 @@
   transform: rotate(90deg);
 }
 
+:global([dir='rtl']) .backgroundTaskChevron {
+  transform: scaleX(-1);
+}
+
+:global([dir='rtl']) .backgroundTaskChevronExpanded {
+  transform: rotate(90deg);
+}
+
 .backgroundTaskMeta {
   padding-inline-start: 20px;
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   line-height: 1.3;
   color: var(--muted-foreground);
 }
