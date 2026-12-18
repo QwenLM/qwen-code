@@ -597,3 +597,91 @@ it('stages MCP server description and discoveryTimeoutMs independently of timeou
   expect(byId.get('browse:blank')?.description).toBeUndefined();
   expect(byId.get('browse:blank')?.discoveryTimeoutMs).toBeUndefined();
 });
+
+it('assigns sequentialGroup only to sequential: true extension hook groups', () => {
+  const workspace = {
+    tenantId: 'tenant',
+    workspaceId: 'workspace',
+    workspaceGeneration: '1',
+  };
+  const contributions = {
+    skills: [],
+    agents: [],
+    commands: [],
+    context: [],
+    settings: [],
+    mcpServers: {},
+    hooks: {
+      PostToolUse: [
+        {
+          matcher: 'Bash',
+          sequential: true,
+          hooks: [
+            { type: 'command', command: 'echo step-1' },
+            { type: 'command', command: 'echo step-2' },
+          ],
+        },
+        {
+          matcher: 'Bash',
+          hooks: [{ type: 'command', command: 'echo parallel' }],
+        },
+      ],
+    },
+  };
+  const staged = stageManagedExtensionManifests({
+    ...workspace,
+    runtimeSessionId: 'root',
+    command: {
+      operationId: randomUUID(),
+      actorKey: 'a'.repeat(64),
+      expectedRevision: 0,
+      extensions: [],
+    },
+    packages: [
+      {
+        pin: {
+          extensionId: 'ext-a',
+          packageRevision: 1,
+          packageDigest: 'a'.repeat(64),
+        },
+        assetRoot: '/private/package',
+        contributions,
+      },
+    ],
+    baseMcpServers: [],
+    baseHookCatalog: null,
+    mcp: new ManagedMcpRuntime(workspace, async () => undefined, {
+      version: 1,
+      servers: [],
+    }),
+    hooks: new ManagedHookRuntime(workspace, async () => undefined, {
+      version: 1,
+      catalogs: [],
+    }),
+    hydrated: () => ({ contributions, environment: {} }),
+  });
+  const hooks = staged.hookManifest.catalogs[0]!.hooks;
+  expect(
+    hooks.map((h) => ({
+      hookId: h.hookId,
+      sequential: h.sequential,
+      sequentialGroup: h.sequentialGroup,
+    })),
+  ).toEqual([
+    {
+      hookId: 'ext-a:PostToolUse:0:0',
+      sequential: true,
+      sequentialGroup: 'ext-a:PostToolUse:0',
+    },
+    {
+      hookId: 'ext-a:PostToolUse:0:1',
+      sequential: true,
+      sequentialGroup: 'ext-a:PostToolUse:0',
+    },
+    {
+      hookId: 'ext-a:PostToolUse:1:0',
+      sequential: false,
+      sequentialGroup: undefined,
+    },
+  ]);
+});

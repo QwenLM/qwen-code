@@ -9,6 +9,7 @@ import { XIcon } from 'lucide-react';
 import { useIsLargeScreen } from '../../hooks/useIsLargeScreen';
 import { useI18n } from '../../i18n';
 import {
+  canonicalKey,
   isWatchActivePhase,
   watchPhase,
   watchPrUrlKey,
@@ -94,8 +95,15 @@ export function AutofixPrWatchDetails({
       );
     }
   }
+  const watchError = ctx.errorForWorkspace
+    ? ctx.errorForWorkspace(cwd)
+    : ctx.error;
+  const locallyStarted = Boolean(
+    prKey && ctx.locallyStartedPrKeys?.has(canonicalKey(prKey)),
+  );
   const canRun =
-    !ctx.error &&
+    !watchError &&
+    !locallyStarted &&
     here &&
     !session?.isArchived &&
     !session?.worktreeRemoved &&
@@ -128,9 +136,9 @@ export function AutofixPrWatchDetails({
           <XIcon />
         </Button>
       </div>
-      {ctx.error && (
+      {watchError && (
         <div role="status">
-          {t('autofixPrWatches.loadFailed')}: {ctx.error}
+          {t('autofixPrWatches.loadFailed')}: {watchError}
         </div>
       )}
       {otherDecisions}
@@ -158,13 +166,16 @@ export function AutofixPrWatchDetails({
                 onClick: () =>
                   act(async () => {
                     if (ctx.fleet?.preferences.strict) {
-                      await ctx.fleet.startWatchNonPreemptive({
+                      const outcome = await ctx.fleet.startWatchNonPreemptive({
                         prUrl: activeWatch.url,
                         prNumber: activeWatch.pr,
                         sessionId: activeWatch.session,
                         workspaceCwd: cwd,
                         fallbackPrompt: resumeCommand(activeWatch),
                       });
+                      if (outcome.ok && !outcome.alreadyInFlight && prKey) {
+                        ctx.markLocallyStarted?.(prKey);
+                      }
                       return;
                     }
                     await ctx.startInSession({
@@ -172,7 +183,9 @@ export function AutofixPrWatchDetails({
                       sessionId: activeWatch.session,
                       workspaceCwd: cwd,
                       failureFallback: t('autofixPrWatches.resumeFailed'),
+                      surfaceFailure: true,
                     });
+                    if (prKey) ctx.markLocallyStarted?.(prKey);
                   }),
               }
             : undefined

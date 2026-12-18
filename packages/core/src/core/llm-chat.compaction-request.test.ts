@@ -200,6 +200,9 @@ describe('the request sent after a compaction', () => {
       'startup context',
     );
     expect(sentContents(generateContentStream, 1)).toContain('startup context');
+    expect(generateContentStream.mock.calls[1][0].contents.at(-1)).toEqual(
+      user('latest'),
+    );
   });
 
   it('keeps the images of the turn being sent inline in the reactive retry', async () => {
@@ -380,6 +383,31 @@ describe('the request sent after a compaction', () => {
       if (fillsWindow) expect(sentTokens).toBe(contextWindowSize);
     },
   );
+
+  it('keeps the original history when the recovery turn leaves no room for output', async () => {
+    const window = 32_768;
+    const history = [user('monitor progress'), model('working')];
+    const chat = new LlmChat(makeConfig(vi.fn(), window), {}, history);
+    const summary = [user('x'.repeat((window - 50) * 4)), model('ack')];
+    vi.spyOn(ChatCompressionService.prototype, 'compress').mockResolvedValue({
+      newHistory: summary,
+      info: {
+        compressionStatus: CompressionStatus.COMPRESSED,
+        originalTokenCount: estimateContentTokens(history),
+        newTokenCount: estimateContentTokens(summary),
+      },
+    });
+
+    const info = await chat.tryCompress('prompt-id', true, undefined, {
+      repetitiveToolCalls: true,
+      trailingNonToolPartsAfterRepetitiveCompaction: [],
+    });
+
+    expect(info.compressionStatus).toBe(
+      CompressionStatus.COMPRESSION_FAILED_INFLATED_TOKEN_COUNT,
+    );
+    expect(chat.getHistoryShallow()).toEqual(history);
+  });
 
   it.each([
     {
