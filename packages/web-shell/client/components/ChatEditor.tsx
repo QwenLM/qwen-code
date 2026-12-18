@@ -5472,7 +5472,8 @@ export const ChatEditor = memo(
                 </button>
               </div>
             )}
-            {core.shellMode &&
+            {!disabled &&
+              core.shellMode &&
               !core.hasContent &&
               (core.shellHistoryQuickItems?.length ?? 0) > 0 && (
                 <ShellHistoryQuickStrip

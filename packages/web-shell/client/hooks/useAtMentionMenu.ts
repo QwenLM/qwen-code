@@ -1480,7 +1480,7 @@ export function useAtMentionMenu({
         : (getTouchEditor?.() ?? null);
       if (!editor) return false;
       if (current.loading) {
-        return shellModeRef.current ? current.items.length > 0 : true;
+        return !shellModeRef.current;
       }
       const item = current.items[index ?? current.selectedIndex];
       if (!item) return false;

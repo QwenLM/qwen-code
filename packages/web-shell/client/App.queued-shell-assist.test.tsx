@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import {
   flush,
+  mockConnection,
   mockSessionActions,
   renderApp,
   testState,
@@ -69,5 +70,40 @@ describe('App queued shell command panel wiring', () => {
     expect(rows()).toHaveLength(0);
     expect(testState.prompt).toBe('!echo second');
     expect(mockSessionActions.sendShellCommand).not.toHaveBeenCalled();
+  });
+
+  it('clears queued shell commands and warns when the runtime stops', async () => {
+    const onToast = vi.fn();
+    const { container, rerender } = renderApp({ language: 'en', onToast });
+    await flush();
+
+    act(() => {
+      testState.streamingState = 'responding';
+      rerender({ language: 'en', onToast });
+    });
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit('!echo first');
+      await Promise.resolve();
+    });
+    await flush();
+
+    const rows = () =>
+      Array.from(
+        container.querySelectorAll('[data-web-shell-queued-shell-command]'),
+      );
+    expect(rows()).toHaveLength(1);
+    onToast.mockClear();
+
+    act(() => {
+      mockConnection.runtimeStopped = true;
+      rerender({ language: 'en', onToast });
+    });
+    await flush();
+
+    expect(rows()).toHaveLength(0);
+    expect(onToast).toHaveBeenCalledWith(
+      'warning',
+      '1 queued shell command will not run.',
+    );
   });
 });

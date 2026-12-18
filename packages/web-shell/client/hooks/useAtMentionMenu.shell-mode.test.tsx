@@ -80,6 +80,10 @@ afterEach(() => {
 
 const listDirectory = vi.fn();
 
+afterEach(() => {
+  listDirectory.mockReset();
+});
+
 function directoryListing() {
   listDirectory.mockResolvedValue({
     kind: 'list',
@@ -361,6 +365,8 @@ describe('useAtMentionMenu shell mode path completion', () => {
       '[@mention] stale insertion range',
       expect.objectContaining({ from: 0, to: 4, docLength: 2 }),
     );
+    warn.mockRestore();
+    expect(vi.isMockFunction(console.warn)).toBe(false);
   });
 
   it('closes without inserting when the recorded range no longer starts with @', async () => {
@@ -389,6 +395,8 @@ describe('useAtMentionMenu shell mode path completion', () => {
       from: 0,
       to: 4,
     });
+    warn.mockRestore();
+    expect(vi.isMockFunction(console.warn)).toBe(false);
   });
 
   it('closes without inserting when a stale non-path item is accepted in shell mode', async () => {
@@ -440,6 +448,33 @@ describe('useAtMentionMenu shell mode path completion', () => {
     act(() => expect(latest!.refreshForView(view)).toBe(true));
     expect(latest!.state?.loading).toBe(true);
     expect(latest!.state?.items).toEqual([]);
+    act(() => expect(latest!.accept()).toBe(false));
+  });
+
+  it('does not swallow Enter while shell-mode loading retains previous-query items', async () => {
+    vi.useFakeTimers();
+    const searchWorkspaceFiles = vi
+      .fn()
+      .mockResolvedValueOnce(['src/App.tsx'])
+      .mockImplementationOnce(() => new Promise<string[]>(() => {}));
+    const view = makeView('@App');
+    mount({
+      shellMode: true,
+      actions: { searchWorkspaceFiles, listDirectory },
+      view,
+    });
+    act(() => latest!.refreshForView(view));
+    await runDebounce();
+    expect(latest!.state?.items).toHaveLength(1);
+
+    (view as unknown as { state: EditorState }).state = EditorState.create({
+      doc: '@Appx',
+      selection: { anchor: 5 },
+    });
+    act(() => latest!.refreshForView(view));
+    await runDebounce();
+    expect(latest!.state?.loading).toBe(true);
+    expect(latest!.state?.items).toHaveLength(1);
     act(() => expect(latest!.accept()).toBe(false));
   });
 
@@ -499,5 +534,10 @@ describe('useAtMentionMenu shell mode path completion', () => {
     expect(latest!.state?.providers.map((provider) => provider.id)).toEqual([
       'files',
     ]);
+  });
+
+  it('resets the shared listDirectory mock between tests', () => {
+    expect(listDirectory).not.toHaveBeenCalled();
+    expect(listDirectory.getMockImplementation()).toBeUndefined();
   });
 });

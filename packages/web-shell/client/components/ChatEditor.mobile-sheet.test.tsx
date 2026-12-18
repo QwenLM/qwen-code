@@ -1003,6 +1003,17 @@ describe('ChatEditor mobile sheet and context placement', () => {
     expect(composerCoreState.submitText).not.toHaveBeenCalled();
   });
 
+  it('hides the shell history quick strip while the composer is disabled', () => {
+    composerCoreState.shellMode = true;
+    composerCoreState.shellHistoryQuickItems = ['ls -la'];
+    const container = renderChatEditor({ disabled: true });
+    expect(
+      container.querySelectorAll(
+        '[data-web-shell-shell-history-quick-command]',
+      ),
+    ).toHaveLength(0);
+  });
+
   it('keeps pinned models in the picker without a composer strip', () => {
     const key = 'qwen:model-shortcuts:test';
     const onSelectModel = vi.fn();
