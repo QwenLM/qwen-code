@@ -3,7 +3,7 @@
 [English](bun-aot-evaluation.md) | [简体中文](bun-aot-evaluation.zh-CN.md)
 
 - **关联 Issue：** [#21268](https://github.com/QwenLM/qwen-code/issues/21268)（[#11607](https://github.com/QwenLM/qwen-code/issues/11607) 的定向跟进）
-- **评估提交：** `d3691a9c7d77108638beaff5db0f9b1440800c86`（`origin/main`）
+- **评估提交：** `d3691a9c7d77108638beaff5db0f9b1440800c86`（分支创建时的 `main`，即本 PR 的 merge-base；此后 `main` 已前进，下文所有测量均针对该提交）
 - **测试主机：** Linux x64（`5.10.134-19.3.1.al8.x86_64`），4 vCPU（`Intel(R) Xeon(R) Platinum 8369B @ 2.70GHz`），16 GB 内存
 - **固定运行时版本：**
   - Node.js `v24.22.3`
@@ -31,7 +31,7 @@
 
 **结论建议（检查点 5 — 有条件推进）：**
 
-1. **值得面向 opt-in 独立构建推进**：冷启动延迟下降约 82%–92%，就绪 RSS 下降约 50%–54%，远超 20–40% / 15–30% 目标线。在 31 资源 / 90 技能夹具上，冷启动 Bun AOT ACP worker 从拉起到完成 `session/new` 仅需 **172.5 ms**，无需常驻 standby 内存即可追平 Node 热 standby 命中（**178 ms**）。
+1. **值得面向 opt-in 独立构建推进**：冷启动延迟下降约 82%–92%，就绪 RSS 下降约 50%–54%，远超 20–40% / 15–30% 目标线。在 31 资源 / 90 技能夹具上，冷启动 Bun AOT ACP worker 从拉起到完成 `session/new` 仅需 **172.5 ms**，在数值上接近 Node 热 standby 命中（**178 ms**），且无需常驻 standby 内存。两者并非同一口径：`172.5 ms` 计的是直接拉起 worker 到 `session/new` 的耗时，而 `178 ms` 是 daemon `POST /session` 由预热 standby worker 直接应答的耗时；并且 AOT 分组没有端到端的 daemon 路径可测——未修改的 AOT daemon 返回 HTTP 500（见检查点 3）。
 2. **当前不应直接发布**，需先满足以下前提：
    - 修复检查点 2–3 暴露的 5 个独立可执行文件兼容阻塞项（ICU 探测、`resolveBundleDir` 对配套资产 / Rust 扫描器 / ripgrep 的解析、daemon 拉起 ACP 子进程参数、CLI relaunch 参数，以及 `dist/chunks/` 下的 JS Worker 加载）。
    - 等待上游 Bun 在稳定版发布 `--aot`（`bun compile`）（目前仅存在于 `1.5.0-canary.1`，稳定版 `1.4.5` 与仓库固定的 `1.4.4` 均未包含）。
@@ -88,10 +88,10 @@ node scripts/startup-benchmark/benchmark.mjs \
 
 按上述分组定义，复现步骤如下：
 
-1. 用检查点 2 中记录的完全相同的命令与参数，从同一份 `dist/` 构建各编译分组，并把 `qwen-bytecode`、`qwen-aot` 放在其同级资源目录旁。
+1. 用检查点 2 中记录的完全相同的命令与参数，从同一份 `dist/` 构建各编译分组，并把 `qwen-bytecode`、`qwen-aot` 放在其同级资源目录旁。需要构建两套产物：`-p` 与 ACP 场景使用未修改的 `dist/`，交互式场景使用做了 ICU 绕过的 `dist/` 副本（见检查点 2），因为未修改的 `origin/main` 在独立可执行文件下会直接中止交互式启动。
 2. 每个场景跑 2 轮预热 + 20 轮计数，每轮把五组顺序整体左移一位（例如第 `i` 轮从第 `i % 5` 组开始；数据集只记录各组每轮数值，未记录当轮顺序），固定 `QWEN_TUI_RENDERER=ink`，并按数据集记录的缓存策略执行：热缓存场景使用每组独立且持久的 `BUN_RUNTIME_TRANSPILER_CACHE_PATH`；`headlessCold` 使用每轮全新的 `TMPDIR` 且 `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0`；两个 ACP 场景使用每轮全新的 `NODE_COMPILE_CACHE` 且 `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0`。
 3. ACP 场景直接以 `--acp --experimental-acp` 加 `QWEN_CODE_NO_RELAUNCH=true` 启动每组（绕开 `spawnChannel.ts`，见检查点 3），计时 `initialize`、`session/new` 与 spawn → `session/new`，并在 `initialize` 时刻采样进程树 RSS。夹具分组用 `scripts/benchmarks/acp-first-session/fixture.mjs` 构造工作区；两个 ACP 场景均为 0 次 standby 命中。
-4. 所有指标用 `lib.mjs` 的 `quantiles()` 归约（对每组 20 轮取 P50/P75/P95），并记录各组失败数。交互式 bytecode 与 AOT 分组还需要检查点 2 中说明的实验专用 ICU 探测绕过，因为未修改的 `origin/main` 在独立可执行文件下会直接中止交互式启动。
+4. 所有指标用 `lib.mjs` 的 `quantiles()` 归约（对每组 20 轮取 P50/P75/P95），并记录各组失败数；交互式 bytecode 与 AOT 分组使用第 1 步中做过 ICU 绕过的那套产物。
 
 ---
 
@@ -146,7 +146,7 @@ Bun AOT 编译期主要告警（共 269 条）：`TS100058` 动态正则（189�
 - **Standby 命中单独报告（Node daemon，同夹具 3 轮）：**
   - 冷路径 `POST /session`（`QWEN_SERVE_PREHEAT_BRIDGE=0`）：`2,466 / 2,514 / 2,552 ms`（中位数 **2,514 ms**）
   - 热 standby 命中（`preheat.status === "succeeded"`）：`160 / 178 / 198 ms`（中位数 **178 ms**）
-  - **冷启动** Bun AOT ACP worker（0 次 standby 命中，20 轮 P50）：`initialize` **130.0 ms**，`spawn → session/new` **172.5 ms** —— 不依赖常驻 standby 内存即达到 Node 热 standby 命中水平。
+  - **冷启动** Bun AOT ACP worker（0 次 standby 命中，20 轮 P50）：`initialize` **130.0 ms**，`spawn → session/new` **172.5 ms**，在数值上接近上面的 Node 热 standby 命中，且不依赖常驻 standby 内存。两者口径不同：`172.5 ms` 只覆盖直接拉起 worker 的过程，而 `178 ms` 是 daemon `POST /session` 的耗时（含 HTTP 与 standby 派发）；AOT 分组更是完全无法经 daemon 测量——它返回 HTTP 500（见本节第 1 部分）。因此这只是一个数值对照，不代表端到端性能等效。
 
 ---
 

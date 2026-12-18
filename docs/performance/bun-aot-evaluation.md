@@ -3,7 +3,7 @@
 [English](bun-aot-evaluation.md) | [简体中文](bun-aot-evaluation.zh-CN.md)
 
 - **Issue:** [#21268](https://github.com/QwenLM/qwen-code/issues/21268) (follow-up to [#11607](https://github.com/QwenLM/qwen-code/issues/11607))
-- **Evaluated commit:** `d3691a9c7d77108638beaff5db0f9b1440800c86` (`origin/main`)
+- **Evaluated commit:** `d3691a9c7d77108638beaff5db0f9b1440800c86` (`main` at branch time, i.e. this PR's merge-base; `main` has advanced since, and every measurement below is against this commit)
 - **Host:** Linux x64 (`5.10.134-19.3.1.al8.x86_64`), 4 vCPUs (`Intel(R) Xeon(R) Platinum 8369B @ 2.70GHz`), 16 GB RAM
 - **Pinned runtimes:**
   - Node.js `v24.22.3`
@@ -31,7 +31,7 @@
 
 **Recommendation (Checkpoint 5 — conditional GO):**
 
-1. **Worth pursuing as an opt-in standalone preview**, because cold startup drops by ~82%–92% and readiness RSS drops by ~50%–54%, far beyond the 20–40% / 15–30% bar. A cold Bun AOT ACP worker reaches `session/new` in **172.5 ms** on the 31-resource / 90-skill fixture — matching a warm Node standby hit (**178 ms**) without standby memory overhead.
+1. **Worth pursuing as an opt-in standalone preview**, because cold startup drops by ~82%–92% and readiness RSS drops by ~50%–54%, far beyond the 20–40% / 15–30% bar. A cold Bun AOT ACP worker reaches `session/new` in **172.5 ms** on the 31-resource / 90-skill fixture, numerically close to a warm Node standby hit (**178 ms**) without standby memory overhead. The two figures are not the same measurement — `172.5 ms` times a direct worker spawn to `session/new`, while `178 ms` is the daemon's `POST /session` response served from a preheated standby worker — and no end-to-end AOT daemon path was measured, because the unmodified AOT daemon returns HTTP 500 (Checkpoint 3).
 2. **Do not ship yet** until:
    - All five standalone-executable compatibility blockers documented in Checkpoints 2–3 are fixed (ICU probe, `resolveBundleDir` for sibling assets / Rust scanner / ripgrep, daemon ACP child spawn, CLI relaunch argv, and JS worker loading from `dist/chunks/`).
    - Upstream Bun ships `--aot` (`bun compile`) in a stable release (currently experimental on `1.5.0-canary.1`, absent in stable `1.4.5` and the repo's pinned `1.4.4`).
@@ -88,10 +88,10 @@ The Checkpoint 3–4 measurements additionally need five arms rotated inside one
 
 With those arms, reproduce the dataset as follows:
 
-1. Build the compiled arms once from the same `dist/` using the exact commands and flags in Checkpoint 2, keeping `qwen-bytecode` and `qwen-aot` next to their sibling assets.
+1. Build the compiled arms from the same `dist/` using the exact commands and flags in Checkpoint 2, keeping `qwen-bytecode` and `qwen-aot` next to their sibling assets. Build two artifact sets: unmodified `dist/` for the `-p` and ACP scenarios, and the ICU-bypassed copy of `dist/` (Checkpoint 2) for the interactive scenario, because unmodified `origin/main` aborts interactive startup under a standalone executable.
 2. Run 2 warmup plus 20 measured rounds per scenario, rotating all five arms left by one position each round (for example, round `i` starts at arm `i % 5`; the dataset records per-arm round values but not the order used), pinned to `QWEN_TUI_RENDERER=ink`, and apply each scenario's recorded cache policy: a persistent per-arm `BUN_RUNTIME_TRANSPILER_CACHE_PATH` for the warm scenarios, a fresh per-run `TMPDIR` with `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0` for `headlessCold`, and a fresh per-run `NODE_COMPILE_CACHE` with `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0` for both ACP scenarios.
 3. Measure the ACP scenarios by spawning each arm directly with `--acp --experimental-acp` and `QWEN_CODE_NO_RELAUNCH=true` (bypassing `spawnChannel.ts`, see Checkpoint 3), timing `initialize`, `session/new` and spawn → `session/new`, and sampling process-tree RSS at `initialize`. The fixture arm builds its workspace with `scripts/benchmarks/acp-first-session/fixture.mjs`; both ACP scenarios run with 0 standby hits.
-4. Reduce every metric with `quantiles()` from `lib.mjs` (P50/P75/P95 over each arm's 20 rounds) and record per-arm failures. The interactive bytecode and AOT arms also need the experiment-only ICU-probe bypass described in Checkpoint 2, because unmodified `origin/main` aborts interactive startup under a standalone executable.
+4. Reduce every metric with `quantiles()` from `lib.mjs` (P50/P75/P95 over each arm's 20 rounds) and record per-arm failures, running the interactive bytecode and AOT arms against the ICU-bypassed artifacts from step 1.
 
 ---
 
@@ -146,7 +146,7 @@ Bypassing `spawnChannel.ts`'s argv bug by spawning each runtime/executable direc
 - **Standby hits reported separately (Node daemon, 3 rounds on same fixture):**
   - Cold `POST /session` (`QWEN_SERVE_PREHEAT_BRIDGE=0`): `2,466 / 2,514 / 2,552 ms` (median **2,514 ms**)
   - Warm standby hit (`preheat.status === "succeeded"`): `160 / 178 / 198 ms` (median **178 ms**)
-  - Direct **cold** Bun AOT ACP worker (0 standby hits, 20-round P50): `initialize` **130.0 ms**, `spawn → session/new` **172.5 ms** — matching a warm Node standby hit without keeping an idle standby process in memory.
+  - Direct **cold** Bun AOT ACP worker (0 standby hits, 20-round P50): `initialize` **130.0 ms**, `spawn → session/new` **172.5 ms**, numerically close to the warm Node standby hit above without keeping an idle standby process in memory. The boundaries differ: `172.5 ms` covers only the direct worker spawn, while `178 ms` is the daemon's `POST /session` latency including HTTP and standby dispatch, and the AOT arm cannot be measured through the daemon at all because it returns HTTP 500 (section 1). Read this as a numerical comparison, not as equivalent end-to-end performance.
 
 ---
 
