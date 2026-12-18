@@ -2116,6 +2116,32 @@ describe('voice-transcriber', () => {
         globalKeyterms,
       ),
     ).toBe(false);
+    // Braces/brackets plus ordinary prose punctuation must stay speech too.
+    for (const suffix of [
+      ' Use { and } when writing objects: see the schema.',
+      " Use '{' and '}' when writing objects.",
+      " Review the plan: [step one] and 'next' items.",
+      " Use { and } for objects: 'TypeScript' is the schema.",
+    ]) {
+      expect(
+        isKeytermEcho(`${denseTechnicalDictation}${suffix}`, globalKeyterms),
+      ).toBe(false);
+    }
+    // Colon-quoted pairs without braces/brackets stay speech.
+    expect(
+      isKeytermEcho(
+        `${denseTechnicalDictation} Note: 'TypeScript' and schema: 'YAML'.`,
+        globalKeyterms,
+      ),
+    ).toBe(false);
+    // Arrow-only code scaffolding still counts as code syntax when wrapped.
+    const arrowHallucination = [
+      'const mapIt = (items) => {',
+      "  return ['Qwen', 'MCP', 'grep', 'regex', 'localhost', 'codebase', 'TypeScript', 'JavaScript', 'JSON', 'YAML', 'OAuth', 'webhook', 'gRPC', 'dotfiles'];",
+      '  // generated manifest metadata placeholder draft record entry value temp',
+      '};',
+    ].join('\n');
+    expect(isKeytermEcho(arrowHallucination, globalKeyterms)).toBe(true);
 
     // Code-scaffolded wrapped hallucinations whose non-keyterm code tokens
     // dilute transcriptRatio below 0.55 are still wrapped echoes.

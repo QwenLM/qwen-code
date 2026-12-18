@@ -777,7 +777,9 @@ export function isKeytermEcho(
     (keytermRatio >= MIN_KEYTERM_SET_ECHO_RATIO ||
       overlap >= MIN_ABSOLUTE_KEYTERM_ECHO_TOKENS);
   const hasCodeSyntax =
-    /[{}[\]]/.test(transcript) && /[:;="'`]|=>/.test(transcript);
+    /[{}[\]]/.test(transcript) &&
+    (/(?:[:=]\s*[[{]\s*['"`]|=>)/.test(transcript) ||
+      (transcript.match(/[:=]\s*['"`]/g)?.length ?? 0) >= 2);
   const isWrappedEcho =
     keyset.size >= MIN_WRAPPED_ECHO_KEYSET_SIZE &&
     uniqueMatched >= MIN_WRAPPED_ECHO_UNIQUE_TOKENS &&
