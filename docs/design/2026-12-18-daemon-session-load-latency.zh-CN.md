@@ -1,0 +1,55 @@
+# 通过并行恢复检查、有界查找缓存与慢加载诊断降低 `POST /session/:id/load` 延迟
+
+[English](2026-12-18-daemon-session-load-latency.md) | [简体中文](2026-12-18-daemon-session-load-latency.zh-CN.md)
+
+状态：已实现并完成本地验证（基线 `812d5fc9092e`，切片提交 `cf28f0a32e9e`，集成 A/B `05ab03514824`）。
+
+## 问题背景
+
+线上 `v0.30.6` Daemon 4.9 小时内 172 次 `POST /session/:id/load` 累计耗时 **143s**，P50 **747ms**、P95 **2,247ms**、Max **7,335ms**（64% >=500ms，26% >=1,000ms）。
+
+核实了三处具体开销来源：
+
+1. `packages/cli/src/serve/server/session-restore.ts` 的 `restoreSessionCore` 在进入 ACP load 前串行执行三项无副作用只读检查（`assertSessionRestorable`、creation/live 元数据读取与 `readWorktreeSessionStrict`），恢复后又串行执行显示名回填与近期 prompt terminal 读取。
+2. `packages/cli/src/acp-integration/acpAgent.ts` 每次冷 `loadSession` / `unstable_resumeSession` 即使在 `daemonRoot === loadDir` 场景下也重复调用 `realpathSync.native`，并在 `resolvePersistedSessionIdForRestore` 中对 `chats/`（`qwen-code` 含 12,752 文件）与 `chats/archive/` 做全目录 `readdir`。
+3. `acp-session-start-profiler.ts` 默认阈值为 1,000ms 且 `unstable_resumeSession` 遗漏 `profiler.finish()`，导致 500–999ms 慢恢复缺乏阶段拆解日志。
+
+## 目标与非目标
+
+### 目标
+
+- 在 `restoreSessionCore` 中并行化无副作用只读检查与恢复后回填，同时 100% 保持原错误优先级、ownership 锁、archive 协调围栏及 channel/live-conversation 语义。
+- 通过带严格失效围栏的有界目录查找与同目录快路径，消除 ACP 冷 `loadSession` / `unstable_resumeSession` 的冗余 `realpathSync.native` 与全目录 `readdir`，不破坏每请求 settings 新鲜度与多工作区信任隔离。
+- 为 `load` 与 `resume` 补齐 `>=500ms` 单行无敏感内容阶段拆解日志（低于阈值静默），同时使 `acpAgent.ts` 净减行数。
+
+### 非目标
+
+- 不变更 ACP 协议结构或会话所有权/归档锁顺序。
+- 不跨 settings/`.env` 修改缓存可变 `LoadedSettings`，也不跳过 `getSessionLocation` 项目归属校验。
+
+## 方案设计
+
+### 1. Daemon 侧并行只读检查与恢复后回填（`session-restore.ts`）
+
+- 确定 `restoredStorageSessionId` 后，通过 `Promise.allSettled` 并行发起 `assertSessionRestorable`、creation/live 元数据加载及（非 live 运行时的）`readWorktreeSessionStrict`，再严格按原顺序校验并抛出错误。
+- 恢复收尾阶段并行执行 `hydrateSessionDisplayName` 与 `readRecentPromptTerminals`，保持 `assertRuntimeGenerationOpen` 清理和错误顺序不变。
+
+### 2. ACP 侧有界恢复辅助模块（`packages/cli/src/acp-integration/session-load-helpers.ts`、`acpAgent.ts`）
+
+- `loadSessionSettingsForRestore`：当 `path.resolve(daemonRoot) === path.resolve(loadDir)` 时跳过 `isDaemonOwnWorkspace` 的重复 `realpathSync.native`，直通 `loadSettingsCached`（仍按 settings/`.env` 的 mtime/size/ino 与 trust 状态即时失效）；跨目录/worktree 仍走完整 `loadSessionSettings`。
+- `resolvePersistedSessionIdForRestoreCached`：为 `chats/` 与 `chats/archive/` 维护有界 LRU（上限 32 目录）的小写文件名索引，配 `mtimeMs:ctimeMs:ino` 校验与 50ms racily-clean 窗口；单候选命中时跳过全量 `readdir` 直接经 `getSessionLocation` 校验可读性与项目归属。miss、多候选冲突、新鲜变更目录、异常或局部 mock 一律回退权威 `resolvePersistedSessionIdForRestore`。
+- `createSessionRestoreDiagnosticProfiler`：复用 `createAcpSessionRestoreProfiler` 并将默认阈值设为 **500ms**，超阈值时向 `debugLogger.warn` 与 `stderr` 输出单行阶段拆解（`[ACP] Slow session_restore[load|resume] ...`），低于阈值完全静默；同步为 `unstable_resumeSession` 补齐 `profiler.finish()`。
+
+## 设计决策、约束与风险
+
+- **严格保持错误优先级**：采用 `Promise.allSettled` 加按原顺序检查，避免后续检查报错掩盖前置标准错误（如 `SessionNotFoundError` 与 worktree 校验错误）。
+- **棘轮合规**：将 `resolvePersistedSessionIdForRestore` 迁入 `session-load-helpers.ts` 后，`acpAgent.ts` 实现净减 **-6 行**。
+
+## 验证计划与验收标准
+
+- 单元测试（`packages/cli`）：7 个恢复/辅助套件（195/195 通过，含新增 `session-restore.parallel.test.ts` 与 `session-load-helpers.test.ts`）+ `acpAgent.test.ts` load/resume 套件（`env -u QWEN_CODE_SERVE` 下 132/132 通过）。
+- 打包 Daemon 真机 A/B（集成提交 `05ab03514824` vs 基线 `812d5fc9092e`，5 次真实 `POST /session/:id/load` 全 `200 OK`）：首启冷加载 `827.0ms → 781.5ms`，暖后段加载 `69.6–70.1ms → 50.4–52.4ms`（降约 25%）。
+
+## 后续工作
+
+- 依托新增的 `>=500ms` `[ACP] Slow session_restore` 阶段耗时线上日志，按实际主耗时阶段（`config_setup` 或 `history_replay`）开展后续定向优化。
