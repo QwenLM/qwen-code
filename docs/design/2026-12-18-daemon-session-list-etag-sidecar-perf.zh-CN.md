@@ -2,7 +2,7 @@
 
 [English](2026-12-18-daemon-session-list-etag-sidecar-perf.md) | [简体中文](2026-12-18-daemon-session-list-etag-sidecar-perf.zh-CN.md)
 
-状态：已实现并完成本地验证（基线 `812d5fc9092e`，切片提交 `219f6d40f7a7`，集成 A/B `05ab03514824`）。
+状态：已实现并完成本地验证（已合入最新 `origin/main` `00b38be88083`，集成 A/B `05ab03514824`）。
 
 ## 问题背景
 
@@ -31,30 +31,30 @@
 
 ### 1. 用 Cron 文件印记围栏替代 `scheduled_task` 一票否决
 
-- 在 `session-list-etag.ts` 中对 `getCronFilePath(workspaceCwd)` 采集 no-follow `lstat` 印记（常规文件记录 `(dev, ino, size, mtimeMs, ctimeMs)`，不存在时记录缺失标记与父目录身份）。
-- 遇到符号链接或不可读错误一律 fail-closed（返回 `undefined`），跳过 fast-ETag 录制。
+- 在 `session-list-etag.ts` 中对 `getCronFilePath(workspaceCwd)` 采集 no-follow `lstat` 印记（常规文件记录 `(dev, ino, nlink, size, mtimeNs, ctimeNs)`，不存在时记录缺失标记与父目录身份）。
+- 遇到符号链接或不可读错误一律 fail-closed（返回 `undefined`），跳过 fast-ETag 录制；若 `markPendingTaskSessions` 期间 `readCronTasks` 发生读取失败，同步调用 `onCatalogVersionsObserved(undefined)` 阻止将缺失 `scheduledTaskPending` 的残缺页写入快路径缓存。
 - 在 `captureSessionListEtagBefore` 与 `recordSessionListResponseEtag` 之间执行 before/after TOCTOU 围栏及 `COARSE_FS_CLOCK_TICK_MS`（50ms）时钟沉降校验；在 `checkFastSessionListNotModified` 中校验 `cronTasksStamp`，同步覆盖 `GET /workspaces/:ws/sessions` 与 `POST /sessions/catalog`。
 
 ### 2. 单次请求作用域的 Worktree 祖先 `lstat` 去重
 
 - 在 `worktreeTargetsStillMatch` 与 ETag 录制阶段引入严格限于单次调用的 `DirectoryAncestorStampCache`，使共享 `.qwen/worktrees` 的同批 worktree 每轮仅对每个唯一祖先目录 `lstat` 一次。
-- 将单调用方 `AbortSignal` 与共享单飞 Promise 隔离，避免单个取消的请求污染兄弟校验。
+- 将单调用方 `AbortSignal` 隔离在外层 `runWorktreeStatSingleFlight` 边界，避免单个取消的请求污染兄弟校验。
 
 ### 3. 15s Watchdog 探测后安全重建 `persistedSidecarMasks`
 
 - 为 PR、worktree、artifacts、goal、prompt-ledger 五类 sidecar 读取器补充 `onObservedFile` 回调：文件存在或非 abort 读失败均置位（fail-safe，绝不将读失败误判为缺失）。
-- 为每个工作区槽位维护单调递增的 `sidecarMaskDirtyEpoch`。全量探测（`activeMask === undefined`）完成后，仅在 `isWatcherHealthy()` 成立、当前 load 未被替换且探测期间 `sidecarMaskDirtyEpoch` 未推进时写回重建位图。
+- 通过 `sidecarMaskEligibleSessions`（`WeakSet`）与模块级单调递增计数器 `sidecarMaskDirtyEpoch` 控制重建边界。全量探测（`activeMask === undefined`）完成后，仅对原始带 scanner `sidecarMask` 的行，在 `isWatcherHealthy()` 成立、当前 load 未被替换且探测期间 `sidecarMaskDirtyEpoch` 未推进时写回重建位图；JS 回退路径产生的行保留既有重验契约。
 
 ## 设计决策、约束与风险
 
 - **禁止跨请求缓存 symlink 检查**：`DirectoryAncestorStampCache` 严格绑定单次校验或录制周期，保持逐请求 symlink 替换检测语义不变。
 - **粗粒度时钟沉降窗口**：`scheduled_tasks.json` 写入后 50ms 内跳过 fast-ETag 录制，期间请求仍正常返回 200/304。
-- **文件行数约束**：`session-list.ts` 当前约 4,970 行（本次净增 +72 行，位于棘轮绿色区间内），后续切片若继续修改需先抽离同级 helper。
+- **文件行数约束**：`session-list.ts` 当前约 4,975 行（位于棘轮绿色区间内），后续切片若继续修改需先抽离同级 helper。
 
 ## 验证计划与验收标准
 
-- 单元测试（`packages/cli`）：8 个 session-list 套件全部通过（51/51），新增 `session-list-etag.s1-perf.test.ts` 覆盖 `scheduled_task` fast-304 命中与 cron 变更失效、worktree 祖先 `lstat` 去重及 symlink 替换失效、15s 后 mask 重建与竞态围栏。
-- Build、typecheck、ESLint、Prettier 与 `scripts/ts-file-size-ratchet.mjs --base 812d5fc9092e` 全部通过。
+- 单元测试（`packages/cli`）：9 个 session-list 套件（含 `session-list.test.ts` 与新增 `session-list-etag.s1-perf.test.ts`）覆盖 `scheduled_task` fast-304 命中、cron 变更/读失败失效、worktree 祖先 `lstat` 去重及 symlink 替换失效、15s 后 mask 重建与竞态围栏及 JS 回退资格隔离。
+- Build、typecheck、ESLint、Prettier 与 `scripts/ts-file-size-ratchet.mjs` 全部通过。
 - 打包 Daemon 真机 A/B（集成提交 `05ab03514824` vs 基线 `812d5fc9092e`，首页含 4 条 `scheduled_task`）：304 中位延迟由 `12.7ms` 降至 `3.6ms`（加速 3.5×）。
 
 ## 后续工作

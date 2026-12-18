@@ -336,11 +336,10 @@ function createDirectoryAncestorStampCache(): DirectoryAncestorStampCache {
 
 async function readSingleDirectoryAncestorStamp(
   ancestorPath: string,
-  signal?: AbortSignal,
 ): Promise<string | undefined> {
   return runWorktreeStatSingleFlight(
     `ancestor:${ancestorPath}`,
-    signal,
+    undefined,
     async (): Promise<string | undefined> => {
       try {
         const st = await fsPromises.lstat(ancestorPath, { bigint: true });
@@ -365,13 +364,11 @@ async function readSingleDirectoryAncestorStamp(
 
 async function readDirectoryResolutionParentStamp(
   dirPath: string,
-  signal?: AbortSignal,
   ancestorCache?: DirectoryAncestorStampCache,
 ): Promise<string | undefined> {
   const parentDir = path.dirname(path.resolve(dirPath));
   const cachedParent = ancestorCache?.parents.get(parentDir);
   if (cachedParent !== undefined) {
-    signal?.throwIfAborted();
     return cachedParent;
   }
   const compute = async (): Promise<string | undefined> => {
@@ -389,7 +386,7 @@ async function readDirectoryResolutionParentStamp(
         if (cachedAncestor !== undefined) {
           return cachedAncestor;
         }
-        const probe = readSingleDirectoryAncestorStamp(ancestor, undefined);
+        const probe = readSingleDirectoryAncestorStamp(ancestor);
         if (ancestorCache !== undefined) {
           probe.catch(() => undefined);
           ancestorCache.ancestors.set(ancestor, probe);
@@ -426,7 +423,6 @@ async function readDirectoryLstatStamp(
         const pathStamp = `${st.dev}:${st.ino}:${st.mode}`;
         const parentStamp = await readDirectoryResolutionParentStamp(
           dirPath,
-          undefined,
           ancestorCache,
         );
         if (parentStamp !== undefined) {

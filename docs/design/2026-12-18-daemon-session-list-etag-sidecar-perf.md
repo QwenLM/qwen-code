@@ -2,7 +2,7 @@
 
 [English](2026-12-18-daemon-session-list-etag-sidecar-perf.md) | [简体中文](2026-12-18-daemon-session-list-etag-sidecar-perf.zh-CN.md)
 
-Status: Implemented and locally verified (base `812d5fc9092e`, slice head `219f6d40f7a7`, integrated A/B `05ab03514824`).
+Status: Implemented and locally verified (merged latest `origin/main` `00b38be88083`, integrated A/B `05ab03514824`).
 
 ## Problem Statement
 
@@ -31,30 +31,30 @@ Three compounding bottlenecks were verified on `origin/main`:
 
 ### 1. Cron Tasks File Stamp Fencing for `scheduled_task` Pages
 
-- Replace the blanket `scheduled_task` opt-out in `session-list-etag.ts` with a no-follow `lstat` stamp on `getCronFilePath(workspaceCwd)` (covering both present regular files with `(dev, ino, size, mtimeMs, ctimeMs)` and absent files with parent-directory identity).
-- Any symlink or unreadable stat fails closed (`undefined`), skipping fast-ETag memoization.
+- Replace the blanket `scheduled_task` opt-out in `session-list-etag.ts` with a no-follow `lstat` stamp on `getCronFilePath(workspaceCwd)` (covering both present regular files with `(dev, ino, nlink, size, mtimeNs, ctimeNs)` and absent files with parent-directory identity).
+- Any symlink or unreadable stat fails closed (`undefined`), skipping fast-ETag memoization; a transient `readCronTasks` failure during `markPendingTaskSessions` also calls `onCatalogVersionsObserved(undefined)` so incomplete `scheduledTaskPending` projections are never memoized.
 - Enforce a capture-before / record-after TOCTOU fence and `COARSE_FS_CLOCK_TICK_MS` (50ms) settle check matching existing worktree marker semantics; invalidate immediately on any stamp drift during `checkFastSessionListNotModified` for both `GET /workspaces/:ws/sessions` and `POST /sessions/catalog`.
 
 ### 2. Request-Scoped Worktree Ancestor `lstat` Deduplication
 
 - Introduce a strictly request-scoped `DirectoryAncestorStampCache` used inside `worktreeTargetsStillMatch` and ETag recording so sibling worktrees sharing `.qwen/worktrees` resolve each shared ancestor path once per request instead of once per row.
-- Isolate caller `AbortSignal` handling from shared single-flight promises so one cancelled caller cannot poison another sibling check.
+- Isolate caller `AbortSignal` handling at the outer `runWorktreeStatSingleFlight` boundary so one cancelled caller cannot poison another sibling check.
 
 ### 3. Safe `persistedSidecarMasks` Rebuild After 15s Watchdog Refresh
 
 - Pass an `onObservedFile` callback through the five sidecar readers (PR, worktree, artifacts, goal, prompt-ledger) so both existing files and non-abort read failures set their mask bit (fail-safe: never mark an unreadable file as absent).
-- Track a monotonic `sidecarMaskDirtyEpoch` per workspace slot. After a full sidecar probe (`activeMask === undefined`), write the rebuilt bitmask back to `persistedSidecarMasks` only when `isWatcherHealthy()` holds, the load reference is still current, and `sidecarMaskDirtyEpoch` did not advance during the probe.
+- Track scanner-masked eligibility via `sidecarMaskEligibleSessions` (`WeakSet`) and a module-level monotonic `sidecarMaskDirtyEpoch` counter. After a full sidecar probe (`activeMask === undefined`), write the rebuilt bitmask back to `persistedSidecarMasks` only for scanner-masked summaries when `isWatcherHealthy()` holds, the load reference is still current, and `sidecarMaskDirtyEpoch` did not advance during the probe. Summaries produced by the JS fallback path keep their existing repeat-page worktree revalidation contract.
 
 ## Design Decisions, Constraints, and Risks
 
 - **No cross-request symlink caching**: `DirectoryAncestorStampCache` lives strictly inside one validation or recording pass, preserving per-request symlink swap protection.
 - **Coarse filesystem clock fence**: Newly written `scheduled_tasks.json` files settle for 50ms before fast-ETag memoization; requests inside that window still succeed with normal 200/304 responses.
-- **File size constraint**: `session-list.ts` sits near 4,970 lines (within ratchet limits after +72 net lines); future changes to `session-list.ts` should extract sibling helpers first.
+- **File size constraint**: `session-list.ts` sits near 4,975 lines (within ratchet limits); future changes to `session-list.ts` should extract sibling helpers first.
 
 ## Validation Plan and Acceptance Criteria
 
-- Unit tests (`packages/cli`): 8 session-list suites (51/51 passed), including new `session-list-etag.s1-perf.test.ts` covering `scheduled_task` fast-304 hit and cron mutation invalidation, worktree ancestor `lstat` deduplication with symlink-swap invalidation, and 15s sidecar mask rebuild with race fencing.
-- Build, typecheck, ESLint, Prettier, and `scripts/ts-file-size-ratchet.mjs --base 812d5fc9092e` all pass.
+- Unit tests (`packages/cli`): 9 session-list suites (including `session-list.test.ts` and new `session-list-etag.s1-perf.test.ts`) covering `scheduled_task` fast-304 hit, cron mutation/read-failure invalidation, worktree ancestor `lstat` deduplication with symlink-swap invalidation, and 15s sidecar mask rebuild with race fencing and JS-fallback eligibility separation.
+- Build, typecheck, ESLint, Prettier, and `scripts/ts-file-size-ratchet.mjs` all pass.
 - Packaged Daemon A/B (integrated head `05ab03514824` vs base `812d5fc9092e`, page with 4 `scheduled_task` rows): median 304 latency drops from `12.7ms` to `3.6ms` (3.5× faster).
 
 ## Follow-up Work

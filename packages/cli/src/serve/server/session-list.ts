@@ -1144,6 +1144,7 @@ async function markPendingTaskSessions(
   sessions: BridgeSessionSummary[],
   workspaceCwd: string,
   runtimeBaseDir: string,
+  onReadFailed?: () => void,
 ): Promise<void> {
   const controllers = sessions.filter(
     (session) =>
@@ -1158,7 +1159,11 @@ async function markPendingTaskSessions(
   // Creation and resume both seed lastFiredAt. Only run history proves a fire.
   const tasks = await Storage.runWithResolvedRuntimeBaseDir(
     runtimeBaseDir,
-    () => readCronTasks(workspaceCwd).catch(() => []),
+    () =>
+      readCronTasks(workspaceCwd).catch(() => {
+        onReadFailed?.();
+        return [];
+      }),
   );
   for (const session of controllers) {
     const task = tasks.find(
@@ -4089,7 +4094,12 @@ export async function listWorkspaceSessionsForResponse(
       }
     }
   }
-  await markPendingTaskSessions(result.sessions, workspaceCwd, runtimeBaseDir);
+  await markPendingTaskSessions(
+    result.sessions,
+    workspaceCwd,
+    runtimeBaseDir,
+    () => readOptions.onCatalogVersionsObserved?.(undefined),
+  );
   return result;
 }
 

@@ -372,6 +372,68 @@ describe('session-list S1 ETag & sidecar performance regressions', () => {
     ).toBeUndefined();
   });
 
+  it('skips fast-304 memoization when readCronTasks fails on a settled corrupt cron file', async () => {
+    const taskSid = '550e8400-e29b-41d4-a716-446655440904';
+    await writeTranscript(chatsDir, workspaceCwd, taskSid, {
+      sourceType: 'scheduled_task',
+      sourceId: 'task-corrupt',
+      includeUserPrompt: false,
+    });
+    const cronFile = Storage.runWithResolvedRuntimeBaseDir(runtimeBaseDir, () =>
+      getCronFilePath(workspaceCwd),
+    );
+    await fs.mkdir(path.dirname(cronFile), { recursive: true });
+    await fs.writeFile(cronFile, '{not-valid-json');
+    await new Promise((r) => setTimeout(r, 80));
+
+    const { get } = makeApp();
+    const url = `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?size=20`;
+    const rCorrupt = await get(url).expect(200);
+    const etagCorrupt = rCorrupt.headers['etag'] as string;
+    expect(
+      rCorrupt.body.sessions.find(
+        (s: BridgeSessionSummary) => s.sessionId === taskSid,
+      )?.scheduledTaskPending,
+    ).toBeUndefined();
+
+    // A corrupt cron file must NOT be memoized into fastEtagEntries even though
+    // its lstat is regular and settled.
+    const lookupSpy = vi.spyOn(PersistedSessionListCache.prototype, 'lookup');
+    await get(url).set('If-None-Match', etagCorrupt).expect(304);
+    expect(lookupSpy).toHaveBeenCalled();
+    lookupSpy.mockRestore();
+
+    // Once valid JSON is restored and settled, fast-304 works normally again.
+    await fs.writeFile(
+      cronFile,
+      JSON.stringify([
+        {
+          id: 'task-corrupt',
+          sessionId: taskSid,
+          cron: '0 9 * * *',
+          prompt: 'recovered',
+          recurring: true,
+          createdAt: 61_000,
+          lastFiredAt: 60_000,
+        },
+      ]),
+    );
+    await new Promise((r) => setTimeout(r, 80));
+    const rValid = await get(url).set('If-None-Match', etagCorrupt).expect(200);
+    const etagValid = rValid.headers['etag'] as string;
+    expect(
+      rValid.body.sessions.find(
+        (s: BridgeSessionSummary) => s.sessionId === taskSid,
+      )?.scheduledTaskPending,
+    ).toBe(true);
+    const lookupSpyAfter = vi.spyOn(
+      PersistedSessionListCache.prototype,
+      'lookup',
+    );
+    await get(url).set('If-None-Match', etagValid).expect(304);
+    expect(lookupSpyAfter).not.toHaveBeenCalled();
+  });
+
   it('deduplicates shared ancestor directory lstats across worktree targets on 304 while still catching ancestor symlink swaps', async () => {
     const qwenDir = path.join(workspaceCwd, '.qwen');
     const wtRoot = path.join(qwenDir, 'worktrees');
@@ -710,6 +772,35 @@ describe('session-list S1 sidecarMask rebuild after 15s watchdog', () => {
       clock.mockReturnValue(t0 + 16_000);
       const next = await list();
       expect(next.sessions[0]?.worktree?.slug).toBe('wt-race');
+    },
+  );
+
+  it.skipIf(!isNonDarwin)(
+    'does not synthesize persistedSidecarMasks for JS-fallback summaries without scanner masks',
+    async () => {
+      installMockWatcher();
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '1');
+      const sid = '44444444-4444-4444-8444-444444444403';
+      await writeTranscript(chatsDir, workspaceCwd, sid);
+      const probes = spySidecarProbes();
+      const list = () =>
+        listWorkspaceSessionsForResponse(
+          createFakeBridge(),
+          workspaceCwd,
+          { size: 50 },
+          { runtimeBaseDir },
+        );
+
+      const t0 = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(t0);
+      await list();
+
+      // Within the 15s TTL window, JS-fallback rows without scanner masks must
+      // keep revalidating .worktree.json instead of being silenced by a rebuilt mask.
+      probes.clear();
+      clock.mockReturnValue(t0 + 1_000);
+      await list();
+      expect(probes.probedPaths).toContain(`${sid}.worktree.json`);
     },
   );
 });
