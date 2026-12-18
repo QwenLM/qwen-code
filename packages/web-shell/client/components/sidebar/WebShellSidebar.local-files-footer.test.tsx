@@ -92,12 +92,14 @@ function renderSidebar(
     items: readonly WebShellSidebarFooterItem[];
   },
   standalone = false,
+  layout?: 'single' | 'rail',
 ) {
   act(() => {
     root.render(
       <StandaloneContext.Provider value={standalone}>
         <I18nProvider language="en">
           <WebShellSidebar
+            layout={layout}
             collapsed={false}
             onCollapsedChange={() => {}}
             onOpenSettings={() => {}}
@@ -239,6 +241,28 @@ describe('local files footer entry', () => {
     setDesktopShell(true);
     renderSidebar({ items: ['localFiles'] });
     expect(localFilesTrigger()).not.toBeNull();
+  });
+
+  it('renders an inline menu label and trailing chevron inside the desktop rail More menu', () => {
+    renderSidebar(undefined, true, 'rail');
+    const moreTrigger = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-rail-more-trigger]',
+    )!;
+    expect(moreTrigger).not.toBeNull();
+    act(() => moreTrigger.click());
+    const moreMenu = document.querySelector('[data-web-shell-sidebar-more]')!;
+    expect(moreMenu).not.toBeNull();
+    const trigger = moreMenu.querySelector<HTMLButtonElement>(
+      `button[aria-label="${LOCAL_FILES_LABEL}"]`,
+    )!;
+    expect(trigger).not.toBeNull();
+    expect(
+      trigger.closest('[data-web-shell-more-section="bridge"]'),
+    ).not.toBeNull();
+    expect(
+      trigger.querySelector('[data-web-shell-more-label]')?.textContent,
+    ).toBe(LOCAL_FILES_LABEL);
+    expect(trigger.querySelectorAll('svg').length).toBeGreaterThanOrEqual(2);
   });
 });
 

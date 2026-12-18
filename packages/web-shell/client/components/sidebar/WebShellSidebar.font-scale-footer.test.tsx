@@ -157,6 +157,30 @@ describe('WebShellSidebar rail font-scale placement', () => {
     expect(
       document.querySelector('[data-web-shell-sidebar-more]'),
     ).not.toBeNull();
+
+    const daemonButton = moreMenu.querySelector(
+      'button[aria-label="Daemon Status"]',
+    )!;
+    const version = moreMenu.querySelector(`.${styles.version}`)!;
+    expect(daemonButton).not.toBeNull();
+    expect(
+      daemonButton.compareDocumentPosition(switcher) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      switcher.compareDocumentPosition(version) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it('marks the rail More trigger active when a footer view inside More is active', () => {
+    const { container } = mountSidebar({
+      activePage: 'status',
+    });
+    const moreTrigger = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-rail-more-trigger]',
+    )!;
+    expect(moreTrigger.getAttribute('aria-current')).toBe('page');
   });
 
   it('keeps custom footer.render in homeFooter while keeping font-scale inside the rail More menu', () => {

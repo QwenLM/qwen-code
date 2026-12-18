@@ -9272,17 +9272,18 @@ export function WebShellSidebar({
       settingsVisible={settingsEntryEnabled}
       onSettingsClick={handleSettingsClick}
       themeControl={phoneNav ? null : themeControl}
+      appearanceActions={
+        footerItems.has('fontScale') && (
+          <FontSizeQuickSwitcher
+            compact={!railLayout && !mobileOpen && (collapsed || footerCompact)}
+            showLabel={railLayout}
+            menuRow={railLayout && !phoneNav}
+            buttonClassName={styles.collapseButton}
+          />
+        )
+      }
       actions={
         <>
-          {footerItems.has('fontScale') && (
-            <FontSizeQuickSwitcher
-              compact={
-                !railLayout && !mobileOpen && (collapsed || footerCompact)
-              }
-              showLabel={railLayout}
-              buttonClassName={styles.collapseButton}
-            />
-          )}
           {!phoneNav && showOverview && (
             <button
               className={styles.collapseButton}
@@ -10121,6 +10122,26 @@ export function WebShellSidebar({
             diskInRail={diskInRail}
             healthStripCount={railHealthStripCount}
             hasBaseMoreContent={hasBaseMoreContent}
+            moreActive={
+              (!phoneNav && showOverview && activePage === 'sessions') ||
+              (!sectionView &&
+                Boolean(onOpenWorkspacesOverview) &&
+                !lockedWorkspaceCwd &&
+                footerItems.has('workspacesOverview') &&
+                activePage === 'workspaces') ||
+              (projectFeaturesEnabled &&
+                canOpenSplitView &&
+                footerItems.has('splitView') &&
+                activePage === 'split') ||
+              (!phoneNav &&
+                footerItems.has('daemonStatus') &&
+                activePage === 'status') ||
+              footerCustomItems.some((item) =>
+                item.renderContent
+                  ? activePage === toCustomSidebarPageKey(item.id)
+                  : Boolean(item.active),
+              )
+            }
             moreOpen={moreOpen}
             onMoreOpenChange={setMoreOpen}
             settingsVisible={railSettingsVisible}
@@ -10148,6 +10169,8 @@ export function WebShellSidebar({
                       triggerClassName={styles.moreLocalFiles}
                       workspaces={workspaces}
                       portalContainer={localFilesSlot}
+                      menuItem
+                      showChevron={!phoneNav}
                     />
                   )}
                 {footerItems.has('desktopRelay') &&
@@ -10156,6 +10179,8 @@ export function WebShellSidebar({
                       triggerClassName={styles.moreLocalFiles}
                       workspaces={workspaces}
                       portalContainer={desktopRelaySlot}
+                      menuItem
+                      showChevron={!phoneNav}
                       showWhenIdle={Boolean(
                         footerOptions?.items?.includes('desktopRelay') ||
                           workspace.capabilities?.features?.includes(
