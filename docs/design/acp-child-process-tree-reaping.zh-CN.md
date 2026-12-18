@@ -140,7 +140,7 @@ promise 本身不足以让 Node 保持存活。
 终止状态是单调的。同步强杀在取快照前先设置 `forceKillRequested` 状态。
 异步路径在每次快照或定时器 await 之后检查该状态，只能从 TERM 前进到 KILL；
 在 `killSync()` 已升级整棵树之后绝不能再发送更晚的 TERM。注册表释放同样
-有守卫，使并发的根退出、`terminate()` 与 `killSync()` 路径恰好各调用一次。
+有守卫，使并发的根退出、`terminate()` 与 `killSync()` 路径合计恰好调用一次。
 
 根进程的原始退出与注册表释放成为两个独立事件。显式终止期间，根退出落定
 `AcpChannel.exited`，但树所有的注册表登记项保留到清理落定，这样
