@@ -24,6 +24,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
 
+import java.time.Duration;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -258,6 +259,18 @@ class ManagedAgentReadEntries {
 
     public boolean isHarnessSettledPrompt(String tenantId, String sessionId, String promptId) {
         return turnExecution.isHarnessSettledPrompt(tenantId, sessionId, promptId);
+    }
+
+    public boolean renewTurn(String tenantId, String sessionId, String turnId, String owner, Duration leaseDuration) {
+        return turnExecution.renewTurn(tenantId, sessionId, turnId, owner, leaseDuration);
+    }
+
+    public void releaseTurnLease(String tenantId, String sessionId, String turnId, String owner) {
+        turnExecution.releaseTurnLease(tenantId, sessionId, turnId, owner);
+    }
+
+    public void markSubmissionAttempted(String tenantId, String sessionId, String turnId, String owner) {
+        turnExecution.markSubmissionAttempted(tenantId, sessionId, turnId, owner);
     }
 
     public Optional<TurnPhaseDiagnostics> findTurnPhaseDiagnostics(

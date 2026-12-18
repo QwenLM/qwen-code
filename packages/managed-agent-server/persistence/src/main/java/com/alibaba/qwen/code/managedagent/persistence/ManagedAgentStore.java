@@ -675,14 +675,6 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
         return turnExecution.claimTurn(tenantId, sessionId, turnId, owner, leaseDuration);
     }
 
-    public boolean renewTurn(String tenantId, String sessionId, String turnId, String owner, Duration leaseDuration) {
-        return turnExecution.renewTurn(tenantId, sessionId, turnId, owner, leaseDuration);
-    }
-
-    public void releaseTurnLease(String tenantId, String sessionId, String turnId, String owner) {
-        turnExecution.releaseTurnLease(tenantId, sessionId, turnId, owner);
-    }
-
     @Override
     @Transactional
     public boolean markTurnRecoveryBlocked(String tenantId,
@@ -746,10 +738,6 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             String turnId, String owner, String expectedHarnessBootId,
             String harnessBootId) {
         return turnExecution.bindRecoveredHarness(tenantId, sessionId, turnId, owner, expectedHarnessBootId, harnessBootId);
-    }
-
-    public void markSubmissionAttempted(String tenantId, String sessionId, String turnId, String owner) {
-        turnExecution.markSubmissionAttempted(tenantId, sessionId, turnId, owner);
     }
 
     @Transactional
@@ -862,16 +850,21 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     }
 
     @Transactional
-    public void appendPublicEventIfAbsent(String tenantId, String sessionId, String turnId, String type, Map<String, Object> data, boolean terminal, String sourceKey) {
+    public void appendPublicEventIfAbsent(String tenantId, String sessionId,
+            String turnId, String type, Map<String, Object> data,
+            boolean terminal, String sourceKey) {
         eventJournal.appendPublicEventIfAbsent(tenantId, sessionId, turnId, type, data, terminal, sourceKey);
     }
 
     @Transactional
-    public void appendLiveSessionEventIfAbsent(String tenantId, String sessionId, String type, Map<String, Object> data, String sourceKey) {
+    public void appendLiveSessionEventIfAbsent(String tenantId,
+            String sessionId, String type, Map<String, Object> data,
+            String sourceKey) {
         eventJournal.appendLiveSessionEventIfAbsent(tenantId, sessionId, type, data, sourceKey);
     }
 
-    public static ContextBinding readBinding(ResultSet result) throws SQLException {
+    public static ContextBinding readBinding(ResultSet result)
+            throws SQLException {
         return AgentStoreRows.readBinding(result);
     }
 
@@ -883,7 +876,10 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
 
     @Override
     @Transactional
-    public Admission insertSessionCommand(String tenantId, String operation, String idempotencyKey, String requestDigest, String agentId, String requestedRevision, String title, List<Map<String, Object>> input, String payloadDigest) {
+    public Admission insertSessionCommand(String tenantId, String operation,
+            String idempotencyKey, String requestDigest, String agentId,
+            String requestedRevision, String title,
+            List<Map<String, Object>> input, String payloadDigest) {
         return AgentStateStore.super.insertSessionCommand(tenantId, operation, idempotencyKey, requestDigest, agentId, requestedRevision, title, input, payloadDigest);
     }
 }

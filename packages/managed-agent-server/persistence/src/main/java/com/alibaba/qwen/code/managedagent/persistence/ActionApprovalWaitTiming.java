@@ -8,6 +8,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.nio.charset.StandardCharsets;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.List;
@@ -21,6 +22,8 @@ import java.util.Objects;
  */
 final class ActionApprovalWaitTiming {
     private static final Logger LOG = LoggerFactory.getLogger(ActionApprovalWaitTiming.class);
+    // Bounds lock contention on tool rows so the Action decision commit is never stalled.
+    private static final int LOCK_TIMEOUT_SECONDS = 1;
 
     private ActionApprovalWaitTiming() {
     }
@@ -50,19 +53,22 @@ final class ActionApprovalWaitTiming {
         ToolPhaseTimings delta = new ToolPhaseTimings(occurredAt - createdAt, null, null, null);
         try {
             List<MatchedExecution> matches = jdbc.query(
-                    "SELECT e.execution_call_id, b.tenant_id, e.harness_session_id, e.turn_id,"
-                            + " e.tool_call_id, e.phase_timings_json"
-                            + " FROM ma_tool_execution e"
-                            + " JOIN ma_runtime_binding b ON b.binding_id = e.binding_id"
-                            + " AND b.runtime_generation = e.runtime_generation"
-                            + " WHERE b.tenant_id = ? AND e.harness_session_id = ?"
-                            + " AND e.turn_id = ? AND e.tool_call_id = ?"
-                            + " ORDER BY e.execution_call_id ASC FOR UPDATE",
-                    ps -> {
+                    connection -> {
+                        PreparedStatement ps = connection.prepareStatement(
+                                "SELECT e.execution_call_id, b.tenant_id, e.harness_session_id, e.turn_id,"
+                                        + " e.tool_call_id, e.phase_timings_json"
+                                        + " FROM ma_tool_execution e"
+                                        + " JOIN ma_runtime_binding b ON b.binding_id = e.binding_id"
+                                        + " AND b.runtime_generation = e.runtime_generation"
+                                        + " WHERE b.tenant_id = ? AND e.harness_session_id = ?"
+                                        + " AND e.turn_id = ? AND e.tool_call_id = ?"
+                                        + " ORDER BY e.execution_call_id ASC FOR UPDATE");
+                        ps.setQueryTimeout(LOCK_TIMEOUT_SECONDS);
                         ps.setString(1, tenantId);
                         JdbcRepositorySupport.setIdentity(ps, 2, sessionId);
                         JdbcRepositorySupport.setIdentity(ps, 3, turnId);
                         JdbcRepositorySupport.setIdentity(ps, 4, toolCallId);
+                        return ps;
                     },
                     (rs, rowNum) -> new MatchedExecution(
                             rs.getString("execution_call_id"),
@@ -87,13 +93,15 @@ final class ActionApprovalWaitTiming {
                 if (Objects.equals(match.currentJson(), nextJson)) {
                     continue;
                 }
-                jdbc.update(
-                        "UPDATE ma_tool_execution SET phase_timings_json = ?"
-                                + " WHERE execution_call_id = ?",
-                        ps -> {
-                            ps.setString(1, nextJson);
-                            JdbcRepositorySupport.setIdentity(ps, 2, match.executionCallId());
-                        });
+                jdbc.update(connection -> {
+                    PreparedStatement ps = connection.prepareStatement(
+                            "UPDATE ma_tool_execution SET phase_timings_json = ?"
+                                    + " WHERE execution_call_id = ?");
+                    ps.setQueryTimeout(LOCK_TIMEOUT_SECONDS);
+                    ps.setString(1, nextJson);
+                    JdbcRepositorySupport.setIdentity(ps, 2, match.executionCallId());
+                    return ps;
+                });
             }
         } catch (RuntimeException error) {
             LOG.debug("Best-effort approvalWaitMs merge skipped tenant={} session={} turn={} toolCall={}",

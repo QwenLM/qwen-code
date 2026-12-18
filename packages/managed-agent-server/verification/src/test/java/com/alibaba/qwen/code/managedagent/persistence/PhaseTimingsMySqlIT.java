@@ -1,0 +1,200 @@
+package com.alibaba.qwen.code.managedagent.persistence;
+
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ToolPhaseTimings;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseDiagnostics;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseTimings;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
+import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
+import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
+import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
+import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import javax.sql.DataSource;
+
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class PhaseTimingsMySqlIT {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final String TENANT = "tenant";
+    private static final String SESSION = "session";
+    private static final String TRACE_PARENT =
+            "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01";
+
+    private IsolatedManagedSchemaMySqlTestDatabase database;
+    private DataSource source;
+    private JdbcTemplate jdbc;
+
+    @BeforeEach
+    void initialize() {
+        database = new IsolatedManagedSchemaMySqlTestDatabase();
+        source = database.source();
+        Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load().migrate();
+        ManagedSchema.validate(source);
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(2);
+        jdbc = new ManagedSchemaJdbcTemplate(source);
+        jdbc.update("INSERT INTO ma_session (tenant_id,session_id,agent_id,status,approval_mode,"
+                        + "gmt_create,gmt_modified) VALUES (?,?,'agent','ACTIVE','manual',0,0)",
+                TENANT, SESSION);
+        jdbc.update("INSERT INTO ma_turn (tenant_id,session_id,turn_id,prompt_id,input_json,"
+                        + "payload_digest,status,gmt_create,gmt_modified,version)"
+                        + " VALUES (?,?,'turn','prompt','[]','sha256:" + "a".repeat(64)
+                        + "','RUNNING',0,0,7)",
+                TENANT, SESSION);
+    }
+
+    @AfterEach
+    void closeDatabase() {
+        if (database != null) {
+            database.close();
+        }
+    }
+
+    @Test
+    void mergesAndReadsTurnPhaseTimingsOnMysqlWithoutChangingTurnState() {
+        AgentTurnPhaseTimings turns = new AgentTurnPhaseTimings(jdbc);
+        turns.mergeTurnPhaseTimings(TENANT, SESSION, "turn",
+                new TurnPhaseTimings(120L, 30L, 400L, 900L, 2));
+        turns.mergeTurnPhaseTimings(TENANT, SESSION, "turn",
+                new TurnPhaseTimings(null, 50L, 500L, 1200L, 1));
+        jdbc.update("UPDATE ma_turn SET traceparent = ? WHERE tenant_id = ? AND session_id = ?"
+                + " AND turn_id = ?", TRACE_PARENT, TENANT, SESSION, "turn");
+
+        TurnPhaseDiagnostics diagnostics = turns.findTurnPhaseDiagnostics(TENANT, SESSION, "turn")
+                .orElseThrow();
+        assertThat(diagnostics.phaseTimings())
+                .isEqualTo(new TurnPhaseTimings(120L, 50L, 500L, 1200L, 2));
+        assertThat(diagnostics.traceId()).isEqualTo("0123456789abcdef0123456789abcdef");
+        assertThat(turns.listTurnPhaseDiagnostics(TENANT, SESSION)).hasSize(1);
+        assertThat(turns.findTurnPhaseDiagnosticsByPromptIds(TENANT, SESSION, List.of("prompt")))
+                .hasSize(1);
+
+        Map<String, Object> row = jdbc.queryForMap("SELECT status, payload_digest, version"
+                + " FROM ma_turn WHERE tenant_id = ? AND session_id = ? AND turn_id = ?",
+                TENANT, SESSION, "turn");
+        assertThat(row.get("status")).isEqualTo("RUNNING");
+        assertThat(row.get("payload_digest")).isEqualTo("sha256:" + "a".repeat(64));
+        assertThat(((Number) row.get("version")).longValue()).isEqualTo(7L);
+
+        jdbc.update("UPDATE ma_turn SET traceparent = ? WHERE tenant_id = ? AND session_id = ?"
+                + " AND turn_id = ?", "00-0123-not-valid", TENANT, SESSION, "turn");
+        assertThat(turns.findTurnPhaseDiagnostics(TENANT, SESSION, "turn")
+                .orElseThrow().traceId()).isNull();
+    }
+
+    @Test
+    void mergesToolExecutionPhaseTimingsAndActionApprovalWaitOnMysql() {
+        JdbcToolExecutionRepository executions = prepareToolExecution("exec-approval", "call");
+        executions.mergePhaseTimings("exec-approval", new ToolPhaseTimings(null, 20L, 30L, 40L));
+        executions.mergePhaseTimingsByToolCall(SESSION, "turn", "call",
+                new ToolPhaseTimings(null, 25L, 35L, 45L));
+        assertThat(executions.findPhaseDiagnostics("exec-approval").orElseThrow().phaseTimings())
+                .isEqualTo(new ToolPhaseTimings(null, 25L, 35L, 45L));
+
+        String actionId = "tool_approval_" + "a".repeat(32);
+        insertDecidedAction(actionId, "call", 1000L, 2500L);
+        ObjectNode options = JSON.createObjectNode().put("turnId", "turn")
+                .put("functionCallId", "call").put("createdAt", 1000L);
+        ObjectNode event = JSON.createObjectNode().put("occurredAt", 2500L);
+        ActionApprovalWaitTiming.recordDecidedApprovalWait(jdbc, TENANT, SESSION, options, event);
+        assertThat(executions.findPhaseDiagnostics("exec-approval").orElseThrow().phaseTimings())
+                .isEqualTo(new ToolPhaseTimings(1500L, 25L, 35L, 45L));
+
+        ActionApprovalWaitTiming.recordDecidedApprovalWait(jdbc, TENANT, SESSION, options,
+                JSON.createObjectNode().put("occurredAt", 9000L));
+        assertThat(executions.findPhaseDiagnostics("exec-approval").orElseThrow().phaseTimings())
+                .isEqualTo(new ToolPhaseTimings(1500L, 25L, 35L, 45L));
+    }
+
+    @Test
+    void approvalWaitMergeTimesOutInsteadOfStallingTheDecisionUnderMysqlRowLock() throws Exception {
+        JdbcToolExecutionRepository executions = prepareToolExecution("exec-lock", "call-lock");
+        String actionId = "tool_approval_" + "b".repeat(32);
+        insertDecidedAction(actionId, "call-lock", 1000L, 2500L);
+        TransactionTemplate transactions = new TransactionTemplate(new DataSourceTransactionManager(source));
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var blocker = executor.submit(() -> transactions.executeWithoutResult(status -> {
+                jdbc.queryForList("SELECT execution_call_id FROM ma_tool_execution"
+                        + " WHERE execution_call_id = ? FOR UPDATE", String.class, "exec-lock");
+                locked.countDown();
+                try {
+                    release.await(15, TimeUnit.SECONDS);
+                } catch (InterruptedException error) {
+                    throw new IllegalStateException(error);
+                }
+            }));
+            try {
+                assertThat(locked.await(5, TimeUnit.SECONDS)).isTrue();
+                long start = System.nanoTime();
+                ActionApprovalWaitTiming.recordDecidedApprovalWait(jdbc, TENANT, SESSION,
+                        JSON.createObjectNode().put("turnId", "turn")
+                                .put("functionCallId", "call-lock").put("createdAt", 1000L),
+                        JSON.createObjectNode().put("occurredAt", 2500L));
+                long elapsedMs = (System.nanoTime() - start) / 1_000_000L;
+                assertThat(elapsedMs).isLessThan(5000L);
+            } finally {
+                release.countDown();
+            }
+            blocker.get(5, TimeUnit.SECONDS);
+        }
+        assertThat(executions.findPhaseDiagnostics("exec-lock").orElseThrow().phaseTimings())
+                .isNull();
+    }
+
+    private JdbcToolExecutionRepository prepareToolExecution(String executionCallId, String callId) {
+        jdbc.update("INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation,"
+                + " storage_id, display_name, config_ref, policy_ref, state)"
+                + " VALUES (?, 'workspace', 1, 'storage','Workspace','config','policy','ACTIVE')",
+                TENANT);
+        jdbc.update("UPDATE ma_session SET workspace_id = 'workspace', workspace_generation = 1,"
+                + " workspace_storage_id = 'storage', cwd_relative = '.', context_config_ref = 'config',"
+                + " context_revision = 1, workspace_config_ref = 'config', workspace_policy_ref = 'policy',"
+                + " owner_actor_key = 'owner' WHERE tenant_id = ? AND session_id = ?", TENANT, SESSION);
+        JdbcRuntimeBindingRepository bindings = new JdbcRuntimeBindingRepository(
+                source, new AesGcmSecretProtector("test", new byte[32]));
+        RuntimeBindingRecord binding = bindings.findOrCreate(new RuntimeProvisionRequest(
+                new RuntimeScope(TENANT, "workspace", "1", "/workspace",
+                        WorkspaceExecutionProfile.MEASURED_CAPABILITY_DIGEST, "workspace"),
+                null, "local-process", "storage-approval"));
+        JdbcToolExecutionRepository executions = new JdbcToolExecutionRepository(source);
+        executions.findOrCreate(new ToolExecutionRecord(
+                executionCallId, "idem-" + executionCallId, binding.getBindingId(),
+                binding.getGeneration(), SESSION, "rt-session", "turn", callId,
+                "sha256:" + "e".repeat(64),
+                Map.of("sessionId", "rt-session", "promptId", "turn", "callId", callId,
+                        "argsDigest", "sha256:" + "e".repeat(64)),
+                ToolExecutionRecord.State.PREPARED, null, null, 0L, false,
+                null, null, 0L, 0L, null));
+        return executions;
+    }
+
+    private void insertDecidedAction(String actionId, String functionCallId,
+            long createdAt, long settledAt) {
+        ObjectNode options = JSON.createObjectNode().put("functionCallId", functionCallId);
+        jdbc.update("INSERT INTO ma_session_record (tenant_id, workspace_id, session_id, domain,"
+                        + " record_id, revision, gmt_create, settled_at, record_kind, state, action_id,"
+                        + " action_version, options_json, prompt_id)"
+                        + " VALUES (?, 'workspace', ?, 'action', ?, 1, ?, ?, 'ACTION', 'decided', ?, 1, ?, 'turn')",
+                TENANT, SESSION, actionId, createdAt, settledAt, actionId, options.toString());
+    }
+}

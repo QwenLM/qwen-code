@@ -3,13 +3,22 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.session.TurnExecutionStore;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ToolPhaseTimings;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationAdmission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
+import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
+import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
+import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
+import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
+import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -26,6 +35,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.HexFormat;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -124,6 +134,45 @@ class ManagedActionStoreTest {
         assertThat(trace.events()).noneMatch(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED
                 && event.sql().startsWith("update "));
         assertThat(stringColumn("receipt_id", operationId)).isEqualTo(receipt);
+    }
+
+    @Test
+    void decidedActionFillsSettledAtAndMergesApprovalWaitIntoPersistedToolExecution() {
+        bindWorkspace();
+        JdbcRuntimeBindingRepository bindings = new JdbcRuntimeBindingRepository(
+                fixture.source(), new AesGcmSecretProtector("test", new byte[32]));
+        RuntimeScope scope = new RuntimeScope(TENANT, "workspace", "1", "/workspace",
+                WorkspaceExecutionProfile.MEASURED_CAPABILITY_DIGEST, "workspace");
+        RuntimeBindingRecord binding = bindings.findOrCreate(
+                new RuntimeProvisionRequest(scope, null, "local-process", "storage-approval"));
+        JdbcToolExecutionRepository executions = new JdbcToolExecutionRepository(fixture.source());
+        executions.findOrCreate(new ToolExecutionRecord(
+                "exec-approval", "idem-approval", binding.getBindingId(), binding.getGeneration(),
+                SESSION, "rt-session", "turn", "call", "sha256:" + "e".repeat(64),
+                Map.of("sessionId", "rt-session", "promptId", "turn", "callId", "call",
+                        "argsDigest", "sha256:" + "e".repeat(64)),
+                ToolExecutionRecord.State.PREPARED, null, null, 0L, false,
+                null, null, 0L, 0L, null));
+
+        ObjectNode options = JSON.createObjectNode().put("v", 3).put("requestId", ACTION)
+                .put("turnId", "turn").put("functionCallId", "call").put("toolName", "write_file")
+                .put("policyRevision", "hosted-tool-approval/1").put("inputRevision", 1)
+                .put("createdAt", 1000).put("expiresAt", 100_000);
+        options.putArray("options").addObject().put("id", "allow").put("label", "Allow");
+        options.withArray("options").addObject().put("id", "deny").put("label", "Deny");
+
+        project("requested", null, 1, options);
+        assertThat(jdbc.queryForObject("SELECT settled_at FROM ma_session_record"
+                + " WHERE tenant_id=? AND session_id=? AND record_kind='ACTION' AND action_id=?",
+                Long.class, TENANT, SESSION, ACTION)).isNull();
+
+        project("decided", response("allow"), 2500, options);
+
+        assertThat(jdbc.queryForObject("SELECT settled_at FROM ma_session_record"
+                + " WHERE tenant_id=? AND session_id=? AND record_kind='ACTION' AND action_id=?",
+                Long.class, TENANT, SESSION, ACTION)).isEqualTo(2500L);
+        assertThat(executions.findPhaseDiagnostics("exec-approval").orElseThrow().phaseTimings())
+                .isEqualTo(new ToolPhaseTimings(1500L, null, null, null));
     }
 
     @Test
