@@ -2281,11 +2281,8 @@ export class MemoryManager {
     // Record scan time only after we actually performed the filesystem scan.
     this.dreamLastSessionScanAt.set(params.projectRoot, now.getTime());
 
-    const needsCompactionCheck =
-      sessionIds.length < minSessions ||
-      (metadata.consecutiveDreamFailures ?? 0) >=
-        DREAM_MAX_CONSECUTIVE_FAILURES;
-    const compactionPlan: DreamCompactionPlan | undefined = needsCompactionCheck
+    const belowMinSessions = sessionIds.length < minSessions;
+    const compactionPlan: DreamCompactionPlan | undefined = belowMinSessions
       ? await analyzeDreamCompactionSafe(
           getAutoMemoryRoot(params.projectRoot, owner),
           'project',
@@ -2293,17 +2290,19 @@ export class MemoryManager {
         )
       : undefined;
 
-    if (
-      (metadata.consecutiveDreamFailures ?? 0) >=
-        DREAM_MAX_CONSECUTIVE_FAILURES &&
-      (metadata.lastDreamFailedFingerprint === undefined ||
-        compactionPlan?.fingerprint === metadata.lastDreamFailedFingerprint)
-    ) {
-      return { status: 'skipped', skippedReason: 'retry_limit' };
-    }
-
     let schedulingReason = 'min_sessions';
-    if (sessionIds.length < minSessions) {
+    if (belowMinSessions) {
+      // The cap guards pressure-driven scheduling only: an ordinary
+      // transcript-driven dream keeps running on newly eligible sessions
+      // instead of waiting for the library fingerprint to change.
+      if (
+        (metadata.consecutiveDreamFailures ?? 0) >=
+          DREAM_MAX_CONSECUTIVE_FAILURES &&
+        (metadata.lastDreamFailedFingerprint === undefined ||
+          compactionPlan?.fingerprint === metadata.lastDreamFailedFingerprint)
+      ) {
+        return { status: 'skipped', skippedReason: 'retry_limit' };
+      }
       const pressureReason = compactionPlan
         ? evaluateDreamCompactionPressure(compactionPlan, metadata)
         : undefined;

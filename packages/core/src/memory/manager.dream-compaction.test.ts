@@ -307,6 +307,46 @@ describe('MemoryManager Dream compaction scheduling, cooldowns, and retry limits
     expect(runManagedAutoMemoryDream).toHaveBeenCalledTimes(6);
   });
 
+  it('keeps scheduling a transcript-driven Project Dream after the retry cap', async () => {
+    const memoryRoot = getAutoMemoryRoot(projectRoot);
+    await fs.mkdir(path.join(memoryRoot, 'project'), { recursive: true });
+    await fs.writeFile(
+      path.join(memoryRoot, 'project', 'verbose.md'),
+      makeTopic('Verbose', 'z'.repeat(DREAM_OVERSIZED_HARD_BODY_CHARS + 100)),
+    );
+    vi.mocked(runManagedAutoMemoryDream).mockRejectedValue(
+      new Error('model error'),
+    );
+
+    const scannedSessions = ['s1'];
+    const manager = new MemoryManager(async () => scannedSessions);
+    const config = makeMockConfig();
+    const attemptAt = (hour: number) =>
+      manager.scheduleDream({
+        projectRoot,
+        sessionId: `s-${hour}`,
+        config,
+        now: new Date(Date.UTC(2026, 11, 18, hour, 0, 0)),
+      });
+
+    for (const hour of [0, 2, 4]) {
+      const attempt = await attemptAt(hour);
+      expect(attempt.status).toBe('scheduled');
+      await attempt.promise;
+    }
+    expect(await attemptAt(6)).toEqual({
+      status: 'skipped',
+      skippedReason: 'retry_limit',
+    });
+
+    // Newly eligible sessions are ordinary consolidation input: a cap raised
+    // on an unchanged library must not keep blocking them.
+    scannedSessions.push('s2', 's3', 's4', 's5');
+    const transcriptDriven = await attemptAt(8);
+    expect(transcriptDriven.status).toBe('scheduled');
+    await transcriptDriven.promise;
+  });
+
   it('triggers User Dream on oversized files and respects retry limit', async () => {
     await ensureUserAutoMemoryScaffold();
     const userRoot = getUserAutoMemoryRoot();
