@@ -356,14 +356,57 @@ export function OverviewGroupBadges({
 }) {
   const isStackGroup = groupKind === 'stack';
   const GroupIcon = isStackGroup ? ListTreeIcon : LayersIcon;
+  const summary = [
+    t(
+      isStackGroup
+        ? 'sessionsOverview.stackGroupCount'
+        : 'sessionsOverview.childCount',
+      { count: aggregate.total },
+    ),
+    aggregate.blocked > 0
+      ? t('sessionsOverview.groupBlockedCount', { count: aggregate.blocked })
+      : null,
+    aggregate.downstreamAffected > 0
+      ? t('sessionsOverview.downstreamImpactCount', {
+          count: aggregate.downstreamAffected,
+        })
+      : null,
+    aggregate.attention > 0
+      ? t('sessionsOverview.childAttentionCount', {
+          count: aggregate.attention,
+        })
+      : null,
+    aggregate.error > 0
+      ? t('sessionsOverview.childErrorCount', { count: aggregate.error })
+      : null,
+    aggregate.running > 0
+      ? t('sessionsOverview.childRunningCount', { count: aggregate.running })
+      : null,
+    aggregate.queued > 0
+      ? t('sessionsOverview.progress.queued', { count: aggregate.queued })
+      : null,
+    aggregate.background > 0
+      ? t('sessionsOverview.childBackgroundCount', {
+          count: aggregate.background,
+        })
+      : null,
+    aggregate.prAttention > 0
+      ? t('sessionsOverview.childPrAttentionCount', {
+          count: aggregate.prAttention,
+        })
+      : null,
+  ]
+    .filter((part): part is string => Boolean(part))
+    .join(' · ');
   return (
     <span
       className={cx(
         'items-center gap-1',
         mobile
-          ? 'inline-flex flex-wrap'
+          ? 'inline-flex shrink-0 flex-nowrap'
           : cx('shrink-0', styles.desktopGroupBadges),
       )}
+      title={mobile ? summary : undefined}
       data-web-shell-overview-child-alerts={mobile ? undefined : ''}
       data-web-shell-overview-mobile-child-alerts={mobile ? '' : undefined}
     >

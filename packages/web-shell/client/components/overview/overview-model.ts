@@ -787,6 +787,18 @@ function buildStackGroupedRows(
   return rows;
 }
 
+function compareCardsByTime(
+  a: Pick<SessionCard, 'updatedAt'>,
+  b: Pick<SessionCard, 'updatedAt'>,
+  sortByTime: 'asc' | 'desc',
+): number {
+  const aTime = a.updatedAt ?? '';
+  const bTime = b.updatedAt ?? '';
+  return sortByTime === 'asc'
+    ? aTime.localeCompare(bTime)
+    : bTime.localeCompare(aTime);
+}
+
 export function buildOverviewDisplayRows(
   cards: readonly SessionCard[],
   options: {
@@ -803,7 +815,10 @@ export function buildOverviewDisplayRows(
     sortByTime,
   } = options;
   if (!groupByParent && !groupByStack) {
-    return cards.map((card) => ({
+    const ordered = sortByTime
+      ? [...cards].sort((a, b) => compareCardsByTime(a, b, sortByTime))
+      : cards;
+    return ordered.map((card) => ({
       card,
       depth: 0,
       isGroupParent: false,
@@ -921,12 +936,7 @@ export function buildOverviewDisplayRows(
     const aId = getSessionIdentity(a);
     const bId = getSessionIdentity(b);
     if (sortByTime) {
-      const aTime = a.updatedAt ?? '';
-      const bTime = b.updatedAt ?? '';
-      const cmp =
-        sortByTime === 'asc'
-          ? aTime.localeCompare(bTime)
-          : bTime.localeCompare(aTime);
+      const cmp = compareCardsByTime(a, b, sortByTime);
       if (cmp !== 0) return cmp;
     } else {
       const byPriority =
@@ -964,11 +974,7 @@ export function buildOverviewDisplayRows(
     if (isExpanded) {
       const orderedChildren = [...children].sort((a, b) => {
         if (sortByTime) {
-          const aTime = a.updatedAt ?? '';
-          const bTime = b.updatedAt ?? '';
-          return sortByTime === 'asc'
-            ? aTime.localeCompare(bTime)
-            : bTime.localeCompare(aTime);
+          return compareCardsByTime(a, b, sortByTime);
         }
         const byStatus = STATUS_PRIORITY[a.status] - STATUS_PRIORITY[b.status];
         if (byStatus !== 0) return byStatus;
