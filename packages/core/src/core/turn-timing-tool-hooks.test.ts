@@ -279,6 +279,151 @@ describe('SchedulerTurnTimingAdapter', () => {
         unknownMs: 0,
       },
     });
+
+    // Case 3: onExecutionStart without a prior `scheduled` transition must fall
+    // back to call.getSegmentStart() (0) instead of `at` (110), so the barrier
+    // branch from A (0..40 userWait + 40..100 tools) is not overwritten by a
+    // synthetic 0..110 tools segment on B.
+    clock = 0;
+    const noSchedPrompt = 'sched-fallback-segment-start';
+    const noSchedTracker = startTurnTiming(noSchedPrompt, { now: () => clock });
+    const noSchedAdapter = new SchedulerTurnTimingAdapter(() => clock);
+    noSchedAdapter.beginBatch([
+      makeRequest('prior-a', noSchedPrompt),
+      makeRequest('direct-b', noSchedPrompt),
+    ]);
+    noSchedAdapter.onStatusTransition('prior-a', 'awaiting_approval');
+    clock = 40;
+    noSchedAdapter.onStatusTransition('prior-a', 'scheduled');
+    noSchedAdapter.onSubBatchStart();
+    noSchedAdapter.onStatusTransition('prior-a', 'executing');
+    noSchedAdapter.onExecutionStart('prior-a');
+    clock = 100;
+    noSchedAdapter.onStatusTransition('prior-a', 'success');
+    noSchedAdapter.onSubBatchEnd();
+
+    // direct-b skips 'scheduled' and enters execution at t=110 (10ms after A).
+    clock = 110;
+    noSchedAdapter.onSubBatchStart();
+    noSchedAdapter.onStatusTransition('direct-b', 'executing');
+    noSchedAdapter.onExecutionStart('direct-b');
+    clock = 190;
+    noSchedAdapter.onStatusTransition('direct-b', 'success');
+    noSchedAdapter.onSubBatchEnd();
+    noSchedAdapter.completeBatch(['prior-a', 'direct-b']);
+
+    const noSchedSnap = finishTurnTiming(noSchedPrompt, 'ok', {
+      expectedOwner: noSchedTracker,
+    });
+    expect(noSchedSnap?.report).toEqual({
+      status: 'complete',
+      durations: {
+        durationMs: 190,
+        samplingMs: 0,
+        retryBackoffMs: 0,
+        compactionMs: 0,
+        autoReviewMs: 0,
+        userWaitMs: 40, // 0..40 preserved from prior-a barrier
+        toolsMs: 150, // 40..100 (prior-a) + 100..110 (wakeup) + 110..190 (direct-b)
+        overheadMs: 0,
+        unknownMs: 0,
+      },
+    });
+  });
+
+  it('keeps approved or pre-scheduled siblings in userWait until every awaiting call resolves or cancels', () => {
+    // 1. Two sequential awaiting calls approved at t=70 and t=140, executing
+    // 140..175 and 175..210.
+    let clock = 0;
+    const multiPrompt = 'sched-multi-approval-deterministic';
+    const multiTracker = startTurnTiming(multiPrompt, { now: () => clock });
+    const multiAdapter = new SchedulerTurnTimingAdapter(() => clock);
+    multiAdapter.beginBatch([
+      makeRequest('ask-a', multiPrompt),
+      makeRequest('ask-b', multiPrompt),
+    ]);
+    multiAdapter.onStatusTransition('ask-a', 'awaiting_approval');
+    multiAdapter.onStatusTransition('ask-b', 'awaiting_approval');
+
+    clock = 70;
+    multiAdapter.onStatusTransition('ask-a', 'scheduled');
+    clock = 140;
+    multiAdapter.onStatusTransition('ask-b', 'scheduled');
+
+    multiAdapter.onSubBatchStart();
+    multiAdapter.onStatusTransition('ask-a', 'executing');
+    multiAdapter.onExecutionStart('ask-a');
+    clock = 175;
+    multiAdapter.onStatusTransition('ask-a', 'success');
+    multiAdapter.onSubBatchEnd();
+
+    multiAdapter.onSubBatchStart();
+    multiAdapter.onStatusTransition('ask-b', 'executing');
+    multiAdapter.onExecutionStart('ask-b');
+    clock = 210;
+    multiAdapter.onStatusTransition('ask-b', 'success');
+    multiAdapter.onSubBatchEnd();
+    multiAdapter.completeBatch(['ask-a', 'ask-b']);
+
+    const multiSnap = finishTurnTiming(multiPrompt, 'ok', {
+      expectedOwner: multiTracker,
+    });
+    expect(multiSnap?.report).toEqual({
+      status: 'complete',
+      durations: {
+        durationMs: 210,
+        samplingMs: 0,
+        retryBackoffMs: 0,
+        compactionMs: 0,
+        autoReviewMs: 0,
+        userWaitMs: 140, // 0..70 (ask-a) + 70..140 (sibling wait on ask-b)
+        toolsMs: 70, // 140..175 + 175..210
+        overheadMs: 0,
+        unknownMs: 0,
+      },
+    });
+
+    // 2. Safe call scheduled at t=0 before unsafe sibling enters awaiting_approval
+    // at t=5; unsafe is cancelled at t=105; safe executes 105..140.
+    clock = 0;
+    const mixedPrompt = 'sched-safe-before-await-cancel';
+    const mixedTracker = startTurnTiming(mixedPrompt, { now: () => clock });
+    const mixedAdapter = new SchedulerTurnTimingAdapter(() => clock);
+    mixedAdapter.beginBatch([
+      makeRequest('safe-1', mixedPrompt),
+      makeRequest('ask-2', mixedPrompt),
+    ]);
+    mixedAdapter.onStatusTransition('safe-1', 'scheduled');
+    clock = 5;
+    mixedAdapter.onStatusTransition('ask-2', 'awaiting_approval');
+    clock = 105;
+    mixedAdapter.onStatusTransition('ask-2', 'cancelled');
+
+    mixedAdapter.onSubBatchStart();
+    mixedAdapter.onStatusTransition('safe-1', 'executing');
+    mixedAdapter.onExecutionStart('safe-1');
+    clock = 140;
+    mixedAdapter.onStatusTransition('safe-1', 'success');
+    mixedAdapter.onSubBatchEnd();
+    mixedAdapter.completeBatch(['safe-1', 'ask-2']);
+
+    const mixedSnap = finishTurnTiming(mixedPrompt, 'ok', {
+      expectedOwner: mixedTracker,
+    });
+    expect(mixedSnap?.report).toEqual({
+      status: 'complete',
+      durations: {
+        durationMs: 140,
+        samplingMs: 0,
+        retryBackoffMs: 0,
+        compactionMs: 0,
+        autoReviewMs: 0,
+        userWaitMs: 100, // 5..105 waiting on ask-2
+        toolsMs: 40, // 0..5 validation + 105..140 execution
+        overheadMs: 0,
+        unknownMs: 0,
+      },
+    });
   });
 
   it('closes early-terminal calls cleanly and ignores nested code_mode batches', () => {

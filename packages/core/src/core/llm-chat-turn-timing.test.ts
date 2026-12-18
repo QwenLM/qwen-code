@@ -173,6 +173,94 @@ describe('LlmChat production turn critical-path bindings', () => {
     }
   });
 
+  it('attributes reactive compaction after context-overflow error to compactionMs', async () => {
+    const promptId = 'llm-chat-reactive-compaction-bind-1';
+    let reactiveCalls = 0;
+    const compressSpy = vi
+      .spyOn(ChatCompressionService.prototype, 'compress')
+      .mockImplementation(async (_chat, opts) => {
+        if (!opts.force) {
+          return {
+            newHistory: null,
+            info: {
+              compressionStatus: CompressionStatus.NOOP,
+              originalTokenCount: 100,
+              newTokenCount: 100,
+            },
+          };
+        }
+        reactiveCalls += 1;
+        await sleep(55);
+        return {
+          newHistory: [
+            { role: 'user', parts: [{ text: 'reactive summary' }] },
+            { role: 'model', parts: [{ text: 'ack' }] },
+          ],
+          info: {
+            compressionStatus: CompressionStatus.COMPRESSED,
+            originalTokenCount: 200_000,
+            newTokenCount: 12_000,
+          },
+        };
+      });
+
+    let attempt = 0;
+    const generateContentStream = vi.fn().mockImplementation(async () => {
+      attempt += 1;
+      if (attempt === 1) {
+        const overflowError = Object.assign(
+          new Error(
+            'This model maximum context length is 10000 tokens. However, your messages resulted in 20000 tokens.',
+          ),
+          { status: 400 },
+        );
+        throw overflowError;
+      }
+      return (async function* () {
+        await sleep(45);
+        yield modelChunk(
+          [{ text: 'recovered after reactive compress' }],
+          'STOP',
+          {
+            promptTokenCount: 12,
+            candidatesTokenCount: 3,
+            totalTokenCount: 15,
+          },
+        );
+      })();
+    });
+
+    const history: Content[] = [
+      { role: 'user', parts: [{ text: 'turn 1' }] },
+      { role: 'model', parts: [{ text: 'reply 1' }] },
+    ];
+    const chat = new LlmChat(
+      makeConfig(generateContentStream, 1_000_000),
+      {},
+      history,
+    );
+
+    const tracker = startTurnTiming(promptId);
+    const stream = await chat.sendMessageStream(
+      'test-model',
+      { message: [{ text: 'trigger overflow' }] },
+      promptId,
+    );
+    for await (const _event of stream) {
+      // drain
+    }
+
+    expect(attempt).toBe(2);
+    expect(compressSpy).toHaveBeenCalled();
+    expect(reactiveCalls).toBe(1);
+    const snap = finishTurnTiming(promptId, 'ok', { expectedOwner: tracker });
+    expect(snap?.report.status).toBe('complete');
+    if (snap?.report.status === 'complete') {
+      expect(snap.report.durations.compactionMs).toBeGreaterThanOrEqual(40);
+      expect(snap.report.durations.samplingMs).toBeGreaterThanOrEqual(30);
+    }
+  });
+
   it('excludes forked LlmChat streams sharing the parent promptId from samplingMs and compactionMs', async () => {
     const promptId = 'llm-chat-forked-exclude-1';
     const generateContentStream = vi.fn().mockImplementation(async () =>

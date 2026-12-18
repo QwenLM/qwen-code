@@ -41,6 +41,12 @@ export class SchedulerTurnTimingAdapter {
     string,
     (endAt?: number) => void
   >();
+  private readonly awaitingApproval = new Set<string>();
+  private readonly scheduledCalls = new Set<string>();
+  private readonly siblingUserWaitClosers = new Map<
+    string,
+    (endAt?: number) => void
+  >();
   private readonly scheduledAtByCallId = new Map<string, number>();
   private activeBarrierPath: CriticalPath | undefined;
 
@@ -52,8 +58,38 @@ export class SchedulerTurnTimingAdapter {
     this.handle = undefined;
     this.calls.clear();
     this.userWaitClosers.clear();
+    this.awaitingApproval.clear();
+    this.scheduledCalls.clear();
+    this.siblingUserWaitClosers.clear();
     this.scheduledAtByCallId.clear();
     this.activeBarrierPath = undefined;
+  }
+
+  private openSiblingUserWait(callId: string, at: number): void {
+    if (this.siblingUserWaitClosers.has(callId)) return;
+    const call = this.calls.get(callId);
+    if (!call) return;
+    this.siblingUserWaitClosers.set(callId, call.beginUserWait(at));
+  }
+
+  private closeSiblingUserWait(
+    callId: string,
+    at: number,
+    advanceScheduledAt: boolean,
+  ): void {
+    const closeWait = this.siblingUserWaitClosers.get(callId);
+    if (!closeWait) return;
+    this.siblingUserWaitClosers.delete(callId);
+    closeWait(at);
+    if (advanceScheduledAt && this.scheduledCalls.has(callId)) {
+      this.scheduledAtByCallId.set(callId, at);
+    }
+  }
+
+  private closeAllSiblingUserWaits(at: number): void {
+    for (const callId of [...this.siblingUserWaitClosers.keys()]) {
+      this.closeSiblingUserWait(callId, at, true);
+    }
   }
 
   beginBatch(
@@ -95,9 +131,16 @@ export class SchedulerTurnTimingAdapter {
 
   leaveUserWait(callId: string, at: number = this.now()): void {
     const closeWait = this.userWaitClosers.get(callId);
-    if (!closeWait) return;
-    this.userWaitClosers.delete(callId);
-    closeWait(at);
+    if (closeWait) {
+      this.userWaitClosers.delete(callId);
+      closeWait(at);
+    }
+    if (
+      this.awaitingApproval.delete(callId) &&
+      this.awaitingApproval.size === 0
+    ) {
+      this.closeAllSiblingUserWaits(at);
+    }
   }
 
   onStatusTransition(
@@ -110,15 +153,30 @@ export class SchedulerTurnTimingAdapter {
 
     switch (status) {
       case 'awaiting_approval':
+        this.scheduledCalls.delete(callId);
+        this.closeSiblingUserWait(callId, at, false);
+        this.awaitingApproval.add(callId);
         if (!this.userWaitClosers.has(callId)) {
           this.userWaitClosers.set(callId, call.beginUserWait(at));
+        }
+        // CoreToolScheduler gates batch execution until every call leaves
+        // awaiting_approval, so already-scheduled siblings are also waiting on
+        // human confirmation during this interval.
+        for (const siblingId of this.scheduledCalls) {
+          this.openSiblingUserWait(siblingId, at);
         }
         break;
       case 'scheduled':
         this.leaveUserWait(callId, at);
+        this.scheduledCalls.add(callId);
         this.scheduledAtByCallId.set(callId, at);
+        if (this.awaitingApproval.size > 0) {
+          this.openSiblingUserWait(callId, at);
+        }
         break;
       case 'executing':
+        this.scheduledCalls.delete(callId);
+        this.closeSiblingUserWait(callId, at, false);
         this.leaveUserWait(callId, at);
         break;
       case 'success':
@@ -150,6 +208,8 @@ export class SchedulerTurnTimingAdapter {
   onExecutionStart(callId: string, at: number = this.now()): void {
     const call = this.calls.get(callId);
     if (!call) return;
+    this.scheduledCalls.delete(callId);
+    this.closeSiblingUserWait(callId, at, false);
     this.leaveUserWait(callId, at);
     if (this.activeBarrierPath !== undefined) {
       const waitStart =
@@ -186,6 +246,8 @@ export class SchedulerTurnTimingAdapter {
   finishCall(callId: string, at: number = this.now()): void {
     const call = this.calls.get(callId);
     if (!call) return;
+    this.scheduledCalls.delete(callId);
+    this.closeSiblingUserWait(callId, at, false);
     this.leaveUserWait(callId, at);
     this.scheduledAtByCallId.delete(callId);
     call.finish(at);

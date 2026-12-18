@@ -166,6 +166,18 @@ describe('turn-timing telemetry and wire meta contract', () => {
     expect(
       parseTurnTimingMeta({
         ...validComplete,
+        milestones: { firstVisibleTextMs: 101 },
+      }),
+    ).toBeUndefined();
+    expect(
+      parseTurnTimingMeta({
+        ...validComplete,
+        milestones: { firstToolStartMs: 101 },
+      }),
+    ).toBeUndefined();
+    expect(
+      parseTurnTimingMeta({
+        ...validComplete,
         durations: { ...validComplete.durations, samplingMs: 90, toolsMs: 50 },
       }),
     ).toBeUndefined();

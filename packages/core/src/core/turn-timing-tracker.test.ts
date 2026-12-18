@@ -428,4 +428,45 @@ describe('turn-timing-tracker', () => {
       },
     });
   });
+
+  it('closes sampling immediately when wrapActiveSamplingStream next() throws', async () => {
+    let clock = 200;
+    const tracker = startTurnTiming('next-error-stream', {
+      now: () => clock,
+    });
+    expect(tracker).toBeDefined();
+
+    const wrapped = await wrapActiveSamplingStream(
+      'next-error-stream',
+      false,
+      async () =>
+        (async function* () {
+          clock = 240;
+          throw new Error('stream failed mid-flight');
+          yield 'unreachable';
+        })(),
+    );
+
+    await expect(wrapped.next()).rejects.toThrow('stream failed mid-flight');
+
+    // Subsequent 60ms recovery gap must be overhead, not leaked sampling.
+    clock = 300;
+    const snap = finishTurnTiming('next-error-stream', 'error', {
+      expectedOwner: tracker,
+    });
+    expect(snap?.report).toEqual({
+      status: 'complete',
+      durations: {
+        durationMs: 100,
+        samplingMs: 40, // 200..240 only
+        retryBackoffMs: 0,
+        compactionMs: 0,
+        autoReviewMs: 0,
+        userWaitMs: 0,
+        toolsMs: 0,
+        overheadMs: 60, // 240..300 unpolluted
+        unknownMs: 0,
+      },
+    });
+  });
 });
