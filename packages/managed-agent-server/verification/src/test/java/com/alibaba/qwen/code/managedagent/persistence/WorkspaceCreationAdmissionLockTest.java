@@ -104,14 +104,21 @@ class WorkspaceCreationAdmissionLockTest {
     @ParameterizedTest
     @ValueSource(strings = {"default", "grant", "inactive", "registration"})
     void lockingResolutionSeesChangesAfterAnEarlierReadView(String mutation) {
-        transactions.executeWithoutResult(status -> {
-            boolean mysql = Boolean.TRUE.equals(jdbc.execute((org.springframework.jdbc.core.ConnectionCallback<Boolean>) connection -> {
-                boolean isMySql = "MySQL".equals(connection.getMetaData().getDatabaseProductName());
-                if (isMySql) {
-                    assertThat(connection.getTransactionIsolation()).isEqualTo(java.sql.Connection.TRANSACTION_REPEATABLE_READ);
-                }
-                return isMySql;
-            }));
+        boolean mysql = Boolean.TRUE.equals(jdbc.execute(
+                (org.springframework.jdbc.core.ConnectionCallback<Boolean>) connection ->
+                        "MySQL".equals(connection.getMetaData().getDatabaseProductName())));
+        var transaction = new TransactionTemplate(new DataSourceTransactionManager(trace));
+        transaction.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        if (!mysql) {
+            transaction = transactions;
+        }
+        transaction.executeWithoutResult(status -> {
+            if (mysql) {
+                assertThat(jdbc.execute(
+                        (org.springframework.jdbc.core.ConnectionCallback<Integer>) connection ->
+                                connection.getTransactionIsolation()))
+                        .isEqualTo(java.sql.Connection.TRANSACTION_REPEATABLE_READ);
+            }
             assertThat(jdbc.queryForObject("SELECT workspace_id FROM ma_workspace WHERE is_default = TRUE", String.class))
                     .isEqualTo("chosen");
             String snapshotSql = "SELECT r.workspace_generation, r.storage_id, r.state, r.is_default, a.role"
