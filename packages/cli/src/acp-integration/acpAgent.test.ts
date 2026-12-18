@@ -1646,13 +1646,16 @@ describe('runAcpAgent shutdown cleanup', () => {
     processOffSpy.mockRestore();
   });
 
-  it('rejects a tool sandbox before ACP initialization or transport setup', async () => {
+  it('rejects a tool sandbox combined with managed ACP runtime before initialization', async () => {
     mockConfig.getShellExecutionSandbox = vi
       .fn()
       .mockReturnValue({ network: 'closed' });
     await expect(
-      runAcpAgent(mockConfig, mockSettings, mockArgv),
-    ).rejects.toThrow('does not support ACP sessions');
+      runAcpAgent(mockConfig, mockSettings, mockArgv, {
+        privateParentCapability: 'secret-cap',
+        executionEngine: 'managed',
+      }),
+    ).rejects.toThrow('does not support managed ACP runtime');
     expect(mockConfig.initialize).not.toHaveBeenCalled();
     expect(ndJsonStream).not.toHaveBeenCalled();
   });

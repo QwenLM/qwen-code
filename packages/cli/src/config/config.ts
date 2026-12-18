@@ -1410,8 +1410,6 @@ export async function loadCliConfig(
     sandboxEnabled &&
     (argv.promptInteractive !== undefined ||
       argv.inputFormat === 'stream-json' ||
-      argv.acp ||
-      argv.experimentalAcp ||
       argv.worktree !== undefined ||
       lspEnabled ||
       argv.mcpConfig ||
@@ -1426,7 +1424,7 @@ export async function loadCliConfig(
         ? 'LSP enabled through tools.lspEnabled or QWEN_CODE_ENABLE_LSP'
         : 'LSP';
     throw new Error(
-      `tools.executionSandbox does not yet support ${lspEntrance}, ACP, worktree management, MCP, extensions or provisional workspaces.`,
+      `tools.executionSandbox does not yet support ${lspEntrance}, worktree management, MCP, extensions or provisional workspaces.`,
     );
   }
   // Surface `--insecure` as an env var so it reaches the undici dispatcher
