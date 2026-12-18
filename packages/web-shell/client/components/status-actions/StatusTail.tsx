@@ -12,7 +12,10 @@ import { SessionActionSheet } from '../sidebar/SessionActionSheet';
 import { Button } from '../ui/button';
 import { statusActions, type StatusInput } from './actions';
 import { statusMessages } from './messages';
-import { usePrSuggestions, type PrSuggestionOptions } from './PrSuggestions';
+import {
+  usePrSuggestionsState,
+  type PrSuggestionOptions,
+} from './PrSuggestions';
 
 interface Settings {
   settings: readonly { key: string; values: { effective?: unknown } }[];
@@ -74,7 +77,7 @@ export function useStatusTail(options: Options) {
     settings &&
     settings.settings.find((s) => s.key === 'ui.enableFollowupSuggestions')
       ?.values.effective !== false;
-  const quick = usePrSuggestions(
+  const { active: quick, suppressedPrNumbers } = usePrSuggestionsState(
     visible &&
       connection.sessionId &&
       options.workspaceCwd &&
@@ -91,7 +94,11 @@ export function useStatusTail(options: Options) {
           { ...options, checkout, sessionId: connection.sessionId },
           Date.now(),
         ).filter(({ kind, number }) => {
-          if (quick && number !== undefined) return false;
+          if (
+            number !== undefined &&
+            (quick || suppressedPrNumbers.has(number))
+          )
+            return false;
           if (kind === 'failed' && (!options.showTasks || !onTasks))
             return false;
           return kind !== 'draft' || options.empty;

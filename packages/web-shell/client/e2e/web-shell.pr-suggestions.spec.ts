@@ -74,9 +74,36 @@ for (const { width, expiry, preview } of [
     await daemon.sendEvent(
       replayCompleteEvent({ sessionId, replayedCount: 3 }),
     );
+    const bar = page.locator('[data-web-shell-pr-suggestions]');
+    const header = bar.locator('[data-web-shell-pr-suggestions-header]');
     const chips = page.locator('[data-web-shell-followup-chip]');
-    await expect(chips).toHaveCount(width === 390 ? 2 : 3);
-    await expect(chips.first()).toHaveText('PR #200: Resolve conflicts & push');
+    await expect(chips).toHaveCount(3);
+    await expect(header).toContainText('PR #200');
+    await expect(header).toContainText('conflict');
+    await expect(chips.first()).toHaveText('Resolve conflicts & push');
+    await expect(chips.nth(2)).toHaveText('Fix, deep-check & push');
+    const barBox = await bar.boundingBox();
+    const headerBox = await header.boundingBox();
+    expect(barBox).not.toBeNull();
+    expect(headerBox).not.toBeNull();
+    expect(Math.abs(headerBox!.x - barBox!.x)).toBeLessThanOrEqual(2);
+    const firstChipBox = await chips.first().boundingBox();
+    const firstEditBox = await page
+      .locator('[data-web-shell-followup-edit]')
+      .first()
+      .boundingBox();
+    expect(firstChipBox).not.toBeNull();
+    expect(firstEditBox).not.toBeNull();
+    if (width >= 1280) {
+      expect(barBox!.height).toBeLessThanOrEqual(48);
+    } else {
+      expect(barBox!.height).toBeLessThanOrEqual(72);
+      expect(Math.abs(firstChipBox!.x - barBox!.x)).toBeLessThanOrEqual(2);
+    }
+    expect(
+      Math.abs(firstEditBox!.x - (firstChipBox!.x + firstChipBox!.width)),
+    ).toBeLessThanOrEqual(2);
+    expect(Math.abs(firstEditBox!.y - firstChipBox!.y)).toBeLessThanOrEqual(2);
     const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
     await editor.click();
     if (expiry) {
@@ -149,3 +176,89 @@ for (const { width, expiry, preview } of [
     expect(daemon.promptRequests()).toHaveLength(1);
   });
 }
+
+test('PR suggestions dismiss hides bar and restores model follow-up @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1360, height: 844 });
+  const sessionId = 'pr-suggestions-dismiss';
+  const workspaceCwd = '/tmp/pr-suggestions-dismiss';
+  const promptId = `${sessionId}########1`;
+  const observedAt = new Date().toISOString();
+  const url = 'https://github.com/example/repo/pull/201';
+  const scenario = createWebShellDaemonScenario({
+    sessionId,
+    workspaceCwd,
+    events: [
+      userTextEvent('Probe request', { sessionId, promptId, id: 1 }),
+      assistantTextEvent('Probe completed', { sessionId, id: 2 }),
+      turnCompleteEvent(promptId, { sessionId, id: 3 }),
+    ],
+    sessions: [
+      {
+        sessionId,
+        workspaceCwd,
+        displayName: 'PR suggestions dismiss',
+        updatedAt: observedAt,
+        clientCount: 1,
+        hasActivePrompt: false,
+        prs: [
+          {
+            number: 201,
+            url,
+            state: 'open',
+            activity: {
+              observedAt,
+              headSha: 'd'.repeat(40),
+              checks: 'failing',
+              failingChecks: ['unit'],
+              failingChecksTotal: 1,
+              pendingChecks: ['e2e'],
+              pendingChecksTotal: 1,
+            },
+          },
+        ],
+      },
+    ],
+    capabilities: {
+      features: [
+        'session_events',
+        'session_source_metadata',
+        'workspace_session_live_state',
+        'workspace_session_metadata',
+        'workspace_qualified_rest_core',
+      ],
+    },
+  });
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  await page.goto(`/session/${sessionId}?lang=en`);
+  await expect(page.getByText('Probe completed').first()).toBeVisible();
+  await daemon.sendEvent(replayCompleteEvent({ sessionId, replayedCount: 3 }));
+
+  const bar = page.locator('[data-web-shell-pr-suggestions]');
+  const header = bar.locator('[data-web-shell-pr-suggestions-header]');
+  const chips = page.locator('[data-web-shell-followup-chip]');
+  await expect(chips).toHaveCount(3);
+  await expect(header).toContainText('PR #201');
+  await expect(header).toContainText('1 CI failed · running');
+  await expect(chips.first()).toHaveText('Fix CI & push');
+
+  const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
+  const ghost = editor.locator('.cm-followup-ghost');
+  await editor.click();
+  await daemon.sendEvent({
+    v: 1,
+    type: 'followup_suggestion',
+    data: { sessionId, promptId, suggestion: 'Run tests' },
+  });
+  await expect(ghost).toHaveCount(0);
+
+  await bar.locator('[data-web-shell-pr-suggestions-dismiss]').click();
+  await expect(bar).toHaveCount(0);
+  await expect(chips).toHaveCount(0);
+  await expect(page.getByText('From session status')).toHaveCount(0);
+  await expect(ghost).toHaveText('Run tests');
+  expect(daemon.promptRequests()).toHaveLength(0);
+});

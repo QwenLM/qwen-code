@@ -313,8 +313,26 @@ it.each(WEB_SHELL_LANGUAGES)(
         expect.soft(chips(), `watch ${stopped ?? 'pending'}`).toHaveLength(0);
       }
       render({ prOptions, summary });
-      expect(chips()).toHaveLength(2);
-      expect(chips()[0]!.textContent).toContain('#12');
+      expect(chips()).toHaveLength(3);
+      const prHeader = host.querySelector(
+        '[data-web-shell-pr-suggestions-header]',
+      );
+      expect(prHeader?.textContent).toContain('PR #12');
+      expect(prHeader?.textContent).toContain(
+        prMessages[language].summary.conflict,
+      );
+      expect(prHeader?.textContent).toContain(
+        prMessages[language].summary.ciFailed,
+      );
+      expect(chips()[0]!.textContent).toBe(prMessages[language].labels.all);
+      expect(chips()[2]!.textContent).toBe(prMessages[language].labels.deep);
+      expect(chips()[0]!.textContent).not.toContain('PR #12:');
+      const prDismiss = host.querySelector<HTMLButtonElement>(
+        '[data-web-shell-pr-suggestions-dismiss]',
+      );
+      expect(prDismiss?.getAttribute('aria-label')).toBe(
+        prMessages[language].dismiss,
+      );
       const preview = () => {
         act(() =>
           host
@@ -357,7 +375,7 @@ it.each(WEB_SHELL_LANGUAGES)(
           prs: [{ ...pr, activity: { ...activity, headSha: 'c'.repeat(40) } }],
         },
       });
-      expect(chips()).toHaveLength(2);
+      expect(chips()).toHaveLength(3);
       expect(replaced.isConnected).toBe(false);
       const expired = preview();
       vi.setSystemTime(now + 300000);
@@ -381,11 +399,11 @@ it.each(WEB_SHELL_LANGUAGES)(
           prs: [{ ...pr, activity: { ...activity, headSha: 'b'.repeat(40) } }],
         },
       });
-      expect(chips()).toHaveLength(2);
+      expect(chips()).toHaveLength(3);
       act(() => chips()[1]!.click());
-      expect(chips()[0]!.textContent).toBe(
-        `PR #12: ${prMessages[language].labels.all}`,
-      );
+      expect(chips()).toHaveLength(2);
+      expect(chips()[0]!.textContent).toBe(prMessages[language].labels.all);
+      expect(chips()[1]!.textContent).toBe(prMessages[language].labels.deep);
       expect(submit.mock.calls.at(-1)?.[0]).toContain(
         prMessages[language].read,
       );
