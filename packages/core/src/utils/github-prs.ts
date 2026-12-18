@@ -3038,6 +3038,7 @@ export interface GitHubWorkflowRunSupplements {
   approvalChecks: GitHubPullRequestCheckEntry[];
   unfinishedChecks: GitHubPullRequestCheckEntry[];
   approvalLookupFailed: boolean;
+  unfinishedLookupFailed?: boolean;
 }
 
 export type FetchGitHubWorkflowRunSupplementsResult =
@@ -3094,6 +3095,10 @@ export function mergeWorkflowRunSupplements(
   }
 
   for (const run of supplements.unfinishedChecks) {
+    if (run.placeholder === true) {
+      out.push({ ...run });
+      continue;
+    }
     const key = workflowRunIdentityKey(run.url, run.name);
     if (
       pendingRunKeys.has(key) ||
@@ -3132,7 +3137,8 @@ export function mergeWorkflowRunSupplements(
  *   inserting a `placeholder: true` entry when lookup fails so the watch
  *   evaluator does not prematurely declare `checks-passed` or `no-checks`;
  * - unfinished workflow runs (`queued` / `waiting` / `in_progress`) whose
- *   jobs have not yet registered check runs in `statusCheckRollup`.
+ *   jobs have not yet registered check runs in `statusCheckRollup`, similarly
+ *   failing closed with a `placeholder: true` pending entry on lookup failure.
  */
 export async function fetchGitHubWorkflowRunSupplements(
   input: GitHubWorkflowRunSupplementsInput,
@@ -3144,6 +3150,7 @@ export async function fetchGitHubWorkflowRunSupplements(
     approvalChecks: [],
     unfinishedChecks: [],
     approvalLookupFailed: false,
+    unfinishedLookupFailed: false,
   };
   if (
     (!input.checkApprovals || input.isCrossRepository !== true) &&
@@ -3169,6 +3176,7 @@ export async function fetchGitHubWorkflowRunSupplements(
   const approvalChecks: GitHubPullRequestCheckEntry[] = [];
   const unfinishedChecks: GitHubPullRequestCheckEntry[] = [];
   let approvalLookupFailed = false;
+  let unfinishedLookupFailed = false;
 
   if (input.checkApprovals && input.isCrossRepository === true) {
     const endpoint = `${baseEndpoint}?head_sha=${encodeURIComponent(input.headSha)}&event=pull_request&status=action_required&per_page=100`;
@@ -3258,7 +3266,12 @@ export async function fetchGitHubWorkflowRunSupplements(
     if (raw.aborted || options?.signal?.aborted) {
       return {
         kind: 'ok',
-        supplements: { approvalChecks, unfinishedChecks, approvalLookupFailed },
+        supplements: {
+          approvalChecks,
+          unfinishedChecks,
+          approvalLookupFailed,
+          unfinishedLookupFailed,
+        },
       };
     }
     if (raw.error?.code === 'ENOENT') {
@@ -3272,7 +3285,14 @@ export async function fetchGitHubWorkflowRunSupplements(
       return { kind: 'rate_limited', message: 'API rate limit exceeded' };
     }
     const rows = !raw.error ? parseWorkflowRunRows(raw.stdout) : undefined;
-    if (rows !== undefined) {
+    if (rows === undefined) {
+      unfinishedLookupFailed = true;
+      unfinishedChecks.push({
+        name: 'Workflow run status',
+        status: 'pending',
+        placeholder: true,
+      });
+    } else {
       for (const row of rows) {
         if (
           typeof row.head_sha === 'string' &&
@@ -3304,7 +3324,12 @@ export async function fetchGitHubWorkflowRunSupplements(
 
   return {
     kind: 'ok',
-    supplements: { approvalChecks, unfinishedChecks, approvalLookupFailed },
+    supplements: {
+      approvalChecks,
+      unfinishedChecks,
+      approvalLookupFailed,
+      unfinishedLookupFailed,
+    },
   };
 }
 
