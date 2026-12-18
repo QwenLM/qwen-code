@@ -17,6 +17,12 @@ export interface SessionRowMetaProps {
   scheduledTaskMarker: ReactNode;
   attention?: { short: string; full: string } | null;
   needsUserInput: boolean;
+  retryingBadge?: { short: string; full: string } | null;
+  secondaryStatusBadge?: {
+    kind: 'error' | 'background';
+    short: string;
+    full: string;
+  } | null;
   needsContinuation: boolean;
   continuationLabel: string;
   continuationShortLabel: string;
@@ -42,6 +48,8 @@ export function hasMobileSecondaryMeta(
     | 'goalMarker'
     | 'scheduledTaskMarker'
     | 'attention'
+    | 'retryingBadge'
+    | 'secondaryStatusBadge'
     | 'needsContinuation'
     | 'worktreeLabel'
   >,
@@ -51,6 +59,8 @@ export function hasMobileSecondaryMeta(
       props.goalMarker ||
       props.scheduledTaskMarker ||
       props.attention ||
+      props.retryingBadge ||
+      props.secondaryStatusBadge?.kind === 'error' ||
       props.needsContinuation ||
       props.worktreeLabel,
   );
@@ -67,6 +77,8 @@ export function SessionRowMeta({
   scheduledTaskMarker,
   attention,
   needsUserInput,
+  retryingBadge,
+  secondaryStatusBadge,
   needsContinuation,
   continuationLabel,
   continuationShortLabel,
@@ -99,6 +111,32 @@ export function SessionRowMeta({
     </span>
   ) : null;
 
+  const retryingNode = retryingBadge ? (
+    <span
+      className={styles.sessionRetryingBadge}
+      aria-hidden="true"
+      title={retryingBadge.full}
+      data-web-shell-session-retrying-badge=""
+    >
+      {retryingBadge.short}
+    </span>
+  ) : null;
+
+  const secondaryStatusNode = secondaryStatusBadge ? (
+    <span
+      className={
+        secondaryStatusBadge.kind === 'error'
+          ? styles.sessionErrorBadge
+          : styles.sessionBackgroundBadge
+      }
+      aria-hidden="true"
+      title={secondaryStatusBadge.full}
+      data-web-shell-session-secondary-status={secondaryStatusBadge.kind}
+    >
+      {secondaryStatusBadge.short}
+    </span>
+  ) : null;
+
   const continuationNode = needsContinuation ? (
     <span
       className={styles.sessionContinuation}
@@ -116,7 +154,12 @@ export function SessionRowMeta({
   // Shared by both layouts: the branch glyph stays on otherwise-quiet rows,
   // touch or desktop, and only yields to the running spinner.
   const branchIconNode =
-    !running && !attention && !needsContinuation && gitIcon ? (
+    !running &&
+    !attention &&
+    !retryingBadge &&
+    !needsContinuation &&
+    secondaryStatusBadge?.kind !== 'error' &&
+    gitIcon ? (
       <span className={styles.sessionGitIcon}>{gitIcon}</span>
     ) : null;
 
@@ -135,6 +178,7 @@ export function SessionRowMeta({
         >
           {scheduledTaskMarker}
           {attentionNode}
+          {retryingNode}
           {continuationNode}
           {loadingSpinner ?? branchIconNode}
           {actionsContent}
@@ -152,6 +196,8 @@ export function SessionRowMeta({
     goalMarker,
     scheduledTaskMarker,
     attention,
+    retryingBadge,
+    secondaryStatusBadge,
     needsContinuation,
     worktreeLabel: branchLabel,
   });
@@ -204,6 +250,8 @@ export function SessionRowMeta({
           {goalMarker}
           {scheduledTaskMarker}
           {attentionNode}
+          {retryingNode}
+          {secondaryStatusNode}
           {continuationNode}
           {activity?.full && (
             <time

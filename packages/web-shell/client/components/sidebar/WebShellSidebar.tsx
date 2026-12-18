@@ -254,7 +254,14 @@ import {
   SessionDetailsContent,
   SessionDetailsTooltip,
 } from './SessionDetailsTooltip';
-import { formatRetryStatusLabel } from './retry-status-label';
+import {
+  SessionStatusIcon,
+  resolveSidebarSessionStatus,
+} from './SessionStatusIcon';
+import {
+  formatRetryShortLabel,
+  formatRetryStatusLabel,
+} from './retry-status-label';
 import {
   isNarrowSidebarColumn,
   isUltraNarrowSidebarHost,
@@ -7640,13 +7647,38 @@ export function WebShellSidebar({
           }
         />
       );
-      const showUnread =
-        completedUnread && !attention && !backgroundRunning && !liveStarting;
+      const retryingBadge =
+        retrying && session.retryStatus && retryLabel
+          ? {
+              short: formatRetryShortLabel(session.retryStatus, t),
+              full: retryLabel,
+            }
+          : null;
+      const statusIconKind = liveStarting
+        ? null
+        : resolveSidebarSessionStatus(session, completedUnread);
+      const showUnread = statusIconKind === 'unread';
+      const showError = statusIconKind === 'error';
+      const secondaryStatusBadge = showError
+        ? {
+            kind: 'error' as const,
+            short: t('sessionsOverview.status.error'),
+            full: t('sessionsOverview.status.error'),
+          }
+        : backgroundRunning || concurrentBackground
+          ? {
+              kind: 'background' as const,
+              short: t('sessionsOverview.progress.background'),
+              full: t('background.running'),
+            }
+          : null;
       const dotLabel = showUnread
         ? t('sidebar.completedUnread')
-        : running
-          ? busyLabel
-          : undefined;
+        : showError
+          ? t('sessionsOverview.status.error')
+          : running
+            ? busyLabel
+            : undefined;
       const details =
         detailed && !searchSnippet && !isEditing
           ? {
@@ -7672,6 +7704,8 @@ export function WebShellSidebar({
           goalMarker: activeGoalMarker,
           scheduledTaskMarker,
           attention,
+          retryingBadge,
+          secondaryStatusBadge,
           needsContinuation,
           worktreeLabel,
         });
@@ -7739,43 +7773,16 @@ export function WebShellSidebar({
                 }
                 data-live-starting-session
               />
-            ) : dotLabel || attention ? (
-              <span
-                className={cx(
-                  styles.sessionStatusDot,
-                  attention
-                    ? needsUserInput
-                      ? styles.sessionQuestionDot
-                      : styles.sessionApprovalDot
-                    : retrying
-                      ? styles.sessionStatusDotRetrying
-                      : backgroundRunning
-                        ? styles.sessionBackgroundRunning
-                        : !showUnread && styles.sessionStatusDotRunning,
-                  (concurrentBackground ||
-                    (backgroundRunning && !!attention)) &&
-                    styles.sessionConcurrentBackground,
-                )}
-                data-web-shell-session-completed-unread={
-                  showUnread || undefined
-                }
-                data-web-shell-session-background-running={
-                  backgroundRunning || undefined
-                }
-                data-web-shell-session-retrying={retrying || undefined}
-                data-status={retrying ? 'retrying' : undefined}
-                data-web-shell-session-running={
-                  (!showUnread && session.hasActivePrompt && !retrying) ||
-                  undefined
-                }
-                data-web-shell-session-active-work={
-                  (!showUnread && sessionWorkActive && !backgroundRunning) ||
-                  undefined
-                }
-                role={dotLabel ? 'img' : undefined}
-                aria-label={dotLabel}
-                aria-hidden={dotLabel ? undefined : true}
+            ) : statusIconKind ? (
+              <SessionStatusIcon
+                kind={statusIconKind}
+                label={dotLabel}
                 title={attention?.full ?? dotLabel}
+                decorative={!dotLabel}
+                rowHooks
+                hasActivePrompt={session.hasActivePrompt}
+                sessionWorkActive={sessionWorkActive}
+                backgroundRunning={backgroundRunning}
               />
             ) : null
           }
@@ -7806,6 +7813,8 @@ export function WebShellSidebar({
                 scheduledTaskMarker={scheduledTaskMarker}
                 attention={attention}
                 needsUserInput={Boolean(needsUserInput)}
+                retryingBadge={retryingBadge}
+                secondaryStatusBadge={secondaryStatusBadge}
                 needsContinuation={needsContinuation}
                 continuationLabel={t('sidebar.continuationNeeded')}
                 continuationShortLabel={t('sidebar.continuationNeededShort')}
