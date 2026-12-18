@@ -5,11 +5,7 @@ import {
   createWebShellDaemonScenario,
   installMockDaemon,
 } from './utils/mockDaemon';
-import {
-  chooseModelAction,
-  expandModel,
-  openModelActions,
-} from './utils/modelSettings';
+import { chooseModelAction, openModelActions } from './utils/modelSettings';
 import {
   completeReplay,
   fillComposer,
@@ -146,7 +142,11 @@ for (const allowAdd of [true, false]) {
         }),
       ).toHaveCount(allowDelete ? 1 : 0);
       await page.keyboard.press('Escape');
-      await expandModel(page, 'Managed Test Model');
+      await chooseModelAction(
+        page,
+        'Managed Test Model',
+        'Provider configuration',
+      );
       await expect(
         page.getByRole('button', {
           name: 'Provider window limit Managed Test Model',
