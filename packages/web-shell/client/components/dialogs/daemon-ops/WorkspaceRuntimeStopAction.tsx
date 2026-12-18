@@ -212,6 +212,9 @@ export function WorkspaceRuntimeStopAction({
           }),
         });
         setPhase({ kind: 'idle' });
+        if (result.state === 'incomplete' || result.state === 'stopping') {
+          onStopped?.();
+        }
       } catch (error: unknown) {
         if (!mountedRef.current || generationRef.current !== gen) return;
         const code = extractHttpErrorCode(error);

@@ -683,4 +683,45 @@ describe('WorkspaceRuntimeStopAction', () => {
       el.querySelector('[data-workspace-stop-trigger="ws-untrusted"]'),
     ).toBeNull();
   });
+
+  it('refreshes status via onStopped when stopRuntime resolves with incomplete state', async () => {
+    const runtimeStopOptions = vi.fn().mockResolvedValue({
+      committedAcpChildren: 1,
+      maxConcurrentChildren: 4,
+      workspaces: [makeStopOption()],
+    });
+    const stopRuntime = vi
+      .fn()
+      .mockResolvedValue(
+        makeStopResult({ state: 'incomplete', error: 'partial close' }),
+      );
+    const onStopped = vi.fn();
+    const el = mount(
+      <WorkspaceRuntimeStopAction
+        workspaceId="ws-sec"
+        primary={false}
+        trusted={true}
+        client={{
+          runtimeStopOptions,
+          workspaceById: () => ({ stopRuntime }),
+        }}
+        onStopped={onStopped}
+      />,
+    );
+
+    await act(async () => {
+      el.querySelector<HTMLButtonElement>(
+        '[data-workspace-stop-trigger="ws-sec"]',
+      )!.click();
+    });
+    await act(async () => {
+      el.querySelector<HTMLButtonElement>(
+        '[data-workspace-stop-confirm="ws-sec"]',
+      )!.click();
+    });
+    expect(el.querySelector('[role="status"]')?.textContent).toContain(
+      'Runtime stop did not complete cleanly',
+    );
+    expect(onStopped).toHaveBeenCalledTimes(1);
+  });
 });

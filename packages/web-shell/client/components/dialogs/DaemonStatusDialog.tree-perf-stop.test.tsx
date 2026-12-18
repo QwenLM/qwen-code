@@ -164,6 +164,11 @@ describe('DaemonStatusDialog wiring for tree pressure, perf card, and workspace 
       generatedAt: '2026-12-18T08:01:00.000Z',
       runtime: {
         ...olderSummary.runtime,
+        process: {
+          rss: 420 * 1024 * 1024,
+          heapUsed: 210 * 1024 * 1024,
+          heapTotal: 256 * 1024 * 1024,
+        },
         memory: {
           ...olderSummary.runtime.memory!,
           children: { rssBytes: 720 * 1024 * 1024, sampled: 3 },
@@ -199,6 +204,7 @@ describe('DaemonStatusDialog wiring for tree pressure, perf card, and workspace 
     expect(memoryCard).not.toBeNull();
     expect(memoryCard!.textContent).toContain('Critical');
     expect(memoryCard!.textContent).toContain('90.0%');
+    expect(memoryCard!.textContent).toContain('420.0 MB');
     expect(memoryCard!.querySelector('[data-daemon-tree-partial]')).toBeNull();
 
     const exported = formatDaemonDiagnosticsSummary({
@@ -207,6 +213,7 @@ describe('DaemonStatusDialog wiring for tree pressure, perf card, and workspace 
       effectiveStatus: fresherFull.status,
       issues: fresherFull.issues,
     });
+    expect(exported).toContain('Process: rss=420.0 MiB');
     expect(exported).toContain(
       'Tree pressure: level=critical (source=rss, ratio=0.90',
     );
