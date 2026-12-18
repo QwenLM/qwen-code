@@ -328,9 +328,11 @@ export const SystemMessage = memo(function SystemMessage({
           {t(
             turn?.kind === 'peer' || backgroundTask?.fromSession
               ? 'background.peer'
-              : turn?.kind === 'agent'
-                ? 'background.agent'
-                : 'background.task',
+              : turn?.kind === 'teammate'
+                ? 'background.teammate'
+                : turn?.kind === 'agent'
+                  ? 'background.agent'
+                  : 'background.task',
           )}
         </span>
         <span aria-hidden="true" className="text-muted-foreground">
@@ -360,11 +362,12 @@ export const SystemMessage = memo(function SystemMessage({
               {t('background.source')}
             </Button>
           )}
-          {/* A peer turn has no task behind it to show the details of. */}
+          {/* Message turns have no task behind them to show the details of. */}
           {(openFromSession ||
             (backgroundDetails &&
               detailsTurn &&
-              detailsTurn.kind !== 'peer')) && (
+              detailsTurn.kind !== 'peer' &&
+              detailsTurn.kind !== 'teammate')) && (
             <Button
               type="button"
               variant="ghost"
