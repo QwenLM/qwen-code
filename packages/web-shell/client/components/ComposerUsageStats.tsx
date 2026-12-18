@@ -95,6 +95,24 @@ function cacheReading(
   );
 }
 
+function rememberCachedModel(
+  loadStats: LoadStats | undefined,
+  sessionId: string | undefined,
+  model: string,
+): void {
+  if (!loadStats || !sessionId) return;
+  const bySession = lastReadings.get(loadStats);
+  const entry = bySession?.get(sessionId);
+  if (
+    !bySession ||
+    !entry ||
+    entry.reading.sessionId !== sessionId ||
+    entry.model === model
+  )
+    return;
+  bySession.set(sessionId, { ...entry, model });
+}
+
 /**
  * Integer percent while rounding stays below 100, else the fewest decimals
  * that do; only a full hit reads 100.
@@ -242,8 +260,16 @@ export function ComposerUsageStats({
     return () => document.removeEventListener('visibilitychange', refresh);
   }, [active, refresh]);
 
-  const cachedEntry = readCachedEntry(loadStats, sessionId);
   const live = status?.sessionId === sessionId ? status : undefined;
+
+  // A composer model change does not fetch stats; keep the cached entry's
+  // model in step with the live render so a remount reads the same model.
+  useEffect(() => {
+    if (!live || currentModel === undefined) return;
+    rememberCachedModel(loadStats, sessionId, currentModel);
+  }, [live, currentModel, loadStats, sessionId]);
+
+  const cachedEntry = readCachedEntry(loadStats, sessionId);
   const cached = live ? undefined : cachedEntry;
   const displayed = live ?? cached?.reading;
   if (!displayed || displayed.sessionId !== sessionId) return null;

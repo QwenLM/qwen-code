@@ -426,6 +426,15 @@ describe('ComposerUsageStats', () => {
     update({ active: false, currentModel: 'qwen4-max' });
     expect(container.textContent).toContain('50 tok/s');
     expect(container.textContent).not.toContain('200 tok/s');
+
+    unmountLast();
+
+    const remounted = render({
+      loadStats,
+      currentModel: 'qwen4-max',
+    });
+    expect(remounted.container.textContent).toContain('50 tok/s');
+    expect(remounted.container.textContent).not.toContain('200 tok/s');
   });
 
   it('does not put the outgoing model on a cached reading without a recorded model', async () => {
