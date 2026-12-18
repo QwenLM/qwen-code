@@ -11,11 +11,13 @@ import {
   McpClient,
   MCPDiscoveryState,
   MCPServerStatus,
+  addMCPStatusChangeListener,
   attemptAutomaticMcpOAuth,
   getMCPServerStatus,
   populateMcpServerCommand,
   probeMcpServerForOAuth,
   removeMCPServerStatus,
+  removeMCPStatusChangeListener,
   setMCPDiscoveryState,
   updateMCPServerStatus,
 } from './mcp-client.js';
@@ -635,6 +637,10 @@ export class McpClientManager {
   private bundledLazyConfigKey?: string;
   private bundledLastSpawnFailed = false;
   private bundledConnectInFlight?: Promise<McpClient>;
+  private bundledPooledIdleStatusGuard?: (
+    serverName: string,
+    status: MCPServerStatus | undefined,
+  ) => void;
   private bundledInFlightCount = 0;
   private bundledIdleTimer?: ReturnType<typeof setTimeout>;
   private bundledEpoch = 0;
@@ -3783,9 +3789,57 @@ export class McpClientManager {
     }
   }
 
+  private clearBundledPooledIdleStatusGuard(): void {
+    if (this.bundledPooledIdleStatusGuard) {
+      removeMCPStatusChangeListener(this.bundledPooledIdleStatusGuard);
+      this.bundledPooledIdleStatusGuard = undefined;
+    }
+  }
+
+  /**
+   * A pooled entry writes its own global DISCONNECTED when its drain timer
+   * closes it; keep the process-global status aligned with the still-registered
+   * lazy declaration until a new connection owns the status again.
+   */
+  private guardBundledPooledIdleStatus(): void {
+    if (this.bundledPooledIdleStatusGuard) return;
+    if (
+      !this.bundledLazyRegistered ||
+      this.bundledLastSpawnFailed ||
+      this.toolRegistry.mcpStatusIsolated
+    ) {
+      return;
+    }
+    const listener = (
+      serverName: string,
+      status: MCPServerStatus | undefined,
+    ) => {
+      if (
+        serverName !== BUNDLED_GENERATED_UI_SERVER ||
+        status !== MCPServerStatus.DISCONNECTED ||
+        !this.bundledLazyRegistered ||
+        this.bundledLastSpawnFailed ||
+        this.toolRegistry.mcpStatusIsolated ||
+        this.pooledConnections.has(BUNDLED_GENERATED_UI_SERVER) ||
+        this.clients.has(BUNDLED_GENERATED_UI_SERVER)
+      ) {
+        return;
+      }
+      // The guarded status stays armed through the entry's disconnect and its
+      // trailing aggregate write, both of which publish DISCONNECTED.
+      updateMCPServerStatus(
+        BUNDLED_GENERATED_UI_SERVER,
+        MCPServerStatus.CONNECTED,
+      );
+    };
+    this.bundledPooledIdleStatusGuard = listener;
+    addMCPStatusChangeListener(listener);
+  }
+
   private resetBundledGeneratedUiState(purge: boolean): void {
     this.bundledEpoch += 1;
     this.clearBundledIdleTimer();
+    this.clearBundledPooledIdleStatusGuard();
     const wasRegistered = this.bundledLazyRegistered;
     this.bundledLazyRegistered = false;
     this.bundledLazyConfigKey = undefined;
@@ -3821,6 +3875,9 @@ export class McpClientManager {
         pooled.release();
       } catch {
         /* best effort */
+      }
+      if (!bumpEpoch) {
+        this.guardBundledPooledIdleStatus();
       }
       this.eventEmitter?.emit('mcp-client-update', this.clients);
       return;
@@ -3866,7 +3923,6 @@ export class McpClientManager {
     }
     this.bundledLazyRegistered = true;
     this.bundledLazyConfigKey = desiredKey;
-    this.bundledLastSpawnFailed = false;
     this.toolRegistry.removeMcpToolsByServer(BUNDLED_GENERATED_UI_SERVER);
     const tool = createBundledGeneratedUiTool(
       cliConfig,
@@ -3884,7 +3940,9 @@ export class McpClientManager {
     if (!this.toolRegistry.mcpStatusIsolated) {
       updateMCPServerStatus(
         BUNDLED_GENERATED_UI_SERVER,
-        MCPServerStatus.CONNECTED,
+        this.bundledLastSpawnFailed
+          ? MCPServerStatus.DISCONNECTED
+          : MCPServerStatus.CONNECTED,
       );
     }
   }
@@ -3995,6 +4053,7 @@ export class McpClientManager {
               'Bundled Generated UI is unavailable for this session.',
             );
           }
+          this.clearBundledPooledIdleStatusGuard();
           this.attachPooledConnectionLifecycle(
             BUNDLED_GENERATED_UI_SERVER,
             conn,
@@ -4047,10 +4106,20 @@ export class McpClientManager {
             if (!this.clients.has(BUNDLED_GENERATED_UI_SERVER)) {
               this.releaseSlotName(BUNDLED_GENERATED_UI_SERVER);
             }
+            if (
+              !this.bundledLazyRegistered &&
+              !this.toolRegistry.mcpStatusIsolated
+            ) {
+              updateMCPServerStatus(
+                BUNDLED_GENERATED_UI_SERVER,
+                MCPServerStatus.DISCONNECTED,
+              );
+            }
             throw new Error(
               'Bundled Generated UI is unavailable for this session.',
             );
           }
+          this.clearBundledPooledIdleStatusGuard();
           this.clients.set(BUNDLED_GENERATED_UI_SERVER, client);
           const directClient = client.getDirectClient();
           const prevOnClose = directClient.onclose;
