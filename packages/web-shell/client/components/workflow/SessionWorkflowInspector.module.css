@@ -375,8 +375,8 @@
 
 .dependencyNumber {
   display: grid;
-  min-width: calc(18px * var(--web-shell-font-scale, 1));
-  min-height: calc(18px * var(--web-shell-font-scale, 1));
+  min-width: calc(16px * var(--web-shell-font-scale, 1));
+  min-height: calc(16px * var(--web-shell-font-scale, 1));
   width: auto;
   height: auto;
   padding-inline: 3px;
