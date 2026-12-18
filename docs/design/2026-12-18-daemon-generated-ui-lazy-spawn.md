@@ -41,8 +41,10 @@ This happened because `bundledGeneratedUi` was registered as a standard stdio MC
 ## Design Decisions, Constraints, and Risks
 
 - **Drift prevention**: `mcp-client-manager.bundled-generated-ui.test.ts` boots the real `integrations/generated-ui/dist/bundled-main.js` and asserts field-for-field equality against the static constants in `packages/core/src/config/generated-ui.ts`. Any future schema/description/CSP edit in `integrations/generated-ui` must update the static constants in lockstep.
+- **No periodic health check on lazy clients**: Lazily spawned bundled `generated-ui` clients do not attach a periodic health-check timer; if the local child exits unexpectedly between calls, the next invocation detects the non-`CONNECTED` client status and transparently respawns a fresh process.
+- **Workspace restart isolation (`restorePooledConnection`)**: Pooled workspace MCP restarts exclude the lazy bundled `generated-ui` server from `restorePooledConnection` so idle sessions do not eagerly invoke `pool.acquire` on restart.
 - **Manual server isolation**: User-configured manual `generated-ui` servers continue to use the normal MCP lifecycle without static interception.
-- **File size ratchet**: `mcp-client-manager.ts` grew by +505 lines (non-blocking Advisory, Exit 0).
+- **File size ratchet**: `mcp-client-manager.ts` grew by ~500 lines (non-blocking Advisory, Exit 0).
 
 ## Validation Plan and Acceptance Criteria
 

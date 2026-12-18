@@ -1413,6 +1413,15 @@ export class McpClientManager {
       cliConfig,
     );
     if (!serverConfig) {
+      if (
+        serverName === BUNDLED_GENERATED_UI_SERVER &&
+        (this.bundledLazyRegistered ||
+          this.clients.has(BUNDLED_GENERATED_UI_SERVER) ||
+          this.pooledConnections.has(BUNDLED_GENERATED_UI_SERVER))
+      ) {
+        await this.releaseBundledGeneratedUiTransport(true);
+        this.resetBundledGeneratedUiState(true);
+      }
       return;
     }
     if (this.isLazyBundledGeneratedUi(serverName, cliConfig)) {
@@ -1421,6 +1430,8 @@ export class McpClientManager {
         cliConfig.isMcpServerDisabled?.(serverName) ||
         cliConfig.isMcpServerPendingApproval?.(serverName)
       ) {
+        await this.releaseBundledGeneratedUiTransport(true);
+        this.resetBundledGeneratedUiState(true);
         return;
       }
       if (reconnect) {
@@ -3824,6 +3835,16 @@ export class McpClientManager {
       } catch {
         /* best effort */
       }
+      if (
+        this.bundledLazyRegistered &&
+        !this.bundledLastSpawnFailed &&
+        !this.toolRegistry.mcpStatusIsolated
+      ) {
+        updateMCPServerStatus(
+          BUNDLED_GENERATED_UI_SERVER,
+          MCPServerStatus.CONNECTED,
+        );
+      }
       this.eventEmitter?.emit('mcp-client-update', this.clients);
     }
   }
@@ -3832,11 +3853,19 @@ export class McpClientManager {
     cliConfig: Config,
     serverConfig: MCPServerConfig,
   ): void {
-    this.bundledLazyRegistered = true;
-    this.bundledLazyConfigKey = this.singleSessionConnectedKeyOf(
+    const desiredKey = this.singleSessionConnectedKeyOf(
       BUNDLED_GENERATED_UI_SERVER,
       serverConfig,
     );
+    if (
+      this.bundledLazyConfigKey !== undefined &&
+      this.bundledLazyConfigKey !== desiredKey
+    ) {
+      this.bundledEpoch += 1;
+      this.bundledConnectInFlight = undefined;
+    }
+    this.bundledLazyRegistered = true;
+    this.bundledLazyConfigKey = desiredKey;
     this.bundledLastSpawnFailed = false;
     this.toolRegistry.removeMcpToolsByServer(BUNDLED_GENERATED_UI_SERVER);
     const tool = createBundledGeneratedUiTool(
@@ -3931,7 +3960,11 @@ export class McpClientManager {
       }
     } else {
       const existing = this.clients.get(BUNDLED_GENERATED_UI_SERVER);
-      if (existing && existing.getStatus() === MCPServerStatus.CONNECTED) {
+      if (
+        existing &&
+        existing.getStatus() === MCPServerStatus.CONNECTED &&
+        (!serverConfig.command || existing.getTransportPid() !== undefined)
+      ) {
         return existing;
       }
     }
@@ -3981,7 +4014,6 @@ export class McpClientManager {
             this.reservedSlots.size,
           );
         }
-        const weReserved = reservation === 'reserved';
         const stale = this.clients.get(BUNDLED_GENERATED_UI_SERVER);
         if (stale) {
           this.clients.delete(BUNDLED_GENERATED_UI_SERVER);
@@ -3991,7 +4023,9 @@ export class McpClientManager {
             /* best effort */
           }
           if (epoch !== this.bundledEpoch) {
-            if (weReserved) this.releaseSlotName(BUNDLED_GENERATED_UI_SERVER);
+            if (!this.clients.has(BUNDLED_GENERATED_UI_SERVER)) {
+              this.releaseSlotName(BUNDLED_GENERATED_UI_SERVER);
+            }
             throw new Error(
               'Bundled Generated UI is unavailable for this session.',
             );
@@ -4010,12 +4044,29 @@ export class McpClientManager {
           await client.connect();
           if (epoch !== this.bundledEpoch) {
             await client.disconnect({ suppressStatusUpdate: true });
-            if (weReserved) this.releaseSlotName(BUNDLED_GENERATED_UI_SERVER);
+            if (!this.clients.has(BUNDLED_GENERATED_UI_SERVER)) {
+              this.releaseSlotName(BUNDLED_GENERATED_UI_SERVER);
+            }
             throw new Error(
               'Bundled Generated UI is unavailable for this session.',
             );
           }
           this.clients.set(BUNDLED_GENERATED_UI_SERVER, client);
+          const directClient = client.getDirectClient();
+          const prevOnClose = directClient.onclose;
+          directClient.onclose = () => {
+            try {
+              prevOnClose?.();
+            } finally {
+              if (this.clients.get(BUNDLED_GENERATED_UI_SERVER) === client) {
+                this.clients.delete(BUNDLED_GENERATED_UI_SERVER);
+                this.connectedConfigKeys.delete(BUNDLED_GENERATED_UI_SERVER);
+                this.releaseSlotName(BUNDLED_GENERATED_UI_SERVER);
+                this.clearBundledIdleTimer();
+                this.eventEmitter?.emit('mcp-client-update', this.clients);
+              }
+            }
+          };
           this.connectedConfigKeys.set(
             BUNDLED_GENERATED_UI_SERVER,
             this.singleSessionConnectedKeyOf(
@@ -4033,7 +4084,9 @@ export class McpClientManager {
           } catch {
             /* best effort */
           }
-          if (weReserved) this.releaseSlotName(BUNDLED_GENERATED_UI_SERVER);
+          if (!this.clients.has(BUNDLED_GENERATED_UI_SERVER)) {
+            this.releaseSlotName(BUNDLED_GENERATED_UI_SERVER);
+          }
           throw err;
         }
       } catch (err) {

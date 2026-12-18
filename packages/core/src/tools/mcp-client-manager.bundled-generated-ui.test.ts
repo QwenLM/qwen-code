@@ -28,6 +28,7 @@ import { McpClientManager } from './mcp-client-manager.js';
 import {
   McpClient,
   MCPServerStatus,
+  getMCPServerStatus,
   removeMCPServerStatus,
 } from './mcp-client.js';
 import {
@@ -752,5 +753,241 @@ describe('bundled generated-ui lazy spawn & drift guard', () => {
     expect(
       toolRegistry.getTool('mcp__generated-ui__generated_ui_show'),
     ).toBeDefined();
+  });
+
+  it('discards an in-flight pooled acquire when bundled generated-ui config changes before it resolves', async () => {
+    const dir = createTempDir('qwen-gen-ui-cfg-race-');
+    const serverV1: MCPServerConfig = {
+      command: process.execPath,
+      args: [join(dir, 'v1.mjs')],
+      cwd: dir,
+      env: { VERSION: '1' },
+      trust: false,
+      alwaysLoadTools: true,
+      includeTools: [BUNDLED_GENERATED_UI_TOOL],
+    };
+    const config = createBundledConfig({ server: serverV1, targetDir: dir });
+    let resolveAcquire!: () => void;
+    const acquireGate = new Promise<void>((r) => {
+      resolveAcquire = r;
+    });
+    const staleRelease = vi.fn();
+    const fakePool = {
+      getBudget: () => undefined,
+      acquire: vi.fn(async () => {
+        await acquireGate;
+        return {
+          transportId: `${BUNDLED_GENERATED_UI_SERVER}::v1`,
+          on: vi.fn(),
+          release: staleRelease,
+          client: {
+            getStatus: () => MCPServerStatus.CONNECTED,
+            readResource: vi.fn(async () => ({ contents: [] })),
+          },
+        };
+      }),
+    } as unknown as McpTransportPool;
+
+    const toolRegistry = new ToolRegistry(config);
+    (config as unknown as { toolRegistry: ToolRegistry }).toolRegistry =
+      toolRegistry;
+    const manager = new McpClientManager(config, toolRegistry, {
+      pool: fakePool,
+    });
+    cleanupTasks.push(() => manager.stop());
+
+    await manager.discoverAllMcpTools(config);
+    const pendingRead = manager.readResource(
+      BUNDLED_GENERATED_UI_SERVER,
+      BUNDLED_GENERATED_UI_URI,
+    );
+    await vi.waitFor(() => {
+      expect(fakePool.acquire).toHaveBeenCalledTimes(1);
+    });
+
+    // Mutate bundled config in place (same server reference, changed env) and re-discover.
+    (serverV1 as { env?: Record<string, string> }).env = { VERSION: '2' };
+    await manager.discoverAllMcpTools(config);
+
+    resolveAcquire();
+    await expect(pendingRead).rejects.toThrow(
+      'Bundled Generated UI is unavailable for this session.',
+    );
+    expect(staleRelease).toHaveBeenCalledOnce();
+  });
+
+  it('releases the budget slot when respawning a crashed standalone process fails and recovers afterward', async () => {
+    const fixture = createCountingMcpFixture();
+    const originalScript = readFileSync(fixture.scriptPath, 'utf8');
+    const serverConfig: MCPServerConfig = {
+      command: process.execPath,
+      args: [fixture.scriptPath],
+      cwd: fixture.dir,
+      trust: false,
+      alwaysLoadTools: true,
+      includeTools: [BUNDLED_GENERATED_UI_TOOL],
+    };
+    const config = createBundledConfig({
+      server: serverConfig,
+      targetDir: fixture.dir,
+      mcpToolIdleTimeoutMs: 0,
+    });
+    const toolRegistry = new ToolRegistry(config);
+    (config as unknown as { toolRegistry: ToolRegistry }).toolRegistry =
+      toolRegistry;
+    const manager = new McpClientManager(config, toolRegistry, {
+      budgetConfig: { clientBudget: 1, budgetMode: 'enforce' },
+    });
+    cleanupTasks.push(() => manager.stop());
+
+    await manager.discoverAllMcpToolsIncremental(config);
+    expect(manager.getMcpClientAccounting().reservedSlots).toEqual([]);
+
+    await manager.readResource(
+      BUNDLED_GENERATED_UI_SERVER,
+      BUNDLED_GENERATED_UI_URI,
+    );
+    const [firstPid] = fixture.readSpawnPids();
+    expect(firstPid).toBeGreaterThan(0);
+    expect(manager.getMcpClientAccounting().reservedSlots).toEqual([
+      BUNDLED_GENERATED_UI_SERVER,
+    ]);
+
+    // Kill the child externally: unexpected exit must immediately drop the dead
+    // client and release its budget slot, and a failed respawn must stay at 0 slots.
+    process.kill(firstPid!, 'SIGKILL');
+    await waitFor(
+      () =>
+        manager.getMcpClientAccounting().subprocessCount === 0 &&
+        manager.getMcpClientAccounting().reservedSlots.length === 0,
+    );
+    writeFileSync(fixture.scriptPath, 'process.exit(1);\n');
+    await expect(
+      manager.readResource(
+        BUNDLED_GENERATED_UI_SERVER,
+        BUNDLED_GENERATED_UI_URI,
+      ),
+    ).rejects.toThrow();
+    expect(manager.getServerStatus(BUNDLED_GENERATED_UI_SERVER)).toBe(
+      MCPServerStatus.DISCONNECTED,
+    );
+
+    // Budget slot must not leak after crashed-stale respawn fails.
+    expect(manager.getMcpClientAccounting().reservedSlots).toEqual([]);
+    expect(manager.getMcpClientAccounting().subprocessCount).toBe(0);
+
+    // Restoring the server script lets the next call respawn cleanly.
+    writeFileSync(fixture.scriptPath, originalScript);
+    const recovered = await manager.readResource(
+      BUNDLED_GENERATED_UI_SERVER,
+      BUNDLED_GENERATED_UI_URI,
+    );
+    const pids = fixture.readSpawnPids();
+    expect(pids).toHaveLength(2);
+    expect(pids[1]).not.toBe(firstPid);
+    expect(recovered.contents[0]).toMatchObject({
+      text: `<!doctype html><html><body>pid:${pids[1]}</body></html>`,
+    });
+    expect(manager.getMcpClientAccounting().reservedSlots).toEqual([
+      BUNDLED_GENERATED_UI_SERVER,
+    ]);
+  });
+
+  it('honors AbortSignal without spawning and reclaims a background spawn if the sole waiter aborts', async () => {
+    const fixture = createCountingMcpFixture({ callDelayMs: 50 });
+    const serverConfig: MCPServerConfig = {
+      command: process.execPath,
+      args: [fixture.scriptPath],
+      cwd: fixture.dir,
+      trust: false,
+      alwaysLoadTools: true,
+      includeTools: [BUNDLED_GENERATED_UI_TOOL],
+    };
+    const config = createBundledConfig({
+      server: serverConfig,
+      targetDir: fixture.dir,
+      mcpToolIdleTimeoutMs: 120,
+    });
+    const toolRegistry = new ToolRegistry(config);
+    (config as unknown as { toolRegistry: ToolRegistry }).toolRegistry =
+      toolRegistry;
+    const manager = toolRegistry.getMcpClientManager();
+    cleanupTasks.push(() => manager.stop());
+
+    await manager.discoverAllMcpToolsIncremental(config);
+
+    // Pre-aborted signal must reject with 0 spawns.
+    const preAborted = new AbortController();
+    preAborted.abort(new Error('already-aborted'));
+    await expect(
+      manager.readResource(
+        BUNDLED_GENERATED_UI_SERVER,
+        BUNDLED_GENERATED_UI_URI,
+        { signal: preAborted.signal },
+      ),
+    ).rejects.toThrow('already-aborted');
+    expect(fixture.readSpawnPids()).toEqual([]);
+
+    // Aborting mid-connect rejects the caller and idle reclaim still tears down the child.
+    const midAbort = new AbortController();
+    const pending = manager.readResource(
+      BUNDLED_GENERATED_UI_SERVER,
+      BUNDLED_GENERATED_UI_URI,
+      { signal: midAbort.signal },
+    );
+    midAbort.abort(new Error('cancelled-mid-connect'));
+    await expect(pending).rejects.toThrow('cancelled-mid-connect');
+    await waitFor(() => manager.getMcpClientAccounting().subprocessCount === 0);
+  });
+
+  it('clears lazy state, registries, and live transport when discoverMcpToolsForServer sees disabled or untrusted state', async () => {
+    const fixture = createCountingMcpFixture();
+    const serverConfig: MCPServerConfig = {
+      command: process.execPath,
+      args: [fixture.scriptPath],
+      cwd: fixture.dir,
+      trust: false,
+      alwaysLoadTools: true,
+      includeTools: [BUNDLED_GENERATED_UI_TOOL],
+    };
+    const config = createBundledConfig({
+      server: serverConfig,
+      targetDir: fixture.dir,
+    });
+    const toolRegistry = new ToolRegistry(config);
+    (config as unknown as { toolRegistry: ToolRegistry }).toolRegistry =
+      toolRegistry;
+    const manager = toolRegistry.getMcpClientManager();
+    cleanupTasks.push(() => manager.stop());
+
+    await manager.discoverAllMcpToolsIncremental(config);
+    await manager.readResource(
+      BUNDLED_GENERATED_UI_SERVER,
+      BUNDLED_GENERATED_UI_URI,
+    );
+    expect(manager.getMcpClientAccounting().subprocessCount).toBe(1);
+
+    vi.spyOn(config, 'isMcpServerDisabled').mockReturnValue(true);
+    await manager.discoverMcpToolsForServer(
+      BUNDLED_GENERATED_UI_SERVER,
+      config,
+      true,
+    );
+
+    expect(manager.getMcpClientAccounting().subprocessCount).toBe(0);
+    expect(
+      toolRegistry.getTool('mcp__generated-ui__generated_ui_show'),
+    ).toBeUndefined();
+    expect(
+      config
+        .getResourceRegistry()
+        .getResourcesByServer(BUNDLED_GENERATED_UI_SERVER),
+    ).toEqual([]);
+    expect(manager.getServerStatus(BUNDLED_GENERATED_UI_SERVER)).toBe(
+      MCPServerStatus.DISCONNECTED,
+    );
+    expect(getMCPServerStatus(BUNDLED_GENERATED_UI_SERVER)).toBe(
+      MCPServerStatus.DISCONNECTED,
+    );
   });
 });
