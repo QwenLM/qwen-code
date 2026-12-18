@@ -8,7 +8,9 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Agent, AgentSideConnection } from '@agentclientprotocol/sdk';
-import { ApprovalMode, AuthType, type Config } from '@qwen-code/qwen-code-core';
+import type { Config } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import {
   SESSION_AUTOMATIC_MEMORY_META_KEY,
   SESSION_AUTOMATIC_MEMORY_OPT_OUT_META_KEY,
