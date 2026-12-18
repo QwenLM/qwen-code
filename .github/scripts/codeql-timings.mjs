@@ -11,9 +11,7 @@ function seconds(duration) {
 
 export function summarize(log) {
   const paths =
-    log.match(
-      /Done extracting \/home\/runner\/work\/qwen-code\/qwen-code\/.+/g,
-    ) ?? [];
+    log.match(/Done extracting \/.+\/_?work\/qwen-code\/qwen-code\/.+/g) ?? [];
   const unfinished = new Set();
   const completed = [];
   for (const line of log.split('\n')) {

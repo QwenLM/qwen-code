@@ -58,6 +58,7 @@ import {
 } from './overview-model';
 import type { OverviewSideSessionNavigation } from './overview-side-session-model';
 import type { OverviewSideSessionHost } from './overview-side-session-types';
+import { OverviewSideStackBar } from './OverviewSideStackBar';
 import styles from './OverviewSideSessionPane.module.css';
 
 function SidePaneLiveReporter({
@@ -188,6 +189,7 @@ export interface OverviewSideSessionPaneProps {
   card: SessionCard;
   identity: string;
   sessionSummary?: DaemonSessionSummary;
+  cardsById: ReadonlyMap<string, SessionCard>;
   registeredWorkspaces?: readonly DaemonWorkspaceCapability[];
   scopeByWorkspace: boolean;
   overlay: boolean;
@@ -204,6 +206,7 @@ export function OverviewSideSessionPane({
   card,
   identity,
   sessionSummary,
+  cardsById,
   registeredWorkspaces,
   scopeByWorkspace,
   overlay,
@@ -638,6 +641,12 @@ export function OverviewSideSessionPane({
           {t('sessionsOverview.sidePaneArchivedNotice')}
         </div>
       )}
+      <OverviewSideStackBar
+        card={card}
+        cardsById={cardsById}
+        onNavigate={onNavigate}
+        t={t}
+      />
       {navigation.departed && navigation.total === 0 && (
         <div
           className={styles.queueDoneBanner}

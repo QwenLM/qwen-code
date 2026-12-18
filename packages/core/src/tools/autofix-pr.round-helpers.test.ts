@@ -754,4 +754,155 @@ describe('composite round helpers and one-shot initial schedule', () => {
     await prepare();
     expect(await watchMatchForSchedule()).toBe('confirmed');
   });
+
+  it('validates no_brief and inline plan_data parameters and formats CLI arguments', () => {
+    const plan = '/x/.qwen/tmp/autofix-pr-12-plan.json';
+    const planData = { summary: { body: 'Fixed.' }, handled: ['IC_1'] };
+
+    expect(
+      validateAutofixPrParams({
+        command: 'round-begin',
+        pr: 12,
+        no_brief: true,
+      }),
+    ).toBeNull();
+    expect(
+      autofixPrArgs({ command: 'round-begin', pr: 12, no_brief: true }),
+    ).toEqual(['round-begin', '12', '--no-brief']);
+    expect(
+      validateAutofixPrParams({
+        command: 'push',
+        pr: 12,
+        no_brief: true,
+      }),
+    ).toMatch(/does not take "no_brief"/);
+
+    expect(
+      validateAutofixPrParams({
+        command: 'round-finish',
+        pr: 12,
+        plan_data: planData,
+      }),
+    ).toBeNull();
+    expect(
+      validateAutofixPrParams({
+        command: 'reply',
+        pr: 12,
+        plan_data: planData,
+      }),
+    ).toBeNull();
+    expect(
+      validateAutofixPrParams({
+        command: 'round-finish',
+        pr: 12,
+        plan,
+        plan_data: planData,
+      }),
+    ).toMatch(/cannot both be set/);
+    expect(
+      validateAutofixPrParams({
+        command: 'round-finish',
+        pr: 12,
+        plan_data: {},
+      }),
+    ).toMatch(/non-empty JSON object/);
+    expect(
+      validateAutofixPrParams({
+        command: 'reply',
+        pr: 12,
+        plan_data: [] as unknown as Record<string, unknown>,
+      }),
+    ).toMatch(/non-empty JSON object/);
+    expect(
+      validateAutofixPrParams({
+        command: 'push',
+        pr: 12,
+        plan_data: planData,
+      }),
+    ).toMatch(/does not take "plan_data"/);
+  });
+
+  it('materializes inline plan_data atomically for reply and round-finish and enforces no-symlink safety', async () => {
+    await prepare();
+    const expectedPlan = path.join(
+      dir,
+      '.qwen',
+      'tmp',
+      'autofix-pr-12-plan.json',
+    );
+    const planData = {
+      summary: { body: 'Fixed CI failure.' },
+      handledChecks: ['unit@abc'],
+    };
+
+    const finishInv = invocation({
+      command: 'round-finish',
+      pr: 12,
+      plan_data: planData,
+      skip_push: true,
+    });
+    expect(finishInv.getDescription()).toContain(expectedPlan);
+    const finishResult = await finishInv.execute(signal());
+    expect(finishResult.error).toBeUndefined();
+    const finishOut = JSON.parse(String(finishResult.llmContent)) as {
+      command: string;
+      rest: string[];
+    };
+    expect(finishOut.command).toBe('round-finish');
+    expect(finishOut.rest).toEqual(['12', expectedPlan, '--skip-push']);
+    expect(JSON.parse(fs.readFileSync(expectedPlan, 'utf8'))).toEqual(planData);
+
+    // Works for `reply` as well and replaces a pre-placed symlink file without writing through.
+    const outside = path.join(tmpRoot, 'outside-secret.txt');
+    fs.writeFileSync(outside, 'keep-me');
+    fs.rmSync(expectedPlan, { force: true });
+    fs.symlinkSync(outside, expectedPlan);
+    const replyData = { handled: ['IC_2'] };
+    const replyResult = await invocation({
+      command: 'reply',
+      pr: 12,
+      plan_data: replyData,
+    }).execute(signal());
+    expect(replyResult.error).toBeUndefined();
+    expect(fs.readFileSync(outside, 'utf8')).toBe('keep-me');
+    expect(fs.lstatSync(expectedPlan).isSymbolicLink()).toBe(false);
+    expect(JSON.parse(fs.readFileSync(expectedPlan, 'utf8'))).toEqual(
+      replyData,
+    );
+
+    // Refuses when `.qwen/tmp` itself is a symlink (unprepared targetDir path).
+    const symDir = fs.mkdtempSync(path.join(tmpRoot, 'sym-target-'));
+    fs.mkdirSync(path.join(symDir, '.qwen'), { recursive: true });
+    fs.symlinkSync(tmpRoot, path.join(symDir, '.qwen', 'tmp'));
+    const symResult = await invocation(
+      { command: 'reply', pr: 12, plan_data: replyData },
+      makeConfig({ getTargetDir: () => symDir }),
+    ).execute(signal());
+    expect(symResult.error?.message).toMatch(/symlink|non-directory/i);
+
+    // Writes inside <checkout>/.qwen/tmp for an --in-place watch.
+    const inPlaceCheckout = fs.mkdtempSync(path.join(tmpRoot, 'inplace-plan-'));
+    vi.stubEnv('FAKE_IN_PLACE', '1');
+    vi.stubEnv('FAKE_WORKTREE', inPlaceCheckout);
+    await invocation({
+      command: 'prepare',
+      pr: 12,
+      repo: 'o/r',
+      in_place: true,
+    }).execute(signal());
+    const inPlaceResult = await invocation({
+      command: 'round-finish',
+      pr: 12,
+      plan_data: planData,
+      skip_push: true,
+    }).execute(signal());
+    expect(inPlaceResult.error).toBeUndefined();
+    const inPlacePlan = path.join(
+      inPlaceCheckout,
+      '.qwen',
+      'tmp',
+      'autofix-pr-12-plan.json',
+    );
+    expect(JSON.parse(fs.readFileSync(inPlacePlan, 'utf8'))).toEqual(planData);
+  });
 });
