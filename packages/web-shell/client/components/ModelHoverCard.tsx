@@ -96,11 +96,13 @@ export function getVisibleHostOverlayRect(
 const VIEWPORT_PADDING = 8;
 const CARD_OFFSET = 4;
 const MIN_SIDE_FIT_WIDTH = 160;
-// The anchored popover and composer layout transition for up to ~150ms after
-// a window resize; keep re-syncing across that window (as a time budget, so
-// high-refresh displays still cover it) instead of latching mid-transition
-// coordinates on the first frame.
-const RESIZE_SETTLE_MS = 400;
+// The anchored popover and composer layout can keep settling for several
+// hundred milliseconds after a window resize (CSS transitions plus throttled
+// frames), so keep re-syncing until the measured placement inputs stop
+// changing instead of latching mid-transition coordinates.
+const RESIZE_SYNC_MIN_MS = 400;
+const RESIZE_SYNC_MAX_MS = 3000;
+const RESIZE_SYNC_QUIET_FRAMES = 4;
 
 export function resolveHoverCardSidePlacement({
   naturalWidth,
@@ -202,6 +204,7 @@ export function ModelHoverCard({
 }) {
   const portalRoot = useWebShellPortalRoot();
   const localCardRef = useRef<HTMLDivElement | null>(null);
+  const placementKeyRef = useRef('');
   const [customDetailsActive, setCustomDetailsActive] = useState(false);
 
   const setRefs = useCallback(
@@ -368,6 +371,24 @@ export function ModelHoverCard({
     );
     card.style.left = `${Math.round(left)}px`;
     card.style.top = `${Math.round(clampedTop)}px`;
+    placementKeyRef.current = [
+      popoverRect.left,
+      popoverRect.top,
+      popoverRect.right,
+      popoverRect.bottom,
+      rowRect.left,
+      rowRect.top,
+      rowRect.width,
+      rowRect.height,
+      boundary?.left ?? 0,
+      boundary?.top ?? 0,
+      boundary?.right ?? 0,
+      boundary?.bottom ?? 0,
+      win.innerWidth,
+      win.innerHeight,
+      cardWidth,
+      cardHeight,
+    ].join('|');
     onSideChange?.(preferredSide);
   }, [
     rowElement,
@@ -389,11 +410,20 @@ export function ModelHoverCard({
     let resizeFrame = 0;
     const handleResize = () => {
       if (resizeFrame) win.cancelAnimationFrame(resizeFrame);
-      const deadline = win.performance.now() + RESIZE_SETTLE_MS;
+      const startedAt = win.performance.now();
+      let lastKey: string | null = null;
+      let stableFrames = 0;
       const sync = () => {
         updatePositionRef.current();
+        const key = placementKeyRef.current;
+        stableFrames = key === lastKey ? stableFrames + 1 : 0;
+        lastKey = key;
+        const elapsed = win.performance.now() - startedAt;
+        const settled =
+          elapsed >= RESIZE_SYNC_MIN_MS &&
+          stableFrames >= RESIZE_SYNC_QUIET_FRAMES;
         resizeFrame =
-          win.performance.now() < deadline
+          !settled && elapsed < RESIZE_SYNC_MAX_MS
             ? win.requestAnimationFrame(sync)
             : 0;
       };
