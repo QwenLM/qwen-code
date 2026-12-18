@@ -9,27 +9,33 @@ import type { CommandModule } from 'yargs';
 import { loadSettings } from '../../config/settings.js';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
 import type { MCPServerConfig } from '@qwen-code/qwen-code-core';
+import { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
 import {
-  MCPServerStatus,
-  appendStderrContext,
   createMcpClient,
   createTransport,
-  ExtensionManager,
-  getErrorMessage,
-  getMCPServerLastError,
+} from '@qwen-code/qwen-code-core/tools/mcp-client.js';
+import { runWithTimeout } from '@qwen-code/qwen-code-core/tools/mcp-discovery-timeout.js';
+import {
+  appendStderrContext,
   getStderrTail,
-  isGatedMcpScope,
-  recordMCPServerLastError,
-  runWithTimeout,
   sanitizeStderrText,
   truncateMiddleSafeUtf16,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/tools/mcp-stderr-buffer.js';
+import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
 import {
   collectExpandedMcpSecretValues,
   resolveProjectMcpServerEnvVars,
 } from '@qwen-code/qwen-code-core/tools/mcp-env-resolver.js';
-import { setMCPServerExpandedSecrets } from '@qwen-code/qwen-code-core/tools/mcp-status.js';
-import { matchesAnyServerPattern } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
+import {
+  setMCPServerExpandedSecrets,
+  MCPServerStatus,
+  getMCPServerLastError,
+  recordMCPServerLastError,
+} from '@qwen-code/qwen-code-core/tools/mcp-status.js';
+import {
+  matchesAnyServerPattern,
+  isGatedMcpScope,
+} from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import { isSafeModeEnv } from '@qwen-code/qwen-code-core/utils/safe-mode.js';
 import { isWorkspaceTrusted } from '../../config/trustedFolders.js';
 import { assembleMcpServers } from '../../config/mcpServers.js';
