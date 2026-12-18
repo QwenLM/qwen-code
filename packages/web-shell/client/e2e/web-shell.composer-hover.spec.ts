@@ -5,8 +5,12 @@ import {
 } from './utils/mockDaemon';
 import { completeReplay } from './visuals/harness';
 
-async function setup(page: Page, testInfo: TestInfo, withClock = true) {
-  const currentModel = 'qwen3.8-max';
+async function setup(
+  page: Page,
+  testInfo: TestInfo,
+  options: { withClock?: boolean; currentModel?: string } = {},
+) {
+  const { withClock = true, currentModel = 'qwen3.8-max' } = options;
   const scenario = createWebShellDaemonScenario({
     currentModel,
     state: {
@@ -206,7 +210,9 @@ test('ignores mouse hover on a narrow viewport', async ({ page }, testInfo) => {
 test('keeps editor focus after a hover preview closes passively @smoke', async ({
   page,
 }, testInfo) => {
-  const { model, popup, daemon, reloads } = await setup(page, testInfo, false);
+  const { model, popup, daemon, reloads } = await setup(page, testInfo, {
+    withClock: false,
+  });
   const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
   await editor.click();
   await model.hover();
@@ -218,4 +224,52 @@ test('keeps editor focus after a hover preview closes passively @smoke', async (
   await expect(editor).toBeFocused();
   expect(reloads()).toBe(0);
   expect(daemon.modelRequests()).toHaveLength(0);
+});
+
+test('reveals and highlights the selected model when a short desktop viewport shrinks the list below 420px', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 360 });
+  const { model, popup } = await setup(page, testInfo, {
+    currentModel: 'model-8',
+  });
+  await model.hover();
+  await page.clock.runFor(180);
+  await expect(popup).toBeVisible();
+  await page.clock.runFor(50);
+
+  const list = popup.locator('[data-desktop-model-list]');
+  const listHeight = await list.evaluate((el) => el.clientHeight);
+  expect(listHeight).toBeLessThan(260);
+
+  const selected = popup.locator('[data-model-id="model-8"]');
+  const unselected = popup.locator('[data-model-id="model-9"]');
+  await expect(selected).toBeInViewport({ ratio: 0.99 });
+
+  const backgrounds = await Promise.all([
+    selected.evaluate((el) => getComputedStyle(el).backgroundColor),
+    unselected.evaluate((el) => getComputedStyle(el).backgroundColor),
+  ]);
+  expect(backgrounds[0]).not.toBe('rgba(0, 0, 0, 0)');
+  expect(backgrounds[0]).not.toBe(backgrounds[1]);
+});
+
+test('keeps a bottom selected model visible when a short desktop viewport shrinks the list', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 340 });
+  const { model, popup } = await setup(page, testInfo, {
+    currentModel: 'qwen3.8-max',
+  });
+  await model.hover();
+  await page.clock.runFor(180);
+  await expect(popup).toBeVisible();
+  await page.clock.runFor(50);
+
+  const list = popup.locator('[data-desktop-model-list]');
+  const listHeight = await list.evaluate((el) => el.clientHeight);
+  expect(listHeight).toBeLessThan(220);
+
+  const selected = popup.locator('[data-model-id="qwen3.8-max"]');
+  await expect(selected).toBeInViewport({ ratio: 0.99 });
 });

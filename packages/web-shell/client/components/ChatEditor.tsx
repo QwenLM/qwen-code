@@ -47,7 +47,7 @@ import {
   getReasoningRowLabel,
 } from './ComposerReasoningControls';
 import { useModelHoverCard } from './ModelHoverCard';
-import { useComposerHover, revealDesktopModel } from './use-composer-hover';
+import { useComposerHover, useDesktopModelReveal } from './use-composer-hover';
 import { useComposerEffort, type SelectionResult } from './use-composer-effort';
 import type {
   DaemonReasoningControls,
@@ -964,6 +964,7 @@ function ToolbarPopover({
     onSelectEffort,
     popoverHoverContent: hover?.content,
   });
+  useDesktopModelReveal(popoverElement, hoverEnabled);
 
   useEffect(() => {
     if (!open || !searchable) setSearchQuery('');
@@ -1271,7 +1272,6 @@ function ToolbarPopover({
         onOpenAutoFocus={(event) => {
           if (!pickerContext) return;
           event.preventDefault();
-          revealDesktopModel(event.target as HTMLElement);
           if (!hover?.active)
             (searchInputRef.current ?? (event.target as HTMLElement)).focus();
         }}

@@ -2,7 +2,11 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import type { PointerEvent } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { useComposerHover } from './use-composer-hover';
+import {
+  revealDesktopModel,
+  useComposerHover,
+  useDesktopModelReveal,
+} from './use-composer-hover';
 
 afterEach(() => {
   cleanup();
@@ -108,4 +112,226 @@ it('ignores pointer entry without hover capability or while a button is held', (
   enter();
   advance();
   expect(result.current.modelDropdownOpen).toBe(true);
+});
+
+function createModelPanel(options: {
+  listHeight: number;
+  rowOffsetTop: number;
+  rowHeight?: number;
+  scale?: number;
+  withWrapper?: boolean;
+}) {
+  const rowHeight = options.rowHeight ?? 34;
+  let listHeight = options.listHeight;
+  let scale = options.scale ?? 1;
+
+  const wrapper = options.withWrapper ? document.createElement('div') : null;
+  if (wrapper) wrapper.dataset.radixPopperContentWrapper = '';
+
+  const panel = document.createElement('div');
+  const search = document.createElement('input');
+  search.type = 'search';
+  const list = document.createElement('div');
+  list.dataset.desktopModelList = '';
+  const row = document.createElement('button');
+  row.dataset.modelId = 'target-model';
+  row.setAttribute('aria-pressed', 'true');
+
+  list.append(row);
+  panel.append(search, list);
+  if (wrapper) {
+    wrapper.append(panel);
+    document.body.append(wrapper);
+  } else {
+    document.body.append(panel);
+  }
+
+  Object.defineProperty(list, 'clientHeight', {
+    configurable: true,
+    get: () => listHeight,
+  });
+  list.getBoundingClientRect = () =>
+    ({
+      top: 0,
+      bottom: listHeight * scale,
+      height: listHeight * scale,
+      left: 0,
+      right: 280,
+      width: 280,
+    }) as DOMRect;
+  row.getBoundingClientRect = () => {
+    const top = (options.rowOffsetTop - list.scrollTop) * scale;
+    const height = rowHeight * scale;
+    return {
+      top,
+      bottom: top + height,
+      height,
+      left: 0,
+      right: 280,
+      width: 280,
+    } as DOMRect;
+  };
+
+  return {
+    wrapper,
+    panel,
+    search,
+    list,
+    row,
+    setListHeight(next: number) {
+      listHeight = next;
+    },
+    setScale(next: number) {
+      scale = next;
+    },
+    cleanup() {
+      (wrapper ?? panel).remove();
+    },
+  };
+}
+
+it('accounts for popover entrance scale when centering an offscreen model row', () => {
+  const fixture = createModelPanel({
+    listHeight: 180,
+    rowOffsetTop: 900,
+    rowHeight: 34,
+    scale: 0.95,
+  });
+  try {
+    expect(revealDesktopModel(fixture.panel)).toBe(true);
+    expect(fixture.list.scrollTop).toBeCloseTo(900 - (180 - 34) / 2, 5);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+it('re-reveals the selected model when Radix shrinks the list after mount', async () => {
+  vi.useFakeTimers();
+  const middle = createModelPanel({
+    listHeight: 420,
+    rowOffsetTop: 272,
+    rowHeight: 34,
+    withWrapper: true,
+  });
+  try {
+    const { unmount } = renderHook(() =>
+      useDesktopModelReveal(middle.panel, true),
+    );
+    // Visible within the 420px mount fallback, so frame 0 does not scroll.
+    expect(middle.list.scrollTop).toBe(0);
+
+    // Radix resolves available-height to a short viewport and shrinks the list.
+    middle.setListHeight(160);
+    middle.wrapper!.style.setProperty(
+      '--radix-popper-available-height',
+      '220px',
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(middle.list.scrollTop).toBeCloseTo(272 - (160 - 34) / 2, 5);
+
+    // Once settled on the next animation frame, manual scroll is never undone.
+    act(() => {
+      vi.advanceTimersByTime(32);
+    });
+    middle.list.scrollTop = 0;
+    middle.wrapper!.style.setProperty(
+      '--radix-popper-available-height',
+      '180px',
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(middle.list.scrollTop).toBe(0);
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    middle.cleanup();
+  }
+
+  // A bottom row centered for 420px can also drop below the fold when the list
+  // shrinks below half of 420px.
+  const bottom = createModelPanel({
+    listHeight: 420,
+    rowOffsetTop: 900,
+    rowHeight: 34,
+    withWrapper: true,
+  });
+  try {
+    const { unmount } = renderHook(() =>
+      useDesktopModelReveal(bottom.panel, true),
+    );
+    expect(bottom.list.scrollTop).toBeCloseTo(900 - (420 - 34) / 2, 5);
+
+    bottom.setListHeight(160);
+    bottom.wrapper!.style.setProperty(
+      '--radix-popper-available-height',
+      '220px',
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(bottom.list.scrollTop).toBeCloseTo(900 - (160 - 34) / 2, 5);
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    bottom.cleanup();
+  }
+});
+
+it('stops re-checking once the user scrolls or types in search', async () => {
+  vi.useFakeTimers();
+  const scrolled = createModelPanel({
+    listHeight: 420,
+    rowOffsetTop: 272,
+    rowHeight: 34,
+    withWrapper: true,
+  });
+  try {
+    const { unmount } = renderHook(() =>
+      useDesktopModelReveal(scrolled.panel, true),
+    );
+    scrolled.list.dispatchEvent(new Event('wheel'));
+    scrolled.setListHeight(160);
+    scrolled.wrapper!.style.setProperty(
+      '--radix-popper-available-height',
+      '220px',
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(scrolled.list.scrollTop).toBe(0);
+    unmount();
+  } finally {
+    scrolled.cleanup();
+  }
+
+  const searched = createModelPanel({
+    listHeight: 420,
+    rowOffsetTop: 272,
+    rowHeight: 34,
+    withWrapper: true,
+  });
+  try {
+    const { unmount } = renderHook(() =>
+      useDesktopModelReveal(searched.panel, true),
+    );
+    searched.search.value = 'mod';
+    searched.search.dispatchEvent(new Event('input', { bubbles: true }));
+    searched.search.value = '';
+    searched.setListHeight(160);
+    searched.wrapper!.style.setProperty(
+      '--radix-popper-available-height',
+      '220px',
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(searched.list.scrollTop).toBe(0);
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    searched.cleanup();
+  }
 });
