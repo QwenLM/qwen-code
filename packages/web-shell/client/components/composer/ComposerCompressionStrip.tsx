@@ -6,9 +6,11 @@
 
 import { useEffect, useRef, useState } from 'react';
 import type { ContextCompressionControls } from '../../hooks/useContextUsageControls';
+import { useIsLargeScreen } from '../../hooks/useIsLargeScreen';
 import { useI18n } from '../../i18n';
 import { formatContextTokens } from '../../utils/formatTokenCount';
 import {
+  COMPOSER_COMPRESSION_NARROW_QUERY,
   composerCompressionHighWatermarkLevel,
   composerCompressionPercentage,
   isComposerCompressionHighWatermarkCandidate,
@@ -66,6 +68,7 @@ export function ComposerCompressionStrip({
   onReturnFocus,
 }: ComposerCompressionStripProps) {
   const { t } = useI18n();
+  const isNarrow = useIsLargeScreen(COMPOSER_COMPRESSION_NARROW_QUERY);
   const compressing = Boolean(controls?.compressing);
   const result = controls?.result;
   const resultKind = result?.kind;
@@ -105,7 +108,7 @@ export function ComposerCompressionStrip({
   }, [compressing, usageKnown, tokenCount, contextWindow, sessionId]);
 
   useEffect(() => {
-    if (!compressing) {
+    if (!compressing || isNarrow) {
       setElapsedSeconds(0);
       return undefined;
     }
@@ -115,7 +118,7 @@ export function ComposerCompressionStrip({
       setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [compressing]);
+  }, [compressing, isNarrow]);
 
   const resultDismissed = Boolean(result) && result === dismissedResult;
   useEffect(() => {
@@ -144,6 +147,7 @@ export function ComposerCompressionStrip({
   if (!controls) return null;
 
   if (compressing) {
+    if (isNarrow) return null;
     return (
       <div
         className={styles.root}
@@ -207,28 +211,62 @@ export function ComposerCompressionStrip({
         const released = before.tokenCount - after.tokenCount;
         text =
           released > 0
-            ? t('composerCompression.completedComparison', {
-                from,
-                to,
-                released: formatContextTokens(released),
-              })
-            : t('composerCompression.completedComparisonNoRelease', {
-                from,
-                to,
-              });
+            ? t(
+                isNarrow
+                  ? 'composerCompression.compactCompletedComparison'
+                  : 'composerCompression.completedComparison',
+                {
+                  from,
+                  to,
+                  released: formatContextTokens(released),
+                },
+              )
+            : t(
+                isNarrow
+                  ? 'composerCompression.compactCompletedComparisonNoRelease'
+                  : 'composerCompression.completedComparisonNoRelease',
+                {
+                  from,
+                  to,
+                },
+              );
       } else {
-        text = t('composerCompression.completedFallback');
+        text = t(
+          isNarrow
+            ? 'composerCompression.compactCompletedFallback'
+            : 'composerCompression.completedFallback',
+        );
       }
     } else if (resultKind === 'noop') {
-      text = t('composerCompression.noop');
+      text = t(
+        isNarrow
+          ? 'composerCompression.compactNoop'
+          : 'composerCompression.noop',
+      );
     } else if (resultKind === 'cancelled') {
-      text = t('composerCompression.cancelled');
+      text = t(
+        isNarrow
+          ? 'composerCompression.compactCancelled'
+          : 'composerCompression.cancelled',
+      );
     } else if (resultKind === 'interrupted') {
-      text = t('composerCompression.interrupted');
+      text = t(
+        isNarrow
+          ? 'composerCompression.compactInterrupted'
+          : 'composerCompression.interrupted',
+      );
     } else if (resultKind === 'refreshFailed') {
-      text = t('composerCompression.refreshFailed');
+      text = t(
+        isNarrow
+          ? 'composerCompression.compactRefreshFailed'
+          : 'composerCompression.refreshFailed',
+      );
     } else {
-      text = t('composerCompression.failed');
+      text = t(
+        isNarrow
+          ? 'composerCompression.compactFailed'
+          : 'composerCompression.failed',
+      );
     }
 
     return (
@@ -237,6 +275,7 @@ export function ComposerCompressionStrip({
         data-web-shell-composer-compression=""
         data-state="result"
         data-result={resultKind}
+        data-compact={isNarrow ? 'true' : undefined}
         role={isAlert ? 'alert' : 'status'}
       >
         <span className={styles.message}>{text}</span>
@@ -260,7 +299,11 @@ export function ComposerCompressionStrip({
               className={styles.action}
               onClick={onOpenContextUsage}
             >
-              {t('composerCompression.viewDetails')}
+              {t(
+                isNarrow
+                  ? 'composerCompression.view'
+                  : 'composerCompression.viewDetails',
+              )}
             </button>
           )}
           <button
@@ -279,6 +322,8 @@ export function ComposerCompressionStrip({
       </div>
     );
   }
+
+  if (isNarrow) return null;
 
   const highWatermarkDismissed =
     dismissedHighWatermark !== undefined &&

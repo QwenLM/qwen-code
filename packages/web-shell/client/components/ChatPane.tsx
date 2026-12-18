@@ -2957,6 +2957,7 @@ export function ChatPane({
                           </div>
                         )}
                         <StreamingStatus
+                          compression={compression}
                           showResponseTokensPerSecond={
                             showResponseTokensPerSecond && !approvalActive
                           }

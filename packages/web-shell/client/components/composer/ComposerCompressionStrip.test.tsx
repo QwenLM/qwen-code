@@ -795,6 +795,15 @@ describe('ComposerCompressionStrip', () => {
       'composerCompression.elapsed': ['6'],
       'composerCompression.completedComparison': ['84.2', '21.5', '62.7k'],
       'composerCompression.completedComparisonNoRelease': ['84.2', '21.5'],
+      'composerCompression.compactCompletedComparison': [
+        '84.2',
+        '21.5',
+        '62.7k',
+      ],
+      'composerCompression.compactCompletedComparisonNoRelease': [
+        '84.2',
+        '21.5',
+      ],
       'composerCompression.highWatermark': ['84.2'],
     };
     expect(

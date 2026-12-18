@@ -118,6 +118,7 @@ import { pastedTextTitle } from '../utils/largePaste';
 import type { ContextCompressionControls } from '../hooks/useContextUsageControls';
 import { ContextUsagePopover } from './ContextUsagePopover';
 import { ContextUsageRingButton } from './composer/ContextUsageRingButton';
+import { isComposerCompressionHighWatermarkUsage } from './composer/composer-compression-strip-policy';
 import type {
   WebShellUnavailableModel,
   WebShellUnavailableModelTooltipMount,
@@ -4302,6 +4303,39 @@ export const ChatEditor = memo(
       </div>
     );
 
+    const contextUsageRing = showToolbarAction('contextUsage') &&
+      (contextUsageAlwaysVisible ||
+        knownContextUsage ||
+        Boolean(contextUsageControls?.compressing)) && (
+        <ContextUsagePopover
+          key={sessionId}
+          tokenCount={tokenCount}
+          contextWindow={contextWindow}
+          known={contextUsageKnown}
+          controls={contextUsageControls}
+          onOpenDetails={onOpenContextUsage}
+          onShowSnapshot={contextRingHint ? onShowContextUsage : undefined}
+        >
+          <ContextUsageRingButton
+            className={styles.toolBtn}
+            pct={knownContextUsage ? (tokenCount / contextWindow) * 100 : 0}
+            known={knownContextUsage}
+            compressing={contextUsageControls?.compressing}
+            resultKind={contextUsageControls?.result?.kind}
+            onClick={(e) => e.stopPropagation()}
+            disabled={
+              !contextRingAction && !knownContextUsage && !contextUsageControls
+            }
+          />
+        </ContextUsagePopover>
+      );
+    const showSimpleContextUsageRing =
+      isSimple &&
+      !mobileVoiceActive &&
+      (Boolean(contextUsageControls?.compressing) ||
+        (knownContextUsage &&
+          isComposerCompressionHighWatermarkUsage(tokenCount, contextWindow)));
+
     const toolbarSecondary = (
       <>
         {ToolbarRight && (
@@ -4355,32 +4389,7 @@ export const ChatEditor = memo(
               </span>
             </button>
           )}
-        {showToolbarAction('contextUsage') &&
-          (contextUsageAlwaysVisible || knownContextUsage) && (
-            <ContextUsagePopover
-              key={sessionId}
-              tokenCount={tokenCount}
-              contextWindow={contextWindow}
-              known={contextUsageKnown}
-              controls={contextUsageControls}
-              onOpenDetails={onOpenContextUsage}
-              onShowSnapshot={contextRingHint ? onShowContextUsage : undefined}
-            >
-              <ContextUsageRingButton
-                className={styles.toolBtn}
-                pct={knownContextUsage ? (tokenCount / contextWindow) * 100 : 0}
-                known={knownContextUsage}
-                compressing={contextUsageControls?.compressing}
-                resultKind={contextUsageControls?.result?.kind}
-                onClick={(e) => e.stopPropagation()}
-                disabled={
-                  !contextRingAction &&
-                  !knownContextUsage &&
-                  !contextUsageControls
-                }
-              />
-            </ContextUsagePopover>
-          )}
+        {contextUsageRing}
         {!isMobile && showCommandAction && (
           <button
             type="button"
@@ -4570,6 +4579,7 @@ export const ChatEditor = memo(
                 </button>
               )}
             {!isSimple && toolbarSecondary}
+            {showSimpleContextUsageRing && contextUsageRing}
             {modeToggle}
             {showVoiceToolbarAction &&
               (LiveVoiceButtonComponent || VoiceButtonComponent) && (

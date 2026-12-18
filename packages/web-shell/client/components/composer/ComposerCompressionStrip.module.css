@@ -127,6 +127,42 @@
   }
 }
 
+.root[data-compact='true'] {
+  min-height: 24px;
+  padding: 2px 4px;
+  gap: 6px;
+  font-size: var(--web-shell-text-xs, 12px);
+}
+
+.root[data-compact='true'] .message {
+  color: var(--muted-foreground);
+}
+
+.root[data-compact='true'][data-result='failed'] .message,
+.root[data-compact='true'][data-result='refreshFailed'] .message {
+  color: var(--error-color, var(--foreground));
+}
+
+.root[data-compact='true'] .action,
+.root[data-compact='true'] .iconButton {
+  position: relative;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0 6px;
+}
+
+.root[data-compact='true'] .iconButton {
+  padding: 0;
+  font-size: var(--web-shell-text-sm, 13px);
+}
+
+.root[data-compact='true'] .action::after,
+.root[data-compact='true'] .iconButton::after {
+  content: '';
+  position: absolute;
+  inset: -8px -6px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .spinner {
     animation: none;

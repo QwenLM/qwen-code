@@ -29,6 +29,16 @@ export const COMPOSER_COMPRESSION_STRIP_MESSAGES_EN: Record<
   'composerCompression.interrupted': 'Context compression was interrupted.',
   'composerCompression.refreshFailed':
     'Context compression completed, but usage could not be refreshed.',
+  'composerCompression.compactCompletedComparison': (v) =>
+    `Compressed ${v?.from ?? ''}% → ${v?.to ?? ''}% (-${v?.released ?? ''})`,
+  'composerCompression.compactCompletedComparisonNoRelease': (v) =>
+    `Compressed ${v?.from ?? ''}% → ${v?.to ?? ''}%`,
+  'composerCompression.compactCompletedFallback': 'Context compressed',
+  'composerCompression.compactNoop': 'No compression needed',
+  'composerCompression.compactFailed': 'Compression failed',
+  'composerCompression.compactCancelled': 'Compression cancelled',
+  'composerCompression.compactInterrupted': 'Compression interrupted',
+  'composerCompression.compactRefreshFailed': 'Compressed; refresh failed',
   'composerCompression.retry': 'Retry',
   'composerCompression.viewDetails': 'View details',
   'composerCompression.dismiss': 'Dismiss',
@@ -60,6 +70,16 @@ export const COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH: Record<
   'composerCompression.cancelled': '上下文压缩已取消。',
   'composerCompression.interrupted': '上下文压缩已中断。',
   'composerCompression.refreshFailed': '上下文压缩已完成，但用量刷新失败。',
+  'composerCompression.compactCompletedComparison': (v) =>
+    `已压缩 ${v?.from ?? ''}% → ${v?.to ?? ''}%（-${v?.released ?? ''}）`,
+  'composerCompression.compactCompletedComparisonNoRelease': (v) =>
+    `已压缩 ${v?.from ?? ''}% → ${v?.to ?? ''}%`,
+  'composerCompression.compactCompletedFallback': '上下文已压缩',
+  'composerCompression.compactNoop': '无需压缩',
+  'composerCompression.compactFailed': '压缩失败',
+  'composerCompression.compactCancelled': '已取消压缩',
+  'composerCompression.compactInterrupted': '压缩已中断',
+  'composerCompression.compactRefreshFailed': '已压缩，刷新失败',
   'composerCompression.retry': '重试',
   'composerCompression.viewDetails': '查看详情',
   'composerCompression.dismiss': '关闭',
@@ -91,6 +111,16 @@ export const COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH_TW: Record<
   'composerCompression.cancelled': '上下文壓縮已取消。',
   'composerCompression.interrupted': '上下文壓縮已中斷。',
   'composerCompression.refreshFailed': '上下文壓縮已完成，但用量重新整理失敗。',
+  'composerCompression.compactCompletedComparison': (v) =>
+    `已壓縮 ${v?.from ?? ''}% → ${v?.to ?? ''}%（-${v?.released ?? ''}）`,
+  'composerCompression.compactCompletedComparisonNoRelease': (v) =>
+    `已壓縮 ${v?.from ?? ''}% → ${v?.to ?? ''}%`,
+  'composerCompression.compactCompletedFallback': '上下文已壓縮',
+  'composerCompression.compactNoop': '無需壓縮',
+  'composerCompression.compactFailed': '壓縮失敗',
+  'composerCompression.compactCancelled': '已取消壓縮',
+  'composerCompression.compactInterrupted': '壓縮已中斷',
+  'composerCompression.compactRefreshFailed': '已壓縮，重新整理失敗',
   'composerCompression.retry': '重試',
   'composerCompression.viewDetails': '檢視詳情',
   'composerCompression.dismiss': '關閉',
@@ -123,6 +153,16 @@ export const COMPOSER_COMPRESSION_STRIP_MESSAGES_RU: Record<
   'composerCompression.interrupted': 'Сжатие контекста было прервано.',
   'composerCompression.refreshFailed':
     'Сжатие контекста завершено, но не удалось обновить расход.',
+  'composerCompression.compactCompletedComparison': (v) =>
+    `Сжато ${v?.from ?? ''}% → ${v?.to ?? ''}% (-${v?.released ?? ''})`,
+  'composerCompression.compactCompletedComparisonNoRelease': (v) =>
+    `Сжато ${v?.from ?? ''}% → ${v?.to ?? ''}%`,
+  'composerCompression.compactCompletedFallback': 'Контекст сжат',
+  'composerCompression.compactNoop': 'Сжатие не нужно',
+  'composerCompression.compactFailed': 'Сжатие не удалось',
+  'composerCompression.compactCancelled': 'Сжатие отменено',
+  'composerCompression.compactInterrupted': 'Сжатие прервано',
+  'composerCompression.compactRefreshFailed': 'Сжато, сбой обновления',
   'composerCompression.retry': 'Повторить',
   'composerCompression.viewDetails': 'Подробнее',
   'composerCompression.dismiss': 'Закрыть',
@@ -155,6 +195,16 @@ export const COMPOSER_COMPRESSION_STRIP_MESSAGES_AR: Record<
   'composerCompression.interrupted': 'تمت مقاطعة ضغط السياق.',
   'composerCompression.refreshFailed':
     'اكتمل ضغط السياق، لكن تعذّر تحديث الاستخدام.',
+  'composerCompression.compactCompletedComparison': (v) =>
+    `تم الضغط ${v?.from ?? ''}% → ${v?.to ?? ''}% (-${v?.released ?? ''})`,
+  'composerCompression.compactCompletedComparisonNoRelease': (v) =>
+    `تم الضغط ${v?.from ?? ''}% → ${v?.to ?? ''}%`,
+  'composerCompression.compactCompletedFallback': 'تم ضغط السياق',
+  'composerCompression.compactNoop': 'لا حاجة للضغط',
+  'composerCompression.compactFailed': 'فشل الضغط',
+  'composerCompression.compactCancelled': 'تم إلغاء الضغط',
+  'composerCompression.compactInterrupted': 'تمت مقاطعة الضغط',
+  'composerCompression.compactRefreshFailed': 'تم الضغط، فشل التحديث',
   'composerCompression.retry': 'إعادة المحاولة',
   'composerCompression.viewDetails': 'عرض التفاصيل',
   'composerCompression.dismiss': 'إغلاق',

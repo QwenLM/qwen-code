@@ -30861,9 +30861,11 @@ export function App({
                           data-web-shell-composer-status-row=""
                         >
                           {streamingState !== 'idle' ||
-                          sessionHasActivePrompt ? (
+                          sessionHasActivePrompt ||
+                          Boolean(compression.controls?.compressing) ? (
                             suppressFailedPromptRetryStreaming ? null : (
                               <StreamingStatus
+                                compression={compression}
                                 showResponseTokensPerSecond={showResponseTokensPerSecond && !approvalOverlayActive}
                                 startedAt={failedPromptRetry?.startedAt ?? activeTurnStartedAt}
                                 hasActivePrompt={sessionHasActivePrompt}

@@ -322,7 +322,7 @@ test.describe('mobile simple composer compression', () => {
   delete (pixel7 as { defaultBrowserType?: string }).defaultBrowserType;
   test.use(pixel7);
 
-  test('@smoke shows high-watermark guidance and compression feedback above the simple composer', async ({
+  test('@smoke exposes the high-watermark ring in-place, reuses streaming status while compressing, and shows a compact result line', async ({
     page,
   }, testInfo) => {
     const session = await prepareContextCompression(
@@ -337,31 +337,37 @@ test.describe('mobile simple composer compression', () => {
     await expect(
       page.locator('[data-web-shell-composer-variant="simple"]'),
     ).toBeVisible();
-    await expect(page.locator('[data-web-shell-context-usage]')).toHaveCount(0);
     const strip = page.locator('[data-web-shell-composer-compression]');
-    await expect(strip).toHaveAttribute('data-state', 'high-watermark');
-    await expect(strip).toContainText('84.2%');
-    const compressNow = strip.getByRole('button', {
-      name: 'Compress now',
-      exact: true,
-    });
-    const ignore = strip.getByRole('button', {
-      name: 'Ignore',
-      exact: true,
-    });
-    for (const control of [compressNow, ignore]) {
-      const box = await control.boundingBox();
-      expect(box).not.toBeNull();
-      expect(box!.height).toBeGreaterThanOrEqual(43.5);
-      expect(box!.width).toBeGreaterThanOrEqual(43.5);
-    }
+    // No separate high-watermark banner row on narrow viewports.
+    await expect(strip).toHaveCount(0);
 
-    await compressNow.click();
+    const ring = page.locator('[data-web-shell-context-usage]');
+    await expect(ring).toBeVisible();
+    await expect(ring).toHaveAttribute('aria-label', '84.2% context used');
+    const ringBox = await ring.boundingBox();
+    expect(ringBox).not.toBeNull();
+    expect(ringBox!.height).toBeGreaterThanOrEqual(43.5);
+    expect(ringBox!.width).toBeGreaterThanOrEqual(43.5);
+
+    await ring.click();
+    const popover = page.locator('[data-web-shell-context-popover]');
+    await expect(popover).toBeVisible();
+    await popover
+      .getByRole('button', { name: 'Compress context', exact: true })
+      .click();
     await expect.poll(() => session.submitted.length).toBe(1);
-    await expect(strip).toHaveAttribute('data-state', 'compressing');
-    await expect(strip).toContainText('Compressing context…');
+
+    // Compressing state reuses the single-line StreamingStatus instead of
+    // stacking a second banner row.
+    await expect(strip).toHaveCount(0);
+    await expect(ring).toHaveAttribute('data-compressing', 'true');
+    const streamingStatus = page.locator(
+      '[data-web-shell-streaming-status][data-compression-status="compressing"]',
+    );
+    await expect(streamingStatus).toBeVisible();
+    await expect(streamingStatus).toContainText('Compressing…');
     await expect(
-      strip.getByRole('button', { name: 'Cancel', exact: true }),
+      streamingStatus.getByRole('button', { name: 'Cancel', exact: true }),
     ).toBeVisible();
 
     session.setUsed(20_000);
@@ -371,9 +377,18 @@ test.describe('mobile simple composer compression', () => {
         sessionId: session.scenario.sessionId,
       }),
     );
+    // Below 80% again, the simple composer hides the ring to reclaim width.
+    await expect(ring).toHaveCount(0);
     await expect(strip).toHaveAttribute('data-state', 'result');
-    await expect(strip).toContainText(
-      'Context compressed: 84.2% → 20.0% (released 64.2k tokens)',
-    );
+    await expect(strip).toHaveAttribute('data-compact', 'true');
+    await expect(strip).toContainText('Compressed 84.2% → 20.0% (-64.2k)');
+    const resultBox = await strip.boundingBox();
+    expect(resultBox).not.toBeNull();
+    expect(resultBox!.height).toBeLessThan(38);
+    const truncated = await strip
+      .locator('span')
+      .first()
+      .evaluate((el) => el.scrollWidth > el.clientWidth + 1);
+    expect(truncated).toBe(false);
   });
 });

@@ -169,9 +169,27 @@ values so App and ChatPane stay within the 15-line slice growth budget.
 
 ### Mobile and accessibility
 
-The strip lives outside the editor shell above the composer, so it remains
-visible in the mobile simplified composer even when the secondary toolbar that
-hosts the ring is hidden. Touch controls use 44px minimum width and height under
+On narrow viewports (`(max-width: 520px)`), the composer avoids dedicating a
+separate full-width banner row to context compression:
+
+- High-watermark guidance does not render as a banner strip. Instead, the
+  mobile simplified composer surfaces `ContextUsageRingButton` inline inside
+  `toolbarRight` only when usage reaches 80% or higher (or while compression is
+  running), keeping a 44px circular touch target that opens the existing
+  `ContextUsagePopover` and automatically hides again once usage drops below
+  80%.
+- While compression runs on narrow viewports, `ComposerCompressionStrip`
+  returns `null` and `StreamingStatus` renders a single compact status line
+  (`Compressing… · <elapsed> · Cancel`, wired to `onCancelCompress`), avoiding
+  stacked duplicate timers across daemon and managed/backend paths.
+- Settled results (`completed`, `failed`, `cancelled`, `noop`, etc.) render as
+  a frameless, compact single line (`data-compact="true"`) with shortened copy
+  (e.g. `Compressed 84.2% → 20.0% (-64.2k)`) so before/after percentages and
+  released tokens remain readable without truncation on narrow screens, with
+  `::after` touch hit-box expansion on compact actions.
+
+On wide viewports (`> 520px`), the strip lives outside the editor shell above
+the composer in `ComposerStatusStack`, with 44px touch targets under
 `@media (pointer: coarse)`. Status strips use `role="status"` except failed and
 refresh-failed feedback, which use `role="alert"`. Icon-only controls have
 translated accessible labels and titles. The elapsed-seconds ticker is hidden
@@ -238,10 +256,12 @@ transcript bundle does not carry interactive composer copy.
   readings are available, auto-hides after about 5 seconds, and can be dismissed
   immediately; noop auto-hides after about 4 seconds; failures remain until
   dismissed and expose Retry when compression is allowed.
-- At 80% or above, high-watermark guidance appears even in the mobile simplified
-  composer, Ignore suppresses it for the current milestone and session, crossing
-  the next milestone or switching sessions shows it again, and a completed
-  compression allows it to return.
+- At 80% or above, high-watermark guidance appears on wide viewports (with
+  per-milestone/session ignore, next-milestone re-triggering, and
+  post-compression reset), while narrow viewports (`<= 520px`) avoid a separate
+  banner row and instead expose the context ring inline in the simplified
+  composer, reuse `StreamingStatus` as a single line while compressing, and
+  show a frameless compact single-line result with untruncated metrics.
 - New strings exist in all five locales and are stubbed out of the transcript
   build.
 - Existing ring click/popover behavior, mobile attributes, and tests remain
