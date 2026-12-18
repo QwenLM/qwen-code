@@ -16,6 +16,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.ssl.SslBundle;
 import org.springframework.boot.ssl.SslBundleKey;
 import org.springframework.boot.ssl.SslBundles;
@@ -247,7 +248,7 @@ public class InternalSurfaceConfiguration
         private final ObjectMapper objectMapper;
 
         public RoutingFilter(ManagedAgentProperties properties,
-                ObjectMapper objectMapper) {
+                @Qualifier("managedAgentObjectMapper") ObjectMapper objectMapper) {
             this.internalPort = properties.getInternalServer().getPort();
             this.objectMapper = objectMapper;
         }

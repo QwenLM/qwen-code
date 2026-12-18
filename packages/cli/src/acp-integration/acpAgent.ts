@@ -3085,7 +3085,8 @@ function readRuntimeMcpAddRequest(
     throw RequestError.invalidParams(undefined, 'Invalid or missing config');
   }
   // Runtime callers cannot grant trust, inject credentials, change tool
-  // filters, or choose a process working directory.
+  // filters, claim a loader-assigned scope, or choose a process working
+  // directory.
   const {
     trust: _trust,
     authProviderType: _auth,
@@ -3096,6 +3097,7 @@ function readRuntimeMcpAddRequest(
     oauth: _oauth,
     headers: _headers,
     type: _type,
+    scope: _scope,
     [CLIENT_MCP_OVER_WS_CONFIG_FLAG]: clientMcpOverWs,
     ...safeConfig
   } = config as ClientMcpOverWsRuntimeConfig;
@@ -16534,7 +16536,14 @@ class QwenAgent implements Agent {
           .map((model) => model.id);
         // `cwd` is request-supplied, so enforce the boundary here rather than
         // trusting every reload route to pass a daemon-own cwd.
-        reloadWorkspaceEnvironment(this.config.getTargetDir(), cwd, merged);
+        reloadWorkspaceEnvironment(
+          this.config.getTargetDir(),
+          cwd,
+          merged,
+          this.settings.isTrusted
+            ? this.settings.workspace?.settings?.env
+            : undefined,
+        );
         const providerProtocol = merged.providerProtocol ?? {};
         let configsRefreshed = 0;
         let configsFailed = 0;
@@ -16653,6 +16662,9 @@ class QwenAgent implements Agent {
           this.config.getTargetDir(),
           cwd,
           newMerged,
+          this.settings.isTrusted
+            ? this.settings.workspace?.settings?.env
+            : undefined,
         );
 
         const changed = diffSettingsKeys(oldMerged, newMerged);
@@ -18791,6 +18803,9 @@ class QwenAgent implements Agent {
               this.config.getTargetDir(),
               config.getTargetDir(),
               settings.merged,
+              settings.isTrusted
+                ? settings.workspace?.settings?.env
+                : undefined,
             );
           } else {
             debugLogger.warn(
@@ -18871,6 +18886,7 @@ class QwenAgent implements Agent {
             this.config.getTargetDir(),
             config.getTargetDir(),
             settings.merged,
+            settings.isTrusted ? settings.workspace?.settings?.env : undefined,
           );
           const providerSettingsChanged =
             !isDeepStrictEqual(
