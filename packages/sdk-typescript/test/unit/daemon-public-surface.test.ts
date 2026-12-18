@@ -181,6 +181,12 @@ import type {
   DaemonHostMemoryScope,
   DaemonHostMemorySnapshot,
   DaemonHostMemorySource,
+  DaemonHostResourceAcpControlRpcSnapshot,
+  DaemonHostResourceFdSnapshot,
+  DaemonHostResourceInotifySnapshot,
+  DaemonHostResourceLevel,
+  DaemonHostResourceLimitsSnapshot,
+  DaemonHostResourceProcessTreeSnapshot,
   DaemonCleanupCategory,
   DaemonCleanupCategoryReport,
   DaemonCleanupReason,
@@ -1307,6 +1313,30 @@ it('mirrors runtime.hostMemory as an additive optional member', () => {
   expectTypeOf<
     DaemonHostMemorySnapshot['scope']
   >().toEqualTypeOf<DaemonHostMemoryScope>();
+});
+
+it('mirrors runtime.hostResources as an additive optional member', () => {
+  expectTypeOf<DaemonStatusReport['runtime']['hostResources']>().toEqualTypeOf<
+    DaemonHostResourceLimitsSnapshot | undefined
+  >();
+  expectTypeOf<
+    DaemonStatusHealthReport['runtime']['hostResources']
+  >().toEqualTypeOf<DaemonHostResourceLimitsSnapshot | undefined>();
+  expectTypeOf<
+    DaemonHostResourceLimitsSnapshot['fd']
+  >().toEqualTypeOf<DaemonHostResourceFdSnapshot>();
+  expectTypeOf<
+    DaemonHostResourceLimitsSnapshot['inotify']
+  >().toEqualTypeOf<DaemonHostResourceInotifySnapshot>();
+  expectTypeOf<
+    DaemonHostResourceLimitsSnapshot['processTree']
+  >().toEqualTypeOf<DaemonHostResourceProcessTreeSnapshot>();
+  expectTypeOf<
+    DaemonHostResourceLimitsSnapshot['acpControlRpc']
+  >().toEqualTypeOf<DaemonHostResourceAcpControlRpcSnapshot>();
+  expectTypeOf<
+    DaemonHostResourceFdSnapshot['level']
+  >().toEqualTypeOf<DaemonHostResourceLevel>();
 });
 
 it('exports runtime.cleanup from the main SDK entry', () => {

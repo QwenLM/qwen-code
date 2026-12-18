@@ -258,6 +258,29 @@ describe('countActiveOverviewFilters and sort helpers', () => {
     ).toBe(6);
   });
 
+  it('counts stack grouping and stack-only as local view filters', () => {
+    const base = {
+      statusFilter: 'all' as SessionOverviewFilter,
+      excludedWorkspaceCount: 0,
+      model: '',
+      channel: '',
+      groupByParent: false,
+      sorting: [],
+    };
+    expect(countActiveOverviewFilters({ ...base, groupByStack: true })).toBe(1);
+    expect(countActiveOverviewFilters({ ...base, stackOnly: true })).toBe(1);
+    expect(
+      countActiveOverviewFilters({
+        ...base,
+        groupByStack: true,
+        stackOnly: true,
+      }),
+    ).toBe(2);
+    expect(countActiveOverviewFilters({ ...base, groupByParent: true })).toBe(
+      1,
+    );
+  });
+
   it('excludes inapplicable filter sections when counting active filters', () => {
     expect(
       countActiveOverviewFilters({
@@ -730,6 +753,69 @@ describe('OverviewMobileToolbar & OverviewFilterSheet', () => {
     expect(props.onGroupByParentChange).toHaveBeenCalledWith(false);
     expect(props.onExcludedWorkspaceCwdsChange).not.toHaveBeenCalled();
     expect(props.onStatusFilterChange).not.toHaveBeenCalled();
+  });
+
+  it('offers stack grouping and stack-only controls in the filter sheet and resets them', () => {
+    const onGroupByStackChange = vi.fn();
+    const onStackOnlyChange = vi.fn();
+    renderToolbar({
+      statusFilter: 'all',
+      excludedWorkspaceCwds: new Set(),
+      groupByParent: false,
+      groupByStack: false,
+      stackOnly: false,
+      onGroupByStackChange,
+      onStackOnlyChange,
+      sorting: [],
+    });
+
+    clickSel(container, '[data-web-shell-overview-mobile-filter-trigger]');
+    const sheet = byAttr(portalRoot, '[data-web-shell-overview-filter-sheet]');
+    clickSel(sheet, '[data-web-shell-overview-sheet-group="stack"]');
+    expect(onGroupByStackChange).toHaveBeenCalledWith(true);
+    const stackOnlyButton = byAttr<HTMLButtonElement>(
+      sheet,
+      '[data-web-shell-overview-sheet-stack-only]',
+    );
+    expect(stackOnlyButton.getAttribute('aria-pressed')).toBe('false');
+    act(() => stackOnlyButton.click());
+    expect(onStackOnlyChange).toHaveBeenCalledWith(true);
+
+    onGroupByStackChange.mockClear();
+    onStackOnlyChange.mockClear();
+    renderToolbar({
+      statusFilter: 'all',
+      excludedWorkspaceCwds: new Set(),
+      groupByParent: false,
+      groupByStack: true,
+      stackOnly: true,
+      onGroupByStackChange,
+      onStackOnlyChange,
+      sorting: [],
+    });
+    expect(
+      byAttr(container, '[data-web-shell-overview-mobile-filter-count]')
+        .textContent,
+    ).toBe('2');
+    const activeSheet = byAttr(
+      portalRoot,
+      '[data-web-shell-overview-filter-sheet]',
+    );
+    expect(
+      byAttr(
+        activeSheet,
+        '[data-web-shell-overview-sheet-group="stack"]',
+      ).getAttribute('aria-pressed'),
+    ).toBe('true');
+    expect(
+      byAttr<HTMLButtonElement>(
+        activeSheet,
+        '[data-web-shell-overview-sheet-stack-only]',
+      ).getAttribute('aria-pressed'),
+    ).toBe('true');
+    clickSel(activeSheet, '[data-web-shell-overview-filter-reset]');
+    expect(onGroupByStackChange).toHaveBeenCalledWith(false);
+    expect(onStackOnlyChange).toHaveBeenCalledWith(false);
   });
 });
 

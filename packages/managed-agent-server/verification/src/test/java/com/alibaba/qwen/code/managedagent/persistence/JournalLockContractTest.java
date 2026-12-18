@@ -102,8 +102,8 @@ class JournalLockContractTest {
         transactions.execute(status -> raw.lockPublicationWriter(TENANT, "workspace", SESSION, "writer", 1, TOKEN,
                 true, false));
         assertThat(trace.events().stream().filter(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED)
-                .map(StoreLockTrace.Event::sql)).anyMatch(sql -> sql.contains("runtime_placement"))
-                .noneMatch(sql -> sql.contains("output_publication"));
+                .map(StoreLockTrace.Event::sql)).anyMatch(sql -> sql.contains("guard_domain = 'placement'"))
+                .noneMatch(sql -> sql.contains("guard_domain = 'publication'"));
     }
 
     @ParameterizedTest
