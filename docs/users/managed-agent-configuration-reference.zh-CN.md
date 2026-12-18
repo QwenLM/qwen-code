@@ -21,7 +21,7 @@ mvn -f packages/managed-agent-server/pom.xml -DskipTests clean process-classes &
 
 | 属性 | 环境变量 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
-| `management.tracing.enabled` | — | 布尔 | `false` | Spring Boot Micrometer Tracing 开关，用于控制 HTTP 与 JDBC 自动插桩。默认跟随 `qwen.managed-agent.telemetry.enabled`，未显式开启时保持完全关闭。 |
+| `management.tracing.enabled` | — | 布尔 | `false` | Spring Boot Micrometer Tracing 开关，用于控制 HTTP 自动插桩。默认跟随 `qwen.managed-agent.telemetry.enabled`，未显式开启时保持完全关闭。Managed Agent 连接池的 JDBC span 由 `qwen.managed-agent.telemetry.enabled` 控制，不受本开关影响。 |
 | `server.address` | `QWEN_MANAGED_AGENT_SERVER_ADDRESS` | 字符串 | `127.0.0.1` | 公共 HTTP 监听器绑定的地址。非回环地址需要 `qwen.managed-agent.auth.mode=signed`；在 `auto` 或 `open` 模式下，除非 `qwen.managed-agent.auth.allow-insecure-bind` 为 true，否则启动时拒绝。启用 Runtime Broker 时，非回环地址还必须设置独立的 `qwen.managed-agent.internal-server.port`：Broker 的 Spring 路由必须留在内部接口上，不能经公共入口暴露。内部路由与该监听器共用（未设置 `qwen.managed-agent.internal-server.port`）且开启了 Session Store 或工具发布时，非回环地址还需要 `qwen.managed-agent.session-store.binding-key`，除非 `qwen.managed-agent.auth.allow-insecure-bind` 为 true。`managed-local` profile 下非回环地址一律启动时拒绝。 |
 | `server.port` | `SERVER_PORT` | 整数 | `8080` | 公共监听端口，API 和 `/actuator/health` 都在该端口上提供。Spring Boot 从 `SERVER_PORT` 读取。 |
 | `spring.datasource.druid.max-active` | `QWEN_MANAGED_AGENT_DB_MAX_POOL_SIZE` | 整数 | `20` | 控制面 Druid 数据库连接池最多可持有的连接数。连接全部占用时，获取连接的请求最多等待 30 秒，随后失败。`managed-local` profile 下不生效，其连接池固定为 20。 |
@@ -421,7 +421,7 @@ Managed Agent 控制面、Session Store 与 Runtime Broker 的可选内置 OpenT
 
 | 属性 | 环境变量 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
-| `enabled` | `QWEN_MANAGED_AGENT_TELEMETRY_ENABLED` | 布尔 | `false` | 开启内置 OpenTelemetry traces 导出与 Micrometer Tracing 自动插桩。默认 false（零开销 no-op tracer）。需要 classpath 上存在可选依赖 `micrometer-tracing-bridge-otel` 与 `opentelemetry-exporter-otlp`。 |
+| `enabled` | `QWEN_MANAGED_AGENT_TELEMETRY_ENABLED` | 布尔 | `false` | 开启内置 OpenTelemetry traces 导出与 Micrometer Tracing 自动插桩，并在存在活动 span 时为 `managedAgentDataSource` Druid 连接池的连接等待、语句执行和提交记录 client span，只带操作与表名，从不记录 SQL 文本或参数。默认 false（零开销 no-op tracer）。需要 classpath 上存在可选依赖 `micrometer-tracing-bridge-otel` 与 `opentelemetry-exporter-otlp`。 |
 | `inbound-force-sampled` | `QWEN_MANAGED_AGENT_TELEMETRY_INBOUND_FORCE_SAMPLED` | 布尔 | `true` | 为 true 时，即使入站合法 W3C `traceparent` 的采样位为 `00`，也会在本服务内提升为采样状态，避免在 `ParentBased` 采样器下静默丢失下游 span（与 `qwen serve` 行为一致）。 |
 | `metrics-export-enabled` | `QWEN_MANAGED_AGENT_TELEMETRY_METRICS_EXPORT_ENABLED` | 布尔 | `false` | 开启基于 Micrometer（`micrometer-registry-otlp`）的内置 OTLP/HTTP protobuf 指标导出，上报 claim 需求 gauge、低基数运维指标以及 Spring Boot 标准 HTTP/JDBC/JVM 指标。默认 false（零指标导出），与 `qwen.managed-agent.telemetry.enabled` 相互独立。 |
 | `otlp-endpoint` | `QWEN_MANAGED_AGENT_TELEMETRY_OTLP_ENDPOINT` | 字符串 | 同 `OTEL_EXPORTER_OTLP_ENDPOINT` | 当信号级独立端点（`otlp-traces-endpoint` 或 `otlp-metrics-endpoint`）为空时使用的基础 OTLP collector 地址。在 HTTP/protobuf 下若未含对应信号后缀会自动补全 `/v1/traces` 或 `/v1/metrics`。依次回退到 `OTEL_EXPORTER_OTLP_ENDPOINT` 与 `http://127.0.0.1:4318`。 |
