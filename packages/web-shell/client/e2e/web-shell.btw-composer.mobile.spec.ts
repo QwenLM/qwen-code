@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -36,14 +36,14 @@ test('mobile Add drawer prepares a side question and restores textarea focus @sm
   await expect(editor).toBeFocused();
   await expect(editor).toHaveValue('/btw What does this mean?');
   expect(daemon.promptRequests()).toHaveLength(0);
-  expect(daemon.requests.filter((r) => r.path.endsWith('/btw'))).toHaveLength(
-    0,
-  );
+  expect(
+    daemon.requests.filter((r) => r.path.endsWith('/btw/stream')),
+  ).toHaveLength(0);
   await page.locator('[data-web-shell-composer-submit]').tap();
   await expect(page.getByText(answer, { exact: true })).toBeVisible();
   expect(
     daemon.requests.filter(
-      (r) => r.method === 'POST' && r.path.endsWith('/btw'),
+      (r) => r.method === 'POST' && r.path.endsWith('/btw/stream'),
     ),
   ).toHaveLength(1);
   expect(daemon.promptRequests()).toHaveLength(0);
@@ -55,9 +55,20 @@ test('mobile Add drawer prepares a side question and restores textarea focus @sm
     path: testInfo.outputPath('btw-mobile-answer.png'),
   });
 
+  expect(
+    daemon.requests.filter(
+      (request) => request.method === 'POST' && /\/btw$/.test(request.path),
+    ),
+  ).toHaveLength(0);
   await page.getByTestId('composer-add-menu-trigger').tap();
   await page.getByRole('button', { name: 'Shell mode', exact: true }).tap();
+  // The closed drawer releases pointer events at once, so this reopen lands
+  // during the exit animation — before onCloseAutoFocus would have run the
+  // chosen action. The mode switch must survive that ordering.
   await page.getByTestId('composer-add-menu-trigger').tap();
   await expect(page.locator('[data-web-shell-mobile-add-menu]')).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Exit Shell', exact: true }),
+  ).toBeVisible();
   await expect(page.getByTestId('composer-add-menu-btw')).toHaveCount(0);
 });

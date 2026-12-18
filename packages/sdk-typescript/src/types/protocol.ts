@@ -139,6 +139,8 @@ export interface SDKSystemMessage {
 
 export interface SDKResultMessageSuccess {
   type: 'result';
+  /** Why the turn ended, when reported by the CLI. */
+  terminal_reason?: string;
   subtype: 'success';
   uuid: string;
   session_id: string;
@@ -155,6 +157,8 @@ export interface SDKResultMessageSuccess {
 
 export interface SDKResultMessageError {
   type: 'result';
+  /** Why the turn ended, when reported by the CLI. */
+  terminal_reason?: string;
   subtype: 'error_max_turns' | 'error_during_execution';
   uuid: string;
   session_id: string;
@@ -243,6 +247,7 @@ export type AuthType =
   | 'openai-responses'
   | 'anthropic'
   | 'qwen-oauth'
+  | 'qwen-subscription'
   | 'gemini'
   | 'vertex-ai';
 
@@ -368,6 +373,7 @@ export interface CLIControlInitializeRequest {
    * Applied at session start via config.setReasoningEffort().
    */
   effort?: string;
+  workflowMode?: boolean;
 }
 
 export interface CLIControlSetPermissionModeRequest {
@@ -416,6 +422,15 @@ export interface CLIControlSetEffortRequest {
   effort: string;
 }
 
+export interface CLIControlGetWorkflowModeRequest {
+  subtype: 'get_workflow_mode';
+}
+
+export interface CLIControlSetWorkflowModeRequest {
+  subtype: 'set_workflow_mode';
+  enabled: boolean;
+}
+
 export interface CLIControlGetAvailableModelsRequest {
   subtype: 'get_available_models';
 }
@@ -438,6 +453,8 @@ export type ControlRequestPayload =
   | CLIControlSupportedCommandsRequest
   | CLIControlGetContextUsageRequest
   | CLIControlSetEffortRequest
+  | CLIControlGetWorkflowModeRequest
+  | CLIControlSetWorkflowModeRequest
   | CLIControlGetAvailableModelsRequest
   | CLIControlGetUsageInfoRequest;
 
@@ -634,6 +651,8 @@ export enum ControlRequestType {
   INTERRUPT = 'interrupt',
   CONTINUE_LAST_TURN = 'continue_last_turn',
   SET_MODEL = 'set_model',
+  GET_WORKFLOW_MODE = 'get_workflow_mode',
+  SET_WORKFLOW_MODE = 'set_workflow_mode',
   SET_EFFORT = 'set_effort',
   SUPPORTED_COMMANDS = 'supported_commands',
   GET_CONTEXT_USAGE = 'get_context_usage',

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import type { ToolResult } from './tools.js';
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import type { FunctionDeclaration } from '@google/genai';
@@ -154,7 +155,7 @@ async function writeTodosToFile(
 const TODO_DEPENDENCY_CYCLE_ERROR =
   'Todo dependencies must not contain a cycle.';
 
-function validateTodos(value: unknown): string | null {
+export function validateTodos(value: unknown): string | null {
   if (!Array.isArray(value)) {
     return 'Parameter "todos" must be an array.';
   }
@@ -245,11 +246,61 @@ function validateTodos(value: unknown): string | null {
   return null;
 }
 
+export function preserveTodoDependencies(
+  todos: TodoItem[],
+  oldTodos: TodoItem[],
+): TodoItem[] {
+  const oldTodosMap = new Map(oldTodos.map((todo) => [todo.id, todo]));
+  // Not gated on `isSessionWorkflowEnabled()` on purpose, and neither is
+  // the `blockedBy` schema description: dependencies are plan data-model
+  // semantics, not presentation. Gating them on a visualization switch
+  // would make the same `todo_write` call store a different plan
+  // depending on whether anyone is looking at the graph.
+  const hasActivePlan = oldTodos.some((todo) => todo.status !== 'completed');
+  // Preservation only fires when the previous plan still has an
+  // unfinished item and the same id carried a non-empty `blockedBy`
+  // that this call omits; `[]` is not nullish, so it still clears.
+  let preservedAnyBlockedBy = false;
+  let candidateTodos = todos.map((todo) => {
+    // Preserved edges may only reference ids that survive this update:
+    // dropping a dependency target is a valid plan-shrinking edit, and
+    // re-injecting the stale edge would make validateTodos reject the
+    // entire call with 'references unknown dependency' mid-execute.
+    const blockedBy =
+      todo.blockedBy ??
+      (hasActivePlan
+        ? oldTodosMap
+            .get(todo.id)
+            ?.blockedBy?.filter((dependency) =>
+              todos.some((incoming) => incoming.id === dependency),
+            )
+        : undefined);
+    if (blockedBy === undefined) return todo;
+    if (todo.blockedBy === undefined) preservedAnyBlockedBy = true;
+    return { ...todo, blockedBy };
+  });
+  if (preservedAnyBlockedBy) {
+    const preservedValidationError = validateTodos(candidateTodos);
+    if (preservedValidationError === TODO_DEPENDENCY_CYCLE_ERROR) {
+      // A preserved edge that survives the update can close a cycle
+      // with incoming explicit edges when the model reorders or
+      // reverses a dependency chain (flipping chain a<-b<-c re-injects
+      // c.blockedBy=['b'], producing b<->c). The incoming list itself
+      // passed validateToolParams before execute, so fall back to the
+      // edges the caller actually sent instead of failing the entire
+      // call mid-execute on an edge it never sent.
+      candidateTodos = todos;
+    }
+  }
+  return candidateTodos;
+}
+
 function createBlockedTodoResult(
   message: string,
   systemMessage: string,
 ): ToolResult {
   return {
+    ...codeModeFields(() => ({ write_status: 'blocked' })),
     llmContent: `${message}
 
 <system-reminder>
@@ -314,14 +365,6 @@ class TodoWriteToolInvocation extends BaseToolInvocation<
       const previousPlan = await readTodoPlanFromFile(sessionId);
       const oldTodos = previousPlan.todos;
       const oldTodosMap = new Map(oldTodos.map((todo) => [todo.id, todo]));
-      // Not gated on `isSessionWorkflowEnabled()` on purpose, and neither is
-      // the `blockedBy` schema description: dependencies are plan data-model
-      // semantics, not presentation. Gating them on a visualization switch
-      // would make the same `todo_write` call store a different plan
-      // depending on whether anyone is looking at the graph.
-      const hasActivePlan = oldTodos.some(
-        (todo) => todo.status !== 'completed',
-      );
       let candidateTodos: unknown;
 
       if (modified_by_user && modified_content !== undefined) {
@@ -329,41 +372,7 @@ class TodoWriteToolInvocation extends BaseToolInvocation<
         const data = JSON.parse(modified_content) as Record<string, unknown>;
         candidateTodos = data['todos'];
       } else {
-        // Preservation only fires when the previous plan still has an
-        // unfinished item and the same id carried a non-empty `blockedBy`
-        // that this call omits; `[]` is not nullish, so it still clears.
-        let preservedAnyBlockedBy = false;
-        candidateTodos = todos.map((todo) => {
-          // Preserved edges may only reference ids that survive this update:
-          // dropping a dependency target is a valid plan-shrinking edit, and
-          // re-injecting the stale edge would make validateTodos reject the
-          // entire call with 'references unknown dependency' mid-execute.
-          const blockedBy =
-            todo.blockedBy ??
-            (hasActivePlan
-              ? oldTodosMap
-                  .get(todo.id)
-                  ?.blockedBy?.filter((dependency) =>
-                    todos.some((incoming) => incoming.id === dependency),
-                  )
-              : undefined);
-          if (blockedBy === undefined) return todo;
-          if (todo.blockedBy === undefined) preservedAnyBlockedBy = true;
-          return { ...todo, blockedBy };
-        });
-        if (preservedAnyBlockedBy) {
-          const preservedValidationError = validateTodos(candidateTodos);
-          if (preservedValidationError === TODO_DEPENDENCY_CYCLE_ERROR) {
-            // A preserved edge that survives the update can close a cycle
-            // with incoming explicit edges when the model reorders or
-            // reverses a dependency chain (flipping chain a<-b<-c re-injects
-            // c.blockedBy=['b'], producing b<->c). The incoming list itself
-            // passed validateToolParams before execute, so fall back to the
-            // edges the caller actually sent instead of failing the entire
-            // call mid-execute on an edge it never sent.
-            candidateTodos = todos;
-          }
-        }
+        candidateTodos = preserveTodoDependencies(todos, oldTodos);
       }
 
       const validationError = validateTodos(candidateTodos);
@@ -410,6 +419,7 @@ class TodoWriteToolInvocation extends BaseToolInvocation<
         };
 
         return {
+          ...codeModeFields(() => ({ write_status: 'unchanged' })),
           llmContent: `Todo list is already up to date. No changes were needed.
 
 <system-reminder>
@@ -605,6 +615,10 @@ ${todosJson}. Continue on with the tasks at hand if applicable.
       }
 
       return {
+        ...codeModeFields(() => ({
+          write_status: 'updated',
+          todos: finalTodos,
+        })),
         llmContent,
         returnDisplay: todoResultDisplay,
       };
@@ -623,6 +637,7 @@ Todo list modification failed with error: ${errorMessage}. You may need to retry
 </system-reminder>`;
 
       return {
+        ...codeModeFields(() => ({ write_status: 'failed' })),
         llmContent: errorLlmContent,
         returnDisplay: `Error writing todos: ${errorMessage}`,
       };
@@ -662,6 +677,8 @@ export class TodoWriteTool extends BaseDeclarativeTool<
   TodoWriteParams,
   ToolResult
 > {
+  override readonly codeModeResultSignature =
+    'todos?: Array<{ id: string; content: string; status: "pending" | "in_progress" | "completed"; blockedBy?: string[] }>; write_status?: "updated" | "unchanged" | "blocked" | "failed"; truncated?: boolean';
   static readonly Name: string = ToolNames.TODO_WRITE;
 
   constructor(private readonly config: Config) {

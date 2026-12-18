@@ -363,7 +363,16 @@ export function isOwnedManagedRuntimeRoute(
   url: string | undefined,
   routes: readonly DeclaredManagedRuntimeRoute[],
 ): boolean {
-  return routes.some((route) => method === route.method && url === route.path);
+  return routes.some((route) => {
+    if (method !== route.method || !url) return false;
+    const index = route.path.indexOf(':digest');
+    if (index === -1) return url === route.path;
+    return (
+      url.startsWith(route.path.slice(0, index)) &&
+      /^[0-9a-f]{64}$/u.test(url.slice(index, index + 64)) &&
+      url.slice(index + 64) === route.path.slice(index + ':digest'.length)
+    );
+  });
 }
 
 /** Admits exactly the declared routes, by default those of boot v1. */

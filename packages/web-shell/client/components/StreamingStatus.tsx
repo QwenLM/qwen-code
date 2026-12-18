@@ -1,25 +1,29 @@
-import { useCallback, useState, useEffect, useRef } from 'react';
-import {
-  PHRASE_CHANGE_INTERVAL_MS,
-  getLoadingPhrases,
-} from '../constants/loadingPhrases';
+import { useState, useEffect, useId, useRef, type ReactNode } from 'react';
 import { useStreamingState } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../i18n';
-import { useWebShellCustomization } from '../customization';
 import { useStreamingLoadingMetrics } from '../hooks/useStreamingLoadingMetrics';
 import { formatTokenCount } from '../utils/formatTokenCount';
+import { compactRetryReasonText } from './sidebar/retry-status-label';
 import styles from './StreamingStatus.module.css';
+
+export interface StreamingRetryStatus {
+  attempt: number;
+  maxRetries: number;
+  delayMs: number;
+  retryAt: number;
+  statusCode?: number;
+  phase?: 'http' | 'rate_limit';
+  errorMessage?: string;
+}
 
 interface StreamingStatusProps {
   startedAt?: number;
   backgroundLabel?: string;
-  /**
-   * When false, hide the rotating "witty" loading phrase and skip its rotation
-   * timer entirely — the spinner, elapsed time, token count, and cancel hint
-   * still render. Split-view panes pass false to keep each pane's composer
-   * status compact. Defaults to true (the main chat shows the phrase).
-   */
-  showPhrase?: boolean;
+  backgroundKind?: string;
+  /** Live model-retry backoff state; shown in the single-line status row. */
+  retryStatus?: StreamingRetryStatus;
+  /** Skip the active retry backoff wait and retry immediately. */
+  onRetryNow?: () => void;
   /**
    * When true, the daemon reports the session has an in-flight prompt. The
    * indicator stays visible even while streamingState is idle, so long tool
@@ -28,54 +32,91 @@ interface StreamingStatusProps {
    */
   hasActivePrompt?: boolean;
   showResponseTokensPerSecond?: boolean;
+  /**
+   * Cancels the in-flight turn. When provided, the cancel hint renders as a
+   * stop button instead of plain text; without it the button stays disabled.
+   */
+  onCancel?: () => void;
+  /**
+   * The two-press Esc cancel is armed. The hint switches to the confirm copy
+   * so the status line reflects what the next Esc will do.
+   */
+  cancelArmed?: boolean;
+  /** Optional control rendered after the status metadata, e.g. the minigame. */
+  trailing?: ReactNode;
 }
 
 const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
+const PEER_DISPLAY_RE =
+  /^Message from (another session|a trusted controller|a process this session started) \((.+?)\):(?:\s*([\s\S]*))?$/;
+
+function formatBackgroundStatus(
+  label: string,
+  kind: string | undefined,
+  t: ReturnType<typeof useI18n>['t'],
+): { text: string; title: string } {
+  if (kind === 'peer') {
+    const match = PEER_DISPLAY_RE.exec(label);
+    if (match) {
+      const [, sender, who, body = ''] = match;
+      // Keep the receiver-authored sender class in front so a peer-chosen
+      // name can never occupy the attribution slot (peer-envelope.ts: a
+      // sender that could choose the class string could impersonate a grant).
+      const prefix =
+        sender === 'a trusted controller'
+          ? t('background.peerController', { who })
+          : sender === 'a process this session started'
+            ? t('background.peerProcess', { who })
+            : t('background.peerFrom', { who });
+      return {
+        text: body ? `${prefix}: ${body}` : prefix,
+        title: label,
+      };
+    }
+    if (label !== 'peer') {
+      return { text: label, title: label };
+    }
+  }
+  const full = t('background.processing', { label });
+  return { text: full, title: full };
+}
+
 export function StreamingStatus({
   startedAt,
   backgroundLabel,
-  showPhrase = true,
+  backgroundKind,
+  retryStatus,
+  onRetryNow,
   hasActivePrompt,
   showResponseTokensPerSecond = false,
+  onCancel,
+  cancelArmed = false,
+  trailing,
 }: StreamingStatusProps) {
   const streamingState = useStreamingState();
-  const { estimatedOutputTokens, isReceivingContent } =
-    useStreamingLoadingMetrics();
-  const { language, t } = useI18n();
-  const { loadingPhrases: customLoadingPhrases } = useWebShellCustomization();
-  // Read the resolver through a ref so its identity never feeds the rotation
-  // effect below. A host that passes an inline `loadingPhrases` arrow hands a
-  // fresh reference on every render, and during streaming App re-renders on
-  // every transcript delta — so depending on the resolver identity would tear
-  // down and recreate the 15s interval each render and flicker the phrase. The
-  // ref keeps the latest resolver while `resolvePhrases` stays stable; a changed
-  // resolver's output is picked up on the next tick.
-  const customLoadingPhrasesRef = useRef(customLoadingPhrases);
-  customLoadingPhrasesRef.current = customLoadingPhrases;
-  // Prefer the host's custom phrases; fall back to the built-in defaults when
-  // the resolver is absent or returns undefined/null. An empty array is honored
-  // as an explicit "hide" signal. The resolver is host-supplied, so a throw is
-  // contained here (it would otherwise propagate out of the setInterval tick
-  // below on every cycle and freeze the phrase) and falls back to defaults.
-  const resolvePhrases = useCallback((lang: string): readonly string[] => {
-    try {
-      return customLoadingPhrasesRef.current?.(lang) ?? getLoadingPhrases(lang);
-    } catch (error: unknown) {
-      console.warn(
-        '[web-shell] loadingPhrases resolver threw; using defaults',
-        error,
-      );
-      return getLoadingPhrases(lang);
-    }
-  }, []);
+  const isActive = streamingState !== 'idle' || hasActivePrompt === true;
+  const {
+    estimatedOutputTokens,
+    actualOutputTokens,
+    receivingElapsedMs,
+    isReceivingContent,
+  } = useStreamingLoadingMetrics(isActive, startedAt);
+  const { t } = useI18n();
+  const estimateDescriptionId = useId();
+  const backgroundDescriptionId = useId();
   const [elapsed, setElapsed] = useState(0);
   const startTime = useRef(Date.now());
   const [dotFrame, setDotFrame] = useState(0);
-  const [loadingPhrase, setLoadingPhrase] = useState(
-    () => resolvePhrases(language)[0] ?? '',
-  );
-  const isActive = streamingState !== 'idle' || hasActivePrompt === true;
+  const [, setRetryTick] = useState(0);
+  const [retryNowBusy, setRetryNowBusy] = useState(false);
+  const retryNowBusyTimerRef = useRef<
+    ReturnType<typeof setTimeout> | undefined
+  >(undefined);
+  // A finger emits touchstart before the compatibility mousedown, which tells
+  // us not to dismiss the software keyboard mid-tap: the viewport resize
+  // would move this button before its click arrives (#12462).
+  const pressWasTouchRef = useRef(false);
   // Tracks whether the previous effect run was active, so a silent gap (active
   // via hasActivePrompt while the host's startedAt goes undefined) keeps the
   // turn's original anchor instead of restarting the elapsed clock at zero.
@@ -100,32 +141,6 @@ export function StreamingStatus({
   }, [isActive, startedAt]);
 
   useEffect(() => {
-    // Callers that hide the phrase (e.g. split-view panes) don't need the
-    // rotation timer at all — bail before arming it so panes don't each run a
-    // needless interval and re-render on every tick.
-    if (!showPhrase) return;
-    if (streamingState === 'idle') {
-      setLoadingPhrase(resolvePhrases(language)[0] ?? '');
-      return;
-    }
-
-    // Re-resolve on every tick (not once at effect setup) so a host that swaps
-    // its resolver mid-stream is reflected on the next tick — resolvePhrases is
-    // kept stable by the ref above, so the effect itself does not re-run on
-    // resolver identity changes. An empty result picks index 0 → '' and hides
-    // the phrase, and is re-checked on the following tick.
-    const pickPhrase = () => {
-      const phrases = resolvePhrases(language);
-      const idx = Math.floor(Math.random() * phrases.length);
-      setLoadingPhrase(phrases[idx] ?? '');
-    };
-
-    pickPhrase();
-    const interval = setInterval(pickPhrase, PHRASE_CHANGE_INTERVAL_MS);
-    return () => clearInterval(interval);
-  }, [language, streamingState, resolvePhrases, showPhrase]);
-
-  useEffect(() => {
     if (!isActive) return;
     const interval = setInterval(() => {
       setDotFrame((f) => (f + 1) % SPINNER_FRAMES.length);
@@ -133,63 +148,229 @@ export function StreamingStatus({
     return () => clearInterval(interval);
   }, [isActive]);
 
+  const retryAt = retryStatus?.retryAt;
+  useEffect(() => {
+    if (!isActive || retryAt === undefined) return;
+    setRetryTick((tick) => tick + 1);
+    const interval = setInterval(() => setRetryTick((tick) => tick + 1), 1000);
+    return () => clearInterval(interval);
+  }, [isActive, retryAt]);
+
+  useEffect(() => {
+    if (!isActive || retryStatus) return;
+    if (retryNowBusyTimerRef.current !== undefined) {
+      clearTimeout(retryNowBusyTimerRef.current);
+      retryNowBusyTimerRef.current = undefined;
+    }
+    setRetryNowBusy(false);
+  }, [isActive, retryStatus]);
+
+  useEffect(
+    () => () => {
+      if (retryNowBusyTimerRef.current !== undefined) {
+        clearTimeout(retryNowBusyTimerRef.current);
+        retryNowBusyTimerRef.current = undefined;
+      }
+    },
+    [],
+  );
+
   if (!isActive) return null;
+  const retryNow = Date.now();
 
   const spinnerChar = SPINNER_FRAMES[dotFrame % SPINNER_FRAMES.length];
   const arrow = isReceivingContent ? '↓' : '↑';
-  const timeStr = elapsed < 60 ? `${elapsed}s` : formatDuration(elapsed * 1000);
+  const timeStr = t('stream.duration', {
+    hours: Math.floor(elapsed / 3600),
+    minutes: Math.floor((elapsed % 3600) / 60),
+    seconds: elapsed % 60,
+  });
+  // The counter is a chars/4 estimate, not API usage — explain the derivation
+  // on hover, and via a screen-reader description for non-hover users.
   const tokenStr =
-    estimatedOutputTokens > 0
-      ? ` · ${arrow} ${t('stream.tokens', { count: formatTokenCount(estimatedOutputTokens) })}`
-      : '';
+    estimatedOutputTokens > 0 ? (
+      <span
+        title={t('stream.tokensEstimate')}
+        aria-describedby={estimateDescriptionId}
+      >
+        {' · '}
+        {arrow}{' '}
+        {t('stream.tokens', {
+          count: formatTokenCount(estimatedOutputTokens),
+        })}
+      </span>
+    ) : null;
   const tokenRateStr =
     showResponseTokensPerSecond &&
     streamingState === 'responding' &&
     isReceivingContent &&
-    elapsed > 0
-      ? ` · ${formatTokensPerSecond(estimatedOutputTokens / elapsed)}`
+    actualOutputTokens > 0 &&
+    receivingElapsedMs >= 500
+      ? ` · ${formatTokensPerSecond(actualOutputTokens / (receivingElapsedMs / 1000))}`
       : '';
+  // Same copy on every pointer: touch devices may still have a hardware Esc
+  // (iPad + keyboard), and the hint is a tappable button for those that don't.
+  const cancelLabel = cancelArmed
+    ? t('stream.cancelArmed')
+    : t('stream.cancel');
+  const backgroundStatus = backgroundLabel
+    ? formatBackgroundStatus(backgroundLabel, backgroundKind, t)
+    : undefined;
+  const retryAttempt = Math.max(0, Math.trunc(retryStatus?.attempt ?? 0));
+  const retryMaxRetries = Math.max(0, Math.trunc(retryStatus?.maxRetries ?? 0));
+  const retryRemainingSeconds = retryStatus
+    ? Math.max(0, Math.ceil((retryStatus.retryAt - retryNow) / 1000))
+    : 0;
+  const retryRemaining = t('stream.duration', {
+    hours: Math.floor(retryRemainingSeconds / 3600),
+    minutes: Math.floor((retryRemainingSeconds % 3600) / 60),
+    seconds: retryRemainingSeconds % 60,
+  });
+  const retryStatusLabel = retryStatus
+    ? t('stream.retryStatus', {
+        attempt: retryAttempt,
+        maxRetries: retryMaxRetries,
+        remaining: retryRemaining,
+      })
+    : '';
+  const retryCompactReason = retryStatus
+    ? retryStatus.statusCode !== undefined
+      ? String(retryStatus.statusCode)
+      : compactRetryReasonText(retryStatus.errorMessage)
+    : undefined;
+  const retryLine = retryCompactReason
+    ? `${retryStatusLabel} · ${retryCompactReason}`
+    : retryStatusLabel;
+  const retryTitleBase = retryStatus
+    ? t('stream.retryStatusTitle', {
+        attempt: retryAttempt,
+        maxRetries: retryMaxRetries,
+        remaining: retryRemaining,
+      })
+    : '';
+  const retryTitleDetails = retryStatus
+    ? [
+        retryStatus.statusCode !== undefined
+          ? String(retryStatus.statusCode)
+          : undefined,
+        retryStatus.errorMessage,
+      ].filter((part): part is string => Boolean(part))
+    : [];
+  const retryTitle =
+    retryTitleDetails.length > 0
+      ? `${retryTitleBase} — ${retryTitleDetails.join(' · ')}`
+      : retryTitleBase;
+  const handleRetryNowClick = () => {
+    if (!onRetryNow || retryNowBusy) return;
+    setRetryNowBusy(true);
+    onRetryNow();
+    if (retryNowBusyTimerRef.current !== undefined) {
+      clearTimeout(retryNowBusyTimerRef.current);
+    }
+    retryNowBusyTimerRef.current = setTimeout(() => {
+      retryNowBusyTimerRef.current = undefined;
+      setRetryNowBusy(false);
+    }, 800);
+  };
 
   return (
-    <div className={styles.status}>
-      <span className={styles.spinner}>{spinnerChar}</span>
-      {(backgroundLabel || (showPhrase && loadingPhrase)) && (
-        <span className={styles.label}>
-          {backgroundLabel
-            ? t('background.processing', { label: backgroundLabel })
-            : loadingPhrase}
+    <>
+      <div
+        className={styles.status}
+        data-web-shell-streaming-status=""
+        data-has-background-label={backgroundStatus ? '' : undefined}
+      >
+        <span className={styles.spinner}>{spinnerChar}</span>
+        {backgroundStatus && (
+          <span
+            className={styles.label}
+            title={backgroundStatus.title}
+            aria-describedby={backgroundDescriptionId}
+          >
+            {backgroundStatus.text}
+          </span>
+        )}
+        <span className={`${styles.meta} ${styles.streamingMeta}`}>
+          {retryStatus ? (
+            <span
+              className={styles.retryStatus}
+              title={retryTitle}
+              aria-label={retryTitle}
+              data-web-shell-retry-status=""
+            >
+              {retryLine}
+            </span>
+          ) : (
+            <>
+              {timeStr}
+              {tokenStr}
+              {tokenRateStr}
+            </>
+          )}
+          {retryStatus && onRetryNow && (
+            <>
+              {' · '}
+              <button
+                type="button"
+                className={styles.cancelHint}
+                data-web-shell-streaming-retry-now
+                onTouchStart={() => {
+                  pressWasTouchRef.current = true;
+                }}
+                onPointerDown={(event) => {
+                  pressWasTouchRef.current = event.pointerType !== 'mouse';
+                }}
+                onMouseDown={(event) => {
+                  if (pressWasTouchRef.current) event.preventDefault();
+                }}
+                onClick={handleRetryNowClick}
+                disabled={retryNowBusy || !onRetryNow}
+              >
+                {t('stream.retryNow')}
+              </button>
+            </>
+          )}
+          {' · '}
+          <button
+            type="button"
+            className={styles.cancelHint}
+            data-web-shell-streaming-cancel
+            onTouchStart={() => {
+              pressWasTouchRef.current = true;
+            }}
+            onPointerDown={(event) => {
+              pressWasTouchRef.current = event.pointerType !== 'mouse';
+            }}
+            onMouseDown={(event) => {
+              if (pressWasTouchRef.current) event.preventDefault();
+            }}
+            onClick={onCancel}
+            disabled={!onCancel}
+          >
+            {cancelLabel}
+          </button>
+        </span>
+        {trailing}
+      </div>
+      {/* Outside the status div so the visible line's text stays exact for
+          assistive tech and text assertions alike. */}
+      {backgroundStatus && (
+        <span id={backgroundDescriptionId} className={styles.srOnly}>
+          {backgroundStatus.title}
         </span>
       )}
-      <span className={styles.meta}>
-        ({timeStr}
-        {tokenStr}
-        {tokenRateStr} · {t('stream.cancel')})
-      </span>
-    </div>
+      {estimatedOutputTokens > 0 && (
+        <span id={estimateDescriptionId} className={styles.srOnly}>
+          {t('stream.tokensEstimate')}
+        </span>
+      )}
+    </>
   );
 }
 
 function formatTokensPerSecond(rate: number): string {
   if (!Number.isFinite(rate) || rate <= 0) return '0 t/s';
   return `${rate >= 10 ? Math.round(rate) : rate.toFixed(1)} t/s`;
-}
-
-function formatDuration(milliseconds: number): string {
-  if (milliseconds <= 0) return '0s';
-
-  const totalSeconds = Math.floor(milliseconds / 1000);
-  if (totalSeconds < 60) return `${totalSeconds}s`;
-
-  const hours = Math.floor(totalSeconds / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const seconds = totalSeconds % 60;
-  const parts: string[] = [];
-
-  if (hours > 0) parts.push(`${hours}h`);
-  if (minutes > 0) parts.push(`${minutes}m`);
-  if (seconds > 0) parts.push(`${seconds}s`);
-
-  return parts.length > 0 ? parts.join(' ') : '0s';
 }
 
 function elapsedSeconds(startedAt: number): number {

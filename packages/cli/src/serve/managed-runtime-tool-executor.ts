@@ -4,9 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { ManagedExtensionExecutionUnknownError } from './managed-extension-error.js';
 import path from 'node:path';
 import type { RetainedFileHistoryStorage } from '@qwen-code/qwen-code-core/services/fileHistoryService.js';
-import { promises as fs } from 'node:fs';
+import { constants as fsConstants, promises as fs } from 'node:fs';
+import type { ShellRawCaptureSink } from '@qwen-code/qwen-code-core/services/shellExecutionService.js';
 import { lstat, readlink, realpath } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
 import {
@@ -16,25 +18,45 @@ import {
 import { ManagedRuntimeFileHistory } from './managed-runtime-file-history.js';
 import type { RawFileHistoryOperation } from './hosted-file-history-protocol.js';
 import {
-  MANAGED_WORKSPACE_CONTEXT_FILES,
-  MANAGED_WORKSPACE_CONTEXT_FILE_CHARS,
-  type ManagedWorkspaceContextFile,
+  MANAGED_DELIVERABLE_MAX_CHUNK_BYTES,
+  type DeliverableFileChunkOperation,
+  type DeliverableFileChunkResult,
 } from './managed-runtime-provider-protocol.js';
+import { getSpecificMimeType } from '@qwen-code/qwen-code-core/utils/fileUtils.js';
+import { isToolArtifactLike } from '@qwen-code/qwen-code-core/hooks/types.js';
+import { RecordArtifactTool } from '@qwen-code/qwen-code-core/tools/record-artifact.js';
+import { buildWorkspaceArtifactCandidateForDir } from '@qwen-code/qwen-code-core/tools/artifact/workspace-auto-record.js';
 import { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { ReadFileTool } from '@qwen-code/qwen-code-core/tools/read-file.js';
 import { WriteFileTool } from '@qwen-code/qwen-code-core/tools/write-file.js';
 import { EditTool } from '@qwen-code/qwen-code-core/tools/edit.js';
 import { GlobTool } from '@qwen-code/qwen-code-core/tools/glob.js';
+import { WebFetchTool } from '@qwen-code/qwen-code-core/tools/web-fetch.js';
 import { ShellTool } from '@qwen-code/qwen-code-core/tools/shell.js';
+import { TodoWriteTool } from '@qwen-code/qwen-code-core/tools/todoWrite.js';
+import {
+  ManagedAutomationGateTool,
+  type ManagedAutomationGateExecution,
+} from './managed-automation-gate-tool.js';
 import { managedToolDigest } from '@qwen-code/qwen-code-core/tools/managed-tool-protocol.js';
 import type { ShellToolInvocation } from '@qwen-code/qwen-code-core/tools/shell.js';
 import type { ToolResultEnvelope } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-result.js';
+import type {
+  ManagedToolMeasurements,
+  ManagedFileMeasurement,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-measurements.js';
+import { getDiffStat } from '@qwen-code/qwen-code-core/tools/diffOptions.js';
 import type { LocalShellCaptureRequest } from '@qwen-code/qwen-code-core/managed-runtime/managed-shell-result-session.js';
 import type { LocalShellResultCapture } from '@qwen-code/qwen-code-core/managed-runtime/local-shell-result-capture.js';
 import type { ToolResultExpectedIdentity } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-result-store.js';
 import { MANAGED_TOOL_RESULT_PROTOCOL } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-result.js';
 import type { ManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
+import {
+  promptIdContext,
+  toolCallIdContext,
+} from '@qwen-code/qwen-code-core/utils/promptIdContext.js';
 import {
   registerSessionProjectDir,
   sessionIdContext,
@@ -48,10 +70,12 @@ import {
 } from './managed-runtime-ledger.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { getShellConfiguration } from '@qwen-code/qwen-code-core/utils/shell-utils.js';
+import { isShellResultDisplay } from '@qwen-code/qwen-code-core/utils/shell-result.js';
 import { getShellContextEnvVars } from '@qwen-code/qwen-code-core/services/shellContextEnv.js';
 import type {
   AnyDeclarativeTool,
   AnyToolInvocation,
+  ToolArtifact,
   ToolResult,
 } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { MANAGED_RUNTIME_TOOL_RESULT_BODY_LIMIT_BYTES } from './managed-runtime-attestation-contract.js';
@@ -84,6 +108,10 @@ import {
 import { ManagedBackgroundShellRegistry } from './managed-background-shell-registry.js';
 import { ManagedMonitorRegistry } from './managed-monitor-registry.js';
 import { ManagedMonitorWatcher } from './managed-monitor-watcher.js';
+import {
+  WorkerBackgroundCaptureSink,
+  WorkerMonitorPolicy,
+} from './managed-background-delivery.js';
 
 const debugLogger = createDebugLogger('MANAGED_TOOL_EXECUTOR');
 
@@ -124,33 +152,6 @@ function isolationRefusal(
   };
 }
 
-/**
- * Byte budget for reading one project instruction file. The reply is capped in
- * characters, but `fs.readFile` materialises the whole file first: a sparse
- * 400 Mi `AGENTS.md` costs no disk and still allocates. Reading only the prefix
- * that can yield that many UTF-16 code units bounds the allocation too; four
- * bytes per unit keeps astral content at the full character cap.
- */
-const MANAGED_WORKSPACE_CONTEXT_FILE_BYTES =
-  MANAGED_WORKSPACE_CONTEXT_FILE_CHARS * 4;
-
-/** Reads at most {@link MANAGED_WORKSPACE_CONTEXT_FILE_BYTES} bytes of a file. */
-async function readContextFilePrefix(file: string): Promise<string> {
-  const handle = await fs.open(file, 'r');
-  try {
-    const buffer = Buffer.allocUnsafe(MANAGED_WORKSPACE_CONTEXT_FILE_BYTES);
-    const { bytesRead } = await handle.read(
-      buffer,
-      0,
-      MANAGED_WORKSPACE_CONTEXT_FILE_BYTES,
-      0,
-    );
-    return buffer.toString('utf8', 0, bytesRead);
-  } finally {
-    await handle.close();
-  }
-}
-
 export interface ManagedToolReference {
   readonly sessionId: string;
   readonly promptId: string;
@@ -170,6 +171,7 @@ export interface ManagedToolResultPayload {
   readonly executionStatus: 'not_started' | 'success' | 'error' | 'cancelled';
   readonly responseParts: unknown[];
   readonly error?: { readonly message: string; readonly type?: string };
+  readonly artifacts?: readonly ToolArtifact[];
 }
 
 export interface ManagedToolInvocationView {
@@ -202,6 +204,12 @@ export class ManagedToolUnavailableError extends Error {
 
 /** The admitted tools, keyed by name, over one configuration. */
 export interface ManagedToolSet {
+  readonly extensionAssets?: true;
+  readonly runShell?: (
+    input: Readonly<Record<string, unknown>>,
+    signal: AbortSignal,
+    capture?: ShellRawCaptureSink,
+  ) => Promise<ToolResult>;
   readonly retainedFileHistory?: RetainedFileHistoryStorage;
   readonly fileHistory?: ManagedRuntimeFileHistory;
   /**
@@ -231,7 +239,16 @@ export interface ManagedToolSet {
  */
 export type ManagedToolSetResolver = (
   reference: ManagedToolReference,
+  invocation?: {
+    readonly toolName: string;
+    readonly input: Readonly<Record<string, unknown>>;
+  },
 ) => Promise<ManagedToolSet | undefined>;
+
+import {
+  admitsConfinedShell,
+  CONFINEMENT_DENIED,
+} from './managed-private-root.js';
 
 const ADMITTED_TOOL_NAMES: ReadonlySet<string> = new Set([
   ReadFileTool.Name,
@@ -239,6 +256,17 @@ const ADMITTED_TOOL_NAMES: ReadonlySet<string> = new Set([
   EditTool.Name,
   ShellTool.Name,
   GlobTool.Name,
+  // `todo_write` is declared by `files/3` and `shell/1`. It writes no
+  // Workspace file: the task list is the Worker's own bookkeeping.
+  TodoWriteTool.Name,
+  WebFetchTool.Name,
+  // `record_artifact` is opt-in and gated by the Hosted Harness configuration;
+  // keeping it registered here lets opted-in Sessions execute it without
+  // mutating frozen profile declarations or enabling Worker-side reminders.
+  RecordArtifactTool.Name,
+  // The managed automation gate probe: the Harness's own execution, never
+  // a model's (docs/design/2026-10-22-managed-automation-gate.md).
+  ManagedAutomationGateTool.Name,
 ]);
 
 /** Live background Shells one Session may hold, by the H3 design contract. */
@@ -267,6 +295,8 @@ interface JournalEntry {
   state: ManagedToolExecutionState;
   lastSequence: number;
   result?: ManagedToolResultPayload;
+  measurements?: ManagedToolMeasurements;
+  readonly measure?: true;
   v3Result?: ToolResultEnvelope;
   readonly v3Capture?: LocalShellCaptureRequest['capture'];
   readonly captureSink?: ManagedShellCaptureSink;
@@ -324,6 +354,16 @@ export interface ManagedShellCapturePublisher {
     identity: ToolResultExpectedIdentity,
     result: ToolResultEnvelope,
   ): Promise<void>;
+  /** Releases a prepared run that never started, so no terminal will retire it. */
+  discardWorkerRun?(executionCallId: string): void | Promise<void>;
+  /**
+   * Whether this lane's retirement is proven by the publisher itself rather
+   * than by an acknowledgement naming the worker's own manifest. The external
+   * worker holds no control-plane credential: the Broker is its publication's
+   * producer and acknowledges the worker's sequences out of band, so no ACK
+   * ever arrives here and requiring one would refuse every close.
+   */
+  readonly retiresOnDrainProof?: boolean;
 }
 
 /**
@@ -359,10 +399,22 @@ export class ManagedToolExecutor {
   private csiClosing: Promise<void> | undefined;
   private retirementId?: string;
   private providerWasUsed = false;
+  private extensionLifecycle?: {
+    readonly mode: 'linux-cgroup' | 'developer-process-group';
+    readonly drain: () => Promise<void>;
+  };
+
+  attachExtensionLifecycle(
+    value: NonNullable<ManagedToolExecutor['extensionLifecycle']>,
+  ): void {
+    if (this.extensionLifecycle)
+      throw new Error('Extension lifecycle is already attached.');
+    this.extensionLifecycle = value;
+  }
   private capturePreparationStarted = false;
   private historyControlOutcomeUnknown = false;
   private ledgerIntegrityFailed = false;
-  private readonly pendingStarts = new Set<Promise<unknown>>();
+  private readonly pendingStarts = new Map<Promise<unknown>, string>();
   private startFailureObserved = false;
   private readonly fileHistories = new Map<string, ManagedRuntimeFileHistory>();
   private readonly historyControls = new Set<string>();
@@ -418,8 +470,9 @@ export class ManagedToolExecutor {
           if (result.capture?.captureStatus !== 'complete')
             blockers.add('capture_incomplete');
           if (
-            result.capture?.deliveryStatus !== 'committed' ||
-            entry.acknowledgement?.deliveryStatus !== 'committed'
+            !entry.capturePublisher?.retiresOnDrainProof &&
+            (result.capture?.deliveryStatus !== 'committed' ||
+              entry.acknowledgement?.deliveryStatus !== 'committed')
           )
             blockers.add('capture_uncommitted');
         }
@@ -457,7 +510,7 @@ export class ManagedToolExecutor {
   async csiRetirementInventory(retirementId: string, sessionId: string) {
     this.sealAdmission(retirementId);
     const joined = await Promise.allSettled([
-      ...this.pendingStarts,
+      ...this.pendingStarts.keys(),
       ...[...this.entries.values()].flatMap((entry) =>
         entry.promise ? [entry.promise] : [],
       ),
@@ -570,7 +623,7 @@ export class ManagedToolExecutor {
         );
       this.closing = true;
       await Promise.all([
-        ...this.pendingStarts,
+        ...this.pendingStarts.keys(),
         ...[...this.entries.values()].flatMap((entry) =>
           entry.promise ? [entry.promise] : [],
         ),
@@ -619,7 +672,7 @@ export class ManagedToolExecutor {
         );
       return Promise.resolve(history.state());
     }
-    return this.trackStart(() =>
+    return this.trackStart(sessionId, () =>
       this.controlFileHistoryAdmitted(ownerSessionId, sessionId, operation),
     );
   }
@@ -632,7 +685,7 @@ export class ManagedToolExecutor {
     this.assertLegacySession(sessionId);
     if (
       this.closing ||
-      this.hasActiveToolSession(sessionId) ||
+      this.hasActiveToolSession(sessionId, true) ||
       (operation.action === 'rewind' &&
         this.hooks?.hasHolds(sessionId) === true) ||
       [...this.entries.values()].some(
@@ -644,6 +697,7 @@ export class ManagedToolExecutor {
         'File history requires an idle Runtime Session.',
       );
     this.historyControls.add(sessionId);
+    this.mcp?.setFileHistoryActive(sessionId, true);
     let mutationStarted = false;
     try {
       const tools = await this.toolsFor({
@@ -725,115 +779,236 @@ export class ManagedToolExecutor {
       throw error;
     } finally {
       this.historyControls.delete(sessionId);
+      this.mcp?.setFileHistoryActive(sessionId, false);
     }
+  }
+
+  async admitsProjectSkillPath(
+    sessionId: string,
+    realPath: string,
+    directory: string,
+  ): Promise<boolean> {
+    return (
+      this.isAdmissionOpen &&
+      !this.closedSessions.has(sessionId) &&
+      !(await this.ownsAnotherSessionDir?.(sessionId, realPath, directory))
+    );
   }
 
   /**
-   * Reads the Session's project instruction files outside the execution
-   * ledger: they are the harness's own context, not a model tool call, so
-   * they reserve no execution and leave nothing to recover. A missing,
-   * unreadable or out-of-Workspace file is simply absent from the result.
+   * Reads a single bounded chunk of a regular file inside the Session's
+   * Workspace directory for streaming deliverable uploads to the Session Store.
+   * Intentionally rejects symlinked ancestor directories and targets
+   * (`O_NOFOLLOW` on POSIX; pre-open `lstat` on platforms without `O_NOFOLLOW`,
+   * stricter than the write path) and never blocks on special files.
    */
-  async readWorkspaceContext(
+  async readDeliverableFileChunk(
     sessionId: string,
-  ): Promise<{ files: ManagedWorkspaceContextFile[] }> {
-    return this.trackStart(() => this.readWorkspaceContextAdmitted(sessionId));
-  }
-
-  private async readWorkspaceContextAdmitted(
-    sessionId: string,
-  ): Promise<{ files: ManagedWorkspaceContextFile[] }> {
-    // Not `assertLegacySession`: this control reserves nothing in the
-    // execution ledger, and the Harness issues it from inside `acquire()`, so
-    // the Session is already claimed by the time it arrives. Only a released
-    // Session refuses.
-    if (this.closedSessions.has(sessionId))
+    request: DeliverableFileChunkOperation,
+  ): Promise<DeliverableFileChunkResult> {
+    if (this.closedSessions.has(sessionId)) {
       throw new ManagedToolUnavailableError(
-        'Workspace context is unavailable.',
+        'Deliverable file access is unavailable.',
       );
-    const tools = await this.toolsFor({
-      sessionId,
-      promptId: sessionId,
-      callId: 'workspace-context',
-      argsDigest: '',
-    });
+    }
+    const sessionDir = this.options.directoryForSession
+      ? await this.options.directoryForSession(sessionId)
+      : await this.toolsFor({
+          sessionId,
+          promptId: sessionId,
+          callId: 'deliverable-file-chunk',
+          argsDigest: '',
+        });
     if (
       !this.isAdmissionOpen ||
-      !tools?.directory ||
-      tools.isActive?.() === false
-    )
+      !sessionDir?.directory ||
+      sessionDir.isActive?.() === false
+    ) {
       throw new ManagedToolUnavailableError(
-        'Workspace context is unavailable.',
+        'Deliverable file access is unavailable.',
       );
-    // Confine to the Session directory, not the whole mount: a symlink to a
-    // sibling Session's instruction file stays inside the mount root but
-    // must not be promoted into this Session's system instruction. A
-    // directory that stops resolving answers the declared error: a raw
-    // ENOENT would carry the runtime host's absolute path to the Broker as a
-    // 409 provider failure.
+    }
     let boundary: string;
     try {
-      boundary = await fs.realpath(tools.directory);
+      boundary = await fs.realpath(sessionDir.directory);
     } catch {
       throw new ManagedToolUnavailableError(
-        'Workspace context is unavailable.',
+        'Deliverable file access is unavailable.',
       );
     }
-    const files: ManagedWorkspaceContextFile[] = [];
-    const seen = new Set<string>();
-    for (const name of MANAGED_WORKSPACE_CONTEXT_FILES) {
-      let text: string;
-      try {
-        // A symlink planted in the Workspace (git preserves them) must not
-        // promote a host file into the system instruction.
-        const real = await fs.realpath(path.join(tools.directory, name));
-        const rel = path.relative(boundary, real);
-        if (
-          rel === '..' ||
-          rel.startsWith(`..${path.sep}`) ||
-          path.isAbsolute(rel)
-        )
-          continue;
-        // Staying inside the boundary is not ownership: a Session bound at the
-        // mount root (a Workspace selection without `cwd_relative`) has every
-        // sibling inside it, so the same arm the file tools consult judges this
-        // read too. Same three arguments as those call sites.
-        if (await this.ownsAnotherSessionDir?.(tools.sessionId, real, boundary))
-          continue;
-        // One physical file under both names (`AGENTS.md -> QWEN.md`) is
-        // injected once, as core's memory loader does (#9597).
-        if (seen.has(real)) continue;
-        seen.add(real);
-        // Gate on the type before opening: `fs.readFile` on a FIFO blocks in
-        // open(2) forever, pinning one libuv threadpool thread per attachment
-        // until unrelated reads in this worker stall, while every other
-        // unreadable candidate here is simply absent from the result.
-        const stat = await fs.stat(real);
-        if (!stat.isFile()) continue;
-        // The character cap bounds the reply, not the allocation: read only
-        // what can fill it.
-        text =
-          stat.size > MANAGED_WORKSPACE_CONTEXT_FILE_BYTES
-            ? await readContextFilePrefix(real)
-            : await fs.readFile(real, 'utf8');
-      } catch {
-        continue;
-      }
-      if (text.length > MANAGED_WORKSPACE_CONTEXT_FILE_CHARS) {
-        const note =
-          '\n[Truncated: the file exceeds the Hosted context limit.]';
-        text = text.slice(
-          0,
-          MANAGED_WORKSPACE_CONTEXT_FILE_CHARS - note.length,
-        );
-        // Cut on a code-point boundary: the Java Broker's writer sends a lone
-        // surrogate as '?'.
-        if (/[\uD800-\uDBFF]$/.test(text)) text = text.slice(0, -1);
-        text += note;
-      }
-      files.push({ name, text });
+    const normalized = request.path.trim().replaceAll('\\', '/');
+    if (
+      !normalized ||
+      normalized.startsWith('/') ||
+      normalized.includes('\0') ||
+      /^[A-Za-z]:/u.test(normalized)
+    ) {
+      return { status: 'outside_workspace' };
     }
-    return { files };
+    const segments = normalized.split('/');
+    if (
+      segments.some((part) => {
+        const lower = part.toLowerCase();
+        return (
+          !part ||
+          part === '.' ||
+          part === '..' ||
+          lower === '.git' ||
+          lower === '.qwen-child-workspaces' ||
+          lower.startsWith('.qwen-managed-')
+        );
+      })
+    ) {
+      return { status: 'outside_workspace' };
+    }
+    // Walk every ancestor directory without following symlinks outside the
+    // Session boundary or into a sibling Session's directory.
+    let current = boundary;
+    for (let i = 0; i < segments.length - 1; i++) {
+      current = path.join(current, segments[i]!);
+      let stat: Awaited<ReturnType<typeof fs.lstat>>;
+      try {
+        stat = await fs.lstat(current);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+          return { status: 'not_found' };
+        }
+        return { status: 'outside_workspace' };
+      }
+      if (!stat.isDirectory()) {
+        return stat.isSymbolicLink()
+          ? { status: 'outside_workspace' }
+          : { status: 'not_regular_file' };
+      }
+      let resolvedDir: string;
+      try {
+        resolvedDir = await fs.realpath(current);
+      } catch {
+        return { status: 'outside_workspace' };
+      }
+      const samePath =
+        process.platform === 'darwin' || process.platform === 'win32'
+          ? resolvedDir.toLowerCase() === current.toLowerCase()
+          : resolvedDir === current;
+      if (
+        !samePath ||
+        escapesSession(path.relative(boundary, resolvedDir)) ||
+        (await this.ownsAnotherSessionDir?.(sessionId, resolvedDir, boundary))
+      ) {
+        return { status: 'outside_workspace' };
+      }
+    }
+    const target = path.join(current, segments.at(-1)!);
+    if (!fsConstants.O_NOFOLLOW) {
+      let targetStat: Awaited<ReturnType<typeof fs.lstat>>;
+      try {
+        targetStat = await fs.lstat(target);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+          return { status: 'not_found' };
+        }
+        return { status: 'outside_workspace' };
+      }
+      if (targetStat.isSymbolicLink()) {
+        return { status: 'outside_workspace' };
+      }
+      if (!targetStat.isFile()) {
+        return { status: 'not_regular_file' };
+      }
+    }
+    let handle: Awaited<ReturnType<typeof fs.open>>;
+    try {
+      const flags =
+        fsConstants.O_RDONLY |
+        (fsConstants.O_NOFOLLOW ?? 0) |
+        (fsConstants.O_NONBLOCK ?? 0);
+      handle = await fs.open(target, flags);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === 'ENOENT') return { status: 'not_found' };
+      if (code === 'ELOOP') return { status: 'outside_workspace' };
+      return { status: 'not_regular_file' };
+    }
+    try {
+      const before = await handle.stat({ bigint: true });
+      if (!before.isFile()) {
+        return { status: 'not_regular_file' };
+      }
+      const workspacePath = segments.join('/');
+      if (before.size > BigInt(request.maxTotalBytes)) {
+        return {
+          status: 'oversized',
+          workspacePath,
+          sizeBytes:
+            before.size > BigInt(Number.MAX_SAFE_INTEGER)
+              ? Number.MAX_SAFE_INTEGER
+              : Number(before.size),
+        };
+      }
+      const fingerprint = [
+        before.dev,
+        before.ino,
+        before.size,
+        before.mtimeNs,
+        before.ctimeNs,
+      ].join(':');
+      if (
+        request.expectedFingerprint !== undefined &&
+        request.expectedFingerprint !== fingerprint
+      ) {
+        return { status: 'changed' };
+      }
+      const totalSize = Number(before.size);
+      if (request.offset > totalSize) {
+        return { status: 'changed' };
+      }
+      const remaining = totalSize - request.offset;
+      const toRead = Math.min(
+        remaining,
+        request.maxBytes,
+        MANAGED_DELIVERABLE_MAX_CHUNK_BYTES,
+      );
+      const buffer = Buffer.alloc(toRead);
+      let bytesRead = 0;
+      while (bytesRead < toRead) {
+        const chunk = await handle.read(
+          buffer,
+          bytesRead,
+          toRead - bytesRead,
+          request.offset + bytesRead,
+        );
+        if (chunk.bytesRead === 0) break;
+        bytesRead += chunk.bytesRead;
+      }
+      const after = await handle.stat({ bigint: true });
+      const afterFingerprint = [
+        after.dev,
+        after.ino,
+        after.size,
+        after.mtimeNs,
+        after.ctimeNs,
+      ].join(':');
+      if (afterFingerprint !== fingerprint || bytesRead !== toRead) {
+        return { status: 'changed' };
+      }
+      const mimeType =
+        getSpecificMimeType(target) ??
+        (target.toLowerCase().endsWith('.ipynb')
+          ? 'application/x-ipynb+json'
+          : undefined);
+      return {
+        status: 'ok',
+        workspacePath,
+        sizeBytes: totalSize,
+        offset: request.offset,
+        bytesBase64: buffer.subarray(0, bytesRead).toString('base64'),
+        eof: request.offset + bytesRead >= totalSize,
+        fingerprint,
+        ...(mimeType ? { mimeType } : {}),
+      };
+    } finally {
+      await handle.close();
+    }
   }
 
   constructor(
@@ -865,6 +1040,18 @@ export class ManagedToolExecutor {
       readonly ledger?: ManagedRuntimeLedger;
       readonly groupEvidenceTimeoutMs?: number;
       readonly sshForegroundOnly?: boolean;
+      readonly confinedShell?: (
+        directory: string,
+        command: string,
+        signal: AbortSignal,
+      ) => Promise<ManagedToolResultPayload | undefined>;
+      readonly directoryForSession?: (
+        sessionId: string,
+      ) => Promise<
+        | { readonly directory: string; readonly isActive?: () => boolean }
+        | null
+        | undefined
+      >;
     } = {},
   ) {
     this.backgroundRegistry =
@@ -898,7 +1085,12 @@ export class ManagedToolExecutor {
     );
   }
 
+  get isConfined(): boolean {
+    return this.options.confinedShell !== undefined;
+  }
+
   hasTool(toolName: string): boolean {
+    if (this.isConfined) return toolName === ShellTool.Name;
     return (
       ADMITTED_TOOL_NAMES.has(toolName) ||
       (toolName === MANAGED_MCP_TOOL && this.mcp !== undefined)
@@ -932,6 +1124,23 @@ export class ManagedToolExecutor {
     this.providerSessions.delete(sessionId);
   }
 
+  isSessionAdmissionClosed(sessionId: string): boolean {
+    return this.closedSessions.has(sessionId);
+  }
+
+  closeConfinedSessionAdmission(sessionId: string): boolean {
+    this.closedSessions.add(sessionId);
+    return (
+      !Array.from(this.pendingStarts.values()).includes(sessionId) &&
+      ![...this.entries.values()].some(
+        (entry) =>
+          entry.reference.sessionId === sessionId &&
+          entry.state !== 'settled' &&
+          entry.state !== 'acknowledged',
+      )
+    );
+  }
+
   closeSessionAdmission(sessionId: string): void {
     if (this.hasActiveSession(sessionId)) {
       // The dedicated code names the one condition a Hook release may absorb
@@ -960,9 +1169,10 @@ export class ManagedToolExecutor {
     reference: ManagedToolReference,
     toolName: string,
     input: Record<string, unknown>,
+    measure?: true,
   ): Promise<ManagedToolResultPayload> {
-    return this.trackStart(() =>
-      this.executeAdmitted(reference, toolName, input),
+    return this.trackStart(reference.sessionId, () =>
+      this.executeAdmitted(reference, toolName, input, measure),
     );
   }
 
@@ -970,6 +1180,7 @@ export class ManagedToolExecutor {
     reference: ManagedToolReference,
     toolName: string,
     input: Record<string, unknown>,
+    measure?: true,
   ): Promise<ManagedToolResultPayload> {
     if (
       this.options.sshForegroundOnly &&
@@ -1001,14 +1212,17 @@ export class ManagedToolExecutor {
       if (existing?.refusal) return existing.refusal;
       if (!existing) {
         this.assertAdmissionOpen();
-        const tools = await this.toolsFor(reference);
+        const tools =
+          input['managedExtension'] === undefined
+            ? await this.toolsFor(reference)
+            : await this.toolsFor(reference, { toolName, input });
         this.assertLegacySession(reference.sessionId);
         if (!this.isAdmissionOpen || !tools || tools.isActive?.() === false)
           throw new ManagedToolUnavailableError(
             'Managed MCP Session is unavailable.',
           );
         if (this.mcpCalls.has(reference.callId))
-          return this.execute(reference, toolName, input);
+          return this.execute(reference, toolName, input, measure);
         const control = parseManagedMcpControl(input);
         if (
           control.kind !== 'mcp-invoke' ||
@@ -1055,20 +1269,35 @@ export class ManagedToolExecutor {
     }
     const existing = this.entries.get(reference.callId);
     if (existing) {
-      if (existing.version !== 2) {
+      if (existing.version !== 2 || existing.measure !== measure) {
         throw new ManagedToolConflictError(
           'Managed Runtime protocol conflicts.',
         );
       }
       return join(existing, reference, toolName, inputJson);
     }
+    if (
+      this.isConfined &&
+      (measure || toolName !== ShellTool.Name || !admitsConfinedShell(input))
+    )
+      return {
+        executionStatus: 'not_started',
+        responseParts: [],
+        error: {
+          type: CONFINEMENT_DENIED,
+          message: 'Only confined foreground Shell is admitted.',
+        },
+      };
     this.assertAdmissionOpen();
-    const tools = await this.toolsFor(reference);
+    const tools =
+      input['managedExtension'] === undefined
+        ? await this.toolsFor(reference)
+        : await this.toolsFor(reference, { toolName, input });
     this.assertLegacySession(reference.sessionId);
     // A concurrent execute of the same call may have journaled it meanwhile.
     const joined = this.entries.get(reference.callId);
     if (joined) {
-      if (joined.version !== 2) {
+      if (joined.version !== 2 || joined.measure !== measure) {
         throw new ManagedToolConflictError(
           'Managed Runtime protocol conflicts.',
         );
@@ -1086,12 +1315,12 @@ export class ManagedToolExecutor {
       );
     }
     const tool = tools.tools.get(toolName);
-    if (!tool) {
+    if (!tool && !this.isConfined) {
       throw new ManagedToolConflictError(
         `Managed Runtime does not admit tool ${toolName}.`,
       );
     }
-    if (toolName === ShellTool.Name) {
+    if (toolName === ShellTool.Name && tool) {
       let isBackground = false;
       try {
         const params = structuredClone(input);
@@ -1110,6 +1339,7 @@ export class ManagedToolExecutor {
     }
     const entry: JournalEntry = {
       version: 2,
+      measure,
       reference,
       toolName,
       input,
@@ -1119,23 +1349,56 @@ export class ManagedToolExecutor {
       controller: new AbortController(),
     };
     this.entries.set(reference.callId, entry);
-    entry.promise = this.run(entry, tool, tools, tools.directory);
+    entry.promise = this.options.confinedShell
+      ? this.runConfinedShell(
+          entry,
+          tools.directory!,
+          this.options.confinedShell,
+        )
+      : this.run(entry, tool!, tools, tools.directory);
     return join(entry, reference, toolName, inputJson);
+  }
+
+  private async runConfinedShell(
+    entry: JournalEntry,
+    directory: string,
+    launch: NonNullable<ManagedToolExecutor['options']['confinedShell']>,
+  ): Promise<void> {
+    entry.state = 'executing';
+    entry.lastSequence++;
+    try {
+      const result = await launch(
+        directory,
+        entry.input!['command'] as string,
+        AbortSignal.any([
+          entry.controller.signal,
+          AbortSignal.timeout(Number(entry.input!['timeout'] ?? 120_000)),
+        ]),
+      );
+      if (result) entry.result = result;
+    } finally {
+      entry.state = entry.result ? 'settled' : 'unknown';
+      entry.lastSequence++;
+    }
   }
 
   executeV3(
     request: LocalShellCaptureRequest & {
       readonly toolName: string;
       readonly input: Record<string, unknown>;
+      readonly measure?: true;
     },
   ): Promise<ManagedToolV3View> {
-    return this.trackStart(() => this.executeV3Admitted(request));
+    return this.trackStart(request.reference.sessionId, () =>
+      this.executeV3Admitted(request),
+    );
   }
 
   private async executeV3Admitted(
     request: LocalShellCaptureRequest & {
       readonly toolName: string;
       readonly input: Record<string, unknown>;
+      readonly measure?: true;
     },
   ): Promise<ManagedToolV3View> {
     if (this.closing) {
@@ -1176,6 +1439,7 @@ export class ManagedToolExecutor {
     if (existing) {
       if (
         existing.version !== 3 ||
+        existing.measure !== request.measure ||
         !sameReference(existing.reference, reference) ||
         existing.toolName !== toolName ||
         !sameCapture(existing.v3Capture, capture)
@@ -1196,7 +1460,10 @@ export class ManagedToolExecutor {
         'Tool v3 capture is not available.',
       );
     }
-    const tools = await this.toolsFor(reference);
+    const tools =
+      input['managedExtension'] === undefined
+        ? await this.toolsFor(reference)
+        : await this.toolsFor(reference, { toolName, input });
     this.assertLegacySession(reference.sessionId);
     const joined = this.entries.get(reference.callId);
     if (joined) return this.executeV3(request);
@@ -1208,18 +1475,42 @@ export class ManagedToolExecutor {
     // The native Monitor wire shape names its own tool: it needs no Shell
     // tool instance — the monitor admission owns its validation.
     if (toolName === 'monitor') {
-      return this.executeV3Monitor(request, tools, structuredClone(input));
+      return runWithManagedToolContext(
+        tools.sessionId,
+        reference.promptId,
+        reference.callId,
+        () => this.executeV3Monitor(request, tools, structuredClone(input)),
+      );
     }
     const normalized = structuredClone(input);
+    delete normalized['managedExtension'];
+    if (
+      input['managedExtension'] !== undefined &&
+      (normalized['is_background'] === true ||
+        normalized['is_monitor'] === true)
+    )
+      throw new ManagedToolConflictError(
+        'Extension Shell requires a foreground invocation.',
+      );
     // The background and monitor families reject long waits' shell-side
     // policies such as the foreground sleep guard — they exist exactly so
     // that a wait is durable rather than blocked. Validate with their own
     // admission instead of the foreground Shell tool's parameters.
     if (normalized['is_background'] === true) {
-      return this.executeV3Background(request, tools, normalized);
+      return runWithManagedToolContext(
+        tools.sessionId,
+        reference.promptId,
+        reference.callId,
+        () => this.executeV3Background(request, tools, normalized),
+      );
     }
     if (normalized['is_monitor'] === true) {
-      return this.executeV3Monitor(request, tools, normalized);
+      return runWithManagedToolContext(
+        tools.sessionId,
+        reference.promptId,
+        reference.callId,
+        () => this.executeV3Monitor(request, tools, normalized),
+      );
     }
     const tool = tools.tools.get(toolName);
     if (!tool)
@@ -1242,6 +1533,7 @@ export class ManagedToolExecutor {
     }
     const entry: JournalEntry = {
       version: 3,
+      measure: request.measure,
       reference,
       toolName,
       input,
@@ -1270,6 +1562,7 @@ export class ManagedToolExecutor {
     request: LocalShellCaptureRequest & {
       readonly toolName: string;
       readonly input: Record<string, unknown>;
+      readonly measure?: true;
     },
     tools: ManagedToolSet,
     normalized: Record<string, unknown>,
@@ -1278,8 +1571,14 @@ export class ManagedToolExecutor {
     // The dispatch journal leads every effect: a repeat of this callId joins
     // it exactly like the foreground path, before any process exists.
     if (this.entries.has(reference.callId)) return this.executeV3(request);
+    const resolvedEnv = backgroundEnv(
+      tools.sessionId,
+      reference.promptId,
+      reference.callId,
+    );
     const entry: JournalEntry = {
       version: 3,
+      measure: request.measure,
       reference,
       toolName: request.toolName,
       input,
@@ -1290,7 +1589,15 @@ export class ManagedToolExecutor {
       controller: new AbortController(),
     };
     this.entries.set(reference.callId, entry);
+    let executionDurationMs: number | null = null;
     const settle = (result: ToolResultEnvelope): ManagedToolV3View => {
+      if (entry.measure)
+        entry.measurements = {
+          protocol: 'managed-tool-measurements/1',
+          executionDurationMs,
+          executionOutcome: result.executionStatus,
+          file: null,
+        };
       entry.v3Result = result;
       entry.state = 'settled';
       entry.lastSequence = 1;
@@ -1377,6 +1684,9 @@ export class ManagedToolExecutor {
       });
     }
     if (this.closing || tools.isActive?.() === false) {
+      (prepared.publisher ?? this.capturePublisher)?.discardWorkerRun?.(
+        capture.executionCallId,
+      );
       return settle({
         executionStatus: 'not_started',
         responseParts: [],
@@ -1406,12 +1716,13 @@ export class ManagedToolExecutor {
         }
       }
     };
+    const launchStarted = entry.measure ? performance.now() : undefined;
     try {
       process = await this.backgroundSupervisor.start({
         unitName,
         executable: shellConfig.executable,
         args: [...shellConfig.argsPrefix, command],
-        env: backgroundEnv(tools.sessionId),
+        env: resolvedEnv,
         cwd: directory,
         onOutput: (stream, chunk) => {
           bufferedBytes += chunk.byteLength;
@@ -1442,7 +1753,20 @@ export class ManagedToolExecutor {
             applyPause(true);
         },
       });
+      executionDurationMs = Math.max(
+        0,
+        Math.floor(
+          launchStarted === undefined ? 0 : performance.now() - launchStarted,
+        ),
+      );
     } catch (cause) {
+      executionDurationMs = Math.max(
+        0,
+        Math.floor(
+          launchStarted === undefined ? 0 : performance.now() - launchStarted,
+        ),
+      );
+      publisher.discardWorkerRun?.(capture.executionCallId);
       return settle({
         executionStatus: 'not_started',
         responseParts: [],
@@ -1497,6 +1821,7 @@ export class ManagedToolExecutor {
     request: LocalShellCaptureRequest & {
       readonly toolName: string;
       readonly input: Record<string, unknown>;
+      readonly measure?: true;
     },
     tools: ManagedToolSet,
     normalized: Record<string, unknown>,
@@ -1505,6 +1830,7 @@ export class ManagedToolExecutor {
     if (this.entries.has(reference.callId)) return this.executeV3(request);
     const entry: JournalEntry = {
       version: 3,
+      measure: request.measure,
       reference,
       toolName: request.toolName,
       input,
@@ -1515,7 +1841,15 @@ export class ManagedToolExecutor {
       controller: new AbortController(),
     };
     this.entries.set(reference.callId, entry);
+    let executionDurationMs: number | null = null;
     const settle = (result: ToolResultEnvelope): ManagedToolV3View => {
+      if (entry.measure)
+        entry.measurements = {
+          protocol: 'managed-tool-measurements/1',
+          executionDurationMs,
+          executionOutcome: result.executionStatus,
+          file: null,
+        };
       entry.v3Result = result;
       entry.state = 'settled';
       entry.lastSequence = 1;
@@ -1601,6 +1935,11 @@ export class ManagedToolExecutor {
       });
     }
     if (this.closing || tools.isActive?.() === false) {
+      // The composite capturePublisher does not forward discardWorkerRun;
+      // prepared.publisher is the registry that owns the prepared run.
+      (prepared.publisher ?? this.capturePublisher)?.discardWorkerRun?.(
+        capture.executionCallId,
+      );
       return settle({
         executionStatus: 'not_started',
         responseParts: [],
@@ -1613,6 +1952,46 @@ export class ManagedToolExecutor {
     const sink = prepared.sink;
     const publisher = prepared.publisher ?? this.capturePublisher;
     const unitName = `qwen-mon-${reference.callId.replace(/[^a-zA-Z0-9._-]/g, '-')}`;
+    // Phase 3b: when the worker owns the capture, it also owns the Monitor
+    // policy (line split, debounce, idle timeout, maxEvents). The sink routes
+    // stdout to the policy itself; a quota or idle stop terminates the unit,
+    // whose exit then settles the record through the terminal delivery entry.
+    if (sink instanceof WorkerBackgroundCaptureSink) {
+      const description =
+        typeof normalized['description'] === 'string' &&
+        normalized['description'].trim()
+          ? normalized['description']
+          : typeof normalized['command'] === 'string'
+            ? normalized['command']
+            : capture.executionCallId;
+      sink.attachMonitorPolicy(
+        new WorkerMonitorPolicy(
+          sink.run,
+          {
+            monitorId: capture.executionCallId,
+            executionCallId: capture.executionCallId,
+            description,
+            maxEvents: Math.min(
+              Math.max((normalized['max_events'] as number) ?? 1_000, 1),
+              10_000,
+            ),
+            idleTimeoutMs: Math.min(
+              Math.max((normalized['idle_timeout_ms'] as number) ?? 300_000, 1),
+              600_000,
+            ),
+            debounceMs: 1_000,
+            startSequence: 0,
+          },
+          async () => {
+            const receipt = await this.monitorRegistry.terminate(
+              unitName,
+              5_000,
+            );
+            return receipt?.evidence != null;
+          },
+        ),
+      );
+    }
     let watchHandle: Awaited<ReturnType<ManagedMonitorWatcher['start']>>;
     let bufferedBytes = 0;
     let paused = false;
@@ -1644,8 +2023,10 @@ export class ManagedToolExecutor {
       if (!paused && bufferedBytes >= MANAGED_BACKGROUND_OUTPUT_PAUSE_BYTES)
         applyPause(true);
     };
+    const monitorWatcher = this.monitorWatcher;
+    const launchStarted = entry.measure ? performance.now() : undefined;
     try {
-      watchHandle = await this.monitorWatcher.start(
+      watchHandle = await monitorWatcher.start(
         { command },
         (_observationLine) => {
           // Observations ride the remote executor and the hosted fan-out;
@@ -1654,7 +2035,20 @@ export class ManagedToolExecutor {
         () => undefined,
         { unitName, cwd: directory, onChunk: acceptChunk },
       );
+      executionDurationMs = Math.max(
+        0,
+        Math.floor(
+          launchStarted === undefined ? 0 : performance.now() - launchStarted,
+        ),
+      );
     } catch (cause) {
+      executionDurationMs = Math.max(
+        0,
+        Math.floor(
+          launchStarted === undefined ? 0 : performance.now() - launchStarted,
+        ),
+      );
+      publisher.discardWorkerRun?.(capture.executionCallId);
       return settle({
         executionStatus: 'not_started',
         responseParts: [],
@@ -1669,6 +2063,7 @@ export class ManagedToolExecutor {
     }
     const watchProcess = watchHandle.process;
     if (watchProcess === undefined) {
+      publisher.discardWorkerRun?.(capture.executionCallId);
       return settle({
         executionStatus: 'not_started',
         responseParts: [],
@@ -1710,6 +2105,14 @@ export class ManagedToolExecutor {
       throw new ManagedToolConflictError('Managed Runtime protocol conflicts.');
     }
     return v3View(entry);
+  }
+
+  measurements(
+    reference: ManagedToolReference,
+  ): ManagedToolMeasurements | null {
+    const entry = this.entries.get(reference.callId);
+    if (!entry || !sameReference(entry.reference, reference)) return null;
+    return entry.measurements ? structuredClone(entry.measurements) : null;
   }
 
   cancelV3(reference: ManagedToolReference): ManagedToolV3View {
@@ -1799,6 +2202,9 @@ export class ManagedToolExecutor {
       );
     }
     entry.acknowledgement = receipt;
+    entry.input = undefined;
+    entry.inputJson = undefined;
+    entry.measurements = undefined;
     entry.v3Result = {
       ...entry.v3Result,
       capture:
@@ -1893,6 +2299,25 @@ export class ManagedToolExecutor {
   }
 
   /** Read-only lookup; never creates or advances an invocation. */
+  isSessionConfigurationIdle(sessionId: string): boolean {
+    return (
+      !this.closing &&
+      !this.retirementId &&
+      this.pendingStarts.size === 0 &&
+      !this.historyControls.has(sessionId) &&
+      this.hooks?.hasHolds(sessionId) !== true &&
+      this.mcp?.hasPendingWork(sessionId) !== true &&
+      this.provider?.hasActiveSession(sessionId) !== true &&
+      !this.backgroundRegistry.hasHolds(sessionId) &&
+      !this.monitorRegistry.hasHolds(sessionId) &&
+      ![...this.entries.values()].some(
+        (entry) =>
+          entry.reference.sessionId === sessionId &&
+          !['settled', 'acknowledged'].includes(entry.state),
+      )
+    );
+  }
+
   hasActiveSession(sessionId: string): boolean {
     return (
       this.hooks?.hasHolds(sessionId) === true ||
@@ -1900,10 +2325,15 @@ export class ManagedToolExecutor {
     );
   }
 
-  private hasActiveToolSession(sessionId: string): boolean {
+  private hasActiveToolSession(
+    sessionId: string,
+    fileHistory = false,
+  ): boolean {
     if (this.historyControls.has(sessionId)) return true;
     return (
-      this.mcp?.hasHolds(sessionId) === true ||
+      (fileHistory
+        ? this.mcp?.hasPendingWork(sessionId)
+        : this.mcp?.hasHolds(sessionId)) === true ||
       this.provider?.hasActiveSession(sessionId) === true ||
       this.backgroundRegistry.hasHolds(sessionId) ||
       this.monitorRegistry.hasHolds(sessionId) ||
@@ -1997,6 +2427,7 @@ export class ManagedToolExecutor {
     entry.input = undefined;
     entry.inputJson = undefined;
     entry.result = undefined;
+    entry.measurements = undefined;
     entry.state = 'acknowledged';
     entry.lastSequence += 1;
     return view(entry);
@@ -2011,7 +2442,7 @@ export class ManagedToolExecutor {
       }
     }
     await Promise.allSettled([
-      ...this.pendingStarts,
+      ...this.pendingStarts.keys(),
       ...[...this.entries.values()].flatMap((entry) =>
         entry.promise ? [entry.promise] : [],
       ),
@@ -2064,13 +2495,18 @@ export class ManagedToolExecutor {
       this.pendingStarts.size > 0 ||
       this.historyControls.size > 0 ||
       this.providerWasUsed ||
-      this.mcpCalls.size > 0 ||
-      this.mcp?.getDrainInspection().hasActivity ||
-      this.hooks?.getDrainInspection().hasActivity ||
+      (!this.extensionLifecycle &&
+        (this.mcpCalls.size > 0 ||
+          this.mcp?.getDrainInspection().hasActivity ||
+          this.hooks?.getDrainInspection().hasActivity)) ||
+      (this.extensionLifecycle &&
+        (this.mcp?.hasUnsettledExtensionOperations() ||
+          this.hooks?.hasUnsettledExtensionOperations())) ||
       [...this.entries.values()].some((entry) =>
         entry.version === 3
           ? entry.state !== 'settled' ||
-            entry.acknowledgement?.deliveryStatus !== 'committed'
+            (!entry.capturePublisher?.retiresOnDrainProof &&
+              entry.acknowledgement?.deliveryStatus !== 'committed')
           : entry.state !== 'acknowledged',
       )
     ) {
@@ -2085,6 +2521,7 @@ export class ManagedToolExecutor {
       this.backgroundRegistry.stopAll(5_000),
       this.monitorRegistry.stopAll(5_000),
     ]);
+    await this.extensionLifecycle?.drain();
     const remaining = await ledger.killOutstanding();
     if (
       ledger.hasIntegrityFailure ||
@@ -2111,14 +2548,17 @@ export class ManagedToolExecutor {
     ]);
   }
 
-  private trackStart<T>(action: () => Promise<T>): Promise<T> {
+  private trackStart<T>(
+    sessionId: string,
+    action: () => Promise<T>,
+  ): Promise<T> {
     if (this.closing) {
       return Promise.reject(
         new ManagedToolUnavailableError('Managed Runtime worker is closing.'),
       );
     }
     const pending = action();
-    this.pendingStarts.add(pending);
+    this.pendingStarts.set(pending, sessionId);
     void pending.then(
       () => this.pendingStarts.delete(pending),
       () => {
@@ -2149,17 +2589,54 @@ export class ManagedToolExecutor {
     directory?: string,
   ): Promise<void> {
     const { sessionId } = tools;
+    const promptId = entry.reference.promptId;
+    const toolCallId = entry.reference.callId;
     entry.state = 'executing';
     entry.lastSequence += 1;
     let payload: ManagedToolResultPayload;
     /** The Shell's process-group leader, when this call is one with a ledger. */
     let shellPgid: number | undefined;
     let invocationStarted = false;
+    let executionStartedAt: number | undefined;
+    let executionDurationMs: number | null = null;
+    let fileMeasurement: ManagedFileMeasurement | null = null;
+    let nativeFileSucceeded = false;
+    let physicalOutcome:
+      | ManagedToolMeasurements['executionOutcome']
+      | undefined;
     try {
       // Runs start only from a fresh journal entry, which still carries its
       // input; only an acknowledged entry loses it, and nothing runs that.
       const params = structuredClone(entry.input!);
+      delete params['managedExtension'];
       let fileInvocation: AnyToolInvocation | undefined;
+      if (
+        directory &&
+        entry.toolName === RecordArtifactTool.Name &&
+        typeof params['workspacePath'] === 'string' &&
+        params['workspacePath'].trim().length > 0
+      ) {
+        const candidatePath = path.resolve(
+          directory,
+          params['workspacePath'].trim(),
+        );
+        const realTarget = await realpathDeepestExisting(candidatePath);
+        const realDirectory = await realpathDeepestExisting(directory);
+        if (
+          escapesSession(path.relative(realDirectory, realTarget)) ||
+          (await this.ownsAnotherSessionDir?.(
+            tools.sessionId,
+            realTarget,
+            realDirectory,
+          ))
+        ) {
+          throw new Error(
+            'Recorded artifact path must stay within the Session working directory.',
+          );
+        }
+      }
+      let resolvedFileRoot: string | undefined;
+      let resolvedFileTarget: string | undefined;
       if (
         directory &&
         entry.toolName !== ShellTool.Name &&
@@ -2186,8 +2663,11 @@ export class ManagedToolExecutor {
         // must get the sanitized refusal, not the tool's diagnosis of it.
         let buildError: unknown;
         try {
-          fileInvocation = sessionIdContext.run(sessionId, () =>
-            tool.build(params),
+          fileInvocation = runWithManagedToolContext(
+            sessionId,
+            promptId,
+            toolCallId,
+            () => tool.build(params),
           );
         } catch (error) {
           buildError = error;
@@ -2206,6 +2686,8 @@ export class ManagedToolExecutor {
         const realDirectory = tools.retainedFileHistory
           ? directory
           : await realpathDeepestExisting(directory);
+        resolvedFileRoot = realDirectory;
+        resolvedFileTarget = realTarget;
         const relative = path.relative(realDirectory, realTarget);
         let outOfBoundary = false;
         if (
@@ -2277,8 +2759,11 @@ export class ManagedToolExecutor {
         // file arm holds one.
         let globBuildError: unknown;
         try {
-          fileInvocation = sessionIdContext.run(sessionId, () =>
-            tool.build(params),
+          fileInvocation = runWithManagedToolContext(
+            sessionId,
+            promptId,
+            toolCallId,
+            () => tool.build(params),
           );
         } catch (error) {
           globBuildError = error;
@@ -2324,21 +2809,25 @@ export class ManagedToolExecutor {
           `Directory '${params['directory']}' is not within any of the registered workspace directories.`,
         );
       }
-      const invoke = () => {
-        this.assertAdmissionOpen();
-        return sessionIdContext.run(sessionId, () => {
-          const invocation = fileInvocation ?? tool.build(params);
-          invocationStarted = true;
-          if (
-            entry.toolName === ShellTool.Name &&
-            (this.options.ledger || entry.captureSink)
-          ) {
-            const ledger = this.options.ledger;
-            return (invocation as ShellToolInvocation).execute(
-              entry.controller.signal,
-              undefined,
-              undefined,
-              (pid) => {
+      const invoke = async () => {
+        try {
+          this.assertAdmissionOpen();
+          return await runWithManagedToolContext(
+            sessionId,
+            promptId,
+            toolCallId,
+            () => {
+              const invocation = fileInvocation ?? tool.build(params);
+              invocationStarted = true;
+              if (entry.measure) executionStartedAt = performance.now();
+              if (entry.toolName === ShellTool.Name && tools.runShell)
+                return tools.runShell(
+                  params,
+                  entry.controller.signal,
+                  entry.captureSink,
+                );
+              const ledger = this.options.ledger;
+              const trackGroup = (pid: number) => {
                 if (!ledger) return;
                 // Before any settle step of this call can run, the group is
                 // durable for the host's sweeps: the pid leads the group.
@@ -2359,18 +2848,49 @@ export class ManagedToolExecutor {
                   void ledger.waitForGroupExit(pid, CLOSE_SWEEP_TIMEOUT_MS);
                   throw error;
                 }
-              },
-              undefined,
-              undefined,
-              entry.captureSink,
+              };
+              if (entry.toolName === ShellTool.Name) {
+                // The runtime receives the effective input after Hosted hooks.
+                // Keep its command receipt while that protocol carries one input.
+                return (invocation as ShellToolInvocation).execute(
+                  entry.controller.signal,
+                  undefined,
+                  undefined,
+                  ledger || entry.captureSink ? trackGroup : undefined,
+                  undefined,
+                  undefined,
+                  entry.captureSink,
+                  { legacyCommandEcho: true },
+                );
+              }
+              // A gate probe's command is a Shell's too: the same group
+              // tracking stops what it leaves behind.
+              if (entry.toolName === ManagedAutomationGateTool.Name && ledger) {
+                return (
+                  invocation as unknown as ManagedAutomationGateExecution
+                ).execute(
+                  entry.controller.signal,
+                  undefined,
+                  undefined,
+                  trackGroup,
+                );
+              }
+              return invocation.execute(entry.controller.signal);
+            },
+          );
+        } finally {
+          if (executionStartedAt !== undefined)
+            executionDurationMs = Math.max(
+              0,
+              Math.floor(performance.now() - executionStartedAt),
             );
-          }
-          return invocation.execute(entry.controller.signal);
-        });
+        }
       };
-      const registeredHistory = this.fileHistories.get(
-        entry.reference.sessionId,
-      );
+      const registeredHistory =
+        tools.extensionAssets === true &&
+        [ReadFileTool.Name, GlobTool.Name].includes(entry.toolName)
+          ? undefined
+          : this.fileHistories.get(entry.reference.sessionId);
       const history = tools.fileHistory ?? registeredHistory;
       const mutating = [WriteFileTool.Name, EditTool.Name].includes(
         entry.toolName,
@@ -2412,6 +2932,77 @@ export class ManagedToolExecutor {
         result = outcome.result;
       } else {
         result = await invoke();
+      }
+      physicalOutcome = ManagedToolExecutor.isCancelRequested(entry)
+        ? 'cancelled'
+        : result.error
+          ? 'error'
+          : 'success';
+      if (
+        entry.toolName === ShellTool.Name &&
+        isShellResultDisplay(result.returnDisplay)
+      ) {
+        const outcome = result.returnDisplay.outcome;
+        physicalOutcome =
+          outcome === 'completed'
+            ? 'success'
+            : outcome === 'cancelled'
+              ? 'cancelled'
+              : 'error';
+      }
+      nativeFileSucceeded =
+        !result.error &&
+        [ReadFileTool.Name, WriteFileTool.Name, EditTool.Name].includes(
+          entry.toolName,
+        );
+      if (entry.measure && nativeFileSucceeded) {
+        if (entry.toolName === ReadFileTool.Name)
+          fileMeasurement = {
+            operation: 'read',
+            status: 'measured',
+            modelLinesAdded: null,
+            modelLinesRemoved: null,
+            appliedLinesAdded: null,
+            appliedLinesRemoved: null,
+          };
+        if ([WriteFileTool.Name, EditTool.Name].includes(entry.toolName)) {
+          const display = result.returnDisplay;
+          const diff =
+            display &&
+            typeof display === 'object' &&
+            'originalContent' in display &&
+            'newContent' in display &&
+            'diffStat' in display
+              ? display
+              : undefined;
+          const applied =
+            diff &&
+            !diff.originalContentTruncated &&
+            !diff.newContentTruncated &&
+            typeof diff.newContent === 'string' &&
+            (typeof diff.originalContent === 'string' ||
+              diff.originalContent === null)
+              ? getDiffStat(
+                  '',
+                  diff.originalContent ?? '',
+                  diff.newContent,
+                  diff.newContent,
+                )
+              : undefined;
+          fileMeasurement = {
+            operation: entry.toolName === EditTool.Name ? 'edit' : 'write',
+            status: applied
+              ? applied.model_added_lines === 0 &&
+                applied.model_removed_lines === 0
+                ? 'unchanged'
+                : 'measured'
+              : 'unmeasured',
+            modelLinesAdded: diff?.diffStat?.model_added_lines ?? null,
+            modelLinesRemoved: diff?.diffStat?.model_removed_lines ?? null,
+            appliedLinesAdded: applied?.model_added_lines ?? null,
+            appliedLinesRemoved: applied?.model_removed_lines ?? null,
+          };
+        }
       }
       if (entry.toolName === GlobTool.Name) {
         const root = tools.directory;
@@ -2459,8 +3050,67 @@ export class ManagedToolExecutor {
         }
         result = relativizeGlobResult(result, root);
       }
+      // #15076: core turns a `todo_write` filesystem failure into a
+      // success-shaped result whose text embeds the absolute runtime path,
+      // which sits outside the Workspace the glob rewrite anchors on. Scrub
+      // the runtime root itself before the result is durably committed.
+      if (entry.toolName === TodoWriteTool.Name) {
+        result = relativizeRuntimeResult(result);
+      }
+      if (entry.toolName === RecordArtifactTool.Name && directory) {
+        const realRoot = await realpathDeepestExisting(directory);
+        if (Array.isArray(result.artifacts) && result.artifacts.length > 0) {
+          for (const artifact of result.artifacts) {
+            if (artifact.storage === 'workspace' && artifact.workspacePath) {
+              const resolvedArtifact = await realpathDeepestExisting(
+                path.resolve(directory, artifact.workspacePath),
+              );
+              if (
+                escapesSession(path.relative(realRoot, resolvedArtifact)) ||
+                (await this.ownsAnotherSessionDir?.(
+                  tools.sessionId,
+                  resolvedArtifact,
+                  realRoot,
+                ))
+              ) {
+                throw new Error(
+                  'Recorded artifact path must stay within the Session working directory.',
+                );
+              }
+            }
+          }
+        }
+        result = relativizeGlobResult(
+          relativizeGlobResult(result, realRoot),
+          directory,
+        );
+      }
+      if (
+        (entry.toolName === WriteFileTool.Name ||
+          entry.toolName === EditTool.Name) &&
+        !result.error &&
+        !ManagedToolExecutor.isCancelRequested(entry) &&
+        !tools.retainedFileHistory &&
+        directory &&
+        typeof params['file_path'] === 'string' &&
+        (!result.artifacts || result.artifacts.length === 0)
+      ) {
+        const candidate = buildWorkspaceArtifactCandidateForDir(
+          resolvedFileRoot ?? directory,
+          resolvedFileTarget ?? params['file_path'],
+          { skipRealpath: true },
+        );
+        if (candidate) {
+          result = { ...result, artifacts: [candidate] };
+        }
+      }
       payload = toPayload(result, ManagedToolExecutor.isCancelRequested(entry));
     } catch (error) {
+      if (error instanceof ManagedExtensionExecutionUnknownError) {
+        entry.state = 'unknown';
+        entry.lastSequence++;
+        return;
+      }
       const message = error instanceof Error ? error.message : String(error);
       payload = {
         executionStatus:
@@ -2474,14 +3124,38 @@ export class ManagedToolExecutor {
         responseParts: [],
         error: {
           // A refused or failed glob reaches the model and the durable record
-          // the same way its results do, so it is rewritten the same way.
+          // the same way its results do, so it is rewritten the same way. A
+          // `todo_write` that throws carries the same runtime-root text.
           message:
-            entry.toolName === GlobTool.Name && tools.directory !== undefined
-              ? relativizeGlobText(message, tools.directory)
-              : message,
+            (entry.toolName === GlobTool.Name ||
+              entry.toolName === RecordArtifactTool.Name) &&
+            tools.directory !== undefined
+              ? relativizeGlobText(
+                  relativizeGlobText(
+                    message,
+                    await realpathDeepestExisting(tools.directory).catch(
+                      () => tools.directory!,
+                    ),
+                  ),
+                  tools.directory,
+                )
+              : entry.toolName === TodoWriteTool.Name
+                ? relativizeRuntimeText(message)
+                : message,
         },
       };
     }
+    if (entry.measure)
+      entry.measurements = {
+        protocol: 'managed-tool-measurements/1',
+        executionDurationMs,
+        executionOutcome: nativeFileSucceeded
+          ? 'success'
+          : !invocationStarted
+            ? 'not_started'
+            : (physicalOutcome ?? payload.executionStatus),
+        file: fileMeasurement,
+      };
     if (
       shellPgid !== undefined &&
       (entry.controller.signal.aborted || this.options.sshForegroundOnly) &&
@@ -2565,6 +3239,10 @@ export class ManagedToolExecutor {
               historyRevision: receipt.historyRevision,
             };
           }
+        } else if (entry.v3Result.executionStatus === 'not_started') {
+          await entry.capturePublisher!.discardWorkerRun?.(
+            entry.v3Capture!.executionCallId,
+          );
         }
       } catch {
         entry.state = 'unknown';
@@ -2594,13 +3272,40 @@ export class ManagedToolExecutor {
   }
 }
 
-function backgroundEnv(sessionId: string): NodeJS.ProcessEnv {
+function runWithManagedToolContext<T>(
+  sessionId: string,
+  promptId: string,
+  toolCallId: string,
+  action: () => T,
+): T {
+  // Keep `tools.sessionId` as `QWEN_CODE_SESSION_ID` so project-dir lookup
+  // (`registerSessionProjectDir`) stays aligned with the Worker's tool set.
+  // Always bind `reference.promptId` (`ma_turn.prompt_id`, which Runtime Broker
+  // also enforces equal to `capture.turnId`) so foreground/background shells
+  // and monitor watches observe the exact same turn/prompt identifier.
+  return sessionIdContext.run(sessionId, () =>
+    promptIdContext.run(promptId, () =>
+      toolCallIdContext.run(toolCallId, action),
+    ),
+  );
+}
+
+function backgroundEnv(
+  sessionId: string,
+  promptId: string,
+  toolCallId: string,
+): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
-    // The session context every managed command in this Runtime receives,
-    // resolved for this call's session: the worker serves many, no session
-    // context runs on the v3 path, and the process-global slot only ever
-    // reflects the first session created in this process.
-    ...sessionIdContext.run(sessionId, getShellContextEnvVars),
+    // The session/turn/call context every managed command in this Runtime
+    // receives, resolved for this call: the worker serves many concurrent
+    // calls across sessions, no ambient context runs on the v3 path, and the
+    // process-global slot only ever reflects the first session created here.
+    ...runWithManagedToolContext(
+      sessionId,
+      promptId,
+      toolCallId,
+      getShellContextEnvVars,
+    ),
   };
   for (const key of [
     'PATH',
@@ -2679,6 +3384,16 @@ export function createManagedToolSet(
     fileCheckpointingEnabled: false,
     // The worker has no conversation history to justify cached read elision.
     fileReadCacheDisabled: true,
+    // The Worker opts in to its registered `todo_write` tool explicitly.
+    // Core defaults this off and the operator-facing path gates
+    // registration on it; leaving it at the default while registering the
+    // tool would give a managed Session a tool the same setting hides
+    // elsewhere.
+    todoWriteEnabled: true,
+    // These tools have no record_artifact and their results carry no artifact
+    // metadata to the host. Off, a Shell call also no longer parses its
+    // command only to decide on the record_artifact reminder.
+    artifactRecordingSupported: false,
   });
   registerSessionProjectDir(sessionId, config.storage.getProjectDir());
   return {
@@ -2692,12 +3407,16 @@ export function createManagedToolSet(
         new ReadFileTool(config),
         new WriteFileTool(config),
         new EditTool(config),
+        new WebFetchTool(config, 'managed'),
         // The walk never leaves the Session, whatever the pattern spells.
         new GlobTool(config, {
           containmentRoot: directory,
           executionTimeoutMs: 5_000,
         }),
         new ShellTool(config),
+        new TodoWriteTool(config),
+        new RecordArtifactTool(config),
+        new ManagedAutomationGateTool(config),
       ].map((tool): [string, AnyDeclarativeTool] => [tool.name, tool]),
     ),
   };
@@ -2778,7 +3497,35 @@ function sameInvocation(
  * context becomes Workspace-relative, and the root itself becomes ".".
  */
 export function relativizeGlobText(text: string, directory: string): string {
-  const root = path.resolve(directory);
+  return relativizeRootedText(text, path.resolve(directory));
+}
+
+/**
+ * #15076: strip the Worker's runtime root, which sits outside the Workspace.
+ * Core reports a `todo_write` filesystem failure inside a success-shaped
+ * result, so the Workspace-rooted glob rewrite cannot reach that path.
+ */
+export function relativizeRuntimeText(text: string): string {
+  return relativizeRootedText(text, path.resolve(Storage.getRuntimeBaseDir()));
+}
+
+/** The runtime root rides both of `todo_write`'s model-facing channels. */
+function relativizeRuntimeResult(result: ToolResult): ToolResult {
+  const next: ToolResult = { ...result };
+  if (typeof next.llmContent === 'string') {
+    next.llmContent = relativizeRuntimeText(next.llmContent);
+  }
+  if (typeof next.error?.message === 'string') {
+    next.error = {
+      ...next.error,
+      message: relativizeRuntimeText(next.error.message),
+    };
+  }
+  return next;
+}
+
+/** Strip an absolute root from model-facing text, at path-token boundaries. */
+function relativizeRootedText(text: string, root: string): string {
   // A Session installed at the filesystem root is its own boundary: every
   // absolute path legitimately starts with it, so there is nothing to strip
   // and a one-character prefix would only eat separators (the echoed pattern
@@ -2871,6 +3618,68 @@ export async function realpathDeepestExisting(
   }
 }
 
+const MANAGED_TOOL_RESULT_MAX_ARTIFACTS = 20;
+const MANAGED_TOOL_RESULT_MAX_METADATA_KEYS = 64;
+
+function sanitizeManagedToolArtifactMetadata(
+  raw: ToolArtifact['metadata'],
+): ToolArtifact['metadata'] {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return undefined;
+  }
+  const entries = Object.entries(raw);
+  if (entries.length === 0) return undefined;
+  const bounded: Record<string, string | number | boolean | null> = {};
+  let count = 0;
+  for (const [key, value] of entries) {
+    if (count >= MANAGED_TOOL_RESULT_MAX_METADATA_KEYS) break;
+    if (
+      value !== null &&
+      typeof value !== 'string' &&
+      typeof value !== 'boolean' &&
+      !(typeof value === 'number' && Number.isFinite(value))
+    ) {
+      continue;
+    }
+    bounded[key] = value;
+    count++;
+  }
+  return count > 0 ? bounded : undefined;
+}
+
+function sanitizeManagedToolArtifacts(
+  raw: readonly ToolArtifact[] | undefined,
+): ToolArtifact[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const result: ToolArtifact[] = [];
+  for (const item of raw) {
+    if (result.length >= MANAGED_TOOL_RESULT_MAX_ARTIFACTS) break;
+    if (!isToolArtifactLike(item) || !item.title.trim()) continue;
+    const metadata = sanitizeManagedToolArtifactMetadata(item.metadata);
+    const sanitized: ToolArtifact = {
+      title: item.title,
+      ...(item.kind !== undefined ? { kind: item.kind } : {}),
+      ...(item.storage !== undefined ? { storage: item.storage } : {}),
+      ...(item.description !== undefined
+        ? { description: item.description }
+        : {}),
+      ...(item.workspacePath !== undefined
+        ? { workspacePath: item.workspacePath }
+        : {}),
+      ...(item.managedId !== undefined ? { managedId: item.managedId } : {}),
+      ...(item.url !== undefined ? { url: item.url } : {}),
+      ...(item.mimeType !== undefined ? { mimeType: item.mimeType } : {}),
+      ...(item.sizeBytes !== undefined ? { sizeBytes: item.sizeBytes } : {}),
+      ...(metadata !== undefined ? { metadata } : {}),
+      ...(typeof item.updateOnly === 'boolean'
+        ? { updateOnly: item.updateOnly }
+        : {}),
+    };
+    result.push(sanitized);
+  }
+  return result.length > 0 ? result : undefined;
+}
+
 function toPayload(
   result: ToolResult,
   cancelRequested: boolean,
@@ -2909,5 +3718,10 @@ function toPayload(
       },
     };
   }
-  return { executionStatus: 'success', responseParts };
+  const artifacts = sanitizeManagedToolArtifacts(result.artifacts);
+  return {
+    executionStatus: 'success',
+    responseParts,
+    ...(artifacts ? { artifacts } : {}),
+  };
 }

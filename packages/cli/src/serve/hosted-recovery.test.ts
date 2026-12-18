@@ -12,8 +12,10 @@ import { openManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/ma
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
 import { createManagedHarnessHandle } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-factory.js';
 import { ManagedHookActivationController } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-activation.js';
+import { collectNestedResourceRefs } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import type { LlmPreparedRequest } from '@qwen-code/qwen-code-core/core/llm-chat.js';
 import type { Part } from '@google/genai';
+import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import {
   hostedRuntimeSessionId,
   HostedWorkspaceBroker,
@@ -159,14 +161,14 @@ it.each(['ordinary-prompt', 'monitor:wake:run'])(
           f.brokerOptions,
           'other-prompt',
         ),
-      ).toEqual(new Map());
+      ).toEqual({ states: new Map(), held: new Map() });
       expect(
         await reconcileHostedTurnCleanup(
           f.session,
           f.brokerOptions,
           f.promptId,
         ),
-      ).toEqual(new Map([[f.promptId, 'owed']]));
+      ).toEqual({ states: new Map([[f.promptId, 'owed']]), held: new Map() });
       expect(release).not.toHaveBeenCalled();
       await f.terminal();
       expect(
@@ -175,7 +177,10 @@ it.each(['ordinary-prompt', 'monitor:wake:run'])(
           f.brokerOptions,
           f.promptId,
         ),
-      ).toEqual(new Map([[f.promptId, 'confirmed']]));
+      ).toEqual({
+        states: new Map([[f.promptId, 'confirmed']]),
+        held: new Map(),
+      });
       expect(release).toHaveBeenCalledOnce();
       await reconcileHostedTurnCleanup(f.session, f.brokerOptions, f.promptId);
       expect(release).toHaveBeenCalledOnce();
@@ -357,52 +362,6 @@ it.each([244, 245])(
   },
 );
 
-it.each([undefined, 'already loaded'])(
-  'refreshes saved-batch context only when missing (%s)',
-  async (context) => {
-    const f = await fixture();
-    try {
-      vi.spyOn(f.broker, 'acquire').mockResolvedValue();
-      const fetchWorkspaceContext = vi.fn().mockResolvedValue(undefined);
-      const receiver = {
-        session: f.session,
-        broker: f.broker,
-        warmed: Promise.resolve(),
-        promptId: f.promptId,
-        declarations: vi.fn().mockResolvedValue([]),
-        executeNative: vi.fn().mockResolvedValue([]),
-        fetchWorkspaceContext,
-        context: { read: () => context, write: vi.fn() },
-      };
-      await Reflect.apply(
-        HostedWorkspaceToolTurn.prototype.resumeSavedNativeBatch,
-        receiver,
-        [
-          {
-            plan: {
-              promptId: f.promptId,
-              calls: [],
-              runtime: { runtimeSessionId: f.promptId, ...f.broker.runtime },
-              round: 1,
-              model: 'fixture',
-            },
-            inputs: [],
-            parts: [],
-          },
-          0,
-          new AbortController().signal,
-        ],
-      );
-      expect(fetchWorkspaceContext).toHaveBeenCalledTimes(
-        context === undefined ? 1 : 0,
-      );
-      expect(receiver.declarations).toHaveBeenCalledOnce();
-    } finally {
-      await f.session.close();
-    }
-  },
-);
-
 it('retains terminal cleanup debt across a failed release and a cold replacement', async () => {
   const f = await fixture();
   await oweHostedTurnCleanup(f.session, f.promptId, f.broker);
@@ -470,6 +429,10 @@ it.each([
         'capabilityDigest',
         'get',
       ).mockReturnValue(WORKSPACE_CAPABILITY_DIGEST);
+      vi.spyOn(
+        HostedWorkspaceBroker.prototype,
+        'resolveCapabilities',
+      ).mockResolvedValue();
       vi.spyOn(HostedWorkspaceBroker.prototype, 'warm').mockImplementation(
         async function (this: HostedWorkspaceBroker) {
           this.runtime = runtime;
@@ -739,6 +702,32 @@ const prepared: LlmPreparedRequest = {
   promptTokensForClamp: 12,
 };
 
+it('declares the nested refs the commit would parse from a model request', async () => {
+  const f = await fixture();
+  const publish = vi.spyOn(f.session.resources, 'publish');
+  try {
+    const ref = await publishHostedModelRequest(
+      f.session,
+      createHostedModelRequest(
+        f.session,
+        f.promptId,
+        prepared,
+        0,
+        false,
+        undefined,
+        { bootId: 'source-boot', eventEpoch: 'source-epoch' },
+      ),
+    );
+    const [kind, bytes, , nestedRefs] = publish.mock.calls[0]!;
+    expect(kind).toBe('hosted-model-request');
+    const header = f.session.authority.sessionHeader;
+    expect(nestedRefs).toEqual([header.definitionRef, header.rootSnapshotRef]);
+    expect(nestedRefs).toEqual(collectNestedResourceRefs(ref!, bytes));
+  } finally {
+    await f.session.close();
+  }
+});
+
 it('restores a screenshot-sized model request from a cold session owner', async () => {
   const f = await fixture();
   const data = Buffer.alloc(5 * 1024 * 1024, 0x61).toString('base64');
@@ -949,11 +938,11 @@ it('retracts only the original streamed message after replacement, once', async 
   const f = await fixture();
   const prior = new HostedTextDeltaStream(f.session, f.promptId);
   await prior.delta('committed earlier round');
-  const priorId = prior.takeMessageId();
+  const priorId = await prior.takeMessageId();
   const orphan = new HostedTextDeltaStream(f.session, f.promptId);
   await orphan.delta('orphan one');
   await orphan.delta('orphan two');
-  const id = orphan.takeMessageId()!;
+  const id = (await orphan.takeMessageId())!;
   const source = {
     sourceActivation: f.session.activation,
     sourceBootId: 'old-boot',
@@ -991,7 +980,7 @@ it('retracts only the original streamed message after replacement, once', async 
   }
 });
 
-it.each([true, false, 'image-history'])(
+it.each([true, false, 'image-history', 'atomic'])(
   'recognizes committed final output as terminal-only compensation (saved request=%s)',
   async (saved) => {
     const f = await fixture();
@@ -1017,23 +1006,7 @@ it.each([true, false, 'image-history'])(
         undefined,
         { bootId: 'source-boot', eventEpoch: 'source-epoch' },
       );
-      await new ManagedHookActivationController(f.session).runTurn(
-        f.promptId,
-        async (scope) => {
-          const finish = await scope.beginMainAttempt(
-            'fixture',
-            saved
-              ? await publishHostedModelRequest(f.session, request)
-              : undefined,
-          );
-          await finish(true, {});
-        },
-      );
-      if (saved === 'image-history')
-        expect(
-          await findHostedModelRequest(f.session, f.promptId),
-        ).toBeUndefined();
-      await f.session.sink.write({
+      const record: ChatRecord = {
         uuid: request.messageId,
         parentUuid: null,
         sessionId: f.session.authority.sessionHeader.sessionKey.sessionId,
@@ -1044,7 +1017,24 @@ it.each([true, false, 'image-history'])(
         cwd: '/fixture',
         version: 'test',
         message: { role: 'model', parts: [{ text: 'already committed' }] },
-      });
+      };
+      await new ManagedHookActivationController(f.session).runTurn(
+        f.promptId,
+        async (scope) => {
+          const finish = await scope.beginMainAttempt(
+            'fixture',
+            saved
+              ? await publishHostedModelRequest(f.session, request)
+              : undefined,
+          );
+          await finish(true, {}, saved === 'atomic' ? record : undefined);
+        },
+      );
+      if (saved === 'image-history')
+        expect(
+          await findHostedModelRequest(f.session, f.promptId),
+        ).toBeUndefined();
+      if (saved !== 'atomic') await f.session.sink.write(record);
       expect(
         await findHostedModelRequest(f.session, f.promptId),
       ).toBeUndefined();

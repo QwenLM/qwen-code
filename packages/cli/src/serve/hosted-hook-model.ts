@@ -10,9 +10,11 @@ import type { ContentGenerator } from '@qwen-code/qwen-code-core/core/contentGen
 import { PromptHookRunner } from '@qwen-code/qwen-code-core/hooks/promptHookRunner.js';
 import type { ManagedHookModelScope } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-activation.js';
 import { loadCliConfig, type CliArgs } from '../config/config.js';
-import { loadSettings } from '../config/settings.js';
-import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
+import type { HostedModelConfigReader } from './hosted-model-config.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { HostedPromptHookRunner } from './hosted-hook-session.js';
+import { generateContentWithStreamFallback } from './hosted-streaming-fallback.js';
 
 function validateResponse(response: GenerateContentResponse): void {
   const text = response.candidates?.[0]?.content?.parts
@@ -71,7 +73,11 @@ export function createHostedPromptHookRunner(
         const pending: Array<Promise<GenerateContentResponse>> = [];
         const wrap = (generator: ContentGenerator): ContentGenerator => ({
           generateContent(request) {
-            const response = generator.generateContent(request, operationId);
+            const response = generateContentWithStreamFallback(
+              generator,
+              request,
+              operationId,
+            );
             pending.push(response);
             return response.then((result) => {
               recordUsage({
@@ -135,6 +141,7 @@ export async function runHostedHookOperation<T>(
     cwd: string;
     signal: AbortSignal;
     scope: ManagedHookModelScope;
+    modelConfig?: HostedModelConfigReader;
   },
   run: (runner: HostedPromptHookRunner) => Promise<T>,
 ): Promise<T> {
@@ -143,12 +150,14 @@ export async function runHostedHookOperation<T>(
     skipWorkspaceSettings: true,
     workspaceTrusted: false,
   });
+  const sessionModelConfig = await input.modelConfig?.();
   const config = await loadCliConfig(
     settings.merged,
     {
       acp: true,
       safeMode: true,
       chatRecording: false,
+      sessionIdGenerated: true,
       sessionId: input.sessionId,
     } as CliArgs,
     input.cwd,
@@ -158,7 +167,11 @@ export async function runHostedHookOperation<T>(
     undefined,
     undefined,
     true,
-    { toolInvocationGuard: () => ({ allowed: false }) },
+    {
+      toolInvocationGuard: () => ({ allowed: false }),
+      lspDisabled: true,
+      ...(sessionModelConfig ? { modelConfiguration: sessionModelConfig } : {}),
+    },
   );
   try {
     await config.initialize({

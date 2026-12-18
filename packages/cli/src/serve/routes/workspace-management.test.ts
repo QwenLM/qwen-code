@@ -6,27 +6,20 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { _setSandboxMountExistsForTest } from '@qwen-code/acp-bridge/workspacePaths';
-import express, { type Request, type Response } from 'express';
+import { type Request, type Response } from 'express';
 import request from 'supertest';
-import {
-  registerWorkspaceManagementRoutes,
-  type WorkspaceManagementRouteDeps,
-  type WorkspaceRuntimeRemovalController,
-} from './workspace-management.js';
+import type { WorkspaceManagementRouteDeps } from './workspace-management.js';
 import { NativeDirectoryPickerUnavailableError } from '../native-directory-picker.js';
-import type {
-  WorkspaceRegistry,
-  WorkspaceRuntime,
-} from '../workspace-registry.js';
-import { tmpdir } from 'node:os';
+import type { WorkspaceRuntime } from '../workspace-registry.js';
 import { createServer, get as httpGet } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import {
   mkdir,
   mkdtemp,
   readdir,
   rm,
+  stat,
   symlink,
   writeFile,
 } from 'node:fs/promises';
@@ -38,141 +31,51 @@ import {
   WorkspaceRegistrationStoreTooLargeError,
   type WorkspaceRegistrationStore,
 } from '../workspace-registration-store.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { prepareManagedScratchRoot } from '../managed-scratch-workspace.js';
+import {
+  createWorkspaceGitCloner,
+  type GitCloneProcess,
+} from '../workspace-git-clone.js';
+import {
+  createApp,
+  createMockRegistry,
+  createRemovalController,
+  makeRuntime,
+  REAL_DIR,
+} from './workspace-management-test-fixtures.js';
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+const ownedTempDirs: string[] = [];
+const makeOwnedDir = async (prefix: string): Promise<string> => {
+  const directory = await mkdtemp(join(REAL_DIR, prefix));
+  ownedTempDirs.push(directory);
+  return directory;
+};
+afterEach(async () => {
+  while (ownedTempDirs.length > 0) {
+    await rm(ownedTempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: vi.fn(),
 }));
-
-// Use the canonical tmpdir so the test path matches what
-// realpathSync.native resolves (e.g. /tmp → /private/tmp on macOS).
-const REAL_DIR = realpathSync.native(tmpdir());
-function createMockRegistry(
-  runtimes: WorkspaceRuntime[] = [],
-): WorkspaceRegistry {
-  const byCwd = new Map(runtimes.map((r) => [r.workspaceCwd, r]));
-  const byId = new Map(runtimes.map((r) => [r.workspaceId, r]));
-  const draining = new Set<WorkspaceRuntime>();
-  const add = vi.fn((runtime: WorkspaceRuntime) => {
-    runtimes.push(runtime);
-    byCwd.set(runtime.workspaceCwd, runtime);
-    byId.set(runtime.workspaceId, runtime);
-  });
-  return {
-    primary: runtimes[0]!,
-    list: () =>
-      Object.freeze(
-        runtimes.filter((runtime) => !draining.has(runtime)),
-      ) as readonly WorkspaceRuntime[],
-    listManaged: () =>
-      Object.freeze([...runtimes]) as readonly WorkspaceRuntime[],
-    getByWorkspaceCwd: (cwd: string) => {
-      const runtime = byCwd.get(cwd);
-      return runtime && !draining.has(runtime) ? runtime : undefined;
-    },
-    getManagedByWorkspaceCwd: (cwd: string) => byCwd.get(cwd),
-    getByWorkspaceId: (id: string) => {
-      const runtime = byId.get(id);
-      return runtime && !draining.has(runtime) ? runtime : undefined;
-    },
-    getManagedByWorkspaceId: (id: string) => byId.get(id),
-    syncRuntimeMetadata: vi.fn((runtime: WorkspaceRuntime) => {
-      const current = byCwd.get(runtime.workspaceCwd);
-      if (!current || current === runtime) return;
-      if (runtime.displayName === undefined) {
-        delete current.displayName;
-      } else {
-        current.displayName = runtime.displayName;
-      }
-      current.registrationIds = [...(runtime.registrationIds ?? [])];
-    }),
-    resolveWorkspaceCwd: () => undefined,
-    resolveLiveSessionOwner: () => ({ kind: 'not_found' }),
-    beginDrain: vi.fn((runtime: WorkspaceRuntime) => {
-      if (draining.has(runtime)) return false;
-      draining.add(runtime);
-      return true;
-    }),
-    cancelDrain: vi.fn((runtime: WorkspaceRuntime) => draining.delete(runtime)),
-    commitDrain: vi.fn(),
-    completeDrain: vi.fn((runtime: WorkspaceRuntime) => {
-      draining.delete(runtime);
-      const index = runtimes.indexOf(runtime);
-      if (index < 0) return false;
-      runtimes.splice(index, 1);
-      byCwd.delete(runtime.workspaceCwd);
-      byId.delete(runtime.workspaceId);
-      return true;
-    }),
-    add,
-  } as unknown as WorkspaceRegistry;
-}
-
-function makeRuntime(
-  cwd: string,
-  overrides: Partial<WorkspaceRuntime> = {},
-): WorkspaceRuntime {
-  return {
-    workspaceId: `id-${cwd}`,
-    workspaceCwd: cwd,
-    primary: false,
-    trusted: true,
-    removable: true,
-    bridge: {
-      sessionCount: 0,
-      activePromptCount: 0,
-      shutdown: vi.fn().mockResolvedValue(undefined),
-      killAllSync: vi.fn(),
-    },
-    ...overrides,
-  } as unknown as WorkspaceRuntime;
-}
-
-function createApp(overrides?: Partial<WorkspaceManagementRouteDeps>) {
-  const app = express();
-  app.use(express.json());
-  const deps: WorkspaceManagementRouteDeps = {
-    workspaceRegistry: createMockRegistry([makeRuntime(REAL_DIR)]),
-    mutate: () => (_req: Request, _res: Response, next: () => void) => next(),
-    safeBody: (req: Request) => (req.body ?? {}) as Record<string, unknown>,
-    createWorkspaceRuntime: vi
-      .fn()
-      .mockImplementation((cwd: string) => Promise.resolve(makeRuntime(cwd))),
-    ...overrides,
-  };
-  const handle = registerWorkspaceManagementRoutes(app, deps);
-  return { app, deps, handle };
-}
-
-function createRemovalController(
-  pendingSessionStarts = 0,
-): WorkspaceRuntimeRemovalController {
-  return {
-    beginDrain: vi.fn(),
-    cancelDrain: vi.fn(),
-    completeDrain: vi.fn(),
-    getActivity: vi.fn(() => ({
-      pendingSessionStarts,
-      channelWorkers: 0,
-      voiceSessions: 0,
-    })),
-    disposeRuntime: vi.fn().mockResolvedValue(undefined),
-  };
-}
+vi.mock('../server/worktree-retention-claims.js', () => ({
+  persistRemovedWorkspaceRetentionClaims: vi.fn(async () => ({
+    rollback: vi.fn().mockResolvedValue(undefined),
+  })),
+  clearRemovedWorkspaceRetentionClaimsForWorkspace: vi.fn(async () => {}),
+}));
 
 describe('owned workspace runtime publication', () => {
   it('allows only the daemon-owned Live runtime to nest under the primary workspace', async () => {
     const registry = createMockRegistry([
-      makeRuntime('/Users/test', { primary: true }),
+      makeRuntime(REAL_DIR, { primary: true }),
     ]);
-    const runtime = makeRuntime(
-      '/Users/test/Documents/Qwen Code/Conversations',
-      {
-        provenance: 'live-conversation',
-        removable: false,
-      },
-    );
+    const runtime = makeRuntime(await makeOwnedDir('qws-live-conv-'), {
+      provenance: 'live-conversation',
+      removable: false,
+    });
     const runtimeRemoval = createRemovalController();
     const { handle } = createApp({
       workspaceRegistry: registry,
@@ -248,7 +151,7 @@ describe('owned workspace runtime publication', () => {
     const registry = createMockRegistry([
       makeRuntime('/primary', { primary: true }),
     ]);
-    const runtime = makeRuntime('/owned-live', {
+    const runtime = makeRuntime(await makeOwnedDir('qws-owned-live-'), {
       provenance: 'live-conversation',
       removable: false,
     });
@@ -273,6 +176,7 @@ describe('owned workspace runtime publication', () => {
     expect(registry.getByWorkspaceCwd(runtime.workspaceCwd)).toBe(runtime);
     expect(runtimeRemoval.runtimeAdded).toHaveBeenCalledWith(runtime);
     expect(runtimeRemoval.disposeRuntime).not.toHaveBeenCalled();
+    expect(writeStderrLine).not.toHaveBeenCalled();
   });
 
   it('immediately disposes a candidate rejected before publication', async () => {
@@ -385,7 +289,7 @@ describe('owned workspace runtime publication', () => {
     const registry = createMockRegistry([
       makeRuntime('/primary', { primary: true }),
     ]);
-    const runtime = makeRuntime('/owned-pending-validation', {
+    const runtime = makeRuntime(await makeOwnedDir('qws-owned-validation-'), {
       provenance: 'live-conversation',
       removable: false,
     });
@@ -459,6 +363,33 @@ describe('owned Conversations runtime quarantine', () => {
     ).toBeUndefined();
   });
 
+  it('finishes registry removal if adapter completion fails', async () => {
+    const runtime = makeRuntime('/owned-live', {
+      provenance: 'live-conversation',
+      removable: false,
+    });
+    const registry = createMockRegistry([runtime]);
+    const runtimeRemoval = createRemovalController();
+    vi.mocked(runtimeRemoval.completeDrain).mockImplementationOnce(() => {
+      throw new Error('adapter completion failed');
+    });
+    const onWorkspaceRemoved = vi.fn();
+    const { handle } = createApp({
+      workspaceRegistry: registry,
+      runtimeRemoval,
+      onWorkspaceRemoved,
+    });
+    await expect(handle.quarantineOwnedRuntime(runtime)).rejects.toThrow(
+      'Failed to quarantine the Conversations runtime',
+    );
+    expect(runtimeRemoval.completeDrain).toHaveBeenCalledWith(runtime);
+    expect(registry.completeDrain).toHaveBeenCalledWith(runtime);
+    expect(onWorkspaceRemoved).toHaveBeenCalledWith(runtime.workspaceCwd);
+    expect(
+      registry.getManagedByWorkspaceId(runtime.workspaceId),
+    ).toBeUndefined();
+  });
+
   it('keeps the runtime draining when disposal cannot be proven', async () => {
     const runtime = makeRuntime('/owned-live', {
       provenance: 'live-conversation',
@@ -511,7 +442,7 @@ describe('owned Conversations runtime quarantine', () => {
       runtimes.push(makeRuntime(`/user-${index}`));
     }
     const registry = createMockRegistry(runtimes);
-    const runtime = makeRuntime('/owned-live-at-limit', {
+    const runtime = makeRuntime(await makeOwnedDir('qws-owned-limit-'), {
       provenance: 'live-conversation',
       removable: false,
     });
@@ -725,10 +656,13 @@ describe('POST /workspaces', () => {
     for (let index = 1; index <= 254; index++) {
       runtimes.push(makeRuntime(`/user-${index}`));
     }
-    const ownedRuntime = makeRuntime('/owned-live-inflight', {
-      provenance: 'live-conversation',
-      removable: false,
-    });
+    const ownedRuntime = makeRuntime(
+      await makeOwnedDir('qws-owned-inflight-'),
+      {
+        provenance: 'live-conversation',
+        removable: false,
+      },
+    );
     let releaseCreation: ((runtime: WorkspaceRuntime) => void) | undefined;
     const createWorkspaceRuntime = vi.fn().mockImplementation((cwd: string) =>
       cwd === ownedRuntime.workspaceCwd
@@ -2533,7 +2467,7 @@ describe('DELETE /workspaces/:workspace', () => {
     ).toBeUndefined();
   });
 
-  it('does not reactivate a runtime when cleanup fails after persistence commits', async () => {
+  it('retries committed cleanup without reactivating the runtime or removing persistence twice', async () => {
     const runtime = makeRuntime(REAL_DIR);
     Object.assign(runtime.bridge, { sessionCount: 1 });
     const runtimeRemoval = createRemovalController();
@@ -2557,12 +2491,13 @@ describe('DELETE /workspaces/:workspace', () => {
         throw new Error('mount cleanup failed');
       }),
     };
+    const removeByIds = vi.fn().mockResolvedValue(1);
     const { app, deps } = createApp({
       workspaceRegistry: createMockRegistry([runtime]),
       runtimeRemoval,
       getAcpHandle: () => acpHandle as never,
       workspaceRegistrationStore: {
-        removeByIds: vi.fn().mockResolvedValue(1),
+        removeByIds,
       } as unknown as WorkspaceRegistrationStore,
     });
 
@@ -2570,17 +2505,37 @@ describe('DELETE /workspaces/:workspace', () => {
       .delete(`/workspaces/${encodeURIComponent(runtime.workspaceId)}`)
       .send({ force: true });
 
-    expect(res.status).toBe(200);
-    expect(res.body.forced).toBe(true);
+    expect(res.status).toBe(500);
+    expect(res.body.code).toBe('workspace_runtime_removal_failed');
     expect(runtimeRemoval.disposeRuntime).toHaveBeenCalledWith(
       runtime,
       'workspace_removed',
     );
     expect(runtimeRemoval.cancelDrain).not.toHaveBeenCalled();
-    expect(runtimeRemoval.completeDrain).toHaveBeenCalledWith(runtime);
+    expect(runtimeRemoval.completeDrain).not.toHaveBeenCalled();
     expect(acpHandle.cancelWorkspaceDrain).not.toHaveBeenCalled();
-    expect(runtime.bridge.killAllSync).toHaveBeenCalledOnce();
+    expect(acpHandle.disposeWorkspace).toHaveBeenCalledWith(
+      runtime.workspaceId,
+    );
     expect(deps.workspaceRegistry.cancelDrain).not.toHaveBeenCalled();
+    expect(
+      deps.workspaceRegistry.getManagedByWorkspaceId(runtime.workspaceId),
+    ).toBe(runtime);
+
+    const retry = await request(app).delete(
+      `/workspaces/${encodeURIComponent(runtime.workspaceId)}`,
+    );
+
+    expect(retry.status).toBe(200);
+    expect(retry.body).toMatchObject({
+      removed: true,
+      forced: true,
+      persistedRegistrationRemoved: true,
+    });
+    expect(removeByIds).toHaveBeenCalledOnce();
+    expect(deps.workspaceRegistry.beginDrain).toHaveBeenCalledOnce();
+    expect(runtimeRemoval.disposeRuntime).toHaveBeenCalledTimes(2);
+    expect(runtimeRemoval.completeDrain).toHaveBeenCalledOnce();
     expect(
       deps.workspaceRegistry.getManagedByWorkspaceId(runtime.workspaceId),
     ).toBeUndefined();
@@ -2817,6 +2772,156 @@ describe('DELETE /workspaces/:workspace', () => {
 
     expect(res.status).toBe(503);
     expect(res.body.code).toBe('daemon_shutting_down');
+  });
+});
+
+describe('workspace order', () => {
+  function setup(overrides?: Partial<WorkspaceManagementRouteDeps>) {
+    const registry = createMockRegistry([
+      makeRuntime('/work/primary', { primary: true }),
+      makeRuntime('/work/second', { trusted: false }),
+    ]);
+    const store = {
+      read: vi.fn().mockResolvedValue({
+        workspaceOrder: ['/work/second', '/work/primary'],
+      }),
+      setWorkspaceOrder: vi.fn().mockResolvedValue(undefined),
+    };
+    const fixture = createApp({
+      workspaceRegistry: registry,
+      workspaceRegistrationStore:
+        store as unknown as WorkspaceRegistrationStore,
+      ...overrides,
+    });
+    return { ...fixture, registry, store };
+  }
+
+  it('reads and writes process-global presentation order without changing runtimes', async () => {
+    const { app, registry, store } = setup();
+    expect((await request(app).get('/workspace-order')).body).toEqual({
+      cwds: ['/work/second', '/work/primary'],
+    });
+    const response = await request(app)
+      .post('/workspace-order')
+      .send({ cwds: ['/work/primary', '/work/second'] });
+    expect(response.status).toBe(200);
+    expect(response.body.cwds).toEqual(['/work/primary', '/work/second']);
+    expect(store.setWorkspaceOrder).toHaveBeenCalledWith(response.body.cwds);
+    expect(
+      registry.listManaged().map((runtime) => runtime.workspaceCwd),
+    ).toEqual(['/work/primary', '/work/second']);
+    expect(registry.add).not.toHaveBeenCalled();
+  });
+
+  it('rejects invalid and unknown paths without touching persistence', async () => {
+    const { app, store } = setup();
+    for (const [cwds, code] of [
+      [null, 'invalid_workspace_order'],
+      [['relative'], 'invalid_workspace_order'],
+      [['/work/primary', '/work/primary'], 'invalid_workspace_order'],
+      [['/work/unknown'], 'workspace_mismatch'],
+    ] as const) {
+      const response = await request(app)
+        .post('/workspace-order')
+        .send({ cwds });
+      expect(response.status).toBe(400);
+      expect(response.body.code).toBe(code);
+    }
+    expect(store.setWorkspaceOrder).not.toHaveBeenCalled();
+  });
+
+  it('omits stored paths that are no longer registered so a read can be written back', async () => {
+    const { app, store } = setup();
+    store.read.mockResolvedValueOnce({
+      workspaceOrder: ['/work/gone', '/work/primary'],
+    });
+    const read = await request(app).get('/workspace-order');
+    expect(read.body).toEqual({ cwds: ['/work/primary'] });
+    const write = await request(app).post('/workspace-order').send(read.body);
+    expect(write.status).toBe(200);
+    expect(write.body.cwds).toEqual(['/work/primary']);
+    expect(store.setWorkspaceOrder).toHaveBeenCalledWith(['/work/primary']);
+  });
+
+  it('runs the strict mutation gate before touching persistence', async () => {
+    const mutate = vi.fn((options?: { strict?: boolean }) =>
+      options?.strict
+        ? (_req: Request, res: Response, _next: () => void) => {
+            res
+              .status(401)
+              .json({ error: 'Unauthorized', code: 'token_required' });
+          }
+        : (_req: Request, _res: Response, next: () => void) => next(),
+    );
+    const { app, store } = setup({ mutate });
+    const response = await request(app)
+      .post('/workspace-order')
+      .send({ cwds: [] });
+    expect(response.status).toBe(401);
+    expect(mutate).toHaveBeenCalledWith({ strict: true });
+    expect(store.setWorkspaceOrder).not.toHaveBeenCalled();
+  });
+
+  it('reports unavailable persistence and logs storage errors', async () => {
+    const { app: unavailable } = createApp();
+    expect((await request(unavailable).get('/workspace-order')).status).toBe(
+      501,
+    );
+    expect(
+      (await request(unavailable).post('/workspace-order').send({ cwds: [] }))
+        .status,
+    ).toBe(501);
+    vi.mocked(writeStderrLine).mockClear();
+    const { app, store } = setup();
+    store.read.mockRejectedValueOnce(new Error('disk unavailable'));
+    expect((await request(app).get('/workspace-order')).status).toBe(500);
+    expect(writeStderrLine).toHaveBeenCalledWith(
+      'qwen serve: failed to read workspace order: disk unavailable',
+    );
+    store.setWorkspaceOrder.mockRejectedValueOnce(new Error('disk full'));
+    expect(
+      (await request(app).post('/workspace-order').send({ cwds: [] })).status,
+    ).toBe(500);
+    expect(writeStderrLine).toHaveBeenCalledWith(
+      'qwen serve: failed to persist workspace order: disk full',
+    );
+    store.setWorkspaceOrder.mockRejectedValueOnce(
+      new WorkspaceRegistrationStoreCommittedError('lock release failed'),
+    );
+    expect(
+      (await request(app).post('/workspace-order').send({ cwds: [] })).status,
+    ).toBe(200);
+    expect(writeStderrLine).toHaveBeenCalledWith(
+      'qwen serve: lock release failed',
+    );
+  });
+
+  it('waits for pending writes on shutdown and rejects later writes', async () => {
+    const { app, store, handle } = setup();
+    let complete!: () => void;
+    store.setWorkspaceOrder.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          complete = resolve;
+        }),
+    );
+    const pending = request(app)
+      .post('/workspace-order')
+      .send({ cwds: [] })
+      .then((response) => response);
+    await vi.waitFor(() => expect(store.setWorkspaceOrder).toHaveBeenCalled());
+    let sealed = false;
+    const seal = handle.sealAndWait().then(() => {
+      sealed = true;
+    });
+    await Promise.resolve();
+    expect(sealed).toBe(false);
+    expect(
+      (await request(app).post('/workspace-order').send({ cwds: [] })).status,
+    ).toBe(503);
+    complete();
+    expect((await pending).status).toBe(200);
+    await seal;
   });
 });
 
@@ -3680,6 +3785,468 @@ describe('remote daemon proxy routes', () => {
       await vi.waitFor(() => expect(captured?.aborted).toBe(true));
     } finally {
       await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});
+
+describe('git clone target reservations', () => {
+  const blockingRunner: GitCloneProcess = {
+    run({ signal }) {
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener(
+          'abort',
+          () => {
+            const error = new Error('cancelled');
+            error.name = 'GitCloneCancelledError';
+            reject(error);
+          },
+          { once: true },
+        );
+      });
+    },
+  };
+
+  it('rejects overlapping clones and registrations until the outer job settles', async () => {
+    const root = await mkdtemp(join(REAL_DIR, 'qwen-clone-reserve-'));
+    const cloner = createWorkspaceGitCloner({ runner: blockingRunner });
+    try {
+      const { app } = createApp({
+        workspaceRegistry: createMockRegistry([
+          makeRuntime('/Users/test', { primary: true }),
+        ]),
+        workspaceGitCloner: cloner,
+      });
+      const outer = join(root, 'outer');
+
+      const started = await request(app).post('/workspaces').send({
+        kind: 'git',
+        url: 'https://example.com/org/repo.git',
+        target: outer,
+      });
+      expect(started.status).toBe(202);
+
+      const nested = await request(app)
+        .post('/workspaces')
+        .send({
+          kind: 'git',
+          url: 'https://example.com/org/repo.git',
+          target: join(outer, 'child'),
+        });
+      expect(nested.status).toBe(409);
+      expect(nested.body.code).toBe('target_nested');
+
+      const child = join(outer, 'child');
+      await mkdir(child);
+      const registration = await request(app).post('/workspaces').send({
+        cwd: child,
+        persist: false,
+      });
+      expect(registration.status).toBe(409);
+      expect(registration.body.code).toBe('workspace_nested');
+
+      const cancelled = await request(app).delete(
+        `/workspace-git-clone-jobs/${started.body.jobId}`,
+      );
+      expect(cancelled.status).toBe(200);
+      expect(cancelled.body.status).toBe('cancelled');
+
+      // The reservation is released with the job.
+      const again = await request(app).post('/workspaces').send({
+        kind: 'git',
+        url: 'https://example.com/org/repo.git',
+        target: outer,
+      });
+      expect(again.status).toBe(202);
+      await cloner.cancel(again.body.jobId);
+    } finally {
+      await cloner.sealAndWait().catch(() => undefined);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('reserves the claim before the target becomes visible to registration', async () => {
+    const root = await mkdtemp(join(REAL_DIR, 'qwen-clone-claim-'));
+    const target = join(root, 'repo');
+    let releaseClaim!: () => void;
+    const claimHeld = new Promise<void>((resolve) => {
+      releaseClaim = resolve;
+    });
+    const cloner = createWorkspaceGitCloner({
+      runner: blockingRunner,
+      resolveClaimedTarget: async (value) => {
+        await claimHeld;
+        return value;
+      },
+    });
+    try {
+      const { app } = createApp({
+        workspaceRegistry: createMockRegistry([
+          makeRuntime('/Users/test', { primary: true }),
+        ]),
+        workspaceGitCloner: cloner,
+      });
+      const startPromise = request(app)
+        .post('/workspaces')
+        .send({
+          kind: 'git',
+          url: 'https://example.com/org/repo.git',
+          target,
+        })
+        .then((response) => response);
+
+      for (let attempt = 0; attempt < 100 && !existsSync(target); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(existsSync(target)).toBe(true);
+
+      const registration = await request(app).post('/workspaces').send({
+        cwd: target,
+        persist: false,
+      });
+      expect(registration.status).toBe(409);
+      expect(registration.body.code).toBe('workspace_nested');
+
+      releaseClaim();
+      const started = await startPromise;
+      expect(started.status).toBe(202);
+      await cloner.cancel(started.body.jobId);
+      expect(existsSync(target)).toBe(false);
+    } finally {
+      releaseClaim?.();
+      await cloner.sealAndWait().catch(() => undefined);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a clone target inside a reserved root', async () => {
+    const root = await mkdtemp(join(REAL_DIR, 'qwen-clone-reserved-'));
+    const cloner = createWorkspaceGitCloner({ runner: blockingRunner });
+    try {
+      const { app } = createApp({
+        workspaceRegistry: createMockRegistry([
+          makeRuntime('/Users/test', { primary: true }),
+        ]),
+        workspaceGitCloner: cloner,
+        reservedWorkspaceRoots: [root],
+      });
+      const res = await request(app)
+        .post('/workspaces')
+        .send({
+          kind: 'git',
+          url: 'https://example.com/org/repo.git',
+          target: join(root, 'repo'),
+        });
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('target_reserved');
+      await expect(stat(join(root, 'repo'))).rejects.toBeDefined();
+    } finally {
+      await cloner.sealAndWait().catch(() => undefined);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a clone target that contains a reserved root', async () => {
+    const root = await mkdtemp(join(REAL_DIR, 'qwen-clone-reserved-parent-'));
+    const target = join(root, 'Qwen Code');
+    const conversations = join(target, 'Conversations');
+    const cloner = createWorkspaceGitCloner({ runner: blockingRunner });
+    try {
+      const { app } = createApp({
+        workspaceRegistry: createMockRegistry([
+          makeRuntime('/Users/test', { primary: true }),
+        ]),
+        workspaceGitCloner: cloner,
+        reservedWorkspaceRoots: [conversations],
+      });
+      const res = await request(app).post('/workspaces').send({
+        kind: 'git',
+        url: 'https://example.com/org/repo.git',
+        target,
+      });
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('target_reserved');
+      await expect(stat(conversations)).rejects.toBeDefined();
+    } finally {
+      await cloner.sealAndWait().catch(() => undefined);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a symlinked ancestor of a missing reserved root', async () => {
+    const root = await mkdtemp(join(REAL_DIR, 'qwen-clone-symlink-'));
+    const realDocuments = join(root, 'real-documents');
+    const linkedDocuments = join(root, 'Documents');
+    await mkdir(realDocuments);
+    await symlink(realDocuments, linkedDocuments);
+    const target = join(linkedDocuments, 'Qwen Code');
+    const conversations = join(target, 'Conversations');
+    const cloner = createWorkspaceGitCloner({ runner: blockingRunner });
+    try {
+      const { app } = createApp({
+        workspaceRegistry: createMockRegistry([
+          makeRuntime('/Users/test', { primary: true }),
+        ]),
+        workspaceGitCloner: cloner,
+        reservedWorkspaceRoots: [conversations],
+      });
+      const res = await request(app).post('/workspaces').send({
+        kind: 'git',
+        url: 'https://example.com/org/repo.git',
+        target,
+      });
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('target_reserved');
+      await expect(
+        stat(join(realDocuments, 'Qwen Code')),
+      ).rejects.toBeDefined();
+    } finally {
+      await cloner.sealAndWait().catch(() => undefined);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a case-variant ancestor of a missing reserved root', async () => {
+    const root = await mkdtemp(join(REAL_DIR, 'qwen-clone-case-'));
+    const documents = join(root, 'Documents');
+    await mkdir(documents);
+    const target = join(documents, 'qwen code');
+    const conversations = join(documents, 'Qwen Code', 'Conversations');
+    const cloner = createWorkspaceGitCloner({ runner: blockingRunner });
+    try {
+      const { app } = createApp({
+        workspaceRegistry: createMockRegistry([
+          makeRuntime('/Users/test', { primary: true }),
+        ]),
+        workspaceGitCloner: cloner,
+        reservedWorkspaceRoots: [conversations],
+      });
+      const res = await request(app).post('/workspaces').send({
+        kind: 'git',
+        url: 'https://example.com/org/repo.git',
+        target,
+      });
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('target_reserved');
+      await expect(stat(target)).rejects.toBeDefined();
+    } finally {
+      await cloner.sealAndWait().catch(() => undefined);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a clone target reached through a dangling reserved-root symlink', async () => {
+    const root = await mkdtemp(join(REAL_DIR, 'qwen-clone-dangling-'));
+    const target = join(root, 'missing-documents');
+    const documents = join(root, 'Documents');
+    await symlink(target, documents);
+    const conversations = join(documents, 'Qwen Code', 'Conversations');
+    const cloner = createWorkspaceGitCloner({ runner: blockingRunner });
+    try {
+      const { app } = createApp({
+        workspaceRegistry: createMockRegistry([
+          makeRuntime('/Users/test', { primary: true }),
+        ]),
+        workspaceGitCloner: cloner,
+        reservedWorkspaceRoots: [conversations],
+      });
+      const res = await request(app).post('/workspaces').send({
+        kind: 'git',
+        url: 'https://example.com/org/repo.git',
+        target,
+      });
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('target_reserved');
+      await expect(stat(target)).rejects.toBeDefined();
+    } finally {
+      await cloner.sealAndWait().catch(() => undefined);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves a relative dangling symlink from its physical parent', async () => {
+    const root = await mkdtemp(join(REAL_DIR, 'qwen-clone-relative-link-'));
+    const storage = join(root, 'storage');
+    const userHome = join(storage, 'user');
+    await mkdir(userHome, { recursive: true });
+    const logicalHome = join(root, 'logical-home');
+    await symlink(userHome, logicalHome);
+    await symlink('../documents-storage', join(userHome, 'Documents'));
+    const target = join(storage, 'documents-storage');
+    const conversations = join(
+      logicalHome,
+      'Documents',
+      'Qwen Code',
+      'Conversations',
+    );
+    const cloner = createWorkspaceGitCloner({ runner: blockingRunner });
+    try {
+      const { app } = createApp({
+        workspaceRegistry: createMockRegistry([
+          makeRuntime('/Users/test', { primary: true }),
+        ]),
+        workspaceGitCloner: cloner,
+        reservedWorkspaceRoots: [conversations],
+      });
+      const res = await request(app).post('/workspaces').send({
+        kind: 'git',
+        url: 'https://example.com/org/repo.git',
+        target,
+      });
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('target_reserved');
+      await expect(stat(target)).rejects.toBeDefined();
+    } finally {
+      await cloner.sealAndWait().catch(() => undefined);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the Live runtime outside an active clone target', async () => {
+    const root = await mkdtemp(join(REAL_DIR, 'qwen-live-clone-'));
+    const target = join(root, 'Qwen Code');
+    const conversations = join(target, 'Conversations');
+    const cloner = createWorkspaceGitCloner({ runner: blockingRunner });
+    const registry = createMockRegistry([
+      makeRuntime('/Users/test', { primary: true }),
+    ]);
+    const runtime = makeRuntime(conversations, {
+      provenance: 'live-conversation',
+      removable: false,
+    });
+    const createWorkspaceRuntime = vi.fn().mockResolvedValue(runtime);
+    try {
+      const { app, handle } = createApp({
+        workspaceRegistry: registry,
+        workspaceGitCloner: cloner,
+        createWorkspaceRuntime,
+        runtimeRemoval: createRemovalController(),
+      });
+      const started = await request(app).post('/workspaces').send({
+        kind: 'git',
+        url: 'https://example.com/org/repo.git',
+        target,
+      });
+      expect(started.status).toBe(202);
+
+      await expect(
+        handle.publishOwnedRuntime(
+          conversations,
+          'live-conversation',
+          () => undefined,
+        ),
+      ).rejects.toThrow('nests with an existing workspace');
+      expect(createWorkspaceRuntime).not.toHaveBeenCalled();
+
+      await cloner.cancel(started.body.jobId);
+    } finally {
+      await cloner.sealAndWait().catch(() => undefined);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects extra fields on a git clone request', async () => {
+    const { app } = createApp({
+      workspaceGitCloner: createWorkspaceGitCloner({ runner: blockingRunner }),
+    });
+    const res = await request(app).post('/workspaces').send({
+      kind: 'git',
+      url: 'https://example.com/org/repo.git',
+      target: '/tmp/qwen-extra-key-repo',
+      persist: true,
+    });
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('invalid_workspace_request');
+  });
+
+  it('rejects a clone target inside the managed scratch root', async () => {
+    const parent = await mkdtemp(join(REAL_DIR, 'qwen-clone-scratch-'));
+    const scratchRoot = prepareManagedScratchRoot(join(parent, 'root'), []);
+    await mkdir(scratchRoot.canonicalRoot, { recursive: true });
+    const target = join(scratchRoot.canonicalRoot, 'scratch-foreign');
+    const cloner = createWorkspaceGitCloner({ runner: blockingRunner });
+    try {
+      const { app } = createApp({
+        workspaceRegistry: createMockRegistry([
+          makeRuntime('/Users/test', { primary: true }),
+        ]),
+        workspaceGitCloner: cloner,
+        managedScratchRoot: scratchRoot,
+      });
+      const res = await request(app).post('/workspaces').send({
+        kind: 'git',
+        url: 'https://example.com/org/repo.git',
+        target,
+      });
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('scratch_root_conflict');
+      await expect(stat(target)).rejects.toBeDefined();
+    } finally {
+      await cloner.sealAndWait().catch(() => undefined);
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a clone target equal to a registered workspace', async () => {
+    const root = await mkdtemp(join(REAL_DIR, 'qwen-clone-equal-'));
+    const target = join(root, 'workspace');
+    await mkdir(target);
+    const cloner = createWorkspaceGitCloner({ runner: blockingRunner });
+    try {
+      const { app } = createApp({
+        workspaceRegistry: createMockRegistry([
+          makeRuntime('/Users/test', { primary: true }),
+          makeRuntime(target),
+        ]),
+        workspaceGitCloner: cloner,
+      });
+      const res = await request(app).post('/workspaces').send({
+        kind: 'git',
+        url: 'https://example.com/org/repo.git',
+        target,
+      });
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('target_nested');
+    } finally {
+      await cloner.sealAndWait().catch(() => undefined);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects persisting an existing workspace under an active clone target', async () => {
+    const root = await mkdtemp(join(REAL_DIR, 'qwen-clone-promotion-'));
+    const outer = join(root, 'outer');
+    const child = join(outer, 'child');
+    const cloner = createWorkspaceGitCloner({ runner: blockingRunner });
+    try {
+      const registry = createMockRegistry([
+        makeRuntime('/Users/test', { primary: true }),
+      ]);
+      const { app } = createApp({
+        workspaceRegistry: registry,
+        workspaceGitCloner: cloner,
+        workspaceRegistrationStore: {} as unknown as WorkspaceRegistrationStore,
+      });
+      const started = await request(app).post('/workspaces').send({
+        kind: 'git',
+        url: 'https://example.com/org/repo.git',
+        target: outer,
+      });
+      expect(started.status).toBe(202);
+
+      await mkdir(child);
+      registry.add(makeRuntime(child));
+
+      const res = await request(app).post('/workspaces').send({
+        cwd: child,
+        persist: true,
+      });
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('workspace_nested');
+
+      await cloner.cancel(started.body.jobId);
+    } finally {
+      await cloner.sealAndWait().catch(() => undefined);
+      await rm(root, { recursive: true, force: true });
     }
   });
 });

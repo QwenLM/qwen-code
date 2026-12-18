@@ -1,0 +1,335 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it } from 'vitest';
+import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import {
+  buildSessionTree,
+  countSessionTreeRoots,
+  findSessionTreeRootIndex,
+  readSessionTreeExpanded,
+  resolveSessionTreePreview,
+  resolveSessionTreeVisibleRootCount,
+  sliceSessionTreeRows,
+  summarizeSessionTreeChildStatus,
+  writeSessionTreeExpanded,
+} from './sessionTree';
+import { deriveSessionStacks } from './session-stack';
+
+function session(
+  sessionId: string,
+  parentSessionId?: string,
+  patch: Partial<DaemonSessionSummary> = {},
+): DaemonSessionSummary {
+  return {
+    sessionId,
+    workspaceCwd: '/w',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    displayName: sessionId,
+    ...(parentSessionId ? { parentSessionId } : {}),
+    ...patch,
+  };
+}
+
+const ids = (rows: ReturnType<typeof buildSessionTree>) =>
+  rows.map((row) => `${row.session.sessionId}:${row.depth}`);
+
+afterEach(() => {
+  window.localStorage.clear();
+});
+
+describe('buildSessionTree', () => {
+  it('keeps a page without lineage flat', () => {
+    const rows = buildSessionTree([session('a'), session('b')]);
+
+    expect(ids(rows)).toEqual(['a:0', 'b:0']);
+    expect(rows.every((row) => row.childCount === 0)).toBe(true);
+    expect(rows.every((row) => !row.expanded)).toBe(true);
+  });
+
+  it('hides children under a collapsed parent', () => {
+    const rows = buildSessionTree([
+      session('parent'),
+      session('child-1', 'parent'),
+      session('child-2', 'parent'),
+      session('other'),
+    ]);
+
+    expect(ids(rows)).toEqual(['parent:0', 'other:0']);
+    expect(rows[0]!.childCount).toBe(2);
+    expect(rows[0]!.expanded).toBe(false);
+  });
+
+  it('emits children directly after their expanded parent', () => {
+    const rows = buildSessionTree(
+      [
+        session('child-1', 'parent'),
+        session('parent'),
+        session('other'),
+        session('child-2', 'parent'),
+      ],
+      { expandedParentIds: new Set(['parent']) },
+    );
+
+    expect(ids(rows)).toEqual([
+      'parent:0',
+      'child-1:1',
+      'child-2:1',
+      'other:0',
+    ]);
+    expect(rows[0]!.expanded).toBe(true);
+    expect(rows[1]!.expanded).toBe(false);
+    expect(rows[1]!.childCount).toBe(0);
+  });
+
+  it('lets a forced parent expand over the stored toggle', () => {
+    const rows = buildSessionTree(
+      [session('parent'), session('child', 'parent')],
+      { forceExpandedParentIds: new Set(['parent']) },
+    );
+
+    expect(ids(rows)).toEqual(['parent:0', 'child:1']);
+  });
+
+  it('keeps a child flat when its parent is outside the page', () => {
+    const rows = buildSessionTree([
+      session('before'),
+      session('orphan', 'missing'),
+      session('a'),
+    ]);
+
+    // No sidebar list would show an unarchived child whose parent left the
+    // active catalog, so a missing anchor must not hide the row.
+    expect(ids(rows)).toEqual(['before:0', 'orphan:0', 'a:0']);
+    expect(rows[1]!.childCount).toBe(0);
+  });
+
+  it('keeps a child flat when its parent was archived out of the page', () => {
+    const rows = buildSessionTree([session('child', 'archived-parent')]);
+
+    expect(ids(rows)).toEqual(['child:0']);
+  });
+
+  it('leaves a child of an unanchored parent ungrouped instead of nesting it', () => {
+    const rows = buildSessionTree([
+      session('middle', 'missing'),
+      session('leaf', 'middle'),
+    ]);
+
+    expect(ids(rows)).toEqual(['middle:0', 'leaf:0']);
+  });
+
+  it('marks only the trailing child of each expanded parent with isLastChild', () => {
+    const rows = buildSessionTree(
+      [
+        session('parent'),
+        session('child-1', 'parent'),
+        session('child-2', 'parent'),
+        session('single-parent'),
+        session('single-child', 'single-parent'),
+      ],
+      { expandedParentIds: new Set(['parent', 'single-parent']) },
+    );
+
+    expect(rows.map((row) => [row.session.sessionId, row.isLastChild])).toEqual(
+      [
+        ['parent', false],
+        ['child-1', false],
+        ['child-2', true],
+        ['single-parent', false],
+        ['single-child', true],
+      ],
+    );
+  });
+
+  it('summarizes child status with precedence approval > input > error > running > unread > null', () => {
+    const unread = (s: DaemonSessionSummary) => s.sessionId === 'unread-child';
+    const idleChild = session('idle', 'p');
+    const unreadChild = session('unread-child', 'p');
+    const runningChild = session('running', 'p', { hasActivePrompt: true });
+    const bgRunningChild = session('bg', 'p', {
+      hasRunningBackgroundTasks: true,
+    });
+    const errorChild = session('err', 'p', { hasTurnError: true });
+    const inputChild = session('input', 'p', {
+      isWaitingForUserQuestion: true,
+    });
+    const approvalChild = session('approval', 'p', {
+      isWaitingForPermission: true,
+    });
+
+    expect(summarizeSessionTreeChildStatus([idleChild], unread)).toBeNull();
+    expect(
+      summarizeSessionTreeChildStatus([idleChild, unreadChild], unread),
+    ).toBe('unread');
+    expect(
+      summarizeSessionTreeChildStatus([unreadChild, bgRunningChild], unread),
+    ).toBe('running');
+    expect(
+      summarizeSessionTreeChildStatus([unreadChild, runningChild], unread),
+    ).toBe('running');
+    expect(
+      summarizeSessionTreeChildStatus([runningChild, errorChild], unread),
+    ).toBe('error');
+    expect(
+      summarizeSessionTreeChildStatus([errorChild, inputChild], unread),
+    ).toBe('input');
+    expect(
+      summarizeSessionTreeChildStatus([inputChild, approvalChild], unread),
+    ).toBe('approval');
+
+    const rows = buildSessionTree([session('p'), unreadChild, inputChild], {
+      isSessionUnread: unread,
+    });
+    expect(rows[0]!.childStatus).toBe('input');
+  });
+
+  it('counts, slices, and indexes expanded trees by top-level root budget', () => {
+    const rows = buildSessionTree(
+      [
+        session('r0'),
+        session('r1'),
+        session('r2'),
+        session('r3'),
+        session('r4'),
+        session('c4-1', 'r4'),
+        session('c4-2', 'r4'),
+        session('r5'),
+      ],
+      { expandedParentIds: new Set(['r4']) },
+    );
+
+    expect(countSessionTreeRoots(rows)).toBe(6);
+    expect(ids(sliceSessionTreeRows(rows, 5))).toEqual([
+      'r0:0',
+      'r1:0',
+      'r2:0',
+      'r3:0',
+      'r4:0',
+      'c4-1:1',
+      'c4-2:1',
+    ]);
+    expect(sliceSessionTreeRows(rows, 0)).toEqual([]);
+    expect(findSessionTreeRootIndex(rows, (s) => s.sessionId === 'c4-2')).toBe(
+      4,
+    );
+    expect(findSessionTreeRootIndex(rows, (s) => s.sessionId === 'r5')).toBe(5);
+    expect(
+      findSessionTreeRootIndex(rows, (s) => s.sessionId === 'missing'),
+    ).toBe(-1);
+  });
+
+  it('widens effective preview root budget to reveal an active child beyond the base limit without dropping Show more', () => {
+    const rows = buildSessionTree(
+      [
+        session('r0'),
+        session('r1'),
+        session('r2'),
+        session('r3'),
+        session('r4'),
+        session('r5'),
+        session('c5-active', 'r5'),
+        session('r6'),
+      ],
+      { forceExpandedParentIds: new Set(['r5']) },
+    );
+
+    expect(resolveSessionTreeVisibleRootCount(rows, 5, 'c5-active')).toBe(6);
+    expect(resolveSessionTreeVisibleRootCount(rows, 5, 'r1')).toBe(5);
+    expect(resolveSessionTreeVisibleRootCount(rows, 5, 'missing')).toBe(5);
+    expect(resolveSessionTreeVisibleRootCount(rows, 5, undefined)).toBe(5);
+
+    const preview = resolveSessionTreePreview({
+      rows,
+      baseRootLimit: 5,
+      activeSessionId: 'c5-active',
+      canLimit: true,
+    });
+    expect(preview.rootCount).toBe(7);
+    expect(preview.visibleCount).toBe(6);
+    expect(preview.previewLimited).toBe(true);
+    expect(ids(preview.displayedRows)).toEqual([
+      'r0:0',
+      'r1:0',
+      'r2:0',
+      'r3:0',
+      'r4:0',
+      'r5:0',
+      'c5-active:1',
+    ]);
+  });
+});
+
+describe('session tree stack ordering', () => {
+  const pr = (number: number, head: string, base?: string) => ({
+    number,
+    url: `https://github.com/o/r/pull/${number}`,
+    headRefName: head,
+    ...(base ? { baseRefName: base } : {}),
+  });
+  const page = [
+    session('parent'),
+    session('c', 'parent', { prs: [pr(103, 'feat/c', 'feat/b')] }),
+    session('plain', 'parent'),
+    session('b', 'parent', { prs: [pr(102, 'feat/b', 'feat/a')] }),
+    session('a', 'parent', { prs: [pr(101, 'feat/a')] }),
+  ];
+
+  it('orders stacked children bottom to top and pins unrelated children to their own slot', () => {
+    const stacks = deriveSessionStacks(page);
+    const rows = buildSessionTree(page, {
+      expandedParentIds: new Set(['parent']),
+      stacks,
+    });
+
+    expect(ids(rows)).toEqual(['parent:0', 'a:1', 'plain:1', 'b:1', 'c:1']);
+    expect(rows.map((row) => row.stack?.stackPosition ?? null)).toEqual([
+      null,
+      1,
+      null,
+      2,
+      3,
+    ]);
+    expect(rows[rows.length - 1]!.isLastChild).toBe(true);
+    expect(rows.slice(1).every((row) => row.depth === 1)).toBe(true);
+  });
+
+  it('keeps the page order when no stack map is supplied', () => {
+    const rows = buildSessionTree(page, {
+      expandedParentIds: new Set(['parent']),
+    });
+
+    expect(ids(rows)).toEqual(['parent:0', 'c:1', 'plain:1', 'b:1', 'a:1']);
+    expect(rows.every((row) => row.stack === undefined)).toBe(true);
+  });
+
+  it('carries stack info on a top-level row without changing its depth', () => {
+    const topLevel = [
+      session('a', undefined, { prs: [pr(101, 'feat/a')] }),
+      session('b', undefined, { prs: [pr(102, 'feat/b', 'feat/a')] }),
+    ];
+    const rows = buildSessionTree(topLevel, {
+      stacks: deriveSessionStacks(topLevel),
+    });
+
+    expect(ids(rows)).toEqual(['a:0', 'b:0']);
+    expect(rows.map((row) => row.stack?.stackSize)).toEqual([2, 2]);
+  });
+});
+
+describe('session tree expansion storage', () => {
+  it('round-trips expanded parent ids per storage id', () => {
+    writeSessionTreeExpanded('ws-a', new Set(['p1', 'p2']));
+
+    expect([...readSessionTreeExpanded('ws-a')].sort()).toEqual(['p1', 'p2']);
+    expect([...readSessionTreeExpanded('ws-b')]).toEqual([]);
+  });
+
+  it('ignores malformed stored values', () => {
+    window.localStorage.setItem(
+      'qwen.web-shell.sidebar.session-tree-expanded:ws-a',
+      '{"not":"an array"}',
+    );
+
+    expect([...readSessionTreeExpanded('ws-a')]).toEqual([]);
+  });
+});

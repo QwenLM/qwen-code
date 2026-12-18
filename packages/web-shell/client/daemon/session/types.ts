@@ -8,6 +8,8 @@ import type { ReactNode } from 'react';
 import type {
   CreateSessionRequest,
   DaemonBranchSessionRequest,
+  DaemonWorktreeBranchResult,
+  DaemonWorktreeHandoffResult,
   DaemonCapabilities,
   DaemonBackgroundTurn,
   DaemonEvent,
@@ -23,6 +25,7 @@ import type {
   DaemonMidTurnMessageResult,
   DaemonMidTurnMessagesResult,
   DaemonRemoveMidTurnMessageResult,
+  DaemonReorderMidTurnMessagesResult,
   DaemonSendMidTurnMessagesNowResult,
   DaemonPendingPromptsResult,
   DaemonRemovePendingPromptResult,
@@ -33,14 +36,18 @@ import type {
   DaemonRewindResult,
   DaemonRewindSnapshotInfo,
   DaemonSession,
+  DaemonSessionClient,
+  DaemonSessionPrInfo,
   DaemonSessionSummary,
   DaemonSessionSupportedCommandsStatus,
+  DaemonSessionCancelableTaskKind,
+  DaemonSessionTaskRuntimeOptions,
   DaemonSessionTaskRuntimeStatus,
-  DaemonSessionTaskWithWorkflowStatus,
   DaemonSessionTasksStatus,
   DaemonSessionWorkflowTaskStatus,
   DaemonSessionWorkflowTasksStatus,
   DaemonSessionStatsStatus,
+  DaemonSessionArtifact,
   DaemonSessionArtifactsEnvelope,
   DaemonSessionArtifactInput,
   DaemonSessionArtifactMutationResult,
@@ -64,9 +71,12 @@ import type {
   PromptContentBlock,
   PromptResult,
   ReasoningSelection,
+  ReasoningSelectionOptions,
   SessionMetadataResult,
   SetModelResult,
 } from '@qwen-code/sdk/daemon';
+import type { TranscriptTooLargeInfo } from './transcript-too-large.js';
+import type { DaemonConnectionRetryStatus } from './retry-status.js';
 
 export type DaemonConnectionStatus =
   | 'idle'
@@ -95,8 +105,25 @@ export interface DaemonStandaloneConnectionState {
   errorCode?: string;
 }
 
+export interface DaemonWorkflowMode {
+  requested: boolean;
+  available: boolean;
+  effective: boolean;
+  reason?: string;
+}
+
+export type DaemonWorkflowModeStatus =
+  | 'unbound'
+  | 'unknown'
+  | 'syncing'
+  | 'ready'
+  | 'unsupported';
+
 export interface DaemonConnectionState {
   status: DaemonConnectionStatus;
+  followupScope?: string;
+  /** Typed restore-integrity failure waiting for user intervention. */
+  worktreeRestoreCode?: string;
   runtimeStopped?: boolean;
   runtimeStopPersistenceUnconfirmed?: boolean;
   capacityRecovery?: {
@@ -132,6 +159,9 @@ export interface DaemonConnectionState {
   models?: DaemonModelInfo[];
   currentModel?: string;
   reasoning?: DaemonReasoningControls;
+  workflowMode?: DaemonWorkflowMode;
+  workflowModeStatus?: DaemonWorkflowModeStatus;
+  workflowModePending?: boolean;
   currentMode?: string;
   planExecutionMode?: string;
   displayName?: string;
@@ -141,10 +171,19 @@ export interface DaemonConnectionState {
   /** Authoritative Goal v2 state for the current session. */
   goalState?: GoalSnapshotV2;
   backgroundTurn?: DaemonBackgroundTurn;
+  /** Live model-retry backoff state; `null` records an SSE clear that supersedes a snapshot. */
+  retryStatus?: DaemonConnectionRetryStatus;
+  /** Browser-owned send, including the gap before an authoritative user echo. */
+  localPrompt?: {
+    sessionId: string;
+    startedAt: number;
+    previousPromptBlockId?: string;
+  };
   /** Stops a lagging live-state snapshot from reviving the finished execution. */
   finishedBackgroundTurnId?: string;
   /** Local monotonic time; orders background events against live-state requests. */
   backgroundTurnObservedAt?: number;
+  contextSummaryCount?: number;
   /** Current context-window occupancy, used with contextWindow for percentages. */
   tokenCount?: number;
   contextWindow?: number;
@@ -156,11 +195,66 @@ export interface DaemonConnectionState {
   loadingTranscript?: boolean;
   /** True while replaying buffered events after a reconnect. */
   catchingUp?: boolean;
+  /**
+   * True when the active session was freshly created by this client
+   * (`attached === false`, empty replay snapshot, no active prompt or
+   * background work). Cleared automatically on the first session activity,
+   * reload, or reconnect.
+   */
+  freshEmptySession?: boolean;
+  /**
+   * Restored artifact snapshot embedded in the load response. Available before
+   * the replay renders so a session-level artifact entry can appear early;
+   * live updates still come from the gated artifact fetch.
+   */
+  restoredArtifacts?: DaemonSessionArtifact[];
+  /**
+   * Session the restoredArtifacts snapshot belongs to. The optimistic session
+   * switch moves sessionId before the new restore lands, so consumers must
+   * only use the snapshot when this matches the current sessionId — otherwise
+   * the previous session's artifacts leak under the new one.
+   */
+  restoredArtifactsSessionId?: string;
+  /**
+   * Artifact count captured from the session-list summary at click time, so
+   * the header artifact entry can show it before the load response lands.
+   * A hint only: the load-embedded snapshot and the gated fetch supersede it,
+   * and the provider clears it once authoritative data commits.
+   */
+  artifactCountHint?: number;
+  /**
+   * Session the artifactCountHint belongs to. Same keying contract as
+   * restoredArtifactsSessionId: consumers must only use the hint when this
+   * matches the current sessionId.
+   */
+  artifactCountHintSessionId?: string;
+  /**
+   * Session title captured from a list/search summary or handoff at switch
+   * time, shown in the header while the load response is in flight (and until
+   * status/catalog hydration settles on daemons that omit displayName from
+   * `/load`). Keyed to `displayNameHintSessionId` so a switch cannot leak the
+   * previous session's title.
+   */
+  displayNameHint?: string;
+  /** Session the displayNameHint belongs to. */
+  displayNameHintSessionId?: string;
   error?: string;
   /** Latest HTTP error status kept for diagnostics; use missingSession for UI. */
   errorStatus?: number;
   /** True only when the server confirmed the current session is missing. */
   missingSession?: boolean;
+  /**
+   * True while the connection is parked on the daemon's terminal 409
+   * `session_archived` answer for the session it tried to load.
+   */
+  sessionArchived?: boolean;
+  /**
+   * Structured metadata for a terminal `413 transcript_too_large` answer, so
+   * the view can render a localized recovery card instead of the raw daemon
+   * string. Survives a reload of the same session so a failed reopen keeps its
+   * card; retired by a fulfilled load, a session clear, or a different session.
+   */
+  transcriptTooLarge?: TranscriptTooLargeInfo;
 }
 
 export interface DaemonReasoningControls {
@@ -192,8 +286,15 @@ export interface DaemonSessionProviderProps {
   workspaceCwd?: string;
   /** Explicit product context. Legacy callers may continue using workspaceCwd. */
   sessionContext?: DaemonProductSessionContext;
+  sessionAdapter?: import('./session-adapter.js').SessionAdapter;
   /** Session id to load. Undefined keeps the page empty until a prompt creates one. */
   sessionId?: string;
+  /**
+   * Generation the session's workspace must still have. Every load and
+   * reconnect sends it; the daemon refuses once the workspace was
+   * registered again.
+   */
+  workspaceGeneration?: string;
   /** Stable client identity to reuse for session-scoped daemon requests. */
   clientId?: string;
   /**
@@ -278,6 +379,7 @@ export interface DaemonPromptSettledEvent {
   sessionId: string;
   promptId: string;
   outcome: DaemonPromptSettlementOutcome;
+  replay?: boolean;
   /**
    * The client that submitted the prompt, from the terminal frame's
    * envelope. Lets a submitter recognise its own turn when the admission
@@ -315,7 +417,9 @@ export type DaemonNoticeOperation =
   | 'continue_session'
   | 'send_shell_command'
   | 'switch_model'
+  | 'retry_now'
   | 'set_reasoning_effort'
+  | 'set_workflow_mode'
   | 'set_approval_mode'
   | 'submit_permission'
   | 'cancel_prompt'
@@ -325,6 +429,7 @@ export type DaemonNoticeOperation =
   | 'create_session'
   | 'close_session'
   | 'rename_session'
+  | 'bind_session_pr'
   | 'release_session'
   | 'list_sessions'
   | 'load_context'
@@ -348,6 +453,8 @@ export type DaemonNoticeOperation =
   | 'generate_session_content'
   | 'btw_session'
   | 'branch_session'
+  | 'create_worktree_branch'
+  | 'handoff_worktree'
   | 'fork_session'
   | 'record_session'
   | 'stream'
@@ -362,6 +469,11 @@ export interface DaemonSessionNotice {
   message: string;
   debugMessage?: string;
   recoverable?: boolean;
+  gitLock?: {
+    stale: boolean;
+    lockPath: string;
+    ageMs?: number;
+  };
   sourceRetry?: () => Promise<void>;
   createdAt: number;
 }
@@ -382,6 +494,7 @@ export interface DaemonModelInfo {
   id: string;
   baseModelId?: string;
   label: string;
+  description?: string;
   authType?: string;
   contextWindow?: number;
   modalities?: {
@@ -402,6 +515,7 @@ export interface DaemonCommandInfo {
   argumentHint?: string;
   autoSubmit?: boolean;
   source?: string;
+  displayCategory?: 'skill';
   altNames?: string[];
   raw: DaemonAvailableCommand;
 }
@@ -409,10 +523,21 @@ export interface DaemonCommandInfo {
 export interface SendPromptOptions {
   /** Original text declared at the user submission boundary, before host preparation. */
   submittedPrompt?: string;
+  /** Keep host-initiated commands out of the user's cross-device input history. */
+  suppressInputHistory?: boolean;
   source?: 'mcp-app';
   optimisticUserMessage?: boolean;
+  /** Keep the new session attached until its first submission is decided. */
+  keepOnNavigation?: boolean;
+  /**
+   * Existing transcript user block the admitted prompt binds to. Needed when
+   * `optimisticUserMessage: false` reuses the block a failed attempt already
+   * appended, so admission still has a block to bind.
+   */
+  bindBlockId?: string;
   images?: DaemonPromptImage[];
   files?: DaemonPromptFile[];
+  extraBlocks?: readonly PromptContentBlock[];
   inputAnnotations?: DaemonInputAnnotation[];
   /**
    * When true, the daemon strips orphaned user entries from the chat
@@ -422,8 +547,10 @@ export interface SendPromptOptions {
   retry?: boolean;
   /** Fired after local validation, immediately before dispatch to the daemon. */
   onAdmissionStarted?: () => void;
-  /** Revalidates the caller before every HTTP attempt, including client recovery. */
-  beforeDispatch?: (clientId: string | undefined) => void;
+  /** Caller-generated key used to deduplicate retried prompt admissions. */
+  idempotencyKey?: string;
+  /** Client-only revalidation, awaited before every HTTP attempt including recovery. */
+  beforeDispatch?: (clientId: string | undefined) => void | Promise<void>;
   /**
    * Fired once the daemon has ACCEPTED the prompt (admission), before the turn
    * runs to completion. Lets a caller act on "the prompt reached the session"
@@ -436,7 +563,7 @@ export interface SendPromptOptions {
 }
 
 export interface SubmitPromptOptions
-  extends Omit<SendPromptOptions, 'beforeDispatch' | 'source'> {
+  extends Omit<SendPromptOptions, 'beforeDispatch' | 'source' | 'bindBlockId'> {
   sessionId?: string;
   signal?: AbortSignal;
 }
@@ -447,6 +574,12 @@ export interface PendingPromptActionOptions {
 
 export interface GetTasksActionOptions {
   silent?: boolean;
+  /** Also list this session's launches that the daemon follows. */
+  includeSubSessions?: boolean;
+  /** Include the ones on linked daemons. */
+  includeRemoteSubSessions?: boolean;
+  /** Include bounded recent event buffers for monitor tasks. */
+  includeMonitorEvents?: boolean;
 }
 
 export interface DaemonPromptImage {
@@ -530,18 +663,48 @@ export interface DaemonSessionActions {
     text: string,
     options?: SubmitPromptOptions,
   ): Promise<SubmitPromptResult>;
+  /**
+   * Admission-only dispatch to a session created for a first prompt whose
+   * submitter navigated away during creation. The client is not the
+   * provider's current session: nothing is written to the transcript store,
+   * prompt status, or connection. The turn runs on the daemon after the
+   * client detaches; a later loadSession attaches fresh.
+   */
+  sendDetachedPrompt(
+    session: DaemonSessionClient,
+    text: string,
+    options?: Pick<
+      SendPromptOptions,
+      | 'submittedPrompt'
+      | 'suppressInputHistory'
+      | 'images'
+      | 'files'
+      | 'extraBlocks'
+      | 'inputAnnotations'
+      | 'retry'
+      | 'idempotencyKey'
+      | 'onAdmissionStarted'
+      | 'onAdmitted'
+    > & {
+      /** Extra guard for an operation during detached client recovery. */
+      beforeDetachedDispatch?: SendPromptOptions['beforeDispatch'];
+    },
+  ): Promise<SubmitPromptResult>;
   cancel(): Promise<void>;
+  retryNow(): Promise<{ skipped: boolean }>;
   setModel(modelId: string): Promise<SetModelResult>;
   refreshModels(
     beforeRefresh?: (target: {
       workspaceCwd: string;
       sessionId?: string;
     }) => void | Promise<void>,
+    options?: { reloadProviders?: boolean },
   ): Promise<void>;
 
+  setWorkflowMode(requested: boolean): Promise<void>;
   setReasoningEffort(
     value: ReasoningSelection,
-    opts?: { persist?: boolean },
+    opts?: ReasoningSelectionOptions,
   ): Promise<void>;
   setApprovalMode(
     mode: DaemonApprovalMode,
@@ -569,8 +732,28 @@ export interface DaemonSessionActions {
     options?: {
       workspaceCwd?: string;
       sessionContext?: DaemonProductSessionContext;
+      /** Artifact count from the clicked session's list summary, shown in
+       * the header entry before the load response lands. Omit when unknown. */
+      artifactCountHint?: number;
+      /** Display title from the clicked session's summary or handoff, shown
+       * in the header before the load response lands. Omit when unknown. */
+      displayNameHint?: string;
+      /**
+       * Hydrated client returned by restoreWorktreeSession. Ownership moves
+       * to this load; the provider consumes its replay instead of loading again.
+       */
+      restoredSession?: DaemonSessionClient;
     },
   ): Promise<void>;
+  /**
+   * Restore a retained worktree into a hydrated client without binding it to
+   * this provider. Pass the result to loadSession, or detach it if navigation
+   * never takes ownership.
+   */
+  restoreWorktreeSession(
+    sessionId: string,
+    options: { workspaceCwd: string },
+  ): Promise<DaemonSessionClient>;
   /** `memory` replay is reserved for the provider's live-journal repair. */
   reloadSession(
     signal: AbortSignal,
@@ -596,37 +779,83 @@ export interface DaemonSessionActions {
    * `options.approvalMode` seeds the session's approval mode in the create
    * request itself, so the daemon applies it atomically at spawn instead of
    * requiring a follow-up `setApprovalMode` call.
-   * `options.modelServiceId` is a standalone-only atomic create override.
+   * `options.modelServiceId` is an atomic create override for standalone
+   * and workspace sessions. Workspace create applies it in the same
+   * `POST /session` request so the workspace default can persist and the
+   * response can report `modelApplied`.
    *
    * `options.sourceType` records immutable creator attribution.
+   *
+   * `options.keepOnNavigation` is for first-prompt creation: when the user
+   * navigates away while the detached create is in flight, return the created
+   * client without binding the connection instead of detaching it and
+   * throwing, so the caller can still dispatch the submitted prompt.
+   * `options.navigationOutcome` reports whether the connection still owns the
+   * created client.
    */
   createSession(options?: {
     workspaceCwd?: string;
     getCurrentWorkspaceCwd?: () => string | undefined;
     sessionContext?: DaemonProductSessionContext;
     modelServiceId?: string;
+    startupConfig?: CreateSessionRequest['startupConfig'];
     approvalMode?: DaemonApprovalMode;
+    planMode?: boolean;
     sourceType?: string;
+    displayName?: string;
+    titleSource?: 'manual' | 'auto';
     worktree?: { slug?: string };
     branch?: { name: string };
+    keepOnNavigation?: boolean;
+    navigationOutcome?: SessionCreationNavigation;
+    /**
+     * Draft generation that started this creation, with a live reader. A
+     * later create resets the shared navigation markers, so the bind
+     * decision also compares generations: a new draft means the originating
+     * submission was superseded even when the view looks session-less again.
+     */
+    sourceVersion?: number;
+    getCurrentSourceVersion?: () => number;
   }): Promise<DaemonSession>;
   attachSession(): Promise<void>;
-  clearSession(options?: { dropSessionContext?: boolean }): Promise<void>;
+  clearSession(options?: {
+    dropSessionContext?: boolean;
+    /** Opening a new draft lets an already submitted first prompt finish. */
+    preserveFirstPrompt?: boolean;
+  }): Promise<void>;
   newSession(): Promise<void>;
   releaseSession(sessionId: string): Promise<void>;
   closeSession(): Promise<void>;
   refreshCommands(): Promise<void>;
-  getContext(): Promise<DaemonSessionContextStatus>;
+  getContext(opts?: {
+    /** Rethrow transient failures without recording a notice. */
+    silent?: boolean;
+  }): Promise<DaemonSessionContextStatus>;
   getContextUsage(opts?: {
     detail?: boolean;
     /** Reconcile composer counters after compression, without changing billing usage. */
     syncCounters?: boolean;
+    /** Backfill the composer context window when the backend does not supply one eagerly. */
+    syncContextWindow?: boolean;
     /** Rethrow transient failures raw instead of recording a notice; for
      * surfaces that re-collect automatically and report failures inline. */
     silent?: boolean;
   }): Promise<DaemonSessionContextUsageStatus>;
   renameSession(displayName: string): Promise<SessionMetadataResult>;
-  recapSession(): Promise<DaemonSessionRecapResult>;
+  /** Manually bind a GitHub PR to the current session (supplementary registration). */
+  bindSessionPr(
+    pr: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>,
+  ): Promise<SessionMetadataResult>;
+  recapSession(options?: {
+    trigger?: 'automatic';
+  }): Promise<DaemonSessionRecapResult>;
+  /**
+   * Report a per-turn satisfied/not-satisfied mark to telemetry.
+   * Best-effort: with no live session this is a no-op, and failures are
+   * logged, never surfaced as notices — the local mark never depends on
+   * the outcome.
+   */
+  rateAssistantTurn(promptId: string, rating: 'up' | 'down'): Promise<void>;
   generateSessionContent(
     prompt: string,
     opts?: { signal?: AbortSignal },
@@ -645,6 +874,11 @@ export interface DaemonSessionActions {
       silent?: boolean;
     },
   ): Promise<DaemonRewindResult>;
+  btwSessionStream(
+    question: string,
+    opts?: { signal?: AbortSignal },
+  ): AsyncGenerator<{ type: 'answer' | 'done'; answer: string }>;
+  /** Legacy JSON action retained for existing daemon-react-sdk consumers. */
   btwSession(
     question: string,
     opts?: { signal?: AbortSignal },
@@ -653,6 +887,20 @@ export interface DaemonSessionActions {
     attachment: DaemonPromptImage | DaemonPromptFile,
     opts?: { signal?: AbortSignal; sessionId?: string },
   ): Promise<DaemonSessionAttachmentReference>;
+  preparePastedImage?(
+    image: DaemonPromptImage,
+    options: {
+      sessionId: string;
+      signal: AbortSignal;
+      onProgress: (fraction: number) => void;
+    },
+  ): Promise<
+    | {
+        session: DaemonSessionClient;
+        reference: DaemonSessionAttachmentReference;
+      }
+    | undefined
+  >;
   readAttachment(attachmentId: string): Promise<DaemonSessionAttachmentData>;
   /** List every attachment currently stored for the session, upload order. */
   listAttachments(): Promise<DaemonSessionAttachmentReference[]>;
@@ -690,6 +938,12 @@ export interface DaemonSessionActions {
   sendMidTurnMessagesNow(
     opts?: PendingPromptActionOptions,
   ): Promise<DaemonSendMidTurnMessagesNowResult>;
+  reorderMidTurnMessages(
+    messageId: string,
+    targetId: string,
+    position: 'before' | 'after',
+    opts?: PendingPromptActionOptions,
+  ): Promise<DaemonReorderMidTurnMessagesResult>;
   /**
    * Best-effort reconciliation snapshot (queue + delivery-state rings) from the
    * daemon. Resolves `undefined` (never throws/raises a notice) when there
@@ -709,14 +963,19 @@ export interface DaemonSessionActions {
     opts?: PendingPromptActionOptions,
   ): Promise<DaemonRemovePendingPromptResult>;
   sendShellCommand(command: string): Promise<DaemonShellCommandResult>;
+  cancelShellCommand?(command?: string, executionId?: string): void;
   getTasks(opts?: GetTasksActionOptions): Promise<DaemonSessionTasksStatus>;
-  getTaskRuntime(taskId: string): Promise<DaemonSessionTaskRuntimeStatus>;
+  getTaskRuntime(
+    taskId: string,
+    options?: DaemonSessionTaskRuntimeOptions,
+  ): Promise<DaemonSessionTaskRuntimeStatus>;
   getWorkflowTasks(
     opts?: GetTasksActionOptions,
   ): Promise<DaemonSessionWorkflowTasksStatus>;
   cancelTask(
     taskId: string,
-    kind: DaemonSessionTaskWithWorkflowStatus['kind'],
+    kind: DaemonSessionCancelableTaskKind,
+    source?: 'cron' | 'wakeup',
   ): Promise<{ cancelled: boolean }>;
   controlWorkflowTask(
     taskId: string,
@@ -765,8 +1024,16 @@ export interface DaemonSessionActions {
     sessionId: string;
     displayName: string;
     switchStarted: boolean;
+    /** False when an initiated switch fails to load or is aborted. */
+    switchCompleted?: Promise<boolean>;
     sourceWarnings?: string[];
   }>;
+  /** "Create branch here" on the session's detached managed worktree. */
+  createWorktreeBranch(name: string): Promise<DaemonWorktreeBranchResult>;
+  /** "Hand off" between the managed worktree and the local checkout. */
+  handoffWorktree(
+    to: 'local' | 'worktree',
+  ): Promise<DaemonWorktreeHandoffResult>;
   forkSession(directive: string): Promise<DaemonForkSessionResult>;
 }
 
@@ -789,6 +1056,11 @@ export interface DaemonWorkspaceEventSignals {
   extensionsVersion: number;
   artifactsVersion: number;
   sourcesVersion?: number;
+  /**
+   * Per caller session: how many times a send it made that the daemon
+   * reports back started or settled. Re-read its sub-session tasks on change.
+   */
+  subSessionTaskVersions?: Record<string, number>;
   lastExtensionChange?: {
     status?:
       | 'installed'
@@ -811,9 +1083,20 @@ export interface DaemonWorkspaceEventSignals {
 export interface ActivePrompt {
   controller: AbortController;
   promptId?: string;
+  command?: string;
+  executionId?: string;
+  deferDetach?: (
+    session: DaemonSessionClient,
+    detach: () => Promise<void>,
+  ) => boolean;
   replayedTurnEvents?: Map<string, DaemonEvent>;
   resolve?: (result: PromptResult) => void;
   reject?: (error: unknown) => void;
+}
+
+export interface SessionCreationNavigation {
+  bound: boolean;
+  retainAttachedSession?: () => boolean;
 }
 
 export type SettledPrompt =
@@ -830,6 +1113,10 @@ export interface PendingSessionLoad {
   requestTimeoutMs?: number;
   resolve: () => void;
   reject: (error: unknown) => void;
+  completion?: Promise<void>;
   signal?: AbortSignal;
   replaySource?: 'configured' | 'memory';
+  /** Present until the provider takes ownership of this restored client. */
+  restoredSession?: DaemonSessionClient;
+  reconcilePromptActivity?: boolean;
 }

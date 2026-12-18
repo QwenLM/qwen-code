@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createHash } from 'node:crypto';
-import type { Stats } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { constants, type Stats } from 'node:fs';
 import {
   chmod,
   copyFile,
@@ -16,8 +16,13 @@ import {
   unlink,
 } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { diffLines, structuredPatch, type Hunk } from 'diff';
+import {
+  diffLines,
+  structuredPatch,
+  type StructuredPatchHunk as Hunk,
+} from 'diff';
 import { Storage } from '../config/storage.js';
+import { renameWithRetry } from '../utils/atomicFileWrite.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { MAX_DIFF_SIZE_BYTES } from '../utils/gitDiff.js';
 import {
@@ -26,6 +31,13 @@ import {
   type DescriptorFileReadSource,
 } from '../utils/file-read-source.js';
 import { MAX_SNAPSHOTS } from './file-history-limits.js';
+import {
+  canTrustVerifiedStatEntry,
+  FILE_HISTORY_SNAPSHOT_CONCURRENCY,
+  FileHistoryStatCache,
+  isSafeForStatFastPath,
+  runWithConcurrencyLimit,
+} from './file-history-stat-cache.js';
 
 export { MAX_SNAPSHOTS } from './file-history-limits.js';
 
@@ -277,43 +289,120 @@ function resolveBackupPath(backupFileName: string, sessionId: string): string {
 async function safeCopyFile(
   src: string,
   dst: string,
+  mode = 0,
 ): Promise<'ok' | 'src-missing'> {
   try {
-    await copyFile(src, dst);
+    await copyFile(src, dst, mode);
     return 'ok';
   } catch (e: unknown) {
     if (!isENOENT(e)) throw e;
     if (!(await pathExists(src))) return 'src-missing';
     await mkdir(dirname(dst), { recursive: true });
-    await copyFile(src, dst);
+    await copyFile(src, dst, mode);
     return 'ok';
   }
+}
+
+interface StatCacheTarget {
+  cache: FileHistoryStatCache;
+  trackingPath: string;
 }
 
 async function createBackup(
   filePath: string,
   version: number,
   sessionId: string,
+  statCacheTarget?: StatCacheTarget,
 ): Promise<FileHistoryBackup> {
   const backupFileName = getBackupFileName(filePath, version);
   const backupPath = resolveBackupPath(backupFileName, sessionId);
+  const statStartMs = Date.now();
+  const verificationToken = statCacheTarget?.cache.captureToken(
+    statCacheTarget.trackingPath,
+  );
 
   let srcStats: Stats;
   try {
     srcStats = await stat(filePath);
   } catch (e: unknown) {
+    statCacheTarget?.cache.invalidatePath(statCacheTarget.trackingPath);
     if (isENOENT(e)) {
       return { backupFileName: null, version, backupTime: new Date() };
     }
     throw e;
   }
 
-  const result = await safeCopyFile(filePath, backupPath);
-  if (result === 'src-missing') {
-    return { backupFileName: null, version, backupTime: new Date() };
+  // Publish only complete backups: a crash mid-copy must never leave a
+  // truncated blob at the final path, which later reads would treat as a
+  // valid checkpoint. The temporary suffix is unique per call because
+  // concurrent captures share the deterministic final path (see trackEdit);
+  // a shared name would collide on COPYFILE_EXCL and let one call's failure
+  // cleanup delete another's in-progress copy.
+  const temporaryPath = `${backupPath}.${randomUUID()}.tmp`;
+  try {
+    const result = await safeCopyFile(
+      filePath,
+      temporaryPath,
+      constants.COPYFILE_EXCL,
+    );
+    if (result === 'src-missing') {
+      // The copy may have created the temporary file before the source
+      // vanished (Windows can interrupt an open-file copy); leave nothing
+      // behind. Best-effort: a failed unlink is swept with the session.
+      await unlink(temporaryPath).catch(() => undefined);
+      statCacheTarget?.cache.invalidatePath(statCacheTarget.trackingPath);
+      return { backupFileName: null, version, backupTime: new Date() };
+    }
+    // copyFile carries the source's mode onto the temporary, which may be
+    // read-only; make it writable for the flush, then re-apply the exact
+    // source mode before publication (checkOriginFileChanged compares it).
+    await chmod(temporaryPath, (srcStats.mode & 0o7777) | 0o600);
+    // Flush the copied bytes before publication: rename is atomic in the
+    // metadata sense, but without fsync a host crash could still expose a
+    // zero-filled backup (atomicWriteFile's flush contract, issue #16896
+    // triage note 1). A sync failure routes through the cleanup below.
+    const handle = await open(temporaryPath, 'r+');
+    try {
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await chmod(temporaryPath, srcStats.mode);
+    // Same publication step as atomicWriteFile / mods store: transient
+    // EPERM/EACCES (Windows concurrent access, AV scans) retry with backoff;
+    // any other error rethrows into the caller's failed-entry semantics.
+    await renameWithRetry(temporaryPath, backupPath, 3, 50);
+  } catch (e: unknown) {
+    statCacheTarget?.cache.invalidatePath(statCacheTarget.trackingPath);
+    await unlink(temporaryPath).catch((cleanupError: unknown) => {
+      if (!isENOENT(cleanupError)) {
+        debugLogger.warn(
+          `FileHistory: failed to remove incomplete backup ${temporaryPath}: ${cleanupError}`,
+        );
+      }
+    });
+    throw e;
   }
 
-  await chmod(backupPath, srcStats.mode);
+  if (statCacheTarget) {
+    if (isSafeForStatFastPath(srcStats, statStartMs)) {
+      try {
+        const backupStats = await stat(backupPath);
+        statCacheTarget.cache.record(
+          statCacheTarget.trackingPath,
+          backupFileName,
+          srcStats,
+          backupStats,
+          statStartMs,
+          verificationToken,
+        );
+      } catch {
+        statCacheTarget.cache.invalidatePath(statCacheTarget.trackingPath);
+      }
+    } else {
+      statCacheTarget.cache.invalidatePath(statCacheTarget.trackingPath);
+    }
+  }
 
   return { backupFileName, version, backupTime: new Date() };
 }
@@ -354,6 +443,7 @@ async function checkOriginFileChanged(
   sessionId: string,
   originalStatsHint?: Stats,
   retainedStorage?: RetainedFileHistoryStorage,
+  statCacheTarget?: StatCacheTarget,
 ): Promise<boolean> {
   if (retainedStorage)
     return retainedStorage.withBackupFile(backupFileName, async (backup) =>
@@ -374,7 +464,10 @@ async function checkOriginFileChanged(
     try {
       originalStats = await stat(originalFile);
     } catch (e: unknown) {
-      if (!isENOENT(e)) return true;
+      if (!isENOENT(e)) {
+        statCacheTarget?.cache.invalidatePath(statCacheTarget.trackingPath);
+        return true;
+      }
     }
   }
 
@@ -389,25 +482,64 @@ async function checkOriginFileChanged(
   try {
     backupStats = await stat(backupPath);
   } catch {
+    statCacheTarget?.cache.invalidatePath(statCacheTarget.trackingPath);
     return true;
   }
 
-  if (originalStats === null) return true;
+  if (originalStats === null) {
+    statCacheTarget?.cache.invalidatePath(statCacheTarget.trackingPath);
+    return true;
+  }
 
   if (
     originalStats.mode !== backupStats.mode ||
     originalStats.size !== backupStats.size
   ) {
+    statCacheTarget?.cache.invalidatePath(statCacheTarget.trackingPath);
     return true;
   }
 
+  const cached = statCacheTarget?.cache.get(statCacheTarget.trackingPath);
+  if (
+    cached &&
+    canTrustVerifiedStatEntry(
+      cached,
+      backupFileName,
+      originalStats,
+      backupStats,
+      Date.now(),
+    )
+  ) {
+    return false;
+  }
+
+  const readStartMs = Date.now();
+  const verificationToken = statCacheTarget?.cache.captureToken(
+    statCacheTarget.trackingPath,
+  );
   try {
     const [originalContent, backupContent] = await Promise.all([
       readFile(originalFile),
       readFile(backupPath),
     ]);
-    return !originalContent.equals(backupContent);
+    const unchanged = originalContent.equals(backupContent);
+    if (statCacheTarget) {
+      if (unchanged) {
+        statCacheTarget.cache.record(
+          statCacheTarget.trackingPath,
+          backupFileName,
+          originalStats,
+          backupStats,
+          readStartMs,
+          verificationToken,
+        );
+      } else {
+        statCacheTarget.cache.invalidatePath(statCacheTarget.trackingPath);
+      }
+    }
+    return !unchanged;
   } catch {
+    statCacheTarget?.cache.invalidatePath(statCacheTarget.trackingPath);
     return true;
   }
 }
@@ -643,6 +775,7 @@ export class FileHistoryService {
     trackedFiles: new Set(),
   };
 
+  private readonly verifiedStatCache = new FileHistoryStatCache();
   private readonly sessionId: string;
   private readonly enabled: boolean;
   private readonly cwd: string;
@@ -711,6 +844,7 @@ export class FileHistoryService {
       snapshots: migrated,
       trackedFiles,
     };
+    this.verifiedStatCache.clear();
   }
 
   async validateRestoredSnapshots(): Promise<void> {
@@ -767,6 +901,7 @@ export class FileHistoryService {
     }
 
     if (missing.size === 0) return;
+    this.verifiedStatCache.invalidateBackupNames(missing);
 
     // Single synchronous pass to mark failures — minimizes the mutation
     // window so concurrent makeSnapshot/trackEdit see a consistent state.
@@ -795,6 +930,7 @@ export class FileHistoryService {
     if (!this.enabled) return;
 
     const trackingPath = this.maybeShortenFilePath(filePath);
+    this.verifiedStatCache.invalidatePath(trackingPath);
     const mostRecent = this.state.snapshots.at(-1);
 
     if (!mostRecent) {
@@ -849,6 +985,7 @@ export class FileHistoryService {
     if (!current || current.failed) {
       mostRecent.trackedFileBackups[trackingPath] = backup;
       this.state.trackedFiles.add(trackingPath);
+      this.verifiedStatCache.invalidatePath(trackingPath);
       this.recordSnapshotUpdate(mostRecent);
       debugLogger.debug(
         `FileHistory: Tracked file modification for ${filePath}`,
@@ -870,8 +1007,10 @@ export class FileHistoryService {
     const mostRecent = this.state.snapshots.at(-1);
 
     if (mostRecent) {
-      await this.joinOperations(
-        Array.from(this.state.trackedFiles, async (trackingPath) => {
+      await runWithConcurrencyLimit(
+        Array.from(this.state.trackedFiles),
+        FILE_HISTORY_SNAPSHOT_CONCURRENCY,
+        async (trackingPath) => {
           try {
             const filePath = this.maybeExpandFilePath(trackingPath);
             const latestBackup = mostRecent.trackedFileBackups[trackingPath];
@@ -909,6 +1048,7 @@ export class FileHistoryService {
             }
 
             if (!fileStats) {
+              this.verifiedStatCache.invalidatePath(trackingPath);
               trackedFileBackups[trackingPath] = {
                 backupFileName: null,
                 version: nextVersion,
@@ -916,6 +1056,11 @@ export class FileHistoryService {
               };
               return;
             }
+
+            const statCacheTarget: StatCacheTarget = {
+              cache: this.verifiedStatCache,
+              trackingPath,
+            };
 
             if (
               latestBackup &&
@@ -926,6 +1071,8 @@ export class FileHistoryService {
                 latestBackup.backupFileName,
                 this.sessionId,
                 fileStats,
+                undefined,
+                statCacheTarget,
               ))
             ) {
               // The previous snapshot has a confirmed (non-failed) backup of
@@ -944,9 +1091,11 @@ export class FileHistoryService {
               filePath,
               nextVersion,
               this.sessionId,
+              statCacheTarget,
             );
           } catch (error) {
             if (this.retainedStorage) throw error;
+            this.verifiedStatCache.invalidatePath(trackingPath);
             debugLogger.error(
               `FileHistory: Failed to backup file ${trackingPath}: ${error}`,
             );
@@ -963,7 +1112,8 @@ export class FileHistoryService {
               failed: true,
             };
           }
-        }),
+        },
+        Boolean(this.retainedStorage),
       );
     }
 
@@ -1450,67 +1600,75 @@ export class FileHistoryService {
       throw new Error('Retained history cannot restore.');
     const filesChanged: string[] = [];
     const filesFailed: string[] = [];
-    for (const trackingPath of this.state.trackedFiles) {
-      try {
-        const filePath = this.maybeExpandFilePath(trackingPath);
-        const targetBackup = targetSnapshot.trackedFileBackups[trackingPath];
+    try {
+      for (const trackingPath of this.state.trackedFiles) {
+        try {
+          const filePath = this.maybeExpandFilePath(trackingPath);
+          const targetBackup = targetSnapshot.trackedFileBackups[trackingPath];
 
-        // makeSnapshot couldn't capture this file at the target turn.
-        // Surface it as failed instead of restoring the carried-over
-        // (older) backup as if it were the captured state.
-        if (targetBackup?.failed) {
-          filesFailed.push(filePath);
-          continue;
-        }
-
-        const backupFileName: BackupFileName | undefined = targetBackup
-          ? targetBackup.backupFileName
-          : this.getBackupFileNameFirstVersion(trackingPath);
-
-        if (backupFileName === undefined) {
-          debugLogger.error(
-            'FileHistory: Error finding the backup file to apply',
-          );
-          filesFailed.push(filePath);
-          continue;
-        }
-
-        if (backupFileName === null) {
-          try {
-            await unlink(filePath);
-            debugLogger.debug(`FileHistory: Deleted ${filePath}`);
-            filesChanged.push(filePath);
-          } catch (e: unknown) {
-            if (!isENOENT(e)) throw e;
-          }
-          continue;
-        }
-
-        if (
-          await checkOriginFileChanged(filePath, backupFileName, this.sessionId)
-        ) {
-          const restored = await restoreBackup(
-            filePath,
-            backupFileName,
-            this.sessionId,
-          );
-          if (restored) {
-            debugLogger.debug(
-              `FileHistory: Restored ${filePath} from ${backupFileName}`,
-            );
-            filesChanged.push(filePath);
-          } else {
+          // makeSnapshot couldn't capture this file at the target turn.
+          // Surface it as failed instead of restoring the carried-over
+          // (older) backup as if it were the captured state.
+          if (targetBackup?.failed) {
             filesFailed.push(filePath);
+            continue;
           }
+
+          const backupFileName: BackupFileName | undefined = targetBackup
+            ? targetBackup.backupFileName
+            : this.getBackupFileNameFirstVersion(trackingPath);
+
+          if (backupFileName === undefined) {
+            debugLogger.error(
+              'FileHistory: Error finding the backup file to apply',
+            );
+            filesFailed.push(filePath);
+            continue;
+          }
+
+          if (backupFileName === null) {
+            try {
+              await unlink(filePath);
+              debugLogger.debug(`FileHistory: Deleted ${filePath}`);
+              filesChanged.push(filePath);
+            } catch (e: unknown) {
+              if (!isENOENT(e)) throw e;
+            }
+            continue;
+          }
+
+          if (
+            await checkOriginFileChanged(
+              filePath,
+              backupFileName,
+              this.sessionId,
+            )
+          ) {
+            const restored = await restoreBackup(
+              filePath,
+              backupFileName,
+              this.sessionId,
+            );
+            if (restored) {
+              debugLogger.debug(
+                `FileHistory: Restored ${filePath} from ${backupFileName}`,
+              );
+              filesChanged.push(filePath);
+            } else {
+              filesFailed.push(filePath);
+            }
+          }
+        } catch (error) {
+          debugLogger.error(
+            `FileHistory: Error restoring file ${trackingPath}: ${error}`,
+          );
+          filesFailed.push(this.maybeExpandFilePath(trackingPath));
         }
-      } catch (error) {
-        debugLogger.error(
-          `FileHistory: Error restoring file ${trackingPath}: ${error}`,
-        );
-        filesFailed.push(this.maybeExpandFilePath(trackingPath));
       }
+      return { filesChanged, filesFailed };
+    } finally {
+      this.verifiedStatCache.clear();
     }
-    return { filesChanged, filesFailed };
   }
 
   private getBackupFileNameFirstVersion(
@@ -1572,6 +1730,8 @@ export class FileHistoryService {
         }
       }
     }
+
+    this.verifiedStatCache.invalidateBackupNames(toDelete);
 
     await Promise.all(
       Array.from(toDelete, async (name) => {

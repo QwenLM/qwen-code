@@ -9,7 +9,6 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   checkAcpImportBoundary,
   checkEntryBootstrapIntact,
@@ -21,60 +20,14 @@ import {
   formatServeFastPathBundleOffenders,
   normalizeMetafilePath,
 } from '../check-serve-fast-path-bundle.js';
-
-const checkScriptPath = fileURLToPath(
-  new URL('../check-serve-fast-path-bundle.js', import.meta.url),
-);
-
-function makeMetafile(outputs) {
-  return {
-    outputs: {
-      // A healthy bundle compiles the entry module into the entry output.
-      'dist/cli.js': output({ inputs: ['packages/cli/src/cli.ts'] }),
-      'dist/chunks/fast-path.js': output({
-        inputs: ['packages/cli/src/serve/fast-path.ts'],
-      }),
-      'dist/chunks/fast-path-settings.js': output({
-        inputs: ['packages/cli/src/serve/fast-path-settings.ts'],
-      }),
-      'dist/chunks/run-qwen-serve.js': output({
-        inputs: ['packages/cli/src/serve/run-qwen-serve.ts'],
-      }),
-      'dist/chunks/acp-agent.js': output({
-        inputs: ['packages/cli/src/acp-integration/acpAgent.ts'],
-      }),
-      'dist/chunks/sdk-impl.js': output({
-        inputs: ['packages/core/src/telemetry/sdk-impl.ts'],
-      }),
-      ...outputs,
-    },
-  };
-}
-
-function output({ inputs = [], imports = [], bytes = 1 } = {}) {
-  return {
-    bytes,
-    inputs: Object.fromEntries(
-      inputs.map((input) => [input, { bytesInOutput: 1 }]),
-    ),
-    imports,
-  };
-}
-
-function writeMetafile(tempDir, metafile) {
-  mkdirSync(join(tempDir, 'dist'));
-  const metafilePath = join(tempDir, 'dist', 'esbuild.json');
-  writeFileSync(metafilePath, JSON.stringify(metafile));
-  return metafilePath;
-}
-
-function staticImport(path) {
-  return { path, kind: 'import-statement' };
-}
-
-function dynamicImport(path) {
-  return { path, kind: 'dynamic-import' };
-}
+import {
+  checkScriptPath,
+  dynamicImport,
+  makeMetafile,
+  output,
+  staticImport,
+  writeMetafile,
+} from './serve-fast-path-bundle-fixtures.js';
 
 describe('serve fast-path bundle check', () => {
   it('reports forbidden source files reached through static imports', () => {
@@ -536,6 +489,40 @@ describe('ACP import boundary check', () => {
       }),
       'dist/chunks/google-genai.js': output({
         inputs: ['node_modules/@google/genai/dist/node/index.mjs'],
+      }),
+    });
+
+    expect(findAcpImportBoundaryOffenders(metafile)).toEqual([]);
+  });
+
+  it('reports a statically imported Google auth library', () => {
+    const metafile = makeMetafile({
+      'dist/chunks/acp-agent.js': output({
+        inputs: ['packages/cli/src/acp-integration/acpAgent.ts'],
+        imports: [staticImport('dist/chunks/google-auth.js')],
+      }),
+      'dist/chunks/google-auth.js': output({
+        bytes: 250_446,
+        inputs: ['node_modules/google-auth-library/build/src/index.js'],
+      }),
+    });
+
+    expect(findAcpImportBoundaryOffenders(metafile)).toEqual([
+      expect.objectContaining({
+        label: 'Google auth library',
+        matchedInput: 'node_modules/google-auth-library/build/src/index.js',
+      }),
+    ]);
+  });
+
+  it('allows the Google auth library behind dynamic imports', () => {
+    const metafile = makeMetafile({
+      'dist/chunks/acp-agent.js': output({
+        inputs: ['packages/cli/src/acp-integration/acpAgent.ts'],
+        imports: [dynamicImport('dist/chunks/google-auth.js')],
+      }),
+      'dist/chunks/google-auth.js': output({
+        inputs: ['node_modules/google-auth-library/build/src/index.js'],
       }),
     });
 

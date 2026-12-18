@@ -24,6 +24,7 @@ export {
   useDaemonTranscriptStore,
   useDaemonTurnNavigationState,
   useDaemonTurnNavigationStore,
+  useOptionalDaemonHistoryNavigationStore,
 } from './DaemonSessionProvider.js';
 export type { DaemonTranscriptHistory } from './DaemonSessionProvider.js';
 export { createDaemonTurnNavigationStore } from './turn-navigation-store.js';
@@ -59,6 +60,8 @@ export type {
   DaemonPromptImage,
   DaemonPromptStatus,
   DaemonReasoningControls,
+  DaemonWorkflowMode,
+  DaemonWorkflowModeStatus,
   DaemonSessionActions,
   DaemonSessionContextValue,
   DaemonSessionNotice,
@@ -92,3 +95,11 @@ export {
 export type { DaemonStreamingState } from './selectors.js';
 export { toDaemonPromptContent } from './promptContent.js';
 export { isMissingSessionHttpStatus } from './status.js';
+export {
+  parseDaemonRetryStatusEvent,
+  resolveSessionRetryStatus,
+} from './retry-status.js';
+export type {
+  DaemonConnectionRetryStatus,
+  ParsedRetryStatusEvent,
+} from './retry-status.js';

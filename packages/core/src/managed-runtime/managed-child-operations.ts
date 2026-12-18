@@ -18,8 +18,14 @@ import {
   type DefinitionPin,
 } from './managed-extension-record.js';
 import {
+  parseManagedExtensionPin,
+  type ManagedExtensionPin,
+} from './managed-extension-package.js';
+import {
+  assertManagedSessionDurableRef,
   ManagedSessionRecordError,
   type ManagedSessionDurableRef,
+  type ManagedSessionJsonValue,
 } from './managed-session-records.js';
 
 // H4b of #12827: the pure construction side of the six child operations —
@@ -60,10 +66,293 @@ export const MANAGED_CHILD_LIMITS = Object.freeze({
 export const MANAGED_CHILD_ADMITTED_WORKSPACE_MODES: readonly ChildWorkspaceMode[] =
   Object.freeze(['shared', 'worktree', 'snapshot']);
 
+export interface PublicChildModelRoute {
+  readonly authType: string;
+  readonly endpointDigest: string;
+  readonly providerPin: string;
+  readonly origin?: {
+    readonly modelId: string;
+    readonly authType: string;
+    readonly endpointDigest: string;
+    readonly providerPin: string;
+  };
+}
+
+export function parsePublicChildModelRoute(
+  value: unknown,
+): PublicChildModelRoute {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new ManagedSessionRecordError('Invalid public child model route.');
+  }
+  const route = value as Record<string, unknown>;
+  if (
+    Object.keys(route).sort().join(',') !==
+      (Object.hasOwn(route, 'origin')
+        ? 'authType,endpointDigest,origin,providerPin'
+        : 'authType,endpointDigest,providerPin') ||
+    typeof route['authType'] !== 'string' ||
+    !/^[a-z][a-z0-9_-]{0,63}$/.test(route['authType']) ||
+    typeof route['endpointDigest'] !== 'string' ||
+    !/^[a-f0-9]{64}$/.test(route['endpointDigest']) ||
+    typeof route['providerPin'] !== 'string' ||
+    !/^[a-f0-9]{64}$/.test(route['providerPin'])
+  ) {
+    throw new ManagedSessionRecordError('Invalid public child model route.');
+  }
+  let origin: PublicChildModelRoute['origin'];
+  if (Object.hasOwn(route, 'origin')) {
+    const value = route['origin'];
+    if (!value || typeof value !== 'object' || Array.isArray(value))
+      throw new ManagedSessionRecordError('Invalid public child model origin.');
+    const source = value as Record<string, unknown>;
+    if (
+      Object.keys(source).sort().join(',') !==
+        'authType,endpointDigest,modelId,providerPin' ||
+      typeof source['modelId'] !== 'string' ||
+      !source['modelId'].trim() ||
+      source['modelId'].length > 128
+    )
+      throw new ManagedSessionRecordError('Invalid public child model origin.');
+    origin = Object.freeze({
+      modelId: source['modelId'],
+      ...parsePublicChildModelRoute({
+        authType: source['authType'],
+        endpointDigest: source['endpointDigest'],
+        providerPin: source['providerPin'],
+      }),
+    });
+  }
+  return Object.freeze({
+    authType: route['authType'] as string,
+    endpointDigest: route['endpointDigest'] as string,
+    providerPin: route['providerPin'] as string,
+    ...(origin ? { origin } : {}),
+  });
+}
+
+export interface PublicChildLaunchSnapshot {
+  readonly version: 1 | 2;
+  readonly sourcePromptId: string;
+  readonly approvalMode: 'default' | 'auto-edit' | 'yolo';
+  readonly approvalRevision: number;
+  readonly modelId: string;
+  readonly modelRevision: number;
+  readonly modelRoute: PublicChildModelRoute;
+  readonly skillsRef: ManagedSessionDurableRef | null;
+  readonly extensionAgent?: PublicChildExtensionAgent;
+}
+
+export interface PublicChildMcpGrant {
+  readonly serverName: string;
+  readonly configurationId: string;
+  readonly operationName: string;
+  readonly definitionDigest: string;
+  readonly inputSchemaDigest: string;
+  readonly catalogRef: ManagedSessionDurableRef;
+}
+
+// The canonical MCP matcher treats `.`, `:` and `_` as one spelling inside a
+// server or tool segment; a deny rule written in the flattened form must cover
+// a grant minted under the raw selector and vice versa. `*` stays literal so
+// deny-all (`mcp__*`, `mcp__*__*`) and trailing-`*` prefixes keep their meaning.
+function normalizeMcpSelectorSpelling(spelling: string): string {
+  return spelling.replace(/[^A-Za-z0-9_*-]/g, '_');
+}
+
+export function admitsPublicChildMcpTool(
+  serverName: string,
+  operationName: string,
+  tools?: readonly string[],
+  disallowed?: readonly string[],
+  extensionId?: string,
+): boolean {
+  const servers = extensionId
+    ? [`mcp__${extensionId}:${serverName}`, `mcp__${serverName}`]
+    : [`mcp__${serverName}`];
+  const names = servers.map((server) => `${server}__${operationName}`);
+  const isDenied = (server: string, name: string): boolean => {
+    const normalizedName = normalizeMcpSelectorSpelling(name);
+    const normalizedServer = normalizeMcpSelectorSpelling(server);
+    return !!disallowed?.some((rule) => {
+      const normalizedRule = normalizeMcpSelectorSpelling(rule);
+      return (
+        normalizedRule === normalizedName ||
+        normalizedRule === normalizedServer ||
+        normalizedRule === 'mcp__*' ||
+        normalizedRule === 'mcp__*__*' ||
+        (normalizedRule.endsWith('*') &&
+          normalizedName.startsWith(normalizedRule.slice(0, -1)))
+      );
+    });
+  };
+  return (
+    names.some((name) => tools?.includes(name)) &&
+    !servers.some((server, index) => isDenied(server, names[index]!))
+  );
+}
+
+export interface PublicChildExtensionAgent {
+  readonly configRevision: number;
+  readonly bundleRef: ManagedSessionDurableRef;
+  readonly pin: ManagedExtensionPin;
+  readonly contributionsRef: ManagedSessionDurableRef;
+  readonly agentName: string;
+  readonly toolNames: readonly string[];
+  readonly mcpGrants?: readonly PublicChildMcpGrant[];
+}
+
+export function parsePublicChildExtensionAgent(
+  value: unknown,
+): PublicChildExtensionAgent {
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new ManagedSessionRecordError('Invalid extension agent descriptor.');
+  const fields = value as Record<string, ManagedSessionJsonValue>;
+  if (
+    Object.keys(fields).sort().join(',') !==
+      (Object.hasOwn(fields, 'mcpGrants')
+        ? 'agentName,bundleRef,configRevision,contributionsRef,mcpGrants,pin,toolNames'
+        : 'agentName,bundleRef,configRevision,contributionsRef,pin,toolNames') ||
+    !Number.isSafeInteger(fields['configRevision']) ||
+    Number(fields['configRevision']) < 1 ||
+    typeof fields['agentName'] !== 'string' ||
+    !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u.test(fields['agentName']) ||
+    !Array.isArray(fields['toolNames']) ||
+    fields['toolNames'].length > 256 ||
+    fields['toolNames'].some(
+      (name) =>
+        typeof name !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/u.test(name),
+    ) ||
+    new Set(fields['toolNames']).size !== fields['toolNames'].length
+  )
+    throw new ManagedSessionRecordError('Invalid extension agent descriptor.');
+  const bundleRef = assertManagedSessionDurableRef(
+    fields['bundleRef'],
+    'extension agent bundle',
+  );
+  const contributionsRef = assertManagedSessionDurableRef(
+    fields['contributionsRef'],
+    'extension agent contributions',
+  );
+  if (
+    bundleRef.kind !== 'managed-extension-config-bundle' ||
+    bundleRef.schemaVersion !== 1 ||
+    contributionsRef.kind !== 'managed-extension-contributions' ||
+    contributionsRef.schemaVersion !== 1
+  )
+    throw new ManagedSessionRecordError('Invalid extension agent references.');
+  let mcpGrants: PublicChildMcpGrant[] | undefined;
+  if (Object.hasOwn(fields, 'mcpGrants')) {
+    const grants = fields['mcpGrants'];
+    if (!Array.isArray(grants) || !grants.length || grants.length > 256)
+      throw new ManagedSessionRecordError('Invalid extension MCP grants.');
+    const seen = new Set<string>();
+    mcpGrants = grants.map((grant) => {
+      if (
+        !grant ||
+        typeof grant !== 'object' ||
+        Array.isArray(grant) ||
+        Object.keys(grant).sort().join(',') !==
+          'catalogRef,configurationId,definitionDigest,inputSchemaDigest,operationName,serverName' ||
+        typeof grant['configurationId'] !== 'string' ||
+        !/^[A-Za-z0-9._:-]{1,160}$/u.test(grant['configurationId']) ||
+        typeof grant['serverName'] !== 'string' ||
+        !/^[A-Za-z0-9_.-]{1,128}$/u.test(grant['serverName']) ||
+        grant['serverName'].includes('__') ||
+        typeof grant['operationName'] !== 'string' ||
+        !/^[A-Za-z0-9_.-]{1,128}$/u.test(grant['operationName']) ||
+        typeof grant['definitionDigest'] !== 'string' ||
+        !/^[a-f0-9]{64}$/u.test(grant['definitionDigest']) ||
+        typeof grant['inputSchemaDigest'] !== 'string' ||
+        !/^[a-f0-9]{64}$/u.test(grant['inputSchemaDigest'])
+      )
+        throw new ManagedSessionRecordError('Invalid extension MCP grant.');
+      const key = `${grant['serverName']}__${grant['operationName']}`;
+      const catalogRef = assertManagedSessionDurableRef(
+        grant['catalogRef'],
+        'parent MCP catalog',
+      );
+      if (
+        seen.has(key) ||
+        catalogRef.kind !== 'managed-mcp-catalog' ||
+        catalogRef.schemaVersion !== 1
+      )
+        throw new ManagedSessionRecordError(
+          'Invalid extension MCP catalog binding.',
+        );
+      seen.add(key);
+      return Object.freeze({
+        configurationId: grant['configurationId'],
+        serverName: grant['serverName'],
+        operationName: grant['operationName'],
+        definitionDigest: grant['definitionDigest'],
+        inputSchemaDigest: grant['inputSchemaDigest'],
+        catalogRef,
+      });
+    });
+  }
+  return Object.freeze({
+    configRevision: fields['configRevision'] as number,
+    bundleRef,
+    pin: parseManagedExtensionPin(fields['pin']),
+    contributionsRef,
+    agentName: fields['agentName'],
+    toolNames: Object.freeze([...(fields['toolNames'] as string[])]),
+    ...(mcpGrants ? { mcpGrants: Object.freeze(mcpGrants) } : {}),
+  });
+}
+
 export interface ChildLaunchEnvelope {
   readonly description: string;
   readonly prompt: string;
   readonly definition: DefinitionPin;
+  readonly publicLaunch?: PublicChildLaunchSnapshot;
+}
+
+function parsePublicChildLaunch(value: unknown): PublicChildLaunchSnapshot {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new ManagedSessionRecordError(
+      'Invalid public child launch snapshot.',
+    );
+  }
+  const fields = value as Record<string, unknown>;
+  if (
+    Object.keys(fields).sort().join(',') !==
+      (fields['version'] === 2
+        ? 'approvalMode,approvalRevision,extensionAgent,modelId,modelRevision,modelRoute,skillsRef,sourcePromptId,version'
+        : 'approvalMode,approvalRevision,modelId,modelRevision,modelRoute,skillsRef,sourcePromptId,version') ||
+    (fields['version'] !== 1 && fields['version'] !== 2) ||
+    typeof fields['sourcePromptId'] !== 'string' ||
+    !fields['sourcePromptId'].trim() ||
+    fields['sourcePromptId'].length > 144 ||
+    typeof fields['approvalMode'] !== 'string' ||
+    !['default', 'auto-edit', 'yolo'].includes(fields['approvalMode']) ||
+    typeof fields['modelId'] !== 'string' ||
+    !fields['modelId'].trim() ||
+    fields['modelId'].length > 128 ||
+    !Number.isSafeInteger(fields['approvalRevision']) ||
+    (fields['approvalRevision'] as number) < 0 ||
+    !Number.isSafeInteger(fields['modelRevision']) ||
+    (fields['modelRevision'] as number) < 0
+  ) {
+    throw new ManagedSessionRecordError(
+      'Invalid public child launch snapshot.',
+    );
+  }
+  parsePublicChildModelRoute(fields['modelRoute']);
+  if (fields['version'] === 2)
+    parsePublicChildExtensionAgent(fields['extensionAgent']);
+  if (fields['skillsRef'] !== null) {
+    const ref = assertManagedSessionDurableRef(
+      fields['skillsRef'] as ManagedSessionJsonValue,
+      'child Skills',
+    );
+    if (ref.kind !== 'managed-agent-skills' || ref.schemaVersion !== 1) {
+      throw new ManagedSessionRecordError(
+        'Invalid public child Skills snapshot.',
+      );
+    }
+  }
+  return Object.freeze({ ...fields }) as unknown as PublicChildLaunchSnapshot;
 }
 
 /**
@@ -102,6 +391,11 @@ export function encodeChildLaunchEnvelope(
       description: envelope.description,
       prompt: envelope.prompt,
       definition: envelope.definition,
+      ...(envelope.publicLaunch === undefined
+        ? {}
+        : {
+            publicLaunch: parsePublicChildLaunch(envelope.publicLaunch),
+          }),
     }),
     'utf8',
   );
@@ -132,7 +426,10 @@ export function decodeChildLaunchEnvelope(bytes: Buffer): ChildLaunchEnvelope {
   }
   const record = value as Record<string, unknown>;
   const keys = Object.keys(record).sort();
-  if (keys.join(',') !== 'definition,description,prompt') {
+  if (
+    keys.join(',') !== 'definition,description,prompt' &&
+    keys.join(',') !== 'definition,description,prompt,publicLaunch'
+  ) {
     throw new ManagedSessionRecordError(
       'Child launch envelope must have exactly description, prompt and definition.',
     );
@@ -164,6 +461,11 @@ export function decodeChildLaunchEnvelope(bytes: Buffer): ChildLaunchEnvelope {
     description: record['description'],
     prompt: record['prompt'],
     definition: Object.freeze({ ...(definition as DefinitionPin) }),
+    ...(record['publicLaunch'] === undefined
+      ? {}
+      : {
+          publicLaunch: parsePublicChildLaunch(record['publicLaunch']),
+        }),
   });
 }
 

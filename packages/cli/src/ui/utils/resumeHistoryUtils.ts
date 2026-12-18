@@ -5,7 +5,6 @@
  */
 
 import * as path from 'node:path';
-import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import type { Part, FunctionCall } from '@google/genai';
 import type {
   ResumedSessionData,
@@ -20,13 +19,12 @@ import type {
   GoalStateCause,
   HistoryGap,
 } from '@qwen-code/qwen-code-core';
-import {
-  getToolResponseDisplayText,
-  isGoalCheckpointBookkeepingRecord,
-  parseGoalStateRecordPayloadV2,
-  projectUserTranscriptForDisplay,
-  computeInitialTurnFromHistory,
-} from '@qwen-code/qwen-code-core';
+import { getToolResponseDisplayText } from '@qwen-code/qwen-code-core/utils/generateContentResponseUtilities.js';
+import { isGoalCheckpointBookkeepingRecord } from '@qwen-code/qwen-code-core/goals/goal-card.js';
+import { parseGoalStateRecordPayloadV2 } from '@qwen-code/qwen-code-core/goals/goal-reducer.js';
+import { projectUserTranscriptForDisplay } from '@qwen-code/qwen-code-core/utils/transcript-records.js';
+import { computeInitialTurnFromHistory } from '@qwen-code/qwen-code-core/services/session-turn-state.js';
+import { getRecordRewindId } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import type {
   HistoryItem,
   HistoryItemInfo,
@@ -36,12 +34,13 @@ import type {
 } from '../types.js';
 import { ToolCallStatus, MessageType } from '../types.js';
 import { t } from '../../i18n/index.js';
-import { isCollapsibleTool } from '../components/messages/CompactToolGroupDisplay.js';
+import { isCollapsibleTool } from './tool-group-summary.js';
 import {
   formatHistoryGapNotice,
   indexGapsByChild,
 } from './history-gap-notice.js';
 import { coalesceFindingsHistoryItems } from './findings-coalescing.js';
+import { modPromptRow } from '../../services/mod-prompt-frame.js';
 import { shouldDisplayGoalStateCause } from './goal-runtime.js';
 import {
   collectInlineImages,
@@ -207,7 +206,6 @@ function convertToHistoryItems(
     description: string;
     args?: Record<string, unknown>;
     resultDisplay: ToolResultDisplay | undefined;
-    renderOutputAsMarkdown: boolean;
     visionBridgeNotice?: string;
     detailedDisplay?: string;
     images?: InlineImageData[];
@@ -274,6 +272,7 @@ function convertToHistoryItems(
       typeof record.promptId === 'string' && record.promptId.length > 0
         ? record.promptId
         : undefined;
+    const rewindId = promptId ? undefined : getRecordRewindId(record);
     // A detected history gap begins at this record — surface a visible divider
     // so the surviving turns below are not read as contiguous across the lost
     // segment. Flush any pending tool group first so the divider is not
@@ -350,6 +349,7 @@ function convertToHistoryItems(
           items.push({
             type: 'user',
             text: payload.rawCommand,
+            ...(promptId ? { promptId } : {}),
             ...(sentToModel === undefined ? {} : { sentToModel }),
           });
         }
@@ -419,6 +419,24 @@ function convertToHistoryItems(
           }
           break;
         }
+        // A Mod's own prompt restores as the row the terminal showed for it.
+        if (record.provenance === 'mod_prompt') {
+          const payload = record.systemPayload as { mod?: string } | undefined;
+          const text =
+            projectUserTranscriptForDisplay(record).displayText ||
+            extractTextFromParts(record.message?.parts as Part[]);
+          if (text) {
+            if (currentToolGroup.length > 0) {
+              items.push({ type: 'tool_group', tools: [...currentToolGroup] });
+              currentToolGroup = [];
+            }
+            items.push({
+              type: 'notification',
+              text: modPromptRow(payload?.mod ?? 'unknown', text),
+            });
+          }
+          break;
+        }
         if (record.subtype === 'mid_turn_user_message') {
           const payload = record.systemPayload as
             | { displayText?: string; attachmentReferences?: unknown[] }
@@ -456,6 +474,7 @@ function convertToHistoryItems(
               type: 'user',
               text,
               ...(promptId ? { promptId } : {}),
+              ...(rewindId ? { rewindId } : {}),
             });
           }
 
@@ -494,6 +513,7 @@ function convertToHistoryItems(
             type: 'user',
             text,
             ...(promptId ? { promptId } : {}),
+            ...(rewindId ? { rewindId } : {}),
           });
         }
         break;
@@ -576,8 +596,8 @@ function convertToHistoryItems(
             // resumed session shows the same args row as a live one.
             args: fc.args,
             resultDisplay: undefined,
-            renderOutputAsMarkdown: tool?.isOutputMarkdown ?? false,
-            status: ToolCallStatus.Success, // Will be updated by tool_result
+            // Without a recorded result, completion cannot be established.
+            status: ToolCallStatus.Error,
             confirmationDetails: undefined,
           });
         }
@@ -604,20 +624,12 @@ function convertToHistoryItems(
             const rawStatus = (
               record.toolCallResult as Record<string, unknown>
             )['status'] as string | undefined;
-            const recordedMarkdown =
-              record.toolCallResult.renderOutputAsMarkdown;
-            if (typeof recordedMarkdown === 'boolean') {
-              toolCall.renderOutputAsMarkdown = recordedMarkdown;
-            } else if (
-              (rawStatus === 'error' || rawStatus === 'cancelled') &&
-              pendingToolCalls.get(toolCall.callId)?.name !== ToolNames.ADVISOR
-            ) {
-              toolCall.renderOutputAsMarkdown = false;
-            }
             toolCall.status =
               rawStatus === 'error'
                 ? ToolCallStatus.Error
-                : ToolCallStatus.Success;
+                : rawStatus === 'cancelled'
+                  ? ToolCallStatus.Canceled
+                  : ToolCallStatus.Success;
             const { images, omittedImageCount } =
               collectInlineImages(responseParts);
             if (images.length > 0) {
@@ -709,7 +721,7 @@ function convertToHistoryItems(
  * @returns Array of HistoryItem with proper IDs
  */
 export function buildResumedHistoryItems(
-  sessionData: ResumedSessionData,
+  sessionData: Pick<ResumedSessionData, 'conversation' | 'historyGaps'>,
   config: Config | null,
   baseTimestamp: number = Date.now(),
 ): HistoryItem[] {
@@ -768,7 +780,9 @@ function createHistoryCollapseSummaryItem(
  * Strips the suppressOnRestore flag from a history item's display property.
  * Used when rewinding into collapsed history to ensure rewound items remain visible.
  */
-export function stripSuppressOnRestore(item: HistoryItem): HistoryItem {
+export function stripSuppressOnRestore<T extends Pick<HistoryItem, 'display'>>(
+  item: T,
+): T {
   if (!item.display?.suppressOnRestore) return item;
   const { suppressOnRestore: _, ...rest } = item.display;
   return {
@@ -777,22 +791,41 @@ export function stripSuppressOnRestore(item: HistoryItem): HistoryItem {
   };
 }
 
+/**
+ * Counts the resumed user turns that the visible Prompts statistic tracks.
+ * Mirrors the live counter, which advances only for UserQuery / Cron /
+ * Teammate sends: background and agent records are `type: 'user'` but never a
+ * real user prompt, so counting them would inflate the statistic on resume
+ * (the exact inflation the promptCount/userPromptCount split prevents). Cold
+ * background notifications are excluded, but a Teammate turn records as
+ * `subtype: 'notification'` with `teammateTurn: true` and stays counted
+ * (R15-1/R17-1); cron records stay counted too.
+ */
+export function computeResumedUserTurnCount(
+  records: readonly ChatRecord[],
+): number {
+  return records.filter(
+    (m) =>
+      m.type === 'user' &&
+      m.subtype !== 'mid_turn_user_message' &&
+      m.subtype !== 'realtime_message' &&
+      m.subtype !== 'goal_runtime' &&
+      m.subtype !== 'agent_mention' &&
+      m.subtype !== 'agent_message' &&
+      (m.subtype !== 'notification' || m.teammateTurn === true),
+  ).length;
+}
+
 /** Seeds a resumed prompt counter past both recorded turns and claimed ids. */
 export function computeResumedPromptCountSeed(
   records: readonly ChatRecord[],
   sessionId: string,
 ): number {
-  const userTurnCount = records.filter(
-    (m) =>
-      m.type === 'user' &&
-      m.subtype !== 'mid_turn_user_message' &&
-      m.subtype !== 'realtime_message',
-  ).length;
   if (records.length === 0) {
     return 0;
   }
   return Math.max(
-    userTurnCount,
+    computeResumedUserTurnCount(records),
     computeInitialTurnFromHistory(records, sessionId) + 1,
   );
 }

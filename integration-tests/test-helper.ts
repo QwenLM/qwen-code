@@ -5,7 +5,7 @@
  */
 
 import { spawn } from 'node:child_process';
-import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, realpathSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -153,6 +153,24 @@ export function fakeServerHostOptions(): FakeOpenAIServerOptions | undefined {
     : undefined;
 }
 
+export function fakeModelOptions(baseUrl: string) {
+  const noProxy = IS_CONTAINER_SANDBOX
+    ? CONTAINER_SANDBOX_NO_PROXY
+    : '127.0.0.1,localhost';
+  return {
+    model: 'fake-model',
+    authType: 'openai' as const,
+    env: {
+      NO_PROXY: noProxy,
+      no_proxy: noProxy,
+      OPENAI_API_KEY: 'fake-key',
+      OPENAI_BASE_URL: baseUrl,
+      OPENAI_MODEL: 'fake-model',
+      QWEN_MODEL: 'fake-model',
+    },
+  };
+}
+
 // Sets NO_PROXY so a containerized CLI reaches the host-side fake server, and
 // returns a restorer for the previous values. No-op outside a container sandbox.
 export function applyContainerSandboxNoProxy(): () => void {
@@ -200,12 +218,21 @@ interface ParsedLog {
   }[];
 }
 
+/**
+ * `TestRig.getDefaultTimeout()`'s CI branch. Exported so a suite that derives
+ * its own ceilings multiplies this value instead of re-spelling it.
+ */
+export const CI_DEFAULT_WAIT_MS = 60_000;
+
 export class TestRig {
   bundlePath: string;
   testDir: string | null;
   testName?: string;
   _lastRunStdout?: string;
   _interactiveOutput = '';
+  // cleanup() sets this so an abandoned poll stops instead of scanning a dead
+  // pty until its own budget expires.
+  _closed = false;
   private readonly interactiveProcesses: pty.IPty[] = [];
 
   constructor() {
@@ -215,7 +242,7 @@ export class TestRig {
 
   // Get timeout based on environment
   getDefaultTimeout() {
-    if (env['CI']) return 60000; // 1 minute in CI
+    if (env['CI']) return CI_DEFAULT_WAIT_MS; // 1 minute in CI
     if (env['QWEN_SANDBOX']) return 30000; // 30s in containers
     return 15000; // 15s locally
   }
@@ -225,6 +252,8 @@ export class TestRig {
     options: { settings?: Record<string, unknown> } = {},
   ) {
     this.testName = testName;
+    // setup() re-arms a rig reused after cleanup().
+    this._closed = false;
     const sanitizedName = sanitizeTestName(testName);
     this.testDir = join(
       env['INTEGRATION_TEST_FILE_DIR']!,
@@ -267,6 +296,30 @@ export class TestRig {
       join(qwenDir, 'settings.json'),
       JSON.stringify(settings, null, 2),
     );
+
+    // Hooks declared in this project settings file now require explicit
+    // folder trust. Grant the rig directory in an isolated trust store so
+    // hook fixtures keep executing; tests about untrusted behavior override
+    // QWEN_CODE_TRUSTED_FOLDERS_PATH themselves.
+    const qwenHome = join(this.testDir, '.qwen-home');
+    mkdirSync(qwenHome, { recursive: true });
+    const userSettingsPath = join(qwenHome, 'settings.json');
+    if (!fs.existsSync(userSettingsPath)) {
+      writeFileSync(
+        userSettingsPath,
+        JSON.stringify({ security: { folderTrust: { enabled: true } } }),
+      );
+    }
+    const trustStorePath = join(qwenHome, 'trustedFolders.json');
+    if (!fs.existsSync(trustStorePath)) {
+      writeFileSync(
+        trustStorePath,
+        JSON.stringify({ [realpathSync(this.testDir)]: 'TRUST_FOLDER' }),
+      );
+    }
+    vi.stubEnv('QWEN_HOME', qwenHome);
+    vi.stubEnv('QWEN_RUNTIME_DIR', qwenHome);
+    vi.stubEnv('QWEN_CODE_TRUSTED_FOLDERS_PATH', trustStorePath);
   }
 
   createFile(fileName: string, content: string) {
@@ -520,6 +573,7 @@ export class TestRig {
   }
 
   async cleanup() {
+    this._closed = true;
     // A session a test never closed keeps its CLI child forwarding PTY bytes
     // into this worker's stdout; after vitest tears the worker down those
     // writes EPIPE and fail an otherwise all-green run (#10969).
@@ -634,7 +688,7 @@ export class TestRig {
     const startTime = Date.now();
     let attempts = 0;
     let lastError: unknown;
-    while (Date.now() - startTime < timeout) {
+    while (!this._closed && Date.now() - startTime < timeout) {
       attempts++;
       try {
         const result = predicate();
@@ -1023,18 +1077,21 @@ export class TestRig {
 
 export async function runForcedToolCallScenario(options: {
   rig: TestRig;
-  toolCall: FakeOpenAIToolCall;
+  toolCall?: FakeOpenAIToolCall;
+  toolCalls?: FakeOpenAIToolCall[];
   prompt: string;
   finalResponse: string;
 }): Promise<Array<Record<string, unknown>>> {
-  const { rig, toolCall, prompt, finalResponse } = options;
+  const { rig, toolCall, toolCalls, prompt, finalResponse } = options;
+  const sequence = toolCalls ?? (toolCall ? [toolCall] : []);
   let streamingRequestIndex = 0;
   const fakeServer = await startFakeOpenAIServer(({ body }) => {
     if (body['stream'] !== true) {
       return { content: '{"selected_memories":[]}' };
     }
-    if (streamingRequestIndex++ === 0) {
-      return { toolCalls: [toolCall] };
+    const nextCall = sequence[streamingRequestIndex++];
+    if (nextCall) {
+      return { toolCalls: [nextCall] };
     }
     return { content: finalResponse };
   }, fakeServerHostOptions());
@@ -1073,4 +1130,64 @@ export async function runForcedToolCallScenario(options: {
   } finally {
     await fakeServer.close();
   }
+}
+
+/**
+ * The debug-log line `runModelRound` writes on the shared agent loop. Its
+ * presence proves a round ran on the shared loop; a surface's legacy loop
+ * never calls `runModelRound`, so the line is absent there. The wording is
+ * distinct from the TUI surfaces' own "model round on the shared agent loop"
+ * marker so this count does not double-count the TUI parity's marker.
+ */
+export const SHARED_LOOP_ROUND_MARKER =
+  /runModelRound on the shared agent loop/g;
+
+/**
+ * Concatenates a runtime dir's debug logs, marker-agnostic. Skips `latest`,
+ * which points at the session's own log. Shared by every arm-identity and
+ * debug-marker probe so the scan exists once.
+ */
+export function readDebugLogs(runtimeDir: string): string {
+  const debugDir = join(runtimeDir, 'debug');
+  if (!fs.existsSync(debugDir)) return '';
+  return fs
+    .readdirSync(debugDir, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name !== 'latest')
+    .map((entry) => readFileSync(join(entry.parentPath, entry.name), 'utf8'))
+    .join('');
+}
+
+/**
+ * Counts the shared-loop round markers in a runtime dir's debug logs. Run the
+ * child with `QWEN_DEBUG_LOG_FILE=1` and `QWEN_RUNTIME_DIR` pointing at the
+ * returned dir, then assert the count is > 0 for a shared arm and 0 for a
+ * legacy arm — so an arm label is verified, not assumed.
+ *
+ * The count is process-wide: it sums the markers of every surface in the run
+ * (a subagent on the shared loop counts too). It is a valid per-arm identity
+ * only when the arms force every surface together (whole-value `1`/`0` env)
+ * and the run starts no subagent, which always runs the shared loop. Under a
+ * per-surface force-off, a surface that stayed on the shared loop would keep
+ * the count non-zero even though the forced-off surface ran legacy; use
+ * {@link loopEntryPaths} for one surface's own path.
+ */
+export function sharedLoopRoundCount(runtimeDir: string): number {
+  return readDebugLogs(runtimeDir).match(SHARED_LOOP_ROUND_MARKER)?.length ?? 0;
+}
+
+// The debug logger may insert a `[trace_id=… span_id=…]` context between the
+// tag and the message when telemetry is active, so allow it optionally and
+// capture only the path.
+/** The paths a log's `[LOOP] <surface> <path>` entry markers name, in order. */
+export function loopEntryPaths(log: string, surface: string): string[] {
+  const entry = new RegExp(
+    `\\[LOOP\\] (?:\\[trace_id=[^\\]]*\\] )?${surface} (legacy|shared|kernel)`,
+    'g',
+  );
+  return [...log.matchAll(entry)].map((match) => match[1]);
+}
+
+/** The paths a log's `[LOOP] headless <path>` entry markers name, in order. */
+export function headlessLoopPaths(log: string): string[] {
+  return loopEntryPaths(log, 'headless');
 }

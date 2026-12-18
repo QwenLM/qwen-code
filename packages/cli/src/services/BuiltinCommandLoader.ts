@@ -14,6 +14,10 @@ import { workflowsCommand } from '../ui/commands/workflowsCommand.js';
 import { agentsCommand } from '../ui/commands/agentsCommand.js';
 import { arenaCommand } from '../ui/commands/arenaCommand.js';
 import { approvalModeCommand } from '../ui/commands/approvalModeCommand.js';
+import {
+  logoutCommand,
+  upgradeCommand,
+} from '../ui/commands/subscription-commands.js';
 import { authCommand } from '../ui/commands/authCommand.js';
 import { branchCommand } from '../ui/commands/branchCommand.js';
 import { peersCommand } from '../ui/commands/peers-command.js';
@@ -27,6 +31,7 @@ import { deleteCommand } from '../ui/commands/deleteCommand.js';
 import { compressCommand } from '../ui/commands/compressCommand.js';
 import { compressFastCommand } from '../ui/commands/compressFastCommand.js';
 import { contextCommand } from '../ui/commands/contextCommand.js';
+import { contextWindowCommand } from '../ui/commands/context-window-command.js';
 import { curatorCommand } from '../ui/commands/curator-command.js';
 import { copyCommand } from '../ui/commands/copyCommand.js';
 import { docsCommand } from '../ui/commands/docsCommand.js';
@@ -44,7 +49,7 @@ import { historyCommand } from '../ui/commands/historyCommand.js';
 import { hooksCommand } from '../ui/commands/hooksCommand.js';
 import { ideCommand } from '../ui/commands/ideCommand.js';
 import { importConfigCommand } from '../ui/commands/importConfigCommand.js';
-import { createDebugLogger } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { initCommand } from '../ui/commands/initCommand.js';
 import { languageCommand } from '../ui/commands/languageCommand.js';
 import { mcpCommand } from '../ui/commands/mcpCommand.js';
@@ -56,6 +61,7 @@ import { outputStyleCommand } from '../ui/commands/output-style-command.js';
 import { rememberCommand } from '../ui/commands/rememberCommand.js';
 import { planCommand } from '../ui/commands/planCommand.js';
 import { permissionsCommand } from '../ui/commands/permissionsCommand.js';
+import { prCommand } from '../ui/commands/pr-command.js';
 import { trustCommand } from '../ui/commands/trustCommand.js';
 import { quitCommand } from '../ui/commands/quitCommand.js';
 import { recapCommand } from '../ui/commands/recapCommand.js';
@@ -109,10 +115,9 @@ export class BuiltinCommandLoader implements ICommandLoader {
       // same walk earlier, on the awaited startup path.
       if (
         !this.config?.getExecutionEnvironment?.() &&
-        !this.config?.getShellExecutionSandbox?.() &&
         this.config?.isInteractive?.() !== false
       ) {
-        resolvedIdeCommand = await ideCommand();
+        resolvedIdeCommand = await ideCommand(this.config ?? undefined);
       }
     } catch (error) {
       builtinDebugLogger.warn(
@@ -126,15 +131,15 @@ export class BuiltinCommandLoader implements ICommandLoader {
       advisorCommand,
       agentsCommand,
       tasksCommand,
-      // Gated behind isWorkflowsEnabled — feature flag honors
-      // tools.workflowsEnabled, QWEN_CODE_ENABLE_WORKFLOWS (opt-in), and
-      // QWEN_CODE_DISABLE_WORKFLOWS (kill switch). When the flag is off the
-      // command vanishes entirely from typeahead and help, matching the
-      // established convention for experimental builtins.
-      this.config?.isWorkflowsEnabled() ? workflowsCommand : null,
+      this.config?.isWorkflowsEnabled() ||
+      this.config?.isWorkflowModeSupported?.()
+        ? workflowsCommand
+        : null,
       arenaCommand,
       approvalModeCommand,
       authCommand,
+      upgradeCommand,
+      logoutCommand,
       branchCommand,
       peersCommand,
       btwCommand,
@@ -147,6 +152,7 @@ export class BuiltinCommandLoader implements ICommandLoader {
       compressFastCommand,
       configCommand,
       contextCommand,
+      contextWindowCommand,
       curatorCommand,
       copyCommand,
       diffCommand,
@@ -177,6 +183,7 @@ export class BuiltinCommandLoader implements ICommandLoader {
       rememberCommand,
       planCommand,
       permissionsCommand,
+      prCommand,
       ...(this.config?.getFolderTrust() ? [trustCommand] : []),
       quitCommand,
       recapCommand,

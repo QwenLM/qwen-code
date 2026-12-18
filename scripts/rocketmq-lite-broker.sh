@@ -52,6 +52,9 @@ RMQ_EXTRA_GROUPS="${RMQ_EXTRA_GROUPS:-}"
 # gates can prove a misconfigured topic fails startup.
 RMQ_NORMAL_TOPIC="${RMQ_NORMAL_TOPIC:-}"
 RMQ_NORMAL_GROUPS="${RMQ_NORMAL_GROUPS:-}"
+# Optional DELAY topic and ordinary consumer group for Session resource GC.
+RMQ_DELAY_TOPIC="${RMQ_DELAY_TOPIC:-}"
+RMQ_DELAY_GROUP="${RMQ_DELAY_GROUP:-}"
 # The broker runs on the JDK 17 the 5.5.1 staging verification used; prefer
 # the runner's 17 when it provides one.
 RMQ_JAVA_HOME="${RMQ_JAVA_HOME:-${JAVA_HOME_17_X64:-${JAVA_HOME:-}}}"
@@ -85,16 +88,27 @@ java_env() {
   export JAVA_OPT_EXT="-Xms${RMQ_HEAP} -Xmx${RMQ_HEAP} -Duser.home=${RMQ_WORK_DIR}/home"
 }
 
+download_file() {
+  log "downloading $2"
+  curl -fsSL --connect-timeout 10 --max-time 45 --retry 1 \
+    --retry-max-time 45 -o "$1" "$2"
+}
+
 download() {
   mkdir -p "${RMQ_CACHE_DIR}"
   local zip="${RMQ_CACHE_DIR}/${DIST_NAME}.zip"
   local sum="${RMQ_CACHE_DIR}/${DIST_NAME}.zip.sha512"
   local base
-  if [ ! -s "${zip}" ] || [ ! -s "${sum}" ]; then
-    for base in "https://dlcdn.apache.org/rocketmq/${RMQ_VERSION}" \
-      "https://archive.apache.org/dist/rocketmq/${RMQ_VERSION}"; do
-      if curl -fsSL --retry 3 -o "${zip}.part" "${base}/${DIST_NAME}.zip" &&
-        curl -fsSL --retry 3 -o "${sum}" "${base}/${DIST_NAME}.zip.sha512"; then
+  if [ ! -s "${zip}" ] || { [ "${RMQ_VERSION}" != "5.5.1" ] && [ ! -s "${sum}" ]; }; then
+    local bases=("https://dlcdn.apache.org/rocketmq/${RMQ_VERSION}"
+      "https://archive.apache.org/dist/rocketmq/${RMQ_VERSION}")
+    if [ "${RMQ_VERSION}" = "5.5.1" ]; then
+      bases=("https://mirrors.aliyun.com/apache/rocketmq/${RMQ_VERSION}" "${bases[@]}")
+    fi
+    for base in "${bases[@]}"; do
+      if download_file "${zip}.part" "${base}/${DIST_NAME}.zip" &&
+        { [ "${RMQ_VERSION}" = "5.5.1" ] ||
+          download_file "${sum}" "${base}/${DIST_NAME}.zip.sha512"; }; then
         mv "${zip}.part" "${zip}"
         break
       fi
@@ -102,6 +116,7 @@ download() {
     done
   fi
   [ -s "${zip}" ] || die "could not download ${DIST_NAME}.zip"
+  [ "${RMQ_VERSION}" = "5.5.1" ] || [ -s "${sum}" ] || die "could not download ${DIST_NAME}.zip.sha512"
   # Apache publishes the digest in `gpg --print-md` form ("name: HEX HEX …"
   # across lines, upper case); sha512sum form is "hex  name". Accept both.
   local expected actual
@@ -296,6 +311,10 @@ roll_back_start() {
 }
 
 start() {
+  if [ -n "${RMQ_DELAY_TOPIC}${RMQ_DELAY_GROUP}" ] &&
+    { [ -z "${RMQ_DELAY_TOPIC}" ] || [ -z "${RMQ_DELAY_GROUP}" ]; }; then
+    die "set RMQ_DELAY_TOPIC and RMQ_DELAY_GROUP together"
+  fi
   java_env
   trap roll_back_start EXIT
   if [ "$(uname -s)" = "Darwin" ] && [ ! -d /Volumes/RAMDisk ]; then
@@ -349,6 +368,12 @@ start() {
         updateSubGroup -c "${CLUSTER}" -g "${group}" -o true \
         --attributes "+lite.bind.topic=${RMQ_NORMAL_TOPIC}"
     done
+  fi
+  if [ -n "${RMQ_DELAY_TOPIC}" ]; then
+    provision "DELAY topic ${RMQ_DELAY_TOPIC}" "+message.type=DELAY" \
+      updateTopic -c "${CLUSTER}" -t "${RMQ_DELAY_TOPIC}" -a +message.type=DELAY
+    provision "ordinary group ${RMQ_DELAY_GROUP}" "groupName=${RMQ_DELAY_GROUP}" \
+      updateSubGroup -c "${CLUSTER}" -g "${RMQ_DELAY_GROUP}" -o false
   fi
   cat > "${RMQ_WORK_DIR}/broker.env" << EOF
 RMQ_ENDPOINTS=127.0.0.1:${RMQ_PROXY_GRPC_PORT}

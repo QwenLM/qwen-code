@@ -41,9 +41,13 @@ function makeConfig(options: {
   safeMode?: boolean;
   bareMode?: boolean;
   trusted?: boolean;
+  explicitlyTrusted?: boolean;
   systemHooks?: Record<string, unknown>;
   userHooks?: Record<string, unknown>;
   projectHooks?: Record<string, unknown>;
+  withheldProjectHooks?: Record<string, unknown>;
+  trustWithheldProjectHooks?: Record<string, unknown>;
+  rejected?: boolean;
   extensions?: Array<{ isActive: boolean; hooks?: Record<string, unknown> }>;
 }): HooksListingConfig {
   const session = options.session ?? new SessionHooksManager();
@@ -60,9 +64,19 @@ function makeConfig(options: {
     getBareMode: vi.fn().mockReturnValue(options.bareMode ?? false),
     getSessionId: vi.fn().mockReturnValue(options.sessionId ?? SESSION_ID),
     isTrustedFolder: vi.fn().mockReturnValue(options.trusted ?? true),
+    isExplicitlyTrustedFolder: vi
+      .fn()
+      .mockReturnValue(options.explicitlyTrusted ?? options.trusted ?? true),
     getSystemHooks: vi.fn().mockReturnValue(options.systemHooks),
     getUserHooks: vi.fn().mockReturnValue(options.userHooks),
     getProjectHooks: vi.fn().mockReturnValue(options.projectHooks),
+    getWithheldProjectHooks: vi
+      .fn()
+      .mockReturnValue(options.withheldProjectHooks),
+    getTrustWithheldProjectHooks: vi
+      .fn()
+      .mockReturnValue(options.trustWithheldProjectHooks),
+    isProjectHooksRejected: vi.fn().mockReturnValue(options.rejected ?? false),
     getExtensions: vi.fn().mockReturnValue(options.extensions ?? []),
   } as unknown as HooksListingConfig;
 }
@@ -164,6 +178,22 @@ describe('buildHooksListing', () => {
     expect(row?.runsOnce).toBe(true);
     expect(row?.condition).toBe('Bash(git *)');
     expect(row).not.toHaveProperty('runsInBackground');
+  });
+
+  it('carries the if condition of command and prompt hooks', () => {
+    const listed = rows({
+      entries: () => [
+        entry({ type: HookType.Command, command: 'a', if: 'Bash(rm *)' }),
+        entry({ type: HookType.Prompt, prompt: 'Safe?', if: 'Edit' }),
+        entry({ type: HookType.Command, command: 'b', if: '' }),
+      ],
+    });
+
+    expect(listed.map((row) => row.condition)).toEqual([
+      'Bash(rm *)',
+      'Edit',
+      undefined,
+    ]);
   });
 
   it('reads timeout and statusMessage from every hook type', () => {
@@ -361,7 +391,11 @@ describe('buildHooksListing', () => {
     });
 
     /** The row for one session hook (`trustGated` or not) in a folder. */
-    function trustGatedRow(trustGated: boolean, trusted: boolean) {
+    function trustGatedRow(
+      trustGated: boolean,
+      trusted: boolean,
+      explicitlyTrusted = trusted,
+    ) {
       const session = new SessionHooksManager();
       session.addSessionHook(
         SESSION_ID,
@@ -370,7 +404,7 @@ describe('buildHooksListing', () => {
         { type: HookType.Command, command: './skill-check.sh' },
         { skillRoot: '/project/.qwen/skills/check', trustGated },
       );
-      return rows({ session, trusted })[0];
+      return rows({ session, trusted, explicitlyTrusted })[0];
     }
 
     it('disables a trust-gated session hook in an untrusted folder', () => {
@@ -389,6 +423,14 @@ describe('buildHooksListing', () => {
 
       expect(row).toMatchObject({ enabled: true, trustGated: true });
       expect(row).not.toHaveProperty('disabledReason');
+    });
+
+    it('lists a project skill hook as disabled when legacy trust is only implicit', () => {
+      expect(trustGatedRow(true, true, false)).toMatchObject({
+        enabled: false,
+        disabledReason: 'untrusted',
+      });
+      expect(trustGatedRow(false, true, false)?.enabled).toBe(true);
     });
 
     it('does not trust-gate a session hook that is not trust-gated', () => {
@@ -447,6 +489,63 @@ describe('buildHooksListing', () => {
     });
   });
 
+  it.each([
+    [false, 'pendingApproval'],
+    [true, 'rejected'],
+  ] as const)(
+    'lists withheld project hooks (rejected: %s) with the reason %s',
+    async (rejected, reason) => {
+      const listed = await lintRows({
+        withheldProjectHooks: LINT_SETTINGS,
+        rejected,
+      });
+
+      expect(
+        listed.map((row) => [row.source, row.enabled, row.disabledReason]),
+      ).toEqual([
+        [HooksConfigSource.User, true, undefined],
+        [HooksConfigSource.Project, false, reason],
+      ]);
+    },
+  );
+
+  it('lists trust-withheld project hooks as disabled with the trust reason', async () => {
+    const listed = await lintRows({
+      trustWithheldProjectHooks: LINT_SETTINGS,
+    });
+
+    expect(
+      listed.map((row) => [row.source, row.enabled, row.disabledReason]),
+    ).toEqual([
+      [HooksConfigSource.User, true, undefined],
+      [HooksConfigSource.Project, false, 'untrusted'],
+    ]);
+    expect(listed[1]).toMatchObject({ trustGated: true });
+  });
+
+  it.each([
+    [false, 'pendingApproval'],
+    [true, 'rejected'],
+  ] as const)(
+    'names the approval decision (rejected: %s) even when trust also withholds',
+    async (rejected, reason) => {
+      // Pending/rejected plus an untrusted folder: both accessors serve the
+      // block, but the listing names the decision once, not the trust gate.
+      const listed = await lintRows({
+        withheldProjectHooks: LINT_SETTINGS,
+        trustWithheldProjectHooks: LINT_SETTINGS,
+        rejected,
+      });
+
+      expect(
+        listed.map((row) => [row.source, row.enabled, row.disabledReason]),
+      ).toEqual([
+        [HooksConfigSource.User, true, undefined],
+        [HooksConfigSource.Project, false, reason],
+      ]);
+    },
+  );
+
   describe('without a hook system', () => {
     const hook = (command: string) => ({
       [HookEventName.PreToolUse]: [
@@ -480,6 +579,23 @@ describe('buildHooksListing', () => {
         ['user', './user.sh', 'Bash', false, 'allHooksDisabled'],
         ['project', './project.sh', 'Bash', false, 'allHooksDisabled'],
         ['extensions', './extension.sh', 'Bash', false, 'allHooksDisabled'],
+      ]);
+    });
+
+    it('still lists trust-withheld project hooks under disableAllHooks', () => {
+      const listed = rows({
+        hookSystem: false,
+        disableAll: true,
+        trustWithheldProjectHooks: hook('./project.sh'),
+      });
+
+      expect(listed).toMatchObject([
+        {
+          source: 'project',
+          displayText: './project.sh',
+          enabled: false,
+          disabledReason: 'allHooksDisabled',
+        },
       ]);
     });
 
@@ -536,6 +652,8 @@ describe('buildHooksListing', () => {
             {
               hooks: [
                 { type: 'command', command: {} },
+                { type: 'command', command: 'node', args: ['my audit.js'] },
+                { type: 'command', command: 'node', args: 'audit.js' },
                 { type: 'unknown', command: './x.sh' },
                 { type: 'function', id: 'no-callback' },
                 'not-an-object',
@@ -550,6 +668,7 @@ describe('buildHooksListing', () => {
       ).toEqual([
         ['./null-matcher.sh', undefined, '42'],
         ['./array-matcher.sh', undefined, undefined],
+        ['node "my audit.js"', undefined, undefined],
       ]);
     });
 

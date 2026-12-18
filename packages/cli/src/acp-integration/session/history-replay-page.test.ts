@@ -21,6 +21,7 @@ import {
   MISSING_TOOL_RESULT_MESSAGE,
 } from './history-replayer.js';
 import {
+  blankReplayedMcpAppHtml,
   collectHistoryReplayUpdates,
   createReplayCumulativeUsage,
   degradeReplayEnvelopeAppHtml,
@@ -244,6 +245,16 @@ function recordPage(
   };
 }
 
+function readBranchRecordId(update: SessionUpdate): string | undefined {
+  const meta = (update as { _meta?: Record<string, unknown> })._meta;
+  const transcript =
+    meta && typeof meta['qwenTranscript'] === 'object'
+      ? (meta['qwenTranscript'] as Record<string, unknown>)
+      : undefined;
+  const branchRecordId = transcript?.['branchRecordId'];
+  return typeof branchRecordId === 'string' ? branchRecordId : undefined;
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
 });
@@ -456,16 +467,6 @@ describe('history replay page', () => {
       encodeCursor: vi.fn(),
     });
 
-    const readBranchRecordId = (update: SessionUpdate): string | undefined => {
-      const meta = (update as { _meta?: Record<string, unknown> })._meta;
-      const transcript =
-        meta && typeof meta['qwenTranscript'] === 'object'
-          ? (meta['qwenTranscript'] as Record<string, unknown>)
-          : undefined;
-      const branchRecordId = transcript?.['branchRecordId'];
-      return typeof branchRecordId === 'string' ? branchRecordId : undefined;
-    };
-
     const decorated = result.updates.filter(
       (update) => readBranchRecordId(update) !== undefined,
     );
@@ -488,6 +489,46 @@ describe('history replay page', () => {
     );
     expect(firstChunk).toBeDefined();
     expect(readBranchRecordId(firstChunk!)).toBeUndefined();
+  });
+
+  it('stamps load-replay updates with the checkpoint of their source record', async () => {
+    // ACP session/load replays through collectHistoryReplayUpdates; the
+    // restored window must carry branchRecordId or Web Shell hides Branch
+    // (#13782).
+    const result = await collectHistoryReplayUpdates({
+      sessionId: SESSION_ID,
+      records: [assistantRecord()],
+      cumulativeUsage: createReplayCumulativeUsage(),
+      branchPointsByAssistantUuid: {
+        'assistant-record': 'checkpoint-record',
+      },
+    });
+
+    const chunks = result.updates.filter(
+      (update) => update.sessionUpdate === 'agent_message_chunk',
+    );
+    expect(chunks).not.toHaveLength(0);
+    const decorated = chunks.filter(
+      (update) => readBranchRecordId(update) !== undefined,
+    );
+    expect(decorated).toHaveLength(1);
+    expect(readBranchRecordId(decorated[0]!)).toBe('checkpoint-record');
+    expect(decorated[0]).toMatchObject({
+      content: { type: 'text', text: 'answer' },
+    });
+  });
+
+  it('leaves load-replay updates without branch points undecorated', async () => {
+    const result = await collectHistoryReplayUpdates({
+      sessionId: SESSION_ID,
+      records: [assistantRecord()],
+      cumulativeUsage: createReplayCumulativeUsage(),
+    });
+
+    expect(result.updates).not.toHaveLength(0);
+    for (const update of result.updates) {
+      expect(readBranchRecordId(update)).toBeUndefined();
+    }
   });
 
   it('fails incrementally before collecting an update above the count limit', async () => {
@@ -682,6 +723,91 @@ describe('history replay page', () => {
       fallbackText: 'second chart',
     });
     expect(jsonBytes(envelope)).toBeLessThanOrEqual(4000);
+  });
+
+  it('does not blank a tiny App html when the placeholder would cost more bytes', () => {
+    const update = {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call-app-tiny',
+      status: 'completed',
+      rawOutput: { type: 'mcp_app', html: '<b/>' },
+    } as unknown as SessionUpdate;
+
+    expect(blankReplayedMcpAppHtml(update)).toBeUndefined();
+  });
+
+  it('blanks a short App html when an existing fallbackText already outweighs it', () => {
+    const update = {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call-app-tiny-with-fallback',
+      status: 'completed',
+      rawOutput: {
+        type: 'mcp_app',
+        html: '<b>chart</b>',
+        fallbackText: 'x'.repeat(300),
+      },
+    } as unknown as SessionUpdate;
+
+    const blanked = blankReplayedMcpAppHtml(update);
+
+    // The guard compares whole frames, so this reclaims the html even though
+    // it is far shorter than the placeholder it would otherwise compete with.
+    expect(blanked).toBeDefined();
+    expect(jsonBytes(blanked)).toBeLessThan(jsonBytes(update));
+    expect(
+      (blanked as unknown as { rawOutput: { html: string } }).rawOutput.html,
+    ).toBe('');
+  });
+
+  it('never grows an envelope whose only App html is smaller than the placeholder', () => {
+    const tinyUpdate = (callId: string) =>
+      ({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: callId,
+        status: 'completed',
+        rawOutput: { type: 'mcp_app', html: '<b/>' },
+      }) as unknown as SessionUpdate;
+    const first = tinyUpdate('call-app-tiny-1');
+    const second = tinyUpdate('call-app-tiny-2');
+    const envelope = { v: 1, updates: [first, second] };
+    const before = jsonBytes(envelope);
+
+    // The cap is unreachable for these frames; the loop must terminate
+    // without substituting a placeholder that is larger than the html it
+    // discards, which would grow the running total on every iteration.
+    degradeReplayEnvelopeAppHtml(envelope, before - 1);
+
+    expect(jsonBytes(envelope)).toBeLessThanOrEqual(before);
+    expect(envelope.updates[0]).toBe(first);
+    expect(envelope.updates[1]).toBe(second);
+  });
+
+  it('keeps a tiny App html intact while a later over-budget App degrades', async () => {
+    const result = await collectHistoryReplayUpdates({
+      sessionId: SESSION_ID,
+      records: [
+        appToolResultRecord('app-record-tiny', 'call-app-tiny', '<b/>', ''),
+        appToolResultRecord(
+          'app-record-big',
+          'call-app-big',
+          'x'.repeat(3000),
+          '',
+        ),
+      ],
+      cumulativeUsage: createReplayCumulativeUsage(),
+      limits: { maxBytes: 2000, maxUpdates: 100 },
+    });
+
+    const htmls = result.updates.map(
+      (update) =>
+        (update as unknown as { rawOutput?: { html?: string } }).rawOutput
+          ?.html,
+    );
+
+    // Only the frame that actually reclaims bytes is degraded.
+    expect(htmls).toContain('<b/>');
+    expect(htmls).toContain('');
+    expect(jsonBytes(result.updates)).toBeLessThanOrEqual(2000);
   });
 
   it('leaves a within-budget envelope untouched', () => {
@@ -1326,5 +1452,117 @@ describe('history replay page', () => {
       );
       expect(withoutTimingFrames).toEqual(withoutTelemetry.updates);
     });
+  });
+});
+
+const constructed = vi.hoisted(
+  () => [] as Array<{ cwd: string; stopped: number }>,
+);
+const failingCwds = vi.hoisted(() => new Set<string>());
+
+describe('lightweight transcript replay config leases', () => {
+  vi.mock(
+    '@qwen-code/qwen-code-core/config/config.js',
+    async (importOriginal) => {
+      const actual = await importOriginal<Record<string, unknown>>();
+      class StubReplayConfig {
+        private readonly entry: { cwd: string; stopped: number };
+        constructor(params: { cwd: string }) {
+          this.entry = { cwd: params.cwd, stopped: 0 };
+          constructed.push(this.entry);
+        }
+        async initialize(): Promise<void> {
+          if (failingCwds.has(this.entry.cwd)) {
+            throw new Error('replay config initialize failed');
+          }
+        }
+        getToolRegistry() {
+          return {
+            stop: () => {
+              this.entry.stopped += 1;
+            },
+          };
+        }
+      }
+      return { ...actual, Config: StubReplayConfig };
+    },
+  );
+
+  it('keeps an evicted registry alive until the last in-flight replay releases it', async () => {
+    const { acquireLightweightTranscriptReplayConfig } = await import(
+      './history-replay-page.js'
+    );
+    const heldCwd = '/virtual/lease-inflight-held';
+    const lease = await acquireLightweightTranscriptReplayConfig(heldCwd);
+    const heldEntry = constructed.find((c) => c.cwd === heldCwd)!;
+    expect(heldEntry).toBeDefined();
+
+    // Churn past the 32-entry cap so the held entry is evicted while its
+    // replay is still running.
+    for (let i = 0; i < 40; i += 1) {
+      const churn = await acquireLightweightTranscriptReplayConfig(
+        `/virtual/lease-inflight-churn-${i}`,
+      );
+      churn.release();
+    }
+    expect(heldEntry.stopped).toBe(0);
+
+    lease.release();
+    expect(heldEntry.stopped).toBe(1);
+    lease.release();
+    expect(heldEntry.stopped).toBe(1);
+  });
+
+  it('refreshes recency on a cache hit so eviction is LRU rather than insertion order', async () => {
+    const { acquireLightweightTranscriptReplayConfig } = await import(
+      './history-replay-page.js'
+    );
+    const olderCwd = '/virtual/lease-lru-older';
+    const newerCwd = '/virtual/lease-lru-newer';
+    (await acquireLightweightTranscriptReplayConfig(olderCwd)).release();
+    (await acquireLightweightTranscriptReplayConfig(newerCwd)).release();
+    const olderEntry = constructed.find((c) => c.cwd === olderCwd)!;
+    const newerEntry = constructed.find((c) => c.cwd === newerCwd)!;
+
+    // Touch the older key, then add exactly enough keys to overflow the
+    // 32-entry cap by one. LRU evicts `newer`; insertion order would evict
+    // the touched `older`, so the two arms diverge on this assertion.
+    (await acquireLightweightTranscriptReplayConfig(olderCwd)).release();
+    for (let i = 0; i < 31; i += 1) {
+      const churn = await acquireLightweightTranscriptReplayConfig(
+        `/virtual/lease-lru-churn-${i}`,
+      );
+      churn.release();
+    }
+    expect(newerEntry.stopped).toBe(1);
+    expect(olderEntry.stopped).toBe(0);
+  });
+});
+
+describe('lightweight replay config failed initialization', () => {
+  it('retires a failed entry so the next acquire rebuilds it instead of caching undefined', async () => {
+    const { acquireLightweightTranscriptReplayConfig } = await import(
+      './history-replay-page.js'
+    );
+    const cwd = '/virtual/lease-init-failure';
+    failingCwds.add(cwd);
+    try {
+      const first = await acquireLightweightTranscriptReplayConfig(cwd);
+      expect(first.config).toBeUndefined();
+      expect(() => first.release()).not.toThrow();
+      const buildsAfterFailure = constructed.filter(
+        (c) => c.cwd === cwd,
+      ).length;
+      expect(buildsAfterFailure).toBe(1);
+
+      // Self-heal: the transient failure must not be cached.
+      failingCwds.delete(cwd);
+      const second = await acquireLightweightTranscriptReplayConfig(cwd);
+      expect(second.config).toBeDefined();
+      second.release();
+      expect(constructed.filter((c) => c.cwd === cwd).length).toBe(2);
+    } finally {
+      failingCwds.delete(cwd);
+    }
   });
 });

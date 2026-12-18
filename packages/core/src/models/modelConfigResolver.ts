@@ -21,6 +21,12 @@
 import { AuthType } from '../core/contentGenerator.js';
 import type { ContentGeneratorConfig } from '../core/contentGenerator.js';
 import { DEFAULT_QWEN_MODEL } from '../config/models.js';
+import {
+  QWEN_OAUTH_TOKEN_PLACEHOLDER,
+  QWEN_SUBSCRIPTION_BASE_URL,
+  QWEN_SUBSCRIPTION_MODEL,
+  QWEN_SUBSCRIPTION_TOKEN_PLACEHOLDER,
+} from '../qwen/oauth-config.js';
 import { defaultModalities } from '../core/modalityDefaults.js';
 import { knownTokenLimit } from '../core/tokenLimits.js';
 import {
@@ -154,6 +160,52 @@ export function resolveModelConfig(
   const warnings: string[] = [];
   const sources: ConfigSources = {};
 
+  if (authType === AuthType.QWEN_SUBSCRIPTION) {
+    if (cli?.baseUrl && cli.baseUrl !== QWEN_SUBSCRIPTION_BASE_URL) {
+      throw new Error('Qwen Subscription does not support gateway overrides.');
+    }
+    const model =
+      modelProvider?.id ??
+      cli?.model ??
+      settings?.model ??
+      QWEN_SUBSCRIPTION_MODEL;
+    const config: ContentGeneratorConfig = {
+      authType,
+      model,
+      baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+      apiKey: QWEN_SUBSCRIPTION_TOKEN_PLACEHOLDER,
+      modalities: defaultModalities(model),
+      proxy,
+    };
+    for (const field of [
+      'timeout',
+      'streamIdleTimeoutMs',
+      'streamMaxLifetimeMs',
+      'maxRetries',
+      'retryInitialDelayMs',
+      'retryMaxDelayMs',
+      'retryErrorCodes',
+    ] as const) {
+      const value = settings?.generationConfig?.[field];
+      if (value !== undefined) {
+        Object.assign(config, { [field]: value });
+        sources[field] = settingsSource(`model.generationConfig.${field}`);
+      }
+    }
+    applyTimeoutEnvOverride(env, config, sources);
+    for (const field of [
+      'authType',
+      'model',
+      'baseUrl',
+      'apiKey',
+      'modalities',
+    ]) {
+      sources[field] = computedSource('Qwen Subscription fixed configuration');
+    }
+    if (proxy) sources['proxy'] = computedSource('Config.getProxy()');
+    return { config, sources, warnings };
+  }
+
   // Special handling for Qwen OAuth
   if (authType === AuthType.QWEN_OAUTH) {
     return resolveQwenOAuthConfig(input, warnings);
@@ -275,6 +327,7 @@ export function resolveModelConfig(
     authType,
     modelProvider?.id ?? modelResult.value,
     sources,
+    baseUrlResult?.value,
   );
 
   // ---- Env override: QWEN_CODE_API_TIMEOUT_MS ----
@@ -364,7 +417,7 @@ function resolveQwenOAuthConfig(
   const config: ContentGeneratorConfig = {
     authType: AuthType.QWEN_OAUTH,
     model: resolvedModel,
-    apiKey: 'QWEN_OAUTH_DYNAMIC_TOKEN',
+    apiKey: QWEN_OAUTH_TOKEN_PLACEHOLDER,
     proxy,
     ...generationConfig,
   };
@@ -381,6 +434,7 @@ function resolveGenerationConfig(
   authType: AuthType | undefined,
   modelId: string | undefined,
   sources: ConfigSources,
+  baseUrl?: string,
 ): Partial<ContentGeneratorConfig> {
   const result: Partial<ContentGeneratorConfig> = {};
 
@@ -407,7 +461,7 @@ function resolveGenerationConfig(
   // consumers apply the generic default without a misleading
   // 'auto-detected' source label.
   if (result.contextWindowSize === undefined && modelId) {
-    const knownLimit = knownTokenLimit(modelId, 'input');
+    const knownLimit = knownTokenLimit(modelId, 'input', { baseUrl });
     if (knownLimit !== undefined) {
       result.contextWindowSize = knownLimit;
       sources['contextWindowSize'] = computedSource('auto-detected from model');

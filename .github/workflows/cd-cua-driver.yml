@@ -11,7 +11,8 @@ name: 'CD: Qwen CUA Driver'
 #     imported cert (no DEVELOPER_NAME secret needed).
 # Windows archives carry the unsigned UIAccess worker. Deployments that need
 # UIAccess must sign and trust that worker on the target machine before placing
-# it under the secure Program Files path required by Windows.
+# it under the secure Program Files path required by Windows. Branch dry runs
+# test-sign the worker through the SignPath API to exercise the signed install.
 #
 # Artifact convention used by the @qwen-code/cua-sdk native installer:
 #   macOS  : cua-driver-rs-<v>-darwin-{arm64,x86_64,universal}.tar.gz
@@ -30,7 +31,7 @@ on:
       version:
         description: 'Version to release (without v prefix)'
         required: true
-        default: '0.26.0'
+        default: '0.27.0'
       notarize:
         description:
           'Codesign + notarize the macOS artifacts (false to skip during
@@ -55,7 +56,7 @@ jobs:
       version: '${{ steps.release.outputs.version }}'
       node_repl_version: '${{ steps.release.outputs.node_repl_version }}'
     steps:
-      - uses: 'actions/checkout@v4'
+      - uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262' # v4.4.0
         with:
           fetch-depth: 0
       - name: 'Validate release version'
@@ -161,7 +162,9 @@ jobs:
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "node_repl_version=$NODE_REPL_VERSION" >> "$GITHUB_OUTPUT"
-      - uses: 'dtolnay/rust-toolchain@1.97.1'
+      - uses: 'dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc' # master
+        with:
+          toolchain: '1.97.1'
       - name: 'Test model payload filtering'
         working-directory: 'packages/cua-driver/rust'
         run: 'cargo test -p cua-driver-core --locked model_payload'
@@ -201,8 +204,8 @@ jobs:
           apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
             git ca-certificates curl build-essential pkg-config \
             libx11-dev libxi-dev libxtst-dev libxext-dev
-      - uses: 'actions/checkout@v4'
-      - uses: 'actions/setup-node@v4'
+      - uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262' # v4.4.0
+      - uses: 'actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020' # v4.4.0
         with:
           node-version: '22'
       - name: 'Determine version'
@@ -215,10 +218,11 @@ jobs:
             VERSION="${{ inputs.version }}"
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-      - uses: 'dtolnay/rust-toolchain@1.97.1'
+      - uses: 'dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc' # master
         with:
+          toolchain: '1.97.1'
           targets: '${{ matrix.target }}'
-      - uses: 'actions/cache@v4'
+      - uses: 'actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830' # v4.3.0
         with:
           path: |
             ~/.cargo/registry
@@ -257,7 +261,7 @@ jobs:
             qwen-cua-driver cua-cursor-theme libcua_driver_sdk.so \
             cua_driver_node_runtime.node cua_driver_abi.h
           ls -lh "release/${STAGE}.tar.gz" "release/${STAGE}-binary.tar.gz"
-      - uses: 'actions/upload-artifact@v4'
+      - uses: 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02' # v4.6.2
         with:
           name: 'cua-driver-rs-linux-${{ matrix.arch }}'
           path: 'packages/cua-driver/rust/release/cua-driver-rs-*-linux-${{ matrix.arch }}*.tar.gz'
@@ -266,8 +270,14 @@ jobs:
   # ── Windows (x86_64 + arm64) — unsigned UIAccess worker ────────────────────
   build-windows:
     name: 'windows-${{ matrix.arch }}'
-    needs: ['validate-version']
+    needs: ['validate-version', 'verify-browser-package']
     runs-on: 'windows-latest'
+    permissions:
+      contents: 'read'
+    env:
+      CUA_TEST_SIGNING:
+        "${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true
+        && !startsWith(github.ref, 'refs/tags/') }}"
     strategy:
       fail-fast: false
       matrix:
@@ -277,8 +287,8 @@ jobs:
           - arch: 'arm64'
             target: 'aarch64-pc-windows-msvc'
     steps:
-      - uses: 'actions/checkout@v4'
-      - uses: 'actions/setup-node@v4'
+      - uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262' # v4.4.0
+      - uses: 'actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020' # v4.4.0
         with:
           node-version: '22'
       - name: 'Determine version'
@@ -291,10 +301,11 @@ jobs:
             VERSION="${{ inputs.version }}"
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-      - uses: 'dtolnay/rust-toolchain@1.97.1'
+      - uses: 'dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc' # master
         with:
+          toolchain: '1.97.1'
           targets: '${{ matrix.target }}'
-      - uses: 'actions/cache@v4'
+      - uses: 'actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830' # v4.3.0
         with:
           path: |
             ~/.cargo/registry
@@ -332,6 +343,14 @@ jobs:
           if ($signature.Status -ne 'NotSigned') {
             throw "Release worker must be unsigned for target-machine signing; status is $($signature.Status)"
           }
+      - name: 'Test-sign UIAccess worker (dry run)'
+        if: "env.CUA_TEST_SIGNING == 'true'"
+        shell: 'pwsh'
+        env:
+          SIGNPATH_API_TOKEN: '${{ secrets.SIGNPATH_API_TOKEN }}'
+        run: >-
+          ./.github/scripts/test-sign-cua-windows-worker.ps1
+          -Worker "packages/cua-driver/rust/target/${{ matrix.target }}/release/cua-driver-uia.exe"
       - name: 'Package'
         working-directory: 'packages/cua-driver/rust'
         shell: 'pwsh'
@@ -350,7 +369,45 @@ jobs:
           Compress-Archive -Path "release/$stage" -DestinationPath "release/$stage.zip" -Force
           Compress-Archive -Path "release/$stage/qwen-cua-driver.exe","release/$stage/cua-cursor-theme.exe","release/$stage/qwen-cua-driver-uia.exe","release/$stage/cua_driver_sdk.dll","release/$stage/cua_driver_node_runtime.node","release/$stage/cua_driver_abi.h" -DestinationPath "release/$stage-binary.zip" -Force
           Get-ChildItem "release/$stage*.zip"
-      - uses: 'actions/upload-artifact@v4'
+      - uses: 'actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093' # v4.3.0
+        with:
+          name: 'browser-use-npm-${{ needs.validate-version.outputs.version }}'
+          path: '${{ runner.temp }}/browser-use-package'
+      - name: 'Clean-install Windows SDK from packaged payload'
+        shell: 'pwsh'
+        env:
+          CUA_DRIVER_USE_UIACCESS: "${{ env.CUA_TEST_SIGNING == 'true' && '1' || '0' }}"
+        run: |
+          $sdk = Join-Path $env:GITHUB_WORKSPACE 'packages/cua-driver/typescript'
+          $stage = "cua-driver-rs-${{ steps.version.outputs.version }}-windows-${{ matrix.arch }}"
+          $archive = Join-Path $env:GITHUB_WORKSPACE "packages/cua-driver/rust/release/$stage-binary.zip"
+          $native = Join-Path $env:RUNNER_TEMP 'cua-sdk-native'
+          Expand-Archive -LiteralPath $archive -DestinationPath $native
+          $env:QWEN_CUA_SDK_NATIVE_DIR = $native
+          Push-Location $sdk
+          try {
+            npm pack --pack-destination $env:RUNNER_TEMP
+            if ($LASTEXITCODE -ne 0) { throw 'SDK packaging failed' }
+          } finally { Pop-Location }
+          $consumer = Join-Path $env:RUNNER_TEMP 'cua-sdk-consumer'
+          New-Item -ItemType Directory -Path $consumer | Out-Null
+          Push-Location $consumer
+          try {
+            # @qwen-code/browser-use@<version> is published only by publish-browser,
+            # downstream of this job, so its tarball must be supplied locally.
+            $browserPkg = Join-Path $env:RUNNER_TEMP 'browser-use-package/qwen-code-browser-use-${{ steps.version.outputs.version }}.tgz'
+            npm install (Join-Path $env:RUNNER_TEMP 'qwen-code-cua-sdk-${{ steps.version.outputs.version }}.tgz') $browserPkg --ignore-scripts=false --no-audit --no-fund
+            if ($LASTEXITCODE -ne 0) { throw 'Windows SDK postinstall failed' }
+            $worker = Join-Path $env:ProgramFiles 'Qwen/CuaDriver/${{ steps.version.outputs.version }}/qwen-cua-driver-uia.exe'
+            if ($env:CUA_DRIVER_USE_UIACCESS -eq '1') {
+              if ((Get-AuthenticodeSignature -LiteralPath $worker).Status -ne 'Valid') {
+                throw 'Installed UIAccess worker must have a valid signature'
+              }
+            } elseif (Test-Path -LiteralPath $worker) {
+              throw 'Ordinary installation must not deploy the UIAccess worker'
+            }
+          } finally { Pop-Location }
+      - uses: 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02' # v4.6.2
         with:
           name: 'cua-driver-rs-windows-${{ matrix.arch }}'
           path: 'packages/cua-driver/rust/release/cua-driver-rs-*-windows-${{ matrix.arch }}*.zip'
@@ -366,8 +423,8 @@ jobs:
       # `notarize` input so the pipeline can be iterated without Apple's notary.
       DO_NOTARIZE: "${{ startsWith(github.ref, 'refs/tags/cua-driver-rs-v') || inputs.notarize == true }}"
     steps:
-      - uses: 'actions/checkout@v4'
-      - uses: 'actions/setup-node@v4'
+      - uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262' # v4.4.0
+      - uses: 'actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020' # v4.4.0
         with:
           node-version: '22'
       - name: 'Determine version'
@@ -380,10 +437,11 @@ jobs:
             VERSION="${{ inputs.version }}"
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-      - uses: 'dtolnay/rust-toolchain@1.97.1'
+      - uses: 'dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc' # master
         with:
+          toolchain: '1.97.1'
           targets: 'aarch64-apple-darwin,x86_64-apple-darwin'
-      - uses: 'actions/cache@v4'
+      - uses: 'actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830' # v4.3.0
         with:
           path: |
             ~/.cargo/registry
@@ -548,7 +606,7 @@ jobs:
             libcua_driver_sdk.dylib cua_driver_node_runtime.node \
             -C ../../include cua_driver_abi.h
           ls -lh release/cua-driver-rs-*-darwin-*.tar.gz
-      - uses: 'actions/upload-artifact@v4'
+      - uses: 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02' # v4.6.2
         with:
           name: 'cua-driver-rs-macos'
           path: 'packages/cua-driver/rust/release/cua-driver-rs-*-darwin-*.tar.gz'
@@ -559,7 +617,7 @@ jobs:
     needs: ['build-linux', 'build-windows', 'build-macos']
     runs-on: 'ubuntu-latest'
     steps:
-      - uses: 'actions/download-artifact@v4'
+      - uses: 'actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093' # v4.3.0
         with:
           path: 'artifacts'
       - name: 'Verify installer and SDK payloads'
@@ -604,15 +662,15 @@ jobs:
     permissions:
       contents: 'read'
     steps:
-      - uses: 'actions/checkout@v4'
-      - uses: 'actions/setup-node@v4'
+      - uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262' # v4.4.0
+      - uses: 'actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020' # v4.4.0
         with:
           node-version: '22'
           registry-url: 'https://registry.npmjs.org'
           scope: '@qwen-code'
       - name: 'Install npm 11'
         run: 'npm install --global npm@11.19.0'
-      - uses: 'actions/download-artifact@v4'
+      - uses: 'actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093' # v4.3.0
         with:
           name: 'cua-driver-rs-linux-x86_64'
           path: '${{ runner.temp }}/cua-driver-linux'
@@ -641,7 +699,7 @@ jobs:
         run: |
           corepack pnpm install --frozen-lockfile --ignore-scripts --prefer-offline
           npm run build --workspace @qwen-code/browser-use
-      - uses: 'actions/download-artifact@v4'
+      - uses: 'actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093' # v4.3.0
         with:
           name: 'browser-use-npm-${{ needs.validate-version.outputs.version }}'
           path: '${{ runner.temp }}/browser-use-package'
@@ -660,7 +718,7 @@ jobs:
             --native-dir "${QWEN_CUA_SDK_NATIVE_DIR}" \
             --release-dir "${{ steps.native.outputs.release_directory }}" \
             --output-dir "${RUNNER_TEMP}/cua-sdk-package"
-      - uses: 'actions/upload-artifact@v4'
+      - uses: 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02' # v4.6.2
         with:
           name: 'cua-sdk-npm-${{ needs.validate-version.outputs.version }}'
           path: '${{ runner.temp }}/cua-sdk-package/*.tgz'
@@ -674,8 +732,8 @@ jobs:
     permissions:
       contents: 'read'
     steps:
-      - uses: 'actions/checkout@v4'
-      - uses: 'actions/setup-node@v4'
+      - uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262' # v4.4.0
+      - uses: 'actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020' # v4.4.0
         with:
           node-version: '22'
       - name: 'Install workspace dependencies'
@@ -684,7 +742,7 @@ jobs:
         run: |
           npm run test --workspace @qwen-code/browser-use
           node packages/browser-use/scripts/verify-package.mjs --output-dir "${RUNNER_TEMP}/browser-use-package"
-      - uses: 'actions/upload-artifact@v4'
+      - uses: 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02' # v4.6.2
         with:
           name: 'browser-use-npm-${{ needs.validate-version.outputs.version }}'
           path: '${{ runner.temp }}/browser-use-package/*.tgz'
@@ -704,8 +762,8 @@ jobs:
     permissions:
       contents: 'read'
     steps:
-      - uses: 'actions/checkout@v4'
-      - uses: 'actions/setup-node@v4'
+      - uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262' # v4.4.0
+      - uses: 'actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020' # v4.4.0
         with:
           node-version: '22'
           registry-url: 'https://registry.npmjs.org'
@@ -714,15 +772,15 @@ jobs:
         run: 'npm install --global npm@11.19.0'
       - name: 'Install workspace dependencies'
         run: 'corepack pnpm install --frozen-lockfile --ignore-scripts --prefer-offline --reporter=append-only'
-      - uses: 'actions/download-artifact@v4'
+      - uses: 'actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093' # v4.3.0
         with:
           name: 'cua-sdk-npm-${{ needs.validate-version.outputs.version }}'
           path: '${{ runner.temp }}/cua-sdk-package'
-      - uses: 'actions/download-artifact@v4'
+      - uses: 'actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093' # v4.3.0
         with:
           name: 'browser-use-npm-${{ needs.validate-version.outputs.version }}'
           path: '${{ runner.temp }}/browser-use-package'
-      - uses: 'actions/download-artifact@v4'
+      - uses: 'actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093' # v4.3.0
         with:
           name: 'cua-driver-rs-linux-x86_64'
           path: '${{ runner.temp }}/cua-driver-linux'
@@ -749,7 +807,7 @@ jobs:
             --sdk-tarball "${RUNNER_TEMP}/cua-sdk-package/qwen-code-cua-sdk-${{ needs.validate-version.outputs.version }}.tgz" \
             --browser-tarball "${RUNNER_TEMP}/browser-use-package/qwen-code-browser-use-${{ needs.validate-version.outputs.version }}.tgz" \
             --output-dir "${RUNNER_TEMP}/node-repl-package"
-      - uses: 'actions/upload-artifact@v4'
+      - uses: 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02' # v4.6.2
         with:
           name: 'node-repl-mcp-npm-${{
             needs.validate-version.outputs.node_repl_version }}'
@@ -777,8 +835,8 @@ jobs:
       "startsWith(github.ref, 'refs/tags/cua-driver-rs-v') || (github.event_name
       == 'workflow_dispatch' && inputs.dry_run == false)"
     steps:
-      - uses: 'actions/checkout@v4'
-      - uses: 'actions/download-artifact@v4'
+      - uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262' # v4.4.0
+      - uses: 'actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093' # v4.3.0
         with:
           path: 'release-upload'
           pattern: 'cua-driver-rs-*'
@@ -857,7 +915,7 @@ jobs:
           echo 'exists=true' >> "$GITHUB_OUTPUT"
       - name: 'Create GitHub Release'
         if: "steps.release-state.outputs.exists != 'true'"
-        uses: 'softprops/action-gh-release@v2'
+        uses: 'softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65' # v2.6.2
         with:
           tag_name: '${{ steps.version.outputs.tag }}'
           target_commitish: '${{ github.sha }}'
@@ -900,14 +958,14 @@ jobs:
       contents: 'read'
       id-token: 'write'
     steps:
-      - uses: 'actions/setup-node@v4'
+      - uses: 'actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020' # v4.4.0
         with:
           node-version: '22'
           registry-url: 'https://registry.npmjs.org'
           scope: '@qwen-code'
       - name: 'Install npm 11'
         run: 'npm install --global npm@11.19.0'
-      - uses: 'actions/download-artifact@v4'
+      - uses: 'actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093' # v4.3.0
         with:
           name: 'cua-sdk-npm-${{ needs.validate-version.outputs.version }}'
           path: '${{ runner.temp }}/cua-sdk-package'
@@ -1020,14 +1078,14 @@ jobs:
       contents: 'read'
       id-token: 'write'
     steps:
-      - uses: 'actions/setup-node@v4'
+      - uses: 'actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020' # v4.4.0
         with:
           node-version: '22'
           registry-url: 'https://registry.npmjs.org'
           scope: '@qwen-code'
       - name: 'Install npm 11'
         run: 'npm install --global npm@11.19.0'
-      - uses: 'actions/download-artifact@v4'
+      - uses: 'actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093' # v4.3.0
         with:
           name: 'browser-use-npm-${{
             needs.validate-version.outputs.version }}'
@@ -1091,14 +1149,14 @@ jobs:
       contents: 'read'
       id-token: 'write'
     steps:
-      - uses: 'actions/setup-node@v4'
+      - uses: 'actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020' # v4.4.0
         with:
           node-version: '22'
           registry-url: 'https://registry.npmjs.org'
           scope: '@qwen-code'
       - name: 'Install npm 11'
         run: 'npm install --global npm@11.19.0'
-      - uses: 'actions/download-artifact@v4'
+      - uses: 'actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093' # v4.3.0
         with:
           name: 'node-repl-mcp-npm-${{
             needs.validate-version.outputs.node_repl_version }}'

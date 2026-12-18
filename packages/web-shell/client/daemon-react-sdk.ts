@@ -85,6 +85,9 @@ export { useDaemonAuth as useAuth } from './daemon/index.js';
 /** Channel catalog, configuration, lifecycle, and pairing management. */
 export { useDaemonChannels as useChannels } from './daemon/index.js';
 
+/** A workspace's Channel event journal, polled while enabled. */
+export { useDaemonChannelEvents as useChannelEvents } from './daemon/index.js';
+
 /** Language diagnostics (errors, warnings) from the workspace. */
 export { useDaemonDiagnostics as useDiagnostics } from './daemon/index.js';
 
@@ -189,6 +192,9 @@ export { DAEMON_APPROVAL_MODES } from './daemon/index.js';
 /** HTTP statuses that mean the requested daemon session no longer exists. */
 export { isMissingSessionHttpStatus } from './daemon/index.js';
 
+/** Merge a live SSE retry status with its `/status` snapshot fallback. */
+export { resolveSessionRetryStatus } from './daemon/index.js';
+
 /** Canonical Agent (sub-agent) tool name + predicate for permission UIs. */
 export { AGENT_TOOL_NAME, isAgentTool } from './constants/toolNames.js';
 
@@ -197,6 +203,8 @@ export { AGENT_TOOL_NAME, isAgentTool } from './constants/toolNames.js';
 export type {
   /** Full connection state: status, session id, models, context, capabilities. */
   DaemonConnectionState,
+  DaemonConnectionRetryStatus,
+  DaemonSessionRetryStatus,
   /** Connection lifecycle: `'idle' | 'connecting' | 'connected' | 'disconnected' | 'error'`. */
   DaemonConnectionStatus,
   /** Latest main-conversation token usage reported by the daemon. */
@@ -239,6 +247,8 @@ export type {
   /** Prompt submission status: `'idle' | 'waiting' | 'streaming'`. */
   DaemonPromptStatus,
   DaemonReasoningControls,
+  DaemonWorkflowMode,
+  DaemonWorkflowModeStatus,
   /** Hook return value for daemon follow-up suggestions. */
   UseDaemonFollowupSuggestionReturn,
   /** Image attachment (base64 data + MIME type) for prompt submission. */
@@ -300,8 +310,11 @@ export type {
   DaemonWorkspaceActions,
   DaemonChannelPairingActions,
   DaemonChannelsResource,
+  DaemonChannelObservedContacts,
   /** Internal workspace context value (client + actions + status + error). */
   DaemonWorkspaceContextValue,
+  /** Synchronous, `baseUrl`-scoped bootstrap capabilities snapshot. */
+  DaemonInitialCapabilities,
   /** Props accepted by `<DaemonWorkspaceProvider>`. */
   DaemonWorkspaceProviderProps,
   /** Workspace connection lifecycle: `'idle' | 'connecting' | 'connected' | 'error'`. */
@@ -331,8 +344,16 @@ export type {
   DaemonGoal,
   /** The `GET /goals` payload: the goals plus a count of unreachable sessions. */
   DaemonGoalList,
+  /** One `/autofix-pr` watch of a workspace's clone, as `status` lists it. */
+  DaemonAutofixPrWatch,
+  /** Per-workspace outcome returned by `listAutofixPrWatchesBatch`. */
+  DaemonAutofixPrWatchBatchEntry,
+  /** The `GET /autofix-pr/watches` payload. */
+  DaemonAutofixPrWatchList,
   /** A durable scheduled task (cron) as returned by the daemon. */
   DaemonScheduledTask,
+  /** Summary of a gated task's recent gate runs. */
+  DaemonScheduledTaskGateStatus,
   /** One recorded fire in a scheduled task's run history. */
   DaemonScheduledTaskRun,
   /** Request body for creating a scheduled task. */
@@ -348,10 +369,16 @@ export type {
 export type {
   /** Session list entry: id, title, timestamps, client count, active prompt flag. */
   DaemonSessionSummary,
+  /** Capabilities envelope returned by `GET /capabilities`. */
+  DaemonCapabilities,
   /** Daemon status report envelope from `GET /daemon/status`. */
   DaemonStatusReport,
-  /** Status report detail level: `'summary' | 'full'`. */
+  /** Compact health envelope returned by `GET /daemon/status?detail=health`. */
+  DaemonStatusHealthReport,
+  /** Status report detail level: `'health' | 'summary' | 'full'`. */
   DaemonStatusReportDetail,
+  /** Request options for `GET /daemon/status`. */
+  DaemonStatusRequestOptions,
   /** One triage finding in the daemon status rollup. */
   DaemonStatusReportIssue,
   /** Overall daemon health rollup: `'ok' | 'warning' | 'error'`. */
@@ -362,6 +389,42 @@ export type {
   DaemonStatusReportSession,
   /** One time-bucketed sample in the Daemon Status metrics series (charts). */
   DaemonMetricsSeriesBucket,
+  /** One recent slow normalized HTTP route summary for overload diagnostics. */
+  DaemonSlowRouteSummary,
+  /** Compact worst-mount disk headroom summary on `runtime.diskSpace.headroom`. */
+  DaemonDiskHeadroomSummary,
+  /** Disk-space severity level reported by the daemon disk monitor. */
+  DaemonDiskSpaceLevel,
+  /** Per-filesystem disk-space reading reported on `runtime.diskSpace.mounts`. */
+  DaemonDiskSpaceMountSnapshot,
+  /** Cached daemon disk-space health snapshot on `runtime.diskSpace`. */
+  DaemonDiskSpaceSnapshot,
+  /** Cleanup category accepted by the daemon cleanup controller. */
+  DaemonCleanupCategory,
+  /** Per-category result within a cleanup report. */
+  DaemonCleanupCategoryReport,
+  /** Last automatic or manual cleanup result summary. */
+  DaemonCleanupLastRunSummary,
+  /** Trigger reason for a daemon cleanup pass. */
+  DaemonCleanupReason,
+  /** Full result of a daemon cleanup or dry-run pass. */
+  DaemonCleanupReport,
+  /** Request body for `POST /daemon/cleanup`. */
+  DaemonCleanupRunRequest,
+  /** Response body of `POST /daemon/cleanup`. */
+  DaemonCleanupRunResponse,
+  /** Cached daemon cleanup controller snapshot on `runtime.cleanup`. */
+  DaemonCleanupSnapshot,
+  /** Response body of `GET /daemon/cleanup`. */
+  DaemonCleanupStatusResponse,
+  /** Severity level reported by the daemon host/cgroup memory monitor. */
+  DaemonHostMemoryLevel,
+  /** Memory measurement scope (`cgroup`, `host`, or `daemon_tree`). */
+  DaemonHostMemoryScope,
+  /** Cached daemon host/cgroup memory snapshot on `runtime.hostMemory`. */
+  DaemonHostMemorySnapshot,
+  /** Underlying memory probe source (`cgroup_v2`, `cgroup_v1`, `meminfo`, `daemon_tree`). */
+  DaemonHostMemorySource,
   /** Usage-dashboard summary window: `today` | `week` (7D) | `month` (30D). */
   DaemonUsageRange,
   /** Aggregate token-usage dashboard payload (`GET /usage/dashboard`). */

@@ -45,6 +45,7 @@ function isInProcessFastPath() {
   if (
     first === 'serve' ||
     first === 'mcp' ||
+    first === 'memory' ||
     first === 'managed-runtime-bootstrap' ||
     first === 'managed-runtime-bootstrap-worker'
   ) {
@@ -123,6 +124,7 @@ function preResolveQwenHome() {
 }
 
 delete process.env['QWEN_CODE_MANAGED_NPM_UPDATE'];
+delete process.env['QWEN_CODE_UPDATE_COMPLETE_EXIT_CODE'];
 preResolveQwenHome();
 
 function getManagedNpmPin() {
@@ -316,7 +318,10 @@ if (isInProcessFastPath()) {
   await import(pathToFileURL(cliPath).href);
 } else {
   const { spawnSync } = await import('node:child_process');
-  const UPDATE_COMPLETE_EXIT_CODE = 44;
+  // Keep distinct from FatalError codes (41-55, notably FatalSandboxError = 44)
+  // and sysexits (64-78). Mirrors UPDATE_COMPLETE_EXIT_CODE in
+  // packages/cli/src/utils/processUtils.ts.
+  const UPDATE_COMPLETE_EXIT_CODE = 79;
   // A child that never started comes back from spawnSync as
   // { status: null, signal: null, error }; say why instead of exiting silently.
   const SPAWN_FAILURE_EXIT_CODE = 126;
@@ -478,7 +483,9 @@ if (isInProcessFastPath()) {
     process.on('exit', (code) => {
       if (code === UPDATE_COMPLETE_EXIT_CODE) relaunchAfterUpdate();
     });
-    Object.assign(process.env, compileCacheEnv);
+    Object.assign(process.env, compileCacheEnv, {
+      QWEN_CODE_UPDATE_COMPLETE_EXIT_CODE: String(UPDATE_COMPLETE_EXIT_CODE),
+    });
     process.argv.splice(1, Infinity, cliPath, ...cliArgs);
     await import(pathToFileURL(cliPath).href);
   } else {
@@ -491,6 +498,9 @@ if (isInProcessFastPath()) {
           ...process.env,
           ...compileCacheEnv,
           QWEN_CODE_LAUNCHER_PID: String(process.pid),
+          QWEN_CODE_UPDATE_COMPLETE_EXIT_CODE: String(
+            UPDATE_COMPLETE_EXIT_CODE,
+          ),
         },
       },
     );

@@ -21,6 +21,7 @@ import {
 import {
   MANAGED_CHILD_LIMITS,
   admitChildLaunch,
+  admitsPublicChildMcpTool,
   childAcceptanceBody,
   childAcceptanceConsumedBody,
   childAttachBody,
@@ -106,6 +107,82 @@ describe('managed child operations (H4b)', () => {
       expect(
         decodeChildLaunchEnvelope(encodeChildLaunchEnvelope(envelope)),
       ).toEqual(envelope);
+    });
+
+    it('round-trips a closed public snapshot without changing legacy envelopes', () => {
+      const publicLaunch = {
+        version: 1 as const,
+        sourcePromptId: 'prompt-1',
+        approvalMode: 'auto-edit' as const,
+        approvalRevision: 7,
+        modelId: 'model-1',
+        modelRevision: 2,
+        modelRoute: {
+          authType: 'openai',
+          endpointDigest: 'a'.repeat(64),
+          providerPin: 'b'.repeat(64),
+        },
+        skillsRef: null,
+      };
+      const envelope = {
+        description: 'audit',
+        prompt: 'review',
+        definition: DEFINITION,
+        publicLaunch,
+      };
+      expect(
+        decodeChildLaunchEnvelope(encodeChildLaunchEnvelope(envelope)),
+      ).toEqual(envelope);
+      const origin = { modelId: 'source-model', ...publicLaunch.modelRoute };
+      const fallbackEnvelope = {
+        ...envelope,
+        publicLaunch: {
+          ...publicLaunch,
+          modelRoute: { ...publicLaunch.modelRoute, origin },
+        },
+      };
+      expect(
+        decodeChildLaunchEnvelope(encodeChildLaunchEnvelope(fallbackEnvelope)),
+      ).toEqual(fallbackEnvelope);
+      for (const invalid of [
+        null,
+        { ...origin, extra: true },
+        { ...origin, modelId: ' ' },
+        { ...origin, providerPin: 'bad' },
+      ]) {
+        expect(() =>
+          encodeChildLaunchEnvelope({
+            ...fallbackEnvelope,
+            publicLaunch: {
+              ...fallbackEnvelope.publicLaunch,
+              modelRoute: {
+                ...publicLaunch.modelRoute,
+                origin: invalid as typeof origin,
+              },
+            },
+          }),
+        ).toThrow();
+      }
+      for (const patch of [
+        { extra: true },
+        { version: '1' },
+        { version: true },
+        { version: ['1'] },
+        { approvalMode: ['yolo'] },
+        { approvalRevision: -1 },
+        { modelRevision: Number.MAX_SAFE_INTEGER + 1 },
+        { sourcePromptId: ' ' },
+        { modelId: '中'.repeat(200) },
+        { skillsRef: {} },
+      ]) {
+        const bytes = Buffer.from(
+          JSON.stringify({
+            ...envelope,
+            publicLaunch: { ...publicLaunch, ...patch },
+          }),
+        );
+        expect(() => decodeChildLaunchEnvelope(bytes)).toThrow();
+      }
     });
 
     it('refuses an oversized description and envelope', () => {
@@ -909,6 +986,97 @@ describe('managed workflow child operations (#13803)', () => {
         target: 'session',
         state: 'cancelled',
       });
+    });
+  });
+
+  describe('admitsPublicChildMcpTool', () => {
+    it('matches both qualified serverId and package-local server names and enforces denials across both', () => {
+      expect(
+        admitsPublicChildMcpTool(
+          'demo',
+          'echo',
+          ['mcp__review:demo__echo'],
+          [],
+          'review',
+        ),
+      ).toBe(true);
+      expect(
+        admitsPublicChildMcpTool(
+          'demo',
+          'echo',
+          ['mcp__demo__echo'],
+          [],
+          'review',
+        ),
+      ).toBe(true);
+      expect(
+        admitsPublicChildMcpTool(
+          'demo',
+          'echo',
+          ['mcp__review:demo__echo'],
+          ['mcp__review:demo__*'],
+          'review',
+        ),
+      ).toBe(false);
+      expect(
+        admitsPublicChildMcpTool(
+          'demo',
+          'echo',
+          ['mcp__review:demo__echo'],
+          ['mcp__demo__echo'],
+          'review',
+        ),
+      ).toBe(false);
+      expect(
+        admitsPublicChildMcpTool(
+          'demo',
+          'echo',
+          ['mcp__demo__echo'],
+          ['mcp__review:demo'],
+          'review',
+        ),
+      ).toBe(false);
+    });
+
+    it('treats flattened and dotted server spellings as one deny form', () => {
+      expect(
+        admitsPublicChildMcpTool(
+          'files',
+          'read',
+          ['mcp__suite:files__read'],
+          ['mcp__suite_files__*'],
+          'suite',
+        ),
+      ).toBe(false);
+      expect(
+        admitsPublicChildMcpTool(
+          'files',
+          'read',
+          ['mcp__suite:files__read'],
+          ['mcp__suite.files__*'],
+          'suite',
+        ),
+      ).toBe(false);
+    });
+
+    it('denies every MCP tool for the mcp__* and mcp__*__* spellings', () => {
+      expect(
+        admitsPublicChildMcpTool(
+          'demo',
+          'echo',
+          ['mcp__demo__echo'],
+          ['mcp__*__*'],
+        ),
+      ).toBe(false);
+      expect(
+        admitsPublicChildMcpTool(
+          'demo',
+          'echo',
+          ['mcp__review:demo__echo'],
+          ['mcp__*'],
+          'review',
+        ),
+      ).toBe(false);
     });
   });
 });

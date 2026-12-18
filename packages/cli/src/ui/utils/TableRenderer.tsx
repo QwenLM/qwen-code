@@ -8,19 +8,18 @@ import type React from 'react';
 import { Text, Box } from 'ink';
 import wrapAnsi from 'wrap-ansi';
 import stripAnsi from 'strip-ansi';
-import { getCachedStringWidth, truncateToWidth } from './textUtils.js';
+import { getCachedStringWidth } from './textUtils.js';
+import { TABLE_MAX_ROW_LINES as MAX_ROW_LINES } from './pending-rendered-height.js';
 import { theme } from '../semantic-colors.js';
 import { renderInlineLatex } from './latexRenderer.js';
 import {
-  INLINE_CODE_SPAN_PATTERN_SOURCE,
   mergeInlineMathMatches,
   unescapeMarkdownBeforeMath,
   unescapeMarkdownDollars,
 } from './inline-math.js';
 import {
-  BARE_URL_PATTERN,
+  INK_INLINE_MARKDOWN_PATTERN,
   MD_LINK_CAPTURE,
-  MD_LINK_PATTERN,
   isSafeOscScheme,
   labelMayDeceive,
   osc8Close,
@@ -33,10 +32,10 @@ import {
 
 /** Minimum column width to prevent degenerate layouts */
 const MIN_COLUMN_WIDTH = 3;
-const MAX_ROW_LINES = 4;
-export const TABLE_MARGIN_ROWS = 2;
 
-// The height estimator uses renderTableText's exact layout and format choice.
+// MAX_ROW_LINES (the wrap-height threshold that switches a row to the vertical
+// layout) is imported from pending-rendered-height so the renderer and the
+// pending-height estimator can never disagree on the format decision.
 
 /**
  * Below this width the column-aware budget (see `minHorizontalTableWidth`
@@ -48,11 +47,7 @@ const ABSOLUTE_MIN_HORIZONTAL_TABLE_WIDTH = 24;
 /** Safety margin to account for terminal resize races */
 const SAFETY_MARGIN = 4;
 
-const INLINE_MARKDOWN_REGEX = new RegExp(
-  String.raw`(\*\*.*?\*\*|\*.*?\*|(?<![\w\u3400-\u9fff])_(?!_)[^_]*_(?![\w\u3400-\u9fff])|~~.*?~~|${MD_LINK_PATTERN}|` +
-    String.raw`${INLINE_CODE_SPAN_PATTERN_SOURCE}|<u>.*?<\/u>|${BARE_URL_PATTERN})`,
-  'g',
-);
+const INLINE_MARKDOWN_REGEX = new RegExp(INK_INLINE_MARKDOWN_PATTERN, 'g');
 
 export type ColumnAlign = 'left' | 'center' | 'right';
 
@@ -72,11 +67,10 @@ interface TableRendererProps {
    */
   isStreaming?: boolean;
   /**
-   * Maximum rendered text lines the table may occupy. When set and the fully
-   * rendered table exceeds it, output is clipped to
-   * `maxHeight - 1` lines plus a cue, or only a cue when `maxHeight <= 2`.
-   * Backstop against a wrapped-cell table overflowing the viewport and
-   * triggering the scroll-to-top lock.
+   * Maximum rendered text lines the table may occupy. When set (streaming
+   * preview) and the fully rendered table exceeds it, output is clipped to
+   * `maxHeight - 1` lines plus a cue. Backstop against a wrapped-cell table
+   * overflowing the viewport and triggering the scroll-to-top lock.
    */
   maxHeight?: number;
 }
@@ -439,38 +433,6 @@ function wrapText(
   return lines.length > 0 ? lines : [''];
 }
 
-const TableText: React.FC<{
-  text: string;
-  contentWidth: number;
-  maxHeight?: number;
-  isStreaming: boolean;
-}> = ({ text, contentWidth, maxHeight, isStreaming }) => {
-  const lines: string[] = [];
-  if (maxHeight !== undefined) {
-    for (const line of text.split('\n')) {
-      for (const wrapped of wrapText(line, contentWidth, { hard: true })) {
-        lines.push(wrapped);
-      }
-      if (lines.length > maxHeight) break;
-    }
-  }
-  const isClipped = maxHeight !== undefined && lines.length > maxHeight;
-  if (isClipped) {
-    const kept = lines.slice(0, maxHeight <= 2 ? 0 : maxHeight - 1);
-    kept.push(
-      applyColor(
-        truncateToWidth(
-          isStreaming ? '… more rows streaming …' : '… more rows not shown …',
-          contentWidth,
-        ),
-        theme.text.secondary,
-      ),
-    );
-    text = kept.join('\n');
-  }
-  return <Text>{text}</Text>;
-};
-
 /**
  * Custom table renderer for markdown tables.
  *
@@ -484,18 +446,33 @@ const TableText: React.FC<{
  * 4. Vertical fallback format when rows would be too tall
  * 5. Safety check against terminal resize races
  */
-export function renderTableText({
+export const TableRenderer: React.FC<TableRendererProps> = ({
   headers,
   rows,
   contentWidth,
   aligns,
   enableInlineMath = false,
   isStreaming = false,
-}: TableRendererProps): string {
+  maxHeight,
+}) => {
   const colCount = headers.length;
 
   // Empty table — nothing to render
-  if (colCount === 0) return '';
+  if (colCount === 0) {
+    return <Box />;
+  }
+
+  // Clip the fully-rendered table to `maxHeight` text lines (streaming preview
+  // backstop). Operates on the final joined string so it is exact for wrapped
+  // rows and the vertical fallback alike.
+  const clampToMaxHeight = (text: string): string => {
+    if (maxHeight === undefined) return text;
+    const all = text.split('\n');
+    if (all.length <= maxHeight) return text;
+    const kept = all.slice(0, Math.max(1, maxHeight - 1));
+    kept.push(applyColor('… more rows streaming …', theme.text.secondary));
+    return kept.join('\n');
+  };
 
   // ── Precompute per-cell metrics to avoid repeated renderMarkdownToAnsi calls ──
   const computeMetrics = (text: string) => {
@@ -505,10 +482,13 @@ export function renderTableText({
     return {
       rendered,
       renderedWidth: getCachedStringWidth(visible),
-      minWordWidth: words.reduce(
-        (width, word) => Math.max(width, getCachedStringWidth(word)),
-        MIN_COLUMN_WIDTH,
-      ),
+      minWordWidth:
+        words.length > 0
+          ? Math.max(
+              ...words.map((w) => getCachedStringWidth(w)),
+              MIN_COLUMN_WIDTH,
+            )
+          : MIN_COLUMN_WIDTH,
     };
   };
 
@@ -579,7 +559,7 @@ export function renderTableText({
     // Shave wider columns until the total fits.
     let excess = columnWidths.reduce((s, w) => s + w, 0) - availableWidth;
     while (excess > 0) {
-      const maxW = columnWidths.reduce((max, width) => Math.max(max, width), 0);
+      const maxW = Math.max(...columnWidths);
       if (maxW <= MIN_COLUMN_WIDTH) break;
       const idx = columnWidths.indexOf(maxW);
       const reduction = Math.min(excess, maxW - MIN_COLUMN_WIDTH);
@@ -679,10 +659,7 @@ export function renderTableText({
       wrapText(cell, columnWidths[colIndex]!, { hard: needsHardWrap }),
     );
 
-    const maxLines = cellLines.reduce(
-      (max, lines) => Math.max(max, lines.length),
-      1,
-    );
+    const maxLines = Math.max(...cellLines.map((l) => l.length), 1);
     // Vertical centering offset per cell
     const offsets = cellLines.map((l) => Math.floor((maxLines - l.length) / 2));
 
@@ -775,27 +752,31 @@ export function renderTableText({
   }
 
   // ── Choose format ──
-  if (useVerticalFormat) return renderVerticalFormat();
+  if (useVerticalFormat) {
+    return (
+      <Box marginY={1}>
+        <Text>{clampToMaxHeight(renderVerticalFormat())}</Text>
+      </Box>
+    );
+  }
 
   // ── Build the complete horizontal table as strings ──
   const headerRendered = headerMetrics.map((m) => m.rendered);
   const tableLines: string[] = [];
   tableLines.push(renderBorderLine('top'));
-  for (const line of renderRowLines(headerRendered, true)) {
-    tableLines.push(line);
-  }
+  tableLines.push(...renderRowLines(headerRendered, true));
   // With no data rows yet (a live table whose first row is still streaming),
   // skip the header/body divider so the box reads as a clean header — otherwise
   // the divider stacked directly on the bottom border looks like an empty row.
   if (rowMetrics.length > 0) {
     tableLines.push(renderBorderLine('middle'));
     rowMetrics.forEach((row, rowIndex) => {
-      for (const line of renderRowLines(
-        row.map((m) => m.rendered),
-        false,
-      )) {
-        tableLines.push(line);
-      }
+      tableLines.push(
+        ...renderRowLines(
+          row.map((m) => m.rendered),
+          false,
+        ),
+      );
       if (rowIndex < rows.length - 1) {
         tableLines.push(renderBorderLine('middle'));
       }
@@ -804,9 +785,8 @@ export function renderTableText({
   tableLines.push(renderBorderLine('bottom'));
 
   // ── Safety check: verify no line exceeds content width ──
-  const maxLineWidth = tableLines.reduce(
-    (max, line) => Math.max(max, getCachedStringWidth(stripAnsi(line))),
-    0,
+  const maxLineWidth = Math.max(
+    ...tableLines.map((line) => getCachedStringWidth(stripAnsi(line))),
   );
   if (rowMetrics.length > 0 && maxLineWidth > contentWidth - SAFETY_MARGIN) {
     // Fallback to vertical format to prevent terminal resize flicker. Skipped
@@ -814,22 +794,17 @@ export function renderTableText({
     // rows and would render an empty string (a blank box). Better to keep the
     // horizontal header — even if it slightly overflows a very narrow terminal
     // — than to make the box the PR draws immediately vanish.
-    return renderVerticalFormat();
+    return (
+      <Box marginY={1}>
+        <Text>{clampToMaxHeight(renderVerticalFormat())}</Text>
+      </Box>
+    );
   }
 
-  return tableLines.join('\n');
-}
-
-export const TableRenderer: React.FC<TableRendererProps> = (props) =>
-  props.headers.length === 0 ? (
-    <Box />
-  ) : (
-    <Box flexDirection="column" marginY={TABLE_MARGIN_ROWS / 2}>
-      <TableText
-        text={renderTableText(props)}
-        contentWidth={props.contentWidth}
-        maxHeight={props.maxHeight}
-        isStreaming={props.isStreaming ?? false}
-      />
+  // Render as a single Text block to prevent Ink wrapping mid-row
+  return (
+    <Box flexDirection="column" marginY={1}>
+      <Text>{clampToMaxHeight(tableLines.join('\n'))}</Text>
     </Box>
   );
+};

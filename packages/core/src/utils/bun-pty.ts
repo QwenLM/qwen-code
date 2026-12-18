@@ -212,6 +212,8 @@ export interface BunPtyStats {
   readInFlight: boolean;
   writeActive: boolean;
   resourceFailed: boolean;
+  /** Native exit has been observed and is awaiting terminal-output drain. */
+  pendingNativeExit: boolean;
   nativeExitRecord: { exitCode: number; signal: number } | null;
 }
 
@@ -524,6 +526,7 @@ export class BunPtyProcess extends EventEmitter {
       readInFlight: this.readInFlight,
       writeActive: this.writeActive,
       resourceFailed: this.resourceFailed,
+      pendingNativeExit: this.pendingExit !== null,
       nativeExitRecord: this.nativeExitRecord
         ? { ...this.nativeExitRecord }
         : null,
@@ -914,10 +917,12 @@ export class BunPtyProcess extends EventEmitter {
     // while the leader is unreaped, so its session and tty still name it.
     const tree = collectPtyProcessTree(this.pid);
     const signalTree = (sig: NodeJS.Signals, owned: PtyProcessTree): void => {
-      try {
-        process.kill(-this.pid, sig);
-      } catch {
-        // Process group already gone.
+      if (!this.exited) {
+        try {
+          process.kill(-this.pid, sig);
+        } catch {
+          // Process group already gone.
+        }
       }
       for (const pid of owned.pids) {
         // A reaped leader's pid may already belong to another process.

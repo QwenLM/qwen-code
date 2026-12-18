@@ -5,35 +5,41 @@
  */
 
 import React from 'react';
-import { Text, Box } from 'ink';
+import { Text, Box, useIsScreenReaderEnabled } from 'ink';
 import stringWidth from 'string-width';
 import { theme } from '../semantic-colors.js';
+import { themeManager } from '../themes/theme-manager.js';
+import type { Theme } from '../themes/theme.js';
+import { getLowlightInstance, type Lowlight } from './lowlightLoader.js';
 import { ICON } from '../constants.js';
 import { colorizeCode } from './CodeColorizer.js';
-import {
-  TableRenderer,
-  TABLE_MARGIN_ROWS,
-  type ColumnAlign,
-} from './TableRenderer.js';
+import type { CodeHighlightCache } from './CodeColorizer.js';
+import { TableRenderer, type ColumnAlign } from './TableRenderer.js';
 import { RenderInline } from './InlineMarkdownRenderer.js';
-import { SettingsContext } from '../contexts/SettingsContext.js';
+import { SettingsContext, useSettings } from '../contexts/SettingsContext.js';
 import { MermaidDiagram } from './MermaidDiagram.js';
 import { renderInlineLatex } from './latexRenderer.js';
 import { useRenderMode } from '../contexts/RenderModeContext.js';
 import { parseCodeFenceInfo } from './markdown-utilities.js';
+import { parseInkMarkdownBlocks } from './ink-markdown-blocks.js';
 import {
   fitPendingSlice,
   splitMarkdownTableRow,
-  TABLE_ROW_RE,
   TABLE_SEPARATOR_RE,
   CODE_FENCE_RE,
-  LIST_ITEM_PREFIX_PADDING,
-  BLOCKQUOTE_PREFIX_PADDING,
-  BLOCKQUOTE_PREFIX,
-  PENDING_MERMAID_HEADER,
-  MIN_PENDING_CONTENT_LINES,
-  PENDING_MARKDOWN_HEADROOM_ROWS,
+  isClosingCodeFence,
 } from './pending-rendered-height.js';
+// Minimum content lines to keep in a clipped live preview (own constant — not
+// coupled to MaxSizedBox's floor).
+const MIN_PENDING_CONTENT_LINES = 1;
+
+// Rows reserved from the viewport when clamping a streaming table's height:
+// marginY 2 + one row of wrapped-cell safety headroom. Tables under-estimate
+// their rendered height the most (a wrapped cell), so they keep one more
+// reserved row than the other blocks. Shared by the render-side clamp
+// (RenderTable's `maxHeight`) and the slice-side estimate (`tableClampRows`)
+// so the two never diverge and let a table overflow the render cap.
+const TABLE_PENDING_RESERVED_ROWS = 3;
 
 interface MarkdownDisplayProps {
   text: string;
@@ -42,6 +48,9 @@ interface MarkdownDisplayProps {
   contentWidth: number;
   textColor?: string;
   sourceCopyIndexOffsets?: MarkdownSourceCopyIndexOffsets;
+  /** Original Markdown when the row displays a rewrite. */
+  sourceCopyText?: string;
+  showSourceCopyHints?: boolean;
   /**
    * When true, enforce the rendered-height budget from `availableTerminalHeight`
    * even for non-pending content. Normally the height-aware pre-slice
@@ -68,26 +77,60 @@ export interface MarkdownSourceBlockCounts {
   mathBlockCount: number;
 }
 
+type SourceCopyKind = 'mermaid' | 'latex';
+type OriginalCopyHint = (
+  kind: SourceCopyKind,
+  content: string[],
+) => string | undefined;
+
+interface MarkdownPrefixState {
+  codeBlockIndex: number;
+  codeBlockLanguageCounts: Map<string, number>;
+  mathBlockIndex: number;
+  lastLineEmpty: boolean;
+}
+
+interface MarkdownPrefixCache extends MarkdownPrefixState {
+  contextKey: string;
+  activeTheme: Theme;
+  highlighter: Lowlight | null;
+  copyHint: OriginalCopyHint | undefined;
+  sourceLines: string[];
+  blocks: React.ReactNode[];
+  textLength: number;
+}
+
 export function countMarkdownSourceBlocks(
   text: string,
+  onCopyableBlock?: (
+    kind: SourceCopyKind,
+    source: string,
+    index: number,
+  ) => void,
 ): MarkdownSourceBlockCounts {
   const codeBlockLanguageCounts = new Map<string, number>();
   const lines = text.split(/\r?\n/);
   const codeFenceRegex = CODE_FENCE_RE;
   const mathFenceRegex = /^ *\$\$ *$/;
   let activeCodeFence: string | null = null;
+  let codeLanguage: string | undefined;
   let inMathBlock = false;
   let mathBlockCount = 0;
+  let sourceStart = 0;
 
-  for (const line of lines) {
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
     const codeFenceMatch = line.match(codeFenceRegex);
     if (activeCodeFence) {
-      if (
-        codeFenceMatch &&
-        codeFenceMatch[1].startsWith(activeCodeFence[0]) &&
-        codeFenceMatch[1].length >= activeCodeFence.length
-      ) {
+      if (isClosingCodeFence(codeFenceMatch, activeCodeFence)) {
         activeCodeFence = null;
+        if (codeLanguage === 'mermaid') {
+          onCopyableBlock?.(
+            'mermaid',
+            lines.slice(sourceStart, index).join('\n'),
+            codeBlockLanguageCounts.get(codeLanguage)!,
+          );
+        }
       }
       continue;
     }
@@ -95,17 +138,23 @@ export function countMarkdownSourceBlocks(
     if (inMathBlock) {
       if (mathFenceRegex.test(line)) {
         inMathBlock = false;
+        onCopyableBlock?.(
+          'latex',
+          lines.slice(sourceStart, index).join('\n'),
+          mathBlockCount,
+        );
       }
       continue;
     }
 
     if (codeFenceMatch) {
       activeCodeFence = codeFenceMatch[1];
-      const lang = parseCodeFenceInfo(codeFenceMatch[2]).lang?.toLowerCase();
-      if (lang) {
+      sourceStart = index + 1;
+      codeLanguage = parseCodeFenceInfo(codeFenceMatch[2]).lang?.toLowerCase();
+      if (codeLanguage) {
         codeBlockLanguageCounts.set(
-          lang,
-          (codeBlockLanguageCounts.get(lang) ?? 0) + 1,
+          codeLanguage,
+          (codeBlockLanguageCounts.get(codeLanguage) ?? 0) + 1,
         );
       }
       continue;
@@ -113,6 +162,7 @@ export function countMarkdownSourceBlocks(
 
     if (mathFenceRegex.test(line)) {
       inMathBlock = true;
+      sourceStart = index + 1;
       mathBlockCount += 1;
     }
   }
@@ -120,11 +170,38 @@ export function countMarkdownSourceBlocks(
   return { codeBlockLanguageCounts, mathBlockCount };
 }
 
+function originalCopyHint(
+  text: string,
+  offsets: MarkdownSourceCopyIndexOffsets | undefined,
+): OriginalCopyHint {
+  const hints = {
+    mermaid: new Map<string, string | undefined>(),
+    latex: new Map<string, string | undefined>(),
+  };
+  countMarkdownSourceBlocks(text, (kind, source, index) => {
+    const offset =
+      kind === 'mermaid'
+        ? offsets?.codeBlockLanguageCounts.get(kind)
+        : offsets?.mathBlockCount;
+    const bySource = hints[kind];
+    // A repeated source does not identify a unique position in the reply.
+    bySource.set(
+      source,
+      bySource.has(source)
+        ? undefined
+        : `/copy ${kind} ${index + (offset ?? 0)}`,
+    );
+  });
+  return (kind, content) => hints[kind].get(content.join('\n'));
+}
+
 // Constants for Markdown parsing and rendering
 
 const EMPTY_LINE_HEIGHT = 1;
 const CODE_BLOCK_PREFIX_PADDING = 1;
+const LIST_ITEM_PREFIX_PADDING = 1;
 const LIST_ITEM_TEXT_FLEX_GROW = 1;
+const BLOCKQUOTE_PREFIX_PADDING = 1;
 const MATH_BLOCK_PREFIX_PADDING = 1;
 
 const MarkdownDisplayInternal: React.FC<MarkdownDisplayProps> = ({
@@ -134,10 +211,24 @@ const MarkdownDisplayInternal: React.FC<MarkdownDisplayProps> = ({
   contentWidth,
   textColor = theme.text.primary,
   sourceCopyIndexOffsets,
+  sourceCopyText,
+  showSourceCopyHints = true,
   enforceHeightBudget = false,
 }) => {
   const { renderMode } = useRenderMode();
-  const settings = React.useContext(SettingsContext);
+  const showLineNumbers =
+    React.useContext(SettingsContext)?.merged.ui?.showLineNumbers ?? true;
+  const copyHint = React.useMemo(() => {
+    if (!showSourceCopyHints) return () => undefined;
+    return sourceCopyText === undefined
+      ? undefined
+      : originalCopyHint(sourceCopyText, sourceCopyIndexOffsets);
+  }, [showSourceCopyHints, sourceCopyText, sourceCopyIndexOffsets]);
+  const prefixCacheRef = React.useRef<MarkdownPrefixCache | null>(null);
+  if (!text) {
+    prefixCacheRef.current = null;
+    return <></>;
+  }
 
   const renderVisualBlocks = renderMode === 'render';
   // Some models stream long runs of trailing newlines after useful content.
@@ -172,24 +263,10 @@ const MarkdownDisplayInternal: React.FC<MarkdownDisplayProps> = ({
   // content is pre-sliced the same way, avoiding silent bottom-clipping.
   const pendingRenderedBudget =
     (isPending || enforceHeightBudget) && availableTerminalHeight !== undefined
-      ? Math.max(
-          MIN_PENDING_CONTENT_LINES,
-          availableTerminalHeight - PENDING_MARKDOWN_HEADROOM_ROWS,
-        )
+      ? Math.max(MIN_PENDING_CONTENT_LINES, availableTerminalHeight - 2)
       : undefined;
-  // Bounded complete plans keep diagram source; source height cannot bound visuals.
-  const renderDiagrams =
-    renderVisualBlocks && (isPending || pendingRenderedBudget === undefined);
-  const headerRegex = /^ *(#{1,4}) +(.*)/;
   const codeFenceRegex = CODE_FENCE_RE;
-  const ulItemRegex = /^([ \t]*)([-*+]) +(.*)/;
-  const olItemRegex = /^([ \t]*)(\d+)\. +(.*)/;
-  const hrRegex = /^ *([-*_] *){3,} *$/;
-  const blockquoteRegex = /^ *> ?(.*)$/;
   const mathFenceRegex = /^ *\$\$ *$/;
-  // Single source of truth for table detection (shared with pending-rendered-
-  // height.ts so the height estimator and the renderer never diverge).
-  const tableRowRegex = TABLE_ROW_RE;
   const tableSeparatorRegex = TABLE_SEPARATOR_RE;
 
   // Rendered-height-aware slice of the pending preview (shared with
@@ -208,23 +285,16 @@ const MarkdownDisplayInternal: React.FC<MarkdownDisplayProps> = ({
   // tail means the user is asked to approve a plan whose remainder never
   // appears — a model could hide steps past the budget. See #6867.
   let droppedSourceLines = 0;
-  const tableMaxHeight =
-    pendingRenderedBudget !== undefined
-      ? Math.max(1, pendingRenderedBudget - TABLE_MARGIN_ROWS)
-      : undefined;
   if (pendingRenderedBudget !== undefined) {
-    const tableClampRows = tableMaxHeight ?? Number.MAX_SAFE_INTEGER;
+    const tableClampRows =
+      availableTerminalHeight !== undefined
+        ? Math.max(2, availableTerminalHeight - TABLE_PENDING_RESERVED_ROWS)
+        : Number.MAX_SAFE_INTEGER;
     const { keptLines } = fitPendingSlice(
       allLines,
       contentWidth,
       pendingRenderedBudget,
       tableClampRows,
-      isPending,
-      {
-        renderVisualBlocks,
-        rejectVisualBlocks: false,
-        showLineNumbers: settings?.merged.ui?.showLineNumbers ?? true,
-      },
     );
     if (keptLines < allLines.length) {
       lines = allLines.slice(0, keptLines);
@@ -233,7 +303,6 @@ const MarkdownDisplayInternal: React.FC<MarkdownDisplayProps> = ({
   }
   const showTruncationCue =
     enforceHeightBudget && !isPending && droppedSourceLines > 0;
-  if (!text) return <></>;
 
   // Hold back a still-forming table at the streaming frontier. A table is only
   // recognized once its separator line (matching the header's column count) has
@@ -262,11 +331,7 @@ const MarkdownDisplayInternal: React.FC<MarkdownDisplayProps> = ({
         const line = lines[i]!;
         if (activeCodeFence) {
           const fenceMatch = line.match(codeFenceRegex);
-          if (
-            fenceMatch &&
-            fenceMatch[1]!.startsWith(activeCodeFence[0]!) &&
-            fenceMatch[1]!.length >= activeCodeFence.length
-          ) {
+          if (isClosingCodeFence(fenceMatch, activeCodeFence)) {
             activeCodeFence = '';
           }
           continue;
@@ -377,437 +442,224 @@ const MarkdownDisplayInternal: React.FC<MarkdownDisplayProps> = ({
     }
   }
 
-  /** Parse column alignments from a markdown table separator like `|:---|:---:|---:|` */
-  const parseTableAligns = (line: string): ColumnAlign[] =>
-    splitMarkdownTableRow(line)
-      .filter((cell) => cell.length > 0)
-      .map((cell) => {
-        const startsWithColon = cell.startsWith(':');
-        const endsWithColon = cell.endsWith(':');
-        if (startsWithColon && endsWithColon) return 'center';
-        if (endsWithColon) return 'right';
-        return 'left';
-      });
-
-  const contentBlocks: React.ReactNode[] = [];
-  let inCodeBlock = false;
-  let codeBlockIndex = 0;
-  let currentCodeBlockIndex = 0;
-  let currentCodeBlockLangIndex = 0;
-  // Gutter start line for the current block: >1 when it continues a block that
-  // streaming split across commits (see splitFencedMarkdown).
-  let currentCodeBlockStartLine = 1;
-  const codeBlockLanguageCounts = new Map<string, number>(
-    sourceCopyIndexOffsets?.codeBlockLanguageCounts,
+  const activeTheme = themeManager.getActiveTheme();
+  const highlighter = getLowlightInstance();
+  const contextKey = JSON.stringify([
+    renderMode,
+    showLineNumbers,
+    contentWidth,
+    availableTerminalHeight,
+    textColor,
+    theme.text.secondary,
+    enforceHeightBudget,
+    showSourceCopyHints,
+    sourceCopyIndexOffsets?.mathBlockCount,
+    [...(sourceCopyIndexOffsets?.codeBlockLanguageCounts ?? [])],
+  ]);
+  const cachedPrefix = prefixCacheRef.current;
+  const prefix =
+    isPending &&
+    cachedPrefix?.contextKey === contextKey &&
+    cachedPrefix.activeTheme === activeTheme &&
+    cachedPrefix.highlighter === highlighter &&
+    cachedPrefix.copyHint === copyHint &&
+    cachedPrefix.textLength <= displayText.length &&
+    cachedPrefix.sourceLines.length <= lines.length &&
+    cachedPrefix.sourceLines.every((line, index) => line === lines[index])
+      ? cachedPrefix
+      : null;
+  let checkpoint:
+    | (MarkdownPrefixState & { lineCount: number; blockCount: number })
+    | undefined;
+  const contentBlocks: React.ReactNode[] = [...(prefix?.blocks ?? [])];
+  const codeBlockLanguageCounts = new Map(
+    prefix?.codeBlockLanguageCounts ??
+      sourceCopyIndexOffsets?.codeBlockLanguageCounts,
   );
-  let lastLineEmpty = true;
-  let codeBlockContent: string[] = [];
-  let codeBlockLang: string | null = null;
-  let codeBlockFence = '';
-  let inMathBlock = false;
-  let mathBlockIndex = sourceCopyIndexOffsets?.mathBlockCount ?? 0;
-  let currentMathBlockIndex = 0;
-  let mathBlockContent: string[] = [];
-  let inTable = false;
-  let tableRows: string[][] = [];
-  let tableHeaders: string[] = [];
-  let tableAligns: ColumnAlign[] = [];
+  let codeBlockIndex = prefix?.codeBlockIndex ?? 0;
+  let mathBlockIndex =
+    prefix?.mathBlockIndex ?? sourceCopyIndexOffsets?.mathBlockCount ?? 0;
+  let lastLineEmpty = prefix?.lastLineEmpty ?? true;
 
   function addContentBlock(block: React.ReactNode) {
-    if (block) {
-      contentBlocks.push(block);
-      lastLineEmpty = false;
-    }
+    contentBlocks.push(block);
+    lastLineEmpty = false;
   }
 
-  lines.forEach((line, index) => {
-    const key = `line-${index}`;
-
-    if (inCodeBlock) {
-      const fenceMatch = line.match(codeFenceRegex);
-      if (
-        fenceMatch &&
-        fenceMatch[1].startsWith(codeBlockFence[0]) &&
-        fenceMatch[1].length >= codeBlockFence.length
-      ) {
+  for (const block of parseInkMarkdownBlocks(
+    lines,
+    renderVisualBlocks,
+    isPending,
+    isPending
+      ? {
+          startIndex: prefix?.sourceLines.length ?? 0,
+          onStableBoundary(lineCount) {
+            if (highlighter === null && codeBlockIndex !== 0) return;
+            checkpoint = {
+              lineCount,
+              blockCount: contentBlocks.length,
+              codeBlockIndex,
+              codeBlockLanguageCounts: new Map(codeBlockLanguageCounts),
+              mathBlockIndex,
+              lastLineEmpty,
+            };
+          },
+        }
+      : undefined,
+  )) {
+    const atEnd = block.index === lines.length;
+    const key = `line-${block.index}`;
+    switch (block.kind) {
+      case 'code': {
+        const { lang, startLine } = parseCodeFenceInfo(block.info);
+        const normalizedLang = lang?.toLowerCase();
+        let languageIndex = 0;
+        if (normalizedLang) {
+          languageIndex =
+            (codeBlockLanguageCounts.get(normalizedLang) ?? 0) + 1;
+          codeBlockLanguageCounts.set(normalizedLang, languageIndex);
+        }
+        codeBlockIndex += 1;
         addContentBlock(
           <RenderCodeBlock
-            key={key}
-            content={codeBlockContent}
-            lang={codeBlockLang}
-            codeBlockIndex={currentCodeBlockIndex}
-            codeBlockLangIndex={currentCodeBlockLangIndex}
-            renderDiagrams={renderDiagrams}
+            key={`${atEnd ? 'line-eof' : key}:${showLineNumbers}`}
+            content={block.content}
+            lang={lang}
+            codeBlockIndex={codeBlockIndex}
+            codeBlockLangIndex={languageIndex}
+            originalCopyHint={copyHint}
             isPending={isPending}
             availableTerminalHeight={availableTerminalHeight}
             contentWidth={contentWidth}
-            startLineNumber={currentCodeBlockStartLine}
+            startLineNumber={startLine}
           />,
         );
-        inCodeBlock = false;
-        currentCodeBlockIndex = 0;
-        currentCodeBlockLangIndex = 0;
-        codeBlockContent = [];
-        codeBlockLang = null;
-        codeBlockFence = '';
-      } else {
-        codeBlockContent.push(line);
+        break;
       }
-      return;
-    }
-
-    if (inMathBlock) {
-      if (mathFenceRegex.test(line)) {
+      case 'math':
+        mathBlockIndex += 1;
         addContentBlock(
           <RenderMathBlock
-            key={key}
-            content={mathBlockContent}
-            sourceCopyCommand={`/copy latex ${currentMathBlockIndex}`}
+            key={atEnd ? 'math-eof' : key}
+            content={block.content}
+            sourceCopyCommand={
+              copyHint
+                ? copyHint('latex', block.content)
+                : `/copy latex ${mathBlockIndex}`
+            }
             contentWidth={contentWidth}
-            renderDiagrams={renderDiagrams}
             isPending={isPending}
             availableTerminalHeight={availableTerminalHeight}
           />,
         );
-        inMathBlock = false;
-        currentMathBlockIndex = 0;
-        mathBlockContent = [];
-      } else {
-        mathBlockContent.push(line);
-      }
-      return;
-    }
-
-    const codeFenceMatch = line.match(codeFenceRegex);
-    const mathFenceMatch = line.match(mathFenceRegex);
-    const headerMatch = line.match(headerRegex);
-    const ulMatch = line.match(ulItemRegex);
-    const olMatch = line.match(olItemRegex);
-    const hrMatch = line.match(hrRegex);
-    const blockquoteMatch = line.match(blockquoteRegex);
-    const tableRowMatch = line.match(tableRowRegex);
-    const tableSeparatorMatch = line.match(tableSeparatorRegex);
-
-    if (codeFenceMatch) {
-      inCodeBlock = true;
-      codeBlockIndex += 1;
-      currentCodeBlockIndex = codeBlockIndex;
-      codeBlockFence = codeFenceMatch[1];
-      const fenceInfo = parseCodeFenceInfo(codeFenceMatch[2]);
-      codeBlockLang = fenceInfo.lang;
-      currentCodeBlockStartLine = fenceInfo.startLine;
-      if (codeBlockLang) {
-        const normalizedLang = codeBlockLang.toLowerCase();
-        const nextLangIndex =
-          (codeBlockLanguageCounts.get(normalizedLang) ?? 0) + 1;
-        codeBlockLanguageCounts.set(normalizedLang, nextLangIndex);
-        currentCodeBlockLangIndex = nextLangIndex;
-      } else {
-        currentCodeBlockLangIndex = 0;
-      }
-    } else if (mathFenceMatch && renderVisualBlocks) {
-      inMathBlock = true;
-      mathBlockIndex += 1;
-      currentMathBlockIndex = mathBlockIndex;
-      mathBlockContent = [];
-    } else if (tableRowMatch && !inTable && renderVisualBlocks) {
-      // Potential table start - check if next line is separator with matching column count
-      const potentialHeaders = splitMarkdownTableRow(tableRowMatch[1]);
-      const nextLine = index + 1 < lines.length ? lines[index + 1]! : '';
-      const sepMatch = nextLine.match(tableSeparatorRegex);
-      const sepColCount = sepMatch
-        ? splitMarkdownTableRow(nextLine).filter((c) => c.length > 0).length
-        : 0;
-
-      if (sepMatch && sepColCount === potentialHeaders.length) {
-        inTable = true;
-        tableHeaders = potentialHeaders;
-        tableRows = [];
-      } else {
-        // Not a table, treat as regular text
-        addContentBlock(
-          <Box key={key}>
-            <Text wrap="wrap">
-              <RenderInline
-                text={line}
-                textColor={textColor}
-                enableInlineMath={renderVisualBlocks}
-              />
-            </Text>
-          </Box>,
-        );
-      }
-    } else if (inTable && tableSeparatorMatch) {
-      // Parse alignment from separator line
-      tableAligns = parseTableAligns(line);
-    } else if (
-      isPending &&
-      inTable &&
-      index === lines.length - 1 &&
-      tableHeaders.length > 0 &&
-      /^\s*\|/.test(line) &&
-      (!tableRowMatch ||
-        splitMarkdownTableRow(tableRowMatch[1]).length < tableHeaders.length)
-    ) {
-      // Live streaming frontier: the final line is a row still being typed —
-      // either mid-cell (`| a | b` with no closing `|` yet) or closed but with
-      // fewer cells than the header (`| a |` while `| a | b | c |` is coming, an
-      // intermediate that itself matches the row regex). Both would otherwise
-      // render as a padded row that fills in cell by cell and flips as the
-      // closing `|`/columns arrive, jittering the frame. Hold the row back until
-      // it has all its columns: skip it so `inTable` stays set and the
-      // end-of-content handler renders only the COMPLETE rows as a live table.
-      // The whole row (border + all cells) then appears in one step. Guarded on
-      // `tableHeaders.length > 0` so the header + separator never blank out with
-      // a stray partial line beneath them while the first row is typed.
-    } else if (inTable && tableRowMatch) {
-      // Add table row
-      const cells = splitMarkdownTableRow(tableRowMatch[1]);
-      // Ensure row has same column count as headers
-      while (cells.length < tableHeaders.length) {
-        cells.push('');
-      }
-      if (cells.length > tableHeaders.length) {
-        cells.length = tableHeaders.length;
-      }
-      tableRows.push(cells);
-    } else if (inTable && !tableRowMatch) {
-      // A following line closes the table. Its layout uses all rows, but a
-      // pending or enforceHeightBudget caller can still clamp its height.
-      if (tableHeaders.length > 0 && tableRows.length > 0) {
+        break;
+      case 'table':
         addContentBlock(
           <RenderTable
             key={`table-${contentBlocks.length}`}
-            headers={tableHeaders}
-            rows={tableRows}
+            headers={block.headers}
+            rows={block.rows}
+            aligns={block.aligns}
             contentWidth={contentWidth}
-            aligns={tableAligns}
             enableInlineMath={renderVisualBlocks}
             isPending={isPending}
-            // A following non-table line closed this table: it is COMPLETE and
-            // will gain no more rows, so it is not the streaming frontier. Decide
-            // its format from all rows (not just the first) so it does not flip
-            // horizontal→vertical when the message finally commits.
-            isFrontier={false}
-            maxHeight={tableMaxHeight}
+            isFrontier={block.frontier}
+            availableTerminalHeight={availableTerminalHeight}
           />,
         );
-      }
-      inTable = false;
-      tableRows = [];
-      tableHeaders = [];
-      tableAligns = [];
-
-      // Process current line as normal
-      if (line.trim().length > 0) {
+        break;
+      case 'rule':
         addContentBlock(
           <Box key={key}>
-            <Text wrap="wrap">
+            <Text dimColor>---</Text>
+          </Box>,
+        );
+        break;
+      case 'quote':
+        addContentBlock(
+          <RenderBlockquote
+            key={key}
+            quoteText={block.text}
+            textColor={textColor}
+            enableInlineMath={renderVisualBlocks}
+          />,
+        );
+        break;
+      case 'heading':
+        addContentBlock(
+          <Box key={key}>
+            <Text
+              bold={block.level <= 3}
+              italic={block.level === 4}
+              color={textColor}
+            >
               <RenderInline
-                text={line}
+                text={block.text}
                 textColor={textColor}
                 enableInlineMath={renderVisualBlocks}
               />
             </Text>
           </Box>,
         );
-      }
-    } else if (hrMatch) {
-      addContentBlock(
-        <Box key={key}>
-          <Text dimColor>---</Text>
-        </Box>,
-      );
-    } else if (blockquoteMatch && renderVisualBlocks) {
-      addContentBlock(
-        <RenderBlockquote
-          key={key}
-          quoteText={blockquoteMatch[1]}
-          textColor={textColor}
-          enableInlineMath={renderVisualBlocks}
-        />,
-      );
-    } else if (headerMatch) {
-      const level = headerMatch[1].length;
-      const headerText = headerMatch[2];
-      let headerNode: React.ReactNode = null;
-      switch (level) {
-        case 1:
-          headerNode = (
-            <Text bold color={textColor}>
-              <RenderInline
-                text={headerText}
-                textColor={textColor}
-                enableInlineMath={renderVisualBlocks}
-              />
-            </Text>
-          );
+        break;
+      case 'list':
+        addContentBlock(
+          <RenderListItem
+            key={key}
+            itemText={block.text}
+            ordered={block.ordered}
+            marker={block.marker}
+            indentation={block.indentation}
+            checked={block.checked}
+            textColor={textColor}
+            renderVisualBlocks={renderVisualBlocks}
+          />,
+        );
+        break;
+      case 'text':
+        if (block.text.trim().length === 0) {
+          if (!lastLineEmpty) {
+            contentBlocks.push(
+              <Box key={`spacer-${block.index}`} height={EMPTY_LINE_HEIGHT} />,
+            );
+            lastLineEmpty = true;
+          }
           break;
-        case 2:
-          headerNode = (
-            <Text bold color={textColor}>
-              <RenderInline
-                text={headerText}
-                textColor={textColor}
-                enableInlineMath={renderVisualBlocks}
-              />
-            </Text>
-          );
-          break;
-        case 3:
-          headerNode = (
-            <Text bold color={textColor}>
-              <RenderInline
-                text={headerText}
-                textColor={textColor}
-                enableInlineMath={renderVisualBlocks}
-              />
-            </Text>
-          );
-          break;
-        case 4:
-          headerNode = (
-            <Text italic color={textColor}>
-              <RenderInline
-                text={headerText}
-                textColor={textColor}
-                enableInlineMath={renderVisualBlocks}
-              />
-            </Text>
-          );
-          break;
-        default:
-          headerNode = (
-            <Text color={textColor}>
-              <RenderInline
-                text={headerText}
-                textColor={textColor}
-                enableInlineMath={renderVisualBlocks}
-              />
-            </Text>
-          );
-          break;
-      }
-      if (headerNode) addContentBlock(<Box key={key}>{headerNode}</Box>);
-    } else if (ulMatch) {
-      const leadingWhitespace = ulMatch[1];
-      const marker = ulMatch[2];
-      const itemText = ulMatch[3];
-      addContentBlock(
-        <RenderListItem
-          key={key}
-          itemText={itemText}
-          type="ul"
-          marker={marker}
-          leadingWhitespace={leadingWhitespace}
-          textColor={textColor}
-          renderVisualBlocks={renderVisualBlocks}
-        />,
-      );
-    } else if (olMatch) {
-      const leadingWhitespace = olMatch[1];
-      const marker = olMatch[2];
-      const itemText = olMatch[3];
-      addContentBlock(
-        <RenderListItem
-          key={key}
-          itemText={itemText}
-          type="ol"
-          marker={marker}
-          leadingWhitespace={leadingWhitespace}
-          textColor={textColor}
-          renderVisualBlocks={renderVisualBlocks}
-        />,
-      );
-    } else {
-      if (line.trim().length === 0 && !inCodeBlock) {
-        if (!lastLineEmpty) {
-          contentBlocks.push(
-            <Box key={`spacer-${index}`} height={EMPTY_LINE_HEIGHT} />,
-          );
-          lastLineEmpty = true;
         }
-      } else {
         addContentBlock(
           <Box key={key}>
-            <Text wrap="wrap" color={textColor}>
+            <Text
+              wrap="wrap"
+              color={block.tableFallback ? undefined : textColor}
+            >
               <RenderInline
-                text={line}
+                text={block.text}
                 textColor={textColor}
                 enableInlineMath={renderVisualBlocks}
               />
             </Text>
           </Box>,
         );
-      }
+        break;
+      default:
+        block satisfies never;
     }
-  });
-
-  if (inCodeBlock) {
-    addContentBlock(
-      <RenderCodeBlock
-        key="line-eof"
-        content={codeBlockContent}
-        lang={codeBlockLang}
-        codeBlockIndex={currentCodeBlockIndex}
-        codeBlockLangIndex={currentCodeBlockLangIndex}
-        renderDiagrams={renderDiagrams}
-        isPending={isPending}
-        availableTerminalHeight={availableTerminalHeight}
-        contentWidth={contentWidth}
-        startLineNumber={currentCodeBlockStartLine}
-      />,
-    );
   }
 
-  if (inMathBlock) {
-    addContentBlock(
-      <RenderMathBlock
-        key="math-eof"
-        content={mathBlockContent}
-        sourceCopyCommand={`/copy latex ${currentMathBlockIndex}`}
-        contentWidth={contentWidth}
-        renderDiagrams={renderDiagrams}
-        isPending={isPending}
-        availableTerminalHeight={availableTerminalHeight}
-      />,
-    );
-  }
-
-  // A frontier table grows while pending. The clamp also applies to completed
-  // content that opts into enforceHeightBudget; other completed tables render
-  // in full.
-  //
-  // While PENDING, defer a table that has no COMPLETE data row yet. A zero-row
-  // table can only render horizontally (the vertical fallback needs rows to lay
-  // out), so drawing the empty header box and then flipping to the vertical
-  // `label: value` format once a long first row lands is a visible format change
-  // — and the format genuinely cannot be known from the header alone (column
-  // names are short; the width comes from the values). Waiting for the first
-  // complete row means the table first appears ALREADY in its final format, with
-  // no flip. Cost: the table area stays blank while the header + first row stream
-  // (the pre-loop trim already hid the header text, so this just extends that
-  // blank until the first row terminates). The `tableRows.length > 0` guard also
-  // matches the mid-content end-of-table handler above, so a degenerate zero-row
-  // table renders (or not) the same whether it ends the message or is followed by
-  // more text — pending or committed.
-  if (inTable && tableHeaders.length > 0 && tableRows.length > 0) {
-    addContentBlock(
-      <RenderTable
-        key={`table-${contentBlocks.length}`}
-        headers={tableHeaders}
-        rows={tableRows}
-        contentWidth={contentWidth}
-        aligns={tableAligns}
-        enableInlineMath={renderVisualBlocks}
-        isPending={isPending}
-        // End of content: this table is at the streaming frontier and may still
-        // gain rows, so anchor its format to the first row while pending.
-        isFrontier={true}
-        maxHeight={tableMaxHeight}
-      />,
-    );
-  }
+  prefixCacheRef.current = checkpoint
+    ? {
+        ...checkpoint,
+        contextKey,
+        activeTheme,
+        highlighter,
+        copyHint,
+        sourceLines: lines.slice(0, checkpoint.lineCount),
+        blocks: contentBlocks.slice(0, checkpoint.blockCount),
+        textLength: displayText.length,
+      }
+    : prefix
+      ? { ...prefix, textLength: displayText.length }
+      : null;
 
   // Safety-net clip: when the pending preview exceeds the rendered-height
   // budget, slice it to keep the live frame within the viewport. The clipping
@@ -842,7 +694,7 @@ interface RenderCodeBlockProps {
   lang: string | null;
   codeBlockIndex: number;
   codeBlockLangIndex: number;
-  renderDiagrams: boolean;
+  originalCopyHint?: OriginalCopyHint;
   isPending: boolean;
   availableTerminalHeight?: number;
   contentWidth: number;
@@ -856,13 +708,17 @@ const RenderCodeBlockInternal: React.FC<RenderCodeBlockProps> = ({
   lang,
   codeBlockIndex,
   codeBlockLangIndex,
-  renderDiagrams,
+  originalCopyHint,
   isPending,
   availableTerminalHeight,
   contentWidth,
   startLineNumber = 1,
 }) => {
-  const settings = React.useContext(SettingsContext);
+  const settings = useSettings();
+  const { renderMode } = useRenderMode();
+  const screenReader = useIsScreenReaderEnabled();
+  const backgroundColor = screenReader ? undefined : theme.background.code;
+  const highlightCache = React.useRef<CodeHighlightCache>({ lines: new Map() });
   // Below this many usable rows there is no room for a meaningful code
   // preview, so we fall back to the "... code is being written ..." notice.
   const MIN_PREVIEW_LINES = 1;
@@ -871,7 +727,7 @@ const RenderCodeBlockInternal: React.FC<RenderCodeBlockProps> = ({
   // so the reclaimed row now shows an extra code line at the same total height.
   const RESERVED_LINES = 1;
 
-  if (lang?.toLowerCase() === 'mermaid' && renderDiagrams) {
+  if (lang?.toLowerCase() === 'mermaid' && renderMode === 'render') {
     if (isPending) {
       return (
         <RenderPendingMermaidBlock
@@ -885,7 +741,11 @@ const RenderCodeBlockInternal: React.FC<RenderCodeBlockProps> = ({
     return (
       <MermaidDiagram
         source={content.join('\n')}
-        sourceCopyCommand={`/copy mermaid ${codeBlockLangIndex || codeBlockIndex}`}
+        sourceCopyCommand={
+          originalCopyHint
+            ? originalCopyHint('mermaid', content)
+            : `/copy mermaid ${codeBlockLangIndex || codeBlockIndex}`
+        }
         isPending={isPending}
         availableTerminalHeight={availableTerminalHeight}
         contentWidth={contentWidth}
@@ -905,7 +765,11 @@ const RenderCodeBlockInternal: React.FC<RenderCodeBlockProps> = ({
       if (MAX_CODE_LINES_WHEN_PENDING < MIN_PREVIEW_LINES) {
         // Not enough space to even show a truncated preview meaningfully
         return (
-          <Box paddingLeft={CODE_BLOCK_PREFIX_PADDING}>
+          <Box
+            paddingLeft={CODE_BLOCK_PREFIX_PADDING}
+            backgroundColor={backgroundColor}
+            width={contentWidth}
+          >
             <Text color={theme.text.secondary}>
               ... code is being written ...
             </Text>
@@ -918,10 +782,15 @@ const RenderCodeBlockInternal: React.FC<RenderCodeBlockProps> = ({
         lang,
         availableTerminalHeight,
         contentWidth - CODE_BLOCK_PREFIX_PADDING,
-        { settings, startLineNumber },
+        { settings, startLineNumber, highlightCache: highlightCache.current },
       );
       return (
-        <Box paddingLeft={CODE_BLOCK_PREFIX_PADDING} flexDirection="column">
+        <Box
+          paddingLeft={CODE_BLOCK_PREFIX_PADDING}
+          flexDirection="column"
+          backgroundColor={backgroundColor}
+          width={contentWidth}
+        >
           {colorizedTruncatedCode}
         </Box>
       );
@@ -933,7 +802,7 @@ const RenderCodeBlockInternal: React.FC<RenderCodeBlockProps> = ({
     lang,
     availableTerminalHeight,
     contentWidth - CODE_BLOCK_PREFIX_PADDING,
-    { settings, startLineNumber },
+    { settings, startLineNumber, highlightCache: highlightCache.current },
   );
 
   return (
@@ -942,6 +811,7 @@ const RenderCodeBlockInternal: React.FC<RenderCodeBlockProps> = ({
       flexDirection="column"
       width={contentWidth}
       flexShrink={0}
+      backgroundColor={backgroundColor}
     >
       {colorizedCode}
     </Box>
@@ -974,7 +844,7 @@ const RenderPendingMermaidBlockInternal: React.FC<
       width={contentWidth}
       flexShrink={0}
     >
-      <Text color={theme.text.accent}>{PENDING_MERMAID_HEADER}</Text>
+      <Text color={theme.text.accent}>Mermaid diagram is being written...</Text>
       {previewLines.map((line, index) => (
         <Text key={index} color={theme.text.secondary} wrap="truncate-end">
           {line || ' '}
@@ -988,9 +858,8 @@ const RenderPendingMermaidBlock = React.memo(RenderPendingMermaidBlockInternal);
 
 interface RenderMathBlockProps {
   content: string[];
-  sourceCopyCommand: string;
+  sourceCopyCommand?: string;
   contentWidth: number;
-  renderDiagrams: boolean;
   isPending: boolean;
   availableTerminalHeight?: number;
 }
@@ -999,13 +868,12 @@ const RenderMathBlockInternal: React.FC<RenderMathBlockProps> = ({
   content,
   sourceCopyCommand,
   contentWidth,
-  renderDiagrams,
   isPending,
   availableTerminalHeight,
 }) => {
-  if (!renderDiagrams) {
-    return <Text wrap="wrap">{content.join('\n')}</Text>;
-  }
+  const title = sourceCopyCommand
+    ? `LaTeX block · source: ${sourceCopyCommand}`
+    : 'LaTeX block';
   // One row for the "LaTeX block · source:" header plus one row of headroom.
   // The third row used to hold a "... generating more ..." cue (removed with PR
   // #6170); reclaiming it shows an extra preview line at the same total height.
@@ -1025,7 +893,7 @@ const RenderMathBlockInternal: React.FC<RenderMathBlockProps> = ({
           flexShrink={0}
         >
           <Text bold color={theme.text.accent}>
-            LaTeX block · source: {sourceCopyCommand}
+            {title}
           </Text>
           {previewLines.map((line, index) => (
             <Text key={index} color={theme.text.secondary} wrap="truncate-end">
@@ -1046,7 +914,7 @@ const RenderMathBlockInternal: React.FC<RenderMathBlockProps> = ({
       flexShrink={0}
     >
       <Text bold color={theme.text.accent}>
-        LaTeX block · source: {sourceCopyCommand}
+        {title}
       </Text>
       <Text color={theme.text.accent} wrap="wrap">
         {rendered}
@@ -1069,7 +937,7 @@ const RenderBlockquoteInternal: React.FC<RenderBlockquoteProps> = ({
   enableInlineMath = true,
 }) => (
   <Box paddingLeft={BLOCKQUOTE_PREFIX_PADDING} flexDirection="row">
-    <Text color={theme.text.secondary}>{BLOCKQUOTE_PREFIX}</Text>
+    <Text color={theme.text.secondary}>│ </Text>
     <Box flexGrow={LIST_ITEM_TEXT_FLEX_GROW}>
       <Text wrap="wrap" color={textColor} italic>
         <RenderInline
@@ -1086,32 +954,30 @@ const RenderBlockquote = React.memo(RenderBlockquoteInternal);
 
 interface RenderListItemProps {
   itemText: string;
-  type: 'ul' | 'ol';
+  ordered: boolean;
   marker: string;
-  leadingWhitespace?: string;
+  indentation: number;
+  checked?: boolean;
   textColor?: string;
   renderVisualBlocks?: boolean;
 }
 
 const RenderListItemInternal: React.FC<RenderListItemProps> = ({
   itemText,
-  type,
+  ordered,
   marker,
-  leadingWhitespace = '',
+  indentation,
+  checked,
   textColor = theme.text.primary,
   renderVisualBlocks = true,
 }) => {
-  const taskMatch = itemText.match(/^\[([ xX])\]\s+(.*)$/);
-  const isTaskItem = taskMatch !== null && renderVisualBlocks;
-  const isTaskChecked = taskMatch?.[1]?.toLowerCase() === 'x';
-  const effectiveItemText = isTaskItem ? taskMatch[2] : itemText;
-  const prefix = isTaskItem
-    ? `${isTaskChecked ? '✓' : ICON.CIRCLE_EMPTY} `
-    : type === 'ol'
-      ? `${marker}. `
-      : `${marker} `;
+  const prefix =
+    checked !== undefined
+      ? `${checked ? '✓' : ICON.CIRCLE_EMPTY} `
+      : ordered
+        ? `${marker}. `
+        : `${marker} `;
   const prefixWidth = stringWidth(prefix);
-  const indentation = leadingWhitespace.length;
 
   return (
     <Box
@@ -1124,7 +990,7 @@ const RenderListItemInternal: React.FC<RenderListItemProps> = ({
       <Box flexGrow={LIST_ITEM_TEXT_FLEX_GROW}>
         <Text wrap="wrap" color={textColor}>
           <RenderInline
-            text={effectiveItemText}
+            text={itemText}
             textColor={textColor}
             enableInlineMath={renderVisualBlocks}
           />
@@ -1142,7 +1008,7 @@ interface RenderTableProps {
   contentWidth: number;
   aligns?: ColumnAlign[];
   enableInlineMath?: boolean;
-  /** True while the whole message is still streaming. */
+  /** True while the whole message is still streaming — drives the height clamp. */
   isPending?: boolean;
   /**
    * True only for the table at the streaming frontier (end of content, may still
@@ -1151,7 +1017,7 @@ interface RenderTableProps {
    * true so a bare RenderTable behaves like the frontier.
    */
   isFrontier?: boolean;
-  maxHeight?: number;
+  availableTerminalHeight?: number;
 }
 
 const RenderTableInternal: React.FC<RenderTableProps> = ({
@@ -1162,18 +1028,30 @@ const RenderTableInternal: React.FC<RenderTableProps> = ({
   enableInlineMath = false,
   isPending = false,
   isFrontier = true,
-  maxHeight,
-}) => (
-  <TableRenderer
-    headers={headers}
-    rows={rows}
-    contentWidth={contentWidth}
-    aligns={aligns}
-    enableInlineMath={enableInlineMath}
-    isStreaming={isPending && isFrontier}
-    maxHeight={maxHeight}
-  />
-);
+  availableTerminalHeight,
+}) => {
+  // The height clamp tracks whether the MESSAGE is streaming (overflow can grow
+  // on any tick). The format anchor tracks whether THIS TABLE is still streaming
+  // — only the frontier table anchors its format to the first row; a completed
+  // mid-content table measures all rows. Keeping the clamp on isPending (not
+  // isFrontier) means a mid-content table is still bounded, so the estimator's
+  // clamped cost still matches the render and cannot under-estimate.
+  const maxHeight =
+    isPending && availableTerminalHeight !== undefined
+      ? Math.max(2, availableTerminalHeight - TABLE_PENDING_RESERVED_ROWS)
+      : undefined;
+  return (
+    <TableRenderer
+      headers={headers}
+      rows={rows}
+      contentWidth={contentWidth}
+      aligns={aligns}
+      enableInlineMath={enableInlineMath}
+      isStreaming={isPending && isFrontier}
+      maxHeight={maxHeight}
+    />
+  );
+};
 
 const RenderTable = React.memo(RenderTableInternal);
 

@@ -18,9 +18,23 @@ const logger = createDebugLogger('IMPORT_PROCESSOR');
  */
 interface ImportState {
   processedFiles: Set<string>;
+  topLevelFiles?: ReadonlySet<string>;
   maxDepth: number;
   currentDepth: number;
   currentFile?: string; // Track the current file being processed
+}
+
+async function isTopLevelFile(
+  filePath: string,
+  topLevelFiles?: ReadonlySet<string>,
+): Promise<boolean> {
+  if (!topLevelFiles) return false;
+  if (topLevelFiles.has(filePath)) return true;
+  try {
+    return topLevelFiles.has(await fs.realpath(filePath));
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -48,6 +62,13 @@ export interface ProcessImportsOptions {
   onFileImported?: (
     notification: ImportedFileNotification,
   ) => void | Promise<void>;
+  /**
+   * Fires for every import path an importer resolves to, before reading it and
+   * whether or not it exists. Callers that cache a load use this to watch paths
+   * whose absence is part of the cached result, so creating the file later can
+   * invalidate the snapshot.
+   */
+  onImportAttempt?: (filePath: string) => void;
 }
 
 async function notifyFileImported(
@@ -309,6 +330,7 @@ export async function processImports(
         }
 
         const fullPath = path.resolve(fileBasePath, importPath);
+        if (await isTopLevelFile(fullPath, importState.topLevelFiles)) continue;
         const normalizedFullPath = path.normalize(fullPath);
 
         // Skip if already expanded from here or shallower, so the file is not
@@ -317,6 +339,7 @@ export async function processImports(
         if (childSeenAt !== undefined && childSeenAt <= depth + 1) continue;
 
         try {
+          options?.onImportAttempt?.(fullPath);
           await fs.access(fullPath);
           const importedContent = await fs.readFile(fullPath, 'utf-8');
 
@@ -402,11 +425,15 @@ export async function processImports(
       continue;
     }
     const fullPath = path.resolve(basePath, importPath);
-    if (importState.processedFiles.has(fullPath)) {
+    if (
+      importState.processedFiles.has(fullPath) ||
+      (await isTopLevelFile(fullPath, importState.topLevelFiles))
+    ) {
       result += `<!-- File already processed: ${importPath} -->`;
       continue;
     }
     try {
+      options?.onImportAttempt?.(fullPath);
       await fs.access(fullPath);
       const fileContent = await fs.readFile(fullPath, 'utf-8');
       // Mark this file as processed for this import chain

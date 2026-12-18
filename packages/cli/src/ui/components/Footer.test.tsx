@@ -13,12 +13,10 @@ import { createRef, type RefObject } from 'react';
 import { act } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Footer } from './Footer.js';
-import {
-  ApprovalMode,
-  type BackgroundApproval,
-} from '@qwen-code/qwen-code-core';
+import type { BackgroundApproval } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import * as useTerminalSize from '../hooks/useTerminalSize.js';
-import * as useStatusLineModule from '../hooks/useStatusLine.js';
+import * as useStatusLineModule from '../hooks/use-ink-status-line.js';
 import * as useMCPHealthModule from '../hooks/useMCPHealth.js';
 import { type UIState, UIStateContext } from '../contexts/UIStateContext.js';
 import {
@@ -36,24 +34,11 @@ import { StreamingState } from '../types.js';
 vi.mock('../hooks/useTerminalSize.js');
 const useTerminalSizeMock = vi.mocked(useTerminalSize.useTerminalSize);
 
-vi.mock('../hooks/useStatusLine.js');
+vi.mock('../hooks/use-ink-status-line.js');
 const useStatusLineMock = vi.mocked(useStatusLineModule.useStatusLine);
 
 vi.mock('../hooks/useMCPHealth.js');
 const useMCPHealthMock = vi.mocked(useMCPHealthModule.useMCPHealth);
-
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  const registry = {
-    list: vi.fn(() => []),
-    subscribe: vi.fn(() => () => {}),
-  };
-  return {
-    ...actual,
-    getManagedAutoMemoryDreamTaskRegistry: vi.fn(() => registry),
-  };
-});
 
 const defaultProps = {
   model: 'gemini-pro',
@@ -189,6 +174,7 @@ const createBackgroundTaskState = (
   selectedIndex: 0,
   dialogMode: 'closed',
   dialogOpen: false,
+  autoOpened: false,
   pillFocused: false,
   livePanelFocused: false,
   livePanelSelectedIndex: 0,
@@ -266,6 +252,26 @@ const renderAtLayoutWidth = (
 };
 
 describe('<Footer />', () => {
+  it.each([true, false])(
+    'shows persistent requested mode separately from keyword state (available=%s)',
+    (available) => {
+      const { lastFrame } = renderWithWidth(
+        180,
+        createMockUIState({ workflowKeywordActive: false }),
+        {
+          getWorkflowMode: () => ({
+            requested: true,
+            available,
+            effective: available,
+          }),
+        },
+      );
+      expect(lastFrame()).toContain(
+        available ? 'Workflow mode: on' : 'Workflow mode: on (unavailable)',
+      );
+      expect(lastFrame()).not.toContain('workflow active');
+    },
+  );
   beforeEach(() => {
     useStatusLineMock.mockReturnValue({
       lines: [],
@@ -523,6 +529,36 @@ describe('<Footer />', () => {
     const frame = lastFrame()!;
     expect(frame).toContain('Enter to steer · Ctrl+Q to queue');
     expect(frame).toContain('YOLO mode');
+  });
+
+  it('keeps the cycle hint with the mode on an active VP input', () => {
+    const { lastFrame } = renderWithWidth(
+      120,
+      createMockUIState({
+        isInputActive: true,
+        useTerminalBuffer: true,
+        streamingState: StreamingState.Responding,
+        showAutoAcceptIndicator: ApprovalMode.YOLO,
+      }),
+    );
+    expect(lastFrame()).toContain('Enter to steer · Ctrl+Q to queue');
+    expect(lastFrame()).not.toContain('tab to cycle');
+    expect(lastFrame()).not.toContain('YOLO mode');
+  });
+
+  it.each([
+    { isInputActive: false, useTerminalBuffer: true },
+    { isInputActive: true, useTerminalBuffer: false },
+  ])('retains the mode when the input has no mode label: %j', (state) => {
+    const { lastFrame } = renderWithWidth(
+      120,
+      createMockUIState({
+        ...state,
+        showAutoAcceptIndicator: ApprovalMode.YOLO,
+      }),
+    );
+    expect(lastFrame()).toContain('YOLO mode');
+    expect(lastFrame()).toContain('tab to cycle');
   });
 
   it('shows deferred IDE connection progress', () => {

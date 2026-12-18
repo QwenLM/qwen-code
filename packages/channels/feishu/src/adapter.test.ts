@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import type { MockInstance } from 'vitest';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -20,7 +21,13 @@ vi.mock('@larksuiteoapi/node-sdk', async (importOriginal) => {
   };
 });
 
+vi.mock('node:os', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:os')>();
+  return { ...actual, tmpdir: vi.fn(actual.tmpdir) };
+});
+
 import { FeishuChannel } from './FeishuAdapter.js';
+import * as media from './media.js';
 import { PairingStore } from '@qwen-code/channel-base';
 import type {
   ChannelAgentBridge,
@@ -35,6 +42,9 @@ import type {
   SessionTarget,
   UserInputSettlementReason,
 } from '@qwen-code/channel-base';
+
+const authUrl =
+  'https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal';
 
 function createMockBridge(): ChannelAgentBridge {
   return {
@@ -822,9 +832,9 @@ describe('FeishuChannel', () => {
       cachedToken: false,
     },
     {
-      failure: 'media authorization',
+      failure: 'media permission',
       authStatus: 200,
-      mediaStatus: 401,
+      mediaStatus: 403,
       cachedToken: true,
     },
   ])(
@@ -845,8 +855,6 @@ describe('FeishuChannel', () => {
         message_type: 'image',
         content: JSON.stringify({ image_key: 'img_1' }),
       });
-      const authUrl =
-        'https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal';
       const resourceUrl =
         'https://open.feishu.cn/open-apis/im/v1/messages/failed-image/resources/img_1?type=image';
       const stderrSpy = vi
@@ -903,6 +911,246 @@ describe('FeishuChannel', () => {
       }
     },
   );
+
+  describe('inbound file dispatch', () => {
+    const systemTmpDir = tmpdir();
+    const bytes = new Uint8Array([0, 1, 255]);
+    const resourceUrl =
+      'https://open.feishu.cn/open-apis/im/v1/messages/inbound-file/resources/file_1?type=file';
+    let directory: string;
+    let channel: FeishuChannel;
+    let dispatch: MockInstance<FeishuChannel['handleInbound']>;
+    let fetchSpy: MockInstance<typeof fetch>;
+
+    beforeEach(() => {
+      directory = mkdtempSync(join(systemTmpDir, 'feishu-inbound-file-'));
+      vi.mocked(tmpdir).mockReturnValue(directory);
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-10-03T00:00:00Z'));
+      channel = createChannel();
+      Object.assign(channel, {
+        tokenCache: { token: 'test_token', expiresAt: Date.now() + 3600_000 },
+      });
+      dispatch = vi
+        .spyOn(channel, 'handleInbound')
+        .mockResolvedValue(undefined);
+      fetchSpy = vi.spyOn(global, 'fetch').mockImplementation(async (input) => {
+        if (String(input) !== resourceUrl) {
+          throw new Error(`Unexpected request: ${String(input)}`);
+        }
+        return new Response(bytes, {
+          headers: { 'Content-Type': 'application/pdf' },
+        });
+      });
+      vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    });
+
+    afterEach(() => {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+      vi.mocked(tmpdir).mockReturnValue(systemTmpDir);
+      rmSync(directory, { recursive: true, force: true });
+    });
+
+    function receive(
+      fileName: string | undefined,
+      messageId = 'inbound-file',
+      messageType = 'file',
+    ) {
+      const event = feishuDmMessage(messageId);
+      Object.assign(event['message'] as Record<string, unknown>, {
+        message_type: messageType,
+        content: JSON.stringify({ file_key: 'file_1', file_name: fileName }),
+      });
+      getPrivateMethod<(data: unknown) => void>(channel, 'onMessage').call(
+        channel,
+        event,
+      );
+    }
+
+    it.each(['file', 'media'])(
+      'persists a %s message and dispatches its attachment',
+      async (messageType) => {
+        receive('report.pdf', 'inbound-file', messageType);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(dispatch).toHaveBeenCalledTimes(1);
+        const envelope = dispatch.mock.calls[0]![0];
+        expect(envelope.attachments).toHaveLength(1);
+        expect(envelope.syntheticText).toBe(true);
+        expect(fetchSpy).toHaveBeenCalledExactlyOnceWith(
+          resourceUrl,
+          expect.objectContaining({
+            method: 'GET',
+            headers: { Authorization: 'Bearer test_token' },
+            signal: expect.any(AbortSignal),
+          }),
+        );
+      },
+    );
+
+    it('retains the text fallback without creating a file on download failure', async () => {
+      const downloadSpy = vi.spyOn(media, 'downloadMedia');
+      fetchSpy.mockImplementation(async (input) => {
+        if (String(input) !== resourceUrl) {
+          throw new Error(`Unexpected request: ${String(input)}`);
+        }
+        return jsonResponse('Media unavailable', 403);
+      });
+      receive('report.txt');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(downloadSpy).toHaveBeenCalledExactlyOnceWith(
+        'inbound-file',
+        'file_1',
+        'file',
+        'test_token',
+      );
+      expect(fetchSpy).toHaveBeenCalledExactlyOnceWith(
+        resourceUrl,
+        expect.objectContaining({ method: 'GET' }),
+      );
+      expect(process.stderr.write).toHaveBeenCalledWith(
+        expect.stringContaining('downloadMedia failed: HTTP 403'),
+      );
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      const envelope = dispatch.mock.calls[0]![0];
+      expect(envelope.text).toBe('(file: report.txt)');
+      expect(envelope.attachments).toBeUndefined();
+      expect(envelope.syntheticText).toBe(true);
+      expect(readdirSync(directory)).toEqual([]);
+    });
+
+    it('rejects a disallowed sender before downloading or storing a file', async () => {
+      channel = createChannel({ senderPolicy: 'allowlist', allowedUsers: [] });
+      dispatch = vi
+        .spyOn(channel, 'handleInbound')
+        .mockResolvedValue(undefined);
+      const downloadSpy = vi.spyOn(media, 'downloadMedia');
+      receive('report.txt');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(downloadSpy).not.toHaveBeenCalled();
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(readdirSync(directory)).toEqual([]);
+    });
+
+    it.each([
+      { failure: 'HTTP 401', status: 401 },
+      { failure: 'HTTP 500', status: 500 },
+      { failure: 'network error', status: undefined },
+    ])(
+      'dispatches the file text fallback when authentication fails with $failure',
+      async ({ status }) => {
+        const downloadSpy = vi.spyOn(media, 'downloadMedia');
+        Object.assign(channel, { tokenCache: undefined });
+        fetchSpy.mockImplementation(async (input) => {
+          if (String(input) !== authUrl) {
+            throw new Error(`Unexpected request: ${String(input)}`);
+          }
+          if (status === undefined) {
+            throw new TypeError('Synthetic network failure');
+          }
+          return jsonResponse('Authentication unavailable', status);
+        });
+        receive('report.txt');
+        await vi.advanceTimersByTimeAsync(0);
+        expect(dispatch).toHaveBeenCalledTimes(1);
+        const envelope = dispatch.mock.calls[0]![0];
+        expect(envelope.text).toBe('(file: report.txt)');
+        expect(envelope.attachments).toBeUndefined();
+        expect(envelope.syntheticText).toBe(true);
+        expect(downloadSpy).not.toHaveBeenCalled();
+        expect(fetchSpy).toHaveBeenCalledExactlyOnceWith(
+          authUrl,
+          expect.objectContaining({ method: 'POST' }),
+        );
+        expect(readdirSync(directory)).toEqual([]);
+      },
+    );
+
+    it('dispatches the text fallback when the event omits file_name', async () => {
+      receive(undefined);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      const envelope = dispatch.mock.calls[0]![0];
+      expect(envelope.text).toBe('(file: file)');
+      expect(envelope.attachments).toBeUndefined();
+      expect(envelope.syntheticText).toBe(true);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(readdirSync(directory)).toEqual([]);
+    });
+
+    it('starts the 60-second cleanup countdown only after the mocked dispatch settles', async () => {
+      const pending = deferred<void>();
+      dispatch.mockReturnValue(pending.promise);
+      receive('report.txt');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      const filePath = dispatch.mock.calls[0]![0].attachments![0]!.filePath!;
+      await vi.advanceTimersByTimeAsync(70_000);
+      expect(existsSync(filePath)).toBe(true);
+      pending.resolve(undefined);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(existsSync(filePath)).toBe(false);
+    });
+
+    it('removes a downloaded file immediately when stopped during preparation', async () => {
+      const pendingDownload = deferred<Response>();
+      fetchSpy.mockReturnValue(pendingDownload.promise);
+      receive('report.txt');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      getPrivateMethod<Set<string>>(channel, 'stoppedMessages').add(
+        'inbound-file',
+      );
+      pendingDownload.resolve(new Response(bytes));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(readdirSync(join(directory, 'channel-files'))).toEqual([]);
+    });
+
+    it('cleans up after dispatch rejects without clearing another message dedup entry', async () => {
+      const pendingDispatch = deferred<void>();
+      dispatch.mockImplementation(async (envelope) => {
+        if (envelope.messageId === 'inbound-file') {
+          await pendingDispatch.promise;
+          throw new Error('Synthetic dispatch failure');
+        }
+      });
+      fetchSpy.mockImplementation(async (input) => {
+        expect([
+          resourceUrl,
+          resourceUrl.replace('/inbound-file/', '/inbound-file-2/'),
+        ]).toContain(String(input));
+        return new Response(bytes);
+      });
+      receive('report.txt');
+      receive('report.txt', 'inbound-file-2');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(dispatch).toHaveBeenCalledTimes(2);
+      const seenMessages = getPrivateMethod<Map<string, number>>(
+        channel,
+        'seenMessages',
+      );
+      expect(seenMessages.has('inbound-file')).toBe(true);
+      expect(seenMessages.has('inbound-file-2')).toBe(true);
+
+      pendingDispatch.resolve(undefined);
+      await vi.advanceTimersByTimeAsync(0);
+      const filePath = dispatch.mock.calls.find(
+        ([envelope]) => envelope.messageId === 'inbound-file',
+      )![0].attachments![0]!.filePath!;
+      expect(existsSync(filePath)).toBe(true);
+      expect(seenMessages.has('inbound-file')).toBe(false);
+      expect(seenMessages.has('inbound-file-2')).toBe(true);
+      receive('report.txt', 'inbound-file-2');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(dispatch).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(existsSync(filePath)).toBe(false);
+    });
+  });
 
   it('preserves text after platform-normalized mentions with spaced names', async () => {
     const bridge = createMockBridge();

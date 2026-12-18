@@ -328,10 +328,11 @@ it('records a durable Shell receipt when cancellation recovery settles a produce
   expect(f.cancelled()).toBe(true);
   expect(requests.filter((r) => r.endsWith(':cancel'))).toHaveLength(1);
   expect(requests.some((r) => /:start|:prepare/.test(r))).toBe(false);
-  const journal = await LocalJsonlManagedSessionJournalStore.read(
+  const journal = await LocalJsonlManagedSessionJournalStore.read({
     transcriptPath,
-    key,
-  );
+    runtimeBaseDir: root!,
+    sessionKey: key,
+  });
   const receipts = journal.events.filter(
     (event) =>
       event.kind === 'tool.receipt' &&
@@ -369,14 +370,14 @@ it('records a durable Shell receipt when cancellation recovery settles a produce
 });
 
 it.each([
-  'not-found',
-  'settled-success',
-  'settled-error',
-  'settled-not-started',
-  'legacy-cancelled',
+  ['not-found', 'cancelled'],
+  ['settled-success', 'success'],
+  ['settled-error', 'error'],
+  ['settled-not-started', 'not_started'],
+  ['legacy-cancelled', 'cancelled'],
 ] as const)(
-  'settles %s through a generic cancellation outcome without a native receipt',
-  async (resultKind) => {
+  'preserves the %s Shell status without admitting its output as a native receipt',
+  async (resultKind, executionStatus) => {
     const f = await cancellationFixture(resultKind);
     await expect(f.settle()).resolves.toMatchObject({ kind: 'ready' });
     const authorization = await f.session.authority.harnessRunAuthorization();
@@ -398,13 +399,22 @@ it.each([
       functionResponse: {
         id: f.modelCallId,
         name: 'run_shell_command',
-        response: { executionStatus: 'cancelled' },
+        response: { executionStatus },
       },
     });
-    const journal = await LocalJsonlManagedSessionJournalStore.read(
-      f.transcriptPath,
-      f.key,
+    if (executionStatus !== 'cancelled') {
+      expect(outcome.functionResponse.response.error).toBe(
+        `The Runtime execution settled as ${executionStatus} before cancellation; its Shell output was not recovered.`,
+      );
+    }
+    expect(JSON.stringify(outcome)).not.toContain(
+      'output before the original publisher was lost',
     );
+    const journal = await LocalJsonlManagedSessionJournalStore.read({
+      transcriptPath: f.transcriptPath,
+      runtimeBaseDir: root!,
+      sessionKey: f.key,
+    });
     expect(
       journal.events.filter((event) => event.kind === 'tool.receipt'),
     ).toHaveLength(0);
@@ -414,10 +424,11 @@ it.each([
     if (repeated.status === 'runnable') {
       expect(repeated.checkpoint.tools!.items[0].outcomeRef).toEqual(ref);
     }
-    const repeatedJournal = await LocalJsonlManagedSessionJournalStore.read(
-      f.transcriptPath,
-      f.key,
-    );
+    const repeatedJournal = await LocalJsonlManagedSessionJournalStore.read({
+      transcriptPath: f.transcriptPath,
+      runtimeBaseDir: root!,
+      sessionKey: f.key,
+    });
     expect(
       repeatedJournal.events.filter((event) => event.kind === 'tool.receipt'),
     ).toHaveLength(0);
@@ -451,10 +462,11 @@ it.each([
         'in_progress',
       );
     }
-    const journal = await LocalJsonlManagedSessionJournalStore.read(
-      f.transcriptPath,
-      f.key,
-    );
+    const journal = await LocalJsonlManagedSessionJournalStore.read({
+      transcriptPath: f.transcriptPath,
+      runtimeBaseDir: root!,
+      sessionKey: f.key,
+    });
     expect(
       journal.events.filter((event) => event.kind === 'tool.receipt'),
     ).toHaveLength(0);

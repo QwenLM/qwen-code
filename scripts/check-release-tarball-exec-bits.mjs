@@ -7,35 +7,76 @@
  */
 
 /**
- * Release gate for the vendored ripgrep's exec bits in the published CLI
- * tarball (#12668).
+ * Release gate for the exec bits of spawned vendored binaries in the
+ * published CLI tarball (#12668).
  *
  * From 0.24.4 on the release published the generated CLI with `pnpm publish`,
  * whose packer writes 0755 for the entries named in the manifest's `bin` map
- * and 0644 for every other entry — so `vendor/ripgrep/<platform>/rg` shipped
- * without an exec bit and a fresh install could not spawn the bundled ripgrep.
- * `npm pack` keeps the working-tree mode. This gate packs the prepared CLI
- * with the same packer the publish step uses and reads the modes recorded in
- * the archive (no extraction, so the umask cannot mask them), failing when any
- * unix vendored ripgrep lacks all three exec bits: a root-owned
+ * and 0644 for every other entry — so every vendored binary shipped without
+ * an exec bit and a fresh install could not spawn it. `npm pack` keeps the
+ * working-tree mode. This gate packs the prepared CLI with the same packer
+ * the publish step uses and reads the modes recorded in the archive (no
+ * extraction, so the umask cannot mask them), failing when any spawned
+ * vendored binary lacks all three exec bits: a root-owned
  * `sudo npm install -g` is only executable by others with 0111 set, and the
- * runtime heal cannot chmod such an install.
+ * runtime heals cannot chmod such an install.
  *
  * Usage: node scripts/check-release-tarball-exec-bits.mjs [package-dir]
- * Exit 0 = every unix vendored ripgrep keeps 0111; exit 1 = one does not, or
- * the gate could not measure (a Windows host, an unreadable directory, no
- * tarball, or a missing `vendor/ripgrep`). It never passes vacuously.
+ * Exit 0 = every spawned vendored binary keeps 0111; exit 1 = one does not,
+ * or the gate could not measure (a Windows host, an unreadable directory, no
+ * tarball, or no spawned vendored binaries). It never passes vacuously.
  */
 
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  NATIVE_PLATFORM_PACKAGES,
+  NATIVE_VENDOR_TOOLS,
+  selectNativePlatformSpecsForManifest,
+} from './release-packages.mjs';
+import {
+  assertHelperChecksum,
+  extractTarEntryBuffer,
+  readHelperChecksums,
+} from './macos-native-helpers.mjs';
 
-// `rg.exe` is a 0644 Windows binary by design, so only a bare unix `rg` name
-// matches; `-win32` directories carry nothing else this gate must inspect.
-const UNIX_RIPGREP_ENTRY = /^package\/vendor\/ripgrep\/[^/]+\/rg$/;
+// Vendored binaries the CLI spawns directly, one expected entry per platform
+// directory. Platform membership comes from the directory name alone: a
+// platform directory whose binary is missing is itself a broken package and
+// must fail the gate, never shrink the expected set. `rg.exe` is a 0644
+// Windows binary by design, so `-win32` platforms are excluded;
+// `landlock-run/src` is a source directory, not a platform, and is excluded
+// by name. Any future vendored binary spawned the same way belongs here —
+// its runtime heal shares the ripgrep heal's limit of being unable to chmod
+// a root-owned or read-only install (#12668).
+const SPAWNED_VENDORED_BINARIES = [
+  {
+    root: ['vendor', 'ripgrep'],
+    leaf: 'rg',
+    skip: (platform) => platform.endsWith('-win32'),
+  },
+  {
+    root: ['vendor', 'landlock-run'],
+    leaf: 'qwen-landlock-run',
+    skip: (platform) => platform === 'src',
+  },
+  {
+    root: ['vendor', 'session-scan'],
+    leaf: 'qwen-session-scan',
+    skip: (platform) => platform === 'src' || platform.endsWith('-win32'),
+  },
+];
 
 // read/write/exec bit values for owner, group and other, in tar order.
 const MODE_CLASSES = [
@@ -65,8 +106,8 @@ function symbolicModeToOctal(mode) {
   return bits;
 }
 
-/** Maps every unix `vendor/ripgrep/<platform>/rg` entry to its archive mode. */
-function listRipgrepEntries(tarball) {
+/** Maps every regular-file entry in the archive to its recorded mode. */
+function listTarEntryModes(tarball) {
   const listing = spawnSync('tar', ['-tvzf', tarball], { encoding: 'utf8' });
   if (listing.status !== 0) {
     throw new Error(
@@ -75,43 +116,278 @@ function listRipgrepEntries(tarball) {
   }
   const entries = new Map();
   for (const line of listing.stdout.split('\n')) {
+    if (line[0] !== '-') continue;
     const name = line.trim().split(/\s+/).pop();
-    if (name === undefined || !UNIX_RIPGREP_ENTRY.test(name)) continue;
-    entries.set(name, symbolicModeToOctal(line.slice(0, 10)));
+    if (name !== undefined) {
+      entries.set(name, symbolicModeToOctal(line.slice(0, 10)));
+    }
   }
   return entries;
 }
 
+function declaresSplitNativePackages(packageDir) {
+  const manifestPath = join(packageDir, 'package.json');
+  if (!existsSync(manifestPath)) return false;
+  try {
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    const optionalDeps = manifest?.optionalDependencies ?? {};
+    return Object.keys(optionalDeps).some((name) =>
+      name.startsWith('@qwen-code/native-'),
+    );
+  } catch {
+    return false;
+  }
+}
+
+function checkSplitNativePackagesExecBits(
+  packageDir,
+  nativeDir,
+  { requireMacosSigning = false, macosHelpersDir = '' } = {},
+) {
+  const expectedMacosSums = requireMacosSigning
+    ? readHelperChecksums(macosHelpersDir)
+    : null;
+  const mainManifest = JSON.parse(
+    readFileSync(join(packageDir, 'package.json'), 'utf8'),
+  );
+  const destination = mkdtempSync(join(tmpdir(), 'release-tarball-exec-bits-'));
+  try {
+    const mainDir = join(destination, 'main');
+    const mainTarball = pack(packageDir, mainDir);
+    const mainEntries = listTarEntryModes(mainTarball);
+    const leaked = [...mainEntries.keys()].filter((entry) =>
+      /^package\/vendor\/(?:ripgrep|landlock-run|session-scan)\//.test(entry),
+    );
+    if (leaked.length > 0) {
+      throw new Error(
+        [
+          `the CLI tarball still bundles split vendored binaries (${packageDir})`,
+          ...leaked.sort().map((entry) => `  ${entry}`),
+        ].join('\n'),
+      );
+    }
+
+    if (!existsSync(nativeDir)) {
+      throw new Error(
+        `split native platform packages directory is missing: ${nativeDir}`,
+      );
+    }
+
+    const problems = [];
+    const entries = [];
+    let verifiedMacosCount = 0;
+    const knownNativePackages = new Set(NATIVE_PLATFORM_PACKAGES);
+    for (const depName of Object.keys(
+      mainManifest.optionalDependencies ?? {},
+    )) {
+      if (
+        depName.startsWith('@qwen-code/native-') &&
+        !knownNativePackages.has(depName)
+      ) {
+        problems.push(
+          `unexpected native optionalDependency in main package.json: ${depName}`,
+        );
+      }
+    }
+    const selectedSpecs = selectNativePlatformSpecsForManifest(mainManifest, {
+      strict: false,
+    });
+    for (const spec of selectedSpecs) {
+      const pinnedVersion =
+        mainManifest.optionalDependencies?.[spec.packageName];
+      if (pinnedVersion !== mainManifest.version) {
+        problems.push(
+          `${spec.id}: main optionalDependencies[${spec.packageName}] (${String(pinnedVersion)}) !== ${mainManifest.version}`,
+        );
+      }
+
+      const pkgDir = join(nativeDir, spec.id);
+      if (!existsSync(pkgDir)) {
+        problems.push(`${spec.id}: missing native package directory ${pkgDir}`);
+        continue;
+      }
+
+      const manifestPath = join(pkgDir, 'package.json');
+      if (!existsSync(manifestPath)) {
+        problems.push(`${spec.id}: missing package.json in ${pkgDir}`);
+        continue;
+      }
+      const pkgManifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+      if (pkgManifest.name !== spec.packageName) {
+        problems.push(
+          `${spec.id}: package name ${pkgManifest.name} !== ${spec.packageName}`,
+        );
+      }
+      if (pkgManifest.version !== mainManifest.version) {
+        problems.push(
+          `${spec.id}: package version ${pkgManifest.version} !== ${mainManifest.version}`,
+        );
+      }
+      if (
+        !Array.isArray(pkgManifest.os) ||
+        pkgManifest.os.length !== 1 ||
+        pkgManifest.os[0] !== spec.os
+      ) {
+        problems.push(`${spec.id}: os must be [${spec.os}]`);
+      }
+      if (
+        !Array.isArray(pkgManifest.cpu) ||
+        pkgManifest.cpu.length !== 1 ||
+        pkgManifest.cpu[0] !== spec.cpu
+      ) {
+        problems.push(`${spec.id}: cpu must be [${spec.cpu}]`);
+      }
+
+      const expected = [];
+      for (const { tool, binaryName } of NATIVE_VENDOR_TOOLS) {
+        const leaf = binaryName(spec.os);
+        const dirPath = join(pkgDir, 'vendor', tool, spec.vendorDir);
+        if (spec.requiredTools.includes(tool) || existsSync(dirPath)) {
+          expected.push(`package/vendor/${tool}/${spec.vendorDir}/${leaf}`);
+        }
+      }
+      if (expected.length === 0) {
+        problems.push(`${spec.id}: no expected native binaries`);
+        continue;
+      }
+
+      const tarball = pack(pkgDir, join(destination, spec.id));
+      const actual = listTarEntryModes(tarball);
+      for (const name of expected.sort()) {
+        const mode = actual.get(name);
+        if (mode === undefined) {
+          problems.push(`${spec.id}: ${name}: missing from the packed tarball`);
+        } else if (spec.os !== 'win32') {
+          if ((mode & 0o111) !== 0o111) {
+            problems.push(
+              `${spec.id}: ${name}: ${octal(mode)} lacks an exec bit`,
+            );
+          } else {
+            entries.push([`${spec.id}:${name}`, mode]);
+          }
+          if (requireMacosSigning && spec.os === 'darwin') {
+            try {
+              const binary = extractTarEntryBuffer(tarball, name);
+              assertHelperChecksum(
+                binary,
+                name.replace(/^package\/vendor\//, ''),
+                expectedMacosSums,
+                `${spec.id}:${name}`,
+              );
+              verifiedMacosCount += 1;
+            } catch (error) {
+              problems.push(
+                error instanceof Error ? error.message : String(error),
+              );
+            }
+          }
+        }
+      }
+    }
+
+    if (problems.length > 0) {
+      throw new Error(
+        [
+          `native platform tarballs failed release verification (${nativeDir})`,
+          ...problems.map((problem) => `  ${problem}`),
+        ].join('\n'),
+      );
+    }
+    if (requireMacosSigning && verifiedMacosCount === 0) {
+      throw new Error(
+        `no macOS native binaries were verified under ${nativeDir}; refusing to pass vacuously`,
+      );
+    }
+    if (entries.length === 0) {
+      throw new Error(
+        `no spawned vendored executables under ${nativeDir}; the gate refuses to pass vacuously`,
+      );
+    }
+    return {
+      tarball: mainTarball,
+      entries,
+    };
+  } finally {
+    rmSync(destination, { recursive: true, force: true });
+  }
+}
+
 /**
- * Packs `packageDir` the way the release publishes it and asserts every unix
- * vendored ripgrep entry keeps 0111. Throws with a per-entry report otherwise.
+ * Packs `packageDir` the way the release publishes it and asserts every
+ * spawned vendored binary entry keeps 0111. Throws with a per-entry report
+ * otherwise.
  */
-export function checkReleaseTarballExecBits(packageDir = 'dist') {
+export function checkReleaseTarballExecBits(
+  packageDir = 'dist',
+  {
+    requireMacosSigning = process.env.QWEN_REQUIRE_MACOS_NATIVE_SIGNING === '1',
+    macosHelpersDir = process.env.QWEN_MACOS_HELPERS_DIR ?? '',
+  } = {},
+) {
   if (process.platform === 'win32') {
     throw new Error(
       'the release tarball exec-bit gate cannot read POSIX tar entry modes on Windows',
     );
   }
-  const expected = expectedRipgrepEntries(packageDir);
+  if (requireMacosSigning && !macosHelpersDir) {
+    throw new Error(
+      'QWEN_MACOS_HELPERS_DIR is required when QWEN_REQUIRE_MACOS_NATIVE_SIGNING=1',
+    );
+  }
+  if (declaresSplitNativePackages(packageDir)) {
+    const nativeDir = join(dirname(resolve(packageDir)), 'dist-native');
+    return checkSplitNativePackagesExecBits(packageDir, nativeDir, {
+      requireMacosSigning,
+      macosHelpersDir,
+    });
+  }
+  const expectedMacosSums = requireMacosSigning
+    ? readHelperChecksums(macosHelpersDir)
+    : null;
+  const expected = expectedSpawnedEntries(packageDir);
   const destination = mkdtempSync(join(tmpdir(), 'release-tarball-exec-bits-'));
   try {
     const tarball = pack(packageDir, destination);
-    const actual = listRipgrepEntries(tarball);
+    const actual = listTarEntryModes(tarball);
     const problems = [];
+    let verifiedMacosCount = 0;
     for (const name of expected) {
       const mode = actual.get(name);
       if (mode === undefined) {
         problems.push(`${name}: missing from the packed tarball`);
-      } else if ((mode & 0o111) !== 0o111) {
-        problems.push(`${name}: ${octal(mode)} lacks an exec bit`);
+      } else {
+        if ((mode & 0o111) !== 0o111) {
+          problems.push(`${name}: ${octal(mode)} lacks an exec bit`);
+        }
+        if (requireMacosSigning && /-darwin\//.test(name)) {
+          try {
+            const binary = extractTarEntryBuffer(tarball, name);
+            assertHelperChecksum(
+              binary,
+              name.replace(/^package\/vendor\//, ''),
+              expectedMacosSums,
+              name,
+            );
+            verifiedMacosCount += 1;
+          } catch (error) {
+            problems.push(
+              error instanceof Error ? error.message : String(error),
+            );
+          }
+        }
       }
     }
     if (problems.length > 0) {
       throw new Error(
         [
-          `the CLI tarball ships a vendored ripgrep without all exec bits (${packageDir})`,
+          `the CLI tarball failed release verification (${packageDir})`,
           ...problems.map((problem) => `  ${problem}`),
         ].join('\n'),
+      );
+    }
+    if (requireMacosSigning && verifiedMacosCount === 0) {
+      throw new Error(
+        `no macOS vendored binaries were verified in ${packageDir}; refusing to pass vacuously`,
       );
     }
     return {
@@ -123,28 +399,36 @@ export function checkReleaseTarballExecBits(packageDir = 'dist') {
   }
 }
 
-function expectedRipgrepEntries(packageDir) {
-  const vendored = join(packageDir, 'vendor', 'ripgrep');
-  let platforms;
-  try {
-    platforms = readdirSync(vendored, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory() && !entry.name.endsWith('-win32'))
-      .map((entry) => entry.name)
-      .sort();
-  } catch (error) {
+function expectedSpawnedEntries(packageDir) {
+  const expected = [];
+  for (const spec of SPAWNED_VENDORED_BINARIES) {
+    const root = join(packageDir, ...spec.root);
+    let platforms;
+    try {
+      platforms = readdirSync(root, { withFileTypes: true });
+    } catch (error) {
+      throw new Error(
+        `cannot read ${root}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    for (const platform of platforms) {
+      if (!platform.isDirectory() || spec.skip(platform.name)) continue;
+      expected.push(
+        `package/${spec.root.join('/')}/${platform.name}/${spec.leaf}`,
+      );
+    }
+  }
+  if (expected.length === 0) {
     throw new Error(
-      `cannot read ${vendored}: ${error instanceof Error ? error.message : String(error)}`,
+      `no spawned vendored executables under ${join(packageDir, 'vendor')}; the gate refuses to pass vacuously`,
     );
   }
-  if (platforms.length === 0) {
-    throw new Error(
-      `no unix vendored ripgrep under ${vendored}; the gate refuses to pass vacuously`,
-    );
-  }
-  return platforms.map((platform) => `package/vendor/ripgrep/${platform}/rg`);
+  expected.sort();
+  return expected;
 }
 
 function pack(packageDir, destination) {
+  mkdirSync(destination, { recursive: true });
   const packed = spawnSync('npm', ['pack', '--pack-destination', destination], {
     cwd: packageDir,
     encoding: 'utf8',
@@ -174,7 +458,7 @@ function main(argv) {
   try {
     const { tarball, entries } = checkReleaseTarballExecBits(packageDir);
     process.stdout.write(
-      `ok: ${entries.length} vendored ripgrep entries keep 0111 in ${tarball} (${packageDir})\n`,
+      `ok: ${entries.length} spawned vendored binaries keep 0111 in ${tarball} (${packageDir})\n`,
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

@@ -15,6 +15,8 @@ import type { SessionWriterLease } from '../services/session-writer-lease.js';
 import { LocalManagedSessionResourceStore } from './managed-session-resources.js';
 import {
   ManagedSessionCommitRejectedError,
+  type ManagedSessionCommitProof,
+  type ManagedSessionJournalHandle,
   type ManagedSessionJournalStore,
   type ManagedSessionResourceStore,
 } from './managed-session-storage.js';
@@ -49,22 +51,35 @@ const debugLogger = createDebugLogger('MANAGED_SESSION_ASSEMBLY');
  * measures consecutive refusals; three of them span one full lease
  * (`leaseDurationMs / 3` per attempt), past which the activation cannot be
  * kept ahead of a reader anyway.
+ *
+ * Each tick reads the lease again, so a grant that lengthens or shortens it
+ * moves the cadence with it. A pause, unlike a stop, can be resumed.
  */
 const MAX_RENEWAL_FAILURES = 3;
 
 function startActivationRenewal(
   authority: LocalManagedSessionAuthority,
-  leaseDurationMs: number,
-): { stop: () => void } {
-  const intervalMs = Math.max(Math.floor(leaseDurationMs / 3), 1);
-  let inFlight = false;
+  leaseDurationMs: () => number,
+): { stop: () => Promise<void>; pause: () => void; resume: () => void } {
+  let inFlight: Promise<void> | undefined;
   let failures = 0;
   let stopped = false;
-  const timer = setInterval(() => {
+  let timer: NodeJS.Timeout | undefined;
+  let armedLeaseMs = 0;
+  const arm = () => {
+    armedLeaseMs = leaseDurationMs();
+    timer = setInterval(tick, Math.max(Math.floor(armedLeaseMs / 3), 1));
+    timer.unref();
+  };
+  const tick = () => {
     if (inFlight || stopped) return;
-    inFlight = true;
-    authority
-      .renewActivation({ leaseDurationMs })
+    const lease = leaseDurationMs();
+    if (lease !== armedLeaseMs) {
+      clearInterval(timer);
+      arm();
+    }
+    inFlight = authority
+      .renewActivation({ leaseDurationMs: lease })
       .then(() => {
         if (!stopped) failures = 0;
       })
@@ -104,14 +119,22 @@ function startActivationRenewal(
         }
       })
       .finally(() => {
-        inFlight = false;
+        inFlight = undefined;
       });
-  }, intervalMs);
-  timer.unref();
+  };
+  arm();
   return {
     stop: () => {
       stopped = true;
       clearInterval(timer);
+      return inFlight ?? Promise.resolve();
+    },
+    pause: () => {
+      clearInterval(timer);
+      timer = undefined;
+    },
+    resume: () => {
+      if (!stopped && !authority.writesStopped && timer === undefined) arm();
     },
   };
 }
@@ -205,6 +228,19 @@ export interface ManagedSession {
    */
   releaseActivation(): Promise<void>;
   /**
+   * Stops the activation renewal and resolves once the in-flight renewal
+   * settles. Await it OUTSIDE the authority's serial queue: the renewal
+   * itself runs inside that queue, so waiting from within would deadlock.
+   * Suspension uses this to end renewal before releasing the activation
+   * and sealing, without `close()`'s all-or-nothing error aggregation.
+   */
+  stopRenewal(): Promise<void>;
+  /** Pauses the activation renewal until `resumeRenewal`; a stop is final. */
+  pauseRenewal(): void;
+  /** Resumes a paused renewal unless it was stopped or writes stopped. */
+  resumeRenewal(): void;
+  prepareOwnershipRelease(): Promise<ManagedSessionCommitProof>;
+  /**
    * Releases the current activation and installs a successor. The next Harness
    * handle must present the returned identity; the sink names it automatically.
    * The successor's ID is random unless `activationId` names it. Hosted Hook
@@ -259,6 +295,7 @@ export async function openManagedSession(
       runtimeBaseDir: options.runtimeBaseDir,
       sessionId: options.sessionId,
       transcriptPath: options.transcriptPath,
+      requireNew: options.requireNew,
       ...(options.lease === undefined ? {} : { lease: options.lease }),
     });
   const journal = await journalStore.open({ sessionKey: options.sessionKey });
@@ -290,12 +327,17 @@ export async function openManagedSession(
     throw cause;
   }
 
+  // A writer whose boot holds a boot lease takes the longest lease, and so
+  // does its activation.
+  const handle: ManagedSessionJournalHandle = journal;
+  const leaseDurationMs = () =>
+    handle.bootLeaseDurationMs?.() ?? options.activationLeaseDurationMs;
   let activation: { activationId: string; epoch: number };
   try {
     activation = await authority.installActivation({
       activationId: randomUUID(),
       workerId: options.workerId,
-      leaseDurationMs: options.activationLeaseDurationMs,
+      leaseDurationMs: leaseDurationMs(),
     });
   } catch (cause) {
     await journal.abort().catch(() => undefined);
@@ -310,10 +352,7 @@ export async function openManagedSession(
     activation,
   }));
 
-  const renewal = startActivationRenewal(
-    authority,
-    options.activationLeaseDurationMs,
-  );
+  const renewal = startActivationRenewal(authority, leaseDurationMs);
 
   return {
     authority,
@@ -323,6 +362,22 @@ export async function openManagedSession(
       return activation;
     },
     releaseActivation: () => authority.releaseActivation(),
+    stopRenewal: () => renewal.stop(),
+    pauseRenewal: () => renewal.pause(),
+    resumeRenewal: () => renewal.resume(),
+    prepareOwnershipRelease: async () => {
+      if (adopted)
+        throw new ManagedSessionRecordError(
+          'An adopted writer cannot release ownership.',
+        );
+      await renewal.stop();
+      await authority.releaseActivation();
+      if (authority.currentActivation?.phase !== 'released')
+        throw new ManagedSessionRecordError(
+          'Ownership release requires a released activation.',
+        );
+      return authority.commitProof;
+    },
     async replaceActivation(subject, activationId) {
       // Refuse before the release, or the current activation would be left
       // released with no successor.
@@ -336,7 +391,7 @@ export async function openManagedSession(
       activation = await authority.installActivation({
         activationId: activationId ?? randomUUID(),
         workerId: options.workerId,
-        leaseDurationMs: options.activationLeaseDurationMs,
+        leaseDurationMs: leaseDurationMs(),
         subject,
       });
       return activation;

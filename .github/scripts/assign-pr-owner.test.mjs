@@ -15,15 +15,16 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { afterEach, describe, it } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parse } from 'yaml';
 
-import { loadPolicy, pickOwner } from './assign-issue-owner.mjs';
+import { loadPolicy } from './assign-issue-owner.mjs';
 import {
   alreadyCovered,
   changedFiles,
   matchAreaByPath,
   matchedAreasByPath,
+  pickPrOwner,
   skipPrReason,
 } from './assign-pr-owner.mjs';
 
@@ -76,19 +77,46 @@ describe('assign-pr-owner: pure routing', () => {
     // stay green, so the expected prefixes are spelled out.
     const probes = {
       core: ['packages/core/'],
-      'core-skills': ['packages/core/src/skills/'],
-      'core-memory': ['packages/core/src/memory/'],
       'core-goals': ['packages/core/src/goals/'],
-      'core-telemetry': ['packages/core/src/telemetry/'],
-      'core-extension': ['packages/core/src/extension/'],
       'core-agents': ['packages/core/src/agents/'],
-      'core-config': ['packages/core/src/config/'],
-      'core-runtime': [
-        'packages/core/src/core/',
-        'packages/core/src/services/',
-        'packages/core/src/tools/',
-        'packages/core/src/utils/',
+      harness: ['packages/harness/', 'packages/qwen/'],
+      ci: ['.github/', 'scripts/', 'integration-tests/'],
+      'acp-bridge': ['packages/acp-bridge/'],
+      'browser-use': ['packages/browser-use/'],
+      channels: ['packages/channels/'],
+      'cli-acp-integration': ['packages/cli/src/acp-integration/'],
+      'cli-serve': ['packages/cli/src/serve/'],
+      'cli-ui': ['packages/cli/src/ui/'],
+      'cli-opentui': ['packages/cli/src/ui/opentui/'],
+      'core-auth': ['packages/core/src/auth/', 'packages/cli/src/auth/'],
+      'core-config': ['packages/core/src/config/', 'packages/cli/src/config/'],
+      'core-core': ['packages/core/src/core/'],
+      'core-extensions': ['packages/core/src/extension/'],
+      'core-hooks': ['packages/core/src/hooks/'],
+      'core-managed-runtime': ['packages/core/src/managed-runtime/'],
+      'core-mcp': ['packages/core/src/mcp/', 'packages/core/src/tools/mcp*'],
+      'core-memory': ['packages/core/src/memory/'],
+      'core-mods': ['packages/core/src/mods/'],
+      'core-providers': [
+        'packages/core/src/providers/',
+        'packages/core/src/models/',
       ],
+      'core-services': ['packages/core/src/services/'],
+      'core-skills': ['packages/core/src/skills/'],
+      'core-telemetry': ['packages/core/src/telemetry/'],
+      'core-tools': ['packages/core/src/tools/'],
+      'core-utils': ['packages/core/src/utils/'],
+      'cua-driver': ['packages/cua-driver/'],
+      desktop: ['packages/desktop/'],
+      docs: ['docs/'],
+      'managed-agent-server': ['packages/managed-agent-server/'],
+      sdk: [
+        'packages/sdk-typescript/',
+        'packages/sdk-java/',
+        'packages/sdk-python/',
+      ],
+      'vscode-ide-companion': ['packages/vscode-ide-companion/'],
+      'web-shell': ['packages/web-shell/'],
     };
     const mapped = policy.areas.filter((area) => area.paths?.length);
     for (const area of mapped) {
@@ -101,8 +129,9 @@ describe('assign-pr-owner: pure routing', () => {
       );
       for (const prefix of prefixes) {
         assert.equal(
-          matchedAreasByPath(policy, [{ path: `${prefix}routing-probe.ts` }])[0]
-            ?.name,
+          matchedAreasByPath(policy, [
+            { path: `${prefix.replace(/\*$/, '')}routing-probe.ts` },
+          ])[0]?.name,
           area.name,
           `probe under ${prefix} does not route to ${area.name}`,
         );
@@ -205,8 +234,51 @@ describe('assign-pr-owner: pure routing', () => {
   });
 });
 
-// The stub reports the zeroLoadOwner as the least loaded owner so the pick is
-// unambiguous regardless of the rotation offset for PR 77.
+describe('assign-pr-owner: weighted selection', () => {
+  it('uses inverse issue-count weights with reachable interval boundaries', () => {
+    const owners = ['a', 'b', 'c'];
+    const loads = new Map([
+      ['a', 0],
+      ['b', 1],
+      ['c', 1],
+    ]);
+    for (const [draw, expected] of [
+      [0, 'a'],
+      [0.5 - Number.EPSILON, 'a'],
+      [0.5, 'b'],
+      [0.75 - Number.EPSILON, 'b'],
+      [0.75, 'c'],
+      [1 - Number.EPSILON, 'c'],
+    ]) {
+      assert.equal(pickPrOwner(owners, loads, draw), expected);
+    }
+  });
+
+  it('gives loads 0, 1, and 3 the independently calculated 4:2:1 ratio', () => {
+    const owners = ['a', 'b', 'c'];
+    const loads = new Map([
+      ['a', 0],
+      ['b', 1],
+      ['c', 3],
+    ]);
+    const counts = { a: 0, b: 0, c: 0 };
+    for (let index = 0; index < 700; index += 1) {
+      counts[pickPrOwner(owners, loads, (index + 0.5) / 700)] += 1;
+    }
+    assert.deepEqual(counts, { a: 400, b: 200, c: 100 });
+  });
+
+  it('gives equal loads equal chances and keeps a single owner selectable', () => {
+    const owners = ['a', 'b'];
+    const loads = new Map(owners.map((owner) => [owner, 100]));
+    assert.equal(pickPrOwner(owners, loads, 0), 'a');
+    assert.equal(pickPrOwner(owners, loads, 0.5), 'b');
+    assert.equal(pickPrOwner(['a'], loads, 0), 'a');
+    assert.equal(pickPrOwner(['a'], loads, 1 - Number.EPSILON), 'a');
+  });
+});
+
+// A test-only preload fixes the random draw for the real script entrypoint.
 function runAssign(dryRun, options = {}) {
   const {
     prJson = JSON.stringify(corePr),
@@ -220,6 +292,7 @@ function runAssign(dryRun, options = {}) {
     fileList,
     previousFiles = [],
     zeroLoadOwner = 'DennisYu07',
+    randomValue = 0.5,
     // What every collaborator permission lookup answers; 'error' fails the
     // lookup outright instead of answering.
     permission = 'write',
@@ -244,6 +317,16 @@ function runAssign(dryRun, options = {}) {
   tempDirs.push(dir);
   const log = join(dir, 'gh.log');
   const gh = join(dir, 'gh');
+  const randomPreload = join(dir, 'random.mjs');
+  writeFileSync(
+    randomPreload,
+    `let draws = 0;
+Math.random = () => {
+  if (++draws > 1) throw new Error('second Math.random draw');
+  return ${randomValue};
+};
+`,
+  );
   writeFileSync(
     gh,
     `#!/bin/sh
@@ -292,14 +375,17 @@ case "$*" in
       exit "$GH_STUB_EDIT_EXIT"
     fi
     # What the --jq filter prints: one login per assignee after the add.
+    requested=""
     for arg in "$@"; do
       case "$arg" in
-        "assignees[]="*) requested="$(printf '%s' "$arg" | cut -d= -f2)" ;;
+        "assignees[]="*) requested="$requested$(printf '%s' "$arg" | cut -d= -f2)
+" ;;
       esac
     done
     echo 'someone-else'
     case "$GH_STUB_ASSIGN" in
       dropped) ;;
+      partial) echo 'yiliang114' ;;
       lowercase) printf '%s' "$requested" | tr 'A-Z' 'a-z' ;;
       *) printf '%s' "$requested" ;;
     esac
@@ -308,42 +394,46 @@ esac
 `,
   );
   chmodSync(gh, 0o755);
-  const result = spawnSync(process.execPath, [script], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-    env: {
-      ...process.env,
-      PATH: `${dir}:${process.env.PATH}`,
-      GH_STUB_LOG: log,
-      GH_STUB_PR: prJson,
-      GH_STUB_PR_LATEST: prLatestJson,
-      // What the legacy text-rendering filter would print: one filename per
-      // line, so an embedded newline forges extra entries.
-      GH_STUB_FILES: fileNames.join('\n'),
-      // What the fixed `| @base64` filter prints: one base64 token per
-      // filename, so an embedded newline stays inside one entry.
-      GH_STUB_FILES_B64: fileNames
-        .map((name) => Buffer.from(name, 'utf8').toString('base64'))
-        .join('\n'),
-      GH_STUB_PREVIOUS_FILES_B64: previousFiles
-        .map((name) => Buffer.from(name, 'utf8').toString('base64'))
-        .join('\n'),
-      GH_STUB_PERMISSION: permission,
-      // The stub's deny branch pattern-expands this login; '__none__' can
-      // never collide with a real collaborator lookup.
-      GH_STUB_DENY_LOGIN: denyLogin || '__none__',
-      GH_STUB_DENY_PERM: denyPerm,
-      GH_STUB_EDIT_EXIT: String(editExit),
-      GH_STUB_EDIT_ERR: editErr,
-      GH_STUB_ASSIGN: assignResult,
-      GH_STUB_LOAD_FAIL: loadFail,
-      GH_STUB_LOAD_ERR: loadErr,
-      GITHUB_REPOSITORY: 'QwenLM/qwen-code',
-      GITHUB_STEP_SUMMARY: '',
-      PR_NUMBER: '77',
-      DRY_RUN: String(dryRun),
+  const result = spawnSync(
+    process.execPath,
+    ['--import', pathToFileURL(randomPreload).href, script],
+    {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        PATH: `${dir}:${process.env.PATH}`,
+        GH_STUB_LOG: log,
+        GH_STUB_PR: prJson,
+        GH_STUB_PR_LATEST: prLatestJson,
+        // What the legacy text-rendering filter would print: one filename per
+        // line, so an embedded newline forges extra entries.
+        GH_STUB_FILES: fileNames.join('\n'),
+        // What the fixed `| @base64` filter prints: one base64 token per
+        // filename, so an embedded newline stays inside one entry.
+        GH_STUB_FILES_B64: fileNames
+          .map((name) => Buffer.from(name, 'utf8').toString('base64'))
+          .join('\n'),
+        GH_STUB_PREVIOUS_FILES_B64: previousFiles
+          .map((name) => Buffer.from(name, 'utf8').toString('base64'))
+          .join('\n'),
+        GH_STUB_PERMISSION: permission,
+        // The stub's deny branch pattern-expands this login; '__none__' can
+        // never collide with a real collaborator lookup.
+        GH_STUB_DENY_LOGIN: denyLogin || '__none__',
+        GH_STUB_DENY_PERM: denyPerm,
+        GH_STUB_EDIT_EXIT: String(editExit),
+        GH_STUB_EDIT_ERR: editErr,
+        GH_STUB_ASSIGN: assignResult,
+        GH_STUB_LOAD_FAIL: loadFail,
+        GH_STUB_LOAD_ERR: loadErr,
+        GITHUB_REPOSITORY: 'QwenLM/qwen-code',
+        GITHUB_STEP_SUMMARY: '',
+        PR_NUMBER: '77',
+        DRY_RUN: String(dryRun),
+      },
     },
-  });
+  );
   assert.equal(result.status, expectExit, result.stderr);
   return {
     log: readFileSync(log, 'utf8'),
@@ -362,13 +452,26 @@ const assignCall = (login) =>
   );
 
 describe('assign-pr-owner: apply boundary', () => {
-  it('assigns the least loaded eligible owner', () => {
+  it('assigns the weighted candidate selected by the random draw', () => {
     const { log, stdout } = runAssign(false);
     assert.match(log, assignCall('DennisYu07'));
     assert.match(stdout, /assigned @DennisYu07/);
+    assert.match(stdout, /Selection: draw 0\.5; loads /);
+    assert.match(stdout, /DennisYu07:0/);
+    assert.match(stdout, /zjunothing:5/);
+    assert.match(stdout, /; unavailable: none/);
     // `gh pr edit` requests repository.pullRequest.projectCards, which
     // GitHub rejects on the gh builds the ECS runners carry.
     assert.doesNotMatch(log, /pr edit/);
+  });
+
+  it('can assign a busier owner instead of always selecting the minimum', () => {
+    const { log, stdout } = runAssign(false, {
+      randomValue: 0.9900000000000001,
+    });
+    assert.match(log, assignCall('zjunothing'));
+    assert.match(stdout, /assigned @zjunothing \(5 open\)/);
+    assert.match(stdout, /Selection: draw 0\.9900000000000001; loads /);
   });
 
   it('matches the returned assignee case-insensitively', () => {
@@ -388,6 +491,10 @@ describe('assign-pr-owner: apply boundary', () => {
       stdout,
       /skipped — GitHub did not accept @DennisYu07 as an assignee/,
     );
+    assert.match(stdout, /Selection: draw 0\.5; loads /);
+    assert.match(stdout, /DennisYu07:0/);
+    assert.match(stdout, /zjunothing:5/);
+    assert.match(stdout, /; unavailable: none/);
     assert.match(stderr, /::warning::GitHub did not add @DennisYu07/);
   });
 
@@ -395,14 +502,17 @@ describe('assign-pr-owner: apply boundary', () => {
     const { log, stdout } = runAssign(true);
     assert.doesNotMatch(log, ASSIGN_CALL);
     assert.match(stdout, /dry-run — would assign @DennisYu07/);
+    assert.match(stdout, /Selection: draw 0\.5; loads /);
+    assert.match(stdout, /DennisYu07:0/);
+    assert.match(stdout, /; unavailable: none/);
   });
 
   it('never assigns the PR author to their own work', () => {
     const { log, stdout } = runAssign(false, {
       prJson: JSON.stringify({ ...corePr, author: { login: 'DennisYu07' } }),
-      // Without the exclusion the zero-load author would win outright.
+      // This draw would select the zero-load author without the exclusion.
     });
-    assert.doesNotMatch(log, /--add-assignee DennisYu07\b/);
+    assert.doesNotMatch(log, assignCall('DennisYu07'));
     assert.match(stdout, /assigned @/);
   });
 
@@ -470,31 +580,68 @@ describe('assign-pr-owner: apply boundary', () => {
     assert.match(stdout, /skipped — PR head changed during routing/);
   });
 
-  it('falls back to the coarser area when the module owner authored the PR', () => {
-    const module = policy.areas.find((area) => area.name === 'core-skills');
+  it('routes #20705 to managed runtime before serve and generic core', () => {
+    const fileList = [
+      'packages/cli/src/serve/managed-extension-cache.ts',
+      'packages/core/src/managed-runtime/http-managed-session-store.ts',
+      'packages/managed-agent-server/contracts/ExtensionPackages.java',
+    ];
+    const { log, stdout } = runAssign(false, { fileList });
+    assert.match(log, assignCall('doudouOUC'));
+    assert.doesNotMatch(log, /issue list/);
+    assert.match(stdout, /Area: core-managed-runtime/);
+  });
+
+  it('uses different backup orders for CLI UI and OpenTUI', () => {
+    for (const [files, first, second] of [
+      ['packages/cli/src/ui/App.tsx', 'yiliang114', 'chiga0'],
+      ['packages/cli/src/ui/opentui/App.tsx', 'chiga0', 'yiliang114'],
+    ]) {
+      assert.match(runAssign(false, { files }).log, assignCall('qqqys'));
+      const prJson = JSON.stringify({ ...corePr, author: { login: 'qqqys' } });
+      assert.match(runAssign(false, { files, prJson }).log, assignCall(first));
+      assert.match(
+        runAssign(false, { files, prJson, denyLogin: first }).log,
+        assignCall(second),
+      );
+    }
+  });
+
+  it('tries backups in order when the primary authored the PR', () => {
+    const options = {
+      prJson: JSON.stringify({ ...corePr, author: { login: 'doudouOUC' } }),
+      files: 'packages/managed-agent-server/src/Test.java',
+    };
+    assert.match(runAssign(false, options).log, assignCall('wenshao'));
+    assert.match(
+      runAssign(false, { ...options, denyLogin: 'wenshao' }).log,
+      assignCall('yiliang114'),
+    );
+  });
+
+  it('falls back to core only after exhausting the module backup', () => {
     const { log, stdout } = runAssign(false, {
-      prJson: JSON.stringify({
-        ...corePr,
-        author: { login: module.owners[0] },
-      }),
+      prJson: JSON.stringify({ ...corePr, author: { login: 'yiliang114' } }),
+      denyLogin: 'wenshao',
       files: 'packages/core/src/skills/loader.ts',
     });
     assert.match(stdout, /falling back to core/);
     assert.match(log, assignCall('DennisYu07'));
   });
 
-  it('drops an owner who lost push access and falls back to the coarser area', () => {
-    const module = policy.areas.find((area) => area.name === 'core-skills');
-    const { log, stdout } = runAssign(false, {
-      denyLogin: module.owners[0],
-      files: 'packages/core/src/skills/loader.ts',
+  it('assigns both Web Shell owners in one write and excludes the author', () => {
+    const files = 'packages/web-shell/client/index.ts';
+    const { log, stdout } = runAssign(false, { files });
+    assert.match(log, /-f assignees\[\]=yiliang114 -f assignees\[\]=callmeYe/);
+    assert.match(stdout, /assigned @yiliang114, @callmeYe/);
+    const partial = runAssign(false, { files, assignResult: 'partial' });
+    assert.match(partial.stdout, /partial — GitHub did not accept @callmeYe/);
+    const single = runAssign(false, {
+      files,
+      prJson: JSON.stringify({ ...corePr, author: { login: 'callmeYe' } }),
     });
-    assert.match(stdout, /falling back to core/);
-    assert.doesNotMatch(
-      log,
-      new RegExp(`--add-assignee ${module.owners[0]}\\b`),
-    );
-    assert.match(log, assignCall('DennisYu07'));
+    assert.match(single.log, assignCall('yiliang114'));
+    assert.doesNotMatch(single.log, /assignees\[\]=callmeYe/);
   });
 
   it('exits without assigning when no owner passes the push-access check', () => {
@@ -560,20 +707,20 @@ describe('assign-pr-owner: apply boundary', () => {
     assert.doesNotMatch(stderr, /Cannot read open-issue load/);
     assert.match(log, assignCall('DennisYu07'));
     assert.match(stdout, /assigned @DennisYu07 \(0 open\)/);
+    assert.match(stdout, /; unavailable: none/);
   });
 
-  it('still assigns through rotation when every issue-list lookup fails', () => {
+  it('still draws an owner when every issue-list lookup fails', () => {
     // @wenshao's second failing run: issues disabled made every load lookup
     // throw and failed the check. All loads must degrade with a warning and
-    // the rotation must still land an owner — the load metric is a
-    // tie-break heuristic, not a gate on assigning.
-    const owners = policy.areas.find((area) => area.name === 'core').owners;
-    const degraded = new Map(owners.map((owner) => [owner, 0]));
-    const rotated = pickOwner(owners, degraded, 77);
+    // the equal-weight draw must still land an owner.
     const { log, stdout, stderr } = runAssign(false, { loadFail: 'always' });
     assert.match(stderr, /Cannot read open-issue load/);
-    assert.match(log, assignCall(rotated));
-    assert.match(stdout, new RegExp(`assigned @${rotated}`));
+    assert.match(log, assignCall('jifeng'));
+    assert.match(stdout, /assigned @jifeng/);
+    const owners = policy.areas.find((area) => area.name === 'core').owners;
+    assert.ok(stdout.includes(`; unavailable: ${owners.join(', ')}`));
+    for (const owner of owners) assert.ok(stdout.includes(`${owner}:0`));
   });
 });
 
@@ -660,7 +807,7 @@ describe('assign-pr-owner: workflow invariants', () => {
     assert.match(assignJob.if, /github\.repository == 'QwenLM\/qwen-code'/);
   });
 
-  it('keeps the privileged pull_request_target trigger and never cancels in flight', () => {
+  it('receives privileged PR events through Qwen Triage and never cancels in flight', () => {
     // pull_request_target is the whole safety case: fork PRs get owners
     // while the checkout stays on the trusted base. Flipping it to
     // pull_request makes the token read-only on fork PRs, and the
@@ -669,17 +816,35 @@ describe('assign-pr-owner: workflow invariants', () => {
     // ready_for_review leaves drafts ownerless after they are marked
     // ready, and cancel-in-progress would kill an in-flight assignment
     // mid-write on a synchronize burst.
-    assert.deepEqual(triggers.pull_request_target.types, [
-      'opened',
-      'synchronize',
-      'reopened',
-      'ready_for_review',
-    ]);
+    const triage = parse(
+      readFileSync(
+        join(repoRoot, '.github', 'workflows', 'qwen-triage.yml'),
+        'utf8',
+      ),
+    );
+    const caller = triage.jobs['assign-pr-owner'];
+    const actions = ['opened', 'synchronize', 'reopened', 'ready_for_review'];
+    assert.ok(Object.hasOwn(triggers, 'workflow_call'));
+    assert.equal(triggers.pull_request_target, undefined);
+    assert.equal(caller.uses, './.github/workflows/assign-pr-owner.yml');
+    assert.equal(caller.permissions['pull-requests'], 'write');
+    assert.match(caller.if, /github\.event_name == 'pull_request_target'/);
+    assert.deepEqual(
+      JSON.parse(caller.if.match(/fromJSON\('([^']+)'\)/)?.[1]),
+      actions,
+    );
+    const callerActions = (triage.on ?? triage[true]).pull_request_target.types;
+    for (const action of actions) {
+      assert.ok(
+        callerActions.includes(action),
+        `Qwen Triage receives ${action}`,
+      );
+    }
     assert.equal(
-      doc.concurrency.group,
+      assignJob.concurrency.group,
       'assign-pr-owner-${{ github.event.pull_request.number || inputs.number }}',
     );
-    assert.equal(doc.concurrency['cancel-in-progress'], false);
+    assert.equal(assignJob.concurrency['cancel-in-progress'], false);
   });
 
   it('scopes the write permission to the job and the token to the step', () => {
@@ -711,15 +876,15 @@ describe('assign-pr-owner: workflow invariants', () => {
     );
     assert.match(checkout.with.ref, /pull_request\.base\.sha/);
     assert.equal(checkout.with['persist-credentials'], false);
-    // One cone-mode directory carries everything the run step needs: both
-    // entry scripts (the run step's guard skips without assign-pr-owner.mjs,
-    // and it statically imports assign-issue-owner.mjs), plus
-    // issue-owners.json, which cone mode adds as a direct child of .github/.
+    // All of .github/ carries everything the run step needs: both entry
+    // scripts (the run step's guard skips without assign-pr-owner.mjs, and
+    // it statically imports assign-issue-owner.mjs) plus issue-owners.json.
+    // A narrower pattern relies on cone mode adding the direct children of
+    // .github/, but git sparse-checkout set reuses the mode stored in the
+    // workspace, and non-cone residue from another job drops the owner map.
     // File entries break on a reused ECS workspace — cone mode dies with
-    // "is not a directory" once the index holds them as files — and
-    // non-cone mode leaves core.sparseCheckout behind, so the next full
-    // checkout on that runner comes out sparse.
-    assert.equal(checkout.with['sparse-checkout'], '.github/scripts');
+    // "is not a directory" once the index holds them as files.
+    assert.equal(checkout.with['sparse-checkout'], '.github');
     assert.equal(checkout.with['sparse-checkout-cone-mode'], undefined);
     // Nothing from the PR head can execute: the checkout never follows it.
     assert.doesNotMatch(checkout.with.ref, /head\.sha/);

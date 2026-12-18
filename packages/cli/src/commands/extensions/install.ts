@@ -33,6 +33,7 @@ interface InstallArgs {
   consent?: boolean;
   registry?: string;
   scope?: string;
+  localOnly?: boolean;
 }
 
 // "workspace" is accepted as an alias of "project" to match enable/disable.
@@ -45,6 +46,14 @@ export async function handleInstall(args: InstallArgs) {
   let extensionManager: ExtensionManager | undefined;
   try {
     const installMetadata = await parseInstallSource(args.source);
+
+    if (args.autoUpdate && scope === 'project') {
+      throw new Error(
+        t(
+          '--auto-update is not applicable to project-scope installs; reinstall without --auto-update to move this workspace to a new version.',
+        ),
+      );
+    }
 
     if (
       installMetadata.type !== 'git' &&
@@ -91,7 +100,7 @@ export async function handleInstall(args: InstallArgs) {
     extensionManager = new ExtensionManager({
       workspaceDir,
       locale: getCurrentLanguage(),
-      isWorkspaceTrusted: isWorkspaceTrusted(settings).isTrusted ?? true,
+      isWorkspaceTrusted: isWorkspaceTrusted(settings).isTrusted === true,
       requestConsent,
       requestChoicePlugin: requestChoicePluginNonInteractive,
       usageStatisticsEnabled: resolveUsageStatisticsEnabled(
@@ -113,10 +122,15 @@ export async function handleInstall(args: InstallArgs) {
       workspaceDir,
       undefined,
       scope === 'project'
-        ? { scope: 'workspace', workspacePath: workspaceDir }
+        ? {
+            scope: 'workspace',
+            workspacePath: workspaceDir,
+            versioned: true,
+            declarationOwned: !args.localOnly,
+          }
         : { scope: 'user' },
     );
-    if (args.scope) {
+    if (args.scope && scope === 'user') {
       try {
         extensionManager.setExtensionScope(extension.name, scope);
       } catch (scopeError) {
@@ -137,7 +151,7 @@ export async function handleInstall(args: InstallArgs) {
     );
   } catch (error) {
     if (isExtensionCommittedWithWarningsError(error)) {
-      if (args.scope && extensionManager) {
+      if (args.scope && scope === 'user' && extensionManager) {
         try {
           extensionManager.setExtensionScope(error.identity.name, scope);
         } catch (scopeError) {
@@ -157,7 +171,7 @@ export async function handleInstall(args: InstallArgs) {
 export const installCommand: CommandModule = {
   command: 'install <source>',
   describe: t(
-    'Installs an extension from a git repository URL, local path or archive, archive URL, scoped npm package (@scope/name), or claude marketplace (marketplace-url:plugin-name).',
+    'Installs an extension from a git repository URL, local path or archive, archive URL, npm package (name or @scope/name), or claude marketplace (marketplace-url:plugin-name).',
   ),
   builder: (yargs) =>
     yargs
@@ -198,6 +212,13 @@ export const installCommand: CommandModule = {
         type: 'string',
         choices: ['user', 'project', 'workspace'],
       })
+      .option('local-only', {
+        describe: t(
+          'Keep a workspace-scoped install host-local in state.json instead of writing .qwen/extensions.json.',
+        ),
+        type: 'boolean',
+        default: false,
+      })
       .check((argv) => {
         if (!argv.source) {
           throw new Error(t('The source argument must be provided.'));
@@ -213,6 +234,7 @@ export const installCommand: CommandModule = {
       consent: argv['consent'] as boolean | undefined,
       registry: argv['registry'] as string | undefined,
       scope: argv['scope'] as string | undefined,
+      localOnly: argv['local-only'] as boolean | undefined,
     });
   },
 };

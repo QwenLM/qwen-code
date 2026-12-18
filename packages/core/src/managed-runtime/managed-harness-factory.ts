@@ -18,7 +18,6 @@ import {
   createModelOutputCommittedHarnessCheckpoint,
   createResultsReadyHarnessCheckpoint,
   createTurnSettledHarnessCheckpoint,
-  encodeHarnessCheckpointV1,
   HARNESS_DURABLE_WAIT_BOUNDARY,
   HARNESS_MODEL_START_PHASES,
   HARNESS_TURN_COMPLETE_BOUNDARY,
@@ -38,6 +37,7 @@ import {
 } from './managed-session-authority.js';
 import type { ManagedSession } from './managed-session-assembly.js';
 import type { ManagedSessionDurableRef } from './managed-session-records.js';
+import { managedCommandId } from './managed-command-id.js';
 
 export class ManagedHarnessBlockedError extends Error {
   readonly code = 'managed_harness_blocked';
@@ -1693,16 +1693,15 @@ class LocalManagedHarnessHandle implements ManagedHarnessHandle {
     action?: ManagedDurableWaitCommit,
   ): Promise<void> {
     const header = this.authority.sessionHeader;
-    const state = encodeHarnessCheckpointV1(checkpoint);
     await this.authority.commitCheckpoint(
       (assignedState, coveredSequence) => ({
         operation: 'commitCheckpoint',
-        commandId: `${commandPrefix}:${coveredSequence}`,
+        commandId: managedCommandId(`${commandPrefix}:${coveredSequence}`),
         sessionKey: header.sessionKey,
         contentDigest: createHash('sha256').update(assignedState).digest('hex'),
       }),
       {
-        state,
+        state: checkpoint,
         boundary,
         ...(action
           ? {

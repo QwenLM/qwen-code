@@ -122,7 +122,7 @@ describe('ContextUsagePanel', () => {
       )!;
       expect(button.disabled).toBe(true);
       expect(button.parentElement?.title).toContain(
-        'Requires an idle, connected, writable session',
+        'Requires an idle, connected session with permission to compress context.',
       );
       act(() => button.click());
     }
@@ -176,6 +176,58 @@ describe('ContextUsagePanel', () => {
     expect(container.querySelector('[class*="percentage"]')?.textContent).toBe(
       '30.0%',
     );
+    expect(container.querySelector('svg[aria-label="60 → 30"]')).not.toBeNull();
+  });
+
+  it('displays an unwitnessed completion without dating it as a new sample', async () => {
+    const get = vi.fn().mockResolvedValue(fixture());
+    const { container, rerender } = renderPanel(get);
+    await act(async () => {});
+    expect(container.querySelector('time')).not.toBeNull();
+    const updated = fixture();
+    updated.usage.totalTokens = 30;
+    rerender(undefined, 's-1', {
+      sessionId: 's-1',
+      canCompress: true,
+      compressing: false,
+      compress: vi.fn(),
+      getContextUsage: get,
+      result: { kind: 'completed', usage: updated },
+    });
+    expect(container.textContent).toContain('30.0%');
+    expect(container.querySelector('time')).toBeNull();
+    expect(container.querySelector('svg[role="img"]')).toBeNull();
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it('timestamps successful reads and plots only changed totals', async () => {
+    vi.useFakeTimers();
+    const next = fixture();
+    next.usage.totalTokens = 75;
+    const get = vi
+      .fn()
+      .mockResolvedValueOnce(fixture())
+      .mockResolvedValueOnce(fixture())
+      .mockRejectedValueOnce(new TypeError('fetch failed'))
+      .mockResolvedValueOnce(next);
+    const { container } = renderPanel(get);
+    await act(async () => {});
+    const timestamp = () => container.querySelector('time')?.dateTime;
+    expect(timestamp()).toBe(new Date().toISOString());
+    vi.advanceTimersByTime(1000);
+    await act(async () => refresh(container).click());
+    const last = new Date().toISOString();
+    expect(timestamp()).toBe(last);
+    expect(container.querySelector('svg[role="img"]')).toBeNull();
+    vi.advanceTimersByTime(1000);
+    await act(async () => refresh(container).click());
+    expect(timestamp()).toBe(last);
+    await act(async () => refresh(container).click());
+    expect(container.textContent).toContain('Last 2 readings');
+    expect(
+      container.querySelector('svg[aria-label="60 → 75"] polyline'),
+    ).not.toBeNull();
+    expect(get).toHaveBeenCalledTimes(4);
   });
 
   it('offers a read-only retry after compression succeeded but its reading failed', async () => {
@@ -350,6 +402,7 @@ describe('ContextUsagePanel', () => {
       expect(
         container.querySelector('[class*="percentage"]')?.textContent,
       ).toBe(ownerId === 's-1' ? '30.0%' : undefined);
+      expect(container.querySelector('time')).toBeNull();
       expect(
         container.textContent?.includes('Context usage is unavailable'),
       ).toBe(ownerId !== 's-1');
@@ -833,4 +886,104 @@ describe('ContextUsagePanel', () => {
       container.remove();
     },
   );
+
+  it('opens instruction files through the admission root, not a relocated live cwd', async () => {
+    const status = fixture();
+    // A worktree session: the live cwd moved under the registered root.
+    status.workspaceCwd = '/repo/.qwen/worktrees/task';
+    status.workspaceRoot = '/repo';
+    status.usage.breakdown.instructionFiles = 5;
+    status.usage.instructionFiles = [
+      {
+        path: 'AGENTS.md',
+        tokens: 5,
+        absolutePath: '/repo/.qwen/worktrees/task/AGENTS.md',
+      },
+    ];
+    const onOpenMemoryFile = vi.fn();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <ContextUsagePanel
+            sessionActions={
+              {
+                getContextUsage: vi.fn().mockResolvedValue(status),
+              } as unknown as DaemonSessionActions
+            }
+            sessionId="s-1"
+            onOpenMemoryFile={onOpenMemoryFile}
+          />
+        </I18nProvider>,
+      ),
+    );
+    await act(async () => {});
+
+    expect(container.querySelector('details')?.open).toBe(true);
+    const instruction = Array.from(container.querySelectorAll('summary')).find(
+      (node) => node.textContent?.includes('Instruction files'),
+    )!;
+    await act(async () => instruction.click());
+    const button = container.querySelector<HTMLButtonElement>(
+      'button[title="AGENTS.md"]',
+    )!;
+    await act(async () => button.click());
+
+    expect(onOpenMemoryFile).toHaveBeenCalledTimes(1);
+    // The owner must be resolved from the admission root, not the worktree cwd.
+    expect(onOpenMemoryFile).toHaveBeenCalledWith(
+      status.usage.instructionFiles![0],
+      '/repo',
+    );
+  });
+
+  it('falls back to the live cwd when the daemon predates workspaceRoot', async () => {
+    // The fixture sets only workspaceCwd; older daemons send no workspaceRoot.
+    const status = fixture();
+    status.usage.breakdown.instructionFiles = 5;
+    status.usage.instructionFiles = [
+      { path: 'AGENTS.md', tokens: 5, absolutePath: '/workspace/AGENTS.md' },
+    ];
+    const onOpenMemoryFile = vi.fn();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <ContextUsagePanel
+            sessionActions={
+              {
+                getContextUsage: vi.fn().mockResolvedValue(status),
+              } as unknown as DaemonSessionActions
+            }
+            sessionId="s-1"
+            onOpenMemoryFile={onOpenMemoryFile}
+          />
+        </I18nProvider>,
+      ),
+    );
+    await act(async () => {});
+
+    expect(container.querySelector('details')?.open).toBe(true);
+    const instruction = Array.from(container.querySelectorAll('summary')).find(
+      (node) => node.textContent?.includes('Instruction files'),
+    )!;
+    await act(async () => instruction.click());
+    const button = container.querySelector<HTMLButtonElement>(
+      'button[title="AGENTS.md"]',
+    )!;
+    await act(async () => button.click());
+
+    expect(onOpenMemoryFile).toHaveBeenCalledTimes(1);
+    expect(status.workspaceRoot).toBeUndefined();
+    expect(onOpenMemoryFile).toHaveBeenCalledWith(
+      status.usage.instructionFiles![0],
+      '/workspace',
+    );
+  });
 });

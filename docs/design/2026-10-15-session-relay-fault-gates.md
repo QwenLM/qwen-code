@@ -74,11 +74,10 @@ The semantics under gate, with their load-bearing lines at `main` =
   entry `cancelled` and an `accepting` one `unknown`, re-reading the
   journal when its settle loses a race (`settle`'s from-table,
   `hosted-session-command-session.ts:403-422`: `cancelled` only from
-  `planned`); the relay discovers only `planned`, `accepting` and
-  `unknown` entries (`HANDOVER_SQL`,
-  `SessionMessageRelayStore.java:73-90`), and an entry it already
-  claimed whose sender settled it terminal is classified without an
-  execute (decision 2, `SessionMessageRelay.java:539-549`). The recovery
+  `planned`). In `JdbcSessionMessageRelayStore`, `HANDOVER_SQL` finds pending commands
+  (`planned`, `accepting`, `unknown`). `OPEN_LEDGER_SQL` finds settled commands only
+  when a sender ledger row is still open. `SessionMessageRelay.work` classifies
+  that row from the committed state without executing the command (decision 2). The recovery
   side answers identically (`sessionCommandJournalAnswer`,
   `packages/cli/src/serve/hosted-runtime-recovery.ts:1180-1225`).
 - SSE: the public stream resumes by `Last-Event-ID` / `after`
@@ -102,8 +101,11 @@ The semantics under gate, with their load-bearing lines at `main` =
   produced by member board tools and the control plane's relay"
   (`packages/core/src/managed-runtime/managed-session-records.ts:141-146`).
   `MANAGED_SESSION_ENABLED_CHANNEL_ADAPTERS` is
-  `Object.freeze(['email'])` (`:265-267`), so nothing here assumes a
-  second provider, and `MANAGED_SESSION_CHILD_CONTINUATIONS_ENABLED` is
+  `Object.freeze(['email', 'dingtalk', 'github', 'wecom'])` (the second provider
+  arrived in H5d, the third, GitHub, in H5f, and the fourth, WeCom, in the
+  fourth-adapter slice; this fault-gate design still assumes a single
+  provider), and
+  `MANAGED_SESSION_CHILD_CONTINUATIONS_ENABLED` is
   `true` (`:241`), so a continuation is a legal shape for a relayed run.
 - The domain-level fault coverage that exists today is channel-only
   (FG7) plus `monitor_run`/background-shell (FG8). The five hosted
@@ -286,7 +288,7 @@ with the H4e-b3 relay hold, and while the handover commit is in flight.
 
 | Case                     | Injection                                                                                                                                                                                                                        | Expect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `cancel-after-mint`      | Hold the relay before alice sends; cancel her Turn once her command committed `planned`                                                                                                                                          | The send never left: the entry settles `cancelled` at revision 2 with no reply; alice's call is answered once, with the not-sent text; no receipt on the lead, no `msgc_`, nothing on bob's journal; the Turn ends `CANCELLED` with one `turn.cancel.requested` and one `turn.cancelled`; and the relay never claims the command — zero ledger rows for it once every other delivery settled, because its discovery reads only `planned`, `accepting` and `unknown` entries                                                                                                                                                                                                                                                                                                                                                          |
+| `cancel-after-mint`      | Hold the relay before alice sends; cancel her Turn once her command committed `planned`                                                                                                                                          | The send never left: the entry settles `cancelled` at revision 2 with no reply; alice's call is answered once, with the not-sent text; no receipt on the lead, no `msgc_`, nothing on bob's journal; the Turn ends `CANCELLED` with one `turn.cancel.requested` and one `turn.cancelled`; and the relay never claims the command — zero ledger rows for it once every other delivery settled, because it was cancelled before its first claim                                                                                                                                                                                                                                                                                                                                                                                        |
 | `cancel-reply-lost`      | The same window, with the cancel POST sent through a second lose-once proxy in front of the public API, which drops its reply after it committed; the client re-issues the same cancel under the same `Idempotency-Key` directly | The re-issue answers `202` `replayed: true` for the same Turn; one request receipt for the key; one `turn.cancel.requested` and one `turn.cancelled` — no duplicate cancellation; and every `cancel-after-mint` expectation                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `cancel-during-handover` | Hold the reply of the relay's handover commit (`commitSessionCommand`, revision 2 on alice's journal) at the store proxy; cancel her Turn; release it 2 s after the durable `CANCELLING`                                         | The Harness answers the cancel only after the held commit (its cancel route's duration covers the hold), so the abort reads the handed-over entry and can no longer withdraw it — never both "not sent" and a delivery: the entry never reads `cancelled`; it walks planned → accepting → unknown (the cancel's settle) → accepted (the receipt copied back), revision 4; alice's call is answered once, with the reached-the-leader text; one receipt at revision 1, whose reply alice holds byte for byte. The relay's execute races alice's run settling after the cancel, and the receipt says which arm it took: answered `Message sent to bob.` with one `msgc_` delivered and consumed once, or refused `Your run has ended or is being stopped; …` with none — both honest, and the gate asserts whichever the receipt names |
 
@@ -308,28 +310,31 @@ Mechanics notes recorded at landing:
   1.5 s). The reverse window — the cancel's settle in flight when the
   relay arrives — is not reachable at the store boundary: the settle's
   commit lands before its reply is held, and the relay decides by
-  committed state (it discovers only `planned`, `accepting` and
-  `unknown` entries and re-reads the record right after its claim), so
+  committed state (a cancelled command needs an existing open ledger row for
+  discovery, and the relay re-reads the record right after its claim), so
   an in-flight settle is `cancel-after-mint`'s zero-claim shape.
 
 ### FG9e — SSE gap (slice 2, delivered)
 
-Two cases instead of the draft's four: each observes one `*` broadcast on
-one surface from both of its ends — the sender (alice) and a recipient
-(bob) — because both ends ride the same relay and the same team boot,
-and the fork budget (#14148) pays for every team boot. The public and
+Two resume cases instead of the draft's four: each observes one `*`
+broadcast on one surface from both of its ends — the sender (alice) and a
+recipient (bob) — because both ends ride the same relay and the same team
+boot, and the fork budget (#14148) pays for every team boot. The public and
 WebShell streams are served by the in-JVM Spring; the injection is the
 client's own abort (its HttpClient's `shutdownNow`) and resume, so the
 letter needs no proxy. Each stream is cut only once its client holds
 every committed event, resumes only after JDBC proves events committed
 beyond its cursor, and the client's whole view (the cut frames, then the
 resumed ones) must be one sequence from 1 with no gap and no duplicate,
-frame for frame the committed row as that surface serves it.
+frame for frame the committed row as that surface serves it. A third
+case, `cursor-expired-resync`, arms the expired-cursor answer the draft
+deferred (open question 3).
 
-| Case              | Injection                                                                                                                                                                                                                                                                                                | Expect                                                                                                                                                                                                                                                                                                                                 |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `public-resume`   | Hold the relay; open alice's and bob's public streams; cut alice's once her command is `planned`, then release the relay, so the whole relay runs while she is disconnected; cut bob's once both `msgc_` are minted and before his delivery; let every delivery settle; resume both with `Last-Event-ID` | Nothing relayed before alice's cut (no `msgc_`) and nothing on bob's journal at his; both Sessions committed events beyond their cursors while cut; both resumed views continuous and exactly the ledger (snake_case, second `created_at`); alice's Turn terminal once and her post-relay answer once; bob's launch Turn terminal once |
-| `webshell-resume` | Same over the WebShell stream, resumed with `afterSequence`                                                                                                                                                                                                                                              | Same over the WebShell envelope (camelCase, millisecond `createdAt`)                                                                                                                                                                                                                                                                   |
+| Case                    | Injection                                                                                                                                                                                                                                                                                                | Expect                                                                                                                                                                                                                                                                                                                                 |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `public-resume`         | Hold the relay; open alice's and bob's public streams; cut alice's once her command is `planned`, then release the relay, so the whole relay runs while she is disconnected; cut bob's once both `msgc_` are minted and before his delivery; let every delivery settle; resume both with `Last-Event-ID` | Nothing relayed before alice's cut (no `msgc_`) and nothing on bob's journal at his; both Sessions committed events beyond their cursors while cut; both resumed views continuous and exactly the ledger (snake_case, second `created_at`); alice's Turn terminal once and her post-relay answer once; bob's launch Turn terminal once |
+| `webshell-resume`       | Same over the WebShell stream, resumed with `afterSequence`                                                                                                                                                                                                                                              | Same over the WebShell envelope (camelCase, millisecond `createdAt`)                                                                                                                                                                                                                                                                   |
+| `cursor-expired-resync` | Let the lead's Turn settle, then advance the Session's replay floor through projected message coverage; reconnect both surfaces at cursor 0 and read the JSON route at 0 and at the floor                                                                                                                | Exactly one `agent.session.resync_required` frame per surface, with no event id, the floor and a snapshot cursor at or above it, and no partial replay; `GET /events?after=0` answers `409 cursor_expired` with the same floor; `after=<floor>` answers 200                                                                            |
 
 Mechanics notes recorded at landing:
 
@@ -343,11 +348,16 @@ Mechanics notes recorded at landing:
   resumes with no gap and no duplicate, frame for frame its ledger. The
   sender's end is the relay-dependent one: her Turn's tail commits only
   after the relay answered.
-- The expired-cursor `resync_required` arm (open question 3) is not
-  armed: the resync answer belongs to the Session stream's replay floor,
-  whichever capability produced the events, and the FG8 tracker
-  (#14163) owns that one case (`cursor-expired-resync`), which its
-  design deferred and its slice 2 (#14334) has not yet delivered.
+- The expired-cursor `resync_required` arm (open question 3) is armed
+  as `cursor-expired-resync`. The resync answer belongs to the Session
+  stream's replay floor whichever capability produced the events, so the
+  case needs no relay traffic of its own: it lets the lead's Turn settle,
+  advances the floor through projected coverage (the scheduled advancer
+  is off), and requires both surfaces to answer a cursor below it with
+  exactly one frame carrying no id, the floor and a snapshot cursor at or
+  above it. The JSON route answers the same window as
+  `409 cursor_expired`, and a cursor at the floor stays readable. The
+  case closes the FG8 tracker's (#14163) deferred cell carried by #15750.
 
 ### FG9b — store failures (slice 3, delivered)
 
@@ -373,6 +383,10 @@ design_).
 | `outbound-commit-refused` | Refuse the insert of alice's outbound `session_command` (`planned`)             | While latched: the trigger fired exactly three times; the Harness logs her Turn `recovery blocked: ManagedSessionWritesStoppedError`; no entry, no ledger row, no answer, and the Turn stays `RUNNING` rather than settling over its call. After the drop and a cold restart (a new writer generation holds her Session): her parked call is answered once, from the journal, with the not-sent text; her journal still holds no `session_command` and the store accepted no `sendSessionCommand` commit for her at all — answered, never minted afresh; no receipt, no `msgc_`, nothing on bob's journal |
 | `receipt-commit-refused`  | Refuse the insert of the lead's inbound receipt                                 | The execute probed bob's position and minted it before its receipt, so the Harness logs the execute `failed in its store` (503 `session_command_failed`) with one `msgc_` and no receipt; alice's entry stays `accepting`, unanswered. After the lead's cold load the relay's retry re-executes: the probe finds the minted position — one `sendSessionMessage` commit on the lead across the whole case — and the one receipt answers `Message sent to bob.\n- bob: sent.`, which alice holds; one delivery to bob                                                                                       |
 | `answered-commit-refused` | Refuse the `accepted` write on alice's entry — the relay's `answered` copy-back | The lead's half is durable (its receipt and bob's `msgc_`) while alice's entry stays `accepting`, unanswered. After her cold load the relay's retry re-executes into the stored receipt — no second receipt commit, no second mint — and copies it back once: her entry walks planned → accepting → accepted → consumed (revision 4), holding the receipt's reply byte for byte, and her call is answered once                                                                                                                                                                                            |
+
+Recovery can commit Alice's answer before the relay retries. If the sender's
+ledger row is still `relaying`, the relay reads her settled command and marks
+that row `done`, even if her Session has already closed.
 
 Mechanics notes recorded at landing:
 
@@ -513,8 +527,8 @@ and FG9e's stream heartbeat (below).
 - the **relay hold** is the H4e-b3 one: `SchedulerHold` parks a task on
   the one-thread `messageRelayScheduler`, so no scan — and with it no
   claim or handover — runs until the case releases it; FG9d's
-  `cancel-after-mint` / `cancel-reply-lost` and both FG9e cases take it
-  before alice sends;
+  `cancel-after-mint` / `cancel-reply-lost` and both FG9e resume cases
+  take it before alice sends;
 - a **second proxy instance** fronts the public API for the client's own
   cancel POST in `cancel-reply-lost` only (everything else talks to
   Spring directly), with the same drop-after-commit disposition;
@@ -722,6 +736,16 @@ source:
     sent" while her entry stays live, the relay delivers it anyway, and
     the copied-back reply is never consumed.
 
+Residual round (#15750), run against its case alone
+(`-Dqwen.fg9e.case=cursor-expired-resync`); the mutation patches the
+Java source:
+
+15. FG9e — `replayableEvents` skips the replay-floor check (an expired
+    cursor replays from sequence 0): `cursor-expired-resync` red — the
+    stream replays the ledger from its start and never sends the resync
+    frame, and the JSON route answers 200 instead of `409
+cursor_expired`.
+
 ## Validation and acceptance
 
 - `npm run build && npm run typecheck`; ESLint clean on the driver;
@@ -732,9 +756,9 @@ source:
   counter, `fg9b_fire` count and held kill point observed — per-letter
   selectors working, and the happy path (a broadcast with no injection)
   green with exactly one `msgc_` row per position.
-- Every slice-1 and slice-2 mutation above individually red; source
-  restored; the gate green again. Slice 3 repeats the procedure for its
-  mutations.
+- Every slice-1, slice-2 and residual-round mutation above individually
+  red; source restored; the gate green again. Slice 3 repeats the
+  procedure for its mutations.
 - `hosted-process-ci.test.js` green with any moved budgets, and
   `check-failsafe-reports.js hosted` satisfied after a full lane run.
 - Two consecutive clean open-ended and reverse audit rounds per
@@ -753,7 +777,8 @@ source:
 2. Whether the broadcast roster should grow to four members (three
    recipients) to sharpen the partial arms' decisiveness — cost is one
    more scripted member per case; decided at implementation.
-3. Resolved at slice 2: FG9e does not arm the expired-cursor
-   `resync_required` case. The resync answer belongs to the Session
-   stream's replay floor whichever capability produced the events, and
-   the FG8 tracker (#14163) still owes that one case.
+3. Closed by the residual round (#15750): FG9e now arms the
+   expired-cursor `resync_required` case (`cursor-expired-resync`). The
+   resync answer belongs to the Session stream's replay floor whichever
+   capability produced the events; the FG8 tracker (#14163) deferred the
+   cell and #15750 carried it.

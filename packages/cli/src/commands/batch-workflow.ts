@@ -301,7 +301,7 @@ function enforceBudget(
     throw new Error(
       `plan sets maxCostUsd=$${plan.maxCostUsd}, but the requests have no finite output bound to enforce it against; refusing to submit. ` +
         `Set maxOutputTokens, and either turn thinking off (enableThinking: false) or set a thinking_budget ` +
-        `(not honoured by the tiered qwen3.8-max family) — or remove maxCostUsd.`,
+        `(ignored on the tiered-effort Qwen families — turn thinking off there instead) — or remove maxCostUsd.`,
     );
   }
   if (cost.boundCostUsd > plan.maxCostUsd) {
@@ -1382,7 +1382,7 @@ export async function checkReadiness(deps: WorkflowDeps): Promise<void> {
   const api = deps.api ?? liveApi;
   await api.probe(deps.ep);
   const request = freezeRequest(deps.ep.generationConfig, deps.ep.model);
-  const frozenLimit = request.params['max_tokens'];
+  const frozenLimit = request.params[outputBudgetKey(request.params)];
   deps.out(
     `ready: ${new URL(deps.ep.baseUrl).host} accepts Batch requests with these credentials (nothing was billed)`,
   );

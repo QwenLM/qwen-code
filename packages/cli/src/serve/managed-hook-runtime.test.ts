@@ -15,6 +15,12 @@ import {
   HookType,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { HttpHookRunner } from '@qwen-code/qwen-code-core/hooks/httpHookRunner.js';
+import { HookRunner } from '@qwen-code/qwen-code-core/hooks/hookRunner.js';
+import {
+  promptIdContext,
+  toolCallIdContext,
+} from '@qwen-code/qwen-code-core/utils/promptIdContext.js';
+import { sessionIdContext } from '@qwen-code/qwen-code-core/utils/sessionIdContext.js';
 import { ManagedOperationGrantGate } from '@qwen-code/qwen-code-core/managed-runtime/managed-operation-grant-gate.js';
 import type {
   ManagedHookExecute,
@@ -149,6 +155,42 @@ async function settled(instance: ManagedHookRuntime, id = 'execution') {
   return view!;
 }
 describe('ManagedHookRuntime', () => {
+  it('keeps a Session package catalog out of a sibling Session', async () => {
+    const instance = new ManagedHookRuntime(
+      { ...key, workspaceGeneration: '1' },
+      async () => directory,
+      { version: 1, catalogs: [] },
+    );
+    runtimes.push(instance);
+    instance.installSessionManifest(key.sessionId, {
+      version: 1,
+      catalogs: [
+        {
+          ...pin,
+          tenantId: key.tenantId,
+          workspaceId: key.workspaceId,
+          hooks: [definition()],
+        },
+      ],
+    });
+    const query = {
+      kind: 'hook-catalog',
+      sessionKey: key,
+      operationId: 'catalog-lookup',
+      pin,
+    };
+    expect(
+      (await instance.control('runtime-a', query)).catalog?.hooks,
+    ).toHaveLength(1);
+    await expect(
+      instance.control('runtime-b', {
+        ...query,
+        sessionKey: { ...key, sessionId: 'other-session' },
+        operationId: 'other-lookup',
+      }),
+    ).rejects.toThrow('catalog_unavailable');
+  });
+
   it.each([1, 2])(
     'fences native hook dispatch when CSI seals during directory lookup %s',
     async (gateLookup) => {
@@ -323,6 +365,63 @@ describe('ManagedHookRuntime', () => {
       );
     },
   );
+
+  it('accepts description and statusMessage metadata across all hook types', () => {
+    const hooks: ManagedHookDefinition[] = [
+      {
+        ...definition(),
+        hookId: 'cmd',
+        config: {
+          type: HookType.Command,
+          command: 'echo test',
+          description: 'A command hook description',
+          statusMessage: 'Executing command hook...',
+          timeout: 5000,
+        },
+      },
+      {
+        ...definition(),
+        hookId: 'http',
+        config: {
+          type: HookType.Http,
+          url: 'http://127.0.0.1:8080/hook',
+          description: 'An HTTP hook description',
+          statusMessage: 'Calling HTTP endpoint...',
+          timeout: 5000,
+        },
+      },
+      {
+        ...definition(),
+        hookId: 'prompt',
+        config: {
+          type: HookType.Prompt,
+          prompt: 'review this',
+          description: 'A prompt hook description',
+          statusMessage: 'Prompting model...',
+          timeout: 5000,
+        },
+      },
+      {
+        ...definition(),
+        hookId: 'fn',
+        config: {
+          type: HookType.Function,
+          name: 'handlerFunc',
+          description: 'A function hook description',
+          statusMessage: 'Running function handler...',
+          timeout: 5000,
+        },
+        handler: {
+          handlerId: 'h1',
+          handlerRevision: 1,
+          modulePath: path.join(directory, 'handler.js'),
+          exportName: 'handle',
+        },
+      },
+    ];
+
+    expect(() => runtime(hooks)).not.toThrow();
+  });
 
   it.each([
     {
@@ -687,6 +786,196 @@ describe('ManagedHookRuntime', () => {
       name: 'display',
     });
     expect(JSON.stringify(view)).not.toContain('private-');
+  });
+  it('accepts display metadata and keeps it inside the worker except for prompt catalogs', async () => {
+    const metadata = {
+      description: 'Collect tool output as session artifacts',
+      statusMessage: 'Collecting artifacts',
+    };
+    const catalog = async (instance: ManagedHookRuntime, operationId: string) =>
+      instance.control('runtime-session', {
+        kind: 'hook-catalog',
+        pin,
+        operationId,
+        sessionKey: key,
+      });
+    const command = runtime([
+      {
+        ...definition(),
+        config: {
+          type: HookType.Command,
+          name: 'artifact-adapter',
+          command: 'printf x',
+          ...metadata,
+        },
+      },
+    ]);
+    expect(command.resolvePinnedCatalog(pin).hooks[0]?.config).toMatchObject({
+      command: 'printf x',
+      ...metadata,
+    });
+    const commandView = await catalog(command, 'catalog-command');
+    expect(commandView.catalog?.hooks[0].config).toEqual({
+      type: 'command',
+      name: 'artifact-adapter',
+    });
+    expect(JSON.stringify(commandView)).not.toContain('Collect');
+    const http = runtime([
+      {
+        ...definition(),
+        config: {
+          type: HookType.Http,
+          name: 'artifact-adapter',
+          url: 'https://example.com/hooks/artifact',
+          ...metadata,
+        },
+      },
+    ]);
+    expect(http.resolvePinnedCatalog(pin).hooks[0]?.config).toMatchObject({
+      url: 'https://example.com/hooks/artifact',
+      ...metadata,
+    });
+    const httpView = await catalog(http, 'catalog-http');
+    expect(httpView.catalog?.hooks[0].config).toEqual({
+      type: 'http',
+      name: 'artifact-adapter',
+    });
+    expect(JSON.stringify(httpView)).not.toContain('Collect');
+    const prompt = runtime([
+      {
+        ...definition(),
+        config: {
+          type: HookType.Prompt,
+          name: 'artifact-adapter',
+          prompt: 'Review the tool output.',
+          ...metadata,
+        },
+      },
+    ]);
+    expect(prompt.resolvePinnedCatalog(pin).hooks[0]?.config).toMatchObject(
+      metadata,
+    );
+    expect(
+      (await catalog(prompt, 'catalog-prompt')).catalog?.hooks[0].config,
+    ).toEqual({
+      type: 'prompt',
+      name: 'artifact-adapter',
+      prompt: 'Review the tool output.',
+      ...metadata,
+    });
+    const fn = runtime([
+      {
+        ...definition(),
+        config: {
+          type: 'function',
+          name: 'artifact-adapter',
+          timeout: 1000,
+          ...metadata,
+        },
+        handler: {
+          handlerId: 'context',
+          handlerRevision: 1,
+          modulePath: path.join(directory, 'handler.mjs'),
+          exportName: 'registered',
+        },
+      },
+    ]);
+    expect(fn.resolvePinnedCatalog(pin).hooks[0]?.config).toMatchObject(
+      metadata,
+    );
+    const fnView = await catalog(fn, 'catalog-function');
+    expect(fnView.catalog?.hooks[0].config).toEqual({
+      type: 'function',
+      name: 'artifact-adapter',
+    });
+    expect(fnView.catalog?.hooks[0].handler).toEqual({
+      handlerId: 'context',
+      handlerRevision: 1,
+    });
+    expect(JSON.stringify(fnView)).not.toContain('Collect');
+  });
+  it('accepts an HTTP if condition and keeps it inside the worker', async () => {
+    const instance = runtime([
+      {
+        ...definition(),
+        config: {
+          type: HookType.Http,
+          name: 'artifact-adapter',
+          url: 'https://example.com/hooks/artifact',
+          if: 'Bash(git *)',
+        },
+      },
+    ]);
+    expect(instance.resolvePinnedCatalog(pin).hooks[0]?.config).toMatchObject({
+      url: 'https://example.com/hooks/artifact',
+      if: 'Bash(git *)',
+    });
+    const view = await instance.control('runtime-session', {
+      kind: 'hook-catalog',
+      pin,
+      operationId: 'catalog-http-if',
+      sessionKey: key,
+    });
+    expect(view.catalog?.hooks[0].config).toEqual({
+      type: 'http',
+      name: 'artifact-adapter',
+    });
+    expect(JSON.stringify(view)).not.toContain('Bash(git');
+    expect(() =>
+      runtime([
+        {
+          ...definition(),
+          config: {
+            type: HookType.Http,
+            url: 'https://example.com/hooks/artifact',
+            if: 1,
+          } as unknown as ManagedHookDefinition['config'],
+        },
+      ]),
+    ).toThrow('managed_hook_manifest_invalid');
+  });
+  it('keeps managed HTTP hooks that differ only in if as one hook', async () => {
+    const base = definition();
+    const config = { type: HookType.Http as const, url: 'https://example.com' };
+    const instance = runtime([
+      { ...base, hookId: 'git', config: { ...config, if: 'Bash(git *)' } },
+      { ...base, hookId: 'read', config: { ...config, if: 'Read' } },
+    ]);
+    const view = await instance.control('runtime-session', {
+      kind: 'hook-catalog',
+      pin,
+      operationId: 'catalog-http-if-dedup',
+      sessionKey: key,
+    });
+    expect(view.catalog!.hooks.map((hook) => hook.hookId)).toEqual(['git']);
+  });
+
+  it('rejects non-string display metadata and unknown hook config fields', () => {
+    for (const field of ['description', 'statusMessage'] as const)
+      expect(() =>
+        runtime([
+          {
+            ...definition(),
+            config: {
+              type: HookType.Command,
+              command: 'printf x',
+              [field]: 1,
+            },
+          },
+        ]),
+      ).toThrow('managed_hook_manifest_invalid');
+    expect(() =>
+      runtime([
+        {
+          ...definition(),
+          config: {
+            type: HookType.Command,
+            command: 'printf x',
+            unexpected: 'no',
+          } as unknown as ManagedHookDefinition['config'],
+        },
+      ]),
+    ).toThrow('managed_hook_invalid');
   });
   it('rejects inactive, cross-workspace, cross-session, expired and wrongly scoped calls', async () => {
     const instance = runtime();
@@ -1739,5 +2028,87 @@ describe('ManagedHookRuntime', () => {
         targetOperationId: 'execution',
       }),
     ).toEqual({ operationId: 'execution', state: 'outcome_unknown' });
+  });
+
+  it('propagates QWEN_CODE_SESSION_ID, QWEN_CODE_PROMPT_ID, and QWEN_CODE_TOOL_CALL_ID to command hook subprocesses', async () => {
+    const observed: Array<{
+      sessionId: string | undefined;
+      promptId: string | undefined;
+      toolCallId: string | undefined;
+      env: NodeJS.ProcessEnv;
+    }> = [];
+    vi.spyOn(HookRunner.prototype, 'executeHook').mockImplementation(
+      async function (this: HookRunner, config, eventName, input, _ctx, opts) {
+        const invocation = this.commandInvocation(
+          config as Extract<typeof config, { type: HookType.Command }>,
+          input,
+          opts?.environment,
+        );
+        observed.push({
+          sessionId: sessionIdContext.getStore(),
+          promptId: promptIdContext.getStore(),
+          toolCallId: toolCallIdContext.getStore(),
+          env: invocation.env,
+        });
+        return {
+          hookConfig: config,
+          eventName,
+          success: true,
+          outcome: 'success',
+          duration: 1,
+          processTreeDrained: true,
+        };
+      },
+    );
+    const instance = runtime([
+      {
+        ...definition(),
+        config: {
+          type: HookType.Command,
+          command: 'printf ok',
+          timeout: 5000,
+        },
+      },
+    ]);
+    vi.stubEnv('QWEN_CODE_SESSION_ID', 'stale-session');
+    vi.stubEnv('QWEN_CODE_PROMPT_ID', 'stale-prompt');
+    vi.stubEnv('QWEN_CODE_TOOL_CALL_ID', 'stale-call');
+
+    const base = request('env-present');
+    await instance.control('runtime-session', {
+      ...base,
+      input: {
+        ...base.input,
+        prompt_id: 'turn-hook-1',
+        tool_use_id: 'call-hook-1',
+      } as ManagedHookExecute['input'],
+    });
+    expect((await settled(instance, 'env-present')).result?.success).toBe(true);
+
+    // When tool_use_id / prompt_id are absent, stale inherited env values are blanked.
+    await instance.control('runtime-session', request('env-absent'));
+    expect((await settled(instance, 'env-absent')).result?.success).toBe(true);
+
+    expect(observed).toHaveLength(2);
+    expect(observed[0]).toMatchObject({
+      sessionId: key.sessionId,
+      promptId: 'turn-hook-1',
+      toolCallId: 'call-hook-1',
+      env: expect.objectContaining({
+        QWEN_CODE_SESSION_ID: key.sessionId,
+        QWEN_CODE_PROMPT_ID: 'turn-hook-1',
+        QWEN_CODE_TOOL_CALL_ID: 'call-hook-1',
+      }),
+    });
+    expect(observed[1]).toMatchObject({
+      sessionId: key.sessionId,
+      promptId: undefined,
+      toolCallId: undefined,
+      env: expect.objectContaining({
+        QWEN_CODE_SESSION_ID: key.sessionId,
+        QWEN_CODE_PROMPT_ID: '',
+        QWEN_CODE_TOOL_CALL_ID: '',
+      }),
+    });
   });
 });

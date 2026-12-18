@@ -14,17 +14,17 @@ import {
   McpAuthenticationInProgressError,
   RequestedSessionIdRejectedError,
   SessionNotFoundError,
+  SystemOverloadedError,
 } from '@qwen-code/acp-bridge/bridgeErrors';
 import { SessionExecutionEngineError } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
+import { SessionSourceError } from '@qwen-code/qwen-code-core/services/session-sources.js';
+import { InvalidSessionTranscriptTurnAnchorError } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import {
-  InvalidSessionTranscriptTurnAnchorError,
-  SessionIdCaseConflictError,
-  SessionSourceError,
   SessionTranscriptChangedError,
   SessionWriterConflictError,
   SessionWriterLostError,
   SessionWriterUnavailableError,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import { SessionAttachmentUploadError } from '@qwen-code/acp-bridge/sessionAttachments';
 import {
@@ -35,6 +35,7 @@ import { sendBridgeError } from './error-response.js';
 import {
   SessionArtifactLibraryError,
   SessionStorageEntryError,
+  SessionIdCaseConflictError,
 } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { DaemonDrainingError } from './session-archive.js';
 import {
@@ -59,6 +60,60 @@ function responseMock(): {
   json.mockReturnValue(response);
   return { response: response as unknown as Response, set, status, json };
 }
+
+describe('session cd errors', () => {
+  it.each(['directory_not_found', 'containment_violation'])(
+    'maps %s to a path validation response',
+    (errorKind) => {
+      const { response, status, json } = responseMock();
+      const targetPath = '/outside/workspace';
+      sendBridgeError(
+        response,
+        new RequestError(-32004, 'Invalid working directory', {
+          errorKind,
+          path: targetPath,
+        }),
+        { route: 'POST /session/:id/cd', sessionId: 'session-1' },
+      );
+      expect(status).toHaveBeenCalledWith(400);
+      expect(json).toHaveBeenCalledWith({
+        error: 'Invalid working directory',
+        code: errorKind,
+        path: targetPath,
+      });
+    },
+  );
+
+  it.each([
+    undefined,
+    'POST /session',
+    'POST /session/:id/load',
+    'POST /session/:id/worktree-reset',
+  ])('preserves non-cd containment errors and logging for %s', (route) => {
+    const { response, status, json } = responseMock();
+    const daemonLog = { error: vi.fn() } as unknown as DaemonLogger;
+    const data = {
+      errorKind: 'containment_violation',
+      path: '/outside/workspace',
+    };
+    const error = new RequestError(-32004, 'Invalid working directory', data);
+    const context = route ? { route, sessionId: 'session-1' } : undefined;
+
+    sendBridgeError(response, error, context, daemonLog);
+
+    expect(status).toHaveBeenCalledWith(500);
+    expect(json).toHaveBeenCalledWith({
+      error: 'Invalid working directory',
+      code: -32004,
+      data,
+    });
+    expect(daemonLog.error).toHaveBeenCalledWith(
+      error.message,
+      error,
+      context ?? {},
+    );
+  });
+});
 
 describe('artifact library errors', () => {
   it.each([
@@ -516,6 +571,38 @@ describe('sendBridgeError session writer errors', () => {
       errorKind: 'init_timeout',
       retryable: true,
       timeoutMs: 10_000,
+    });
+  });
+
+  it('maps model switch timeouts to pending-safe 504 without retry advice', () => {
+    const { response, status, json, set } = responseMock();
+    const error = new BridgeTimeoutError('guardedSetSessionModel', 10_000);
+
+    sendBridgeError(response, error);
+
+    expect(set).not.toHaveBeenCalled();
+    expect(status).toHaveBeenCalledWith(504);
+    expect(json).toHaveBeenCalledWith({
+      error: error.message,
+      code: 'model_switch_timeout',
+      errorKind: 'model_switch_timeout',
+      timeoutMs: 10_000,
+    });
+  });
+
+  it('maps a model route change to 409 changed', () => {
+    const { response, status, json } = responseMock();
+    const error = new RequestError(-32602, 'route changed', {
+      errorKind: 'model_route_changed',
+    });
+
+    sendBridgeError(response, error);
+
+    expect(status).toHaveBeenCalledWith(409);
+    expect(json).toHaveBeenCalledWith({
+      error: 'route changed',
+      code: 'model_route_changed',
+      errorKind: 'model_route_changed',
     });
   });
 
@@ -1154,4 +1241,38 @@ describe('standalone telemetry fidelity', () => {
       }
     },
   );
+
+  it('logs the stamped sessionId fallback for SystemOverloadedError without leaking workspaceCwd', () => {
+    const { response, set, status, json } = responseMock();
+    const warn = vi.fn();
+    const daemonLog = { warn } as unknown as DaemonLogger;
+    const err = Object.assign(new SystemOverloadedError('cpu_load', 3, 5), {
+      operation: 'spawn',
+      workspaceCwd: '/work/a',
+      sessionId: 'sess-caller-supplied',
+    });
+
+    sendBridgeError(response, err, { route: 'POST /session' }, daemonLog);
+
+    expect(set).toHaveBeenCalledWith('Retry-After', '15');
+    expect(status).toHaveBeenCalledWith(503);
+    const body = json.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(body).toMatchObject({
+      code: 'system_overloaded',
+      reason: 'cpu_load',
+      loadRatio: 3,
+      eventLoopLagP99Ms: 5,
+    });
+    expect(body).not.toHaveProperty('workspaceCwd');
+    expect(warn).toHaveBeenCalledWith(
+      'load admission rejected',
+      expect.objectContaining({
+        route: 'POST /session',
+        sessionId: 'sess-caller-supplied',
+        operation: 'spawn',
+        workspaceCwd: '/work/a',
+        reason: 'cpu_load',
+      }),
+    );
+  });
 });

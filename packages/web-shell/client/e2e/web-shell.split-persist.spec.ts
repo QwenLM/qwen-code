@@ -1,4 +1,4 @@
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 import type { DaemonPermissionRequestEvent } from '@qwen-code/sdk/daemon';
 import {
   createWebShellDaemonScenario,
@@ -59,6 +59,176 @@ async function installScenario(
     baseURL: String(testInfo.project.use.baseURL),
   });
 }
+
+async function openSessionMenu(page: Page, name: string): Promise<void> {
+  const row = page
+    .locator('[data-web-shell-session-title]', { hasText: name })
+    .locator('..');
+  await row.hover();
+  await row.getByRole('button', { name: 'More actions', exact: true }).click();
+}
+
+test('adds sidebar sessions to split without losing existing panes or drafts @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  const scenario = createSplitScenario();
+  scenario.capabilities.features.push('standalone_sessions_v1');
+  await installScenario(page, scenario, testInfo);
+  await page.route(/\/standalone\/sessions\/[^/?]+$/, async (route) => {
+    // Classification is a network request on current daemons, not a microtask.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await route.fulfill({
+      status: 404,
+      contentType: 'application/json',
+      body: JSON.stringify({ code: 'standalone_session_not_found' }),
+    });
+  });
+  await page.goto(`/session/${MAIN_SESSION}`);
+
+  await openSessionMenu(page, 'Session A');
+  await page
+    .getByRole('menuitem', { name: 'Add to Split View', exact: true })
+    .click();
+  const split = page.getByTestId('split-view');
+  const mainPane = page.locator(`[data-pane-session-id="${MAIN_SESSION}"]`);
+  const paneA = page.locator(`[data-pane-session-id="${SESSION_A}"]`);
+  const paneB = page.locator(`[data-pane-session-id="${SESSION_B}"]`);
+  await expect(split).toBeVisible();
+  await expect(split.getByTestId('chat-pane')).toHaveCount(2);
+  await expect(mainPane).toBeVisible();
+  await expect(paneA).toBeVisible();
+  const existingPane = await paneA.elementHandle();
+  expect(existingPane).not.toBeNull();
+  await paneA.locator('.cm-content').fill('Keep this split draft');
+  await paneA
+    .getByRole('button', { name: 'Maximize pane', exact: true })
+    .click();
+  await expect(mainPane).toBeHidden();
+
+  await openSessionMenu(page, 'Session B');
+  await page
+    .getByRole('menuitem', { name: 'Add to Split View', exact: true })
+    .click();
+  await expect(split.getByTestId('chat-pane')).toHaveCount(3);
+  await expect(mainPane).toBeVisible();
+  await expect(paneA).toBeVisible();
+  await expect(paneB).toBeVisible();
+  await expect(paneB.getByTestId('chat-pane')).toHaveAttribute(
+    'data-pane-active',
+  );
+  await expect(paneA.locator('.cm-content')).toHaveText(
+    'Keep this split draft',
+  );
+  expect(await existingPane!.evaluate((element) => element.isConnected)).toBe(
+    true,
+  );
+
+  await openSessionMenu(page, 'Session A');
+  // Session A is already a pane: the split gate disables the action and the
+  // title names the cause, so the spec asserts the disabled state instead of
+  // a no-op click.
+  const reAdd = page.getByRole('menuitem', {
+    name: 'Add to Split View',
+    exact: true,
+  });
+  await expect(reAdd).toBeDisabled();
+  await expect(reAdd).toHaveAttribute(
+    'title',
+    'This session is already open in Split View',
+  );
+  await expect(split.getByTestId('chat-pane')).toHaveCount(3);
+  await expect(paneA.locator('.cm-content')).toHaveText(
+    'Keep this split draft',
+  );
+  expect(await existingPane!.evaluate((element) => element.isConnected)).toBe(
+    true,
+  );
+  await expect
+    .poll(() =>
+      page.evaluate((key) => sessionStorage.getItem(key), STORAGE_KEY),
+    )
+    .toBe(JSON.stringify([MAIN_SESSION, SESSION_A, SESSION_B]));
+});
+
+test('keeps consecutive sidebar additions while the first split is opening', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  const scenario = createSplitScenario();
+  scenario.capabilities.features.push('standalone_sessions_v1');
+  await installScenario(page, scenario, testInfo);
+  let releaseClassification!: () => void;
+  const classification = new Promise<void>((resolve) => {
+    releaseClassification = resolve;
+  });
+  const classifiedSessions: string[] = [];
+  await page.route(/\/standalone\/sessions\/[^/?]+$/, async (route) => {
+    classifiedSessions.push(new URL(route.request().url()).pathname);
+    await classification;
+    await route.fulfill({
+      status: 404,
+      contentType: 'application/json',
+      body: JSON.stringify({ code: 'standalone_session_not_found' }),
+    });
+  });
+  try {
+    await page.goto(`/session/${MAIN_SESSION}`);
+    for (const [name, id] of [
+      ['Session A', SESSION_A],
+      ['Session B', SESSION_B],
+    ]) {
+      await openSessionMenu(page, name);
+      await page
+        .getByRole('menuitem', { name: 'Add to Split View', exact: true })
+        .click();
+      await expect
+        .poll(() => classifiedSessions.some((path) => path.endsWith(`/${id}`)))
+        .toBe(true);
+    }
+    await expect(page.getByTestId('split-view')).toHaveCount(0);
+  } finally {
+    releaseClassification();
+  }
+  const split = page.getByTestId('split-view');
+  await expect(split.getByTestId('chat-pane')).toHaveCount(3);
+  for (const id of [MAIN_SESSION, SESSION_A, SESSION_B]) {
+    await expect(split.locator(`[data-pane-session-id="${id}"]`)).toBeVisible();
+  }
+});
+
+test('disables the sidebar split action when six panes are open', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  const scenario = createSplitScenario();
+  const extraSessions = ['c', 'd', 'e', 'f'].map((suffix) => ({
+    ...scenario.sessions[1],
+    sessionId: `split-session-${suffix}`,
+    displayName: `Session ${suffix.toUpperCase()}`,
+  }));
+  scenario.sessions.push(...extraSessions);
+  await installScenario(page, scenario, testInfo);
+  const ids = scenario.sessions
+    .filter((session) => session.sessionId !== SESSION_A)
+    .map((session) => session.sessionId);
+  await page.goto(`/?split=${ids.join(',')}`);
+  const split = page.getByTestId('split-view');
+  await expect(split.getByTestId('chat-pane')).toHaveCount(6);
+  await openSessionMenu(page, 'Session A');
+  const add = page.getByRole('menuitem', {
+    name: 'Add to Split View',
+    exact: true,
+  });
+  await expect(add).toBeDisabled();
+  // The sidebar-specific capacity message (not the overview's "select at
+  // most N"): it names the cause and the remedy.
+  await expect(add).toHaveAttribute(
+    'title',
+    /Split View already shows 6 sessions/,
+  );
+  await expect(split.getByTestId('chat-pane')).toHaveCount(6);
+});
 
 test('restores the split across a reload and isolates it per tab @smoke', async ({
   page,
@@ -228,7 +398,7 @@ test('shows session details without moving focus and preserves drafts across pan
 
   await split.getByRole('button', { name: 'Add session' }).click();
   await split
-    .getByRole('button', { name: 'Main Session', exact: true })
+    .getByRole('option', { name: 'Main Session', exact: true })
     .click();
   const mainPane = page.locator(`[data-pane-session-id="${MAIN_SESSION}"]`);
   await expect(mainPane.getByTestId('chat-pane')).toHaveAttribute(
@@ -379,14 +549,14 @@ test('navigates hidden tool and question approvals without answering them @smoke
   expect(daemon.permissionRequests()).toHaveLength(0);
   await page.screenshot({ path: testInfo.outputPath('split-pending.png') });
 
-  const reject = paneA.locator(
-    '[data-web-shell-permission-option][tabindex="0"]',
-  );
+  const reject = paneA.getByRole('button', { name: 'Reject', exact: true });
+  const allowOnce = paneA.getByRole('button', {
+    name: 'Yes, allow once',
+    exact: true,
+  });
   await reject.focus();
   await page.keyboard.press('ArrowDown');
-  await expect(
-    paneA.locator('[data-web-shell-permission-option]').nth(1),
-  ).toBeFocused();
+  await expect(allowOnce).toBeFocused();
   expect(daemon.permissionRequests()).toHaveLength(0);
 
   await daemon.sse.waitForConnection(SESSION_A);
@@ -479,4 +649,147 @@ test('keeps title details inside narrow panes in an embedded shell @smoke', asyn
       .toBe(true);
     await page.keyboard.press('Escape');
   }
+});
+
+test('supports Cmd/Ctrl+\\ toggle, searchable picker, maximized pane tabs, single toolbar QR, and open-in-chat', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await installScenario(page, createSplitScenario(), testInfo);
+  await page.goto(`/session/${MAIN_SESSION}`);
+  await expect(page.locator('[data-web-shell-composer-editor]')).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: /Main Session/ }),
+  ).toBeVisible();
+
+  const split = page.getByTestId('split-view');
+  // Open from single-chat view via Ctrl+\ and toggle right back to chat.
+  await page.keyboard.press('Control+Backslash');
+  await expect(split).toBeVisible();
+  await page.keyboard.press('Control+Backslash');
+  await expect(split).toHaveCount(0);
+  await expect(
+    page.getByRole('region', { name: 'Session Overview' }),
+  ).toHaveCount(0);
+
+  // Re-open Split View, add Session A and Session B via the searchable picker
+  // using keyboard Enter, and verify the picker stays bounded inside Split View.
+  await page.keyboard.press('Control+Backslash');
+  await expect(split).toBeVisible();
+  await split.getByRole('button', { name: 'Add session' }).click();
+  const search = split.getByTestId('split-picker-search');
+  await expect(search).toBeFocused();
+  const pickerBox = await split
+    .getByTestId('split-session-picker')
+    .boundingBox();
+  const splitBox = await split.boundingBox();
+  expect(pickerBox).not.toBeNull();
+  expect(splitBox).not.toBeNull();
+  expect(pickerBox!.width).toBeLessThanOrEqual(560);
+  expect(pickerBox!.x).toBeGreaterThanOrEqual(splitBox!.x - 1);
+  expect(pickerBox!.x + pickerBox!.width).toBeLessThanOrEqual(
+    splitBox!.x + splitBox!.width + 1,
+  );
+  // Filter to a session that is NOT the first row, so a broken filter (which
+  // would leave Session A on top and make Enter add it) cannot pass.
+  await search.fill('Session B');
+  await expect(split.getByRole('option')).toHaveCount(1);
+  await expect(split.getByRole('option')).toHaveAttribute(
+    'aria-label',
+    'Session B',
+  );
+  await page.keyboard.press('Enter');
+  await expect(
+    page.locator(`[data-pane-session-id="${SESSION_B}"]`),
+  ).toBeVisible();
+  await expect(
+    page.locator(`[data-pane-session-id="${SESSION_A}"]`),
+  ).toHaveCount(0);
+
+  // Add Session A through the picker too, for the tab-strip steps below.
+  await split.getByRole('button', { name: 'Add session' }).click();
+  await split.getByRole('option', { name: 'Session A', exact: true }).click();
+  await expect(
+    page.locator(`[data-pane-session-id="${SESSION_A}"]`),
+  ).toBeVisible();
+
+  // Global Mobile access QR renders exactly once, in the toolbar, never per pane.
+  await expect(
+    split.locator('[data-testid="chat-pane"] [aria-label="Mobile access"]'),
+  ).toHaveCount(0);
+  await expect(
+    split.locator(
+      '[data-testid="split-toolbar-actions"] [aria-label="Mobile access"]',
+    ),
+  ).toHaveCount(1);
+  await expect(split.locator('[aria-label="Mobile access"]')).toHaveCount(1);
+
+  // Maximize Main Session, draft text, switch directly to Session A via the
+  // maximized tab strip, and verify drafts are preserved.
+  const mainPane = page.locator(`[data-pane-session-id="${MAIN_SESSION}"]`);
+  const paneA = page.locator(`[data-pane-session-id="${SESSION_A}"]`);
+  const mainEditor = mainPane.getByRole('textbox');
+  await mainEditor.fill('Draft kept across tab switch');
+  await mainPane
+    .getByRole('button', { name: 'Maximize pane', exact: true })
+    .click();
+  const tabs = split.getByTestId('split-maximized-tabs');
+  await expect(tabs).toBeVisible();
+  await tabs.getByRole('tab', { name: /Session A/ }).click();
+  await expect(paneA).toBeVisible();
+  await expect(mainPane).toBeHidden();
+  await paneA
+    .getByRole('button', { name: 'Restore pane', exact: true })
+    .click();
+  await expect(mainEditor).toHaveText('Draft kept across tab switch');
+
+  // Open Session A directly in single-chat view from its pane header button.
+  await paneA.getByTestId('pane-open-in-chat').click();
+  await expect(split).toHaveCount(0);
+  await expect(page).toHaveURL(new RegExp(`/session/${SESSION_A}$`));
+});
+
+test('offers scheduled task bound sessions in the Split View picker', async ({
+  page,
+}, testInfo) => {
+  const scenario = createSplitScenario();
+  scenario.sessions = scenario.sessions.map((session) =>
+    session.sessionId === SESSION_B
+      ? { ...session, sourceType: 'scheduled_task' }
+      : session,
+  );
+  scenario.sessions.push({
+    ...scenario.sessions[0]!,
+    sessionId: 'waiting-session',
+    displayName: 'Future reminder',
+    sourceType: 'scheduled_task',
+    scheduledTaskPending: true,
+  });
+  scenario.sessions.push({
+    ...scenario.sessions[0]!,
+    sessionId: 'channel-session',
+    displayName: 'Channel session',
+    sourceType: 'channel',
+  });
+  await installScenario(page, scenario, testInfo);
+  await page.goto(`/session/${MAIN_SESSION}`);
+  await expect(page.locator('[data-web-shell-composer-editor]')).toBeVisible();
+  await page.keyboard.press('Control+Backslash');
+  const split = page.getByTestId('split-view');
+  await split.getByRole('button', { name: 'Add session' }).click();
+  await expect(
+    split.getByRole('option', { name: 'Session A', exact: true }),
+  ).toBeVisible();
+  await expect(
+    split.getByRole('option', { name: 'Channel session', exact: true }),
+  ).toHaveCount(0);
+  const bound = split.getByRole('option', { name: 'Session B', exact: true });
+  await expect(bound).toBeVisible();
+  await expect(
+    split.getByRole('option', { name: 'Future reminder' }),
+  ).toHaveCount(0);
+  await bound.click();
+  await expect(
+    page.locator(`[data-pane-session-id="${SESSION_B}"]`),
+  ).toBeVisible();
 });

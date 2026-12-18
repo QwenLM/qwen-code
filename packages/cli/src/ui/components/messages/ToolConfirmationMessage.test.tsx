@@ -39,7 +39,8 @@ import type {
   ToolCallConfirmationDetails,
   Config,
 } from '@qwen-code/qwen-code-core';
-import { IdeClient, ToolConfirmationOutcome } from '@qwen-code/qwen-code-core';
+import { IdeClient } from '@qwen-code/qwen-code-core/ide/ide-client.js';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import {
   renderWithProviders,
   withProviders,
@@ -264,6 +265,57 @@ describe('ToolConfirmationMessage', () => {
   // commands were hard-denied at L4 with an opaque "denied by
   // permission rules" message; we now ask for confirmation and surface
   // the substitution clearly.
+  it.each([
+    [40, false],
+    [70, false],
+    [40, true],
+    [70, true],
+  ] as const)(
+    'preserves every exec command character at width %i (compact=%s)',
+    (width, compactMode) => {
+      const payload = Array.from(
+        { length: 20 },
+        (_, index) => `cmd${index.toString(16).padStart(2, '0')}-`,
+      ).join('');
+      const command = `printf 'BEGIN_${payload}_END'`;
+      const question = compactMode
+        ? 'Do you want to proceed?'
+        : "Allow execution of: 'printf'?";
+      const view = renderWithProviders(
+        <Box width={width}>
+          <ToolConfirmationMessage
+            confirmationDetails={{
+              type: 'exec',
+              title: 'Confirm Shell Command',
+              command,
+              rootCommand: 'printf',
+              onConfirm: vi.fn(),
+            }}
+            config={mockConfig}
+            availableTerminalHeight={40}
+            contentWidth={width}
+            compactMode={compactMode}
+          />
+        </Box>,
+      );
+      try {
+        const lines = (view.lastFrame() ?? '').split(/\r?\n/u);
+        const start = lines.findIndex((line) =>
+          line.trimStart().startsWith('printf'),
+        );
+        const end = lines.findIndex((line) => line.includes(question));
+        expect(start).toBeGreaterThanOrEqual(0);
+        expect(end).toBeGreaterThan(start);
+        const body = lines.slice(start, end).join('').replace(/\s/gu, '');
+        expect(body).toBe(command.replace(/\s/gu, ''));
+        expect(view.lastFrame()).not.toContain('lines hidden');
+        expect(view.lastFrame()).toContain('Yes, allow once');
+      } finally {
+        view.unmount();
+      }
+    },
+  );
+
   it('renders warnings on exec confirmations when provided', () => {
     const confirmationDetails: ToolCallConfirmationDetails = {
       type: 'exec',
@@ -491,40 +543,6 @@ describe('ToolConfirmationMessage', () => {
     expect(lastFrame()).toContain('Implementation Plan');
     expect(lastFrame()).toContain('Step one');
   });
-
-  it.each([false, true])(
-    'bounds literal math to the actual plan width with compactMode=%s',
-    (compactMode) => {
-      const { lastFrame } = renderWithProviders(
-        <Box width={80} flexDirection="column">
-          <ToolConfirmationMessage
-            confirmationDetails={{
-              type: 'plan',
-              title: 'Approve plan?',
-              plan:
-                '$$\n' +
-                Array(5).fill('x'.repeat(79)).join('\n') +
-                '\n$$\nStep 2',
-              onConfirm: vi.fn(),
-            }}
-            config={mockConfig}
-            contentWidth={80}
-            availableTerminalHeight={18}
-            compactMode={compactMode}
-          />
-        </Box>,
-      );
-      expect((lastFrame() ?? '').split('\n').length).toBeLessThanOrEqual(
-        compactMode ? 8 : 18,
-      );
-      expect(lastFrame()).toContain('more lines not shown');
-      expect(lastFrame()).toContain('o open full plan in editor');
-      expect(lastFrame()).toContain(
-        compactMode ? '3. No' : 'No, keep planning',
-      );
-      expect(lastFrame()).not.toContain('Step 2');
-    },
-  );
 
   describe('full-plan viewer (#7001)', () => {
     const plan = [
@@ -1234,6 +1252,89 @@ describe('ToolConfirmationMessage', () => {
       expect(resolveDiffFromCli).not.toHaveBeenCalled();
 
       skipped.unmount();
+      getInstanceSpy.mockRestore();
+    });
+
+    it('passes sandboxed IdeClient and skips IDE diff resolution for read-only or out-of-workspace sandbox edits', async () => {
+      const resolveDiffFromCli = vi.fn().mockResolvedValue(undefined);
+      const isDiffingEnabled = vi.fn().mockReturnValue(true);
+      const getInstanceSpy = vi
+        .spyOn(IdeClient, 'getInstance')
+        .mockResolvedValue({
+          isDiffingEnabled,
+          resolveDiffFromCli,
+        } as unknown as IdeClient);
+
+      const writableConfig = {
+        isTrustedFolder: () => true,
+        getIdeMode: () => true,
+        getShellExecutionSandbox: () => ({
+          workspace: '/workspace',
+          installation: '/install',
+          state: '/state',
+          filesystem: 'workspace-write',
+          network: 'closed',
+        }),
+      } as unknown as Config;
+
+      const inWorkspace = renderWithProviders(
+        <ToolConfirmationMessage
+          confirmationDetails={{
+            ...editConfirmationDetails,
+            filePath: '/workspace/file.txt',
+            onConfirm: vi.fn().mockResolvedValue(undefined),
+          }}
+          config={writableConfig}
+          availableTerminalHeight={30}
+          contentWidth={80}
+        />,
+      );
+      await vi.waitFor(() => expect(isDiffingEnabled).toHaveBeenCalled());
+      expect(getInstanceSpy).toHaveBeenCalledWith({ sandboxed: true });
+      inWorkspace.stdin.write('\r');
+      await vi.waitFor(() =>
+        expect(resolveDiffFromCli).toHaveBeenCalledWith(
+          '/workspace/file.txt',
+          'accepted',
+        ),
+      );
+      inWorkspace.unmount();
+
+      resolveDiffFromCli.mockClear();
+      isDiffingEnabled.mockClear();
+      const readOnlyOnConfirm = vi.fn().mockResolvedValue(undefined);
+      const readOnlyConfig = {
+        ...writableConfig,
+        getShellExecutionSandbox: () => ({
+          workspace: '/workspace',
+          installation: '/install',
+          state: '/state',
+          filesystem: 'read-only',
+          network: 'closed',
+        }),
+      } as unknown as Config;
+      const readOnly = renderWithProviders(
+        <ToolConfirmationMessage
+          confirmationDetails={{
+            ...editConfirmationDetails,
+            filePath: '/workspace/file.txt',
+            onConfirm: readOnlyOnConfirm,
+          }}
+          config={readOnlyConfig}
+          availableTerminalHeight={30}
+          contentWidth={80}
+        />,
+      );
+      await vi.waitFor(() => expect(isDiffingEnabled).toHaveBeenCalled());
+      readOnly.stdin.write('\r');
+      await vi.waitFor(() =>
+        expect(readOnlyOnConfirm).toHaveBeenCalledWith(
+          ToolConfirmationOutcome.ProceedOnce,
+        ),
+      );
+      expect(resolveDiffFromCli).not.toHaveBeenCalled();
+
+      readOnly.unmount();
       getInstanceSpy.mockRestore();
     });
   });

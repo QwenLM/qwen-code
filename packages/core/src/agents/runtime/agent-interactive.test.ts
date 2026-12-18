@@ -5,6 +5,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { DefaultHookOutput } from '../../hooks/types.js';
 import {
   getHookExecutionOwner,
   runWithHookExecutionOwner,
@@ -386,6 +387,63 @@ describe('AgentInteractive', () => {
     expect(agent.getStatus()).toBe('completed');
   });
 
+  it('checks direct user submissions without replaying a denial or intercepting delegation', async () => {
+    const { core } = createMockCore();
+    const firePortableSubagentPrompt = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new DefaultHookOutput({
+          decision: 'block',
+          reason: 'denied',
+          hookSpecificOutput: { additionalContext: 'discard' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new DefaultHookOutput({
+          hookSpecificOutput: { additionalContext: 'approved context' },
+        }),
+      );
+    Object.assign(core, {
+      runtimeContext: {
+        getHookSystem: () => ({
+          hasHooksForEvent: () => true,
+          getEventHandler: () => ({ firePortableSubagentPrompt }),
+        }),
+      },
+    });
+    const agent = await startAgent(core);
+    agent.enqueueMessage('private prompt', 'user');
+    agent.enqueueMessage('internal task');
+    agent.enqueueMessage('follow up', 'user');
+    await waitForStatus(agent, 'idle');
+    expect(firePortableSubagentPrompt.mock.calls.map(([text]) => text)).toEqual(
+      ['private prompt', 'follow up'],
+    );
+    expect(agent.getMessages()[0]).toMatchObject({
+      role: 'info',
+      content: 'denied',
+    });
+    expect(core.runReasoningLoop).toHaveBeenCalledTimes(2);
+    const inputs = vi
+      .mocked(core.runReasoningLoop)
+      .mock.calls.map(([, messages]) => messages);
+    expect(inputs).toEqual([
+      [{ role: 'user', parts: [{ text: 'internal task' }] }],
+      [
+        {
+          role: 'user',
+          parts: [
+            { text: 'follow up' },
+            expect.objectContaining({
+              text: expect.stringContaining('approved context'),
+            }),
+          ],
+        },
+      ],
+    ]);
+    await agent.shutdown();
+  });
+
   it('should process enqueued messages', async () => {
     const { core } = createMockCore();
     const agent = await startAgent(core);
@@ -408,7 +466,7 @@ describe('AgentInteractive', () => {
         text: '',
         terminateMode: AgentTerminateMode.LOOP_DETECTED,
         turnsUsed: 3,
-        loopType: LoopType.CONSECUTIVE_IDENTICAL_TOOL_CALLS,
+        loopType: LoopType.TURN_TOOL_CALL_CAP,
       },
     });
     // Built inline: an extra async hop before the waitFor shifts its timing.
@@ -431,9 +489,86 @@ describe('AgentInteractive', () => {
       .filter((m) => m.role === 'info')
       .map((m) => String(m.content));
     expect(stopMessages).toContain(
-      'Agent stopped: duplicate tool-call loop detected (consecutive_identical_tool_calls).',
+      'Agent stopped: loop detected (turn_tool_call_cap).',
     );
 
+    await agent.shutdown();
+  });
+
+  it.each([
+    [
+      AgentTerminateMode.MAX_TURNS,
+      'Agent stopped: maximum turns reached.',
+      'warning',
+    ],
+    [
+      AgentTerminateMode.TIMEOUT,
+      'Agent stopped: time limit reached.',
+      'warning',
+    ],
+    [AgentTerminateMode.ERROR, 'Agent stopped due to an error.', 'error'],
+    [
+      AgentTerminateMode.LOOP_DETECTED,
+      'Agent stopped: loop detected.',
+      'error',
+    ],
+  ] as const)(
+    'reports %s at its own severity',
+    async (terminateMode, text, level) => {
+      // The wording lives in terminate-reason.ts and the severity in this
+      // file's table; nothing else asserts a level, so a wrong one would
+      // ship green even though the user sees it.
+      const { core } = createMockCore({
+        loopResult: { text: '', terminateMode, turnsUsed: 1 },
+      });
+      const agent = new AgentInteractive(
+        createConfig({ initialTask: 'go' }),
+        core,
+      );
+      await agent.start(context);
+      await vi.waitFor(() => {
+        expect(['idle', 'failed']).toContain(agent.getStatus());
+      });
+      await vi.waitFor(() => {
+        expect(agent.getMessages().some((m) => m.role === 'info')).toBe(true);
+      });
+
+      const stop = agent
+        .getMessages()
+        .find((m) => m.role === 'info' && String(m.content) === text);
+      expect(stop).toBeDefined();
+      expect(stop?.metadata).toMatchObject({ level });
+
+      await agent.shutdown();
+    },
+  );
+
+  it('shows the hook stop reason in the warning and the Arena error', async () => {
+    const { core } = createMockCore({
+      loopResult: {
+        text: 'A hook stopped the agent: \x1b[31mbudget\nspent\x1b[0m',
+        terminateMode: AgentTerminateMode.HOOK_STOPPED,
+        turnsUsed: 1,
+      },
+    });
+    const agent = new AgentInteractive(
+      createConfig({ initialTask: 'go' }),
+      core,
+    );
+    await agent.start(context);
+    await waitForStatus(agent, AgentStatus.FAILED);
+
+    const reason = 'A hook stopped the agent: budget spent';
+    expect(agent.getLastRoundError()).toBe(
+      `Terminated: HOOK_STOPPED (${reason})`,
+    );
+    expect(agent.getMessages()).toContainEqual(
+      expect.objectContaining({
+        role: 'info',
+        content: reason,
+        metadata: { level: 'warning' },
+      }),
+    );
     await agent.shutdown();
   });
 

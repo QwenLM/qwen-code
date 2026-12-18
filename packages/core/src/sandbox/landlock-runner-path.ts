@@ -8,6 +8,7 @@ import { chmodSync, existsSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveBundleDir } from '../utils/bundlePaths.js';
+import { resolveNativePlatformBinary } from '../utils/native-platform-package.js';
 
 const moduleFile = fileURLToPath(import.meta.url);
 const moduleDirectory = resolveBundleDir(import.meta.url);
@@ -33,6 +34,18 @@ export function landlockRunnerPath(
     ['landlock-runner-path.ts', 'landlock-runner-path.js'].includes(
       path.basename(moduleFile),
     ) && moduleDirectory.endsWith(`${path.sep}src${path.sep}sandbox`);
+  if (!inSourceSandbox) {
+    const nativeBinary = resolveNativePlatformBinary(
+      moduleDirectory,
+      'landlock-run',
+      'qwen-landlock-run',
+      platform,
+      arch,
+    );
+    if (nativeBinary) {
+      return nativeBinary;
+    }
+  }
   const levelsUp = !inSourceSandbox ? 0 : moduleFile.endsWith('.ts') ? 2 : 3;
   return path.join(
     moduleDirectory,
@@ -51,7 +64,9 @@ export function resolveLandlockRunner(requestedPath?: string): string {
   if (!existsSync(requested))
     throw new Error(`Landlock helper is missing: ${requested}`);
   const runner = realpathSync(requested);
-  // npm archives strip executable bits from files outside the bin entries.
+  // pnpm-packed releases (0.24.4–0.25.3) shipped every non-`bin` entry as
+  // 0644 — only those installs need the bit restored, and a read-only or
+  // root-owned install cannot be chmod'ed by the running user at all (#12668).
   if (requestedPath === undefined && (statSync(runner).mode & 0o111) === 0)
     chmodSync(runner, 0o755);
   return runner;

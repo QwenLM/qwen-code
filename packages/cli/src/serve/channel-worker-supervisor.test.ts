@@ -21,9 +21,11 @@ import {
   CHANNEL_DELIVERY_IPC_TIMEOUT_MS,
   MAX_CHANNEL_DELIVERIES_IN_FLIGHT,
   type ChannelDeliveryRequest,
-} from '../runtime/channel-delivery-ipc.js';
-import { expectWithinLatencyBudget } from '../test-utils/latency-budget.js';
+} from '@qwen-code/serve/support/runtime/channel-delivery-ipc.js';
+import { expectWithinLatencyBudget } from '@qwen-code/serve/support/test-utils/latency-budget.js';
+import { daemonWorkerCommand } from '../commands/channel/daemon-worker.js';
 
+// The full command graph is evaluated before individual test budgets start.
 // `tls.getCACertificates` arrives in Node 22.15, while engines still allow
 // 22.0: there the loader oracle answers `legacy` and the inspection throws,
 // so merge tests that drive the real oracle skip instead of failing.
@@ -152,9 +154,6 @@ describe('createChannelWorkerSupervisor', () => {
   });
 
   it('passes flag-shaped channel names through the real worker parser as values', async () => {
-    const { daemonWorkerCommand } = await import(
-      '../commands/channel/daemon-worker.js'
-    );
     const child = new FakeChild();
     const spawnWorker = vi.fn((_execPath: string, _argv: string[]) => child);
     const supervisor = createChannelWorkerSupervisor({
@@ -315,6 +314,7 @@ describe('createChannelWorkerSupervisor', () => {
     vi.stubEnv('QWEN_SERVER_TOKEN', 'serve-token');
     vi.stubEnv('QWEN_DAEMON_TOKEN', 'stale-daemon-token');
     vi.stubEnv('QWEN_CODE_EXTERNAL_TOOL_GUARD_TOKEN', 'guard-secret');
+    vi.stubEnv('QWEN_MANAGED_RUNTIME_BROKER_TOKEN', 'broker-secret');
     vi.stubEnv('OPENAI_API_KEY', 'openai-secret');
     vi.stubEnv('ANTHROPIC_API_KEY', 'anthropic-secret');
     vi.stubEnv('AWS_SECRET_ACCESS_KEY', 'aws-secret');
@@ -370,6 +370,7 @@ describe('createChannelWorkerSupervisor', () => {
       .env;
     expect(env).not.toHaveProperty('QWEN_SERVER_TOKEN');
     expect(env).not.toHaveProperty('QWEN_CODE_EXTERNAL_TOOL_GUARD_TOKEN');
+    expect(env).not.toHaveProperty('QWEN_MANAGED_RUNTIME_BROKER_TOKEN');
     expect(env).toHaveProperty('CUSTOM', 'value');
     expect(env).toHaveProperty('QWEN_DAEMON_TOKEN', 'secret-token');
     expect(env).toHaveProperty('OPENAI_API_KEY', 'openai-secret');

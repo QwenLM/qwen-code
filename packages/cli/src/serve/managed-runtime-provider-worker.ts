@@ -52,6 +52,8 @@ import {
 } from './managed-runtime-attestation-contract.js';
 import {
   MANAGED_RUNTIME_PROVIDER_ROUTE,
+  MAX_PROVIDER_INLINE_MEDIA_BASE64_BYTES,
+  MAX_PROVIDER_MEDIA_RESULT_BYTES,
   managedRuntimeProviderLimit,
   ManagedRuntimeProviderProtocolError,
   fitManagedRuntimeProviderResult,
@@ -314,8 +316,11 @@ export class ManagedRuntimeProviderWorker {
     identity: ManagedRuntimeProviderSession,
     operation: ManagedRuntimeProviderOperation,
   ): Promise<unknown> {
-    if (operation.kind === 'workspace-context')
-      return this.executor.readWorkspaceContext(identity.runtimeSessionId);
+    if (operation.kind === 'deliverable-file-chunk')
+      return this.executor.readDeliverableFileChunk(
+        identity.runtimeSessionId,
+        operation,
+      );
     if (operation.kind === 'raw-file-history')
       return this.executor.controlFileHistory(
         identity.harnessSessionId,
@@ -502,6 +507,8 @@ export class ManagedRuntimeProviderWorker {
       });
       const toolConfig = deriveConfig(config, {
         getFileHistoryService: () => history(value).service,
+        // Execution workers never upload media through an inherited Omni opt-in.
+        isOmniEnabled: () => false,
       });
       const shell = new WorkspaceShellTool(toolConfig, config);
       const tools = [
@@ -529,10 +536,19 @@ export class ManagedRuntimeProviderWorker {
             conflict('Managed Runtime tool does not support media context.');
           return new ReadFileTool(
             deriveConfig(toolConfig, {
-              getEffectiveInputModalities: () => ({ ...media.inputModalities }),
+              getEffectiveInputModalities: () => ({
+                image: media.inputModalities.image === true,
+                pdf: media.inputModalities.pdf === true,
+                audio: false,
+                video: false,
+              }),
               getFileReadCache: () => toolConfig.getFileReadCache(),
               getFileService: () => toolConfig.getFileService(),
             }),
+            {
+              maxInlineMediaBase64Bytes: MAX_PROVIDER_INLINE_MEDIA_BASE64_BYTES,
+              maxMediaResultBytes: MAX_PROVIDER_MEDIA_RESULT_BYTES,
+            },
           );
         },
       );
@@ -703,9 +719,9 @@ export function registerManagedRuntimeProviderRoute(
         if (
           sshForegroundOnly &&
           ![
-            'workspace-context',
             'raw-file-history',
             'history',
+            'deliverable-file-chunk',
             'release',
           ].includes(request.operation.kind)
         ) {
@@ -715,11 +731,14 @@ export function registerManagedRuntimeProviderRoute(
             'managed_runtime_provider_unsupported',
           );
         }
-        const raw: unknown = JSON.parse(
-          JSON.stringify(
-            await provider.control(request.session, request.operation),
-          ),
+        const controlResult = await provider.control(
+          request.session,
+          request.operation,
         );
+        const raw: unknown =
+          request.operation.kind === 'deliverable-file-chunk'
+            ? controlResult
+            : JSON.parse(JSON.stringify(controlResult));
         const limit = Math.min(
           MANAGED_RUNTIME_PROVIDER_ROUTE.responseBodyLimitBytes,
           managedRuntimeProviderLimit(request.operation.kind),

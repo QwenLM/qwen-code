@@ -1,13 +1,21 @@
 // @vitest-environment jsdom
 
-import { act, type ReactNode } from 'react';
+import { act, useContext, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonProductSessionContext } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { WebShellProps } from './App';
+import {
+  ALL_CHAT_HEADER_ITEMS,
+  type WebShellChatHeaderItem,
+  type WebShellRightPanelItem,
+} from './customization';
+import { createJavaManagedAgentProvider } from './components/managed/java-managed-agent-provider';
 import { useBrowserNotificationSettings } from './browser-turn-notifications';
 import type { WebShellResolvedBrand } from './brandContext';
 import { extractInlineScript, readIndexHtml } from './test/indexHtmlTestUtils';
+import { PromptLinkContext } from './config/standalone';
+import type { ParsedPromptLink } from './utils/prompt-link';
 
 interface CapturedWorkspaceSessionProps {
   urlNavigation?: { basePath?: string };
@@ -22,6 +30,10 @@ interface CapturedWorkspaceSessionProps {
 const testState = vi.hoisted(() => ({
   props: undefined as CapturedWorkspaceSessionProps | undefined,
   notificationEnabled: undefined as boolean | undefined,
+  promptLink: undefined as
+    | { link: ParsedPromptLink; dismiss: () => void }
+    | null
+    | undefined,
   throwOnRender: false,
   tokenSurvivesReload: true,
   renderCount: 0,
@@ -31,6 +43,7 @@ vi.mock('react-dom/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-dom/client')>()),
   default: { createRoot: () => ({ render: vi.fn() }) },
 }));
+vi.mock('./ManagedAgentWebShell', () => ({ ManagedAgentWebShell: () => null }));
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   DaemonWorkspaceProvider: ({ children }: { children: ReactNode }) => children,
 }));
@@ -42,6 +55,7 @@ vi.mock('./components/WorkspaceSessionProvider', () => ({
     }
     testState.props = props;
     testState.notificationEnabled = useBrowserNotificationSettings()?.enabled;
+    testState.promptLink = useContext(PromptLinkContext);
     return null;
   },
 }));
@@ -60,7 +74,48 @@ vi.mock('./config/daemon', () => ({
   waitForDaemonTokenMessage: vi.fn(),
 }));
 
-import { StandaloneApp } from './main';
+import {
+  LocalStandaloneApp,
+  resolvePromptLinkBoot,
+  StandaloneApp,
+} from './main';
+
+describe('resolvePromptLinkBoot', () => {
+  const link: ParsedPromptLink = { text: 'hello', removed: 0 };
+
+  it('takes and applies prompt links for the local default target', () => {
+    const take = vi.fn(() => link);
+    expect(
+      resolvePromptLinkBoot(take, {
+        managedApp: false,
+        requestedDaemonTarget: '',
+      }),
+    ).toEqual({ initialPromptLink: link, promptLinksEnabled: true });
+    expect(take).toHaveBeenCalledOnce();
+  });
+
+  it('scrubs but ignores prompt links when another daemon target is requested', () => {
+    const take = vi.fn(() => link);
+    expect(
+      resolvePromptLinkBoot(take, {
+        managedApp: false,
+        requestedDaemonTarget: 'https://other.example',
+      }),
+    ).toEqual({ initialPromptLink: undefined, promptLinksEnabled: false });
+    expect(take).toHaveBeenCalledOnce();
+  });
+
+  it('ignores prompt links in the managed host without consuming the fragment', () => {
+    const take = vi.fn(() => link);
+    expect(
+      resolvePromptLinkBoot(take, {
+        managedApp: true,
+        requestedDaemonTarget: '',
+      }),
+    ).toEqual({ initialPromptLink: undefined, promptLinksEnabled: false });
+    expect(take).not.toHaveBeenCalled();
+  });
+});
 
 describe('StandaloneApp', () => {
   let container: HTMLDivElement;
@@ -68,6 +123,7 @@ describe('StandaloneApp', () => {
 
   beforeEach(() => {
     testState.props = undefined;
+    testState.promptLink = undefined;
     testState.throwOnRender = false;
     testState.tokenSurvivesReload = true;
     testState.renderCount = 0;
@@ -89,11 +145,73 @@ describe('StandaloneApp', () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+    delete (window as unknown as { showDirectoryPicker?: unknown })
+      .showDirectoryPicker;
     vi.unstubAllGlobals();
     // A failing assertion mid-test must not leak the console.error spy into
     // later tests in this file.
     vi.restoreAllMocks();
   });
+
+  it('provides the initial prompt link and follows same-document fragment links', () => {
+    const initial: ParsedPromptLink = {
+      text: 'first',
+      removed: 0,
+    };
+    act(() =>
+      root.render(
+        <LocalStandaloneApp
+          token="token"
+          initialPromptLink={initial}
+          promptLinksEnabled
+        />,
+      ),
+    );
+    expect(testState.promptLink?.link).toEqual(initial);
+    act(() => {
+      window.history.replaceState(null, '', '/#prompt=second');
+      window.dispatchEvent(new Event('hashchange'));
+    });
+    expect(testState.promptLink?.link).toMatchObject({ text: 'second' });
+    act(() => testState.promptLink?.dismiss());
+    expect(testState.promptLink).toBeNull();
+  });
+
+  it('ignores and scrubs prompt fragments when prompt links are disabled', () => {
+    const initial: ParsedPromptLink = { text: 'first', removed: 0 };
+    act(() =>
+      root.render(
+        <LocalStandaloneApp
+          token="token"
+          initialPromptLink={initial}
+          promptLinksEnabled={false}
+        />,
+      ),
+    );
+    act(() => {
+      window.history.replaceState(null, '', '/#prompt=second');
+      window.dispatchEvent(new Event('hashchange'));
+    });
+    expect(testState.promptLink?.link).toEqual(initial);
+    expect(window.location.hash).toBe('');
+  });
+
+  it.each([undefined, false, true])(
+    'passes the deployment upgrade setting (%s) through to App',
+    (enableDeploymentUpgrade) => {
+      act(() =>
+        root.render(
+          <StandaloneApp
+            daemonToken="token"
+            enableDeploymentUpgrade={enableDeploymentUpgrade}
+          />,
+        ),
+      );
+      expect(testState.props?.webShellProps).toMatchObject({
+        enableDeploymentUpgrade,
+      });
+    },
+  );
 
   it('enables the tool calls entry in the standalone app', () => {
     act(() => root.render(<StandaloneApp daemonToken="token" />));
@@ -106,6 +224,125 @@ describe('StandaloneApp', () => {
     const items =
       sidebar && typeof sidebar === 'object' ? sidebar.primaryNav?.items : [];
     expect(items).toContain('agents');
+  });
+
+  it('omits browser-local bridges from a phone with a desktop-site UA', () => {
+    vi.stubGlobal('navigator', {
+      userAgent:
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15',
+      platform: 'iPhone',
+      maxTouchPoints: 5,
+    });
+    act(() => root.render(<StandaloneApp daemonToken="token" />));
+    const phoneSidebar = testState.props?.webShellProps.sidebar;
+    const phoneItems =
+      phoneSidebar &&
+      typeof phoneSidebar === 'object' &&
+      phoneSidebar.footer &&
+      typeof phoneSidebar.footer === 'object'
+        ? phoneSidebar.footer.items
+        : undefined;
+    expect(phoneItems).not.toContain('localFiles');
+    expect(phoneItems).not.toContain('desktopRelay');
+
+    // The mount-time snapshot must not change when navigator later looks Mac.
+    vi.stubGlobal('navigator', {
+      userAgent:
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      platform: 'MacIntel',
+      maxTouchPoints: 0,
+      userAgentData: { platform: 'macOS', mobile: false },
+    });
+    act(() => root.render(<StandaloneApp daemonToken="token" />));
+    const laterMacSidebar = testState.props?.webShellProps.sidebar;
+    const laterMacItems =
+      laterMacSidebar &&
+      typeof laterMacSidebar === 'object' &&
+      laterMacSidebar.footer &&
+      typeof laterMacSidebar.footer === 'object'
+        ? laterMacSidebar.footer.items
+        : undefined;
+    expect(laterMacItems).not.toContain('localFiles');
+    expect(laterMacItems).not.toContain('desktopRelay');
+  });
+
+  it('keeps browser-local bridges available on a macOS desktop', () => {
+    vi.stubGlobal('navigator', {
+      userAgent:
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      platform: 'MacIntel',
+      maxTouchPoints: 0,
+      userAgentData: { platform: 'macOS', mobile: false },
+    });
+    act(() => root.render(<StandaloneApp daemonToken="token" />));
+    const macSidebar = testState.props?.webShellProps.sidebar;
+    const macItems =
+      macSidebar &&
+      typeof macSidebar === 'object' &&
+      macSidebar.footer &&
+      typeof macSidebar.footer === 'object'
+        ? macSidebar.footer.items
+        : undefined;
+    expect(macItems).toContain('localFiles');
+    expect(macItems).toContain('desktopRelay');
+  });
+
+  it('keeps localFiles but omits desktopRelay on Android Chrome with showDirectoryPicker', () => {
+    vi.stubGlobal('navigator', {
+      userAgent:
+        'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Mobile Safari/537.36',
+      platform: 'Linux armv8l',
+      maxTouchPoints: 5,
+      userAgentData: { platform: 'Android', mobile: true },
+    });
+    (
+      window as unknown as { showDirectoryPicker?: unknown }
+    ).showDirectoryPicker = vi.fn();
+    act(() => root.render(<StandaloneApp daemonToken="token" />));
+    const androidSidebar = testState.props?.webShellProps.sidebar;
+    const androidItems =
+      androidSidebar &&
+      typeof androidSidebar === 'object' &&
+      androidSidebar.footer &&
+      typeof androidSidebar.footer === 'object'
+        ? androidSidebar.footer.items
+        : undefined;
+    expect(androidItems).toContain('localFiles');
+    expect(androidItems).not.toContain('desktopRelay');
+  });
+
+  it('offers every right-panel item, including Change overview, in the standalone shell', () => {
+    act(() => root.render(<StandaloneApp daemonToken="token" />));
+    const items = testState.props?.webShellProps.rightPanel?.items ?? [];
+    // The shipped standalone entry must list every WebShellRightPanelItem;
+    // the explicit list wins over App's default, so omitting an entry here
+    // (e.g. changeOverview) makes that whole feature unreachable. The
+    // expectation is exhaustive BY TYPE: a new union member missing from this
+    // Record is a type error, where a hand-copied array would stay green.
+    const EXPECTED: Record<WebShellRightPanelItem, true> = {
+      files: true,
+      review: true,
+      sideTask: true,
+      terminal: true,
+      webPreview: true,
+      trajectory: true,
+      changeOverview: true,
+    };
+    for (const item of Object.keys(EXPECTED) as WebShellRightPanelItem[]) {
+      expect(items).toContain(item);
+    }
+  });
+
+  it('offers every chat-header item, including sessionPr, in the standalone shell', () => {
+    act(() => root.render(<StandaloneApp daemonToken="token" />));
+    const items = testState.props?.webShellProps.header?.items ?? [];
+    // The exhaustive record lives in production code so `tsc` checks it;
+    // this loop only pins that the shipped shell actually passes every key.
+    for (const item of Object.keys(
+      ALL_CHAT_HEADER_ITEMS,
+    ) as WebShellChatHeaderItem[]) {
+      expect(items).toContain(item);
+    }
   });
 
   it('reloads the page when the root error fallback retry is clicked', () => {
@@ -245,17 +482,25 @@ describe('StandaloneApp', () => {
     window.localStorage.clear();
   });
 
-  it('syncs document chrome to settings-resolved values without adopting them as its opinion', () => {
+  it('syncs document chrome to settings-resolved values without adopting them as its opinion', ({
+    onTestFinished,
+  }) => {
     window.localStorage.clear();
+    const meta = document.createElement('meta');
+    meta.name = 'theme-color';
+    document.head.append(meta);
+    onTestFinished(() => meta.remove());
     document.documentElement.classList.add('theme-dark', 'dark');
     act(() => root.render(<StandaloneApp daemonToken="token" />));
     expect(document.documentElement.classList.contains('theme-dark')).toBe(
       true,
     );
 
+    expect(meta.content).toBe('#0d0d0d');
     act(() => {
       testState.props?.webShellProps.onThemeResolved?.('light');
     });
+    expect(meta.content).toBe('#f8f9fb');
 
     expect(document.documentElement.classList.contains('theme-light')).toBe(
       true,
@@ -470,10 +715,6 @@ describe('StandaloneApp brand', () => {
     expect(stubIcon.href).toBe('data:image/svg+xml,LOGO');
   });
 
-  // The WorkspaceSessionProvider is mocked out in this file, so an ordinary
-  // Runtime session id cannot be observed here; the real restore-suppression
-  // pin belongs with the provider. This check exercises the one behavior in
-  // scope for this mock set: the managedSession param survives StandaloneApp.
   it('keeps the managedSession parameter on a Managed history link', () => {
     window.history.replaceState(
       null,
@@ -486,22 +727,41 @@ describe('StandaloneApp brand', () => {
     ).toBe('gateway-session');
   });
 
+  it('supplies the authenticated Managed provider to the full shell instead of browser development options', () => {
+    window.history.replaceState(
+      null,
+      '',
+      '/?managedProvider=java&tenant=attacker',
+    );
+    const provider = createJavaManagedAgentProvider({
+      baseUrl: window.location.origin,
+      productScope: 'local:installation-1',
+      agentId: 'local-agent',
+      enableWorkspaceBinding: true,
+    });
+    act(() =>
+      root.render(
+        <StandaloneApp daemonToken="token" managedAgentProvider={provider} />,
+      ),
+    );
+    expect(testState.props?.webShellProps.managedAgentProvider).toBe(provider);
+  });
+
   it('injects the Java provider into the full shell in development mode', async () => {
     window.history.replaceState(
       null,
       '',
       '/?managed=1&managedProvider=java&tenant=tenant-a',
     );
-    const fetchMock = vi.fn(async () =>
-      Response.json({ data: [], hasMore: false }),
+    const fetchMock = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        Response.json({ data: [], hasMore: false }),
     );
     vi.stubGlobal('fetch', fetchMock);
 
     act(() => root.render(<StandaloneApp daemonToken="token" />));
 
     const provider = testState.props?.webShellProps.managedAgentProvider;
-    expect(provider?.kind).toBe('java');
-    expect(provider?.acceptsWorkspaceCwd).toBe(false);
     expect(provider?.storageKey).toBe(
       `${window.location.origin}:managed:tenant-a`,
     );

@@ -23,15 +23,17 @@ vi.mock('@qwen-code/qwen-code-core/sandbox/runtime-shell.js', () => ({
   executeRuntimeShell: runtimeShellMock,
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const original =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...original,
-    ShellExecutionService: { execute: mockShellExecutionService },
-    isBinary: mockIsBinary,
-  };
-});
+vi.mock('@qwen-code/qwen-code-core', async () => ({
+  ...(await import(
+    '@qwen-code/qwen-code-core/utils/toolResultDisplayCompaction.js'
+  )),
+  ...(await import('@qwen-code/qwen-code-core/utils/debugLogger.js')),
+  ...(await import(
+    '@qwen-code/qwen-code-core/services/shellExecutionService.js'
+  )),
+  ShellExecutionService: { execute: mockShellExecutionService },
+  isBinary: mockIsBinary,
+}));
 vi.mock('fs');
 vi.mock('os');
 vi.mock('crypto');

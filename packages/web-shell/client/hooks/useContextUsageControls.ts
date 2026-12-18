@@ -7,17 +7,42 @@ import type {
   DaemonSessionOwnerSnapshot,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { isGoalGateBlocked } from '../utils/goalGate';
+import {
+  resolveWebShellBackendCapabilities,
+  useWebShellCustomization,
+  type WebShellBackendCapabilities,
+} from '../customization';
 
 type CompressionResult =
   | { kind: 'completed'; usage: DaemonSessionContextUsageStatus }
-  | { kind: 'failed' | 'cancelled' | 'refreshFailed' | 'interrupted' };
+  | { kind: 'failed' }
+  | { kind: 'noop' | 'cancelled' | 'refreshFailed' | 'interrupted' };
 
-export interface ContextUsageControls {
-  sessionId: string;
+export interface CompressContextOptions {
+  instructions?: string;
+}
+
+export interface ContextCompressionControls {
   canCompress: boolean;
   compressing: boolean;
+  result?: CompressionResult | { kind: 'compressed' | 'noop' };
+  supportsCustomInstructions?: boolean;
+  compress(options?: CompressContextOptions): Promise<CompressOutcome | void>;
+}
+
+export type CompressOutcome =
+  | 'completed'
+  | 'compressed'
+  | 'noop'
+  | 'failed'
+  | 'cancelled'
+  | 'refreshFailed'
+  | 'interrupted'
+  | 'skipped';
+
+export interface ContextUsageControls extends ContextCompressionControls {
+  sessionId: string;
   result?: CompressionResult;
-  compress(): Promise<void>;
   captureOwner(): DaemonSessionOwnerSnapshot;
   getContextUsage: DaemonSessionActions['getContextUsage'];
 }
@@ -33,6 +58,7 @@ export function useContextUsageControls({
   busy,
   writeBlocked,
   onBeforeCompress,
+  backendCapabilities,
 }: {
   connection: DaemonConnectionState;
   actions: DaemonSessionActions;
@@ -40,8 +66,23 @@ export function useContextUsageControls({
   busy: boolean;
   writeBlocked: boolean;
   onBeforeCompress: () => void;
+  backendCapabilities?: WebShellBackendCapabilities;
 }): ContextUsageControls | undefined {
+  const customization = useWebShellCustomization();
+  const {
+    contextUsage: supportsContextUsage,
+    compressContext: backendCompressContext,
+  } = resolveWebShellBackendCapabilities(
+    backendCapabilities ?? customization.backendCapabilities,
+  );
+  const hasCompressCommand =
+    connection.commands?.some(
+      (command) =>
+        command.name === 'compress' && command.source === 'builtin-command',
+    ) === true;
+  const daemonCompressPath = !backendCompressContext && hasCompressCommand;
   const available =
+    supportsContextUsage &&
     Boolean(connection.sessionId) &&
     connection.status === 'connected' &&
     !connection.loadingTranscript &&
@@ -49,18 +90,23 @@ export function useContextUsageControls({
     !busy &&
     !writeBlocked &&
     !isGoalGateBlocked(connection) &&
-    connection.commands?.some(
-      (command) =>
-        command.name === 'compress' && command.source === 'builtin-command',
-    ) === true;
+    (Boolean(backendCompressContext) || hasCompressCommand);
   const sessionId = connection.sessionId;
   const workspaceCwd = connection.workspaceCwd;
   const scope = useMemo(
     () => ({ sessionId, workspaceCwd }),
     [sessionId, workspaceCwd],
   );
-  const latest = useRef({ available, scope });
-  latest.current = { available, scope };
+  const latest = useRef({
+    available,
+    scope,
+    daemonCompressPath,
+  });
+  latest.current = {
+    available,
+    scope,
+    daemonCompressPath,
+  };
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -74,75 +120,126 @@ export function useContextUsageControls({
     result?: CompressionResult;
   }>();
   const currentOperation = operation?.scope === scope ? operation : undefined;
-  const compress = useCallback(async () => {
-    if (
-      !mounted.current ||
-      !latest.current.available ||
-      latest.current.scope !== scope ||
-      pending.current === scope
-    ) {
-      return;
-    }
-    const owner = ownerGuard.capture();
-    pending.current = scope;
-    setOperation({ scope });
-    const isCurrent = () => mounted.current && latest.current.scope === scope;
-    const settle = (result: CompressionResult) => {
-      if (isCurrent()) {
-        setOperation({
-          scope,
-          result: owner.isCurrent() ? result : { kind: 'interrupted' },
-        });
+  const compress = useCallback(
+    async (options?: CompressContextOptions) => {
+      if (
+        !mounted.current ||
+        !latest.current.available ||
+        latest.current.scope !== scope ||
+        pending.current === scope
+      ) {
+        return 'skipped';
       }
-    };
-    try {
-      onBeforeCompress();
-      const result = await actions.sendPrompt('/compress');
-      if (!isCurrent()) return;
-      if (!owner.isCurrent()) {
-        settle({ kind: 'interrupted' });
-        return;
+      let prompt = '/compress';
+      if (latest.current.daemonCompressPath) {
+        const instructions = (options?.instructions ?? '')
+          .replace(/[\r\n]+/g, ' ')
+          .trim();
+        if (instructions) prompt = `/compress ${instructions}`;
       }
-      if (result.stopReason === 'cancelled') {
-        settle({ kind: 'cancelled' });
-        return;
-      }
+      const owner = ownerGuard.capture();
+      pending.current = scope;
+      setOperation({ scope });
+      const isCurrent = () => mounted.current && latest.current.scope === scope;
+      let outcome: CompressOutcome = 'skipped';
+      const settle = (result: CompressionResult): CompressOutcome => {
+        const finalResult: CompressionResult = owner.isCurrent()
+          ? result
+          : { kind: 'interrupted' };
+        outcome = finalResult.kind;
+        if (isCurrent()) {
+          setOperation({ scope, result: finalResult });
+        }
+        return outcome;
+      };
       try {
-        const usage = await actions.getContextUsage({
-          detail: true,
-          silent: true,
-          syncCounters: true,
-        });
-        settle(
-          usage.sessionId === sessionId && usage.usage.contextWindowSize > 0
-            ? { kind: 'completed', usage }
-            : { kind: 'refreshFailed' },
-        );
+        onBeforeCompress();
+        if (backendCompressContext && sessionId) {
+          const compressed = await backendCompressContext(sessionId);
+          if (!isCurrent()) return outcome;
+          if (!owner.isCurrent()) {
+            return settle({ kind: 'interrupted' });
+          }
+          if (compressed.outcome === 'noop') {
+            void actions
+              .getContextUsage({
+                detail: true,
+                silent: true,
+                syncCounters: true,
+              })
+              .catch(() => undefined);
+            return settle({ kind: 'noop' });
+          }
+        } else {
+          const result = await actions.sendPrompt(prompt, {
+            suppressInputHistory: true,
+          });
+          if (!isCurrent()) return outcome;
+          if (!owner.isCurrent()) {
+            return settle({ kind: 'interrupted' });
+          }
+          if (result.stopReason === 'cancelled') {
+            return settle({ kind: 'cancelled' });
+          }
+        }
+        try {
+          const usage = await actions.getContextUsage({
+            detail: true,
+            silent: true,
+            syncCounters: true,
+            ...(backendCompressContext ? { syncContextWindow: true } : {}),
+          });
+          return settle(
+            usage.sessionId === sessionId && usage.usage.contextWindowSize > 0
+              ? { kind: 'completed', usage }
+              : { kind: 'refreshFailed' },
+          );
+        } catch {
+          return settle({ kind: 'refreshFailed' });
+        }
       } catch {
-        settle({ kind: 'refreshFailed' });
+        return settle({ kind: 'failed' });
+      } finally {
+        if (pending.current === scope) pending.current = undefined;
       }
-    } catch {
-      settle({ kind: 'failed' });
-    } finally {
-      if (pending.current === scope) pending.current = undefined;
-    }
-  }, [actions, onBeforeCompress, ownerGuard, sessionId, scope]);
+    },
+    [
+      actions,
+      backendCompressContext,
+      onBeforeCompress,
+      ownerGuard,
+      sessionId,
+      scope,
+    ],
+  );
 
   const compressing = Boolean(currentOperation && !currentOperation.result);
   const result = currentOperation?.result;
+  const supportsCustomInstructions = daemonCompressPath;
   return useMemo(
     () =>
-      sessionId
+      supportsContextUsage && sessionId
         ? {
             sessionId,
             canCompress: available && !compressing,
             compressing,
             result,
+            supportsCustomInstructions,
             compress,
             getContextUsage: actions.getContextUsage,
             captureOwner: () => ownerGuard.capture({ includeRecovery: true }),
           }
         : undefined,
-    [sessionId, available, compressing, result, compress, actions, ownerGuard],
+    [
+      supportsContextUsage,
+      sessionId,
+      available,
+      compressing,
+      result,
+      supportsCustomInstructions,
+      compress,
+      actions,
+      ownerGuard,
+    ],
   );
 }

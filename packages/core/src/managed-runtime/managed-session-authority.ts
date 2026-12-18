@@ -5,9 +5,20 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { SessionWriterLease } from '../services/session-writer-lease.js';
+import { parseManagedToolStage } from './managed-tool-stage-record.js';
+import {
+  assertManagedConfigInstallSuccessor,
+  isManagedExtensionConfig,
+  managedConfigBinding,
+  parseManagedConfigInstallContent,
+  parseManagedConfigInstallRecord,
+  type ManagedConfigBinding,
+} from './managed-config-install.js';
+import { assertManagedSessionDomainRecordContent } from './managed-skill-activation.js';
+import type { SessionWriterLease } from '../services/session-writer-lease.js';
 import { managedToolDigest } from '../tools/managed-tool-protocol.js';
 import { LocalJsonlManagedSessionJournalStore } from './local-jsonl-managed-session-journal-store.js';
+import { acquireLocalManagedSessionWriter } from './local-managed-session-writer.js';
 import {
   isDefinitionPinConsistent,
   isTerminalRunState,
@@ -30,11 +41,16 @@ import {
 } from './managed-automation-record.js';
 import { automationRunId } from './managed-automation-operations.js';
 import {
+  parseHistoryMaintenance,
+  type HistoryMaintenance,
+} from './managed-history-maintenance-record.js';
+import {
   authorizeParsedHarnessCheckpoint,
-  encodeHarnessCheckpointV1,
+  parseHarnessCheckpointObject,
   HARNESS_MODEL_START_PHASES,
   tryParseHarnessCheckpointV1,
   type HarnessCheckpointV1,
+  type HarnessCheckpointParseResult,
   type HarnessRunAuthorization,
 } from './managed-harness-checkpoint.js';
 import {
@@ -43,7 +59,6 @@ import {
   MANAGED_SESSION_FORMAT_VERSION,
   MANAGED_SESSION_HEADER_SUBTYPE,
   MANAGED_SESSION_LIMITS,
-  MANAGED_SESSION_MINIMUM_READER,
   ManagedSessionRecordError,
   ManagedSessionWritesStoppedError,
   assertManagedSessionChildContinuationEnabled,
@@ -51,6 +66,7 @@ import {
   assertManagedSessionChannelAdapterEnabled,
   assertManagedSessionDigest,
   assertManagedSessionDomainEnabled,
+  isChildNotificationSource,
   assertManagedSessionScheduleSessionModeEnabled,
   assertManagedSessionEventActor,
   ManagedSessionAppendUnsettledError,
@@ -58,7 +74,7 @@ import {
   assertManagedSessionStableId,
   assertManagedSessionTransaction,
   boundedString,
-  managedSessionDomainCarriesRecord,
+  createManagedSessionEventInterner,
   managedSessionEventsDigest,
   managedSessionKeysEqual,
   managedSessionReaderFacingBody,
@@ -72,12 +88,19 @@ import {
   type ManagedSessionCommitMarker,
   type ManagedSessionDurableRef,
   type ManagedSessionEvent,
+  type ManagedSessionEventInterner,
+  type ManagedSessionJsonValue,
   type ManagedSessionEventKind,
   type ManagedSessionHeader,
   type ManagedSessionKey,
   type ManagedSessionSubject,
 } from './managed-session-records.js';
 import { readManagedBranchCheckpoint } from './managed-session-resources.js';
+import {
+  MANAGED_SESSION_DEFAULT_MAX_ORDINARY_TRANSACTIONS,
+  evictManagedSessionJournal,
+} from './managed-session-journal-eviction.js';
+import { ManagedCheckpointHistory } from './managed-checkpoint-history.js';
 import { readManagedMessageBody } from './managed-message-chunks.js';
 import {
   parseMcpConfiguration,
@@ -117,6 +140,7 @@ import {
 } from './managed-team-record.js';
 import {
   ManagedSessionCommitRejectedError,
+  ManagedSessionIdempotencyConflictError,
   managedSessionActivationStateFrom,
   managedSessionCommandKey,
   type ManagedSessionActivationState,
@@ -125,7 +149,9 @@ import {
   type ManagedSessionCommittedTransaction,
   type ManagedSessionJournalHandle,
   type ManagedSessionJournalScan,
+  type ManagedSessionParsedTransaction,
   type ManagedSessionResourceStore,
+  type ManagedSessionWakeStamp,
 } from './managed-session-storage.js';
 
 export type {
@@ -137,6 +163,14 @@ export type ManagedSessionRecordBody =
   | ManagedSessionHeader
   | ManagedSessionEvent
   | ManagedSessionCommitMarker;
+
+export interface ManagedHistoryCompaction {
+  readonly summaryRef: ManagedSessionDurableRef;
+  readonly compactionId: string;
+  readonly fromSequence: number;
+  readonly toSequence: number;
+  readonly replacedMessageIds: readonly string[];
+}
 
 export interface ManagedSessionCommand {
   readonly operation: string;
@@ -327,6 +361,13 @@ export interface ManagedSessionInputRequest {
   readonly deadline: number | null;
   readonly admissionRef: ManagedSessionDurableRef;
   readonly wakeReason: string;
+  /**
+   * The earliest instant this input may start a turn (epoch ms), or null for
+   * immediate delivery. The self-paced loop wakeup is the first producer; the
+   * wake pump defers a not-yet-due input rather than polling. Distinct from
+   * `deadline`, which is the absolute turn completion deadline.
+   */
+  readonly notBefore?: number | null;
 }
 
 export class ManagedSessionConflictError extends ManagedSessionRecordError {
@@ -396,9 +437,7 @@ export class ManagedSessionNotFoundError extends ManagedSessionRecordError {
 }
 
 export interface OpenManagedSessionAuthorityOptions {
-  readonly journal?: ManagedSessionJournalHandle;
-  /** Compatibility entry point for callers that already own the local writer. */
-  readonly lease?: SessionWriterLease;
+  readonly journal: ManagedSessionJournalHandle;
   readonly sessionKey: ManagedSessionKey;
   readonly cwd: string;
   readonly version: string;
@@ -426,7 +465,113 @@ export interface OpenManagedSessionAuthorityOptions {
    * released once the log is open.
    */
   readonly retainVerifiedResources?: boolean;
+  /**
+   * Optional bounded cache for recently settled `message.delta` events.
+   * Defaults to the process-shared 32 MiB cache when the journal supports
+   * on-demand event reads.
+   */
+  readonly recentDeltaCache?: ManagedRecentDeltaCache;
+  /**
+   * Optional cap on ordinary transaction receipts retained in memory when the
+   * journal supports `lookupTransaction`. Defaults to 64.
+   */
+  readonly maxOrdinaryTransactions?: number;
 }
+
+/** How long resume waits for a settle answer before its one extra read. */
+const UNSETTLED_RESUME_BUDGET_MS = 30_000;
+
+const DEFAULT_RECENT_DELTA_CACHE_BYTES = 32 * 1024 * 1024;
+const RECENT_DELTA_ENTRY_OVERHEAD_BYTES = 256;
+
+interface AuthorityRecentDeltas {
+  readonly entries: Map<
+    number,
+    { readonly event: ManagedSessionEvent; readonly bytes: number }
+  >;
+  bytes: number;
+}
+
+/**
+ * Process-shared bounded cache of recently settled `message.delta` events.
+ * Live `events/push` and SSE readers draining just behind `turn.settled` hit
+ * this cache without querying the Store, while total settled-delta heap across
+ * all resident sessions stays hard-capped.
+ */
+export class ManagedRecentDeltaCache {
+  private readonly owners = new WeakMap<object, AuthorityRecentDeltas>();
+  private readonly order = new Set<AuthorityRecentDeltas>();
+  private readonly collected = new FinalizationRegistry<AuthorityRecentDeltas>(
+    (bucket) => this.release(bucket),
+  );
+  private size = 0;
+
+  constructor(private readonly limitBytes: number) {}
+
+  get bytes(): number {
+    return this.size;
+  }
+
+  put(owner: object, events: readonly ManagedSessionEvent[]): void {
+    if (events.length === 0 || this.limitBytes <= 0) return;
+    let bucket = this.owners.get(owner);
+    if (bucket === undefined) {
+      bucket = { entries: new Map(), bytes: 0 };
+      this.owners.set(owner, bucket);
+      this.collected.register(owner, bucket);
+    }
+    for (const event of events) {
+      if (bucket.entries.has(event.sequence)) continue;
+      const text = event.payload['text'];
+      const cost =
+        RECENT_DELTA_ENTRY_OVERHEAD_BYTES +
+        (typeof text === 'string' ? text.length * 2 : 0);
+      if (cost > this.limitBytes) continue;
+      bucket.entries.set(event.sequence, { event, bytes: cost });
+      bucket.bytes += cost;
+      this.size += cost;
+    }
+    if (bucket.entries.size > 0) {
+      this.order.delete(bucket);
+      this.order.add(bucket);
+      this.evict();
+    }
+  }
+
+  get(owner: object, sequence: number): ManagedSessionEvent | undefined {
+    const bucket = this.owners.get(owner);
+    if (bucket === undefined) return undefined;
+    const entry = bucket.entries.get(sequence);
+    if (entry === undefined) return undefined;
+    this.order.delete(bucket);
+    this.order.add(bucket);
+    return entry.event;
+  }
+
+  private evict(): void {
+    for (const bucket of this.order) {
+      if (this.size <= this.limitBytes) return;
+      for (const [sequence, entry] of bucket.entries) {
+        if (this.size <= this.limitBytes) break;
+        bucket.entries.delete(sequence);
+        bucket.bytes -= entry.bytes;
+        this.size -= entry.bytes;
+      }
+      if (bucket.entries.size === 0) this.order.delete(bucket);
+    }
+  }
+
+  private release(bucket: AuthorityRecentDeltas): void {
+    this.order.delete(bucket);
+    this.size -= bucket.bytes;
+    bucket.entries.clear();
+    bucket.bytes = 0;
+  }
+}
+
+const sharedRecentDeltas = new ManagedRecentDeltaCache(
+  DEFAULT_RECENT_DELTA_CACHE_BYTES,
+);
 
 /**
  * The semantic authority for one Managed Session. It validates complete
@@ -434,6 +579,28 @@ export interface OpenManagedSessionAuthorityOptions {
  * physical serialization, fencing and durability.
  */
 export class LocalManagedSessionAuthority {
+  private readonly checkpointHistory: ManagedCheckpointHistory | undefined;
+  private readonly eventInterner: ManagedSessionEventInterner;
+  private readonly canEvictDeltas: boolean;
+  private readonly canEvictOrdinaryTransactions: boolean;
+  private readonly maxOrdinaryTransactions: number;
+  private readonly recentDeltas: ManagedRecentDeltaCache;
+  private hasEvictedDeltas = false;
+  private hasEvictedTransactions = false;
+  private readonly streamedDeltaFirstSequence = new Map<string, number>();
+  private readonly unsettledDeltasByTurn = new Map<
+    string,
+    Array<{
+      readonly event: ManagedSessionEvent;
+      readonly commandKey?: string;
+    }>
+  >();
+  private readonly extensionTransactions = new Map<
+    string,
+    ManagedSessionCommittedTransaction
+  >();
+  private readonly extensionCommandIdToOperation = new Map<string, string>();
+  private readonly installedActivations = new Set<string>();
   private constructor(
     private readonly journal: ManagedSessionJournalHandle,
     private readonly sessionKey: ManagedSessionKey,
@@ -451,21 +618,36 @@ export class LocalManagedSessionAuthority {
     private lastRecordUuid: string | null,
     private activation: ManagedSessionActivationState | undefined,
     private readonly resources: ManagedSessionResourceStore | undefined,
-  ) {}
+    recentDeltaCache: ManagedRecentDeltaCache = sharedRecentDeltas,
+    maxOrdinaryTransactions: number = MANAGED_SESSION_DEFAULT_MAX_ORDINARY_TRANSACTIONS,
+  ) {
+    this.checkpointHistory =
+      resources && new ManagedCheckpointHistory(resources);
+    this.eventInterner = createManagedSessionEventInterner(sessionKey);
+    this.canEvictDeltas = journal.readCommittedEvents !== undefined;
+    this.canEvictOrdinaryTransactions = journal.lookupTransaction !== undefined;
+    this.maxOrdinaryTransactions = Math.max(0, maxOrdinaryTransactions);
+    this.recentDeltas = recentDeltaCache;
+  }
 
   private writeFailure: Error | undefined;
+  private unsettledActivationRenewal?: {
+    readonly activation: ManagedSessionActivationState;
+    readonly leaseDurationMs: number;
+    readonly renewalSeq: number;
+  };
   /**
    * The transaction whose append outcome the journal has not settled yet.
-   * While it is held the log is not dead: the next append asks the journal
-   * whether these records landed and applies them here if they did, so a
-   * writer lease that lapsed under an outage can re-attest instead of
-   * fencing the Session for good.
+   * While it is held the log is not dead: resume asks the journal whether
+   * these exact bytes landed and, when the head has not moved, submits them
+   * again under the same command. A writer lease that lapsed under an outage
+   * can re-attest instead of fencing the Session for good.
    */
   private unsettledAppend:
     | {
         readonly key: string;
-        readonly marker: ManagedSessionCommitMarker;
-        readonly events: readonly ManagedSessionEvent[];
+        readonly parsed: ManagedSessionParsedTransaction;
+        readonly records: readonly unknown[];
         readonly branches: ReadonlySet<string>;
         readonly lastRecordUuid: string;
         readonly extension?: {
@@ -477,7 +659,7 @@ export class LocalManagedSessionAuthority {
   private recoveryBlocked = false;
   private queue: Promise<unknown> = Promise.resolve();
   private retirementPreparation?: Promise<readonly unknown[]>;
-  private readonly eventIds = new Set<string>();
+  private readonly eventIds = new Map<string, ManagedSessionEvent>();
   private readonly latestByKind = new Map<
     ManagedSessionEventKind,
     ManagedSessionEvent
@@ -580,6 +762,12 @@ export class LocalManagedSessionAuthority {
     return this.compactedThrough;
   }
 
+  get activeHistoryMaintenance(): HistoryMaintenance | undefined {
+    return this.extensionRecordsInDomain('history_maintenance')
+      .map((entry) => parseHistoryMaintenance(entry.record))
+      .find((record) => record.phase !== 'settled');
+  }
+
   get sessionHeader(): ManagedSessionHeader {
     return this.header;
   }
@@ -604,6 +792,7 @@ export class LocalManagedSessionAuthority {
   get hasSessionContent(): boolean {
     return (
       this.compactedThrough > 0 ||
+      this.hasEvictedDeltas ||
       this.events.some((event) => event.kind !== 'activation.changed')
     );
   }
@@ -636,24 +825,7 @@ export class LocalManagedSessionAuthority {
     options: OpenManagedSessionAuthorityOptions,
   ): Promise<LocalManagedSessionAuthority> {
     const now = options.now ?? (() => Date.now());
-    if (options.journal !== undefined && options.lease !== undefined) {
-      throw new ManagedSessionRecordError(
-        'journal and a compatibility local lease cannot be supplied together.',
-      );
-    }
-    const journal =
-      options.journal ??
-      (options.lease === undefined
-        ? undefined
-        : LocalJsonlManagedSessionJournalStore.fromLease(
-            options.lease,
-            options.sessionKey,
-          ));
-    if (journal === undefined) {
-      throw new ManagedSessionRecordError(
-        'a Managed Session journal handle is required.',
-      );
-    }
+    const { journal } = options;
     const scan = await journal.read();
     if (options.expectedCommitProof !== undefined) {
       const expected = options.expectedCommitProof;
@@ -689,7 +861,6 @@ export class LocalManagedSessionAuthority {
       }
       header = parseManagedSessionHeader({
         formatVersion: MANAGED_SESSION_FORMAT_VERSION,
-        minimumReader: MANAGED_SESSION_MINIMUM_READER,
         sessionKey: options.sessionKey,
         engine: 'managed',
         definitionRef: options.create.definitionRef,
@@ -730,6 +901,41 @@ export class LocalManagedSessionAuthority {
       await journal.appendTransaction(records);
       lastRecordUuid = uuid;
     }
+    const canEvictDeltas = journal.readCommittedEvents !== undefined;
+    const canEvictOrdinaryTransactions =
+      journal.lookupTransaction !== undefined;
+    const maxOrdinaryTransactions = Math.max(
+      0,
+      options.maxOrdinaryTransactions ??
+        MANAGED_SESSION_DEFAULT_MAX_ORDINARY_TRANSACTIONS,
+    );
+    const evicted = evictManagedSessionJournal(scan, {
+      evictDeltas: canEvictDeltas,
+      evictOrdinaryTransactions: canEvictOrdinaryTransactions,
+      maxOrdinaryTransactions,
+    });
+    const initialEvents = evicted.events;
+    const ordinaryTransactions = new Map<
+      string,
+      ManagedSessionCommittedTransaction
+    >();
+    for (const [key, tx] of evicted.transactions) {
+      if (!evicted.extensionKeys.has(key)) ordinaryTransactions.set(key, tx);
+    }
+    let evictedAnyTransaction = evicted.facts.evictedTransactions;
+    if (
+      canEvictOrdinaryTransactions &&
+      ordinaryTransactions.size > maxOrdinaryTransactions
+    ) {
+      let toDrop = ordinaryTransactions.size - maxOrdinaryTransactions;
+      for (const key of ordinaryTransactions.keys()) {
+        if (toDrop <= 0) break;
+        ordinaryTransactions.delete(key);
+        toDrop--;
+        evictedAnyTransaction = true;
+      }
+    }
+
     const authority = new LocalManagedSessionAuthority(
       journal,
       options.sessionKey,
@@ -737,17 +943,65 @@ export class LocalManagedSessionAuthority {
       options.version,
       now,
       header,
-      scan.events,
-      scan.transactions,
+      initialEvents,
+      ordinaryTransactions,
       scan.committed,
       scan.lastMarkerDigest,
       lastRecordUuid,
       scan.activation,
       options.resources,
+      options.recentDeltaCache,
+      maxOrdinaryTransactions,
     );
-    const branches = await authority.validateRecoveryFacts(scan.events);
-    for (const event of scan.events) {
-      authority.eventIds.add(event.eventId);
+    for (const key of evicted.extensionKeys) {
+      authority.extensionTransactions.set(key, evicted.transactions.get(key)!);
+    }
+    for (const [cmdId, op] of evicted.extensionCommandIdToOperation) {
+      authority.extensionCommandIdToOperation.set(cmdId, op);
+    }
+    for (const activationId of evicted.facts.installedActivations) {
+      authority.installedActivations.add(activationId);
+    }
+    authority.hasEvictedTransactions = evictedAnyTransaction;
+    if (canEvictDeltas) {
+      authority.hasEvictedDeltas = evicted.facts.evictedDeltas;
+      for (const [messageId, seq] of evicted.facts.streamedDeltaFirstSequence) {
+        authority.streamedDeltaFirstSequence.set(messageId, seq);
+      }
+      if (evicted.facts.latestEvictedDelta !== undefined) {
+        authority.latestByKind.set(
+          'message.delta',
+          evicted.facts.latestEvictedDelta,
+        );
+      }
+      const unsettledDeltaEvents = initialEvents.filter(
+        (event) => event.kind === 'message.delta',
+      );
+      if (unsettledDeltaEvents.length > 0) {
+        const singleEventKeyBySeq = new Map<number, string>();
+        for (const [key, tx] of ordinaryTransactions) {
+          if (tx.receipt.firstSequence === tx.receipt.lastSequence) {
+            singleEventKeyBySeq.set(tx.receipt.firstSequence, key);
+          }
+        }
+        for (const event of unsettledDeltaEvents) {
+          const turnId = event.payload['turnId'];
+          if (typeof turnId !== 'string') continue;
+          let list = authority.unsettledDeltasByTurn.get(turnId);
+          if (list === undefined) {
+            list = [];
+            authority.unsettledDeltasByTurn.set(turnId, list);
+          }
+          const commandKey = singleEventKeyBySeq.get(event.sequence);
+          list.push(
+            commandKey === undefined ? { event } : { event, commandKey },
+          );
+        }
+      }
+    }
+    const branches = await authority.validateRecoveryFacts(initialEvents);
+    for (const event of initialEvents) {
+      authority.eventIds.set(event.eventId, event);
       if (event.kind === 'domain.committed') {
         authority.recordDomainEvent(event);
       }
@@ -774,16 +1028,7 @@ export class LocalManagedSessionAuthority {
     sessionId: string;
     transcriptPath: string;
   }): Promise<SessionWriterLease> {
-    return SessionWriterLease.acquire({
-      runtimeBaseDir: options.runtimeBaseDir,
-      sessionId: options.sessionId,
-      transcriptPath: options.transcriptPath,
-      takeoverPolicy: 'certified',
-      lockSchema: {
-        schemaVersion: 3,
-        formatVersion: MANAGED_SESSION_FORMAT_VERSION,
-      },
-    });
+    return acquireLocalManagedSessionWriter(options);
   }
 
   /** The commit position the current log stands at, for sealing or proofs. */
@@ -803,13 +1048,13 @@ export class LocalManagedSessionAuthority {
    * keeps a lock that a default acquire declines, so the authoritative log
    * stays closed to writers that do not know how to take it over.
    */
-  async close(): Promise<void> {
+  async close(wake?: ManagedSessionWakeStamp): Promise<void> {
     if (this.retirementPreparation) {
       throw new ManagedSessionConflictError(
         'original CSI retirement owns the final boundary.',
       );
     }
-    await this.journal.seal(this.commitProof);
+    await this.journal.seal(this.commitProof, wake);
   }
 
   /**
@@ -849,6 +1094,14 @@ export class LocalManagedSessionAuthority {
     return this.latestByKind.get(kind);
   }
 
+  hasCommittedEvent(eventId: string): boolean {
+    return this.eventIds.has(eventId);
+  }
+
+  committedEvent(eventId: string): ManagedSessionEvent | undefined {
+    return this.eventIds.get(eventId);
+  }
+
   /**
    * The first committed `tool.receipt` for an execution call, in the same
    * order a scan from sequence 1 would return.
@@ -857,8 +1110,27 @@ export class LocalManagedSessionAuthority {
     return this.receiptsByExecutionCall.get(executionCallId);
   }
 
+  /** Whether the message had already streamed when this event committed. */
+  hasMessageDeltaBefore(messageId: string, sequence: number): boolean {
+    const first = this.streamedDeltaFirstSequence.get(messageId);
+    return first !== undefined && first < sequence;
+  }
+
   private indexCommittedEvent(event: ManagedSessionEvent): void {
-    this.latestByKind.set(event.kind, event);
+    const previous = this.latestByKind.get(event.kind);
+    if (previous === undefined || event.sequence >= previous.sequence) {
+      this.latestByKind.set(event.kind, event);
+    }
+    if (event.kind === 'message.delta') {
+      const messageId = event.payload['messageId'];
+      if (
+        typeof messageId === 'string' &&
+        !this.streamedDeltaFirstSequence.has(messageId)
+      ) {
+        this.streamedDeltaFirstSequence.set(messageId, event.sequence);
+      }
+      return;
+    }
     if (event.kind !== 'tool.receipt') return;
     const executionCallId = event.payload['executionCallId'];
     if (
@@ -871,26 +1143,70 @@ export class LocalManagedSessionAuthority {
   }
 
   /**
-   * Every committed event in an inclusive sequence range.
+   * Message IDs that emitted at least one committed `message.delta` event at
+   * or before `throughSequence`. Stays accurate after settled deltas are
+   * evicted from memory and avoids rescanning the log on every read.
+   */
+  streamedDeltaMessageIds(throughSequence: number): Set<string> {
+    const ids = new Set<string>();
+    for (const [messageId, firstSequence] of this.streamedDeltaFirstSequence) {
+      if (firstSequence <= throughSequence) ids.add(messageId);
+    }
+    return ids;
+  }
+
+  private lowerBoundSequence(targetSequence: number): number {
+    let lo = 0;
+    let hi = this.events.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (this.events[mid]!.sequence < targetSequence) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo;
+  }
+
+  private eventAtSequence(sequence: number): ManagedSessionEvent | undefined {
+    if (sequence < 1 || sequence > this.committed) return undefined;
+    if (!this.hasEvictedDeltas) {
+      return this.events[sequence - 1];
+    }
+    const index = this.lowerBoundSequence(sequence);
+    const event = this.events[index];
+    return event?.sequence === sequence ? event : undefined;
+  }
+
+  /**
+   * Every retained committed event in an inclusive sequence range.
    *
    * Same reason as {@link lastEventOfKind} for not going through the paged
    * read: a caller describing a range has to see all of it, and a page would
-   * silently truncate the description.
+   * silently truncate the description. When the journal supports on-demand
+   * event reads, settled turns' `message.delta` events may be evicted from
+   * memory; all non-delta semantic events and unsettled turns' deltas remain.
    */
   eventsInSequenceRange(
     fromSequence: number,
     toSequence: number,
   ): readonly ManagedSessionEvent[] {
     if (!(fromSequence <= toSequence)) return [];
-    // Journal validation keeps every sequence from 1; no prefix is evicted.
-    return this.events.slice(
-      Math.max(0, Math.ceil(fromSequence) - 1),
-      Math.max(0, Math.floor(toSequence)),
-    );
+    const startSeq = Math.max(1, Math.ceil(fromSequence));
+    const endSeq = Math.floor(toSequence);
+    if (startSeq > endSeq) return [];
+    if (!this.hasEvictedDeltas) {
+      return this.events.slice(startSeq - 1, endSeq);
+    }
+    const lo = this.lowerBoundSequence(startSeq);
+    const hi = this.lowerBoundSequence(endSeq + 1);
+    return this.events.slice(lo, hi);
   }
 
   /**
-   * Bounded read of the committed prefix. It never needs a live Harness.
+   * Bounded read of the retained committed prefix. It never needs a live
+   * Harness.
    */
   readEvents(
     options: { afterSequence?: number; limit?: number } = {},
@@ -903,29 +1219,141 @@ export class LocalManagedSessionAuthority {
     if (limit < 1) {
       throw new ManagedSessionRecordError('readEvents limit must be positive.');
     }
+    const startSeq = Math.max(1, (Math.floor(after) || 0) + 1);
+    const start = !this.hasEvictedDeltas
+      ? startSeq - 1
+      : this.lowerBoundSequence(startSeq);
     const out: ManagedSessionEvent[] = [];
-    const start = Math.max(0, Math.floor(after) || 0);
     for (let index = start; index < this.events.length; index++) {
-      out.push(this.events[index]);
+      out.push(this.events[index]!);
       if (out.length === limit) break;
     }
     return out;
   }
 
-  /** Persists the accepted input and the wake intent in one transaction. */
+  /**
+   * Bounded contiguous read of the committed prefix, transparently filling any
+   * evicted `message.delta` gaps from the recent-delta cache or the durable
+   * journal store.
+   */
+  async readCommittedEvents(
+    options: { afterSequence?: number; limit?: number } = {},
+  ): Promise<readonly ManagedSessionEvent[]> {
+    const after = options.afterSequence ?? 0;
+    const limit = Math.min(
+      options.limit ?? MANAGED_SESSION_LIMITS.defaultReadEvents,
+      MANAGED_SESSION_LIMITS.maxReadEvents,
+    );
+    if (limit < 1) {
+      throw new ManagedSessionRecordError('readEvents limit must be positive.');
+    }
+    const startSeq = Math.max(1, (Math.floor(after) || 0) + 1);
+    const endSeq = Math.min(this.committed, startSeq + limit - 1);
+    if (startSeq > endSeq) return [];
+    if (!this.hasEvictedDeltas) {
+      return this.events.slice(startSeq - 1, endSeq);
+    }
+    const expectedCount = endSeq - startSeq + 1;
+    const lo = this.lowerBoundSequence(startSeq);
+    const hi = this.lowerBoundSequence(endSeq + 1);
+    const inMemory = this.events.slice(lo, hi);
+    if (inMemory.length === expectedCount) return inMemory;
+    const merged: ManagedSessionEvent[] = [];
+    let memIdx = 0;
+    let missing = false;
+    for (let seq = startSeq; seq <= endSeq; seq++) {
+      const memEvent = inMemory[memIdx];
+      if (memEvent !== undefined && memEvent.sequence === seq) {
+        merged.push(memEvent);
+        memIdx++;
+        continue;
+      }
+      const cached = this.recentDeltas.get(this, seq);
+      if (cached !== undefined) {
+        merged.push(cached);
+        continue;
+      }
+      missing = true;
+      break;
+    }
+    if (!missing) return merged;
+    if (this.journal.readCommittedEvents === undefined) {
+      throw new ManagedSessionRecordError(
+        'evicted session events require a store-backed event reader.',
+      );
+    }
+    const fetched = await this.journal.readCommittedEvents({
+      afterSequence: startSeq - 1,
+      limit: expectedCount,
+    });
+    if (
+      fetched.length !== expectedCount ||
+      fetched[0]?.sequence !== startSeq ||
+      fetched.at(-1)?.sequence !== endSeq
+    ) {
+      throw new ManagedSessionRecordError(
+        `store returned incomplete committed events for sequences ${startSeq}..${endSeq}.`,
+      );
+    }
+    return fetched;
+  }
+
+  /**
+   * Persists the accepted input and the wake intent in one transaction.
+   * With a `replacement`, the replaced input's turn settles `cancelled`
+   * (model-free) in the SAME transaction that commits the new input — the
+   * self-paced loop wakeup's single-unfired invariant: a re-arm must never
+   * leave two unfired inputs pending, even across a crash between the
+   * settle and the arm. The caller publishes the turn-result body
+   * (`resultRef`) and owns the guard that the replaced turn never started;
+   * the fixed `turn:<turnId>` event id here refuses a turn that already
+   * settled.
+   */
   submitInput(
     command: ManagedSessionCommand,
     input: ManagedSessionInputRequest,
+    replacement?: {
+      readonly turnId: string;
+      readonly stopReason: string;
+      readonly resultRef: ManagedSessionDurableRef;
+    },
   ): Promise<ManagedSessionCommitReceipt> {
-    return this.runSerial(() =>
+    return this.runSerial(() => {
       // Read inside the lock: the committed sequence moves as other
       // transactions commit.
-      this.commit(
+      const occurredAt = this.now();
+      if (replacement === undefined) {
+        return this.commit(
+          command,
+          inputEvents(command, input, this.committed + 1, occurredAt),
+          INPUT_ACTORS,
+        );
+      }
+      const settle = {
+        v: MANAGED_SESSION_FORMAT_VERSION,
+        sequence: this.committed + 1,
+        eventId: `turn:${replacement.turnId}`,
+        sessionKey: command.sessionKey,
+        kind: 'turn.settled',
+        occurredAt,
+        payload: {
+          turnId: replacement.turnId,
+          outcome: 'cancelled',
+          stopReason: replacement.stopReason,
+          resultRef: replacement.resultRef,
+          usageRef: null,
+          pendingOwnersRef: null,
+        },
+      };
+      return this.commit(
         command,
-        inputEvents(command, input, this.committed + 1, this.now()),
-        INPUT_ACTORS,
-      ),
-    );
+        [
+          settle,
+          ...inputEvents(command, input, this.committed + 2, occurredAt),
+        ],
+        [{ class: 'authority' }, ...INPUT_ACTORS],
+      );
+    });
   }
 
   /**
@@ -1190,7 +1618,7 @@ export class LocalManagedSessionAuthority {
       | ManagedSessionCommand
       | ((state: Buffer, coveredSequence: number) => ManagedSessionCommand),
     request: {
-      state: Buffer;
+      state: Buffer | HarnessCheckpointV1;
       boundary: string | null;
       toolAction?: {
         readonly requestId: string;
@@ -1222,14 +1650,17 @@ export class LocalManagedSessionAuthority {
       const checkpointId = `ckpt-${this.committed + (action ? 2 : 1)}`;
       const covered = this.committed;
       const previousCheckpointId = previous?.checkpointId ?? null;
-      const parsed = tryParseHarnessCheckpointV1(request.state);
-      const state =
-        parsed.ok &&
-        (parsed.checkpoint.identity.checkpointId !== checkpointId ||
-          parsed.checkpoint.identity.coveredSequence !== covered ||
-          parsed.checkpoint.identity.previousCheckpointId !==
-            previousCheckpointId)
-          ? encodeHarnessCheckpointV1({
+      const parsed = Buffer.isBuffer(request.state)
+        ? tryParseHarnessCheckpointV1(request.state)
+        : {
+            ok: true as const,
+            checkpoint: parseHarnessCheckpointObject(
+              request.state as unknown as ManagedSessionJsonValue,
+            ),
+          };
+      const prepared = parsed.ok
+        ? await this.checkpointHistory!.prepare(
+            {
               ...parsed.checkpoint,
               identity: {
                 ...parsed.checkpoint.identity,
@@ -1237,12 +1668,12 @@ export class LocalManagedSessionAuthority {
                 coveredSequence: covered,
                 previousCheckpointId,
               },
-              resume: {
-                ...parsed.checkpoint.resume,
-                throughSequence: covered,
-              },
-            })
-          : request.state;
+              resume: { ...parsed.checkpoint.resume, throughSequence: covered },
+            },
+            previous?.stateRef,
+          )
+        : undefined;
+      const state = prepared?.bytes ?? (request.state as Buffer);
       const assignedCommand =
         typeof command === 'function' ? command(state, covered) : command;
       const stateRef = await store.publish('managed-checkpoint', state);
@@ -1303,6 +1734,7 @@ export class LocalManagedSessionAuthority {
           'checkpoint was committed but not recorded.',
         );
       }
+      if (prepared) this.checkpointHistory!.remember(stateRef, prepared);
       return { receipt, checkpoint };
     });
   }
@@ -1322,6 +1754,7 @@ export class LocalManagedSessionAuthority {
         readonly outcome: string;
         readonly stopReason: string | null;
         readonly resultRef: ManagedSessionDurableRef;
+        readonly usageRef?: ManagedSessionDurableRef | null;
         readonly occurredAt: number;
         readonly eventId: string;
       };
@@ -1333,7 +1766,7 @@ export class LocalManagedSessionAuthority {
           readonly previousCheckpointId: string | null;
         },
         previous: HarnessCheckpointV1,
-      ) => Buffer;
+      ) => Buffer | HarnessCheckpointV1;
     },
     actor: ManagedSessionActor,
   ): Promise<ManagedSessionCheckpointReceipt> {
@@ -1373,7 +1806,14 @@ export class LocalManagedSessionAuthority {
         },
         previous,
       );
-      const parsed = tryParseHarnessCheckpointV1(state);
+      const parsed = Buffer.isBuffer(state)
+        ? tryParseHarnessCheckpointV1(state)
+        : {
+            ok: true as const,
+            checkpoint: parseHarnessCheckpointObject(
+              state as unknown as ManagedSessionJsonValue,
+            ),
+          };
       if (!parsed.ok) {
         throw new ManagedSessionRecordError(
           parsed.message ?? 'turn-complete checkpoint state is not Harness v1.',
@@ -1400,7 +1840,14 @@ export class LocalManagedSessionAuthority {
           'turn-complete checkpoint requires no pending Harness work.',
         );
       }
-      const stateRef = await store.publish('managed-checkpoint', state);
+      const prepared = await this.checkpointHistory!.prepare(
+        parsed.checkpoint,
+        this.checkpoint?.stateRef,
+      );
+      const stateRef = await store.publish(
+        'managed-checkpoint',
+        prepared.bytes,
+      );
       const subject = {
         type: 'activation' as const,
         scopeId: held.activationId,
@@ -1423,7 +1870,7 @@ export class LocalManagedSessionAuthority {
               outcome: request.turn.outcome,
               stopReason: request.turn.stopReason,
               resultRef: request.turn.resultRef,
-              usageRef: null,
+              usageRef: request.turn.usageRef ?? null,
               pendingOwnersRef: null,
             },
           },
@@ -1452,14 +1899,16 @@ export class LocalManagedSessionAuthority {
           'checkpoint was committed but not recorded.',
         );
       }
+      this.checkpointHistory!.remember(stateRef, prepared);
       return { receipt, checkpoint };
     });
   }
 
   /**
-   * Reads the state the newest checkpoint references. A checkpoint whose body
-   * cannot be resolved is a blocked recovery, not an empty one, so the failure
-   * from the resource store is allowed to propagate.
+   * Reads the physical bytes the newest checkpoint references. Paged roots are
+   * not Harness v1; use readParsedCheckpointState for a logical Harness view.
+   * A checkpoint whose body cannot be resolved is a blocked recovery, not an
+   * empty one, so resource-store failures propagate.
    */
   async readCheckpointState(): Promise<Buffer | undefined> {
     const current = this.checkpoint;
@@ -1471,6 +1920,19 @@ export class LocalManagedSessionAuthority {
       );
     }
     return store.read(current.stateRef);
+  }
+
+  async readParsedCheckpointState(): Promise<
+    HarnessCheckpointParseResult | undefined
+  > {
+    const current = this.checkpoint;
+    if (!current) return undefined;
+    if (!this.checkpointHistory) {
+      throw new ManagedSessionRecordError(
+        'a resource store is required to read checkpoints.',
+      );
+    }
+    return this.checkpointHistory.tryRead(current.stateRef);
   }
 
   /**
@@ -1489,13 +1951,11 @@ export class LocalManagedSessionAuthority {
     if (expected === undefined) {
       return { status: 'blocked', reason: 'missing_checkpoint' };
     }
-    let bytes: Buffer;
+    let parsed: HarnessCheckpointParseResult;
     try {
-      const state = await this.readCheckpointState();
-      if (state === undefined) {
-        return { status: 'blocked', reason: 'missing_state' };
-      }
-      bytes = state;
+      const state = await this.readParsedCheckpointState();
+      if (!state) return { status: 'blocked', reason: 'missing_state' };
+      parsed = state;
     } catch (error) {
       if (error instanceof ManagedSessionRecordError) {
         return {
@@ -1506,7 +1966,6 @@ export class LocalManagedSessionAuthority {
       }
       throw error;
     }
-    const parsed = tryParseHarnessCheckpointV1(bytes);
     if (!parsed.ok) {
       return {
         status: 'blocked',
@@ -1541,6 +2000,7 @@ export class LocalManagedSessionAuthority {
     request: {
       domain: ManagedSessionDomain;
       content: Readonly<Record<string, unknown>>;
+      configBinding?: ManagedConfigBinding;
     },
     actor: ManagedSessionActor,
   ): Promise<ManagedSessionDomainReceipt> {
@@ -1561,21 +2021,62 @@ export class LocalManagedSessionAuthority {
       // Refused before publishing, so a retry loop leaves no body behind.
       this.assertCommandWritable(command);
       this.assertExpectedSequence(command);
-      if (managedSessionDomainCarriesRecord(request.domain)) {
-        // The fence in commit() stays the backstop for the event channels;
-        // validating the record here keeps a refused domain commit from
-        // leaving a published envelope no event will ever reference.
-        const validated = validateManagedReaderFacingRecord(
-          request.content['record'],
-          this.sessionKey.sessionId,
-        );
-        if ('error' in validated) {
-          throw new ManagedSessionRecordError(
-            `${request.domain} record contains an invalid reader-facing record: ${validated.error}`,
-          );
-        }
-      }
+      assertManagedSessionDomainRecordContent(
+        request.domain,
+        request.content,
+        this.sessionKey.sessionId,
+      );
       const previous = this.domainRecords.get(request.domain);
+      if (request.domain === 'config_install') {
+        if (isManagedExtensionConfig(request.content)) {
+          const content = parseManagedConfigInstallContent(request.content);
+          const saved = previous
+            ? JSON.parse(
+                (await store.read(previous.recordRef)).toString('utf8'),
+              )
+            : undefined;
+          assertManagedConfigInstallSuccessor(
+            isManagedExtensionConfig(saved)
+              ? parseManagedConfigInstallRecord(saved)
+              : undefined,
+            content,
+          );
+          if (
+            content.command.operationId !== command.commandId ||
+            (content.phase === 'committed'
+              ? JSON.stringify(request.configBinding) !==
+                JSON.stringify(managedConfigBinding(content))
+              : request.configBinding !== undefined)
+          )
+            throw new ManagedSessionConflictError(
+              'Extension configuration binding conflicts.',
+            );
+        } else {
+          const saved = previous
+            ? JSON.parse(
+                (await store.read(previous.recordRef)).toString('utf8'),
+              )
+            : undefined;
+          const commandBody = request.content['command'];
+          if (
+            isManagedExtensionConfig(saved) ||
+            request.content['kind'] !== 'hosted-mcp-settings' ||
+            !commandBody ||
+            typeof commandBody !== 'object' ||
+            !('expectedRevision' in commandBody) ||
+            commandBody.expectedRevision !== (previous?.revision ?? 0) ||
+            request.configBinding !== undefined
+          ) {
+            throw new ManagedSessionConflictError(
+              'MCP settings revision conflicts.',
+            );
+          }
+        }
+      } else if (request.configBinding !== undefined) {
+        throw new ManagedSessionConflictError(
+          'Only an extension configuration install may bind configuration.',
+        );
+      }
       let content = request.content;
       const incomingTitleRevision = content['managedRenameRevision'];
       if (
@@ -1649,9 +2150,27 @@ export class LocalManagedSessionAuthority {
               recordRef,
             },
           },
+          ...(request.configBinding
+            ? [
+                {
+                  v: MANAGED_SESSION_FORMAT_VERSION,
+                  sequence: this.committed + 2,
+                  eventId: `config-bound:${request.configBinding.revision}`,
+                  sessionKey: command.sessionKey,
+                  kind: 'config.bound' as const,
+                  occurredAt: this.now(),
+                  payload: { ...request.configBinding },
+                },
+              ]
+            : []),
         ],
-        [actor],
+        request.configBinding ? [actor, actor] : [actor],
       );
+      if (receipt.replayed) {
+        throw new ManagedSessionConflictError(
+          `command ${command.commandId} was committed without a domain record.`,
+        );
+      }
       return { receipt, recordRef, revision };
     });
   }
@@ -1673,6 +2192,45 @@ export class LocalManagedSessionAuthority {
     },
     actor: ManagedSessionActor,
   ): Promise<ManagedSessionExtensionReceipt> {
+    return this.commitExtensionRecordWithCompaction(command, request, actor);
+  }
+
+  commitHistoryMaintenance(
+    command: ManagedSessionCommand,
+    request: {
+      readonly record: HistoryMaintenance;
+      readonly compaction?: ManagedHistoryCompaction;
+    },
+    actor: ManagedSessionActor,
+  ): Promise<ManagedSessionExtensionReceipt> {
+    if (actor.class !== 'harness' || actor.activation === undefined)
+      return Promise.reject(
+        new ManagedSessionConflictError(
+          'History maintenance requires the current Harness.',
+        ),
+      );
+    return this.commitExtensionRecordWithCompaction(
+      command,
+      { domain: 'history_maintenance', record: request.record },
+      { class: 'trusted_entry' },
+      request.compaction && { ...request.compaction, actor },
+      actor,
+    );
+  }
+
+  private async commitExtensionRecordWithCompaction(
+    command: ManagedSessionCommand,
+    request: {
+      readonly domain: ManagedSessionDomain;
+      readonly record: unknown;
+      readonly input?: ManagedSessionInputRequest;
+    },
+    actor: ManagedSessionActor,
+    compaction?: ManagedHistoryCompaction & {
+      readonly actor: ManagedSessionActor;
+    },
+    maintenanceActor?: ManagedSessionActor,
+  ): Promise<ManagedSessionExtensionReceipt> {
     const body = MANAGED_EXTENSION_RECORD_BODIES[request.domain];
     if (body === undefined) {
       throw new ManagedSessionRecordError(
@@ -1690,6 +2248,19 @@ export class LocalManagedSessionAuthority {
       // since.
       const replayed = this.replayedExtension(command);
       if (replayed !== undefined) return replayed;
+      if (request.domain === 'history_maintenance') {
+        const held = maintenanceActor?.activation;
+        const active = this.currentActivation;
+        if (
+          !held ||
+          active?.phase !== 'active' ||
+          active.activationId !== held.activationId ||
+          active.epoch !== held.epoch
+        )
+          throw new ManagedSessionConflictError(
+            'History maintenance requires the current Harness activation.',
+          );
+      }
       // Every refusal the caller decides runs before any body publishes.
       assertExtensionActor(actor.class);
       assertCommandIdentity(command);
@@ -1713,7 +2284,76 @@ export class LocalManagedSessionAuthority {
       if (request.domain !== 'child_run') {
         this.assertDomainAdmittable(request.domain);
       }
-      const parsed = body.parse(request.record);
+      const incoming = compaction
+        ? {
+            ...(request.record as HistoryMaintenance),
+            compactionRevision: this.committed + 1,
+          }
+        : request.record;
+      const parsed = body.parse(incoming);
+      if (request.domain === 'history_maintenance') {
+        const maintenance = parseHistoryMaintenance(parsed.record);
+        const active = this.activeHistoryMaintenance;
+        if (active && active.operationId !== maintenance.operationId)
+          throw new ManagedSessionConflictError(
+            'Session history maintenance is active.',
+          );
+        if (
+          (this.lastEventOfKind('context.compacted')?.sequence ?? 0) !==
+          maintenance.expectedCompactionRevision
+        )
+          throw new ManagedSessionConflictError(
+            'The history compaction revision changed.',
+          );
+        if (maintenance.phase === 'admitted') {
+          const settled = new Set(
+            this.events
+              .filter((event) => event.kind === 'turn.settled')
+              .map((event) => event.payload['turnId']),
+          );
+          const now = this.now();
+          if (
+            maintenance.historyCutSequence > this.committed ||
+            this.events.some(
+              (event) =>
+                (event.kind === 'message.committed' &&
+                  event.sequence > maintenance.historyCutSequence) ||
+                (event.kind === 'input.accepted' &&
+                  !settled.has(event.payload['turnId']) &&
+                  // A not-yet-due loop wakeup is deferred, not about to run:
+                  // it must not hold compaction for its whole delay window.
+                  // Its continuation re-reads guidance after a compaction, so
+                  // compacting beneath it is safe. A due loop input still blocks.
+                  !(
+                    event.payload['source'] === 'loop' &&
+                    typeof event.payload['notBefore'] === 'number' &&
+                    event.payload['notBefore'] > now
+                  )),
+            )
+          )
+            throw new ManagedSessionConflictError(
+              'Session history changed or has pending input.',
+            );
+        }
+        if (
+          (maintenance.outcome === 'compressed') !==
+          (compaction !== undefined)
+        )
+          throw new ManagedSessionConflictError(
+            'A compressed outcome commits together with its context snapshot.',
+          );
+        if (
+          compaction &&
+          (compaction.compactionId !== maintenance.operationId ||
+            compaction.toSequence !== maintenance.historyCutSequence ||
+            compaction.fromSequence !== this.compactedThroughSequence + 1 ||
+            (this.lastEventOfKind('context.compacted')?.sequence ?? 0) !==
+              maintenance.expectedCompactionRevision)
+        )
+          throw new ManagedSessionConflictError(
+            'The history compaction basis changed.',
+          );
+      }
       if (request.domain === 'child_run') {
         // The one domain carries two capabilities with independent gates
         // (H3's shell, H4's child agent), so its admission is per kind,
@@ -1768,7 +2408,7 @@ export class LocalManagedSessionAuthority {
         `managed-${request.domain}`,
         Buffer.from(JSON.stringify(parsed.record), 'utf8'),
       );
-      const sequence = this.committed + 1;
+      const sequence = this.committed + (compaction ? 2 : 1);
       const occurredAt = this.now();
       const eventId = `${request.domain}:${
         (this.domainRecords.get(request.domain)?.revision ?? 0) + 1
@@ -1790,6 +2430,27 @@ export class LocalManagedSessionAuthority {
         },
       ];
       const actors = [actor];
+      if (compaction) {
+        const held = compaction.actor.activation!;
+        values.unshift({
+          v: MANAGED_SESSION_FORMAT_VERSION,
+          sequence: sequence - 1,
+          eventId: `compaction:${compaction.compactionId}`,
+          sessionKey: command.sessionKey,
+          kind: 'context.compacted',
+          occurredAt,
+          subject: { type: 'activation', scopeId: held.activationId, ...held },
+          payload: {
+            compactionId: compaction.compactionId,
+            fromSequence: compaction.fromSequence,
+            toSequence: compaction.toSequence,
+            summaryRef: compaction.summaryRef,
+            replacedMessageIds: [...compaction.replacedMessageIds],
+            tokenCountsRef: null,
+          },
+        });
+        actors.unshift(compaction.actor);
+      }
       if (request.input !== undefined) {
         values.push(
           ...inputEvents(command, request.input, sequence + 1, occurredAt),
@@ -1853,7 +2514,7 @@ export class LocalManagedSessionAuthority {
     operation: string,
     commandId: string,
   ): CommittedExtensionOperation | undefined {
-    const previous = this.transactions.get(
+    const previous = this.extensionTransactions.get(
       managedSessionCommandKey(operation, commandId),
     );
     if (previous === undefined) {
@@ -1875,19 +2536,18 @@ export class LocalManagedSessionAuthority {
         readonly result: CommittedExtensionOperation;
       }
     | undefined {
-    for (const [key, previous] of this.transactions) {
-      if (!key.endsWith(`\u0000${commandId}`)) {
-        continue;
-      }
-      const result = this.operationFromTransaction(previous);
-      if (result !== undefined) {
-        return {
-          operation: key.slice(0, key.length - commandId.length - 1),
-          result,
-        };
-      }
+    const operation = this.extensionCommandIdToOperation.get(commandId);
+    if (operation === undefined) {
+      return undefined;
     }
-    return undefined;
+    const previous = this.extensionTransactions.get(
+      managedSessionCommandKey(operation, commandId),
+    );
+    if (previous === undefined) {
+      return undefined;
+    }
+    const result = this.operationFromTransaction(previous);
+    return result === undefined ? undefined : { operation, result };
   }
 
   private operationFromTransaction(
@@ -1912,7 +2572,7 @@ export class LocalManagedSessionAuthority {
           },
         };
       }
-      const event = this.events[sequence - 1];
+      const event = this.eventAtSequence(sequence);
       if (event?.kind === 'operation.replayed') {
         return {
           kind: 'replayed',
@@ -2088,6 +2748,12 @@ export class LocalManagedSessionAuthority {
     });
   }
 
+  private findInMemoryTransaction(
+    key: string,
+  ): ManagedSessionCommittedTransaction | undefined {
+    return this.extensionTransactions.get(key) ?? this.transactions.get(key);
+  }
+
   /**
    * A retried command returns what it committed, before anything is
    * published again.
@@ -2096,7 +2762,7 @@ export class LocalManagedSessionAuthority {
     command: ManagedSessionCommand,
     domain: ManagedSessionDomain,
   ): ManagedSessionDomainReceipt | undefined {
-    const previous = this.transactions.get(
+    const previous = this.findInMemoryTransaction(
       managedSessionCommandKey(command.operation, command.commandId),
     );
     if (
@@ -2142,7 +2808,7 @@ export class LocalManagedSessionAuthority {
   private replayedExtension(
     command: ManagedSessionCommand,
   ): ManagedSessionExtensionReceipt | undefined {
-    const previous = this.transactions.get(
+    const previous = this.findInMemoryTransaction(
       managedSessionCommandKey(command.operation, command.commandId),
     );
     if (
@@ -2966,7 +3632,10 @@ export class LocalManagedSessionAuthority {
     replay = false,
   ): Promise<void> {
     let refs: ReadonlyArray<ManagedSessionDurableRef | null> = [];
-    if (domain === 'mcp_configuration') {
+    if (domain === 'tool_stage') {
+      const stage = parseManagedToolStage(record);
+      refs = [stage.inputRef, stage.permissionRef, stage.resultRef];
+    } else if (domain === 'mcp_configuration') {
       refs = [parseMcpConfiguration(record).catalogRef];
     } else if (domain === 'mcp_operation') {
       const operation = parseMcpOperation(record);
@@ -2990,6 +3659,13 @@ export class LocalManagedSessionAuthority {
     } else if (domain === 'session_command') {
       const command = parseSessionCommand(record);
       refs = [command.argsRef, command.replyRef];
+    } else if (domain === 'history_maintenance') {
+      const maintenance = parseHistoryMaintenance(record);
+      refs = [
+        maintenance.requestRef,
+        maintenance.candidateRef,
+        ...(maintenance.schemaVersion === 1 ? [] : [maintenance.modelStatsRef]),
+      ];
     } else if (domain === 'team_task') {
       const task = parseTeamTask(record);
       refs = [task.descriptionRef, task.metadataRef];
@@ -3000,6 +3676,8 @@ export class LocalManagedSessionAuthority {
       refs = [plan.planRef, plan.feedbackRef];
     } else if (domain === 'schedule') {
       refs = [parseScheduleRecord(record).promptRef];
+    } else if (domain === 'automation_run') {
+      refs = [parseAutomationRunRecord(record).gateOutputRef];
     } else if (domain === 'monitor_run') {
       const monitor = parseMonitorRun(record);
       refs = [
@@ -3107,6 +3785,8 @@ export class LocalManagedSessionAuthority {
       // extension record) while the commit itself replays.
       if (this.unsettledAppend !== undefined)
         await this.settleUnsettledAppend();
+      if (this.unsettledActivationRenewal !== undefined)
+        await this.settleActivationRenewal();
       return operation();
     };
     const pending = this.queue.then(run, run);
@@ -3139,6 +3819,34 @@ export class LocalManagedSessionAuthority {
     }
   }
 
+  private replayOrConflict(
+    command: ManagedSessionCommand,
+    previous: ManagedSessionCommittedTransaction,
+  ): ManagedSessionCommitReceipt {
+    if (previous.contentDigest !== command.contentDigest) {
+      throw new ManagedSessionConflictError(
+        `command ${command.commandId} was already committed with different content.`,
+      );
+    }
+    return {
+      ...previous.receipt,
+      committedSequence: this.committed,
+      replayed: true,
+    };
+  }
+
+  private async lookupEvictedTransaction(
+    command: ManagedSessionCommand,
+  ): Promise<ManagedSessionCommittedTransaction | undefined> {
+    if (
+      !this.hasEvictedTransactions ||
+      this.journal.lookupTransaction === undefined
+    ) {
+      return undefined;
+    }
+    return this.journal.lookupTransaction(command.operation, command.commandId);
+  }
+
   /**
    * `extension` names the one Stage H record event the caller prepared and
    * applies its revision once the transaction commits; any other event of a
@@ -3154,23 +3862,67 @@ export class LocalManagedSessionAuthority {
   ): Promise<ManagedSessionCommitReceipt> {
     this.assertCommandWritable(command);
     const key = managedSessionCommandKey(command.operation, command.commandId);
-    const previous = this.transactions.get(key);
+    const previous = this.findInMemoryTransaction(key);
     if (previous !== undefined) {
-      if (previous.contentDigest !== command.contentDigest) {
-        throw new ManagedSessionConflictError(
-          `command ${command.commandId} was already committed with different content.`,
-        );
+      return this.replayOrConflict(command, previous);
+    }
+    if (
+      command.expectedSequence !== undefined &&
+      command.expectedSequence !== this.committed
+    ) {
+      const lookedUp = await this.lookupEvictedTransaction(command);
+      if (lookedUp !== undefined) {
+        return this.replayOrConflict(command, lookedUp);
       }
-      return {
-        ...previous.receipt,
-        committedSequence: this.committed,
-        replayed: true,
-      };
     }
     this.assertExpectedSequence(command);
 
-    const events = values.map((value, index) => {
-      const event = parseManagedSessionEvent(value);
+    const parsedEvents = values.map((value) =>
+      parseManagedSessionEvent(value, this.eventInterner),
+    );
+    if (
+      this.hasEvictedTransactions &&
+      this.journal.lookupTransaction !== undefined &&
+      parsedEvents.some((event) => this.eventIds.has(event.eventId))
+    ) {
+      const lookedUp = await this.journal.lookupTransaction(
+        command.operation,
+        command.commandId,
+      );
+      if (lookedUp !== undefined) {
+        return this.replayOrConflict(command, lookedUp);
+      }
+    }
+
+    const events = parsedEvents.map((event, index) => {
+      const maintenance = this.activeHistoryMaintenance;
+      if (maintenance) {
+        const source = event.payload['source'];
+        if (
+          event.kind === 'message.committed' ||
+          event.kind === 'checkpoint.committed' ||
+          event.kind === 'turn.settled' ||
+          (event.kind === 'context.compacted' &&
+            (!extension ||
+              event.payload['compactionId'] !== maintenance.operationId)) ||
+          // A wake source is admitted during maintenance: the pump defers
+          // its turn until compaction settles, so refusing it would stall a
+          // delivery every sibling source parks instead.
+          (event.kind === 'input.accepted' &&
+            !isChildNotificationSource(source) &&
+            ![
+              'monitor',
+              'automation',
+              'channel',
+              'session_message',
+              'loop',
+              'pr_event',
+            ].includes(String(source)))
+        )
+          throw new ManagedSessionConflictError(
+            'Session history maintenance is active.',
+          );
+      }
       const actor = actors[index];
       assertManagedSessionEventActor(event, actor.class);
       if (!managedSessionKeysEqual(event.sessionKey, this.sessionKey)) {
@@ -3249,10 +4001,9 @@ export class LocalManagedSessionAuthority {
       encoded.reduce((sum, line) => sum + Buffer.byteLength(line, 'utf8'), 0),
     );
 
-    const { marker, records, lastRecordUuid } = this.encodeTransaction(
-      command,
-      events,
-    );
+    const { marker, commitDigest, records, lastRecordUuid } =
+      this.encodeTransaction(command, events);
+    const parsed = { events, marker, commitDigest };
 
     for (const event of events) {
       await this.assertReaderFacingBody(event);
@@ -3263,26 +4014,42 @@ export class LocalManagedSessionAuthority {
     // Events first, marker last: a crash before the marker leaves the
     // transaction invisible rather than half applied.
     try {
-      await this.journal.appendTransaction(records);
+      await this.journal.appendTransaction(records, parsed);
       this.lastRecordUuid = lastRecordUuid;
     } catch (cause) {
+      if (
+        cause instanceof ManagedSessionIdempotencyConflictError &&
+        this.journal.lookupTransaction !== undefined
+      ) {
+        const lookedUp = await this.journal.lookupTransaction(
+          command.operation,
+          command.commandId,
+        );
+        if (lookedUp !== undefined) {
+          return this.replayOrConflict(command, lookedUp);
+        }
+        throw new ManagedSessionConflictError(
+          `command ${command.commandId} was already committed with different content.`,
+        );
+      }
       if (cause instanceof ManagedSessionCommitRejectedError) throw cause;
       if (
         cause instanceof ManagedSessionAppendUnsettledError &&
         this.journal.settleAppend !== undefined
       ) {
-        // The store can prove the outcome later from its durable head, so keep
-        // the exact attempt instead of fencing a journal whose writer lease a
-        // recoverable outage lapsed.
+        // The store can prove the outcome from its durable head, so keep the
+        // exact bytes. Resume submits them again when the head has not moved;
+        // re-encoding would mint a new record digest and conflict with a
+        // commit that lands after this acknowledgement was lost.
         this.unsettledAppend = {
           key,
-          marker,
-          events,
+          parsed,
+          records,
           branches,
           lastRecordUuid,
           ...(extension === undefined ? {} : { extension }),
         };
-        throw cause;
+        return await this.resumeUnsettledAppend();
       }
       // Records may already be on disk, so the sequences this transaction
       // claimed are spent whether or not the marker landed.
@@ -3293,8 +4060,7 @@ export class LocalManagedSessionAuthority {
 
     return this.applyCommitted(
       key,
-      marker,
-      events,
+      parsed,
       branches,
       lastRecordUuid,
       extension,
@@ -3308,8 +4074,7 @@ export class LocalManagedSessionAuthority {
    */
   private applyCommitted(
     key: string,
-    marker: ManagedSessionCommitMarker,
-    events: readonly ManagedSessionEvent[],
+    { events, marker, commitDigest }: ManagedSessionParsedTransaction,
     branches: ReadonlySet<string>,
     lastRecordUuid: string,
     extension?: { readonly eventId: string; readonly apply: () => void },
@@ -3317,7 +4082,7 @@ export class LocalManagedSessionAuthority {
     this.lastRecordUuid = lastRecordUuid;
     for (const event of events) {
       this.events.push(event);
-      this.eventIds.add(event.eventId);
+      this.eventIds.set(event.eventId, event);
       this.indexCommittedEvent(event);
       if (event.kind === 'activation.changed') {
         this.activation = managedSessionActivationStateFrom(event);
@@ -3328,10 +4093,7 @@ export class LocalManagedSessionAuthority {
       this.recordRecoveryFacts(event, branches.has(event.eventId));
     }
     this.committed = marker.lastSequence;
-    this.lastMarkerDigest = managedToolDigest(
-      marker,
-      MANAGED_SESSION_LIMITS.maxCommitMarkerBytes,
-    );
+    this.lastMarkerDigest = commitDigest;
     const receipt: ManagedSessionCommitReceipt = {
       transactionId: marker.transactionId,
       commandId: marker.commandId,
@@ -3341,25 +4103,143 @@ export class LocalManagedSessionAuthority {
       committedSequence: this.committed,
       replayed: false,
     };
-    this.transactions.set(key, {
+    const txEntry: ManagedSessionCommittedTransaction = {
       receipt,
       contentDigest: marker.contentDigest,
-    });
+    };
+    if (
+      marker.operation === 'installActivation' &&
+      marker.commandId.endsWith(':active')
+    ) {
+      this.installedActivations.add(
+        marker.commandId.slice(0, -':active'.length),
+      );
+    }
+    const isExtensionTx = events.some(
+      (event) =>
+        event.kind === 'domain.committed' ||
+        event.kind === 'operation.replayed',
+    );
+    const isStageHOrReplayedTx = events.some(
+      (event) =>
+        event.kind === 'operation.replayed' ||
+        (event.kind === 'domain.committed' &&
+          MANAGED_EXTENSION_RECORD_BODIES[
+            event.payload['domain'] as ManagedSessionDomain
+          ] !== undefined),
+    );
+    if (isExtensionTx) {
+      this.extensionTransactions.set(key, txEntry);
+      if (
+        isStageHOrReplayedTx &&
+        !this.extensionCommandIdToOperation.has(marker.commandId)
+      ) {
+        this.extensionCommandIdToOperation.set(
+          marker.commandId,
+          marker.operation,
+        );
+      }
+    } else {
+      this.transactions.set(key, txEntry);
+    }
+    if (this.canEvictDeltas) {
+      const singleEventCommandKey =
+        !isExtensionTx && events.length === 1 ? key : undefined;
+      for (const event of events) {
+        if (event.kind === 'message.delta') {
+          const turnId = event.payload['turnId'];
+          if (typeof turnId === 'string') {
+            let list = this.unsettledDeltasByTurn.get(turnId);
+            if (list === undefined) {
+              list = [];
+              this.unsettledDeltasByTurn.set(turnId, list);
+            }
+            list.push(
+              singleEventCommandKey === undefined
+                ? { event }
+                : { event, commandKey: singleEventCommandKey },
+            );
+          }
+        } else if (event.kind === 'turn.settled') {
+          const turnId = event.payload['turnId'];
+          if (typeof turnId === 'string') {
+            this.evictSettledTurnDeltas(turnId);
+          }
+        }
+      }
+    }
+    if (
+      !isExtensionTx &&
+      this.canEvictOrdinaryTransactions &&
+      this.transactions.size > this.maxOrdinaryTransactions
+    ) {
+      let toDrop = this.transactions.size - this.maxOrdinaryTransactions;
+      for (const oldestKey of this.transactions.keys()) {
+        if (toDrop <= 0) break;
+        this.transactions.delete(oldestKey);
+        toDrop--;
+        this.hasEvictedTransactions = true;
+      }
+    }
     extension?.apply();
     return receipt;
   }
 
+  private evictSettledTurnDeltas(turnId: string): void {
+    const settled = this.unsettledDeltasByTurn.get(turnId);
+    if (settled === undefined || settled.length === 0) return;
+    this.unsettledDeltasByTurn.delete(turnId);
+    const evictedSequences = new Set<number>();
+    const evictedEvents: ManagedSessionEvent[] = [];
+    for (const entry of settled) {
+      evictedSequences.add(entry.event.sequence);
+      evictedEvents.push(entry.event);
+      this.eventIds.delete(entry.event.eventId);
+      if (entry.commandKey !== undefined) {
+        if (this.transactions.delete(entry.commandKey)) {
+          this.hasEvictedTransactions = true;
+        }
+      }
+    }
+    this.recentDeltas.put(this, evictedEvents);
+    let write = this.lowerBoundSequence(evictedEvents[0]!.sequence);
+    for (let read = write; read < this.events.length; read++) {
+      const candidate = this.events[read]!;
+      if (!evictedSequences.has(candidate.sequence)) {
+        this.events[write++] = candidate;
+      }
+    }
+    this.events.length = write;
+    this.hasEvictedDeltas = true;
+  }
+
   /**
    * Resolves the append the journal could not acknowledge. `landed` applies
-   * those records here, `absent` drops them, and an unsettled answer keeps the
-   * attempt so the next append asks again. Any other failure proves the log
-   * cannot be trusted and fences it for good.
+   * those records here. `absent` submits the same bytes once: the head not
+   * having moved is not proof the holder rolled back, and dropping the batch
+   * would fence the next commit if that holder then lands. An unsettled
+   * answer keeps the attempt so the next append asks again. A definite
+   * rejection drops the batch without stopping the writer. Other failures
+   * prove the log cannot be trusted and fence it for good.
    */
   private async settleUnsettledAppend(): Promise<void> {
-    const pending = this.unsettledAppend!;
+    if (this.unsettledAppend === undefined) return;
+    try {
+      await this.resumeUnsettledAppend();
+    } catch (cause) {
+      if (!(cause instanceof ManagedSessionCommitRejectedError)) throw cause;
+    }
+  }
+
+  private async resumeUnsettledAppend(): Promise<ManagedSessionCommitReceipt> {
+    const pending = this.unsettledAppend;
+    if (pending === undefined || this.journal.settleAppend === undefined) {
+      throw new ManagedSessionRecordError('no unsettled append to resume.');
+    }
+    const deadline = this.now() + UNSETTLED_RESUME_BUDGET_MS;
     let outcome: 'landed' | 'absent';
     try {
-      outcome = await this.journal.settleAppend!();
+      outcome = await this.settleUntilKnown(deadline);
     } catch (cause) {
       if (cause instanceof ManagedSessionAppendUnsettledError) throw cause;
       this.unsettledAppend = undefined;
@@ -3367,16 +4247,46 @@ export class LocalManagedSessionAuthority {
         cause instanceof Error ? cause : new Error(String(cause));
       throw cause;
     }
+    if (outcome === 'absent') {
+      try {
+        await this.journal.appendTransaction(pending.records, pending.parsed);
+      } catch (cause) {
+        if (cause instanceof ManagedSessionAppendUnsettledError) throw cause;
+        this.unsettledAppend = undefined;
+        if (cause instanceof ManagedSessionCommitRejectedError) throw cause;
+        this.writeFailure =
+          cause instanceof Error ? cause : new Error(String(cause));
+        throw cause;
+      }
+    }
     this.unsettledAppend = undefined;
-    if (outcome === 'landed') {
-      this.applyCommitted(
-        pending.key,
-        pending.marker,
-        pending.events,
-        pending.branches,
-        pending.lastRecordUuid,
-        pending.extension,
-      );
+    return this.applyCommitted(
+      pending.key,
+      pending.parsed,
+      pending.branches,
+      pending.lastRecordUuid,
+      pending.extension,
+    );
+  }
+
+  private async settleUntilKnown(
+    deadline: number,
+  ): Promise<'landed' | 'absent'> {
+    let extraRead = true;
+    for (;;) {
+      try {
+        return await this.journal.settleAppend!();
+      } catch (cause) {
+        if (!(cause instanceof ManagedSessionAppendUnsettledError)) {
+          throw cause;
+        }
+        if (this.now() >= deadline) {
+          if (!extraRead) throw cause;
+          extraRead = false;
+          continue;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
     }
   }
 
@@ -3398,6 +4308,14 @@ export class LocalManagedSessionAuthority {
     readonly leaseDurationMs: number;
     readonly subject?: ManagedSessionSubject;
   }): Promise<{ activationId: string; epoch: number }> {
+    // Settlement can land a pending install and advance the epoch; settle
+    // first so the epoch assigned below is the one the log will expect.
+    if (
+      this.unsettledAppend !== undefined ||
+      this.unsettledActivationRenewal !== undefined
+    ) {
+      await this.settlePendingAppend();
+    }
     // The install's command identity is its activation ID, so a repeated ID
     // would replay the earlier receipt without appending, and the epoch below
     // would name an activation the log never recorded. Refuse it before the
@@ -3443,9 +4361,7 @@ export class LocalManagedSessionAuthority {
 
   /** Whether the log already holds an install of this activation ID. */
   hasInstalledActivation(activationId: string): boolean {
-    return this.transactions.has(
-      managedSessionCommandKey('installActivation', `${activationId}:active`),
-    );
+    return this.installedActivations.has(activationId);
   }
 
   /**
@@ -3465,6 +4381,35 @@ export class LocalManagedSessionAuthority {
       return undefined;
     }
     const renewalSeq = current.renewalSeq + 1;
+    if (this.journal.renewActivation) {
+      const renewed = await this.runSerial(async () => {
+        const live = this.activation;
+        if (
+          this.recoveryBlocked ||
+          !live ||
+          live.phase !== 'active' ||
+          live.activationId !== current.activationId ||
+          live.epoch !== current.epoch
+        )
+          return { supported: true };
+        if (this.writeFailure)
+          throw new ManagedSessionWritesStoppedError(this.writeFailure);
+        // Settling a lost acknowledgement can already have renewed this identity.
+        if (live.renewalSeq !== current.renewalSeq)
+          return { supported: true, activation: live };
+        this.unsettledActivationRenewal = {
+          activation: live,
+          leaseDurationMs: input.leaseDurationMs,
+          renewalSeq,
+        };
+        const supported = await this.settleActivationRenewal();
+        return {
+          supported,
+          activation: supported ? this.activation : undefined,
+        };
+      });
+      if (renewed.supported) return renewed.activation;
+    }
     const receipt = await this.commitActivation({
       activationId: current.activationId,
       epoch: current.epoch,
@@ -3492,6 +4437,48 @@ export class LocalManagedSessionAuthority {
     return receipt === undefined ? undefined : this.activation;
   }
 
+  private async settleActivationRenewal(): Promise<boolean> {
+    const pending = this.unsettledActivationRenewal!;
+    const current = pending.activation;
+    try {
+      const lease = await this.journal.renewActivation!({
+        activationId: current.activationId,
+        epoch: current.epoch,
+        renewalSeq: pending.renewalSeq,
+        leaseDurationMs: pending.leaseDurationMs,
+      });
+      if (!lease) {
+        this.unsettledActivationRenewal = undefined;
+        return false;
+      }
+      if (
+        lease.activationId !== current.activationId ||
+        lease.epoch !== current.epoch ||
+        lease.renewalSeq !== pending.renewalSeq ||
+        !Number.isSafeInteger(lease.expiresAt) ||
+        lease.expiresAt < current.expiresAt
+      )
+        throw new ManagedSessionRecordError(
+          'invalid activation lease receipt.',
+        );
+      this.activation = { ...current, ...lease };
+      this.unsettledActivationRenewal = undefined;
+      return true;
+    } catch (error) {
+      if (error instanceof ManagedSessionCommitRejectedError) {
+        this.unsettledActivationRenewal = undefined;
+        throw error;
+      }
+      if (!(error instanceof ManagedSessionAppendUnsettledError)) {
+        this.unsettledActivationRenewal = undefined;
+        this.writeFailure =
+          error instanceof Error ? error : new Error(String(error));
+        await this.journal.abort().catch(() => undefined);
+      }
+      throw error;
+    }
+  }
+
   /**
    * Records that the current activation stopped advancing the session.
    *
@@ -3500,10 +4487,14 @@ export class LocalManagedSessionAuthority {
    * that is already gone is not an error: there is nothing left to fence.
    */
   async releaseActivation(): Promise<void> {
+    const expected = this.activation;
+    if (this.unsettledActivationRenewal) await this.settlePendingAppend();
     if (this.recoveryBlocked) return;
     const current = this.activation;
     if (
       current === undefined ||
+      current.activationId !== expected?.activationId ||
+      current.epoch !== expected?.epoch ||
       current.phase === 'released' ||
       current.phase === 'revoked'
     ) {
@@ -3550,6 +4541,8 @@ export class LocalManagedSessionAuthority {
     const prepared = this.queue.then(async () => {
       if (this.unsettledAppend !== undefined)
         await this.settleUnsettledAppend();
+      if (this.unsettledActivationRenewal !== undefined)
+        await this.settleActivationRenewal();
       const current = this.activation;
       if (
         this.writeFailure ||
@@ -3978,6 +4971,11 @@ export class LocalManagedSessionAuthority {
       );
     }
 
+    const commitDigest = managedToolDigest(
+      marker,
+      MANAGED_SESSION_LIMITS.maxCommitMarkerBytes,
+    );
+
     const records: unknown[] = [];
     let lastRecordUuid = this.lastRecordUuid;
     for (const event of events) {
@@ -3995,7 +4993,7 @@ export class LocalManagedSessionAuthority {
       lastRecordUuid,
     );
     records.push(final.record);
-    return { marker, records, lastRecordUuid: final.uuid };
+    return { marker, commitDigest, records, lastRecordUuid: final.uuid };
   }
 
   private createRecord(
@@ -4121,6 +5119,14 @@ function inputEvents(
         contentRef: input.contentRef,
         deadline: input.deadline,
         admissionRef: input.admissionRef,
+        // Omit the field unless a concrete fire time is set: closed readers
+        // (the CSI native-activation proof, older parsers) require exactly
+        // the six legacy fields, so even an explicit null would break
+        // ordinary input admission with the loop feature off. An absent
+        // field and a null both mean immediate delivery to the wake pump.
+        ...(typeof input.notBefore === 'number'
+          ? { notBefore: input.notBefore }
+          : {}),
       },
     },
     {
@@ -4164,10 +5170,11 @@ function actionDecisionsMatch(
  * a byte length has to keep answering from it, or a page it serves would mix in
  * records appended after the cursor was issued.
  */
-export async function readManagedSessionLog(
-  path: string,
-  sessionKey: ManagedSessionKey,
-  maxBytes?: number,
-): Promise<ManagedSessionJournalScan> {
-  return LocalJsonlManagedSessionJournalStore.read(path, sessionKey, maxBytes);
+export async function readManagedSessionLog(options: {
+  readonly transcriptPath: string;
+  readonly runtimeBaseDir: string;
+  readonly sessionKey: ManagedSessionKey;
+  readonly maxBytes?: number;
+}): Promise<ManagedSessionJournalScan> {
+  return LocalJsonlManagedSessionJournalStore.read(options);
 }

@@ -1,5 +1,8 @@
+import { useDaemonAvailability } from '../daemon/availability-context.js';
+import { isDaemonUnavailableError } from '../daemon/availability.js';
 import {
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -21,9 +24,12 @@ import type {
 import {
   getSessionCatalogQueryKey,
   getSessionCatalogStore,
+  SESSION_CATALOG_CREATED_SYNC_DEBOUNCE_MS,
+  type OptimisticCreatedSessionInput,
   type SessionCatalogQuery,
   type SessionCatalogSnapshot,
 } from './session-catalog-store';
+import { McpAppGeneratedUiOwnerContext } from '../mcpAppHostContext';
 
 const EMPTY_SNAPSHOTS: readonly SessionCatalogSnapshot[] = [];
 const EMPTY_QUERIES: readonly SessionCatalogQuery[] = [];
@@ -35,7 +41,13 @@ interface SessionCatalogHookOptions {
   pollIntervalMs?: number;
 }
 
+interface SessionCatalogQueriesOptions extends SessionCatalogHookOptions {
+  pollQueries?: (query: SessionCatalogQuery, index: number) => boolean;
+}
+
 export interface WebShellSessionsOptions extends SessionCatalogHookOptions {
+  sortBy?: DaemonSessionListPageOptions['sortBy'];
+  groupByParent?: boolean;
   pageSize?: number;
   cursor?: string;
   archiveState?: DaemonSessionArchiveState;
@@ -44,6 +56,7 @@ export interface WebShellSessionsOptions extends SessionCatalogHookOptions {
   sourceType?: string;
   sourceId?: string;
   parentSessionId?: string;
+  liveOnly?: boolean;
 }
 
 export function useSessionCatalogQuery(
@@ -116,13 +129,14 @@ export function useSessionCatalogQuery(
 export function useSessionCatalogQueries(
   client: DaemonClient,
   queries: readonly SessionCatalogQuery[],
-  options: SessionCatalogHookOptions = {},
+  options: SessionCatalogQueriesOptions = {},
 ): readonly SessionCatalogSnapshot[] {
   const {
     autoLoad = false,
     enabled = true,
     maxAgeMs,
     pollIntervalMs,
+    pollQueries,
   } = options;
   const store = useMemo(() => getSessionCatalogStore(client), [client]);
   const queriesKey = queries.map(getSessionCatalogQueryKey).join('\n');
@@ -134,24 +148,75 @@ export function useSessionCatalogQueries(
     stableQueriesRef.current = { key: queriesKey, queries: [...queries] };
   }
   const stableQueries = stableQueriesRef.current.queries;
+  const pollMask =
+    pollIntervalMs === undefined
+      ? ''
+      : stableQueries
+          .map((query, index) =>
+            (pollQueries?.(query, index) ?? true) ? '1' : '0',
+          )
+          .join('');
   const cachedSnapshots = useRef<readonly SessionCatalogSnapshot[]>([]);
+  const subscriptionOptions = useCallback(
+    (poll: boolean) => ({
+      autoLoad,
+      ...(maxAgeMs !== undefined ? { maxAgeMs } : {}),
+      ...(pollIntervalMs !== undefined && poll ? { pollIntervalMs } : {}),
+    }),
+    [autoLoad, maxAgeMs, pollIntervalMs],
+  );
+  const pollMaskRef = useRef(pollMask);
+  pollMaskRef.current = pollMask;
+  const subscriptionsRef = useRef<{
+    listener: () => void;
+    entries: { unsubscribe: () => void; poll: boolean }[];
+  } | null>(null);
 
   const subscribe = useCallback(
     (listener: () => void) => {
       if (!enabled) return () => undefined;
-      const unsubscribes = stableQueries.map((query) =>
-        store.subscribe(query, listener, {
-          autoLoad,
-          ...(maxAgeMs !== undefined ? { maxAgeMs } : {}),
-          ...(pollIntervalMs !== undefined ? { pollIntervalMs } : {}),
-        }),
-      );
+      const entries = stableQueries.map((query, index) => {
+        const poll = pollMaskRef.current[index] === '1';
+        return {
+          unsubscribe: store.subscribe(
+            query,
+            listener,
+            subscriptionOptions(poll),
+          ),
+          poll,
+        };
+      });
+      subscriptionsRef.current = { listener, entries };
       return () => {
-        for (const unsubscribe of unsubscribes) unsubscribe();
+        subscriptionsRef.current = null;
+        for (const entry of entries) entry.unsubscribe();
       };
     },
-    [autoLoad, enabled, maxAgeMs, pollIntervalMs, stableQueries, store],
+    [enabled, stableQueries, store, subscriptionOptions],
   );
+  // Only the queries whose poll bit actually flipped are re-subscribed: a full
+  // fan-out teardown would restart every other workspace's poll schedule and
+  // could re-fetch its stale entries.
+  useEffect(() => {
+    const active = subscriptionsRef.current;
+    if (!active) return;
+    let changed = false;
+    stableQueries.forEach((query, index) => {
+      const entry = active.entries[index];
+      if (!entry) return;
+      const poll = pollMask[index] === '1';
+      if (entry.poll === poll) return;
+      entry.unsubscribe();
+      entry.unsubscribe = store.subscribe(
+        query,
+        active.listener,
+        subscriptionOptions(poll),
+      );
+      entry.poll = poll;
+      changed = true;
+    });
+    if (changed) active.listener();
+  }, [pollMask, stableQueries, store, subscriptionOptions]);
   const getSnapshot = useCallback(() => {
     if (!enabled || stableQueries.length === 0) {
       cachedSnapshots.current = EMPTY_SNAPSHOTS;
@@ -194,6 +259,7 @@ export function useSessionActivePromptState(
   observationRevision: number | undefined;
   requestStartedAt?: number;
 } {
+  const available = useDaemonAvailability() === 'available';
   const store = useMemo(() => getSessionCatalogStore(client), [client]);
   const subscribeLiveSessionObservations = useCallback(
     (listener: () => void) =>
@@ -249,6 +315,7 @@ export function useSessionActivePromptState(
     };
   }
   const liveAnswerIsFreshForTarget =
+    available &&
     liveSessionRevision !== undefined &&
     liveSessionRevision !== authorityBaselineRef.current.revision;
   // The live-state response is authoritative and independent of catalog
@@ -321,8 +388,9 @@ export function useSessionActivePromptState(
  * Every view that owns a provider needs its own bridge: a split pane and a
  * side task each mount one (via ChatPane), and each is an observer of a turn
  * it did not submit — the case where the event stream alone cannot tell a long
- * silent tool call from a finished turn (#9487). Publishing `undefined` while
- * the answer is unknown leaves that provider's pre-existing heuristics alone.
+ * silent tool call from a finished turn (#9487). Before authority is available,
+ * `undefined` leaves the existing heuristics alone; losing known activity
+ * reconciles the provider against a fresh session snapshot.
  *
  * Returns both live facts for callers that need them; the boolean wrapper
  * below preserves the existing prompt-only API.
@@ -350,7 +418,7 @@ export function useDaemonSessionActivityBridge(
   // Publish only what may settle a turn. On the catalog-fallback path this is
   // always `undefined`, so the provider never sees a `true` there and no
   // fallback refetch can produce the `true -> undefined` transition that
-  // settles. A genuine loss of live-state coverage still does.
+  // reconciles. A genuine loss of live-state coverage still does.
   const daemonActivePrompt = authoritative ? hasActivePrompt : undefined;
   useEffect(() => {
     // A retained snapshot from before this session became the target may still
@@ -387,6 +455,37 @@ export function useDaemonActivePromptBridge(
     .hasActivePrompt;
 }
 
+export interface WorkspaceLiveStateCoverage {
+  readonly version: number;
+  readonly isEnabled: (workspaceCwd: string) => boolean;
+  readonly getUserCount: (workspaceCwd: string) => number;
+}
+
+export function useWorkspaceLiveStateCoverage(
+  client: DaemonClient,
+): WorkspaceLiveStateCoverage {
+  const store = useMemo(() => getSessionCatalogStore(client), [client]);
+  const subscribe = useCallback(
+    (listener: () => void) => store.subscribeWorkspaceLiveState(listener),
+    [store],
+  );
+  const getSnapshot = useCallback(
+    () => store.getWorkspaceLiveStateVersion(),
+    [store],
+  );
+  const version = useSyncExternalStore(subscribe, getSnapshot, () => 0);
+  return useMemo(
+    () => ({
+      version,
+      isEnabled: (workspaceCwd: string) =>
+        store.isWorkspaceLiveStateEnabled(workspaceCwd),
+      getUserCount: (workspaceCwd: string) =>
+        store.getWorkspaceLiveStateUserCount(workspaceCwd),
+    }),
+    [store, version],
+  );
+}
+
 export function useSessionCatalogPolling(
   client: DaemonClient,
   query: SessionCatalogQuery | undefined,
@@ -412,6 +511,7 @@ export function useSessionCatalogController(client: DaemonClient) {
       refreshQueries(queries: readonly SessionCatalogQuery[]) {
         for (const query of queries) {
           void store.loadOnce(query, { fresh: true }).catch((error) => {
+            if (isDaemonUnavailableError(error)) return;
             console.warn('[session-catalog] failed to refresh catalog:', error);
           });
         }
@@ -424,11 +524,20 @@ export function useSessionCatalogController(client: DaemonClient) {
           store.invalidateWorkspace(workspaceCwd, { interactive: true }),
         );
       },
-      sessionCreated(workspaceCwd: string, _sessionId: string) {
+      sessionCreated(
+        workspaceCwd: string,
+        sessionId: string,
+        metadata?: OptimisticCreatedSessionInput,
+      ) {
         update(() => {
-          store.invalidateWorkspace(workspaceCwd);
-          if (store.isWorkspaceLiveStateEnabled(workspaceCwd)) return;
-          store.scheduleWorkspaceRefresh(workspaceCwd);
+          store.insertCreatedSession(workspaceCwd, sessionId, metadata);
+          // Coalesce bursty post-create updates (create + rename + first
+          // prompt) into one background catalog reconciliation instead of
+          // firing an immediate full scan plus a second trailing scan.
+          store.scheduleCreatedWorkspaceSync(
+            workspaceCwd,
+            SESSION_CATALOG_CREATED_SYNC_DEBOUNCE_MS,
+          );
         });
       },
       promptAdmitted(workspaceCwd: string, sessionId: string) {
@@ -437,6 +546,13 @@ export function useSessionCatalogController(client: DaemonClient) {
             hasActivePrompt: true,
           });
           if (store.isWorkspaceLiveStateEnabled(workspaceCwd)) return;
+          if (store.hasPendingCreatedSync(workspaceCwd)) {
+            store.scheduleCreatedWorkspaceSync(
+              workspaceCwd,
+              SESSION_CATALOG_CREATED_SYNC_DEBOUNCE_MS,
+            );
+            return;
+          }
           store.invalidateWorkspace(workspaceCwd);
           store.scheduleWorkspaceRefresh(workspaceCwd);
         });
@@ -450,8 +566,35 @@ export function useSessionCatalogController(client: DaemonClient) {
       },
       renamed(workspaceCwd: string, sessionId: string, displayName: string) {
         update(() => {
+          // A landed rename is authoritative; drop the provisional title so
+          // the following stale snapshot cannot restore it over this name.
+          store.clearPendingSessionTitle(workspaceCwd, sessionId);
           store.patchSession(workspaceCwd, sessionId, { displayName });
+          if (
+            !store.isWorkspaceLiveStateEnabled(workspaceCwd) &&
+            store.hasPendingCreatedSync(workspaceCwd)
+          ) {
+            store.scheduleCreatedWorkspaceSync(
+              workspaceCwd,
+              SESSION_CATALOG_CREATED_SYNC_DEBOUNCE_MS,
+            );
+            return;
+          }
           store.invalidateWorkspace(workspaceCwd);
+        });
+      },
+      clearPendingSessionTitle(workspaceCwd: string, sessionId: string) {
+        update(() => {
+          store.clearPendingSessionTitle(workspaceCwd, sessionId);
+        });
+      },
+      setPendingSessionTitle(
+        workspaceCwd: string,
+        sessionId: string,
+        displayName: string,
+      ) {
+        update(() => {
+          store.setPendingSessionTitle(workspaceCwd, sessionId, displayName);
         });
       },
       toggleSessionPinned(
@@ -486,11 +629,14 @@ export function useSessionCatalogController(client: DaemonClient) {
 }
 
 export function useWebShellSessions(options: WebShellSessionsOptions = {}) {
+  const generatedUiOwner = useContext(McpAppGeneratedUiOwnerContext);
   const {
     autoLoad = false,
     enabled = true,
     maxAgeMs,
     pollIntervalMs,
+    sortBy,
+    groupByParent,
     pageSize,
     cursor,
     archiveState,
@@ -499,6 +645,7 @@ export function useWebShellSessions(options: WebShellSessionsOptions = {}) {
     sourceType,
     sourceId,
     parentSessionId,
+    liveOnly,
   } = options;
   const workspace = useWorkspace();
   const legacy = useSessions({
@@ -516,6 +663,8 @@ export function useWebShellSessions(options: WebShellSessionsOptions = {}) {
   const workspaceCwd = workspace.workspaceCwd;
   const listOptions = useMemo<DaemonSessionListPageOptions>(
     () => ({
+      ...(sortBy !== undefined ? { sortBy } : {}),
+      ...(groupByParent ? { groupByParent: true } : {}),
       ...(pageSize !== undefined ? { pageSize } : {}),
       ...(cursor !== undefined ? { cursor } : {}),
       ...(archiveState !== undefined ? { archiveState } : {}),
@@ -524,11 +673,15 @@ export function useWebShellSessions(options: WebShellSessionsOptions = {}) {
       ...(sourceType !== undefined ? { sourceType } : {}),
       ...(sourceId !== undefined ? { sourceId } : {}),
       ...(parentSessionId !== undefined ? { parentSessionId } : {}),
+      ...(liveOnly === true ? { liveOnly: true } : {}),
     }),
     [
+      sortBy,
+      groupByParent,
       archiveState,
       cursor,
       group,
+      liveOnly,
       pageSize,
       parentSessionId,
       sourceId,
@@ -570,22 +723,30 @@ export function useWebShellSessions(options: WebShellSessionsOptions = {}) {
   const deleteSession = useCallback(
     async (sessionId: string) => {
       try {
-        return await workspace.actions.deleteSession(sessionId);
+        const invalidateDeleted =
+          generatedUiOwner?.captureSessionDeletion(workspaceCwd);
+        const removed = await workspace.actions.deleteSession(sessionId);
+        if (removed) invalidateDeleted?.([sessionId]);
+        return removed;
       } finally {
         invalidate();
       }
     },
-    [invalidate, workspace.actions],
+    [generatedUiOwner, invalidate, workspace.actions, workspaceCwd],
   );
   const deleteSessions = useCallback(
     async (sessionIds: string[]) => {
       try {
-        return await workspace.actions.deleteSessions(sessionIds);
+        const invalidateDeleted =
+          generatedUiOwner?.captureSessionDeletion(workspaceCwd);
+        const result = await workspace.actions.deleteSessions(sessionIds);
+        invalidateDeleted?.([...result.removed, ...result.notFound]);
+        return result;
       } finally {
         invalidate();
       }
     },
-    [invalidate, workspace.actions],
+    [generatedUiOwner, invalidate, workspace.actions, workspaceCwd],
   );
   const archiveSession = useCallback(
     async (sessionId: string) => {
@@ -624,6 +785,10 @@ export function useWebShellSessions(options: WebShellSessionsOptions = {}) {
     sessions: result.sessions,
     loading: result.loading,
     error: result.error,
+    // A retained page after a failed refresh (or a hidden-tab deferral) is
+    // not a fresh answer from the daemon — readers that prune on absence must
+    // treat it as "not in this page" rather than "gone".
+    stale: result.stale,
     reload,
     nextCursor: page?.nextCursor,
     liveMergeFailed: page?.liveMergeFailed === true,

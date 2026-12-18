@@ -9,7 +9,6 @@ import type { Config } from '../config/config.js';
 import type { RuntimeContentGeneratorView } from '../agents/runtime/agent-context.js';
 import type { ModToolCall, ModToolCheck } from '../mods/tool-events.js';
 import { executeModTool, modToolRequest } from '../mods/tool-execution.js';
-import { ToolNames } from '../tools/tool-names.js';
 import {
   CoreToolScheduler,
   type AllToolCallsCompleteHandler,
@@ -25,6 +24,7 @@ export interface ExecuteToolCallOptions {
   onAllToolCallsComplete?: AllToolCallsCompleteHandler;
   onToolCallsUpdate?: ToolCallsUpdateHandler;
   onToolResultFullTurnModel?: (model: string) => boolean;
+  isFinished?: () => boolean;
   /** Direct calls record by default; aggregate callers can defer recording. */
   recordToolResult?: boolean;
   runtimeView?: RuntimeContentGeneratorView;
@@ -70,16 +70,13 @@ export async function executeToolCall(
         ?.recordToolResult(response.responseParts, {
           ...response,
           status: completed?.status ?? (response.error ? 'error' : 'success'),
-          renderOutputAsMarkdown:
-            completed?.invocation !== undefined &&
-            (!response.error || completed.request.name === ToolNames.ADVISOR) &&
-            (completed.tool?.isOutputMarkdown ?? false),
         });
     return response;
   }
   return new Promise<ToolCallResponseInfo>((resolve, reject) => {
     new CoreToolScheduler({
       config,
+      isFinished: options.isFinished,
       modToolCheck: options.modToolCheck,
       chatRecordingService:
         options.recordToolResult === false

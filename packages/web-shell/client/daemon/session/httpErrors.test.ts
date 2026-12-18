@@ -8,10 +8,41 @@ import { describe, expect, it } from 'vitest';
 import { DaemonHttpError } from '@qwen-code/sdk/daemon';
 import {
   extractHttpStatus,
+  getWorktreeGitLockedError,
   isRecord,
   isRecoverableAcpCapacityError,
   isAcpChildCapacityError,
+  isModelAuthRequired,
+  isSessionLimitExceededError,
+  isSystemOverloadedError,
 } from './httpErrors';
+
+it('distinguishes a model challenge from daemon login and other RPC failures', () => {
+  const body = {
+    code: -32000,
+    error:
+      'Authentication required: Use /auth to sign in or configure a model first.',
+    data: { authMethods: [{ id: 'openai' }] },
+  };
+  expect(
+    isModelAuthRequired(
+      new DaemonHttpError(
+        500,
+        { ...body, error: 'Authentication failed: invalid key' },
+        'auth',
+      ),
+    ),
+  ).toBe(false);
+  expect(isModelAuthRequired(new DaemonHttpError(500, body, 'auth'))).toBe(
+    true,
+  );
+  expect(isModelAuthRequired(new DaemonHttpError(401, body, 'login'))).toBe(
+    false,
+  );
+  expect(
+    isModelAuthRequired(new DaemonHttpError(500, { code: -32000 }, 'rpc')),
+  ).toBe(false);
+});
 
 describe('child capacity classification', () => {
   const code = 'acp_child_capacity_exhausted';
@@ -36,6 +67,30 @@ describe('child capacity classification', () => {
     expect(isAcpChildCapacityError(new DaemonHttpError(503, body, code))).toBe(
       false,
     );
+  });
+});
+
+describe('session limit classification', () => {
+  it.each([
+    { code: 'session_limit_exceeded' },
+    { data: { errorKind: 'session_limit_exceeded' } },
+    { data: { code: 'session_limit_exceeded' } },
+  ])('recognizes a session limit in %j', (body) => {
+    expect(
+      isSessionLimitExceededError(new DaemonHttpError(503, body, 'limit')),
+    ).toBe(true);
+  });
+
+  it.each([
+    { code: 'acp_child_capacity_exhausted' },
+    { code: 'daemon_draining' },
+    undefined,
+    null,
+    [],
+  ])('does not classify unrelated 503s (%j)', (body) => {
+    expect(
+      isSessionLimitExceededError(new DaemonHttpError(503, body, 'x')),
+    ).toBe(false);
   });
 });
 
@@ -94,4 +149,74 @@ it('only resumes a standalone creation after confirmed rollback', () => {
       ),
     ),
   ).toBe(true);
+});
+
+describe('system overload classification', () => {
+  it.each([
+    { code: 'system_overloaded' },
+    { data: { errorKind: 'system_overloaded' } },
+    { data: { code: 'system_overloaded' } },
+  ])('recognizes an overload refusal in %j', (body) => {
+    expect(
+      isSystemOverloadedError(new DaemonHttpError(503, body, 'load')),
+    ).toBe(true);
+  });
+  it.each([{ code: 'daemon_draining' }, undefined, null, []])(
+    'does not classify unrelated 503s (%j)',
+    (body) => {
+      expect(isSystemOverloadedError(new DaemonHttpError(503, body, 'x'))).toBe(
+        false,
+      );
+    },
+  );
+});
+
+describe('getWorktreeGitLockedError', () => {
+  it('parses 409 worktree_git_locked responses for stale and live locks', () => {
+    expect(
+      getWorktreeGitLockedError(
+        new DaemonHttpError(
+          409,
+          {
+            code: 'worktree_git_locked',
+            stale: true,
+            lockPath: '.git/index.lock',
+            ageMs: 900_000,
+          },
+          'locked',
+        ),
+      ),
+    ).toEqual({
+      stale: true,
+      lockPath: '.git/index.lock',
+      ageMs: 900_000,
+    });
+
+    expect(
+      getWorktreeGitLockedError(
+        new DaemonHttpError(
+          409,
+          { code: 'worktree_git_locked', stale: false },
+          'locked',
+        ),
+      ),
+    ).toEqual({
+      stale: false,
+      lockPath: '.git/index.lock',
+    });
+  });
+
+  it('ignores non-409 status or other error codes', () => {
+    expect(
+      getWorktreeGitLockedError(
+        new DaemonHttpError(500, { code: 'worktree_git_locked' }, '500'),
+      ),
+    ).toBeUndefined();
+    expect(
+      getWorktreeGitLockedError(
+        new DaemonHttpError(409, { code: 'worktree_merge_in_progress' }, '409'),
+      ),
+    ).toBeUndefined();
+    expect(getWorktreeGitLockedError(new Error('other'))).toBeUndefined();
+  });
 });

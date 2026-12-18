@@ -10,13 +10,101 @@ import { result } from './managed-tool-result.test-fixtures';
 function event(
   id: number,
   type: ManagedAgentSessionEvent['type'],
-  data?: unknown,
+  data?: Record<string, unknown>,
   turnId = 'p1',
 ): ManagedAgentSessionEvent {
-  return { id, at: id * 100, type, sessionId: 's1', turnId, data };
+  return {
+    id,
+    at: id * 100,
+    type,
+    sessionId: 's1',
+    turnId,
+    data: type.startsWith('tool_') ? { itemId: 'item-1', ...data } : data,
+  };
 }
 
 describe('Managed transcript projection', () => {
+  it.each([
+    ['A', 'B', 'AB'],
+    ['B', 'A', 'AB'],
+    ['z', 'Z', 'Zz'],
+    ['\u{1f600}', '\ue000', '\ue000\u{1f600}'],
+  ])(
+    'keeps distinct Item identities in SQL order for %s then %s',
+    (left, right, expected) => {
+      const first = {
+        ...event(10, 'assistant_delta', { itemId: left, text: left }),
+        assembledFromItem: true,
+      };
+      const second = {
+        ...event(10, 'assistant_delta', { itemId: right, text: right }),
+        assembledFromItem: true,
+      };
+      const merged = mergeManagedEvents([first], [second], true);
+      expect(merged).toHaveLength(2);
+      expect(managedEventsToMessages(merged)).toEqual([
+        expect.objectContaining({ role: 'assistant', content: expected }),
+      ]);
+      expect(mergeManagedEvents([first], [second])).toEqual([second]);
+    },
+  );
+  it('preserves the failed event code as errorKind data for retry classification', () => {
+    const messages = managedEventsToMessages([
+      event(1, 'failed', {
+        message: 'Stopped for loop protection',
+        code: 'loop_detected',
+      }),
+    ]);
+    expect(messages).toEqual([
+      expect.objectContaining({
+        role: 'system',
+        variant: 'error',
+        source: 'turn_error',
+        content: 'Stopped for loop protection',
+        data: { errorKind: 'loop_detected' },
+      }),
+    ]);
+  });
+
+  it('keeps distinct Items separate even when their tool call id matches', () => {
+    const messages = managedEventsToMessages(
+      [
+        event(1, 'tool_started', {
+          itemId: 'first',
+          toolCallId: 'shared',
+          toolName: 'read_file',
+        }),
+        event(2, 'tool_started', {
+          itemId: 'second',
+          toolCallId: 'shared',
+          toolName: 'read_file',
+        }),
+        event(3, 'tool_completed', { itemId: 'second', toolCallId: 'shared' }),
+        event(4, 'tool_completed', { itemId: 'first', toolCallId: 'shared' }),
+      ],
+      '[truncated]',
+    );
+    const tools = messages.flatMap((message) =>
+      message.role === 'tool_group' ? message.tools : [],
+    );
+    expect(tools).toMatchObject([
+      {
+        callId: 'p1:first',
+        toolCallId: 'shared',
+        status: 'completed',
+        startTime: 100,
+        endTime: 400,
+      },
+      {
+        callId: 'p1:second',
+        toolCallId: 'shared',
+        status: 'completed',
+        startTime: 200,
+        endTime: 300,
+      },
+    ]);
+  });
+
   it('retains completed Turn duration when replayed text parts share their Item creation time', () => {
     const messages = managedEventsToMessages(
       [
@@ -497,6 +585,30 @@ describe('Managed transcript projection', () => {
     });
   });
 
+  it('names a title-only tool row from its title', () => {
+    const messages = managedEventsToMessages(
+      [
+        event(1, 'tool_started', {
+          toolCallId: 'call-title',
+          title: 'Read spec.md',
+        }),
+      ],
+      '[truncated]',
+    );
+    expect(messages[0]).toMatchObject({
+      role: 'tool_group',
+      tools: [
+        {
+          callId: 'p1:item-1',
+          toolCallId: 'call-title',
+          toolName: 'Read spec.md',
+          title: 'Read spec.md',
+          status: 'in_progress',
+        },
+      ],
+    });
+  });
+
   it('settles cancellation and keeps late Runtime failure separate from a completed answer', () => {
     const events = [
       event(1, 'assistant_delta', { text: 'Done' }),
@@ -956,10 +1068,7 @@ it.each([undefined, null, '', 1, ['item-1'], {}])(
       ],
       '[truncated]',
     );
-    expect(messages[0]).toMatchObject({ tools: [{ status: 'pending' }] });
-    expect(
-      messages[0].role === 'tool_group' && messages[0].tools[0].toolResult,
-    ).toBeUndefined();
+    expect(messages).toEqual([]);
   },
 );
 
@@ -1046,3 +1155,85 @@ it.each([{}, 'abc', { truncated: true }, { text: 1 }])(
     expect(tools[0].toolResult).toBeDefined();
   },
 );
+
+it.each([
+  [0, false, false, 'completed'],
+  [7, false, false, 'failed'],
+  [124, true, false, 'timed_out'],
+  [-1, false, true, 'aborted'],
+])(
+  'projects managed user-shell result (exitCode=%s, timedOut=%s, aborted=%s) as structured status',
+  (exitCode, timedOut, aborted, expectedStatus) => {
+    const userShell = event(1, 'user_shell', {
+      command: 'pwd',
+      output: '/workspace',
+      exitCode,
+      timedOut,
+      aborted,
+      truncated: true,
+      durationMs: 1234,
+      // Java `user_shell.completed` carries the execution id as `id`.
+      id: 'exec-managed-1',
+    });
+    const [message] = managedEventsToMessages([userShell], '[truncated]');
+    expect(message).toMatchObject({
+      role: 'user_shell',
+      command: 'pwd',
+      output: '/workspace',
+      status: expectedStatus,
+      exitCode,
+      truncated: true,
+      executionId: 'exec-managed-1',
+      ...(timedOut ? { timedOut: true } : {}),
+      ...(aborted ? { aborted: true } : {}),
+    });
+    expect(message).not.toHaveProperty('durationMs');
+  },
+);
+
+it('reads managed user-shell executionId from id or executionId, preferring executionId', () => {
+  const project = (extra: Record<string, unknown>) => {
+    const [message] = managedEventsToMessages(
+      [
+        event(1, 'user_shell', {
+          command: 'pwd',
+          output: '/workspace',
+          exitCode: 0,
+          ...extra,
+        }),
+      ],
+      '[truncated]',
+    );
+    return message;
+  };
+  expect(project({ id: 'exec-java' })).toMatchObject({
+    role: 'user_shell',
+    executionId: 'exec-java',
+  });
+  expect(project({ executionId: 'exec-camel' })).toMatchObject({
+    role: 'user_shell',
+    executionId: 'exec-camel',
+  });
+  expect(project({ executionId: 'exec-camel', id: 'exec-java' })).toMatchObject(
+    {
+      role: 'user_shell',
+      executionId: 'exec-camel',
+    },
+  );
+});
+
+it('re-projects when the truncated label changes', () => {
+  const truncatedTool = event(1, 'tool_completed', {
+    output: 'abc',
+    truncated: true,
+  });
+  const projector = createManagedMessageProjector();
+  const tagged = mergeManagedEvents([], [truncatedTool]);
+  const outputOf = (label: string) => {
+    const messages = projector(tagged, label);
+    const tool = messages.find((message) => message.role === 'tool_group');
+    return tool?.role === 'tool_group' ? tool.tools[0]?.rawOutput : undefined;
+  };
+  expect(outputOf('отрезано')).toBe('abc\nотрезано');
+  expect(outputOf('[truncated]')).toBe('abc\n[truncated]');
+});

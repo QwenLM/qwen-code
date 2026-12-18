@@ -16,6 +16,7 @@ import {
   hasWorkspaceMenuActions,
   type WorkspaceMenuActions,
 } from './WorkspaceMenu';
+import { resolveWorkspaceManagementTargets } from './workspaceOverviewModel';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 if (!globalThis.PointerEvent) {
@@ -159,7 +160,7 @@ describe('WorkspaceMenu', () => {
       'Copy path',
       'Open folder',
       'Open terminal',
-      'New task',
+      'New session',
     ]);
     await act(async () => {
       click(items[1]!);
@@ -173,6 +174,18 @@ describe('WorkspaceMenu', () => {
       await Promise.resolve();
     });
     expect(openTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens group creation and closes the menu', async () => {
+    const createGroup = vi.fn();
+    await render(
+      <WorkspaceMenu workspace={workspace} actions={{ createGroup }} />,
+    );
+    const items = await open();
+    expect(labels(items)).toEqual(['Create group']);
+    await act(async () => click(items[0]!));
+    expect(createGroup).toHaveBeenCalledTimes(1);
+    expect(document.body.querySelector('[role="menu"]')).toBeNull();
   });
 
   it('shows the management group with live counts and dispatches its target', async () => {
@@ -227,7 +240,7 @@ describe('WorkspaceMenu', () => {
     );
     const items = await open();
     expect(onOpenChange).toHaveBeenLastCalledWith(true);
-    expect(labels(items)).toEqual(['Rename…', 'New worktree task']);
+    expect(labels(items)).toEqual(['Rename…', 'New worktree session']);
     await act(async () => {
       click(items[0]!);
     });
@@ -277,6 +290,7 @@ describe('WorkspaceMenu', () => {
           openTerminal: vi.fn(),
           newSession: vi.fn(),
           newWorktreeSession: vi.fn(),
+          createGroup: vi.fn(),
           openManagement: vi.fn(),
           reload: vi.fn(),
           remove: vi.fn(),
@@ -289,8 +303,9 @@ describe('WorkspaceMenu', () => {
       'Copy path',
       'Open folder',
       'Open terminal',
-      'New task',
-      'New worktree task',
+      'New session',
+      'New worktree session',
+      'Create group',
       'MCP',
       'Skills',
       'Extensions',
@@ -314,5 +329,175 @@ describe('WorkspaceMenu', () => {
         'button[aria-label="Workspace actions"]',
       )?.disabled,
     ).toBe(true);
+  });
+
+  it('offers Trust workspace when provided and disables it while pending', async () => {
+    const trust = vi.fn();
+    await render(
+      <WorkspaceMenu
+        workspace={{ ...workspace, trusted: false }}
+        actions={{ trust, remove: vi.fn() }}
+      />,
+    );
+    const items = await open();
+    expect(labels(items)).toEqual(['Trust workspace', 'Remove workspace']);
+
+    await act(async () => {
+      click(items[0]!);
+    });
+    expect(trust).toHaveBeenCalledTimes(1);
+
+    await render(
+      <WorkspaceMenu
+        workspace={{ ...workspace, trusted: false }}
+        actions={{ trust, trustPending: true, remove: vi.fn() }}
+      />,
+    );
+    const pendingItems = await open();
+    expect(labels(pendingItems)).toEqual(['Trusting…', 'Remove workspace']);
+    expect(pendingItems[0]?.getAttribute('data-disabled')).not.toBeNull();
+  });
+
+  it('filters management entries by managementTargets and drops an empty group', async () => {
+    const openManagement = vi.fn();
+    await render(
+      <WorkspaceMenu
+        workspace={workspace}
+        actions={{
+          openManagement,
+          managementTargets: ['mcp', 'extensions', 'settings'],
+        }}
+      />,
+    );
+    const items = await open();
+    expect(labels(items)).toEqual(['MCP', 'Extensions', 'Settings']);
+
+    expect(
+      hasWorkspaceMenuActions({
+        openManagement,
+        managementTargets: [],
+      }),
+    ).toBe(false);
+  });
+
+  it('renders a path and git branch summary header when summary and touchFriendly are provided', async () => {
+    await render(
+      <WorkspaceMenu
+        workspace={workspace}
+        actions={{ newSession: vi.fn(), copyPath: vi.fn() }}
+        summary={{
+          path: '/repo/demo',
+          branch: 'feat/touch',
+          gitSummary: '2 modified',
+        }}
+        touchFriendly
+      />,
+    );
+    const items = await open();
+    const summary = document.body.querySelector(
+      '[data-web-shell-workspace-menu-summary]',
+    );
+    expect(summary).not.toBeNull();
+    expect(summary?.textContent).toContain('/repo/demo');
+    expect(summary?.textContent).toContain('feat/touch');
+    const gitSummary = summary?.querySelector(
+      '[data-web-shell-workspace-menu-git-summary]',
+    );
+    expect(gitSummary?.textContent).toBe('2 modified');
+    expect(gitSummary?.getAttribute('title')).toBe('2 modified');
+    expect(items.every((item) => item.className.includes('min-h-11'))).toBe(
+      true,
+    );
+  });
+
+  it('renders the Pull requests entry in desktop and touch menus and invokes openPullRequests', async () => {
+    const openPullRequests = vi.fn();
+    expect(hasWorkspaceMenuActions({ openPullRequests })).toBe(true);
+
+    await render(
+      <WorkspaceMenu workspace={workspace} actions={{ openPullRequests }} />,
+    );
+    const desktopItems = await open();
+    expect(labels(desktopItems)).toEqual(['Pull requests']);
+    await act(async () => {
+      click(desktopItems[0]!);
+      await Promise.resolve();
+    });
+    expect(openPullRequests).toHaveBeenCalledTimes(1);
+
+    await render(
+      <WorkspaceMenu
+        workspace={workspace}
+        actions={{ openPullRequests }}
+        touchFriendly
+      />,
+    );
+    const touchItems = await open();
+    expect(labels(touchItems)).toEqual(['Pull requests']);
+    expect(touchItems[0]?.className).toContain('min-h-11');
+  });
+
+  it('renders a disabled Remove workspace item with reason when removeDisabledReason is provided', async () => {
+    const primaryWs: DaemonWorkspaceCapability = {
+      ...workspace,
+      primary: true,
+      removable: false,
+    };
+    const actions: WorkspaceMenuActions = {
+      copyPath: vi.fn(),
+      removeDisabledReason: 'Primary workspace cannot be removed',
+    };
+    expect(hasWorkspaceMenuActions(actions)).toBe(true);
+    await render(<WorkspaceMenu workspace={primaryWs} actions={actions} />);
+    const items = await open();
+    const removeItem = items.find((item) =>
+      item.textContent?.includes('Remove workspace'),
+    );
+    expect(removeItem).toBeDefined();
+    expect(removeItem?.getAttribute('aria-disabled')).toBe('true');
+    expect(removeItem?.getAttribute('title')).toBe(
+      'Primary workspace cannot be removed',
+    );
+    expect(removeItem?.textContent).toContain(
+      'Primary workspace cannot be removed',
+    );
+  });
+});
+
+describe('resolveWorkspaceManagementTargets', () => {
+  it('keeps every primary target, including skills and channels', () => {
+    expect(
+      resolveWorkspaceManagementTargets(true, {
+        splitSkillsEnabled: false,
+        channelManagementEnabled: false,
+      }),
+    ).toEqual(['mcp', 'skills', 'extensions', 'channels', 'settings']);
+  });
+
+  it('gates secondary skills and channels on their own capability flags', () => {
+    expect(
+      resolveWorkspaceManagementTargets(false, {
+        splitSkillsEnabled: true,
+        channelManagementEnabled: true,
+      }),
+    ).toEqual(['mcp', 'skills', 'extensions', 'channels', 'settings']);
+    expect(
+      resolveWorkspaceManagementTargets(false, {
+        splitSkillsEnabled: false,
+        channelManagementEnabled: true,
+      }),
+    ).toEqual(['mcp', 'extensions', 'channels', 'settings']);
+    expect(
+      resolveWorkspaceManagementTargets(false, {
+        splitSkillsEnabled: true,
+        channelManagementEnabled: false,
+      }),
+    ).toEqual(['mcp', 'skills', 'extensions', 'settings']);
+    expect(
+      resolveWorkspaceManagementTargets(false, {
+        splitSkillsEnabled: false,
+        channelManagementEnabled: false,
+      }),
+    ).toEqual(['mcp', 'extensions', 'settings']);
   });
 });

@@ -22,11 +22,15 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, within } from '@testing-library/react';
+import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import { getCachedStringWidth } from '../utils/textUtils.js';
 
 const frameState = vi.hoisted(() => ({ width: 100 }));
-vi.mock('@opentui/react', () => ({
+vi.mock('@opentui/react', async () => ({
+  useAppContext: (
+    await import('../../test-utils/opentui-catalog.js')
+  ).catalogAppContext([]),
   useRenderer: () => ({
     addInputHandler: vi.fn(),
     removeInputHandler: vi.fn(),
@@ -110,17 +114,18 @@ vi.mock('@opentui/core', () => ({
 
 import { OpenTuiArenaDialog } from './dialogs-arena.js';
 import { DialogFrame } from './dialogs-shared.js';
-import {
-  OpenTuiMemoryDialog,
-  OpenTuiStatusLineDialog,
-} from './dialogs-memory-status.js';
+import { OpenTuiMemoryDialog } from './dialogs-memory-status.js';
+import { OpenTuiStatusLineDialog } from './dialogs-statusline.js';
 import {
   OpenTuiSkillsDialog,
   OpenTuiStatsDialog,
 } from './dialogs-stats-skills.js';
 import { OpenTuiThemeDialog } from './dialogs-theme.js';
 
-const SETTINGS = { merged: {} } as unknown as LoadedSettings;
+const SETTINGS = {
+  merged: {},
+  forScope: () => ({ settings: {} }),
+} as unknown as LoadedSettings;
 
 /** The layout primitives the jsx mock captured on the element. */
 function layoutOf(node: Element | null | undefined): Record<string, unknown> {
@@ -171,13 +176,48 @@ describe('sibling dialog frames (region clips, frame does not shrink)', () => {
 
   it('statusline frame opens flush and unshrinkable', () => {
     const { container } = render(
-      <OpenTuiStatusLineDialog settings={SETTINGS} onClose={() => {}} />,
+      <OpenTuiStatusLineDialog
+        config={{} as Config}
+        settings={SETTINGS}
+        addItem={vi.fn()}
+        onClose={() => {}}
+      />,
     );
     expect(layoutOf(container.firstElementChild)).toMatchObject({
       flexShrink: 0,
     });
     expect(layoutOf(container.firstElementChild)['marginTop']).toBeUndefined();
   });
+
+  it.each([
+    [12, false],
+    [13, false],
+    [14, false],
+    [15, false],
+    [16, true],
+  ] as const)(
+    'keeps useful statusline options at the %i-row boundary',
+    (availableTerminalHeight, full) => {
+      const { container } = render(
+        <OpenTuiStatusLineDialog
+          config={{} as Config}
+          settings={SETTINGS}
+          addItem={vi.fn()}
+          onClose={() => {}}
+          availableTerminalHeight={availableTerminalHeight}
+        />,
+      );
+      expect(container.textContent?.includes('Configure Status Line')).toBe(
+        full,
+      );
+      expect(container.textContent).toContain('project-name');
+      expect(container.textContent).toContain('git-branch');
+      if (!full) {
+        expect(container.textContent).toContain('model-with-reasoning');
+        expect(container.textContent).toContain('model-only');
+      }
+    },
+  );
 
   it('stats frame opens flush and unshrinkable', () => {
     const { container } = render(

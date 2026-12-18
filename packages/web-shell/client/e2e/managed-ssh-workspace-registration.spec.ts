@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 
 for (const width of [1280, 390]) {
   test(`Managed remote Workspace registration preserves its request at ${width}px @smoke`, async ({
@@ -20,6 +20,8 @@ for (const width of [1280, 390]) {
       const request = route.request();
       const path = new URL(request.url()).pathname;
       const body = request.postDataJSON();
+      if (path.endsWith('/user-messages/query'))
+        return route.fulfill({ json: { paused: false, messages: [] } });
       expect(request.headers()['x-qwen-tenant-id']).toBe('managed-ui-test');
       if (path.endsWith('/sessions/query'))
         return route.fulfill({ json: { data: [], hasMore: false } });
@@ -31,6 +33,12 @@ for (const width of [1280, 390]) {
             defaultWorkspace: null,
             capabilities: { workspaceBinding: true },
           },
+        });
+      if (path.endsWith('/workspace-extensions/query'))
+        return route.fulfill({ json: { supported: false, extensions: [] } });
+      if (path.endsWith('/workspaces/worktrees/options'))
+        return route.fulfill({
+          json: { supported: false, reason: 'worktree_unsupported' },
         });
       if (path.endsWith('/runtime-nodes/query'))
         return route.fulfill({
@@ -91,9 +99,18 @@ for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 844 });
     await page.goto('/e2e/fixtures/managed-usability.html');
     await page.getByRole('button', { name: 'Workspace', exact: true }).click();
-    await page
-      .getByRole('menuitem', { name: 'New workspace', exact: true })
-      .click();
+    // Below the MODEL_SHEET_QUERY width the workspace picker is a bottom sheet
+    // that flattens the New workspace submenu into an always-open labelled
+    // group, so there is no submenu trigger to click on that surface.
+    if (width <= 639) {
+      await expect(
+        page.getByText('New workspace', { exact: true }),
+      ).toBeVisible();
+    } else {
+      await page
+        .getByRole('menuitem', { name: 'New workspace', exact: true })
+        .click();
+    }
     await page
       .getByRole('menuitem', { name: 'Use an existing folder…', exact: true })
       .click();
@@ -127,7 +144,7 @@ for (const width of [1280, 390]) {
     await expect(dialog).toHaveCount(0);
     await expect(
       page.getByRole('button', { name: 'Workspace', exact: true }),
-    ).toHaveText('Remote project');
+    ).toHaveText('Remote project · Managed');
     expect(creates).toHaveLength(width === 390 ? 2 : 1);
     expect(creates[0]).toMatchObject({
       nodeId: 'mac',

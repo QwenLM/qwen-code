@@ -14,7 +14,7 @@ historical data.
 
 - Create every new Web Shell session with `sourceType: 'default'`.
 - Use `sourceType: 'default'` for the Sidebar Tasks catalog, Session Overview,
-  Split View picker, and workspace total, running, and attention counts.
+  and workspace total, running, and attention counts.
 - The public daemon `sourceType=default` filter includes `sourceType: 'default'`,
   sessions without `sourceType`, and `qwen-live` sessions. Other source filters
   remain exact matches. An explicit `sourceId` further restricts the selected
@@ -22,6 +22,14 @@ historical data.
 - The Sidebar groups scheduled-task run sessions (`sourceType: 'default'` and
   a `scheduled_task_run:` sourceId) into dedicated sections. Bound controller
   sessions use `sourceType: 'scheduled_task'` and stay outside the default catalog.
+- The Split View picker reads the default catalog plus a separate
+  `sourceType: 'scheduled_task'` catalog, merges both, and narrows client-side to
+  `isSplitViewSessionSource` plus `qwen-live` — offering default, legacy,
+  sub-session, scheduled-task, and live sessions while excluding channel,
+  side-task, and standalone ones. It never issues an unfiltered read: the daemon
+  clamps every list to 100 rows, so a single unfiltered page lets newer excluded
+  rows hide the eligible sessions behind them. The other-workspace fan-out uses
+  the same two-read split.
 - Support the source filter with organized session views so filtering does not
   disable grouping, pinning, or archived-session behavior.
 - Bind organized pagination cursors to the source filter that produced them.
@@ -44,3 +52,19 @@ metadata does not grant daemon mutation protection. Explicit REST and ACP
 close, delete, and archive keep their existing behavior, including protection
 for sessions owned by an active built-in Live call. External clients remain
 responsible for their task lifecycle; those API calls can terminate their work.
+
+## Standalone Sessions
+
+Session Overview lists standalone (no-workspace) conversations alongside
+workspace sessions, merged from the standalone client catalog behind the
+`standalone_sessions_v1` capability. A standalone row's catalog
+`workspaceCwd` is the daemon's internal Conversations root, not a product
+workspace, so the panel routes its rename, export, archive, and delete
+actions to the standalone client routes; workspace-qualified calls would
+target the Conversations workspace and bypass the standalone lifecycle
+(working directory, deletion journal, live-runtime guard). That internal
+root is never displayed as a project: the row's workspace label, its
+tooltip, the Details popover, and the workspace-filter facet for the
+Conversations runtime all read "No workspace", as the sidebar does. A
+host-locked shell hides the standalone catalog, matching the sidebar's
+scope gate.

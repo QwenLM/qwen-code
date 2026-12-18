@@ -11,11 +11,25 @@ import { type CommandContext } from './types.js';
 import { IDE_DEFINITIONS } from '@qwen-code/qwen-code-core';
 import * as core from '@qwen-code/qwen-code-core';
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const original = await importOriginal<typeof core>();
+vi.mock('@qwen-code/qwen-code-core', async () => {
+  const { IdeConnectionEvent, IdeConnectionType } = await import(
+    '@qwen-code/qwen-code-core/telemetry/types.js'
+  );
+  const { getIdeInstaller } = await import(
+    '@qwen-code/qwen-code-core/ide/ide-installer.js'
+  );
+  const { logIdeConnection } = await import(
+    '@qwen-code/qwen-code-core/telemetry/loggers.js'
+  );
   return {
-    ...original,
-    getIdeInstaller: vi.fn(original.getIdeInstaller),
+    ...(await import('@qwen-code/qwen-code-core/ide/ide-client.js')),
+    ...(await import('@qwen-code/qwen-code-core/ide/detect-ide.js')),
+    IdeConnectionEvent,
+    IdeConnectionType,
+    ...(await import('@qwen-code/qwen-code-core/ide/constants.js')),
+    ...(await import('@qwen-code/qwen-code-core/ide/ideContext.js')),
+    logIdeConnection,
+    getIdeInstaller: vi.fn(getIdeInstaller),
     IdeClient: {
       getInstance: vi.fn(),
     },
@@ -270,6 +284,63 @@ describe('ideCommand', () => {
         }),
         expect.any(Number),
       );
+    });
+
+    it('should not invoke host installer in executionSandbox mode', async () => {
+      const sandboxConfig = {
+        ...mockContext.services.config,
+        getShellExecutionSandbox: vi.fn().mockReturnValue({
+          filesystem: 'workspace-write',
+          network: 'closed',
+        }),
+      } as unknown as core.Config;
+      mockContext.services.config = sandboxConfig;
+
+      const command = await ideCommand(sandboxConfig);
+      expect(core.IdeClient.getInstance).toHaveBeenCalledWith({
+        sandboxed: true,
+      });
+
+      await command!.subCommands!.find((c) => c.name === 'install')!.action!(
+        mockContext,
+        '',
+      );
+
+      expect(core.getIdeInstaller).not.toHaveBeenCalled();
+      expect(mockInstall).not.toHaveBeenCalled();
+      expect(mockContext.ui.addItem).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'info',
+          text: expect.stringContaining('needs to be installed on the host'),
+        }),
+        expect.any(Number),
+      );
+    });
+
+    it('should enable IDE mode with sandboxed IdeClient in executionSandbox mode', async () => {
+      const sandboxConfig = {
+        ...mockContext.services.config,
+        getShellExecutionSandbox: vi.fn().mockReturnValue({
+          filesystem: 'workspace-write',
+          network: 'closed',
+        }),
+      } as unknown as core.Config;
+      mockContext.services.config = sandboxConfig;
+      vi.mocked(mockIdeClient.getConnectionStatus).mockReturnValue({
+        status: core.IDEConnectionStatus.Disconnected,
+      });
+
+      const command = await ideCommand(sandboxConfig);
+      await command!.subCommands!.find((c) => c.name === 'enable')!.action!(
+        mockContext,
+        '',
+      );
+
+      expect(sandboxConfig.setIdeMode).toHaveBeenCalledWith(true);
+      expect(core.IdeClient.getInstance).toHaveBeenCalledWith({
+        sandboxed: true,
+      });
+      expect(mockIdeClient.connect).toHaveBeenCalled();
     });
   });
 });
