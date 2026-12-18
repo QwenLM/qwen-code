@@ -343,14 +343,41 @@ export function OverviewGroupBadges({
   t: Translate;
   mobile?: boolean;
 }) {
+  const summary = [
+    t('sessionsOverview.childCount', { count: aggregate.total }),
+    aggregate.attention > 0
+      ? t('sessionsOverview.childAttentionCount', {
+          count: aggregate.attention,
+        })
+      : null,
+    aggregate.error > 0
+      ? t('sessionsOverview.childErrorCount', { count: aggregate.error })
+      : null,
+    aggregate.running > 0
+      ? t('sessionsOverview.childRunningCount', { count: aggregate.running })
+      : null,
+    aggregate.background > 0
+      ? t('sessionsOverview.childBackgroundCount', {
+          count: aggregate.background,
+        })
+      : null,
+    aggregate.prAttention > 0
+      ? t('sessionsOverview.childPrAttentionCount', {
+          count: aggregate.prAttention,
+        })
+      : null,
+  ]
+    .filter((part): part is string => Boolean(part))
+    .join(' · ');
   return (
     <span
       className={cx(
         'items-center gap-1',
         mobile
-          ? 'inline-flex flex-wrap'
+          ? 'inline-flex shrink-0 flex-nowrap'
           : cx('shrink-0', styles.desktopGroupBadges),
       )}
+      title={mobile ? summary : undefined}
       data-web-shell-overview-child-alerts={mobile ? undefined : ''}
       data-web-shell-overview-mobile-child-alerts={mobile ? '' : undefined}
     >

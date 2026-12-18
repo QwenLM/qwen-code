@@ -528,6 +528,10 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // #21150, #21167) onto the c210e107072f row plus this PR measures 2,173,185
 // injected JS bytes on Node 26.12.1 (component CSS 2,014,335), +211 over the
 // 2,172,974 row above. Re-track with the same 713 / 1,713 margins.
+// Merging main dfb170b0ef81 (Session Overview narrow mobile S1–S9 and queue
+// navigation #21118) onto the f59c6a6e2b55 row plus this PR keeps 2,173,185
+// injected JS bytes on Node 26.12.1 (component CSS 2,014,541), +0 over the
+// 2,173,185 row above. Re-track with the same 713 / 1,713 margins.
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_173_185;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
