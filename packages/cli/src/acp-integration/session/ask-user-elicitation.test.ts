@@ -359,6 +359,17 @@ describe('ask-user-elicitation', () => {
           content: { q0: 'moment', q1: ['Dark mode', 'Notifications'] },
         }),
       ).toBeUndefined();
+      // More entries than the generated maxItems allows, even when every entry
+      // repeats an offered label.
+      expect(
+        resolveAskUserElicitationResult(questions, {
+          action: 'accept',
+          content: {
+            q0: 'date-fns',
+            q1: ['Dark mode', 'Shortcuts', 'Dark mode'],
+          },
+        }),
+      ).toBeUndefined();
       // Scalars are never coerced into an answer.
       expect(
         resolveAskUserElicitationResult(questions, {

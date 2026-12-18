@@ -198,6 +198,7 @@ function readAcceptedAnswer(
     return typeof value === 'string' && labels.has(value) ? value : undefined;
   }
   if (!Array.isArray(value) || value.length === 0) return undefined;
+  if (value.length > options.length) return undefined;
   for (const item of value) {
     if (typeof item !== 'string' || !labels.has(item)) return undefined;
   }
