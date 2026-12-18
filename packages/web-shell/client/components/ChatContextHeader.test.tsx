@@ -605,24 +605,7 @@ describe('ChatContextHeader', () => {
     ).toBeNull();
   });
 
-  it('renders a direct new-session header action only when onNewSession is provided', () => {
-    const withoutNew = mount();
-    expect(
-      withoutNew.querySelector('[data-testid="chat-header-new-session"]'),
-    ).toBeNull();
-
-    const onNewSession = vi.fn();
-    const withNew = mount({ onNewSession });
-    const button = withNew.querySelector<HTMLButtonElement>(
-      '[data-testid="chat-header-new-session"]',
-    );
-    expect(button).not.toBeNull();
-    expect(button?.getAttribute('aria-label')).toBe('New chat');
-    act(() => button!.click());
-    expect(onNewSession).toHaveBeenCalledOnce();
-  });
-
-  it('raises header and sidebar new-chat targets to 44px only under coarse pointers', () => {
+  it('raises header controls and sidebar new-chat targets to 44px only under coarse pointers', () => {
     const headerCss = postcss.parse(
       readFileSync(
         resolve(__dirname, './ChatContextHeader.module.css'),
@@ -631,7 +614,7 @@ describe('ChatContextHeader', () => {
     );
     let headerCoarseHeight44 = false;
     let headerCoarsePadding4 = false;
-    let newSessionCoarseWidth44 = false;
+    let compactActionCoarseWidth44 = false;
     let headerBaseHeight44 = false;
     headerCss.walkRules((rule) => {
       const parent = rule.parent;
@@ -658,10 +641,11 @@ describe('ChatContextHeader', () => {
           headerCoarseHeight44 = true;
         }
         if (
-          rule.selector.includes("data-testid='chat-header-new-session'") &&
+          rule.selector.includes('.header[data-compact] .action') &&
+          rule.selector.includes("aria-haspopup='menu'") &&
           decls.get('min-width') === '44px'
         ) {
-          newSessionCoarseWidth44 = true;
+          compactActionCoarseWidth44 = true;
         }
       } else if (
         (rule.selector.includes('.workspaceIcon') ||
@@ -673,7 +657,7 @@ describe('ChatContextHeader', () => {
     });
     expect(headerCoarsePadding4).toBe(true);
     expect(headerCoarseHeight44).toBe(true);
-    expect(newSessionCoarseWidth44).toBe(true);
+    expect(compactActionCoarseWidth44).toBe(true);
     expect(headerBaseHeight44).toBe(false);
 
     const sidebarCss = postcss.parse(
@@ -914,6 +898,7 @@ describe('ChatContextHeader', () => {
     expect(locationDecls['align-items']).toBe('center');
     expect(locationDecls['overflow']).toBe('hidden');
     expect(locationDecls['margin-inline']).toBe('8px');
+    expect(rootDecls('.location:empty')['display']).toBe('none');
 
     let phoneLocationDecls: Record<string, string> | undefined;
     root.walkAtRules('media', (atRule) => {
@@ -934,5 +919,17 @@ describe('ChatContextHeader', () => {
     const slot = view.querySelector('[data-testid="chat-header-location"]');
     expect(slot).not.toBeNull();
     expect(slot?.className).toContain(styles.location);
+    expect(slot?.matches(':empty')).toBe(false);
+  });
+
+  it('matches :empty on chat-header-location only when the location element renders null', () => {
+    const EmptyLocation = () => null;
+    const view = mount({
+      location: <EmptyLocation />,
+    });
+    const slot = view.querySelector('[data-testid="chat-header-location"]');
+    expect(slot).not.toBeNull();
+    expect(slot?.className).toContain(styles.location);
+    expect(slot?.matches(':empty')).toBe(true);
   });
 });

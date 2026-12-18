@@ -5206,6 +5206,7 @@ export function registerSessionRoutes(
   registerSessionTranscriptRoutes(app, {
     archiveCoordinator,
     exportChannel: deps.exportChannel,
+    mutate,
     sendBridgeError,
     captureRuntimeGenerationAssertion,
     resolveQualifiedSessionTarget,

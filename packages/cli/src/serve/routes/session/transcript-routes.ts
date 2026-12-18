@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Application, Request, Response } from 'express';
+import type { Application, Request, RequestHandler, Response } from 'express';
 import {
   SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
   SessionTranscriptCursorCodec,
@@ -13,6 +13,12 @@ import {
   SessionTranscriptSnapshotUnavailableError,
   encodeSessionTranscriptCursor,
 } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
+import {
+  SessionBookmarkLimitError,
+  isValidBookmarkTurnId,
+  sessionBookmarksSidecarPathForTranscript,
+} from '@qwen-code/qwen-code-core/services/session-bookmarks-sidecar.js';
+import { mutateSessionTurnBookmark } from '@qwen-code/qwen-code-core/services/session-transcript-reader-bookmarks.js';
 import { sessionTelemetrySidecarPathForTranscript } from '@qwen-code/qwen-code-core/services/session-telemetry-sidecar.js';
 import type { SessionArchiveState } from '@qwen-code/qwen-code-core';
 import {
@@ -51,6 +57,7 @@ import {
 import { omitSkillDetailsForSdkSurface } from '../../skill-details-redaction.js';
 import {
   parseChapterTimeZoneQuery,
+  parseIncludeBookmarksQuery,
   parseTranscriptCursorQuery,
   parseTranscriptDirectionQuery,
   parseTranscriptLimitQuery,
@@ -114,6 +121,7 @@ export function workspaceTranscriptCursorExceedsLimit(
 export interface SessionTranscriptRouteDeps {
   archiveCoordinator: SessionArchiveCoordinator;
   exportChannel?: string;
+  mutate: (opts?: { strict?: boolean }) => RequestHandler;
   sendBridgeError: SendBridgeError;
   captureRuntimeGenerationAssertion: CaptureRuntimeGenerationAssertion;
   resolveQualifiedSessionTarget: (
@@ -148,12 +156,35 @@ export function registerSessionTranscriptRoutes(
   const {
     archiveCoordinator,
     exportChannel,
+    mutate,
     sendBridgeError,
     captureRuntimeGenerationAssertion,
     resolveQualifiedSessionTarget,
     resolveQualifiedSessionRuntime,
     resolveTranscriptSessionRuntime,
   } = deps;
+  const bookmarkMutationQueues = new Map<string, Promise<void>>();
+  const runSerializedBookmarkMutation = async <T>(
+    key: string,
+    fn: () => Promise<T>,
+  ): Promise<T> => {
+    const previous = bookmarkMutationQueues.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const queued = previous.then(() => next);
+    bookmarkMutationQueues.set(key, queued);
+    await previous;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (bookmarkMutationQueues.get(key) === queued) {
+        bookmarkMutationQueues.delete(key);
+      }
+    }
+  };
   const transcriptCursorMasterKey = crypto.randomBytes(32);
   const transcriptCursorCodecs = new Map<
     string,
@@ -920,6 +951,7 @@ export function registerSessionTranscriptRoutes(
       snapshot?: string;
       start?: number;
       chapterTimeZone?: string;
+      includeBookmarks?: boolean;
       resolveRuntime: () => Promise<WorkspaceRuntime | undefined>;
       resolveReaderCodec: (
         runtime: WorkspaceRuntime,
@@ -936,6 +968,7 @@ export function registerSessionTranscriptRoutes(
       snapshot,
       start,
       chapterTimeZone,
+      includeBookmarks,
       resolveRuntime,
       resolveReaderCodec,
       flushLive,
@@ -1006,22 +1039,33 @@ export function registerSessionTranscriptRoutes(
               const stamp = filePath
                 ? await readTranscriptFileStamp(filePath)
                 : undefined;
+              // Turns can be bookmarked without the transcript changing, so
+              // the sidecar stamp joins the material just like telemetryStamp.
+              const bookmarksStamp =
+                filePath && includeBookmarks
+                  ? await readTranscriptFileStamp(
+                      sessionBookmarksSidecarPathForTranscript(filePath),
+                    )
+                  : null;
               signal.throwIfAborted();
-              const material = stamp
-                ? buildTranscriptEtagMaterial({
-                    routeKind,
-                    runtime,
-                    sessionId,
-                    query: [
-                      limit ?? null,
-                      snapshot ?? null,
-                      start ?? null,
-                      chapterTimeZone ?? null,
-                    ],
-                    stamp,
-                    liveStates: [liveState, liveStateAfterFlush],
-                  })
-                : undefined;
+              const material =
+                stamp && bookmarksStamp !== undefined
+                  ? buildTranscriptEtagMaterial({
+                      routeKind,
+                      runtime,
+                      sessionId,
+                      query: [
+                        limit ?? null,
+                        snapshot ?? null,
+                        start ?? null,
+                        chapterTimeZone ?? null,
+                        includeBookmarks ? 1 : 0,
+                        bookmarksStamp,
+                      ],
+                      stamp,
+                      liveStates: [liveState, liveStateAfterFlush],
+                    })
+                  : undefined;
               const etag = material
                 ? createWeakTranscriptEtag(material)
                 : undefined;
@@ -1063,6 +1107,7 @@ export function registerSessionTranscriptRoutes(
                       ...(start !== undefined ? { start } : {}),
                       ...(limit !== undefined ? { limit } : {}),
                       chapterTimeZone,
+                      ...(includeBookmarks ? { includeBookmarks: true } : {}),
                       signal: computeSignal,
                     });
                     assertRuntimeGenerationOpen?.();
@@ -1789,6 +1834,9 @@ export function registerSessionTranscriptRoutes(
     const chapterTimeZone = parseChapterTimeZoneQuery(
       req.query['chapterTimeZone'],
     );
+    const includeBookmarks = parseIncludeBookmarksQuery(
+      req.query['includeBookmarks'],
+    );
     if (start !== undefined && snapshot === undefined) {
       res.status(400).json({
         error: '`start` requires `snapshot`',
@@ -1815,6 +1863,7 @@ export function registerSessionTranscriptRoutes(
       snapshot,
       start,
       chapterTimeZone,
+      includeBookmarks,
       resolveRuntime: () =>
         resolveTranscriptSessionRuntime(
           res,
@@ -1847,6 +1896,9 @@ export function registerSessionTranscriptRoutes(
     const chapterTimeZone = parseChapterTimeZoneQuery(
       req.query['chapterTimeZone'],
     );
+    const includeBookmarks = parseIncludeBookmarksQuery(
+      req.query['includeBookmarks'],
+    );
     if (start !== undefined && snapshot === undefined) {
       res.status(400).json({
         error: '`start` requires `snapshot`',
@@ -1873,6 +1925,7 @@ export function registerSessionTranscriptRoutes(
       snapshot,
       start,
       chapterTimeZone,
+      includeBookmarks,
       resolveRuntime: async () =>
         preResolvedRuntime ??
         (await resolveQualifiedSessionRuntime(
@@ -1887,4 +1940,184 @@ export function registerSessionTranscriptRoutes(
       recheckLoadableWhenSnapshotless: true,
     });
   });
+
+  const handleTurnBookmarkMutation = async (
+    req: Request,
+    res: Response,
+    options: {
+      route: string;
+      action: 'add' | 'remove';
+      workspaceQualified: boolean;
+    },
+  ): Promise<void> => {
+    const { route, action, workspaceQualified } = options;
+    const sessionId = requireSessionId(req, res);
+    if (sessionId === null) return;
+    const turnId = req.params['turnId'];
+    if (!isValidBookmarkTurnId(turnId)) {
+      res.status(400).json({
+        error: '`turnId` must be a non-empty persisted turn record id',
+        code: 'invalid_turn_anchor',
+      });
+      return;
+    }
+    try {
+      const result = await withRequestAbortSignal(req, res, (signal) =>
+        runWithoutDebugLogSession(() =>
+          archiveCoordinator.runSharedMany([sessionId], async () => {
+            signal.throwIfAborted();
+            const runtime = workspaceQualified
+              ? await resolveQualifiedSessionRuntime(
+                  req,
+                  res,
+                  route,
+                  [sessionId],
+                  'active',
+                )
+              : await resolveTranscriptSessionRuntime(
+                  res,
+                  route,
+                  sessionId,
+                  false,
+                );
+            if (!runtime) return undefined;
+            signal.throwIfAborted();
+            const assertRuntimeGenerationOpen =
+              captureRuntimeGenerationAssertion(runtime);
+            assertRuntimeGenerationOpen?.();
+            const queueKey = `${runtime.workspaceCwd}\0${sessionId}`;
+            return runSerializedBookmarkMutation(queueKey, () =>
+              runWithWorkspaceRuntimeStorage(runtime, async () => {
+                signal.throwIfAborted();
+                assertRuntimeGenerationOpen?.();
+                if (workspaceQualified) {
+                  await assertSessionLoadable(
+                    runtime.workspaceCwd,
+                    sessionId,
+                    runtime.sessionRuntimeBaseDir,
+                    {
+                      allowActiveConflict: true,
+                      worktreeRoot: resolveRuntimeWorktreeRootSetting(runtime),
+                    },
+                  );
+                  signal.throwIfAborted();
+                }
+                let live = false;
+                try {
+                  runtime.bridge.getSessionSummary(sessionId);
+                  live = true;
+                } catch (error) {
+                  if (!(error instanceof SessionNotFoundError)) throw error;
+                }
+                if (live) {
+                  signal.throwIfAborted();
+                  try {
+                    await runtime.bridge.flushSessionTranscript?.(sessionId);
+                  } catch (error) {
+                    if (!(error instanceof SessionNotFoundError)) throw error;
+                  }
+                }
+                signal.throwIfAborted();
+                const reader = new SessionTranscriptReader(
+                  runtime.workspaceCwd,
+                  workspaceQualified
+                    ? await getTranscriptCursorCodec(runtime)
+                    : undefined,
+                  undefined,
+                  { allowPersistedIndexCache: runtime.trusted },
+                );
+                try {
+                  const bookmarks = await mutateSessionTurnBookmark(
+                    reader,
+                    sessionId,
+                    action,
+                    turnId,
+                    {
+                      signal,
+                      beforeWrite: () => assertRuntimeGenerationOpen?.(),
+                    },
+                  );
+                  if (bookmarks === null) {
+                    res.status(404).json({
+                      error: 'History turn not found',
+                      code: 'turn_not_found',
+                      sessionId,
+                    });
+                    return undefined;
+                  }
+                  assertRuntimeGenerationOpen?.();
+                  return { bookmarks };
+                } catch (error) {
+                  if (error instanceof SessionBookmarkLimitError) {
+                    res.status(409).json({
+                      error: error.message,
+                      code: 'session_bookmark_limit_exceeded',
+                      maxBookmarks: error.maxBookmarks,
+                    });
+                    return undefined;
+                  }
+                  if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+                    throw error;
+                  }
+                  const service = createWorkspaceRuntimeSessionService(runtime);
+                  const location = await service.getSessionLocation(sessionId);
+                  if (location === 'archived') {
+                    throw new SessionArchivedError(sessionId);
+                  }
+                  if (location === 'conflict') {
+                    throw new SessionConflictError(sessionId);
+                  }
+                  throw new SessionNotFoundError(sessionId);
+                }
+              }),
+            );
+          }),
+        ),
+      );
+      if (result === undefined) return;
+      res.status(200).set('Cache-Control', 'no-store').json(result);
+    } catch (err) {
+      sendBridgeError(res, err, { route, sessionId });
+    }
+  };
+
+  app.put('/session/:id/bookmarks/:turnId', mutate(), async (req, res) => {
+    await handleTurnBookmarkMutation(req, res, {
+      route: 'PUT /session/:id/bookmarks/:turnId',
+      action: 'add',
+      workspaceQualified: false,
+    });
+  });
+
+  app.delete('/session/:id/bookmarks/:turnId', mutate(), async (req, res) => {
+    await handleTurnBookmarkMutation(req, res, {
+      route: 'DELETE /session/:id/bookmarks/:turnId',
+      action: 'remove',
+      workspaceQualified: false,
+    });
+  });
+
+  app.put(
+    '/workspaces/:workspace/session/:id/bookmarks/:turnId',
+    mutate(),
+    async (req, res) => {
+      await handleTurnBookmarkMutation(req, res, {
+        route: 'PUT /workspaces/:workspace/session/:id/bookmarks/:turnId',
+        action: 'add',
+        workspaceQualified: true,
+      });
+    },
+  );
+
+  app.delete(
+    '/workspaces/:workspace/session/:id/bookmarks/:turnId',
+    mutate(),
+    async (req, res) => {
+      await handleTurnBookmarkMutation(req, res, {
+        route: 'DELETE /workspaces/:workspace/session/:id/bookmarks/:turnId',
+        action: 'remove',
+        workspaceQualified: true,
+      });
+    },
+  );
 }

@@ -282,6 +282,8 @@ export {
   type DaemonSessionShellTaskStatus,
   type DaemonSessionTranscriptPage,
   type DaemonSessionTranscriptPageOptions,
+  type DaemonSessionTurnBookmark,
+  type DaemonSessionTurnBookmarksResult,
   type DaemonSessionTurnChapter,
   type DaemonSessionTurnChapterTitleRequest,
   type DaemonSessionTurnIndexEntry,

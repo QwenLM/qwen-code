@@ -22,6 +22,7 @@ import { SPREADSHEET_MESSAGES_ZH_TW } from './components/artifacts/spreadsheet-m
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_ZH_TW } from './components/overview/overview-messages.js';
 import { TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW } from './components/transcript-too-large-messages.js';
+import { TURN_BOOKMARKS_MESSAGES_ZH_TW } from './components/turn-bookmarks-messages.js';
 import { READ_ALOUD_MESSAGES_ZH_TW } from './read-aloud/messages.js';
 import { EVENT_INBOX_MESSAGES_ZH_TW } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_ZH_TW } from './components/channels/channels-hub-messages.js';
@@ -364,6 +365,22 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.result.emptyStream': '空輸出（0 位元組）',
   'managed.result.close': '關閉輸出',
   'managed.result.refresh': '重新整理輸出',
+  'managed.deliverables.groupDeliverables': (v) =>
+    `交付產物 (${v?.count ?? 0})`,
+  'managed.deliverables.groupReferences': (v) => `參考 (${v?.count ?? 0})`,
+  'managed.deliverables.truncatedNotice': (v) =>
+    `僅顯示前 ${v?.count ?? 0} 項產物，較早的項目已省略。`,
+  'managed.deliverables.previewTooLarge': '檔案內容超出內嵌預覽大小限制。',
+  'managed.deliverables.noticeOversized':
+    '檔案內容超出下載大小限制，僅顯示中繼資料。',
+  'managed.deliverables.noticeUnavailable':
+    '產物內容目前無法使用，僅顯示中繼資料。',
+  'managed.deliverables.noticeManaged':
+    '託管邏輯產物（僅含中繼資料，無可下載二進位內容）。',
+  'managed.deliverables.field.id': 'ID',
+  'managed.deliverables.field.path': '路徑',
+  'managed.deliverables.field.managedId': '託管 ID',
+  'managed.deliverables.turnHistory': '輪次歷史',
   'managed.phase.created': '已建立',
   'managed.creationSkillsFromSettings':
     '技能頁面中已啟用的 Skills 會用於新建 Managed 會話。已有會話保留建立時的 Skills。',
@@ -1332,6 +1349,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'common.add': '新增',
   'common.cancel': '取消',
   'common.close': '關閉',
+  'common.done': '完成',
   'common.fullscreen': '全屏',
   'common.exitFullscreen': '退出全屏',
   'common.continue': '繼續',
@@ -1648,7 +1666,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'contextUsage.used': '已用',
   'contextUsage.accessibleUsage': (v) => `已用 ${v?.used} / ${v?.total} tokens`,
   'contextUsage.viewDetails': '檢視明細',
-  'contextUsage.compactionSettings': '壓縮設定',
   'contextUsage.viewInConversation': '點選在對話中檢視上下文組成。',
   'daemon.title': 'Daemon 狀態',
   'daemon.connection.title': '遠端連線',
@@ -2634,7 +2651,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.more': '更多',
   'sidebar.navigation': '主導航',
   'sidebar.toggleMenu': '切換選單',
-  'sidebar.newChat': '新對話',
   'sidebar.newTask': '新建會話',
   'sidebar.overloadPaused': '系統過載 · 暫停新建',
   'sidebar.overloadDetail': (v) =>
@@ -3279,6 +3295,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'background.peerProcess': (v) => `進程（${v?.who ?? ''}）`,
   'background.source': '來源',
   'background.pending': '等待處理',
+  'background.pendingCompact': '待處理',
   'background.rounds.shell': (v) => `${v?.count ?? 0} 輪後臺 Shell 任務`,
   'background.rounds.monitor': (v) => `${v?.count ?? 0} 輪後臺監視任務`,
   'background.rounds.agent': (v) => `${v?.count ?? 0} 輪後臺智慧體任務`,
@@ -7503,6 +7520,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...FONT_SCALE_MESSAGES_ZH_TW,
   ...WORKSPACE_PAGINATION_MESSAGES_ZH_TW,
   ...TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW,
+  ...TURN_BOOKMARKS_MESSAGES_ZH_TW,
   ...CARE_MODE_MESSAGES_ZH_TW,
   'appearance.title': '外觀',
   'appearance.shared': '預設明暗模式',
