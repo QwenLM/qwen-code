@@ -11,6 +11,7 @@ import type {
   BridgeSessionExecutionSnapshot,
   BridgeSessionSummary,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import type { SessionStartupConfig } from '@qwen-code/acp-bridge/sessionStartupConfig';
 import type { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 
 export type FakeEvent = { v: 1; type: string; data: unknown };
@@ -97,6 +98,7 @@ export function makeFakeBridge(opts?: {
   const spawns: Array<{
     workspaceCwd: string;
     sessionScope?: string;
+    startupConfig?: SessionStartupConfig;
     modelServiceId?: string;
     parentSessionId?: string;
     sourceType?: string;
@@ -168,6 +170,10 @@ export function makeFakeBridge(opts?: {
     },
     getSessionContextStatus: vi.fn(async (sessionId: string) => ({
       state: {
+        configOptions: [
+          { id: 'model', currentValue: 'parent(openai)' },
+          { id: 'reasoning_effort', currentValue: 'high' },
+        ],
         modes: {
           currentModeId: approvalModes.get(sessionId) ?? opts?.defaultMode,
         },
@@ -226,6 +232,7 @@ export function makeFakeBridge(opts?: {
     spawnOrAttach: async (req: {
       workspaceCwd: string;
       sessionScope?: 'single' | 'thread';
+      startupConfig?: SessionStartupConfig;
       modelServiceId?: string;
       parentSessionId?: string;
       automaticMemory?: 'default' | 'off';
@@ -233,6 +240,7 @@ export function makeFakeBridge(opts?: {
       spawns.push(req);
       return {
         sessionId: `sub-${++n}`,
+        startupConfigApplied: req.startupConfig,
         ...(req.modelServiceId !== undefined && opts?.modelApplied !== undefined
           ? { modelApplied: opts.modelApplied }
           : {}),

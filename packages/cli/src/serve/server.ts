@@ -32,7 +32,7 @@ import { WebTerminalRegistry } from '@qwen-code/qwen-code-core/services/web-term
 import { hashDaemonWorkspace } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import type { DurableCronTask } from '@qwen-code/qwen-code-core';
 import type { DaemonLogger } from './daemon-logger.js';
-import type { DaemonTrustPolicySnapshot } from '../config/daemon-trust-policy.js';
+import type { DaemonTrustPolicySnapshot } from '@qwen-code/serve/support/config/daemon-trust-policy.js';
 import { resolveDaemonExportChannel } from '@qwen-code/settings/config/acp-channel-fallback.js';
 import type {
   DaemonMetricsBucket,
@@ -146,6 +146,8 @@ import {
   WorkspaceRememberTaskLane,
 } from './workspace-remember.js';
 import { registerDaemonControlRoutes } from './daemon-maintenance.js';
+import type { DaemonInbox } from './inbox/collector.js';
+import { registerInboxAgentRoutes } from './routes/inbox-agent.js';
 import { registerAutofixPrSessionStartRoutes } from './routes/autofix-pr-session-start.js';
 import { createHealthRoutes } from './routes/health.js';
 import { registerWorkspaceAuthRoutes } from './routes/workspace-auth.js';
@@ -286,7 +288,7 @@ import {
   type SendBridgeError,
 } from './server/error-response.js';
 import { resolveBridgeFsFactory } from './server/fs-factory.js';
-import { readSshWorkspace } from './ssh-workspace-store.js';
+import { readSshWorkspace } from '@qwen-code/serve/support/serve/ssh-workspace-store.js';
 import {
   createBuildWorkspaceCtx,
   parseAndValidateWorkspaceClientId,
@@ -385,7 +387,10 @@ import {
   registerAutofixPrWatchesRoutes,
   registerWorkspaceQualifiedAutofixPrWatchesRoutes,
 } from './routes/autofix-pr-watches.js';
-import { registerAutofixPrFleetRoutes } from './routes/autofix-pr-fleet.js';
+import {
+  registerAutofixPrFleetRoutes,
+  type AutofixPrFleetAuditRouteHooks,
+} from './routes/autofix-pr-fleet.js';
 import type { AutofixPrFleetController } from './server/autofix-concurrency-gate.js';
 import { registerWorkspaceQualifiedGitWorktreeRoutes } from './routes/workspace-git-worktrees.js';
 import { registerWorkspaceLocalOpenRoutes } from './routes/workspace-local-open.js';
@@ -424,7 +429,10 @@ import {
   type parseChannelWebhookConfig,
 } from '../commands/channel/config-utils.js';
 import { loadChannelsConfig } from '../commands/channel/runtime.js';
-import { writeStderrLine, writeStderrLineSafe } from '../utils/stdioHelpers.js';
+import {
+  writeStderrLine,
+  writeStderrLineSafe,
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   loadSettings,
   SettingScope,
@@ -469,7 +477,7 @@ import type {
 } from '@qwen-code/acp-bridge/childHeapPolicy';
 import type { ProcessRegistry } from '@qwen-code/acp-bridge/processRegistry';
 import {
-  createIdleAcpReclaimer,
+  createIdleAcpReclamation,
   type IdleAcpReclaimer,
 } from './idle-acp-reclamation.js';
 import { readWorkspaceActivity } from './workspace-activity.js';
@@ -846,6 +854,7 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
     credential: LiveProviderCredential,
   ) => Promise<void>;
   autofixFleet?: AutofixPrFleetController;
+  getAutofixFleetAuditHooks?: () => AutofixPrFleetAuditRouteHooks | undefined;
 }
 
 /**
@@ -1006,6 +1015,7 @@ export function createServeApp(
     );
   }
   const app = express();
+  const enableInbox = deps.serveAppLifecycle !== undefined;
   const serveAppLifecycle = installServeAppLifecycle(
     app,
     deps.serveAppLifecycle,
@@ -1494,6 +1504,7 @@ export function createServeApp(
     deps,
     app.locals,
     boundWorkspace,
+    opts.daemonMemoryBudget,
   );
   const totalSessionAdmission =
     !deps.bridge && !injectedWorkspaceRegistry
@@ -2782,6 +2793,7 @@ export function createServeApp(
         '/managed/acp',
         '/managed/local',
         '/managed/local/ops',
+        '/managed/local-assets',
         '/api/agent',
         '/v1/agents',
       ],
@@ -2793,7 +2805,17 @@ export function createServeApp(
         next();
       },
     );
-    mountManagedLocalWeb(app, deps.managedLocalWeb);
+    mountManagedLocalWeb(app, {
+      ...deps.managedLocalWeb,
+      resolveTrustedWorkspaceCwd: (cwd) => {
+        const entry = workspaceRegistry.getEntryByWorkspaceCwd(
+          path.resolve(cwd),
+        );
+        return entry?.state === 'active' && entry.current?.runtime.trusted
+          ? entry.current.runtime.workspaceCwd
+          : null;
+      },
+    });
     mountManagedLocalDiagnostics(app, deps.managedLocalWeb);
   }
 
@@ -2819,7 +2841,8 @@ export function createServeApp(
     opts.profile === 'hosted-harness'
       ? createHostedHarnessContract(opts.hostedHarnessCapabilityDigest!)
       : undefined;
-  // Must precede the Hosted routes: a Hosted turn's trace parent is this span.
+  // Ahead of the Hosted routes: they answer before anything mounted below, and
+  // a Hosted turn takes its trace parent from this request span.
   app.use(
     daemonTelemetryMiddleware(
       createDaemonTelemetryWorkspaceResolver(
@@ -2990,6 +3013,7 @@ export function createServeApp(
     restartForUpdate: deps.restartForUpdate,
     mutate,
     serveAppLifecycle,
+    startInbox: enableInbox,
     opts,
     boundWorkspace: primaryBoundWorkspace,
     bridge: primaryBridge,
@@ -3017,6 +3041,7 @@ export function createServeApp(
     getTotalSessionAdmissionSnapshot:
       deps.getTotalSessionAdmissionSnapshot ?? totalSessionAdmission?.snapshot,
     getLoadAdmissionSnapshot: healthMonitors.getLoadAdmissionSnapshot,
+    getHostMemorySnapshot: healthMonitors.getHostMemorySnapshot,
     getDiskSpaceSnapshot: healthMonitors.getDiskSpaceSnapshot,
     getChildHeapPolicySnapshot: deps.managedChildProcesses
       ? () => deps.managedChildProcesses!.policy.snapshot()
@@ -3028,6 +3053,24 @@ export function createServeApp(
       deps.managedChildProcesses?.policy.snapshot().mode === 'admit' ||
       deps.managedChildProcesses?.policy.snapshot().mode === 'enforce',
   });
+
+  const inbox = app.locals['daemonInbox'] as DaemonInbox | undefined;
+  if (inbox) {
+    registerInboxAgentRoutes(app, {
+      runtimeToken: opts.token,
+      strictGate: mutate({ strict: true }),
+      events: inbox.current,
+      registry: workspaceRegistry,
+      config: () => {
+        const { modelProviders, providerProtocol } = loadLiveSettings();
+        return {
+          modelProviders,
+          providerProtocol,
+          env: deps.modelSelectionBaseEnv ?? daemonEnvAtBoot,
+        };
+      },
+    });
+  }
 
   if (conversationRuntimeManager) {
     app.use('/capabilities', (_req, _res, next) => {
@@ -3609,6 +3652,14 @@ export function createServeApp(
       boundWorkspace: primaryBoundWorkspace,
       env: primaryRuntimeEffectiveEnv,
       isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
+      policyEnvAvailable: () => {
+        const runtime = workspaceRegistry.primary;
+        return (
+          !runtime.routeFileSystemFactory?.sshWorkspace &&
+          runtime.provenance !== 'live-conversation' &&
+          runtime.env?.effectiveEnv !== undefined
+        );
+      },
       captureGenerationAssertion: capturePrimaryGenerationAssertion,
       mutate,
       safeBody,
@@ -3905,6 +3956,9 @@ export function createServeApp(
 
   registerSessionCatalogRoutes(app, workspaceRegistry);
   registerAutofixPrSessionStartRoutes(app, {
+    strictSupported: () =>
+      deps.getAutofixFleetAuditHooks?.()?.getAuditSnapshot?.()
+        ?.strictSupported === true,
     workspaceRegistry,
     archiveCoordinator,
     mutate,
@@ -4248,7 +4302,12 @@ export function createServeApp(
     captureGenerationAssertion: capturePrimaryGenerationAssertion,
   });
   if (deps.autofixFleet) {
-    registerAutofixPrFleetRoutes(app, { fleet: deps.autofixFleet });
+    registerAutofixPrFleetRoutes(app, {
+      fleet: deps.autofixFleet,
+      ...(deps.getAutofixFleetAuditHooks
+        ? { getAuditHooks: deps.getAutofixFleetAuditHooks }
+        : {}),
+    });
   }
 
   // Being joined as a runtime (`hosts/service`, `hosts/connect`) needs only
@@ -4801,7 +4860,7 @@ export function createServeApp(
       )
   );
   if (deps.managedChildProcesses) {
-    reclaimIdleAcp = createIdleAcpReclaimer({
+    const idleReclamation = createIdleAcpReclamation({
       registry: workspaceRegistry,
       processes: deps.managedChildProcesses.registry,
       policy: deps.managedChildProcesses.policy,
@@ -4822,7 +4881,9 @@ export function createServeApp(
         );
       },
     });
+    reclaimIdleAcp = idleReclamation.reclaim;
     app.locals['reclaimIdleAcp'] = reclaimIdleAcp;
+    app.locals['sweepIdleAcp'] = idleReclamation.sweep;
   }
 
   // Resolve both socket services against the live ACP mount, never stale.
@@ -4904,7 +4965,11 @@ export function createServeApp(
     ]);
   };
   serveAppLifecycle.addAppDrain(disposeSkillsConfigStatus);
-  if (healthMonitors.loadAdmission || healthMonitors.diskSpace) {
+  if (
+    healthMonitors.loadAdmission ||
+    healthMonitors.diskSpace ||
+    healthMonitors.hostMemory
+  ) {
     serveAppLifecycle.addAppDrain(async () => {
       healthMonitors.dispose();
     });

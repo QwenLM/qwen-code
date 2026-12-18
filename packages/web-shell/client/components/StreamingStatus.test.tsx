@@ -49,8 +49,18 @@ function render(
     backgroundKind?: string;
     trailing?: ReactNode;
     onCancel?: () => void;
+    onRetryNow?: () => void;
     cancelArmed?: boolean;
     cancelHint?: boolean;
+    retryStatus?: {
+      attempt: number;
+      maxRetries: number;
+      delayMs: number;
+      retryAt: number;
+      statusCode?: number;
+      phase?: 'http' | 'rate_limit';
+      errorMessage?: string;
+    };
   } = {},
   language: WebShellLanguage = 'en',
 ): HTMLElement {
@@ -726,6 +736,143 @@ describe('StreamingStatus background label formatting and single-line hooks', ()
       expect(labelEl?.getAttribute('title')).toBe(producerLabel);
     },
   );
+});
+
+describe('StreamingStatus retry status', () => {
+  it('shows attempt, live countdown, compact status code, and a full title', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-16T00:00:00.000Z'));
+    const retryAt = Date.now() + 252_000;
+    const container = render(
+      {},
+      {
+        retryStatus: {
+          attempt: 3,
+          maxRetries: 10,
+          delayMs: 300_000,
+          retryAt,
+          statusCode: 503,
+          errorMessage: 'upstream overloaded',
+        },
+      },
+    );
+
+    const retry = container.querySelector('[data-web-shell-retry-status]');
+    expect(retry?.textContent).toBe('Retrying 3/10 · 4m 12s · 503');
+    expect(retry?.getAttribute('title')).toBe(
+      'Retrying attempt 3 of 10 in 4m 12s — 503 · upstream overloaded',
+    );
+    expect(retry?.getAttribute('aria-label')).toBe(
+      'Retrying attempt 3 of 10 in 4m 12s — 503 · upstream overloaded',
+    );
+    expect(container.textContent).toContain('esc to cancel');
+
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(retry?.textContent).toBe('Retrying 3/10 · 4m 11s · 503');
+  });
+
+  it('localizes retry status and countdown in zh-CN', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-16T00:00:00.000Z'));
+    const container = render(
+      {},
+      {
+        retryStatus: {
+          attempt: 3,
+          maxRetries: 10,
+          delayMs: 300_000,
+          retryAt: Date.now() + 252_000,
+          statusCode: 503,
+          errorMessage: 'upstream overloaded',
+        },
+      },
+      'zh-CN',
+    );
+
+    const retry = container.querySelector('[data-web-shell-retry-status]');
+    expect(retry?.textContent).toBe('重试中 3/10 · 4分12秒 · 503');
+    expect(retry?.getAttribute('title')).toBe(
+      '重试中（第 3/10 次），4分12秒 后重试 — 503 · upstream overloaded',
+    );
+  });
+
+  it('renders the inline retry-now button during retry and invokes onRetryNow', () => {
+    vi.useFakeTimers();
+    const onRetryNow = vi.fn();
+    const container = render(
+      {},
+      {
+        retryStatus: {
+          attempt: 1,
+          maxRetries: 3,
+          delayMs: 60_000,
+          retryAt: Date.now() + 60_000,
+        },
+        onRetryNow,
+      },
+    );
+
+    const button = container.querySelector<HTMLButtonElement>(
+      'button[data-web-shell-streaming-retry-now]',
+    );
+    expect(button?.textContent).toBe('Retry now');
+    expect(
+      container.querySelector(
+        '[class*="streamingMeta"] button[data-web-shell-streaming-retry-now]',
+      ),
+    ).toBe(button);
+    act(() => {
+      button?.click();
+    });
+    expect(onRetryNow).toHaveBeenCalledOnce();
+    expect(button?.disabled).toBe(true);
+    act(() => {
+      button?.click();
+    });
+    expect(onRetryNow).toHaveBeenCalledOnce();
+  });
+
+  it('localizes the retry-now button in zh-CN and omits it outside retry', () => {
+    const retryContainer = render(
+      {},
+      {
+        retryStatus: {
+          attempt: 1,
+          maxRetries: 3,
+          delayMs: 60_000,
+          retryAt: Date.now() + 60_000,
+        },
+        onRetryNow: vi.fn(),
+      },
+      'zh-CN',
+    );
+    expect(
+      retryContainer.querySelector('[data-web-shell-streaming-retry-now]')
+        ?.textContent,
+    ).toBe('立即重试');
+
+    const activeContainer = render({}, { onRetryNow: vi.fn() });
+    expect(
+      activeContainer.querySelector('[data-web-shell-streaming-retry-now]'),
+    ).toBeNull();
+
+    const noCallbackContainer = render(
+      {},
+      {
+        retryStatus: {
+          attempt: 1,
+          maxRetries: 3,
+          delayMs: 60_000,
+          retryAt: Date.now() + 60_000,
+        },
+      },
+    );
+    expect(
+      noCallbackContainer.querySelector('[data-web-shell-streaming-retry-now]'),
+    ).toBeNull();
+  });
 });
 
 describe('StreamingStatus and composer status row CSS contracts', () => {

@@ -517,6 +517,34 @@ describe('merged session catalog pagination', () => {
     expect(scannedLines).toBe(0);
   });
 
+  it('does not repeat a promoted persisted parent after its live child retires', async () => {
+    const parent = summary(1);
+    const peer = summary(2);
+    await persist(parent);
+    await persist(peer);
+    const { bridge, list } = bridgeFor([
+      { ...summary(3), parentSessionId: parent.sessionId },
+    ]);
+    const options = { size: 1, groupByParent: true };
+    const first = await listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      options,
+      { runtimeBaseDir },
+    );
+    expect(first.sessions[0]?.sessionId).toBe(parent.sessionId);
+    expect(first.nextCursor).toBeDefined();
+    list.mockReturnValue([]);
+    const next = await listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      { ...options, cursor: first.nextCursor },
+      { runtimeBaseDir },
+    );
+    expect(next.sessions[0]?.sessionId).toBe(peer.sessionId);
+    expect(next.nextCursor).toBeUndefined();
+  });
+
   it('sorts archived sessions by their archived question time, not activity', async () => {
     const sessions = [summary(0), summary(1), summary(2)];
     await persist(sessions[0]!, '2026-01-01T00:02:00.000Z', true);
@@ -2306,7 +2334,7 @@ describe('worktree sidecar enrichment (R3-1)', () => {
     });
   });
 
-  it('wires the 30s watched catalog cache and invalidates via real fs.watch on external writes', async () => {
+  it('wires the 5-minute watched catalog cache and invalidates via real fs.watch on external writes', async () => {
     const firstId = '00000000-0000-4000-8000-000000000101';
     const secondId = '00000000-0000-4000-8000-000000000102';
     const chats = path.join(
@@ -2365,7 +2393,7 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       expect(closeCalls).toBe(0);
 
       // Wait past the unwatched 2s TTL: with watchDir wired, the second fetch
-      // must still hit the 30s watched cache and avoid rescanning disk.
+      // must still hit the 5-minute watched cache and avoid rescanning disk.
       await new Promise((resolve) => setTimeout(resolve, 2_200));
       const second = await listWorkspaceSessionsForResponse(
         bridge,
@@ -2525,7 +2553,7 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       );
       expect(listSpy).toHaveBeenCalledTimes(1);
 
-      // Wait past the 2s sidecar TTL (still inside the 30s catalog watched TTL):
+      // Wait past the 2s sidecar TTL (still inside the 5-minute catalog watched TTL):
       // row sidecars refresh to 7 while catalog transcripts are STILL not rescanned.
       await new Promise((resolve) => setTimeout(resolve, 2_050));
       const refreshed = await listWorkspaceSessionsForResponse(
@@ -3777,7 +3805,7 @@ describe('worktree sidecar enrichment (R3-1)', () => {
 
         // Watchdog bound on a silent healthy watcher: even if fs.watch misses
         // an in-place sidecar overwrite (directory mtime unchanged) while the
-        // 30s catalog snapshot stays warm, row sidecars still expire and
+        // 5-minute catalog snapshot stays warm, row sidecars still expire and
         // refresh at the 15s watchdog ceiling instead of staying stale
         // indefinitely. If the watcher emits an error, live health degrades
         // immediately to read-through behavior.
@@ -3842,7 +3870,7 @@ describe('worktree sidecar enrichment (R3-1)', () => {
           expect(watchedMid.sessions[0]?.artifactCount).toBe(8);
           expect(abortHarness.reads).toBe(1);
 
-          // ...but once the 15s watchdog ceiling elapses (well inside the 30s
+          // ...but once the 15s watchdog ceiling elapses (well inside the 5-minute
           // catalog TTL), the sidecar refreshes without rescanning transcripts.
           fakeNow = baseNow + 15_100;
           const watchedBound = await listWorkspaceSessionsForResponse(

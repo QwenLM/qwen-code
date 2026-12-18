@@ -16,6 +16,7 @@ import {
   type SessionPrCommentActivity,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import type { BridgeSessionSummary } from './acp-session-bridge.js';
+import type { CatalogSession } from './server/session-family-sort.js';
 import { SESSION_CATALOG_SORT_KEYS } from './routes/session-catalog.js';
 import { projectListSummary } from './server/session-list-live-fingerprint.js';
 
@@ -53,6 +54,7 @@ const LIST_FIELDS: Record<keyof BridgeSessionSummary, true> = {
   hasTurnError: true,
   needsContinuation: true,
   turnError: true,
+  retryStatus: true,
   pendingInteractions: true,
   isArchived: true,
   archivedAt: true,
@@ -96,8 +98,11 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
 
     // Populate every declared field so the projection exercises its full set.
     const populated = Object.fromEntries(
-      Object.keys(LIST_FIELDS).map((field) => [field, null]),
-    ) as unknown as BridgeSessionSummary;
+      [...Object.keys(LIST_FIELDS), 'groupSortAt'].map((field) => [
+        field,
+        null,
+      ]),
+    ) as unknown as CatalogSession;
     const emitted = Object.keys(projectListSummary(populated)).sort();
 
     expect(Object.keys(summary.properties!).sort()).toEqual(emitted);
@@ -110,7 +115,19 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
       'SessionCatalogRequest'
     ] as unknown as {
       properties: {
-        options: { properties: { sortBy: { enum: string[] } } };
+        options: {
+          properties: Record<string, unknown> & {
+            sortBy: { enum: string[]; description?: string };
+          };
+          if?: {
+            properties?: { sortBy?: { const?: string } };
+            required?: string[];
+          };
+          then?: {
+            properties?: { archiveState?: { const?: string } };
+            required?: string[];
+          };
+        };
       };
     };
     const page = doc.components.schemas['SessionCatalogPage']!;
@@ -122,6 +139,18 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
 
     const sortKeys = request.properties.options.properties.sortBy.enum;
     expect([...sortKeys].sort()).toEqual([...SESSION_CATALOG_SORT_KEYS].sort());
+    expect(request.properties.options.properties).toHaveProperty(
+      'groupByParent',
+      expect.objectContaining({ type: 'boolean' }),
+    );
+    expect(request.properties.options.if).toEqual({
+      properties: { sortBy: { const: 'archivedAt' } },
+      required: ['sortBy'],
+    });
+    expect(request.properties.options.then).toEqual({
+      properties: { archiveState: { const: 'archived' } },
+      required: ['archiveState'],
+    });
     for (const key of SESSION_CATALOG_SORT_KEYS) {
       const summaryField = key === 'alphabetical' ? 'displayName' : key;
       expect(summary.properties!).toHaveProperty(summaryField);

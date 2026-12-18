@@ -107,6 +107,12 @@ describe('customProvider', () => {
     ]);
   });
 
+  it('links the model providers documentation', () => {
+    expect(customProvider.documentationUrl).toBe(
+      'https://qwenlm.github.io/qwen-code-docs/en/users/configuration/model-providers/',
+    );
+  });
+
   it('builds an OpenAI Responses install plan', () => {
     const plan = buildInstallPlan(customProvider, {
       protocol: AuthType.USE_OPENAI,

@@ -294,8 +294,32 @@ const expectedServeSrcTargets = {
   ...expectedSrcTargets,
   '@qwen-code/qwen-code-core/agents/session-agents/contract.js':
     'packages/core/src/agents/session-agents/contract.ts',
+  '@qwen-code/qwen-code-core/config/config-constants.js':
+    'packages/core/src/config/config-constants.ts',
+  '@qwen-code/qwen-code-core/config/config.js':
+    'packages/core/src/config/config.ts',
   '@qwen-code/qwen-code-core/config/storage.js':
     'packages/core/src/config/storage.ts',
+  '@qwen-code/qwen-code-core/core/contentGenerator.js':
+    'packages/core/src/core/contentGenerator.ts',
+  '@qwen-code/qwen-code-core/core/deepseek-reasoning.js':
+    'packages/core/src/core/deepseek-reasoning.ts',
+  '@qwen-code/qwen-code-core/core/kimi-reasoning.js':
+    'packages/core/src/core/kimi-reasoning.ts',
+  '@qwen-code/qwen-code-core/core/modalityDefaults.js':
+    'packages/core/src/core/modalityDefaults.ts',
+  '@qwen-code/qwen-code-core/core/openaiContentGenerator/provider/openrouter.js':
+    'packages/core/src/core/openaiContentGenerator/provider/openrouter.ts',
+  '@qwen-code/qwen-code-core/core/reasoning-overrides.js':
+    'packages/core/src/core/reasoning-overrides.ts',
+  '@qwen-code/qwen-code-core/core/request-model.js':
+    'packages/core/src/core/request-model.ts',
+  '@qwen-code/qwen-code-core/extension/claude-converter.js':
+    'packages/core/src/extension/claude-converter.ts',
+  '@qwen-code/qwen-code-core/extension/extension-store.js':
+    'packages/core/src/extension/extension-store.ts',
+  '@qwen-code/qwen-code-core/hooks/types.js':
+    'packages/core/src/hooks/types.ts',
   '@qwen-code/qwen-code-core/memory/import-budget.js':
     'packages/core/src/memory/import-budget.ts',
   '@qwen-code/qwen-code-core/memory/import-model.js':
@@ -312,10 +336,38 @@ const expectedServeSrcTargets = {
     'packages/core/src/memory/structured-scan.ts',
   '@qwen-code/qwen-code-core/memory/trusted-memory-filesystem.js':
     'packages/core/src/memory/trusted-memory-filesystem.ts',
+  '@qwen-code/qwen-code-core/models/constants.js':
+    'packages/core/src/models/constants.ts',
+  '@qwen-code/qwen-code-core/models/model-preferences.js':
+    'packages/core/src/models/model-preferences.ts',
+  '@qwen-code/qwen-code-core/models/modelConfigResolver.js':
+    'packages/core/src/models/modelConfigResolver.ts',
+  '@qwen-code/qwen-code-core/models/modelRegistry.js':
+    'packages/core/src/models/modelRegistry.ts',
+  '@qwen-code/qwen-code-core/models/types.js':
+    'packages/core/src/models/types.ts',
+  '@qwen-code/qwen-code-core/permissions/rule-parser.js':
+    'packages/core/src/permissions/rule-parser.ts',
+  '@qwen-code/qwen-code-core/providers/model-config-serialization.js':
+    'packages/core/src/providers/model-config-serialization.ts',
+  '@qwen-code/qwen-code-core/qwen/oauth-config.js':
+    'packages/core/src/qwen/oauth-config.ts',
+  '@qwen-code/qwen-code-core/qwen/subscription-errors.js':
+    'packages/core/src/qwen/subscription-errors.ts',
+  '@qwen-code/qwen-code-core/qwen/subscription-models.js':
+    'packages/core/src/qwen/subscription-models.ts',
+  '@qwen-code/qwen-code-core/qwen/subscription-oauth-client.js':
+    'packages/core/src/qwen/subscription-oauth-client.ts',
+  '@qwen-code/qwen-code-core/qwen/subscription-request.js':
+    'packages/core/src/qwen/subscription-request.ts',
   '@qwen-code/qwen-code-core/qwen/subscription-session.js':
     'packages/core/src/qwen/subscription-session.ts',
   '@qwen-code/qwen-code-core/services/cronTasksFile.js':
     'packages/core/src/services/cronTasksFile.ts',
+  '@qwen-code/qwen-code-core/services/fileHistoryService.js':
+    'packages/core/src/services/fileHistoryService.ts',
+  '@qwen-code/qwen-code-core/services/project-dir-cleanup.js':
+    'packages/core/src/services/project-dir-cleanup.ts',
   '@qwen-code/qwen-code-core/skills/types.js':
     'packages/core/src/skills/types.ts',
   '@qwen-code/qwen-code-core/utils/auth-type.js':
@@ -324,6 +376,14 @@ const expectedServeSrcTargets = {
     'packages/core/src/utils/debugLogger.ts',
   '@qwen-code/qwen-code-core/utils/input-history.js':
     'packages/core/src/utils/input-history.ts',
+  '@qwen-code/qwen-code-core/utils/internalPromptIds.js':
+    'packages/core/src/utils/internalPromptIds.ts',
+  '@qwen-code/qwen-code-core/utils/modelId.js':
+    'packages/core/src/utils/modelId.ts',
+  '@qwen-code/qwen-code-core/utils/partUtils.js':
+    'packages/core/src/utils/partUtils.ts',
+  '@qwen-code/qwen-code-core/utils/retryContext.js':
+    'packages/core/src/utils/retryContext.ts',
   '@qwen-code/qwen-code-core/utils/terminalSafe.js':
     'packages/core/src/utils/terminalSafe.ts',
 };

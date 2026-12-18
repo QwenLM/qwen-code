@@ -55,7 +55,7 @@ vi.mock('./lib/git.js', async (importOriginal) => {
 
 const writeStdoutSpy = vi.hoisted(() => vi.fn((_line: string) => {}));
 const writeStderrSpy = vi.hoisted(() => vi.fn((_line: string) => {}));
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: writeStdoutSpy,
   writeStderrLine: writeStderrSpy,
   writeStderrLineSafe: writeStderrSpy,
@@ -555,6 +555,132 @@ describe('COMMENT-only HTTP 422 anchor recovery and carried-ID accounting', () =
     expect(
       writeStderrSpy.mock.calls.map((c) => String(c[0])).join(''),
     ).toContain('no inline comment was proven outside the diff');
+  });
+
+  it('maps 422 invalid post indices through floorKeptIndices when severity floor drops earlier comments (#20923)', () => {
+    const reviewedCommit = 'a'.repeat(40);
+    const baseCommit = 'b'.repeat(40);
+    const snapshot = {
+      state: 'open',
+      base: { sha: baseCommit },
+      head: { sha: reviewedCommit },
+      changed_files: 1,
+      additions: 2,
+      deletions: 1,
+    };
+    const diff = [
+      'diff --git a/a.ts b/a.ts',
+      '--- a/a.ts',
+      '+++ a/a.ts',
+      '@@ -40,2 +40,3 @@',
+      ' keep',
+      '-old',
+      '+new1',
+      '+new2',
+    ].join('\n');
+    ghApiMock.mockReturnValueOnce(snapshot).mockReturnValueOnce(snapshot);
+    ghRawMock.mockReturnValueOnce(diff);
+    ghMock
+      .mockImplementationOnce(() => {
+        throw Object.assign(new Error('422'), {
+          stderr: 'gh: Unprocessable Entity (HTTP 422)\n',
+        });
+      })
+      .mockReturnValueOnce(JSON.stringify({ id: 504 }));
+
+    runSubmit(
+      submitArgs({
+        review: writeFixture(
+          `review-${seq++}.json`,
+          forkDraft({
+            commit_id: reviewedCommit,
+            comments: [
+              {
+                path: 'a.ts',
+                line: 40,
+                body: '**[Suggestion]** Floor-dropped suggestion ahead of criticals.',
+              },
+              {
+                path: 'a.ts',
+                line: 41,
+                body: '**[Critical]** Valid in-hunk critical that must stay inline.',
+              },
+              {
+                path: 'a.ts',
+                line: 99,
+                body: '**[Critical]** Out-of-hunk critical that triggers 422.',
+              },
+              {
+                path: 'a.ts',
+                line: 42,
+                body: '**[Critical]** Second valid in-hunk critical.',
+              },
+            ],
+            state: {
+              severityFloor: 'critical',
+              suggestionsDiscarded: 0,
+              modelId: 'qwen3.7-max',
+            },
+          }),
+        ),
+      }),
+    );
+
+    expect(process.exitCode).toBeUndefined();
+    expect(ghMock).toHaveBeenCalledTimes(2);
+
+    const firstSent = JSON.parse(ghMock.mock.calls[0][0] as string);
+    expect(firstSent.comments.map((c: { line: number }) => c.line)).toEqual([
+      41, 99, 42,
+    ]);
+
+    const sent = JSON.parse(ghMock.mock.calls[1][0] as string);
+    expect(sent.event).toBe('COMMENT');
+    expect(sent.comments).toHaveLength(2);
+    expect(sent.comments.map((c: { line: number }) => c.line)).toEqual([
+      41, 42,
+    ]);
+    const inlineBodies = sent.comments
+      .map((c: { body: string }) => c.body)
+      .join('\n');
+    expect(inlineBodies).toContain(
+      'Valid in-hunk critical that must stay inline.',
+    );
+    expect(inlineBodies).toContain('Second valid in-hunk critical.');
+    expect(inlineBodies).not.toContain(
+      'Out-of-hunk critical that triggers 422.',
+    );
+    expect(inlineBodies).not.toContain(
+      'Floor-dropped suggestion ahead of criticals.',
+    );
+
+    expect(sent.body).toContain(
+      'Out-of-hunk critical that triggers 422. — a.ts:99',
+    );
+    expect(sent.body).not.toContain(
+      'Valid in-hunk critical that must stay inline. — a.ts:41',
+    );
+    expect(sent.body).toContain('Floor-dropped suggestion ahead of criticals.');
+
+    const ledger = parseLedger(sent.body);
+    expect(ledger?.posted).toBe(2);
+    expect(
+      ledger?.findings.map((f) => ({ sev: f.sev, file: f.file, line: f.line })),
+    ).toEqual([
+      { sev: 'C', file: 'a.ts', line: 41 },
+      { sev: 'C', file: 'a.ts', line: 42 },
+      { sev: 'C', file: '(body)', line: undefined },
+    ]);
+
+    expect(
+      JSON.parse(String(writeStdoutSpy.mock.calls.at(-1)?.[0])),
+    ).toMatchObject({
+      posted: true,
+      inlineComments: 2,
+      floorEnforced: 1,
+      anchorsRelocated: 1,
+      anchorsDiscarded: 0,
+    });
   });
 
   it('rethrows a non-422 publication failure without attempting anchor recovery', () => {

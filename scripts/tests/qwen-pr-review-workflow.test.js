@@ -305,7 +305,7 @@ describe('qwen pr review runner routing', () => {
     // every `uses:` in this file: a retag of `22-bookworm` would otherwise
     // choose the bytes handling the fork lane's credentials (R4-26).
     expect(String(parse(workflow).jobs['review-pr'].container)).toMatch(
-      /image":"node:22-bookworm@sha256:[0-9a-f]{64}"/,
+      /image":"ghcr\.io\/qwenlm\/qwen-code-mirror\/node@sha256:[0-9a-f]{64}"/,
     );
     expect(review.run).toContain('UPSTREAM_API_KEY_FILE="$proxy_key"');
     expect(review.run).toContain(

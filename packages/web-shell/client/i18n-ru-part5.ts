@@ -213,13 +213,14 @@ export const RU_PART5: Record<
   'model.recent': 'Недавние',
   'model.pin': 'Добавить в избранное',
   'model.unpin': 'Удалить из избранного',
-  'model.shortcuts': 'Быстрый выбор модели',
   'model.section': 'Модель',
   'model.search': 'Поиск моделей',
   'reasoning.options': 'Параметры',
   'reasoning.thinking': 'Размышление',
   'reasoning.thinkingOff': 'Размышление выкл.',
   'reasoning.effort': 'Усилие',
+  'reasoning.effort.none': 'Выкл.',
+  'reasoning.effort.default': 'Вкл.',
   'reasoning.effort.low': 'Низкое',
   'reasoning.effort.medium': 'Среднее',
   'reasoning.effort.high': 'Высокое',
@@ -623,6 +624,11 @@ export const RU_PART5: Record<
   'status.disconnected': 'Нет соединения',
   'stream.cancel': 'esc — отмена',
   'stream.cancelArmed': 'Нажмите Esc ещё раз, чтобы остановить',
+  'stream.retryNow': 'Повторить сейчас',
+  'stream.retryStatus': (v) =>
+    `Повтор ${v?.attempt ?? 0}/${v?.maxRetries ?? 0} · ${v?.remaining ?? '0s'}`,
+  'stream.retryStatusTitle': (v) =>
+    `Повторная попытка ${v?.attempt ?? 0} из ${v?.maxRetries ?? 0} через ${v?.remaining ?? '0s'}`,
   'stream.duration': (v) => {
     const hours = Number(v?.hours ?? 0);
     const minutes = Number(v?.minutes ?? 0);

@@ -6,6 +6,7 @@
 
 import type { Application, Request, Response } from 'express';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
+import { DEFAULT_PCT } from '@qwen-code/qwen-code-core/services/chatCompressionService.js';
 import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 import { resolveModelId } from '@qwen-code/qwen-code-core/utils/modelId.js';
 import {
@@ -34,7 +35,16 @@ import {
   WORKSPACE_RESTRICTED_SETTING_KEYS,
   WORKSPACE_TIGHTEN_ONLY_SETTINGS,
 } from '@qwen-code/settings/config/settingsUtils.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import {
+  brandSettingValues,
+  validateBrandSetting,
+} from '../../services/web-shell-brand.js';
+import {
+  isSessionModelPolicy,
+  policyOptions,
+  validPolicyWrite,
+} from '../session-model-policy.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { SUPPORTED_LANGUAGES } from '@qwen-code/settings/i18n/languages.js';
 import { parseAndValidateWorkspaceClientId } from '../server/request-helpers.js';
 import {
@@ -105,7 +115,11 @@ const OUTPUT_LANGUAGE_OPTIONS = SUPPORTED_LANGUAGES.map(
 // needs to read + persist them (`visionBridgeTimeoutMs` is also written by Web
 // Shell's `/model --vision --timeout`); for `voiceModel` the daemon
 // `/voice/stream` then reads it back via `loadSettings`.
+const BRAND_SETTINGS = ['ui.brand.name', 'ui.brand.logoPath'] as const;
 const WEB_SHELL_SETTINGS = new Set([
+  ...BRAND_SETTINGS,
+  'serve.newSessionModel',
+  'serve.subSessionModel',
   'ui.allowedApprovalModes',
   'ui.compactMode',
   // Not `showInDialog`, but the Web Shell settings panel renders and persists
@@ -121,6 +135,7 @@ const WEB_SHELL_SETTINGS = new Set([
   'worktree.defaultForNewSessions',
   'worktree.root',
   'worktree.maxRetained',
+  'context.autoCompactThreshold',
 ]);
 
 const LIVE_WEB_SHELL_SETTINGS = [
@@ -189,6 +204,7 @@ const SECURITY_SENSITIVE_SETTINGS = new Set(['tools.approvalMode']);
 const WORKSPACE_RESTRICTED_KEYS = new Set<string>([
   ...WORKSPACE_RESTRICTED_SETTING_KEYS,
   ...WORKSPACE_RESTRICTED_ROOT_SETTINGS,
+  ...BRAND_SETTINGS,
 ]);
 
 const WORKSPACE_TIGHTEN_ONLY_KEYS = new Set<string>(
@@ -354,6 +370,7 @@ function buildSettingsResponse(
   keys: ReadonlySet<string>,
   environment: Readonly<NodeJS.ProcessEnv>,
   workspaceTrusted = true,
+  policyEnvAvailable = true,
 ): SettingsResponse {
   const loaded = readSettingsSnapshot(boundWorkspace, {
     environment,
@@ -364,6 +381,40 @@ function buildSettingsResponse(
   for (const key of keys) {
     const def = getSettingDefinition(key);
     if (!def) continue;
+    if (isSessionModelPolicy(key)) {
+      if (!workspaceTrusted || !policyEnvAvailable) continue;
+      const options = policyOptions(loaded, key, environment);
+      const saved = getNestedProperty(
+        loaded.workspace.settings as Record<string, unknown>,
+        key,
+      );
+      const effective =
+        saved === undefined
+          ? 'default'
+          : (options.find((option) => option.value === saved)?.value ??
+            'unavailable');
+      if (effective === 'unavailable')
+        options.push({
+          value: effective,
+          label: 'Channel unavailable — select another',
+        });
+      settings.push({
+        key,
+        type: 'enum',
+        label: def.label,
+        description: def.description,
+        category: def.category,
+        requiresRestart: false,
+        default: def.default,
+        options,
+        writableScopes: ['workspace'],
+        values: {
+          effective,
+          ...(saved !== undefined ? { workspace: effective } : {}),
+        },
+      });
+      continue;
+    }
 
     const mergedEffective = getNestedProperty(
       loaded.merged as Record<string, unknown>,
@@ -386,9 +437,13 @@ function buildSettingsResponse(
         : typeof value === 'string' && isAuxModelSelectorSettingKey(key)
           ? publicAuxModelSelectorValue(value)
           : value;
+    // The schema leaves this default undefined so nothing is persisted; hosts
+    // still need the documented trigger (85%) to display and to reset to.
+    const defaultValue =
+      key === 'context.autoCompactThreshold' ? DEFAULT_PCT : def.default;
     const effective = LIVE_MANAGED_SETTINGS.has(key)
-      ? (userVal ?? def.default)
-      : (mergedEffective ?? def.default);
+      ? (userVal ?? defaultValue)
+      : (mergedEffective ?? defaultValue);
     const values: SettingDescriptor['values'] = {
       effective: publicValue(effective),
     };
@@ -430,13 +485,16 @@ function buildSettingsResponse(
       ...(scopePolicy ? { scopePolicy } : {}),
       ...(def.minimum !== undefined ? { minimum: def.minimum } : {}),
       ...(def.maximum !== undefined ? { maximum: def.maximum } : {}),
-      default: def.default,
+      default: defaultValue,
       ...(def.unsetToggleValue !== undefined
         ? { unsetToggleValue: def.unsetToggleValue }
         : {}),
       ...(options?.length ? { options } : {}),
       writableScopes,
-      values,
+      values:
+        key === 'ui.brand.name' || key === 'ui.brand.logoPath'
+          ? brandSettingValues(loaded, key)
+          : values,
     });
   }
 
@@ -732,6 +790,8 @@ export interface WorkspaceSettingsRouteDeps {
   boundWorkspace: string;
   env: Readonly<NodeJS.ProcessEnv>;
   isWorkspaceTrusted?: () => boolean;
+  /** Whether the primary runtime exposes an effective env for policy rows. */
+  policyEnvAvailable?: () => boolean;
   captureGenerationAssertion?: () => (() => void) | undefined;
   mutate: (opts?: { strict?: boolean }) => import('express').RequestHandler;
   safeBody: (req: Request) => Record<string, unknown>;
@@ -858,6 +918,7 @@ export function registerWorkspaceSettingsRoutes(
         readableKeys,
         deps.env,
         deps.isWorkspaceTrusted?.() ?? true,
+        deps.policyEnvAvailable?.() ?? true,
       );
       res.status(200).json(response);
     } catch (err) {
@@ -963,7 +1024,15 @@ export function registerWorkspaceSettingsRoutes(
     }
 
     if (mode === 'set') {
-      const validationError = validateSettingValue(def, value);
+      const validationError =
+        key === 'ui.allowedApprovalModes'
+          ? Array.isArray(value) &&
+            value.every((item) => def.items?.enum?.includes(item)) &&
+            new Set(value).size === value.length
+            ? undefined
+            : 'Expected a list of distinct Web Shell approval modes'
+          : (validateSettingValue(def, value) ??
+            validateBrandSetting(key, value, deps.env));
       if (validationError) {
         res.status(400).json({
           error: validationError,
@@ -973,6 +1042,22 @@ export function registerWorkspaceSettingsRoutes(
       }
     }
 
+    if (
+      (isSessionModelPolicy(key) && deps.policyEnvAvailable?.() === false) ||
+      !validPolicyWrite(
+        boundWorkspace,
+        deps.env,
+        key,
+        scope,
+        mode === 'set' ? value : undefined,
+      )
+    ) {
+      res.status(400).json({
+        error: 'Choose an available model in Workspace settings.',
+        code: 'invalid_value',
+      });
+      return;
+    }
     const tightenOnlyWrite =
       mode === 'set'
         ? decideWorkspaceTightenOnlyWrite(
@@ -1225,10 +1310,17 @@ export function registerWorkspaceQualifiedSettingsRoutes(
     // the Phase 3 core-route trust gate.
     if (!runtime || !requireTrustedWorkspaceRuntime(runtime, res)) return;
     try {
+      const modelPolicyEnv = runtime.env?.effectiveEnv;
       const response = buildSettingsResponse(
         runtime.workspaceCwd,
-        readableKeys,
-        runtime.env.effectiveEnv ?? {},
+        runtime.routeFileSystemFactory?.sshWorkspace ||
+          runtime.provenance === 'live-conversation' ||
+          !modelPolicyEnv
+          ? new Set(
+              [...readableKeys].filter((key) => !isSessionModelPolicy(key)),
+            )
+          : readableKeys,
+        modelPolicyEnv ?? {},
       );
       res.status(200).json(response);
     } catch (err) {
@@ -1332,6 +1424,26 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         return;
       }
     }
+    const modelPolicyEnv = runtime.env?.effectiveEnv;
+    if (
+      (isSessionModelPolicy(key) &&
+        (runtime.routeFileSystemFactory?.sshWorkspace ||
+          runtime.provenance === 'live-conversation' ||
+          !modelPolicyEnv)) ||
+      !validPolicyWrite(
+        runtime.workspaceCwd,
+        modelPolicyEnv ?? {},
+        key,
+        scope,
+        mode === 'set' ? value : undefined,
+      )
+    ) {
+      res.status(400).json({
+        error: 'Choose an available model in Workspace settings.',
+        code: 'invalid_value',
+      });
+      return;
+    }
     const tightenOnlyWrite =
       mode === 'set'
         ? decideWorkspaceTightenOnlyWrite(
@@ -1340,7 +1452,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
             key,
             value,
             runtime.workspaceCwd,
-            runtime.env.effectiveEnv ?? {},
+            runtime.env?.effectiveEnv ?? {},
             runtime.trusted !== false,
             routeLabel,
           )

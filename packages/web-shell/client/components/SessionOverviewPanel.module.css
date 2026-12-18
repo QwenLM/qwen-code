@@ -15,6 +15,20 @@
   cursor: not-allowed;
 }
 
+.viewPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+@media (max-width: 767px) {
+  .panel,
+  .viewPanel {
+    gap: 6px;
+  }
+}
+
 .tableViewport {
   overflow: hidden;
 }
@@ -189,6 +203,25 @@
 @keyframes overviewSpin {
   to {
     transform: rotate(360deg);
+  }
+}
+
+/* Amber pulse mirrors the sidebar's retry dot without widening the slot. */
+.retryingDot {
+  width: 8px;
+  height: 8px;
+  flex: 0 0 8px;
+  display: inline-flex;
+  border-radius: 999px;
+  background: var(--warning-color, #d29922);
+  box-shadow: 0 0 0 3px
+    color-mix(in srgb, var(--warning-color, #d29922) 14%, transparent);
+  animation: overviewRetryPulse 1.6s ease-in-out infinite;
+}
+
+@keyframes overviewRetryPulse {
+  50% {
+    opacity: 0.45;
   }
 }
 

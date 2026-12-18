@@ -27,6 +27,7 @@ import type { Content, Part } from '@google/genai';
 import { classifyAction } from '@qwen-code/qwen-code-core/permissions/classifier.js';
 import type { ClassifierResult } from '@qwen-code/qwen-code-core/permissions/classifier.js';
 import type { HostedLoopClassifier } from './hosted-loop-session.js';
+import { withHostedStreamingFallback } from './hosted-streaming-fallback.js';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   runWithRuntimeContentGenerator,
@@ -59,12 +60,16 @@ import {
 } from './hosted-turn-timing.js';
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import { getSeparatedHookSettings } from '../config/hook-approvals.js';
-import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
 import {
   HostedModelUnavailableError,
   type HostedAgentDefinition,
 } from './hosted-agent-definition.js';
+import {
+  isManagedLocalDisambiguatedModelId,
+  matchesHostedConfiguredModel,
+} from './managed-local-models.js';
 
 import type { HostedWorkspaceToolTurn } from './hosted-workspace-tool-turn.js';
 import type { HostedSkillCatalog } from './hosted-skill-catalog.js';
@@ -212,7 +217,7 @@ export async function applyHostedModelPin(
   try {
     const matches = config
       .getAllConfiguredModels()
-      .filter((entry) => !entry.isRuntimeModel && entry.id === model.id);
+      .filter((entry) => matchesHostedConfiguredModel(entry, model.id));
     if (matches.length !== 1) throw new HostedModelUnavailableError();
     const selected = matches[0]!;
     await config.switchModel(selected.authType, selected.id, {
@@ -244,6 +249,7 @@ export async function applyHostedPublicChildModelPin(
   try {
     const initial = config.getModelsConfig().getGenerationConfig();
     const sameDefault =
+      !isManagedLocalDisambiguatedModelId(model?.id) &&
       config.getModel() === model?.id &&
       config.getModelsConfig().getCurrentAuthType() === route.authType &&
       createHash('sha256')
@@ -252,8 +258,7 @@ export async function applyHostedPublicChildModelPin(
     if (!sameDefault) {
       const matches = config.getAllConfiguredModels().filter(
         (entry) =>
-          !entry.isRuntimeModel &&
-          entry.id === model?.id &&
+          matchesHostedConfiguredModel(entry, model?.id) &&
           entry.authType === route.authType &&
           createHash('sha256')
             .update(entry.baseUrl ?? '')
@@ -379,7 +384,7 @@ export function createHostedLoopFireClassifier(deps: {
         toolName: 'loop_wakeup',
         toolParams: { delaySeconds, prompt, reason },
         messages: [{ role: 'user', parts: [{ text: prompt }] }],
-        config,
+        config: withHostedStreamingFallback(config),
         signal: fireAbort.signal,
       });
       return {
@@ -766,8 +771,7 @@ async function runPreparedHostedHarnessTextTurn(
       const route = input.publicChildModelRoute!;
       const matches = config.getAllConfiguredModels().filter(
         (entry) =>
-          !entry.isRuntimeModel &&
-          entry.id === model?.id &&
+          matchesHostedConfiguredModel(entry, model?.id) &&
           entry.authType === route.authType &&
           createHash('sha256')
             .update(entry.baseUrl ?? '')
@@ -1057,7 +1061,7 @@ async function runPreparedHostedHarnessTextTurn(
         toolName: call.name,
         toolParams: call.args,
         messages: [...messages, ...classifierActions],
-        config,
+        config: withHostedStreamingFallback(config),
         signal,
       });
       classifierActions.push({
@@ -1363,6 +1367,7 @@ async function runPreparedHostedHarnessTextTurn(
               turnId: input.promptId,
               contextWindowSize,
               autoCompactThreshold: config.getAutoCompactThreshold(),
+              autoCompactTokenLimit: config.autoCompactTokenLimit,
               mcpToolNames:
                 input.toolTurn?.diagnosticMcpToolNames?.() ?? new Set(),
               origins: [

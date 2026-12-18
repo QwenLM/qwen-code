@@ -45,9 +45,9 @@ import { getSettingDefinition } from '@qwen-code/settings/config/settingsUtils.j
 import {
   getAuthTypeFromEnv,
   resolveCliGenerationConfig,
-} from '../../utils/modelConfigUtils.js';
+} from '@qwen-code/serve/support/utils/modelConfigUtils.js';
 import { sanitizeProviderBaseUrl } from '@qwen-code/serve/support/utils/acpModelUtils.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   isActiveModelSelection,
   type RemoveModelTarget,
