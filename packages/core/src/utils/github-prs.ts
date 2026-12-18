@@ -15,11 +15,20 @@ import * as path from 'node:path';
 import { findGitRoot } from './gitUtils.js';
 import { gitEnv, gitRemoteEnv } from './git-branches.js';
 import { createDebugLogger } from './debugLogger.js';
+import {
+  extractCommentExcerpt,
+  parseSandboxedVerificationFromComments,
+  sanitizeBoundedText,
+  type PrCommentInsightInput,
+} from './pr-comment-insights.js';
 import type {
   SessionPrCommentActivity,
   SessionPrMergeStateStatus,
   SessionPrState,
+  SessionPrVerification,
 } from '../services/session-pr-service.js';
+
+export { sanitizeBoundedText };
 
 const debugLogger = createDebugLogger('GITHUB_PRS');
 
@@ -2563,6 +2572,7 @@ const GH_PR_VIEW_PAGE_FRAGMENT = `fragment PrRollupContextPage on StatusCheckRol
 interface BatchOptions {
   signal?: AbortSignal;
   canStart?: () => boolean;
+  onUntrustedPublisher?: (login: string) => void;
 }
 
 type BatchEnv = Readonly<Record<string, string | undefined>>;
@@ -3038,7 +3048,7 @@ export interface GitHubWorkflowRunSupplements {
   approvalChecks: GitHubPullRequestCheckEntry[];
   unfinishedChecks: GitHubPullRequestCheckEntry[];
   approvalLookupFailed: boolean;
-  unfinishedLookupFailed?: boolean;
+  unfinishedLookupFailed: boolean;
 }
 
 export type FetchGitHubWorkflowRunSupplementsResult =
@@ -3950,22 +3960,24 @@ export async function fetchGitHubPullRequestFiles(
 
 // ── Latest PR comment activity ─────────────────────────────
 
-// Bounded window: `comments(last: 1)` is the latest conversation comment,
-// `reviews(last: 20)` with `comments(last: 10)` covers recent submitted reviews
-// and inline comments, `reviewThreads(last: 100)` with each thread's first
-// comment review state counts unresolved submitted inline threads, and
-// `latestOpinionatedReviews(last: 20)` reads active approver logins (~441 max
-// GraphQL nodes instead of 10,100). `body` is checked for emptiness in memory
-// only and is never returned or persisted.
+// Bounded window: `comments(last: 15)` covers recent conversation comments
+// (including sandboxed verification comments), `reviews(last: 20)` with
+// `comments(last: 10)` covers recent submitted reviews and inline comments,
+// `reviewThreads(last: 100)` with each thread's first comment review state
+// counts unresolved submitted inline threads, and
+// `latestOpinionatedReviews(last: 20)` reads active approver logins (~455 max
+// GraphQL nodes instead of 10,100). Raw comment bodies are processed in memory
+// only — never returned verbatim — to derive a bounded sanitized `excerpt` for
+// the winning latest comment and a closed-enum `verification` summary.
 const GH_PR_COMMENT_ACTIVITY_FIELDS = `      reviewDecision
-      comments(last: 1) {
-        nodes { id createdAt author { login } }
+      comments(last: 15) {
+        nodes { id createdAt updatedAt body author { login } }
       }
       reviews(last: 20) {
         nodes {
           id body state createdAt submittedAt author { login }
           comments(last: 10) {
-            nodes { id createdAt author { login } }
+            nodes { id createdAt body author { login } }
           }
         }
       }
@@ -4002,6 +4014,8 @@ export interface GitHubPullRequestCommentActivity {
   /** GitHub's review decision for the PR; `null` when reported as no decision. */
   reviewDecision?: GitHubPullRequestReviewDecision | null;
   latestComment?: SessionPrCommentActivity;
+  /** Latest sandboxed verification summary parsed from the recent issue-comment window. */
+  verification?: SessionPrVerification;
   /** Unresolved submitted inline review threads in the last-100 window (0 when all resolved). */
   unresolvedReviewThreads?: number;
   /** True when unresolvedReviewThreads > 0 and earlier review threads exist outside the window. */
@@ -4024,44 +4038,15 @@ function hasControlChar(value: string): boolean {
   });
 }
 
-/**
- * Render-safe bounded text for persisted PR activity: strips the characters
- * that could reorder or hide what a UI renders, trims, and cuts at
- * `maxLength` UTF-16 units (what the sidecar validators measure) without
- * splitting a code point.
- */
-export function sanitizeBoundedText(raw: string, maxLength: number): string {
-  const joined = Array.from(raw)
-    .filter((ch) => {
-      const code = ch.codePointAt(0) ?? 0;
-      // C0/C1 control characters, plus the bidi overrides, isolates and
-      // zero-width marks that could reorder or hide a rendered tooltip.
-      if (code <= 31 || (code >= 127 && code <= 159)) return false;
-      if (code >= 0x200b && code <= 0x200f) return false;
-      if (code >= 0x202a && code <= 0x202e) return false;
-      if (code >= 0x2066 && code <= 0x2069) return false;
-      return code !== 0xfeff;
-    })
-    .join('')
-    .trim();
-  // Cutting at a unit offset can split an astral character and persist a
-  // lone surrogate. Stop at the last whole code point that still fits.
-  let units = 0;
-  let end = 0;
-  for (const ch of joined) {
-    if (units + ch.length > maxLength) {
-      break;
-    }
-    units += ch.length;
-    end += ch.length;
-  }
-  return joined.slice(0, end);
+interface CommentCandidateEntry {
+  comment: SessionPrCommentActivity;
+  rawBody?: string;
 }
 
 function commentCandidate(
   value: unknown,
   createdAtField: 'createdAt' | 'submittedAt' = 'createdAt',
-): SessionPrCommentActivity | undefined {
+): CommentCandidateEntry | undefined {
   if (value === null || typeof value !== 'object') return undefined;
   const node = value as Record<string, unknown>;
   const id = node['id'];
@@ -4086,10 +4071,14 @@ function commentCandidate(
     typeof author === 'string' && author.length > 0 && !hasControlChar(author)
       ? author.slice(0, 100)
       : undefined;
+  const rawBody = typeof node['body'] === 'string' ? node['body'] : undefined;
   return {
-    id,
-    createdAt,
-    ...(safeAuthor ? { author: safeAuthor } : {}),
+    comment: {
+      id,
+      createdAt,
+      ...(safeAuthor ? { author: safeAuthor } : {}),
+    },
+    ...(rawBody !== undefined ? { rawBody } : {}),
   };
 }
 
@@ -4102,9 +4091,11 @@ function commentNodes(value: unknown): unknown[] {
 /** Parse one GraphQL pullRequest node into bounded comment/thread/approver metadata. */
 function parseGhPrCommentActivityRecord(
   record: Record<string, unknown>,
+  onUntrustedPublisher?: (login: string) => void,
 ): GitHubPullRequestCommentActivity {
-  const candidates: SessionPrCommentActivity[] = [];
-  for (const node of commentNodes(record['comments'])) {
+  const candidates: CommentCandidateEntry[] = [];
+  const issueCommentNodes = commentNodes(record['comments']);
+  for (const node of issueCommentNodes) {
     const candidate = commentCandidate(node);
     if (candidate) candidates.push(candidate);
   }
@@ -4126,10 +4117,28 @@ function parseGhPrCommentActivityRecord(
   }
   candidates.sort(
     (left, right) =>
-      Date.parse(left.createdAt) - Date.parse(right.createdAt) ||
-      left.id.localeCompare(right.id),
+      Date.parse(left.comment.createdAt) -
+        Date.parse(right.comment.createdAt) ||
+      left.comment.id.localeCompare(right.comment.id),
   );
-  const latestComment = candidates.at(-1);
+  const selectedCandidate = candidates.at(-1);
+  const excerpt =
+    selectedCandidate?.rawBody !== undefined
+      ? extractCommentExcerpt(selectedCandidate.rawBody)
+      : undefined;
+  const latestComment: SessionPrCommentActivity | undefined = selectedCandidate
+    ? {
+        ...selectedCandidate.comment,
+        ...(excerpt !== undefined ? { excerpt } : {}),
+      }
+    : undefined;
+  const verification = parseSandboxedVerificationFromComments(
+    issueCommentNodes.filter(
+      (node): node is PrCommentInsightInput =>
+        node !== null && typeof node === 'object' && !Array.isArray(node),
+    ),
+    onUntrustedPublisher,
+  );
 
   const threadsContainer = record['reviewThreads'];
   let unresolvedReviewThreads: number | undefined;
@@ -4246,6 +4255,7 @@ function parseGhPrCommentActivityRecord(
   return {
     ...(reviewDecision !== undefined ? { reviewDecision } : {}),
     ...(latestComment ? { latestComment } : {}),
+    ...(verification ? { verification } : {}),
     ...(unresolvedReviewThreads !== undefined
       ? { unresolvedReviewThreads }
       : {}),
@@ -4262,6 +4272,7 @@ function parseGhPrCommentActivityRecord(
 /** Parse the bounded GraphQL comment envelope into one latest visible item. */
 export function parseGhPrCommentActivity(
   raw: string,
+  onUntrustedPublisher?: (login: string) => void,
 ): GitHubPullRequestCommentActivity {
   const parsed = JSON.parse(raw) as unknown;
   if (parsed === null || typeof parsed !== 'object') {
@@ -4283,19 +4294,27 @@ export function parseGhPrCommentActivity(
   if (pr === null || typeof pr !== 'object') {
     throw new Error('gh api graphql returned no pull request data');
   }
-  return parseGhPrCommentActivityRecord(pr as Record<string, unknown>);
+  return parseGhPrCommentActivityRecord(
+    pr as Record<string, unknown>,
+    onUntrustedPublisher,
+  );
 }
 
 /**
  * Reads the latest visible PR comment metadata (conversation comment, non-empty
- * submitted review, or inline review comment). Review `body` is checked for
- * emptiness in memory only and never returned or persisted.
+ * submitted review, or inline review comment) and any sandboxed verification
+ * summary from the recent issue-comment window. Raw comment bodies stay in
+ * memory; only a sanitized bounded `excerpt` for the selected latest comment
+ * and the closed-enum `verification` summary are returned.
  */
 export async function fetchGitHubPullRequestCommentActivity(
   url: string,
   cwd: string,
   env?: Readonly<Record<string, string | undefined>>,
-  options?: { signal?: AbortSignal },
+  options?: {
+    signal?: AbortSignal;
+    onUntrustedPublisher?: (login: string) => void;
+  },
 ): Promise<FetchGitHubPullRequestCommentActivityResult> {
   const canonical = pullRequestViewUrl(url);
   if (!canonical) {
@@ -4337,7 +4356,10 @@ export async function fetchGitHubPullRequestCommentActivity(
       GH_TIMEOUT_MS,
       options?.signal,
     );
-    return { kind: 'ok', ...parseGhPrCommentActivity(stdout) };
+    return {
+      kind: 'ok',
+      ...parseGhPrCommentActivity(stdout, options?.onUntrustedPublisher),
+    };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       return {
@@ -4370,7 +4392,13 @@ export function fetchGitHubPullRequestCommentActivitiesBatch(
       const record = node as Record<string, unknown>;
       if (!record['comments'] || !record['reviews'])
         throw new Error('incomplete PR activity');
-      return { kind: 'ok', ...parseGhPrCommentActivityRecord(record) };
+      return {
+        kind: 'ok',
+        ...parseGhPrCommentActivityRecord(
+          record,
+          options?.onUntrustedPublisher,
+        ),
+      };
     },
     (error) => {
       if (error.kind === 'cli_unavailable') return error;

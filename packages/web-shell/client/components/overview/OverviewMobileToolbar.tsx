@@ -105,6 +105,10 @@ export interface OverviewMobileToolbarProps {
   readonly modelFilter?: OverviewMobileModelFilter;
   readonly groupByParent: boolean;
   readonly onGroupByParentChange: (enabled: boolean) => void;
+  readonly groupByStack?: boolean;
+  readonly onGroupByStackChange?: (enabled: boolean) => void;
+  readonly stackOnly?: boolean;
+  readonly onStackOnlyChange?: (enabled: boolean) => void;
   readonly sorting: SortingState;
   readonly onSortingChange: (next: SortingState) => void;
   readonly pageSize?: number;
@@ -140,6 +144,10 @@ export function OverviewMobileToolbar({
   modelFilter,
   groupByParent,
   onGroupByParentChange,
+  groupByStack = false,
+  onGroupByStackChange,
+  stackOnly = false,
+  onStackOnlyChange,
   sorting,
   onSortingChange,
   pageSize,
@@ -168,6 +176,8 @@ export function OverviewMobileToolbar({
     model: modelFilter?.model ?? '',
     channel: modelFilter?.channel ?? '',
     groupByParent,
+    groupByStack,
+    stackOnly,
     sorting,
     workspaceFilterApplicable: !isManagedOnly && workspaceOptions.length > 1,
     modelFilterApplicable:
@@ -392,6 +402,10 @@ export function OverviewMobileToolbar({
         modelFilter={modelFilter}
         groupByParent={groupByParent}
         onGroupByParentChange={onGroupByParentChange}
+        groupByStack={groupByStack}
+        onGroupByStackChange={onGroupByStackChange}
+        stackOnly={stackOnly}
+        onStackOnlyChange={onStackOnlyChange}
         sorting={sorting}
         onSortingChange={onSortingChange}
         pageSize={pageSize}

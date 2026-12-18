@@ -802,6 +802,8 @@ export interface DaemonSessionActions {
     approvalMode?: DaemonApprovalMode;
     planMode?: boolean;
     sourceType?: string;
+    displayName?: string;
+    titleSource?: 'manual' | 'auto';
     worktree?: { slug?: string };
     branch?: { name: string };
     keepOnNavigation?: boolean;
