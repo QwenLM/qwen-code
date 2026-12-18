@@ -66,14 +66,7 @@ export function resetFormattedSnapshotCacheForTesting(): void {
  */
 export function findLatestAutoMemorySnapshot(
   contents: readonly Content[],
-  pending?: Content,
 ): Part | undefined {
-  if (pending) {
-    const pendingLatest = pending.parts?.findLast(
-      (part) => part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] === true,
-    );
-    if (pendingLatest) return pendingLatest;
-  }
   for (let i = contents.length - 1; i >= 0; i--) {
     const latest = contents[i].parts?.findLast(
       (part) => part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] === true,
@@ -159,10 +152,9 @@ function areMemoryCatalogSnapshotsEquivalent(
 export function getAutoMemorySnapshot(
   contents: readonly Content[],
   catalog: string,
-  pending?: Content,
 ): Part | undefined {
   if (!catalog) return undefined;
-  const latest = findLatestAutoMemorySnapshot(contents, pending);
+  const latest = findLatestAutoMemorySnapshot(contents);
   if (!latest && catalog === EMPTY_AUTO_MEMORY_CATALOG) return undefined;
   const text = formatAutoMemorySnapshotText(catalog);
   if (

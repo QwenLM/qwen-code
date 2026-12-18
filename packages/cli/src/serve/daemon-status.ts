@@ -73,6 +73,10 @@ import {
   applyHostMemoryToIssues,
   type HostMemorySnapshot,
 } from './host-memory-monitor.js';
+import {
+  buildHostResourceIssues,
+  type HostResourceLimitsSnapshot,
+} from './host-resource-limits.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
@@ -155,6 +159,13 @@ export interface DaemonStatusIssue {
     | 'daemon_host_memory_critical'
     | 'daemon_disk_low'
     | 'daemon_disk_critical'
+    | 'daemon_fd_high'
+    | 'daemon_fd_critical'
+    | 'daemon_inotify_high'
+    | 'daemon_inotify_critical'
+    | 'daemon_process_tree_memory_high'
+    | 'daemon_process_tree_memory_critical'
+    | 'daemon_acp_rpc_timeouts_high'
     | 'system_overloaded'
     | 'native_scanner_unavailable';
   severity: IssueSeverity;
@@ -233,6 +244,7 @@ export interface BuildDaemonStatusOptions {
   getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
   getHostMemorySnapshot?: () => HostMemorySnapshot;
   getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
+  getHostResourceLimitsSnapshot?: () => HostResourceLimitsSnapshot | undefined;
   /** Returns undefined when no policy was built — direct-embed, or no budget. */
   getChildHeapPolicySnapshot?: () => ChildHeapPolicySnapshot | undefined;
   getCommittedAcpChildCount?: () => number;
@@ -605,6 +617,7 @@ interface DaemonStatusRuntime {
   loadAdmission?: LoadAdmissionSnapshot;
   hostMemory?: HostMemorySnapshot;
   diskSpace?: DiskSpaceSnapshot;
+  hostResources?: HostResourceLimitsSnapshot;
   nativeScanner?: DaemonStatusNativeScanner;
   perf?: DaemonPerfSnapshot;
   /**
@@ -1369,6 +1382,13 @@ export async function buildDaemonStatusResponse(
     // in sync with daemon_disk_low / daemon_disk_critical.
     issues.push(diskSpaceIssue);
   }
+  const rawHostResourceLimitsSnapshot = input.getHostResourceLimitsSnapshot?.();
+  const hostResourceLimitsSnapshot = rawHostResourceLimitsSnapshot?.enabled
+    ? rawHostResourceLimitsSnapshot
+    : undefined;
+  if (hostResourceLimitsSnapshot) {
+    issues.push(...buildHostResourceIssues(hostResourceLimitsSnapshot));
+  }
 
   const activity: DaemonStatusRuntime['activity'] = {
     activePrompts:
@@ -1402,6 +1422,7 @@ export async function buildDaemonStatusResponse(
       loadAdmission: loadAdmissionSnapshot,
       hostMemory: hostMemorySnapshot,
       diskSpace: diskSpaceSnapshot,
+      hostResources: hostResourceLimitsSnapshot,
     });
   }
 
@@ -1629,6 +1650,9 @@ export async function buildDaemonStatusResponse(
         : {}),
       ...(hostMemorySnapshot ? { hostMemory: hostMemorySnapshot } : {}),
       ...(diskSpaceSnapshot ? { diskSpace: diskSpaceSnapshot } : {}),
+      ...(hostResourceLimitsSnapshot
+        ? { hostResources: hostResourceLimitsSnapshot }
+        : {}),
       ...(nativeScannerStatus
         ? { nativeScanner: nativeScannerStatus.nativeScanner }
         : {}),

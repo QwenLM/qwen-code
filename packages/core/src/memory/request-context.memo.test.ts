@@ -14,7 +14,7 @@ import {
   resetFormattedSnapshotCacheForTesting,
 } from './request-context.js';
 
-describe('request-context snapshot memoization and pending lookup', () => {
+describe('request-context snapshot memoization and dedupe', () => {
   beforeEach(() => {
     resetFormattedSnapshotCacheForTesting();
   });
@@ -58,7 +58,7 @@ describe('request-context snapshot memoization and pending lookup', () => {
     expect(getAutoMemorySnapshot(history, 'cat-0')).toBeUndefined();
   });
 
-  it('checks optional pending content ahead of history without mutating history', () => {
+  it('dedupes against the pending snapshot the caller appends, without mutating history', () => {
     const snapA = getAutoMemorySnapshot([], 'catalog A')!;
     const snapB = getAutoMemorySnapshot([], 'catalog B')!;
     const history: Content[] = [
@@ -69,17 +69,17 @@ describe('request-context snapshot memoization and pending lookup', () => {
       role: 'user',
       parts: [{ text: 'retry' }, snapB],
     };
+    const pendingHistory = [...history, pending];
 
-    expect(findLatestAutoMemorySnapshot(history, pending)).toBe(snapB);
+    expect(findLatestAutoMemorySnapshot(pendingHistory)).toBe(snapB);
+    expect(getAutoMemorySnapshot(pendingHistory, 'catalog B')).toBeUndefined();
+    expect(getAutoMemorySnapshot(pendingHistory, 'catalog A')?.text).toContain(
+      'catalog A',
+    );
     expect(
-      getAutoMemorySnapshot(history, 'catalog B', pending),
-    ).toBeUndefined();
-    expect(
-      getAutoMemorySnapshot(history, 'catalog A', pending)?.text,
-    ).toContain('catalog A');
-    expect(
-      getAutoMemorySnapshot(history, EMPTY_AUTO_MEMORY_CATALOG, pending)?.text,
+      getAutoMemorySnapshot(pendingHistory, EMPTY_AUTO_MEMORY_CATALOG)?.text,
     ).toContain(EMPTY_AUTO_MEMORY_CATALOG);
     expect(history).toHaveLength(2);
+    expect(history[0].parts).toHaveLength(2);
   });
 });
