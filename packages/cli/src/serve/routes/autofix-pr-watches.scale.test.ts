@@ -597,6 +597,66 @@ describe('autofix-pr watches scale optimizations (incremental refresh, hot/cold 
     expect(parseSpy).not.toHaveBeenCalled();
   });
 
+  it('batch POST keeps the freshest clone view when a revived prunable worktree gains a watch, in either batch order', async () => {
+    const t0 = Date.now();
+    let clock = t0;
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+
+    mkdirSync(join(root, '.qwen', 'tmp'), { recursive: true });
+    writeState(
+      join(root, '.qwen', 'tmp', 'autofix-pr-7-state.json'),
+      watchState({ prNumber: 7, branch: 'autofix-pr-7', worktreePath: root }),
+    );
+    const prunableWt = addLinkedWorktree('prunable-batch');
+
+    const app = express();
+    app.use(express.json());
+    const registry = createWorkspaceRegistry([
+      makeRuntime('primary', root),
+      makeRuntime('revived', prunableWt),
+    ]);
+    registerWorkspaceQualifiedAutofixPrWatchesRoutes(app, {
+      workspaceRegistry: registry,
+    });
+
+    for (const workspaces of [
+      ['primary', 'revived'],
+      ['revived', 'primary'],
+    ]) {
+      clearAutofixPrWatchesCacheForTesting();
+      rmSync(prunableWt, { recursive: true, force: true });
+      clock += HOT_WORKTREE_GRACE_MS + 1_000;
+      expect(
+        (await listAutofixPrWatches(root)).watches.map((w) => w.pr),
+      ).toEqual([7]);
+      clock += HOT_WORKTREE_GRACE_MS + 1_000;
+      expect(
+        (await listAutofixPrWatches(root)).watches.map((w) => w.pr),
+      ).toEqual([7]);
+
+      const wtGitDir = join(root, '.git', 'worktrees', basename(prunableWt));
+      mkdirSync(join(prunableWt, '.qwen', 'tmp'), { recursive: true });
+      writeFileSync(join(prunableWt, '.git'), `gitdir: ${wtGitDir}\n`);
+      writeState(
+        join(prunableWt, '.qwen', 'tmp', 'autofix-pr-95-state.json'),
+        watchState({
+          prNumber: 95,
+          branch: 'autofix-pr-95',
+          worktreePath: prunableWt,
+        }),
+      );
+      clock += 1_000;
+
+      const res = await request(app)
+        .post('/autofix-pr/watches')
+        .send({ workspaces });
+      expect(res.status).toBe(200);
+      expect(
+        res.body.clones[root].watches.map((w: { pr: number }) => w.pr),
+      ).toEqual([7, 95]);
+    }
+  });
+
   it('preserves the original absolute TTL ceiling across incremental worktree updates', async () => {
     const t0 = Date.now();
     let clock = t0;

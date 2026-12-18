@@ -1287,9 +1287,11 @@ export function registerWorkspaceQualifiedAutofixPrWatchesRoutes(
           };
           return;
         }
-        if (!Object.hasOwn(clones, view.root)) {
-          clones[view.root] = view;
-        }
+        // Last available view wins: within a clone group the cache-verified
+        // members record first and the unverified fallback runs after them,
+        // so the fallback view is at least as fresh (a revived worktree's
+        // new watch must not be dropped by an earlier cached view).
+        clones[view.root] = view;
         results[target.index] = {
           workspace: target.workspace,
           workspaceId: target.runtime.workspaceId,

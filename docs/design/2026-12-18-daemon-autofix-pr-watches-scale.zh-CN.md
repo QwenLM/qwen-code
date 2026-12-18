@@ -42,6 +42,8 @@
 - 共享单飞校验通过 `validatedRecords` 集合记录已校验项，保证同毫秒直接查询冷 worktree 自身时仍 0ms 即时补校。
 - **签名快路径中的 racy 沉降屏障**：`validateWorktreeRecord` 仅在 `observedAtMs - dirLatestMs >= RACY_TMP_DIR_WINDOW_MS` 时才接受 `dirSig` 未变的快路径。粗粒度文件系统上写入 watch 文件可能不改变任何 stat 字段，因此强制回退 `readdir` 的是该屏障而非签名比较；冻结签名的 scale 用例将其钉死。
 - **新增 worktree 不可观测时置 `tmpNamesOk = false`**，使不完整的扫描绝不入缓存并逐出陈旧增量基线——即便该不可观测记录恒为热态、每次轮询都会被重新校验，仍保持 fail-closed 的缓存卫生。
+- **批量 clone 去重保留最后一个 available 视图**：同 clone 批组内先记录缓存已校验成员、再跑未校验成员的 `runIndividual` 回退，因此 `recordAvailable` 用较后（至少同样新鲜）的视图覆盖 `clones[view.root]`；否则复活 prunable worktree 的新 watch 会在存在已校验同 clone 成员时被首个批量 `POST` 响应丢弃。不可用视图在去重前提前返回，绝不会覆盖可用视图。双顺序批量回归用例钉死。
+- 覆盖残留（披露）：cold-skip 候选 `realPath` 同步半支（verify 变异 M14）在冷窗口内无关 root 刷新后的后续直查中省一次 `git worktree list` 解析；我们的提交夹具无法确定性隔离该路径，故仍仅由 harness 钉死。
 
 ### 3. 双 `GET` 路由弱 ETag / 304
 
@@ -55,7 +57,7 @@
 
 ## 验证计划与验收标准
 
-- 单元测试（`packages/cli`）：5 个 `autofix-pr-watches` 套件全部通过（67/67），含新增 `autofix-pr-watches.scale.test.ts` 验证增删 1 个 worktree 零旧冷 worktree `realpath`/`stat`/`readdir`、冻结粗粒度目录签名下的 racy 沉降屏障、超过 2s 仍在 `HOT_WORKTREE_GRACE_MS` 内的热期覆盖、注入时钟窗口过期与时钟回拨 fail-closed、0ms 直接自查补校、prunable worktree 复活后 `realWorktrees` 缓存同步、复活 prunable worktree 冷窗口直查发现新 watch（及无 watch 复活 realPath 缓存命中）、300s 绝对 TTL 不滑动及双 GET 路由弱 ETag 304 与 403/503 守卫。
+- 单元测试（`packages/cli`）：5 个 `autofix-pr-watches` 套件全部通过（68/68），含新增 `autofix-pr-watches.scale.test.ts` 验证增删 1 个 worktree 零旧冷 worktree `realpath`/`stat`/`readdir`、冻结粗粒度目录签名下的 racy 沉降屏障、双顺序批量 POST 最新 clone 视图回归、超过 2s 仍在 `HOT_WORKTREE_GRACE_MS` 内的热期覆盖、注入时钟窗口过期与时钟回拨 fail-closed、0ms 直接自查补校、prunable worktree 复活后 `realWorktrees` 缓存同步、复活 prunable worktree 冷窗口直查发现新 watch（及无 watch 复活 realPath 缓存命中）、300s 绝对 TTL 不滑动及双 GET 路由弱 ETag 304 与 403/503 守卫。
 - 打包 Daemon 真机 A/B（集成提交 `05ab03514824` vs 基线 `812d5fc9092e`，200 个真实 Git Worktrees）：`GET /workspaces/:ws/autofix-pr/watches` 条件请求由 `200` 转为 `304`。
 
 ## 后续工作
