@@ -78,11 +78,17 @@ export function useSessionArtifacts(
   const workspaceEventSignals = useWorkspaceEventSignals();
   const artifactsVersion = workspaceEventSignals?.artifactsVersion;
   const isConnected = connection.status === 'connected';
+  const catchingUp = connection.catchingUp === true;
   const supportsArtifacts =
     Boolean(artifactsProvider) ||
     (connection.capabilities?.features?.includes(SESSION_ARTIFACTS_FEATURE) ??
       false);
   const sessionId = options?.sessionId ?? connection.sessionId;
+  const isFreshEmptySession =
+    !artifactsProvider &&
+    connection.freshEmptySession === true &&
+    sessionId !== undefined &&
+    connection.sessionId === sessionId;
   const sessionKey = sessionId
     ? `${connection.workspaceCwd ?? ''}\0${sessionId}`
     : undefined;
@@ -159,7 +165,7 @@ export function useSessionArtifacts(
       }
       return;
     }
-    if (!isConnected || connection.catchingUp || !supportsArtifacts) {
+    if (!isConnected || catchingUp || !supportsArtifacts) {
       return;
     }
     try {
@@ -197,7 +203,7 @@ export function useSessionArtifacts(
   }, [
     actions,
     artifactsProvider,
-    connection.catchingUp,
+    catchingUp,
     isConnected,
     owner,
     sessionId,
@@ -206,12 +212,30 @@ export function useSessionArtifacts(
   ]);
 
   useEffect(() => {
+    if (isFreshEmptySession && sessionKey && isConnected && !catchingUp) {
+      cacheArtifacts(
+        artifactsBySessionRef.current,
+        sessionKey,
+        EMPTY_ARTIFACTS,
+        owner,
+      );
+      setProviderError(null);
+      setArtifacts(EMPTY_ARTIFACTS);
+      return;
+    }
     void refresh();
     return () => {
       abortControllerRef.current?.abort();
       abortControllerRef.current = null;
     };
-  }, [refresh]);
+  }, [
+    catchingUp,
+    isConnected,
+    isFreshEmptySession,
+    owner,
+    refresh,
+    sessionKey,
+  ]);
 
   useEffect(() => {
     if (!artifactsProvider?.subscribe || !sessionId) return;

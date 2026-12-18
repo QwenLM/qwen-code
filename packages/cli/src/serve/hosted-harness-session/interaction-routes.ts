@@ -199,6 +199,7 @@ export function childAgentsOf(session: HostedSession) {
       funnel: session.childAgents,
       depth: session.childDepth ?? 0,
       publicChildren: session.publicChildAgentsVersion === 1,
+      externalPackageChildren: session.externalPackageChildren,
       launchEnabled: () => session.publicChildLaunchEnabled !== false,
       snapshot: async (
         promptId: string,
@@ -216,6 +217,11 @@ export function childAgentsOf(session: HostedSession) {
         );
         if (
           !selection ||
+          (session.externalPackageChildren &&
+            (!extensionAgent ||
+              route.origin ||
+              selection.planMode ||
+              admitted?.planMode)) ||
           (admitted &&
             (selection.revision < admitted.revision ||
               (selection.revision === admitted.revision &&

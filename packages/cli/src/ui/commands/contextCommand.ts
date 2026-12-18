@@ -613,6 +613,7 @@ export async function collectContextData(
   const thresholds = computeThresholds(
     contextWindowSize,
     config.getAutoCompactThreshold(),
+    config.autoCompactTokenLimit,
   );
   // Keep the `(window - auto)` buffer for the legacy three-segment progress
   // bar in ContextUsage.tsx — it visualizes the headroom between the auto

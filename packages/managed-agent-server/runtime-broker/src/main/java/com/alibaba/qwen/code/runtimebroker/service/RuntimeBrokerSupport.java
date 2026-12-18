@@ -11,9 +11,9 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
 import com.alibaba.qwen.code.runtimebroker.RuntimeExecutionStatus;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
-import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeRecoveryEvidence;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
@@ -37,6 +37,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
@@ -338,6 +339,32 @@ final class RuntimeBrokerSupport {
         }
     }
 
+    static RuntimeProvisionRequest provisionExternalWorkspaceRequest(
+            RuntimeProvisioner provisioner, RuntimeScope scope) {
+        RuntimeProvisionRequest request = provisionRequest(provisioner, scope, null);
+        if (!WorkspaceExecutionProfile.isExternalWorkspaceRequest(request)
+                || !scope.equals(request.getScope())
+                || !"workspace".equals(request.getScope().getIsolationClass())
+                || request.getIsolationKey() != null
+                || !scope.getWorkspaceId().equals(request.getStorageId())) {
+            throw conflict("workspace_unavailable",
+                    "External Workspace placement is unavailable.");
+        }
+        return request;
+    }
+
+    static CompletionStage<RuntimeBindingRegistry.BindingContext> selectBinding(
+            RuntimeBindingProvisioning bindingProvisioning, RuntimeBindingRegistry bindingRegistry,
+            RuntimeProvisionRequest request, RuntimeBindingRecord pinned) {
+        if (pinned == null) {
+            return bindingProvisioning.ensureBinding(request);
+        }
+        RuntimeBindingRegistry.BindingContext live = bindingRegistry.matchingLiveBinding(pinned);
+        return live != null ? CompletableFuture.completedFuture(live)
+                : bindingProvisioning.recoverBinding(pinned.getBindingId(), pinned.getGeneration(), true)
+                        .thenApply(bindingRegistry::requireLiveBinding);
+    }
+
     static ScheduledExecutorService newScheduler() {
         return Executors.newSingleThreadScheduledExecutor(runnable -> {
             Thread thread = new Thread(runnable,
@@ -345,6 +372,25 @@ final class RuntimeBrokerSupport {
             thread.setDaemon(true);
             return thread;
         });
+    }
+
+    static ScheduledExecutorService newRenewalScheduler() {
+        // Renewals run their synchronous JDBC on their own pool, so a stalled
+        // tick no longer occupies the coordination thread, and a second thread
+        // absorbs one slow call. That is not isolation: the tick holds its
+        // claim's monitor while parked, and the fence and settlement paths take
+        // that monitor from coordination tasks, so a long stall can still block
+        // coordination behind it (#13275).
+        ScheduledThreadPoolExecutor executor =
+                new ScheduledThreadPoolExecutor(2,
+                        runnable -> {
+                            Thread thread = new Thread(runnable,
+                                    "qwen-runtime-broker-lease-renewal");
+                            thread.setDaemon(true);
+                            return thread;
+                        });
+        executor.setRemoveOnCancelPolicy(true);
+        return executor;
     }
 
     static Duration requireDuration(Duration duration,
@@ -359,6 +405,12 @@ final class RuntimeBrokerSupport {
         if (closed.get()) {
             throw new IllegalStateException("Runtime Broker is closed");
         }
+    }
+
+    static void requireAcquireIds(AtomicBoolean closed, String harnessSessionId, String runtimeSessionId) {
+        requireOpen(closed);
+        BrokerValues.requirePathSafe(BrokerValues.requireHarnessSessionId(harnessSessionId, "harnessSessionId"), "harnessSessionId");
+        BrokerValues.requirePathSafe(BrokerValues.requireRuntimeSessionId(runtimeSessionId, "runtimeSessionId"), "runtimeSessionId");
     }
 
     static boolean sameReceipt(Map<String, Object> expected,
