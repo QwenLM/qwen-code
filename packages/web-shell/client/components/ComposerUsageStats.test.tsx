@@ -457,6 +457,50 @@ describe('ComposerUsageStats', () => {
     expect(container.textContent).not.toContain('200 tok/s');
   });
 
+  it('ignores the outgoing model when a same-workspace switch lands on the target session', async () => {
+    const target = modelSpeedStats();
+    // Deepseek is the newest main model, so an unattributed snapshot falls
+    // back to its 200 tok/s instead of the stale qwen4-max 50 tok/s.
+    target.models['qwen4-max']!.timingSamples = [
+      { at: 1_000, ttftMs: 500, generationMs: 500, outputTokens: 50 },
+    ];
+    target.models['deepseek-flash']!.timingSamples = [
+      { at: 5_000, ttftMs: 500, generationMs: 500, outputTokens: 200 },
+    ];
+    const pending = deferredStats();
+    const remountPending = deferredStats();
+    const loadStats = vi
+      .fn<(id: string) => Promise<DaemonSessionStatsStatus>>()
+      .mockResolvedValueOnce(modelSpeedStats())
+      .mockReturnValueOnce(pending.promise)
+      .mockReturnValueOnce(remountPending.promise);
+    const { container, update } = render({
+      loadStats,
+      currentModel: 'qwen4-max',
+    });
+    await flush();
+    expect(container.textContent).toContain('50 tok/s');
+
+    // The composer keeps reporting the outgoing model while s-2's stats land.
+    update({ sessionId: 's-2', currentModel: 'qwen4-max' });
+    await flush();
+    expect(container.innerHTML).toBe('');
+
+    pending.resolve({ ...target, sessionId: 's-2' });
+    await flush();
+    expect(container.textContent).toContain('200 tok/s');
+    expect(container.textContent).not.toContain('50 tok/s');
+
+    update({ sessionId: 's-2', currentModel: undefined });
+    expect(container.textContent).toContain('200 tok/s');
+    expect(container.textContent).not.toContain('50 tok/s');
+    unmountLast();
+
+    const remounted = render({ loadStats, sessionId: 's-2' });
+    expect(remounted.container.textContent).toContain('200 tok/s');
+    expect(remounted.container.textContent).not.toContain('50 tok/s');
+  });
+
   it('does not cache a mismatched snapshot under either session', async () => {
     const pending = deferredStats();
     const loadStats = vi

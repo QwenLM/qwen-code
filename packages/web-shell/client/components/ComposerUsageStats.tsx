@@ -95,24 +95,6 @@ function cacheReading(
   );
 }
 
-function rememberCachedModel(
-  loadStats: LoadStats | undefined,
-  sessionId: string | undefined,
-  model: string,
-): void {
-  if (!loadStats || !sessionId) return;
-  const bySession = lastReadings.get(loadStats);
-  const entry = bySession?.get(sessionId);
-  if (
-    !bySession ||
-    !entry ||
-    entry.reading.sessionId !== sessionId ||
-    entry.model === model
-  )
-    return;
-  bySession.set(sessionId, { ...entry, model });
-}
-
 /**
  * Integer percent while rounding stays below 100, else the fewest decimals
  * that do; only a full hit reads 100.
@@ -155,8 +137,25 @@ export function ComposerUsageStats({
   sessionIdRef.current = sessionId;
   const loadStatsRef = useRef(loadStats);
   loadStatsRef.current = loadStats;
-  const currentModelRef = useRef(currentModel);
-  currentModelRef.current = currentModel;
+  // A same-workspace session switch keeps the outgoing composer model until
+  // the target session's config lands, so a model that did not change with
+  // the session is not attributed to the new session.
+  const ownershipRef = useRef({
+    sessionId,
+    propModel: currentModel,
+    model: currentModel,
+  });
+  const ownership = ownershipRef.current;
+  if (ownership.sessionId !== sessionId) {
+    const changedWithSession = ownership.propModel !== currentModel;
+    ownership.sessionId = sessionId;
+    ownership.propModel = currentModel;
+    ownership.model = changedWithSession ? currentModel : undefined;
+  } else if (ownership.propModel !== currentModel) {
+    ownership.propModel = currentModel;
+    ownership.model = currentModel;
+  }
+  const ownedModel = ownership.model;
   const activeRef = useRef(active);
   activeRef.current = active;
   const inFlightRef = useRef<symbol | undefined>(undefined);
@@ -200,7 +199,6 @@ export function ComposerUsageStats({
           snapshot.sessionId !== id
         )
           return;
-        cacheReading(load, snapshot, currentModelRef.current);
         setStatus(snapshot);
       })
       // A background reading keeps its last value; the panel reports errors.
@@ -261,29 +259,31 @@ export function ComposerUsageStats({
   }, [active, refresh]);
 
   const live = status?.sessionId === sessionId ? status : undefined;
-
-  // A composer model change does not fetch stats; keep the cached entry's
-  // model in step with the live render so a remount reads the same model.
-  useEffect(() => {
-    if (!live || currentModel === undefined) return;
-    rememberCachedModel(loadStats, sessionId, currentModel);
-  }, [live, currentModel, loadStats, sessionId]);
-
   const cachedEntry = readCachedEntry(loadStats, sessionId);
-  const cached = live ? undefined : cachedEntry;
-  const displayed = live ?? cached?.reading;
+  // One displayed entry: the live snapshot uses the model owned by this
+  // session, or the recorded one until the composer reports it, and a cached
+  // snapshot keeps the model it was recorded with, never the outgoing one.
+  const displayedEntry: CachedReading | undefined = live
+    ? { reading: live, model: ownedModel ?? cachedEntry?.model }
+    : cachedEntry;
+
+  // Single cache write path: both a fresh snapshot and a composer model
+  // change keep the cached entry in step with the live render.
+  useEffect(() => {
+    if (!live) return;
+    cacheReading(loadStats, live, ownedModel ?? cachedEntry?.model);
+  }, [live, ownedModel, cachedEntry?.model, loadStats]);
+
+  const displayed = displayedEntry?.reading;
   if (!displayed || displayed.sessionId !== sessionId) return null;
   const totals = summarizeSessionUsage(displayed);
   if (totals.total <= 0) return null;
 
-  // A cached snapshot keeps the model it was recorded with, never the
-  // outgoing one. The live snapshot uses the composer's current model, or
-  // the same recorded model when the composer has not reported one, so the
-  // same snapshot cannot read differently live and from cache.
-  const speedModel = cached
-    ? cached.model
-    : (currentModel ?? cachedEntry?.model);
-  const speedReading = resolvePrimaryOutputSpeed(displayed, totals, speedModel);
+  const speedReading = resolvePrimaryOutputSpeed(
+    displayed,
+    totals,
+    displayedEntry?.model,
+  );
   const speed = speedReading?.speed;
   const speedText =
     speed !== undefined
