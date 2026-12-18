@@ -185,7 +185,7 @@ final class JournalFencing {
                 WorkspaceMigrationAdmission.sessionStorage(jdbc, tenantId, sessionId, workspaceId));
     }
 
-    // Locks the Session root by primary key (a record lock, never a gap) as
+    // Locks the Session root by its unique key (a record lock once the row exists) as
     // the transaction's first statement, ahead of the head row — the order
     // Turn admission, Session commands and journal commits share. Outside a
     // transaction the lock would be released at once, so nothing is taken

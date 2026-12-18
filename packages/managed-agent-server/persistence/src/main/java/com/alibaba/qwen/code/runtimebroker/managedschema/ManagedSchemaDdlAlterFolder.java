@@ -189,12 +189,11 @@ final class ManagedSchemaDdlAlterFolder {
                         ManagedSchemaDdlParser.lower(ManagedSchemaDdlParser.unquote(tokens.get(idx).text()));
                 idx++;
             }
-            List<String> cols =
+            IndexFields fields =
                     ManagedSchemaDdlParser.parseIndexFields(
-                                    ManagedSchemaDdlParser.findParenGroupAfter(clause, tokens.get(idx - 1).end())
-                                            .content())
-                            .columns();
-            uniqueKeys.add(new UniqueKeySpec(uniqueName, cols));
+                            ManagedSchemaDdlParser.findParenGroupAfter(clause, tokens.get(idx - 1).end())
+                                    .content());
+            uniqueKeys.add(new UniqueKeySpec(uniqueName, fields.columns(), fields.descending()));
         } else {
             int defIdx = "COLUMN".equals(target) ? 2 : 1;
             boolean ifNotExists = false;
@@ -334,12 +333,19 @@ final class ManagedSchemaDdlAlterFolder {
         primaryKey.removeIf(col -> col.equals(colName));
         for (int i = uniqueKeys.size() - 1; i >= 0; i--) {
             UniqueKeySpec unique = uniqueKeys.get(i);
-            List<String> remaining =
-                    unique.columns().stream().filter(col -> !col.equals(colName)).toList();
+            List<String> remaining = new ArrayList<>();
+            List<Boolean> remainingDescending = new ArrayList<>();
+            for (int c = 0; c < unique.columns().size(); c++) {
+                if (!unique.columns().get(c).equals(colName)) {
+                    remaining.add(unique.columns().get(c));
+                    remainingDescending.add(
+                            c < unique.descending().size() && unique.descending().get(c));
+                }
+            }
             if (remaining.isEmpty()) {
                 uniqueKeys.remove(i);
             } else if (remaining.size() != unique.columns().size()) {
-                uniqueKeys.set(i, new UniqueKeySpec(unique.name(), remaining));
+                uniqueKeys.set(i, new UniqueKeySpec(unique.name(), remaining, remainingDescending));
             }
         }
         removeColumnFromIndexes(null, colName, inlineIndexes);
@@ -402,7 +408,7 @@ final class ManagedSchemaDdlAlterFolder {
                         unique.columns().stream()
                                 .map(col -> col.equals(oldName) ? newName : col)
                                 .toList();
-                uniqueKeys.set(i, new UniqueKeySpec(unique.name(), renamed));
+                uniqueKeys.set(i, new UniqueKeySpec(unique.name(), renamed, unique.descending()));
             }
         }
         renameColumnInIndexes(null, oldName, newName, inlineIndexes);
