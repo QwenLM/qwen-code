@@ -14,7 +14,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Config, type MCPServerConfig } from '../config/config.js';
 import {
   BUNDLED_GENERATED_UI_RESOURCE,
@@ -712,5 +712,45 @@ describe('bundled generated-ui lazy spawn & drift guard', () => {
       resourceUri: BUNDLED_GENERATED_UI_URI,
     });
     expect(extractText(result.llmContent)).toContain('Capacity estimate');
+  });
+
+  it('skips eager pool.acquire when restorePooledConnection is called for lazy bundled generated-ui', async () => {
+    const fixture = createCountingMcpFixture();
+    const serverConfig: MCPServerConfig = {
+      command: process.execPath,
+      args: [fixture.scriptPath],
+      cwd: fixture.dir,
+      trust: false,
+      alwaysLoadTools: true,
+      includeTools: [BUNDLED_GENERATED_UI_TOOL],
+    };
+    const config = createBundledConfig({
+      server: serverConfig,
+      targetDir: fixture.dir,
+    });
+    const pool = new McpTransportPool(config, {
+      workspaceContext: config.getWorkspaceContext(),
+      debugMode: false,
+      drainDelayMs: 40,
+    });
+    cleanupTasks.push(async () => {
+      await pool.drainAll({ timeoutMs: 2_000 });
+    });
+    const acquireSpy = vi.spyOn(pool, 'acquire');
+    const toolRegistry = new ToolRegistry(config);
+    (config as unknown as { toolRegistry: ToolRegistry }).toolRegistry =
+      toolRegistry;
+    const manager = new McpClientManager(config, toolRegistry, { pool });
+    cleanupTasks.push(() => manager.stop());
+
+    await manager.discoverAllMcpTools(config);
+    await manager.restorePooledConnection(BUNDLED_GENERATED_UI_SERVER);
+
+    expect(acquireSpy).not.toHaveBeenCalled();
+    expect(fixture.readSpawnPids()).toEqual([]);
+    expect(manager.getMcpClientAccounting().subprocessCount).toBe(0);
+    expect(
+      toolRegistry.getTool('mcp__generated-ui__generated_ui_show'),
+    ).toBeDefined();
   });
 });

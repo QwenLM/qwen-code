@@ -358,6 +358,7 @@ import {
 import { Storage } from './storage.js';
 import { SESSION_RECENCY_SUFFIX } from '../services/session-recency.js';
 import { SESSION_CWD_SIDECAR_SUFFIX } from '../services/session-cwd-sidecar.js';
+import { SESSION_BOOKMARKS_SIDECAR_SUFFIX } from '../services/session-bookmarks-sidecar.js';
 import {
   ChatRecordingService,
   type ChatRecordingFailureEvent,
@@ -1526,6 +1527,7 @@ export interface ConfigParameters {
   chatRecording?: boolean;
   chatCompression?: ChatCompressionSettings;
   autoCompactThreshold?: number;
+  autoCompactTokenLimit?: number;
   interactive?: boolean;
   trustedFolder?: boolean;
   /**
@@ -3119,6 +3121,7 @@ export class Config {
   private readonly loadMemoryFromIncludeDirectories: boolean = false;
   private readonly importFormat: 'tree' | 'flat';
   private readonly chatCompression: ChatCompressionSettings | undefined;
+  readonly autoCompactTokenLimit?: number;
   private readonly autoCompactThreshold: number | undefined;
   private readonly interactive: boolean;
   private readonly trustedFolder: boolean | undefined;
@@ -3630,6 +3633,13 @@ export class Config {
     this.importFormat = params.importFormat ?? 'tree';
     this.chatCompression = params.chatCompression;
     this.autoCompactThreshold = params.autoCompactThreshold;
+    if (
+      params.autoCompactTokenLimit !== undefined &&
+      Number.isSafeInteger(params.autoCompactTokenLimit) &&
+      params.autoCompactTokenLimit > 0
+    ) {
+      this.autoCompactTokenLimit = params.autoCompactTokenLimit;
+    }
     this.interactive = params.interactive ?? false;
     this.trustedFolder = params.trustedFolder;
     this.trustFileDecisionBelowIdeRoot = params.trustFileDecisionBelowIdeRoot;
@@ -8062,6 +8072,7 @@ export class Config {
       `${this.sessionId}.goal.json`,
       `${this.sessionId}.attribution.json`,
       `${this.sessionId}${SESSION_CWD_SIDECAR_SUFFIX}`,
+      `${this.sessionId}${SESSION_BOOKMARKS_SIDECAR_SUFFIX}`,
     ].map((fileName) => ({
       from: path.join(oldStorage.getProjectDir(), 'chats', fileName),
       to: path.join(newStorage.getProjectDir(), 'chats', fileName),

@@ -140,7 +140,7 @@ describe('acp-bridge per-session automatic memory opt-out', () => {
         [SESSION_AUTOMATIC_MEMORY_OPT_OUT_META_KEY]: true,
       },
     });
-    vi.spyOn(handle.agent, 'unstable_resumeSession').mockResolvedValue({
+    vi.spyOn(handle.agent, 'resumeSession').mockResolvedValue({
       _meta: {
         [SESSION_AUTOMATIC_MEMORY_META_KEY]: 'off',
         [SESSION_AUTOMATIC_MEMORY_OPT_OUT_META_KEY]: true,
