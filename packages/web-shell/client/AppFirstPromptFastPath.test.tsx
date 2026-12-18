@@ -55,6 +55,7 @@ describe('App first-prompt fast path (S3)', () => {
     expect(sessionCatalogController.sessionCreated).toHaveBeenCalledWith(
       expect.any(String),
       'session-fast-1',
+      { displayName: 'Fix mobile header' },
     );
     expect(
       mockSessionActions.sendPrompt.mock.invocationCallOrder[0],
@@ -277,6 +278,7 @@ describe('App first-prompt fast path (S3)', () => {
       expect(sessionCatalogController.sessionCreated).toHaveBeenCalledWith(
         expect.any(String),
         'session-host-throw',
+        { displayName: 'Host throws on submit' },
       );
     });
     expect(sessionCatalogController.sessionCreated).toHaveBeenCalledOnce();
@@ -305,6 +307,7 @@ describe('App first-prompt fast path (S3)', () => {
       expect(sessionCatalogController.sessionCreated).toHaveBeenCalledWith(
         expect.any(String),
         'session-unmounted',
+        { displayName: 'Unmounted early return' },
       );
     });
   });
@@ -338,6 +341,7 @@ describe('App first-prompt fast path (S3)', () => {
       expect(sessionCatalogController.sessionCreated).toHaveBeenCalledWith(
         expect.any(String),
         'session-detached-throw',
+        { displayName: 'Detached sync failure' },
       );
     });
   });
@@ -473,6 +477,7 @@ describe('App first-prompt fast path (S3)', () => {
     expect(sessionCreated).toHaveBeenCalledExactlyOnceWith(
       '/workspace',
       'session-once',
+      { displayName: 'Idempotent title' },
     );
     expect(renamed).not.toHaveBeenCalled();
   });

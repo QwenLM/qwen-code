@@ -5,6 +5,10 @@
  */
 
 import type { DaemonSessionClient } from '@qwen-code/sdk/daemon';
+import {
+  recordCreatedSessionInCatalog,
+  type SeedCreatedSessionOptions,
+} from './fresh-session-helpers.js';
 import type { CreatedPromptSession } from './sessionPreparation.js';
 
 export interface PendingManualTitleToken {
@@ -49,7 +53,13 @@ export interface FirstPromptPostCreateController {
       createdSession: CreatedPromptSession,
     ) => void;
   };
-  createFlush: (allocatedSessionId: string) => () => void;
+  createFlush: (
+    allocatedSessionId: string,
+    created?: Pick<
+      SeedCreatedSessionOptions,
+      'detachedSession' | 'createdSession'
+    >,
+  ) => () => void;
 }
 
 export function createFirstPromptPostCreateController({
@@ -143,7 +153,13 @@ export function createFirstPromptPostCreateController({
     }
   };
 
-  const createFlush = (allocatedSessionId: string) => {
+  const createFlush = (
+    allocatedSessionId: string,
+    created?: Pick<
+      SeedCreatedSessionOptions,
+      'detachedSession' | 'createdSession'
+    >,
+  ) => {
     let postCreateFlushed = false;
     return () => {
       if (postCreateFlushed || !allocatedSessionId) return;
@@ -156,9 +172,16 @@ export function createFirstPromptPostCreateController({
         );
       }
       if (catalogWorkspaceCwd) {
-        sessionCatalogController.sessionCreated(
+        recordCreatedSessionInCatalog(
+          sessionCatalogController,
           catalogWorkspaceCwd,
           allocatedSessionId,
+          {
+            pendingManualTitle,
+            initialTitle,
+            detachedSession: created?.detachedSession,
+            createdSession: created?.createdSession,
+          },
         );
       } else if (isStandaloneContext) {
         reloadStandaloneSessions();
