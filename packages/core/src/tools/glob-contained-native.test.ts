@@ -45,7 +45,7 @@ import {
   searchGlobDirectory,
   type GlobDirectorySearch,
 } from './glob-search.js';
-import { GlobTool } from './glob.js';
+import { GlobTool, setGlobSearchWorkerFactoryForTesting } from './glob.js';
 import { ToolErrorType } from './tool-error.js';
 
 const globWorkerAssets = vi.hoisted(() => ({ directory: '' }));
@@ -143,6 +143,7 @@ describe.skipIf(!binary)('searchGlobDirectoryContainedNative', () => {
   });
 
   beforeEach(async () => {
+    setGlobSearchWorkerFactoryForTesting(undefined);
     resetContainedGlobNativeForTesting();
     resetSessionScannerCacheForTesting();
     await resetSessionScannerWorkersForTesting();
@@ -156,6 +157,7 @@ describe.skipIf(!binary)('searchGlobDirectoryContainedNative', () => {
   afterEach(async () => {
     releaseWorkerMode?.();
     releaseWorkerMode = undefined;
+    setGlobSearchWorkerFactoryForTesting(undefined);
     vi.unstubAllEnvs();
     resetContainedGlobNativeForTesting();
     resetSessionScannerCacheForTesting();
@@ -642,6 +644,8 @@ describe.skipIf(!binary)('searchGlobDirectoryContainedNative', () => {
     await put(sessionDir, 'real/sub/deep.ts', 'deep');
     await put(sessionDir, 'top/keep.ts', 'keep');
     await put(sessionDir, 'a/real2/x.ts', 'x');
+    await put(sessionDir, 'src/a.ts', 'a');
+    await put(sessionDir, 'other/b.ts', 'b');
     await put(outsideDir, 'secret.txt', 'secret');
     await fs.symlink(
       path.join(sessionDir, 'real'),
@@ -650,6 +654,10 @@ describe.skipIf(!binary)('searchGlobDirectoryContainedNative', () => {
     await fs.symlink(
       path.join(sessionDir, 'real'),
       path.join(sessionDir, 'a', 'inlink2'),
+    );
+    await fs.symlink(
+      path.join(sessionDir, 'other'),
+      path.join(sessionDir, 'SRC'),
     );
     await fs.symlink(sessionDir, path.join(sessionDir, 'loop_self'));
     await fs.symlink(outsideDir, path.join(sessionDir, 'peek'));
@@ -670,6 +678,14 @@ describe.skipIf(!binary)('searchGlobDirectoryContainedNative', () => {
       'a/**/*',
       '{a,top}/**/*.ts',
       '**/**/*.ts',
+      'INLINK/*.ts',
+      'Inlink/**',
+      'INLINK/index.ts',
+      'a/INLINK2/*.ts',
+      '{INLINK,top}/*.ts',
+      'src/*.ts',
+      'src/**',
+      'SRC/*.ts',
     ];
     for (const pattern of containedPatterns) {
       const tool = new GlobTool(makeConfig(sessionDir), {
@@ -696,6 +712,11 @@ describe.skipIf(!binary)('searchGlobDirectoryContainedNative', () => {
       '**/peek/*.txt',
       'a/**/*.ts',
       'a/**/index.ts',
+      'inlink/*.ts',
+      'a/inlink2/*.ts',
+      'peek/**',
+      'INLINK/*.ts',
+      'src/**',
     ]) {
       const tool = new GlobTool(makeConfig(sessionDir), {
         executionTimeoutMs: 5_000,
@@ -739,6 +760,10 @@ describe.skipIf(!binary)('searchGlobDirectoryContainedNative', () => {
 
   it('rejects via remainingTimeoutMs guard when native fallback exhausts executionTimeoutMs', async () => {
     await put(sessionDir, 'a.ts', 'a');
+    const workerFactory = vi.fn(() => {
+      throw new Error('worker must not be constructed after deadline expiry');
+    });
+    setGlobSearchWorkerFactoryForTesting(workerFactory as never);
 
     // Synchronously burn past the 20ms timeout inside spawnImpl before throwing,
     // so searchGlobDirectoryContainedNative returns null (fallback) right after
@@ -760,6 +785,7 @@ describe.skipIf(!binary)('searchGlobDirectoryContainedNative', () => {
       .execute(new AbortController().signal);
     expect(res.error?.type).toBe(ToolErrorType.GLOB_EXECUTION_ERROR);
     expect(res.llmContent).toContain('Glob search exceeded 0.02 seconds.');
+    expect(workerFactory).not.toHaveBeenCalled();
   });
 
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(

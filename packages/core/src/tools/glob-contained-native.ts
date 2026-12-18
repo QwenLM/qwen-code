@@ -137,6 +137,22 @@ function hasInwardSymlinkAncestorBetween(
   return false;
 }
 
+function resolveCaseInsensitiveEntries(
+  parentDir: string,
+  segment: string,
+): string[] {
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(parentDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const lower = segment.toLowerCase();
+  return entries
+    .filter((entry) => entry.name.toLowerCase() === lower)
+    .map((entry) => path.join(parentDir, entry.name));
+}
+
 function classifyLiteralDirPrefixSymlink(
   baseDir: string,
   pattern: string,
@@ -149,7 +165,16 @@ function classifyLiteralDirPrefixSymlink(
     if (!segment || GLOB_MAGIC_SEGMENT_RE.test(segment)) {
       break;
     }
-    current = path.join(current, segment);
+    const resolved = resolveCaseInsensitiveEntries(current, segment);
+    if (resolved.length === 0) {
+      break;
+    }
+    if (resolved.length > 1) {
+      // Two sibling entries match the segment case-insensitively; `nocase`
+      // globbing may descend a symlinked sibling the native walk skips.
+      return 'inward';
+    }
+    current = resolved[0];
     let lstat: fs.Stats;
     try {
       lstat = fs.lstatSync(current);

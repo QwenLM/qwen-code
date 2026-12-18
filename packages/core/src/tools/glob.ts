@@ -42,6 +42,21 @@ export type { GlobPath } from './glob-search.js';
 
 const debugLogger = createDebugLogger('GLOB');
 
+type GlobSearchWorkerFactory = (
+  filename: string | URL,
+  options: { workerData: unknown },
+) => Worker;
+
+let createGlobSearchWorker: GlobSearchWorkerFactory = (filename, options) =>
+  new Worker(filename, options);
+
+export function setGlobSearchWorkerFactoryForTesting(
+  factory?: GlobSearchWorkerFactory,
+): void {
+  createGlobSearchWorker =
+    factory ?? ((filename, options) => new Worker(filename, options));
+}
+
 const MAX_FILE_COUNT = 100;
 const MAX_GLOB_COLLECTED_ENTRIES = MAX_FILE_COUNT * 10;
 const normalizePathForComparison = (p: string) =>
@@ -230,7 +245,7 @@ class GlobToolInvocation extends BaseToolInvocation<
             )}`,
           )
         : workerFile;
-    const worker = new Worker(workerEntry, { workerData: options });
+    const worker = createGlobSearchWorker(workerEntry, { workerData: options });
     let timer: ReturnType<typeof setTimeout> | undefined;
     let onAbort = () => {};
     try {
