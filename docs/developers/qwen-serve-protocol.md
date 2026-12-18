@@ -1165,6 +1165,17 @@ binds. Query parameters:
 - `detail=summary` (default) reads only in-memory daemon state.
 - `detail=full` also includes live session diagnostics, ACP connection
   diagnostics, auth device-flow counts, and workspace status sections.
+- `workspace=<id|path>` (only with `detail=full`; other detail levels return
+  `400` with `{ "code": "workspace_requires_full_detail" }`, and empty or
+  repeated non-string selectors return `400` with
+  `{ "code": "invalid_workspace" }`) selects an active, trusted registered
+  workspace and builds the eight `full.workspace` sections from that runtime.
+  A successful response carries `full.workspaceTarget`; unknown, removed, and
+  internal workspaces return `404 workspace_not_found`, untrusted workspaces
+  return `403 untrusted_workspace`, non-active entries return
+  `409 workspace_not_active`, and the bootstrap app returns
+  `503 workspace_runtime_unavailable` with `Retry-After`. Omitting `workspace`
+  keeps the primary-workspace behavior.
 - any other `detail` returns `400 { "code": "invalid_detail" }`.
 - `metrics=0` or `metrics=false` omits `runtime.metrics` entirely (both the
   sampled `series` ring and the `slowRoutes` aggregate) and skips collecting
