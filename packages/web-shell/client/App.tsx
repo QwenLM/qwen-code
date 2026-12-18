@@ -3939,7 +3939,6 @@ export function App({
   // Split view still needs desktop-scale horizontal room.
   const largeViewport = useIsLargeScreen();
   const isNarrowMobileViewport = useIsLargeScreen('(max-width: 459px)');
-  const isExtraNarrowMobileViewport = useIsLargeScreen('(max-width: 359px)');
   const isLargeScreen =
     sidebarLayoutWidth === undefined
       ? largeViewport
@@ -26850,15 +26849,6 @@ export function App({
           onDraftChange: setGitModeDraft,
         }
       : undefined;
-  const headerNewSessionAction =
-    !isChatEmptyState &&
-    mainView === 'chat' &&
-    !managedMode &&
-    !approvalOverlayActive &&
-    !isExtraNarrowMobileViewport &&
-    (isTouchComposer || isNarrowMobileViewport)
-      ? () => void createNewSession({ kind: 'inherit', leaveLive: true })
-      : undefined;
   const headerWorkspaceMenuRenderable = Boolean(
     composerWorkspaceSelector.workspaces &&
       composerWorkspaceSelector.onSelectWorkspace &&
@@ -28922,7 +28912,6 @@ export function App({
                         mobileEmptyHeaderContextActive ||
                         (isChatEmptyState && composerNamesWorkspace)
                       }
-                      onNewSession={headerNewSessionAction}
                       compactActions={resolveHeaderCompactActions(
                         sidebarLayoutWidth,
                         isNarrowMobileViewport,
