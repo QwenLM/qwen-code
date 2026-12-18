@@ -30,6 +30,10 @@ export interface FirstPromptPostCreateControllerOptions {
       displayName: string,
     ) => void;
     sessionCreated: (workspaceCwd: string, sessionId: string) => void;
+    clearPendingSessionTitle?: (
+      workspaceCwd: string,
+      sessionId: string,
+    ) => void;
   };
   reloadStandaloneSessions: () => void;
 }
@@ -113,6 +117,12 @@ export function createFirstPromptPostCreateController({
             if (pendingManualTitleRef.current === pendingManualTitle) {
               pendingManualTitleRef.current = undefined;
             }
+            if (catalogWorkspaceCwd) {
+              sessionCatalogController.clearPendingSessionTitle?.(
+                catalogWorkspaceCwd,
+                sessionId,
+              );
+            }
           });
       }
     } else if (
@@ -122,7 +132,14 @@ export function createFirstPromptPostCreateController({
     ) {
       void createdSession
         .updateMetadata({ initialDisplayName: initialTitle })
-        .catch(() => {});
+        .catch(() => {
+          if (catalogWorkspaceCwd) {
+            sessionCatalogController.clearPendingSessionTitle?.(
+              catalogWorkspaceCwd,
+              sessionId,
+            );
+          }
+        });
     }
   };
 

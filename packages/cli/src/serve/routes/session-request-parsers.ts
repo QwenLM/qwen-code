@@ -21,6 +21,7 @@ import {
   type SessionAutomaticMemoryPolicy,
 } from '@qwen-code/qwen-code-core/memory/automatic-memory-policy.js';
 import { SESSION_TRANSCRIPT_MAX_LIMIT } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
+import { SESSION_TITLE_MAX_LENGTH } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { parseSessionSource } from '@qwen-code/acp-bridge';
 import { MAX_SUB_SESSION_WORKSPACE_CHARS } from '@qwen-code/acp-bridge/bridgeOptions';
 import {
@@ -228,7 +229,7 @@ export function parseOptionalSessionDisplayName(
     });
     return null;
   }
-  const displayName = rawDisplayName.slice(0, 256);
+  const displayName = rawDisplayName.slice(0, SESSION_TITLE_MAX_LENGTH);
   if (displayName.trim() === '') {
     res.status(400).json({
       error: 'Invalid session metadata: `displayName` must not be empty',

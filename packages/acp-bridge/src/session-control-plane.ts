@@ -14136,6 +14136,7 @@ export function createSessionControlPlane(
         validateSessionDisplayName(metadata.displayName);
         const nextDisplayName = metadata.displayName || undefined;
         const titleSource = metadata.titleSource ?? 'manual';
+        const wasUntitled = entry.displayName === undefined;
         if (entry.displayName !== nextDisplayName) {
           entry.displayName = nextDisplayName;
           // The catalog exposes display names; an actual rename is a
@@ -14151,11 +14152,16 @@ export function createSessionControlPlane(
           );
           if (nextDisplayName) {
             entry.connection
-              .extMethod(SERVE_CONTROL_EXT_METHODS.sessionTitle, {
-                sessionId,
-                displayName: nextDisplayName,
-                titleSource,
-              })
+              .extMethod(
+                SERVE_CONTROL_EXT_METHODS.sessionTitle,
+                metadata.initialTitle === true && wasUntitled
+                  ? { sessionId, initialDisplayName: nextDisplayName }
+                  : {
+                      sessionId,
+                      displayName: nextDisplayName,
+                      titleSource,
+                    },
+              )
               .then((res: unknown) => {
                 const r = res as { persisted?: boolean } | undefined;
                 if (r && r.persisted === false) {

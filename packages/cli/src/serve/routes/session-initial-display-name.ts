@@ -29,6 +29,9 @@ export function applyInitialSessionDisplayName(
       {
         displayName: initialDisplayName.displayName,
         titleSource: initialDisplayName.titleSource,
+        ...(initialDisplayName.titleSource === 'auto'
+          ? { initialTitle: true }
+          : {}),
       },
       session.clientId !== undefined
         ? { clientId: session.clientId }

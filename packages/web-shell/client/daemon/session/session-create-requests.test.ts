@@ -32,6 +32,31 @@ describe('session-create-requests', () => {
     });
   });
 
+  it('forwards folded displayName and titleSource and omits them when undefined', () => {
+    expect(
+      buildCreateSessionOverrides({
+        displayName: 'Fix mobile header',
+        titleSource: 'auto',
+      }),
+    ).toEqual({
+      displayName: 'Fix mobile header',
+      titleSource: 'auto',
+    });
+    expect(
+      buildCreateSessionOverrides({
+        displayName: 'Carried title',
+        titleSource: 'manual',
+      }),
+    ).toEqual({
+      displayName: 'Carried title',
+      titleSource: 'manual',
+    });
+    expect(buildCreateSessionOverrides({ titleSource: 'auto' })).toEqual({
+      titleSource: 'auto',
+    });
+    expect(buildCreateSessionOverrides()).toEqual({});
+  });
+
   it('narrows standalone overrides to the subset the endpoint accepts', () => {
     expect(
       buildStandaloneCreateOverrides({

@@ -13,7 +13,9 @@
 会话分配后，工作区会话列表可以先显示草稿的临时标题。Web Shell 通过刚分配
 的会话客户端在后台发起持久化。[首条消息的会话切换流程](web-shell-first-prompt-navigation.zh-CN.md)
 继续使用该会话，即使会话创建完成时用户已经切走。宿主的 `onSessionCreated`
-回调与 `/clear` 继承的手动标题沿用现有的准备顺序。
+回调仍在挂接与派发消息前被等待。旧版 daemon 或 standalone 会话下，
+`/clear` 继承的手动标题回退改名会在该回调之后启动且不被等待，会话列表的
+`renamed`/`sessionCreated` 通知则在首条消息派发后统一刷出。
 
 按会话归属路由的元数据 PATCH 使用独立的 `initialDisplayName` 字段。旧版
 daemon 或 ACP worker 收不到可能被当作无条件改名的 `displayName`。处理函数
@@ -27,9 +29,11 @@ daemon 或 ACP worker 收不到可能被当作无条件改名的 `displayName`�
 
 首条消息现在会把初始标题折叠进工作区会话创建请求。`POST /session` 接受
 可选的 `displayName` 与 `titleSource`（`manual` 或 `auto`）字段，在创建会话
-之前按元数据 PATCH 相同的规则校验，在 `200` 响应之前同步写入并在返回的
-会话中回显。未在响应中回显 `displayName` 的旧版 daemon 会回退到不等待的
-元数据改名，因此回退不会阻塞会话挂接。
+之前按元数据 PATCH 相同的规则校验（截断到 200 个 UTF-16 码元），在返回
+`200` 之前尽力应用，并仅在应用成功时在返回的会话中回显。未在响应中回显
+`displayName` 的旧版 daemon 会回退到不等待的元数据改名，因此回退不会阻塞
+会话挂接。折叠的自动标题走 initial-title 持久化路径，不再额外触发一次
+自定义标题元数据事件。
 
 浏览器不再等待标题持久化或创建后的会话列表通知，而是直接挂接会话并派发
 首条消息。这些创建后的副作用会延后，在派发后统一刷出一次；每个提前返回和

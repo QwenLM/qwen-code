@@ -25,11 +25,13 @@ export type CreatedPromptSession = {
   updateMetadata?: DaemonSessionClient['updateMetadata'];
 };
 
+const CREATE_DISPLAY_NAME_MAX_LENGTH = 200;
+
 function sanitizeCreateDisplayName(
   value: string | undefined,
 ): string | undefined {
   if (value === undefined) return undefined;
-  const sliced = value.slice(0, 256);
+  const sliced = value.slice(0, CREATE_DISPLAY_NAME_MAX_LENGTH);
   const trimmed = sliced.trim();
   if (!trimmed) return undefined;
   for (const character of trimmed) {

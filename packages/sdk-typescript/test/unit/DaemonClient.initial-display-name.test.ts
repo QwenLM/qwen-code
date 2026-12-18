@@ -50,6 +50,45 @@ describe('DaemonClient POST /session initial displayName', () => {
     expect(sessionClient.displayName).toBe('Fix nav bar');
   });
 
+  it('updates the DaemonSessionClient displayName snapshot after updateMetadata', async () => {
+    const responses = [
+      new Response(
+        JSON.stringify({
+          sessionId: 'sess-rename',
+          workspaceCwd: '/workspace',
+          attached: false,
+          displayName: 'Old title',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+      new Response(
+        JSON.stringify({
+          sessionId: 'sess-rename',
+          displayName: 'Deploy checklist',
+        }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        },
+      ),
+    ];
+    const fetch = vi.fn(async () => responses.shift()!);
+    const client = new DaemonClient({
+      baseUrl: 'http://daemon',
+      token: 'secret',
+      fetch,
+    });
+    const session = await client.createOrAttachSession({
+      workspaceCwd: '/workspace',
+      displayName: 'Old title',
+    });
+    const sessionClient = new DaemonSessionClient({ client, session });
+
+    await sessionClient.updateMetadata({ displayName: 'Deploy checklist' });
+
+    expect(sessionClient.displayName).toBe('Deploy checklist');
+  });
+
   it('omits displayName and titleSource when not supplied and tolerates older daemon responses without displayName', async () => {
     const fetch = vi.fn(
       async (_input: RequestInfo | URL, _init?: RequestInit) =>

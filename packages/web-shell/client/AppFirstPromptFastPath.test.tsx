@@ -12,6 +12,7 @@ import {
 } from './test/app-fixture';
 import { act } from 'react';
 import { describe, expect, it, vi } from 'vitest';
+import { createFirstPromptPostCreateController } from './utils/first-prompt-fast-path';
 
 describe('App first-prompt fast path (S3)', () => {
   it('folds initial auto title into POST /session, skips PATCH metadata, and defers catalog refresh until after sendPrompt starts', async () => {
@@ -120,15 +121,21 @@ describe('App first-prompt fast path (S3)', () => {
     ).toBeLessThan(
       sessionCatalogController.sessionCreated.mock.invocationCallOrder[0],
     );
+    expect(
+      mockSessionActions.sendPrompt.mock.invocationCallOrder[0],
+    ).toBeLessThan(
+      sessionCatalogController.renamed.mock.invocationCallOrder[0],
+    );
   });
 
   it('does not block attachSession or sendPrompt when an older daemon omits displayName and fallback rename is slow', async () => {
     mockConnection.titleSource = 'manual';
     mockConnection.displayName = 'Slow Legacy Rename';
     const slowRename = deferred<void>();
-    mockSessionActions.renameSession.mockReturnValueOnce(slowRename.promise);
+    const updateMetadata = vi.fn(() => slowRename.promise);
     mockSessionActions.createSession.mockResolvedValueOnce({
       sessionId: 'session-legacy-1',
+      updateMetadata,
     });
 
     const { container, rerender } = renderApp();
@@ -155,9 +162,10 @@ describe('App first-prompt fast path (S3)', () => {
       expect(mockSessionActions.sendPrompt).toHaveBeenCalledOnce();
     });
     expect(mockSessionActions.attachSession).toHaveBeenCalledOnce();
-    expect(mockSessionActions.renameSession).toHaveBeenCalledWith(
-      'Slow Legacy Rename',
-    );
+    expect(updateMetadata).toHaveBeenCalledWith({
+      displayName: 'Slow Legacy Rename',
+    });
+    expect(mockSessionActions.renameSession).not.toHaveBeenCalled();
     expect(sessionCatalogController.renamed).not.toHaveBeenCalledWith(
       expect.any(String),
       'session-legacy-1',
@@ -212,5 +220,260 @@ describe('App first-prompt fast path (S3)', () => {
     expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
     expect(updateMetadata).not.toHaveBeenCalled();
     expect(sessionCatalogController.sessionCreated).not.toHaveBeenCalled();
+  });
+
+  it('invokes the latest external onSessionCreated prop when it changes during create', async () => {
+    mockConnection.sessionId = undefined;
+    mockConnection.displayName = undefined;
+    const created = deferred<{ sessionId: string }>();
+    mockSessionActions.createSession.mockReturnValueOnce(created.promise);
+    const first = vi.fn();
+    const latest = vi.fn();
+    const { rerender } = renderApp({ onSessionCreated: first });
+    await flush();
+
+    act(() => {
+      testState.latestChatEditorProps?.onSubmit('Latest host callback');
+    });
+    await vi.waitFor(() => {
+      expect(mockSessionActions.createSession).toHaveBeenCalledOnce();
+    });
+    act(() => {
+      rerender({ onSessionCreated: latest });
+    });
+    await act(async () => {
+      created.resolve({ sessionId: 'session-latest-callback' });
+      await flush();
+    });
+    await vi.waitFor(() => {
+      expect(mockSessionActions.sendPrompt).toHaveBeenCalledOnce();
+    });
+    expect(first).not.toHaveBeenCalled();
+    expect(latest).toHaveBeenCalledExactlyOnceWith('session-latest-callback');
+  });
+
+  it('flushes catalog creation when a host onSessionChange throws during submit dispatch', async () => {
+    mockConnection.sessionId = undefined;
+    mockConnection.displayName = undefined;
+    mockSessionActions.createSession.mockResolvedValueOnce({
+      sessionId: 'session-host-throw',
+    });
+    renderApp({
+      onSessionChange: (event) => {
+        if (event.type === 'submit') throw new Error('host submit blocked');
+      },
+    });
+    await flush();
+
+    try {
+      act(() => {
+        testState.latestChatEditorProps?.onSubmit('Host throws on submit');
+      });
+    } catch {
+      // React may surface the event-handler rejection; the catalog assertion
+      // below is the contract under test.
+    }
+    await vi.waitFor(() => {
+      expect(sessionCatalogController.sessionCreated).toHaveBeenCalledWith(
+        expect.any(String),
+        'session-host-throw',
+      );
+    });
+    expect(sessionCatalogController.sessionCreated).toHaveBeenCalledOnce();
+  });
+
+  it('flushes catalog creation on the unmounted early return after allocation', async () => {
+    mockConnection.sessionId = undefined;
+    mockConnection.displayName = undefined;
+    const created = deferred<{ sessionId: string }>();
+    mockSessionActions.createSession.mockReturnValueOnce(created.promise);
+    const { unmount } = renderApp();
+    await flush();
+
+    act(() => {
+      testState.latestChatEditorProps?.onSubmit('Unmounted early return');
+    });
+    await vi.waitFor(() => {
+      expect(mockSessionActions.createSession).toHaveBeenCalledOnce();
+    });
+    unmount();
+    await act(async () => {
+      created.resolve({ sessionId: 'session-unmounted' });
+      await flush();
+    });
+    await vi.waitFor(() => {
+      expect(sessionCatalogController.sessionCreated).toHaveBeenCalledWith(
+        expect.any(String),
+        'session-unmounted',
+      );
+    });
+  });
+
+  it('flushes catalog creation when a detached send rejects synchronously', async () => {
+    mockConnection.sessionId = undefined;
+    mockConnection.displayName = undefined;
+    const detached = {
+      sessionId: 'session-detached-throw',
+      detach: vi.fn(async () => undefined),
+      updateMetadata: vi.fn(async () => ({})),
+    };
+    mockSessionActions.createSession.mockImplementationOnce(async (opts) => {
+      if (opts?.navigationOutcome) opts.navigationOutcome.bound = false;
+      return detached;
+    });
+    mockSessionActions.sendDetachedPrompt.mockImplementationOnce(() => {
+      throw new Error('sync detached failure');
+    });
+    renderApp();
+    await flush();
+
+    try {
+      act(() => {
+        testState.latestChatEditorProps?.onSubmit('Detached sync failure');
+      });
+    } catch {
+      // Detached errors are reported through the toast path.
+    }
+    await vi.waitFor(() => {
+      expect(sessionCatalogController.sessionCreated).toHaveBeenCalledWith(
+        expect.any(String),
+        'session-detached-throw',
+      );
+    });
+  });
+
+  it('flushes and cancels a retainOnNavigation:false create after detach', async () => {
+    mockConnection.sessionId = undefined;
+    mockConnection.displayName = undefined;
+    const detach = vi.fn(async () => undefined);
+    mockSessionActions.createSession.mockImplementationOnce(async (opts) => {
+      if (opts?.navigationOutcome) opts.navigationOutcome.bound = false;
+      return {
+        sessionId: 'session-background-abort',
+        detach,
+        updateMetadata: vi.fn(async () => ({})),
+      };
+    });
+    let composerApi:
+      | {
+          ensureSession: () => Promise<string>;
+        }
+      | undefined;
+    renderApp({
+      onComposerReady: (api) => {
+        composerApi = api as unknown as typeof composerApi;
+      },
+    });
+    await flush();
+
+    await expect(composerApi!.ensureSession()).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    expect(detach).toHaveBeenCalledOnce();
+    expect(sessionCatalogController.sessionCreated).toHaveBeenCalledWith(
+      expect.any(String),
+      'session-background-abort',
+    );
+  });
+
+  it('propagates deferPostCreateEffects and prompt title through an in-flight create join', async () => {
+    mockConnection.sessionId = undefined;
+    mockConnection.displayName = undefined;
+    const created = deferred<{ sessionId: string }>();
+    mockSessionActions.createSession.mockReturnValueOnce(created.promise);
+    let composerApi:
+      | {
+          ensureSession: () => Promise<string>;
+        }
+      | undefined;
+    renderApp({
+      onComposerReady: (api) => {
+        composerApi = api as unknown as typeof composerApi;
+      },
+    });
+    await flush();
+
+    const ensurePromise = composerApi!.ensureSession();
+    await flush();
+    act(() => {
+      testState.latestChatEditorProps?.onSubmit('Joined prompt title');
+    });
+    await vi.waitFor(() => {
+      expect(mockSessionActions.createSession).toHaveBeenCalledOnce();
+    });
+    await act(async () => {
+      created.resolve({ sessionId: 'session-joined' });
+      await flush();
+    });
+    await vi.waitFor(() => {
+      expect(mockSessionActions.sendPrompt).toHaveBeenCalledOnce();
+    });
+    await ensurePromise;
+
+    expect(
+      sessionCatalogController.setPendingSessionTitle,
+    ).toHaveBeenCalledWith(
+      expect.any(String),
+      'session-joined',
+      'Joined prompt title',
+    );
+    expect(
+      mockSessionActions.sendPrompt.mock.invocationCallOrder[0],
+    ).toBeLessThan(
+      sessionCatalogController.sessionCreated.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('clears the provisional title when the automatic initial fallback rename rejects', async () => {
+    mockConnection.sessionId = undefined;
+    mockConnection.displayName = undefined;
+    const updateMetadata = vi.fn(async () => {
+      throw new Error('rename rejected');
+    });
+    mockSessionActions.createSession.mockResolvedValueOnce({
+      sessionId: 'session-fallback-reject',
+      updateMetadata,
+    });
+    renderApp();
+    await flush();
+
+    act(() => {
+      testState.latestChatEditorProps?.onSubmit('Fix fallback title');
+    });
+    await vi.waitFor(() => {
+      expect(mockSessionActions.sendPrompt).toHaveBeenCalledOnce();
+    });
+    await vi.waitFor(() => {
+      expect(
+        sessionCatalogController.clearPendingSessionTitle,
+      ).toHaveBeenCalledWith(expect.any(String), 'session-fallback-reject');
+    });
+    expect(updateMetadata).toHaveBeenCalledWith({
+      initialDisplayName: 'Fix fallback title',
+    });
+  });
+
+  it('createFlush is idempotent and notifies the catalog once', () => {
+    const sessionCreated = vi.fn();
+    const renamed = vi.fn();
+    const controller = createFirstPromptPostCreateController({
+      pendingManualTitle: undefined,
+      pendingManualTitleRef: { current: undefined },
+      initialTitle: 'Idempotent title',
+      catalogWorkspaceCwd: '/workspace',
+      isStandaloneContext: false,
+      externalOnSessionCreated: undefined,
+      sessionActions: { renameSession: vi.fn() },
+      sessionCatalogController: { renamed, sessionCreated },
+      reloadStandaloneSessions: vi.fn(),
+    });
+    const flush = controller.createFlush('session-once');
+    flush();
+    flush();
+    expect(sessionCreated).toHaveBeenCalledExactlyOnceWith(
+      '/workspace',
+      'session-once',
+    );
+    expect(renamed).not.toHaveBeenCalled();
   });
 });

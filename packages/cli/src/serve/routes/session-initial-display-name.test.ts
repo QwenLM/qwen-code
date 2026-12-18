@@ -19,6 +19,23 @@ import {
 import type { WorkspaceFileSystemFactory } from '../fs/index.js';
 import { registerSessionRoutes } from './session.js';
 
+const catalogSpy = vi.hoisted(() => ({
+  invalidateCalls: [] as unknown[][],
+}));
+
+vi.mock('./session-catalog.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./session-catalog.js')>();
+  return {
+    ...actual,
+    invalidateSessionLists: (...args: unknown[]) => {
+      catalogSpy.invalidateCalls.push(args);
+      return (
+        actual.invalidateSessionLists as (...inner: unknown[]) => unknown
+      )(...args);
+    },
+  };
+});
+
 describe('POST /session optional initial displayName', () => {
   const tempDirs: string[] = [];
 
@@ -32,9 +49,14 @@ describe('POST /session optional initial displayName', () => {
 
   async function createFixture(options?: {
     attached?: boolean;
+    withSecondaryRuntime?: boolean;
     updateMetadataImpl?: (
       sessionId: string,
-      metadata: { displayName?: string; titleSource?: 'manual' | 'auto' },
+      metadata: {
+        displayName?: string;
+        titleSource?: 'manual' | 'auto';
+        initialTitle?: boolean;
+      },
       context?: { clientId?: string },
     ) => { displayName?: string };
   }) {
@@ -58,9 +80,13 @@ describe('POST /session optional initial displayName', () => {
       options?.updateMetadataImpl ??
         ((
           _sessionId: string,
-          metadata: { displayName?: string; titleSource?: 'manual' | 'auto' },
+          metadata: {
+            displayName?: string;
+            titleSource?: 'manual' | 'auto';
+            initialTitle?: boolean;
+          },
         ) => ({
-          displayName: metadata.displayName?.trim(),
+          displayName: metadata.displayName,
         })),
     );
 
@@ -77,6 +103,7 @@ describe('POST /session optional initial displayName', () => {
       debug: vi.fn(),
     } as unknown as DaemonLogger;
 
+    let registryRef: ReturnType<typeof createWorkspaceRegistry> | undefined;
     const rt = {
       workspaceId: 'primary',
       workspaceCwd,
@@ -90,9 +117,49 @@ describe('POST /session optional initial displayName', () => {
       } as WorkspaceFileSystemFactory,
     } as WorkspaceRuntime;
 
+    let secondaryWorkspaceCwd: string | undefined;
+    let secondaryUpdateSessionMetadata: ReturnType<typeof vi.fn> | undefined;
+    let secondarySpawnOrAttach: ReturnType<typeof vi.fn> | undefined;
+    if (options?.withSecondaryRuntime) {
+      secondaryWorkspaceCwd = path.join(baseDir, 'project-secondary');
+      await fs.mkdir(secondaryWorkspaceCwd, { recursive: true });
+      secondarySpawnOrAttach = vi.fn(async () => ({
+        sessionId: 'sess-secondary-1',
+        workspaceCwd: secondaryWorkspaceCwd,
+        attached: false,
+        clientId: 'client-secondary-1',
+        createdAt: '2026-12-17T00:00:00.000Z',
+      }));
+      secondaryUpdateSessionMetadata = vi.fn(
+        (
+          _sessionId: string,
+          metadata: {
+            displayName?: string;
+            titleSource?: 'manual' | 'auto';
+            initialTitle?: boolean;
+          },
+        ) => ({ displayName: metadata.displayName }),
+      );
+      const secondaryBridge = {
+        spawnOrAttach: secondarySpawnOrAttach,
+        updateSessionMetadata: secondaryUpdateSessionMetadata,
+      } as unknown as AcpSessionBridge;
+      const secondaryRt = {
+        ...rt,
+        workspaceId: 'secondary',
+        workspaceCwd: secondaryWorkspaceCwd,
+        primary: false,
+        bridge: secondaryBridge,
+        sessionRuntimeBaseDir: path.join(runtimeBaseDir, 'secondary'),
+      } as WorkspaceRuntime;
+      registryRef = createWorkspaceRegistry([rt, secondaryRt]);
+    } else {
+      registryRef = createWorkspaceRegistry([rt]);
+    }
+
     const app = express();
     app.use(express.json());
-    const registry = createWorkspaceRegistry([rt]);
+    const registry = registryRef;
     registerSessionRoutes(app, {
       boundWorkspace: workspaceCwd,
       bridge,
@@ -113,8 +180,11 @@ describe('POST /session optional initial displayName', () => {
     return {
       app,
       workspaceCwd,
+      secondaryWorkspaceCwd,
       spawnOrAttach,
       updateSessionMetadata,
+      secondarySpawnOrAttach,
+      secondaryUpdateSessionMetadata,
       warn,
     };
   }
@@ -132,23 +202,32 @@ describe('POST /session optional initial displayName', () => {
     expect(updateSessionMetadata).not.toHaveBeenCalled();
   });
 
-  it('applies displayName atomically on fresh spawn with default titleSource auto and echoes it', async () => {
+  it('applies displayName best-effort on fresh spawn with default titleSource auto and echoes it', async () => {
     const { app, workspaceCwd, updateSessionMetadata } = await createFixture();
+    catalogSpy.invalidateCalls.length = 0;
 
     const res = await request(app)
       .post('/session')
       .send({ cwd: workspaceCwd, displayName: '  Fix mobile header  ' });
 
     expect(res.status).toBe(200);
-    expect(res.body.displayName).toBe('Fix mobile header');
+    expect(res.body.displayName).toBe('  Fix mobile header  ');
     expect(updateSessionMetadata).toHaveBeenCalledExactlyOnceWith(
       'sess-initial-title-1',
       {
         displayName: '  Fix mobile header  ',
         titleSource: 'auto',
+        initialTitle: true,
       },
       { clientId: 'client-create-1' },
     );
+    expect(catalogSpy.invalidateCalls).toEqual([
+      [
+        expect.objectContaining({ workspaceCwd }),
+        ['active'],
+        { sessionIds: ['sess-initial-title-1'] },
+      ],
+    ]);
   });
 
   it('preserves explicit titleSource manual when carried across /clear', async () => {
@@ -172,7 +251,7 @@ describe('POST /session optional initial displayName', () => {
     );
   });
 
-  it('truncates displayName longer than 256 UTF-16 code units matching PATCH metadata', async () => {
+  it('truncates displayName longer than 200 UTF-16 code units matching PATCH metadata', async () => {
     const { app, workspaceCwd, updateSessionMetadata } = await createFixture();
     const longTitle = 'a'.repeat(300);
 
@@ -181,15 +260,81 @@ describe('POST /session optional initial displayName', () => {
       .send({ cwd: workspaceCwd, displayName: longTitle });
 
     expect(res.status).toBe(200);
-    expect(res.body.displayName).toHaveLength(256);
+    expect(res.body.displayName).toBe('a'.repeat(200));
+    expect(res.body.displayName).toHaveLength(200);
     expect(updateSessionMetadata).toHaveBeenCalledWith(
       'sess-initial-title-1',
       {
-        displayName: 'a'.repeat(256),
+        displayName: 'a'.repeat(200),
         titleSource: 'auto',
+        initialTitle: true,
       },
       { clientId: 'client-create-1' },
     );
+  });
+
+  it('truncates at the 200 UTF-16 code-unit boundary without surrogate-pair awareness', async () => {
+    const { app, workspaceCwd } = await createFixture();
+    const raw = `${'a'.repeat(199)}😀tail`;
+
+    const res = await request(app)
+      .post('/session')
+      .send({ cwd: workspaceCwd, displayName: raw });
+
+    expect(res.status).toBe(200);
+    expect(res.body.displayName).toBe(raw.slice(0, 200));
+    expect(res.body.displayName).toHaveLength(200);
+  });
+
+  it('omits the echo when a legacy bridge does not echo displayName', async () => {
+    const { app, workspaceCwd, updateSessionMetadata } = await createFixture({
+      updateMetadataImpl: () => ({}),
+    });
+
+    const res = await request(app)
+      .post('/session')
+      .send({ cwd: workspaceCwd, displayName: 'Legacy daemon title' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.sessionId).toBe('sess-initial-title-1');
+    expect(res.body.displayName).toBeUndefined();
+    expect(updateSessionMetadata).toHaveBeenCalledExactlyOnceWith(
+      'sess-initial-title-1',
+      {
+        displayName: 'Legacy daemon title',
+        titleSource: 'auto',
+        initialTitle: true,
+      },
+      { clientId: 'client-create-1' },
+    );
+  });
+
+  it('applies the initial title through the resolved secondary workspace runtime', async () => {
+    const {
+      app,
+      secondaryWorkspaceCwd,
+      secondaryUpdateSessionMetadata,
+      updateSessionMetadata,
+    } = await createFixture({ withSecondaryRuntime: true });
+
+    const res = await request(app).post('/session').send({
+      cwd: secondaryWorkspaceCwd,
+      displayName: 'Secondary title',
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.body.sessionId).toBe('sess-secondary-1');
+    expect(res.body.displayName).toBe('Secondary title');
+    expect(secondaryUpdateSessionMetadata).toHaveBeenCalledExactlyOnceWith(
+      'sess-secondary-1',
+      {
+        displayName: 'Secondary title',
+        titleSource: 'auto',
+        initialTitle: true,
+      },
+      { clientId: 'client-secondary-1' },
+    );
+    expect(updateSessionMetadata).not.toHaveBeenCalled();
   });
 
   it('does not overwrite an existing session title when POST /session attaches instead of spawning', async () => {

@@ -3946,7 +3946,7 @@
           "displayName": {
             "type": "string",
             "pattern": "^[^\\u0000-\\u001F\\u007F]*$",
-            "description": "Optional initial display title applied atomically on fresh spawns (attached: false). Truncated to 256 UTF-16 code units and rejected with 400 invalid_metadata when empty, whitespace-only, or containing C0 control characters or DEL."
+            "description": "Optional initial display title applied best-effort on fresh spawns (attached: false) before the 200 response. Values longer than 200 UTF-16 code units are truncated; the cut is not surrogate-pair aware, so a name ending in a non-BMP character can lose a lone surrogate half. The truncated value is rejected with 400 invalid_metadata when empty, whitespace-only, or containing C0 control characters or DEL. The response echoes displayName only when the title was applied; it is omitted for attached sessions or when the write failed."
           },
           "titleSource": {
             "type": "string",
@@ -4218,7 +4218,7 @@
           "displayName": {
             "type": "string",
             "pattern": "^[^\\u0000-\\u001F\\u007F]*$",
-            "description": "The daemon first truncates values longer than 256 UTF-16 code units; the cut is not surrogate-pair aware, so a name ending in a non-BMP character can lose a lone surrogate half. The truncated value is rejected with 400 invalid_metadata when it is empty, whitespace-only, or contains a C0 control character or DEL. Omit the field to leave the name unchanged."
+            "description": "The daemon first truncates values longer than 200 UTF-16 code units; the cut is not surrogate-pair aware, so a name ending in a non-BMP character can lose a lone surrogate half. The truncated value is rejected with 400 invalid_metadata when it is empty, whitespace-only, or contains a C0 control character or DEL. Omit the field to leave the name unchanged."
           },
           "pr": {
             "$ref": "#/components/schemas/SessionPrInput"

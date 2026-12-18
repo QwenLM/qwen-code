@@ -55,21 +55,40 @@ describe('createAndAttachSessionForPrompt S3 fast path', () => {
     );
   });
 
-  it('omits displayName when empty, control-char, or standalone', async () => {
-    const wsActions = createSessionActions();
+  it('truncates create displayName to 200 UTF-16 code units', async () => {
+    const actions = createSessionActions();
     await createAndAttachSessionForPrompt({
-      sessionActions: wsActions,
+      sessionActions: actions,
       workspaceCwd: '/workspace',
-      displayName: 'bad\ntitle',
-      titleSource: 'manual',
+      displayName: 'a'.repeat(300),
+      titleSource: 'auto',
       getCurrentSessionId: () => 'session-1',
     });
-    expect(wsActions.createSession).not.toHaveBeenCalledWith(
-      expect.objectContaining({ displayName: expect.anything() }),
+    expect(actions.createSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        displayName: 'a'.repeat(200),
+        titleSource: 'auto',
+      }),
     );
-    expect(wsActions.createSession).not.toHaveBeenCalledWith(
-      expect.objectContaining({ titleSource: expect.anything() }),
-    );
+  });
+
+  it('omits displayName when empty, control-char, or standalone', async () => {
+    for (const invalidDisplayName of ['', ' \t ', 'bad\ntitle']) {
+      const wsActions = createSessionActions();
+      await createAndAttachSessionForPrompt({
+        sessionActions: wsActions,
+        workspaceCwd: '/workspace',
+        displayName: invalidDisplayName,
+        titleSource: 'manual',
+        getCurrentSessionId: () => 'session-1',
+      });
+      expect(wsActions.createSession).not.toHaveBeenCalledWith(
+        expect.objectContaining({ displayName: expect.anything() }),
+      );
+      expect(wsActions.createSession).not.toHaveBeenCalledWith(
+        expect.objectContaining({ titleSource: expect.anything() }),
+      );
+    }
 
     const standaloneActions = createSessionActions();
     await createAndAttachSessionForPrompt({
