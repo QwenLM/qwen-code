@@ -146,6 +146,7 @@ vi.mock('./session/Session.js', () => ({
 }));
 
 import { runAcpAgent } from './acpAgent.js';
+import { deleteSession, type SessionDeleteHost } from './session-delete.js';
 import { loadCliConfig } from '../config/config.js';
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
 
@@ -268,7 +269,7 @@ describe('ACP agent session lifecycle: unstable_deleteSession', () => {
     await agentPromise;
   });
 
-  it('closes an active session before deleting it from storage and fires the delete hook', async () => {
+  it('closes an active session, deletes it from storage, and fires the delete hook', async () => {
     const fireSessionDeleteEvent = vi.fn().mockResolvedValue(undefined);
     const bootstrapConfig = {
       ...makeMockConfig(cwd, 'bootstrap-session'),
@@ -306,6 +307,45 @@ describe('ACP agent session lifecycle: unstable_deleteSession', () => {
 
     transport.close();
     await agentPromise;
+  });
+
+  it('cannot start removal until the live-session teardown completes', async () => {
+    const sessionId = '550e8400-e29b-41d4-a716-446655440012';
+    const order: string[] = [];
+    let releaseTeardown!: () => void;
+    const teardown = new Promise<void>((resolve) => {
+      releaseTeardown = resolve;
+    });
+    const sessionConfig = makeMockConfig(cwd, sessionId);
+    spies.push(
+      vi
+        .spyOn(SessionService.prototype, 'removeSession')
+        .mockImplementation(async () => {
+          order.push('remove');
+          return true;
+        }),
+    );
+
+    const host: SessionDeleteHost = {
+      config: sessionConfig,
+      findLiveSession: () => ({ getConfig: () => sessionConfig }),
+      closeLiveSession: async () => {
+        order.push('teardown:start');
+        await teardown;
+        order.push('teardown:end');
+      },
+      runForRequest: (_cwd, operation) => operation({} as LoadedSettings),
+      resolvePersistedSessionId: async () => sessionId,
+    };
+
+    const pending = deleteSession(host, { sessionId });
+
+    await vi.waitFor(() => expect(order).toContain('teardown:start'));
+    expect(order).toEqual(['teardown:start']);
+
+    releaseTeardown();
+    await expect(pending).resolves.toEqual({});
+    expect(order).toEqual(['teardown:start', 'teardown:end', 'remove']);
   });
 
   it('is idempotent when the session is absent and rejects invalid sessionId', async () => {
