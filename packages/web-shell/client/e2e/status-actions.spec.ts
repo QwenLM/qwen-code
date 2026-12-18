@@ -4,6 +4,7 @@ import {
   createWebShellDaemonScenario,
   installMockDaemon,
   replayCompleteEvent,
+  toolCallEvent,
   userTextEvent,
 } from './utils/mockDaemon';
 
@@ -16,7 +17,7 @@ for (const mobile of [false, true]) {
         ? { width: 390, height: 844 }
         : { width: 1280, height: 800 },
     });
-    test('status actions open PR details without sending', async ({
+    test('intent chips open panels and reply suggestions fill drafts without sending', async ({
       page,
     }, info) => {
       const sessionId = 's4-session';
@@ -37,9 +38,28 @@ for (const mobile of [false, true]) {
           ],
         },
         displayName: 'S4 session',
+        workflowTasks: [
+          {
+            kind: 'shell',
+            id: 'shell-task',
+            command: 'npm run dev',
+            cwd: workspaceCwd,
+            label: 'Dev server',
+            description: 'Dev server',
+            status: 'running',
+            startTime: Date.now() - 1000,
+            runtimeMs: 1000,
+          },
+        ],
         events: [
           userTextEvent('Check delivery', { id: 1, sessionId }),
-          assistantTextEvent('Delivery checked.', { id: 2, sessionId }),
+          toolCallEvent(
+            'shell-call',
+            'shell',
+            { command: 'npm run dev', is_background: true },
+            { id: 2 },
+          ),
+          assistantTextEvent('Delivery checked.', { id: 3, sessionId }),
         ],
         sessions: [
           {
@@ -108,13 +128,22 @@ for (const mobile of [false, true]) {
       await page.goto(`/session/${sessionId}?lang=en`);
       await daemon.sse.waitForConnection(sessionId);
       await daemon.sendEvent(
-        replayCompleteEvent({ sessionId, replayedCount: 2 }),
+        replayCompleteEvent({ sessionId, replayedCount: 3 }),
       );
       await expect(
         page.getByText('Delivery checked.', { exact: false }).first(),
       ).toBeVisible();
-      const group = page.getByRole('group', { name: 'From session status' });
-      await expect(group).toBeVisible();
+      const tasks = page.getByTestId('composer-task-chips');
+      const toolbar = tasks.getByRole('toolbar');
+      const shell = toolbar.locator('[data-kind="shell"]');
+      await expect(shell).toBeVisible();
+      const group = toolbar.locator('[data-web-shell-intent-chips]');
+      await expect(group).toHaveAccessibleName('From session status');
+      const transcript = page.locator('[data-web-shell-message-list]');
+      const review = 'View unresolved reviews · #42';
+      await expect(
+        transcript.getByRole('button', { name: review }),
+      ).toHaveCount(0);
       await daemon.sendEvent({
         v: 1,
         type: 'followup_suggestion',
@@ -126,16 +155,26 @@ for (const mobile of [false, true]) {
           : '.cm-followup-ghost',
       );
       await expect(inline).toHaveText('Run tests');
-      const dismiss = group.getByRole('button', {
+      const dismiss = tasks.getByRole('button', {
         name: 'Dismiss status suggestions',
       });
       await expect(dismiss).toHaveCSS('opacity', mobile ? '1' : '0');
-      const button = group.getByRole('button', {
-        name: 'View unresolved reviews · #42',
-      });
+      const button = group.getByRole('button', { name: review });
       await expect(button).toBeInViewport();
+      const composer = page.locator(
+        '[data-web-shell-composer-surface]:visible',
+      );
+      const chipBox = (await button.boundingBox())!;
+      expect(chipBox.y + chipBox.height).toBeLessThanOrEqual(
+        (await composer.boundingBox())!.y,
+      );
+      if (mobile) expect(chipBox.height).toBeGreaterThanOrEqual(44);
       if (!mobile) {
-        await button.focus();
+        await shell.focus();
+        await page.keyboard.press('ArrowRight');
+        await expect(button).toBeFocused();
+        await page.keyboard.press('ArrowLeft');
+        await expect(shell).toBeFocused();
         await expect(dismiss).toHaveCSS('opacity', '1');
       }
       await page.screenshot({ path: info.outputPath('actions.png') });
@@ -144,9 +183,13 @@ for (const mobile of [false, true]) {
       await expect(page.getByRole('dialog')).toContainText('#42');
       await page.keyboard.press('Escape');
       await expect(inline).toHaveText('Run tests');
-      const draft = group.getByRole('button', {
+      const draft = transcript.getByRole('button', {
         name: 'Insert draft: summarize results',
       });
+      await expect(draft).toHaveCount(1);
+      await expect(
+        group.getByRole('button', { name: 'Insert draft: summarize results' }),
+      ).toHaveCount(0);
       if (mobile) await draft.tap();
       else await draft.click();
       const editor = page
@@ -160,9 +203,11 @@ for (const mobile of [false, true]) {
         )
         .toContain('Summarize the completed subtasks');
       await expect(inline).toHaveCount(0);
-      if (!mobile) await group.hover();
+      if (!mobile) await button.hover();
       await dismiss.click();
       await expect(group).toHaveCount(0);
+      await expect(shell).toBeVisible();
+      await expect(dismiss).toHaveCount(0);
       expect(prompts).toEqual([]);
     });
   });
