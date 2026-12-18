@@ -173,7 +173,9 @@ export async function openTrajectory(
   ).toBeVisible();
 
   await page
-    .getByRole('button', { name: /Toggle right panel|切换右侧扩展区/ })
+    .getByRole('button', {
+      name: /Toggle right panel|切换右侧扩展区|Переключить правую панель/,
+    })
     .click();
   await page.getByTestId('right-panel-open-trajectory').click();
   const grid = page.getByTestId('trajectory-rows');
