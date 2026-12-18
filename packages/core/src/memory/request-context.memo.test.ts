@@ -5,32 +5,57 @@
  */
 
 import type { Content } from '@google/genai';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import {
   EMPTY_AUTO_MEMORY_CATALOG,
   findLatestAutoMemorySnapshot,
   getAutoMemorySnapshot,
+  getFormattedSnapshotCacheKeysForTesting,
+  resetFormattedSnapshotCacheForTesting,
 } from './request-context.js';
 
 describe('request-context snapshot memoization and pending lookup', () => {
-  it('reuses the formatted snapshot string for repeated identical catalogs and evicts past cache cap', () => {
-    const bigCatalog = 'line\n'.repeat(10_000);
-    const first = getAutoMemorySnapshot([], bigCatalog);
-    const second = getAutoMemorySnapshot([], bigCatalog);
-    expect(first).toBeDefined();
-    expect(second).toBeDefined();
-    expect(Object.is(first!.text, second!.text)).toBe(true);
+  beforeEach(() => {
+    resetFormattedSnapshotCacheForTesting();
+  });
+
+  it('bounds the formatted snapshot LRU cache to 4 entries and updates LRU order on hit', () => {
+    const first = getAutoMemorySnapshot([], 'cat-0');
+    expect(first?.text).toContain('cat-0');
+    expect(getFormattedSnapshotCacheKeysForTesting()).toEqual(['cat-0']);
+
+    getAutoMemorySnapshot([], 'cat-1');
+    getAutoMemorySnapshot([], 'cat-2');
+    getAutoMemorySnapshot([], 'cat-3');
+    expect(getFormattedSnapshotCacheKeysForTesting()).toEqual([
+      'cat-0',
+      'cat-1',
+      'cat-2',
+      'cat-3',
+    ]);
+
+    // Touching cat-0 refreshes its recency so cat-1 becomes the oldest entry.
+    getAutoMemorySnapshot([], 'cat-0');
+    expect(getFormattedSnapshotCacheKeysForTesting()).toEqual([
+      'cat-1',
+      'cat-2',
+      'cat-3',
+      'cat-0',
+    ]);
+
+    // Inserting two more entries evicts cat-1 and cat-2 while keeping cap at 4.
+    getAutoMemorySnapshot([], 'cat-4');
+    getAutoMemorySnapshot([], 'cat-5');
+    expect(getFormattedSnapshotCacheKeysForTesting()).toEqual([
+      'cat-3',
+      'cat-0',
+      'cat-4',
+      'cat-5',
+    ]);
 
     // Deduplicates against retained snapshot without emitting a duplicate.
     const history: Content[] = [{ role: 'user', parts: [first!] }];
-    expect(getAutoMemorySnapshot(history, bigCatalog)).toBeUndefined();
-
-    // Fill beyond the 4-entry LRU cap and ensure behavior remains exact.
-    for (let i = 0; i < 6; i++) {
-      const next = getAutoMemorySnapshot([], `evict-catalog-${i}`);
-      expect(next?.text).toContain(`evict-catalog-${i}`);
-    }
-    expect(getAutoMemorySnapshot(history, bigCatalog)).toBeUndefined();
+    expect(getAutoMemorySnapshot(history, 'cat-0')).toBeUndefined();
   });
 
   it('checks optional pending content ahead of history without mutating history', () => {

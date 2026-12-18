@@ -3115,12 +3115,13 @@ export class ChatRecordingService {
    * independently before either can drift beyond that window.
    *
    * Each metadata subtype resets only its own counter. Otherwise, active or
-   * pending metadata accumulates the estimated UTF-8 record size without a
-   * second `JSON.stringify` pass and re-appends to EOF once its threshold is
-   * reached (the 32KB threshold leaves 2× margin inside the 64KB tail window).
+   * pending metadata accumulates the exact JSON-serialized UTF-8 record size
+   * (including string/key escapes and `toJSON(key)`) without allocating a
+   * second `JSON.stringify` string and re-appends to EOF once its threshold
+   * is reached.
    *
-   * Byte count uses `Buffer.byteLength(..., 'utf8')`, not `String.length`, so
-   * multi-byte characters (CJK, emoji) are accounted accurately.
+   * Multi-byte characters (CJK, emoji) and JSON escape expansions are counted
+   * in UTF-8 bytes rather than `String.length`.
    *
    * A Managed session only resets its anchor counters here;
    * {@link anchorManagedMetadata} measures its log once each record lands.

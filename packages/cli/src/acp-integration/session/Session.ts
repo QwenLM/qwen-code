@@ -9512,6 +9512,10 @@ export class Session implements SessionContext {
     /** Loop protection or a declined approval stopped the turn. */
     stoppedShort?: boolean;
   }> {
+    await syncTurnToolsBeforePrompt(this, this.config, {
+      revealProposal: false,
+      asyncUserQuestionsArmed: false,
+    });
     const { promptId, signal, responseCapture } = turn;
     const sharedToolBatch = true;
     let toolLoopState = createDaemonToolLoopState();
@@ -13647,6 +13651,11 @@ export class Session implements SessionContext {
                 };
                 const toolLoopState = createDaemonToolLoopState();
 
+                await syncTurnToolsBeforePrompt(this, this.config, {
+                  revealProposal: false,
+                  asyncUserQuestionsArmed: false,
+                });
+
                 while (nextMessage !== null) {
                   turnCount++;
                   if (ac.signal.aborted) {
@@ -15223,6 +15232,11 @@ export class Session implements SessionContext {
           }
           const toolLoopState = createDaemonToolLoopState();
           let isFirstRound = true;
+
+          await syncTurnToolsBeforePrompt(this, this.config, {
+            revealProposal: false,
+            asyncUserQuestionsArmed: false,
+          });
 
           while (nextMessage !== null) {
             if (ac.signal.aborted) {

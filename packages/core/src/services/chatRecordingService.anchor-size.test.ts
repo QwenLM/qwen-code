@@ -93,7 +93,9 @@ describe('estimateJsonUtf8Bytes', () => {
     for (let i = 0; i < 150; i++) {
       deep = { child: deep };
     }
-    expect(estimateJsonUtf8Bytes(deep)).toBeNull();
+    expect(estimateJsonUtf8Bytes(deep)).toBe(
+      Buffer.byteLength(JSON.stringify(deep), 'utf8'),
+    );
   });
 });
 
@@ -185,8 +187,9 @@ describe('ChatRecordingService anchor tracking avoids duplicate JSON.stringify',
   it('leaves circular serialization errors to the writer chain without preempting', async () => {
     await svc.recordCustomTitle('circular-error-title');
     await svc.flush();
-    vi.mocked(jsonl.writeLine).mockImplementation(async (_file, data) => {
-      JSON.stringify(data);
+    vi.mocked(jsonl.writeLine).mockClear();
+    vi.mocked(jsonl.writeLine).mockImplementation(async () => {
+      throw new TypeError('writer failure');
     });
 
     const circular: Record<string, unknown> = {};
@@ -203,8 +206,18 @@ describe('ChatRecordingService anchor tracking avoids duplicate JSON.stringify',
     >[0];
 
     await expect(svc.recordSessionArtifactEvent(payload)).rejects.toThrow(
-      TypeError,
+      'writer failure',
     );
+    expect(jsonl.writeLine).toHaveBeenCalledTimes(1);
+  });
+
+  it('matches exact JSON.stringify UTF-8 byte length across deeply nested (>128) objects', () => {
+    let nested: Record<string, unknown> = { leaf: 'deep\u0000value' };
+    for (let i = 0; i < 160; i++) {
+      nested = { child: nested };
+    }
+    const actual = Buffer.byteLength(JSON.stringify(nested), 'utf8');
+    expect(estimateJsonUtf8Bytes(nested)).toBe(actual);
   });
 
   it('matches exact JSON.stringify UTF-8 byte length across escape-heavy strings, control chars, lone surrogates, and keys', () => {

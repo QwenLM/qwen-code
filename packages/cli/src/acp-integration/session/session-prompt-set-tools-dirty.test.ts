@@ -150,4 +150,66 @@ describe('Session.prompt turn-scoped setTools dirty check', () => {
     );
     expect(mockLlmClient.setTools).toHaveBeenCalledTimes(4);
   });
+
+  it('strips async-question tool declarations before an automatic background notification turn runs after an async prompt', async () => {
+    let declaredDuringSend: unknown;
+    mockLlmClient.setTools = vi.fn(async () => {
+      const names = waiter
+        ? [
+            ToolNames.ASK_USER_QUESTION,
+            ToolNames.ASK_USER_QUESTION_ASYNC,
+            ToolNames.WAIT_FOR_USER_INPUT,
+          ]
+        : [ToolNames.ASK_USER_QUESTION];
+      toolsRef = [{ functionDeclarations: names }];
+    });
+    const sendStream = vi.fn().mockImplementation(() => {
+      declaredDuringSend = toolsRef;
+      return createEmptyStream();
+    });
+    Object.assign(mockLlmClient, { sendMessageStream: sendStream });
+
+    // Turn 1: async-armed prompt declares async tools and clears waiter in finally.
+    await session.prompt(
+      {
+        sessionId: 'test-session-id',
+        prompt: [{ type: 'text', text: 'async turn' }],
+        _meta: { 'qwen.asyncUserQuestions': true },
+      },
+      daemonContext,
+    );
+    expect(mockLlmClient.setTools).toHaveBeenCalledTimes(1);
+    expect(waiter).toBeUndefined();
+    expect(declaredDuringSend).toEqual([
+      {
+        functionDeclarations: [
+          ToolNames.ASK_USER_QUESTION,
+          ToolNames.ASK_USER_QUESTION_ASYNC,
+          ToolNames.WAIT_FOR_USER_INPUT,
+        ],
+      },
+    ]);
+
+    // Enqueue a background notification turn (runs via #runAutomaticTurnOnSharedLoop
+    // without calling session.prompt). It must refresh setTools so async tools are
+    // excluded from the request.
+    declaredDuringSend = undefined;
+    session.enqueueBackgroundNotification({
+      displayText: 'Background task done.',
+      modelText: '<task-notification />',
+      taskId: 'bg-task-1',
+      status: 'completed',
+      kind: 'agent',
+    });
+
+    await vi.waitFor(() => {
+      expect(sendStream).toHaveBeenCalledTimes(2);
+    });
+    expect(mockLlmClient.setTools).toHaveBeenCalledTimes(2);
+    expect(declaredDuringSend).toEqual([
+      {
+        functionDeclarations: [ToolNames.ASK_USER_QUESTION],
+      },
+    ]);
+  });
 });

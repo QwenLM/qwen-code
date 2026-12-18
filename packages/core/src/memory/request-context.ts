@@ -48,6 +48,16 @@ function formatAutoMemorySnapshotText(catalog: string): string {
   return formatted;
 }
 
+/** @internal Test helper exposing bounded LRU cache keys in insertion/LRU order. */
+export function getFormattedSnapshotCacheKeysForTesting(): string[] {
+  return Array.from(formattedSnapshotCache.keys());
+}
+
+/** @internal Test helper resetting the formatted snapshot LRU cache. */
+export function resetFormattedSnapshotCacheForTesting(): void {
+  formattedSnapshotCache.clear();
+}
+
 /**
  * The newest marked catalog snapshot in `contents`, scanning back to the last
  * entry that carries one. Shared by the live request path and transcript

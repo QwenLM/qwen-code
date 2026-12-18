@@ -90,8 +90,12 @@ function computeRegistrySnapshot(config: Config): RegistrySnapshot | undefined {
     }
   }
 
+  const now = new Date();
+  const monthKey = `${now.getFullYear()}-${now.getMonth()}`;
+
   return {
     fingerprint: [
+      monthKey,
       toolEntries.join('\0'),
       deferredParts.join('\0'),
       mcpInstructionParts.join('\0'),
@@ -233,18 +237,12 @@ export async function syncTurnToolsBeforePrompt(
 
   // Mark dirty before awaiting so a failed `setTools()` never leaves a stale
   // clean snapshot behind and a subsequent non-async turn still clears tools.
-  if (
-    options.revealProposal ||
-    prev?.asyncUserQuestionsDeclared ||
-    asyncEffective
-  ) {
-    turnToolsSyncStates.set(session, {
-      dirty: true,
-      asyncUserQuestionsDeclared: true,
-    });
-  } else {
-    turnToolsSyncStates.delete(session);
-  }
+  // Reaching this point guarantees at least one of revealProposal,
+  // prev?.asyncUserQuestionsDeclared, or asyncEffective is true.
+  turnToolsSyncStates.set(session, {
+    dirty: true,
+    asyncUserQuestionsDeclared: true,
+  });
 
   await config.getLlmClient().setTools();
 

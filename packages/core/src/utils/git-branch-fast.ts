@@ -22,12 +22,15 @@ const GIT_OVERRIDE_ENV_VARS = [
   'GIT_DIR',
   'GIT_WORK_TREE',
   'GIT_COMMON_DIR',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
   'GIT_CEILING_DIRECTORIES',
   'GIT_DISCOVERY_ACROSS_FILESYSTEM',
 ] as const;
 
 const GIT_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
-const INVALID_REF_PUNCT_RE = /[~^:?*[\]\\]/;
+const INVALID_REF_PUNCT_RE = /[~^:?*[\\]/;
+const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
 
 function hasInvalidGitFileChar(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
@@ -64,6 +67,12 @@ function openNoFollowReadOnlySync(filePath: string): number | null {
   }
 }
 
+/**
+ * Reads a bounded single-line git metadata file (`HEAD`, `.git` gitfile,
+ * `commondir`, or loose ref) without following symlinks. Fails closed (`null`)
+ * on invalid UTF-8, oversized files, or any trailing non-blank content after
+ * the first line so edge cases defer to `git`.
+ */
 function readFirstLineNoFollowSync(filePath: string): string | null {
   const fd = openNoFollowReadOnlySync(filePath);
   if (fd === null) {
@@ -71,24 +80,45 @@ function readFirstLineNoFollowSync(filePath: string): string | null {
   }
   try {
     const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) {
+    if (!stat.isFile() || stat.size > MAX_GIT_METADATA_BYTES) {
       return null;
     }
-    const buf = Buffer.allocUnsafe(MAX_GIT_METADATA_BYTES);
-    const bytesRead = fs.readSync(fd, buf, 0, MAX_GIT_METADATA_BYTES, 0);
+    const buf = Buffer.allocUnsafe(MAX_GIT_METADATA_BYTES + 1);
+    let totalRead = 0;
+    while (totalRead <= MAX_GIT_METADATA_BYTES) {
+      const n = fs.readSync(
+        fd,
+        buf,
+        totalRead,
+        buf.length - totalRead,
+        totalRead,
+      );
+      if (n <= 0) {
+        break;
+      }
+      totalRead += n;
+    }
+    if (totalRead > MAX_GIT_METADATA_BYTES) {
+      return null;
+    }
     const nlIndex = buf.indexOf(0x0a, 0);
-    if (
-      (nlIndex === -1 || nlIndex >= bytesRead) &&
-      bytesRead === MAX_GIT_METADATA_BYTES &&
-      stat.size > MAX_GIT_METADATA_BYTES
-    ) {
-      return null;
+    let firstLineEnd: number;
+    if (nlIndex === -1 || nlIndex >= totalRead) {
+      firstLineEnd = totalRead;
+    } else {
+      firstLineEnd = nlIndex;
+      // Reject trailing non-blank content after the first line so git decides.
+      for (let i = nlIndex + 1; i < totalRead; i++) {
+        const b = buf[i]!;
+        if (b !== 0x0a && b !== 0x0d && b !== 0x20 && b !== 0x09) {
+          return null;
+        }
+      }
     }
-    let end = nlIndex === -1 || nlIndex >= bytesRead ? bytesRead : nlIndex;
-    if (end > 0 && buf[end - 1] === 0x0d) {
-      end -= 1;
+    if (firstLineEnd > 0 && buf[firstLineEnd - 1] === 0x0d) {
+      firstLineEnd -= 1;
     }
-    return buf.subarray(0, end).toString('utf8');
+    return STRICT_UTF8_DECODER.decode(buf.subarray(0, firstLineEnd));
   } catch {
     return null;
   } finally {
@@ -140,14 +170,15 @@ function resolveRealGitCommonDirSync(gitDir: string): string | null {
     return null;
   }
   const rawCommon = readFirstLineNoFollowSync(commonDirFile);
-  if (rawCommon === null || hasInvalidGitFileChar(rawCommon)) {
+  if (
+    rawCommon === null ||
+    hasInvalidGitFileChar(rawCommon) ||
+    rawCommon.length === 0 ||
+    rawCommon !== rawCommon.trim()
+  ) {
     return null;
   }
-  const trimmed = rawCommon.trim();
-  if (!trimmed) {
-    return null;
-  }
-  const commonDir = path.resolve(gitDir, trimmed);
+  const commonDir = path.resolve(gitDir, rawCommon);
   try {
     const targetStat = fs.lstatSync(commonDir);
     if (!targetStat.isDirectory()) {
@@ -188,7 +219,11 @@ function isValidBranchRefName(branch: string): boolean {
 }
 
 function isHexDigit(byte: number): boolean {
-  return (byte >= 0x30 && byte <= 0x39) || (byte >= 0x61 && byte <= 0x66);
+  return (
+    (byte >= 0x30 && byte <= 0x39) ||
+    (byte >= 0x61 && byte <= 0x66) ||
+    (byte >= 0x41 && byte <= 0x46)
+  );
 }
 
 function findPackedRefNameStart(
@@ -216,24 +251,27 @@ function scanPackedRefsWindow(
   buf: Buffer,
   length: number,
   targetBytes: Buffer,
-): boolean {
+): boolean | null {
   let pos = 0;
   while (pos < length) {
     const nl = buf.indexOf(0x0a, pos);
-    const lineEnd = nl === -1 || nl >= length ? length : nl;
+    if (nl === -1 || nl >= length) {
+      // Unterminated final line -> fail closed to git.
+      return null;
+    }
+    if (nl > pos && buf[nl - 1] === 0x0d) {
+      // CRLF in packed-refs -> fail closed to git.
+      return null;
+    }
+    const lineEnd = nl;
     const firstByte = buf[pos];
     if (firstByte !== undefined && firstByte !== 0x23 && firstByte !== 0x5e) {
       const nameStart = findPackedRefNameStart(buf, pos, lineEnd);
-      if (nameStart !== -1) {
-        let nameEnd = lineEnd;
-        if (nameEnd > nameStart && buf[nameEnd - 1] === 0x0d) {
-          nameEnd -= 1;
-        }
-        if (
-          Buffer.compare(buf.subarray(nameStart, nameEnd), targetBytes) === 0
-        ) {
-          return true;
-        }
+      if (nameStart === -1) {
+        return null;
+      }
+      if (Buffer.compare(buf.subarray(nameStart, lineEnd), targetBytes) === 0) {
+        return true;
       }
     }
     pos = lineEnd + 1;
@@ -286,7 +324,15 @@ function lookupPackedRefWithFd(
   if (!headerBuf) {
     return null;
   }
+  // Reject non-LF-terminated packed-refs files before binary searching.
+  const lastByteBuf = readExactBytesSync(fd, 1, fileSize - 1);
+  if (!lastByteBuf || lastByteBuf[0] !== 0x0a) {
+    return null;
+  }
   const firstNl = headerBuf.indexOf(0x0a, 0);
+  if (firstNl !== -1 && firstNl > 0 && headerBuf[firstNl - 1] === 0x0d) {
+    return null;
+  }
   const firstLineEnd = firstNl === -1 ? headerBuf.length : firstNl;
   const firstLine = headerBuf.subarray(0, firstLineEnd).toString('utf8');
   const isSorted =
@@ -326,16 +372,15 @@ function lookupPackedRefWithFd(
       if (nl === -1 || nl >= bytesRead) {
         break;
       }
+      if (nl > pos && chunk[nl - 1] === 0x0d) {
+        return null;
+      }
       const firstByte = chunk[pos];
       if (firstByte !== undefined && firstByte !== 0x23 && firstByte !== 0x5e) {
         const nameStart = findPackedRefNameStart(chunk, pos, nl);
         if (nameStart !== -1) {
-          let nameEnd = nl;
-          if (nameEnd > nameStart && chunk[nameEnd - 1] === 0x0d) {
-            nameEnd -= 1;
-          }
           const cmp = Buffer.compare(
-            chunk.subarray(nameStart, nameEnd),
+            chunk.subarray(nameStart, nl),
             targetBytes,
           );
           if (cmp === 0) {
@@ -423,8 +468,27 @@ function findGitDirsSync(
   | { kind: 'found'; gitDir: string; commonDir: string }
   | { kind: 'none' }
   | { kind: 'fallback' } {
+  let startDev: number;
+  try {
+    startDev = fs.statSync(startDir).dev;
+  } catch {
+    return { kind: 'fallback' };
+  }
   let currentDir = startDir;
   for (let depth = 0; depth < MAX_ANCESTOR_DEPTH; depth++) {
+    if (depth > 0) {
+      let curDev: number;
+      try {
+        curDev = fs.statSync(currentDir).dev;
+      } catch {
+        return { kind: 'fallback' };
+      }
+      if (curDev !== startDev) {
+        // Without GIT_DISCOVERY_ACROSS_FILESYSTEM (guarded above), git stops
+        // discovery at filesystem mount boundaries and treats cwd as non-git.
+        return { kind: 'none' };
+      }
+    }
     const dotGit = path.join(currentDir, '.git');
     let stat: fs.Stats | null = null;
     try {
@@ -436,7 +500,8 @@ function findGitDirsSync(
       }
       if (
         fs.existsSync(path.join(currentDir, 'HEAD')) &&
-        hasGitStoreSync(currentDir)
+        (hasGitStoreSync(currentDir) ||
+          fs.existsSync(path.join(currentDir, 'reftable')))
       ) {
         return { kind: 'fallback' };
       }
@@ -497,7 +562,7 @@ function findGitDirsSync(
  */
 export function readGitBranchFast(cwd: string): FastGitBranchResult {
   for (const key of GIT_OVERRIDE_ENV_VARS) {
-    if (process.env[key]) {
+    if (process.env[key] !== undefined) {
       return { resolved: false };
     }
   }

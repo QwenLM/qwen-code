@@ -138,6 +138,9 @@ function createHarness(options: HarnessOptions = {}) {
       });
       if (unwarmed) unwarmedTools.add(name);
     },
+    markUnwarmed: (name: string) => {
+      unwarmedTools.add(name);
+    },
     replaceToolInstance: (name: string, description: string) => {
       toolInstances.set(name, {
         name,
@@ -345,6 +348,7 @@ describe('turn-tools-sync dirty check', () => {
     expect(h.setTools).toHaveBeenCalledTimes(3);
 
     // If proposal cleanup throws, the following non-async turn must still run setTools to clear stale declarations.
+    h.setWaiter(undefined);
     await syncTurnToolsBeforePrompt(h.session, h.config, {
       revealProposal: true,
       asyncUserQuestionsArmed: false,
@@ -455,5 +459,90 @@ describe('turn-tools-sync dirty check', () => {
       asyncUserQuestionsArmed: true,
     });
     expect(h.setTools).toHaveBeenCalledTimes(3);
+  });
+
+  it('independently pins !asyncUserQuestionsArmed, approvalMode, unwarmed getTool, session WeakMap isolation, and month rollover', async () => {
+    // 1. asyncUserQuestionsArmed: false with a waiter still installed must clear tools once.
+    const h1 = createHarness();
+    h1.setWaiter(async () => true);
+    await syncTurnToolsBeforePrompt(h1.session, h1.config, {
+      revealProposal: false,
+      asyncUserQuestionsArmed: true,
+    });
+    expect(h1.setTools).toHaveBeenCalledTimes(1);
+
+    await syncTurnToolsBeforePrompt(h1.session, h1.config, {
+      revealProposal: false,
+      asyncUserQuestionsArmed: false,
+    });
+    expect(h1.setTools).toHaveBeenCalledTimes(2);
+
+    // 2. Switching DEFAULT -> AUTO_EDIT while waiter remains defined must refresh.
+    await syncTurnToolsBeforePrompt(h1.session, h1.config, {
+      revealProposal: false,
+      asyncUserQuestionsArmed: true,
+    });
+    expect(h1.setTools).toHaveBeenCalledTimes(3);
+
+    h1.setApprovalMode(ApprovalMode.AUTO_EDIT);
+    await syncTurnToolsBeforePrompt(h1.session, h1.config, {
+      revealProposal: false,
+      asyncUserQuestionsArmed: true,
+    });
+    expect(h1.setTools).toHaveBeenCalledTimes(4);
+
+    // 3. Unwarming an existing tool name (same getAllToolNames list) must refresh.
+    h1.markUnwarmed(ToolNames.ASK_USER_QUESTION);
+    await syncTurnToolsBeforePrompt(h1.session, h1.config, {
+      revealProposal: false,
+      asyncUserQuestionsArmed: true,
+    });
+    expect(h1.setTools).toHaveBeenCalledTimes(5);
+
+    // 4. Two sessions sharing the module maintain independent WeakMap states.
+    const h2 = createHarness();
+    h2.setWaiter(async () => true);
+    await syncTurnToolsBeforePrompt(h2.session, h2.config, {
+      revealProposal: false,
+      asyncUserQuestionsArmed: true,
+    });
+    expect(h2.setTools).toHaveBeenCalledTimes(1);
+    // Driving h2 must not invalidate h1's clean snapshot.
+    await syncTurnToolsBeforePrompt(h1.session, h1.config, {
+      revealProposal: false,
+      asyncUserQuestionsArmed: true,
+    });
+    expect(h1.setTools).toHaveBeenCalledTimes(5);
+
+    // 5. Crossing a calendar month boundary refreshes month-granular schemas (e.g. web_search).
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(2026, 10, 30, 23, 59, 0)); // Nov 2026
+      const hm = createHarness();
+      hm.setWaiter(async () => true);
+      await syncTurnToolsBeforePrompt(hm.session, hm.config, {
+        revealProposal: false,
+        asyncUserQuestionsArmed: true,
+      });
+      expect(hm.setTools).toHaveBeenCalledTimes(1);
+
+      // Same month skips.
+      vi.setSystemTime(new Date(2026, 10, 30, 23, 59, 30));
+      await syncTurnToolsBeforePrompt(hm.session, hm.config, {
+        revealProposal: false,
+        asyncUserQuestionsArmed: true,
+      });
+      expect(hm.setTools).toHaveBeenCalledTimes(1);
+
+      // Rolling into Dec 2026 refreshes.
+      vi.setSystemTime(new Date(2026, 11, 1, 0, 1, 0));
+      await syncTurnToolsBeforePrompt(hm.session, hm.config, {
+        revealProposal: false,
+        asyncUserQuestionsArmed: true,
+      });
+      expect(hm.setTools).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

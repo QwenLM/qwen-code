@@ -46,6 +46,9 @@ function initCommittedRepo(branch = 'main'): string {
   runGit(repo, 'init', '-b', branch);
   runGit(repo, 'config', 'user.email', 'test@example.com');
   runGit(repo, 'config', 'user.name', 'Test User');
+  runGit(repo, 'config', 'commit.gpgsign', 'false');
+  runGit(repo, 'config', 'tag.gpgsign', 'false');
+  runGit(repo, 'config', 'core.hooksPath', path.join(repo, '.git', 'no-hooks'));
   fs.writeFileSync(path.join(repo, 'README.md'), 'hello\n');
   runGit(repo, 'add', 'README.md');
   runGit(repo, 'commit', '-m', 'init');
@@ -334,5 +337,131 @@ describe('readGitBranchFast / getGitBranch parity without spawning git', () => {
     expect(oracleGitBranch(repo)).toBeUndefined();
     expect(readGitBranchFast(repo)).toEqual({ resolved: false });
     expect(getGitBranch(repo)).toBeUndefined();
+  });
+
+  it('pins GIT_* env overrides (including empty string), loose refs/<branch> and $GIT_DIR/<branch>, both-packed tag, uppercase OID, malformed packed-refs/HEAD, and O_NOFOLLOW symlinks', () => {
+    const cleanRepo = initCommittedRepo('main');
+    const headSha = runGit(cleanRepo, 'rev-parse', 'HEAD');
+
+    // 1. All GIT_* env vars (including empty string and GIT_OBJECT_DIRECTORY) force fallback on a clean repo.
+    for (const envKey of [
+      'GIT_DIR',
+      'GIT_WORK_TREE',
+      'GIT_COMMON_DIR',
+      'GIT_OBJECT_DIRECTORY',
+      'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+      'GIT_CEILING_DIRECTORIES',
+      'GIT_DISCOVERY_ACROSS_FILESYSTEM',
+    ]) {
+      const prev = process.env[envKey];
+      process.env[envKey] = '';
+      try {
+        expect(readGitBranchFast(cleanRepo)).toEqual({ resolved: false });
+      } finally {
+        if (prev === undefined) delete process.env[envKey];
+        else process.env[envKey] = prev;
+      }
+    }
+
+    // 2. Loose refs/<branch> and $GIT_DIR/<branch> collisions fall back and match git.
+    runGit(cleanRepo, 'checkout', '-b', 'stash');
+    runGit(cleanRepo, 'update-ref', 'refs/stash', headSha);
+    expect(oracleGitBranch(cleanRepo)).toBe('heads/stash');
+    expect(readGitBranchFast(cleanRepo)).toEqual({ resolved: false });
+    expect(getGitBranch(cleanRepo)).toBe('heads/stash');
+    runGit(cleanRepo, 'update-ref', '-d', 'refs/stash');
+
+    runGit(cleanRepo, 'checkout', '-b', 'CUSTOM_REF');
+    fs.writeFileSync(
+      path.join(cleanRepo, '.git', 'CUSTOM_REF'),
+      `${headSha}\n`,
+    );
+    expect(oracleGitBranch(cleanRepo)).toBe('heads/CUSTOM_REF');
+    expect(readGitBranchFast(cleanRepo)).toEqual({ resolved: false });
+    expect(getGitBranch(cleanRepo)).toBe('heads/CUSTOM_REF');
+    fs.rmSync(path.join(cleanRepo, '.git', 'CUSTOM_REF'), { force: true });
+    runGit(cleanRepo, 'checkout', 'main');
+
+    // 3. Both branch and colliding tag packed together -> fallback matching git (`heads/main`).
+    const packedRepo = initCommittedRepo('main');
+    runGit(packedRepo, 'tag', 'main');
+    runGit(packedRepo, 'pack-refs', '--all', '--prune');
+    expect(oracleGitBranch(packedRepo)).toBe('heads/main');
+    expect(readGitBranchFast(packedRepo)).toEqual({ resolved: false });
+    expect(getGitBranch(packedRepo)).toBe('heads/main');
+
+    // 4. Uppercase hex OIDs in packed-refs resolve identically to git; CRLF / unterminated packed-refs fail closed.
+    const upperRepo = initCommittedRepo('feat');
+    const upperSha = runGit(upperRepo, 'rev-parse', 'HEAD').toUpperCase();
+    fs.rmSync(path.join(upperRepo, '.git', 'refs', 'heads', 'feat'), {
+      force: true,
+    });
+    fs.writeFileSync(
+      path.join(upperRepo, '.git', 'packed-refs'),
+      `${upperSha} refs/heads/feat\n`,
+    );
+    expect(oracleGitBranch(upperRepo)).toBe('feat');
+    expect(readGitBranchFast(upperRepo)).toEqual({
+      resolved: true,
+      branch: 'feat',
+    });
+
+    // Unterminated final line in packed-refs -> fail closed to git.
+    fs.writeFileSync(
+      path.join(upperRepo, '.git', 'packed-refs'),
+      `${upperSha} refs/heads/feat`,
+    );
+    expect(readGitBranchFast(upperRepo)).toEqual({ resolved: false });
+
+    // CRLF in packed-refs -> fail closed to git.
+    fs.writeFileSync(
+      path.join(upperRepo, '.git', 'packed-refs'),
+      `${upperSha} refs/heads/feat\r\n`,
+    );
+    expect(readGitBranchFast(upperRepo)).toEqual({ resolved: false });
+
+    // Unsorted >64 KiB packed-refs resolves via linear scan; >4 MiB falls back.
+    const unsortedLines = [
+      '# pack-refs with: peeled',
+      ...Array.from(
+        { length: 1_500 },
+        (_, i) => `${upperSha.toLowerCase()} refs/heads/z-${1500 - i}`,
+      ),
+      `${upperSha.toLowerCase()} refs/heads/feat`,
+    ];
+    fs.writeFileSync(
+      path.join(upperRepo, '.git', 'packed-refs'),
+      `${unsortedLines.join('\n')}\n`,
+    );
+    expect(readGitBranchFast(upperRepo)).toEqual({
+      resolved: true,
+      branch: 'feat',
+    });
+
+    // 5. Symlinked .git/HEAD (O_NOFOLLOW) and trailing non-blank HEAD content fail closed.
+    const symHeadRepo = initCommittedRepo('main');
+    const externalHead = path.join(symHeadRepo, 'ext-head');
+    fs.writeFileSync(externalHead, 'ref: refs/heads/main\n');
+    fs.rmSync(path.join(symHeadRepo, '.git', 'HEAD'));
+    fs.symlinkSync(externalHead, path.join(symHeadRepo, '.git', 'HEAD'));
+    expect(readGitBranchFast(symHeadRepo)).toEqual({ resolved: false });
+
+    fs.rmSync(path.join(symHeadRepo, '.git', 'HEAD'));
+    fs.writeFileSync(
+      path.join(symHeadRepo, '.git', 'HEAD'),
+      'ref: refs/heads/main\ngarbage-line\n',
+    );
+    expect(readGitBranchFast(symHeadRepo)).toEqual({ resolved: false });
+    expect(getGitBranch(symHeadRepo)).toBe(oracleGitBranch(symHeadRepo));
+
+    // 6. Non-UTF-8 bytes in HEAD fail closed to git.
+    fs.writeFileSync(
+      path.join(symHeadRepo, '.git', 'HEAD'),
+      Buffer.concat([
+        Buffer.from('ref: refs/heads/caf'),
+        Buffer.from([0xe9, 0x0a]),
+      ]),
+    );
+    expect(readGitBranchFast(symHeadRepo)).toEqual({ resolved: false });
   });
 });
