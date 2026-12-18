@@ -95,3 +95,11 @@ export {
 export type { DaemonStreamingState } from './selectors.js';
 export { toDaemonPromptContent } from './promptContent.js';
 export { isMissingSessionHttpStatus } from './status.js';
+export {
+  parseDaemonRetryStatusEvent,
+  resolveSessionRetryStatus,
+} from './retry-status.js';
+export type {
+  DaemonConnectionRetryStatus,
+  ParsedRetryStatusEvent,
+} from './retry-status.js';
