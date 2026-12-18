@@ -530,7 +530,9 @@ function findGitDirsSync(
       if (line === null || hasInvalidGitFileChar(line)) {
         return { kind: 'fallback' };
       }
-      const match = /^gitdir:[ \t]*(.+?)[ \t]*$/.exec(line);
+      // git writes exactly `gitdir: <path>`; padding around the path makes
+      // rev-parse fail, so accept only the canonical single-space form.
+      const match = /^gitdir: (.+)$/.exec(line);
       if (!match?.[1]) {
         return { kind: 'fallback' };
       }
@@ -597,7 +599,7 @@ export function readGitBranchFast(cwd: string): FastGitBranchResult {
   if (headLine === null) {
     return { resolved: false };
   }
-  const trimmed = headLine.trim();
+  const trimmed = headLine.trimEnd();
   if (GIT_SHA_RE.test(trimmed)) {
     return { resolved: true, branch: 'HEAD' };
   }
@@ -626,7 +628,7 @@ export function readGitBranchFast(cwd: string): FastGitBranchResult {
       path.join(commonDir, 'refs', 'remotes', branch, 'HEAD'),
     ) ||
     isRegularFileSync(path.join(commonDir, 'refs', branch)) ||
-    (!branch.includes('/') && isRegularFileSync(path.join(gitDir, branch)))
+    isRegularFileSync(path.join(gitDir, branch))
   ) {
     return { resolved: false };
   }
@@ -651,7 +653,7 @@ export function readGitBranchFast(cwd: string): FastGitBranchResult {
     } else {
       const looseLine = readFirstLineNoFollowSync(looseBranchPath);
       looseBranchState =
-        looseLine !== null && GIT_SHA_RE.test(looseLine.trim())
+        looseLine !== null && GIT_SHA_RE.test(looseLine.trimEnd())
           ? 'valid'
           : 'fallback';
     }

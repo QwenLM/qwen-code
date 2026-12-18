@@ -97,6 +97,59 @@ describe('estimateJsonUtf8Bytes', () => {
       Buffer.byteLength(JSON.stringify(deep), 'utf8'),
     );
   });
+
+  it('matches JSON.stringify for boxed primitives, single-shot toJSON chains, and patched BigInt.prototype', () => {
+    const fnWithToJson = () => {};
+    (fnWithToJson as { toJSON?: () => string }).toJSON = () => 'abc';
+    const selfToJson: Record<string, unknown> = {};
+    selfToJson['toJSON'] = () => selfToJson;
+
+    const cases: Array<[string, unknown]> = [
+      ['boxed-nan', Object(NaN)],
+      ['boxed-false', new Boolean(false)],
+      ['boxed-string', new String('abc')],
+      ['boxed-number', new Number(42)],
+      ['boxed-bigint', Object(1n)],
+      ['function-tojson', fnWithToJson],
+      ['double-tojson-under', { toJSON: () => ({ toJSON: () => 'x' }) }],
+      [
+        'double-tojson-over',
+        { toJSON: () => ({ toJSON: () => 'z'.repeat(500) }) },
+      ],
+      ['self-tojson', selfToJson],
+    ];
+    const rows = cases.map(([name, value]) => {
+      let expected: number | null;
+      try {
+        const serialized = JSON.stringify(value);
+        expected =
+          serialized === undefined
+            ? null
+            : Buffer.byteLength(serialized, 'utf8');
+      } catch {
+        expected = null;
+      }
+      return { name, expected, actual: estimateJsonUtf8Bytes(value) };
+    });
+    expect(rows.map(({ name, actual }) => ({ name, actual }))).toEqual(
+      rows.map(({ name, expected }) => ({ name, actual: expected })),
+    );
+
+    // A process-wide `BigInt.prototype.toJSON` makes BigInt serializable.
+    (BigInt.prototype as { toJSON?: () => string }).toJSON = function (
+      this: bigint,
+    ) {
+      return this.toString();
+    };
+    try {
+      const value = { n: 123n };
+      expect(estimateJsonUtf8Bytes(value)).toBe(
+        Buffer.byteLength(JSON.stringify(value), 'utf8'),
+      );
+    } finally {
+      delete (BigInt.prototype as { toJSON?: () => string }).toJSON;
+    }
+  });
 });
 
 describe('ChatRecordingService anchor tracking avoids duplicate JSON.stringify', () => {
@@ -288,5 +341,39 @@ describe('ChatRecordingService anchor tracking avoids duplicate JSON.stringify',
 
     expect(anchorCount).toBe(5);
     expect(totalBytes - lastAnchorEndBytes).toBeLessThan(64 * 1024);
+  });
+
+  it('never accrues anchor bytes from unserializable records', async () => {
+    await svc.recordCustomTitle('unserializable-title');
+    await svc.flush();
+    vi.mocked(jsonl.writeLine).mockClear();
+
+    let anchors = 0;
+    vi.mocked(jsonl.writeLine).mockImplementation(async (_file, data) => {
+      const record = data as ChatRecord;
+      if (record.type === 'system' && record.subtype === 'custom_title') {
+        anchors += 1;
+      }
+    });
+
+    const circular: Record<string, unknown> = {};
+    circular['self'] = circular;
+    // A `null` estimate must contribute nothing: counting it as even one byte
+    // per update would cross the 32 KiB threshold and write a spurious anchor.
+    for (let i = 0; i < 33_000; i++) {
+      await svc.recordSessionArtifactEvent({
+        version: 1,
+        eventId: `evt-${i}`,
+        timestamp: '2026-12-18T00:00:00.000Z',
+        changes: [
+          { action: 'upsert', artifactId: 'artifact-1', artifact: circular },
+        ],
+      } as unknown as Parameters<
+        ChatRecordingService['recordSessionArtifactEvent']
+      >[0]);
+    }
+    await svc.flush();
+
+    expect(anchors).toBe(0);
   });
 });

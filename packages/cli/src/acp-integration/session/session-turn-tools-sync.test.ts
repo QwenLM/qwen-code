@@ -592,4 +592,112 @@ describe('turn-tools-sync dirty check', () => {
     });
     expect(hd.setTools).toHaveBeenCalledTimes(2);
   });
+
+  it('refreshes when only a tool description text changes in place', async () => {
+    const h = createHarness();
+    h.setWaiter(async () => true);
+    await syncTurnToolsBeforePrompt(h.session, h.config, {
+      revealProposal: false,
+      asyncUserQuestionsArmed: true,
+    });
+    expect(h.setTools).toHaveBeenCalledTimes(1);
+
+    const tool = h.config
+      .getToolRegistry()
+      .getTool(ToolNames.ASK_USER_QUESTION) as { description: string };
+    tool.description = 'rewritten description';
+
+    await syncTurnToolsBeforePrompt(h.session, h.config, {
+      revealProposal: false,
+      asyncUserQuestionsArmed: true,
+    });
+    expect(h.setTools).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the dirty marker when setTools fails so reverting the model still refreshes', async () => {
+    const h = createHarness();
+    h.setWaiter(async () => true);
+    const originalModel = h.config.getModel();
+    await syncTurnToolsBeforePrompt(h.session, h.config, {
+      revealProposal: false,
+      asyncUserQuestionsArmed: true,
+    });
+    expect(h.setTools).toHaveBeenCalledTimes(1);
+
+    h.setModel('model-b');
+    h.setTools.mockRejectedValueOnce(new Error('setTools failed'));
+    await expect(
+      syncTurnToolsBeforePrompt(h.session, h.config, {
+        revealProposal: false,
+        asyncUserQuestionsArmed: true,
+      }),
+    ).rejects.toThrow('setTools failed');
+    expect(h.setTools).toHaveBeenCalledTimes(2);
+
+    // Reverting to the original model must NOT be treated as a clean snapshot hit.
+    h.setModel(originalModel);
+    await syncTurnToolsBeforePrompt(h.session, h.config, {
+      revealProposal: false,
+      asyncUserQuestionsArmed: true,
+    });
+    expect(h.setTools).toHaveBeenCalledTimes(3);
+  });
+
+  it('drops cached state after a turn with no snapshot so the next non-async turn stays skipped', async () => {
+    const h = createHarness();
+    h.setWaiter(async () => true);
+    await syncTurnToolsBeforePrompt(h.session, h.config, {
+      revealProposal: false,
+      asyncUserQuestionsArmed: true,
+    });
+    expect(h.setTools).toHaveBeenCalledTimes(1);
+
+    // Non-async turn whose chat exposes no tools ref -> no clean snapshot.
+    h.setWaiter(undefined);
+    const chat = h.config.getLlmClient().getChat() as {
+      getGenerationConfig: () => unknown;
+    };
+    const originalGetGenerationConfig = chat.getGenerationConfig;
+    chat.getGenerationConfig = () => ({});
+    await syncTurnToolsBeforePrompt(h.session, h.config, {
+      revealProposal: false,
+      asyncUserQuestionsArmed: false,
+    });
+    expect(h.setTools).toHaveBeenCalledTimes(2);
+
+    chat.getGenerationConfig = originalGetGenerationConfig;
+    await syncTurnToolsBeforePrompt(h.session, h.config, {
+      revealProposal: false,
+      asyncUserQuestionsArmed: false,
+    });
+    expect(h.setTools).toHaveBeenCalledTimes(2);
+  });
+
+  it('still syncs when a tool schema getter throws', async () => {
+    const h = createHarness();
+    h.setWaiter(async () => true);
+    const reg = h.config.getToolRegistry();
+    const originalGetTool = reg.getTool;
+    reg.getTool = (name: string) => {
+      if (name !== ToolNames.ASK_USER_QUESTION) return originalGetTool(name);
+      return {
+        name,
+        description: 'static',
+        parameterSchema: { v: 1 },
+        get schema(): never {
+          throw new Error('schema unavailable');
+        },
+      } as never;
+    };
+    (h.config as { getToolRegistry: () => typeof reg }).getToolRegistry = () =>
+      reg;
+
+    await expect(
+      syncTurnToolsBeforePrompt(h.session, h.config, {
+        revealProposal: false,
+        asyncUserQuestionsArmed: true,
+      }),
+    ).resolves.toBeUndefined();
+    expect(h.setTools).toHaveBeenCalledTimes(1);
+  });
 });

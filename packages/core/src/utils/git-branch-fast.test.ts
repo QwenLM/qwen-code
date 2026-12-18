@@ -474,4 +474,74 @@ describe('readGitBranchFast / getGitBranch parity without spawning git', () => {
     expect(readGitBranchFast(sha64Repo)).toEqual({ resolved: false });
     expect(getGitBranch(sha64Repo)).toBeUndefined();
   });
+
+  it('fails closed on padded gitfile paths, leading-whitespace HEAD/loose refs, slash-branch $GIT_DIR collisions, and packed 64-hex OIDs', () => {
+    // 1. `$GIT_DIR/<branch>` DWIM collision for a slash-containing branch.
+    const slashRepo = initCommittedRepo('a/b');
+    const slashSha = runGit(slashRepo, 'rev-parse', 'HEAD');
+    fs.mkdirSync(path.join(slashRepo, '.git', 'a'), { recursive: true });
+    fs.writeFileSync(path.join(slashRepo, '.git', 'a', 'b'), `${slashSha}\n`);
+    expect(oracleGitBranch(slashRepo)).toBe('heads/a/b');
+    expect(readGitBranchFast(slashRepo)).toEqual({ resolved: false });
+    expect(getGitBranch(slashRepo)).toBe('heads/a/b');
+
+    // 2. Padded gitfile path (git writes exactly `gitdir: <path>`).
+    const wtParent = initCommittedRepo('main');
+    for (const pad of ['trailing', 'leading'] as const) {
+      const wtDir = `${wtParent}-wt-${pad}`;
+      runGit(wtParent, 'worktree', 'add', '-b', `wt-${pad}`, wtDir);
+      const gitFile = path.join(wtDir, '.git');
+      const canonical = fs.readFileSync(gitFile, 'utf8').trimEnd();
+      const target = canonical.slice('gitdir: '.length);
+      fs.writeFileSync(
+        gitFile,
+        pad === 'trailing' ? `gitdir: ${target} \n` : `gitdir:  ${target}\n`,
+      );
+      expect(oracleGitBranch(wtDir)).toBeUndefined();
+      expect(readGitBranchFast(wtDir)).toEqual({ resolved: false });
+      expect(getGitBranch(wtDir)).toBeUndefined();
+      fs.writeFileSync(gitFile, `${canonical}\n`);
+      expect(readGitBranchFast(wtDir)).toEqual({
+        resolved: true,
+        branch: `wt-${pad}`,
+      });
+      runGit(wtParent, 'worktree', 'remove', '--force', wtDir);
+    }
+
+    // 3. Leading whitespace in HEAD / loose ref files: git refuses, so must we.
+    const wsRepo = initCommittedRepo('main');
+    const wsSha = runGit(wsRepo, 'rev-parse', 'HEAD');
+    const headPath = path.join(wsRepo, '.git', 'HEAD');
+    const loosePath = path.join(wsRepo, '.git', 'refs', 'heads', 'main');
+    for (const prefix of [' ', '\t']) {
+      fs.writeFileSync(headPath, `${prefix}ref: refs/heads/main\n`);
+      expect(oracleGitBranch(wsRepo)).toBeUndefined();
+      expect(readGitBranchFast(wsRepo)).toEqual({ resolved: false });
+      expect(getGitBranch(wsRepo)).toBeUndefined();
+
+      fs.writeFileSync(headPath, 'ref: refs/heads/main\n');
+      fs.writeFileSync(loosePath, `${prefix}${wsSha}\n`);
+      expect(oracleGitBranch(wsRepo)).toBeUndefined();
+      expect(readGitBranchFast(wsRepo)).toEqual({ resolved: false });
+      expect(getGitBranch(wsRepo)).toBeUndefined();
+      fs.writeFileSync(loosePath, `${wsSha}\n`);
+    }
+    // Trailing whitespace stays accepted (git tolerates it).
+    fs.writeFileSync(loosePath, `${wsSha}  \n`);
+    expect(readGitBranchFast(wsRepo)).toEqual({
+      resolved: true,
+      branch: 'main',
+    });
+
+    // 4. Packed 64-hex OID in a SHA-1 repo fails closed like the loose form.
+    const packed64Repo = initCommittedRepo('main');
+    fs.rmSync(path.join(packed64Repo, '.git', 'refs', 'heads', 'main'));
+    fs.writeFileSync(
+      path.join(packed64Repo, '.git', 'packed-refs'),
+      `${'b'.repeat(64)} refs/heads/main\n`,
+    );
+    expect(oracleGitBranch(packed64Repo)).toBeUndefined();
+    expect(readGitBranchFast(packed64Repo)).toEqual({ resolved: false });
+    expect(getGitBranch(packed64Repo)).toBeUndefined();
+  });
 });

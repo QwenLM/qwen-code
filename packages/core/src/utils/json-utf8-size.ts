@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { types } from 'node:util';
+
 const MAX_JSON_UTF8_ESTIMATE_NODES = 2_000_000;
 
 function jsonStringContentUtf8Bytes(value: string): number {
@@ -70,29 +72,49 @@ type Frame =
       hasProp: boolean;
     };
 
-function resolveToJson(
+/**
+ * Mirrors `SerializeJSONProperty`: call `toJSON` at most once (on object,
+ * function, and BigInt holders — including a patched `BigInt.prototype`), then
+ * unbox `Number`/`String`/`Boolean`/`BigInt` wrappers, which `JSON.stringify`
+ * serializes as primitives rather than enumerating as objects.
+ */
+function resolveJsonValue(
   value: unknown,
   key: string,
 ): { ok: true; value: unknown } | { ok: false } {
   let current = value;
-  const seenToJson = new Set<object>();
-  while (current !== null && typeof current === 'object') {
-    const obj = current as Record<string, unknown>;
-    let toJson: unknown;
+  if (current !== null) {
+    const kind = typeof current;
+    if (kind === 'object' || kind === 'function' || kind === 'bigint') {
+      let toJson: unknown;
+      try {
+        toJson = (current as Record<string, unknown>)['toJSON'];
+      } catch {
+        return { ok: false };
+      }
+      if (typeof toJson === 'function') {
+        try {
+          current = (toJson as (k: string) => unknown).call(current, key);
+        } catch {
+          return { ok: false };
+        }
+      }
+    }
+  }
+  if (current !== null && typeof current === 'object') {
     try {
-      toJson = obj['toJSON'];
-    } catch {
-      return { ok: false };
-    }
-    if (typeof toJson !== 'function') {
-      break;
-    }
-    if (seenToJson.has(obj)) {
-      return { ok: false };
-    }
-    seenToJson.add(obj);
-    try {
-      current = (toJson as (k: string) => unknown).call(obj, key);
+      if (types.isNumberObject(current)) {
+        return { ok: true, value: current.valueOf() };
+      }
+      if (types.isStringObject(current)) {
+        return { ok: true, value: current.valueOf() };
+      }
+      if (types.isBooleanObject(current)) {
+        return { ok: true, value: current.valueOf() };
+      }
+      if (types.isBigIntObject(current)) {
+        return { ok: true, value: current.valueOf() };
+      }
     } catch {
       return { ok: false };
     }
@@ -131,7 +153,7 @@ function primitiveJsonBytes(value: unknown): number | null | undefined {
  * representation.
  */
 export function estimateJsonUtf8Bytes(value: unknown): number | null {
-  const rootResolved = resolveToJson(value, '');
+  const rootResolved = resolveJsonValue(value, '');
   if (!rootResolved.ok) {
     return null;
   }
@@ -197,7 +219,7 @@ export function estimateJsonUtf8Bytes(value: unknown): number | null {
       } catch {
         return null;
       }
-      const resolved = resolveToJson(elem, String(idx));
+      const resolved = resolveJsonValue(elem, String(idx));
       if (!resolved.ok) {
         return null;
       }
@@ -226,7 +248,7 @@ export function estimateJsonUtf8Bytes(value: unknown): number | null {
       } catch {
         return null;
       }
-      const resolved = resolveToJson(rawVal, propKey);
+      const resolved = resolveJsonValue(rawVal, propKey);
       if (!resolved.ok) {
         return null;
       }
