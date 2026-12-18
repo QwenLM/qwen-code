@@ -495,21 +495,15 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // transcript stubs and catalog entries measures 2,170,952 injected JS bytes on
 // Node 24.22.1 (component CSS 2,012,738), +212 over the 2,170,740 row above.
 // Re-track with the same 713 / 1,713 margins.
-// Merging main up to fc1831847c5f (through #21212) measures 2,170,984 injected
-// JS bytes on Node 22.23.4 x64 (component CSS 2,014,506), +32 over the
-// 2,170,952 row above. Re-track with the same 713 / 1,713 margins.
-// Merging main up to 2d415fd309a3 (through #21205/#21198/#21178) measures
-// 2,170,925 injected JS bytes on Node 22.23.4 x64 (component CSS 2,015,097),
-// -59 over the 2,170,984 row above. Re-track with the same 713 / 1,713 margins.
 // Merging main 6ad7a9fe7532 (through #20963) with this PR's compact
 // background-task completion row (a ChevronRightIcon import, expand/collapse
 // state, and three transcript-inlined catalog keys across EN, ZH-CN and AR)
 // measures 2,172,843 injected JS bytes on Node 26.12.1 (component CSS
 // 2,016,376, separate). Re-track with the same 713 / 1,713 margins.
-// Merging main up to 268a15438750 (through #21183/#21192/#21175) measures
-// 2,172,805 injected JS bytes on Node 22.23.4 x64 (component CSS 2,017,736),
-// -38 over the 2,172,843 row above. Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_172_805;
+// Merging main 413b106e907d onto this PR measures 2,173,321 injected JS bytes
+// on a Node 26.12.1 full workspace build (component CSS 2,017,260), +478 over
+// the 2,172,843 row. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_173_321;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

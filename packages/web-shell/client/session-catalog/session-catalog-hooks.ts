@@ -589,6 +589,11 @@ export function useSessionCatalogController(client: DaemonClient) {
           store.invalidateWorkspace(workspaceCwd);
         });
       },
+      clearPendingSessionTitle(workspaceCwd: string, sessionId: string) {
+        update(() => {
+          store.clearPendingSessionTitle(workspaceCwd, sessionId);
+        });
+      },
       setPendingSessionTitle(
         workspaceCwd: string,
         sessionId: string,
