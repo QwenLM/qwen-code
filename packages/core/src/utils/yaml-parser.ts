@@ -312,21 +312,44 @@ function parseValue(value: string): unknown {
 }
 
 /**
- * A quoted scalar, or the whitespace and `#` that open a comment after one.
+ * Whether the quote at `index` opens a quoted scalar: it starts the value,
+ * or a flow item does (the character before it, spaces aside, is a flow
+ * opener, a separator or a mapping indicator).
  */
-const QUOTED_OR_COMMENT = /"(?:\\.|[^"\\])*"|'(?:''|[^'])*'|(\s#)/g;
+function opensQuotedScalar(value: string, index: number): boolean {
+  if (index === 0) return true;
+  const before = value.slice(0, index).trimEnd();
+  return ['[', '{', ',', ':'].includes(before.charAt(before.length - 1));
+}
 
 /**
  * A value without the comment after it: a `#` at the start or after
- * whitespace opens one, unless it sits inside a quoted scalar.
+ * whitespace opens one, unless it sits inside a quoted scalar or a quoted
+ * item of a flow collection. A quote opens a scalar only where one can
+ * start — a plain scalar may hold apostrophes of its own, and `don't #
+ * it's old` is `don't` with a comment (#17323 R18-1).
  */
 function stripComment(value: string): string {
   if (value.startsWith('#')) {
     return '';
   }
-  for (const match of value.matchAll(QUOTED_OR_COMMENT)) {
-    if (match[1]) {
-      return value.slice(0, match.index ?? 0).trim();
+  let quote = '';
+  for (let i = 0; i < value.length; i++) {
+    const char = value.charAt(i);
+    if (quote) {
+      if (quote === '"' && char === '\\') {
+        i++;
+      } else if (char === quote) {
+        if (quote === "'" && value.charAt(i + 1) === "'") {
+          i++;
+        } else {
+          quote = '';
+        }
+      }
+    } else if ((char === '"' || char === "'") && opensQuotedScalar(value, i)) {
+      quote = char;
+    } else if (char === '#' && /\s/.test(value.charAt(i - 1))) {
+      return value.slice(0, i).trimEnd();
     }
   }
   return value;

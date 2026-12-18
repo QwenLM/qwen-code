@@ -166,6 +166,23 @@ describe('yaml-parser', () => {
       expect(result['quoted']).toBe('a " # b');
     });
 
+    it('should cut a comment after a plain value that holds a quote', () => {
+      // #17323 R18-1: an apostrophe in a plain value opens no quoted scalar;
+      // only a quote that starts the value or a flow item does.
+      const input = [
+        "plain: Don't use this # it's broken",
+        `feet: 5'11" # note`,
+        "team: [jira, o'brien] # note",
+        "quoted item: [jira, 'o''brien #1'] # note",
+        'broken: [unclosed',
+      ].join('\n');
+      const result = parse(input);
+      expect(result['plain']).toBe("Don't use this");
+      expect(result['feet']).toBe(`5'11"`);
+      expect(result['team']).toBe("[jira, o'brien]");
+      expect(result['quoted item']).toBe("[jira, 'o''brien #1']");
+    });
+
     it('should keep a value the fallback cannot decode as written', () => {
       const input = [
         "unclosed: 'jira",

@@ -96,6 +96,14 @@ describe('parseSkillContent: the mcp field through the real YAML parser', () => 
       'c',
     ]);
   });
+  it('cuts a comment after a plain name that holds an apostrophe', () => {
+    // #17323 R18-1: an apostrophe in a plain name is a character of the
+    // name, not the start of a quoted scalar.
+    const tabIndented = 'x:\n\ty: 1';
+    expect(mcpServers("mcp: o'brien # don't\n" + tabIndented)).toEqual([
+      "o'brien",
+    ]);
+  });
   it('keeps a name the full parser decoded as it is', () => {
     // #17323 R16-1: a `#` or a quote inside a decoded name is data, so the
     // repair for the fallback must not touch it.
