@@ -77,6 +77,17 @@ class ActionApprovalWaitTimingTest {
         assertThat(repo.findPhaseDiagnostics("exec-act-1").orElseThrow().phaseTimings())
                 .isEqualTo(new ToolPhaseTimings(null, 15L, null, null));
 
+        // Negative createdAt must be ignored even when occurredAt is non-negative.
+        ObjectNode negativeCreatedOptions = MAPPER.createObjectNode()
+                .put("turnId", "prompt-act-1")
+                .put("functionCallId", "call-act-1")
+                .put("createdAt", -500L);
+        ActionApprovalWaitTiming.recordDecidedApprovalWait(
+                jdbc, "tenant-act", "sess-act-1", negativeCreatedOptions,
+                MAPPER.createObjectNode().put("occurredAt", 100L));
+        assertThat(repo.findPhaseDiagnostics("exec-act-1").orElseThrow().phaseTimings())
+                .isEqualTo(new ToolPhaseTimings(null, 15L, null, null));
+
         // Matching tenant merges approvalWaitMs while keeping previously recorded runtimeWaitMs.
         ActionApprovalWaitTiming.recordDecidedApprovalWait(
                 jdbc, "tenant-act", "sess-act-1", options, validEvent);
@@ -176,5 +187,26 @@ class ActionApprovalWaitTimingTest {
         repo.mergePhaseTimings("exec-neg-1", new ToolPhaseTimings(null, 7L, null, null));
         assertThat(repo.findPhaseDiagnostics("exec-neg-1").orElseThrow().phaseTimings())
                 .isEqualTo(new ToolPhaseTimings(null, 7L, null, null));
+
+        repo.findOrCreate(new ToolExecutionRecord(
+                "exec-neg-2", "idem-neg-2", binding.getBindingId(), binding.getGeneration(),
+                "sess-neg-2", "rt-neg-2", "prompt-neg-2", "call-neg-2",
+                "sha256:" + "f".repeat(64),
+                Map.of("sessionId", "rt-neg-2", "promptId", "prompt-neg-2",
+                        "callId", "call-neg-2", "argsDigest", "sha256:" + "f".repeat(64)),
+                ToolExecutionRecord.State.PREPARED, null, null, 0L, false,
+                null, null, 0L, 0L, null));
+        ObjectNode backwardOptions = MAPPER.createObjectNode().put("turnId", "prompt-neg-2")
+                .put("functionCallId", "call-neg-2").put("createdAt", 3000L);
+        jdbc.update("INSERT INTO ma_session_record (tenant_id, workspace_id, session_id, domain,"
+                        + " record_id, revision, gmt_create, settled_at, record_kind, state,"
+                        + " action_id, action_version, options_json, prompt_id)"
+                        + " VALUES (?, 'ws-neg', 'sess-neg-2', 'action', ?, 1, 3000, 2000, 'ACTION',"
+                        + " 'decided', ?, 1, ?, 'prompt-neg-2')",
+                "tenant-neg", "tool_approval_" + "d".repeat(32), "tool_approval_" + "d".repeat(32),
+                backwardOptions.toString());
+        repo.mergePhaseTimings("exec-neg-2", new ToolPhaseTimings(null, 8L, null, null));
+        assertThat(repo.findPhaseDiagnostics("exec-neg-2").orElseThrow().phaseTimings())
+                .isEqualTo(new ToolPhaseTimings(null, 8L, null, null));
     }
 }
