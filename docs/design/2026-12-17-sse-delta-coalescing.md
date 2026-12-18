@@ -16,7 +16,7 @@ Both single-session SSE (`GET /session/:id/events`) and multiplexed SSE (`GET /e
 
 Although the ACP child emitter (`StreamDeltaCoalescer` in `packages/cli/src/acp-integration/session/emitters/stream-delta-coalescer.ts`) already micro-batches upstream chunks on ACP-emitted paths, the daemon SSE egress also serves direct `EventBus` publishers, hosted/virtual subagent streams, burst catch-up replay, and multiplexed multi-session streams. Adding an egress-side coalescer at the SSE route boundary reduces wire frame pressure uniformly across all SSE subscribers without altering `EventBus` ring storage, replay cursors, or wire protocol schemas.
 
-Because the ACP emitter batches at a 24 ms / 4 KiB cadence, the egress window (default 12 ms) usually sees at most one ACP batch per window: on that path it folds few frames and adds up to one window of hold latency. Egress coalescing therefore targets direct `EventBus` bursts, replay catch-up, and producers that do not pre-batch; operators can tune or disable the hold with `QWEN_SERVE_SSE_COALESCE_MS` (`0` disables coalescing).
+Because the ACP emitter already batches at a 24 ms / 4 KiB cadence, holding every idle batch for an extra 12 ms at SSE egress would add latency with zero frame reduction on that path. The egress coalescer therefore uses an **idle-state leading-edge macrotask flush (`0 ms`) + active-stream bounded window (`windowMs`, default `12 ms`)**: when a delta arrives while idle (`>= windowMs` since the last settled delta emit, or on the first delta), a `0 ms` timer lets any same-tick `EventBus` burst fold into a single frame before flushing with `~0 ms` added hold; subsequent deltas arriving within `< windowMs` (rapid streams or post-`drain` backpressure) enter the `windowMs` coalescing window. Operators can still tune or disable the window with `QWEN_SERVE_SSE_COALESCE_MS` (`0` disables coalescing).
 
 ### Non-Goals
 
@@ -117,17 +117,21 @@ Setting `QWEN_SERVE_SSE_COALESCE_MS=0` provides an immediate zero-code rollback 
 
 ### Real HTTP Benchmarks (Freshly Built `packages/cli/dist`, `GET /session/:id/events`)
 
-| Scenario                              | `windowMs`         | Source Events | Wire Frames | Frame Reduction | Wire Bytes | Byte Reduction | Final `Last-Event-ID` |
-| ------------------------------------- | ------------------ | ------------- | ----------- | --------------- | ---------- | -------------- | --------------------- |
-| 1,000-token burst (`maxQueued=2048`)  | `0` (pass-through) | 1,000         | 1,000       | 0.0%            | 249,191 B  | 0.0%           | `1000`                |
-| 1,000-token burst (`maxQueued=2048`)  | `12` (default)     | 1,000         | 1           | 99.9%           | 2,654 B    | 98.9%          | `1000`                |
-| 200-token paced stream (2 ms cadence) | `0` (pass-through) | 200           | 200         | 0.0%            | 50,089 B   | 0.0%           | `200`                 |
-| 200-token paced stream (2 ms cadence) | `12` (default)     | 200           | 34          | 83.0%           | 9,269 B    | 81.5%          | `200`                 |
+| Scenario                                                   | `windowMs`         | Source Events | Wire Frames | Frame Reduction | Wire Bytes / Outcome        | Final `Last-Event-ID` |
+| ---------------------------------------------------------- | ------------------ | ------------- | ----------- | --------------- | --------------------------- | --------------------- |
+| 1,000-token burst (`maxQueued=2048`)                       | `0` (pass-through) | 1,000         | 1,000       | 0.0%            | 248,799 B (0.0%)            | `1000`                |
+| 1,000-token burst (`maxQueued=2048`)                       | `12` (default)     | 1,000         | 1           | 99.9%           | 2,262 B (-99.1%)            | `1000`                |
+| 200-token paced stream (2 ms cadence)                      | `0` (pass-through) | 200           | 200         | 0.0%            | 50,089 B (0.0%)             | `200`                 |
+| 200-token paced stream (2 ms cadence)                      | `12` (default)     | 200           | 34          | 83.0%           | 9,265 B (-81.5%)            | `200`                 |
+| ACP `StreamDeltaCoalescer` (60 tokens @ 5 ms, 24 ms/4 KiB) | `0` vs `12`        | 13 batches    | 13 vs 13    | 0.0% (no hold)  | first wire `0.75 vs 1.4 ms` | byte-exact            |
+| Slow-drain queue pressure (`maxQueued=16`, 48 @ 1 ms)      | `0` vs `12`        | 48            | 3 vs 4      | n/a (evicted)   | `evicted` vs `0 evictions`  | `3` vs `48`           |
 
 All runs verified byte-exact reconstructed text and monotonic final `Last-Event-ID`.
 
 ### Automated Test Coverage
 
 - `packages/cli/src/serve/routes/sse-delta-coalescer.test.ts`: Window env/override clamping (`0`, `-5`, `NaN`, `Infinity`, `1001`, `9999999`, 400-digit overflow), 1,000-token burst reduction (`>= 70%`), `Last-Event-ID` and `earliestServerTimestamp` metadata, 0 ms boundary flushes, deep-freeze immutability, attribution allowlist / discrete-frame fail-closed matrix, UTF-8 byte cap, `windowMs=0` pass-through, `dispose()` timer cleanup, slow-drain concurrent boundary serialization, backpressure propagation without unbounded stacking, incompatible rollover under drain, concurrent unawaited push/flush FIFO ordering, and zero `unhandledRejection` under background/sync/hook failures.
+- `packages/cli/src/serve/routes/sse-delta-coalescer.metadata.test.ts`: Per-record `update._meta.timestamp` folding preserving base metadata, and idle `0 ms` leading-edge vs active `windowMs` switching.
 - `packages/cli/src/serve/routes/sse-events-coalescing.test.ts`: Real HTTP `GET /session/:id/events` burst + boundary + `Last-Event-ID` resume, `replay_complete` telemetry and earliest-timestamp lag accuracy, background timer `res.write` error `closeReason: 'socket_error'` attribution, `/events/multiplex` multi-session isolation, `DELETE` pending-delta discard + backpressured `writeChain` ghost-frame suppression, and shared-stream backpressure serialization + occupancy cleanup.
-- Existing regressions: `sse-events-multiplex.test.ts`, `process-env-guard.test.ts`, `server.test.ts -t "GET /session/:id/events"`, and `scripts/ts-file-size-ratchet.mjs`.
+- `packages/cli/src/serve/routes/sse-events-coalescing.edge.test.ts`: Non-socket background `formatSseFrame` failure `closeReason: 'iterator_error'` attribution (M11), synchronous `clearTimeout` verification on multiplex `DELETE` (M13), real `StreamDeltaCoalescer` ACP-cadence zero-hold delivery (F1), and real `maxQueued=16` slow-drain `client_evicted` (`queue_overflow`) prevention A/B (`windowMs=0` vs `12`).
+- Existing regressions: `sse-events-multiplex.test.ts`, `process-env-guard.test.ts`, `server.sse-stream.test.ts`, `server.sse-admission.test.ts`, and `scripts/ts-file-size-ratchet.mjs`.

@@ -419,6 +419,7 @@ export function createSseDeltaCoalescer(
 
   let pending: PendingDelta | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let lastDeltaEmitAtMs: number | undefined;
   // Every push, flush, and timer-triggered background flush runs through one
   // strict FIFO serial chain so `options.emit` is always single-flight, frames
   // can never interleave or reorder under drain backpressure, and `push()`
@@ -471,6 +472,7 @@ export function createSseDeltaCoalescer(
   const invokeEmit = async (
     event: BridgeEvent,
     meta: SseCoalescerEmitMeta,
+    isDelta: boolean,
   ): Promise<SseCoalescerEmitOutcome> => {
     if (disposed || closed) {
       closed = true;
@@ -480,12 +482,25 @@ export function createSseDeltaCoalescer(
       const outcome = await options.emit(event, meta);
       if (outcome === 'closed') {
         closed = true;
+      } else if (isDelta) {
+        lastDeltaEmitAtMs = Date.now();
       }
       return outcome;
     } catch (error) {
       closed = true;
       throw error;
     }
+  };
+
+  // When idle (>= windowMs since the previous settled delta emit), arm a 0ms
+  // macrotask timer: same-tick EventBus bursts still coalesce into one frame
+  // before the timer fires, while pre-batched low-cadence streams (e.g. ACP
+  // 24ms emitter batches) pass through with ~0ms added hold. Rapid streams and
+  // backpressured drains fall inside `< windowMs` and coalesce for `windowMs`.
+  const computeFlushDelayMs = (): number => {
+    if (lastDeltaEmitAtMs === undefined) return 0;
+    const elapsed = Date.now() - lastDeltaEmitAtMs;
+    return elapsed >= 0 && elapsed < windowMs ? windowMs : 0;
   };
 
   const armTimer = (): void => {
@@ -501,6 +516,7 @@ export function createSseDeltaCoalescer(
           const outcome = await invokeEmit(
             materialized.event,
             materialized.meta,
+            true,
           );
           if (outcome === 'closed' && !disposed) {
             try {
@@ -523,7 +539,7 @@ export function createSseDeltaCoalescer(
           }
         }
       });
-    }, windowMs);
+    }, computeFlushDelayMs());
     timer.unref?.();
   };
 
@@ -561,19 +577,19 @@ export function createSseDeltaCoalescer(
       if (disposed || closed) return 'closed';
 
       if (windowMs <= 0) {
-        return invokeEmit(event, buildSingleEventMeta(event));
+        return invokeEmit(event, buildSingleEventMeta(event), false);
       }
 
       const parsed = parseCoalescableDelta(event);
       if (!parsed) {
         const prior = takePending();
         if (prior) {
-          const priorOutcome = await invokeEmit(prior.event, prior.meta);
+          const priorOutcome = await invokeEmit(prior.event, prior.meta, true);
           if (priorOutcome === 'closed' || disposed || closed) {
             return 'closed';
           }
         }
-        return invokeEmit(event, buildSingleEventMeta(event));
+        return invokeEmit(event, buildSingleEventMeta(event), false);
       }
 
       const textBytes = Buffer.byteLength(parsed.text, 'utf8');
@@ -585,13 +601,13 @@ export function createSseDeltaCoalescer(
       ) {
         const prior = takePending();
         if (prior) {
-          const priorOutcome = await invokeEmit(prior.event, prior.meta);
+          const priorOutcome = await invokeEmit(prior.event, prior.meta, true);
           if (priorOutcome === 'closed' || disposed || closed) {
             return 'closed';
           }
         }
         if (textBytes >= maxCoalescedBytes) {
-          return invokeEmit(event, buildSingleEventMeta(event));
+          return invokeEmit(event, buildSingleEventMeta(event), true);
         }
         startPending(event, parsed.text, textBytes);
         return 'settled';
@@ -618,13 +634,13 @@ export function createSseDeltaCoalescer(
 
         if (pending.bytes >= maxCoalescedBytes) {
           const current = takePending()!;
-          return invokeEmit(current.event, current.meta);
+          return invokeEmit(current.event, current.meta, true);
         }
         return 'settled';
       }
 
       if (textBytes >= maxCoalescedBytes) {
-        return invokeEmit(event, buildSingleEventMeta(event));
+        return invokeEmit(event, buildSingleEventMeta(event), true);
       }
 
       startPending(event, parsed.text, textBytes);
@@ -637,7 +653,7 @@ export function createSseDeltaCoalescer(
       if (disposed || closed) return 'closed';
       const current = takePending();
       if (!current) return 'settled';
-      return invokeEmit(current.event, current.meta);
+      return invokeEmit(current.event, current.meta, true);
     });
 
   const dispose = (): void => {

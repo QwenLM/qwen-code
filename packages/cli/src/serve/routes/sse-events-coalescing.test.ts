@@ -638,7 +638,16 @@ describe('SSE routes adjacent delta coalescing integration & adversarial suite',
     await mux.subscribe('sub-A', 'sess-A');
     await mux.subscribe('sub-B', 'sess-B');
 
-    // Part 1: Buffer deltas on sub-A, then DELETE before the 60ms timer fires -> zero ghost frames.
+    // Part 1: Emit one leading-edge delta on sub-A so subsequent deltas enter the
+    // active 60ms coalescing window, then DELETE before the window expires -> zero ghost frames.
+    publishTextDelta(busA, 'sess-A', 'pA', 'warmup-A');
+    await vi.waitFor(() => {
+      expect(
+        mux.received.some(
+          (f) => f['type'] === 'mux_event' && f['subscriptionId'] === 'sub-A',
+        ),
+      ).toBe(true);
+    });
     for (let i = 1; i <= 5; i += 1) {
       publishTextDelta(busA, 'sess-A', 'pA', `ghost-${i}-`);
     }
@@ -652,7 +661,10 @@ describe('SSE routes adjacent delta coalescing integration & adversarial suite',
     await new Promise((r) => setTimeout(r, 120));
 
     const ghostFrames = mux.received.filter(
-      (f) => f['type'] === 'mux_event' && f['subscriptionId'] === 'sub-A',
+      (f) =>
+        f['type'] === 'mux_event' &&
+        f['subscriptionId'] === 'sub-A' &&
+        extractText(f['event'] as Record<string, unknown>).includes('ghost-'),
     );
     expect(ghostFrames).toHaveLength(0);
 

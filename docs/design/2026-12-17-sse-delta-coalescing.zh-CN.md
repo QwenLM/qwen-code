@@ -16,7 +16,7 @@
 
 尽管 ACP 子进程侧的 `StreamDeltaCoalescer`（`packages/cli/src/acp-integration/session/emitters/stream-delta-coalescer.ts`）已经对 ACP 路径做了微批合并，但 daemon SSE 出口还同时承接直接 `EventBus` 发布者、托管/虚拟子代理流、回放追赶与多会话复用流。在 SSE 路由出口增加短窗合批层，可以在不改动 `EventBus` 环形缓冲、不改动回放游标、不引入新线协议的前提下，为全部 SSE 订阅者统一削减写帧压力。
 
-由于 ACP 侧按 24 ms / 4 KiB 节奏合批，出口短窗（默认 12 ms）通常每个窗口最多收到一批 ACP 批量事件：在该路径上合批的帧数收益有限，并会引入最多一个窗口的暂存延迟。因此出口合批主要面向直接 `EventBus` 突发、回放追赶与未预合批的生产者；运维可用 `QWEN_SERVE_SSE_COALESCE_MS` 调节或关闭（`0` 关闭暂存）。
+由于 ACP 侧已按 24 ms / 4 KiB 节奏合批，若 SSE 出口对每一批空闲到达的帧都再固定暂存 12 ms，会在该路径引入额外延迟而无降帧收益。因此出口合批器采用**空闲态 `0 ms` 瞬发合批 + 活跃流 `windowMs`（默认 `12 ms`）短窗合批**：当流处于空闲态（首帧或距上次 delta 落定 `>= windowMs`）时，挂起 `0 ms` 宏任务定时器——同一 tick 内的 `EventBus` 突发仍会在微任务阶段合并成单帧后立刻发出，而 ACP 24 ms 节奏的预合批帧几乎以 `~0 ms` 额外延迟透传；当后续帧在 `< windowMs` 内连续到达（高频节奏流或刚经历 `drain` 背压）时，自动进入 `windowMs` 合批短窗。运维仍可通过 `QWEN_SERVE_SSE_COALESCE_MS` 调节窗口或设为 `0` 即时关闭。
 
 ### 非目标
 
@@ -117,17 +117,21 @@
 
 ### 真实 HTTP 压测（基于本分支最新构建 `packages/cli/dist`，`GET /session/:id/events`）
 
-| 压测场景                             | `windowMs`      | 源事件数 | 线帧数 | 降帧率 | 线字节数  | 字节削减率 | 末帧 `Last-Event-ID` |
-| ------------------------------------ | --------------- | -------- | ------ | ------ | --------- | ---------- | -------------------- |
-| 1,000 token 突发（`maxQueued=2048`） | `0`（直通基线） | 1,000    | 1,000  | 0.0%   | 249,191 B | 0.0%       | `1000`               |
-| 1,000 token 突发（`maxQueued=2048`） | `12`（默认）    | 1,000    | 1      | 99.9%  | 2,654 B   | 98.9%      | `1000`               |
-| 200 token 节奏流（2 ms 间隔）        | `0`（直通基线） | 200      | 200    | 0.0%   | 50,089 B  | 0.0%       | `200`                |
-| 200 token 节奏流（2 ms 间隔）        | `12`（默认）    | 200      | 34     | 83.0%  | 9,269 B   | 81.5%      | `200`                |
+| 压测场景                                                    | `windowMs`      | 源事件数 | 线帧数   | 降帧率         | 线字节数 / 结果              | 末帧 `Last-Event-ID` |
+| ----------------------------------------------------------- | --------------- | -------- | -------- | -------------- | ---------------------------- | -------------------- |
+| 1,000 token 突发（`maxQueued=2048`）                        | `0`（直通基线） | 1,000    | 1,000    | 0.0%           | 248,799 B（0.0%）            | `1000`               |
+| 1,000 token 突发（`maxQueued=2048`）                        | `12`（默认）    | 1,000    | 1        | 99.9%          | 2,262 B（-99.1%）            | `1000`               |
+| 200 token 节奏流（2 ms 间隔）                               | `0`（直通基线） | 200      | 200      | 0.0%           | 50,089 B（0.0%）             | `200`                |
+| 200 token 节奏流（2 ms 间隔）                               | `12`（默认）    | 200      | 34       | 83.0%          | 9,265 B（-81.5%）            | `200`                |
+| ACP `StreamDeltaCoalescer`（60 tokens @ 5 ms，24 ms/4 KiB） | `0` vs `12`     | 13 批    | 13 vs 13 | 0.0%（零暂存） | 首帧 `0.75 vs 1.4 ms`        | 文本逐字节一致       |
+| 慢写队列压力（`maxQueued=16`，48 @ 1 ms）                   | `0` vs `12`     | 48       | 3 vs 4   | —（基线驱逐）  | `client_evicted` vs `0 驱逐` | `3` vs `48`          |
 
 所有压测均已校验还原文本字节级完全一致、末帧 `Last-Event-ID` 严格单调无缺失。
 
 ### 自动化测试覆盖
 
 - `packages/cli/src/serve/routes/sse-delta-coalescer.test.ts`：环境变量与参数覆盖钳制（`0`、`-5`、`NaN`、`Infinity`、`1001`、`9999999`、400 位整数溢出）、1,000 token 突发降帧（`>= 70%`）、`Last-Event-ID` 与 `earliestServerTimestamp` 元信息、0 ms 边界刷新、`deepFreeze` 不可变性、白名单与离散 `_meta` 拒绝矩阵、UTF-8 字节上限、`windowMs=0` 直通、`dispose()` 定时器清理、慢写 `drain` 背压与并发边界保序、背压回传防无界堆积、切批遇背压不提前启动窗口、并发未 await 的 `push`/`flush` 单飞保序、以及后台/同步/回调异常下零 `unhandledRejection`。
+- `packages/cli/src/serve/routes/sse-delta-coalescer.metadata.test.ts`：逐条不同 `update._meta.timestamp` 合并并保留基础元数据，以及空闲态 `0 ms` 瞬发与活跃流 `windowMs` 切换。
 - `packages/cli/src/serve/routes/sse-events-coalescing.test.ts`：真实 HTTP `GET /session/:id/events` 突发合批 + 边界刷新 + `Last-Event-ID` 断点续传、`replay_complete` 切换与 `maxLivePublishToWriteSettledMs` 精确性、后台定时写失败 `closeReason: 'socket_error'` 归因、`/events/multiplex` 跨会话隔离、`DELETE` 退订丢弃未发缓冲及背压 `writeChain` 幽灵帧拦截、以及双会话共享物理流背压串行化与连接占用清理。
-- 既有回归测试：`sse-events-multiplex.test.ts`、`process-env-guard.test.ts`、`server.test.ts -t "GET /session/:id/events"` 与 `scripts/ts-file-size-ratchet.mjs`。
+- `packages/cli/src/serve/routes/sse-events-coalescing.edge.test.ts`：非 socket 后台 `formatSseFrame` 异常的 `closeReason: 'iterator_error'` 归因（M11）、多路 `DELETE` 退订同步 `clearTimeout` 校验（M13）、真实 `StreamDeltaCoalescer` ACP 节奏零额外延迟送达（F1）、以及 `maxQueued=16` 慢 `drain` 背压下 `client_evicted`（`queue_overflow`）防驱逐 A/B 实测（`windowMs=0` vs `12`）。
+- 既有回归测试：`sse-events-multiplex.test.ts`、`process-env-guard.test.ts`、`server.sse-stream.test.ts`、`server.sse-admission.test.ts` 与 `scripts/ts-file-size-ratchet.mjs`。
