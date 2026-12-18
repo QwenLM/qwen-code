@@ -25,9 +25,34 @@ describe('StreamingToolCallParser identity and whitespace edges', () => {
     parser.addChunk(0, '', undefined, 'old_fn');
     parser.addChunk(0, '', 'call_2', 'new_fn');
     parser.addChunk(0, '{"a":1}');
+    expect(parser.hasConflictingToolCallIdentity()).toBe(false);
     expect(parser.getCompletedToolCalls()).toEqual([
       toolCall('call_2', 'new_fn', { a: 1 }, 0),
     ]);
+  });
+
+  it('refreshes a stale anonymous name identically when the adopting chunk also carries args', () => {
+    parser.addChunk(0, '', undefined, 'old_fn');
+    parser.addChunk(0, '{"a":1}', 'call_2', 'new_fn');
+    expect(parser.hasConflictingToolCallIdentity()).toBe(false);
+    expect(parser.getCompletedToolCalls()).toEqual([
+      toolCall('call_2', 'new_fn', { a: 1 }, 0),
+    ]);
+  });
+
+  it('keeps the original name on an id-less name-only delta for an incomplete call', () => {
+    parser.addChunk(0, '{"a":', 'call_1', 'fn1');
+    parser.addChunk(0, '', undefined, 'fn2');
+    parser.addChunk(0, '1}');
+    expect(parser.getCompletedToolCalls()).toEqual([
+      toolCall('call_1', 'fn1', { a: 1 }, 0),
+    ]);
+  });
+
+  it('refreshes an anonymous name when the existing non-empty buffer is malformed JSON', () => {
+    parser.addChunk(0, 'not-json', undefined, 'old_fn');
+    parser.addChunk(0, '', 'call_2', 'new_fn');
+    expect(parser.getToolCallMeta(0)).toEqual({ id: 'call_2', name: 'new_fn' });
   });
 
   it('refreshes a stale anonymous name when a new ID adopts an incomplete remapped slot', () => {

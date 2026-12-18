@@ -28,10 +28,12 @@ function appendPart(parts: Part[], text: string, mode: ParserMode): void {
   parts.push(mode === 'thought' ? { text, thought: true } : { text });
 }
 
-// ASCII-only lowercasing preserves UTF-16 code unit indices; full Unicode
-// toLowerCase() expands characters like U+0130 ('İ' -> 'i\u0307') and shifts
-// subsequent tag offsets relative to `this.buffer`.
+// ASCII-only lowercasing preserves UTF-16 code unit indices and matches
+// HTML/XML ASCII tag-name folding (intentionally leaving non-ASCII characters
+// like U+0130 'İ' and U+212A 'K' unfolded). Pure ASCII inputs take the native
+// `toLowerCase()` fast path because ASCII folding cannot expand code units.
 function toAsciiLowerCase(input: string): string {
+  if (!/[\u0080-\uFFFF]/.test(input)) return input.toLowerCase();
   if (!/[A-Z]/.test(input)) return input;
   return input.replace(/[A-Z]/g, (ch) =>
     String.fromCharCode(ch.charCodeAt(0) + 32),
@@ -40,8 +42,8 @@ function toAsciiLowerCase(input: string): string {
 
 /**
  * Check whether the suffix starting at `offset` in the pre-computed
- * lowercase buffer is a prefix of any tag. The caller MUST pass a
- * fully-lowercased buffer to avoid repeated `toLowerCase()` allocations.
+ * ASCII-lowercased buffer is a prefix of any tag. The caller MUST pass an
+ * ASCII-lowercased buffer to avoid repeated case-folding allocations.
  */
 function isPrefixOfAnyTag(
   lower: string,

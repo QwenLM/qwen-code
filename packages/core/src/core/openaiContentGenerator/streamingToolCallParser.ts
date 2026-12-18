@@ -23,6 +23,18 @@ function isCompleteJsonBuffer(buffer: string, depth: number): boolean {
   }
 }
 
+function canRefreshToolName(
+  previousId: string | undefined,
+  incomingId: string | undefined,
+  currentBuffer: string,
+  currentDepth: number,
+): boolean {
+  if (!incomingId) return false;
+  return previousId
+    ? previousId !== incomingId
+    : !isCompleteJsonBuffer(currentBuffer, currentDepth);
+}
+
 /**
  * Type definition for the result of parsing a JSON chunk in tool calls
  */
@@ -256,10 +268,7 @@ export class StreamingToolCallParser {
         validName &&
         (!meta.name ||
           (meta.name !== validName &&
-            Boolean(id) &&
-            (previousId
-              ? previousId !== id
-              : !isCompleteJsonBuffer(currentBuffer, currentDepth))))
+            canRefreshToolName(previousId, id, currentBuffer, currentDepth)))
       ) {
         meta.name = validName;
       }
@@ -289,10 +298,14 @@ export class StreamingToolCallParser {
     }
 
     // Update metadata
-    const identityChanged = Boolean(id && meta.id && meta.id !== id);
+    const previousId = meta.id;
     if (id) meta.id = id;
     if (validName) {
-      if (!identityChanged && meta.name && meta.name !== validName) {
+      if (
+        meta.name &&
+        meta.name !== validName &&
+        !canRefreshToolName(previousId, id, currentBuffer, currentDepth)
+      ) {
         this.conflictingToolCallIdentity = true;
       } else {
         meta.name = validName;
