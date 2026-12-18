@@ -178,8 +178,8 @@ describe('inboxRoutes', () => {
     const exp = rows.map(([p, m, endpoint, apiKey]) =>
       mkRoute(p, m, { endpoint, apiKey }),
     );
-    expect(routes.map(({ registryRouteKey, ...route }) => route)).toEqual(
-      exp.map(({ registryRouteKey, ...route }) => route),
+    expect(routes.map(({ registryRouteKey: _key, ...route }) => route)).toEqual(
+      exp.map(({ registryRouteKey: _key, ...route }) => route),
     );
     expect(
       routes.every((route) =>

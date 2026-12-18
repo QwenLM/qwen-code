@@ -86,6 +86,7 @@ interface CompletionOptions {
   anthropicProxyIdentity?: boolean;
   allowAnthropicThinking?: boolean;
   requireAnthropicEndTurn?: boolean;
+  requireGeminiStop?: boolean;
 }
 
 const SUPERVISOR_COMPLETION: CompletionOptions = {
@@ -94,6 +95,7 @@ const SUPERVISOR_COMPLETION: CompletionOptions = {
   anthropicProxyIdentity: true,
   allowAnthropicThinking: true,
   requireAnthropicEndTurn: true,
+  requireGeminiStop: true,
 };
 
 function isAnthropicNativeEndpoint(endpoint: string): boolean {
@@ -287,16 +289,24 @@ const geminiPart = z
       !Object.hasOwn(part, 'functionResponse'),
   );
 
-const geminiReply = z.object({
-  candidates: z.tuple([
-    z.object({
-      content: z.object({
-        role: z.literal('model').optional(),
-        parts: z.array(geminiPart).min(1),
-      }),
-    }),
-  ]),
+const geminiCandidate = z.object({
+  content: z.object({
+    role: z.literal('model').optional(),
+    parts: z.array(geminiPart).min(1),
+  }),
 });
+
+function geminiReplySchema(requireStop: boolean) {
+  return z.object({
+    candidates: z.tuple([
+      requireStop
+        ? geminiCandidate.extend({
+            finishReason: z.literal('STOP').optional(),
+          })
+        : geminiCandidate,
+    ]),
+  });
+}
 
 function anthropicHeaders(
   route: InboxCompletionRoute,
@@ -429,7 +439,9 @@ function parseResponse(
       return validated.data;
     }
     case 'gemini': {
-      const parsed = geminiReply.safeParse(payload);
+      const parsed = geminiReplySchema(
+        options.requireGeminiStop === true,
+      ).safeParse(payload);
       if (!parsed.success)
         throw new CompletionError('invalid', 'Invalid inbox response');
       const joined = parsed.data.candidates[0].content.parts

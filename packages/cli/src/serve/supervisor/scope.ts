@@ -34,7 +34,10 @@ import {
   type SnapshotCache,
   type SupervisorSnapshot,
 } from './snapshot.js';
-import { createSupervisorTriage } from './triage.js';
+import {
+  createSupervisorTriage,
+  type SupervisorTriageOptions,
+} from './triage.js';
 
 interface Selection {
   workspaceId: string;
@@ -311,8 +314,8 @@ async function readScope(
   };
 }
 
-export function createSupervisorScope() {
-  const classify = createSupervisorTriage();
+export function createSupervisorScope(options: SupervisorTriageOptions = {}) {
+  const classify = createSupervisorTriage(options);
   const caches = new WeakMap<WorkspaceRuntime, SnapshotCache>();
   return {
     async readAuthorizedScope(

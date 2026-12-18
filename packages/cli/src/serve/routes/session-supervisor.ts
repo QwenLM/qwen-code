@@ -219,7 +219,12 @@ export function registerSessionSupervisorRoutes<T extends Scope>(
         if (!admission || admission.deduplicated)
           res.status(409).json({ status: 'stale' });
         else res.json({ status: 'sent' });
-      } catch {
+      } catch (error) {
+        deps.daemonLog?.warn('session supervisor follow-up failed', {
+          workspaceId,
+          sessionId,
+          errorName: error instanceof Error ? error.name : typeof error,
+        });
         if (!res.destroyed) res.status(503).json({ status: 'unavailable' });
       }
     },
@@ -397,8 +402,14 @@ export function registerSessionSupervisorRoutes<T extends Scope>(
           round.candidates.set(key, candidate);
         rounds.set(runtime, round);
         res.json({ items: results, roundId: round.id });
-      } catch {
-        if (!signal.aborted) rejectBatch(502, 'Supervisor unavailable');
+      } catch (error) {
+        if (!signal.aborted) {
+          deps.daemonLog?.warn('session supervisor triage failed', {
+            workspaceId,
+            errorName: error instanceof Error ? error.name : typeof error,
+          });
+          rejectBatch(502, 'Supervisor unavailable');
+        }
       } finally {
         clearTimeout(timer);
         res.off('close', cancel);

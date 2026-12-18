@@ -3974,7 +3974,14 @@ export function createServeApp(
 
   registerSessionCatalogRoutes(app, workspaceRegistry);
   registerSessionSupervisorRoutes(app, {
-    ...createSupervisorScope(),
+    ...createSupervisorScope({
+      onInvalid: (event) =>
+        daemonLog?.warn('session supervisor rejected model item', {
+          workspaceId: event.workspaceId,
+          sessionId: event.sessionId,
+          reason: event.reason,
+        }),
+    }),
     workspaceRegistry,
     archiveCoordinator,
     runtimeToken: opts.token,
