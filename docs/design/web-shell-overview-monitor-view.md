@@ -77,7 +77,8 @@ catalog.
 - A new `OverviewViewSwitch` component uses the shared `components/ui`
   `ToggleGroup` primitives with List / Monitor cards items. It sits in the
   existing Session Overview top toolbar after search and workspace filter,
-  before Refresh. Both items carry `min-h-11 min-w-11` on narrow viewports
+  before Refresh; the narrow mobile toolbar carries the same icon-only switch
+  in its top row. Both items carry `min-h-11 min-w-11` on narrow viewports
   (dropping to compact `sm:min-h-7 sm:min-w-7` on desktop) to satisfy the 44px
   touch target without adding a row.
 - `overview-view-mode.ts` owns the `'list' | 'cards'` mode type and
@@ -88,8 +89,9 @@ catalog.
   filters, and group by parent) are hidden instead of becoming dead switches;
   hidden list filters neither trim the monitor cards nor filter the Managed
   fleet sections; after merging upstream's Sessions / Sub-sessions tabs, the
-  side session toggle lives in that tab row in compact form (44px icon-only
-  below `sm`), and the view switch is hidden while Sub-sessions is active. The
+  desktop side session toggle lives in that tab row in compact form (hidden on
+  narrow viewports per the mobile overview layout), and the view switch is
+  hidden while Sub-sessions is active. The
   view switch likewise collapses to 44px icons below `sm`
   (keeping labels at wider widths plus `aria-label`/`title`), so the 390px top
   toolbar stays on two rows even with the workspace filter present. The overview
@@ -115,7 +117,12 @@ catalog.
   single load-error alert. Live-state request and reconciliation failures are
   recorded per workspace so a failing secondary workspace still reaches that
   alert when the daemon advertises `workspace_session_live_state`, and the same
-  workspaces are treated as not-ready for split-pane pruning.
+  workspaces are treated as not-ready for split-pane pruning. If a live-state
+  failure falls back through another subscribed entry before the overview's
+  legacy catalog query subscribes, that later subscription still fetches its
+  own catalog page while live-state is failing (and a committed page clears the
+  workspace error), so the workspace neither disappears silently nor waits for
+  the retry timer.
 
 ### 3. Managed-Only Boundary
 

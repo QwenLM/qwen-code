@@ -845,6 +845,12 @@ export class SessionCatalogStore {
         entry.snapshot.stale ||
         retainedPageExpired)
     ) {
+      if (
+        this.liveStateFailureStreaks.has(query.workspaceCwd) &&
+        (entry.invalidated || subscriber.autoLoad)
+      ) {
+        this.requestBackground(entry, 'initial', true);
+      }
       this.requestLiveStateRefresh(query.workspaceCwd, 'interactive');
     }
     this.updateVisibilityListener();
@@ -1733,9 +1739,18 @@ export class SessionCatalogStore {
   private requestBackground(
     entry: CatalogEntry,
     priority: 'initial' | 'poll',
+    allowWhileLiveStateFailing = false,
   ): void {
     if (this.paused) return;
-    if (this.isWorkspaceLiveStateEnabled(entry.query.workspaceCwd)) return;
+    if (
+      this.isWorkspaceLiveStateEnabled(entry.query.workspaceCwd) &&
+      !(
+        allowWhileLiveStateFailing &&
+        this.liveStateFailureStreaks.has(entry.query.workspaceCwd)
+      )
+    ) {
+      return;
+    }
     if (this.isHidden()) {
       entry.nextPollAt = Date.now();
       this.setSnapshot(entry, { ...entry.snapshot, stale: true });
@@ -1889,6 +1904,7 @@ export class SessionCatalogStore {
                 },
                 { notifyWorkspacePages: true },
               );
+              this.clearLiveStateError(entry.query.workspaceCwd);
               this.resolveWaiters(entry, page);
             }
           },
