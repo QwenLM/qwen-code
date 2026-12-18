@@ -2069,18 +2069,14 @@ describe('voice-transcriber', () => {
     ].join('\n');
     expect(isKeytermEcho(wrappedCodeHallucination, globalKeyterms)).toBe(true);
 
-    // Normal longer technical dictation with 6-7 keyterms must pass through.
     const normalSpeech =
       'Please refactor the TypeScript middleware endpoint to handle async OAuth schema validation and then commit the changes to this worktree.';
     expect(isKeytermEcho(normalSpeech, globalKeyterms)).toBe(false);
 
-    // Repeating one keyterm many times does not satisfy unique keyterm coverage.
     expect(
       isKeytermEcho('async '.repeat(20) + 'please check this', globalKeyterms),
     ).toBe(false);
 
-    // Independent pins for each wrapped-echo conjunct (transcriptRatio < 0.9):
-    // 1. keyset.size < 16 (15 terms, 12 matched, ratio 0.80)
     const smallKeyset = Array.from({ length: 15 }, (_, i) => `term${i}`).join(
       ' ',
     );
@@ -2089,7 +2085,6 @@ describe('voice-transcriber', () => {
       ' extra filler words here';
     expect(isKeytermEcho(twelveMatchedWithFiller, smallKeyset)).toBe(false);
 
-    // 2. uniqueMatched < 12 (20 terms, 11 matched, ratio 0.55 >= 0.45)
     const mediumKeyset = Array.from({ length: 20 }, (_, i) => `term${i}`).join(
       ' ',
     );
@@ -2098,25 +2093,21 @@ describe('voice-transcriber', () => {
       ' extra filler words here';
     expect(isKeytermEcho(elevenMatchedWithFiller, mediumKeyset)).toBe(false);
 
-    // 3. uniqueKeytermRatio < 0.45 (31 terms, 13 matched >= 12, ratio ~0.42)
     const belowRatio =
       'We updated grep regex json yaml oauth webhook grpc dotfiles subagent worktree stdout stderr async in the migration guide today.';
     expect(isKeytermEcho(belowRatio, globalKeyterms)).toBe(false);
 
-    // Genuine technical dictation mentioning many built-in terms must pass.
     const denseTechnicalDictation =
       'In this TypeScript codebase we use async await with JSON and YAML, npm and pnpm for dependencies, then commit and rebase before we refactor the API endpoint middleware schema and tokenizer.';
     expect(isKeytermEcho(denseTechnicalDictation, globalKeyterms)).toBe(false);
     const longTechnicalParagraph = `${denseTechnicalDictation} We spent the afternoon reviewing the deployment checklist, updating the runbook, assigning owners for each rollout step, and confirming that the customer migration window still starts on Monday morning.`;
     expect(isKeytermEcho(longTechnicalParagraph, globalKeyterms)).toBe(false);
-    // Speaking literal brace characters without code syntax must not drop speech.
     expect(
       isKeytermEcho(
         `${denseTechnicalDictation} Use { and } when writing objects.`,
         globalKeyterms,
       ),
     ).toBe(false);
-    // Braces/brackets plus ordinary prose punctuation must stay speech too.
     for (const suffix of [
       ' Use { and } when writing objects: see the schema.',
       " Use '{' and '}' when writing objects.",
@@ -2133,19 +2124,22 @@ describe('voice-transcriber', () => {
       ' Use { and } and see https://example.com; it explains the schema.',
       " Use { and } with note: 'TypeScript', label: 'JSON', end.",
       ' Use { and } and write (items) => results.',
+      ' Use { and } with key: string and value: number.',
+      ' Use { and } with key: string;',
+      " Use { and } with 'note': 'TypeScript', 'label': 'JSON', end.",
+      ' Use { and } const arrow => result.',
+      ' Use { and }\nmemo: draft;\ntemp: note;',
     ]) {
       expect(
         isKeytermEcho(`${denseTechnicalDictation}${suffix}`, globalKeyterms),
       ).toBe(false);
     }
-    // Colon-quoted pairs without braces/brackets stay speech.
     expect(
       isKeytermEcho(
         `${denseTechnicalDictation} Note: 'TypeScript' and schema: 'YAML'.`,
         globalKeyterms,
       ),
     ).toBe(false);
-    // Arrow-only code scaffolding still counts as code syntax when wrapped.
     const arrowHallucination = [
       'const mapIt = (items) => {',
       "  return ['Qwen', 'MCP', 'grep', 'regex', 'localhost', 'codebase', 'TypeScript', 'JavaScript', 'JSON', 'YAML', 'OAuth', 'webhook', 'gRPC', 'dotfiles'];",
@@ -2154,8 +2148,6 @@ describe('voice-transcriber', () => {
     ].join('\n');
     expect(isKeytermEcho(arrowHallucination, globalKeyterms)).toBe(true);
 
-    // Code-scaffolded wrapped hallucinations whose non-keyterm code tokens
-    // dilute transcriptRatio below 0.55 are still wrapped echoes.
     const tsInterfaceHallucination = [
       'interface KeytermConfig {',
       '  items: string[];',
@@ -2231,21 +2223,35 @@ describe('voice-transcriber', () => {
       unquotedInterfaceHallucination.replace(/(\w+): string;/g, (_, k) =>
         field.replace('$1', k as string),
       );
+    const constArrowExpr = arrowHallucination.replace(
+      '(items) => {\n  return',
+      '(items) => items.map((item) => item.trim());\n  return',
+    );
     for (const transcript of [
       arrowHallucination.replace('(items) =>', 'items =>'),
+      arrowHallucination.replace(
+        'const mapIt = (items) => {',
+        'export default items => {',
+      ),
+      constArrowExpr,
+      constArrowExpr.replace('const ', 'let '),
+      constArrowExpr.replace('const ', 'var '),
+      constArrowExpr.replace('const mapIt =', 'function mapIt() { return'),
       unquotedInterfaceHallucination.replace(/\n/g, ' '),
       interfaceVariant('$1?: string;'),
       interfaceVariant('readonly $1: string;'),
       interfaceVariant('$1: Record<string, string>;'),
       interfaceVariant('"$1": string;'),
+      interfaceVariant('$1: readonly string[];'),
+      interfaceVariant('$1: TermId;'),
+      interfaceVariant('$1: Date;'),
+      jsonManifestHallucination.replace(/"([a-z]+)":/g, '$1:'),
       `${denseTechnicalDictation} const items = ['TypeScript', 'JSON'];`,
-      '{ /* generated qwen; mcp; grep; regex; localhost; codebase; typescript; javascript; manifest json; yaml; oauth; webhook; grpc; dotfiles; subagent; worktree; placeholder draft record entry value constant default note field temp copy marker sample; */ }',
+      '{/* generated qwen; mcp; grep; regex; localhost; codebase; typescript; javascript; manifest json; yaml; oauth; webhook; grpc; dotfiles; subagent; worktree; placeholder draft record entry value constant default note field temp copy marker sample; */}',
     ]) {
       expect(isKeytermEcho(transcript, globalKeyterms)).toBe(true);
     }
 
-    // 4. transcriptRatio < 0.55 floor (14/25 = 0.56 passes the floor;
-    //    14/26 = 0.538 drops below it).
     const floorKeyset = Array.from({ length: 31 }, (_, i) => `term${i}`).join(
       ' ',
     );

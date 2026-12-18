@@ -778,22 +778,29 @@ export function isKeytermEcho(
       overlap >= MIN_ABSOLUTE_KEYTERM_ECHO_TOKENS);
   const fieldDeclarations =
     transcript.match(
-      /(?:^|[\s;{,])(?:['"`][^'"`\n]+['"`]|[A-Za-z_$][\w$]*)\s*\??\s*:[ \t]*(?:string|number|boolean|unknown|any|object|never|void|bigint|symbol|(?:Record|Array|ReadonlyArray|Map|Set|Promise)<[^;{}\n]*>)\s*(?:\[\])?(?![A-Za-z0-9_$])\s*[;,]?/g,
+      /(?:^|[\s;{,])(?:['"`][^'"`\n]+['"`]|[A-Za-z_$][\w$]*)\s*\??\s*:[ \t]*(?:readonly[ \t]+)?(?:string|number|boolean|unknown|any|object|never|void|bigint|symbol|(?:Record|Array|ReadonlyArray|Map|Set|Promise)<[^;{}\n]*>)\s*(?:\[\])?(?![A-Za-z0-9_$])(?=\s*(?:[;},]|$))/gm,
     )?.length ?? 0;
-  const quotedFieldValues =
-    transcript.match(/['"`][^'"`\n]+['"`]\s*:\s*['"`][^'"`\n]+['"`]\s*[,;}\]]/g)
-      ?.length ?? 0;
+  const customFieldDeclarations =
+    transcript.match(
+      /(?:^|[\s;{},])[a-z_$][\w$]*\s*\??\s*:[ \t]*(?:readonly[ \t]+)?(?:Date|RegExp|Error|URL|URLSearchParams|ArrayBuffer|Uint8Array|[A-Z][a-z0-9_$]*[A-Z][A-Za-z0-9_$]*|[A-Z]{2,}[A-Za-z0-9_$]*)(?:<[^;{}\n]*>)?\s*(?:\[\])?(?![A-Za-z0-9_$])(?=\s*(?:[;},]|$))/gm,
+    )?.length ?? 0;
+  const objectLiteralPairs =
+    /\{[^{}]*(?:['"`][^'"`\n]+['"`]|[A-Za-z_$][\w$-]*)\s*:\s*['"`][^'"`\n]+['"`]\s*[,;}][^{}]*(?:['"`][^'"`\n]+['"`]|[A-Za-z_$][\w$-]*)\s*:\s*['"`][^'"`\n]+['"`]\s*[,;}]/.test(
+      transcript,
+    );
   const unquotedFieldValues =
     transcript.match(
       /(?:^|[\s;{,])[A-Za-z_$][\w$]*\s*[:=]\s*['"`][^'"`\n]+['"`]\s*[;}\]]/g,
     )?.length ?? 0;
   const hasCodeSyntax =
     /[{}[\]]/.test(transcript) &&
-    (/(?:[:=]\s*[[{]\s*['"`]|=>\s*[{[])/.test(transcript) ||
-      fieldDeclarations >= 2 ||
-      quotedFieldValues >= 2 ||
+    (/(?:[:=]\s*[[{]\s*['"`]|\b(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=\s*(?:\([^)\n]*\)|[A-Za-z_$][\w$]*)\s*=>|\breturn\s+(?:\([^)\n]*\)|[A-Za-z_$][\w$]*)\s*=>|=>\s*[{[])/.test(
+      transcript,
+    ) ||
+      fieldDeclarations + customFieldDeclarations >= 2 ||
+      objectLiteralPairs ||
       unquotedFieldValues >= 2 ||
-      /(?:^|\s)\/[/*][^\n]*;/.test(transcript));
+      /(?:^|[^:\w])\/[/*][^\n]*;/.test(transcript));
   const isWrappedEcho =
     keyset.size >= MIN_WRAPPED_ECHO_KEYSET_SIZE &&
     uniqueMatched >= MIN_WRAPPED_ECHO_UNIQUE_TOKENS &&
