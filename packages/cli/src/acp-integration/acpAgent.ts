@@ -225,6 +225,12 @@ import type {
   AuthenticateRequest,
   CancelNotification,
   ClientCapabilities,
+  DeleteSessionRequest,
+  DeleteSessionResponse,
+  CloseSessionRequest,
+  CloseSessionResponse,
+  ForkSessionRequest,
+  ForkSessionResponse,
   InitializeRequest,
   InitializeResponse,
   ListSessionsRequest,
@@ -300,7 +306,9 @@ import {
   UserFeedbackRating,
 } from '@qwen-code/qwen-code-core/telemetry/types.js';
 import { formatBtwToolCallNotice } from '../ui/utils/btw-view.js';
+import { deleteSession } from './session-delete.js';
 import { handleSessionRecap } from './session-recap-ext.js';
+import { forkSession } from './acp-agent-fork-session.js';
 import {
   abortControllerMaps,
   cancelSessionTitleSuggestion,
@@ -5949,6 +5957,7 @@ class QwenAgent implements Agent {
     const authMethods = pickAuthMethodsForAuthRequired(
       this.config.getCurrentAuthType?.() ?? this.config.getAuthType?.(),
       this.settings.merged.security?.auth?.enforcedType,
+      this.clientCapabilities?.auth?.terminal,
     );
     const version = process.env['CLI_VERSION'] || process.version;
 
@@ -5968,6 +5977,9 @@ class QwenAgent implements Agent {
           embeddedContext: true,
         },
         sessionCapabilities: {
+          delete: {},
+          close: {},
+          fork: {},
           list: {},
           resume: {},
         },
@@ -7416,6 +7428,64 @@ class QwenAgent implements Agent {
     await config.loadPausedBackgroundAgents(config.getSessionId());
     session.pendingRecoveredAgentsNotice =
       config.consumePendingRecoveredAgentsNotice();
+  }
+
+  async unstable_deleteSession(
+    params: DeleteSessionRequest,
+  ): Promise<DeleteSessionResponse> {
+    return deleteSession(
+      {
+        config: this.config,
+        findLiveSession: (sessionId) => this.sessions.get(sessionId),
+        closeLiveSession: (sessionId) =>
+          this.closeStoredSession(sessionId, { cancelReason: 'user' }),
+        runForRequest: (cwd, operation) =>
+          this.runWithPinnedRuntimeBaseDirForRequest(cwd, operation),
+        resolvePersistedSessionId: resolvePersistedSessionIdForRestore,
+      },
+      params,
+    );
+  }
+
+  async closeSession(
+    params: CloseSessionRequest,
+  ): Promise<CloseSessionResponse> {
+    if (
+      typeof params.sessionId !== 'string' ||
+      params.sessionId.trim().length === 0
+    ) {
+      throw RequestError.invalidParams(
+        undefined,
+        'Invalid or missing sessionId',
+      );
+    }
+    const sessionId = normalizeSessionIdForLookup(params.sessionId);
+    await sessionIdContext.run(sessionId, () =>
+      this.closeStoredSession(sessionId, { cancelReason: 'user' }),
+    );
+    return {};
+  }
+
+  async unstable_forkSession(
+    params: ForkSessionRequest,
+  ): Promise<ForkSessionResponse> {
+    return forkSession(
+      {
+        hostExecutionEngine: this.hostExecutionEngine,
+        requestedExecutionEngine,
+        resolvePersistedSessionIdForRestore,
+        daemonWorkspaceRoot: () => this.config.getTargetDir(),
+        getLiveSession: (sessionId) => this.sessions.get(sessionId),
+        assertLiveSessionScope: (config, settings, cwd) =>
+          this.assertLiveSessionScope(config, settings, cwd),
+        runExclusiveHistoryMutation: (sessionId, operation) =>
+          this.runExclusiveHistoryMutation(sessionId, operation),
+        runWithPinnedRuntimeBaseDir: (settings, cwd, operation) =>
+          this.runWithPinnedRuntimeBaseDir(settings, cwd, operation),
+        resumeSession: (request) => this.resumeSession(request),
+      },
+      params,
+    );
   }
 
   async listSessions(
@@ -18271,6 +18341,7 @@ class QwenAgent implements Agent {
         authenticate,
         subscriptionFallbackModel,
         settings.merged.security?.auth?.enforcedType,
+        this.clientCapabilities?.auth?.terminal,
       );
     } catch (error) {
       const auth = settings.merged.security?.auth;
@@ -18345,7 +18416,11 @@ class QwenAgent implements Agent {
     if (!selectedType) {
       throw RequestError.authRequired(
         {
-          authMethods: pickAuthMethodsForAuthRequired(undefined, enforcedType),
+          authMethods: pickAuthMethodsForAuthRequired(
+            undefined,
+            enforcedType,
+            this.clientCapabilities?.auth?.terminal,
+          ),
         },
         'Use /auth to sign in or configure a model first.',
       );
@@ -18369,6 +18444,7 @@ class QwenAgent implements Agent {
           authMethods: pickAuthMethodsForAuthRequired(
             selectedType,
             enforcedType,
+            this.clientCapabilities?.auth?.terminal,
           ),
         },
         'Authentication failed: ' + (e as Error).message,

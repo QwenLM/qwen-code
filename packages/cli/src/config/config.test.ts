@@ -9,19 +9,34 @@ import * as os from 'node:os';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
-  GOAL_DEFAULT_TOKEN_BUDGET,
+  APPROVAL_MODES,
+  APPROVAL_MODE_INFO,
+  ApprovalMode,
+} from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import {
   GOAL_MAX_ACTIVE_MINUTES_CAP,
   GOAL_MAX_TURNS_CAP,
   GOAL_TOKEN_BUDGET_CAP,
-  ToolNames,
-  DEFAULT_QWEN_MODEL,
-  OutputFormat,
-  NativeLspService,
-  AuthType,
-  Storage,
-  SessionIdCaseConflictError,
-  FatalConfigError,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/config/goal-limits.js';
+import { MCPServerConfig } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { loadOutputStyleCatalog } from '@qwen-code/qwen-code-core/core/output-style-files.js';
+import {
+  BUILT_IN_OUTPUT_STYLES,
+  type OutputStyleDefinition,
+} from '@qwen-code/qwen-code-core/core/output-styles.js';
+import { GOAL_DEFAULT_TOKEN_BUDGET } from '@qwen-code/qwen-code-core/goals/goal-protocol.js';
+import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
+import { NativeLspService } from '@qwen-code/qwen-code-core/lsp/native-lsp-service.js';
+import { OutputFormat } from '@qwen-code/qwen-code-core/output/types.js';
+import { SessionIdCaseConflictError } from '@qwen-code/qwen-code-core/services/session-errors.js';
+import { DEFAULT_TELEMETRY_TARGET } from '@qwen-code/qwen-code-core/telemetry/constants.js';
+import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { DEFAULT_QWEN_MODEL } from '@qwen-code/qwen-code-core/utils/default-qwen-model.js';
+import { FatalConfigError } from '@qwen-code/qwen-code-core/utils/errors.js';
+import * as memoryConstants from '@qwen-code/qwen-code-core/utils/memory-constants.js';
 import { normalizeModelProposedGoals } from './config.js';
 import {
   buildSkillSettingsListsProvider,
@@ -33,7 +48,6 @@ import {
 } from './config.js';
 import { parseArguments } from './parse-arguments.js';
 import type { Settings } from '@qwen-code/settings/config/settings.js';
-import * as ServerConfig from '@qwen-code/qwen-code-core';
 import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
 import {
   getTrustFileDecisionBelowIdeRoot,
@@ -43,7 +57,7 @@ import { resetMcpApprovalsForTesting } from './mcpApprovals.js';
 import {
   applyProjectHooksApproval,
   getProjectHooksApprovalState,
-} from './hook-approvals.js';
+} from '@qwen-code/serve/support/config/hook-approvals.js';
 import { addCommand } from '../commands/mcp/add.js';
 import * as Mem0Settings from '@qwen-code/settings/config/mem0-settings.js';
 import {
@@ -52,28 +66,34 @@ import {
 } from '../peerMessaging/enabled.js';
 
 const sshWorkspaceProbe = vi.hoisted(() => vi.fn());
-vi.mock('./hook-approvals.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./hook-approvals.js')>();
-  const getProjectHooksApprovalState = vi.fn<
-    typeof actual.getProjectHooksApprovalState
-  >(() => undefined);
-  return {
-    ...actual,
-    getProjectHooksApprovalState,
-    applyProjectHooksApproval: (
-      config: Parameters<typeof actual.applyProjectHooksApproval>[0],
-      approval: Parameters<typeof actual.applyProjectHooksApproval>[1],
-    ) => {
-      const state = getProjectHooksApprovalState(approval);
-      config.setProjectHooksApproval?.(approval, state);
-      config.setProjectHooksPendingApproval(
-        state !== undefined && state !== 'approved',
-        state === 'rejected',
-      );
-      return state;
-    },
-  };
-});
+vi.mock(
+  '@qwen-code/serve/support/config/hook-approvals.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/config/hook-approvals.js')
+      >();
+    const getProjectHooksApprovalState = vi.fn<
+      typeof actual.getProjectHooksApprovalState
+    >(() => undefined);
+    return {
+      ...actual,
+      getProjectHooksApprovalState,
+      applyProjectHooksApproval: (
+        config: Parameters<typeof actual.applyProjectHooksApproval>[0],
+        approval: Parameters<typeof actual.applyProjectHooksApproval>[1],
+      ) => {
+        const state = getProjectHooksApprovalState(approval);
+        config.setProjectHooksApproval?.(approval, state);
+        config.setProjectHooksPendingApproval(
+          state !== undefined && state !== 'approved',
+          state === 'rejected',
+        );
+        return state;
+      },
+    };
+  },
+);
 
 vi.mock('@qwen-code/serve/support/serve/ssh-workspace-store.js', () => ({
   readSshWorkspace: sshWorkspaceProbe,
@@ -106,7 +126,11 @@ const mockSessionServiceInstance = vi.hoisted(() => ({
   findSessionIdIgnoringCase: vi.fn(),
 }));
 const mockSessionServiceCtor = vi.hoisted(() =>
-  vi.fn(() => mockSessionServiceInstance),
+  vi.fn((cwd?: string) =>
+    Object.assign(mockSessionServiceInstance, {
+      getProjectRoot: () => cwd,
+    }),
+  ),
 );
 const mockConfigConstructorParams = vi.hoisted(() => vi.fn());
 
@@ -282,65 +306,87 @@ vi.mock('node:child_process', async (importOriginal) => {
   return { ...actual, default: { ...actual, spawnSync }, spawnSync };
 });
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actualServer = await importOriginal<typeof ServerConfig>();
-  const SkillManagerMock = vi.fn();
-  SkillManagerMock.prototype.startWatching = vi
-    .fn()
-    .mockResolvedValue(undefined);
-  SkillManagerMock.prototype.stopWatching = vi.fn();
-  SkillManagerMock.prototype.listSkills = vi.fn().mockResolvedValue([]);
-  SkillManagerMock.prototype.addChangeListener = vi.fn();
-  SkillManagerMock.prototype.removeChangeListener = vi.fn();
-  class ConfigWithParamCapture extends actualServer.Config {
-    constructor(...args: ConstructorParameters<typeof actualServer.Config>) {
-      mockConfigConstructorParams(args[0]);
-      super(...args);
+vi.mock(
+  '@qwen-code/qwen-code-core/config/config.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/config/config.js')
+      >();
+    class ConfigWithParamCapture extends actual.Config {
+      constructor(...args: ConstructorParameters<typeof actual.Config>) {
+        mockConfigConstructorParams(args[0]);
+        super(...args);
+      }
     }
-  }
-  return {
-    ...actualServer,
-    Config: ConfigWithParamCapture,
-    NativeLspService: vi
-      .fn()
-      .mockImplementation(() => createNativeLspServiceInstance()),
-    SessionService: mockSessionServiceCtor,
-    SkillManager: SkillManagerMock,
-    // Reset to `undefined` per test, which resolveOutputStyle treats as
-    // "built-ins only"; the output-style tests below install a catalog.
-    loadOutputStyleCatalog: vi.fn(),
-    IdeClient: {
-      getInstance: vi.fn().mockResolvedValue({
-        getConnectionStatus: vi.fn(),
-        initialize: vi.fn(),
-        shutdown: vi.fn(),
-      }),
-    },
-    loadEnvironment: vi.fn(),
-    loadServerHierarchicalMemory: vi.fn(
-      // Match the real signature: (cwd, includeDirs, fileService,
-      // extensionContextFilePaths, folderTrust, importFormat,
-      // contextRuleExcludes, options)
-      (cwd, _dirs, _fileService, extensionContextFilePaths) =>
-        Promise.resolve({
-          memoryContent: extensionContextFilePaths?.join(',') || '',
-          fileCount: extensionContextFilePaths?.length || 0,
-          contextFilePaths: extensionContextFilePaths || [],
-          ruleCount: 0,
-          conditionalRules: [],
-          projectRoot: cwd || '/tmp',
-        }),
-    ),
-    DEFAULT_MEMORY_FILE_FILTERING_OPTIONS: {
-      respectGitIgnore: false,
-      respectQwenIgnore: true,
-    },
-    DEFAULT_FILE_FILTERING_OPTIONS: {
-      respectGitIgnore: true,
-      respectQwenIgnore: true,
-    },
-  };
+    return {
+      ...actual,
+      Config: ConfigWithParamCapture,
+    };
+  },
+);
+
+vi.mock('@qwen-code/qwen-code-core/lsp/native-lsp-service.js', () => ({
+  NativeLspService: vi
+    .fn()
+    .mockImplementation(() => createNativeLspServiceInstance()),
+}));
+
+vi.mock('@qwen-code/qwen-code-core/services/sessionService.js', () => ({
+  SessionService: mockSessionServiceCtor,
+}));
+vi.mock('@qwen-code/qwen-code-core/skills/skill-manager.js', () => {
+  const SkillManagerMock = vi.fn();
+  Object.assign(SkillManagerMock.prototype, {
+    startWatching: vi.fn().mockResolvedValue(undefined),
+    stopWatching: vi.fn(),
+    listSkills: vi.fn().mockResolvedValue([]),
+    addChangeListener: vi.fn(),
+    removeChangeListener: vi.fn(),
+  });
+  return { SkillManager: SkillManagerMock };
 });
+vi.mock(
+  '@qwen-code/qwen-code-core/core/output-style-files.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/core/output-style-files.js')
+    >()),
+    loadOutputStyleCatalog: vi.fn(),
+  }),
+);
+vi.mock('@qwen-code/qwen-code-core/ide/ide-client.js', () => ({
+  IdeClient: {
+    getInstance: vi.fn().mockResolvedValue({
+      getConnectionStatus: vi.fn(),
+      initialize: vi.fn(),
+      shutdown: vi.fn(),
+    }),
+  },
+}));
+vi.mock('@qwen-code/qwen-code-core/memory/memoryDiscovery.js', () => ({
+  loadServerHierarchicalMemory: vi.fn(
+    (cwd, _dirs, _fileService, extensionContextFilePaths) =>
+      Promise.resolve({
+        memoryContent: extensionContextFilePaths?.join(',') || '',
+        fileCount: extensionContextFilePaths?.length || 0,
+        contextFilePaths: extensionContextFilePaths || [],
+        ruleCount: 0,
+        conditionalRules: [],
+        projectRoot: cwd || '/tmp',
+      }),
+  ),
+}));
+vi.mock('@qwen-code/qwen-code-core/utils/file-filtering-options.js', () => ({
+  DEFAULT_MEMORY_FILE_FILTERING_OPTIONS: {
+    respectGitIgnore: false,
+    respectQwenIgnore: true,
+  },
+  DEFAULT_FILE_FILTERING_OPTIONS: {
+    respectGitIgnore: true,
+    respectQwenIgnore: true,
+  },
+}));
 
 describe('isValidSessionId', () => {
   it.each([
@@ -613,9 +659,9 @@ describe('parseArguments', () => {
         'process.exit unexpectedly called with "0"',
       );
       const help = output.join('');
-      for (const mode of ServerConfig.APPROVAL_MODES) {
+      for (const mode of APPROVAL_MODES) {
         expect(help).toContain(
-          `${mode} (${ServerConfig.APPROVAL_MODE_INFO[mode].description})`,
+          `${mode} (${APPROVAL_MODE_INFO[mode].description})`,
         );
       }
     } finally {
@@ -1591,10 +1637,10 @@ describe('loadCliConfig', () => {
         true,
       );
       const scenes = vi
-        .spyOn(ServerConfig.Config.prototype, 'refreshSubscriptionScenes')
+        .spyOn(Config.prototype, 'refreshSubscriptionScenes')
         .mockResolvedValue({ scenes: {}, cached: false });
       const models = vi
-        .spyOn(ServerConfig.Config.prototype, 'refreshSubscriptionModels')
+        .spyOn(Config.prototype, 'refreshSubscriptionModels')
         .mockResolvedValue({ models: ['chat'], cached: false });
       process.argv = ['node', 'script.js'];
       const argv = await parseArguments();
@@ -1940,14 +1986,14 @@ describe('loadCliConfig', () => {
     process.argv = ['node', 'script.js'];
     const argv = await parseArguments();
     const settings: Settings = {};
-    const setMemoryFilenameSpy = vi.spyOn(ServerConfig, 'setMemoryFilename');
+    const setMemoryFilenameSpy = vi.spyOn(memoryConstants, 'setMemoryFilename');
 
     await loadCliConfig(settings, argv);
 
     expect(setMemoryFilenameSpy).toHaveBeenCalledTimes(1);
     expect(setMemoryFilenameSpy).toHaveBeenCalledWith([
-      ServerConfig.DEFAULT_CONTEXT_FILENAME,
-      ServerConfig.AGENT_CONTEXT_FILENAME,
+      memoryConstants.DEFAULT_CONTEXT_FILENAME,
+      memoryConstants.AGENT_CONTEXT_FILENAME,
     ]);
   });
 
@@ -2577,7 +2623,7 @@ describe('loadCliConfig', () => {
         fileName: 'CUSTOM_AGENTS.md',
       },
     };
-    const setMemoryFilenameSpy = vi.spyOn(ServerConfig, 'setMemoryFilename');
+    const setMemoryFilenameSpy = vi.spyOn(memoryConstants, 'setMemoryFilename');
 
     await loadCliConfig(settings, argv);
 
@@ -2980,15 +3026,15 @@ describe('loadCliConfig', () => {
     });
 
     it('selects a custom style from the loaded catalog', async () => {
-      const custom: ServerConfig.OutputStyleDefinition = {
+      const custom: OutputStyleDefinition = {
         name: 'Reviewer',
         source: 'user',
         description: 'Reviews without editing',
         keepCodingInstructions: false,
         prompt: 'Review only.',
       };
-      vi.mocked(ServerConfig.loadOutputStyleCatalog).mockResolvedValue([
-        ...ServerConfig.BUILT_IN_OUTPUT_STYLES,
+      vi.mocked(loadOutputStyleCatalog).mockResolvedValue([
+        ...BUILT_IN_OUTPUT_STYLES,
         custom,
       ]);
       process.argv = ['node', 'script.js'];
@@ -2999,7 +3045,7 @@ describe('loadCliConfig', () => {
         '/repo',
       );
       expect(config.getOutputStyle()).toBe(custom);
-      expect(ServerConfig.loadOutputStyleCatalog).toHaveBeenCalledWith({
+      expect(loadOutputStyleCatalog).toHaveBeenCalledWith({
         projectRoot: '/repo',
       });
     });
@@ -3010,7 +3056,7 @@ describe('loadCliConfig', () => {
       process.argv = ['node', 'script.js'];
       const argv = await parseArguments();
       await loadCliConfig({}, argv, workspace);
-      expect(ServerConfig.loadOutputStyleCatalog).toHaveBeenCalledWith({
+      expect(loadOutputStyleCatalog).toHaveBeenCalledWith({
         projectRoot: undefined,
       });
     });
@@ -3023,7 +3069,7 @@ describe('loadCliConfig', () => {
       process.argv = ['node', 'script.js'];
       const argv = await parseArguments();
       await loadCliConfig({}, argv, workspace);
-      expect(ServerConfig.loadOutputStyleCatalog).toHaveBeenCalledWith({
+      expect(loadOutputStyleCatalog).toHaveBeenCalledWith({
         projectRoot: workspace,
       });
     });
@@ -3034,7 +3080,7 @@ describe('loadCliConfig', () => {
         process.argv = ['node', 'script.js', flag, '--output-style', 'Concise'];
         const argv = await parseArguments();
         const config = await loadCliConfig({}, argv);
-        expect(ServerConfig.loadOutputStyleCatalog).not.toHaveBeenCalled();
+        expect(loadOutputStyleCatalog).not.toHaveBeenCalled();
         expect(config.getOutputStyle()?.name).toBe('Concise');
       },
     );
@@ -3101,15 +3147,15 @@ describe('loadCliConfig', () => {
     // the warning never mentions.
     it('names the loaded custom styles in the unknown-style warning', async () => {
       const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-      const custom: ServerConfig.OutputStyleDefinition = {
+      const custom: OutputStyleDefinition = {
         name: 'Reviewer',
         source: 'user',
         description: 'Reviews without editing',
         keepCodingInstructions: false,
         prompt: 'Review only.',
       };
-      vi.mocked(ServerConfig.loadOutputStyleCatalog).mockResolvedValue([
-        ...ServerConfig.BUILT_IN_OUTPUT_STYLES,
+      vi.mocked(loadOutputStyleCatalog).mockResolvedValue([
+        ...BUILT_IN_OUTPUT_STYLES,
         custom,
       ]);
       process.argv = ['node', 'script.js'];
@@ -3663,8 +3709,8 @@ describe('loadCliConfig', () => {
       },
     };
     const sessionMcpServers = {
-      shared: new ServerConfig.MCPServerConfig('session-cmd'),
-      'ide-only': new ServerConfig.MCPServerConfig('ide-cmd'),
+      shared: new MCPServerConfig('session-cmd'),
+      'ide-only': new MCPServerConfig('ide-cmd'),
     };
 
     const config = await loadCliConfig(
@@ -3696,7 +3742,7 @@ describe('loadCliConfig', () => {
       },
     };
     const sessionMcpServers = {
-      'session-server': new ServerConfig.MCPServerConfig('session-cmd'),
+      'session-server': new MCPServerConfig('session-cmd'),
     };
 
     const config = await loadCliConfig(
@@ -3758,7 +3804,7 @@ describe('loadCliConfig', () => {
       mcp: { allowed: ['some-other-server'] },
     };
     const sessionMcpServers = {
-      'session-server': new ServerConfig.MCPServerConfig('session-cmd'),
+      'session-server': new MCPServerConfig('session-cmd'),
     };
 
     const config = await loadCliConfig(
@@ -3830,7 +3876,7 @@ describe('loadCliConfig', () => {
       undefined,
       undefined,
       {
-        'ide-only': new ServerConfig.MCPServerConfig('ide-cmd'),
+        'ide-only': new MCPServerConfig('ide-cmd'),
       },
     );
 
@@ -4298,9 +4344,9 @@ describe('loadCliConfig', () => {
     const settings: Settings = {};
     const defaultContextFiles = ['QWEN.md', 'AGENTS.md'];
     const getAllSpy = vi
-      .spyOn(ServerConfig, 'getAllMemoryFilenames')
+      .spyOn(memoryConstants, 'getAllMemoryFilenames')
       .mockReturnValue(defaultContextFiles);
-    const setFilenameSpy = vi.spyOn(ServerConfig, 'setMemoryFilename');
+    const setFilenameSpy = vi.spyOn(memoryConstants, 'setMemoryFilename');
 
     await loadCliConfig(settings, argv);
 
@@ -4312,8 +4358,8 @@ describe('loadCliConfig', () => {
     process.argv = ['node', 'script.js'];
     const argv = await parseArguments();
     const settings: Settings = { context: { fileName: 'CUSTOM_CONTEXT.md' } };
-    const getAllSpy = vi.spyOn(ServerConfig, 'getAllMemoryFilenames');
-    const setFilenameSpy = vi.spyOn(ServerConfig, 'setMemoryFilename');
+    const getAllSpy = vi.spyOn(memoryConstants, 'getAllMemoryFilenames');
+    const setFilenameSpy = vi.spyOn(memoryConstants, 'setMemoryFilename');
 
     await loadCliConfig(settings, argv);
 
@@ -5049,19 +5095,17 @@ describe('loadCliConfig telemetry', () => {
     process.argv = ['node', 'script.js'];
     const argv = await parseArguments();
     const settings: Settings = {
-      telemetry: { target: ServerConfig.DEFAULT_TELEMETRY_TARGET },
+      telemetry: { target: DEFAULT_TELEMETRY_TARGET },
     };
     const config = await loadCliConfig(settings, argv);
-    expect(config.getTelemetryTarget()).toBe(
-      ServerConfig.DEFAULT_TELEMETRY_TARGET,
-    );
+    expect(config.getTelemetryTarget()).toBe(DEFAULT_TELEMETRY_TARGET);
   });
 
   it('should prioritize --telemetry-target CLI flag over settings', async () => {
     process.argv = ['node', 'script.js', '--telemetry-target', 'gcp'];
     const argv = await parseArguments();
     const settings: Settings = {
-      telemetry: { target: ServerConfig.DEFAULT_TELEMETRY_TARGET },
+      telemetry: { target: DEFAULT_TELEMETRY_TARGET },
     };
     const config = await loadCliConfig(settings, argv);
     expect(config.getTelemetryTarget()).toBe('gcp');
@@ -5072,9 +5116,7 @@ describe('loadCliConfig telemetry', () => {
     const argv = await parseArguments();
     const settings: Settings = { telemetry: { enabled: true } };
     const config = await loadCliConfig(settings, argv);
-    expect(config.getTelemetryTarget()).toBe(
-      ServerConfig.DEFAULT_TELEMETRY_TARGET,
-    );
+    expect(config.getTelemetryTarget()).toBe(DEFAULT_TELEMETRY_TARGET);
   });
 
   it('should use telemetry log prompts from settings if CLI flag is not present', async () => {
@@ -6360,7 +6402,7 @@ describe('loadCliConfig folderTrust', () => {
     process.argv = originalArgv;
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
-    ServerConfig.ideContextStore.clear();
+    ideContextStore.clear();
   });
 
   it('should be false when folderTrust is false', async () => {
@@ -6411,7 +6453,7 @@ describe('loadCliConfig folderTrust', () => {
           source: 'file',
         }),
       );
-      vi.spyOn(ServerConfig.ideContextStore, 'get').mockReturnValue({
+      vi.spyOn(ideContextStore, 'get').mockReturnValue({
         workspaceState: { isTrusted: ideTrust },
       });
 
@@ -6431,7 +6473,7 @@ describe('loadCliConfig folderTrust', () => {
     process.argv = ['node', 'script.js', '--acp'];
     const argv = await parseArguments();
     const sessionCwd = path.dirname(process.cwd());
-    ServerConfig.ideContextStore.set({ workspaceState: { isTrusted: true } }, [
+    ideContextStore.set({ workspaceState: { isTrusted: true } }, [
       process.cwd(),
     ]);
 
@@ -6462,9 +6504,7 @@ describe('loadCliConfig folderTrust', () => {
         typeof import('@qwen-code/settings/config/trustedFolders.js')
       >('@qwen-code/settings/config/trustedFolders.js');
     vi.mocked(isWorkspaceTrusted).mockImplementation(actualIsWorkspaceTrusted);
-    ServerConfig.ideContextStore.set({ workspaceState: { isTrusted: true } }, [
-      sessionCwd,
-    ]);
+    ideContextStore.set({ workspaceState: { isTrusted: true } }, [sessionCwd]);
 
     const config = await loadCliConfig(
       { security: { folderTrust: { enabled: true } } },
@@ -6473,13 +6513,11 @@ describe('loadCliConfig folderTrust', () => {
       [],
     );
 
-    expect(config.getApprovalMode()).toBe(ServerConfig.ApprovalMode.AUTO_EDIT);
+    expect(config.getApprovalMode()).toBe(ApprovalMode.AUTO_EDIT);
     expect(config.isTrustedFolder()).toBe(true);
     expect(config.isExplicitlyTrustedFolder()).toBe(true);
 
-    ServerConfig.ideContextStore.set({ workspaceState: { isTrusted: false } }, [
-      sessionCwd,
-    ]);
+    ideContextStore.set({ workspaceState: { isTrusted: false } }, [sessionCwd]);
     expect(config.isTrustedFolder()).toBe(false);
   });
 
@@ -6496,10 +6534,7 @@ describe('loadCliConfig folderTrust', () => {
         (_settings, location, root) =>
           location === process.cwd() && root === ideRoot ? false : undefined,
       );
-      ServerConfig.ideContextStore.set(
-        { workspaceState: { isTrusted: true } },
-        [ideRoot],
-      );
+      ideContextStore.set({ workspaceState: { isTrusted: true } }, [ideRoot]);
 
       const config = await loadCliConfig(
         { security: { folderTrust: { enabled: true } } },
@@ -6517,7 +6552,7 @@ describe('loadCliConfig folderTrust', () => {
     process.argv = ['node', 'script.js', '--acp'];
     const argv = await parseArguments();
     const config = await loadCliConfig({}, argv, process.cwd(), []);
-    vi.spyOn(ServerConfig.ideContextStore, 'get').mockReturnValue({
+    vi.spyOn(ideContextStore, 'get').mockReturnValue({
       workspaceState: { isTrusted: false },
     });
 
@@ -6859,7 +6894,7 @@ describe('loadCliConfig with includeDirectories', () => {
       });
       expect(config.isProjectHooksPendingApproval()).toBe(false);
 
-      config.setApprovalMode(ServerConfig.ApprovalMode.DEFAULT);
+      config.setApprovalMode(ApprovalMode.DEFAULT);
 
       expect(getProjectHooksApprovalState).toHaveBeenCalledWith(approval);
       expect(config.isProjectHooksPendingApproval()).toBe(true);
@@ -6901,7 +6936,7 @@ describe('loadCliConfig with includeDirectories', () => {
       // through the stale startup hash.
       config.setHooksFromSettings({ projectHooks: replacedHooks });
       applyProjectHooksApproval(config, liveApproval);
-      config.setApprovalMode(ServerConfig.ApprovalMode.DEFAULT);
+      config.setApprovalMode(ApprovalMode.DEFAULT);
 
       expect(getProjectHooksApprovalState).toHaveBeenLastCalledWith(
         liveApproval,
@@ -6911,8 +6946,8 @@ describe('loadCliConfig with includeDirectories', () => {
 
       // Re-entering and leaving YOLO again must re-gate too, not coast on
       // the first transition's decision.
-      config.setApprovalMode(ServerConfig.ApprovalMode.YOLO);
-      config.setApprovalMode(ServerConfig.ApprovalMode.DEFAULT);
+      config.setApprovalMode(ApprovalMode.YOLO);
+      config.setApprovalMode(ApprovalMode.DEFAULT);
       expect(getProjectHooksApprovalState).toHaveBeenLastCalledWith(
         liveApproval,
       );
@@ -6938,7 +6973,7 @@ describe('loadCliConfig with includeDirectories', () => {
 
       config.setHooksFromSettings({ projectHooks: undefined });
       applyProjectHooksApproval(config, undefined);
-      config.setApprovalMode(ServerConfig.ApprovalMode.DEFAULT);
+      config.setApprovalMode(ApprovalMode.DEFAULT);
 
       expect(config.isProjectHooksPendingApproval()).toBe(false);
     });
@@ -6993,7 +7028,7 @@ describe('loadCliConfig with includeDirectories', () => {
       ['ambient-extension'],
       { userHooks: { PromptSubmit: [{ command: 'ambient-hook' }] } },
       undefined,
-      { injected: new ServerConfig.MCPServerConfig('node', ['injected.js']) },
+      { injected: new MCPServerConfig('node', ['injected.js']) },
       undefined,
       false,
       { agentHostReadOnly: true },
@@ -7378,7 +7413,7 @@ describe('loadCliConfig safe mode', () => {
     } as unknown as Settings;
     const config = await loadCliConfig(settings, argv, undefined, []);
 
-    expect(config.getApprovalMode()).toBe(ServerConfig.ApprovalMode.DEFAULT);
+    expect(config.getApprovalMode()).toBe(ApprovalMode.DEFAULT);
   });
 
   it('should force DEFAULT approval mode in bare mode regardless of settings', async () => {
@@ -7391,7 +7426,7 @@ describe('loadCliConfig safe mode', () => {
     } as unknown as Settings;
     const config = await loadCliConfig(settings, argv, undefined, []);
 
-    expect(config.getApprovalMode()).toBe(ServerConfig.ApprovalMode.DEFAULT);
+    expect(config.getApprovalMode()).toBe(ApprovalMode.DEFAULT);
   });
 
   it('should ignore settings-sourced disabled slash commands in safe mode', async () => {
@@ -8132,49 +8167,49 @@ describe('loadCliConfig approval mode', () => {
     process.argv = ['node', 'script.js'];
     const argv = await parseArguments();
     const config = await loadCliConfig({}, argv, undefined, []);
-    expect(config.getApprovalMode()).toBe(ServerConfig.ApprovalMode.AUTO);
+    expect(config.getApprovalMode()).toBe(ApprovalMode.AUTO);
   });
 
   it('should set PLAN approval mode when --approval-mode=plan', async () => {
     process.argv = ['node', 'script.js', '--approval-mode', 'plan'];
     const argv = await parseArguments();
     const config = await loadCliConfig({}, argv, undefined, []);
-    expect(config.getApprovalMode()).toBe(ServerConfig.ApprovalMode.PLAN);
+    expect(config.getApprovalMode()).toBe(ApprovalMode.PLAN);
   });
 
   it('should set YOLO approval mode when --yolo flag is used', async () => {
     process.argv = ['node', 'script.js', '--yolo'];
     const argv = await parseArguments();
     const config = await loadCliConfig({}, argv, undefined, []);
-    expect(config.getApprovalMode()).toBe(ServerConfig.ApprovalMode.YOLO);
+    expect(config.getApprovalMode()).toBe(ApprovalMode.YOLO);
   });
 
   it('should set YOLO approval mode when -y flag is used', async () => {
     process.argv = ['node', 'script.js', '-y'];
     const argv = await parseArguments();
     const config = await loadCliConfig({}, argv, undefined, []);
-    expect(config.getApprovalMode()).toBe(ServerConfig.ApprovalMode.YOLO);
+    expect(config.getApprovalMode()).toBe(ApprovalMode.YOLO);
   });
 
   it('should set DEFAULT approval mode when --approval-mode=default', async () => {
     process.argv = ['node', 'script.js', '--approval-mode', 'default'];
     const argv = await parseArguments();
     const config = await loadCliConfig({}, argv, undefined, []);
-    expect(config.getApprovalMode()).toBe(ServerConfig.ApprovalMode.DEFAULT);
+    expect(config.getApprovalMode()).toBe(ApprovalMode.DEFAULT);
   });
 
   it('should set AUTO_EDIT approval mode when --approval-mode=auto-edit', async () => {
     process.argv = ['node', 'script.js', '--approval-mode', 'auto-edit'];
     const argv = await parseArguments();
     const config = await loadCliConfig({}, argv, undefined, []);
-    expect(config.getApprovalMode()).toBe(ServerConfig.ApprovalMode.AUTO_EDIT);
+    expect(config.getApprovalMode()).toBe(ApprovalMode.AUTO_EDIT);
   });
 
   it('should set YOLO approval mode when --approval-mode=yolo', async () => {
     process.argv = ['node', 'script.js', '--approval-mode', 'yolo'];
     const argv = await parseArguments();
     const config = await loadCliConfig({}, argv, undefined, []);
-    expect(config.getApprovalMode()).toBe(ServerConfig.ApprovalMode.YOLO);
+    expect(config.getApprovalMode()).toBe(ApprovalMode.YOLO);
   });
 
   it('should use approval mode from settings when CLI flags are not provided', async () => {
@@ -8183,7 +8218,7 @@ describe('loadCliConfig approval mode', () => {
     // Using string value to test normalization
     const settings = { tools: { approvalMode: 'plan' } } as unknown as Settings;
     const config = await loadCliConfig(settings, argv, undefined, []);
-    expect(config.getApprovalMode()).toBe(ServerConfig.ApprovalMode.PLAN);
+    expect(config.getApprovalMode()).toBe(ApprovalMode.PLAN);
   });
 
   it('should normalize approval mode values from settings', async () => {
@@ -8193,7 +8228,7 @@ describe('loadCliConfig approval mode', () => {
       tools: { approvalMode: 'auto_edit' },
     } as unknown as Settings;
     const config = await loadCliConfig(settings, argv, undefined, []);
-    expect(config.getApprovalMode()).toBe(ServerConfig.ApprovalMode.AUTO_EDIT);
+    expect(config.getApprovalMode()).toBe(ApprovalMode.AUTO_EDIT);
   });
 
   it('should normalize legacy autoedit approval mode from settings', async () => {
@@ -8203,7 +8238,7 @@ describe('loadCliConfig approval mode', () => {
       tools: { approvalMode: 'autoedit' },
     } as unknown as Settings;
     const config = await loadCliConfig(settings, argv, undefined, []);
-    expect(config.getApprovalMode()).toBe(ServerConfig.ApprovalMode.AUTO_EDIT);
+    expect(config.getApprovalMode()).toBe(ApprovalMode.AUTO_EDIT);
   });
 
   it('should throw when approval mode in settings is invalid', async () => {
@@ -8225,7 +8260,7 @@ describe('loadCliConfig approval mode', () => {
     // Manually set yolo to true to simulate what would happen if validation didn't prevent it
     argv.yolo = true;
     const config = await loadCliConfig({}, argv, undefined, []);
-    expect(config.getApprovalMode()).toBe(ServerConfig.ApprovalMode.DEFAULT);
+    expect(config.getApprovalMode()).toBe(ApprovalMode.DEFAULT);
   });
 
   // --- Untrusted Folder Scenarios ---
@@ -8241,42 +8276,42 @@ describe('loadCliConfig approval mode', () => {
       process.argv = ['node', 'script.js'];
       const argv = await parseArguments();
       const config = await loadCliConfig({}, argv, undefined, []);
-      expect(config.getApprovalMode()).toBe(ServerConfig.ApprovalMode.DEFAULT);
+      expect(config.getApprovalMode()).toBe(ApprovalMode.DEFAULT);
     });
 
     it('should override --approval-mode=yolo to DEFAULT', async () => {
       process.argv = ['node', 'script.js', '--approval-mode', 'yolo'];
       const argv = await parseArguments();
       const config = await loadCliConfig({}, argv, undefined, []);
-      expect(config.getApprovalMode()).toBe(ServerConfig.ApprovalMode.DEFAULT);
+      expect(config.getApprovalMode()).toBe(ApprovalMode.DEFAULT);
     });
 
     it('should override --approval-mode=auto-edit to DEFAULT', async () => {
       process.argv = ['node', 'script.js', '--approval-mode', 'auto-edit'];
       const argv = await parseArguments();
       const config = await loadCliConfig({}, argv, undefined, []);
-      expect(config.getApprovalMode()).toBe(ServerConfig.ApprovalMode.DEFAULT);
+      expect(config.getApprovalMode()).toBe(ApprovalMode.DEFAULT);
     });
 
     it('should override --yolo flag to DEFAULT', async () => {
       process.argv = ['node', 'script.js', '--yolo'];
       const argv = await parseArguments();
       const config = await loadCliConfig({}, argv, undefined, []);
-      expect(config.getApprovalMode()).toBe(ServerConfig.ApprovalMode.DEFAULT);
+      expect(config.getApprovalMode()).toBe(ApprovalMode.DEFAULT);
     });
 
     it('should remain DEFAULT when --approval-mode=default', async () => {
       process.argv = ['node', 'script.js', '--approval-mode', 'default'];
       const argv = await parseArguments();
       const config = await loadCliConfig({}, argv, undefined, []);
-      expect(config.getApprovalMode()).toBe(ServerConfig.ApprovalMode.DEFAULT);
+      expect(config.getApprovalMode()).toBe(ApprovalMode.DEFAULT);
     });
 
     it('should allow PLAN approval mode in untrusted folders', async () => {
       process.argv = ['node', 'script.js', '--approval-mode', 'plan'];
       const argv = await parseArguments();
       const config = await loadCliConfig({}, argv, undefined, []);
-      expect(config.getApprovalMode()).toBe(ServerConfig.ApprovalMode.PLAN);
+      expect(config.getApprovalMode()).toBe(ApprovalMode.PLAN);
     });
 
     it('should not claim an override when no privileged mode was requested', async () => {
@@ -8286,7 +8321,7 @@ describe('loadCliConfig approval mode', () => {
       const config = await loadCliConfig({}, argv, undefined, []);
       // AUTO is the built-in fall-through, not a caller request, so the
       // downgrade still happens but must not be reported as an override.
-      expect(config.getApprovalMode()).toBe(ServerConfig.ApprovalMode.DEFAULT);
+      expect(config.getApprovalMode()).toBe(ApprovalMode.DEFAULT);
       expect(mockWriteStderrLine).not.toHaveBeenCalledWith(
         expect.stringContaining('Approval mode overridden'),
       );
@@ -8311,7 +8346,7 @@ describe('loadCliConfig approval mode', () => {
     process.argv = ['node', 'script.js', '--approval-mode', 'yolo'];
     const argv = await parseArguments();
     const config = await loadCliConfig({}, argv, undefined, []);
-    expect(config.getApprovalMode()).toBe(ServerConfig.ApprovalMode.DEFAULT);
+    expect(config.getApprovalMode()).toBe(ApprovalMode.DEFAULT);
   });
 
   it('should stay quiet for an undecided folder that requested nothing', async () => {
@@ -8323,7 +8358,7 @@ describe('loadCliConfig approval mode', () => {
     process.argv = ['node', 'script.js'];
     const argv = await parseArguments();
     const config = await loadCliConfig({}, argv, undefined, []);
-    expect(config.getApprovalMode()).toBe(ServerConfig.ApprovalMode.DEFAULT);
+    expect(config.getApprovalMode()).toBe(ApprovalMode.DEFAULT);
     expect(mockWriteStderrLine).not.toHaveBeenCalledWith(
       expect.stringContaining('Approval mode overridden'),
     );
@@ -8350,7 +8385,7 @@ describe('loadCliConfig fileFiltering', () => {
     property: keyof NonNullable<
       NonNullable<Settings['context']>['fileFiltering']
     >;
-    getter: (config: ServerConfig.Config) => boolean;
+    getter: (config: Config) => boolean;
     value: boolean;
   }> = [
     {
@@ -8929,7 +8964,7 @@ describe('loadCliConfig hostPolicy.initialWorkingDir', () => {
   beforeEach(() => {
     process.argv = ['node', 'script.js'];
     sshWorkspaceProbe.mockReturnValue(undefined);
-    vi.mocked(ServerConfig.loadOutputStyleCatalog).mockClear();
+    vi.mocked(loadOutputStyleCatalog).mockClear();
   });
 
   afterEach(() => {
@@ -8970,7 +9005,7 @@ describe('loadCliConfig hostPolicy.initialWorkingDir', () => {
       (config.getExtensionManager() as unknown as { workspaceDir: string })
         .workspaceDir,
     ).toBe(workspaceDir);
-    expect(ServerConfig.loadOutputStyleCatalog).toHaveBeenCalledWith({
+    expect(loadOutputStyleCatalog).toHaveBeenCalledWith({
       projectRoot: workspaceDir,
     });
     expect(mockConfigConstructorParams).toHaveBeenLastCalledWith(

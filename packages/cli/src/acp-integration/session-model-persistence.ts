@@ -252,6 +252,7 @@ export async function restoreSessionModelThenAuthenticate(
   authenticate: () => Promise<void>,
   subscriptionFallbackModel?: string,
   enforcedType?: AuthType | string,
+  terminal = false,
 ): Promise<void> {
   const originalAuth = liveAuthType(config);
   const originalModel = config.getModel();
@@ -314,6 +315,7 @@ export async function restoreSessionModelThenAuthenticate(
             authMethods: pickAuthMethodsForAuthRequired(
               originalAuth,
               enforcedType,
+              terminal,
             ),
           },
           'Authentication failed: ' + (cause as Error).message,
