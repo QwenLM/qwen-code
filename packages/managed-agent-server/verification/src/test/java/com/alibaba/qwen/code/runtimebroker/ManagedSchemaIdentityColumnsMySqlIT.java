@@ -91,6 +91,44 @@ class ManagedSchemaIdentityColumnsMySqlIT {
     }
 
     @Test
+    void coordinationTablesUseIdPrimaryKeysAndLockOrderedTenantGuardKey() {
+        try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            var source = database.source();
+            ManagedSchema.initialize(source);
+            var jdbc = new JdbcTemplate(source);
+            assertEquals(List.of(), jdbc.queryForList(
+                    "SELECT CONCAT(TABLE_NAME, ':', GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX))"
+                            + " FROM information_schema.statistics"
+                            + " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME LIKE 'ma!_%' ESCAPE '!'"
+                            + " AND INDEX_NAME = 'PRIMARY'"
+                            + " GROUP BY TABLE_NAME"
+                            + " HAVING GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) <> 'id'",
+                    String.class));
+            assertEquals(List.of(
+                    "ma_session.uk_ma_session_business_key:tenant_id:A,session_id:A",
+                    "ma_tenant_guard.uk_ma_tenant_guard_business_key:tenant_id:A,guard_domain:D"),
+                    jdbc.queryForList(
+                            "SELECT CONCAT(TABLE_NAME, '.', INDEX_NAME, ':',"
+                                    + " GROUP_CONCAT(CONCAT(COLUMN_NAME, ':', COLLATION) ORDER BY SEQ_IN_INDEX))"
+                                    + " FROM information_schema.statistics"
+                                    + " WHERE TABLE_SCHEMA = DATABASE() AND NON_UNIQUE = 0"
+                                    + " AND INDEX_NAME IN ('uk_ma_session_business_key',"
+                                    + " 'uk_ma_tenant_guard_business_key')"
+                                    + " GROUP BY TABLE_NAME, INDEX_NAME ORDER BY TABLE_NAME, INDEX_NAME",
+                            String.class));
+            assertEquals(List.of(), jdbc.queryForList(
+                    "SELECT DISTINCT INDEX_NAME FROM information_schema.statistics"
+                            + " WHERE TABLE_SCHEMA = DATABASE()"
+                            + " AND INDEX_NAME IN ('uk_ma_session_id', 'uk_ma_tenant_guard_id')",
+                    String.class));
+            jdbc.execute("ALTER TABLE ma_tenant_guard DROP INDEX uk_ma_tenant_guard_business_key");
+            jdbc.execute("ALTER TABLE ma_tenant_guard ADD CONSTRAINT uk_ma_tenant_guard_business_key"
+                    + " UNIQUE (tenant_id, guard_domain)");
+            assertThrows(IllegalStateException.class, () -> ManagedSchema.validate(source));
+        }
+    }
+
+    @Test
     void tenantAndSessionIdentityColumnsUseTheApprovedVarcharBudgets() throws Exception {
         try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
             ManagedSchema.initialize(database.source());

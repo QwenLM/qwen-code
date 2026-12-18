@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.preflight;
 
 import com.alibaba.qwen.code.managedagent.config.BrokerSecurity;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.config.ManagedDataSourceDefaults;
 import com.alibaba.qwen.code.managedagent.config.runtime.RuntimeProviderRegistry;
 import com.alibaba.qwen.code.managedagent.preflight.ServerEnvironment.Format;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
@@ -1893,9 +1894,19 @@ public final class ManagedAgentPreflight {
                 String.valueOf(TIMEOUT_MILLIS));
         credentials.setProperty("socketTimeout",
                 String.valueOf(TIMEOUT_MILLIS));
-        return DriverManager.getConnection(
-                environment.getRequiredProperty("spring.datasource.url"),
-                credentials);
+        String url = environment.getRequiredProperty("spring.datasource.url");
+        Connection connection = DriverManager.getConnection(url, credentials);
+        try {
+            ManagedDataSourceDefaults.applyMySqlSessionDefaults(connection, url);
+            return connection;
+        } catch (SQLException | RuntimeException error) {
+            try {
+                connection.close();
+            } catch (SQLException closeError) {
+                error.addSuppressed(closeError);
+            }
+            throw error;
+        }
     }
 
     private static void requirePerformanceSchemaGrant(Connection connection)

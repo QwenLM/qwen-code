@@ -50,13 +50,13 @@ describe('CodeQL workflow failure reporting', () => {
     expect(analysis.with.category).toBe('${{ matrix.category }}');
   });
 
-  it('partitions JavaScript between the primary tree, Harness, and Web Shell without breaking category continuity or TRAP caching', () => {
+  it('partitions JavaScript between the primary tree, Harness, Web Shell, and tests without breaking category continuity or TRAP caching', () => {
     const entries = yml.jobs.codeql.strategy.matrix.include;
     const legNames = entries.map((entry) => entry.name ?? entry.language);
     expect(new Set(legNames).size).toBe(entries.length);
 
     const js = entries.filter((entry) => entry.language === 'javascript');
-    expect(js).toHaveLength(3);
+    expect(js).toHaveLength(4);
 
     const [primary, ...splitLegs] = js;
     // Pin the exact matrix keys on the primary JS leg: `analyze` folds every
@@ -69,6 +69,7 @@ describe('CodeQL workflow failure reporting', () => {
     expect(splitLegs.map((entry) => entry.name)).toEqual([
       'harness',
       'web-shell',
+      'tests',
     ]);
     for (const leg of splitLegs) {
       expect(Object.keys(leg).sort()).toEqual([
@@ -89,7 +90,7 @@ describe('CodeQL workflow failure reporting', () => {
     );
 
     // Evaluate the inline config expression for every matrix entry and verify
-    // the emitted YAML partitions the exact same existing paths with no overlap.
+    // the emitted YAML partitions the exact same paths with no overlap.
     const configExpr = init.with.config;
     const outerMatch = configExpr.match(
       /^\$\{\{ matrix\.language == 'javascript' && \((.+)\) \|\| '' \}\}$/,
@@ -99,7 +100,7 @@ describe('CodeQL workflow failure reporting', () => {
     const branches = outerMatch[1].split(' || ');
     expect(branches).toHaveLength(splitLegs.length + 1);
 
-    const splitPathsByLeg = new Map();
+    const splitConfigsByLeg = new Map();
     for (const branch of branches.slice(0, -1)) {
       const branchMatch = branch.match(
         /^\(matrix\.name == '([^']+)' && '([^']+)'\)$/,
@@ -107,9 +108,13 @@ describe('CodeQL workflow failure reporting', () => {
       expect(branchMatch).not.toBeNull();
       const [, legName, configYaml] = branchMatch;
       const parsed = parse(configYaml);
-      expect(Object.keys(parsed)).toEqual(['paths']);
       expect(Array.isArray(parsed.paths)).toBe(true);
-      splitPathsByLeg.set(legName, parsed.paths);
+      if (legName === 'tests') {
+        expect(Object.keys(parsed).sort()).toEqual(['paths', 'paths-ignore']);
+      } else {
+        expect(Object.keys(parsed)).toEqual(['paths']);
+      }
+      splitConfigsByLeg.set(legName, parsed);
     }
 
     const fallbackMatch = branches.at(-1).match(/^'([^']+)'$/);
@@ -117,15 +122,29 @@ describe('CodeQL workflow failure reporting', () => {
     const primaryConfig = parse(fallbackMatch[1]);
     expect(Object.keys(primaryConfig)).toEqual(['paths-ignore']);
 
-    expect([...splitPathsByLeg.keys()]).toEqual(
+    expect([...splitConfigsByLeg.keys()]).toEqual(
       splitLegs.map((leg) => leg.name),
     );
-    const allSplitPaths = [...splitPathsByLeg.values()].flat();
+    const packageSplitPaths = [
+      ...splitConfigsByLeg.get('harness').paths,
+      ...splitConfigsByLeg.get('web-shell').paths,
+    ];
+    // The cross-tree tests leg excludes package-split trees so test files under
+    // Harness and Web Shell stay exclusively in their own legs.
+    expect(splitConfigsByLeg.get('tests')['paths-ignore']).toEqual(
+      packageSplitPaths,
+    );
+
+    const allSplitPaths = [...splitConfigsByLeg.values()].flatMap(
+      (cfg) => cfg.paths,
+    );
     expect(new Set(allSplitPaths).size).toBe(allSplitPaths.length);
     expect(primaryConfig['paths-ignore']).toEqual(allSplitPaths);
 
     for (const splitPath of allSplitPaths) {
-      expect(existsSync(splitPath), `${splitPath} must exist`).toBe(true);
+      if (!splitPath.includes('*')) {
+        expect(existsSync(splitPath), `${splitPath} must exist`).toBe(true);
+      }
     }
 
     const harnessOnlyPackages = readdirSync('packages', { withFileTypes: true })
@@ -137,10 +156,19 @@ describe('CodeQL workflow failure reporting', () => {
       )
       .map((entry) => `packages/${entry.name}`)
       .sort();
-    expect([...splitPathsByLeg.get('harness')].sort()).toEqual(
+    expect([...splitConfigsByLeg.get('harness').paths].sort()).toEqual(
       harnessOnlyPackages,
     );
-    expect(splitPathsByLeg.get('web-shell')).toEqual(['packages/web-shell']);
+    expect(splitConfigsByLeg.get('web-shell').paths).toEqual([
+      'packages/web-shell',
+    ]);
+    expect(splitConfigsByLeg.get('tests').paths).toEqual([
+      '**/*.test.*',
+      '**/*.spec.*',
+      '**/__tests__/**',
+      'integration-tests',
+      'scripts/tests',
+    ]);
 
     expect(init.with['trap-caching']).toBe(false);
     expect(analysis.with.category).toBe('${{ matrix.category }}');
