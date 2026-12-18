@@ -1603,6 +1603,12 @@ describe('EditTool', () => {
     it('should return FILE_NOT_FOUND error', async () => {
       const result = await run(edit(filePath, 'any'));
       expect(result.error?.type).toBe(ToolErrorType.FILE_NOT_FOUND);
+      expect(result.error?.message).toBe(
+        `File not found: ${filePath}. Use an empty old_string to create a new file.`,
+      );
+      expect(result.llmContent).toBe(
+        `File not found: ${filePath}. Use an empty old_string to create a new file.`,
+      );
     });
 
     it('should return ATTEMPT_TO_CREATE_EXISTING_FILE error', async () => {
