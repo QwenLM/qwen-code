@@ -188,17 +188,17 @@ export function parseTurnTimingMeta(
     } = {};
     if (rawM['ttftMs'] !== undefined) {
       const v = readBoundedMs(rawM['ttftMs']);
-      if (v === undefined) return undefined;
+      if (v === undefined || v > durationMs) return undefined;
       parsedM.ttftMs = v;
     }
     if (rawM['firstVisibleTextMs'] !== undefined) {
       const v = readBoundedMs(rawM['firstVisibleTextMs']);
-      if (v === undefined) return undefined;
+      if (v === undefined || v > durationMs) return undefined;
       parsedM.firstVisibleTextMs = v;
     }
     if (rawM['firstToolStartMs'] !== undefined) {
       const v = readBoundedMs(rawM['firstToolStartMs']);
-      if (v === undefined) return undefined;
+      if (v === undefined || v > durationMs) return undefined;
       parsedM.firstToolStartMs = v;
     }
     if (
@@ -263,6 +263,18 @@ export function parseTurnTimingMeta(
     overheadMs === undefined ||
     unknownMs === undefined
   ) {
+    return undefined;
+  }
+  const leafSum =
+    samplingMs +
+    retryBackoffMs +
+    compactionMs +
+    autoReviewMs +
+    userWaitMs +
+    toolsMs +
+    overheadMs +
+    unknownMs;
+  if (leafSum > durationMs) {
     return undefined;
   }
 

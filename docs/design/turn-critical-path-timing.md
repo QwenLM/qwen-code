@@ -45,16 +45,16 @@ Location: `packages/core/src/core/turn-critical-path.ts`.
   - `joinCriticalPath(path, start, end, dependency, tailKind = 'tools')`: picks `latestPath(dependency, path)` and extends `[Math.max(picked.end, start), end]` as `tailKind`; when `dependency === undefined`, records `[start, end]` as `unknown`.
   - `computeCriticalPathDurations(path, start, end)`: walks backward iteratively from the tail node, clipping each segment to `[start, end]` and assigning uncovered gaps to `overhead`. All eight leaf totals are accumulated in floating-point milliseconds and truncated once at the end (`Math.trunc`), guaranteeing `leafSum <= durationMs` and `durationMs - leafSum <= 7`.
 - **Engine-agnostic tool batch handle (`ToolBatchTiming` and `ToolCallTiming`)**:
-  - Each invocation starts from the batch prefix (or a custom sub-batch/streaming prefix), assigning any `[prefix.end, startedAt]` queueing gap to `prefixGapKind` (default `'tools'`).
+  - Each invocation starts from the batch prefix (or a custom sub-batch/streaming prefix), assigning any intra-batch `[Math.max(prefix.end, batchStartedAt), startedAt]` queueing gap to `'tools'` while leaving pre-batch `[prefix.end, batchStartedAt]` gaps as `'overhead'`.
   - Nested waits follow strict precedence **`userWait > autoReview > tools`** via idempotent bracket closers (`beginUserWait()`, `beginAutoReview()`).
-  - Sequential sub-batch barriers and streaming pre-dispatch handoffs join prerequisite dependencies via `joinDependency(waitStart, waitEnd, dependency)` using `batch.snapshotLatestPath()`.
+  - Sequential sub-batch barriers and streaming pre-dispatch handoffs join prerequisite dependencies via `joinDependency(waitStart, waitEnd, dependency)` using a live `batch.snapshotLatestPath()` read at sub-batch start (both `SchedulerTurnTimingAdapter.onSubBatchStart()` and `AcpToolBatchTimingHelper.beginSubBatch()`).
   - `markExecutionStart()` notifies `onFirstToolExecutionStart` once per batch.
   - `finish()` is idempotent and closes any unclosed brackets cleanly; `complete()` returns `{ complete: false, reasons }` whenever any call stays pending or calls `markIncomplete(reason)`.
 
 ### 3.2 Turn tracker and lifecycle wiring (S2 — implemented)
 
 - `TurnTimingTracker` registry keyed by `promptId`, independent of `isTelemetrySdkInitialized()`, with a 30-minute TTL safety net and shutdown cleanup (`endAllTurnTimings()`).
-- **Host-owned surfaces** (ACP `Session.ts:7281` / `:13405`, and optionally Hosted Harness) wrap the prompt in `withTurnTiming(promptId, fn)` alongside `withInteractionSpan`.
+- **Host-owned surfaces** (ACP `Session.ts` main prompt and cron prompt) start a host tracker via `startTurnTiming(promptId, { ownerKind: 'host' })` and settle it with `settleTurnTimingPromise(...)` alongside `withInteractionSpan`.
 - **Client-owned surfaces** (`LlmClient.sendMessageStream`, `nonInteractiveCli.ts`, `use-llm-stream.ts`, `live-session.ts`) start on `startsInteraction` when no host tracker is active and finalize unconditionally before OTel's `if (!interactionOwner) return` guard.
 - `runAgentLoop` never creates or finishes a turn tracker because ACP and TUI invoke it per round with `maxRounds: 1`.
 - Guards exclude `isInternalPromptId(promptId)` and active subagent contexts (`subagentIdentityContext.getStore()`).

@@ -7,9 +7,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApprovalMode } from '../config/config.js';
 import { makeFakeConfig } from '../test-utils/config.js';
-import { MockTool } from '../test-utils/mock-tool.js';
+import {
+  MockTool,
+  MOCK_TOOL_GET_CONFIRMATION_DETAILS,
+  MOCK_TOOL_GET_DEFAULT_PERMISSION,
+} from '../test-utils/mock-tool.js';
+import { Kind, ToolConfirmationOutcome } from '../tools/tools.js';
 import { ToolRegistry } from '../tools/tool-registry.js';
-import { CoreToolScheduler } from './coreToolScheduler.js';
+import { CoreToolScheduler, type ToolCall } from './coreToolScheduler.js';
 import {
   clearTurnTimingsForTesting,
   finishTurnTiming,
@@ -93,6 +98,111 @@ describe('CoreToolScheduler turn critical-path wiring', () => {
       ).toBeGreaterThanOrEqual(
         snapshotAtCompletionCallback.report.durations.toolsMs,
       );
+    }
+  });
+
+  it('preserves userWait across sequential sub-batch re-entry after human approval in real CoreToolScheduler', async () => {
+    const promptId = 'scheduler-reentry-approval-1';
+    const config = makeFakeConfig({
+      approvalMode: ApprovalMode.DEFAULT,
+      disableAllHooks: true,
+      interactive: true,
+      usageStatisticsEnabled: false,
+    });
+    const registry = new ToolRegistry(config);
+    registry.registerTool(
+      new MockTool({
+        name: 'unsafe_ask_tool',
+        kind: Kind.Edit,
+        getDefaultPermission: MOCK_TOOL_GET_DEFAULT_PERMISSION,
+        getConfirmationDetails: MOCK_TOOL_GET_CONFIRMATION_DETAILS,
+        execute: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 35));
+          return { llmContent: 'a-done', returnDisplay: 'a-done' };
+        },
+      }),
+    );
+    registry.registerTool(
+      new MockTool({
+        name: 'unsafe_allow_tool',
+        kind: Kind.Edit,
+        getDefaultPermission: async () => 'allow',
+        execute: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 35));
+          return { llmContent: 'c-done', returnDisplay: 'c-done' };
+        },
+      }),
+    );
+    config.getToolRegistry = () => registry;
+
+    const tracker = startTurnTiming(promptId);
+    expect(tracker).toBeDefined();
+
+    let approved = false;
+    let completionResolve!: () => void;
+    const completionDone = new Promise<void>((resolve) => {
+      completionResolve = resolve;
+    });
+    let finalSnapshot: ReturnType<typeof finishTurnTiming>;
+
+    const scheduler = new CoreToolScheduler({
+      config,
+      getPreferredEditor: () => 'vscode',
+      onEditorClose: vi.fn(),
+      onToolCallsUpdate: (calls: ToolCall[]) => {
+        if (approved) return;
+        const waiting = calls.find(
+          (call) =>
+            call.request.callId === 'call-unsafe-a' &&
+            call.status === 'awaiting_approval',
+        );
+        if (waiting && waiting.status === 'awaiting_approval') {
+          approved = true;
+          setTimeout(() => {
+            void waiting.confirmationDetails.onConfirm(
+              ToolConfirmationOutcome.ProceedOnce,
+            );
+          }, 70);
+        }
+      },
+      onAllToolCallsComplete: async () => {
+        finalSnapshot = finishTurnTiming(promptId, 'ok', {
+          expectedOwner: tracker,
+        });
+        completionResolve();
+      },
+    });
+
+    await scheduler.schedule(
+      [
+        {
+          callId: 'call-unsafe-a',
+          name: 'unsafe_ask_tool',
+          args: {},
+          isClientInitiated: false,
+          prompt_id: promptId,
+        },
+        {
+          callId: 'call-unsafe-c',
+          name: 'unsafe_allow_tool',
+          args: {},
+          isClientInitiated: false,
+          prompt_id: promptId,
+        },
+      ],
+      new AbortController().signal,
+    );
+
+    await completionDone;
+    expect(approved).toBe(true);
+    expect(finalSnapshot?.report.status).toBe('complete');
+    if (finalSnapshot?.report.status === 'complete') {
+      // A's ~70ms approval wait must remain attributed to userWaitMs even
+      // though C finishes later on re-entry into attemptExecutionOfScheduledCalls.
+      expect(finalSnapshot.report.durations.userWaitMs).toBeGreaterThanOrEqual(
+        50,
+      );
+      expect(finalSnapshot.report.durations.toolsMs).toBeGreaterThanOrEqual(50);
     }
   });
 });

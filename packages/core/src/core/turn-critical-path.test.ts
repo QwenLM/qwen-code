@@ -496,14 +496,15 @@ describe('ToolBatchTiming and ToolCallTiming', () => {
     let clock = 100;
     const prefix = recordWork(null, 0, 100, 'sampling');
     const onFirstToolExecutionStart = vi.fn();
+    // 100..110 is pre-batch overhead before the batch opens at clock=110.
+    clock = 110;
     const batch = new ToolBatchTiming({
       prefix,
       now: () => clock,
       onFirstToolExecutionStart,
     });
 
-    clock = 110;
-    const call = batch.startCall({ prefixGapKind: 'overhead' });
+    const call = batch.startCall();
     const endReview = call.beginAutoReview();
     clock = 150;
     endReview();

@@ -51,16 +51,11 @@ export interface StartTurnTimingOptions {
   readonly now?: () => number;
   readonly epochNow?: () => number;
   readonly maxDepth?: number;
-  readonly includeInternal?: boolean;
 }
 
 export interface FinishTurnTimingOptions {
   readonly expectedOwner?: TurnTimingTracker;
   readonly at?: number;
-}
-
-export interface WithTurnTimingOptions<T> extends StartTurnTimingOptions {
-  readonly getOutcome?: (result: T) => TurnTimingStatus;
 }
 
 export interface TurnToolBatchHandle {
@@ -450,10 +445,9 @@ export function startTurnTiming(
 ): TurnTimingTracker | undefined {
   if (!promptId) return undefined;
   if (
-    !options.includeInternal &&
-    (isInternalPromptId(promptId) ||
-      subagentIdentityContext.getStore() !== undefined ||
-      subagentNameContext.getStore() !== undefined)
+    isInternalPromptId(promptId) ||
+    subagentIdentityContext.getStore() !== undefined ||
+    subagentNameContext.getStore() !== undefined
   ) {
     return undefined;
   }
@@ -516,13 +510,45 @@ export async function wrapActiveSamplingStream<T>(
     throw error;
   }
   if (!endSampling) return stream;
-  return (async function* () {
-    try {
-      yield* stream;
-    } finally {
-      endSampling();
-    }
-  })();
+  let closed = false;
+  const closeOnce = () => {
+    if (closed) return;
+    closed = true;
+    endSampling();
+  };
+  const wrapped: AsyncGenerator<T> = {
+    async next(...args) {
+      try {
+        const res = await stream.next(...args);
+        if (res.done) closeOnce();
+        return res;
+      } catch (error) {
+        closeOnce();
+        throw error;
+      }
+    },
+    async return(value) {
+      try {
+        return await stream.return(value);
+      } finally {
+        closeOnce();
+      }
+    },
+    async throw(err) {
+      try {
+        const res = await stream.throw(err);
+        if (res.done) closeOnce();
+        return res;
+      } catch (error) {
+        closeOnce();
+        throw error;
+      }
+    },
+    [Symbol.asyncIterator]() {
+      return wrapped;
+    },
+  };
+  return wrapped;
 }
 
 /**
@@ -594,27 +620,6 @@ export async function settleTurnTimingPromise<T>(
     }
     throw error;
   }
-}
-
-/**
- * Runs an async turn body under a host-owned tracker and settles it exactly
- * once across normal completion, cancellation, and thrown errors.
- */
-export async function withTurnTiming<T>(
-  promptId: string | undefined,
-  fn: (tracker: TurnTimingTracker | undefined) => Promise<T>,
-  options: WithTurnTimingOptions<T> = {},
-): Promise<T> {
-  const tracker = startTurnTiming(promptId, {
-    ...options,
-    ownerKind: options.ownerKind ?? 'host',
-  });
-  return settleTurnTimingPromise(
-    promptId,
-    tracker,
-    Promise.resolve().then(() => fn(tracker)),
-    options.getOutcome,
-  );
 }
 
 /**

@@ -42,7 +42,6 @@ export class SchedulerTurnTimingAdapter {
     (endAt?: number) => void
   >();
   private readonly scheduledAtByCallId = new Map<string, number>();
-  private lastCompletedSubBatchPath: CriticalPath = null;
   private activeBarrierPath: CriticalPath | undefined;
 
   constructor(now: () => number = defaultNow) {
@@ -54,7 +53,6 @@ export class SchedulerTurnTimingAdapter {
     this.calls.clear();
     this.userWaitClosers.clear();
     this.scheduledAtByCallId.clear();
-    this.lastCompletedSubBatchPath = null;
     this.activeBarrierPath = undefined;
   }
 
@@ -91,17 +89,8 @@ export class SchedulerTurnTimingAdapter {
     }
   }
 
-  async wrapAutoReview<T>(callId: string, fn: () => Promise<T>): Promise<T> {
-    const call = this.calls.get(callId);
-    if (!call) {
-      return fn();
-    }
-    const endReview = call.beginAutoReview();
-    try {
-      return await fn();
-    } finally {
-      endReview();
-    }
+  wrapAutoReview<T>(callId: string, fn: () => Promise<T>): Promise<T> {
+    return wrapToolAutoReview(this.calls.get(callId), fn);
   }
 
   leaveUserWait(callId: string, at: number = this.now()): void {
@@ -146,16 +135,15 @@ export class SchedulerTurnTimingAdapter {
     }
   }
 
-  onSubBatchStart(isFirstSubBatch: boolean): void {
+  onSubBatchStart(): void {
     if (!this.handle) return;
-    this.activeBarrierPath = isFirstSubBatch
-      ? undefined
-      : this.lastCompletedSubBatchPath;
+    this.activeBarrierPath = this.handle.batch.hasCompletedCall()
+      ? this.handle.batch.snapshotLatestPath()
+      : undefined;
   }
 
   onSubBatchEnd(): void {
     if (!this.handle) return;
-    this.lastCompletedSubBatchPath = this.handle.batch.snapshotLatestPath();
     this.activeBarrierPath = undefined;
   }
 
@@ -164,7 +152,8 @@ export class SchedulerTurnTimingAdapter {
     if (!call) return;
     this.leaveUserWait(callId, at);
     if (this.activeBarrierPath !== undefined) {
-      const waitStart = this.scheduledAtByCallId.get(callId) ?? at;
+      const waitStart =
+        this.scheduledAtByCallId.get(callId) ?? call.getSegmentStart();
       call.joinDependency(waitStart, at, this.activeBarrierPath);
     }
     call.markExecutionStart(at);

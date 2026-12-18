@@ -104,6 +104,9 @@ describe('bridge turn timing cross-process handoff', () => {
       const data = turnComplete?.data as Record<string, unknown>;
       expect(data).not.toHaveProperty(TURN_TIMING_META_KEY);
       expect(data).not.toHaveProperty('turnTiming');
+      const serializedFrame = JSON.stringify(turnComplete);
+      expect(serializedFrame).not.toContain(TURN_TIMING_META_KEY);
+      expect(serializedFrame).not.toContain('turnTiming');
     } finally {
       await bridge.shutdown();
     }

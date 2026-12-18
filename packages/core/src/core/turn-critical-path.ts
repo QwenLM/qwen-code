@@ -93,11 +93,6 @@ export interface ToolBatchTimingOptions {
 export interface StartToolCallOptions {
   readonly prefix?: CriticalPath;
   readonly startedAt?: number;
-  /**
-   * Category assigned to any gap between `prefix.end` and `startedAt`
-   * (for example, waiting for a concurrency slot). Defaults to `'tools'`.
-   */
-  readonly prefixGapKind?: WorkKind;
 }
 
 const defaultNow = (): number => performance.now();
@@ -276,7 +271,6 @@ export class ToolCallTiming {
     prefix: CriticalPath,
     batchStartedAt: number,
     startedAt: number,
-    prefixGapKind: WorkKind,
     private readonly now: () => number,
     private readonly maxDepth: number,
   ) {
@@ -286,11 +280,15 @@ export class ToolCallTiming {
       : batchStartedAt;
     this.path =
       gapFloor < normalizedStart
-        ? recordWork(prefix, gapFloor, normalizedStart, prefixGapKind, maxDepth)
+        ? recordWork(prefix, gapFloor, normalizedStart, 'tools', maxDepth)
         : prefix;
     this.segmentStart = prefix
       ? Math.max(prefix.end, normalizedStart)
       : normalizedStart;
+  }
+
+  getSegmentStart(): number {
+    return this.segmentStart;
   }
 
   private currentKind(): WorkKind {
@@ -487,16 +485,22 @@ export class ToolBatchTiming {
     this.startedCount += 1;
     const prefix = options?.prefix !== undefined ? options.prefix : this.prefix;
     const startedAt = options?.startedAt ?? this.now();
-    const prefixGapKind = options?.prefixGapKind ?? 'tools';
     return new ToolCallTiming(
       this.callSink,
       prefix,
       this.startedAt,
       startedAt,
-      prefixGapKind,
       this.now,
       this.maxDepth,
     );
+  }
+
+  /**
+   * Whether at least one invocation in this batch has completed and recorded
+   * a branch.
+   */
+  hasCompletedCall(): boolean {
+    return this.latestCompleted !== undefined;
   }
 
   /**

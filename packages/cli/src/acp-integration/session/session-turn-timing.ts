@@ -55,7 +55,7 @@ export function startHostTurnTiming(promptId: string): HostTurnTimingScope {
   };
 }
 
-export function settlePromptTurnTiming(
+function settlePromptTurnTiming(
   promptId: string,
   tracker: TurnTimingTracker | undefined,
   promise: Promise<PromptResponse>,
@@ -84,7 +84,7 @@ export function settlePromptTurnTiming(
   );
 }
 
-export function settleCronTurnTiming(
+function settleCronTurnTiming(
   promptId: string,
   tracker: TurnTimingTracker | undefined,
   promise: Promise<void>,

@@ -6048,8 +6048,8 @@ export class CoreToolScheduler {
         this.hookReplacedInputCallIds,
       );
 
-      for (const [batchIndex, batch] of batches.entries()) {
-        this.turnTiming.onSubBatchStart(batchIndex === 0);
+      for (const batch of batches) {
+        this.turnTiming.onSubBatchStart();
         try {
           if (batch.concurrent && batch.calls.length > 1) {
             await this.runConcurrently(batch.calls, signal);

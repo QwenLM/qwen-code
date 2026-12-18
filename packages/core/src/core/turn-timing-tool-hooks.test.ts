@@ -59,7 +59,7 @@ describe('SchedulerTurnTimingAdapter', () => {
     adapter.onStatusTransition('call-fast', 'scheduled');
     const reviewPromise = adapter.wrapAutoReview('call-slow', async () => {
       clock = 1120;
-      adapter.onSubBatchStart(true);
+      adapter.onSubBatchStart();
       adapter.onStatusTransition('call-fast', 'executing');
       adapter.onExecutionStart('call-fast');
       clock = 1140;
@@ -128,7 +128,7 @@ describe('SchedulerTurnTimingAdapter', () => {
     adapter.onStatusTransition('read-b', 'scheduled');
     adapter.onStatusTransition('write-c', 'awaiting_approval');
 
-    adapter.onSubBatchStart(true);
+    adapter.onSubBatchStart();
     adapter.onStatusTransition('read-a', 'executing');
     adapter.onExecutionStart('read-a');
     adapter.onStatusTransition('read-b', 'executing');
@@ -143,7 +143,7 @@ describe('SchedulerTurnTimingAdapter', () => {
 
     // Sub-batch 1 starts write-c at t=245 after read barrier ended at t=240.
     clock = 245;
-    adapter.onSubBatchStart(false);
+    adapter.onSubBatchStart();
     adapter.onStatusTransition('write-c', 'executing');
     adapter.onExecutionStart('write-c');
     clock = 310;
@@ -164,6 +164,117 @@ describe('SchedulerTurnTimingAdapter', () => {
         autoReviewMs: 0,
         userWaitMs: 0,
         toolsMs: 210,
+        overheadMs: 0,
+        unknownMs: 0,
+      },
+    });
+  });
+
+  it('preserves prior sub-batch userWait across approval early-return re-entry and keeps later sibling userWait intact', () => {
+    // Case 1: Unsafe A and C in one batch. Pass 1 early-returns while A is
+    // awaiting approval (10..100). A runs 100..200 and finishes; Pass 2
+    // re-enters for C (200..300). Live barrier snapshot must retain A's 90ms
+    // userWait rather than reclassifying all 300ms as tools.
+    let clock = 0;
+    const reentryPrompt = 'sched-reentry-barrier';
+    const reentryTracker = startTurnTiming(reentryPrompt, { now: () => clock });
+    const adapter = new SchedulerTurnTimingAdapter(() => clock);
+
+    clock = 10;
+    adapter.beginBatch([
+      makeRequest('unsafe-a', reentryPrompt),
+      makeRequest('unsafe-c', reentryPrompt),
+    ]);
+    adapter.onStatusTransition('unsafe-c', 'scheduled');
+
+    // Pass 1: A enters awaiting_approval and executeScheduledCalls early-returns.
+    adapter.onSubBatchStart();
+    adapter.onStatusTransition('unsafe-a', 'awaiting_approval');
+    adapter.onSubBatchEnd();
+
+    // Human approves A at t=100; A executes 100..200 and finishes.
+    clock = 100;
+    adapter.onStatusTransition('unsafe-a', 'scheduled');
+    adapter.onSubBatchStart();
+    adapter.onStatusTransition('unsafe-a', 'executing');
+    adapter.onExecutionStart('unsafe-a');
+    clock = 200;
+    adapter.onStatusTransition('unsafe-a', 'success');
+    adapter.onSubBatchEnd();
+
+    // Pass 2 re-entry for remaining C (with a 5ms wakeup gap before execution):
+    // C's barrier joins A's live completed branch (10..100 userWait + 100..200 tools).
+    clock = 205;
+    adapter.onSubBatchStart();
+    adapter.onStatusTransition('unsafe-c', 'executing');
+    adapter.onExecutionStart('unsafe-c');
+    clock = 305;
+    adapter.onStatusTransition('unsafe-c', 'success');
+    adapter.onSubBatchEnd();
+    adapter.completeBatch(['unsafe-a', 'unsafe-c']);
+
+    const reentrySnap = finishTurnTiming(reentryPrompt, 'ok', {
+      expectedOwner: reentryTracker,
+    });
+    expect(reentrySnap?.report).toEqual({
+      status: 'complete',
+      durations: {
+        durationMs: 305,
+        samplingMs: 0,
+        retryBackoffMs: 0,
+        compactionMs: 0,
+        autoReviewMs: 0,
+        userWaitMs: 90, // 10..100 from A
+        toolsMs: 205, // 100..200 (A) + 200..205 (wakeup) + 205..305 (C)
+        overheadMs: 10, // 0..10 pre-batch
+        unknownMs: 0,
+      },
+    });
+
+    // Case 2: Parallel readA finishes early (10..50) while sibling writeB waits
+    // for human approval (10..200), then re-enters and runs (200..260).
+    // Live barrier from readA (end=50) must NOT erase writeB's later userWait.
+    clock = 10;
+    const siblingPrompt = 'sched-reentry-sibling-wait';
+    const siblingTracker = startTurnTiming(siblingPrompt, { now: () => clock });
+    const siblingAdapter = new SchedulerTurnTimingAdapter(() => clock);
+    siblingAdapter.beginBatch([
+      makeRequest('read-fast', siblingPrompt),
+      makeRequest('write-wait', siblingPrompt),
+    ]);
+    siblingAdapter.onStatusTransition('read-fast', 'scheduled');
+    siblingAdapter.onStatusTransition('write-wait', 'awaiting_approval');
+
+    siblingAdapter.onSubBatchStart();
+    siblingAdapter.onStatusTransition('read-fast', 'executing');
+    siblingAdapter.onExecutionStart('read-fast');
+    clock = 50;
+    siblingAdapter.onStatusTransition('read-fast', 'success');
+    siblingAdapter.onSubBatchEnd();
+
+    clock = 200;
+    siblingAdapter.onStatusTransition('write-wait', 'scheduled');
+    siblingAdapter.onSubBatchStart();
+    siblingAdapter.onStatusTransition('write-wait', 'executing');
+    siblingAdapter.onExecutionStart('write-wait');
+    clock = 260;
+    siblingAdapter.onStatusTransition('write-wait', 'success');
+    siblingAdapter.onSubBatchEnd();
+    siblingAdapter.completeBatch(['read-fast', 'write-wait']);
+
+    const siblingSnap = finishTurnTiming(siblingPrompt, 'ok', {
+      expectedOwner: siblingTracker,
+    });
+    expect(siblingSnap?.report).toEqual({
+      status: 'complete',
+      durations: {
+        durationMs: 250,
+        samplingMs: 0,
+        retryBackoffMs: 0,
+        compactionMs: 0,
+        autoReviewMs: 0,
+        userWaitMs: 190, // 10..200 preserved on write-wait
+        toolsMs: 60, // 200..260
         overheadMs: 0,
         unknownMs: 0,
       },
@@ -191,7 +302,7 @@ describe('SchedulerTurnTimingAdapter', () => {
       makeRequest('exec-call:code:1', promptId, { source: 'code_mode' }),
     ]);
 
-    adapter.onSubBatchStart(true);
+    adapter.onSubBatchStart();
     adapter.onStatusTransition('exec-call', 'scheduled');
     adapter.onStatusTransition('exec-call', 'executing');
     adapter.onExecutionStart('exec-call');

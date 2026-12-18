@@ -19,7 +19,7 @@ import {
   startTurnTiming,
   sweepExpiredTurnTimings,
   TURN_TIMING_TTL_MS,
-  withTurnTiming,
+  wrapActiveSamplingStream,
 } from './turn-timing-tracker.js';
 
 describe('turn-timing-tracker', () => {
@@ -134,60 +134,7 @@ describe('turn-timing-tracker', () => {
     }
   });
 
-  it('settles withTurnTiming across normal, cancelled, and thrown outcomes', async () => {
-    let clock = 500;
-    let capturedOk: ReturnType<typeof getActiveTurnTiming>;
-    const okResult = await withTurnTiming(
-      'host-ok',
-      async (tracker) => {
-        capturedOk = tracker;
-        clock = 560;
-        return { stopReason: 'end_turn' as const };
-      },
-      {
-        now: () => clock,
-        getOutcome: (r) =>
-          r.stopReason === 'end_turn' ? 'ok' : ('cancelled' as const),
-      },
-    );
-    expect(okResult.stopReason).toBe('end_turn');
-    expect(getActiveTurnTiming('host-ok')).toBeUndefined();
-    expect(capturedOk?.getFinalizedSnapshot()?.status).toBe('ok');
-
-    let capturedCancelled: ReturnType<typeof getActiveTurnTiming>;
-    await withTurnTiming(
-      'host-cancel',
-      async (tracker) => {
-        capturedCancelled = tracker;
-        clock = 600;
-        return { stopReason: 'cancelled' as const };
-      },
-      {
-        now: () => clock,
-        getOutcome: (r) =>
-          r.stopReason === 'cancelled' ? 'cancelled' : ('ok' as const),
-      },
-    );
-    expect(getActiveTurnTiming('host-cancel')).toBeUndefined();
-    expect(capturedCancelled?.getFinalizedSnapshot()?.status).toBe('cancelled');
-
-    let capturedError: ReturnType<typeof getActiveTurnTiming>;
-    await expect(
-      withTurnTiming(
-        'host-err',
-        async (tracker) => {
-          capturedError = tracker;
-          clock = 650;
-          throw new Error('boom');
-        },
-        { now: () => clock },
-      ),
-    ).rejects.toThrow('boom');
-    expect(getActiveTurnTiming('host-err')).toBeUndefined();
-    expect(capturedError?.getFinalizedSnapshot()?.status).toBe('error');
-  });
-
-  it('skips internal prompts and subagent contexts by default', () => {
+  it('skips internal prompts and subagent contexts', () => {
     expect(startTurnTiming(undefined)).toBeUndefined();
     expect(startTurnTiming('')).toBeUndefined();
     expect(startTurnTiming('prompt_suggestion')).toBeUndefined();
@@ -256,7 +203,7 @@ describe('turn-timing-tracker', () => {
     expect(getActiveTurnTiming('fresh-1')).toBeUndefined();
   });
 
-  it('settles settleTurnTimingPromise on resolve and reject without re-entering host scope', async () => {
+  it('settles settleTurnTimingPromise across ok, cancelled, and rejected outcomes', async () => {
     let clock = 100;
     const okTracker = startTurnTiming('promise-ok', {
       ownerKind: 'host',
@@ -266,11 +213,26 @@ describe('turn-timing-tracker', () => {
     const val = await settleTurnTimingPromise(
       'promise-ok',
       okTracker,
-      Promise.resolve('done'),
+      Promise.resolve({ stopReason: 'end_turn' as const }),
+      (r) => (r.stopReason === 'end_turn' ? 'ok' : 'cancelled'),
     );
-    expect(val).toBe('done');
+    expect(val).toEqual({ stopReason: 'end_turn' });
     expect(getActiveTurnTiming('promise-ok')).toBeUndefined();
     expect(okTracker?.getFinalizedSnapshot()?.status).toBe('ok');
+
+    const cancelTracker = startTurnTiming('promise-cancel', {
+      ownerKind: 'host',
+      now: () => clock,
+    });
+    clock = 160;
+    await settleTurnTimingPromise(
+      'promise-cancel',
+      cancelTracker,
+      Promise.resolve({ stopReason: 'cancelled' as const }),
+      (r) => (r.stopReason === 'cancelled' ? 'cancelled' : 'ok'),
+    );
+    expect(getActiveTurnTiming('promise-cancel')).toBeUndefined();
+    expect(cancelTracker?.getFinalizedSnapshot()?.status).toBe('cancelled');
 
     const errTracker = startTurnTiming('promise-err', {
       ownerKind: 'host',
@@ -419,6 +381,49 @@ describe('turn-timing-tracker', () => {
         userWaitMs: 0,
         toolsMs: 0,
         overheadMs: 0,
+        unknownMs: 0,
+      },
+    });
+  });
+
+  it('closes sampling when wrapActiveSamplingStream is returned before its first next()', async () => {
+    let clock = 100;
+    const tracker = startTurnTiming('early-return-stream', {
+      now: () => clock,
+    });
+    expect(tracker).toBeDefined();
+
+    const wrapped = await wrapActiveSamplingStream(
+      'early-return-stream',
+      false,
+      async () => {
+        clock = 130;
+        return (async function* () {
+          yield 'never-read';
+        })();
+      },
+    );
+
+    // Caller aborts before ever invoking wrapped.next().
+    clock = 140;
+    await wrapped.return(undefined);
+
+    // Subsequent 60ms idle gap must be attributed to overhead, not leaked sampling.
+    clock = 200;
+    const snap = finishTurnTiming('early-return-stream', 'ok', {
+      expectedOwner: tracker,
+    });
+    expect(snap?.report).toEqual({
+      status: 'complete',
+      durations: {
+        durationMs: 100,
+        samplingMs: 40, // 100..140 only
+        retryBackoffMs: 0,
+        compactionMs: 0,
+        autoReviewMs: 0,
+        userWaitMs: 0,
+        toolsMs: 0,
+        overheadMs: 60, // 140..200 unpolluted
         unknownMs: 0,
       },
     });

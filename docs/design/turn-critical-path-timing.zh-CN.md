@@ -45,16 +45,16 @@
   - `joinCriticalPath(path, start, end, dependency, tailKind = 'tools')`：取 `latestPath(dependency, path)` 并将 `[Math.max(picked.end, start), end]` 记作 `tailKind`；当 `dependency === undefined` 时将 `[start, end]` 诚实记为 `unknown`。
   - `computeCriticalPathDurations(path, start, end)`：自尾节点迭代前扫，按 `[start, end]` 精确裁剪并将未覆盖空隙归入 `overhead`。8 个叶子类别先按浮点毫秒累加、末尾统一 `Math.trunc` 截断，严格保证 `leafSum <= durationMs` 且 `durationMs - leafSum <= 7`。
 - **引擎无关工具批句柄（`ToolBatchTiming` 与 `ToolCallTiming`）**：
-  - 每次调用从批次前缀（或自定义子批/流式预分发前缀）启动，将 `[prefix.end, startedAt]` 之间的并发槽排队间隙归为 `prefixGapKind`（默认 `'tools'`）。
+  - 每次调用从批次前缀（或自定义子批/流式预分发前缀）启动，将批内并发槽排队间隙 `[Math.max(prefix.end, batchStartedAt), startedAt]` 归为 `'tools'`，同时保留批前框架间隙 `[prefix.end, batchStartedAt]` 归入 `'overhead'`。
   - 嵌套等待严格遵守 **`userWait > autoReview > tools`** 优先级，通过幂等关闭器（`beginUserWait()`、`beginAutoReview()`）收口。
-  - 串行子批屏障与流式预分发认领通过 `joinDependency(waitStart, waitEnd, dependency)` 配合 `batch.snapshotLatestPath()` 衔接前置依赖。
+  - 串行子批屏障与流式预分发认领在子批开始时实时读取 `batch.snapshotLatestPath()`（`SchedulerTurnTimingAdapter.onSubBatchStart()` 与 `AcpToolBatchTimingHelper.beginSubBatch()` 统一采用实时快照模型），通过 `joinDependency(waitStart, waitEnd, dependency)` 衔接前置依赖。
   - `markExecutionStart()` 每批次仅触发一次 `onFirstToolExecutionStart`。
   - `finish()` 幂等且自动关闭残留括号；只要存在未完成调用或调用了 `markIncomplete(reason)`，`complete()` 即返回 `{ complete: false, reasons }`。
 
 ### 3.2 Turn 追踪器与生命周期接线（S2 — 已实现）
 
 - 按 `promptId` 建立独立于 `isTelemetrySdkInitialized()` 的 `TurnTimingTracker` 注册表，配备 30 分钟 TTL 清理与 shutdown 收口（`endAllTurnTimings()`）。
-- **Host-owned 表面**（ACP `Session.ts:7281` / `:13405`，以及可选 Hosted Harness）在 `withInteractionSpan` 同层用 `withTurnTiming(promptId, fn)` 包裹整条提示词。
+- **Host-owned 表面**（ACP `Session.ts` 主 prompt 与 cron prompt）在 `withInteractionSpan` 同层通过 `startTurnTiming(promptId, { ownerKind: 'host' })` 与 `settleTurnTimingPromise(...)` 统一管理整条提示词。
 - **Client-owned 表面**（`LlmClient.sendMessageStream`、`nonInteractiveCli.ts`、`use-llm-stream.ts`、`live-session.ts`）在无宿主 tracker 时于 `startsInteraction` 开启，并在 OTel 的 `if (!interactionOwner) return` 守卫**之前**无条件收口。
 - 不在 `runAgentLoop` 内创建或结束 tracker，因为 ACP 和 TUI 会按 `maxRounds: 1` 逐轮调用它。
 - 入口守卫排除 `isInternalPromptId(promptId)` 与活跃子代理上下文（`subagentIdentityContext.getStore()`）。
