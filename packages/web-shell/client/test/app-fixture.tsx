@@ -1126,6 +1126,8 @@ const {
       latestTaskChipsListContainerRef: null as {
         current: HTMLElement | null;
       } | null,
+      latestTaskChipsSessionKey: null as string | null,
+      latestTaskChipsSubSessionFleet: null as Record<string, unknown> | null,
       latestTaskChipsTaskSnapshotAt: undefined as number | undefined,
       openTurnCalls: undefined as
         | ((
@@ -1513,6 +1515,7 @@ const {
       promptAdmissionUncertain: vi.fn(),
       renamed: vi.fn(),
       setPendingSessionTitle: vi.fn(),
+      clearPendingSessionTitle: vi.fn(),
       turnCompleted: vi.fn(),
     },
     mockReleaseWebTerminal: vi.fn(),
@@ -3121,6 +3124,8 @@ vi.doMock('../components/ComposerTaskChips', async () => {
       ) => Promise<void> | void;
       mainPromptIdle?: boolean;
       onReturnToInput?: (text?: string) => void;
+      sessionKey?: string;
+      subSessionFleet?: Record<string, unknown>;
       listContainerRef?: { current: HTMLElement | null };
       taskSnapshotAt?: number;
     }) {
@@ -3133,6 +3138,8 @@ vi.doMock('../components/ComposerTaskChips', async () => {
       testState.latestTaskChipsOnCancelTask = props.onCancelTask ?? null;
       testState.latestTaskChipsMainPromptIdle = props.mainPromptIdle ?? null;
       testState.latestTaskChipsOnReturnToInput = props.onReturnToInput ?? null;
+      testState.latestTaskChipsSessionKey = props.sessionKey ?? null;
+      testState.latestTaskChipsSubSessionFleet = props.subSessionFleet ?? null;
       testState.latestTaskChipsListContainerRef =
         props.listContainerRef ?? null;
       return React.createElement('div', {
@@ -4742,6 +4749,8 @@ beforeEach(() => {
   testState.latestTaskChipsMainPromptIdle = null;
   testState.latestTaskChipsOnCancelTask = null;
   testState.latestTaskChipsListContainerRef = null;
+  testState.latestTaskChipsSessionKey = null;
+  testState.latestTaskChipsSubSessionFleet = null;
   testState.latestTaskChipsTaskSnapshotAt = undefined;
   testState.latestMessageListProps = null;
   testState.backgroundDetails = undefined;

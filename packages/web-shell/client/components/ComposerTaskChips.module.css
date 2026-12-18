@@ -90,7 +90,18 @@
   color: var(--warning-color, var(--foreground));
 }
 
-.waitingTag {
+.chip[data-failed] {
+  border-color: color-mix(in srgb, var(--error-color) 45%, var(--border));
+  background: color-mix(in srgb, var(--error-color) 8%, var(--background));
+}
+
+.chip[data-failed] .state,
+.failedTag {
+  color: var(--error-color, var(--foreground));
+}
+
+.waitingTag,
+.failedTag {
   flex-shrink: 0;
   font-size: var(
     --web-shell-text-xs,
@@ -130,6 +141,7 @@
 }
 
 .list {
+  container-type: inline-size;
   display: flex;
   max-height: 240px;
   box-sizing: border-box;
@@ -154,6 +166,7 @@
 
 .listRow {
   display: flex;
+  flex-shrink: 0;
   min-width: 0;
   min-height: 30px;
   box-sizing: border-box;
@@ -370,6 +383,231 @@
     calc(12px * var(--web-shell-font-scale, 1))
   );
   font-variant-numeric: tabular-nums;
+}
+
+.fleetHeader {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px 6px;
+}
+
+.fleetHeaderMain {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.fleetTitle {
+  color: var(--foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12.5px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 500;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
+.fleetCounts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}
+
+.fleetCountRunning {
+  color: var(--primary);
+}
+
+.fleetCountWaiting {
+  color: var(--warning-color, var(--foreground));
+  font-weight: 500;
+}
+
+.fleetCountFailed {
+  color: var(--error-color, var(--foreground));
+  font-weight: 500;
+}
+
+.fleetPanelButton {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
+  cursor: pointer;
+}
+
+.fleetPanelButton:hover,
+.fleetPanelButton:focus-visible {
+  background: var(--accent);
+  outline: none;
+}
+
+.fleetPanelButton:focus-visible {
+  box-shadow: 0 0 0 2px
+    color-mix(in srgb, var(--ring, var(--border)) 70%, transparent);
+}
+
+.fleetPanelButton svg {
+  width: 12px;
+  height: 12px;
+  color: var(--muted-foreground);
+}
+
+.fleetProgress {
+  display: flex;
+  flex-shrink: 0;
+  height: 4px;
+  margin: 0 8px 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--muted);
+}
+
+.fleetProgressCompleted {
+  height: 100%;
+  background: var(--success-color);
+}
+
+.fleetProgressRunning {
+  height: 100%;
+  background: var(--primary);
+}
+
+.fleetProgressWaiting {
+  height: 100%;
+  background: var(--warning-color);
+}
+
+.fleetProgressFailed {
+  height: 100%;
+  background: var(--error-color);
+}
+
+.fleetRow {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+.fleetRow > .listRowMain {
+  flex: 1 1 0;
+}
+
+.fleetRowIconCompleted {
+  color: var(--success-color);
+}
+
+.fleetRowIconRunning {
+  color: var(--primary);
+}
+
+.fleetRowIconWaiting {
+  color: var(--warning-color);
+}
+
+.fleetRowIconFailed {
+  color: var(--error-color);
+}
+
+.fleetLocation {
+  flex-shrink: 0;
+  max-width: 110px;
+  overflow: hidden;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.3;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.fleetPrBadge {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  padding-inline-end: 4px;
+}
+
+@supports (container-type: inline-size) {
+  @container (max-width: 480px) {
+    .fleetPrBadge {
+      order: 3;
+      width: 100%;
+      padding-inline: 28px 6px;
+      padding-bottom: 4px;
+    }
+  }
+}
+
+.fleetStopButton {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  margin-inline-end: 4px;
+  padding: 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--error-color) 40%, var(--border));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--error-color) 8%, var(--background));
+  color: var(--error-color);
+  font: inherit;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
+  cursor: pointer;
+}
+
+.fleetStopButton:hover:not([aria-disabled='true']),
+.fleetStopButton:focus-visible {
+  background: color-mix(in srgb, var(--error-color) 16%, var(--background));
+  outline: none;
+}
+
+.fleetStopButton:focus-visible {
+  box-shadow: 0 0 0 2px
+    color-mix(in srgb, var(--ring, var(--border)) 70%, transparent);
+}
+
+.fleetStopButton[aria-disabled='true'] {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.fleetStopButton svg {
+  width: 12px;
+  height: 12px;
 }
 
 .chipRich {
