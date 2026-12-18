@@ -23,7 +23,8 @@ export interface ManagedLocalRuntime {
   serverSha256?: string;
 }
 
-const JAVA_21_RELEASE_PATTERN = /^JAVA_VERSION="21(?:[.\-+][^"\r\n]*)?"\r?$/mu;
+const JAVA_21_RELEASE_PATTERN =
+  /^JAVA_VERSION="21(?:[.\-+][^"\r\n]*)?"[ \t]*\r?$/mu;
 
 async function tryVerifyJava21FromReleaseFile(
   javaPath: string,

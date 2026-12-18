@@ -403,6 +403,29 @@ describe.skipIf(process.platform === 'win32')(
       );
       await expect(resolve()).rejects.toThrow('not Java 21');
     });
+    it('accepts bundled Java 21 release lines with trailing horizontal whitespace and rejects malformed lines', async () => {
+      for (const line of [
+        'JAVA_VERSION="21.0.11" \n',
+        'JAVA_VERSION="21.0.11"\t \r\n',
+        'JAVA_VERSION="21"  ',
+      ]) {
+        await writeFile(path.join(directory, 'jre', 'release'), line, 'utf8');
+        expect((await resolve()).java).toBe(
+          path.join(directory, 'jre', 'bin', 'java'),
+        );
+      }
+      for (const badLine of [
+        'JAVA_VERSION="21.0.11" trailing\n',
+        'JAVA_VERSION="21.0.11\n',
+      ]) {
+        await writeFile(
+          path.join(directory, 'jre', 'release'),
+          badLine,
+          'utf8',
+        );
+        await expect(resolve()).rejects.toThrow('not Java 21');
+      }
+    });
     it('provides an actionable missing-payload error', async () => {
       await rm(path.join(directory, 'manifest.json'));
       await expect(resolve()).rejects.toThrow(
