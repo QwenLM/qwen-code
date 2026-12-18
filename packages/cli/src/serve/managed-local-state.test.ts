@@ -47,9 +47,7 @@ async function configureGitIdentity(cwd: string): Promise<void> {
 }
 
 function extractRemediationCommand(message: string): string {
-  const match = /\(for example, (.+?)\) or use --managed-data-dir/u.exec(
-    message,
-  );
+  const match = /\(for example, ([^)]+)\)/u.exec(message);
   if (!match?.[1]) {
     throw new Error(`No remediation command in error: ${message}`);
   }
@@ -542,7 +540,7 @@ describe.skipIf(process.platform === 'win32')(
       await recovered.release();
     });
 
-    it('rejects committed tracked data and prints a working rm-and-commit remediation', async () => {
+    it('rejects committed tracked data, prints an executable rm-and-commit removal, and still rejects reachable history', async () => {
       const fakeHome = path.join(temporary, 'home-git-committed');
       await mkdir(fakeHome, { recursive: true });
       await runGit(fakeHome, ['init', '-q']);
@@ -570,6 +568,9 @@ describe.skipIf(process.platform === 'win32')(
       expect(trackedError?.message).toContain(
         'commit -m "Untrack managed local data"',
       );
+      expect(trackedError?.message).toContain(
+        'Removing current tracking does not erase reachable history',
+      );
 
       await runRemediationCommand(fakeHome, trackedError!.message);
       expect(
@@ -583,7 +584,7 @@ describe.skipIf(process.platform === 'win32')(
       ).rejects.toThrow('in reachable Git history');
     });
 
-    it('rejects HEAD-only tracked data and prints a working commit-only remediation', async () => {
+    it('rejects HEAD-only tracked data, prints an executable commit-only removal, and still rejects reachable history', async () => {
       const fakeHome = path.join(temporary, 'home-git-head-only');
       await mkdir(fakeHome, { recursive: true });
       await runGit(fakeHome, ['init', '-q']);
@@ -617,6 +618,9 @@ describe.skipIf(process.platform === 'win32')(
       expect(headTrackedError?.message).not.toContain('rm -r --cached');
       expect(headTrackedError?.message).toContain(
         'commit -m "Untrack managed local data"',
+      );
+      expect(headTrackedError?.message).toContain(
+        'Removing current tracking does not erase reachable history',
       );
 
       await runRemediationCommand(fakeHome, headTrackedError!.message);

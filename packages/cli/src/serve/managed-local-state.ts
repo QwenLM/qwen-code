@@ -280,6 +280,8 @@ function trackedFilesError(
 ): string {
   const gitDir = path.join(gitRoot, '.git');
   const outsideHint = 'or use --managed-data-dir outside that repository.';
+  const historyHint =
+    'Removing current tracking does not erase reachable history; if the path was committed there, rewrite that history or choose a different data directory.';
   const removeFromIndex = `git -C "${gitRoot}" rm -r --cached -- "${gitPathSpec}"`;
   const commitRemoval = `git -C "${gitRoot}" commit -m "Untrack managed local data"`;
   if (scope.kind === 'ref') {
@@ -290,12 +292,12 @@ function trackedFilesError(
   }
   if (scope.kind === 'HEAD') {
     if (scope.indexMissing) {
-      return `Managed data directory "${canonical}" contains files tracked by "${gitDir}" in HEAD, but the Git index is missing. Restore the index (for example, git -C "${gitRoot}" reset) before removing the tracked path, or use --managed-data-dir outside that repository.`;
+      return `Managed data directory "${canonical}" contains files tracked by "${gitDir}" in HEAD, but the Git index is missing. Restore the index (for example, git -C "${gitRoot}" reset) before removing the tracked path, ${outsideHint} ${historyHint}`;
     }
-    return `Managed data directory "${canonical}" contains files tracked by "${gitDir}" in HEAD. Remove them from Git tracking and commit the removal (for example, ${commitRemoval}) ${outsideHint}`;
+    return `Managed data directory "${canonical}" contains files tracked by "${gitDir}" in HEAD. Remove them from Git tracking and commit the removal (for example, ${commitRemoval}) ${outsideHint} ${historyHint}`;
   }
   if (scope.headTracked) {
-    return `Managed data directory "${canonical}" contains files tracked by "${gitDir}". Remove them from Git tracking and commit the removal (for example, ${removeFromIndex} && ${commitRemoval}) ${outsideHint}`;
+    return `Managed data directory "${canonical}" contains files tracked by "${gitDir}". Remove them from Git tracking and commit the removal (for example, ${removeFromIndex} && ${commitRemoval}) ${outsideHint} ${historyHint}`;
   }
   return `Managed data directory "${canonical}" contains files tracked by "${gitDir}". Remove them from the Git index (for example, ${removeFromIndex}) ${outsideHint}`;
 }
@@ -531,12 +533,20 @@ async function assertUntrackedInGitAncestor(
     await assertObjectDoesNotTrack(objectName, refName);
   }
 
+  const pseudoRefObjects = new Set<string>();
+  const pseudoRefCommits = new Set<string>();
   for (const pseudoRef of [
     'ORIG_HEAD',
     'FETCH_HEAD',
     'MERGE_HEAD',
     'CHERRY_PICK_HEAD',
     'REVERT_HEAD',
+    'REBASE_HEAD',
+    'BISECT_HEAD',
+    'AUTO_MERGE',
+    'MERGE_AUTOSTASH',
+    'BISECT_EXPECTED_REV',
+    'NOTES_MERGE_PARTIAL',
   ]) {
     let gitPath: string;
     try {
@@ -571,9 +581,49 @@ async function assertUntrackedInGitAncestor(
           ),
         );
       }
-      if (checkedObjects.has(match[1])) continue;
-      checkedObjects.add(match[1]);
-      await assertObjectDoesNotTrack(match[1], pseudoRef);
+      if (!checkedObjects.has(match[1])) {
+        checkedObjects.add(match[1]);
+        await assertObjectDoesNotTrack(match[1], pseudoRef);
+      }
+      if (pseudoRefObjects.has(match[1])) continue;
+      pseudoRefObjects.add(match[1]);
+      let objectType: string;
+      try {
+        objectType = (
+          await execGit(['-C', gitRoot, 'cat-file', '-t', match[1]], env)
+        ).trim();
+      } catch (error) {
+        throw new Error(unverifiedGitDataError(canonical, gitRoot, error));
+      }
+      if (objectType === 'commit') {
+        pseudoRefCommits.add(match[1]);
+      } else if (objectType === 'tag') {
+        let dereferencedObject: string;
+        try {
+          dereferencedObject = (
+            await execGit(
+              ['-C', gitRoot, 'rev-parse', '--verify', `${match[1]}^{}`],
+              env,
+            )
+          ).trim();
+        } catch (error) {
+          throw new Error(unverifiedGitDataError(canonical, gitRoot, error));
+        }
+        let dereferencedType: string;
+        try {
+          dereferencedType = (
+            await execGit(
+              ['-C', gitRoot, 'cat-file', '-t', dereferencedObject],
+              env,
+            )
+          ).trim();
+        } catch (error) {
+          throw new Error(unverifiedGitDataError(canonical, gitRoot, error));
+        }
+        if (dereferencedType === 'commit') {
+          pseudoRefCommits.add(dereferencedObject);
+        }
+      }
     }
   }
 
@@ -587,6 +637,8 @@ async function assertUntrackedInGitAncestor(
         '--max-count=1',
         '--all',
         '--reflog',
+        '--full-history',
+        ...pseudoRefCommits,
         '--',
         gitPathSpec,
       ],
