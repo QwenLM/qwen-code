@@ -184,16 +184,19 @@ vi.mock('../../../nonInteractiveCliCommands.js', () => ({
   handleSlashCommand: vi.fn(),
 }));
 
-vi.mock('../../../services/voice-transcriber.js', async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import('../../../services/voice-transcriber.js')
-    >();
-  return {
-    ...actual,
-    transcribeVoiceAudio: transcribeVoiceAudioSpy,
-  };
-});
+vi.mock(
+  '@qwen-code/serve/support/services/voice-transcriber.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/services/voice-transcriber.js')
+      >();
+    return {
+      ...actual,
+      transcribeVoiceAudio: transcribeVoiceAudioSpy,
+    };
+  },
+);
 
 function chatRecord(overrides: Record<string, unknown>): ChatRecord {
   return {
@@ -409,6 +412,7 @@ let mockChatRecordingService: {
   getRewindTurnIndex: ReturnType<typeof vi.fn>;
   getRewindDaemonPromptId: ReturnType<typeof vi.fn>;
   rewindRecording: ReturnType<typeof vi.fn>;
+  setSummaryCountChangedCallback: ReturnType<typeof vi.fn>;
   setTitleRecordedCallback: ReturnType<typeof vi.fn>;
   setLastUserPromptRecordedCallback: ReturnType<typeof vi.fn>;
   getBranchCheckpointCursor: ReturnType<typeof vi.fn>;
@@ -500,6 +504,8 @@ let mockToolRegistry: {
   unrevealDeferredTool: ReturnType<typeof vi.fn>;
   warmAll: ReturnType<typeof vi.fn>;
   getFunctionDeclarationsFiltered: ReturnType<typeof vi.fn>;
+  getPermissionAliases?: ReturnType<typeof vi.fn>;
+  getMcpToolIdentity?: ReturnType<typeof vi.fn>;
   // Unset by default so the bridge gate stays off; tests that exercise it
   // assign a review lookup.
   getReviewedDeclaration?: ReturnType<typeof vi.fn>;
@@ -756,6 +762,41 @@ function enableSessionWorkflowRevisionContext(): void {
 }
 
 /**
+ * Answers hook requests with raw hook outputs by event name, as the hook
+ * runner does, and lists the inputs each event was fired with. An output
+ * given as a function is computed from the event's input when it fires.
+ */
+function hookBus(
+  outputs: Record<string, object | ((input: unknown) => object)> = {},
+) {
+  const request = vi.fn(async (req: core.HookExecutionRequest) => {
+    const output = outputs[req.eventName];
+    return {
+      success: true,
+      output: (typeof output === 'function' ? output(req.input) : output) ?? {},
+    };
+  });
+  mockConfig.getMessageBus = vi.fn().mockReturnValue({ request });
+  const calls = (eventName: string) =>
+    request.mock.calls
+      .map(([req], index) => ({
+        input: req.input,
+        order: request.mock.invocationCallOrder[index],
+        eventName: req.eventName,
+      }))
+      .filter((call) => call.eventName === eventName);
+  return {
+    inputs: (eventName: string) => calls(eventName).map((call) => call.input),
+    order: (eventName: string) => calls(eventName)[0]?.order,
+  };
+}
+
+/** A PermissionRequest hook output that allows the call. */
+const allowOutput = (decision: object = {}) => ({
+  hookSpecificOutput: { decision: { behavior: 'allow', ...decision } },
+});
+
+/**
  * Runs this case on ACP's legacy loop: it still depends on that loop, and
  * moves onto the shared loop or is deleted with the legacy code.
  */
@@ -785,6 +826,18 @@ function reportLastPromptTokens(tokens: number, afterSends = 0): void {
       ? tokens
       : 0,
   );
+}
+
+/**
+ * Has each send of the mocked chat report a compaction, as LlmChat does when
+ * it compacts before sending: a COMPRESSED event ahead of the response.
+ */
+function compressInSend(info: core.ChatCompressionInfo): void {
+  mockChat.sendMessageStream = vi
+    .fn()
+    .mockImplementation(async () =>
+      createStreamWithChunks([{ type: core.StreamEventType.COMPRESSED, info }]),
+    );
 }
 
 /**
@@ -883,6 +936,9 @@ export {
   reportLastPromptTokens,
   sharedLlmClient,
   routeClientMemoryToMocks,
+  compressInSend,
+  hookBus,
+  allowOutput,
 };
 
 // Module state is isolated per test file; each case still creates a fresh Session.
@@ -1128,6 +1184,7 @@ export function setupSessionTests() {
       ),
       getRewindDaemonPromptId: vi.fn(),
       rewindRecording: vi.fn(),
+      setSummaryCountChangedCallback: vi.fn(),
       setTitleRecordedCallback: vi.fn(),
       setLastUserPromptRecordedCallback: vi.fn(),
       getBranchCheckpointCursor: vi.fn().mockReturnValue({

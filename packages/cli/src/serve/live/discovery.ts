@@ -77,6 +77,13 @@ export class LiveDiscoveryStateError extends Error {
   }
 }
 
+export class LiveDiscoveryPermanentError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'LiveDiscoveryPermanentError';
+  }
+}
+
 export class LiveDiscoveryPublicationError extends Error {
   readonly published = true;
 
@@ -104,13 +111,13 @@ function assertSafeRecord(record: ExistingLiveDiscoveryRecord): void {
     typeof record.instanceNonce !== 'string' ||
     (record.token !== undefined && typeof record.token !== 'string')
   ) {
-    throw new Error('Live discovery record is invalid.');
+    throw new LiveDiscoveryPermanentError('Live discovery record is invalid.');
   }
   let url: URL;
   try {
     url = new URL(record.url);
   } catch {
-    throw new Error('Live discovery URL is invalid.');
+    throw new LiveDiscoveryPermanentError('Live discovery URL is invalid.');
   }
   const hostname = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
   const loopback =
@@ -123,7 +130,9 @@ function assertSafeRecord(record: ExistingLiveDiscoveryRecord): void {
     url.username.length > 0 ||
     url.password.length > 0
   ) {
-    throw new Error('Live discovery URL must be a loopback HTTP URL.');
+    throw new LiveDiscoveryPermanentError(
+      'Live discovery URL must be a loopback HTTP URL.',
+    );
   }
   if (
     !Number.isSafeInteger(record.protocolVersion) ||
@@ -134,14 +143,14 @@ function assertSafeRecord(record: ExistingLiveDiscoveryRecord): void {
     (record.token !== undefined &&
       (record.token.length === 0 || record.token.length > 4096))
   ) {
-    throw new Error('Live discovery record is invalid.');
+    throw new LiveDiscoveryPermanentError('Live discovery record is invalid.');
   }
 }
 
 function assertRecord(record: LiveDiscoveryRecord): void {
   assertSafeRecord(record);
   if (record.protocolVersion !== LIVE_HOST_PROTOCOL_VERSION) {
-    throw new Error('Live discovery record is invalid.');
+    throw new LiveDiscoveryPermanentError('Live discovery record is invalid.');
   }
 }
 

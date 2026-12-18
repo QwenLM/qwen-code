@@ -1299,6 +1299,7 @@ export interface SessionStartInput extends HookInput {
   source: SessionStartSource;
   model: string;
   agent_type?: AgentType;
+  session_title?: string;
 }
 
 /**
@@ -1309,6 +1310,9 @@ export interface SessionStartOutput extends HookOutput {
     hookEventName: 'SessionStart';
     additionalContext?: string;
     watchPaths?: string[];
+    sessionTitle?: string;
+    reloadSkills?: boolean;
+    initialUserMessage?: string;
   };
 }
 

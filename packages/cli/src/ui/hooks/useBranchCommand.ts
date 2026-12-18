@@ -312,8 +312,11 @@ export function useBranchCommand(
         historyManager.loadHistory(uiHistoryItems, newSessionId);
         resetBackgroundStateForSessionSwitch(config);
 
-        // 9. Apply the already-persisted title to the prompt bar.
-        setSessionName?.(effectiveTitle);
+        // 9. Apply the already-persisted title to the prompt bar. A
+        //    SessionStart hook may have replaced the branch title.
+        setSessionName?.(
+          sessionService.getSessionTitle(newSessionId) ?? effectiveTitle,
+        );
 
         // Refresh terminal UI.
         remount?.();

@@ -39,7 +39,9 @@ import type {
 } from '@qwen-code/acp-bridge/childHeapPolicy';
 import {
   computeDaemonMemoryPressure,
+  computeDaemonTreeMemoryPressure,
   type DaemonMemoryPressure,
+  type DaemonTreeMemoryPressure,
 } from './daemon-memory-pressure.js';
 import type { DaemonCleanupSnapshot } from './daemon-cleanup.js';
 import { isLoopbackBind } from './loopback-binds.js';
@@ -67,6 +69,10 @@ import {
   buildDiskSpaceIssue,
   type DiskSpaceSnapshot,
 } from './disk-space-monitor.js';
+import {
+  applyHostMemoryToIssues,
+  type HostMemorySnapshot,
+} from './host-memory-monitor.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
@@ -145,6 +151,8 @@ export interface DaemonStatusIssue {
     | 'daemon_runtime_failed'
     | 'daemon_log_degraded'
     | 'daemon_memory_pressure'
+    | 'daemon_host_memory_high'
+    | 'daemon_host_memory_critical'
     | 'daemon_disk_low'
     | 'daemon_disk_critical'
     | 'system_overloaded'
@@ -205,10 +213,14 @@ export interface BuildDaemonStatusOptions {
   getSlowRoutes?: () => DaemonSlowRouteSummary[];
   /** When false, omit `runtime.metrics` (`series` and `slowRoutes`). Defaults to true. */
   includeMetrics?: boolean;
-  /** Optional timestamp (ms); returns only `runtime.metrics.series` buckets with `t > metricsSince`. */
+  /**
+   * Optional timestamp (ms); returns only `runtime.metrics.series` buckets with `t > metricsSince`.
+   * Without it, `summary` keeps only the latest bucket while `full` keeps the entire series.
+   */
   metricsSince?: number;
   getTotalSessionAdmissionSnapshot?: () => TotalSessionAdmissionSnapshot;
   getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
+  getHostMemorySnapshot?: () => HostMemorySnapshot;
   getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
   /** Returns undefined when no policy was built — direct-embed, or no budget. */
   getChildHeapPolicySnapshot?: () => ChildHeapPolicySnapshot | undefined;
@@ -571,6 +583,7 @@ interface DaemonStatusRuntime {
    * gated by it.
    */
   loadAdmission?: LoadAdmissionSnapshot;
+  hostMemory?: HostMemorySnapshot;
   diskSpace?: DiskSpaceSnapshot;
   nativeScanner?: DaemonStatusNativeScanner;
   perf?: DaemonPerfSnapshot;
@@ -724,6 +737,9 @@ interface DaemonStatusRuntimeMemory {
    * `limits.memory.availableMemoryMb`, repeated here in bytes so the ratio can
    * be checked without cross-referencing.
    *
+   * `treePressure` below is the additive process-tree reading (root plus
+   * sampled ACP children); this field remains root-only.
+   *
    * Nested here rather than at `runtime`, so it is absent whenever no budget
    * resolved — even though the heap half of the signal needs no budget. That
    * reaches direct-embed callers, and also the bootstrap `/daemon/status`
@@ -737,6 +753,13 @@ interface DaemonStatusRuntimeMemory {
    * the reading.
    */
   pressure: DaemonMemoryPressure & { mode: 'off' | 'observe' };
+  /**
+   * Daemon root plus sampled ACP children RSS, classified against the same
+   * denominator as `pressure`. Present only when at least one child
+   * contributed a reading; see `coverageComplete` for whether the sum is a
+   * floor. `pressure` remains root-only.
+   */
+  treePressure?: DaemonTreeMemoryPressure;
 }
 
 export interface DaemonPipeStatsSnapshot {
@@ -1040,10 +1063,13 @@ export async function buildDaemonStatusResponse(
       if (children === 0) continue;
       const snapshot = runtime.bridge.getChildResourceSnapshot?.();
       if (!snapshot) continue;
-      childRssBytesTotal += snapshot.rssBytes;
       // Capped by the same count `activeAcpChildCount` added for this runtime.
       const sampled = Math.min(children, snapshot.children ?? 1);
-      childRssSampled += sampled;
+      // Invalid readings must not count toward coverage or poison the sum.
+      if (Number.isFinite(snapshot.rssBytes) && snapshot.rssBytes >= 0) {
+        childRssBytesTotal += snapshot.rssBytes;
+        childRssSampled += sampled;
+      }
       // Absent on bridges predating the field; such a child still counts
       // toward the sum, it just cannot say how old its reading is.
       if (snapshot.ageMs !== undefined) {
@@ -1135,6 +1161,19 @@ export async function buildDaemonStatusResponse(
         // shape ever grows a field of this name.
         mode: pressureMode,
       },
+      ...(childRssSampled > 0
+        ? {
+            treePressure: computeDaemonTreeMemoryPressure({
+              rootRssBytes: pressureMemory.rss,
+              childrenRssBytes: childRssBytesTotal,
+              childrenSampled: childRssSampled,
+              activeAcpChildren: activeAcpChildCount,
+              heapUsedBytes: pressureMemory.heapUsed,
+              availableBytes: memoryBudget.availableMemoryMb * 1024 * 1024,
+              availableMemorySource: memoryBudget.availableMemorySource,
+            }),
+          }
+        : {}),
     };
   }
   const aggregatedLastActivity = workspaceSnapshots.reduce<number | null>(
@@ -1279,6 +1318,10 @@ export async function buildDaemonStatusResponse(
     issues.push(nativeScannerStatus.issue);
   }
   const runtimeCleanup = input.getCleanupSnapshot?.();
+  const hostMemorySnapshot = applyHostMemoryToIssues(
+    issues,
+    input.getHostMemorySnapshot,
+  );
   const diskSpaceSnapshot = input.getDiskSpaceSnapshot?.();
   const diskSpaceIssue = buildDiskSpaceIssue(diskSpaceSnapshot);
   if (diskSpaceIssue) {
@@ -1317,6 +1360,7 @@ export async function buildDaemonStatusResponse(
       activity,
       memoryPressure: runtimeMemory?.pressure,
       loadAdmission: loadAdmissionSnapshot,
+      hostMemory: hostMemorySnapshot,
       diskSpace: diskSpaceSnapshot,
     });
   }
@@ -1527,7 +1571,9 @@ export async function buildDaemonStatusResponse(
         const series =
           input.metricsSince !== undefined
             ? rawSeries.filter((bucket) => bucket.t > input.metricsSince!)
-            : rawSeries;
+            : detail === 'full'
+              ? rawSeries
+              : rawSeries.slice(-1);
         return {
           metrics: {
             series,
@@ -1541,6 +1587,7 @@ export async function buildDaemonStatusResponse(
       ...(loadAdmissionSnapshot
         ? { loadAdmission: loadAdmissionSnapshot }
         : {}),
+      ...(hostMemorySnapshot ? { hostMemory: hostMemorySnapshot } : {}),
       ...(diskSpaceSnapshot ? { diskSpace: diskSpaceSnapshot } : {}),
       ...(nativeScannerStatus
         ? { nativeScanner: nativeScannerStatus.nativeScanner }

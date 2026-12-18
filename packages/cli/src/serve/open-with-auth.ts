@@ -5,7 +5,7 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { writeStderrLine } from '../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { isLoopbackBind } from './loopback-binds.js';
 import { resolveServeToken } from './serve-token.js';
 import type { ServeOptions } from './types.js';

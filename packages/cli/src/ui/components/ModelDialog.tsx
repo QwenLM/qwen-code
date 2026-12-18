@@ -35,6 +35,7 @@ import { isImageCapable } from '@qwen-code/qwen-code-core/services/visionBridge/
 import { isImageGenerationCapable } from '@qwen-code/qwen-code-core/models/image-generation-capability.js';
 import { parseVisionModelSetting } from '@qwen-code/qwen-code-core/config/config.js';
 import { SettingScope } from '../../config/settings.js';
+import { useModelSearch } from '../hooks/use-model-search.js';
 import { useKeypress } from '../hooks/useKeypress.js';
 import { theme } from '../semantic-colors.js';
 import { DescriptiveRadioButtonSelect } from './shared/DescriptiveRadioButtonSelect.js';
@@ -570,8 +571,21 @@ export function ModelDialog({
     isCompactionModelMode,
   ]);
 
+  const {
+    searchQuery,
+    searching,
+    matches,
+    handleKey,
+    exitSearch,
+    ignoreListKey,
+    hint,
+    footer,
+  } = useModelSearch();
   const MODEL_OPTIONS = useMemo(() => {
-    const options = availableModelEntries.map(
+    const filteredEntries = availableModelEntries.filter(
+      ({ model, authType }) => matches(model.id, model.label, authType),
+    );
+    const options = filteredEntries.map(
       ({ authType: t2, model, isRuntime, snapshotId }) => {
         const value =
           isRuntime && snapshotId
@@ -632,7 +646,7 @@ export function ModelDialog({
         };
       },
     );
-    return isAdvisorModelMode
+    return isAdvisorModelMode && matches('', t('Off'), '')
       ? [
           {
             value: ADVISOR_OFF_OPTION,
@@ -643,7 +657,7 @@ export function ModelDialog({
           ...options,
         ]
       : options;
-  }, [availableModelEntries, isAdvisorModelMode]);
+  }, [availableModelEntries, isAdvisorModelMode, matches]);
   const modelOptionRowHeight = MODEL_OPTIONS.some(
     ({ description }) =>
       typeof description !== 'string' || description.trim().length > 0,
@@ -936,13 +950,16 @@ export function ModelDialog({
     uiState,
   ]);
 
+  const hasModels = availableModelEntries.length > 0 || isAdvisorModelMode;
   useKeypress(
     (key) => {
       if (
-        key.name === 'escape' ||
+        (key.name === 'escape' && (!hasModels || !exitSearch())) ||
         (key.name === 'left' && isAuxiliaryModelMode)
       ) {
         closeWithoutSelection();
+      } else if (hasModels) {
+        handleKey(key);
       }
     },
     { isActive: true },
@@ -957,23 +974,20 @@ export function ModelDialog({
       (option) => option.value === preferredKey,
     );
     if (index !== -1) return index;
-    return isAdvisorModelMode && advisorModelSetting && MODEL_OPTIONS.length > 1
+    return MODEL_OPTIONS[0]?.value === ADVISOR_OFF_OPTION &&
+      advisorModelSetting &&
+      MODEL_OPTIONS.length > 1
       ? 1
       : 0;
-  }, [
-    MODEL_OPTIONS,
-    highlightedValue,
-    preferredKey,
-    isAdvisorModelMode,
-    advisorModelSetting,
-  ]);
+  }, [MODEL_OPTIONS, highlightedValue, preferredKey, advisorModelSetting]);
 
   const handleHighlight = useCallback((value: string) => {
     setHighlightedValue(value);
   }, []);
 
   const highlightedEntry = useMemo(() => {
-    const key = MODEL_OPTIONS[initialIndex]?.value ?? preferredKey;
+    const key = MODEL_OPTIONS[initialIndex]?.value;
+    if (!key) return undefined;
     return availableModelEntries.find(
       ({ authType: t2, model, isRuntime, snapshotId }) => {
         const v =
@@ -987,13 +1001,7 @@ export function ModelDialog({
         return v === key;
       },
     );
-  }, [
-    MODEL_OPTIONS,
-    initialIndex,
-    preferredKey,
-    availableModelEntries,
-    isAdvisorModelMode,
-  ]);
+  }, [MODEL_OPTIONS, initialIndex, availableModelEntries, isAdvisorModelMode]);
 
   const handleSelect = useCallback(
     async (selected: string) => {
@@ -1436,8 +1444,6 @@ export function ModelDialog({
     ],
   );
 
-  const hasModels = MODEL_OPTIONS.length > 0;
-
   return (
     <DialogFrame paddingY={compactDialog ? 0 : 1}>
       <Text bold>
@@ -1480,14 +1486,20 @@ export function ModelDialog({
           </Box>
         </Box>
       ) : (
-        <Box marginTop={1}>
+        <Box flexDirection="column">
+          <Text color={theme.text.secondary} wrap="truncate">
+            {hint(MODEL_OPTIONS.length)}
+          </Text>
+          {/* Ink defers selection to an effect. Discard pending indices when the filter changes. */}
           <DescriptiveRadioButtonSelect
+            key={searchQuery ?? ''}
             isFocused={true}
             items={MODEL_OPTIONS}
             onSelect={handleSelect}
             onHighlight={handleHighlight}
             initialIndex={initialIndex}
-            showNumbers={true}
+            showNumbers={!searching}
+            ignoreKey={ignoreListKey}
             maxItemsToShow={maxModelItemsToShow}
           />
         </Box>
@@ -1546,9 +1558,7 @@ export function ModelDialog({
       )}
 
       <Box marginTop={1} flexDirection="column">
-        <Text color={theme.text.secondary}>
-          {t('Enter to select, ↑↓ to navigate, Esc to close')}
-        </Text>
+        <Text color={theme.text.secondary}>{footer}</Text>
       </Box>
     </DialogFrame>
   );

@@ -7,6 +7,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
@@ -15,6 +16,11 @@ import { Loader2Icon } from 'lucide-react';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { DaemonWorkspaceGitDiffFile } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
+import {
+  disambiguateWorkspaceLabels,
+  workspaceBasename,
+  workspaceLabel,
+} from '../../utils/workspace';
 import { DialogShell } from './DialogShell';
 import { GitDiffContent } from './GitDiffDialog';
 import { GitLogContent } from './GitLogDialog';
@@ -352,10 +358,28 @@ export function GitDialog({
     ],
   );
 
+  const labeledWorkspaces = useMemo(
+    () =>
+      disambiguateWorkspaceLabels(
+        (capabilities?.workspaces ?? [])
+          .filter((ws) => ws.kind !== 'live')
+          .map((ws) => ({ ...ws, label: workspaceLabel(ws) })),
+      ),
+    [capabilities?.workspaces],
+  );
+  const workspaceLabelText = workspaceCwd
+    ? (labeledWorkspaces.find((ws) => ws.cwd === workspaceCwd)?.label ??
+      workspaceBasename(workspaceCwd))
+    : undefined;
+  const dialogSubtitle =
+    workspaceLabelText && subtitle
+      ? `${workspaceLabelText} · ${subtitle}`
+      : (workspaceLabelText ?? subtitle);
+
   return (
     <DialogShell
       title={t(TITLE_KEYS[isCommit ? 'commit' : clampedTab])}
-      subtitle={subtitle}
+      subtitle={dialogSubtitle}
       size="xl"
       allowFullscreen
       onClose={onClose}
