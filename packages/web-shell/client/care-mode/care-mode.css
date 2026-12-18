@@ -19,9 +19,10 @@
   )[data-web-shell-care-mode='true']
   :is([data-web-shell-dialog], [role='dialog'], [role='alertdialog']) {
   /* Compose with Slice 1's --web-shell-font-scale without cyclic references
-     or double scaling: honors larger explicit user scales (>= 1.2857) while
-     guaranteeing ~18px body text (14px * 1.2857) when Care Mode runs solo. */
-  --web-shell-care-font-scale: max(var(--web-shell-font-scale, 1), 1.2857);
+     or double scaling: aligns with CARE_MODE_MIN_FONT_SCALE (1.3 / xlarge,
+     18.2px body) so Care Mode CSS and FontScaleProvider stay in lockstep while
+     honoring larger explicit user scales (e.g. 1.5x). */
+  --web-shell-care-font-scale: max(var(--web-shell-font-scale, 1), 1.3);
 
   --background: #ffffff;
   --foreground: #000000;

@@ -558,6 +558,8 @@ export class McpClientManager {
    * caller awaits the same promise and sees the resolved state.
    */
   private discoveryInFlight?: Promise<void>;
+  private readonly poolRestores = new Map<string, Promise<void>>();
+  private poolRestoresEnabled = true;
 
   /**
    * set true by
@@ -1614,6 +1616,7 @@ export class McpClientManager {
     // none would be reachable for subsequent tool calls. A fresh
     // discovery pass means we're past any prior shutdown phase.
     this.stopTimedOut = false;
+    this.poolRestoresEnabled = true;
     this.discoveryState = MCPDiscoveryState.IN_PROGRESS;
     // also write the
     // module-global `mcpDiscoveryState`. Pre-fix the pool path only
@@ -1632,6 +1635,9 @@ export class McpClientManager {
     const poolBudget = this.pool.getBudget();
     poolBudget?.beginBulkPass();
     try {
+      // A concurrent acquire for the same session can replace its own view.
+      if (this.poolRestores.size)
+        await Promise.allSettled(this.poolRestores.values());
       const sessionId = this.cliConfig.getSessionId();
       const promptRegistry = this.cliConfig.getPromptRegistry();
       const resourceRegistry = this.cliConfig.getResourceRegistry();
@@ -1820,6 +1826,66 @@ export class McpClientManager {
     warnOnUnmatchedDisabledToolEntries(cliConfig);
   }
 
+  // A restart only republishes the catalog to sessions still subscribed to
+  // the entry. Reacquire a missing handle without discovering unrelated servers.
+  async restorePooledConnection(name: string): Promise<void> {
+    if (!this.poolRestoresEnabled) return;
+    const pool = this.pool;
+    if (!pool || this.pooledConnections.has(name) || this.clients.has(name))
+      return;
+    const pending = this.poolRestores.get(name);
+    if (pending) return pending;
+
+    const config = this.cliConfig;
+    const eligibleServer = () => {
+      if (
+        config.isTrustedFolder?.() === false ||
+        config.isMcpServerDisabled(name) ||
+        config.isMcpServerPendingApproval?.(name)
+      )
+        return undefined;
+      const server = this.getEffectiveMcpServers()[name];
+      return server && !isSdkMcpServerConfig(server) ? server : undefined;
+    };
+    const task: Promise<void> = Promise.resolve(this.discoveryInFlight)
+      .then(async () => {
+        if (
+          this.poolRestores.get(name) !== task ||
+          this.pooledConnections.has(name) ||
+          this.clients.has(name)
+        )
+          return;
+        const server = eligibleServer();
+        if (!server) return;
+        const conn = await pool.acquire(
+          name,
+          server,
+          config.getSessionId(),
+          this.toolRegistry,
+          config.getPromptRegistry(),
+          config.getResourceRegistry(),
+        );
+        const current = eligibleServer();
+        if (
+          this.poolRestores.get(name) !== task ||
+          !current ||
+          connectionIdOf(name, current) !== conn.transportId
+        ) {
+          conn.release();
+          return;
+        }
+        this.attachPooledConnectionLifecycle(name, conn);
+        this.pooledConnections.set(name, conn);
+        this.eventEmitter?.emit('mcp-client-update', this.clients);
+      })
+      .finally(() => {
+        if (this.poolRestores.get(name) === task)
+          this.poolRestores.delete(name);
+      });
+    this.poolRestores.set(name, task);
+    return task;
+  }
+
   private attachPooledConnectionLifecycle(
     name: string,
     conn: import('./mcp-pool-entry.js').PooledConnection,
@@ -1862,8 +1928,11 @@ export class McpClientManager {
    * This is the cleanup method to be called on application exit.
    */
   async stop(): Promise<void> {
+    // A workspace restart can still see this session until teardown finishes.
+    this.poolRestoresEnabled = false;
     // Stop all health checks first
     this.stopAllHealthChecks();
+    this.poolRestores.clear();
 
     // drain
     // the in-flight pool discovery pass BEFORE releasing pool refs.
@@ -1988,6 +2057,7 @@ export class McpClientManager {
    * @param serverName The name of the server to disconnect.
    */
   async disconnectServer(serverName: string): Promise<void> {
+    this.poolRestores.delete(serverName);
     // Stop health check for this server
     this.stopHealthCheck(serverName);
 
