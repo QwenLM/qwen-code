@@ -21,11 +21,12 @@ Server 和 Broker 必须继续在 MySQL 8.4 与 H2 上初始化和校验同一�
   在 `READ COMMITTED` 下，缺失行的加锁读不会产生间隙锁，并发首次创建时的重复键 upsert
   直接获取排他锁而不触发 `S → X` 锁升级。由于 InnoDB 对二级唯一索引执行重复键检查时，
   即便在 `READ COMMITTED` 下仍会在冲突记录及其前置间隙上排队申请 next-key 锁，
-  `uk_ma_tenant_guard_business_key` 声明为 `(tenant_id, guard_domain DESC)`，使
-  `'runtime_placement'` 排在 `'output_publication'` 之前，与全局先 placement 后
-  publication 的加锁顺序一致；持有 `'runtime_placement'` 的事务随后插入
-  `'output_publication'` 时会落在该记录之后，避免在冲突前置间隙死锁，从而保持无关租户
-  与并发首次创建无间隙锁阻塞和死锁（[#21129](https://github.com/QwenLM/qwen-code/issues/21129)）。
+  `ma_tenant_guard.guard_domain` 使用 `'placement'` 与 `'publication'` 并保持标准升序的
+  `uk_ma_tenant_guard_business_key (tenant_id, guard_domain)`（不依赖降序索引，兼容上游 DMS
+  建表规范）。在升序 `utf8mb4_bin` 下 `'placement'` 天然排在 `'publication'` 之前，
+  与全局先 placement 后 publication 的加锁顺序一致；持有 `'placement'` 的事务随后插入
+  `'publication'` 时会落在该记录之后，避免在冲突前置间隙死锁，从而保持无关租户与并发首次创建
+  无间隙锁阻塞和死锁（[#21129](https://github.com/QwenLM/qwen-code/issues/21129)）。
   业务身份、租户范围、幂等及防止旧执行者写入的检查继续使用业务键。
 - 沿用现有 `gmt_create`、`gmt_modified` 命名及所有毫秒时间字段。
   应用时钟、租约截止时间及有序分页依赖现有时间戳约定。不新增重复时间字段。
@@ -75,7 +76,7 @@ Server 和 Broker 必须继续在 MySQL 8.4 与 H2 上初始化和校验同一�
 V1 基线的摘要由 `ManagedSchema.FROZEN_V1_SHA256` 固定。在 Managed Agent 首次正式发布前，
 原地修改 V1 时需同步重新固定该摘要，并重建基于旧 V1 创建的开发数据库；有序的 `V2+` 迁移继续按顺序应用在
 V1 之上，不改写既有迁移历史。
-校验必须拒绝缺失的行 ID、错误的主键或业务唯一键（含唯一键列排序方向）、缺少自增行为、错误的整数类型或符号属性，
+校验必须拒绝缺失的行 ID、错误的主键或业务唯一键、缺少自增行为、错误的整数类型或符号属性，
 以及变化的索引前缀。继续拒绝旧版、不完整及包含其他业务对象的数据库。
 Server/Broker 共享准入和校验入口，在写入结构前拒绝非严格模式或非 `READ COMMITTED` 的
 MySQL 或 MariaDB 会话。应用连接行为由会话设置决定，因此允许全局默认值为非严格模式或
