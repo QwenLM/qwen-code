@@ -26,21 +26,22 @@
   gap: 0.5em;
 }
 
-.description {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--foreground);
-}
-
+.description,
 .inlineCommand {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.description {
+  color: var(--foreground);
+}
+
+.command,
+.inlineCommand {
   font-size: 0.95em;
 }
 
 .command {
   grid-column: 1;
-  font-size: 0.95em;
 }

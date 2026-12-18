@@ -13,6 +13,7 @@ import {
   GitMergeIcon,
   GitPullRequestIcon,
   LayersIcon,
+  ListTreeIcon,
   ShieldQuestionIcon,
 } from 'lucide-react';
 import { formatRelativeTime } from '../../utils/formatRelativeTime';
@@ -21,6 +22,7 @@ import styles from '../SessionOverviewPanel.module.css';
 import {
   isRetryingCard,
   type OverviewChildAggregate,
+  type OverviewGroupKind,
   type OverviewPrSummary,
   type SessionCard,
 } from './overview-model';
@@ -253,10 +255,12 @@ export function OverviewStatusCell({
 export function OverviewMobileProgressStrip({
   card,
   childAggregate,
+  groupKind,
   t,
 }: {
   card: SessionCard;
   childAggregate?: OverviewChildAggregate;
+  groupKind?: OverviewGroupKind;
   t: Translate;
 }) {
   const { status, pendingPromptCount, hasRunningBackgroundTasks, prSummary } =
@@ -320,7 +324,12 @@ export function OverviewMobileProgressStrip({
         </span>
       )}
       {childAggregate && (
-        <OverviewGroupBadges aggregate={childAggregate} t={t} mobile />
+        <OverviewGroupBadges
+          aggregate={childAggregate}
+          groupKind={groupKind}
+          t={t}
+          mobile
+        />
       )}
       {relativeTime && (
         <span
@@ -338,13 +347,30 @@ export function OverviewGroupBadges({
   aggregate,
   t,
   mobile = false,
+  groupKind = 'parent',
 }: {
   aggregate: OverviewChildAggregate;
   t: Translate;
   mobile?: boolean;
+  groupKind?: OverviewGroupKind;
 }) {
+  const isStackGroup = groupKind === 'stack';
+  const GroupIcon = isStackGroup ? ListTreeIcon : LayersIcon;
   const summary = [
-    t('sessionsOverview.childCount', { count: aggregate.total }),
+    t(
+      isStackGroup
+        ? 'sessionsOverview.stackGroupCount'
+        : 'sessionsOverview.childCount',
+      { count: aggregate.total },
+    ),
+    aggregate.blocked > 0
+      ? t('sessionsOverview.groupBlockedCount', { count: aggregate.blocked })
+      : null,
+    aggregate.downstreamAffected > 0
+      ? t('sessionsOverview.downstreamImpactCount', {
+          count: aggregate.downstreamAffected,
+        })
+      : null,
     aggregate.attention > 0
       ? t('sessionsOverview.childAttentionCount', {
           count: aggregate.attention,
@@ -355,6 +381,9 @@ export function OverviewGroupBadges({
       : null,
     aggregate.running > 0
       ? t('sessionsOverview.childRunningCount', { count: aggregate.running })
+      : null,
+    aggregate.queued > 0
+      ? t('sessionsOverview.progress.queued', { count: aggregate.queued })
       : null,
     aggregate.background > 0
       ? t('sessionsOverview.childBackgroundCount', {
@@ -384,12 +413,69 @@ export function OverviewGroupBadges({
       <span
         className={cx(styles.progressPill, styles.progressPillMuted)}
         data-web-shell-overview-child-count={
-          mobile ? undefined : aggregate.total
+          mobile || isStackGroup ? undefined : aggregate.total
+        }
+        data-web-shell-overview-stack-group-count={
+          mobile || !isStackGroup ? undefined : aggregate.total
         }
       >
-        <LayersIcon className="size-2.5 shrink-0" aria-hidden="true" />
-        {t('sessionsOverview.childCount', { count: aggregate.total })}
+        <GroupIcon className="size-2.5 shrink-0" aria-hidden="true" />
+        {t(
+          isStackGroup
+            ? 'sessionsOverview.stackGroupCount'
+            : 'sessionsOverview.childCount',
+          { count: aggregate.total },
+        )}
       </span>
+      {(aggregate.merged > 0 || aggregate.mergeReady > 0) && (
+        <span
+          className={cx(styles.progressPill, styles.progressPillSuccess)}
+          data-web-shell-overview-child-progress={
+            mobile ? undefined : `${aggregate.merged}/${aggregate.total}`
+          }
+          data-web-shell-overview-child-ready={
+            mobile || aggregate.mergeReady === 0
+              ? undefined
+              : aggregate.mergeReady
+          }
+        >
+          <GitMergeIcon className="size-2.5 shrink-0" aria-hidden="true" />
+          {aggregate.merged > 0 &&
+            t('sessionsOverview.groupMergedCount', {
+              merged: aggregate.merged,
+              count: aggregate.total,
+            })}
+          {aggregate.merged > 0 && aggregate.mergeReady > 0 ? ' · ' : ''}
+          {aggregate.mergeReady > 0 &&
+            t('sessionsOverview.groupMergeReadyCount', {
+              count: aggregate.mergeReady,
+            })}
+        </span>
+      )}
+      {aggregate.blocked > 0 && (
+        <span
+          className={cx(styles.progressPill, styles.progressPillWarning)}
+          data-web-shell-overview-child-blocked={
+            mobile ? undefined : aggregate.blocked
+          }
+        >
+          {t('sessionsOverview.groupBlockedCount', {
+            count: aggregate.blocked,
+          })}
+        </span>
+      )}
+      {aggregate.downstreamAffected > 0 && (
+        <span
+          className={cx(styles.progressPill, styles.progressPillWarning)}
+          data-web-shell-overview-child-downstream={
+            mobile ? undefined : aggregate.downstreamAffected
+          }
+        >
+          {t('sessionsOverview.downstreamImpactCount', {
+            count: aggregate.downstreamAffected,
+          })}
+        </span>
+      )}
       {aggregate.attention > 0 && (
         <span
           className={cx(styles.progressPill, styles.progressPillWarning)}
@@ -421,6 +507,18 @@ export function OverviewGroupBadges({
         >
           {t('sessionsOverview.childRunningCount', {
             count: aggregate.running,
+          })}
+        </span>
+      )}
+      {aggregate.queued > 0 && (
+        <span
+          className={cx(styles.progressPill, styles.progressPillWarning)}
+          data-web-shell-overview-child-queued={
+            mobile ? undefined : aggregate.queued
+          }
+        >
+          {t('sessionsOverview.progress.queued', {
+            count: aggregate.queued,
           })}
         </span>
       )}

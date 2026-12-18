@@ -114,22 +114,24 @@ describe('bundled autofix-pr skill listing gate', () => {
       body.indexOf('## Round'),
     );
     expect(start).toMatch(
-      /autofix-pr schedule <n>[\s\S]*`nativeRegistration` receipt matching `prUrl`, `sessionId` and `task`; skip `cron_create`[\s\S]*create the task with `cron_create`[\s\S]*Run one round now/,
+      /autofix-pr schedule <n>[\s\S]*`nativeRegistration` receipt matching `prUrl`, `sessionId` and `task`; skip `cron_create`[\s\S]*Run one round now[\s\S]*create the task with `cron_create`/,
     );
     const step6 = start.slice(
       start.indexOf('6. **Unless `--once`'),
-      start.indexOf('7. **Unless `--once`'),
+      start.indexOf('7. **Run one round now**'),
     );
-    const step7 = start.slice(
-      start.indexOf('7. **Unless `--once`'),
-      start.indexOf('8. **Run one round now**'),
+    const step8 = start.slice(
+      start.indexOf('8. **Unless `--once`'),
+      start.indexOf('9. When the watch is registered'),
     );
     expect(step6).toContain('run the `autofix_pr` tool for `schedule` instead');
-    expect(step7).toContain('do not call `schedule` again');
-    expect(start).toContain('run without `--task`');
-    expect(body.slice(body.indexOf('## Resume'))).toMatch(
-      /schedule <pr> --again[\s\S]*Register each before any round[\s\S]*run one round for each successfully registered watch/,
+    expect(step8).toContain('do not call `schedule` again');
+    expect(start).toContain("step 6's `task` as its `--task`");
+    const resume = body.slice(body.indexOf('## Resume'));
+    expect(resume).toMatch(
+      /schedule <pr> --again[\s\S]*nativeRegistration[\s\S]*Then run one round for each/,
     );
+    expect(resume).toContain('do not call `schedule` again');
   });
 
   /** A transcript that invoked the bundled skill and got its body back. */

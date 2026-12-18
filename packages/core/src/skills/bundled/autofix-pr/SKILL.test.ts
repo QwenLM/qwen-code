@@ -315,7 +315,7 @@ describe('bundled autofix-pr skill', () => {
     );
     // The start reports a watch only when its task exists.
     expect(body).toContain(
-      'When step 7 succeeded and the watch is still active',
+      "When the watch is registered (step 6's `nativeRegistration` receipt in a daemon session, or step 8's created task in a terminal) and still active",
     );
     // Whether another session still runs a watch is the helper's to say.
     expect(body).toContain('`checkedRecently` true and no task of the PR');
@@ -323,24 +323,24 @@ describe('bundled autofix-pr skill', () => {
     // made from what schedule printed before the round, which nothing the
     // round's fix agent did can change.
     expect(body).toContain(
-      'For a standing watch proceed only after successful registration in step 6 (daemon) or step 7 (terminal)',
+      'For a standing watch, proceed only after step 6 recorded the task — in a daemon session only after its `nativeRegistration` receipt verified; a terminal watch gets its cron task in step 8.',
     );
     // A daemon start/resume schedules once through the tool (which registers
     // natively); verification never invokes schedule a second time, or the
     // second task would supersede the one the round's --task names.
     const startStep6 = body.slice(
       body.indexOf('\n6. **Unless `--once`'),
-      body.indexOf('\n7. **Unless `--once`'),
+      body.indexOf('\n7. **Run one round now**'),
     );
-    const startStep7 = body.slice(
-      body.indexOf('\n7. **Unless `--once`'),
-      body.indexOf('\n8. **Run one round now**'),
+    const startStep8 = body.slice(
+      body.indexOf('\n8. **Unless `--once`'),
+      body.indexOf('\n9. When the watch is registered'),
     );
     expect(startStep6).toContain('run the `autofix_pr` tool for `schedule`');
     expect(startStep6).toContain(
       '`nativeRegistration` receipt matching `prUrl`, `sessionId` and `task`; skip `cron_create`',
     );
-    expect(startStep7).toContain('do not call `schedule` again');
+    expect(startStep8).toContain('do not call `schedule` again');
     const resume = body.slice(body.indexOf('## Resume'));
     expect(resume).toContain(
       'run this through the `autofix_pr` tool (`command: "schedule"`, `pr`, `again: true`) instead',
@@ -933,5 +933,71 @@ describe('bundled autofix-pr skill', () => {
     expect(body).toContain(
       'a non-autonomous in-place watch never holds an `unattended` grant',
     );
+  });
+
+  it('defines a human-facing communication contract that hides internal protocol terms and keeps quiet ticks silent', () => {
+    const { body } = loadSkill();
+    const commSection = body.slice(
+      body.indexOf('## Communication & Pace'),
+      body.indexOf('## Refusals'),
+    );
+    expect(commSection).toContain('Keep internal protocol vocabulary out');
+    for (const token of [
+      '`tool_search`',
+      '`prepare`',
+      '`schedule`',
+      '`round-begin`',
+      '`round-finish`',
+      '`roundId`',
+      '`resolvedWorkspaceMode`',
+      '`authorCanPush`',
+      '`plan.json`',
+      '`plan_data`',
+      '`brief.md`',
+      '`SKILL.md`',
+    ]) {
+      expect(commSection).toContain(token);
+    }
+    expect(commSection).toContain('2–3 beat rhythm');
+    expect(commSection).toContain('One-line triage after reading PR state');
+    expect(commSection).toContain('Silent execution');
+    expect(commSection).toContain('Compact closing summary');
+    expect(commSection).toContain('Strict silence on quiet ticks');
+    expect(commSection).toContain('`fix_in_flight`');
+  });
+
+  it('tightens the main-agent triage boundary and prefers briefPath, failureDigest, plan_data, and watchActive with legacy fallbacks', () => {
+    const { body } = loadSkill();
+    const startSection = body.split('## Start')[1]?.split('## Round')[0] ?? '';
+    const roundSection =
+      body.split('## Round')[1]?.split('## In-place')[0] ?? '';
+    const resumeSection = body.split('## Resume')[1] ?? '';
+
+    // Main-agent triage boundary: classify from compact digests and delegate deep investigation.
+    expect(roundSection).toContain('**Main-agent triage boundary');
+    expect(roundSection).toContain('`ciLogs.*.failureDigest`');
+    expect(roundSection).toContain('`ciNoiseHints`');
+    expect(roundSection).toContain('`grep`, `sed`, `jq`');
+    expect(roundSection).toContain('delegate deep log investigation');
+
+    // Auto-generated briefPath preferred, with fallback to writing the brief template.
+    expect(roundSection).toContain('When `round-begin` returned `briefPath`');
+    expect(roundSection).toContain('pass that `briefPath` directly');
+    expect(roundSection).toContain('when `briefPath` is absent');
+
+    // Inline plan_data preferred through autofix_pr, with plan file path fallback.
+    expect(body).toContain('inline `plan_data` JSON object');
+    expect(roundSection).toContain('inline via `plan_data`');
+    expect(roundSection).toContain('older CLI without `plan_data`');
+
+    // watchActive fast path in Start step 8 and Resume step 6, with status fallback.
+    expect(roundSection).toContain('optional `watchActive` boolean');
+    expect(startSection).toContain('`watchActive: true`');
+    expect(startSection).toContain('`watchActive: false`');
+    expect(startSection).toContain(
+      'without an extra `autofix-pr status <n>` call',
+    );
+    expect(resumeSection).toContain('`watchActive: true`');
+    expect(resumeSection).toContain('`watchActive: false`');
   });
 });
