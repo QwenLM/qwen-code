@@ -1,5 +1,6 @@
 import {
   createContext,
+  useContext,
   useEffect,
   useId,
   useRef,
@@ -7,6 +8,7 @@ import {
   type ReactNode,
 } from 'react';
 import {
+  ActivityIcon,
   MenuIcon,
   RefreshCwIcon,
   SearchIcon,
@@ -28,10 +30,20 @@ import {
 import { useTouchSidebarActions } from '../sidebar/use-touch-sidebar-actions';
 import sidebarStyles from '../sidebar/WebShellSidebar.module.css';
 import { Button } from '../ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '../ui/dialog';
 import { FontSizeQuickSwitcher } from '../../typography/FontSizeQuickSwitcher';
 
 export const ManagedGatewayContext = createContext(false);
 export const ManagedSheetContext = createContext(false);
+export const ManagedLocalOpsContext = createContext<
+  (() => ReactNode) | undefined
+>(undefined);
 
 export function ManagedStandaloneSidebar({
   navigation,
@@ -58,15 +70,21 @@ export function ManagedStandaloneSidebar({
 }) {
   const { t } = useI18n();
   const theme = useTheme();
+  const renderLocalOps = useContext(ManagedLocalOpsContext);
   const id = useId();
   const sidebarRef = useRef<HTMLElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const search = useRef<HTMLButtonElement>(null);
   const [width, setWidth] = useState(window.innerWidth);
   const [collapsed, setCollapsed] = useState(false);
+  const [localOpsOpen, setLocalOpsOpen] = useState(false);
   const compact = width <= 760;
   const mobileOpen = compact && open;
   const folded = !compact && collapsed;
+  const openLocalOps = () => {
+    if (mobileOpen) onOpenChange(false);
+    setLocalOpsOpen(true);
+  };
   const { useActionSheet } = useTouchSidebarActions(mobileOpen);
   const resize = useSidebarResize({
     sidebarRef,
@@ -202,6 +220,17 @@ export function ManagedStandaloneSidebar({
               >
                 <RefreshCwIcon />
               </Button>
+              {renderLocalOps && (
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  aria-label={t('managedLocalOps.openDialogButton')}
+                  title={t('managedLocalOps.openDialogButton')}
+                  onClick={openLocalOps}
+                >
+                  <ActivityIcon />
+                </Button>
+              )}
             </div>
             {query !== undefined && onSearch ? (
               <SearchDialogShell
@@ -223,7 +252,19 @@ export function ManagedStandaloneSidebar({
             )}
           </div>
           {folded && (
-            <div className="mt-auto flex justify-center pt-2">
+            <div className="mt-auto flex flex-col items-center gap-1 pt-2">
+              {renderLocalOps && (
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  className={sidebarStyles.collapseButton}
+                  aria-label={t('managedLocalOps.openDialogButton')}
+                  title={t('managedLocalOps.openDialogButton')}
+                  onClick={openLocalOps}
+                >
+                  <ActivityIcon />
+                </Button>
+              )}
               <FontSizeQuickSwitcher
                 compact
                 buttonClassName={sidebarStyles.collapseButton}
@@ -232,6 +273,19 @@ export function ManagedStandaloneSidebar({
           )}
         </SidebarShell>
       </div>
+      {renderLocalOps && (
+        <Dialog open={localOpsOpen} onOpenChange={setLocalOpsOpen}>
+          <DialogContent className="max-h-[85vh] max-w-3xl overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle>{t('managedLocalOps.title')}</DialogTitle>
+              <DialogDescription>
+                {t('managedLocalOps.dialogDescription')}
+              </DialogDescription>
+            </DialogHeader>
+            {localOpsOpen ? renderLocalOps() : null}
+          </DialogContent>
+        </Dialog>
+      )}
       <div
         className={shellStyles.contextShell}
         ref={(node) => {

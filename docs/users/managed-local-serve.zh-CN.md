@@ -121,6 +121,33 @@ qwen serve --managed \
   `--managed-runtime-broker-*`、`--local-control`、`--join`、`--agent-host-*`、`--channel`
   与 `--enable-session-shell` 无法与 `--managed` 组合使用。
 
+### 纯 Managed 本地模式（`--managed-only`）
+
+如果希望用 Managed 本地模式彻底替代旧 Node Daemon、不再并行运行双轨，可在
+`--managed` 基础上加上 `--managed-only`：
+
+```sh
+qwen serve --managed --managed-only --open
+```
+
+- **适用场景**：适合希望获得单轨纯 Managed WebShell、降低内存占用，且不需要启动旧
+  `WorkspaceRegistry`、旧 ACP bridge 或扫描 `~/.qwen/projects` JSONL 历史的用户。
+- **与双轨 `--managed` 的差异**：
+  - 使用轻量纯 Managed 本地网关替代完整 Node Local Daemon（启动输出标明
+    `Mode: managed-only (no legacy local daemon)`）。
+  - WebShell 展示纯 Managed 侧栏界面，并在侧栏提供克制的“本地服务状态”图标按钮，
+    用于查看 Java 就绪、Hosted Harness 健康、H2 存储、持久 Worker、租约接管与脱敏日志
+    （外部独立网关 `--managed-web-config` 仍绝不暴露本地诊断路由或按钮）。
+  - 保持与 `qwen daemon` 发现记录及健康/状态探活的兼容（`/health`、`/daemon/status`，
+    并在发现记录中写入 `managedLocal.managedOnly: true`）。
+- **支持的参数范围**：`--managed`、`--managed-only`、`--managed-data-dir`、
+  `--managed-approval-mode`、`--port`、`--hostname`、`--tls-cert`、`--tls-key`、
+  `--allow-origin`、`--token`、`--require-auth`、`--web`、`--open`、`--no-open`、
+  `--open-with-auth`、`--no-open-with-auth`、`--token-qr`、`--no-token-qr`。
+  单独传 `--managed-only`（不带 `--managed`）会立即报错；所有仅属于旧 Local Daemon 的
+  参数（`--workspace`、`--conversations-dir`、`--openai-logging-dir`、`--max-sessions`、
+  `--event-ring-*`、`--memory-budget-mb`、`--rate-limit*` 等）均 fail-closed 拒绝。
+
 这一条命令同时启动普通 daemon 与 Managed Agent。同一个 WebShell 使用已有的
 统一的工作区导航同时显示普通与托管工作区及其会话，托管工作区带有标识，不再提供执行方式 tab。“新建会话”跟随所选工作区或当前会话。Local 会话使用配置的 `--workspace` 目录（未传时使用命令启动目录），Managed 会话使用应用创建的
 Workspace 或显式导入的本机项目。两者共享一个需要认证的浏览器 origin，无需再启动 daemon 命令或打开
@@ -332,5 +359,5 @@ CLI 从 OSS/GitHub 下载，不从 Maven Central 下载，也不要求用户单�
 可执行服务 JAR 包含其 Java 依赖。精确匹配 CLI release 的 runtime 产物必须已存在，
 首次下载才能成功。本 PR 的本地验证不会发布这些产物，也不会绕过生产发行环境。
 
-所有权边界和验收条件见双语[设计文档](../design/2026-10-20-managed-local-serve.zh-CN.md)，
+所有权边界和验收条件见双语[设计文档](../design/2026-10-20-managed-local-serve.zh-CN.md)与[纯 Managed 本地模式设计文档](../design/2026-12-18-managed-local-managed-only.zh-CN.md)，
 面向运维的 MySQL 部署见 [Java 服务参考](../../packages/managed-agent-server/README.md)。

@@ -69,19 +69,42 @@ export function ManagedLocalOpsCard({
   request: injectedRequest,
   refreshKey = 0,
 }: ManagedLocalOpsCardProps) {
-  const { t } = useI18n();
+  if (injectedRequest) {
+    return (
+      <ManagedLocalOpsCardBody
+        requester={injectedRequest}
+        refreshKey={refreshKey}
+      />
+    );
+  }
+  return <ManagedLocalOpsDaemonCard refreshKey={refreshKey} />;
+}
+
+function ManagedLocalOpsDaemonCard({ refreshKey }: { refreshKey: number }) {
   const workspace = useWorkspace();
   const daemonClient = (workspace as { client?: DaemonClient }).client;
   const requester = useMemo(
     () =>
-      injectedRequest ??
       createDaemonRestRequest(
         workspace.baseUrl,
         workspace.token || getDaemonToken(),
         daemonClient,
       ),
-    [injectedRequest, workspace.baseUrl, workspace.token, daemonClient],
+    [workspace.baseUrl, workspace.token, daemonClient],
   );
+  return (
+    <ManagedLocalOpsCardBody requester={requester} refreshKey={refreshKey} />
+  );
+}
+
+function ManagedLocalOpsCardBody({
+  requester,
+  refreshKey,
+}: {
+  requester: (path: string, init?: RequestInit) => Promise<Response>;
+  refreshKey: number;
+}) {
+  const { t } = useI18n();
 
   const [status, setStatus] = useState<ManagedLocalOpsStatus | null>(null);
   const [statusLoadedAt, setStatusLoadedAt] = useState<number>(0);

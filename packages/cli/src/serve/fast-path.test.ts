@@ -820,6 +820,7 @@ describe('serve fast path argument parsing', () => {
     );
     const sampleArgvByOption = new Map<string, string[]>([
       ['managed', ['--managed']],
+      ['managed-only', ['--managed-only']],
       ['managed-data-dir', ['--managed-data-dir', '/tmp/qwen-managed-data']],
       ['managed-approval-mode', ['--managed-approval-mode', 'auto-edit']],
       [
@@ -967,6 +968,7 @@ describe('serve fast path argument parsing', () => {
       'agent-host-workspace-id',
       'channel',
       'managed',
+      'managed-only',
       'managed-data-dir',
       'managed-approval-mode',
       'managed-web-config',
