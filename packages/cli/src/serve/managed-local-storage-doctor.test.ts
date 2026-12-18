@@ -906,6 +906,21 @@ describe.skipIf(process.platform === 'win32')(
           expect(diagnosis?.excerpt).toContain('[REDACTED]');
         }
       }
+
+      await writeFile(logPath, cases[0][1], { mode: 0o600 });
+      const withOriginal = await diagnoseManagedLocalStartupFailure({
+        dataDirectory: directory,
+        logPath,
+        databaseEngine: 'mysql',
+        databaseTarget: target,
+        originalError: 'Java exited before readiness: password=my-secret-pw',
+        redactedSecrets: ['my-secret-pw'],
+      });
+      const firstLine = withOriginal?.formattedMessage.split('\n')[0];
+      expect(firstLine).toBe(
+        'Java exited before readiness: password=[REDACTED]',
+      );
+      expect(withOriginal?.formattedMessage).not.toContain('my-secret-pw');
     });
   },
 );

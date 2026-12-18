@@ -26,12 +26,13 @@ import java.util.regex.Pattern;
 @Profile("managed-local")
 public class ManagedLocalConfiguration {
     static final String H2_DRIVER = "org.h2.Driver";
+    static final String H2_USERNAME = "qwen";
     static final String MYSQL_DRIVER = "com.mysql.cj.jdbc.Driver";
 
     private static final List<String> MYSQL_URL_PREFIXES = List.of("jdbc:mysql://", "jdbc:mysql+srv://");
     private static final Set<String> SYSTEM_CATALOGS =
             Set.of("mysql", "sys", "information_schema", "performance_schema");
-    private static final Set<String> DISALLOWED_MYSQL_QUERY_PARAMS = Set.of(
+    static final Set<String> DISALLOWED_MYSQL_QUERY_PARAMS = Set.of(
             "user",
             "password",
             "autodeserialize",
@@ -43,15 +44,21 @@ public class ManagedLocalConfiguration {
             "socketfactory",
             "authenticationplugins",
             "defaultauthenticationplugin",
+            "authenticationwebauthncallbackhandler",
+            "authenticationopenidconnectcallbackhandler",
             "logger",
+            "profilereventhandler",
+            "clientinfoprovider",
             "serverconfigcachefactory",
+            "parseinfocachefactory",
+            "queryinfocachefactory",
             "exceptioninterceptors",
             "connectionlifecycleinterceptors",
             "propertiestransform",
             "loadbalanceexceptionchecker",
             "loadbalancestrategy",
             "ha.loadbalancestrategy",
-            "parseinfocachefactory");
+            "haloadbalancestrategy");
     private static final Pattern HOST_PORT_PATTERN = Pattern.compile("^[A-Za-z0-9._-]+(?::([0-9]{1,5}))?$");
     private static final Pattern IPV6_PORT_PATTERN = Pattern.compile("^\\[[0-9A-Fa-f:.]+\\](?::([0-9]{1,5}))?$");
 
@@ -125,7 +132,8 @@ public class ManagedLocalConfiguration {
         }
         DruidDataSource dataSource = new DruidDataSource();
         dataSource.setUrl(url);
-        dataSource.setUsername(source.getUsername());
+        dataSource.setUsername(mysql ? source.getUsername()
+                : StringUtils.defaultIfBlank(source.getUsername(), H2_USERNAME));
         dataSource.setPassword(source.getPassword() == null ? "" : source.getPassword());
         dataSource.setMaxActive(20);
         dataSource.setMaxWait(30_000);

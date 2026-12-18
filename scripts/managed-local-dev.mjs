@@ -1479,23 +1479,6 @@ export async function runManagedLocalDev(
     QWEN_MANAGED_LOCAL_RUNTIME_DIR: staged.runtimeDir,
   };
 
-  if (parsed.dryRun) {
-    const plan = {
-      cliVersion,
-      target,
-      javaHome: java.javaHome,
-      javaBin: java.javaBin,
-      javaSource: java.source,
-      serverJar,
-      runtimeDir: staged.runtimeDir,
-      serverSha256: staged.manifest.serverSha256,
-      cliEntry,
-      command: [nodeExecPath, ...launchArgs],
-    };
-    writeStdout(`${JSON.stringify(plan, null, 2)}\n`);
-    return { exitCode: 0, dryRun: true, plan };
-  }
-
   const redactedLaunchArgs = [];
   for (let i = 0; i < launchArgs.length; i += 1) {
     const arg = launchArgs[i];
@@ -1516,6 +1499,23 @@ export async function runManagedLocalDev(
       continue;
     }
     redactedLaunchArgs.push(arg);
+  }
+
+  if (parsed.dryRun) {
+    const plan = {
+      cliVersion,
+      target,
+      javaHome: java.javaHome,
+      javaBin: java.javaBin,
+      javaSource: java.source,
+      serverJar,
+      runtimeDir: staged.runtimeDir,
+      serverSha256: staged.manifest.serverSha256,
+      cliEntry,
+      command: [nodeExecPath, ...redactedLaunchArgs],
+    };
+    writeStdout(`${JSON.stringify(plan, null, 2)}\n`);
+    return { exitCode: 0, dryRun: true, plan };
   }
 
   log(

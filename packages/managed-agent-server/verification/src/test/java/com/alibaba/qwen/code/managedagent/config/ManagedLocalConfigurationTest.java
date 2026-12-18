@@ -23,12 +23,16 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.env.MockEnvironment;
 
 import java.net.InetAddress;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -54,6 +58,9 @@ class ManagedLocalConfigurationTest {
                     assertThat(context).hasNotFailed().hasSingleBean(DruidDataSource.class);
                     assertThat(context.getBean(DruidDataSource.class).getUrl())
                             .isEqualTo(ManagedLocalConfiguration.jdbcUrl(directory));
+                    assertThat(context.getBean(DruidDataSource.class).getUsername())
+                            .isEqualTo(ManagedLocalConfiguration.H2_USERNAME);
+                    assertThat(context.getBean(DruidDataSource.class).getPassword()).isEmpty();
                     assertThat(ManagedSchema.schemaVersion(context.getBean(DruidDataSource.class))).isEqualTo(6);
                     var managed = context.getBean(ManagedAgentProperties.class);
                     assertThat(managed.getRuntimeBroker().getWorkspaceId()).isEqualTo(workspaceId);
@@ -185,6 +192,52 @@ class ManagedLocalConfigurationTest {
         Files.setPosixFilePermissions(directory, PosixFilePermissions.fromString("rwx------"));
         Files.createSymbolicLink(directory.resolve("database"), directory.resolve("other"));
         assertThatThrownBy(() -> source(directory)).isInstanceOf(Exception.class);
+    }
+
+    @Test
+    void localProfileRefusesAMySqlUrlWithoutAnExplicitUsername() throws Exception {
+        Path directory = temporary.toRealPath();
+        String workspaceId = DigestUtils.sha256Hex(directory.resolve("legacy").toString()).substring(0, 16);
+        new ApplicationContextRunner()
+                .withInitializer(new ConfigDataApplicationContextInitializer())
+                .withConfiguration(AutoConfigurations.of(DataSourceAutoConfiguration.class, FlywayAutoConfiguration.class))
+                .withUserConfiguration(ProfileConfiguration.class)
+                .withPropertyValues("spring.profiles.active=managed-local",
+                        "QWEN_MANAGED_AGENT_LOCAL_DATA_DIRECTORY=" + directory,
+                        "QWEN_MANAGED_AGENT_WORKSPACE_ID=" + workspaceId,
+                        "spring.datasource.url=jdbc:mysql://127.0.0.1:3306/qwen_managed_agent")
+                .run(context -> {
+                    assertThat(context).hasFailed();
+                    assertThat(context.getStartupFailure())
+                            .hasRootCauseInstanceOf(IllegalStateException.class)
+                            .hasRootCauseMessage("Managed local MySQL database requires a non-blank username");
+                });
+        assertThat(Files.exists(directory.resolve("database"))).isFalse();
+    }
+
+    @Test
+    void refusesEveryDeniedConnectorParameterSharedWithTheLauncher() throws Exception {
+        Path directory = temporary.toRealPath();
+        Set<String> shared;
+        try (var stream = ManagedLocalConfigurationTest.class
+                .getResourceAsStream("/managed-local/mysql-disallowed-query-params.txt")) {
+            assertThat(stream).isNotNull();
+            shared = new String(stream.readAllBytes(), StandardCharsets.UTF_8).lines()
+                    .map(String::trim).filter(line -> !line.isEmpty())
+                    .collect(Collectors.toSet());
+        }
+        assertThat(ManagedLocalConfiguration.DISALLOWED_MYSQL_QUERY_PARAMS).isEqualTo(shared);
+        for (String parameter : shared) {
+            for (String spelling : new String[] {parameter, parameter.toUpperCase(Locale.ROOT)}) {
+                var dsProps = new DataSourceProperties();
+                dsProps.setUrl("jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?useSSL=false&" + spelling + "=x");
+                dsProps.setUsername("qwen_user");
+                assertThatThrownBy(() -> configure(directory, dsProps, server(), managed(directory)))
+                        .as("denied parameter: %s", spelling)
+                        .isInstanceOf(IllegalStateException.class)
+                        .hasMessageContaining("disallows query parameter");
+            }
+        }
     }
 
     @Test

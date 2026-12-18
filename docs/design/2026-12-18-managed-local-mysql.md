@@ -105,7 +105,11 @@ settings (`System` > `User` > `SystemDefaults`) > default embedded H2**.
 - **Harness environment hygiene**: `QWEN_MANAGED_LOCAL_DB_*` and
   `SPRING_DATASOURCE_*` are stripped from the Hosted Harness child environment
   because the Harness persists through the control plane's HTTP Session Store
-  and never needs database credentials.
+  and never needs database credentials. When the password came from
+  `managed.database.passwordEnv`, the resolver also reports that variable name
+  and the launcher drops exactly that variable from both the Java and Harness
+  child environments, so an operator-chosen name such as `MYSQL_PWD` does not
+  reach Runtime workers or Workspace shells.
 - **No silent fallback to H2 on partial config**: Providing any username or
   password option/env/setting without a database URL fails fast before touching
   `<dataDir>`, preventing accidental writes into H2 when the operator intended
@@ -142,13 +146,25 @@ Both the CLI (`managed-local-database.ts`) and Java
   class-loading / deserialization / local-file parameters (`autoDeserialize`,
   `queryInterceptors`, `statementInterceptors`, `allowLoadLocalInfile`,
   `allowUrlInLocalInfile`, `allowLoadLocalInfileInPath`, `socketFactory`,
-  `authenticationPlugins`, `defaultAuthenticationPlugin`, `logger`,
-  `serverConfigCacheFactory`, `exceptionInterceptors`,
+  `authenticationPlugins`, `defaultAuthenticationPlugin`,
+  `authenticationWebAuthnCallbackHandler`,
+  `authenticationOpenidConnectCallbackHandler`, `logger`,
+  `profilerEventHandler`, `clientInfoProvider`, `serverConfigCacheFactory`,
+  `parseInfoCacheFactory`, `queryInfoCacheFactory`, `exceptionInterceptors`,
   `connectionLifecycleInterceptors`, `propertiesTransform`,
   `loadBalanceExceptionChecker`, `loadBalanceStrategy`,
-  `ha.loadBalanceStrategy`, `parseInfoCacheFactory`).
-- `application-managed-local.yml` drops its hardcoded `driver-class-name`;
-  `ManagedLocalConfiguration` pins `org.h2.Driver` for the exact private H2
+  `ha.loadBalanceStrategy`, `haLoadBalanceStrategy`). Both copies of the
+  denylist are pinned to one shared fixture,
+  `packages/managed-agent-server/verification/src/test/resources/managed-local/mysql-disallowed-query-params.txt`;
+  the CLI and Java test suites each assert set equality with it and that every
+  entry is rejected, so the two copies cannot drift silently.
+- `application-managed-local.yml` drops its hardcoded `driver-class-name` and
+  replaces the `qwen` username (also the MySQL default inherited from
+  `application.yml`) with an explicit blank username; `ManagedLocalConfiguration`
+  applies the `qwen` / empty-password H2 credentials only in the H2 branch, so a
+  MySQL URL supplied without a username fails fast instead of authenticating as
+  `qwen`. It pins
+  `org.h2.Driver` for the exact private H2
   file URL and `com.mysql.cj.jdbc.Driver` for validated MySQL URLs, refusing
   any mismatched explicit `spring.datasource.driver-class-name`.
 - MySQL pools call `ManagedDataSourceDefaults.applyMySqlDefaults(dataSource)`

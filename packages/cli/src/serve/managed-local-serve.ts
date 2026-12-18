@@ -19,6 +19,7 @@ import {
   HOSTED_HARNESS_HEALTH_FORMAT,
 } from './hosted-harness-health.js';
 import {
+  isManagedLocalDatabaseSecretEnv,
   MANAGED_LOCAL_MYSQL_DRIVER,
   resolveManagedLocalDatabaseConfig,
   type ManagedLocalDatabaseConfig,
@@ -127,7 +128,8 @@ export function managedLocalJavaEnvironment(
         (!normalized.startsWith('QWEN_MANAGED_AGENT_') ||
           normalized.startsWith('QWEN_MANAGED_AGENT_TELEMETRY_')) &&
         !normalized.startsWith('QWEN_HOSTED_') &&
-        normalized !== 'QWEN_SERVER_TOKEN'
+        normalized !== 'QWEN_SERVER_TOKEN' &&
+        !isManagedLocalDatabaseSecretEnv(name, database)
       );
     }),
   );
@@ -433,7 +435,8 @@ export async function runManagedLocalServe(
         const normalized = name.replace(/\./g, '_').toUpperCase();
         return (
           !normalized.startsWith('QWEN_MANAGED_LOCAL_DB_') &&
-          !normalized.startsWith('SPRING_DATASOURCE_')
+          !normalized.startsWith('SPRING_DATASOURCE_') &&
+          !isManagedLocalDatabaseSecretEnv(name, database)
         );
       }),
     );

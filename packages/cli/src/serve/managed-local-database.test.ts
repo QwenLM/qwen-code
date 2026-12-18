@@ -4,11 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { readFileSync } from 'node:fs';
 import { chmod, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  DISALLOWED_MYSQL_QUERY_PARAMS,
+  isManagedLocalDatabaseSecretEnv,
   MANAGED_LOCAL_DB_PASSWORD_ENV,
   MANAGED_LOCAL_DB_PASSWORD_FILE_ENV,
   MANAGED_LOCAL_DB_URL_ENV,
@@ -17,6 +20,12 @@ import {
   resolveManagedLocalDatabaseConfig,
   validateAndFormatMySqlJdbcUrl,
 } from './managed-local-database.js';
+
+const SHARED_DENYLIST_FILE = path.resolve(
+  import.meta.dirname,
+  '../../../..',
+  'packages/managed-agent-server/verification/src/test/resources/managed-local/mysql-disallowed-query-params.txt',
+);
 
 describe('managed-local MySQL database configuration', () => {
   let tempDir: string;
@@ -27,6 +36,23 @@ describe('managed-local MySQL database configuration', () => {
 
   afterEach(async () => {
     await rm(tempDir, { recursive: true, force: true });
+  });
+
+  it('keeps the Connector/J denylist identical to the list the Java profile enforces and rejects every entry', () => {
+    const shared = readFileSync(SHARED_DENYLIST_FILE, 'utf8')
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean);
+    expect(new Set(shared)).toEqual(new Set(DISALLOWED_MYSQL_QUERY_PARAMS));
+    for (const parameter of shared) {
+      for (const spelling of [parameter, parameter.toUpperCase()]) {
+        expect(() =>
+          validateAndFormatMySqlJdbcUrl(
+            `jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?useSSL=false&${spelling}=x`,
+          ),
+        ).toThrow(`disallows query parameter "${parameter}"`);
+      }
+    }
   });
 
   describe('validateAndFormatMySqlJdbcUrl', () => {
@@ -270,7 +296,32 @@ describe('managed-local MySQL database configuration', () => {
         username: 'settings_user',
         password: 'from-settings-env',
         displayTarget: 'mysql://127.0.0.1:3306/settings_db',
+        passwordEnvName: 'MY_LOCAL_MYSQL_PASS',
       });
+      expect(
+        isManagedLocalDatabaseSecretEnv(
+          'MY_LOCAL_MYSQL_PASS',
+          fromSettingsEnv,
+          'linux',
+        ),
+      ).toBe(true);
+      expect(
+        isManagedLocalDatabaseSecretEnv(
+          'my_local_mysql_pass',
+          fromSettingsEnv,
+          'linux',
+        ),
+      ).toBe(false);
+      expect(
+        isManagedLocalDatabaseSecretEnv(
+          'my_local_mysql_pass',
+          fromSettingsEnv,
+          'win32',
+        ),
+      ).toBe(true);
+      expect(
+        isManagedLocalDatabaseSecretEnv('PATH', fromSettingsEnv, 'linux'),
+      ).toBe(false);
 
       // Env layer overrides settings (even if settings.passwordEnv is unset)
       const fromEnv = await resolveManagedLocalDatabaseConfig(

@@ -92,7 +92,10 @@ Flyway 与 `ManagedSchema` 校验链。当前希望在 `qwen serve --managed` �
   终端里其他 Spring 项目的环境变量误改本地模式数据库连接。
 - **Harness 环境隔离**：从 Hosted Harness 子进程环境中移除
   `QWEN_MANAGED_LOCAL_DB_*` 与 `SPRING_DATASOURCE_*`；Harness 始终通过控制面
-  HTTP Session Store 持久化，无需接触数据库凭据。
+  HTTP Session Store 持久化，无需接触数据库凭据。若密码来自
+  `managed.database.passwordEnv`，解析器还会返回该变量名，启动器据此从 Java 与
+  Harness 两个子进程环境中精确删除这一个变量，使 `MYSQL_PWD` 这类操作员自选的
+  变量名不会流入 Runtime worker 或 Workspace shell。
 - **禁止半配置静默回退 H2**：若提供了用户名或密码配置但未配置数据库 URL，在
   锁定或创建数据目录前直接报错，防止用户误以为连上了 MySQL 实际却写入了 H2。
 - **密码安全处理**：
@@ -125,12 +128,22 @@ CLI（`managed-local-database.ts`）与 Java（`ManagedLocalConfiguration.java`�
   读取参数（`autoDeserialize`、`queryInterceptors`、`statementInterceptors`、
   `allowLoadLocalInfile`、`allowUrlInLocalInfile`、`allowLoadLocalInfileInPath`、
   `socketFactory`、`authenticationPlugins`、`defaultAuthenticationPlugin`、
-  `logger`、`serverConfigCacheFactory`、`exceptionInterceptors`、
+  `authenticationWebAuthnCallbackHandler`、
+  `authenticationOpenidConnectCallbackHandler`、`logger`、
+  `profilerEventHandler`、`clientInfoProvider`、`serverConfigCacheFactory`、
+  `parseInfoCacheFactory`、`queryInfoCacheFactory`、`exceptionInterceptors`、
   `connectionLifecycleInterceptors`、`propertiesTransform`、
   `loadBalanceExceptionChecker`、`loadBalanceStrategy`、
-  `ha.loadBalanceStrategy`、`parseInfoCacheFactory`）。
-- `application-managed-local.yml` 移除硬编码的 `driver-class-name`；
-  `ManagedLocalConfiguration` 对精确匹配的私有 H2 URL 锁定 `org.h2.Driver`，
+  `ha.loadBalanceStrategy`、`haLoadBalanceStrategy`）。两份黑名单共同钉在同一个
+  共享夹具
+  `packages/managed-agent-server/verification/src/test/resources/managed-local/mysql-disallowed-query-params.txt`
+  上；CLI 与 Java 两侧测试都断言与它集合相等、且其中每一项都被拒绝，两份副本
+  不会悄悄漂移。
+- `application-managed-local.yml` 移除硬编码的 `driver-class-name`，并把用户名
+  `qwen`（它同时也是从 `application.yml` 继承来的 MySQL 默认值）显式覆盖为空；
+  `ManagedLocalConfiguration` 只在 H2 分支套用 `qwen` / 空密码这组 H2 凭据，
+  因此只给 MySQL URL、不给用户名时会直接失败，而不是以 `qwen` 身份去认证。
+  它对精确匹配的私有 H2 URL 锁定 `org.h2.Driver`，
   对合法 MySQL URL 锁定 `com.mysql.cj.jdbc.Driver`，并拒绝任何不匹配的显式
   `spring.datasource.driver-class-name`。
 - MySQL 连接池统一调用 `ManagedDataSourceDefaults.applyMySqlDefaults(dataSource)`

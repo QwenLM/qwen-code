@@ -37,9 +37,21 @@ const mocks = vi.hoisted(() => ({
   stdout: vi.fn(),
   stderr: vi.fn(),
   loadModels: vi.fn(),
+  resolveDatabase: vi.fn(),
 }));
 
 vi.mock('node:child_process', () => ({ spawn: mocks.spawn }));
+vi.mock('./managed-local-database.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('./managed-local-database.js')>();
+  mocks.resolveDatabase.mockImplementation(
+    actual.resolveManagedLocalDatabaseConfig,
+  );
+  return {
+    ...actual,
+    resolveManagedLocalDatabaseConfig: mocks.resolveDatabase,
+  };
+});
 vi.mock('./managed-local-runtime.js', () => ({
   resolveManagedLocalRuntime: async () => ({
     java: '/package/jre/bin/java',
@@ -789,6 +801,7 @@ describe('Managed local startup supervision', () => {
   it('injects MySQL SPRING_DATASOURCE_* into Java env, scrubs DB env from Harness, and redacts MySQL password', async () => {
     vi.stubEnv('SPRING_DATASOURCE_URL', 'jdbc:mysql://ambient:3306/wrong');
     vi.stubEnv('QWEN_MANAGED_LOCAL_DB_PASSWORD', 'ambient-db-secret');
+    vi.stubEnv('MY_DB_SECRET_VAR', 'mysql-super-secret');
     const state: ManagedLocalState = {
       schemaVersion: 1,
       installationId: '44444444-4444-4444-8444-444444444444',
@@ -810,7 +823,16 @@ describe('Managed local startup supervision', () => {
     });
     expect(h2Env['SPRING_DATASOURCE_URL']).toBeUndefined();
     expect(h2Env['QWEN_MANAGED_LOCAL_DB_PASSWORD']).toBeUndefined();
+    expect(h2Env['MY_DB_SECRET_VAR']).toBe('mysql-super-secret');
 
+    const mysqlDatabase = {
+      engine: 'mysql' as const,
+      url: 'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?useSSL=false',
+      username: 'qwen_user',
+      password: 'mysql-super-secret',
+      displayTarget: 'mysql://127.0.0.1:3306/qwen_managed_agent',
+      passwordEnvName: 'MY_DB_SECRET_VAR',
+    };
     const mysqlEnv = managedLocalJavaEnvironment(
       state,
       '/private/managed',
@@ -822,13 +844,7 @@ describe('Managed local startup supervision', () => {
       [],
       'default',
       undefined,
-      {
-        engine: 'mysql',
-        url: 'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?useSSL=false',
-        username: 'qwen_user',
-        password: 'mysql-super-secret',
-        displayTarget: 'mysql://127.0.0.1:3306/qwen_managed_agent',
-      },
+      mysqlDatabase,
     );
     expect(mysqlEnv['SPRING_DATASOURCE_URL']).toBe(
       'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?useSSL=false',
@@ -839,6 +855,7 @@ describe('Managed local startup supervision', () => {
     expect(mysqlEnv['SPRING_DATASOURCE_USERNAME']).toBe('qwen_user');
     expect(mysqlEnv['SPRING_DATASOURCE_PASSWORD']).toBe('mysql-super-secret');
     expect(mysqlEnv['QWEN_MANAGED_LOCAL_DB_PASSWORD']).toBeUndefined();
+    expect(mysqlEnv['MY_DB_SECRET_VAR']).toBeUndefined();
 
     const directory = await mkdtemp(
       path.join(os.tmpdir(), 'managed-local-mysql-serve-'),
@@ -909,6 +926,7 @@ describe('Managed local startup supervision', () => {
     });
 
     try {
+      mocks.resolveDatabase.mockResolvedValueOnce(mysqlDatabase);
       const handle = await runManagedLocalServe({
         port: 0,
         databaseUrl: 'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent',
@@ -916,6 +934,12 @@ describe('Managed local startup supervision', () => {
         databasePassword: 'mysql-super-secret',
       });
       try {
+        expect(mocks.resolveDatabase).toHaveBeenLastCalledWith({
+          databaseUrl: 'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent',
+          databaseUsername: 'qwen_user',
+          databasePassword: 'mysql-super-secret',
+          databasePasswordFile: undefined,
+        });
         expect(mocks.openState).toHaveBeenCalledWith(
           undefined,
           expect.objectContaining({
@@ -936,8 +960,10 @@ describe('Managed local startup supervision', () => {
           harnessSpawnEnv?.['QWEN_MANAGED_LOCAL_DB_PASSWORD'],
         ).toBeUndefined();
         expect(harnessSpawnEnv?.['SPRING_DATASOURCE_URL']).toBeUndefined();
+        expect(harnessSpawnEnv?.['MY_DB_SECRET_VAR']).toBeUndefined();
+        expect(javaSpawnEnv?.['MY_DB_SECRET_VAR']).toBeUndefined();
         expect(javaSpawnEnv?.['SPRING_DATASOURCE_URL']).toBe(
-          'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent',
+          'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?useSSL=false',
         );
         expect(javaSpawnEnv?.['SPRING_DATASOURCE_PASSWORD']).toBe(
           'mysql-super-secret',

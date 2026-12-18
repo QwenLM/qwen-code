@@ -25,7 +25,7 @@ const SYSTEM_CATALOGS = new Set([
   'information_schema',
   'performance_schema',
 ]);
-const DISALLOWED_MYSQL_QUERY_PARAMS = new Set([
+export const DISALLOWED_MYSQL_QUERY_PARAMS: ReadonlySet<string> = new Set([
   'user',
   'password',
   'autodeserialize',
@@ -37,15 +37,21 @@ const DISALLOWED_MYSQL_QUERY_PARAMS = new Set([
   'socketfactory',
   'authenticationplugins',
   'defaultauthenticationplugin',
+  'authenticationwebauthncallbackhandler',
+  'authenticationopenidconnectcallbackhandler',
   'logger',
+  'profilereventhandler',
+  'clientinfoprovider',
   'serverconfigcachefactory',
+  'parseinfocachefactory',
+  'queryinfocachefactory',
   'exceptioninterceptors',
   'connectionlifecycleinterceptors',
   'propertiestransform',
   'loadbalanceexceptionchecker',
   'loadbalancestrategy',
   'ha.loadbalancestrategy',
-  'parseinfocachefactory',
+  'haloadbalancestrategy',
 ]);
 const HOST_PORT_PATTERN = /^[A-Za-z0-9._-]+(?::([0-9]{1,5}))?$/u;
 const IPV6_PORT_PATTERN = /^\[[0-9A-Fa-f:.]+\](?::([0-9]{1,5}))?$/u;
@@ -79,7 +85,21 @@ export type ManagedLocalDatabaseConfig =
       readonly username: string;
       readonly password: string;
       readonly displayTarget: string;
+      readonly passwordEnvName?: string;
     };
+
+export function isManagedLocalDatabaseSecretEnv(
+  name: string,
+  database: ManagedLocalDatabaseConfig,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (database.engine !== 'mysql' || !database.passwordEnvName) {
+    return false;
+  }
+  return platform === 'win32'
+    ? name.toUpperCase() === database.passwordEnvName.toUpperCase()
+    : name === database.passwordEnvName;
+}
 
 export interface ResolveManagedLocalDatabaseDeps {
   env?: NodeJS.ProcessEnv;
@@ -433,6 +453,7 @@ export async function resolveManagedLocalDatabaseConfig(
   }
 
   let password = '';
+  let passwordEnvName: string | undefined;
   if (cli.databasePassword !== undefined) {
     password = cli.databasePassword;
   } else if (cli.databasePasswordFile !== undefined) {
@@ -493,6 +514,7 @@ export async function resolveManagedLocalDatabaseConfig(
           );
         }
         password = resolved;
+        passwordEnvName = settingsPasswordEnv;
       } else if (hasSettingsPasswordFile) {
         const settingsPasswordFile = settings.passwordFile!.trim();
         if (!settingsPasswordFile) {
@@ -514,5 +536,6 @@ export async function resolveManagedLocalDatabaseConfig(
     username,
     password,
     displayTarget,
+    ...(passwordEnvName ? { passwordEnvName } : {}),
   };
 }
