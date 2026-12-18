@@ -6,7 +6,7 @@
 
 import type { ContentBlock } from '@agentclientprotocol/sdk';
 import { describe, expect, it, vi } from 'vitest';
-import { StreamEventType } from '@qwen-code/qwen-code-core';
+import { StreamEventType } from '@qwen-code/qwen-code-core/core/llm-chat.js';
 import {
   mockChat,
   mockConfig,

@@ -12,7 +12,7 @@ import {
   session,
 } from './__tests__/session-test-fixture.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { StreamEventType } from '@qwen-code/qwen-code-core';
+import { StreamEventType } from '@qwen-code/qwen-code-core/core/llm-chat.js';
 
 function retryNotifications() {
   return vi

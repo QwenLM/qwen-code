@@ -22,12 +22,12 @@ import { promises as fsp } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
-  SessionService,
-  Storage,
   readSessionPrs,
   upsertSessionPr,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   InvalidSessionMetadataError,
   SessionNotFoundError,
@@ -803,7 +803,7 @@ describe('createServeApp', () => {
         updateMetadataImpl: () => {
           throw new InvalidSessionMetadataError(
             'displayName',
-            'must be a string of at most 256 characters',
+            'must be a string of at most 200 characters',
           );
         },
       });
@@ -903,7 +903,7 @@ describe('createServeApp', () => {
       },
     );
 
-    it('clamps workspace metadata displayName to 256 characters', async () => {
+    it('clamps workspace metadata displayName to 200 characters', async () => {
       const secondaryBridge = fakeBridge();
       const { app } = createWorkspaceMetadataApp(secondaryBridge);
       const res = await auth(
@@ -915,12 +915,12 @@ describe('createServeApp', () => {
       expect(res.status).toBe(200);
       expect(res.body).toEqual({
         sessionId: '550e8400-e29b-41d4-a716-446655440321',
-        displayName: 'x'.repeat(256),
+        displayName: 'x'.repeat(200),
       });
       expect(secondaryBridge.updateMetadataCalls).toEqual([
         {
           sessionId: '550e8400-e29b-41d4-a716-446655440321',
-          metadata: { displayName: 'x'.repeat(256) },
+          metadata: { displayName: 'x'.repeat(200) },
         },
       ]);
     });

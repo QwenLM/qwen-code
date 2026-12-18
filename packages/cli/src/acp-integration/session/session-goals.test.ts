@@ -94,6 +94,10 @@ describe('Session', () => {
     beforeEach(() => {
       pending = undefined;
       mockConfig.getGoalProposalHostSupported = vi.fn().mockReturnValue(true);
+      const turnKeys = vi.mocked(mockConfig.setGoalProposalTurnKey);
+      mockConfig.isGoalProposalAvailable = vi.fn(
+        () => turnKeys.mock.calls.at(-1)?.[0] !== undefined,
+      );
       mockConfig.hasPendingGoalProposal = vi.fn(() => pending !== undefined);
       mockConfig.setPendingGoalProposal = vi.fn((proposal) => {
         if (pending) return false;
@@ -287,7 +291,7 @@ describe('Session', () => {
       });
     });
 
-    it('arms and clears declarations only for an approval-capable user turn', async () => {
+    it('arms and clears approval without changing declarations', async () => {
       mockConfig.getGoalProposalHostSupported = vi.fn().mockReturnValue(true);
 
       await prompt();
@@ -300,20 +304,7 @@ describe('Session', () => {
         2,
         undefined,
       );
-      expect(mockLlmClient.setTools).toHaveBeenCalledTimes(2);
-      // propose_goal is natively deferred: the arm/clear pair must also
-      // reveal/unreveal it, or the tool is filtered out of every
-      // announcement and no ACP/daemon model can ever discover it.
-      expect(mockToolRegistry.revealDeferredTool).toHaveBeenCalledWith(
-        'propose_goal',
-      );
-      expect(mockToolRegistry.unrevealDeferredTool).toHaveBeenCalledWith(
-        'propose_goal',
-      );
       vi.mocked(mockConfig.setGoalProposalTurnKey).mockClear();
-      mockLlmClient.setTools.mockClear();
-      mockToolRegistry.revealDeferredTool.mockClear();
-      mockToolRegistry.unrevealDeferredTool.mockClear();
       await session.prompt({
         sessionId: 'test-session-id',
         prompt: [{ type: 'text', text: 'An unarmed turn.' }],
@@ -422,7 +413,7 @@ describe('Session', () => {
       expect(mockConfig.setGoalProposalTurnKey).toHaveBeenLastCalledWith(
         undefined,
       );
-      expect(mockLlmClient.setTools).toHaveBeenCalled();
+      expect(mockLlmClient.setTools).not.toHaveBeenCalled();
     });
 
     it('discards approval on cancellation before acknowledgement ends', async () => {
