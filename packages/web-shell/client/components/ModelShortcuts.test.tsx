@@ -410,6 +410,11 @@ describe('model shortcuts', () => {
       'Same Studio #aaaaaaaa',
     );
   });
+  it('names an unaliased favorite action by its short key', () => {
+    const channelKey = 'f'.repeat(64);
+    render(key, [{ id: 'second', label: 'Same', channelKey }]);
+    expect(stars()[0].getAttribute('aria-label')).toContain('Same #ffffffff');
+  });
   it('preserves extra host metadata on catalog items', () => {
     const decorated = [
       { id: 'decorated', label: 'Decorated', channelKey: 'a'.repeat(64) },

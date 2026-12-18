@@ -6,10 +6,24 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GenerateContentResponse } from '@google/genai';
-import { LlmChat, StreamEventType, type StreamEvent } from './llm-chat.js';
+import {
+  LlmChat,
+  llmPreparedProviderPin,
+  StreamEventType,
+  type LlmPreparedRequest,
+  type StreamEvent,
+} from './llm-chat.js';
 import { AuthType } from './contentGenerator.js';
 import type { Config } from '../config/config.js';
-import { collect, modelChunk, streamOf } from '../test-utils/model-fixtures.js';
+import {
+  collect,
+  drain,
+  modelChunk,
+  streamOf,
+  userText,
+} from '../test-utils/model-fixtures.js';
+import { startModelInvocationObservation } from '../telemetry/model-observation.js';
+import type { ChannelSample } from '../telemetry/model-channel.js';
 
 const { mockRetryWithBackoff } = vi.hoisted(() => ({
   mockRetryWithBackoff: vi.fn(),
@@ -36,11 +50,22 @@ vi.mock('../telemetry/loggers.js', async (importOriginal) => {
   };
 });
 
-function createHarness(generatorConfig: Record<string, unknown> = {}): {
+function createHarness(
+  generatorConfig: Record<string, unknown> = {},
+  configOverrides:
+    | Record<string, unknown>
+    | ((
+        generateContentStream: ReturnType<typeof vi.fn>,
+      ) => Record<string, unknown>) = {},
+): {
   chat: LlmChat;
   generateContentStream: ReturnType<typeof vi.fn>;
 } {
   const generateContentStream = vi.fn();
+  const overrides =
+    typeof configOverrides === 'function'
+      ? configOverrides(generateContentStream)
+      : configOverrides;
   const config = {
     getSessionId: () => 'retry-backoff-test',
     getTelemetryLogPromptsEnabled: () => false,
@@ -86,8 +111,32 @@ function createHarness(generatorConfig: Record<string, unknown> = {}): {
     }),
     getRestoreAskUserQuestion: () => false,
     getChatRecordingService: () => undefined,
+    getAllConfiguredModels: () => [
+      { authType: AuthType.USE_OPENAI, id: 'test-model' },
+    ],
+    getCurrentModelRegistryBaseUrl: () => undefined,
+    getActiveRuntimeModelSnapshot: () => undefined,
+    ...overrides,
   } as unknown as Config;
   return { chat: new LlmChat(config, {}, []), generateContentStream };
+}
+
+function endObservation(
+  executionId: string,
+  outcome: 'success' | 'error',
+  error?: unknown,
+) {
+  const observation = startModelInvocationObservation({
+    sessionId: 'retry-backoff-test',
+    executionId,
+    model: 'test-model',
+    startedAt: Date.now(),
+    retryAttempt: 1,
+  });
+  if (outcome === 'success') {
+    observation?.update(undefined, undefined, { ttftMs: 42 });
+  }
+  observation?.finish(outcome, error);
 }
 
 const streamThenThrow = (error: unknown) =>
@@ -366,5 +415,200 @@ describe('LlmChat retry backoff governance', () => {
     await expect(nextPromise).rejects.toThrow();
     await vi.advanceTimersByTimeAsync(10_000);
     expect(generateContentStream).toHaveBeenCalledTimes(1);
+  });
+
+  it('records failed and successful samples across an invalid-stream retry', async () => {
+    vi.useFakeTimers();
+    const { chat, generateContentStream } = createHarness();
+    const onChannelSample = vi.fn<(sample: ChannelSample) => void>();
+    generateContentStream
+      .mockImplementationOnce(async () => {
+        endObservation('invalid-stream-attempt', 'success');
+        return streamOf(modelChunk([], 'STOP'));
+      })
+      .mockImplementationOnce(async () => {
+        endObservation('valid-stream-attempt', 'success');
+        return textStream('Recovered from invalid stream');
+      });
+
+    const stream = await chat.sendMessageStream(
+      'test-model',
+      { message: 'test' },
+      'prompt-channel-invalid-retry',
+      undefined,
+      { isSessionTurn: true, onChannelSample },
+    );
+    const { events, caughtError } = await collectWithTimerAdvance(
+      stream,
+      [10_000, 10_000],
+    );
+
+    expect(caughtError).toBeUndefined();
+    expect(hasChunkText(events, 'Recovered from invalid stream')).toBe(true);
+    expect(generateContentStream).toHaveBeenCalledTimes(2);
+    const samples = onChannelSample.mock.calls.map(([sample]) => sample);
+    expect(samples).toHaveLength(2);
+    expect(samples.map((sample) => sample.success)).toEqual([false, true]);
+    expect(new Set(samples.map((sample) => sample.executionId)).size).toBe(2);
+    expect(samples[1]?.ttftMs).toBe(42);
+    for (const sample of samples) {
+      expect(sample.channelKey).toMatch(/^[a-f0-9]{64}$/);
+    }
+  });
+
+  it('records failed and successful samples across a rate-limit retry', async () => {
+    vi.useFakeTimers();
+    const { chat, generateContentStream } = createHarness({
+      maxRetries: 2,
+      retryInitialDelayMs: 1_000,
+      retryMaxDelayMs: 2_000,
+    });
+    const error = Object.assign(
+      new Error('503 UNAVAILABLE: service overloaded'),
+      { status: 503 },
+    );
+    const onChannelSample = vi.fn<(sample: ChannelSample) => void>();
+    generateContentStream
+      .mockImplementationOnce(async () => {
+        endObservation('rate-limit-attempt', 'error', error);
+        throw error;
+      })
+      .mockImplementationOnce(async () => {
+        endObservation('rate-limit-recovered', 'success');
+        return textStream('Recovered after channel failure');
+      });
+
+    const stream = await chat.sendMessageStream(
+      'test-model',
+      { message: 'test' },
+      'prompt-channel-rate-limit',
+      undefined,
+      { isSessionTurn: true, onChannelSample },
+    );
+    const { events, caughtError } = await collectWithTimerAdvance(stream, [
+      10_000,
+    ]);
+
+    expect(caughtError).toBeUndefined();
+    expect(hasChunkText(events, 'Recovered after channel failure')).toBe(true);
+    expect(generateContentStream).toHaveBeenCalledTimes(2);
+    const samples = onChannelSample.mock.calls.map(([sample]) => sample);
+    expect(samples.map((sample) => sample.success)).toEqual([false, true]);
+    expect(samples[0]!.executionId).not.toBe(samples[1]!.executionId);
+  });
+
+  it('forwards onChannelSample through a prepared resume', async () => {
+    const routeConfig = {
+      authType: AuthType.USE_OPENAI,
+      model: 'test-model',
+    };
+    const { chat, generateContentStream } = createHarness({}, (generator) => ({
+      getBaseLlmClient: () => ({
+        resolveForModel: vi.fn().mockResolvedValue({
+          model: 'test-model',
+          contentGenerator: { generateContentStream: generator },
+          contentGeneratorConfig: routeConfig,
+        }),
+      }),
+    }));
+    const onChannelSample = vi.fn<(sample: ChannelSample) => void>();
+    generateContentStream.mockImplementationOnce(async () => {
+      endObservation('prepared-attempt', 'success');
+      return textStream('Recovered from prepared');
+    });
+    const saved: LlmPreparedRequest = {
+      request: {
+        model: 'test-model',
+        contents: [userText('resume')],
+        config: {},
+      },
+      history: [userText('resume')],
+      completedToolCallIds: [],
+      routeSelector: `${AuthType.USE_OPENAI}:test-model`,
+      providerPin: llmPreparedProviderPin(routeConfig),
+      promptTokensForClamp: 15,
+    };
+
+    const stream = await chat.sendPreparedMessageStream(
+      saved,
+      'prepared-prompt',
+      new AbortController().signal,
+      undefined,
+      onChannelSample,
+    );
+    const events = await collect(stream);
+
+    expect(hasChunkText(events, 'Recovered from prepared')).toBe(true);
+    expect(onChannelSample).toHaveBeenCalledWith(
+      expect.objectContaining({
+        executionId: 'prepared-attempt',
+        success: true,
+        ttftMs: 42,
+      }),
+    );
+    expect(onChannelSample.mock.calls[0]?.[0]?.channelKey).toMatch(
+      /^[a-f0-9]{64}$/,
+    );
+  });
+
+  it('records samples when MAX_TOKENS escalation retries through continuation recovery', async () => {
+    vi.useFakeTimers();
+    const { chat, generateContentStream } = createHarness();
+    const onChannelSample = vi.fn<(sample: ChannelSample) => void>();
+    generateContentStream
+      .mockImplementationOnce(async () => {
+        endObservation('truncated-attempt', 'success');
+        return streamOf(modelChunk([{ text: 'cut off' }], 'MAX_TOKENS'));
+      })
+      .mockImplementationOnce(async () => {
+        endObservation('escalated-attempt', 'success');
+        return textStream('Completed answer');
+      });
+
+    const stream = await chat.sendMessageStream(
+      'test-model',
+      { message: 'test' },
+      'prompt-channel-escalation',
+      undefined,
+      { isSessionTurn: true, onChannelSample },
+    );
+    const { events, caughtError } = await collectWithTimerAdvance(stream, [
+      10_000,
+    ]);
+
+    expect(caughtError).toBeUndefined();
+    expect(hasChunkText(events, 'Completed answer')).toBe(true);
+    expect(generateContentStream).toHaveBeenCalledTimes(2);
+    const samples = onChannelSample.mock.calls.map(([sample]) => sample);
+    expect(samples).toHaveLength(2);
+    expect(samples.map((sample) => sample.executionId)).toEqual([
+      'truncated-attempt',
+      'escalated-attempt',
+    ]);
+  });
+
+  it('drops channel samples when the send is aborted mid-stream', async () => {
+    vi.useFakeTimers();
+    const { chat, generateContentStream } = createHarness();
+    const onChannelSample = vi.fn<(sample: ChannelSample) => void>();
+    const controller = new AbortController();
+    generateContentStream.mockImplementationOnce(async () => {
+      endObservation('cancelled-attempt', 'success');
+      return (async function* () {
+        controller.abort();
+        yield* [] as GenerateContentResponse[];
+        throw new DOMException('aborted', 'AbortError');
+      })();
+    });
+
+    const stream = await chat.sendMessageStream(
+      'test-model',
+      { message: 'test', config: { abortSignal: controller.signal } },
+      'prompt-channel-cancel',
+      undefined,
+      { isSessionTurn: true, onChannelSample },
+    );
+    await expect(drain(stream)).rejects.toThrow();
+    expect(onChannelSample).not.toHaveBeenCalled();
   });
 });

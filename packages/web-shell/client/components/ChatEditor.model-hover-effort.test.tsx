@@ -876,4 +876,83 @@ describe('ChatEditor model hover card and mobile slider', () => {
       row(modelA.id).querySelector('[data-web-shell-model-row-effort]'),
     ).toBeNull();
   });
+
+  it('keeps channel details and thinking-off text in recent row accessible names', () => {
+    localStorage.clear();
+    const channelKey = 'a'.repeat(64);
+    const effortKey = `qwen:composer-effort:${JSON.stringify([
+      scope.daemonBaseUrl,
+      scope.workspaceId,
+      scope.workspaceCwd,
+    ])}`;
+    localStorage.setItem(
+      effortKey,
+      JSON.stringify([{ id: 'shared-model(openai)', effort: 'none' }]),
+    );
+    const container = renderChatEditor({
+      visibleToolbarActions: ['model'],
+      currentModel: 'current-model',
+      availableModels: [
+        { id: 'current-model', label: 'Current' },
+        { id: 'shared-model(openai)', label: 'Shared', channelKey },
+      ],
+      modelPickerScope: scope,
+    });
+    open(container);
+    const recent = document.querySelector<HTMLButtonElement>(
+      '[data-web-shell-recent-model="shared-model(openai)"]',
+    );
+    expect(recent).not.toBeNull();
+    expect(recent?.getAttribute('aria-label')).toBeNull();
+    expect(recent?.textContent).toContain('Shared');
+    expect(recent?.textContent).toContain('#aaaaaaaa');
+    expect(recent?.textContent).toContain('Thinking Off');
+    localStorage.clear();
+  });
+
+  it('filters models by saved channel aliases and reacts to alias storage updates', () => {
+    localStorage.clear();
+    const channelKey = 'c'.repeat(64);
+    const aliasKey = `qwen.modelAlias.v1.${channelKey}`;
+    const container = renderChatEditor({
+      visibleToolbarActions: ['model'],
+      currentModel: 'model-1',
+      availableModels: [
+        { id: 'channel-model', label: 'Studio', channelKey },
+        ...Array.from({ length: 8 }, (_, index) => ({
+          id: `model-${index + 1}`,
+          label: `Model ${index + 1}`,
+        })),
+      ],
+      modelPickerScope: scope,
+    });
+    open(container);
+    const search = document.querySelector<HTMLInputElement>(
+      'input[type="search"]',
+    )!;
+    expect(search).not.toBeNull();
+    const setSearch = (value: string) => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(search, value);
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+
+    act(() => setSearch('Blue'));
+    expect(
+      document.querySelector('[data-model-id="channel-model"]'),
+    ).toBeNull();
+    localStorage.setItem(aliasKey, 'Blue');
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent('storage', { key: aliasKey, newValue: 'Blue' }),
+      );
+    });
+    expect(
+      document.querySelector('[data-model-id="channel-model"]'),
+    ).not.toBeNull();
+    expect(document.querySelectorAll('[data-model-id]')).toHaveLength(1);
+    localStorage.clear();
+  });
 });

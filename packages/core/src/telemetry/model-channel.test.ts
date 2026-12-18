@@ -412,3 +412,123 @@ it('resolves stable catalog keys across endpoint overrides and runtime routes', 
     ),
   );
 });
+
+it('pins request-attribution fallback precedence and runtime fallback defaults', () => {
+  const route = (baseUrl: string, envKey: string) => ({
+    authType: 'openai',
+    id: 'shared',
+    baseUrl,
+    envKey,
+  });
+  const key = (baseUrl: string | undefined, envKey: string | undefined) =>
+    modelChannelKey('openai', 'shared', baseUrl, envKey);
+  const request = (baseUrl: string, apiKeyEnvKey: string) => ({
+    authType: 'openai',
+    baseUrl,
+    apiKeyEnvKey,
+  });
+
+  const exactRoutes = [
+    route('https://a.example/v1', 'KEY_A'),
+    route('https://a.example/v1', 'KEY_B'),
+  ];
+  // Exact endpoint + env wins over the earlier sameEndpoint route.
+  expect(
+    modelChannelKeyForRequest(
+      'shared',
+      request('https://a.example/v1', 'KEY_B'),
+      exactRoutes,
+    ),
+  ).toBe(key('https://a.example/v1', 'KEY_B'));
+  // sameEndpoint still attributes when env keys do not match.
+  expect(
+    modelChannelKeyForRequest(
+      'shared',
+      request('https://a.example/v1', 'KEY_MISSING'),
+      exactRoutes,
+    ),
+  ).toBe(key('https://a.example/v1', 'KEY_A'));
+
+  const fallbackRoutes = [
+    route('https://a.example/v1', 'KEY_A'),
+    route('https://b.example/v1', 'KEY_B'),
+    route('https://c.example/v1', 'KEY_C'),
+  ];
+  // A matching endpoint wins over a different route that uniquely owns the env.
+  expect(
+    modelChannelKeyForRequest(
+      'shared',
+      request('https://b.example/v1', 'KEY_C'),
+      fallbackRoutes,
+    ),
+  ).toBe(key('https://b.example/v1', 'KEY_B'));
+  // A unique env match wins over an ambiguous multi-candidate request.
+  expect(
+    modelChannelKeyForRequest(
+      'shared',
+      request('https://unlisted.example/v1', 'KEY_C'),
+      fallbackRoutes,
+    ),
+  ).toBe(key('https://c.example/v1', 'KEY_C'));
+  // Ambiguous multi-candidate requests without any match stay unattributed.
+  expect(
+    modelChannelKeyForRequest(
+      'shared',
+      request('https://unlisted.example/v1', 'KEY_MISSING'),
+      fallbackRoutes,
+    ),
+  ).toBeUndefined();
+  // A single candidate is attributed even when both endpoint and env differ.
+  expect(
+    modelChannelKeyForRequest(
+      'shared',
+      request('https://unlisted.example/v1', 'KEY_MISSING'),
+      [fallbackRoutes[0]],
+    ),
+  ).toBe(key('https://a.example/v1', 'KEY_A'));
+
+  // Runtime routes fall back to the request endpoint/env when no runtime snapshot is supplied.
+  const runtimeRoute = {
+    authType: 'openai',
+    id: 'runtime-only',
+    runtimeSnapshotId: 'runtime-snapshot',
+    isRuntimeModel: true,
+  };
+  expect(
+    modelChannelKeyForRequest(
+      'runtime-only',
+      {
+        authType: 'openai',
+        baseUrl: 'https://request.example/v1',
+        apiKeyEnvKey: 'REQUEST_KEY',
+      },
+      [runtimeRoute],
+    ),
+  ).toBe(
+    modelChannelKey(
+      'openai',
+      'runtime-only',
+      'https://request.example/v1',
+      'REQUEST_KEY',
+    ),
+  );
+  expect(
+    modelChannelKeyForRequest(
+      'runtime-only',
+      {
+        authType: 'openai',
+        baseUrl: 'https://request.example/v1',
+        apiKeyEnvKey: 'REQUEST_KEY',
+      },
+      [{ ...runtimeRoute, baseUrl: 'https://route.example/v1' }],
+      { registryBaseUrl: null },
+    ),
+  ).toBe(
+    modelChannelKey(
+      'openai',
+      'runtime-only',
+      'https://route.example/v1',
+      'REQUEST_KEY',
+    ),
+  );
+});

@@ -2,7 +2,9 @@ import { expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
 import type { ContentGeneratorConfig } from './contentGenerator.js';
 import {
+  createChannelSnapshotBuilder,
   createChatChannelAttempt,
+  createChatChannelTracker,
   snapshotChatChannel,
   trackProcessedStreamChannel,
 } from './llm-chat-channel.js';
@@ -49,6 +51,7 @@ function configWith(getRegistry: () => string | null | undefined): Config {
       baseUrl: 'https://runtime.example/v1',
       apiKeyEnvKey: 'KEY',
     }),
+    getContentGeneratorConfig: () => actualConfig,
   } as unknown as Config;
 }
 
@@ -395,4 +398,69 @@ it('withholds samples when a multi-route endpoint cannot be attributed', () => {
     ),
   ).toBeUndefined();
   expect(emit).not.toHaveBeenCalled();
+});
+
+it('builds channel snapshots only when a sample callback is present', () => {
+  const config = configWith(() => null);
+  expect(createChannelSnapshotBuilder(config, undefined)).toBeUndefined();
+  const builder = createChannelSnapshotBuilder(config, vi.fn());
+  expect(builder?.()).toMatchObject({
+    routes: expect.any(Array),
+    request: { authType: 'openai' },
+  });
+});
+
+it('syncs the tracker when the route changes and fails attempts on stream errors', async () => {
+  const emit = vi.fn();
+  const config = configWith(() => null);
+  const builder = createChannelSnapshotBuilder(config, emit)!;
+  const overrides = { channelSnapshot: builder(actualConfig) };
+  const tracker = createChatChannelTracker({
+    config,
+    route: { model: 'shared', config: actualConfig, overrides },
+    onChannelSample: emit,
+  });
+  const first = tracker.current;
+  expect(first).toBeDefined();
+  tracker.sync({ model: 'shared', config: actualConfig, overrides });
+  expect(tracker.current).toBe(first);
+
+  const oldObservation = observeModelChannel('s', first!, () =>
+    startModelInvocationObservation({
+      sessionId: 's',
+      executionId: 'old-route',
+      model: 'shared',
+      startedAt: Date.now(),
+      retryAttempt: 1,
+    }),
+  );
+  oldObservation?.finish('error');
+  tracker.sync({
+    model: 'shared',
+    config: actualConfig,
+    overrides: { channelSnapshot: builder(actualConfig) },
+  });
+  expect(tracker.current).not.toBe(first);
+  expect(emit).toHaveBeenCalledWith(
+    expect.objectContaining({ executionId: 'old-route', success: false }),
+  );
+
+  emit.mockClear();
+  const second = tracker.current!;
+  const newObservation = observeModelChannel('s', second, () =>
+    startModelInvocationObservation({
+      sessionId: 's',
+      executionId: 'new-route',
+      model: 'shared',
+      startedAt: Date.now(),
+      retryAttempt: 1,
+    }),
+  );
+  newObservation?.finish('success');
+  await expect(
+    tracker.awaitProviderStream(Promise.reject(new Error('refused'))),
+  ).rejects.toThrow('refused');
+  expect(emit).toHaveBeenCalledWith(
+    expect.objectContaining({ executionId: 'new-route', success: false }),
+  );
 });
