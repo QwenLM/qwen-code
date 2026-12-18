@@ -82,7 +82,7 @@ describe('parseSkillContent: the mcp field through the real YAML parser', () => 
     ).toEqual(['jira', 'confluence']);
     expect(mcpServers('mcp: # note\n' + tabIndented)).toBeUndefined();
     expect(
-      mcpServers('mcp: [jira, confluence] # note\n' + tabIndented),
+      mcpServers('mcp: ["jira", "confluence"] # note\n' + tabIndented),
     ).toEqual(['jira', 'confluence']);
   });
 });

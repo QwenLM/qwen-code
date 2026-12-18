@@ -377,9 +377,9 @@ function parseMcpList(value: string): unknown[] {
  */
 function scalarText(value: string): string {
   let text = value.trim();
-  // A `#` at the start or after whitespace opens a comment only outside a
-  // quoted scalar or a flow collection; there the YAML parser draws the line.
-  if (!/^["'[{]/.test(text)) {
+  // A `#` at the start or after whitespace opens a comment, unless the
+  // value is a quoted scalar: that ends at its closing quote.
+  if (!/^["']/.test(text)) {
     const comment = text.search(/\s#|^#/);
     if (comment !== -1) {
       text = text.slice(0, comment).trim();

@@ -90,7 +90,7 @@ describe('SkillManager.parseSkillContent: the mcp field through the real YAML pa
     ).toEqual(['jira', 'confluence']);
     expect(mcpServers('mcp: # note\n' + tabIndented)).toBeUndefined();
     expect(
-      mcpServers('mcp: [jira, confluence] # note\n' + tabIndented),
+      mcpServers('mcp: ["jira", "confluence"] # note\n' + tabIndented),
     ).toEqual(['jira', 'confluence']);
   });
 });
