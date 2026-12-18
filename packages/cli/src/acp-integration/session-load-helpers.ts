@@ -30,12 +30,29 @@ const debugLogger = createDebugLogger('ACP_SESSION_PROFILER');
 export const SLOW_ACP_SESSION_RESTORE_THRESHOLD_MS = 500;
 
 const MAX_CHATS_DIR_CACHE_ENTRIES = 32;
+// Byte budgets mirror the transcript index cache pattern
+// (ACP_CHILD_INDEX_CACHE_MAX_BYTES / ACP_CHILD_INDEX_CACHE_OVERSIZED_MAX_BYTES
+// in session/idle-session-hibernation.ts): entries up to the shared budget
+// share it, larger entries get their own oversized budget, and a single
+// directory estimated above the oversized budget is never cached.
+const CHATS_DIR_INDEX_CACHE_MAX_BYTES = 16 * 1024 * 1024;
+const CHATS_DIR_INDEX_CACHE_OVERSIZED_MAX_BYTES = 64 * 1024 * 1024;
+// Per-file retained overhead beyond the lowercased key string (2 B/char):
+// the id string, Map entry, array slot and string headers. Calibrated against
+// the ~177 B/file heap measurement at UUID-filename scale.
+const CHATS_DIR_INDEX_FILE_OVERHEAD_BYTES = 136;
+const CHATS_DIR_INDEX_ENTRY_BASE_BYTES = 512;
 // Guard against coarse filesystem timestamp ticks (same-tick directory writes
 // that leave mtime/ctime unchanged, matching Git's racily-clean rule).
 const CHATS_DIR_RACILY_CLEAN_MS = 50;
+// Coarsest mtime/ctime tick assumed for directory stats (1s-granularity
+// volumes): a post-fill mutation can report the same tick as the cached sig.
+const CHATS_DIR_TIMESTAMP_TICK_MS = 1_000;
 
 interface ChatsDirIndexEntry {
   sig: string;
+  filledAtMs: number;
+  bytes: number;
   filesByLower: Map<string, string[]>;
 }
 
@@ -46,14 +63,53 @@ type ChatsDirIndexResult =
 
 const chatsDirIndexCache = new Map<string, ChatsDirIndexEntry>();
 
+function estimateChatsDirIndexBytes(
+  filesByLower: Map<string, string[]>,
+): number {
+  let bytes = CHATS_DIR_INDEX_ENTRY_BASE_BYTES;
+  for (const [lower, ids] of filesByLower) {
+    bytes +=
+      lower.length * 2 + ids.length * CHATS_DIR_INDEX_FILE_OVERHEAD_BYTES;
+  }
+  return bytes;
+}
+
 function touchLruEntry(key: string, entry: ChatsDirIndexEntry): void {
   chatsDirIndexCache.delete(key);
   chatsDirIndexCache.set(key, entry);
-  if (chatsDirIndexCache.size > MAX_CHATS_DIR_CACHE_ENTRIES) {
+  while (chatsDirIndexCache.size > MAX_CHATS_DIR_CACHE_ENTRIES) {
     const oldest = chatsDirIndexCache.keys().next().value;
-    if (oldest !== undefined) {
-      chatsDirIndexCache.delete(oldest);
+    if (oldest === undefined) break;
+    chatsDirIndexCache.delete(oldest);
+  }
+  pruneChatsDirByteBudget(false);
+  pruneChatsDirByteBudget(true);
+}
+
+// Evicts least-recently-used entries of one budget class until that class fits
+// its budget. The classes never evict each other: an oversized directory must
+// not push warm small-workspace indexes out of the shared budget. The
+// 32-entry count cap stays global.
+function pruneChatsDirByteBudget(oversizedClass: boolean): void {
+  const inClass = (bytes: number) =>
+    bytes > CHATS_DIR_INDEX_CACHE_MAX_BYTES === oversizedClass;
+  const budget = oversizedClass
+    ? CHATS_DIR_INDEX_CACHE_OVERSIZED_MAX_BYTES
+    : CHATS_DIR_INDEX_CACHE_MAX_BYTES;
+  let total = 0;
+  for (const entry of chatsDirIndexCache.values()) {
+    if (inClass(entry.bytes)) total += entry.bytes;
+  }
+  while (total > budget) {
+    let evicted = false;
+    for (const [key, entry] of chatsDirIndexCache) {
+      if (!inClass(entry.bytes)) continue;
+      chatsDirIndexCache.delete(key);
+      total -= entry.bytes;
+      evicted = true;
+      break;
     }
+    if (!evicted) break;
   }
 }
 
@@ -84,7 +140,16 @@ async function readChatsDirIndex(
 
   const sig = `${st.mtimeMs}:${st.ctimeMs}:${st.ino}`;
   const cached = chatsDirIndexCache.get(dirPath);
-  if (cached && cached.sig === sig) {
+  // Git's racily-clean rule compares against the index's own write time: on
+  // coarse-tick volumes a mutation after the fill can report the same
+  // mtime/ctime, leaving sig unchanged. Only trust a cached index whose
+  // directory last changed more than one coarse tick before the fill;
+  // otherwise re-read (and re-cache with a fresh fill timestamp).
+  if (
+    cached &&
+    cached.sig === sig &&
+    latestChangeMs < cached.filledAtMs - CHATS_DIR_TIMESTAMP_TICK_MS
+  ) {
     touchLruEntry(dirPath, cached);
     return { kind: 'indexed', filesByLower: cached.filesByLower };
   }
@@ -113,7 +178,13 @@ async function readChatsDirIndex(
     }
   }
 
-  touchLruEntry(dirPath, { sig, filesByLower });
+  const bytes = estimateChatsDirIndexBytes(filesByLower);
+  if (bytes <= CHATS_DIR_INDEX_CACHE_OVERSIZED_MAX_BYTES) {
+    touchLruEntry(dirPath, { sig, filledAtMs: nowMs(), bytes, filesByLower });
+  } else {
+    // A single directory above the oversized budget is served uncached.
+    chatsDirIndexCache.delete(dirPath);
+  }
   return { kind: 'indexed', filesByLower };
 }
 
@@ -186,7 +257,7 @@ export async function resolvePersistedSessionIdForRestoreCached(
   sessionService: RestoreSessionLookupService,
   sessionId: string,
   fallbackResolve: (
-    service: SessionService,
+    service: RestoreSessionLookupService,
     id: string,
   ) => Promise<string | undefined> = resolvePersistedSessionIdForRestore,
   options?: ResolvePersistedSessionIdOptions,
@@ -196,7 +267,7 @@ export async function resolvePersistedSessionIdForRestoreCached(
     typeof sessionService.getChatsDirForArchiveState !== 'function' ||
     typeof sessionService.getSessionLocation !== 'function'
   ) {
-    return fallbackResolve(sessionService as SessionService, sessionId);
+    return fallbackResolve(sessionService, sessionId);
   }
 
   const nowMs = options?.nowMs ?? Date.now;
@@ -211,7 +282,7 @@ export async function resolvePersistedSessionIdForRestoreCached(
     activeIndex.kind === 'uncacheable' ||
     archivedIndex.kind === 'uncacheable'
   ) {
-    return fallbackResolve(sessionService as SessionService, sessionId);
+    return fallbackResolve(sessionService, sessionId);
   }
 
   const expectedLower = `${sessionId}.jsonl`.toLowerCase();
@@ -228,7 +299,7 @@ export async function resolvePersistedSessionIdForRestoreCached(
   // Any miss (0 matches) or potential conflict (multiple spellings or both
   // states) delegates to the authoritative full scan.
   if (activeMatches.length + archivedMatches.length !== 1) {
-    return fallbackResolve(sessionService as SessionService, sessionId);
+    return fallbackResolve(sessionService, sessionId);
   }
 
   const candidateSessionId = activeMatches[0] ?? archivedMatches[0]!;
@@ -237,7 +308,7 @@ export async function resolvePersistedSessionIdForRestoreCached(
     return candidateSessionId;
   }
 
-  return fallbackResolve(sessionService as SessionService, sessionId);
+  return fallbackResolve(sessionService, sessionId);
 }
 
 export function clearChatsDirIndexCacheForTesting(): void {
@@ -264,14 +335,11 @@ export function createSessionRestoreDiagnosticProfiler(
   return createAcpSessionRestoreProfiler(span, {
     slowThresholdMs:
       options?.slowThresholdMs ?? SLOW_ACP_SESSION_RESTORE_THRESHOLD_MS,
+    summaryLabel: action,
     onSlowSummary: (summary, totalMs) => {
-      const line = summary.replace(
-        'Slow session_restore (',
-        `Slow session_restore[${action}] (`,
-      );
-      debugLogger.warn(line);
-      writeStderr(line);
-      options?.onSlowSummary?.(line, totalMs);
+      debugLogger.warn(summary);
+      writeStderr(summary);
+      options?.onSlowSummary?.(summary, totalMs);
     },
   });
 }

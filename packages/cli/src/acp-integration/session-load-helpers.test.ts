@@ -10,7 +10,6 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionLocation } from '@qwen-code/qwen-code-core';
 import { SessionIdCaseConflictError } from '@qwen-code/qwen-code-core/services/session-errors.js';
-import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { clearSettingsCacheForTesting } from '../config/settings-cache.js';
 import {
   clearChatsDirIndexCacheForTesting,
@@ -165,6 +164,18 @@ describe('session-load-helpers', () => {
       };
     }
 
+    // Valid SESSION_FILE_PATTERN names (32 hex chars + .jsonl), distinct per
+    // seed, for simulating large directory listings without real files.
+    function makeSessionFileNames(count: number, seed = 0): string[] {
+      const names: string[] = [];
+      for (let i = 0; i < count; i++) {
+        names.push(
+          `${(seed * 1_000_000 + i).toString(16).padStart(32, '0')}.jsonl`,
+        );
+      }
+      return names;
+    }
+
     it('caches settled chats directory listings and avoids repeated readdir scans', async () => {
       const { activeDir, archivedDir } = makeChatsLayout();
       fs.writeFileSync(path.join(activeDir, `${SESSION_A}.jsonl`), '{}\n');
@@ -175,7 +186,7 @@ describe('session-load-helpers', () => {
       const readdirSpy = vi.spyOn(fs.promises, 'readdir');
       const getSessionLocation = vi.fn(async () => 'active' as const);
       const fallbackResolve = vi.fn(
-        async (_service: SessionService, id: string) => id,
+        async (_service: RestoreSessionLookupService, id: string) => id,
       );
       const service = createLookupService(
         activeDir,
@@ -217,7 +228,7 @@ describe('session-load-helpers', () => {
       const freshNow = () => Math.max(st.mtimeMs, st.ctimeMs) + 10;
       const getSessionLocation = vi.fn(async () => 'active' as const);
       const fallbackResolve = vi.fn(
-        async (_service: SessionService, id: string) => id,
+        async (_service: RestoreSessionLookupService, id: string) => id,
       );
       const service = createLookupService(
         activeDir,
@@ -282,7 +293,8 @@ describe('session-load-helpers', () => {
       const settledNow = () => Date.now() + 5_000;
       const getSessionLocation = vi.fn(async () => undefined);
       const fallbackResolve = vi.fn(
-        async (_service: SessionService, id: string) => `fallback:${id}`,
+        async (_service: RestoreSessionLookupService, id: string) =>
+          `fallback:${id}`,
       );
       const service = createLookupService(
         activeDir,
@@ -497,6 +509,240 @@ describe('session-load-helpers', () => {
       expect(readdirSpy).toHaveBeenCalledTimes(1);
     });
 
+    it('evicts least-recently-used entries by retained-byte budget before the 32-entry cap', async () => {
+      const settledNow = () => Date.now() + 5_000;
+      const getSessionLocation = vi.fn(async () => 'active' as const);
+      const fallbackResolve = vi.fn(async () => undefined);
+      // 20 dirs × 4001 files ≈ 848.7 KiB each: ~16.97 MiB total exceeds the
+      // 16 MiB shared byte budget while the entry count stays under 32.
+      const syntheticNamesByDir = new Map<string, string[]>();
+      const dirs: string[] = [];
+      for (let i = 0; i < 20; i++) {
+        const root = makeTempDir(`qwen-s6-byte-lru-${i}-`);
+        const activeDir = path.join(root, 'chats');
+        fs.mkdirSync(activeDir, { recursive: true });
+        dirs.push(activeDir);
+        syntheticNamesByDir.set(activeDir, [
+          ...makeSessionFileNames(4000, i),
+          `${SESSION_A}.jsonl`,
+        ]);
+      }
+      const realReaddir = fs.promises.readdir.bind(fs.promises);
+      const readdirSpy = vi.spyOn(fs.promises, 'readdir').mockImplementation(((
+        target: fs.PathLike,
+        options?: unknown,
+      ) => {
+        const names = syntheticNamesByDir.get(String(target));
+        if (names) return Promise.resolve(names);
+        return realReaddir(target, options as never);
+      }) as typeof fs.promises.readdir);
+
+      const lookup = (activeDir: string) =>
+        resolvePersistedSessionIdForRestoreCached(
+          createLookupService(
+            activeDir,
+            path.join(activeDir, 'archive'),
+            getSessionLocation,
+          ),
+          SESSION_A,
+          fallbackResolve,
+          { nowMs: settledNow },
+        );
+
+      for (const dir of dirs) {
+        await expect(lookup(dir)).resolves.toBe(SESSION_A);
+      }
+      expect(fallbackResolve).not.toHaveBeenCalled();
+      expect(readdirSpy).toHaveBeenCalledTimes(20);
+
+      // The byte budget evicted dir 0 (LRU) even though only 20 of 32 entry
+      // slots are used: revisiting it re-reads, the newest dir stays cached.
+      await expect(lookup(dirs[0]!)).resolves.toBe(SESSION_A);
+      expect(readdirSpy).toHaveBeenCalledTimes(21);
+      await expect(lookup(dirs[19]!)).resolves.toBe(SESSION_A);
+      expect(readdirSpy).toHaveBeenCalledTimes(21);
+    });
+
+    it('serves a single directory above the oversized byte budget uncached', async () => {
+      const { activeDir, archivedDir } = makeChatsLayout();
+      // ~320k valid session filenames estimate to ~67.8 MiB, above the 64 MiB
+      // oversized cap. Simulated via readdir so the test does not create 320k
+      // real files; the directory itself is real and stat-validated.
+      const names = [...makeSessionFileNames(320_000), `${SESSION_A}.jsonl`];
+      const realReaddir = fs.promises.readdir.bind(fs.promises);
+      const readdirSpy = vi
+        .spyOn(fs.promises, 'readdir')
+        .mockImplementation(((target: fs.PathLike, options?: unknown) =>
+          String(target) === activeDir
+            ? Promise.resolve(names)
+            : realReaddir(
+                target,
+                options as never,
+              )) as typeof fs.promises.readdir);
+      const settledNow = () => Date.now() + 5_000;
+      const getSessionLocation = vi.fn(async () => 'active' as const);
+      const fallbackResolve = vi.fn(async () => undefined);
+      const service = createLookupService(
+        activeDir,
+        archivedDir,
+        getSessionLocation,
+      );
+
+      await expect(
+        resolvePersistedSessionIdForRestoreCached(
+          service,
+          SESSION_A,
+          fallbackResolve,
+          { nowMs: settledNow },
+        ),
+      ).resolves.toBe(SESSION_A);
+      expect(fallbackResolve).not.toHaveBeenCalled();
+      // active + archived read once; the oversized active index is not cached.
+      expect(readdirSpy).toHaveBeenCalledTimes(2);
+
+      await expect(
+        resolvePersistedSessionIdForRestoreCached(
+          service,
+          SESSION_A,
+          fallbackResolve,
+          { nowMs: settledNow },
+        ),
+      ).resolves.toBe(SESSION_A);
+      expect(fallbackResolve).not.toHaveBeenCalled();
+      // Only the oversized active dir re-reads; the empty archive stays cached.
+      expect(readdirSpy).toHaveBeenCalledTimes(3);
+    });
+
+    it('evicts older entries when a realistically large directory is indexed and keeps lookups correct', async () => {
+      const settledNow = () => Date.now() + 5_000;
+      const getSessionLocation = vi.fn(async () => 'active' as const);
+      const fallbackResolve = vi.fn(async () => undefined);
+
+      // Filler: one synthetic ~14.8 MiB index occupies most of the budget.
+      const fillerRoot = makeTempDir('qwen-s6-byte-filler-');
+      const fillerDir = path.join(fillerRoot, 'chats');
+      fs.mkdirSync(fillerDir, { recursive: true });
+      const fillerNames = [
+        ...makeSessionFileNames(70_000, 99),
+        `${SESSION_A}.jsonl`,
+      ];
+      // Realistic large dir: 20k real session files (~4.2 MiB estimated).
+      const bigRoot = makeTempDir('qwen-s6-byte-big-');
+      const bigDir = path.join(bigRoot, 'chats');
+      fs.mkdirSync(bigDir, { recursive: true });
+      const bigNames = makeSessionFileNames(20_000, 7);
+      for (const name of bigNames) {
+        fs.writeFileSync(path.join(bigDir, name), '');
+      }
+      const targetId = bigNames[0]!.slice(0, -'.jsonl'.length);
+
+      const realReaddir = fs.promises.readdir.bind(fs.promises);
+      const readdirSpy = vi
+        .spyOn(fs.promises, 'readdir')
+        .mockImplementation(((target: fs.PathLike, options?: unknown) =>
+          String(target) === fillerDir
+            ? Promise.resolve(fillerNames)
+            : realReaddir(
+                target,
+                options as never,
+              )) as typeof fs.promises.readdir);
+
+      const lookup = (activeDir: string, id: string) =>
+        resolvePersistedSessionIdForRestoreCached(
+          createLookupService(
+            activeDir,
+            path.join(activeDir, 'archive'),
+            getSessionLocation,
+          ),
+          id,
+          fallbackResolve,
+          { nowMs: settledNow },
+        );
+
+      await expect(lookup(fillerDir, SESSION_A)).resolves.toBe(SESSION_A);
+      expect(readdirSpy).toHaveBeenCalledTimes(1);
+
+      // Inserting the 20k-file index pushes the total past 16 MiB and evicts
+      // the filler even though only 2 of 32 entry slots are used.
+      await expect(lookup(bigDir, targetId)).resolves.toBe(targetId);
+      expect(fallbackResolve).not.toHaveBeenCalled();
+      expect(getSessionLocation).toHaveBeenCalledWith(targetId);
+      expect(readdirSpy).toHaveBeenCalledTimes(2);
+
+      // The large dir stays cached; the evicted filler re-reads.
+      await expect(lookup(bigDir, targetId)).resolves.toBe(targetId);
+      expect(readdirSpy).toHaveBeenCalledTimes(2);
+      await expect(lookup(fillerDir, SESSION_A)).resolves.toBe(SESSION_A);
+      expect(readdirSpy).toHaveBeenCalledTimes(3);
+    }, 60_000);
+
+    it('distrusts a cached index when a post-fill mutation collides with the coarse directory tick', async () => {
+      const root = makeTempDir('qwen-s6-racy-tick-');
+      const activeDir = path.join(root, 'chats');
+      const archivedDir = path.join(activeDir, 'archive'); // intentionally missing
+      fs.mkdirSync(activeDir, { recursive: true });
+      fs.writeFileSync(path.join(activeDir, `${SESSION_A}.jsonl`), '{}\n');
+
+      // Simulate a 1s-granularity volume: utimes pins mtime to the coarse tick
+      // S.000 and the stat mock reports ctime on the same tick, so a post-fill
+      // mutation at S.980 leaves the cached signature unchanged.
+      const coarseTickMs = Math.floor(Date.now() / 1000) * 1000;
+      const coarseDate = new Date(coarseTickMs);
+      fs.utimesSync(activeDir, coarseDate, coarseDate);
+      const realStat = fs.promises.stat as (
+        target: fs.PathLike,
+      ) => Promise<fs.Stats>;
+      vi.spyOn(fs.promises, 'stat').mockImplementation((async (
+        target: fs.PathLike,
+      ) => {
+        const st = await realStat(target);
+        if (String(target) === activeDir) st.ctimeMs = coarseTickMs;
+        return st;
+      }) as typeof fs.promises.stat);
+
+      let fakeNow = coarseTickMs + 950;
+      const nowMs = () => fakeNow;
+      const getSessionLocation = vi.fn(async () => 'active' as const);
+      const fallbackResolve = vi.fn(
+        async (_service: RestoreSessionLookupService, id: string) =>
+          `fallback:${id}`,
+      );
+      const service = createLookupService(
+        activeDir,
+        archivedDir,
+        getSessionLocation,
+      );
+
+      // Fill at S.950: 950ms past the reported tick passes the 50ms fence.
+      await expect(
+        resolvePersistedSessionIdForRestoreCached(
+          service,
+          SESSION_A,
+          fallbackResolve,
+          { nowMs },
+        ),
+      ).resolves.toBe(SESSION_A);
+      expect(fallbackResolve).not.toHaveBeenCalled();
+
+      // Mutation after the fill reports the same coarse tick: sig unchanged.
+      fs.writeFileSync(path.join(activeDir, `${SESSION_B}.jsonl`), '{}\n');
+      fs.utimesSync(activeDir, coarseDate, coarseDate);
+      fakeNow = coarseTickMs + 1050;
+
+      const readdirSpy = vi.spyOn(fs.promises, 'readdir');
+      await expect(
+        resolvePersistedSessionIdForRestoreCached(
+          service,
+          SESSION_B,
+          fallbackResolve,
+          { nowMs },
+        ),
+      ).resolves.toBe(SESSION_B);
+      expect(fallbackResolve).not.toHaveBeenCalled();
+      expect(getSessionLocation).toHaveBeenCalledWith(SESSION_B);
+      expect(readdirSpy).toHaveBeenCalledTimes(1);
+    });
+
     it('evicts the cached directory index on a non-ENOENT stat error so the next lookup rebuilds', async () => {
       if (process.platform === 'win32') return;
       const root = makeTempDir('qwen-s6-non-enoent-');
@@ -509,7 +755,8 @@ describe('session-load-helpers', () => {
       const settledNow = () => Date.now() + 5_000;
       const getSessionLocation = vi.fn(async () => 'active' as const);
       const fallbackResolve = vi.fn(
-        async (_service: SessionService, id: string) => `fallback:${id}`,
+        async (_service: RestoreSessionLookupService, id: string) =>
+          `fallback:${id}`,
       );
       const service = createLookupService(
         activeDir,
