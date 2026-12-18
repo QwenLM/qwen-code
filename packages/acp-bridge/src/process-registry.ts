@@ -184,7 +184,7 @@ class TrackedChild implements TrackedChildProcess {
   });
   readonly exited: Promise<AcpChannelExitInfo | undefined>;
   private readonly knownGroups = new Set<number>();
-  private hasOwnershipSnapshot = false;
+  private hasEscalationSnapshot = false;
   private cleanupProofError: Error | undefined;
   private exitInfo: AcpChannelExitInfo | undefined;
   private exitedSettled = false;
@@ -271,9 +271,10 @@ class TrackedChild implements TrackedChildProcess {
       return;
     }
     if (firstForceKill && !this.rootHasExited) {
+      this.hasEscalationSnapshot = false;
       if (processTable === undefined) this.mergeSynchronousSnapshot();
       else if (processTable !== null) {
-        this.mergeSnapshot(collectOwnership(processTable, rootPid));
+        this.mergeSnapshot(collectOwnership(processTable, rootPid), true);
       }
     }
     const rootSignalled = this.signalKnownGroups('SIGKILL');
@@ -457,7 +458,7 @@ class TrackedChild implements TrackedChildProcess {
           `ACP child pid=${rootPid} did not exit with its owned process groups ` +
             `within ${EXIT_DEADLINE_MS}ms (surviving pgids=${groups})`,
           this.cleanupProofError,
-          this.hasOwnershipSnapshot,
+          this.hasEscalationSnapshot,
         );
       }
       await delay(
@@ -516,7 +517,7 @@ class TrackedChild implements TrackedChildProcess {
         return;
       }
       const snapshot = collectOwnership(table, rootPid);
-      this.mergeSnapshot(snapshot);
+      this.mergeSnapshot(snapshot, !initial && !this.forceKillRequested);
       if (snapshot.truncated) {
         this.recordCleanupProofError(
           `ACP child pid=${rootPid} process-tree snapshot exceeded ` +
@@ -544,17 +545,22 @@ class TrackedChild implements TrackedChildProcess {
     if (!rootPid || process.platform === 'win32' || this.rootHasExited) return;
     try {
       const table = parseProcessTable(queryProcessTableSync());
-      this.mergeSnapshot(collectOwnership(table, rootPid));
+      this.mergeSnapshot(collectOwnership(table, rootPid), true);
     } catch {
       // The isolated root group remains a safe synchronous fallback.
     }
   }
 
-  private mergeSnapshot(snapshot: OwnershipSnapshot): void {
-    // After early root exit, releasing the known root group alone cannot
-    // account for descendants that started independent process groups.
-    this.hasOwnershipSnapshot =
-      snapshot.rootIsGroupLeader && !snapshot.truncated;
+  private mergeSnapshot(
+    snapshot: OwnershipSnapshot,
+    atEscalation: boolean,
+  ): void {
+    // New groups can appear during grace. A timeout can only recover from
+    // a complete snapshot taken for the asynchronous or synchronous kill.
+    if (atEscalation) {
+      this.hasEscalationSnapshot =
+        snapshot.rootIsGroupLeader && !snapshot.truncated;
+    }
     if (!snapshot.rootIsGroupLeader) {
       const rootPid = this.rootPid;
       if (snapshot.rootSeen && rootPid) this.knownGroups.delete(rootPid);

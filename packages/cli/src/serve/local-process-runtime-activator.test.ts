@@ -94,7 +94,7 @@ function scope(id = 'a') {
 // A timeout can precede registry release. A failed tree cleanup can also
 // be reported after the registry has already released the direct child.
 function stubFailingTerminate(failureAfterRelease?: Error) {
-  let exitWorker!: () => Promise<void>;
+  let exitWorker: (() => Promise<void>) | undefined;
   const originalReserve = ProcessRegistry.prototype.reserve;
   const reserveSpy = vi
     .spyOn(ProcessRegistry.prototype, 'reserve')
@@ -108,29 +108,29 @@ function stubFailingTerminate(failureAfterRelease?: Error) {
         ) => {
           const tracked = reservation.attach(child, options);
           exitWorker = async () => {
-            child.send({ type: 'shutdown' });
+            if (child.connected) child.send({ type: 'shutdown' });
             await tracked.registryReleased;
           };
-          return {
-            ...tracked,
-            terminate: async () => {
-              if (failureAfterRelease) {
-                await exitWorker();
-                throw failureAfterRelease;
-              }
-              throw new ProcessTreeExitTimeoutError(
-                'ACP child did not exit with its owned process groups (surviving pgids=[stub])',
-              );
-            },
-          };
+          // Registry shutdown must see the same failure as the activator.
+          const failure =
+            failureAfterRelease ??
+            new ProcessTreeExitTimeoutError(
+              'ACP child did not exit with its owned process groups (surviving pgids=[stub])',
+            );
+          vi.spyOn(tracked, 'terminate').mockImplementation(async () => {
+            if (failureAfterRelease) await exitWorker?.();
+            throw failure;
+          });
+          return tracked;
         },
       };
     });
-  onTestFinished(() => reserveSpy.mockRestore());
-  return async () => {
+  const finish = async () => {
     reserveSpy.mockRestore();
-    await exitWorker();
+    await exitWorker?.();
   };
+  onTestFinished(finish);
+  return finish;
 }
 
 describe('owned Runtime activation', () => {
@@ -385,18 +385,19 @@ process.on('SIGTERM', () => process.exit(0));
     use.release('completed');
   });
 
-  it('counts an unreclaimed child toward admission after a failed cleanup', async () => {
+  it('bounds the wait for an unreleased worker and reports its registry failure', async () => {
     const shutdownSpy = vi.spyOn(ProcessRegistry.prototype, 'shutdown');
     onTestFinished(() => shutdownSpy.mockRestore());
-    stubFailingTerminate();
+    const exitWorker = stubFailingTerminate();
     const { activator } = await setup(1);
     const workspace = scope();
     const use = activator.activate(workspace);
     await use.endpoint;
     try {
-      await expect(
-        activator.revokeWorkspace(workspace.runtime),
-      ).rejects.toThrow();
+      const timeout = await activator
+        .revokeWorkspace(workspace.runtime)
+        .catch((error: unknown) => error);
+      expect(timeout).toBeInstanceOf(ProcessTreeExitTimeoutError);
       use.release('completed');
       // The retained generation still occupies the admission slot.
       await expect(
@@ -405,14 +406,19 @@ process.on('SIGTERM', () => process.exit(0));
       await expect(
         activator.activate(workspace).endpoint,
       ).rejects.toMatchObject({ code: 'managed_runtime_unavailable' });
-    } finally {
-      // close() now surfaces this recorded cleanup failure; the recorded
-      // assertion above is the full teardown of this one.
-      active.splice(active.indexOf(activator), 1);
-      await activator.close().catch(() => {});
-      // The drain must reach the registry even though the generation's stop
-      // already rejected: Promise.all would skip it, allSettled does not.
+      vi.useFakeTimers();
+      const closing = activator.close().catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(10_000);
+      const result = await closing;
+      expect(result).toBeInstanceOf(AggregateError);
+      expect(result).toMatchObject({ errors: [timeout] });
       expect(shutdownSpy).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      active.splice(active.indexOf(activator), 1);
+      await exitWorker();
+      await activator.revokeWorkspace(workspace.runtime);
+      await activator.close().catch(() => {});
     }
   });
 
@@ -520,39 +526,42 @@ process.on('SIGTERM', () => process.exit(0));
     }
   });
 
-  it('waits for deferred removal started during registry shutdown', async () => {
-    const exitWorker = stubFailingTerminate();
-    const { activator } = await setup(1);
-    const workspace = scope();
-    await activator.activate(workspace).endpoint;
-    await expect(
-      activator.revokeWorkspace(workspace.runtime),
-    ).rejects.toBeInstanceOf(ProcessTreeExitTimeoutError);
-    const removal = pauseNextRemoval();
-    const realShutdown = ProcessRegistry.prototype.shutdown;
-    const shutdownSpy = vi
-      .spyOn(ProcessRegistry.prototype, 'shutdown')
-      .mockImplementation(async function (this: ProcessRegistry) {
+  it.each(['revoke', 'close'])(
+    'waits for late release and removal when %s times out',
+    async (caller) => {
+      const exitWorker = stubFailingTerminate();
+      const { activator } = await setup(1);
+      const workspace = scope();
+      await activator.activate(workspace).endpoint;
+      if (caller === 'revoke')
+        await expect(
+          activator.revokeWorkspace(workspace.runtime),
+        ).rejects.toBeInstanceOf(ProcessTreeExitTimeoutError);
+      const removal = pauseNextRemoval();
+      try {
+        const closing = activator.close();
+        const settled = vi.fn();
+        void closing.then(settled, settled);
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(settled).not.toHaveBeenCalled();
         await exitWorker();
-        await realShutdown.call(this);
-      });
-    onTestFinished(() => shutdownSpy.mockRestore());
-    try {
-      const closing = activator.close();
-      const settled = vi.fn();
-      void closing.then(settled, settled);
-      await Promise.race([removal.started, closing]);
-      await new Promise((resolve) => setImmediate(resolve));
-      expect(settled).not.toHaveBeenCalled();
-      removal.resolve();
-      await closing;
-    } finally {
-      removal.resolve();
-    }
-  });
+        await Promise.race([removal.started, closing]);
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(settled).not.toHaveBeenCalled();
+        const failure = new Error('late removal failed');
+        removal.reject(failure);
+        await expect(closing).rejects.toBe(failure);
+      } finally {
+        removal.resolve();
+        active.splice(active.indexOf(activator), 1);
+        await exitWorker();
+        await activator.close().catch(() => {});
+      }
+    },
+  );
 
   it('fails closed for a workspace whose failed teardown left a retiring generation', async () => {
-    stubFailingTerminate();
+    const exitWorker = stubFailingTerminate();
     const { activator } = await setup(1);
     const workspace = scope();
     const use = activator.activate(workspace);
@@ -569,8 +578,26 @@ process.on('SIGTERM', () => process.exit(0));
       ).rejects.toMatchObject({ code: 'managed_runtime_unavailable' });
     } finally {
       active.splice(active.indexOf(activator), 1);
+      await exitWorker();
       await activator.close().catch(() => {});
     }
+  });
+
+  it('keeps the original cleanup error if failure logging throws', async () => {
+    const { activator, log } = await setup(1);
+    const workspace = scope();
+    await activator.activate(workspace).endpoint;
+    const failure = new Error('removal failed');
+    vi.mocked(rm).mockRejectedValueOnce(failure);
+    log.mockImplementation((event) => {
+      if (event === 'cleanup_failed') throw new Error('logging failed');
+    });
+    active.splice(active.indexOf(activator), 1);
+    await expect(activator.revokeWorkspace(workspace.runtime)).rejects.toBe(
+      failure,
+    );
+    await expect(activator.close()).rejects.toBe(failure);
+    expect(log).toHaveBeenCalledWith('cleanup_failed', expect.anything());
   });
 
   it('preserves the registry shutdown aggregate over earlier and current failures', async () => {

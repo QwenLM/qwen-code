@@ -77,6 +77,15 @@ function setSyncProcessTable(stdout: string): void {
   });
 }
 
+function buildChain(maxDepth: number): string {
+  const rows = ['1000 1 1000 S 1'];
+  for (let depth = 1; depth <= maxDepth; depth++) {
+    const pid = 1000 + depth;
+    rows.push(`${pid} ${pid - 1} ${pid} S 1`);
+  }
+  return rows.join('\n');
+}
+
 function errno(code: string): NodeJS.ErrnoException {
   return Object.assign(new Error(code), { code });
 }
@@ -578,6 +587,60 @@ describe('ProcessRegistry', () => {
     },
   );
 
+  it.each([
+    ['discarded async refresh', undefined, false],
+    ['unavailable sync refresh', '', false],
+    ['truncated sync refresh', buildChain(33), false],
+    ['non-leader sync refresh', '1000 1 999 S 1', false],
+    ['complete sync refresh', buildChain(1), true],
+  ] as const)(
+    'classifies timeout recovery after a valid initial snapshot with %s',
+    async (_name, syncTable, recoverable) => {
+      vi.useFakeTimers();
+      setPlatform('linux');
+      setAsyncProcessTable(buildChain(1));
+      const registry = new ProcessRegistry();
+      const child = fakeChild(1000);
+      const tracked = registry
+        .reserve()
+        .attach(child, { ownsProcessTree: true });
+      const aliveGroups = new Set([1000, 1001]);
+      const kill = mockGroupKills(aliveGroups, () => {});
+      const terminating = tracked.terminate().catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(kill).toHaveBeenCalledWith(-1001, 'SIGTERM');
+
+      if (syncTable === undefined) {
+        // A new group appeared during grace. The root exits while ps runs.
+        mockExecFile.mockImplementationOnce((...args: unknown[]) => {
+          aliveGroups.delete(1000);
+          child.emit('exit', 0, null);
+          (args[3] as StringExecCallback)(null, buildChain(2), '');
+          return new EventEmitter();
+        });
+      } else {
+        setSyncProcessTable(syncTable);
+        tracked.killSync();
+        aliveGroups.delete(1000);
+        child.emit('exit', null, 'SIGKILL');
+      }
+      await vi.advanceTimersByTimeAsync(9_000);
+      const failure = await terminating;
+      if (syncTable === undefined) {
+        expect(kill).not.toHaveBeenCalledWith(-1002, 'SIGKILL');
+      }
+      expect(failure).toMatchObject({
+        message: expect.stringContaining('surviving pgids=1001'),
+      });
+      expect(failure instanceof ProcessTreeExitTimeoutError).toBe(recoverable);
+      expect(registry.activeProcessCount).toBe(1);
+      aliveGroups.clear();
+      await vi.advanceTimersByTimeAsync(250);
+      await tracked.registryReleased;
+      expect(registry.activeProcessCount).toBe(0);
+    },
+  );
+
   it('releases a Linux process group containing only zombies after escalation', async () => {
     vi.useFakeTimers();
     setPlatform('linux');
@@ -1007,14 +1070,6 @@ describe('ProcessRegistry', () => {
 
   it('snapshots owned process trees up to depth 32 and rejects depth 33', async () => {
     setPlatform('linux');
-    const buildChain = (maxDepth: number): string => {
-      const rows = ['1000 1 1000 S 1'];
-      for (let depth = 1; depth <= maxDepth; depth++) {
-        const pid = 1000 + depth;
-        rows.push(`${pid} ${pid - 1} ${pid} S 1`);
-      }
-      return rows.join('\n');
-    };
 
     // Exact boundary (depth 32, exceeding the old depth-8 cap): succeeds and
     // signals the deepest process group as well as descendants beyond depth 8.

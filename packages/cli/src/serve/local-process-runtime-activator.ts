@@ -27,6 +27,9 @@ import {
 import { ManagedRuntimeProviderError } from './managed-runtime-provider-error.js';
 import type { WorkspaceRuntime } from './workspace-registry.js';
 
+// Allow one final process-table query and polling interval after a timeout.
+const LATE_RELEASE_GRACE_MS = 2_500;
+
 export interface LocalProcessRuntimeActivatorOptions {
   readonly stateDir: string;
   readonly cliEntry: string;
@@ -49,6 +52,7 @@ interface Generation {
   child?: ChildProcess;
   tracked?: TrackedChildProcess;
   stop?: Promise<void>;
+  lateRelease?: Promise<void>;
   ready: boolean;
   retiring: boolean;
   operations: number;
@@ -299,29 +303,41 @@ export class LocalProcessRuntimeActivator {
     return this.closePromise;
   }
   private async closeWorkers(): Promise<void> {
-    // Prefer failures from stops initiated by this close over older work.
-    const pending = [...this.pendingStops.values()];
-    const stops = [...this.generations.values()]
-      .filter((g) => !g.stop)
-      .map((g) =>
-        this.stop(
-          g,
-          new ManagedRuntimeReleasedError('Managed Runtime Gateway stopped.'),
-        ),
+    const current = [...this.generations.values()].filter((g) => !g.stop);
+    for (const g of current) {
+      void this.stop(
+        g,
+        new ManagedRuntimeReleasedError('Managed Runtime Gateway stopped.'),
       );
-    const results = await Promise.allSettled(stops);
-    // Earlier stops contribute only through firstCleanupFailure, in failure order.
-    await Promise.allSettled(pending);
-    // A surviving child takes precedence over any output cleanup error.
+    }
+    await Promise.allSettled(this.pendingStops.values());
+    // Shutdown reuses cached termination failures. Give timed-out workers
+    // a bounded chance to leave the registry before it reports survivors.
+    await this.waitForLateReleases();
     try {
       await this.registry.shutdown();
     } finally {
-      // The drain itself can release a worker that previously timed out.
+      // A late release starts directory removal, which must finish too.
       await Promise.allSettled(this.pendingStops.values());
     }
-    const failure = results.find((result) => result.status === 'rejected');
-    if (failure) throw failure.reason;
+    // Read each current result again since a late release replaces the timeout.
+    await Promise.all(current.map((g) => g.stop));
     if (this.firstCleanupFailure !== undefined) throw this.firstCleanupFailure;
+  }
+  private async waitForLateReleases(): Promise<void> {
+    const releases = [...this.generations.values()].flatMap(
+      (g) => g.lateRelease ?? [],
+    );
+    if (!releases.length) return;
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, LATE_RELEASE_GRACE_MS);
+    });
+    try {
+      await Promise.race([Promise.all(releases), deadline]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
   killAllSync(): void {
     this.closed = true;
@@ -500,14 +516,18 @@ export class LocalProcessRuntimeActivator {
       if (error instanceof ProcessTreeExitTimeoutError && g.tracked) {
         // Until release, retries see the rejected stop. Once released they
         // join directory removal, without retaining a recovered timeout.
-        void g.tracked.registryReleased.then(() => {
+        g.lateRelease = g.tracked.registryReleased.then(() => {
           this.trackStop(g, this.removeOutput(g));
         });
       } else {
         this.workspaceFailures.set(g.scope.runtime, error);
         this.firstCleanupFailure ??= error;
       }
-      this.log(g, 'cleanup_failed');
+      try {
+        this.log(g, 'cleanup_failed');
+      } catch {
+        // Failure reporting must preserve the original teardown error.
+      }
     });
   }
   private log(g: Generation, event: string): void {
