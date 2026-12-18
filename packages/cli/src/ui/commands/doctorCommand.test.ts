@@ -11,27 +11,16 @@ import { createMockCommandContext } from '../../test-utils/mockCommandContext.js
 import * as doctorChecksModule from './doctorChecks.js';
 import * as memoryDiagnosticsModule from '../../utils/memoryDiagnostics.js';
 import * as cpuProfilerModule from '../../utils/cpuProfiler.js';
-import { collectMemoryDiagnostics } from '@qwen-code/qwen-code-core';
+import { collectMemoryDiagnostics } from '@qwen-code/qwen-code-core/utils/memoryDiagnostics.js';
 import type { Content } from '@google/genai';
 import type { DoctorCheckResult } from '../types.js';
 
 vi.mock('./doctorChecks.js', () => ({ runDoctorChecks: vi.fn() }));
 vi.mock('../../utils/memoryDiagnostics.js');
 vi.mock('../../utils/cpuProfiler.js');
-vi.mock('@qwen-code/qwen-code-core', async () => {
-  const { resolveSlimmingConfig } = await import(
-    '@qwen-code/qwen-code-core/services/compactionInputSlimming.js'
-  );
-  return {
-    ...(await import('@qwen-code/qwen-code-core/tools/tool-names.js')),
-    ...(await import(
-      '@qwen-code/qwen-code-core/tools/tool-result-retention.js'
-    )),
-    ...(await import('@qwen-code/qwen-code-core/utils/debugLogger.js')),
-    resolveSlimmingConfig,
-    collectMemoryDiagnostics: vi.fn(),
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/utils/memoryDiagnostics.js', () => ({
+  collectMemoryDiagnostics: vi.fn(),
+}));
 
 describe('doctorCommand', () => {
   let mockContext: CommandContext;
