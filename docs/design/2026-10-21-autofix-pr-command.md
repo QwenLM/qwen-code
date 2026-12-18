@@ -1988,9 +1988,11 @@ Delivery plan:
    syncs once more before it pushes, which moves along the submodules a
    merge the fix agent made left behind. The skill's `allowedTools` grant
    reading its `.qwen/tmp` files, writing its brief, plan and the user's
-   instructions (step 4 adds the last), and `cron_list` — no shell command. The permission matcher reads a leading
-   `"${QWEN_CODE_CLI:-qwen}"` as an empty word, so no rule can name the
-   helpers alone, and an allow rule for even a read-only command such as
+   instructions (step 4 adds the last), and `cron_list` — no shell command. The permission matcher keeps a leading
+   `"${QWEN_CODE_CLI:-qwen}"` as written (not expanded), so a rule could name
+   the helpers alone, but the skill grants none because the shell resolves the
+   variable at run time and such a rule would admit whatever binary it points
+   to, and an allow rule for even a read-only command such as
    `gh pr view *` also admits command substitution, redirections and
    environment prefixes behind it. In the default approval mode each helper
    call — the push included — therefore asks first; step 4's `autofix_pr`

@@ -181,6 +181,9 @@ export function isDangerousBashRule(rule: PermissionRule): boolean {
   // (`python -c *` or `python:*`). For colon-form, the part after `:` is
   // the specifier — we'll separately check whether it's concrete below.
   const firstToken = leadingCommandToken(content);
+  // A program token that is a parameter expansion resolves at run time to
+  // any binary, so the AUTO classifier must see it.
+  if (/^["']?\$/.test(firstToken)) return true;
   if (!isInterpreterToken(firstToken)) return false;
   const colonIndex = matcherColonIndex(content);
   const hasMatcherColon = colonIndex >= 0;

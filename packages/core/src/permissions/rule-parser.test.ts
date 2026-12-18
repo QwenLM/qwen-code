@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildPermissionRules,
+  matchesCommandPattern,
   matchesPathPattern,
   matchesToolPattern,
   splitCompoundCommandSegments,
@@ -111,5 +112,97 @@ describe('matchesToolPattern', () => {
   // Patterns are an MCP-only form: a built-in tool is matched by exact name.
   it('does not treat a pattern-shaped entry as a pattern for a built-in tool', () => {
     expect(matchesToolPattern('run_*', 'run_shell_command')).toBe(false);
+  });
+});
+
+describe('matchesCommandPattern parameter expansion preservation', () => {
+  it('preserves ${VAR:-default} parameter expansions instead of collapsing them to empty strings', () => {
+    expect(
+      matchesCommandPattern(
+        '${QWEN_CODE_CLI:-qwen} review *',
+        '"${QWEN_CODE_CLI:-qwen}" review capture-local --effort high',
+      ),
+    ).toBe(true);
+    expect(
+      matchesCommandPattern(
+        '${QWEN_CODE_CLI:-qwen} review *',
+        '"${QWEN_CODE_CLI:-qwen}" status',
+      ),
+    ).toBe(false);
+  });
+
+  it('keeps legacy collapsed expansion matching only for restrictive (deny/ask) rules', () => {
+    expect(
+      matchesCommandPattern('rm -rf *', '${NOTHING}rm -rf /', {
+        restrictive: true,
+      }),
+    ).toBe(true);
+    expect(
+      matchesCommandPattern('git push *', 'git ${X}push --force origin main', {
+        restrictive: true,
+      }),
+    ).toBe(true);
+    expect(
+      matchesCommandPattern('git push *', 'git ${X} push --force origin main', {
+        restrictive: true,
+      }),
+    ).toBe(true);
+
+    // Non-restrictive (allow) matching must not drop unresolved expansions.
+    expect(matchesCommandPattern('git status *', '"${SHELL}" git status')).toBe(
+      false,
+    );
+    expect(matchesCommandPattern('npm run build *', 'npm ${X} run build')).toBe(
+      false,
+    );
+    expect(matchesCommandPattern('git push *', 'git ${X}push --force')).toBe(
+      false,
+    );
+  });
+
+  it('keeps quoted literals and multi-word quoted arguments literal', () => {
+    expect(matchesCommandPattern('"*"', 'rm -rf /')).toBe(false);
+    expect(matchesCommandPattern('"git *"', 'git push --force')).toBe(false);
+    expect(
+      matchesCommandPattern(
+        'git log --grep "fix*"',
+        'git log --grep fixANYTHING',
+      ),
+    ).toBe(false);
+    expect(
+      matchesCommandPattern('git commit -m "a b"', 'git commit -m a b'),
+    ).toBe(false);
+    expect(matchesCommandPattern('"$X *"', 'anything here')).toBe(false);
+  });
+
+  it('normalizes quoted and brace-less variable patterns to match invocations', () => {
+    expect(
+      matchesCommandPattern(
+        '"${QWEN_CODE_CLI:-qwen}" review *',
+        '"${QWEN_CODE_CLI:-qwen}" review capture-local',
+      ),
+    ).toBe(true);
+    expect(
+      matchesCommandPattern(
+        '"${QWEN_CODE_CLI:-qwen}" review *',
+        '"${QWEN_CODE_CLI:-qwen}" status',
+      ),
+    ).toBe(false);
+    expect(
+      matchesCommandPattern(
+        '$HOME/bin/qwen review *',
+        '$HOME/bin/qwen review capture-local',
+      ),
+    ).toBe(true);
+    expect(
+      matchesCommandPattern('$HOME/bin/qwen review *', '$HOME/bin/qwen status'),
+    ).toBe(false);
+    expect(matchesCommandPattern('ls *', 'lsof')).toBe(false);
+    expect(matchesCommandPattern('git commit', 'gitcommit')).toBe(false);
+  });
+
+  it('keeps command substitution and special/positional parameters unchanged', () => {
+    expect(matchesCommandPattern('echo $(date)', 'echo "$(date)"')).toBe(true);
+    expect(matchesCommandPattern('echo $?', 'echo "$?"')).toBe(true);
   });
 });

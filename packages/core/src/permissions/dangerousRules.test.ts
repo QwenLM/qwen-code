@@ -269,6 +269,21 @@ describe('isDangerousBashRule', () => {
       // Literal concrete Monitor command is NOT flagged.
       expect(monitorFlagged('tail -f log')).toBe(false);
     });
+
+    it('flags $-headed parameter expansion allow rules while keeping concrete literal rules unflagged', () => {
+      expect(isDangerousBashRule(bashRule('${PYTHON:-python} -c *'))).toBe(
+        true,
+      );
+      expect(
+        isDangerousBashRule(bashRule('"${QWEN_CODE_CLI:-qwen}" autofix-pr *')),
+      ).toBe(true);
+      expect(isDangerousBashRule(bashRule('$SHELL *'))).toBe(true);
+      expect(
+        isDangerousBashRule(bashRule('${QWEN_CODE_CLI:-qwen} review:*')),
+      ).toBe(true);
+      expect(isDangerousBashRule(bashRule('tail -f log'))).toBe(false);
+      expect(isDangerousBashRule(bashRule('git status'))).toBe(false);
+    });
   });
 });
 
