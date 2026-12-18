@@ -510,9 +510,7 @@ export interface ResolveRelevantAutoMemoryPromptOptions {
    * selector was going to score anyway, so it costs no extra scan or I/O.
    *
    * Fires at most once and never after `abortSignal` aborts. When the
-   * deterministic pass finds nothing, structured mode publishes the compact
-   * router and legacy mode publishes an empty result so the initial wait ends
-   * immediately without blocking on the model selector.
+   * deterministic pass finds nothing, it publishes the compact router.
    */
   onFastResult?: (result: RelevantAutoMemoryPromptResult) => void;
   /** @internal Reuses parsed documents within one Config session. */
