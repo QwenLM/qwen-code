@@ -1768,7 +1768,7 @@ export async function observeWorkspacePrBindings(
         supplements.approvalChecks.length === 0 &&
         supplements.unfinishedChecks.length === 0 &&
         !supplements.approvalLookupFailed &&
-        supplements.unfinishedLookupFailed !== true
+        !supplements.unfinishedLookupFailed
       ) {
         return viewData;
       }
@@ -1798,7 +1798,7 @@ export async function observeWorkspacePrBindings(
         .map((entry) => entry.name);
       const hasAddedPendingOrApproval =
         supplements.approvalLookupFailed ||
-        supplements.unfinishedLookupFailed === true ||
+        supplements.unfinishedLookupFailed ||
         supplements.unfinishedChecks.length > 0 ||
         realApprovalNames.length > 0;
       const nextChecks =

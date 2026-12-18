@@ -7186,6 +7186,7 @@ export class Session implements SessionContext {
     let strippedRetryEntries: Content[] = [];
     let retryHistoryReplaced = false;
     let retrySessionId: string | undefined;
+    let pendingFileHistorySnapshot: Promise<void> | undefined;
     return Storage.runWithRuntimeBaseDir(
       this.runtimeBaseDir,
       this.config.getWorkingDir(),
@@ -7981,26 +7982,57 @@ export class Session implements SessionContext {
             // indexes snapshots by user-turn position, so skip them. Taken
             // here on the shared round too: a prompt cancelled before its
             // first send still keeps its user turn.
+            const settleFileHistorySnapshot = async () => {
+              if (!pendingFileHistorySnapshot) return;
+              await pendingFileHistorySnapshot;
+              pendingFileHistorySnapshot = undefined;
+            };
             if (!isRestoreAskUserQuestion) {
-              try {
-                const fileHistoryService = this.config.getFileHistoryService();
-                await fileHistoryService.makeSnapshot(promptId);
+              const trackRewindDaemonId =
+                isFreshUserTurn &&
+                Boolean(daemonPromptId) &&
+                !this.config.getChatRecordingService();
+              pendingFileHistorySnapshot = (async () => {
                 try {
-                  const latestSnapshot = fileHistoryService
-                    .getSnapshots()
-                    .at(-1);
-                  if (latestSnapshot) {
-                    const recorder = this.config.getChatRecordingService();
-                    if (recorder)
-                      recorder.recordFileHistorySnapshot(latestSnapshot);
-                    else if (latestSnapshot.promptId === promptId)
-                      this.mods?.recordLiveTranslationCheckpoint(promptId);
+                  const fileHistoryService =
+                    this.config.getFileHistoryService();
+                  await fileHistoryService.makeSnapshot(promptId);
+                  try {
+                    const latestSnapshot = fileHistoryService
+                      .getSnapshots()
+                      .at(-1);
+                    if (latestSnapshot) {
+                      const recorder = this.config.getChatRecordingService();
+                      if (recorder)
+                        recorder.recordFileHistorySnapshot(latestSnapshot);
+                      else if (latestSnapshot.promptId === promptId)
+                        this.mods?.recordLiveTranslationCheckpoint(promptId);
+                    }
+                  } catch (e) {
+                    debugLogger.error(
+                      `FileHistory: recordSnapshot failed: ${e}`,
+                    );
+                  }
+                  if (trackRewindDaemonId && daemonPromptId) {
+                    this.rewindDaemonPromptIds.set(promptId, daemonPromptId);
+                    const retainedIds = new Set(
+                      fileHistoryService
+                        .getSnapshots()
+                        .map((snapshot) => snapshot.promptId),
+                    );
+                    for (const id of this.rewindDaemonPromptIds.keys()) {
+                      if (!retainedIds.has(id))
+                        this.rewindDaemonPromptIds.delete(id);
+                    }
                   }
                 } catch (e) {
-                  debugLogger.error(`FileHistory: recordSnapshot failed: ${e}`);
+                  debugLogger.error(`FileHistory: makeSnapshot failed: ${e}`);
                 }
-              } catch (e) {
-                debugLogger.error(`FileHistory: makeSnapshot failed: ${e}`);
+              })();
+              // Live translation rewind checkpoints must capture the row
+              // sequence before any model text streams in this turn.
+              if (!this.config.getChatRecordingService() && this.mods) {
+                await settleFileHistorySnapshot();
               }
             }
 
@@ -8008,23 +8040,6 @@ export class Session implements SessionContext {
               this.usageHistory.beginTurn(promptId, daemonPromptId);
             if (isRetry) this.usageHistory.mark('retry');
             userTurn.fileHistory = { promptId };
-
-            if (
-              isFreshUserTurn &&
-              daemonPromptId &&
-              !this.config.getChatRecordingService()
-            ) {
-              this.rewindDaemonPromptIds.set(promptId, daemonPromptId);
-              const retainedIds = new Set(
-                this.config
-                  .getFileHistoryService()
-                  .getSnapshots()
-                  .map((snapshot) => snapshot.promptId),
-              );
-              for (const id of this.rewindDaemonPromptIds.keys()) {
-                if (!retainedIds.has(id)) this.rewindDaemonPromptIds.delete(id);
-              }
-            }
 
             // Prepend session-level system reminders (plan mode / subagent /
             // arena) so the model sees them, matching the behaviour of
@@ -8578,6 +8593,7 @@ export class Session implements SessionContext {
                     type: roundType,
                     options: {
                       interactionSpan: getActiveInteractionSpan(promptId),
+                      beforeStopHooks: settleFileHistorySnapshot,
                       ...(turnCount === 1 && { userTurn }),
                       // Every round: the client schedules the turn's memory
                       // work at whichever round's stop ends it.
@@ -8934,6 +8950,7 @@ export class Session implements SessionContext {
                 }
 
                 if (functionCalls.length > 0) {
+                  await settleFileHistorySnapshot();
                   const toolRun = await this.#runWithFullTurnModel(
                     fullTurnModelOverride,
                     () =>
@@ -9019,6 +9036,7 @@ export class Session implements SessionContext {
                 }
               }
 
+              await settleFileHistorySnapshot();
               // The shared round's stop point ran in the client, so its turn
               // ends here; otherwise fire the session's Stop hook loop.
               const result = sharedModelRound
@@ -9074,6 +9092,7 @@ export class Session implements SessionContext {
                 promptId,
                 repositoryRoot: this.config.getProjectRoot(),
               });
+              await settleFileHistorySnapshot();
             }
           },
           (result: { stopReason: PromptResponse['stopReason'] }) =>
@@ -9092,6 +9111,7 @@ export class Session implements SessionContext {
       if (managedMemoryRecallStarted) {
         this.config.getLlmClient().finishManagedAutoMemoryRecall();
       }
+      return pendingFileHistorySnapshot;
     });
   }
 
