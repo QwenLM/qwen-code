@@ -59,6 +59,15 @@ export type WsClientMcpSender = (
   message: JSONRPCMessage,
 ) => Promise<JSONRPCMessage>;
 
+interface SessionSender {
+  sender: (payload: unknown) => Promise<unknown>;
+  owner: string;
+  registration?: object;
+  release?: () => void;
+  firstParty?: boolean;
+  pending?: { previous?: SessionSender };
+}
+
 /**
  * Process-scoped registry mapping an advertised client-hosted MCP server name
  * to the WS connection's `sendSdkMcpMessage`. One instance per daemon, shared
@@ -84,16 +93,7 @@ export class ClientMcpSenderRegistry {
   >();
   private readonly sessionSenders = new Map<
     string,
-    Map<
-      string,
-      {
-        sender: (payload: unknown) => Promise<unknown>;
-        owner: string;
-        registration?: object;
-        release?: () => void;
-        firstParty?: boolean;
-      }
-    >
+    Map<string, SessionSender>
   >();
   private readonly sessionScopedServerNames = new Set<string>();
 
@@ -129,7 +129,7 @@ export class ClientMcpSenderRegistry {
     owner: string,
     registration?: object,
     release?: () => void,
-    options?: { firstParty?: boolean },
+    options?: { firstParty?: boolean; pending?: boolean },
   ): void {
     let bySession = this.sessionSenders.get(serverName);
     const existing = bySession?.get(sessionId);
@@ -142,15 +142,44 @@ export class ClientMcpSenderRegistry {
       bySession = new Map();
       this.sessionSenders.set(serverName, bySession);
     }
-    existing?.release?.();
+    // Discovery needs the candidate immediately. Only retain a confirmed
+    // predecessor: an in-flight add may already have torn down its transport.
+    const previous =
+      options?.pending && !existing?.pending ? existing : undefined;
+    if (!previous) {
+      existing?.pending?.previous?.release?.();
+      existing?.release?.();
+    }
     bySession.set(sessionId, {
       sender,
       owner,
       registration,
       release,
       ...(options?.firstParty ? { firstParty: true } : {}),
+      ...(options?.pending ? { pending: { previous } } : {}),
     });
     this.sessionScopedServerNames.add(serverName);
+  }
+
+  settleSessionRegistration(
+    serverName: string,
+    sessionId: string,
+    registration: object,
+    outcome: 'accepted' | 'refused',
+  ): boolean {
+    const bySession = this.sessionSenders.get(serverName);
+    const entry = bySession?.get(sessionId);
+    if (!entry?.pending || entry.registration !== registration) return false;
+    const { previous } = entry.pending;
+    if (outcome === 'refused') {
+      if (!previous) return false;
+      bySession!.set(sessionId, previous);
+      entry.release?.();
+    } else {
+      delete entry.pending;
+      previous?.release?.();
+    }
+    return true;
   }
 
   ownsSession(serverName: string, sessionId: string, owner: string): boolean {
@@ -176,6 +205,17 @@ export class ClientMcpSenderRegistry {
   ): boolean {
     const bySession = this.sessionSenders.get(serverName);
     const entry = bySession?.get(sessionId);
+    // The old connection can disconnect while its replacement is in flight.
+    // Drop its fallback without removing the candidate's name-keyed server.
+    const pending = entry?.pending;
+    if (
+      pending?.previous?.owner === owner &&
+      (registration === undefined ||
+        pending.previous.registration === registration)
+    ) {
+      pending.previous.release?.();
+      delete pending.previous;
+    }
     if (entry?.owner !== owner) return false;
     // A registration token scopes a rollback to the registration that stored
     // it: a stale late-failing register must not delete the entry a newer
@@ -184,6 +224,7 @@ export class ClientMcpSenderRegistry {
       return false;
     }
     bySession!.delete(sessionId);
+    entry.pending?.previous?.release?.();
     entry.release?.();
     if (bySession!.size === 0) {
       this.sessionSenders.delete(serverName);
@@ -342,6 +383,7 @@ async function registerSessionScopedClientMcpServer(
       controller.abort();
       void bridge.detachClient?.(sessionId).catch(() => {});
     },
+    { pending: true },
   );
   if (events) {
     void (async () => {
@@ -401,6 +443,7 @@ async function registerSessionScopedClientMcpServer(
       }
     })().catch(() => {});
   }
+  let skipped = false;
   try {
     const runtimeConfig: ClientMcpOverWsRuntimeConfig = {
       type: 'sdk',
@@ -418,6 +461,7 @@ async function registerSessionScopedClientMcpServer(
       originatorClientId,
     );
     if ((result as { skipped?: boolean }).skipped) {
+      skipped = true;
       throw new Error(
         `runtime MCP add skipped: ${(result as { reason?: string }).reason ?? 'unknown'}`,
       );
@@ -431,7 +475,14 @@ async function registerSessionScopedClientMcpServer(
       );
     }
     // A peer may have re-registered the same (server, session) while we awaited.
-    if (!registry.ownsSession(serverName, sessionId, originatorClientId)) {
+    if (
+      !registry.settleSessionRegistration(
+        serverName,
+        sessionId,
+        registration,
+        'accepted',
+      )
+    ) {
       // Dispose-during-add: the entry is gone entirely and our child-side add
       // just completed, so nothing else will remove the runtime server we
       // created. A peer-owned entry means the survivor's name-keyed child
@@ -451,6 +502,22 @@ async function registerSessionScopedClientMcpServer(
     }
     return { toolCount: (result as { toolCount: number }).toolCount };
   } catch (err) {
+    // Only admission refusals leave the prior child transport intact. A
+    // spawn/discovery failure can occur after it was already disconnected.
+    const kind = (err as { data?: { errorKind?: unknown } })?.data?.errorKind;
+    if (
+      (skipped ||
+        kind === 'invalid_config' ||
+        kind === 'mcp_budget_would_exceed') &&
+      registry.settleSessionRegistration(
+        serverName,
+        sessionId,
+        registration,
+        'refused',
+      )
+    ) {
+      throw err;
+    }
     // Owner-scoped on purpose: only tear the child-side server down while THIS
     // connection still owns the sender route. After a supersession the peer owns
     // the live tools, and removal is keyed by name — it would kill them.
