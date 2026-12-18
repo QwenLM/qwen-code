@@ -23,6 +23,10 @@ public interface RuntimeWarmer {
      */
     public CompletionStage<Void> warm(String sessionId);
 
+    default CompletionStage<Void> retryInitialWorkspaceRuntime(String tenantId, String sessionId) {
+        return CompletableFuture.failedFuture(WorkspaceExecutionStore.unavailable());
+    }
+
     /**
      * Retires Session admission during close/delete. Completion alone is not
      * proof that a worker stopped or Workspace storage may be released; those

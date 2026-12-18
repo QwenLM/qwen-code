@@ -381,6 +381,10 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         return harnessLifecycle.findBindingForHarnessSession(tenantId, harnessSessionId);
     }
 
+    public CompletionStage<Void> retryInitialWorkspaceRuntime(String tenantId, String harnessSessionId) {
+        return bindingProvisioning.recovery().retryForHarnessSession(sessionResolver, tenantId, harnessSessionId);
+    }
+
     public CompletionStage<RuntimeScope> capabilities(
             String harnessSessionId, RuntimeLifecycleAuthority authority) {
         return capabilitiesContext(harnessSessionId, authority).thenApply(HarnessSessionResolver.Capabilities::scope);
@@ -600,7 +604,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                                 "External Workspace admission is unavailable."));
                     }
                     return bindingProvisioning.ensureBinding(
-                            provisionExternalWorkspaceRequest(scope));
+                            RuntimeBrokerSupport.provisionExternalWorkspaceRequest(provisioner, scope));
                 })
                 .thenApply(BindingContext::record);
     }
@@ -1793,19 +1797,6 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
     private RuntimeProvisionRequest provisionRequest(
             RuntimeScope scope, String harnessSessionId) {
         return RuntimeBrokerSupport.provisionRequest(provisioner, scope, harnessSessionId);
-    }
-
-    private RuntimeProvisionRequest provisionExternalWorkspaceRequest(RuntimeScope scope) {
-        RuntimeProvisionRequest request = provisionRequest(scope, null);
-        if (!WorkspaceExecutionProfile.isExternalWorkspaceRequest(request)
-                || !scope.equals(request.getScope())
-                || !"workspace".equals(request.getScope().getIsolationClass())
-                || request.getIsolationKey() != null
-                || !scope.getWorkspaceId().equals(request.getStorageId())) {
-            throw conflict("workspace_unavailable",
-                    "External Workspace placement is unavailable.");
-        }
-        return request;
     }
 
     private String nextExecutionId() {

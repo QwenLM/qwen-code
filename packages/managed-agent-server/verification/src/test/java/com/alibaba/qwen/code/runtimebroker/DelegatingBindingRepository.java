@@ -154,6 +154,12 @@ public abstract class DelegatingBindingRepository implements RuntimeBindingRepos
     }
 
     @Override
+    public RuntimeBindingRecord completeFirstLeaseRetry(RuntimeBindingRecord expected,
+            RuntimeBindingRecord ready) {
+        return delegate.completeFirstLeaseRetry(expected, ready);
+    }
+
+    @Override
     public RuntimeBindingRecord claimOperation(String bindingId, String owner,
             Duration leaseDuration) {
         return delegate.claimOperation(bindingId, owner, leaseDuration);

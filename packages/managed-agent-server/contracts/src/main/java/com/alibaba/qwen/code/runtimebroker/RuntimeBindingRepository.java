@@ -225,6 +225,10 @@ public interface RuntimeBindingRepository {
     public RuntimeBindingRecord compareAndSet(RuntimeBindingRecord expected,
             RuntimeBindingRecord replacement);
 
+    /** Commits the first lease with the usual CAS and the current storage admission fence. */
+    public RuntimeBindingRecord completeFirstLeaseRetry(RuntimeBindingRecord expected,
+            RuntimeBindingRecord ready);
+
     public RuntimeBindingRecord claimOperation(String bindingId, String owner,
             Duration leaseDuration);
 

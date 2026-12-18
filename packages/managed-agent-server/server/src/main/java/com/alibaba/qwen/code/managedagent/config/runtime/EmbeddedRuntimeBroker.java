@@ -465,6 +465,11 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
         return coordinator.warm(sessionId);
     }
 
+    @Override
+    public CompletionStage<Void> retryInitialWorkspaceRuntime(String tenantId, String sessionId) {
+        return service.retryInitialWorkspaceRuntime(tenantId, sessionId);
+    }
+
     /**
      * Marks an unbound Harness Session closed for later warm calls without
      * tearing down the worker. Workspace-bound close uses the durable fence
