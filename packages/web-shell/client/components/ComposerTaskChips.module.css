@@ -239,6 +239,31 @@
   gap: 2px;
 }
 
+@media (pointer: coarse) {
+  .root .chips {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    /* Keep the focus rings inside the scrollport without moving the row. */
+    padding: 2px;
+    margin: -2px;
+    scroll-padding-inline: 2px;
+  }
+
+  .root .chips::-webkit-scrollbar {
+    display: none;
+  }
+
+  .chipWrap {
+    flex-shrink: 0;
+  }
+
+  .chip {
+    min-width: 0;
+  }
+}
+
 .chipExplain {
   width: 26px;
   height: 26px;

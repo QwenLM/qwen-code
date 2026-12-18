@@ -565,6 +565,18 @@ export const ComposerTaskChips = forwardRef<
         className={styles.chips}
         role="toolbar"
         aria-label={t('tasks.title')}
+        onFocus={({ currentTarget, target }) => {
+          if (
+            target.matches(':focus-visible') &&
+            currentTarget.scrollWidth > currentTarget.clientWidth
+          ) {
+            // Keyboard navigation uses preventScroll. Reveal the chip and its "?" together.
+            target.parentElement?.scrollIntoView({
+              block: 'nearest',
+              inline: 'nearest',
+            });
+          }
+        }}
       >
         {groups.map((group, index) => {
           const moving = group.tasks.some(isMoving);
