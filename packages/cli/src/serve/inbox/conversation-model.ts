@@ -332,17 +332,15 @@ function buildRequest(
   const parsed = z
     .array(
       z.object({
-        role: options.allowSystemMessages
-          ? z.enum(['user', 'assistant', 'system'])
-          : z.enum(['user', 'assistant']),
+        role: z.enum(['user', 'assistant', 'system']),
         content: z.string(),
       }),
     )
     .min(1)
-    .refine(
-      (value) =>
-        !options.allowSystemMessages ||
-        value.some((message) => message.role !== 'system'),
+    .refine((value) =>
+      options.allowSystemMessages
+        ? value.some((message) => message.role !== 'system')
+        : value.every((message) => message.role !== 'system'),
     )
     .safeParse(messages);
   if (!parsed.success)
