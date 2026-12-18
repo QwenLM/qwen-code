@@ -16,6 +16,7 @@ import {
   JSON_STRING_DELIMITER_BYTES,
   jsonStringJsonByteLength,
   jsonStringPayloadByteLength,
+  projectJsonStringToByteBudget,
   truncateJsonStringPayload,
 } from '../../utils/json-string-byte-projection.js';
 
@@ -255,6 +256,368 @@ function projectRawOutput(value: string): string {
     : ACP_TOOL_RESULT_TEXT_TRUNCATION_MARKER;
 }
 
+const TASK_EXECUTION_FIELD_JSON_BYTE_BUDGETS: Readonly<Record<string, number>> =
+  {
+    type: 64,
+    status: 64,
+    executionMode: 64,
+    subagentColor: 128,
+    subagentName: 256,
+    terminateReason: 512,
+    error: 512,
+    taskDescription: 1024,
+    taskPrompt: 2048,
+    result: 8192,
+  };
+const TASK_EXECUTION_DEFAULT_STRING_JSON_BYTE_BUDGET = 512;
+const TASK_EXECUTION_PENDING_CONFIRMATION_JSON_BYTE_BUDGET = 8192;
+const TASK_EXECUTION_NESTED_FIELD_JSON_BYTE_BUDGET = 2048;
+const TASK_EXECUTION_TOOL_CALL_JSON_BYTE_BUDGETS: Readonly<
+  Record<string, number>
+> = {
+  callId: 256,
+  name: 256,
+  status: 64,
+  description: 512,
+  resultDisplay: 1024,
+  error: 512,
+};
+const TASK_EXECUTION_TOOL_CALL_DEFAULT_STRING_JSON_BYTE_BUDGET = 256;
+const TASK_EXECUTION_TOOL_CALL_ARGS_JSON_BYTE_BUDGET = 512;
+const TASK_EXECUTION_TOOL_CALL_SMALL_JSON_BYTE_BUDGET = 256;
+const STRUCTURED_RAW_OUTPUT_SMALL_FIELD_JSON_BYTE_BUDGET = 256;
+const MAX_STRUCTURED_PROJECTION_DEPTH = 12;
+const TASK_EXECUTION_BASE_BUDGET_RESERVE = 512;
+
+function safeJsonByteLength(value: unknown): number {
+  try {
+    const serialized = JSON.stringify(value);
+    return serialized === undefined
+      ? Number.POSITIVE_INFINITY
+      : Buffer.byteLength(serialized, 'utf8');
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+}
+
+function defineProjectedProperty(
+  target: Record<string, unknown>,
+  key: string,
+  value: unknown,
+): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  });
+}
+
+function projectStringToJsonByteBudget(
+  value: string,
+  budgetBytes: number,
+): string {
+  return projectJsonStringToByteBudget(
+    value,
+    budgetBytes,
+    ACP_TOOL_RESULT_TEXT_TRUNCATION_MARKER,
+  );
+}
+
+function fitJsonValueToBudget(
+  value: unknown,
+  budgetBytes: number,
+  depth: number,
+): unknown {
+  if (budgetBytes <= 0) return undefined;
+  if (typeof value === 'string') {
+    return projectStringToJsonByteBudget(value, budgetBytes);
+  }
+  if (
+    value === null ||
+    typeof value === 'number' ||
+    typeof value === 'boolean'
+  ) {
+    return safeJsonByteLength(value) <= budgetBytes ? value : undefined;
+  }
+  if (typeof value !== 'object') return undefined;
+  if (depth >= MAX_STRUCTURED_PROJECTION_DEPTH) return undefined;
+  if (safeJsonByteLength(value) <= budgetBytes) return value;
+
+  if (Array.isArray(value)) {
+    const retained: unknown[] = [];
+    let usedBytes = 2;
+    for (let index = value.length - 1; index >= 0; index--) {
+      const separatorBytes = retained.length === 0 ? 0 : 1;
+      const itemBudget = budgetBytes - usedBytes - separatorBytes;
+      if (itemBudget <= 0) break;
+      const projected = fitJsonValueToBudget(
+        value[index],
+        itemBudget,
+        depth + 1,
+      );
+      if (projected === undefined) break;
+      const projectedBytes = safeJsonByteLength(projected);
+      if (usedBytes + separatorBytes + projectedBytes > budgetBytes) break;
+      retained.push(projected);
+      usedBytes += separatorBytes + projectedBytes;
+    }
+    retained.reverse();
+    return retained;
+  }
+
+  if (!isObjectRecord(value)) return undefined;
+  const entries = Object.entries(value);
+  const result: Record<string, unknown> = {};
+  const included = new Set<string>();
+  let usedBytes = 2;
+  for (const [key, entryValue] of entries) {
+    const entryBytes = safeJsonByteLength(entryValue);
+    if (entryBytes > STRUCTURED_RAW_OUTPUT_SMALL_FIELD_JSON_BYTE_BUDGET) {
+      continue;
+    }
+    const separatorBytes = included.size === 0 ? 0 : 1;
+    const keyBytes = jsonStringJsonByteLength(key) + 1;
+    if (usedBytes + separatorBytes + keyBytes + entryBytes > budgetBytes) {
+      continue;
+    }
+    defineProjectedProperty(result, key, entryValue);
+    included.add(key);
+    usedBytes += separatorBytes + keyBytes + entryBytes;
+  }
+  for (const [key, entryValue] of entries) {
+    if (included.has(key)) continue;
+    const separatorBytes = included.size === 0 ? 0 : 1;
+    const keyBytes = jsonStringJsonByteLength(key) + 1;
+    const valueBudget = budgetBytes - usedBytes - separatorBytes - keyBytes;
+    if (valueBudget <= 0) break;
+    const projected = fitJsonValueToBudget(entryValue, valueBudget, depth + 1);
+    if (projected === undefined) continue;
+    const projectedBytes = safeJsonByteLength(projected);
+    if (usedBytes + separatorBytes + keyBytes + projectedBytes > budgetBytes) {
+      continue;
+    }
+    defineProjectedProperty(result, key, projected);
+    included.add(key);
+    usedBytes += separatorBytes + keyBytes + projectedBytes;
+  }
+  return result;
+}
+
+function isTaskExecutionDisplay(
+  value: unknown,
+): value is Record<string, unknown> {
+  return isObjectRecord(value) && value['type'] === 'task_execution';
+}
+
+function isMcpAppDisplay(value: unknown): boolean {
+  return isObjectRecord(value) && value['type'] === 'mcp_app';
+}
+
+function projectTaskExecutionToolCall(entry: unknown): unknown {
+  if (!isObjectRecord(entry)) {
+    if (typeof entry === 'string') {
+      return projectStringToJsonByteBudget(
+        entry,
+        TASK_EXECUTION_TOOL_CALL_DEFAULT_STRING_JSON_BYTE_BUDGET,
+      );
+    }
+    return safeJsonByteLength(entry) <=
+      TASK_EXECUTION_TOOL_CALL_SMALL_JSON_BYTE_BUDGET
+      ? entry
+      : {};
+  }
+  const compact: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(entry)) {
+    if (key === 'responseParts' || key === 'boundaryArtifact') continue;
+    if (key === 'args') {
+      if (
+        safeJsonByteLength(value) <=
+        TASK_EXECUTION_TOOL_CALL_ARGS_JSON_BYTE_BUDGET
+      ) {
+        defineProjectedProperty(compact, key, value);
+      }
+      continue;
+    }
+    if (typeof value === 'string') {
+      const budget =
+        TASK_EXECUTION_TOOL_CALL_JSON_BYTE_BUDGETS[key] ??
+        TASK_EXECUTION_TOOL_CALL_DEFAULT_STRING_JSON_BYTE_BUDGET;
+      defineProjectedProperty(
+        compact,
+        key,
+        projectStringToJsonByteBudget(value, budget),
+      );
+      continue;
+    }
+    if (
+      safeJsonByteLength(value) <=
+      TASK_EXECUTION_TOOL_CALL_SMALL_JSON_BYTE_BUDGET
+    ) {
+      defineProjectedProperty(compact, key, value);
+    }
+  }
+  return compact;
+}
+
+function minimalTaskExecutionFallback(
+  base: Record<string, unknown>,
+  callCount: number,
+): Record<string, unknown> {
+  const fallback: Record<string, unknown> = { type: 'task_execution' };
+  if (typeof base['status'] === 'string') {
+    defineProjectedProperty(
+      fallback,
+      'status',
+      projectStringToJsonByteBudget(base['status'], 64),
+    );
+  }
+  if (typeof base['subagentName'] === 'string') {
+    defineProjectedProperty(
+      fallback,
+      'subagentName',
+      projectStringToJsonByteBudget(base['subagentName'], 256),
+    );
+  }
+  defineProjectedProperty(fallback, 'toolCalls', []);
+  if (callCount > 0) {
+    defineProjectedProperty(fallback, 'toolCallsOmittedCount', callCount);
+  }
+  return fallback;
+}
+
+function packTaskExecutionToolCalls(
+  baseInput: Record<string, unknown>,
+  calls: readonly unknown[],
+): Record<string, unknown> {
+  let base = baseInput;
+  const maxBaseBytes =
+    ACP_TOOL_RESULT_TEXT_JSON_BYTE_BUDGET - TASK_EXECUTION_BASE_BUDGET_RESERVE;
+  if (safeJsonByteLength({ ...base, toolCalls: [] }) > maxBaseBytes) {
+    const projectedBase = fitJsonValueToBudget(base, maxBaseBytes - 16, 0);
+    base = isObjectRecord(projectedBase)
+      ? projectedBase
+      : { type: 'task_execution' };
+  }
+  let baseWithEmptyCalls = { ...base, toolCalls: [] };
+  let baseBytes = safeJsonByteLength(baseWithEmptyCalls);
+  if (baseBytes > ACP_TOOL_RESULT_TEXT_JSON_BYTE_BUDGET) {
+    const projectedBase = fitJsonValueToBudget(
+      base,
+      ACP_TOOL_RESULT_TEXT_JSON_BYTE_BUDGET - 64,
+      0,
+    );
+    base = isObjectRecord(projectedBase)
+      ? projectedBase
+      : { type: 'task_execution' };
+    baseWithEmptyCalls = { ...base, toolCalls: [] };
+    baseBytes = safeJsonByteLength(baseWithEmptyCalls);
+    if (baseBytes > ACP_TOOL_RESULT_TEXT_JSON_BYTE_BUDGET) {
+      return minimalTaskExecutionFallback(base, calls.length);
+    }
+  }
+
+  const totalCalls = calls.length;
+  const compactedCalls = calls.map(projectTaskExecutionToolCall);
+  const entryBytes = compactedCalls.map((entry) => safeJsonByteLength(entry));
+  const suffixBytes = new Array<number>(totalCalls + 1).fill(0);
+  for (let index = totalCalls - 1; index >= 0; index--) {
+    suffixBytes[index] = suffixBytes[index + 1] + entryBytes[index];
+  }
+
+  const priorOmitted =
+    typeof base['toolCallsOmittedCount'] === 'number' &&
+    Number.isInteger(base['toolCallsOmittedCount']) &&
+    base['toolCallsOmittedCount'] > 0
+      ? base['toolCallsOmittedCount']
+      : 0;
+  let retainedCount = totalCalls;
+  for (; retainedCount >= 0; retainedCount--) {
+    const omitted = totalCalls - retainedCount;
+    const totalOmitted = priorOmitted + omitted;
+    const omittedFieldBytes =
+      omitted > 0 && priorOmitted === 0
+        ? jsonByteLength({ toolCallsOmittedCount: totalOmitted }) - 1
+        : omitted > 0
+          ? jsonByteLength(totalOmitted) - jsonByteLength(priorOmitted)
+          : 0;
+    const totalBytes =
+      baseBytes +
+      suffixBytes[totalCalls - retainedCount] +
+      Math.max(0, retainedCount - 1) +
+      omittedFieldBytes;
+    if (totalBytes <= ACP_TOOL_RESULT_TEXT_JSON_BYTE_BUDGET) break;
+  }
+  if (retainedCount < 0) {
+    return minimalTaskExecutionFallback(base, priorOmitted + totalCalls);
+  }
+
+  const omitted = totalCalls - retainedCount;
+  const totalOmitted = priorOmitted + omitted;
+  const projected = {
+    ...baseWithEmptyCalls,
+    toolCalls: compactedCalls.slice(totalCalls - retainedCount),
+    ...(totalOmitted > 0 ? { toolCallsOmittedCount: totalOmitted } : {}),
+  };
+  return safeJsonByteLength(projected) <= ACP_TOOL_RESULT_TEXT_JSON_BYTE_BUDGET
+    ? projected
+    : minimalTaskExecutionFallback(base, priorOmitted + totalCalls);
+}
+
+function projectTaskExecutionRawOutput(
+  display: Record<string, unknown>,
+): Record<string, unknown> {
+  const base: Record<string, unknown> = {};
+  const rawToolCalls = display['toolCalls'];
+  for (const [key, value] of Object.entries(display)) {
+    if (key === 'toolCalls' && Array.isArray(value)) continue;
+    if (typeof value === 'string') {
+      const budget =
+        TASK_EXECUTION_FIELD_JSON_BYTE_BUDGETS[key] ??
+        TASK_EXECUTION_DEFAULT_STRING_JSON_BYTE_BUDGET;
+      defineProjectedProperty(
+        base,
+        key,
+        projectStringToJsonByteBudget(value, budget),
+      );
+      continue;
+    }
+    const budget =
+      key === 'pendingConfirmation'
+        ? TASK_EXECUTION_PENDING_CONFIRMATION_JSON_BYTE_BUDGET
+        : TASK_EXECUTION_NESTED_FIELD_JSON_BYTE_BUDGET;
+    const projected = fitJsonValueToBudget(value, budget, 0);
+    if (projected !== undefined) {
+      defineProjectedProperty(base, key, projected);
+    }
+  }
+  if (Array.isArray(rawToolCalls)) {
+    return packTaskExecutionToolCalls(base, rawToolCalls);
+  }
+  const projected = fitJsonValueToBudget(
+    base,
+    ACP_TOOL_RESULT_TEXT_JSON_BYTE_BUDGET,
+    0,
+  );
+  return isObjectRecord(projected) ? projected : {};
+}
+
+function projectStructuredRawOutput(value: unknown): unknown {
+  if (safeJsonByteLength(value) <= ACP_TOOL_RESULT_TEXT_JSON_BYTE_BUDGET) {
+    return value;
+  }
+  const projected = isTaskExecutionDisplay(value)
+    ? projectTaskExecutionRawOutput(value)
+    : fitJsonValueToBudget(value, ACP_TOOL_RESULT_TEXT_JSON_BYTE_BUDGET, 0);
+  if (
+    projected !== undefined &&
+    safeJsonByteLength(projected) <= ACP_TOOL_RESULT_TEXT_JSON_BYTE_BUDGET
+  ) {
+    return projected;
+  }
+  return { truncated: true };
+}
+
 function a2uiMeta(
   meta: Record<string, unknown> | undefined,
 ): { toolName?: string; serverId?: string } | undefined {
@@ -298,7 +661,14 @@ export function projectAcpToolResultUpdate(
 
   const projectedContent = content ? projectContent(content) : undefined;
   let projectedRawOutput: unknown =
-    typeof rawOutput === 'string' ? projectRawOutput(rawOutput) : undefined;
+    typeof rawOutput === 'string'
+      ? projectRawOutput(rawOutput)
+      : typeof rawOutput === 'object' &&
+          rawOutput !== null &&
+          !isShellResultDisplay(rawOutput) &&
+          !isMcpAppDisplay(rawOutput)
+        ? projectStructuredRawOutput(rawOutput)
+        : undefined;
   if (isShellResultDisplay(rawOutput)) {
     const structured = mapShellResultText(rawOutput, (text) => text);
     projectedRawOutput = isDeepStrictEqual(structured, rawOutput)

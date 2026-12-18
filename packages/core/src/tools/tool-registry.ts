@@ -28,6 +28,7 @@ import { DiscoveredMCPTool } from './mcp-tool.js';
 import { parse } from 'shell-quote';
 import { ToolErrorType } from './tool-error.js';
 import { AGENT_HOST_TOOL_NAMES, ToolNames } from './tool-names.js';
+import { findTurnedOffTools, type TurnedOffTools } from './turned-off-tools.js';
 import {
   MANAGED_RUNTIME_TOOL_NAMES,
   type ExecutionEnvironment,
@@ -1545,6 +1546,16 @@ export class ToolRegistry {
   getAllToolNames(): string[] {
     const names = new Set([...this.tools.keys(), ...this.factories.keys()]);
     return Array.from(names).filter((name) => this.isToolAvailable(name));
+  }
+
+  /**
+   * Of `names`, the built-in tools this session turned off; see
+   * {@link findTurnedOffTools}.
+   */
+  findTurnedOffTools(
+    names: readonly string[],
+  ): Promise<TurnedOffTools | undefined> {
+    return findTurnedOffTools(this.config, this.getAllToolNames(), names);
   }
 
   /**

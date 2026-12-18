@@ -158,6 +158,22 @@ afterEach(async () => {
 });
 
 describe('recordListedPrStates terminal write skipping', () => {
+  it('feeds the checked active sidecar and committed change without another listing', async () => {
+    const { runtime } = await createFixture([{ number: 42 }]);
+    githubMocks.fetchGitHubPullRequests.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [listedPr(42, 'merged')],
+    });
+    const observePrs = vi.fn();
+    await refreshWorkspaceSessionPrStates(runtime, undefined, { observePrs });
+    expect(observePrs).toHaveBeenNthCalledWith(1, runtime, SESSION_ID, [
+      expect.objectContaining({ state: 'open' }),
+    ]);
+    expect(observePrs).toHaveBeenNthCalledWith(2, runtime, SESSION_ID, [
+      expect.objectContaining({ state: 'merged' }),
+    ]);
+    expect(githubMocks.fetchGitHubPullRequests).toHaveBeenCalledTimes(1);
+  });
   it('skips rewrites for already-merged and already-closed PRs while still writing open PRs and reporting listedKeys', async () => {
     const { runtime, watchDir } = await createFixture([
       { number: 42, state: 'merged' },
@@ -263,6 +279,52 @@ describe('recordListedPrStates terminal write skipping', () => {
     expect(merged.kind === 'state' && merged.state.pending?.[0]?.type).toBe(
       'state_change',
     );
+  });
+
+  it('re-seeds the reopened watch clock when the listing sees a closed PR reopen before a full view', async () => {
+    const { runtime, watchDir } = await createFixture([
+      { number: 42, state: 'closed' },
+    ]);
+    const headSha = 'a'.repeat(40);
+    const endedWatch = {
+      startedAt: T0,
+      headSha,
+      failedChecks: [],
+      passed: true,
+      passedChecks: ['checks'],
+      checksPending: false,
+      checksAwaitedSince: null,
+      conflicting: false,
+    };
+    await writePrWatchState(watchDir, prIdentity(42), {
+      pr: prIdentity(42),
+      state: 'closed',
+      observedAt: T0,
+      headSha,
+      checks: 'none',
+      evalState: endedWatch,
+      endedWatch,
+    });
+    githubMocks.fetchGitHubPullRequests.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [listedPr(42, 'open')],
+    });
+    await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      prWatch: {
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: ALLOWED_HOSTS,
+      },
+      now: () => Date.parse(T1),
+    });
+    const reopened = await readPrWatchState(watchDir, prIdentity(42));
+    expect(reopened.kind).toBe('state');
+    if (reopened.kind === 'state') {
+      expect(reopened.state.state).toBe('open');
+      expect(reopened.state.evalState?.checksAwaitedSince).toBe(T1);
+      expect(reopened.state.evalState?.headSha).toBe(headSha);
+      expect(reopened.state.evalState?.passed).toBe(true);
+    }
   });
 
   it('writes once to backfill missing observedAt on a terminal file, then skips subsequent ticks', async () => {
