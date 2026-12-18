@@ -342,6 +342,29 @@ describe('desktop relay footer entry', () => {
     expect(desktopRelayTrigger()).not.toBeNull();
   });
 
+  it('renders an inline menu label and trailing chevron inside the desktop rail More menu', () => {
+    workspace.capabilities = { features: ['client_mcp_over_ws'] };
+    renderSidebar(undefined, true, 'rail');
+    const moreTrigger = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-rail-more-trigger]',
+    )!;
+    expect(moreTrigger).not.toBeNull();
+    act(() => moreTrigger.click());
+    const moreMenu = document.querySelector('[data-web-shell-sidebar-more]')!;
+    expect(moreMenu).not.toBeNull();
+    const trigger = moreMenu.querySelector<HTMLButtonElement>(
+      `button[aria-label="${DESKTOP_RELAY_LABEL}"]`,
+    )!;
+    expect(trigger).not.toBeNull();
+    expect(
+      trigger.closest('[data-web-shell-more-section="bridge"]'),
+    ).not.toBeNull();
+    expect(
+      trigger.querySelector('[data-web-shell-more-label]')?.textContent,
+    ).toBe(DESKTOP_RELAY_LABEL);
+    expect(trigger.querySelectorAll('svg').length).toBeGreaterThanOrEqual(2);
+  });
+
   it('is hidden by default inside the desktop shell', () => {
     setDesktopShell(true);
     workspace.capabilities = { features: ['client_mcp_over_ws'] };

@@ -64,7 +64,7 @@ export interface SidebarFooterProps {
   onSettingsClick: () => void;
   /** Null hides the theme toggle. */
   themeControl: SidebarFooterThemeControl | null;
-  /** Host appearance controls paired with the theme toggle in the rail More menu. */
+  /** Host appearance controls paired with the theme toggle (plain footer and rail More menu). */
   appearanceActions?: ReactNode;
   /** Host navigation/status buttons between the theme toggle and custom items. */
   actions?: ReactNode;
