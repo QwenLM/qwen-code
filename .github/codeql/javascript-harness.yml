@@ -1,0 +1,16 @@
+name: 'JavaScript (harness)'
+
+paths:
+  - 'packages/harness'
+  - 'packages/qwen'
+
+paths-ignore:
+  - '**/*.test.*'
+  - '**/*.spec.*'
+  - '**/__tests__/**'
+  - '**/__mocks__/**'
+  - '**/test-utils/**'
+  - '**/test-support/**'
+  - '**/__fixtures__/**'
+  - '**/fixtures/**'
+  - '**/*.stories.*'

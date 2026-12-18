@@ -1,0 +1,15 @@
+name: 'JavaScript (web-shell)'
+
+paths:
+  - 'packages/web-shell'
+
+paths-ignore:
+  - '**/*.test.*'
+  - '**/*.spec.*'
+  - '**/__tests__/**'
+  - '**/__mocks__/**'
+  - '**/test-utils/**'
+  - '**/test-support/**'
+  - '**/__fixtures__/**'
+  - '**/fixtures/**'
+  - '**/*.stories.*'
