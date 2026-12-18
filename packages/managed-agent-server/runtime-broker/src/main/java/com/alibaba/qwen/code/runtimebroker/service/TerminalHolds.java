@@ -63,6 +63,7 @@ final class TerminalHolds {
     // the hold dischargeable, or the Session close wedges permanently. The
     // mark is re-established whenever a reusing attach reconnects, so it
     // survives a broker restart (old relay connections drop on restart).
+    private static final int REUSED_HOLDS_PRUNE_THRESHOLD = 256;
     private final Set<String> reusedHolds = ConcurrentHashMap.newKeySet();
 
     TerminalHolds(RuntimeBrokerService broker,
@@ -224,6 +225,12 @@ final class TerminalHolds {
                         ToolExecutionRecord active = activeTerminalHold(context);
                         if (active != null) {
                             requireTerminalHoldOwner(active, harness, runtime);
+                            if (reusedHolds.size() >= REUSED_HOLDS_PRUNE_THRESHOLD) {
+                                reusedHolds.removeIf(id -> {
+                                    ToolExecutionRecord row = executionRepository.findByExecutionCallId(id);
+                                    return row == null || row.isTerminal();
+                                });
+                            }
                             reusedHolds.add(active.getExecutionCallId());
                         }
                     } finally {
@@ -274,7 +281,6 @@ final class TerminalHolds {
                         result.put("capture", null);
                         settled = executionRepository.settlePrepared(
                                 active, result, clock.instant());
-                        reusedHolds.remove(callId);
                     } finally {
                         context.unlock();
                     }
@@ -296,5 +302,11 @@ final class TerminalHolds {
                     }
                     throw new CompletionException(cause);
                 });
+    }
+
+    void clearReused(String executionCallId) {
+        if (executionCallId != null) {
+            reusedHolds.remove(executionCallId);
+        }
     }
 }

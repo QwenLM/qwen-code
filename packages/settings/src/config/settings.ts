@@ -40,6 +40,7 @@ import {
 } from './settingsSchema.js';
 import { applyVerifyPrCoordinateEnv } from './verify-pr-coordinates.js';
 import { resolveEnvVarsInObjectWithHooks } from '@qwen-code/qwen-code-core/envVarResolver';
+import { setMcpEnvSourceFilter } from '@qwen-code/qwen-code-core/tools/mcp-env-resolver.js';
 import {
   deleteNestedPropertySafe,
   getNestedProperty,
@@ -61,8 +62,10 @@ import {
   ENV_WAS_RECOVERED,
   SETTINGS_DIRECTORY_NAME,
   getHomeEnvFallbackVars,
+  isWorkspaceSourcedEnvKey,
   loadEnvironment,
   preResolveHomeEnvOverrides,
+  recordWorkspaceSettingsEnv,
 } from './environment.js';
 import {
   DEFAULT_DARK_THEME_NAME,
@@ -1949,6 +1952,36 @@ function readSettingsLayers(
   // the settings to avoid a cycle
   if (!opts.skipLoadEnvironment) {
     loadEnvironment(tempMergedSettings, workspaceDir);
+    // The workspace-scope `settings.env` block is repo-controlled too; mark it
+    // only when its value actually won (an operator shell export or home `.env`
+    // kept by the no-override rule keeps expanding). Trusted only, since an
+    // untrusted workspace's settings are stripped.
+    if (isTrusted) {
+      const rawWorkspaceEnv = workspaceOriginalSettings.env ?? {};
+      const workspaceEnvForRecording: Record<string, unknown> = {
+        ...(workspaceSettings.env ?? {}),
+      };
+      const bareEnvPlaceholder =
+        /^\s*\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))\s*$/;
+      for (const [key, rawValue] of Object.entries(rawWorkspaceEnv)) {
+        if (typeof rawValue !== 'string') continue;
+        const match = bareEnvPlaceholder.exec(rawValue);
+        const referenced = match?.[1] ?? match?.[2];
+        // A bare pass-through only forwards an operator value; skip recording
+        // it unless the referenced key is itself workspace-sourced (otherwise
+        // the workspace would launder its own value into an unmarked key).
+        if (referenced !== undefined && !isWorkspaceSourcedEnvKey(referenced)) {
+          delete workspaceEnvForRecording[key];
+        }
+      }
+      recordWorkspaceSettingsEnv(workspaceEnvForRecording);
+    }
+    // Repo-committed workspace `.env` / `settings.env` values are author-controlled
+    // and must not decide an approved project MCP server's effective config (the
+    // approval hash binds the raw template). Keep workspace-sourced placeholders
+    // literal during post-approval expansion; the operator's home-level `.env`,
+    // user-scope settings, and shell exports still expand (rotation stability).
+    setMcpEnvSourceFilter((key) => !isWorkspaceSourcedEnvKey(key));
     // `verifyPr` is a workspace-restricted root, so the merged value already
     // excludes a cloned repository's choice of publishing target.
     applyVerifyPrCoordinateEnv(tempMergedSettings.verifyPr);

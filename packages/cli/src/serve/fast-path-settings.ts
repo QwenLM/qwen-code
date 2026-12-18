@@ -37,6 +37,7 @@ import {
 } from '@qwen-code/settings/config/trust-precedence.js';
 import { publishPendingCompileCache } from '@qwen-code/settings/config/compile-cache.js';
 import { captureEnvironmentBeforeLoad } from '@qwen-code/settings/config/environment-snapshot.js';
+import { recordWorkspaceSourcedEnvKeys } from '@qwen-code/settings/config/environment.js';
 import type { Settings } from '@qwen-code/settings/config/settingsSchema.js';
 import { resolveEnvVarsInObject } from '@qwen-code/qwen-code-core/envVarResolver';
 
@@ -73,6 +74,12 @@ export type ServeFastPathSettings = Pick<
    * raises through getSettingsWarnings.
    */
   ignoredWorkspaceKeys?: string[];
+  /**
+   * Workspace-scope `settings.env` keys whose declared value is the merged
+   * value. Lets the environment apply record provenance only for workspace-
+   * controlled entries, not a user/system-scope `settings.env` entry.
+   */
+  workspaceEnvKeys?: string[];
 };
 const V2_SETTINGS_VERSION = 2;
 type CachedTrustRule = TrustPrecedenceRule<string>;
@@ -338,6 +345,12 @@ export function loadServeFastPathEnvironment(
         }
         if (!Object.hasOwn(process.env, key)) {
           process.env[key] = parsedEnv[key];
+          // The fast-path writes process.env before loadEnvironment runs, so it
+          // must record workspace provenance itself (loadEnvironment's
+          // no-override rule cannot retro-mark keys already present).
+          if (!isHomeScopedEnvFile) {
+            recordWorkspaceSourcedEnvKeys([key]);
+          }
         }
       }
       rejectedLoaderKeys.push(
@@ -359,6 +372,11 @@ export function loadServeFastPathEnvironment(
       if (isLoaderEnvKey(key)) continue;
       if (!Object.hasOwn(process.env, key) && typeof value === 'string') {
         process.env[key] = value;
+        // The merged block also carries operator-scope entries; only a
+        // workspace-declared value that won the merge is repo provenance.
+        if (settings.workspaceEnvKeys?.includes(key)) {
+          recordWorkspaceSourcedEnvKeys([key]);
+        }
       }
     }
     rejectedLoaderKeys.push(
@@ -1004,10 +1022,17 @@ export function loadServeFastPathSettings(
       channels: workspaceFromDisk.serve.channels,
     };
   }
+  const workspaceEnv = workspace.env ?? {};
+  const workspaceEnvKeys = Object.keys(workspaceEnv).filter(
+    (key) => merged.env?.[key] === workspaceEnv[key],
+  );
   const resolved = resolveEnvVarsInObject(
     merged as Settings,
     homeEnvFallback as Record<string, string>,
   ) as ServeFastPathSettings;
+  if (workspaceEnvKeys.length > 0) {
+    resolved.workspaceEnvKeys = workspaceEnvKeys;
+  }
   if (ignoredWorkspaceKeys.length > 0) {
     resolved.ignoredWorkspaceKeys = ignoredWorkspaceKeys;
   }
