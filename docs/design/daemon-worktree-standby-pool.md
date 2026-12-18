@@ -61,12 +61,12 @@ config file.
 
 ### 2. Standby Worktree Pool (`packages/cli/src/serve/worktree-standby-pool.ts`)
 
-- **Bounded & Lazy**: Default capacity is `1` per trusted local workspace
-  (`DEFAULT_WORKTREE_STANDBY_POOL_SIZE = 1`); setting `size: 0`
-  (`worktreeStandbyPoolSize: 0`) disables the pool completely. Daemon startup
-  never spawns `git` worktree processes; replenishment begins asynchronously
-  only after the first `POST /session { worktree }` succeeds (or an explicit
-  `warm()` call).
+- **Bounded & Lazy**: Resident daemons run a fixed capacity of `1` per trusted
+  local workspace (`DEFAULT_WORKTREE_STANDBY_POOL_SIZE = 1`). Embedders/tests
+  can disable or resize the pool by injecting `deps.worktreeStandbyPools`.
+  Daemon startup never spawns `git` worktree processes; replenishment begins
+  asynchronously only after the first `POST /session { worktree }` succeeds (or
+  an explicit `warm()` call).
 - **Pre-warm Gates & Backoff**:
   - Skips warming silently when `isOverloaded()` (CPU load / event-loop lag
     admission monitor) or `isDiskConstrained()` (disk space monitor level is
@@ -122,9 +122,9 @@ config file.
   to `createUserWorktree` on miss, and trigger `warmForWorkspace(...)`
   asynchronously after cold creation succeeds.
 - `packages/cli/src/serve/server.ts` & `packages/cli/src/serve/run-qwen-serve.ts`:
-  Resident daemon runs (`manageScheduledTaskSessions: true`) default to
+  Resident daemon runs (`manageScheduledTaskSessions: true`) run with
   `size = 1`; direct test/embed `createServeApp` defaults to `size = 0` unless
-  configured via `worktreeStandbyPoolSize` or injected `worktreeStandbyPools`.
+  `deps.worktreeStandbyPools` is injected.
   Workspace removal (`onWorkspaceRemoved` + runtime drain hook) calls
   `disposeWorkspace`, and daemon shutdown drain calls `disposeAll`.
 

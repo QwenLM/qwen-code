@@ -4727,8 +4727,21 @@ export class GitWorktreeService {
 
     if (!hooksPath) {
       try {
-        const resolvedCommonDir =
-          fastRead.commonDir ?? (await this.repoLayout.getCommonDir());
+        // Use the lexical `<sourceRepoPath>/.git` spelling when it is a real
+        // directory so the written value matches `git rev-parse
+        // --git-common-dir` from sourceRepoPath (the fast read's realpath
+        // commonDir would change the configured value on macOS) without
+        // spawning git; linked worktrees/separate gitdirs fall back to layout.
+        let resolvedCommonDir: string | null = null;
+        const sourceGitDir = path.join(this.sourceRepoPath, '.git');
+        try {
+          if ((await fs.stat(sourceGitDir)).isDirectory()) {
+            resolvedCommonDir = sourceGitDir;
+          }
+        } catch {
+          resolvedCommonDir = null;
+        }
+        resolvedCommonDir ??= await this.repoLayout.getCommonDir();
         const candidate = path.join(resolvedCommonDir, 'hooks');
         await fs.stat(candidate);
         hooksPath = candidate;
@@ -5201,8 +5214,8 @@ export class GitWorktreeService {
       const target = await this.computeWorktreeExcludeTarget(slug);
       if (!target) return;
       await withExcludeMutationLock(target.excludePath, async () => {
-        // Re-read immediately before writing so a concurrent create's appended
-        // rule is not silently dropped by a stale snapshot.
+        // The lock serializes in-process exclude mutations (marker writes, rule
+        // appends, removals); cross-process writers are out of scope.
         let existing: string;
         try {
           existing = await fs.readFile(target.excludePath, 'utf8');
@@ -5213,20 +5226,7 @@ export class GitWorktreeService {
         const lines = existing.split('\n');
         const filtered = lines.filter((line) => line.trim() !== target.rule);
         if (filtered.length === lines.length) return;
-        // Second read narrows the race window: a concurrent append between the
-        // first read and here is preserved.
-        let latest: string;
-        try {
-          latest = await fs.readFile(target.excludePath, 'utf8');
-        } catch {
-          latest = existing;
-        }
-        const latestLines = latest.split('\n');
-        const latestFiltered = latestLines.filter(
-          (line) => line.trim() !== target.rule,
-        );
-        if (latestFiltered.length === latestLines.length) return;
-        await atomicWriteFile(target.excludePath, latestFiltered.join('\n'));
+        await atomicWriteFile(target.excludePath, filtered.join('\n'));
       });
     } catch (error) {
       debugLogger.warn(

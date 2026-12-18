@@ -111,6 +111,27 @@ describe('parseGitConfigHooksPath', () => {
       kind: 'fallback',
     });
   });
+
+  it('falls back on line continuations in any section or key', () => {
+    expect(
+      parseGitConfigHooksPath(
+        '[alias]\n\tx = !echo \\\n[core]\n\thooksPath = /tmp/phantom\n',
+      ),
+    ).toEqual({ kind: 'fallback' });
+    expect(
+      parseGitConfigHooksPath(
+        '[core]\n\tbare = true \\\n\thooksPath = /tmp/phantom\n',
+      ),
+    ).toEqual({ kind: 'fallback' });
+    expect(
+      parseGitConfigHooksPath('[core]\n\thooksPath = /tmp/hooks \\\n'),
+    ).toEqual({ kind: 'fallback' });
+    expect(
+      parseGitConfigHooksPath(
+        '[core]\n\tbare = "x\\\\"\n\thooksPath = /tmp/hooks\n',
+      ),
+    ).toEqual({ kind: 'found', value: '/tmp/hooks' });
+  });
 });
 
 describe('configureHooksPath fast path and standby prefix helpers', () => {
@@ -184,6 +205,33 @@ describe('configureHooksPath fast path and standby prefix helpers', () => {
       { cwd: wtPath, encoding: 'utf8' },
     ).trim();
     expect(effective).toBe(customHooks);
+  });
+
+  it('keeps the configured hooksPath spelling aligned with the source repo path', async () => {
+    const repo = await makeTempGitRepo();
+    const aliasParent = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-hooks-alias-'),
+    );
+    tempDirs.push(aliasParent);
+    const aliasRepo = path.join(aliasParent, 'repo-link');
+    await fs.symlink(repo, aliasRepo, 'dir');
+
+    const wtPath = path.join(repo, '.qwen', 'worktrees', 'symlink-spelling');
+    await fs.mkdir(path.dirname(wtPath), { recursive: true });
+    execFileSync('git', ['worktree', 'add', '--detach', wtPath, 'HEAD'], {
+      cwd: repo,
+      stdio: 'ignore',
+    });
+
+    const service = new GitWorktreeService(aliasRepo);
+    await service.configureHooksPath(wtPath);
+
+    const effective = execFileSync(
+      'git',
+      ['config', '--local', 'core.hooksPath'],
+      { cwd: wtPath, encoding: 'utf8' },
+    ).trim();
+    expect(effective).toBe(path.join(aliasRepo, '.git', 'hooks'));
   });
 
   it('sets core.hooksPath to .husky when unset in local config', async () => {

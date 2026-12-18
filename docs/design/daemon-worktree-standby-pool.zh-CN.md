@@ -34,7 +34,7 @@
 
 ### 2. Standby Worktree 池（`packages/cli/src/serve/worktree-standby-pool.ts`）
 
-- **有界与惰性**：每个可信本地工作区默认容量 `1`（`DEFAULT_WORKTREE_STANDBY_POOL_SIZE = 1`），支持 `size: 0`（`worktreeStandbyPoolSize: 0`）关闭。daemon 启动阶段绝不执行 git 预热，仅在首次 `POST /session { worktree }` 完成后（或显式调用 `warm()`）异步后台补充。
+- **有界与惰性**：常驻 daemon 每个可信本地工作区固定容量 `1`（`DEFAULT_WORKTREE_STANDBY_POOL_SIZE = 1`）；嵌入式/测试场景可通过注入 `deps.worktreeStandbyPools` 关闭或调整容量。daemon 启动阶段绝不执行 git 预热，仅在首次 `POST /session { worktree }` 完成后（或显式调用 `warm()`）异步后台补充。
 - **预建门控与退避**：
   - `isOverloaded()`（CPU 负载 / 事件循环延迟准入监控）或 `isDiskConstrained()`（磁盘水位 `warning` / `critical`）为真时静默跳过。
   - 在路由边界跳过 SSH 工作区与不可信工作区。
@@ -60,7 +60,7 @@
 ### 3. Daemon 接入点
 
 - `packages/cli/src/serve/routes/session.ts`：`POST /session` 对可信本地工作区优先调用 `worktreeStandbyPools.claimForWorkspace(...)`，miss 时回退 `createUserWorktree`，冷建成功后异步调用 `warmForWorkspace(...)`。
-- `packages/cli/src/serve/server.ts` 与 `packages/cli/src/serve/run-qwen-serve.ts`：常驻 daemon（`manageScheduledTaskSessions: true`）默认容量 `1`；直接调用 `createServeApp` 的单测/嵌入式场景默认 `0`（可通过 `worktreeStandbyPoolSize` 或注入 `worktreeStandbyPools` 开启）。工作区移除（`onWorkspaceRemoved` + 运行时 drain 钩子）调用 `disposeWorkspace`，daemon 退出 drain 调用 `disposeAll`。
+- `packages/cli/src/serve/server.ts` 与 `packages/cli/src/serve/run-qwen-serve.ts`：常驻 daemon（`manageScheduledTaskSessions: true`）容量固定 `1`；直接调用 `createServeApp` 的单测/嵌入式场景默认 `0`（注入 `deps.worktreeStandbyPools` 可开启或调整容量）。工作区移除（`onWorkspaceRemoved` + 运行时 drain 钩子）调用 `disposeWorkspace`，daemon 退出 drain 调用 `disposeAll`。
 
 ## 风险与应对
 

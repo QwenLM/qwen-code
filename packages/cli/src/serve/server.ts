@@ -2468,7 +2468,6 @@ export function createServeApp(
   const ownedStandbyPools =
     deps.worktreeStandbyPools === undefined
       ? createServeWorktreeStandbyPools({
-          configuredSize: opts.worktreeStandbyPoolSize,
           residentDaemon: deps.manageScheduledTaskSessions === true,
           getLoadAdmissionSnapshot: healthMonitors.getLoadAdmissionSnapshot,
           getDiskSpaceSnapshot: healthMonitors.getDiskSpaceSnapshot,

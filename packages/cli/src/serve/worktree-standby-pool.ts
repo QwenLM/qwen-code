@@ -327,16 +327,6 @@ export class WorktreeStandbyPool {
       return;
     }
 
-    if (
-      typeof service.getUserWorktreesDir !== 'function' ||
-      typeof service.isGitRepository !== 'function'
-    ) {
-      this.recordWarmFailure(
-        new Error('GitWorktreeService unavailable for standby warm'),
-      );
-      return;
-    }
-
     let isRepo = false;
     try {
       isRepo = await service.isGitRepository();
@@ -433,7 +423,11 @@ export class WorktreeStandbyPool {
             signal,
           },
         );
-        if (this.disposed || signal.aborted) {
+        if (
+          this.disposed ||
+          signal.aborted ||
+          this.entries.length >= this.size
+        ) {
           await this.removeStandbyPath(
             service,
             standbyPath,
@@ -719,6 +713,11 @@ export class WorktreeStandbyPool {
           slug,
           targetExcludeRuleAdded,
         );
+        if (entry.customExcludeRuleAdded) {
+          await service
+            .removeCustomWorktreeExcludeRule(entry.name)
+            .catch(() => undefined);
+        }
       } else {
         await this.removeStandbyPath(
           service,
@@ -824,6 +823,7 @@ export class WorktreeStandbyPoolManager {
   private readonly isOverloaded?: () => boolean;
   private readonly isDiskConstrained?: () => boolean;
   private readonly pools = new Map<string, WorktreeStandbyPool>();
+  private readonly pendingDisposals = new Map<string, Promise<void>>();
   private disposed = false;
 
   constructor(options: WorktreeStandbyPoolManagerOptions = {}) {
@@ -903,6 +903,16 @@ export class WorktreeStandbyPoolManager {
       env?: Readonly<NodeJS.ProcessEnv>;
     },
   ): Promise<void> {
+    const key = this.poolKey(workspaceCwd, options?.worktreeRoot);
+    const pending = this.pendingDisposals.get(key);
+    if (pending) {
+      return pending.then(() => {
+        if (this.pendingDisposals.get(key) === pending) {
+          this.pendingDisposals.delete(key);
+        }
+        return this.warmForWorkspace(workspaceCwd, options);
+      });
+    }
     const pool = this.getOrCreatePool(
       workspaceCwd,
       options?.worktreeRoot,
@@ -916,34 +926,50 @@ export class WorktreeStandbyPoolManager {
 
   async disposeWorkspace(workspaceCwd: string): Promise<void> {
     const prefix = `${workspaceCwd}\0`;
-    const toDispose: WorktreeStandbyPool[] = [];
+    const toDispose: Array<{ key: string; pool: WorktreeStandbyPool }> = [];
     for (const [key, pool] of this.pools.entries()) {
       if (key.startsWith(prefix)) {
         this.pools.delete(key);
-        toDispose.push(pool);
+        toDispose.push({ key, pool });
       }
     }
-    await Promise.allSettled(toDispose.map((pool) => pool.dispose()));
+    const work = Promise.allSettled(
+      toDispose.map(({ pool }) => pool.dispose()),
+    ).then(() => undefined);
+    for (const { key } of toDispose) {
+      const previous = this.pendingDisposals.get(key);
+      const settled = previous
+        ? Promise.all([previous, work]).then(() => undefined)
+        : work;
+      this.pendingDisposals.set(key, settled);
+      void settled.finally(() => {
+        if (this.pendingDisposals.get(key) === settled) {
+          this.pendingDisposals.delete(key);
+        }
+      });
+    }
+    await work;
   }
 
   async disposeAll(): Promise<void> {
     this.disposed = true;
     const all = [...this.pools.values()];
     this.pools.clear();
-    await Promise.allSettled(all.map((pool) => pool.dispose()));
+    const pending = [...this.pendingDisposals.values()];
+    await Promise.allSettled([
+      ...all.map((pool) => pool.dispose()),
+      ...pending,
+    ]);
   }
 }
 
 export function createServeWorktreeStandbyPools(options: {
-  configuredSize?: number;
   residentDaemon: boolean;
   getLoadAdmissionSnapshot?: () => { overloaded: boolean };
   getDiskSpaceSnapshot?: () => { enabled: boolean; level: string };
 }): WorktreeStandbyPoolManager {
   return new WorktreeStandbyPoolManager({
-    size:
-      options.configuredSize ??
-      (options.residentDaemon ? DEFAULT_WORKTREE_STANDBY_POOL_SIZE : 0),
+    size: options.residentDaemon ? DEFAULT_WORKTREE_STANDBY_POOL_SIZE : 0,
     isOverloaded: () =>
       options.getLoadAdmissionSnapshot?.().overloaded === true,
     isDiskConstrained: () => {

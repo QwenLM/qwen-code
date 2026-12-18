@@ -41,6 +41,13 @@ export function parseGitConfigHooksPath(
   let foundValue: string | undefined;
 
   for (const rawLine of content.split(/\r?\n/)) {
+    let trailingBackslashes = 0;
+    for (let i = rawLine.length - 1; i >= 0 && rawLine[i] === '\\'; i -= 1) {
+      trailingBackslashes += 1;
+    }
+    if (trailingBackslashes % 2 === 1) {
+      return { kind: 'fallback' };
+    }
     const trimmed = rawLine.trim();
     if (
       trimmed.length === 0 ||

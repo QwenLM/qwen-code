@@ -52,6 +52,12 @@ async function createGitRepo(): Promise<{
   return { repoDir, initialHead };
 }
 
+async function readExclude(repoDir: string): Promise<string> {
+  return fs
+    .readFile(path.join(repoDir, '.git', 'info', 'exclude'), 'utf8')
+    .catch(() => '');
+}
+
 afterEach(async () => {
   vi.restoreAllMocks();
   for (const pool of poolsToDispose.splice(0, poolsToDispose.length)) {
@@ -614,5 +620,159 @@ describe('WorktreeStandbyPool', () => {
     });
     expect(createSpy).toHaveBeenCalledTimes(1);
     expect(pool!.readyCount).toBe(1);
+  });
+
+  it('tracks custom-root exclude rules across dispose, claim, and post-move failure', async () => {
+    const { repoDir } = await createGitRepo();
+    const customRoot = path.join(repoDir, '.trees');
+    let blockWarm = false;
+
+    const disposePool = new WorktreeStandbyPool(repoDir, {
+      size: 1,
+      worktreeRoot: '.trees',
+      isOverloaded: () => blockWarm,
+    });
+    poolsToDispose.push(disposePool);
+    await disposePool.warm();
+    expect(disposePool.readyCount).toBe(1);
+    expect(await readExclude(repoDir)).toMatch(
+      /\/\.trees\/\.standby-[0-9a-f]{8}\//,
+    );
+    await disposePool.dispose();
+    expect(await readExclude(repoDir)).not.toContain('/.trees/.standby-');
+
+    blockWarm = false;
+    const claimPool = new WorktreeStandbyPool(repoDir, {
+      size: 1,
+      worktreeRoot: '.trees',
+      isOverloaded: () => blockWarm,
+    });
+    poolsToDispose.push(claimPool);
+    await claimPool.warm();
+    expect(claimPool.readyCount).toBe(1);
+    blockWarm = true;
+    const claimed = await claimPool.claim({
+      slug: 'custom-ok',
+      baseBranch: 'main',
+    });
+    expect(claimed).not.toBeNull();
+    const afterClaim = await readExclude(repoDir);
+    expect(afterClaim).toContain('/.trees/custom-ok/');
+    expect(afterClaim).not.toContain('/.trees/.standby-');
+
+    blockWarm = false;
+    const failPool = new WorktreeStandbyPool(repoDir, {
+      size: 1,
+      worktreeRoot: '.trees',
+      isOverloaded: () => blockWarm,
+    });
+    poolsToDispose.push(failPool);
+    await failPool.warm();
+    blockWarm = true;
+    const carrySpy = vi
+      .spyOn(GitWorktreeService.prototype, 'carryDirtyStateToWorktree')
+      .mockResolvedValue({ success: false, error: 'simulated conflict' });
+    const failed = await failPool.claim({
+      slug: 'custom-fail',
+      baseBranch: 'main',
+      carryDirtyState: true,
+      dirtyStateSource: repoDir,
+    });
+    carrySpy.mockRestore();
+    expect(failed).toBeNull();
+    const afterFail = await readExclude(repoDir);
+    expect(afterFail).not.toContain('/.trees/.standby-');
+    expect(afterFail).not.toContain('/.trees/custom-fail/');
+    await expect(
+      fs.access(path.join(customRoot, 'custom-fail')),
+    ).rejects.toThrow();
+    expect(gitSync(repoDir, ['status', '--porcelain'])).not.toContain('.trees');
+  });
+
+  it('discards a freshly warmed standby when a concurrent claim already refilled the pool', async () => {
+    const { repoDir } = await createGitRepo();
+    const pool = new WorktreeStandbyPool(repoDir, { size: 1 });
+    poolsToDispose.push(pool);
+
+    const realEnsure = GitWorktreeService.prototype.ensureWorktreesGitignored;
+    let markReached!: () => void;
+    const reached = new Promise<void>((resolve) => {
+      markReached = resolve;
+    });
+    let releaseGate!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseGate = resolve;
+    });
+    const ensureSpy = vi
+      .spyOn(GitWorktreeService.prototype, 'ensureWorktreesGitignored')
+      .mockImplementation(async function (
+        this: GitWorktreeService,
+        slug?: string,
+      ) {
+        const added = await realEnsure.call(this, slug);
+        markReached();
+        await gate;
+        return added;
+      });
+
+    const warming = pool.warm();
+    await reached;
+    const internals = pool as unknown as {
+      entries: Array<Record<string, unknown>>;
+    };
+    internals.entries.push({
+      name: `${STANDBY_WORKTREE_PREFIX}fake0001`,
+      path: path.join(repoDir, '.qwen', 'worktrees', '.standby-fake0001'),
+      headCommit: 'deadbeef',
+      createdAt: Date.now(),
+      customExcludeRuleAdded: false,
+    });
+    releaseGate();
+    await warming;
+    ensureSpy.mockRestore();
+
+    expect(pool.readyCount).toBe(1);
+    const remaining = (
+      await fs.readdir(path.join(repoDir, '.qwen', 'worktrees'))
+    ).filter(isStandbyWorktreeName);
+    expect(remaining).toHaveLength(0);
+    expect(await readExclude(repoDir)).not.toContain('.standby-');
+  });
+
+  it('waits for an in-flight workspace disposal before replacing the pool', async () => {
+    const { repoDir } = await createGitRepo();
+    const manager = new WorktreeStandbyPoolManager({ size: 1 });
+    poolsToDispose.push({ dispose: () => manager.disposeAll() });
+    await manager.warmForWorkspace(repoDir);
+    const firstPool = manager.getPool(repoDir);
+    expect(firstPool).toBeDefined();
+    expect(firstPool!.readyCount).toBe(1);
+
+    let releaseDispose!: () => void;
+    const disposeGate = new Promise<void>((resolve) => {
+      releaseDispose = resolve;
+    });
+    const originalDispose = WorktreeStandbyPool.prototype.dispose;
+    const disposeSpy = vi
+      .spyOn(WorktreeStandbyPool.prototype, 'dispose')
+      .mockImplementation(function (this: WorktreeStandbyPool) {
+        return disposeGate.then(() => originalDispose.call(this));
+      });
+
+    const disposing = manager.disposeWorkspace(repoDir);
+    const warming = manager.warmForWorkspace(repoDir);
+    expect(manager.getPool(repoDir)).toBeUndefined();
+    releaseDispose();
+    await Promise.all([disposing, warming]);
+    disposeSpy.mockRestore();
+
+    const replacement = manager.getPool(repoDir);
+    expect(replacement).toBeDefined();
+    expect(replacement).not.toBe(firstPool);
+    expect(replacement!.readyCount).toBe(1);
+    const dirs = (
+      await fs.readdir(path.join(repoDir, '.qwen', 'worktrees'))
+    ).filter(isStandbyWorktreeName);
+    expect(dirs).toHaveLength(1);
   });
 });
