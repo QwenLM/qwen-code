@@ -811,6 +811,9 @@ describe.skipIf(process.platform === 'win32')(
       expect(missingIndexError?.message).not.toContain(
         'commit -m "Untrack managed local data"',
       );
+      expect(missingIndexError?.message).toContain(
+        'Removing current tracking does not erase reachable history',
+      );
     });
 
     it('fails closed when git is unavailable and .git has HEAD or index', async () => {
