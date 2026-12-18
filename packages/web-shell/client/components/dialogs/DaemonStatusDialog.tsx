@@ -1499,7 +1499,8 @@ function DaemonStatusDialogInner({
     fullReport !== undefined &&
     (!summaryReport ||
       isFullReportFresher(summaryTs, fullTs, Boolean(summary.error)));
-  const overloadReport = fullFresherThanSummary ? fullReport : report;
+  const overloadReport =
+    fullFresherThanSummary && fullTargetMatchesSelection ? fullReport : report;
   const liveLoadAdmission = overloadReport?.runtime.loadAdmission;
 
   // The strip scrolls horizontally with its scrollbar hidden, so a selected tab
@@ -1943,9 +1944,7 @@ function DaemonStatusDialogInner({
   };
 
   const { daemon, runtime, security, limits, capabilities } = report;
-  const resolvedOverloadReport = fullTargetMatchesSelection
-    ? (overloadReport ?? report)
-    : report;
+  const resolvedOverloadReport = overloadReport ?? report;
   const liveDiskSpace = resolvedOverloadReport.runtime.diskSpace;
   const liveCleanup = resolvedOverloadReport.runtime.cleanup;
   const freshDaemon = resolvedOverloadReport.daemon;

@@ -340,6 +340,79 @@ describe('DaemonStatusDialog wiring for tree pressure, perf card, and workspace 
     expect(exported).toContain('Process: rss=180.0 MiB');
   });
 
+  it('keeps live load admission on the fresher summary when a newer full report belongs to another diagnostics workspace target', () => {
+    const workspaces = [
+      {
+        id: 'ws-primary',
+        cwd: '/work/primary',
+        displayName: 'primary',
+        primary: true,
+        trusted: true,
+      },
+      {
+        id: 'ws-sec',
+        cwd: '/work/secondary',
+        displayName: 'secondary',
+        primary: false,
+        trusted: true,
+      },
+    ];
+    const summary = makeDaemonStatusReport({
+      generatedAt: '2026-12-18T08:05:00.000Z',
+      workspaces,
+      runtime: {
+        ...makeDaemonStatusReport().runtime,
+        loadAdmission: {
+          enabled: true,
+          overloaded: false,
+          reason: null,
+          loadRatio: 0.2,
+          eventLoopLagP99Ms: 10,
+          sampledAtMs: 1000,
+        },
+      },
+    });
+    const otherTargetFull = makeDaemonStatusReport({
+      detail: 'full',
+      generatedAt: '2026-12-18T08:06:00.000Z',
+      workspaces,
+      runtime: {
+        ...summary.runtime,
+        loadAdmission: {
+          enabled: true,
+          overloaded: true,
+          reason: 'cpu_load',
+          loadRatio: 0.95,
+          eventLoopLagP99Ms: 120,
+          sampledAtMs: 2000,
+        },
+      },
+      full: {
+        sessions: [],
+        acpConnections: [],
+        workspace: {},
+        workspaceTarget: {
+          id: 'ws-sec',
+          cwd: '/work/secondary',
+          displayName: 'secondary',
+          primary: false,
+        },
+        auth: { supportedDeviceFlowProviders: [], pendingDeviceFlowCount: 0 },
+      },
+    });
+
+    summaryState = { report: summary, loading: false, error: undefined };
+    fullState = { report: otherTargetFull, loading: false, error: undefined };
+
+    const el = mountDialog();
+    expect(
+      el.querySelector('[data-web-shell-overload-diagnostics]'),
+    ).toBeNull();
+    expect(el.textContent).toContain('Load admission');
+    expect(el.textContent).toContain('Healthy (0.20 · 10 ms)');
+    expect(el.textContent).not.toContain('Overloaded (cpu_load)');
+  });
+
   it('wires runtimeStopClient to WorkspacesCard and mounts DaemonPerfSummaryCard on the Metrics tab', () => {
     const report = makeDaemonStatusReport({
       generatedAt: '2026-12-18T08:02:00.000Z',
