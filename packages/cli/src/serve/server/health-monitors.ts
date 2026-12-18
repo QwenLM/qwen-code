@@ -25,24 +25,36 @@ import {
   type HostMemoryMonitor,
   type HostMemorySnapshot,
 } from '../host-memory-monitor.js';
+import {
+  createHostResourceLimitsMonitor,
+  type HostResourceLimitsMonitor,
+  type HostResourceLimitsSnapshot,
+} from '../host-resource-limits.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
 
 export interface ServeHealthMonitorDeps {
   createLoadAdmissionMonitor?: () => LoadAdmissionMonitor;
   createDiskSpaceMonitor?: () => DiskSpaceMonitor;
   createHostMemoryMonitor?: () => HostMemoryMonitor;
+  createHostResourceLimitsMonitor?: () => HostResourceLimitsMonitor;
   getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
   getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
   getHostMemorySnapshot?: () => HostMemorySnapshot;
+  getHostResourceLimitsSnapshot?: () => HostResourceLimitsSnapshot;
 }
 
 export interface ServeHealthMonitors {
   readonly loadAdmission?: LoadAdmissionMonitor;
   readonly diskSpace?: DiskSpaceMonitor;
   readonly hostMemory?: HostMemoryMonitor;
+  readonly hostResources?: HostResourceLimitsMonitor;
   readonly getLoadAdmissionSnapshot: () => LoadAdmissionSnapshot;
   readonly getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
   readonly getHostMemorySnapshot?: () => HostMemorySnapshot;
+  readonly getHostResourceLimitsSnapshot?: () => HostResourceLimitsSnapshot;
+  readonly recordAcpControlRpcOutcome: (outcome: {
+    readonly timedOut: boolean;
+  }) => void;
   readonly dispose: () => void;
 }
 
@@ -89,11 +101,19 @@ export function createServeHealthMonitors(
           })
         )()
       : undefined;
+  const hostResources =
+    shouldCreateDefaultMonitors && !deps.getHostResourceLimitsSnapshot
+      ? (
+          deps.createHostResourceLimitsMonitor ??
+          (() => createHostResourceLimitsMonitor({ autoStart: true }))
+        )()
+      : undefined;
 
   return {
     loadAdmission,
     diskSpace,
     hostMemory,
+    hostResources,
     getLoadAdmissionSnapshot:
       deps.getLoadAdmissionSnapshot ??
       (() => loadAdmission?.snapshot() ?? DISABLED_LOAD_ADMISSION_SNAPSHOT),
@@ -103,10 +123,17 @@ export function createServeHealthMonitors(
     getHostMemorySnapshot:
       deps.getHostMemorySnapshot ??
       (hostMemory ? () => hostMemory.snapshot() : undefined),
+    getHostResourceLimitsSnapshot:
+      deps.getHostResourceLimitsSnapshot ??
+      (hostResources ? () => hostResources.snapshot() : undefined),
+    recordAcpControlRpcOutcome: (outcome) => {
+      hostResources?.recordAcpControlRpcOutcome(outcome);
+    },
     dispose() {
       loadAdmission?.dispose();
       diskSpace?.dispose();
       hostMemory?.dispose();
+      hostResources?.stop();
     },
   };
 }
