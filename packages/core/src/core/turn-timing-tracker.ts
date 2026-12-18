@@ -10,6 +10,7 @@ import {
   subagentIdentityContext,
   subagentNameContext,
 } from '../utils/subagentNameContext.js';
+import { recordTurnTimingMetrics } from '../telemetry/turn-timing.js';
 import {
   computeCriticalPathDurations,
   joinCriticalPath,
@@ -424,7 +425,9 @@ export function sweepExpiredTurnTimings(
     if (now - tracker.getLastActivityAt() > ttlMs) {
       activeTurnTimings.delete(promptId);
       tracker.markIncomplete('forced_teardown');
-      snapshots.push(tracker.finish('cancelled', now));
+      const snapshot = tracker.finish('cancelled', now);
+      recordTurnTimingMetrics(snapshot);
+      snapshots.push(snapshot);
     }
   }
   stopCleanupIntervalIfIdle();
@@ -460,7 +463,7 @@ export function startTurnTiming(
     }
     activeTurnTimings.delete(promptId);
     existing.markIncomplete('forced_teardown');
-    existing.finish('cancelled');
+    recordTurnTimingMetrics(existing.finish('cancelled'));
   }
 
   const tracker = new TurnTimingTracker(promptId, { ...options, ownerKind });
@@ -494,7 +497,9 @@ export function finishTurnTiming(
   }
   activeTurnTimings.delete(promptId);
   stopCleanupIntervalIfIdle();
-  return tracker.finish(status, options?.at);
+  const snapshot = tracker.finish(status, options?.at);
+  recordTurnTimingMetrics(snapshot);
+  return snapshot;
 }
 
 /**
@@ -506,13 +511,21 @@ export async function settleTurnTimingPromise<T>(
   tracker: TurnTimingTracker | undefined,
   promise: Promise<T>,
   getOutcome?: (result: T) => TurnTimingStatus,
+  onSettled?: (result: T, snapshot: TurnTimingSnapshot) => T,
 ): Promise<T> {
   try {
     const result = await promise;
     if (tracker) {
-      finishTurnTiming(promptId, getOutcome ? getOutcome(result) : 'ok', {
-        expectedOwner: tracker,
-      });
+      const snapshot = finishTurnTiming(
+        promptId,
+        getOutcome ? getOutcome(result) : 'ok',
+        {
+          expectedOwner: tracker,
+        },
+      );
+      if (snapshot && onSettled) {
+        return onSettled(result, snapshot);
+      }
     }
     return result;
   } catch (error) {
@@ -554,7 +567,9 @@ export function endAllTurnTimings(
   for (const [promptId, tracker] of [...activeTurnTimings.entries()]) {
     activeTurnTimings.delete(promptId);
     tracker.markIncomplete('forced_teardown');
-    snapshots.push(tracker.finish(status));
+    const snapshot = tracker.finish(status);
+    recordTurnTimingMetrics(snapshot);
+    snapshots.push(snapshot);
   }
   stopCleanupIntervalIfIdle();
   return snapshots;

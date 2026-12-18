@@ -22,6 +22,7 @@ import type { NodeSDK } from '@opentelemetry/sdk-node';
 import type { PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
 import type { TelemetryRuntimeConfig } from './runtime-config.js';
 import { initializeMetrics } from './metrics.js';
+import { initializeTurnTimingMetrics } from './turn-timing.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { createSessionRootContext } from './tracer.js';
 import { getCurrentSessionId, setSessionContext } from './session-context.js';
@@ -132,6 +133,7 @@ export function initializeTelemetry(
         config.getOutboundCorrelationPropagateTraceContext(),
       );
       initializeMetrics(config);
+      initializeTurnTimingMetrics();
     } catch (error) {
       debugLogger.error('Error starting OpenTelemetry SDK:', error);
     }

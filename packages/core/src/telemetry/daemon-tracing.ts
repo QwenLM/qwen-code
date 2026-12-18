@@ -28,6 +28,7 @@ import {
   getActiveSpanTraceContext,
 } from './trace-context.js';
 import { setSessionIdOnContext } from './session-context.js';
+import type { TurnTimingMetaSummary } from './turn-timing.js';
 
 export const DAEMON_TRACEPARENT_META_KEY = 'qwen.telemetry.traceparent';
 export const DAEMON_TRACESTATE_META_KEY = 'qwen.telemetry.tracestate';
@@ -464,6 +465,12 @@ export interface DaemonBridgeTelemetryMetrics {
     apiErrors?: number,
     apiRetries?: number,
   ): void;
+  /**
+   * Per-turn critical-path breakdown and milestone latencies parsed from
+   * `PromptResponse._meta['qwen.turnTiming']`. Optional: only the daemon host
+   * wires it for rolling window diagnostics.
+   */
+  turnTiming?(summary: TurnTimingMetaSummary): void;
 }
 
 export function createDaemonBridgeTelemetry(): {

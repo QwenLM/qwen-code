@@ -5406,6 +5406,9 @@ async function runQwenServeImpl(
           }
           metricsRing.recordApiActivity(apiErrors ?? 0, apiRetries ?? 0);
         },
+        turnTiming(summary) {
+          metricsRing.recordTurnTiming(summary);
+        },
       };
       return telemetry;
     };
@@ -8742,6 +8745,7 @@ async function runQwenServeImpl(
         ),
       getMetricsSeries: () => metricsRing.snapshot(),
       getSlowRoutes: () => metricsRing.slowRoutesSnapshot(),
+      getTurnTiming: () => metricsRing.turnTimingSnapshot(),
       getTotalSessionAdmissionSnapshot: totalSessionAdmission.snapshot,
       getLoadAdmissionSnapshot: () =>
         loadAdmissionMonitor?.snapshot() ??

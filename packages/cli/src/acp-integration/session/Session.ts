@@ -376,6 +376,11 @@ import {
   wrapToolAutoReview,
   wrapToolUserWait,
 } from '@qwen-code/qwen-code-core/core/turn-timing-tool-hooks.js';
+import {
+  TURN_TIMING_META_KEY,
+  TURN_TIMING_REQUEST_META_KEY,
+  serializeTurnTimingSnapshot,
+} from '@qwen-code/qwen-code-core/telemetry/turn-timing.js';
 import { applyPermissionRequestHookUpdates } from '@qwen-code/qwen-code-core/core/permission-helpers.js';
 import {
   canUsePortableApproval,
@@ -9074,11 +9079,26 @@ export class Session implements SessionContext {
           (result: { stopReason: PromptResponse['stopReason'] }) =>
             result.stopReason === 'cancelled' ? 'cancelled' : 'ok',
         );
+        const includeTurnTiming =
+          promptMetadata?.[TURN_TIMING_REQUEST_META_KEY] === true;
         return await settleTurnTimingPromise(
           promptId,
           turnTiming,
           promptInteractionPromise,
           (result) => (result.stopReason === 'cancelled' ? 'cancelled' : 'ok'),
+          includeTurnTiming
+            ? (result, snapshot) => {
+                const summary = serializeTurnTimingSnapshot(snapshot);
+                if (!summary) return result;
+                return {
+                  ...result,
+                  _meta: {
+                    ...(result._meta ?? {}),
+                    [TURN_TIMING_META_KEY]: summary,
+                  },
+                };
+              }
+            : undefined,
         );
       },
     ).finally(() => {
