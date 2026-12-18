@@ -112,47 +112,148 @@ export function canOpenCardInSidePane(
   return true;
 }
 
+export interface OverviewSideSessionQueueAnchor {
+  /** Identity (`getSessionIdentity`) of the session this anchor was recorded for. */
+  identity: string;
+  /** Navigable session identities before the active session, nearest first (e.g. `[B, A]`). */
+  precedingIds: readonly string[];
+  /** Navigable session identities after the active session, nearest first (e.g. `[D, E]`). */
+  followingIds: readonly string[];
+}
+
 export interface OverviewSideSessionNavigation {
   /** 1-based index of the active session in the navigable queue, or null if filtered out. */
   position: number | null;
   total: number;
   previous: SessionCard | null;
   next: SessionCard | null;
+  /**
+   * True when an active session is open (`activeIdentity !== null`) but no
+   * longer appears in the current navigable queue.
+   */
+  departed: boolean;
+}
+
+/**
+ * Captures the ordered navigable neighbors around `activeIdentity` while it is
+ * present in `displayRows`, so queue navigation can continue from where the
+ * session sat if it later leaves the filtered list.
+ */
+export function buildSideSessionQueueAnchor(
+  displayRows: readonly OverviewDisplayRow[],
+  activeIdentity: string | null,
+): OverviewSideSessionQueueAnchor | null {
+  if (!activeIdentity) return null;
+  const navigable = displayRows
+    .map((row) => row.card)
+    .filter((card) => canOpenCardInSidePane(card));
+  const index = navigable.findIndex(
+    (card) => getSessionIdentity(card) === activeIdentity,
+  );
+  if (index === -1) return null;
+  return {
+    identity: activeIdentity,
+    precedingIds: navigable
+      .slice(0, index)
+      .reverse()
+      .map((card) => getSessionIdentity(card)),
+    followingIds: navigable
+      .slice(index + 1)
+      .map((card) => getSessionIdentity(card)),
+  };
 }
 
 /**
  * Resolves queue navigation across currently displayed overview rows.
- * If the currently previewed session leaves the filtered list (for example
- * after approving a permission under the "Needs attention" filter), `next`
- * steps straight to the first remaining navigable row so triage can continue
- * uninterrupted.
+ *
+ * - When `activeIdentity` is null, returns `departed: false` with no neighbors.
+ * - When `activeIdentity` is present in `navigable`, returns its 1-based
+ *   position and immediate neighbors (`departed: false`). New rows inserted
+ *   elsewhere shift `position` without jumping away from the open session.
+ * - When `activeIdentity` is absent from `navigable` (`departed: true`):
+ *   - If `total === 0`, returns `previous: null`, `next: null` so the pane can
+ *     show a non-blocking queue-complete notice without closing itself.
+ *   - If `anchor` matches `activeIdentity`, `next` resolves to the first
+ *     surviving item in `anchor.followingIds` and `previous` to the first
+ *     surviving item in `anchor.precedingIds`.
+ *   - If no following item survives (for example the tail item departed or no
+ *     matching anchor was supplied), `next` falls back to the first remaining
+ *     navigable card distinct from `previous`, or `navigable[0]` when only that
+ *     single card remains, so clicking Next always reaches remaining backlog.
  */
 export function resolveSideSessionNavigation(
   displayRows: readonly OverviewDisplayRow[],
   activeIdentity: string | null,
+  anchor?: OverviewSideSessionQueueAnchor | null,
 ): OverviewSideSessionNavigation {
   const navigable = displayRows
     .map((row) => row.card)
     .filter((card) => canOpenCardInSidePane(card));
   const total = navigable.length;
-  if (total === 0 || !activeIdentity) {
-    return { position: null, total, previous: null, next: null };
-  }
-  const index = navigable.findIndex(
-    (card) => getSessionIdentity(card) === activeIdentity,
-  );
-  if (index === -1) {
+  if (!activeIdentity) {
     return {
       position: null,
       total,
       previous: null,
-      next: navigable[0] ?? null,
+      next: null,
+      departed: false,
     };
   }
+  const index = navigable.findIndex(
+    (card) => getSessionIdentity(card) === activeIdentity,
+  );
+  if (index !== -1) {
+    return {
+      position: index + 1,
+      total,
+      previous: index > 0 ? (navigable[index - 1] ?? null) : null,
+      next: index + 1 < total ? (navigable[index + 1] ?? null) : null,
+      departed: false,
+    };
+  }
+  if (total === 0) {
+    return {
+      position: null,
+      total: 0,
+      previous: null,
+      next: null,
+      departed: true,
+    };
+  }
+
+  const matchingAnchor = anchor?.identity === activeIdentity ? anchor : null;
+  let previous: SessionCard | null = null;
+  let next: SessionCard | null = null;
+
+  if (matchingAnchor) {
+    const byIdentity = new Map(
+      navigable.map((card) => [getSessionIdentity(card), card]),
+    );
+    for (const id of matchingAnchor.precedingIds) {
+      const match = byIdentity.get(id);
+      if (match) {
+        previous = match;
+        break;
+      }
+    }
+    for (const id of matchingAnchor.followingIds) {
+      const match = byIdentity.get(id);
+      if (match) {
+        next = match;
+        break;
+      }
+    }
+  }
+
+  if (!next) {
+    next = navigable.find((card) => card !== previous) ?? navigable[0] ?? null;
+  }
+
   return {
-    position: index + 1,
+    position: null,
     total,
-    previous: index > 0 ? (navigable[index - 1] ?? null) : null,
-    next: index + 1 < total ? (navigable[index + 1] ?? null) : null,
+    previous,
+    next,
+    departed: true,
   };
 }
