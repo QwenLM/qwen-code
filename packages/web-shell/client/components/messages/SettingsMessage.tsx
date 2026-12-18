@@ -60,9 +60,16 @@ import { AppearanceSettings } from '../../themes/AppearanceSettings';
 import { BrowserAppearanceContext } from '../../themes/useBrowserAppearance';
 import {
   ModelManagementSection,
-  WorkspaceModelSettings,
+  useSettingsModelDefaults,
   type ModelManagementProps,
 } from './ModelManagementSection';
+import { UnsavedIndicatorDot } from './ModelPreferencesSection';
+import {
+  formatAuxModelValue,
+  formatModelFallbacksValue,
+  formatSubDialogTooltip,
+  type ModelValueLookup,
+} from '../../settings/model-setting-target';
 import { LocalControlSettingsCard } from './LocalControlSettingsCard';
 import {
   isTightenOnlySetting,
@@ -119,6 +126,7 @@ import {
 import { FontSizeSettingsControl } from '../../typography/FontSizeSettingsControl';
 import {
   collectPendingRestartLabels,
+  countFilteredCategoryItems,
   formatDefaultSettingValue,
   isHttpUnsupportedStatus,
   isSettingHonoredInScope,
@@ -200,20 +208,20 @@ export interface SettingsMessageSettingsState {
   workspaceRecapWritable?: boolean;
 }
 
-const SUB_DIALOG_KEYS = new Set([
+const AUX_MODEL_SETTING_KEYS = new Set([
   'advisorModel',
   'compactionModel',
   'imageModel',
   'fastModel',
   'visionModel',
   'voiceModel',
-  'modelFallbacks',
 ]);
 
 const SESSION_DEFAULT_MODEL_KEYS = new Set([
   'serve.newSessionModel',
   'serve.subSessionModel',
 ]);
+const SUB_DIALOG_KEYS = new Set([...AUX_MODEL_SETTING_KEYS, 'modelFallbacks']);
 const HIDDEN_SETTING_KEYS = new Set([
   'ui.enableUserFeedback',
   // Compact behavior is fixed on in the web shell; the daemon schema still
@@ -281,6 +289,9 @@ function formatSettingOption(
   label: string,
   t: Translator,
 ): string {
+  if (setting.key === 'model.reasoningEffort' && value === 'none') {
+    return t('reasoning.effort.none');
+  }
   return translateSettingText(
     t,
     `settings.option.${setting.key}.${String(value)}`,
@@ -292,16 +303,18 @@ function formatValue(
   setting: DaemonSettingDescriptor,
   scope: Scope,
   t: Translator,
+  lookup?: ModelValueLookup,
 ): string {
   const effective = resolveValue(setting, scope);
   if (effective === undefined || effective === null) return '';
+  if (setting.key === 'compactionModel' && effective === '')
+    return t('model.useMain');
   if (
-    (setting.key === 'advisorModel' || setting.key === 'compactionModel') &&
+    (setting.key === 'advisorModel' || setting.key === 'imageModel') &&
     effective === ''
   )
-    return t('model.useMain');
-  if (setting.key === 'imageModel' && effective === '')
     return t('model.disabled');
+  if (effective === '') return '';
   if (setting.key === THEME_SETTING_KEY) {
     const theme = themeSettingToWebShellTheme(effective, WebShellThemeId.Dark);
     return t(`theme.${theme}`);
@@ -318,10 +331,17 @@ function formatValue(
     const opt = setting.options.find((o) => o.value === effective);
     return opt
       ? formatSettingOption(setting, opt.value, opt.label, t)
-      : String(effective);
+      : setting.key === 'model.reasoningEffort' && effective === 'none'
+        ? t('reasoning.effort.none')
+        : String(effective);
   }
-  const s = String(effective).replaceAll('\0', ' · ');
-  return s.length > 24 ? `${s.slice(0, 21)}…` : s;
+  if (setting.key === 'modelFallbacks') {
+    return formatModelFallbacksValue(effective, lookup);
+  }
+  if (AUX_MODEL_SETTING_KEYS.has(setting.key)) {
+    return formatAuxModelValue(String(effective), lookup);
+  }
+  return String(effective).replaceAll('\0', ' · ');
 }
 
 function scopeHasValue(
@@ -1091,13 +1111,27 @@ export function SettingsMessage({
     () => buildCategories(scope),
     [buildCategories, scope],
   );
+  const modelDefaults = useSettingsModelDefaults({
+    enabled:
+      Boolean(modelManagementSectionProps) &&
+      categories.some((category) =>
+        category.items.some((item) => item.type === 'model-management'),
+      ),
+    props: modelManagementSectionProps,
+    workspaceCwd: modelPreferencesWorkspaceCwd,
+    workspaceControl,
+    scope,
+    isFiltering,
+    normalizedQuery,
+    modifiedOnly,
+  });
 
   const categoryIdsKey = categories.map((category) => category.id).join('\0');
   const hasConnectionsCategory = categories.some(
     (category) => category.id === 'Connections',
   );
 
-  const selectCategory = useCallback(
+  const performSelectCategory = useCallback(
     (categoryId: string) => {
       // A manual click consumes any pending initialCategory so async loads
       // cannot snap the selection back to the initial deep link.
@@ -1113,6 +1147,15 @@ export function SettingsMessage({
       onNavigationChange?.({ category: categoryId });
     },
     [initialCategory, onNavigationChange],
+  );
+
+  const { guardNavigation } = modelDefaults.leaveGuard;
+  const selectCategory = useCallback(
+    (categoryId: string) =>
+      categoryId === 'Model'
+        ? performSelectCategory(categoryId)
+        : guardNavigation(() => performSelectCategory(categoryId)),
+    [guardNavigation, performSelectCategory],
   );
 
   useEffect(() => {
@@ -1465,8 +1508,13 @@ export function SettingsMessage({
         }
       }
     }
-    return count;
-  }, [categories, scope, workspaceSettingsWritable]);
+    return count + modelDefaults.controller.modifiedKeys.size;
+  }, [
+    categories,
+    modelDefaults.controller.modifiedKeys.size,
+    scope,
+    workspaceSettingsWritable,
+  ]);
 
   const filteredCategories = useMemo(() => {
     if (!isFiltering) return [];
@@ -1525,6 +1573,11 @@ export function SettingsMessage({
           matchesSectionCardQuery(item.type, normalizedQuery, t)
         ) {
           items.push(item);
+        } else if (
+          item.type === 'model-management' &&
+          modelDefaults.filterMatch !== null
+        ) {
+          items.push(item);
         }
       }
       if (items.length > 0) {
@@ -1537,6 +1590,7 @@ export function SettingsMessage({
     hasAppearance,
     isFiltering,
     liveSetup,
+    modelDefaults.filterMatch,
     modifiedOnly,
     normalizedQuery,
     scope,
@@ -1546,8 +1600,8 @@ export function SettingsMessage({
 
   const filteredTotalCount = useMemo(
     () =>
-      filteredCategories.reduce((sum, group) => sum + group.items.length, 0),
-    [filteredCategories],
+      countFilteredCategoryItems(filteredCategories, modelDefaults.filterMatch),
+    [filteredCategories, modelDefaults.filterMatch],
   );
 
   const pendingRestartLabels = useMemo(
@@ -1600,10 +1654,6 @@ export function SettingsMessage({
           !sessionDefaultRows.includes(item) && !auxiliaryRows.includes(item),
       )
     : [];
-  const modelPreferencesCwd =
-    showModelManagement &&
-    modelManagementSectionProps &&
-    modelPreferencesWorkspaceCwd;
   const showArchivedSessions = activeGroup?.id === 'Archived';
   const showConnections = activeGroup?.items.some(
     (item) => item.type === 'connections',
@@ -1727,16 +1777,29 @@ export function SettingsMessage({
     }
 
     if (SUB_DIALOG_KEYS.has(setting.key)) {
+      const displayValue = formatValue(
+        setting,
+        scope,
+        t,
+        modelManagementSectionProps,
+      );
+      const title = formatSubDialogTooltip(
+        setting.key,
+        resolveValue(setting, scope),
+      );
       return (
         <Button
           type="button"
           variant="outline"
           size="sm"
           disabled={disabled}
-          className="max-w-[260px] truncate"
+          title={title}
+          className="max-w-[260px] min-w-0"
           onClick={() => onSubDialog(setting.key, scope)}
         >
-          {formatValue(setting, scope, t) || t('settings.action.select')}
+          <span className="truncate">
+            {displayValue || t('settings.action.select')}
+          </span>
         </Button>
       );
     }
@@ -2059,11 +2122,13 @@ export function SettingsMessage({
                   size="sm"
                   className="max-md:min-h-10"
                   onClick={() => {
-                    selectCategory('Connections');
-                    // The pressed button unmounts with the swapped item
-                    // group; move focus to the destination nav pill so
-                    // keyboard users do not drop to body.
-                    categoryButtonRefs.current.get('Connections')?.focus();
+                    guardNavigation(() => {
+                      performSelectCategory('Connections');
+                      // The pressed button unmounts with the swapped item
+                      // group; move focus to the destination nav pill so
+                      // keyboard users do not drop to body.
+                      categoryButtonRefs.current.get('Connections')?.focus();
+                    });
                   }}
                 >
                   <CableIcon data-icon="inline-start" aria-hidden="true" />
@@ -2076,7 +2141,7 @@ export function SettingsMessage({
                   variant="outline"
                   size="sm"
                   className="max-md:min-h-10"
-                  onClick={onOpenDaemonStatus}
+                  onClick={() => guardNavigation(onOpenDaemonStatus)}
                 >
                   <ActivityIcon data-icon="inline-start" aria-hidden="true" />
                   {t('settings.localControl.openDaemonStatus')}
@@ -2269,7 +2334,6 @@ export function SettingsMessage({
 
   const hasVisibleCategoryContent =
     activeRows.length > 0 ||
-    Boolean(modelPreferencesCwd) ||
     Boolean(showModelManagement && modelManagementSectionProps) ||
     Boolean(showConnections && connections) ||
     Boolean(showArchivedSessions) ||
@@ -2285,6 +2349,7 @@ export function SettingsMessage({
       }
       data-keyboard-scope
     >
+      {modelDefaults.overlays}
       {!embedded && (
         <div className="flex items-center justify-between border-b border-border px-5 py-4">
           <div>
@@ -2342,12 +2407,18 @@ export function SettingsMessage({
                     className="max-md:px-2.5 max-md:text-xs"
                   >
                     {t('settings.scope.workspace')}
+                    {modelDefaults.controller.dirtyCounts.workspace > 0 && (
+                      <UnsavedIndicatorDot indicator="scope-workspace" />
+                    )}
                   </TabsTrigger>
                   <TabsTrigger
                     value="user"
                     className="max-md:px-2.5 max-md:text-xs"
                   >
                     {t('settings.scope.user')}
+                    {modelDefaults.controller.dirtyCounts.user > 0 && (
+                      <UnsavedIndicatorDot indicator="scope-user" />
+                    )}
                   </TabsTrigger>
                 </TabsList>
                 <span className="text-xs text-muted-foreground max-md:order-last max-md:basis-full">
@@ -2358,10 +2429,13 @@ export function SettingsMessage({
                   )}
                 </span>
               </div>
-              {((scope === 'workspace' && workspaceControl) ||
+              {((scope === 'workspace' &&
+                modelDefaults.guardedWorkspaceControl) ||
                 restartPending) && (
                 <div className="flex min-w-0 flex-1 items-center justify-end gap-2 max-md:min-w-[120px]">
-                  {scope === 'workspace' ? workspaceControl : null}
+                  {scope === 'workspace'
+                    ? modelDefaults.guardedWorkspaceControl
+                    : null}
                   {restartNotice}
                 </div>
               )}
@@ -2460,6 +2534,10 @@ export function SettingsMessage({
                   <span className="min-w-0 flex-1 truncate text-start">
                     {category.label}
                   </span>
+                  {category.id === 'Model' &&
+                    modelDefaults.controller.totalDirty > 0 && (
+                      <UnsavedIndicatorDot indicator="model-category" />
+                    )}
                   {category.id !== 'Archived' && (
                     <span className="text-xs tabular-nums text-muted-foreground">
                       {(() => {
@@ -2566,26 +2644,53 @@ export function SettingsMessage({
                     </EmptyContent>
                   </Empty>
                 ) : (
-                  filteredCategories.map((group) => (
-                    <Card key={group.id}>
-                      <CardHeader>
-                        <CardTitle className="flex items-center gap-2">
-                          <CategoryIcon category={group.id} />
-                          <span>{group.label}</span>
-                          <span className="text-xs font-normal tabular-nums text-muted-foreground">
-                            {group.items.length}
-                          </span>
-                        </CardTitle>
-                      </CardHeader>
-                      <CardContent className="-mb-(--card-spacing) p-0">
-                        <FieldGroup className="gap-0">
-                          {group.items.map((item, index) =>
-                            renderPageRowItem(item, index),
-                          )}
-                        </FieldGroup>
-                      </CardContent>
-                    </Card>
-                  ))
+                  filteredCategories.map((group) => {
+                    const rowItems = group.items.filter(
+                      (item) => item.type !== 'model-management',
+                    );
+                    const hasModelMgmt = rowItems.length !== group.items.length;
+                    return (
+                      <div key={group.id} className="space-y-4">
+                        {hasModelMgmt && modelManagementSectionProps && (
+                          <ModelManagementSection
+                            {...modelManagementSectionProps}
+                            workspaceSettings={
+                              modelManagementSectionProps.workspaceSettings ??
+                              settingsState.settings
+                            }
+                            defaults={modelDefaults.defaultsState}
+                            defaultsController={modelDefaults.controller}
+                            externalQuery={
+                              modelDefaults.filterMatch?.kind === 'model'
+                                ? searchQuery
+                                : undefined
+                            }
+                            modifiedOnly={modifiedOnly}
+                          />
+                        )}
+                        {rowItems.length > 0 && (
+                          <Card>
+                            <CardHeader>
+                              <CardTitle className="flex items-center gap-2">
+                                <CategoryIcon category={group.id} />
+                                <span>{group.label}</span>
+                                <span className="text-xs font-normal tabular-nums text-muted-foreground">
+                                  {rowItems.length}
+                                </span>
+                              </CardTitle>
+                            </CardHeader>
+                            <CardContent className="-mb-(--card-spacing) p-0">
+                              <FieldGroup className="gap-0">
+                                {rowItems.map((item, index) =>
+                                  renderPageRowItem(item, index),
+                                )}
+                              </FieldGroup>
+                            </CardContent>
+                          </Card>
+                        )}
+                      </div>
+                    );
+                  })
                 )}
               </div>
             )}
@@ -2593,25 +2698,15 @@ export function SettingsMessage({
               <div className="mx-auto w-full max-w-5xl">
                 {showModelManagement && modelManagementSectionProps && (
                   <div className={activeRows.length > 0 ? 'mb-4' : undefined}>
-                    {modelPreferencesCwd ? (
-                      <WorkspaceModelSettings
-                        {...modelManagementSectionProps}
-                        workspaceSettings={
-                          modelManagementSectionProps.workspaceSettings ??
-                          settingsState.settings
-                        }
-                        workspaceCwd={modelPreferencesCwd}
-                        scope={scope}
-                      />
-                    ) : (
-                      <ModelManagementSection
-                        {...modelManagementSectionProps}
-                        workspaceSettings={
-                          modelManagementSectionProps.workspaceSettings ??
-                          settingsState.settings
-                        }
-                      />
-                    )}
+                    <ModelManagementSection
+                      {...modelManagementSectionProps}
+                      workspaceSettings={
+                        modelManagementSectionProps.workspaceSettings ??
+                        settingsState.settings
+                      }
+                      defaults={modelDefaults.defaultsState}
+                      defaultsController={modelDefaults.controller}
+                    />
                   </div>
                 )}
                 {sessionDefaultRows.length > 0 && (

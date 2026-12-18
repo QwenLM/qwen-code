@@ -6,15 +6,18 @@
  */
 
 import {
+  activeGoalSnapshot,
   clickSubmit,
   flush,
   mockConnection,
   mockSessionActions,
+  mockStore,
   mockWorkspace,
   renderApp,
   secondarySettingsReload,
   settingsReload,
   settingsSetValue,
+  settingsUnsetValue,
   testState,
 } from './test/app-fixture';
 import { describe, expect, it, vi } from 'vitest';
@@ -131,7 +134,7 @@ describe('App compactionModel settings and /model --compaction', () => {
     expect(container.querySelector('[data-testid="model-select"]')).toBeNull();
   });
 
-  it('clears compactionModel via /model --compaction clear --global when Use main model is selected in user scope', async () => {
+  it('clears compactionModel in-place via REST unset without closing Settings when Use main model is selected in user scope', async () => {
     mockWorkspace.workspaceCwd = '/work/primary';
     mockConnection.workspaceCwd = '/work/primary';
     mockConnection.sessionContext = { kind: 'workspace', cwd: '/work/primary' };
@@ -167,7 +170,7 @@ describe('App compactionModel settings and /model --compaction', () => {
     ) as { id: string }[];
     expect(wsOffered.map((m) => m.id)).toEqual(['qwen-plus(openai)']);
 
-    // Reopen in user scope: "Use main model" is offered first and sends clear --global.
+    // Reopen in user scope: "Use main model" is offered first and unsets via REST.
     await act(async () => {
       container
         .querySelector<HTMLButtonElement>(
@@ -187,6 +190,7 @@ describe('App compactionModel settings and /model --compaction', () => {
     ) as { id: string }[];
     expect(userOffered[0]?.id).toBe('');
 
+    settingsReload.mockClear();
     await act(async () => {
       container
         .querySelector<HTMLButtonElement>('[data-testid="model-select-force"]')
@@ -195,12 +199,93 @@ describe('App compactionModel settings and /model --compaction', () => {
     });
     await flush();
 
-    expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
-      '/model --compaction clear --global',
-      expect.objectContaining({
-        suppressInputHistory: true,
-      }),
+    expect(settingsUnsetValue).toHaveBeenCalledWith('user', 'compactionModel');
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(
+      container.querySelector('[data-testid="inline-panel"]'),
+    ).not.toBeNull();
+    expect(settingsReload).toHaveBeenCalledOnce();
+  });
+
+  it('saves fastModel and compactionModel from Settings in-place even while streaming or when a Goal is active', async () => {
+    mockWorkspace.workspaceCwd = '/work/primary';
+    mockConnection.workspaceCwd = '/work/primary';
+    mockConnection.sessionContext = { kind: 'workspace', cwd: '/work/primary' };
+    mockConnection.models = [
+      { id: 'qwen-plus(openai)', baseModelId: 'qwen-plus', authType: 'openai' },
+    ];
+    testState.streamingState = 'responding';
+    mockConnection.goalState = activeGoalSnapshot('Keep running');
+    settingsSetValue.mockResolvedValueOnce({
+      key: 'fastModel',
+      scope: 'workspace',
+      value: 'fast-model-x',
+      requiresRestart: true,
+    });
+
+    const { container } = renderApp();
+    await flush();
+    testState.prompt = '/settings';
+    await clickSubmit(container);
+    await flush();
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-fast-model"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="model-select"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(settingsSetValue).toHaveBeenCalledWith(
+      'workspace',
+      'fastModel',
+      'fast-model-x',
     );
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(
+      container.querySelector('[data-testid="inline-panel"]'),
+    ).not.toBeNull();
+    expect(mockStore.dispatch).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'status',
+        }),
+      ]),
+    );
+
+    settingsSetValue.mockClear();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="open-compactionModel-workspace"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="model-select"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(settingsSetValue).toHaveBeenCalledWith(
+      'workspace',
+      'compactionModel',
+      'qwen-plus(openai)',
+    );
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(
+      container.querySelector('[data-testid="inline-panel"]'),
+    ).not.toBeNull();
   });
 
   it('writes and unsets compactionModel on a selected secondary workspace without sending chat prompts', async () => {

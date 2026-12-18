@@ -99,7 +99,7 @@ export function makeApp(
       overrides.afterPersist?.(workspace, scope, key, value);
     },
   );
-  const syncImageModel = vi
+  const syncAuxModel = vi
     .fn()
     .mockResolvedValue({ status: overrides.imageSyncStatus ?? 'applied' });
   const updateSessionWorkflow = vi.fn().mockResolvedValue(undefined);
@@ -146,7 +146,7 @@ export function makeApp(
     safeBody: (req) =>
       req.body && typeof req.body === 'object' ? req.body : {},
     persistSetting,
-    syncImageModel,
+    syncAuxModel,
     updateSessionWorkflow,
     updateSiblingSessionWorkflows,
     broadcastSettingsChanged,
@@ -161,7 +161,7 @@ export function makeApp(
     mutate,
     strictMutateHits,
     persistSetting,
-    syncImageModel,
+    syncAuxModel,
     updateSessionWorkflow,
     updateSiblingSessionWorkflows,
     broadcastSettingsChanged,

@@ -3664,8 +3664,8 @@ export function createServeApp(
       mutate,
       safeBody,
       persistSetting,
-      syncImageModel: (scope) =>
-        syncModelProvidersRuntime('POST /workspace/settings imageModel', scope),
+      syncAuxModel: (scope, key, routeLabel) =>
+        syncModelProvidersRuntime(`${routeLabel} ${key}`, scope),
       updateSessionWorkflow: (enabled) =>
         primaryBridge.invokeWorkspaceCommand(
           SERVE_CONTROL_EXT_METHODS.workspaceSessionWorkflow,

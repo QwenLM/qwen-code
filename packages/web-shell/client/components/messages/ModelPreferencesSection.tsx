@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useId, useMemo, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   DaemonHttpError,
   type DaemonModelPreference,
@@ -21,6 +28,16 @@ import { useDaemonWorkspaceEventSignals } from '../../daemon/session/DaemonSessi
 import { useDaemonResource } from '../../daemon/workspace/hooks/useDaemonResource';
 import { useWorkspaceEventReload } from '../../daemon/workspace/hooks/useWorkspaceEventReload';
 import { useI18n } from '../../i18n';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '../ui/alert-dialog';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import {
@@ -49,6 +66,11 @@ export interface ModelDefaultsState {
   onSave: (patch: DaemonModelPreferencesPatch) => Promise<void>;
 }
 
+export interface ModelDefaultsDirtyCounts {
+  user: number;
+  workspace: number;
+}
+
 function fieldValue(
   value: DaemonModelPreference,
   field: DaemonModelPreferenceField,
@@ -56,6 +78,26 @@ function fieldValue(
   return field === 'contextWindow'
     ? value.contextWindow
     : value.reasoning?.[field];
+}
+
+export function hasSavedModelOverride(
+  model: DaemonModelPreferenceRow,
+  scope: DaemonModelPreferenceScope,
+): boolean {
+  const saved = model.values[scope];
+  const { locked } = model;
+  if (!locked.includes('contextWindow') && saved.contextWindow !== undefined) {
+    return true;
+  }
+  if (model.reasoning) {
+    if (!locked.includes('enabled') && saved.reasoning?.enabled !== undefined) {
+      return true;
+    }
+    if (!locked.includes('effort') && saved.reasoning?.effort !== undefined) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function isValidContextWindow(value: string, limit: number): boolean {
@@ -66,6 +108,55 @@ function isValidContextWindow(value: string, limit: number): boolean {
     count >= 1 &&
     count <= limit
   );
+}
+
+function computeScopeChanges(
+  models: readonly DaemonModelPreferenceRow[],
+  scopeDrafts: Record<string, DraftRow> | undefined,
+  scope: DaemonModelPreferenceScope,
+): {
+  changes: DaemonModelPreferencesPatch['changes'];
+  invalid: DaemonModelPreferenceRow | undefined;
+} {
+  const changes: DaemonModelPreferencesPatch['changes'] = [];
+  let invalid: DaemonModelPreferenceRow | undefined;
+  if (!scopeDrafts) return { changes, invalid };
+  for (const model of models) {
+    const { key } = model;
+    const raw = scopeDrafts[key];
+    if (!raw) continue;
+    const row: DraftRow = { ...raw };
+    for (const field of model.locked) delete row[field];
+    const { contextWindow, enabled, effort } = row;
+    const saved = model.values[scope];
+    const change: (typeof changes)[number] = { key };
+    if (
+      contextWindow !== undefined &&
+      contextWindow !== (saved.contextWindow?.toString() ?? null)
+    ) {
+      if (
+        contextWindow !== null &&
+        !isValidContextWindow(contextWindow, model.contextLimit)
+      ) {
+        invalid ??= model;
+      }
+      change.contextWindow =
+        contextWindow === null ? null : Number(contextWindow);
+    }
+    if (
+      enabled !== undefined &&
+      enabled !== (saved.reasoning?.enabled ?? null)
+    ) {
+      change.reasoning = { enabled };
+    }
+    if (effort !== undefined && effort !== (saved.reasoning?.effort ?? null)) {
+      change.reasoning = { ...change.reasoning, effort };
+    }
+    if (change.contextWindow !== undefined || change.reasoning) {
+      changes.push(change);
+    }
+  }
+  return { changes, invalid };
 }
 
 /** Loads and saves the workspace's per-model defaults for `scope`. */
@@ -87,16 +178,23 @@ export function useWorkspaceModelDefaults(
   const signals = useDaemonWorkspaceEventSignals();
   useWorkspaceEventReload(signals?.settingsVersion, reload, true, true);
   useWorkspaceEventReload(catalogVersion, reload, true, true);
-  return {
-    scope,
-    data,
-    loading,
-    error,
-    onReload: reload,
-    onSave: async (patch) => {
+  const onSave = useCallback(
+    async (patch: DaemonModelPreferencesPatch) => {
       replaceData(await target.updateModelPreferences(patch));
     },
-  };
+    [replaceData, target],
+  );
+  return useMemo(
+    () => ({
+      scope,
+      data,
+      loading,
+      error,
+      onReload: reload,
+      onSave,
+    }),
+    [data, error, loading, onSave, reload, scope],
+  );
 }
 
 /** A single patch covers all edited rows, even when the list is filtered. */
@@ -123,37 +221,33 @@ export function useModelDefaults(
     setFeedback((previous) => ({ ...previous, [scope]: next }));
   const clear = () =>
     setDrafts((previous) => ({ ...previous, [scope]: undefined }));
+  const discardAll = useCallback(() => {
+    setDrafts({});
+    setFeedback({});
+    setStaleData(undefined);
+  }, []);
   const draft = (model: DaemonModelPreferenceRow): DraftRow => {
     const row = { ...drafts[scope]?.[model.key] };
     for (const field of model.locked) delete row[field];
     return row;
   };
-  const changes: DaemonModelPreferencesPatch['changes'] = [];
-  let invalid: DaemonModelPreferenceRow | undefined;
+  const userResult = computeScopeChanges(models, drafts.user, 'user');
+  const workspaceResult =
+    data?.workspaceWritable === true
+      ? computeScopeChanges(models, drafts.workspace, 'workspace')
+      : { changes: [], invalid: undefined };
+  const { changes, invalid } = scope === 'user' ? userResult : workspaceResult;
+  const dirtyCounts: ModelDefaultsDirtyCounts = {
+    user: userResult.changes.length,
+    workspace: workspaceResult.changes.length,
+  };
+  const totalDirty = dirtyCounts.user + dirtyCounts.workspace;
+  const activeDirtyKeys = new Set(changes.map((change) => change.key));
+  const modifiedKeys = new Set<string>();
   for (const model of models) {
-    const { key } = model;
-    if (!drafts[scope]?.[key]) continue;
-    const { contextWindow, enabled, effort } = draft(model);
-    const saved = model.values[scope];
-    const change: (typeof changes)[number] = { key };
-    if (
-      contextWindow !== undefined &&
-      contextWindow !== (saved.contextWindow?.toString() ?? null)
-    ) {
-      if (
-        contextWindow !== null &&
-        !isValidContextWindow(contextWindow, model.contextLimit)
-      )
-        invalid ??= model;
-      change.contextWindow =
-        contextWindow === null ? null : Number(contextWindow);
+    if (hasSavedModelOverride(model, scope) || activeDirtyKeys.has(model.key)) {
+      modifiedKeys.add(model.key);
     }
-    if (enabled !== undefined && enabled !== (saved.reasoning?.enabled ?? null))
-      change.reasoning = { enabled };
-    if (effort !== undefined && effort !== (saved.reasoning?.effort ?? null))
-      change.reasoning = { ...change.reasoning, effort };
-    if (change.contextWindow !== undefined || change.reasoning)
-      changes.push(change);
   }
   const canSave =
     changes.length > 0 &&
@@ -192,6 +286,10 @@ export function useModelDefaults(
     scope,
     needsReload,
     readOnly: !writable || saving === scope,
+    dirtyCounts,
+    totalDirty,
+    modifiedKeys: modifiedKeys as ReadonlySet<string>,
+    discardAll,
     draft,
     edit(key: string, value: DraftRow) {
       setDrafts((previous) => ({
@@ -451,5 +549,114 @@ export function ModelDefaultsEditor({
         {source(windowLabel, ['contextWindow'])}
       </div>
     </>
+  );
+}
+
+export function useModelDraftLeaveGuard(
+  hasDirty: boolean,
+  discardAll: () => void,
+): {
+  dialogOpen: boolean;
+  guardNavigation: (action: () => void) => void;
+  cancelDiscard: () => void;
+  confirmDiscard: () => void;
+} {
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const pendingActionRef = useRef<(() => void) | null>(null);
+  const hasDirtyRef = useRef(hasDirty);
+  hasDirtyRef.current = hasDirty;
+
+  useEffect(() => {
+    if (!hasDirty) {
+      pendingActionRef.current = null;
+      setDialogOpen(false);
+      return;
+    }
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [hasDirty]);
+
+  const guardNavigation = useCallback((action: () => void) => {
+    if (!hasDirtyRef.current) {
+      action();
+      return;
+    }
+    pendingActionRef.current = action;
+    setDialogOpen(true);
+  }, []);
+
+  const cancelDiscard = useCallback(() => {
+    pendingActionRef.current = null;
+    setDialogOpen(false);
+  }, []);
+
+  const confirmDiscard = useCallback(() => {
+    const action = pendingActionRef.current;
+    if (!action) return;
+    pendingActionRef.current = null;
+    setDialogOpen(false);
+    discardAll();
+    action();
+  }, [discardAll]);
+
+  return { dialogOpen, guardNavigation, cancelDiscard, confirmDiscard };
+}
+
+export function UnsavedIndicatorDot({ indicator }: { indicator: string }) {
+  const { t } = useI18n();
+  const label = t('settings.modelPreferences.unsavedIndicator');
+  return (
+    <>
+      <span
+        data-unsaved-indicator={indicator}
+        aria-hidden="true"
+        title={label}
+        className="size-1.5 shrink-0 rounded-full bg-amber-500"
+      />
+      <span className="sr-only">{label}</span>
+    </>
+  );
+}
+
+export function ModelDefaultsDiscardDialog({
+  open,
+  onCancel,
+  onConfirm,
+}: {
+  open: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <AlertDialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onCancel();
+      }}
+    >
+      <AlertDialogContent size="sm">
+        <AlertDialogHeader>
+          <AlertDialogTitle>
+            {t('settings.modelPreferences.unsavedDialogTitle')}
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            {t('settings.modelPreferences.unsavedDialogDescription')}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel onClick={onCancel}>
+            {t('settings.modelPreferences.continueEditing')}
+          </AlertDialogCancel>
+          <AlertDialogAction variant="destructive" onClick={onConfirm}>
+            {t('settings.modelPreferences.discardChanges')}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }

@@ -485,7 +485,7 @@ describe('DELETE /workspace/settings', () => {
   });
 
   it('syncs imageModel on unset and sets requiresRestart when sync fails', async () => {
-    const { app, syncImageModel, broadcastSettingsChanged } = makeApp({
+    const { app, syncAuxModel, broadcastSettingsChanged } = makeApp({
       imageSyncStatus: 'failed',
     });
 
@@ -493,7 +493,11 @@ describe('DELETE /workspace/settings', () => {
       '/workspace/settings?scope=user&key=imageModel',
     );
     expect(res.status).toBe(200);
-    expect(syncImageModel).toHaveBeenCalledWith(SettingScope.User);
+    expect(syncAuxModel).toHaveBeenCalledWith(
+      SettingScope.User,
+      'imageModel',
+      'DELETE /workspace/settings',
+    );
     expect(res.body).toEqual({
       key: 'imageModel',
       scope: 'user',

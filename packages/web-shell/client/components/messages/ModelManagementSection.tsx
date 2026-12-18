@@ -1,5 +1,15 @@
 import type { WebShellModelManagementOptions } from '../../modelManagement';
-import { useEffect, useId, useRef, useState } from 'react';
+import {
+  cloneElement,
+  isValidElement,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import type {
   DaemonModelConfiguration,
   DaemonModelConfigurationPatch,
@@ -46,8 +56,10 @@ import {
 import { useI18n } from '../../i18n';
 import { isDiscontinuedSettingsModel } from '../../utils/composerModels';
 import {
+  ModelDefaultsDiscardDialog,
   ModelDefaultsEditor,
   useModelDefaults,
+  useModelDraftLeaveGuard,
   useWorkspaceModelDefaults,
   type ModelDefaults,
   type ModelDefaultsState,
@@ -60,7 +72,16 @@ import {
   computeModelDeleteImpact,
   type ModelDeleteImpactEntry,
 } from './model-delete-impact';
+import {
+  matchModelManagementFilter,
+  matchesModelEntryQuery,
+  type ModelManagementSearchMatch,
+  type SearchableModelEntry,
+} from './settings-search';
 import styles from './ModelManagementSection.module.css';
+
+const EMPTY_PREFERENCE_ROWS: DaemonModelPreferenceRow[] = [];
+const EMPTY_MODEL_ENTRIES: ModelEntry[] = [];
 
 export interface ModelDeleteTarget {
   key?: string;
@@ -106,6 +127,12 @@ export interface ModelManagementProps extends WebShellModelManagementOptions {
   onAddModel: () => void;
   /** Per-model defaults, when the workspace can edit them. */
   defaults?: ModelDefaultsState;
+  /** Shared defaults controller when a parent manages drafts across views. */
+  defaultsController?: ModelDefaults;
+  /** Search query supplied by a parent search bar to filter visible rows. */
+  externalQuery?: string;
+  /** Show only models with saved overrides or unsaved edits in the active scope. */
+  modifiedOnly?: boolean;
 }
 
 type NonChatModelPurpose = Exclude<DaemonModelConfigurationPurpose, 'chat'>;
@@ -129,7 +156,7 @@ const PURPOSE_FULL_LABEL_KEYS: Record<NonChatModelPurpose, string> = {
 /** Rows past which the list offers a filter field. */
 const FILTER_THRESHOLD = 8;
 
-interface ModelEntry {
+export interface ModelEntry {
   rowKey: string;
   name: string;
   modelId: string;
@@ -326,6 +353,291 @@ function buildEntries(
   return entries;
 }
 
+export function buildModelEntries(
+  providers: DaemonWorkspaceProviderStatus[],
+  configurations: DaemonModelConfiguration[] = [],
+  currentModelId?: string,
+  preferences: DaemonModelPreferenceRow[] = [],
+): ModelEntry[] {
+  return buildEntries(
+    providers,
+    configurations,
+    currentModelId,
+    preferences.filter(
+      (model) =>
+        !isDiscontinuedSettingsModel(model, {
+          baseModelId: model.modelId,
+          isCurrent: model.isCurrent,
+        }),
+    ),
+  );
+}
+
+export interface WorkspaceModelDefaultsSnapshot {
+  workspaceCwd: string;
+  storageKey: string;
+  state: Omit<ModelDefaultsState, 'scope'>;
+}
+
+/**
+ * Headless bridge that loads workspace per-model defaults once per daemon and
+ * workspace so SettingsMessage can count overrides and preserve unsaved drafts
+ * across category switches and search/filter toggles.
+ */
+export function WorkspaceModelDefaultsBridge({
+  workspaceCwd,
+  catalogVersion,
+  onChange,
+}: {
+  workspaceCwd: string;
+  catalogVersion?: number;
+  onChange: (snapshot: WorkspaceModelDefaultsSnapshot | undefined) => void;
+}) {
+  const { client, baseUrl } = useWorkspace();
+  const storageKey = `${baseUrl}:${workspaceCwd}`;
+  return (
+    <WorkspaceModelDefaultsBridgeInner
+      key={storageKey}
+      workspaceCwd={workspaceCwd}
+      storageKey={storageKey}
+      catalogVersion={catalogVersion}
+      client={client}
+      onChange={onChange}
+    />
+  );
+}
+
+function WorkspaceModelDefaultsBridgeInner({
+  workspaceCwd,
+  storageKey,
+  catalogVersion,
+  client,
+  onChange,
+}: {
+  workspaceCwd: string;
+  storageKey: string;
+  catalogVersion?: number;
+  client: ReturnType<typeof useWorkspace>['client'];
+  onChange: (snapshot: WorkspaceModelDefaultsSnapshot | undefined) => void;
+}) {
+  const { data, loading, error, onReload, onSave } = useWorkspaceModelDefaults(
+    client,
+    workspaceCwd,
+    'user',
+    catalogVersion,
+  );
+  useEffect(() => {
+    onChange({
+      workspaceCwd,
+      storageKey,
+      state: { data, loading, error, onReload, onSave },
+    });
+  }, [
+    data,
+    error,
+    loading,
+    onChange,
+    onReload,
+    onSave,
+    storageKey,
+    workspaceCwd,
+  ]);
+  useEffect(() => () => onChange(undefined), [onChange]);
+  return null;
+}
+
+export function useSettingsModelDefaults({
+  enabled,
+  props,
+  workspaceCwd,
+  workspaceControl,
+  scope,
+  isFiltering,
+  normalizedQuery,
+  modifiedOnly,
+}: {
+  enabled: boolean;
+  props: ModelManagementProps | undefined;
+  workspaceCwd: string | undefined;
+  workspaceControl: ReactNode;
+  scope: DaemonModelPreferenceScope;
+  isFiltering: boolean;
+  normalizedQuery: string;
+  modifiedOnly: boolean;
+}) {
+  const { t } = useI18n();
+  const [workspaceDefaults, setWorkspaceDefaults] = useState<
+    WorkspaceModelDefaultsSnapshot | undefined
+  >();
+  const updateWorkspaceDefaults = useCallback(
+    (next: WorkspaceModelDefaultsSnapshot | undefined) => {
+      setWorkspaceDefaults((prev) => {
+        if (prev === next) return prev;
+        if (
+          prev &&
+          next &&
+          prev.workspaceCwd === next.workspaceCwd &&
+          prev.storageKey === next.storageKey &&
+          prev.state.data === next.state.data &&
+          prev.state.loading === next.state.loading &&
+          prev.state.error === next.state.error &&
+          prev.state.onReload === next.state.onReload &&
+          prev.state.onSave === next.state.onSave
+        ) {
+          return prev;
+        }
+        return next;
+      });
+    },
+    [],
+  );
+  const canLoadBridge = enabled && Boolean(workspaceCwd) && !props?.defaults;
+  const defaultsState = useMemo<ModelDefaultsState | undefined>(() => {
+    if (!enabled) return undefined;
+    if (props?.defaults) return { ...props.defaults, scope };
+    if (workspaceCwd && workspaceDefaults?.workspaceCwd === workspaceCwd) {
+      return { ...workspaceDefaults.state, scope };
+    }
+    return undefined;
+  }, [enabled, props?.defaults, scope, workspaceCwd, workspaceDefaults]);
+
+  const entries = useMemo(
+    () =>
+      enabled && props
+        ? buildModelEntries(
+            props.providers,
+            props.configurations,
+            props.currentModelId,
+            defaultsState?.data?.models,
+          )
+        : EMPTY_MODEL_ENTRIES,
+    [defaultsState?.data?.models, enabled, props],
+  );
+  const preferenceRows = useMemo(
+    () => entries.flatMap((entry) => entry.preferences ?? []),
+    [entries],
+  );
+  const controller = useModelDefaults(defaultsState, preferenceRows);
+  const { discardAll } = controller;
+  const activeStorageKey = canLoadBridge
+    ? workspaceDefaults?.storageKey
+    : undefined;
+  const prevStorageKeyRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!canLoadBridge) {
+      if (prevStorageKeyRef.current !== undefined) {
+        prevStorageKeyRef.current = undefined;
+        discardAll();
+      }
+      return;
+    }
+    if (!activeStorageKey) return;
+    if (
+      prevStorageKeyRef.current !== undefined &&
+      prevStorageKeyRef.current !== activeStorageKey
+    ) {
+      discardAll();
+    }
+    prevStorageKeyRef.current = activeStorageKey;
+  }, [activeStorageKey, canLoadBridge, discardAll]);
+
+  const leaveGuard = useModelDraftLeaveGuard(
+    controller.totalDirty > 0,
+    controller.discardAll,
+  );
+  const searchableEntries = useMemo<SearchableModelEntry[]>(
+    () =>
+      entries.map((entry) => ({
+        name: entry.name,
+        modelId: entry.modelId,
+        host: entry.host,
+        preferenceKey: entry.preferences?.key,
+      })),
+    [entries],
+  );
+  const filterMatch = useMemo<ModelManagementSearchMatch | null>(
+    () =>
+      isFiltering && enabled
+        ? matchModelManagementFilter({
+            entries: searchableEntries,
+            normalizedQuery,
+            modifiedOnly,
+            modifiedPreferenceKeys: controller.modifiedKeys,
+            t,
+          })
+        : null,
+    [
+      controller.modifiedKeys,
+      enabled,
+      isFiltering,
+      modifiedOnly,
+      normalizedQuery,
+      searchableEntries,
+      t,
+    ],
+  );
+
+  const overlays = (
+    <>
+      {canLoadBridge && workspaceCwd && (
+        <WorkspaceModelDefaultsBridge
+          workspaceCwd={workspaceCwd}
+          catalogVersion={props?.catalogVersion}
+          onChange={updateWorkspaceDefaults}
+        />
+      )}
+      <ModelDefaultsDiscardDialog
+        open={leaveGuard.dialogOpen}
+        onCancel={leaveGuard.cancelDiscard}
+        onConfirm={leaveGuard.confirmDiscard}
+      />
+    </>
+  );
+
+  const guardedWorkspaceControl = useMemo(
+    () =>
+      guardWorkspaceControl(
+        workspaceControl,
+        controller.totalDirty > 0,
+        leaveGuard.guardNavigation,
+      ),
+    [controller.totalDirty, leaveGuard.guardNavigation, workspaceControl],
+  );
+
+  return {
+    defaultsState,
+    controller,
+    leaveGuard,
+    filterMatch,
+    guardedWorkspaceControl,
+    overlays,
+  };
+}
+
+export function guardWorkspaceControl(
+  workspaceControl: ReactNode,
+  hasDirty: boolean,
+  guardNavigation: (action: () => void) => void,
+): ReactNode {
+  if (
+    !hasDirty ||
+    !isValidElement<{
+      value?: string;
+      onValueChange?: (next: string) => void;
+    }>(workspaceControl) ||
+    typeof workspaceControl.props.onValueChange !== 'function'
+  ) {
+    return workspaceControl;
+  }
+  const { value, onValueChange } = workspaceControl.props;
+  return cloneElement(workspaceControl, {
+    onValueChange: (next: string) => {
+      if (next === value) return;
+      guardNavigation(() => onValueChange(next));
+    },
+  });
+}
+
 /**
  * Settings → Models with the workspace's per-model defaults attached. Keyed by
  * daemon and workspace so a switch never shows another workspace's drafts.
@@ -398,6 +710,9 @@ export function ModelManagementSection({
   onDeleteModel,
   onAddModel,
   defaults: defaultsState,
+  defaultsController,
+  externalQuery,
+  modifiedOnly = false,
 }: ModelManagementProps) {
   const { t, language } = useI18n();
   const filterId = useId();
@@ -429,7 +744,9 @@ export function ModelManagementSection({
     if (!allowDelete) setPendingDelete(null);
   }, [allowDelete]);
 
-  const isRefreshing = Boolean(refreshing || refreshPending);
+  const isRefreshing = Boolean(
+    refreshing || refreshPending || defaultsState?.loading,
+  );
   const handleRefreshModels = () => {
     if (!onRefreshModels || busy || isRefreshing) return;
     let result: void | Promise<unknown>;
@@ -455,39 +772,42 @@ export function ModelManagementSection({
     }
   };
 
-  const entries = buildEntries(
+  const entries = buildModelEntries(
     providers,
     configurations,
     currentModelId,
-    (defaultsState?.data?.models ?? []).filter(
-      (model) =>
-        !isDiscontinuedSettingsModel(model, {
-          baseModelId: model.modelId,
-          isCurrent: model.isCurrent,
-        }),
-    ),
+    defaultsState?.data?.models,
   );
   const models = entries.flatMap((entry) => entry.preferences ?? []);
-  const defaults = useModelDefaults(defaultsState, models);
+  const localDefaults = useModelDefaults(
+    defaultsController ? undefined : defaultsState,
+    defaultsController ? EMPTY_PREFERENCE_ROWS : models,
+  );
+  const defaults = defaultsController ?? localDefaults;
   const showDefaults = models.length > 0;
   const title = t(
     showDefaults ? 'settings.models.defaults' : 'settings.models.title',
   );
-  const showFilter = entries.length > FILTER_THRESHOLD;
+  const baseEntries = modifiedOnly
+    ? entries.filter(
+        (entry) =>
+          entry.preferences !== undefined &&
+          defaults.modifiedKeys.has(entry.preferences.key),
+      )
+    : entries;
+  const normalizedExternalQuery = externalQuery?.trim().toLowerCase() ?? '';
+  const showFilter =
+    !normalizedExternalQuery && baseEntries.length > FILTER_THRESHOLD;
   useEffect(() => {
     if (!showFilter) setFilter('');
   }, [showFilter]);
 
   const current = entries.find((entry) => entry.current);
-  const query = showFilter ? filter.trim().toLowerCase() : '';
+  const query =
+    normalizedExternalQuery || (showFilter ? filter.trim().toLowerCase() : '');
   const visible = query
-    ? entries.filter((entry) =>
-        [entry.name, entry.modelId, entry.host]
-          .join('\n')
-          .toLowerCase()
-          .includes(query),
-      )
-    : entries;
+    ? baseEntries.filter((entry) => matchesModelEntryQuery(entry, query))
+    : baseEntries;
   const compact = new Intl.NumberFormat(language, { notation: 'compact' });
   const defaultsError = defaultsState?.error;
   const normalizedWarnings = (() => {

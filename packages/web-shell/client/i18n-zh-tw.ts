@@ -6614,6 +6614,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.modelPreferences.catalogChanged':
     '模型清單已變更，請重新載入模型並檢查你的修改。',
   'settings.modelPreferences.reload': '重新載入模型',
+  'settings.modelPreferences.unsavedIndicator': '有未儲存變更',
+  'settings.modelPreferences.unsavedDialogTitle': '有未儲存的模型預設設定',
+  'settings.modelPreferences.unsavedDialogDescription':
+    '你有尚未儲存的模型預設設定變更。現在離開將放棄這些變更。',
+  'settings.modelPreferences.continueEditing': '繼續編輯',
+  'settings.modelPreferences.discardChanges': '放棄變更',
   'settings.models.windowHint':
     '留空根據模型 ID 自動推斷。已有會話需重啟後使用新視窗大小。',
   'settings.models.windowSaved': '已儲存，重啟已有會話後生效。',
