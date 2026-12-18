@@ -6988,7 +6988,7 @@ export function registerSessionRoutes(
         res.once('finish', onResFinish);
 
         let admission: SessionPromptAdmission;
-        let historyRecorded: Promise<void> | undefined;
+        let historyRecorded = false;
         const recordInputHistory = () => {
           if (
             historyRecorded ||
@@ -7003,22 +7003,21 @@ export function registerSessionRoutes(
             classification.submittedPrompt,
           );
           if (!historyText) return;
-          historyRecorded = runWithWorkspaceRuntimeStorage(runtime, () =>
+          historyRecorded = true;
+          void runWithWorkspaceRuntimeStorage(runtime, () =>
             appendWorkspaceInputHistory(
               runtime.workspaceCwd,
               'prompt',
               historyText,
-            )
-              .then(() => undefined)
-              .catch((err) => {
-                daemonLog?.warn('failed to record workspace input history', {
-                  sessionId,
-                  kind: 'prompt' satisfies WorkspaceInputHistoryKind,
-                  workspaceCwd: runtime.workspaceCwd,
-                  error: err instanceof Error ? err.message : String(err),
-                });
-              }),
-          );
+            ),
+          ).catch((err) => {
+            daemonLog?.warn('failed to record workspace input history', {
+              sessionId,
+              kind: 'prompt' satisfies WorkspaceInputHistoryKind,
+              workspaceCwd: runtime.workspaceCwd,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          });
         };
         let turnSkillLease: string | undefined;
         let skillDigest: string | undefined;
@@ -7307,7 +7306,6 @@ export function registerSessionRoutes(
           return;
         }
         recordInputHistory();
-        await historyRecorded;
         res.status(202).json({
           skillDigest: admission.skillDigest,
           sessionSkillEffectsChecked: admission.sessionSkillEffectsChecked,
