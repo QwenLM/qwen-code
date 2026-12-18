@@ -269,8 +269,8 @@ describe('planInboxActions', () => {
           ...pIds.map((id) => pbProp(id, 'investigate_pr_ci')),
         ];
         const gs = [
-          grp('Blockers', 'human', bIds),
-          grp('Owned PRs', 'watch', pIds),
+          ...(bIds.length ? [grp('Blockers', 'human', bIds)] : []),
+          ...(pIds.length ? [grp('Owned PRs', 'watch', pIds)] : []),
         ];
         return reply(`Planned ${batch.length} items.`, gs, ps);
       });
@@ -282,10 +282,11 @@ describe('planInboxActions', () => {
       r.actions.filter((a) => a.kind === k && a.executable).length;
     const { result: r5, run: run5 } = await runScale(5, 25);
     const b5 = lastJson(run5.mock.calls[0][0]).events as Array<{ id: string }>;
+    const b5b = lastJson(run5.mock.calls[1][0]).events as Array<{ id: string }>;
     const nP = (p: string) => b5.filter((e) => e.id.startsWith(p)).length;
     const cg = r5.groups.find((g) => g.title.startsWith('Ready to archive'));
     const all = r5.groups.flatMap((g) => g.eventIds);
-    const { result: r4 } = await runScale(4, 26);
+    const { result: r4, run: run4 } = await runScale(4, 26);
     expect(r5.stats).toEqual({
       totalEvents: 500,
       autoCleanCandidates: 400,
@@ -296,15 +297,16 @@ describe('planInboxActions', () => {
       r5.incomplete,
       run5.mock.calls.length,
       b5.length,
+      b5b.length,
       nP('blocker-'),
       nP('owned-pr-'),
-    ]).toEqual([undefined, 1, 24, 5, 19]);
+    ]).toEqual([undefined, 2, 24, 1, 5, 19]);
     expect([
       cnt(r5, 'archive_session'),
       cnt(r5, 'dispatch_playbook'),
       cg?.disposition,
       cg?.eventIds.length,
-    ]).toEqual([400, 19, 'info', 400]);
+    ]).toEqual([400, 20, 'info', 400]);
     expect([
       all.length,
       new Set(all).size,
@@ -312,9 +314,10 @@ describe('planInboxActions', () => {
     ]).toEqual([500, 500, 500]);
     expect([
       r4.incomplete,
+      run4.mock.calls.length,
       cnt(r4, 'dispatch_playbook'),
       cnt(r4, 'archive_session'),
-    ]).toEqual([undefined, 20, 400]);
+    ]).toEqual([undefined, 1, 20, 400]);
   });
 
   it('blocks adversarial replies downgrading blockers, untrusted workspaces, watching, observers, or invalid playbooks', async () => {
@@ -693,5 +696,214 @@ describe('planInboxActions', () => {
         stage === 'run' ? 1 : 0,
       ]);
     }
+  });
+
+  it('merges same-session PR playbooks, defers conflicting same-session playbooks and duplicate archives, and paginates up to 10 batches', async () => {
+    const sharedPrs = [
+      mkPr('e-ci-1', {
+        number: 101,
+        url: gh(101),
+        role: 'create',
+        signal: 'failingCi',
+      }),
+      mkPr('e-ci-2', {
+        number: 102,
+        url: gh(102),
+        role: 'create',
+        signal: 'failingCi',
+      }),
+      mkPr('e-conf', {
+        number: 103,
+        url: gh(103),
+        role: 'create',
+        signal: 'conflict',
+      }),
+    ];
+    const merged = await runPlan({
+      events: [
+        ev('e-ci-1', 'pr_attention', 's-multi', { occurredAt: 300 }),
+        ev('e-ci-2', 'pr_attention', 's-multi', { occurredAt: 200 }),
+        ev('e-conf', 'pr_attention', 's-multi', { occurredAt: 100 }),
+        ev('m-1', 'pr_merged_cleanup', 's-clean', { occurredAt: 200 }),
+        ev('m-2', 'pr_merged_cleanup', 's-clean', { occurredAt: 100 }),
+      ],
+      inspect: async ({ sessionId: s }) =>
+        s === 's-multi'
+          ? mkEv({ sessionId: s, prs: sharedPrs })
+          : mkEv({
+              sessionId: s,
+              hasWorktree: false,
+              prs: [
+                mkPr('m-1', {
+                  number: 201,
+                  url: gh(201),
+                  status: 'clear',
+                  signal: 'merged',
+                }),
+                mkPr('m-2', {
+                  number: 202,
+                  url: gh(202),
+                  status: 'clear',
+                  signal: 'merged',
+                }),
+              ],
+            }),
+      run: async () =>
+        reply(
+          'Merged session plan.',
+          [grp('PRs', 'watch', ['e-conf', 'e-ci-1', 'e-ci-2'])],
+          [
+            pbProp('e-conf', 'resolve_pr_conflict'),
+            pbProp('e-ci-1', 'investigate_pr_ci'),
+            pbProp('e-ci-2', 'investigate_pr_ci'),
+          ],
+        ),
+    });
+    const byId = new Map(merged.actions.map((a) => [a.eventId, a]));
+    // e-conf sorts first (conflict > failingCi), so e-ci-1 & e-ci-2 defer against e-conf
+    expect(byId.get('e-conf')).toMatchObject({
+      kind: 'dispatch_playbook',
+      playbookId: 'resolve_pr_conflict',
+      executable: true,
+    });
+    expect(byId.get('e-ci-1')).toMatchObject({
+      ...DEF,
+      reason: 'Same session already has a queued playbook action',
+    });
+    expect(byId.get('e-ci-2')).toMatchObject(DEF);
+    // Duplicate archive on s-clean leaves only one executable archive_session
+    expect(
+      merged.actions.filter((a) => a.sessionId === 's-clean' && a.executable),
+    ).toHaveLength(1);
+    expect(byId.get('m-2')).toMatchObject({
+      ...DEF,
+      reason: 'Session already has a queued archive action',
+    });
+
+    // Same playbook across multiple PRs on one session merges PR numbers into one prompt
+    const samePb = await runPlan({
+      events: [
+        ev('e-ci-1', 'pr_attention', 's-multi', { occurredAt: 300 }),
+        ev('e-ci-2', 'pr_attention', 's-multi', { occurredAt: 200 }),
+      ],
+      inspect: async () =>
+        mkEv({ sessionId: 's-multi', prs: sharedPrs.slice(0, 2) }),
+      run: async () =>
+        reply(
+          'Merged CI.',
+          [grp('CI', 'watch', ['e-ci-1', 'e-ci-2'])],
+          [
+            pbProp('e-ci-1', 'investigate_pr_ci'),
+            pbProp('e-ci-2', 'investigate_pr_ci'),
+          ],
+        ),
+    });
+    const p1 = samePb.actions.find((a) => a.eventId === 'e-ci-1');
+    const p2 = samePb.actions.find((a) => a.eventId === 'e-ci-2');
+    expect(p1).toMatchObject({
+      kind: 'dispatch_playbook',
+      executable: true,
+      prNumbers: [101, 102],
+      promptPreview: renderPlaybookPrompt('investigate_pr_ci', {
+        prNumbers: [101, 102],
+      }),
+    });
+    expect(p1?.promptPreview).toContain('PR #101, PR #102');
+    expect(p2).toMatchObject({
+      ...DEF,
+      reason: 'Merged into the queued session playbook',
+    });
+
+    // Archive + playbook on the same session: playbook wins and archive defers regardless of order
+    const archVsPb = await runPlan({
+      events: [
+        ev('t-arch', 'turn_completed', 's-both', { occurredAt: 300 }),
+        ev('t-pb', 'sub_session_completed', 's-both', { occurredAt: 200 }),
+        ev('m-arch', 'pr_merged_cleanup', 's-l0-pb', { occurredAt: 300 }),
+        ev('m-pb', 'sub_session_completed', 's-l0-pb', { occurredAt: 200 }),
+      ],
+      inspect: async ({ sessionId: s }) =>
+        s === 's-l0-pb'
+          ? mkEv({
+              sessionId: s,
+              hasWorktree: false,
+              prs: [
+                mkPr('m-arch', {
+                  number: 401,
+                  url: gh(401),
+                  status: 'clear',
+                  signal: 'merged',
+                }),
+              ],
+            })
+          : mkEv({ sessionId: s, hasWorktree: false }),
+      run: async () =>
+        reply(
+          'Both.',
+          [grp('Work', 'info', ['t-arch', 't-pb', 'm-pb'])],
+          [
+            prop('t-arch', 'archive_session'),
+            pbProp('t-pb', 'summarize_sub_session'),
+            pbProp('m-pb', 'summarize_sub_session'),
+          ],
+        ),
+    });
+    const byBoth = new Map(archVsPb.actions.map((a) => [a.eventId, a]));
+    expect(byBoth.get('t-pb')).toMatchObject({
+      kind: 'dispatch_playbook',
+      executable: true,
+    });
+    expect(byBoth.get('t-arch')).toMatchObject({
+      ...DEF,
+      reason: 'Session has a queued playbook action',
+    });
+    expect(byBoth.get('m-pb')).toMatchObject({
+      kind: 'dispatch_playbook',
+      executable: true,
+    });
+    expect(byBoth.get('m-arch')).toMatchObject({
+      ...DEF,
+      reason: 'Session has a queued playbook action',
+    });
+
+    // Multi-batch cap: 245 candidates => 10 batches (240 planned) + 5 overflow escalated
+    const manyEvents = Array.from({ length: 245 }, (_, i) =>
+      ev(`mb-${i}`, 'pr_attention', `s-${i}`, { occurredAt: 10_000 - i }),
+    );
+    const runMany = vi.fn(async (prompt: string) => {
+      const payload = lastJson(prompt) as {
+        batch?: { index: number; total: number };
+        events: Array<{ id: string }>;
+      };
+      expect(payload.batch?.total).toBe(10);
+      const ids = payload.events.map((e) => e.id);
+      return reply(
+        `Batch ${payload.batch?.index}`,
+        [grp('CI', 'watch', ids)],
+        ids.map((id) => pbProp(id, 'investigate_pr_ci')),
+      );
+    });
+    const paged = await runPlan({
+      events: manyEvents,
+      inspect: async ({ sessionId }) => {
+        const idx = Number(sessionId.slice(2));
+        return prEv(sessionId, `mb-${idx}`, {
+          number: 500 + idx,
+          url: gh(500 + idx),
+          role: 'create',
+          signal: 'failingCi',
+        });
+      },
+      run: runMany,
+    });
+    expect([
+      paged.incomplete,
+      runMany.mock.calls.length,
+      paged.actions.filter(
+        (a) => a.kind === 'dispatch_playbook' && a.executable,
+      ).length,
+      paged.actions.filter((a) => a.reason === 'Outside model batch').length,
+      paged.groups.find((g) => g.title === 'CI')?.eventIds.length,
+    ]).toEqual([undefined, 10, 240, 5, 240]);
   });
 });

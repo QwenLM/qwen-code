@@ -195,11 +195,6 @@ export function registerInboxAgentRoutes(
             return false;
           }
         };
-        const conversation = createInboxConversation({
-          messages,
-          getConfig: () => deps.config(),
-          getContextKey: () => (authCurrent() ? authKey : undefined),
-        });
         const prMetaByEventKey = new Map<
           string,
           { number?: number; url?: string }
@@ -231,7 +226,12 @@ export function registerInboxAgentRoutes(
               .map((r) => r.workspaceId),
           ),
           inspect,
-          run: (prompt) => conversation.run({ modelServiceId, prompt, signal }),
+          run: (prompt) =>
+            createInboxConversation({
+              messages,
+              getConfig: () => deps.config(),
+              getContextKey: () => (authCurrent() ? authKey : undefined),
+            }).run({ modelServiceId, prompt, signal }),
         });
         if (signal.aborted) return;
         if (!authCurrent()) {
@@ -269,7 +269,10 @@ export function registerInboxAgentRoutes(
               action.playbookId === 'resolve_pr_conflict' ||
               action.playbookId === 'investigate_pr_ci' ||
               action.playbookId === 'address_pr_review';
+            const mergedMultiPr =
+              action.prNumbers !== undefined && action.prNumbers.length > 1;
             const watchKey =
+              !mergedMultiPr &&
               isPrScopedPlaybook &&
               prMeta?.url !== undefined &&
               prNumber !== undefined
@@ -285,7 +288,11 @@ export function registerInboxAgentRoutes(
               playbookId: action.playbookId,
               promptText: renderPlaybookPrompt(
                 action.playbookId,
-                prNumber !== undefined ? { prNumber } : undefined,
+                mergedMultiPr
+                  ? { prNumbers: action.prNumbers }
+                  : prNumber !== undefined
+                    ? { prNumber }
+                    : undefined,
               ),
               ...(watchKey !== undefined ? { watchKey } : {}),
               title: action.title,
@@ -322,11 +329,14 @@ export function registerInboxAgentRoutes(
         } else if (previous === undefined && startingHistory !== undefined) {
           history = undefined;
         }
+        const responseActions = result.actions.map(
+          ({ prNumbers: _prNumbers, ...rest }) => rest,
+        );
         res.json({
           answer: result.answer,
           groups: result.groups,
           events,
-          actions: result.actions,
+          actions: responseActions,
           stats: result.stats,
           reset,
         });

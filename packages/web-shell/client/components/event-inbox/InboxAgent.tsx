@@ -159,6 +159,12 @@ type InboxAgentInitial = Omit<
   mergeAudit?: (entries: readonly DaemonInboxAuditEntry[]) => void;
 };
 
+const DEFAULT_VISIBLE_ACTIONS = 20;
+const AUTO_COLLAPSE_THRESHOLD = 10;
+const DEFAULT_VISIBLE_GROUP_EVENTS = 10;
+const LOAD_MORE_STEP = 20;
+const MAX_EXECUTE_BATCH = 100;
+
 export function InboxAgent({
   client,
   initial,
@@ -194,6 +200,19 @@ export function InboxAgent({
     readonly DaemonInboxAuditEntry[]
   >([]);
   const [auditExpanded, setAuditExpanded] = useState(true);
+  const [escalationsExpanded, setEscalationsExpanded] = useState(true);
+  const [deferredExpanded, setDeferredExpanded] = useState(true);
+  const [groupsExpanded, setGroupsExpanded] = useState(true);
+  const [executableLimit, setExecutableLimit] = useState(
+    DEFAULT_VISIBLE_ACTIONS,
+  );
+  const [escalationLimit, setEscalationLimit] = useState(
+    DEFAULT_VISIBLE_ACTIONS,
+  );
+  const [deferredLimit, setDeferredLimit] = useState(DEFAULT_VISIBLE_ACTIONS);
+  const [expandedGroupKeys, setExpandedGroupKeys] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
   const [undoingIds, setUndoingIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -297,12 +316,33 @@ export function InboxAgent({
       if (reply.reset) initial.replace(turn);
       else initial.append(turn);
       planGenRef.current += 1;
+      const nextActions = reply.actions ?? [];
+      const nextEscalationCount = nextActions.filter(
+        (a) => a.kind === 'escalate_human',
+      ).length;
+      const nextDeferredCount = nextActions.filter(
+        (a) => !isExecutableAction(a) && a.kind !== 'escalate_human',
+      ).length;
+      const nextGroupEventCount = reply.groups.reduce(
+        (sum, group) => sum + group.eventIds.length,
+        0,
+      );
       setQuestion('');
       setSource(undefined);
       setResult(reply);
       setSelectedActionIds(defaultSelectedActionIds(reply.actions));
       setActionOutcomes({});
       setExecuteError(false);
+      setExecutableLimit(DEFAULT_VISIBLE_ACTIONS);
+      setEscalationLimit(DEFAULT_VISIBLE_ACTIONS);
+      setDeferredLimit(DEFAULT_VISIBLE_ACTIONS);
+      setEscalationsExpanded(nextEscalationCount <= AUTO_COLLAPSE_THRESHOLD);
+      setDeferredExpanded(nextDeferredCount <= AUTO_COLLAPSE_THRESHOLD);
+      setGroupsExpanded(
+        nextActions.length === 0 ||
+          nextGroupEventCount <= AUTO_COLLAPSE_THRESHOLD,
+      );
+      setExpandedGroupKeys(new Set());
     } catch {
       if (!controller.signal.aborted) setFailed(true);
     } finally {
@@ -336,31 +376,34 @@ export function InboxAgent({
     setExecuting(true);
     setExecuteError(false);
     try {
-      const response = await client.executeInboxActions(
-        { actionIds, confirmed: true },
-        controller.signal,
-      );
-      if (controller.signal.aborted) return;
-      if (response.results.length > 0) {
-        setLocalAudit((prev) => mergeAuditEntries(prev, response.results));
-        initial.mergeAudit?.(response.results);
-        setAuditExpanded(true);
-      }
-      if (planGenRef.current === planGen) {
-        setActionOutcomes((prev) => {
-          const next = { ...prev };
-          for (const entry of response.results) {
-            next[entry.actionId] = entry;
-          }
-          return next;
-        });
-        const executedSet = new Set(actionIds);
-        for (const entry of response.results) executedSet.add(entry.actionId);
-        setSelectedActionIds((prev) => {
-          const next = new Set(prev);
-          for (const id of executedSet) next.delete(id);
-          return next;
-        });
+      for (let i = 0; i < actionIds.length; i += MAX_EXECUTE_BATCH) {
+        const chunk = actionIds.slice(i, i + MAX_EXECUTE_BATCH);
+        const response = await client.executeInboxActions(
+          { actionIds: chunk, confirmed: true },
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
+        if (response.results.length > 0) {
+          setLocalAudit((prev) => mergeAuditEntries(prev, response.results));
+          initial.mergeAudit?.(response.results);
+          setAuditExpanded(true);
+        }
+        if (planGenRef.current === planGen) {
+          setActionOutcomes((prev) => {
+            const next = { ...prev };
+            for (const entry of response.results) {
+              next[entry.actionId] = entry;
+            }
+            return next;
+          });
+          const executedSet = new Set(chunk);
+          for (const entry of response.results) executedSet.add(entry.actionId);
+          setSelectedActionIds((prev) => {
+            const next = new Set(prev);
+            for (const id of executedSet) next.delete(id);
+            return next;
+          });
+        }
       }
     } catch {
       if (!controller.signal.aborted) setExecuteError(true);
@@ -558,100 +601,122 @@ export function InboxAgent({
                     </div>
                   </div>
                   <div className="mt-2 space-y-2">
-                    {executableActions.map((action) => {
-                      const outcome = actionOutcomes[action.actionId];
-                      const isDone = isActionSettled(outcome?.status);
-                      const checked =
-                        !isDone && selectedActionIds.has(action.actionId);
-                      const sourceEvent = events.get(action.eventId);
-                      const checkboxId = `${actionIdPrefix}-${action.actionId}`;
-                      const disabled = !canExecute || executing || isDone;
-                      return (
-                        <div
-                          key={action.actionId}
-                          className="rounded-md bg-muted p-2.5"
-                          data-testid={`inbox-action-item-${action.actionId}`}
-                        >
-                          <div className="flex items-start gap-2">
-                            <Checkbox
-                              id={checkboxId}
-                              className="mt-0.5"
-                              checked={checked}
-                              disabled={disabled}
-                              aria-label={action.title}
-                              data-testid={`inbox-action-checkbox-${action.actionId}`}
-                              onCheckedChange={(value) =>
-                                toggleAction(action.actionId, value === true)
-                              }
-                            />
-                            <div className="min-w-0 flex-1">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <label
-                                  htmlFor={checkboxId}
-                                  className={`font-medium ${disabled ? 'text-muted-foreground' : 'cursor-pointer'}`}
-                                >
-                                  {action.title}
-                                </label>
-                                <Badge variant="secondary">
-                                  {t(`eventInbox.agent.kind.${action.kind}`)}
-                                </Badge>
-                                <Badge variant={riskBadgeVariant(action.risk)}>
-                                  {t(`eventInbox.agent.risk.${action.risk}`)}
-                                </Badge>
-                                {outcome && (
-                                  <Badge
-                                    variant={auditStatusBadgeVariant(
-                                      outcome.status,
-                                    )}
-                                    data-testid={`inbox-action-outcome-${action.actionId}`}
+                    {executableActions
+                      .slice(0, executableLimit)
+                      .map((action) => {
+                        const outcome = actionOutcomes[action.actionId];
+                        const isDone = isActionSettled(outcome?.status);
+                        const checked =
+                          !isDone && selectedActionIds.has(action.actionId);
+                        const sourceEvent = events.get(action.eventId);
+                        const checkboxId = `${actionIdPrefix}-${action.actionId}`;
+                        const disabled = !canExecute || executing || isDone;
+                        return (
+                          <div
+                            key={action.actionId}
+                            className="rounded-md bg-muted p-2.5"
+                            data-testid={`inbox-action-item-${action.actionId}`}
+                          >
+                            <div className="flex items-start gap-2">
+                              <Checkbox
+                                id={checkboxId}
+                                className="mt-0.5"
+                                checked={checked}
+                                disabled={disabled}
+                                aria-label={action.title}
+                                data-testid={`inbox-action-checkbox-${action.actionId}`}
+                                onCheckedChange={(value) =>
+                                  toggleAction(action.actionId, value === true)
+                                }
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <label
+                                    htmlFor={checkboxId}
+                                    className={`font-medium ${disabled ? 'text-muted-foreground' : 'cursor-pointer'}`}
                                   >
-                                    {t(
-                                      `eventInbox.agent.status.${outcome.status}`,
-                                    )}
+                                    {action.title}
+                                  </label>
+                                  <Badge variant="secondary">
+                                    {t(`eventInbox.agent.kind.${action.kind}`)}
                                   </Badge>
+                                  <Badge
+                                    variant={riskBadgeVariant(action.risk)}
+                                  >
+                                    {t(`eventInbox.agent.risk.${action.risk}`)}
+                                  </Badge>
+                                  {outcome && (
+                                    <Badge
+                                      variant={auditStatusBadgeVariant(
+                                        outcome.status,
+                                      )}
+                                      data-testid={`inbox-action-outcome-${action.actionId}`}
+                                    >
+                                      {t(
+                                        `eventInbox.agent.status.${outcome.status}`,
+                                      )}
+                                    </Badge>
+                                  )}
+                                </div>
+                                <p className="mt-1 text-xs text-muted-foreground">
+                                  {action.reason}
+                                </p>
+                                {action.kind === 'dispatch_playbook' &&
+                                  action.promptPreview && (
+                                    <div className="mt-1.5 rounded border border-border/60 bg-background/70 px-2 py-1.5">
+                                      <div className="text-[11px] font-medium text-muted-foreground">
+                                        {t(
+                                          'eventInbox.agent.promptPreviewLabel',
+                                        )}
+                                      </div>
+                                      <pre
+                                        className="mt-0.5 whitespace-pre-wrap break-words font-mono text-xs text-muted-foreground"
+                                        data-testid={`inbox-action-prompt-${action.actionId}`}
+                                      >
+                                        {action.promptPreview}
+                                      </pre>
+                                    </div>
+                                  )}
+                                {outcome?.detail && (
+                                  <p
+                                    className={`mt-1 text-xs ${outcome.status === 'failed' ? 'text-destructive' : 'text-muted-foreground'}`}
+                                  >
+                                    {outcome.detail}
+                                  </p>
+                                )}
+                                {sourceEvent && canInspect(sourceEvent) && (
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="xs"
+                                    className="mt-1.5"
+                                    onClick={() => setSource(sourceEvent)}
+                                  >
+                                    {t('eventInbox.agent.inspectSource')}
+                                  </Button>
                                 )}
                               </div>
-                              <p className="mt-1 text-xs text-muted-foreground">
-                                {action.reason}
-                              </p>
-                              {action.kind === 'dispatch_playbook' &&
-                                action.promptPreview && (
-                                  <div className="mt-1.5 rounded border border-border/60 bg-background/70 px-2 py-1.5">
-                                    <div className="text-[11px] font-medium text-muted-foreground">
-                                      {t('eventInbox.agent.promptPreviewLabel')}
-                                    </div>
-                                    <pre
-                                      className="mt-0.5 whitespace-pre-wrap break-words font-mono text-xs text-muted-foreground"
-                                      data-testid={`inbox-action-prompt-${action.actionId}`}
-                                    >
-                                      {action.promptPreview}
-                                    </pre>
-                                  </div>
-                                )}
-                              {outcome?.detail && (
-                                <p
-                                  className={`mt-1 text-xs ${outcome.status === 'failed' ? 'text-destructive' : 'text-muted-foreground'}`}
-                                >
-                                  {outcome.detail}
-                                </p>
-                              )}
-                              {sourceEvent && canInspect(sourceEvent) && (
-                                <Button
-                                  type="button"
-                                  variant="outline"
-                                  size="xs"
-                                  className="mt-1.5"
-                                  onClick={() => setSource(sourceEvent)}
-                                >
-                                  {t('eventInbox.agent.inspectSource')}
-                                </Button>
-                              )}
                             </div>
                           </div>
-                        </div>
-                      );
-                    })}
+                        );
+                      })}
                   </div>
+                  {executableActions.length > executableLimit && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      className="mt-2"
+                      data-testid="inbox-agent-executable-more"
+                      onClick={() =>
+                        setExecutableLimit((prev) => prev + LOAD_MORE_STEP)
+                      }
+                    >
+                      {t('eventInbox.agent.showMore', {
+                        count: executableActions.length - executableLimit,
+                      })}
+                    </Button>
+                  )}
                   <div className="mt-2.5 flex flex-wrap items-center gap-2">
                     <Button
                       type="button"
@@ -689,52 +754,87 @@ export function InboxAgent({
                   className={executableActions.length > 0 ? 'mt-3' : ''}
                   data-testid="inbox-agent-escalations"
                 >
-                  <h4 className="font-semibold">
-                    {t('eventInbox.agent.escalationsTitle')}
-                  </h4>
-                  <div className="mt-2 space-y-2">
-                    {escalationActions.map((action) => {
-                      const sourceEvent = events.get(action.eventId);
-                      return (
-                        <div
-                          key={action.actionId}
-                          className="rounded-md bg-muted p-2.5"
-                          data-testid={`inbox-escalation-item-${action.actionId}`}
-                        >
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <strong className="font-medium">
-                              {action.title}
-                            </strong>
-                            <Badge variant="outline">
-                              {t('eventInbox.agent.readOnlyBadge')}
-                            </Badge>
-                            <Badge variant={riskBadgeVariant(action.risk)}>
-                              {t(`eventInbox.agent.risk.${action.risk}`)}
-                            </Badge>
-                          </div>
-                          <p className="mt-1 text-xs text-muted-foreground">
-                            {action.reason}
-                          </p>
-                          {sourceEvent && (
-                            <Button
-                              type="button"
-                              variant="outline"
-                              className="mt-2 h-auto w-full justify-start whitespace-normal py-1.5 text-start text-xs"
-                              disabled={!canInspect(sourceEvent)}
-                              onClick={() => setSource(sourceEvent)}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    className="h-auto px-1 py-1 font-semibold"
+                    aria-expanded={escalationsExpanded}
+                    data-testid="inbox-agent-escalations-toggle"
+                    onClick={() => setEscalationsExpanded((prev) => !prev)}
+                  >
+                    {escalationsExpanded ? (
+                      <ChevronDownIcon size={14} aria-hidden="true" />
+                    ) : (
+                      <ChevronRightIcon size={14} aria-hidden="true" />
+                    )}
+                    <span>
+                      {t('eventInbox.agent.escalationsTitle')} (
+                      {escalationActions.length})
+                    </span>
+                  </Button>
+                  {escalationsExpanded && (
+                    <div className="mt-2 space-y-2">
+                      {escalationActions
+                        .slice(0, escalationLimit)
+                        .map((action) => {
+                          const sourceEvent = events.get(action.eventId);
+                          return (
+                            <div
+                              key={action.actionId}
+                              className="rounded-md bg-muted p-2.5"
+                              data-testid={`inbox-escalation-item-${action.actionId}`}
                             >
-                              <span className="min-w-0">
-                                {sourceEvent.summary} ·{' '}
-                                {new Date(
-                                  sourceEvent.occurredAt,
-                                ).toLocaleString()}
-                              </span>
-                            </Button>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <strong className="font-medium">
+                                  {action.title}
+                                </strong>
+                                <Badge variant="outline">
+                                  {t('eventInbox.agent.readOnlyBadge')}
+                                </Badge>
+                                <Badge variant={riskBadgeVariant(action.risk)}>
+                                  {t(`eventInbox.agent.risk.${action.risk}`)}
+                                </Badge>
+                              </div>
+                              <p className="mt-1 text-xs text-muted-foreground">
+                                {action.reason}
+                              </p>
+                              {sourceEvent && (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  className="mt-2 h-auto w-full justify-start whitespace-normal py-1.5 text-start text-xs"
+                                  disabled={!canInspect(sourceEvent)}
+                                  onClick={() => setSource(sourceEvent)}
+                                >
+                                  <span className="min-w-0">
+                                    {sourceEvent.summary} ·{' '}
+                                    {new Date(
+                                      sourceEvent.occurredAt,
+                                    ).toLocaleString()}
+                                  </span>
+                                </Button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      {escalationActions.length > escalationLimit && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          data-testid="inbox-agent-escalations-more"
+                          onClick={() =>
+                            setEscalationLimit((prev) => prev + LOAD_MORE_STEP)
+                          }
+                        >
+                          {t('eventInbox.agent.showMore', {
+                            count: escalationActions.length - escalationLimit,
+                          })}
+                        </Button>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
               {deferredActions.length > 0 && (
@@ -746,43 +846,76 @@ export function InboxAgent({
                   }
                   data-testid="inbox-agent-deferred"
                 >
-                  <h4 className="font-semibold">
-                    {t('eventInbox.agent.deferredTitle')}
-                  </h4>
-                  <div className="mt-2 space-y-2">
-                    {deferredActions.map((action) => {
-                      const sourceEvent = events.get(action.eventId);
-                      return (
-                        <div
-                          key={action.actionId}
-                          className="rounded-md bg-muted p-2.5"
-                        >
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <strong className="font-medium">
-                              {action.title}
-                            </strong>
-                            <Badge variant="outline">
-                              {t(`eventInbox.agent.kind.${action.kind}`)}
-                            </Badge>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    className="h-auto px-1 py-1 font-semibold"
+                    aria-expanded={deferredExpanded}
+                    data-testid="inbox-agent-deferred-toggle"
+                    onClick={() => setDeferredExpanded((prev) => !prev)}
+                  >
+                    {deferredExpanded ? (
+                      <ChevronDownIcon size={14} aria-hidden="true" />
+                    ) : (
+                      <ChevronRightIcon size={14} aria-hidden="true" />
+                    )}
+                    <span>
+                      {t('eventInbox.agent.deferredTitle')} (
+                      {deferredActions.length})
+                    </span>
+                  </Button>
+                  {deferredExpanded && (
+                    <div className="mt-2 space-y-2">
+                      {deferredActions.slice(0, deferredLimit).map((action) => {
+                        const sourceEvent = events.get(action.eventId);
+                        return (
+                          <div
+                            key={action.actionId}
+                            className="rounded-md bg-muted p-2.5"
+                          >
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <strong className="font-medium">
+                                {action.title}
+                              </strong>
+                              <Badge variant="outline">
+                                {t(`eventInbox.agent.kind.${action.kind}`)}
+                              </Badge>
+                            </div>
+                            <p className="mt-1 text-xs text-muted-foreground">
+                              {action.reason}
+                            </p>
+                            {sourceEvent && canInspect(sourceEvent) && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="xs"
+                                className="mt-1.5"
+                                onClick={() => setSource(sourceEvent)}
+                              >
+                                {t('eventInbox.agent.inspectSource')}
+                              </Button>
+                            )}
                           </div>
-                          <p className="mt-1 text-xs text-muted-foreground">
-                            {action.reason}
-                          </p>
-                          {sourceEvent && canInspect(sourceEvent) && (
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="xs"
-                              className="mt-1.5"
-                              onClick={() => setSource(sourceEvent)}
-                            >
-                              {t('eventInbox.agent.inspectSource')}
-                            </Button>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
+                        );
+                      })}
+                      {deferredActions.length > deferredLimit && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          data-testid="inbox-agent-deferred-more"
+                          onClick={() =>
+                            setDeferredLimit((prev) => prev + LOAD_MORE_STEP)
+                          }
+                        >
+                          {t('eventInbox.agent.showMore', {
+                            count: deferredActions.length - deferredLimit,
+                          })}
+                        </Button>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </section>
@@ -875,43 +1008,109 @@ export function InboxAgent({
               )}
             </section>
           )}
-          {(['human', 'watch', 'info'] as const).map((disposition) => {
-            const groups = result?.groups.filter(
-              (g) => g.disposition === disposition,
-            );
-            if (!groups?.length) return null;
-            return (
-              <section key={disposition} className="mt-4 border-t pt-2">
-                <h3 className="font-semibold">
-                  {t(`eventInbox.agent.${disposition}`)}
-                </h3>
-                {groups.map((group, i) => (
-                  <div key={i} className="mt-2 rounded-md bg-muted p-3">
-                    <strong>{group.title}</strong>
-                    <p className="text-muted-foreground">{group.reason}</p>
-                    {[...new Set(group.eventIds)].map((id) => {
-                      const event = events.get(id);
-                      if (!event) return null;
-                      return (
-                        <Button
-                          key={id}
-                          variant="outline"
-                          className="mt-2 h-auto w-full justify-start whitespace-normal py-2 text-start"
-                          disabled={!canInspect(event)}
-                          onClick={() => setSource(event)}
-                        >
-                          <span className="min-w-0">
-                            {event.summary} ·{' '}
-                            {new Date(event.occurredAt).toLocaleString()}
-                          </span>
-                        </Button>
-                      );
+          {(result?.groups.length ?? 0) > 0 && (
+            <section
+              className="mt-4 border-t pt-2"
+              data-testid="inbox-agent-groups"
+            >
+              {hasActionPlan && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  className="h-auto px-1 py-1 font-semibold"
+                  aria-expanded={groupsExpanded}
+                  data-testid="inbox-agent-groups-toggle"
+                  onClick={() => setGroupsExpanded((prev) => !prev)}
+                >
+                  {groupsExpanded ? (
+                    <ChevronDownIcon size={14} aria-hidden="true" />
+                  ) : (
+                    <ChevronRightIcon size={14} aria-hidden="true" />
+                  )}
+                  <span>
+                    {t('eventInbox.agent.groupsTitle', {
+                      count: result?.groups.length ?? 0,
                     })}
-                  </div>
-                ))}
-              </section>
-            );
-          })}
+                  </span>
+                </Button>
+              )}
+              {(!hasActionPlan || groupsExpanded) &&
+                (['human', 'watch', 'info'] as const).map((disposition) => {
+                  const groups = result?.groups.filter(
+                    (g) => g.disposition === disposition,
+                  );
+                  if (!groups?.length) return null;
+                  return (
+                    <div key={disposition} className="mt-3">
+                      <h3 className="font-semibold">
+                        {t(`eventInbox.agent.${disposition}`)}
+                      </h3>
+                      {groups.map((group, i) => {
+                        const groupKey = `${disposition}:${i}`;
+                        const uniqueIds = [...new Set(group.eventIds)];
+                        const expanded = expandedGroupKeys.has(groupKey);
+                        const visibleIds = expanded
+                          ? uniqueIds
+                          : uniqueIds.slice(0, DEFAULT_VISIBLE_GROUP_EVENTS);
+                        return (
+                          <div key={i} className="mt-2 rounded-md bg-muted p-3">
+                            <strong>{group.title}</strong>
+                            <p className="text-muted-foreground">
+                              {group.reason}
+                            </p>
+                            {visibleIds.map((id) => {
+                              const event = events.get(id);
+                              if (!event) return null;
+                              return (
+                                <Button
+                                  key={id}
+                                  variant="outline"
+                                  className="mt-2 h-auto w-full justify-start whitespace-normal py-2 text-start"
+                                  disabled={!canInspect(event)}
+                                  onClick={() => setSource(event)}
+                                >
+                                  <span className="min-w-0">
+                                    {event.summary} ·{' '}
+                                    {new Date(
+                                      event.occurredAt,
+                                    ).toLocaleString()}
+                                  </span>
+                                </Button>
+                              );
+                            })}
+                            {!expanded &&
+                              uniqueIds.length >
+                                DEFAULT_VISIBLE_GROUP_EVENTS && (
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="xs"
+                                  className="mt-2"
+                                  data-testid={`inbox-group-more-${disposition}-${i}`}
+                                  onClick={() =>
+                                    setExpandedGroupKeys((prev) => {
+                                      const next = new Set(prev);
+                                      next.add(groupKey);
+                                      return next;
+                                    })
+                                  }
+                                >
+                                  {t('eventInbox.agent.showMore', {
+                                    count:
+                                      uniqueIds.length -
+                                      DEFAULT_VISIBLE_GROUP_EVENTS,
+                                  })}
+                                </Button>
+                              )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })}
+            </section>
+          )}
         </div>
         <p className="text-xs text-muted-foreground">
           {hasActionPlan
@@ -937,6 +1136,13 @@ export function InboxAgent({
             setSelectedActionIds(new Set());
             setActionOutcomes({});
             setExecuteError(false);
+            setExecutableLimit(DEFAULT_VISIBLE_ACTIONS);
+            setEscalationLimit(DEFAULT_VISIBLE_ACTIONS);
+            setDeferredLimit(DEFAULT_VISIBLE_ACTIONS);
+            setEscalationsExpanded(true);
+            setDeferredExpanded(true);
+            setGroupsExpanded(true);
+            setExpandedGroupKeys(new Set());
             setModel(event.target.value);
           }}
         >

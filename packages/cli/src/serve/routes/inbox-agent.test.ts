@@ -577,4 +577,105 @@ describe('Inbox Agent HTTP', () => {
     await vi.waitFor(() => expect(signal.aborted).toBe(true));
     expect((await (await request()).json()).messages).toEqual([]);
   });
+
+  it('registers merged multi-PR prompt without leaking prNumbers and checks session-wide watch', async () => {
+    const [u1, u2] = [gh(301), gh(302)];
+    const [id1, id2] = [
+      computePrEventId('ws-1', 's-multi', u1),
+      computePrEventId('ws-1', 's-multi', u2),
+    ];
+    const rt = mkRt({
+      workspaceId: 'ws-1',
+      workspaceCwd: '/ws/1',
+      primary: true,
+      sessions: [
+        mkSum({
+          sessionId: 's-multi',
+          workspaceCwd: '/ws/1',
+          prs: [conflictPr(301, u1), conflictPr(302, u2)],
+        }),
+      ],
+    });
+    const dispatchPrompt = vi.fn(async () => ({ ok: true as const }));
+    const hasActivePrWatch = vi.fn(async () => false as boolean | undefined);
+    const { request, analyze } = await start({
+      initialEvents: [
+        {
+          id: id1,
+          version: 'v1',
+          kind: 'pr_attention',
+          workspaceId: 'ws-1',
+          sessionId: 's-multi',
+          summary: 'Conflict #301',
+          occurredAt: 20,
+        },
+        {
+          id: id2,
+          version: 'v1',
+          kind: 'pr_attention',
+          workspaceId: 'ws-1',
+          sessionId: 's-multi',
+          summary: 'Conflict #302',
+          occurredAt: 10,
+        },
+      ],
+      runtimes: [rt],
+      executorDeps: mkExec(rt, { dispatchPrompt, hasActivePrWatch }),
+    });
+    analyze.mockResolvedValueOnce(
+      JSON.stringify({
+        answer: 'Resolve both conflicts.',
+        groups: [
+          {
+            title: 'Conflicts',
+            reason: 'Both',
+            disposition: 'watch',
+            eventIds: [id1, id2],
+          },
+        ],
+        proposals: [
+          {
+            eventId: id1,
+            kind: 'dispatch_playbook',
+            playbookId: 'resolve_pr_conflict',
+            title: 'Fix #301',
+            reason: 'Conflict',
+          },
+          {
+            eventId: id2,
+            kind: 'dispatch_playbook',
+            playbookId: 'resolve_pr_conflict',
+            title: 'Fix #302',
+            reason: 'Conflict',
+          },
+        ],
+      }),
+    );
+    const plan = await (await request(input)).json();
+    const execAction = plan.actions.find(
+      (a: { executable: boolean }) => a.executable,
+    );
+    expect(execAction).toBeDefined();
+    expect('prNumbers' in execAction).toBe(false);
+    const expectedPrompt = renderPlaybookPrompt('resolve_pr_conflict', {
+      prNumbers: [301, 302],
+    });
+    expect(execAction.promptPreview).toBe(expectedPrompt);
+    const execRes = await (
+      await request(
+        { actionIds: [execAction.actionId], confirmed: true },
+        'test',
+        undefined,
+        '/execute',
+      )
+    ).json();
+    expect(execRes.results[0].status).toBe('succeeded');
+    expect(hasActivePrWatch).toHaveBeenCalledWith(rt, 's-multi', undefined);
+    expect(dispatchPrompt).toHaveBeenCalledWith(
+      rt,
+      's-multi',
+      expectedPrompt,
+      expect.stringMatching(/^inbox:[a-f0-9]{64}$/),
+    );
+  });
 });

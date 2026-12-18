@@ -523,4 +523,155 @@ describe('InboxAgent Copilot UI', () => {
     expect(await find('inbox-audit-entry-exec-persist')).toBeTruthy();
     expect(client.getInboxAgent).toHaveBeenCalledTimes(1);
   });
+
+  it('auto-collapses large escalation/deferred/group sections and paginates large executable lists', async () => {
+    const client = mkClient();
+    const exec25 = Array.from({ length: 25 }, (_, i) =>
+      mkAct({
+        actionId: `ex-${i}`,
+        eventId: `ev-ex-${i}`,
+        sessionId: `s-ex-${i}`,
+        title: `Archive #${i}`,
+      }),
+    );
+    const esc15 = Array.from({ length: 15 }, (_, i) =>
+      mkAct({
+        actionId: `esc-${i}`,
+        kind: 'escalate_human',
+        risk: 'high',
+        executable: false,
+        eventId: `ev-esc-${i}`,
+        title: `Escalate #${i}`,
+      }),
+    );
+    const def12 = Array.from({ length: 12 }, (_, i) =>
+      mkAct({
+        actionId: `def-${i}`,
+        kind: 'defer',
+        risk: 'low',
+        executable: false,
+        eventId: `ev-def-${i}`,
+        title: `Defer #${i}`,
+      }),
+    );
+    const events = [
+      ...exec25.map((a, i) => ({
+        id: a.eventId,
+        version: 'v1',
+        kind: 'pr_merged_cleanup',
+        workspaceId: 'ws-1',
+        sessionId: a.sessionId,
+        summary: `Merged #${i}`,
+        occurredAt: T0 + i,
+      })),
+      ...esc15.map((a, i) => ({
+        id: a.eventId,
+        version: 'v1',
+        kind: 'permission_requested',
+        workspaceId: 'ws-1',
+        sessionId: `s-esc-${i}`,
+        summary: `Perm #${i}`,
+        occurredAt: T0 + 100 + i,
+      })),
+    ];
+    client.analyzeInbox.mockResolvedValueOnce(
+      mkAnalysis({
+        events,
+        actions: [...exec25, ...esc15, ...def12],
+        groups: [
+          {
+            title: 'Merged batch',
+            reason: 'Ready',
+            disposition: 'info',
+            eventIds: exec25.map((a) => a.eventId),
+          },
+        ],
+      }),
+    );
+    render(wrap(client, mkInit({ defaultModelId: 'model-a' })));
+    click(btn('Analyze'));
+    await screen.findByTestId('inbox-agent-action-plan');
+
+    // Executable list paginates at 20 while Approve counts all 25 selected low-risk items
+    expect(screen.getAllByTestId(/^inbox-action-item-/)).toHaveLength(20);
+    expect(byId('inbox-agent-approve-run').textContent).toBe(
+      'Approve & run (25)',
+    );
+    click(byId('inbox-agent-executable-more'));
+    expect(screen.getAllByTestId(/^inbox-action-item-/)).toHaveLength(25);
+    expect(qId('inbox-agent-executable-more')).toBeNull();
+
+    // >10 escalations, >10 deferred, and large groups start collapsed
+    expect(
+      byId('inbox-agent-escalations-toggle').getAttribute('aria-expanded'),
+    ).toBe('false');
+    expect(qId('inbox-escalation-item-esc-0')).toBeNull();
+    click(byId('inbox-agent-escalations-toggle'));
+    expect(screen.getAllByTestId(/^inbox-escalation-item-/)).toHaveLength(15);
+
+    expect(
+      byId('inbox-agent-deferred-toggle').getAttribute('aria-expanded'),
+    ).toBe('false');
+    click(byId('inbox-agent-deferred-toggle'));
+    expect(
+      within(byId('inbox-agent-deferred')).getByText('Defer #0'),
+    ).toBeTruthy();
+
+    expect(
+      byId('inbox-agent-groups-toggle').getAttribute('aria-expanded'),
+    ).toBe('false');
+    click(byId('inbox-agent-groups-toggle'));
+    expect(byId('inbox-group-more-info-0').textContent).toBe('Show 15 more');
+    click(byId('inbox-group-more-info-0'));
+    expect(qId('inbox-group-more-info-0')).toBeNull();
+  });
+
+  it('chunks Approve & run requests into <=100 actionIds and preserves remaining selection on chunk failure', async () => {
+    const client = mkClient();
+    const exec125 = Array.from({ length: 125 }, (_, i) =>
+      mkAct({
+        actionId: `bulk-${i}`,
+        eventId: `ev-bulk-${i}`,
+        sessionId: `s-bulk-${i}`,
+        title: `Archive #${i}`,
+      }),
+    );
+    client.analyzeInbox.mockResolvedValueOnce(
+      mkAnalysis({ events: [], actions: exec125, groups: [] }),
+    );
+    client.executeInboxActions
+      .mockResolvedValueOnce({
+        results: exec125.slice(0, 100).map((a, i) =>
+          mkAudit({
+            executionId: `ex-bulk-${i}`,
+            actionId: a.actionId,
+            eventId: a.eventId,
+            sessionId: a.sessionId,
+          }),
+        ),
+      })
+      .mockRejectedValueOnce(new Error('chunk 2 failed'));
+
+    render(wrap(client, mkInit({ defaultModelId: 'model-a' })));
+    click(btn('Analyze'));
+    const approve = await screen.findByTestId('inbox-agent-approve-run');
+    expect(approve.textContent).toBe('Approve & run (125)');
+    click(approve);
+    await waitFor(() =>
+      expect(screen.getByRole('alert').textContent).toContain(
+        'Execution failed',
+      ),
+    );
+    expect(client.executeInboxActions).toHaveBeenCalledTimes(2);
+    expect(
+      (client.executeInboxActions.mock.calls[0]?.[0] as { actionIds: string[] })
+        .actionIds,
+    ).toHaveLength(100);
+    expect(
+      (client.executeInboxActions.mock.calls[1]?.[0] as { actionIds: string[] })
+        .actionIds,
+    ).toHaveLength(25);
+    // First 100 succeeded & deselected; remaining 25 stay selected for retry
+    expect(approve.textContent).toBe('Approve & run (25)');
+  });
 });
