@@ -472,6 +472,7 @@ export function getConnectionAfterSessionClear(
     delete next.finishedBackgroundTurnId;
     delete next.backgroundTurnObservedAt;
     delete next.sessionClosed;
+    delete next.retryStatus;
     delete next.standaloneSession;
     // Drop the session-scoped raw snapshots (both carry the cleared
     // sessionId), which also makes the effect's canReuseSessionMetadata
@@ -2542,6 +2543,28 @@ export function createDaemonSessionActions({
         ) {
           setPromptStatus('idle');
         }
+      }
+    },
+
+    async retryNow() {
+      const session = requireSessionForAction(
+        addNotice,
+        sessionRef.current,
+        'Retry now failed',
+        'retry_now',
+      );
+      try {
+        return await withActionTimeout(
+          session.retryNow(),
+          'Retry now timed out',
+        );
+      } catch (error) {
+        throw dispatchActionError(
+          addNotice,
+          'Retry now failed',
+          error,
+          'retry_now',
+        );
       }
     },
 

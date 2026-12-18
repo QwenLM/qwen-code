@@ -498,9 +498,15 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // f72a1b0d0158, which measures 2,170,686 injected JS bytes on Node 26.12.1,
 // component CSS 2,009,288) with this PR's CJK-aware bare-URL boundary plugin
 // inlined into the managed-session export entry measures 2,173,789 injected
-// JS bytes on Node 26.12.1: +3,103 over that base, all first-party
-// (first-party pre-minify 2,195,682 -> 2,200,468), third-party mix unchanged
-// and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713
+// JS bytes on Node 26.12.1. Re-track with the same 713 / 1,713 margins.
+// Merging main up to 5d89fe194a9c plus the model-retry visibility UI and its
+// five locale catalogs (including the Channels activity-log transcript stubs)
+// measures 2,170,188 injected JS bytes on Node 22.23.4 (component CSS
+// 2,009,288). Re-track with the same 713 / 1,713 margins.
+// Merging main up to 31cac98697a2 (Watch and Fix transcript folding, OAuth
+// re-login, and the dialog scaling ratchet) plus the model-retry visibility UI
+// and its five locale catalogs measures 2,170,740 injected JS bytes on Node
+// 22.23.4 (component CSS 2,009,288). Re-track with the same 713 / 1,713
 // margins.
 // Merging latest main a970e3191a13 (after #21113 and later renderer trims)
 // into Split View slice 2 measures 2,170,037 injected JS bytes identically on
@@ -508,7 +514,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // pre-minify 2,197,734). The Split View slice 2 interactive catalogs remain
 // transcript-stubbed, third-party input mix is unchanged and
 // FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_170_037;
+// Merging latest main ccc65fa28da4 (#20989 retry visibility) into Split View
+// slice 2 measures 2,170,768 injected JS bytes on Node 22.23.4 x64 (component
+// CSS 2,009,288, separate; first-party pre-minify 2,198,958), +28 over main's
+// 2,170,740 row above. The Split View slice 2 interactive catalogs remain
+// transcript-stubbed, third-party input mix is unchanged and
+// FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_170_768;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
