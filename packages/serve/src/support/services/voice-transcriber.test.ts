@@ -2109,6 +2109,45 @@ describe('voice-transcriber', () => {
     expect(isKeytermEcho(denseTechnicalDictation, globalKeyterms)).toBe(false);
     const longTechnicalParagraph = `${denseTechnicalDictation} We spent the afternoon reviewing the deployment checklist, updating the runbook, assigning owners for each rollout step, and confirming that the customer migration window still starts on Monday morning.`;
     expect(isKeytermEcho(longTechnicalParagraph, globalKeyterms)).toBe(false);
+    // Speaking literal brace characters without code syntax must not drop speech.
+    expect(
+      isKeytermEcho(
+        `${denseTechnicalDictation} Use { and } when writing objects.`,
+        globalKeyterms,
+      ),
+    ).toBe(false);
+
+    // Code-scaffolded wrapped hallucinations whose non-keyterm code tokens
+    // dilute transcriptRatio below 0.55 are still wrapped echoes.
+    const tsInterfaceHallucination = [
+      'interface KeytermConfig {',
+      '  items: string[];',
+      "  qwen: 'mcp'; grep: 'regex'; localhost: 'codebase';",
+      "  typescript: 'javascript'; json: 'yaml'; oauth: 'webhook';",
+      "  grpc: 'dotfiles'; subagent: 'worktree'; stdout: 'stderr';",
+      '  // generated manifest metadata placeholder draft record entry',
+      '  // value constant default note field temp copy marker sample',
+      '}',
+    ].join('\n');
+    expect(isKeytermEcho(tsInterfaceHallucination, globalKeyterms)).toBe(true);
+    const scaffoldHallucination = [
+      "import { KeytermSet } from './types';",
+      'export function buildKeytermManifest(): KeytermSet {',
+      '  const generated = 0;',
+      "  const qwen = ['qwen', 'mcp', 'grep', 'regex', 'localhost', 'codebase'];",
+      "  const web = ['typescript', 'javascript', 'json', 'yaml', 'oauth', 'webhook', 'grpc'];",
+      "  const repo = ['dotfiles', 'subagent', 'worktree', 'stdout', 'stderr', 'async', 'await'];",
+      "  const tools = ['api', 'cli', 'npm', 'pnpm', 'commit', 'rebase', 'refactor'];",
+      "  const extra = ['endpoint', 'middleware', 'schema', 'tokenizer'];",
+      '  const draft = 0;',
+      '  const record = 0;',
+      '  const entry = 0;',
+      '  const value = 0;',
+      '  const temp = 0;',
+      '  return { generated, qwen, web, repo, tools, extra };',
+      '}',
+    ].join('\n');
+    expect(isKeytermEcho(scaffoldHallucination, globalKeyterms)).toBe(true);
 
     // 4. transcriptRatio < 0.55 floor (14/25 = 0.56 passes the floor;
     //    14/26 = 0.538 drops below it).
@@ -2227,6 +2266,8 @@ describe('voice-transcriber', () => {
   });
 
   it('validates WAV chunk bounds, odd sizes, padding, duplicate data chunks, and fmt presence before skipping', async () => {
+    // Fixtures below deliberately exceed the 16,044-byte early guard where
+    // needed so the parser itself is exercised (not only the early return).
     const fetchFn = vi.fn().mockResolvedValue({
       ok: true,
       json: vi
@@ -2302,14 +2343,12 @@ describe('voice-transcriber', () => {
     expect(fetchFn).not.toHaveBeenCalled();
 
     const nonSkipped: Uint8Array[] = [
-      // Declared chunk size larger than the file.
+      // Declared data chunk larger than the file, truncated from 20,044 to
+      // 19,944 bytes so the parser (not the early size guard) rejects it.
       buildWav([
-        {
-          id: 'fmt ',
-          data: fmtData,
-          declaredSize: silentData.length * 4,
-        },
-      ]),
+        { id: 'fmt ', data: fmtData },
+        { id: 'data', data: new Uint8Array(20_000) },
+      ]).subarray(0, 19_944),
       // Odd data chunk size (16,001).
       buildWav([
         { id: 'fmt ', data: fmtData },
@@ -2330,6 +2369,17 @@ describe('voice-transcriber', () => {
       buildWav([
         { id: 'fmt ', data: fmtData },
         { id: 'data', data: silentData },
+        { id: 'data', data: silentData },
+      ]),
+      // fmt chunk shorter than 16 bytes; the bytes right after the short fmt
+      // payload spell out a valid 16-bit sample spec so only the fmt-size
+      // guard rejects this malformed header.
+      buildWav([
+        { id: 'fmt ', data: fmtData.subarray(0, 14), declaredSize: 14 },
+        {
+          id: String.fromCharCode(0x10, 0x00, 0x4a, 0x4d),
+          data: new Uint8Array(0),
+        },
         { id: 'data', data: silentData },
       ]),
     ];

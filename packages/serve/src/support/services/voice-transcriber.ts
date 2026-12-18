@@ -776,11 +776,13 @@ export function isKeytermEcho(
     transcriptRatio >= 0.9 &&
     (keytermRatio >= MIN_KEYTERM_SET_ECHO_RATIO ||
       overlap >= MIN_ABSOLUTE_KEYTERM_ECHO_TOKENS);
+  const hasCodeSyntax =
+    /[{}[\]]/.test(transcript) && /[:;="'`]|=>/.test(transcript);
   const isWrappedEcho =
     keyset.size >= MIN_WRAPPED_ECHO_KEYSET_SIZE &&
     uniqueMatched >= MIN_WRAPPED_ECHO_UNIQUE_TOKENS &&
     uniqueKeytermRatio >= MIN_WRAPPED_ECHO_UNIQUE_RATIO &&
-    transcriptRatio >= MIN_WRAPPED_ECHO_TRANSCRIPT_RATIO;
+    (transcriptRatio >= MIN_WRAPPED_ECHO_TRANSCRIPT_RATIO || hasCodeSyntax);
   const isEcho = isDirectEcho || isWrappedEcho;
   if (isEcho) {
     const branch = isDirectEcho
