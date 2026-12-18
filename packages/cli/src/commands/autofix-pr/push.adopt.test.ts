@@ -609,6 +609,130 @@ describe.skipIf(process.platform === 'win32')(
       expect(threadResolved('PRRT_901')).toBe(true);
     });
 
+    it('refuses a foreign commit another client already pulled into the checkout', async () => {
+      await cli(
+        'prepare',
+        '7',
+        '--repo',
+        'o/r',
+        '--host',
+        'ghe.example.com',
+        '--in-place',
+      );
+      const [snap] = await cli('snapshot', '7');
+      const roundId = snap['roundId'] as string;
+      const paths = autofixPrPaths(clone, 7);
+
+      // Someone else pushes, and another client of this same checkout — an
+      // IDE's pull, a second session — fast-forwards it onto that commit
+      // before any helper of this watch runs.
+      const theirs = pushFromElsewhere('unrelated.txt', 'Unrelated README');
+      run(clone, 'fetch', '-q', 'origin', 'feat');
+      run(clone, 'merge', '-q', '--ff-only', 'FETCH_HEAD');
+      expect(run(clone, 'rev-parse', 'HEAD')).toBe(theirs);
+
+      const planPath = writePlan({
+        replies: [
+          {
+            replyTo: 901,
+            body: 'Fixed.',
+            handled: ['PRRC_901'],
+            resolve: true,
+          },
+        ],
+      });
+
+      // `round-finish` must not adopt it automatically: its own sync does
+      // report the checkout as already on the new remote head, which is
+      // presence, not this round's authorship.
+      const [finished] = await cli(
+        'round-finish',
+        '7',
+        planPath,
+        '--snapshot-round',
+        roundId,
+      );
+      expect(finished).toMatchObject({ phase: 'push', pushed: false });
+      expect(finished['adopted']).toBeUndefined();
+      expect(readState(paths.statePath)?.alreadyOnRemoteSha).toBe(theirs);
+      expect(readState(paths.statePath)?.lastPush).toBeUndefined();
+      expect(threadResolved('PRRT_901')).toBe(false);
+
+      // Nor may an explicit `--adopt` resolve the thread on it.
+      const [refused] = await cli(
+        'push',
+        '7',
+        '--adopt',
+        '--snapshot-round',
+        roundId,
+      );
+      expect(refused).toMatchObject({
+        pushed: false,
+        reason: expect.stringContaining('created none of the commits'),
+      });
+      expect(refused['adopted']).toBeUndefined();
+      expect(readState(paths.statePath)?.lastPush).toBeUndefined();
+      expect(threadResolved('PRRT_901')).toBe(false);
+    });
+
+    it('names the round id in the unpushed-commit refusal, and following it resolves', async () => {
+      await cli(
+        'prepare',
+        '7',
+        '--repo',
+        'o/r',
+        '--host',
+        'ghe.example.com',
+        '--in-place',
+      );
+      const [snap] = await cli('snapshot', '7');
+      const roundId = snap['roundId'] as string;
+
+      // The round committed its fix, but nothing reached the PR branch yet.
+      const fixSha = commitFix(
+        clone,
+        'export const sum = (a, b) => a + b;\n',
+        'Fix off-by-one',
+      );
+      const [refused] = await cli(
+        'push',
+        '7',
+        '--adopt',
+        '--snapshot-round',
+        roundId,
+      );
+      expect(refused).toMatchObject({
+        pushed: false,
+        reason: expect.stringContaining('not on the PR branch yet'),
+      });
+      // A recommendation without the round id would push without recording
+      // `lastPush`, and `reply` would keep refusing with `not_pushed`.
+      expect(String(refused['reason'])).toContain(
+        `qwen autofix-pr push 7 --snapshot-round ${roundId}`,
+      );
+      expect(run(bare, 'rev-parse', 'refs/heads/feat')).not.toBe(fixSha);
+
+      const [pushed] = await cli('push', '7', '--snapshot-round', roundId);
+      expect(pushed).toMatchObject({ pushed: true, sha: fixSha });
+
+      const planPath = writePlan({
+        replies: [
+          {
+            replyTo: 901,
+            body: `Fixed in ${fixSha.slice(0, 7)}.`,
+            handled: ['PRRC_901'],
+            resolve: true,
+          },
+        ],
+      });
+      const [replied] = await cli('reply', '7', planPath);
+      expect(replied).toMatchObject({
+        resolvedThreads: ['PRRT_901'],
+        resolveSkipped: [],
+      });
+      expect(threadResolved('PRRT_901')).toBe(true);
+    });
+
     it('fails closed on every unsafe adoption attempt', async () => {
       const [prep] = await cli(
         'prepare',

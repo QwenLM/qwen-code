@@ -624,6 +624,50 @@ export function hasUncommittedChanges(worktreePath: string): boolean {
 }
 
 /**
+ * Whether this checkout created any of the commits in `base..head`. HEAD's
+ * reflog is the witness: git writes a `commit…` entry only for a commit made
+ * here, and a `pull`/`merge`/`checkout`/`reset` entry for one that arrived
+ * from elsewhere — the difference ancestry and the remote cannot tell, since
+ * a commit another client fetched into this checkout is indistinguishable by
+ * content from one this checkout made. False when git cannot answer, so a
+ * caller that grants review-thread resolution on it fails closed.
+ */
+export function createdInCheckout(
+  worktreePath: string,
+  base: string,
+  head: string,
+): boolean {
+  const range = gitOpt('-C', worktreePath, 'rev-list', `${base}..${head}`);
+  if (range === null || range === '') return false;
+  let log: string;
+  try {
+    // gitRaw, not gitOpt: a long-lived checkout's reflog runs past the 1 MiB
+    // default, and a read that fails must not pass for "created elsewhere".
+    log = gitRaw(
+      '-C',
+      worktreePath,
+      'reflog',
+      'show',
+      'HEAD',
+      '--format=%H%x09%gs',
+    ).toString('utf8');
+  } catch {
+    return false;
+  }
+  const created = new Set<string>();
+  for (const line of log.split('\n')) {
+    const tab = line.indexOf('\t');
+    // `commit`, `commit (amend)`, `commit (merge)`: git's own entries for a
+    // commit made here. Lossy decoding is fine — only the SHA before the tab
+    // and the first six bytes of the subject are read.
+    if (tab > 0 && line.startsWith('commit', tab + 1)) {
+      created.add(line.slice(0, tab));
+    }
+  }
+  return range.split('\n').some((sha) => created.has(sha));
+}
+
+/**
  * Whether `ancestor` is an ancestor of (or equal to) `descendant`, asked in
  * the worktree. Exit 1 is git's "no"; anything else means it could not tell.
  */

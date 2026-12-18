@@ -35,6 +35,7 @@ import { resolveEffectiveMaxPushes } from './watch-profile.js';
 import { assertNoFixInFlight, readRoundSnapshot } from './fix.js';
 import {
   checkoutHoldsWork,
+  createdInCheckout,
   hasUncommittedChanges,
   isAncestor,
   networkGitEnv,
@@ -391,6 +392,18 @@ function pushLocked(
         reason: `cannot adopt: HEAD ${head.slice(0, 12)} was not already in this checkout when synced from the remote`,
       };
     }
+    // Presence is not origin: a checkout another client moved onto someone
+    // else's push — an IDE's pull, a second session, the user's own `git
+    // pull` — satisfies the ancestry and remote checks above just as this
+    // round's own commit does, and adopting it would let `reply` resolve
+    // review threads on work this round never did. Authorship is asked of
+    // the reflog, the one witness that tells the two apart.
+    if (!createdInCheckout(worktree, roundSnap.headSha, head)) {
+      return {
+        pushed: false,
+        reason: `cannot adopt: this checkout created none of the commits ${roundSnap.headSha.slice(0, 12)}..${head.slice(0, 12)}, so ${head.slice(0, 12)} is not this round's work`,
+      };
+    }
   } else {
     if (head === known) {
       if (
@@ -464,7 +477,10 @@ function pushLocked(
       if (head !== known && remote === known) {
         return {
           pushed: false,
-          reason: `cannot adopt: HEAD ${head.slice(0, 12)} is not on the PR branch yet; run \`autofix-pr push ${prNumber}\` without --adopt`,
+          // Naming the round id this call already validated: the push it
+          // recommends records `lastPush` only when it carries one, and
+          // without it `reply` would keep refusing to resolve.
+          reason: `cannot adopt: HEAD ${head.slice(0, 12)} is not on the PR branch yet; run \`qwen autofix-pr push ${prNumber} --snapshot-round ${authorizedSnapshotRoundId}\` without --adopt`,
         };
       }
       return {

@@ -116,9 +116,10 @@ export interface AutofixPrState {
   /** Head SHA `sync` found already checked out in this worktree/checkout and
    * already on the remote (`alreadyOnRemote: true`, e.g. an out-of-band
    * `git push` or a timed-out push whose short `ls-remote` check also timed
-   * out). Cleared on any later head move or push so `push --adopt` only adopts
-   * a commit this checkout itself held when synced, never someone else's push
-   * fast-forwarded into an empty worktree. */
+   * out). Cleared on any later head move or push, and never set by a
+   * fast-forward `sync` performed itself. It proves the commit was present
+   * here, not that this checkout created it — another client can pull one in
+   * — so `push --adopt` also requires `createdInCheckout`. */
   alreadyOnRemoteSha?: string;
   /** Head SHA the last round summary was posted for. */
   summarizedSha?: string;
