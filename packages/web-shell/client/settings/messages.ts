@@ -278,6 +278,30 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.models.add': '+ Add Model',
   'settings.models.addDisabled': 'Adding models is disabled by the host.',
   'settings.models.providerConfiguration': 'Provider configuration',
+  'settings.models.providerWarningsTitle': 'Provider configuration warnings',
+  'settings.models.editConfiguration': 'Edit configuration',
+  'settings.models.displayName': 'Display name',
+  'settings.models.wireApi': 'Wire API',
+  'settings.models.wireApi.chatCompletions': 'Chat Completions',
+  'settings.models.wireApi.responses': 'Responses API',
+  'settings.models.purpose': 'Purpose',
+  'settings.models.purpose.fast': 'Fast',
+  'settings.models.purpose.vision': 'Vision',
+  'settings.models.purpose.realtime': 'Realtime',
+  'settings.models.scope': 'Scope',
+  'settings.models.invalidBaseUrl':
+    'Enter an http(s) URL without credentials, query parameters, or fragments.',
+  'settings.models.invalidEnvKey':
+    'Use an environment variable name starting with a letter or underscore (A-Z, 0-9, _).',
+  'settings.models.invalidVoiceWireApi':
+    'Voice transcription requires OpenAI Chat Completions.',
+  'settings.models.saveFailed': 'Failed to save model configuration',
+  'settings.models.testConnection': 'Test connection',
+  'settings.models.testingConnection': 'Testing…',
+  'settings.models.testSaveFirst': 'Save changes before testing connection.',
+  'settings.models.testConnected': (v) =>
+    v?.latencyMs !== undefined ? `Connected (${v.latencyMs} ms)` : 'Connected',
+  'settings.models.testFailed': 'Connection test failed',
   'settings.models.runtime': 'Runtime',
   'settings.models.savedConfiguration': 'Saved configuration',
   'settings.models.ambiguousWindow':
@@ -522,6 +546,30 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.models.add': '+ 增加模型',
   'settings.models.addDisabled': '宿主已禁用添加模型。',
   'settings.models.providerConfiguration': '供应商配置',
+  'settings.models.providerWarningsTitle': '供应商配置警告',
+  'settings.models.editConfiguration': '编辑配置',
+  'settings.models.displayName': '显示名称',
+  'settings.models.wireApi': '接口协议',
+  'settings.models.wireApi.chatCompletions': 'Chat Completions',
+  'settings.models.wireApi.responses': 'Responses API',
+  'settings.models.purpose': '用途',
+  'settings.models.purpose.fast': '快速模型',
+  'settings.models.purpose.vision': '视觉模型',
+  'settings.models.purpose.realtime': '实时语音',
+  'settings.models.scope': '作用域',
+  'settings.models.invalidBaseUrl':
+    '请输入不带凭据、查询参数或片段的 http(s) 地址。',
+  'settings.models.invalidEnvKey':
+    '请使用以字母或下划线开头的环境变量名（仅含 A-Z、0-9、_）。',
+  'settings.models.invalidVoiceWireApi':
+    '语音转写模型需要 OpenAI Chat Completions 协议。',
+  'settings.models.saveFailed': '保存模型配置失败',
+  'settings.models.testConnection': '测试连接',
+  'settings.models.testingConnection': '正在测试…',
+  'settings.models.testSaveFirst': '请先保存修改后再测试连接。',
+  'settings.models.testConnected': (v) =>
+    v?.latencyMs !== undefined ? `连接成功（${v.latencyMs} ms）` : '连接成功',
+  'settings.models.testFailed': '连接测试失败',
   'settings.models.runtime': '运行时',
   'settings.models.savedConfiguration': '已保存配置',
   'settings.models.ambiguousWindow':
@@ -1123,6 +1171,33 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.models.add': '+ Добавить модель',
   'settings.models.addDisabled': 'Хост отключил добавление моделей.',
   'settings.models.providerConfiguration': 'Настройки провайдера',
+  'settings.models.providerWarningsTitle': 'Предупреждения настроек провайдера',
+  'settings.models.editConfiguration': 'Изменить настройки',
+  'settings.models.displayName': 'Отображаемое имя',
+  'settings.models.wireApi': 'Протокол API',
+  'settings.models.wireApi.chatCompletions': 'Chat Completions',
+  'settings.models.wireApi.responses': 'Responses API',
+  'settings.models.purpose': 'Назначение',
+  'settings.models.purpose.fast': 'Быстрая модель',
+  'settings.models.purpose.vision': 'Зрение',
+  'settings.models.purpose.realtime': 'Реальное время',
+  'settings.models.scope': 'Область',
+  'settings.models.invalidBaseUrl':
+    'Введите URL http(s) без учётных данных, параметров запроса и фрагментов.',
+  'settings.models.invalidEnvKey':
+    'Используйте имя переменной окружения, начинающееся с буквы или подчёркивания (A-Z, 0-9, _).',
+  'settings.models.invalidVoiceWireApi':
+    'Для транскрибации речи требуется OpenAI Chat Completions.',
+  'settings.models.saveFailed': 'Не удалось сохранить настройки модели',
+  'settings.models.testConnection': 'Проверить соединение',
+  'settings.models.testingConnection': 'Проверка…',
+  'settings.models.testSaveFirst':
+    'Сохраните изменения перед проверкой соединения.',
+  'settings.models.testConnected': (v) =>
+    v?.latencyMs !== undefined
+      ? `Подключено (${v.latencyMs} мс)`
+      : 'Подключено',
+  'settings.models.testFailed': 'Проверка соединения не удалась',
   'settings.models.runtime': 'Runtime',
   'settings.models.savedConfiguration': 'Сохранённая конфигурация',
   'settings.models.ambiguousWindow':
@@ -1691,6 +1766,30 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.models.add': '+ إضافة نموذج',
   'settings.models.addDisabled': 'أوقف المضيف إضافة النماذج.',
   'settings.models.providerConfiguration': 'إعدادات المزوّد',
+  'settings.models.providerWarningsTitle': 'تحذيرات إعدادات المزوّد',
+  'settings.models.editConfiguration': 'تعديل الإعدادات',
+  'settings.models.displayName': 'الاسم المعروض',
+  'settings.models.wireApi': 'بروتوكول الواجهة',
+  'settings.models.wireApi.chatCompletions': 'Chat Completions',
+  'settings.models.wireApi.responses': 'Responses API',
+  'settings.models.purpose': 'الغرض',
+  'settings.models.purpose.fast': 'سريع',
+  'settings.models.purpose.vision': 'رؤية',
+  'settings.models.purpose.realtime': 'الوقت الفعلي',
+  'settings.models.scope': 'النطاق',
+  'settings.models.invalidBaseUrl':
+    'أدخل عنوان http(s) بدون بيانات اعتماد أو معلمات استعلام أو أجزاء.',
+  'settings.models.invalidEnvKey':
+    'استخدم اسم متغير بيئة يبدأ بحرف أو شرطة سفلية (A-Z، 0-9، _).',
+  'settings.models.invalidVoiceWireApi':
+    'يتطلب تحويل الصوت إلى نص بروتوكول OpenAI Chat Completions.',
+  'settings.models.saveFailed': 'فشل حفظ إعدادات النموذج',
+  'settings.models.testConnection': 'اختبار الاتصال',
+  'settings.models.testingConnection': 'جارٍ الاختبار…',
+  'settings.models.testSaveFirst': 'احفظ التغييرات قبل اختبار الاتصال.',
+  'settings.models.testConnected': (v) =>
+    v?.latencyMs !== undefined ? `متصل (${v.latencyMs} مللي ثانية)` : 'متصل',
+  'settings.models.testFailed': 'فشل اختبار الاتصال',
   'settings.models.runtime': 'بيئة التشغيل',
   'settings.models.savedConfiguration': 'تهيئة محفوظة',
   'settings.models.ambiguousWindow':

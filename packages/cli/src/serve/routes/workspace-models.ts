@@ -58,6 +58,14 @@ import {
   type RemoveModelTarget,
 } from '../model-providers-edit.js';
 import {
+  parseModelConfigurationPatch,
+  planModelConfigurationPatch,
+} from '../model-configuration-edit.js';
+import {
+  probeModelConfigurationConnection,
+  type ProbeModelConnectionOptions,
+} from '../model-connection-probe.js';
+import {
   WorkspaceSettingsPartialPersistError,
   type WorkspaceSettingsWrite,
 } from '../workspace-service/types.js';
@@ -113,6 +121,12 @@ export interface WorkspaceModelsRouteDeps {
     method: 'PATCH' | 'DELETE',
     route?: string,
   ) => Promise<ServeModelProviderRuntimeSyncResult>;
+  allowPrivateAuthBaseUrl?: boolean;
+  probeModelConnection?: (
+    loaded: LoadedSettings,
+    key: string,
+    options: ProbeModelConnectionOptions,
+  ) => ReturnType<typeof probeModelConfigurationConnection>;
 }
 
 function parseTarget(
@@ -400,86 +414,145 @@ export function registerWorkspaceModelsRoutes(
     });
   };
 
+  const loadMutableSettings = (target: ModelsMutationTarget) =>
+    target.snapshotEnvironment !== undefined
+      ? readSettingsSnapshot(target.workspaceCwd, {
+          environment: target.snapshotEnvironment,
+          workspaceTrusted: target.trusted !== false,
+        })
+      : loadSettings(target.workspaceCwd, {
+          skipLoadEnvironment: true,
+          skipWorkspaceSettings: target.trusted === false,
+          workspaceTrusted: target.trusted,
+        });
+
   const handlePatchModels = async (
     req: Request,
     res: Response,
     target: ModelsMutationTarget,
   ) => {
+    const conflict = new Error(
+      'Model configuration changed or is ambiguous. Reload and try again.',
+    );
     try {
       target.assertGenerationOpen();
-      const body = safeBody(req);
-      const key = body['key'];
-      const size = body['contextWindowSize'];
-      if (
-        typeof key !== 'string' ||
-        !/^[a-f0-9]{64}$/.test(key) ||
-        (size !== null &&
-          (typeof size !== 'number' ||
-            !Number.isInteger(size) ||
-            size < 1 ||
-            size > 10_000_000))
-      ) {
-        res
-          .status(400)
-          .json({ error: 'Invalid model key or context window size' });
+      const parsed = parseModelConfigurationPatch(safeBody(req), {
+        allowPrivateBaseUrl: deps.allowPrivateAuthBaseUrl === true,
+      });
+      if (!parsed.ok) {
+        res.status(400).json({ error: parsed.error, code: parsed.code });
         return;
       }
       const clientId = target.parseClientId(req, res);
       if (clientId === null) return;
-      if (!deps.updateModelContextWindow) {
-        res
-          .status(501)
-          .json({ error: 'Model configuration editing is unavailable' });
+
+      const loaded = loadMutableSettings(target);
+      const plan = planModelConfigurationPatch(
+        loaded,
+        parsed.key,
+        parsed.patch,
+        { env: target.env },
+      );
+      if (!plan.ok) {
+        res.status(plan.status).json({ error: plan.error, code: plan.code });
         return;
       }
-      const scope =
-        target.snapshotEnvironment !== undefined
-          ? await deps.updateModelContextWindow(
-              target.workspaceCwd,
-              key,
-              size,
-              target.assertGenerationOpen,
-              target.snapshotEnvironment,
-            )
-          : await deps.updateModelContextWindow(
-              target.workspaceCwd,
-              key,
-              size,
-              target.assertGenerationOpen,
-            );
-      target.assertGenerationOpen();
-      if (!scope) {
-        res.status(409).json({
-          error:
-            'Model configuration changed or is ambiguous. Reload and try again.',
-        });
-        return;
-      }
+
+      const scopeSnapshot = JSON.stringify(
+        loaded.forScope(plan.settingScope).originalSettings,
+      );
+      let checked = false;
+      const assertCanPersist = () => {
+        target.assertGenerationOpen();
+        if (checked) return;
+        const fresh = loadMutableSettings(target);
+        if (
+          JSON.stringify(fresh.forScope(plan.settingScope).originalSettings) !==
+          scopeSnapshot
+        ) {
+          throw conflict;
+        }
+        checked = true;
+      };
+
       try {
-        emitSettingsChanged(
-          target,
-          'modelProviders',
-          undefined,
-          scope,
-          clientId,
-        );
-      } catch {
-        writeStderrLine('qwen serve: model configuration broadcast failed');
+        if (target.snapshotEnvironment !== undefined) {
+          await persistSettings(
+            target.workspaceCwd,
+            plan.writes,
+            assertCanPersist,
+            target.snapshotEnvironment,
+          );
+        } else {
+          await persistSettings(
+            target.workspaceCwd,
+            plan.writes,
+            assertCanPersist,
+          );
+        }
+      } catch (err) {
+        if (
+          err === conflict ||
+          (err instanceof WorkspaceSettingsPartialPersistError &&
+            err.committedWrites.length === 0 &&
+            err.cause === conflict)
+        ) {
+          res.status(409).json({
+            error: conflict.message,
+            code: 'stale_or_ambiguous',
+          });
+          return;
+        }
+        if (
+          err instanceof WorkspaceSettingsPartialPersistError &&
+          err.committedWrites.length > 0
+        ) {
+          for (const write of err.committedWrites) {
+            try {
+              emitSettingsChanged(
+                target,
+                write.key,
+                write.key === 'modelProviders' ? undefined : write.value,
+                write.scope === SettingScope.Workspace ? 'workspace' : 'user',
+                clientId,
+              );
+            } catch {
+              writeStderrLine(
+                'qwen serve: model configuration broadcast failed',
+              );
+            }
+          }
+        }
+        throw err;
+      }
+
+      target.assertGenerationOpen();
+      for (const write of plan.writes) {
+        try {
+          emitSettingsChanged(
+            target,
+            write.key,
+            write.key === 'modelProviders' ? undefined : write.value,
+            plan.scope,
+            clientId,
+          );
+        } catch {
+          writeStderrLine('qwen serve: model configuration broadcast failed');
+        }
       }
       let runtimeSync: ServeModelProviderRuntimeSyncResult | undefined;
-      try {
-        runtimeSync = await syncRuntime(
-          target,
-          scope === 'user' ? SettingScope.User : SettingScope.Workspace,
-          'PATCH',
-        );
-      } catch (error) {
-        if (sendGenerationClosedError(res, error)) return;
-        runtimeSync = { status: 'failed' };
+      if (shouldSyncRuntime(target, plan.settingScope)) {
+        try {
+          runtimeSync = await syncRuntime(target, plan.settingScope, 'PATCH');
+        } catch (error) {
+          if (sendGenerationClosedError(res, error)) return;
+          runtimeSync = { status: 'failed' };
+        }
       }
       target.assertGenerationOpen();
       res.json({
         updated: true,
+        key: plan.nextKey,
         requiresRestart: true,
         ...(runtimeSync ? { runtimeSync } : {}),
       });
@@ -529,6 +602,93 @@ export function registerWorkspaceModelsRoutes(
               runtime.bridge,
             ),
           runtime,
+        });
+      },
+    );
+  }
+
+  const handleTestModelConnection = async (
+    req: Request,
+    res: Response,
+    target: {
+      routeLabel: string;
+      workspaceCwd: string;
+      trusted: boolean | undefined;
+      env: Readonly<Record<string, string | undefined>>;
+      assertGenerationOpen: () => void;
+    },
+  ) => {
+    try {
+      target.assertGenerationOpen();
+      const body = safeBody(req);
+      const key = body['key'];
+      if (typeof key !== 'string' || !/^[a-f0-9]{64}$/.test(key)) {
+        res
+          .status(400)
+          .json({ error: 'Invalid model key', code: 'invalid_key' });
+        return;
+      }
+      const loaded = readSettingsSnapshot(target.workspaceCwd, {
+        environment: target.env,
+        workspaceTrusted: target.trusted !== false,
+        tolerateUnsupportedVersion: true,
+      });
+      const probe =
+        deps.probeModelConnection ?? probeModelConfigurationConnection;
+      const result = await probe(loaded, key, {
+        env: target.env,
+        allowPrivateBaseUrl: deps.allowPrivateAuthBaseUrl === true,
+      });
+      target.assertGenerationOpen();
+      if (!result) {
+        res.status(404).json({
+          error: 'Model configuration not found',
+          code: 'model_not_found',
+        });
+        return;
+      }
+      res.json(result);
+    } catch (error) {
+      if (sendGenerationClosedError(res, error)) return;
+      writeStderrLine(`qwen serve: ${target.routeLabel} failed`);
+      res.status(500).json({ error: 'Unable to test model connection' });
+    }
+  };
+
+  app.post(
+    '/workspace/models/test',
+    mutate({ strict: true }),
+    async (req, res) => {
+      const assertGenerationOpen =
+        deps.captureGenerationAssertion?.() ?? (() => {});
+      await handleTestModelConnection(req, res, {
+        routeLabel: 'POST /workspace/models/test',
+        workspaceCwd: boundWorkspace,
+        trusted: deps.isWorkspaceTrusted?.(),
+        env: deps.env ?? {},
+        assertGenerationOpen,
+      });
+    },
+  );
+
+  if (deps.workspaceRegistry) {
+    app.post(
+      '/workspaces/:workspace/models/test',
+      mutate({ strict: true }),
+      async (req, res) => {
+        const runtime = resolveWorkspaceRuntimeFromParam(
+          deps.workspaceRegistry!,
+          req,
+          res,
+        );
+        if (!runtime || !requireTrustedWorkspaceRuntime(runtime, res)) return;
+        const env = resolveRuntimeEnv(runtime);
+        await handleTestModelConnection(req, res, {
+          routeLabel: 'POST /workspaces/:workspace/models/test',
+          workspaceCwd: runtime.workspaceCwd,
+          trusted: runtime.trusted,
+          env,
+          assertGenerationOpen: () => runtime.generationGuard?.assertOpen(),
         });
       },
     );

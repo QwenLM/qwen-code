@@ -90,10 +90,18 @@ function configureMultiWorkspace() {
       },
     ],
   });
-  const secondaryUpdateWindow = vi.fn().mockResolvedValue({
+  const secondaryUpdateConfig = vi.fn().mockResolvedValue({
     updated: true,
+    key: 'cfg-secondary-next',
     requiresRestart: true,
     runtimeSync: { status: 'applied' },
+  });
+  const secondaryTestConnection = vi.fn().mockResolvedValue({
+    ok: true,
+    code: 'ok',
+    httpStatus: 200,
+    latencyMs: 31,
+    message: 'Connection succeeded.',
   });
   const secondaryDeleteModel = vi.fn().mockResolvedValue({
     removed: true,
@@ -108,10 +116,19 @@ function configureMultiWorkspace() {
       cwd === '/work/secondary'
         ? secondaryModelConfigs
         : vi.fn().mockResolvedValue({ models: [] }),
+    updateModelConfiguration:
+      cwd === '/work/secondary'
+        ? secondaryUpdateConfig
+        : vi.fn().mockResolvedValue({ updated: true, requiresRestart: true }),
     updateModelContextWindow:
       cwd === '/work/secondary'
-        ? secondaryUpdateWindow
+        ? (key: string, contextWindowSize: number | null) =>
+            secondaryUpdateConfig(key, { contextWindowSize })
         : vi.fn().mockResolvedValue({ updated: true, requiresRestart: true }),
+    testModelConnection:
+      cwd === '/work/secondary'
+        ? secondaryTestConnection
+        : vi.fn().mockResolvedValue({ ok: true, code: 'ok', message: 'ok' }),
     deleteModel:
       cwd === '/work/secondary'
         ? secondaryDeleteModel
@@ -121,22 +138,28 @@ function configureMultiWorkspace() {
   }));
   return {
     secondaryModelConfigs,
-    secondaryUpdateWindow,
+    secondaryUpdateConfig,
+    secondaryTestConnection,
     secondaryDeleteModel,
   };
 }
 
 describe('App Settings → Model multi-workspace management', () => {
-  it('loads secondary workspace providers/configurations, routes PATCH/DELETE to secondary, reloads on auth close, and blocks session switching', async () => {
+  it('loads secondary workspace providers/configurations, routes PATCH/POST test/DELETE to secondary, reloads on auth close, and blocks session switching', async () => {
     const {
       secondaryModelConfigs,
-      secondaryUpdateWindow,
+      secondaryUpdateConfig,
+      secondaryTestConnection,
       secondaryDeleteModel,
     } = configureMultiWorkspace();
-    const primaryUpdateWindow = vi
+    const primaryUpdateConfig = vi
       .fn()
       .mockResolvedValue({ updated: true, requiresRestart: true });
-    mockWorkspace.client.updateModelContextWindow = primaryUpdateWindow;
+    const primaryTestConnection = vi
+      .fn()
+      .mockResolvedValue({ ok: true, code: 'ok', message: 'ok' });
+    mockWorkspace.client.updateModelConfiguration = primaryUpdateConfig;
+    mockWorkspace.client.testModelConnection = primaryTestConnection;
 
     const { container } = renderApp();
     await flush();
@@ -178,24 +201,36 @@ describe('App Settings → Model multi-workspace management', () => {
     await flush();
     expect(mockSessionActions.setModel).not.toHaveBeenCalled();
 
-    // Context-window PATCH targets /work/secondary, not primary, and bumps catalogVersion.
+    // In-place PATCH targets /work/secondary, not primary, and bumps catalogVersion.
     const versionBeforePatch = modelProps.catalogVersion ?? 0;
     secondaryModelConfigs.mockClear();
     secondarySettingsReload.mockClear();
     await act(async () => {
-      await modelProps.onUpdateContextWindow?.('cfg-secondary', 65536);
+      await modelProps.onUpdateConfiguration?.('cfg-secondary', {
+        name: 'Secondary Renamed',
+        contextWindowSize: 65536,
+      });
     });
     await flush();
-    expect(secondaryUpdateWindow).toHaveBeenCalledExactlyOnceWith(
+    expect(secondaryUpdateConfig).toHaveBeenCalledExactlyOnceWith(
       'cfg-secondary',
-      65536,
+      { name: 'Secondary Renamed', contextWindowSize: 65536 },
     );
-    expect(primaryUpdateWindow).not.toHaveBeenCalled();
+    expect(primaryUpdateConfig).not.toHaveBeenCalled();
     expect(secondaryModelConfigs).toHaveBeenCalledTimes(1);
     expect(secondarySettingsReload).not.toHaveBeenCalled();
     expect(
       (testState.latestModelManagement as ModelManagementProps).catalogVersion,
     ).toBeGreaterThan(versionBeforePatch);
+
+    // On-demand connection test targets /work/secondary, never primary.
+    await act(async () => {
+      await modelProps.onTestConnection?.('cfg-secondary-next');
+    });
+    expect(secondaryTestConnection).toHaveBeenCalledExactlyOnceWith(
+      'cfg-secondary-next',
+    );
+    expect(primaryTestConnection).not.toHaveBeenCalled();
 
     // Model DELETE targets /work/secondary, not primary, and reloads secondary catalogs.
     const versionBeforeDelete =

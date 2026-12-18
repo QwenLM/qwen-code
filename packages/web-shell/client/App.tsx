@@ -150,6 +150,7 @@ import type {
   DaemonSessionAttachmentReference,
   DaemonSessionClient,
   DaemonTranscriptBlock,
+  DaemonModelConfigurationPatch,
   DaemonSessionMonitorTaskStatus,
   DaemonSessionShellTaskStatus,
   DaemonSessionTaskWithWorkflowStatus,
@@ -25864,9 +25865,9 @@ export function App({
       });
   };
 
-  const handleModelContextWindowUpdate = async (
+  const handleModelConfigurationUpdate = async (
     key: string,
-    size: number | null,
+    patch: DaemonModelConfigurationPatch,
   ) => {
     const token = ++modelActionTokenRef.current;
     const targetCwd = secondarySettingsWorkspaceCwdRef.current;
@@ -25875,13 +25876,20 @@ export function App({
       const result = targetCwd
         ? await workspace.client
             .workspaceByCwd(targetCwd)
-            .updateModelContextWindow(key, size)
-        : await workspace.client.updateModelContextWindow(key, size);
+            .updateModelConfiguration(key, patch)
+        : await workspace.client.updateModelConfiguration(key, patch);
       await reloadModelManagementCatalogs(false);
       return result;
     } finally {
       if (modelActionTokenRef.current === token) setModelActionBusy(false);
     }
+  };
+
+  const handleTestModelConnection = (key: string) => {
+    const targetCwd = secondarySettingsWorkspaceCwdRef.current;
+    return targetCwd
+      ? workspace.client.workspaceByCwd(targetCwd).testModelConnection(key)
+      : workspace.client.testModelConnection(key);
   };
   const modelDialogModels: Partial<
     Record<ModelDialogMode, ModelDialogModel[]>
@@ -29373,8 +29381,9 @@ export function App({
                                 sessionWriteBlocked,
                                 t,
                                 catalogVersion: modelCatalogVersion,
-                                onUpdateContextWindow:
-                                  handleModelContextWindowUpdate,
+                                onUpdateConfiguration:
+                                  handleModelConfigurationUpdate,
+                                onTestConnection: handleTestModelConnection,
                                 currentModel,
                                 busy: modelActionBusy,
                                 onSelectModel: handleModelSelect,

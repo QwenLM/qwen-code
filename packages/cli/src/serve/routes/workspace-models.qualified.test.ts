@@ -395,6 +395,7 @@ describe('PATCH /workspaces/:workspace/models', () => {
 
     expect(res.body).toEqual({
       updated: true,
+      key,
       requiresRestart: true,
       runtimeSync: { status: 'applied' },
     });

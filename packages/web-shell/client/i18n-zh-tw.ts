@@ -6748,6 +6748,30 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.models.add': '+ 增加模型',
   'settings.models.addDisabled': '宿主已禁用新增模型。',
   'settings.models.providerConfiguration': '供應商設定',
+  'settings.models.providerWarningsTitle': '供應商設定警告',
+  'settings.models.editConfiguration': '編輯設定',
+  'settings.models.displayName': '顯示名稱',
+  'settings.models.wireApi': '介面協定',
+  'settings.models.wireApi.chatCompletions': 'Chat Completions',
+  'settings.models.wireApi.responses': 'Responses API',
+  'settings.models.purpose': '用途',
+  'settings.models.purpose.fast': '快速模型',
+  'settings.models.purpose.vision': '視覺模型',
+  'settings.models.purpose.realtime': '即時語音',
+  'settings.models.scope': '作用域',
+  'settings.models.invalidBaseUrl':
+    '請輸入不含憑證、查詢參數或片段的 http(s) 網址。',
+  'settings.models.invalidEnvKey':
+    '請使用以字母或底線開頭的環境變數名稱（僅限 A-Z、0-9、_）。',
+  'settings.models.invalidVoiceWireApi':
+    '語音轉錄模型需要 OpenAI Chat Completions 協定。',
+  'settings.models.saveFailed': '儲存模型設定失敗',
+  'settings.models.testConnection': '測試連線',
+  'settings.models.testingConnection': '正在測試…',
+  'settings.models.testSaveFirst': '請先儲存變更再測試連線。',
+  'settings.models.testConnected': (v) =>
+    v?.latencyMs !== undefined ? `連線成功（${v.latencyMs} ms）` : '連線成功',
+  'settings.models.testFailed': '連線測試失敗',
   'settings.models.runtime': '執行時',
   'settings.models.savedConfiguration': '已儲存配置',
   'settings.models.ambiguousWindow':

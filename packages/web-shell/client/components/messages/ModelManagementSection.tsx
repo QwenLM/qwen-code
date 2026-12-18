@@ -2,22 +2,22 @@ import type { WebShellModelManagementOptions } from '../../modelManagement';
 import { useEffect, useId, useRef, useState } from 'react';
 import type {
   DaemonModelConfiguration,
+  DaemonModelConfigurationPatch,
   DaemonModelConfigurationUpdateResult,
+  DaemonModelConnectionTestResult,
   DaemonModelPreferenceRow,
   DaemonModelPreferenceScope,
+  DaemonStatusCell,
 } from '@qwen-code/sdk/daemon';
-import { MoreHorizontalIcon } from 'lucide-react';
+import {
+  AlertCircleIcon,
+  AlertTriangleIcon,
+  MoreHorizontalIcon,
+} from 'lucide-react';
+import { Alert, AlertDescription, AlertTitle } from '../ui/alert';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Badge } from '../ui/badge';
-import { Field, FieldLabel, FieldDescription } from '../ui/field';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '../ui/dialog';
 import { TooltipProvider } from '../ui/tooltip';
 import {
   DropdownMenu,
@@ -49,6 +49,10 @@ import {
   type ModelDefaults,
   type ModelDefaultsState,
 } from './ModelPreferencesSection';
+import {
+  ModelProviderEditDialog,
+  type ModelProviderEditDialogEntry,
+} from './ModelProviderEditDialog';
 import styles from './ModelManagementSection.module.css';
 
 export interface ModelDeleteTarget {
@@ -60,11 +64,18 @@ export interface ModelDeleteTarget {
 
 export interface ModelManagementProps extends WebShellModelManagementOptions {
   providers: DaemonWorkspaceProviderStatus[];
+  /** Warnings or errors returned by GET /workspace/providers (or qualified sibling). */
+  providerWarnings?: readonly DaemonStatusCell[];
   configurations?: DaemonModelConfiguration[];
+  onUpdateConfiguration?: (
+    key: string,
+    patch: DaemonModelConfigurationPatch,
+  ) => Promise<DaemonModelConfigurationUpdateResult>;
   onUpdateContextWindow?: (
     key: string,
     size: number | null,
   ) => Promise<DaemonModelConfigurationUpdateResult>;
+  onTestConnection?: (key: string) => Promise<DaemonModelConnectionTestResult>;
   /** Effective current model id (ACP or base form), for the Current radio. */
   currentModelId: string | undefined;
   loading: boolean;
@@ -332,8 +343,11 @@ export function ModelManagementSection({
   allowAdd = true,
   allowDelete = true,
   providers,
+  providerWarnings,
   configurations = [],
+  onUpdateConfiguration,
   onUpdateContextWindow,
+  onTestConnection,
   currentModelId,
   loading,
   error,
@@ -352,6 +366,14 @@ export function ModelManagementSection({
     label: string;
     target: ModelDeleteTarget;
   } | null>(null);
+  const [openDialogTarget, setOpenDialogTarget] = useState<{
+    rowKey: string;
+    configKey?: string;
+  } | null>(null);
+  const lastDialogEntryRef = useRef<ModelProviderEditDialogEntry | undefined>(
+    undefined,
+  );
+  const actionsButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const radioName = useId();
 
   useEffect(() => {
@@ -393,6 +415,60 @@ export function ModelManagementSection({
     : entries;
   const compact = new Intl.NumberFormat(language, { notation: 'compact' });
   const defaultsError = defaultsState?.error;
+  const normalizedWarnings = (() => {
+    if (!providerWarnings?.length) return [];
+    const seen = new Set<string>();
+    const items: Array<{ message: string; isError: boolean }> = [];
+    for (const cell of providerWarnings) {
+      if (cell.status !== 'warning' && cell.status !== 'error') continue;
+      const message = cell.error?.trim();
+      if (!message || seen.has(message)) continue;
+      seen.add(message);
+      items.push({ message, isError: cell.status === 'error' });
+    }
+    return items;
+  })();
+  const hasProviderError = normalizedWarnings.some((item) => item.isError);
+
+  const activeDialogEntry = openDialogTarget
+    ? entries.find(
+        (entry) =>
+          (openDialogTarget.configKey !== undefined &&
+            entry.configuration?.key === openDialogTarget.configKey) ||
+          entry.rowKey === openDialogTarget.rowKey,
+      )
+    : undefined;
+  const dialogEntryPayload: ModelProviderEditDialogEntry | undefined =
+    activeDialogEntry
+      ? {
+          rowKey: activeDialogEntry.rowKey,
+          name: activeDialogEntry.name,
+          modelId: activeDialogEntry.modelId,
+          description: activeDialogEntry.model?.description ?? undefined,
+          baseUrl: activeDialogEntry.model?.baseUrl,
+          envKey: activeDialogEntry.model?.envKey,
+          details: [
+            activeDialogEntry.contextLimit
+              ? t('settings.models.contextShort', {
+                  tokens: compact.format(activeDialogEntry.contextLimit),
+                })
+              : undefined,
+            ...MODALITIES.filter(
+              ([key]) => activeDialogEntry.model?.modalities?.[key],
+            ).map(([, label]) => t(label)),
+          ].filter((item): item is string => Boolean(item)),
+          configuration: activeDialogEntry.configuration,
+        }
+      : undefined;
+  if (dialogEntryPayload) {
+    lastDialogEntryRef.current = dialogEntryPayload;
+  } else if (openDialogTarget === null) {
+    lastDialogEntryRef.current = undefined;
+  }
+  const resolvedDialogEntry =
+    openDialogTarget !== null
+      ? (dialogEntryPayload ?? lastDialogEntryRef.current)
+      : undefined;
 
   return (
     <div className={styles.section} data-testid="model-management">
@@ -439,6 +515,34 @@ export function ModelManagementSection({
       )}
 
       {error && <div className={styles.hint}>{error.message}</div>}
+      {normalizedWarnings.length > 0 && (
+        <div className={styles.providerWarningsWrap}>
+          <Alert
+            variant={hasProviderError ? 'destructive' : 'default'}
+            data-testid="provider-warnings"
+          >
+            {hasProviderError ? (
+              <AlertCircleIcon aria-hidden="true" />
+            ) : (
+              <AlertTriangleIcon aria-hidden="true" />
+            )}
+            <AlertTitle>
+              {t('settings.models.providerWarningsTitle')}
+            </AlertTitle>
+            <AlertDescription>
+              {normalizedWarnings.length === 1 ? (
+                <span>{normalizedWarnings[0]!.message}</span>
+              ) : (
+                <ul className={styles.providerWarningsList}>
+                  {normalizedWarnings.map((item) => (
+                    <li key={item.message}>{item.message}</li>
+                  ))}
+                </ul>
+              )}
+            </AlertDescription>
+          </Alert>
+        </div>
+      )}
       {(defaultsError || defaults.needsReload) && (
         <div className={styles.notice}>
           <span role="alert">
@@ -503,14 +607,22 @@ export function ModelManagementSection({
               <ModelRow
                 key={entry.rowKey}
                 entry={entry}
-                compact={compact}
                 radioName={radioName}
                 defaults={showDefaults ? defaults : undefined}
                 busy={busy}
                 selectionDisabled={selectionDisabled}
                 selectionHint={selectionHint}
                 allowDelete={allowDelete}
-                onUpdateContextWindow={onUpdateContextWindow}
+                registerActionsRef={(node) => {
+                  if (node) actionsButtonRefs.current.set(entry.rowKey, node);
+                  else actionsButtonRefs.current.delete(entry.rowKey);
+                }}
+                onOpenDetails={() =>
+                  setOpenDialogTarget({
+                    rowKey: entry.rowKey,
+                    configKey: entry.configuration?.key,
+                  })
+                }
                 onSelect={() =>
                   !selectionDisabled &&
                   entry.model &&
@@ -537,6 +649,30 @@ export function ModelManagementSection({
         )}
       </TooltipProvider>
       {showDefaults && defaults.footer}
+
+      <ModelProviderEditDialog
+        open={openDialogTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setOpenDialogTarget(null);
+        }}
+        onRestoreFocus={() => {
+          const targetRowKey =
+            activeDialogEntry?.rowKey ?? openDialogTarget?.rowKey;
+          if (targetRowKey) {
+            actionsButtonRefs.current.get(targetRowKey)?.focus();
+          }
+        }}
+        onSavedKey={(nextKey) => {
+          setOpenDialogTarget((prev) =>
+            prev ? { ...prev, configKey: nextKey } : prev,
+          );
+        }}
+        entry={resolvedDialogEntry}
+        busy={busy}
+        onUpdateConfiguration={onUpdateConfiguration}
+        onUpdateContextWindow={onUpdateContextWindow}
+        onTestConnection={onTestConnection}
+      />
 
       <AlertDialog
         open={pendingDelete !== null}
@@ -584,44 +720,32 @@ const MODALITIES = [
 
 function ModelRow({
   entry,
-  compact,
   radioName,
   defaults,
   busy,
   selectionDisabled,
   selectionHint,
   allowDelete,
-  onUpdateContextWindow,
+  registerActionsRef,
+  onOpenDetails,
   onSelect,
   onDelete,
 }: {
   entry: ModelEntry;
-  compact: Intl.NumberFormat;
   radioName: string;
   defaults: ModelDefaults | undefined;
   busy: boolean;
   selectionDisabled: boolean;
   selectionHint: string | undefined;
   allowDelete: boolean;
-  onUpdateContextWindow: ModelManagementProps['onUpdateContextWindow'];
+  registerActionsRef: (node: HTMLButtonElement | null) => void;
+  onOpenDetails: () => void;
   onSelect: () => void;
   onDelete: () => void;
 }) {
   const { t } = useI18n();
-  const [detailsOpen, setDetailsOpen] = useState(false);
-  const [windowDraft, setWindowDraft] = useState<string>();
-  const actionsRef = useRef<HTMLButtonElement>(null);
-  const { model, configuration } = entry;
+  const { model } = entry;
   const canDelete = allowDelete && model !== undefined && !model.isRuntime;
-  const capabilities = MODALITIES.filter(([key]) => model?.modalities?.[key]);
-  const details = [
-    entry.contextLimit
-      ? t('settings.models.contextShort', {
-          tokens: compact.format(entry.contextLimit),
-        })
-      : undefined,
-    ...capabilities.map(([, label]) => t(label)),
-  ].filter(Boolean);
   const currentLabel = t('settings.models.current');
   const radioTitle = selectionDisabled ? selectionHint : undefined;
 
@@ -633,7 +757,7 @@ function ModelRow({
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button
-                ref={actionsRef}
+                ref={registerActionsRef}
                 type="button"
                 variant="ghost"
                 size="icon-sm"
@@ -645,7 +769,7 @@ function ModelRow({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start">
-              <DropdownMenuItem onSelect={() => setDetailsOpen(true)}>
+              <DropdownMenuItem onSelect={onOpenDetails}>
                 {t('settings.models.providerConfiguration')}
               </DropdownMenuItem>
               {canDelete && (
@@ -699,185 +823,6 @@ function ModelRow({
           />
         </label>
       </div>
-      <Dialog open={detailsOpen} onOpenChange={setDetailsOpen}>
-        <DialogContent
-          onCloseAutoFocus={(event) => {
-            event.preventDefault();
-            actionsRef.current?.focus();
-          }}
-        >
-          <DialogHeader>
-            <DialogTitle>
-              {t('settings.models.providerConfiguration')}
-            </DialogTitle>
-            <DialogDescription>{entry.name}</DialogDescription>
-          </DialogHeader>
-          <div className={styles.note}>
-            <span>
-              <bdi className={styles.modelId} dir="ltr">
-                {entry.modelId}
-              </bdi>
-              {details.map((detail) => ` · ${detail}`)}
-            </span>
-            {model?.description && <span>{model.description}</span>}
-            {model?.baseUrl && (
-              <span>
-                {t('settings.models.endpoint')}{' '}
-                <bdi className={styles.modelBaseUrl} dir="ltr">
-                  {model.baseUrl.split(/[?#]/)[0]}
-                </bdi>
-              </span>
-            )}
-            {model?.envKey && (
-              <span>
-                {t('settings.models.credentialEnv')} <code>{model.envKey}</code>
-              </span>
-            )}
-            {configuration && configuration.purpose !== 'chat' && (
-              <span>{t(`auth.purpose.${configuration.purpose}`)}</span>
-            )}
-            {configuration?.canEditContextWindow === false && (
-              <span>{t('settings.models.ambiguousWindow')}</span>
-            )}
-          </div>
-          {configuration &&
-            onUpdateContextWindow &&
-            configuration.canEditContextWindow !== false && (
-              <ModelWindowEditor
-                configuration={configuration}
-                busy={busy}
-                onSave={onUpdateContextWindow}
-                value={windowDraft}
-                setValue={setWindowDraft}
-              />
-            )}
-        </DialogContent>
-      </Dialog>
     </div>
-  );
-}
-
-function ModelWindowEditor({
-  configuration,
-  busy,
-  onSave,
-  value,
-  setValue,
-}: {
-  value: string | undefined;
-  setValue: (value: string | undefined) => void;
-  configuration: DaemonModelConfiguration;
-  busy: boolean;
-  onSave: NonNullable<ModelManagementProps['onUpdateContextWindow']>;
-}) {
-  const { t, language } = useI18n();
-  const id = useId();
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
-  if (value === undefined)
-    return (
-      <div className={styles.windowLimit}>
-        <span>
-          {t('settings.models.editWindow')}{' '}
-          {configuration.contextWindowSize?.toLocaleString(language) ??
-            t('common.auto')}
-        </span>
-        <Button
-          size="xs"
-          variant="ghost"
-          disabled={busy}
-          aria-label={`${t('settings.models.editWindow')} ${configuration.name || configuration.modelId}`}
-          onClick={() => {
-            setValue(configuration.contextWindowSize?.toString() ?? '');
-            setError('');
-            setNotice('');
-          }}
-        >
-          {t('settings.models.edit')}
-        </Button>
-        {notice && (
-          <span role="status" className={styles.windowNotice}>
-            {notice}
-          </span>
-        )}
-      </div>
-    );
-  const valid =
-    !value.trim() ||
-    (/^\d+$/.test(value.trim()) &&
-      Number(value) >= 1 &&
-      Number(value) <= 10_000_000);
-  return (
-    <form
-      className="mt-3 flex max-w-md flex-col gap-2"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (!valid || saving || busy) return;
-        setSaving(true);
-        setError('');
-        onSave(configuration.key, value.trim() ? Number(value) : null)
-          .then((result) => {
-            setValue(undefined);
-            setNotice(
-              result.runtimeSync?.status === 'failed'
-                ? t('settings.models.runtimeSyncFailed')
-                : result.requiresRestart
-                  ? t('settings.models.windowSaved')
-                  : t('settings.models.saved'),
-            );
-          })
-          .catch((err: unknown) =>
-            setError(err instanceof Error ? err.message : String(err)),
-          )
-          .finally(() => setSaving(false));
-      }}
-    >
-      <Field>
-        <FieldLabel htmlFor={id}>{t('settings.models.editWindow')}</FieldLabel>
-        <Input
-          id={id}
-          value={value}
-          inputMode="numeric"
-          placeholder={t('common.auto')}
-          disabled={saving || busy}
-          aria-invalid={!valid}
-          aria-describedby={`${id}-hint`}
-          onChange={(event) => setValue(event.target.value)}
-        />
-        <FieldDescription id={`${id}-hint`}>
-          {valid
-            ? t('settings.models.windowHint')
-            : t('auth.advanced.tokenLimitInvalid', {
-                field: t('auth.advanced.contextWindow'),
-              })}
-        </FieldDescription>
-      </Field>
-      {error && (
-        <p role="alert" className="text-sm text-destructive">
-          {error}
-        </p>
-      )}
-      <div className="flex gap-2">
-        <Button
-          type="submit"
-          size="sm"
-          aria-label={`${t('common.save')} ${configuration.name || configuration.modelId}`}
-          disabled={!valid || saving || busy}
-        >
-          {t('common.save')}
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={saving || busy}
-          aria-label={`${t('settings.models.cancel')} ${configuration.name || configuration.modelId}`}
-          onClick={() => setValue(undefined)}
-        >
-          {t('settings.models.cancel')}
-        </Button>
-      </div>
-    </form>
   );
 }

@@ -166,6 +166,45 @@ describe('buildSettingsModelManagementProps', () => {
       'deepseek-v4(openai)',
     );
   });
+
+  it('forwards providerWarnings, onUpdateConfiguration, and onTestConnection and derives onUpdateContextWindow', async () => {
+    const onUpdateConfiguration = vi.fn().mockResolvedValue({
+      updated: true as const,
+      key: 'next-key',
+      requiresRestart: true,
+    });
+    const onTestConnection = vi.fn().mockResolvedValue({
+      ok: true,
+      code: 'ok' as const,
+      message: 'Connected',
+    });
+    const warnings = [
+      {
+        kind: 'providers',
+        status: 'warning' as const,
+        error: 'Duplicate route',
+      },
+    ];
+    const props = buildSettingsModelManagementProps({
+      ...baseArgs(),
+      providersState: {
+        providers: [],
+        data: { errors: warnings },
+        loading: false,
+        error: undefined,
+      },
+      onUpdateContextWindow: undefined,
+      onUpdateConfiguration,
+      onTestConnection,
+    })!;
+    expect(props.providerWarnings).toEqual(warnings);
+    expect(props.onUpdateConfiguration).toBe(onUpdateConfiguration);
+    expect(props.onTestConnection).toBe(onTestConnection);
+    await props.onUpdateContextWindow?.('k1', 65536);
+    expect(onUpdateConfiguration).toHaveBeenCalledExactlyOnceWith('k1', {
+      contextWindowSize: 65536,
+    });
+  });
 });
 
 describe('reloadModelCatalogs', () => {

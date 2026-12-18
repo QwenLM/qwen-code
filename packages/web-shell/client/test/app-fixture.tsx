@@ -683,9 +683,15 @@ const {
       setWorkspaceSetting: qualifiedSetWorkspaceSetting,
       unsetWorkspaceSetting: qualifiedUnsetWorkspaceSetting,
       modelConfigurations: vi.fn().mockResolvedValue({ models: [] }),
+      updateModelConfiguration: vi
+        .fn()
+        .mockResolvedValue({ updated: true, requiresRestart: true }),
       updateModelContextWindow: vi
         .fn()
         .mockResolvedValue({ updated: true, requiresRestart: true }),
+      testModelConnection: vi
+        .fn()
+        .mockResolvedValue({ ok: true, code: 'ok', message: 'Connected' }),
       deleteModel: vi.fn().mockResolvedValue({
         removed: true,
         clearedActiveModel: false,
@@ -4564,9 +4570,15 @@ beforeEach(() => {
     setWorkspaceSetting: qualifiedSetWorkspaceSetting,
     unsetWorkspaceSetting: qualifiedUnsetWorkspaceSetting,
     modelConfigurations: vi.fn().mockResolvedValue({ models: [] }),
+    updateModelConfiguration: vi
+      .fn()
+      .mockResolvedValue({ updated: true, requiresRestart: true }),
     updateModelContextWindow: vi
       .fn()
       .mockResolvedValue({ updated: true, requiresRestart: true }),
+    testModelConnection: vi
+      .fn()
+      .mockResolvedValue({ ok: true, code: 'ok', message: 'Connected' }),
     deleteModel: vi.fn().mockResolvedValue({
       removed: true,
       clearedActiveModel: false,

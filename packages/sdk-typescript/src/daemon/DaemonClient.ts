@@ -28,6 +28,7 @@ export { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 import { postDaemonJsonNoTimeout } from './restJson.js';
 import { turnBookmarkRequest } from './session-turn-bookmarks.js';
 import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
+import * as modelConfigRequests from './model-configuration-requests.js';
 import type * as Cleanup from './cleanup-types.js';
 import {
   validateInboxState,
@@ -412,10 +413,10 @@ import type {
   DaemonWorkspacePermissionsStatus,
   DaemonSettingUpdateResult,
   DaemonModelConfiguration,
+  DaemonModelConfigurationPatch,
   DaemonModelPreferences,
   DaemonModelPreferencesPatch,
   DaemonModelProviderRuntimeSyncResult,
-  DaemonModelConfigurationUpdateResult,
   DaemonModelDeleteRequest,
   DaemonModelDeleteResult,
   DaemonVoiceAudioInput,
@@ -6690,7 +6691,7 @@ export class DaemonClient {
   /** @internal */
   sendModelMutation<T>(
     path: string,
-    method: 'PATCH' | 'DELETE',
+    method: 'POST' | 'PATCH' | 'DELETE',
     label: string,
     body: unknown,
     clientId?: string,
@@ -6707,16 +6708,24 @@ export class DaemonClient {
     });
   }
 
+  updateModelConfiguration(
+    key: string,
+    patch: DaemonModelConfigurationPatch,
+    opts?: { clientId?: string },
+  ) {
+    return modelConfigRequests.updatePrimaryModelConfig(this, key, patch, opts);
+  }
+
   updateModelContextWindow(
     key: string,
     contextWindowSize: number | null,
-  ): Promise<DaemonModelConfigurationUpdateResult> {
-    return this.sendModelMutation(
-      '/workspace/models',
-      'PATCH',
-      'PATCH /workspace/models',
-      { key, contextWindowSize },
-    );
+    opts?: { clientId?: string },
+  ) {
+    return this.updateModelConfiguration(key, { contextWindowSize }, opts);
+  }
+
+  testModelConnection(key: string, opts?: { clientId?: string }) {
+    return modelConfigRequests.testPrimaryModelConn(this, key, opts);
   }
 
   deleteModel(
@@ -9506,18 +9515,34 @@ export class WorkspaceDaemonClient {
     return this.get('/models', 'GET /workspaces/:workspace/models');
   }
 
+  updateModelConfiguration(
+    key: string,
+    patch: DaemonModelConfigurationPatch,
+    opts?: { clientId?: string },
+  ) {
+    return modelConfigRequests.updateWorkspaceModelConfig(
+      this.client,
+      this.workspaceSelector,
+      key,
+      patch,
+      opts,
+    );
+  }
+
   updateModelContextWindow(
     key: string,
     contextWindowSize: number | null,
     opts?: { clientId?: string },
-  ): Promise<DaemonModelConfigurationUpdateResult> {
-    return this.client.sendModelMutation(
-      `/workspaces/${this.workspaceSelector}/models`,
-      'PATCH',
-      'PATCH /workspaces/:workspace/models',
-      { key, contextWindowSize },
-      opts?.clientId,
-      'rest',
+  ) {
+    return this.updateModelConfiguration(key, { contextWindowSize }, opts);
+  }
+
+  testModelConnection(key: string, opts?: { clientId?: string }) {
+    return modelConfigRequests.testWorkspaceModelConn(
+      this.client,
+      this.workspaceSelector,
+      key,
+      opts,
     );
   }
 

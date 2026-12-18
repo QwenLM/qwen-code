@@ -478,8 +478,11 @@ describe('DELETE /workspace/models', () => {
     const barrier = new Promise<void>((resolve) => {
       release = resolve;
     });
+    let parkedOnce = false;
     const { app, broadcastSettingsChanged } = makeApp({
       beforePersist: async () => {
+        if (parkedOnce) return;
+        parkedOnce = true;
         reached();
         await barrier;
       },
@@ -1953,6 +1956,7 @@ describe('model configuration routes', () => {
     expect(response.status).toBe(200);
     expect(response.body).toEqual({
       updated: true,
+      key: target.key,
       requiresRestart: true,
       runtimeSync: { status: 'failed' },
     });
@@ -2057,7 +2061,11 @@ describe('model configuration routes', () => {
       .patch('/workspace/models')
       .send({ key, contextWindowSize: 65536 });
     expect(update.status).toBe(200);
-    expect(update.body).toEqual({ updated: true, requiresRestart: true });
+    expect(update.body).toEqual({
+      updated: true,
+      key,
+      requiresRestart: true,
+    });
     expect(broadcastSettingsChanged).toHaveBeenCalledWith(
       'modelProviders',
       undefined,

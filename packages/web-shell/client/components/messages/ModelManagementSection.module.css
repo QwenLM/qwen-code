@@ -61,6 +61,16 @@
   color: var(--destructive);
 }
 
+.providerWarningsWrap {
+  padding: 0.5rem 1rem;
+  border-top: 1px solid var(--border);
+}
+
+.providerWarningsList {
+  margin: 0.25rem 0 0;
+  padding-inline-start: 1.125rem;
+}
+
 .table {
   display: grid;
   grid-template-columns:

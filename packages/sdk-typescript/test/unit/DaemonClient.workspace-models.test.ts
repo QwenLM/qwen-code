@@ -148,4 +148,111 @@ describe('WorkspaceDaemonClient model configuration routes', () => {
       client.workspaceByCwd('/work/secondary').deleteModel(target),
     ).rejects.toBeInstanceOf(DaemonHttpError);
   });
+
+  it('routes updateModelConfiguration and testModelConnection on both primary and workspace clients', async () => {
+    const nextKey = 'e'.repeat(64);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse({
+          updated: true,
+          key: nextKey,
+          requiresRestart: true,
+          runtimeSync: { status: 'applied' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          ok: true,
+          code: 'ok',
+          httpStatus: 200,
+          latencyMs: 55,
+          endpoint: 'https://api.example.com/v1/models',
+          message: 'Connection succeeded.',
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          updated: true,
+          key: nextKey,
+          requiresRestart: true,
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          ok: false,
+          code: 'missing_credential',
+          envKey: 'SEC_KEY',
+          message: 'Environment variable SEC_KEY is not set.',
+        }),
+      );
+    const client = new DaemonClient({
+      baseUrl: 'http://127.0.0.1:4170',
+      fetch: fetchMock,
+    });
+    const key = 'd'.repeat(64);
+
+    const primaryUpdated = await client.updateModelConfiguration(
+      key,
+      {
+        name: 'Updated Primary',
+        baseUrl: 'https://api.example.com/v1',
+        wireApi: 'responses',
+        purpose: 'fast',
+      },
+      { clientId: 'c-primary' },
+    );
+    expect(primaryUpdated).toMatchObject({ updated: true, key: nextKey });
+    const [pUrl, pInit] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(pUrl).toBe('http://127.0.0.1:4170/workspace/models');
+    expect(pInit.method).toBe('PATCH');
+    expect(JSON.parse(String(pInit.body))).toEqual({
+      key,
+      name: 'Updated Primary',
+      baseUrl: 'https://api.example.com/v1',
+      wireApi: 'responses',
+      purpose: 'fast',
+    });
+
+    const primaryProbe = await client.testModelConnection(nextKey, {
+      clientId: 'c-primary',
+    });
+    expect(primaryProbe).toMatchObject({ ok: true, code: 'ok', latencyMs: 55 });
+    const [ptUrl, ptInit] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(ptUrl).toBe('http://127.0.0.1:4170/workspace/models/test');
+    expect(ptInit.method).toBe('POST');
+    expect(JSON.parse(String(ptInit.body))).toEqual({ key: nextKey });
+
+    const wsUpdated = await client
+      .workspaceByCwd('/work/secondary')
+      .updateModelConfiguration(
+        key,
+        { envKey: 'SEC_KEY', purpose: 'vision' },
+        { clientId: 'c-sec' },
+      );
+    expect(wsUpdated.key).toBe(nextKey);
+    const [wUrl, wInit] = fetchMock.mock.calls[2] as [string, RequestInit];
+    expect(wUrl).toBe(
+      'http://127.0.0.1:4170/workspaces/%2Fwork%2Fsecondary/models',
+    );
+    expect(wInit.method).toBe('PATCH');
+    expect((wInit.headers as Record<string, string>)['X-Qwen-Client-Id']).toBe(
+      'c-sec',
+    );
+
+    const wsProbe = await client
+      .workspaceByCwd('/work/secondary')
+      .testModelConnection(nextKey, { clientId: 'c-sec' });
+    expect(wsProbe).toMatchObject({
+      ok: false,
+      code: 'missing_credential',
+      envKey: 'SEC_KEY',
+    });
+    const [wtUrl, wtInit] = fetchMock.mock.calls[3] as [string, RequestInit];
+    expect(wtUrl).toBe(
+      'http://127.0.0.1:4170/workspaces/%2Fwork%2Fsecondary/models/test',
+    );
+    expect(wtInit.method).toBe('POST');
+    expect(JSON.parse(String(wtInit.body))).toEqual({ key: nextKey });
+  });
 });

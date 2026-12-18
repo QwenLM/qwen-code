@@ -3839,6 +3839,7 @@ export function createServeApp(
       safeBody,
       persistSettings: deps.persistSettings,
       updateModelContextWindow: deps.updateModelContextWindow,
+      allowPrivateAuthBaseUrl: opts.allowPrivateAuthBaseUrl === true,
       broadcastSettingsChanged,
       parseAndValidateClientId: (req, res) =>
         parseAndValidateWorkspaceClientId(req, res, primaryBridge),

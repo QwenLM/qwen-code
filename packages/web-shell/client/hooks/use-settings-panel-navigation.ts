@@ -79,6 +79,9 @@ export function buildSettingsModelManagementProps(args: {
   policy: Pick<ModelManagementProps, 'allowAdd' | 'allowDelete'>;
   providersState: {
     providers: ModelManagementProps['providers'];
+    data?: {
+      errors?: ModelManagementProps['providerWarnings'];
+    };
     loading: boolean;
     error: ModelManagementProps['error'];
   };
@@ -101,7 +104,9 @@ export function buildSettingsModelManagementProps(args: {
       | 'settings.models.welcomePreselectHint',
   ) => string;
   catalogVersion?: number;
-  onUpdateContextWindow: ModelManagementProps['onUpdateContextWindow'];
+  onUpdateConfiguration?: ModelManagementProps['onUpdateConfiguration'];
+  onUpdateContextWindow?: ModelManagementProps['onUpdateContextWindow'];
+  onTestConnection?: ModelManagementProps['onTestConnection'];
   currentModel?: string;
   busy: boolean;
   onSelectModel: ModelManagementProps['onSelectModel'];
@@ -123,11 +128,20 @@ export function buildSettingsModelManagementProps(args: {
           ? args.t('settings.models.welcomePreselectHint')
           : undefined
     : undefined;
+  const onUpdateContextWindow =
+    args.onUpdateContextWindow ??
+    (args.onUpdateConfiguration
+      ? (key, contextWindowSize) =>
+          args.onUpdateConfiguration!(key, { contextWindowSize })
+      : undefined);
   return {
     ...args.policy,
     providers: args.providersState.providers,
+    providerWarnings: args.providersState.data?.errors,
     configurations: args.modelConfigurations.models,
-    onUpdateContextWindow: args.onUpdateContextWindow,
+    onUpdateConfiguration: args.onUpdateConfiguration,
+    onUpdateContextWindow,
+    onTestConnection: args.onTestConnection,
     currentModelId: isSecondary
       ? undefined
       : ((args.connection.sessionId
