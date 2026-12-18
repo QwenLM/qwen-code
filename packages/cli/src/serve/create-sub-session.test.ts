@@ -1863,7 +1863,11 @@ describe('sub-session launcher', () => {
       expect(fake.parentObserverClosures).toEqual([launched.sessionId]),
     );
     expect(fake.resumes).toEqual([
-      { sessionId: 'parent-reaped', workspaceCwd: WS },
+      {
+        sessionId: 'parent-reaped',
+        workspaceCwd: WS,
+        backgroundClient: true,
+      },
     ]);
     expect(fake.notifications).toHaveLength(1);
     expect(fake.notifications[0]).toMatchObject({
@@ -2083,7 +2087,11 @@ describe('sub-session launcher', () => {
       ]),
     );
     expect(fake.resumes).toEqual([
-      { sessionId: 'parent-reaped', workspaceCwd: WS },
+      {
+        sessionId: 'parent-reaped',
+        workspaceCwd: WS,
+        backgroundClient: true,
+      },
     ]);
     expect(fake.kills).toEqual([]);
     expect(fake.detaches).toEqual([]);
@@ -4120,7 +4128,12 @@ describe('following up a sub-session', () => {
       expect(resolve).toHaveBeenCalledWith(sessionId);
       expect(read).toHaveBeenCalledWith(storedId, 'active');
       expect(fake.resumes).toEqual([
-        { sessionId, workspaceCwd: WS, parentSessionId: 'caller' },
+        {
+          sessionId,
+          workspaceCwd: WS,
+          backgroundClient: true,
+          parentSessionId: 'caller',
+        },
       ]);
     } finally {
       read.mockRestore();
@@ -4201,7 +4214,12 @@ describe('following up a sub-session', () => {
       ).resolves.toMatchObject({ sessionId, result: 'ok' });
       expect(injected).toBeGreaterThan(0);
       expect(fake.resumes).toEqual([
-        { sessionId, workspaceCwd: workspaceDir, parentSessionId: 'caller' },
+        {
+          sessionId,
+          workspaceCwd: workspaceDir,
+          backgroundClient: true,
+          parentSessionId: 'caller',
+        },
       ]);
       launcher.stop();
     } finally {
@@ -5170,6 +5188,14 @@ describe('launches on a linked daemon', () => {
           });
         } else {
           enqueue.mockRejectedValueOnce(new SessionNotFoundError('caller'));
+          vi.spyOn(
+            SessionService.prototype,
+            'findSessionIdIgnoringCase',
+          ).mockResolvedValue('caller');
+          vi.spyOn(
+            SessionService.prototype,
+            'readCreationMetadataIfReadable',
+          ).mockResolvedValue({});
           vi.spyOn(a.bridge, 'resumeSession').mockImplementationOnce(
             async () => {
               trusted = false;

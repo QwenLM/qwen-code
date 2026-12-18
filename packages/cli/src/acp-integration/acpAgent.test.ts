@@ -11908,6 +11908,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       agent.extMethod(SERVE_CONTROL_EXT_METHODS.sessionParent, {
         sessionId,
         parentSessionId: 'parent-A',
+        personInitiated: true,
       }),
     ).resolves.toEqual({
       sessionId,
@@ -11917,7 +11918,10 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
 
     // `recordParentSession` awaits the durable write internally, so the handler
     // no longer issues a separate `flush()`.
-    expect(recording.recordParentSession).toHaveBeenCalledWith('parent-A');
+    expect(recording.recordParentSession).toHaveBeenCalledWith(
+      'parent-A',
+      true,
+    );
     expect(recording.flush).not.toHaveBeenCalled();
 
     mockConnectionState.resolve();
@@ -11968,7 +11972,10 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       persisted: false,
     });
 
-    expect(recording.recordParentSession).toHaveBeenCalledWith('parent-A');
+    expect(recording.recordParentSession).toHaveBeenCalledWith(
+      'parent-A',
+      false,
+    );
 
     mockConnectionState.resolve();
     await agentPromise;

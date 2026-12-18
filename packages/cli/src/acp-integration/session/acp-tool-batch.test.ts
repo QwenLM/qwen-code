@@ -8,6 +8,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { DAEMON_PERMISSION_CANCEL_REASON_META_KEY } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { LlmClient, ToolCallRequestInfo } from '@qwen-code/qwen-code-core';
 import { FileReadCache } from '@qwen-code/qwen-code-core/services/fileReadCache.js';
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
@@ -259,7 +260,7 @@ describe('runAcpToolBatch', () => {
       false,
       2,
     ],
-    ['unattended timeout then interrupt', 'timeout', true, false],
+    ['unattended timeout then interrupt', 'unattended_timeout', true, false],
     ['unattended close then interrupt', 'session_closed', true, false],
     ['unattended close before abort', 'session_closed', false, false],
   ])(
@@ -393,7 +394,9 @@ describe('runAcpToolBatch', () => {
       } finally {
         release.resolve();
       }
-      expect((await result).stopAfterPermissionCancel).toBe(true);
+      expect((await result).stopAfterPermissionCancel).toBe(
+        cancelReason !== 'unattended_timeout',
+      );
       expect(recordToolResult).toHaveBeenCalledTimes(
         recordsDecline ? questionCount : 0,
       );
@@ -1006,62 +1009,108 @@ describe('runAcpToolBatch', () => {
     expect(request.toolCall._meta).not.toHaveProperty('titleIsMachine');
   });
 
-  it('stops the rest of the batch when the user cancels an approval', async () => {
-    requestPermission.mockResolvedValue({ outcome: { outcome: 'cancelled' } });
-    const onConfirm = vi.fn().mockResolvedValue(undefined);
-    let toolSignal: AbortSignal | undefined;
-    batch.run = async (shared) => {
-      toolSignal = shared.toolSignal;
+  it.each([
+    {
+      name: 'write_file',
+      reason: undefined,
+      stop: true,
+      message: 'Tool "write_file" was canceled by the user.',
+    },
+    {
+      name: 'write_file',
+      reason: 'timeout',
+      stop: true,
+      message: 'Tool "write_file" was canceled by the user.',
+    },
+    {
+      name: 'write_file',
+      reason: 'unattended_timeout',
+      stop: false,
+      message: 'Approval for tool "write_file" timed out.',
+    },
+    {
+      name: 'ask_user_question',
+      reason: 'timeout',
+      stop: true,
+      message: 'Tool "ask_user_question" was canceled by the user.',
+    },
+    {
+      name: 'ask_user_question',
+      reason: 'unattended_timeout',
+      stop: false,
+      message: 'Approval for tool "ask_user_question" timed out.',
+    },
+  ])(
+    'handles $name approval cancellation ($reason) with stop=$stop',
+    async ({ name, reason, stop, message }) => {
+      requestPermission.mockResolvedValue({
+        outcome: { outcome: 'cancelled' },
+        ...(reason
+          ? { _meta: { [DAEMON_PERMISSION_CANCEL_REASON_META_KEY]: reason } }
+          : {}),
+      });
+      const onConfirm = vi.fn().mockResolvedValue(undefined);
+      const request = { ...write, name };
+      let toolSignal: AbortSignal | undefined;
+      batch.run = async (shared) => {
+        toolSignal = shared.toolSignal;
+        expect(
+          batch.options.shouldEmitPermissionPromptTerminalSequence?.(),
+        ).toBe(true);
+        batch.options.onToolCallsUpdate([
+          {
+            status: 'awaiting_approval',
+            request,
+            tool: { kind: 'edit' },
+            invocation,
+            confirmationDetails:
+              name === 'ask_user_question'
+                ? {
+                    type: 'ask_user_question',
+                    title: 'Choose',
+                    questions: [],
+                    onConfirm,
+                  }
+                : editDetails(onConfirm),
+          },
+          { status: 'executing', request: read, invocation },
+        ]);
+        await vi.waitFor(() => expect(onConfirm).toHaveBeenCalled());
+        batch.options.onToolCallsUpdate([
+          {
+            status: 'cancelled',
+            request,
+            response: response(request, {
+              executionStatus: 'not_started',
+              responseParts: [],
+            }),
+          },
+        ]);
+        return { parts: [] };
+      };
+
+      const result = await runAcpToolBatch(host, {
+        requests: [request, read],
+        loop,
+        signal: new AbortController().signal,
+        duplicates: { handled: new Map(), responded: new Set() },
+      });
+
+      expect(onConfirm).toHaveBeenCalledWith(ToolConfirmationOutcome.Cancel, {
+        cancelMessage: message,
+        ...(reason ? { cancelReason: 'expired' } : {}),
+      });
+      expect(toolSignal?.aborted).toBe(stop);
       expect(batch.options.shouldEmitPermissionPromptTerminalSequence?.()).toBe(
-        true,
+        false,
       );
-      batch.options.onToolCallsUpdate([
-        {
-          status: 'awaiting_approval',
-          request: write,
-          tool: { kind: 'edit' },
-          invocation,
-          confirmationDetails: editDetails(onConfirm),
-        },
+      expect(result.stopAfterPermissionCancel).toBe(stop);
+      expect(log.at(-1)).toEqual([
+        'error',
+        [request.callId, request.name, new Error(message)],
       ]);
-      await vi.waitFor(() => expect(onConfirm).toHaveBeenCalled());
-      batch.options.onToolCallsUpdate([
-        {
-          status: 'cancelled',
-          request: write,
-          response: response(write, {
-            executionStatus: 'not_started',
-            responseParts: [],
-          }),
-        },
-      ]);
-      return { parts: [] };
-    };
-
-    const result = await runAcpToolBatch(host, {
-      requests: [write],
-      loop,
-      signal: new AbortController().signal,
-      duplicates: { handled: new Map(), responded: new Set() },
-    });
-
-    expect(onConfirm).toHaveBeenCalledWith(ToolConfirmationOutcome.Cancel, {
-      cancelMessage: 'Tool "write_file" was canceled by the user.',
-    });
-    expect(toolSignal?.aborted).toBe(true);
-    expect(batch.options.shouldEmitPermissionPromptTerminalSequence?.()).toBe(
-      false,
-    );
-    expect(result.stopAfterPermissionCancel).toBe(true);
-    expect(log.at(-1)).toEqual([
-      'error',
-      [
-        'call_write',
-        'write_file',
-        new Error('Tool "write_file" was canceled by the user.'),
-      ],
-    ]);
-  });
+    },
+  );
 
   it.each([
     ['the user refuses it', undefined, undefined],

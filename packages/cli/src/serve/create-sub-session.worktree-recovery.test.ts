@@ -260,6 +260,7 @@ it('restores a cold worktree session in its workspace and checkout before dispat
       expect.objectContaining({
         sessionId: fixture.sessionId,
         workspaceCwd: fixture.workspaceCwd,
+        backgroundClient: true,
         suppressWorktreeContextRestore: true,
       }),
     );
@@ -1116,8 +1117,12 @@ it('refuses ambiguous worktree sidecar entries', async () => {
     const storedId = fixture.sessionId.toUpperCase();
     const sidecarsDir = path.join(fixture.root, 'sidecars');
     await mkdir(sidecarsDir, { recursive: true });
+    // The two IDs differ only by case, which can alias on macOS.
     const sidecarPath = (id: string) =>
-      path.join(sidecarsDir, `${id}.worktree.json`);
+      path.join(
+        sidecarsDir,
+        id === storedId ? 'stored.worktree.json' : 'requested.worktree.json',
+      );
     const secondWorktreePath = path.join(
       fixture.workspaceCwd,
       '.qwen',

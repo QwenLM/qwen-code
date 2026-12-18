@@ -95,6 +95,7 @@ describe('managed-local front-door flag validation', () => {
         '--idle-acp-reclaim-after-ms=120000',
         '--prompt-deadline-ms=120000',
         '--permission-response-timeout-ms=60000',
+        '--unattached-permission-timeout-ms=30000',
         '--mcp-client-budget=12',
         '--mcp-budget-mode=enforce',
         '--rate-limit',
@@ -231,6 +232,7 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
         'memory-budget-mb': 4096,
         'idle-acp-reclaim-after-ms': 120000,
         'initialize-timeout-ms': 15000,
+        'unattached-permission-timeout-ms': 30000,
         'mcp-client-budget': 10,
         'rate-limit': true,
         'rate-limit-prompt': 15,
@@ -272,6 +274,7 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
       memoryBudgetMb: 4096,
       idleAcpReclaimAfterMs: 120000,
       initializeTimeoutMs: 15000,
+      unattachedPermissionTimeoutMs: 30000,
       mcpClientBudget: 10,
       mcpBudgetMode: 'warn',
       rateLimit: true,
@@ -312,6 +315,11 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
     expect(() =>
       buildManagedLocalServeOptionsFromArgv(baseArgv({ 'max-sessions': -1 })),
     ).toThrow(/Invalid maxSessions/u);
+    expect(() =>
+      buildManagedLocalServeOptionsFromArgv(
+        baseArgv({ 'unattached-permission-timeout-ms': -1 }),
+      ),
+    ).toThrow(/Invalid unattachedPermissionTimeoutMs/u);
     expect(() =>
       buildManagedLocalServeOptionsFromArgv(
         baseArgv({ 'max-connections': -1 }),

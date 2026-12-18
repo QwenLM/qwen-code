@@ -103,7 +103,10 @@ describe('ChatRecordingService - recordParentSession', () => {
   });
 
   it('records the parent session id as a parent_session system record', async () => {
-    const result = await chatRecordingService.recordParentSession('parent-abc');
+    const result = await chatRecordingService.recordParentSession(
+      'parent-abc',
+      true,
+    );
     await chatRecordingService.flush();
 
     expect(result).toBe(true);
@@ -115,6 +118,7 @@ describe('ChatRecordingService - recordParentSession', () => {
     expect(writtenRecord.subtype).toBe('parent_session');
     expect(writtenRecord.systemPayload).toEqual({
       parentSessionId: 'parent-abc',
+      personInitiated: true,
     });
     expect(writtenRecord.sessionId).toBe('test-session-id');
   });

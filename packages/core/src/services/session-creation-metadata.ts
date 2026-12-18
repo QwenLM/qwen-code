@@ -8,6 +8,7 @@ import type { ChatRecord } from './chatRecordingService.js';
 
 export interface SessionCreationMetadata {
   parentSessionId?: string;
+  personInitiated?: true;
   sourceType?: string;
   sourceId?: string;
 }
@@ -20,18 +21,20 @@ export function extractCreationMetadataFromRecords(
   records: ChatRecord[],
 ): SessionCreationMetadata {
   let parentSessionId: string | undefined;
+  let personInitiated: true | undefined;
   let sourceType: string | undefined;
   let sourceId: string | undefined;
   for (const record of records) {
     if (record.type === 'system' && record.subtype === 'parent_session') {
       const payload = record.systemPayload as
-        | { parentSessionId?: unknown }
+        | { parentSessionId?: unknown; personInitiated?: unknown }
         | undefined;
       if (
         parentSessionId === undefined &&
         typeof payload?.parentSessionId === 'string'
       ) {
         parentSessionId = payload.parentSessionId;
+        if (payload.personInitiated === true) personInitiated = true;
       }
     }
     if (record.type === 'system' && record.subtype === 'session_source') {
@@ -47,6 +50,7 @@ export function extractCreationMetadataFromRecords(
   }
   return {
     ...(parentSessionId ? { parentSessionId } : {}),
+    ...(personInitiated ? { personInitiated } : {}),
     ...(sourceType ? { sourceType } : {}),
     ...(sourceId !== undefined ? { sourceId } : {}),
   };

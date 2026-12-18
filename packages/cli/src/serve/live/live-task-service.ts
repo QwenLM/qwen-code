@@ -1158,6 +1158,7 @@ export class LiveTaskService {
       sessionId: task.bridgeSessionId,
       workspaceCwd: task.runtime.workspaceCwd,
       ...metadata,
+      backgroundClient: true,
     });
     if (task.runtime.provenance === 'live-conversation') {
       const directory = await this.options.materializeConversationDirectory(

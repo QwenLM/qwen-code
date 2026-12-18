@@ -873,6 +873,13 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           'response in daemon (ACP) mode (ms). ' +
           '0 or unset = disabled (wait indefinitely). Default: 0.',
       })
+      .option('unattached-permission-timeout-ms', {
+        type: 'number',
+        description:
+          'Opt-in timeout for tool permission requests on unattached ' +
+          'model-spawned sub-sessions (ms). ' +
+          '0 or unset = disabled (wait for a person). Default: 0.',
+      })
       .option('external-tool-guard-mode', {
         choices: ['off', 'required'] as const,
         default: 'off' as const,
@@ -1336,6 +1343,12 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           ? {
               permissionResponseTimeoutMs:
                 argv['permission-response-timeout-ms'],
+            }
+          : {}),
+        ...(argv['unattached-permission-timeout-ms'] !== undefined
+          ? {
+              unattachedPermissionTimeoutMs:
+                argv['unattached-permission-timeout-ms'],
             }
           : {}),
         ...(argv['external-tool-guard-mode'] === 'required'

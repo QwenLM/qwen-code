@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { pickBridgePermissionTimeoutOptions } from './permission-timeout-options.js';
 import {
   assertExecutionSandboxSupported,
   readOperatorSandboxSettings,
@@ -6382,9 +6383,7 @@ async function runQwenServeImpl(
           opts.sessionPromptSettledCloseGraceMs,
         ),
         ...shardingBridgeOpts,
-        ...(opts.permissionResponseTimeoutMs !== undefined
-          ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
-          : {}),
+        ...pickBridgePermissionTimeoutOptions(opts),
         boundWorkspace,
         runtimeEpochSource: runtimeEpochSourceFor(boundWorkspace),
         acquireMcpAuthentication,
@@ -7046,9 +7045,7 @@ async function runQwenServeImpl(
           opts.sessionPromptSettledCloseGraceMs,
         ),
         ...shardingBridgeOpts,
-        ...(opts.permissionResponseTimeoutMs !== undefined
-          ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
-          : {}),
+        ...pickBridgePermissionTimeoutOptions(opts),
         boundWorkspace: workspaceInput.cwd,
         runtimeEpochSource: runtimeEpochSourceFor(workspaceInput.cwd),
         acquireMcpAuthentication,
@@ -7820,9 +7817,7 @@ async function runQwenServeImpl(
             opts.sessionPromptSettledCloseGraceMs,
           ),
           ...shardingBridgeOpts,
-          ...(opts.permissionResponseTimeoutMs !== undefined
-            ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
-            : {}),
+          ...pickBridgePermissionTimeoutOptions(opts),
           boundWorkspace: cwd,
           runtimeEpochSource: runtimeEpochSourceFor(cwd),
           acquireMcpAuthentication,

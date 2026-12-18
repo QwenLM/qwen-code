@@ -4,6 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  forgetSessionPermissions,
+  resolveBridgePermissionLimits,
+  syncUnattachedPermissionTimers,
+  unregisterSessionClientEntry,
+} from './session-permission-timeout.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { getHeadCommit } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import {
@@ -1030,6 +1036,11 @@ interface SessionEntry {
    */
   clientIds: Map<string, number>;
   suspendedWorkflowApprovalRefs?: Map<string, Set<symbol>>;
+  personInitiated?: boolean;
+  modelSpawnClientId?: string;
+  backgroundClientIds?: Set<string>;
+  pendingUnattachedPermissions?: Set<string>;
+  unattachedPermissionTimers?: Map<string, ReturnType<typeof setTimeout>>;
   /**
    * Admitted id for the prompt currently running on this session. ACP enforces
    * one active prompt per session, and this bridge FIFO-serializes prompts, so
@@ -2533,10 +2544,6 @@ const CHAT_RECORD_UUID_RE =
  * operator-controlled), just typo defense.
  */
 const MAX_EVENT_RING_SIZE = 1_000_000;
-// Human permissions wait indefinitely by default and still resolve through
-// voter cancellation, session cancellation, and shutdown. Operators can set
-// `BridgeOptions.permissionResponseTimeoutMs` when they need a wall-clock cap.
-const DEFAULT_PERMISSION_TIMEOUT_MS = 0;
 // Bd1z5: per-session cap on pending permissions in flight. A chatty
 // agent making rapid `requestPermission` calls would otherwise grow
 // `pendingPermissions` unboundedly — each entry is a UUID + closure
@@ -2922,45 +2929,15 @@ export function createSessionControlPlane(
   const abandonedRestoreRetryAfterSeconds = restoreRetryAfterSeconds(
     sessionRestoreTimeoutMs,
   );
-  // Bd1yh + Bd1z5: per-permission deadline + per-session pending cap.
-  // Permission caps keep the legacy sentinel behavior; prompt caps are
-  // stricter because they are an admission-control surface.
-  const permissionTimeoutRaw =
-    opts.permissionResponseTimeoutMs ?? DEFAULT_PERMISSION_TIMEOUT_MS;
-  const permissionTimeoutMs =
-    permissionTimeoutRaw > 0 && Number.isFinite(permissionTimeoutRaw)
-      ? // Clamp to 2^31-1: Node treats setTimeout delays larger than
-        // this as 1ms (TimeoutOverflowWarning), which would make a
-        // huge "effectively never" timeout cancel prompts almost
-        // immediately — the opposite of intent. Mirrors the sibling
-        // `resolvePositiveFiniteMs` / `resolvedChannelIdleTimeoutMs`.
-        Math.min(permissionTimeoutRaw, 2_147_483_647)
-      : 0; // 0 = disabled
-  const maxPendingRaw =
-    opts.maxPendingPermissionsPerSession ?? DEFAULT_MAX_PENDING_PER_SESSION;
-  const maxPendingPerSession =
-    maxPendingRaw > 0 && Number.isFinite(maxPendingRaw)
-      ? maxPendingRaw
-      : Infinity;
-  const maxPendingPromptsRaw =
-    opts.maxPendingPromptsPerSession ?? DEFAULT_MAX_PENDING_PROMPTS_PER_SESSION;
-  let maxPendingPromptsPerSession: number;
-  if (
-    maxPendingPromptsRaw === 0 ||
-    maxPendingPromptsRaw === Number.POSITIVE_INFINITY
-  ) {
-    maxPendingPromptsPerSession = Infinity;
-  } else if (
-    !Number.isInteger(maxPendingPromptsRaw) ||
-    maxPendingPromptsRaw < 0
-  ) {
-    throw new TypeError(
-      `Invalid maxPendingPromptsPerSession: ${maxPendingPromptsRaw}. ` +
-        `Must be a non-negative integer (0 / Infinity = unlimited).`,
-    );
-  } else {
-    maxPendingPromptsPerSession = maxPendingPromptsRaw;
-  }
+  const {
+    permissionTimeoutMs,
+    unattachedPermissionTimeoutMs,
+    maxPendingPerSession,
+    maxPendingPromptsPerSession,
+  } = resolveBridgePermissionLimits(opts, {
+    maxPendingPermissionsPerSession: DEFAULT_MAX_PENDING_PER_SESSION,
+    maxPendingPromptsPerSession: DEFAULT_MAX_PENDING_PROMPTS_PER_SESSION,
+  });
   // The bound path is the canonical form `spawnOrAttach` compares
   // incoming `workspaceCwd` against. The caller MUST pass an already-
   // canonical value (via `canonicalizeWorkspace`). `runQwenServe`
@@ -4856,10 +4833,16 @@ export function createSessionControlPlane(
   const registerClient = (
     entry: SessionEntry,
     requestedClientId?: string,
+    backgroundClient?: true,
   ): string => {
     entry.lastClientAttachedAt = Date.now();
     promptSettledClose.clearDetachedOnAttach(entry);
-    if (requestedClientId && entry.clientIds.has(requestedClientId)) {
+    if (
+      !backgroundClient &&
+      requestedClientId &&
+      entry.clientIds.has(requestedClientId) &&
+      !entry.backgroundClientIds?.has(requestedClientId)
+    ) {
       entry.clientIds.set(
         requestedClientId,
         (entry.clientIds.get(requestedClientId) ?? 0) + 1,
@@ -4868,8 +4851,18 @@ export function createSessionControlPlane(
     }
     const clientId = createClientId();
     entry.clientIds.set(clientId, 1);
+    if (backgroundClient) {
+      (entry.backgroundClientIds ??= new Set()).add(clientId);
+    }
     return clientId;
   };
+
+  const syncPermissionTimers = (entry: SessionEntry): void =>
+    syncUnattachedPermissionTimers(
+      entry,
+      unattachedPermissionTimeoutMs,
+      permissionMediator,
+    );
 
   const cancelUnavailableWorkflowApprovals = (
     entry: SessionEntry,
@@ -4885,26 +4878,15 @@ export function createSessionControlPlane(
 
   const unregisterClient = (entry: SessionEntry, clientId?: string): void => {
     if (clientId === undefined) return;
-    const count = entry.clientIds.get(clientId);
-    if (count === undefined) return;
-    if (count <= 1) {
-      entry.clientIds.delete(clientId);
-      entry.suspendedWorkflowApprovalRefs?.delete(clientId);
-      cancelUnavailableWorkflowApprovals(entry, clientId);
-      entry.attachments.cancelClientUploads(clientId);
-      for (const call of entry.mcpAppCalls?.values() ?? []) {
-        if (call.clientId === clientId) call.cancel();
-      }
-      // Drop the last-seen entry alongside the registration ref.
-      // Otherwise a long-lived daemon servicing a churn of disconnect/
-      // reconnect clients (each picking a fresh `clientId`) would
-      // accumulate stale heartbeat timestamps for clients that no
-      // longer exist — the very leak revocation policy is meant to
-      // plug.
-      entry.clientLastSeenAt.delete(clientId);
-    } else {
-      entry.clientIds.set(clientId, count - 1);
-      cancelUnavailableWorkflowApprovals(entry, clientId);
+    if (
+      unregisterSessionClientEntry(
+        entry,
+        clientId,
+        () => cancelUnavailableWorkflowApprovals(entry, clientId),
+        () => cancelUnavailableWorkflowApprovals(entry, clientId),
+      )
+    ) {
+      syncPermissionTimers(entry);
     }
   };
 
@@ -4914,6 +4896,7 @@ export function createSessionControlPlane(
   // reservation) — never for owner-style registrations.
   const recordAttachRef = (entry: SessionEntry, clientId: string): void => {
     entry.attachRefs.set(clientId, (entry.attachRefs.get(clientId) ?? 0) + 1);
+    syncPermissionTimers(entry);
   };
 
   // Release one attach-ref for `clientId`. Returns true only when a
@@ -5188,6 +5171,7 @@ export function createSessionControlPlane(
         }
       },
       opts.onQuerySubSessions,
+      unattachedPermissionTimeoutMs,
     );
     const connection = harness.createConnection(client, channel);
     // Add to `aliveChannels` + register the `channel.exited` handler
@@ -5725,8 +5709,13 @@ export function createSessionControlPlane(
     mcpServers?: BridgeSpawnRequest['mcpServers'],
     worktreeInit?: BridgeSpawnRequest,
   ): Promise<BridgeSession> {
-    const { initialCwd, onFailedSpawnTeardown, planMode, automaticMemory } =
-      worktreeInit ?? {};
+    const {
+      initialCwd,
+      onFailedSpawnTeardown,
+      personInitiated,
+      planMode,
+      automaticMemory,
+    } = worktreeInit ?? {};
     // Get-or-create the daemon's single channel, then call
     // `connection.newSession()` on it. Sessions share the child's
     // process / OAuth / file-cache / hierarchy-memory parse.
@@ -6049,6 +6038,7 @@ export function createSessionControlPlane(
       sessionRegistered = true;
       onSessionRegistered?.();
       seedSnapshotCaches(entry, newSessionResp);
+      if (personInitiated === true) entry.personInitiated = true;
       await confirmStartupAutomaticMemory(
         automaticMemory,
         entry,
@@ -6061,6 +6051,9 @@ export function createSessionControlPlane(
         () => onFailedSpawnTeardown?.(Promise.resolve(false)),
       );
       const clientId = registerClient(entry, requestedClientId);
+      if (entry.parentSessionId !== undefined && personInitiated !== true) {
+        entry.modelSpawnClientId = clientId;
+      }
       // Persist the parent lineage into the child's transcript so it survives a
       // daemon restart (rehydrated by `listSessions`). The live `SessionEntry`
       // already exposes `parentSessionId`, so the in-memory filter works this
@@ -6111,6 +6104,7 @@ export function createSessionControlPlane(
                   {
                     sessionId: entry.sessionId,
                     parentSessionId: entry.parentSessionId,
+                    ...(entry.personInitiated ? { personInitiated: true } : {}),
                   },
                 ),
                 remaining,
@@ -7479,6 +7473,7 @@ export function createSessionControlPlane(
       recencyAt?: string;
       effectiveCwd?: string;
       parentSessionId?: string;
+      personInitiated?: true;
       sourceType?: string;
       sourceId?: string;
       worktree?: BridgeSpawnRequest['worktree'];
@@ -7512,6 +7507,7 @@ export function createSessionControlPlane(
       ...(options.parentSessionId
         ? { parentSessionId: options.parentSessionId }
         : {}),
+      ...(options.personInitiated ? { personInitiated: true } : {}),
       ...(options.sourceType ? { sourceType: options.sourceType } : {}),
       ...(options.sourceId !== undefined ? { sourceId: options.sourceId } : {}),
       ...(options.worktree ? { worktree: options.worktree } : {}),
@@ -8778,7 +8774,11 @@ export function createSessionControlPlane(
           : undefined;
       assertAttachableSessionEntry(req.sessionId, existing);
       existing.attachCount++;
-      const clientId = registerClient(existing, req.clientId);
+      const clientId = registerClient(
+        existing,
+        req.clientId,
+        req.backgroundClient,
+      );
       recordAttachRef(existing, clientId);
       let previousApprovalMode: ApprovalMode | undefined;
       if (req.approvalMode) {
@@ -8975,7 +8975,11 @@ export function createSessionControlPlane(
       // when the IIFE registered the entry. Spread `restored` so the
       // ACP state propagates to coalesced waiters (BQ9tV-equivalent
       // for restore waiter consistency).
-      const clientId = registerClient(entry, req.clientId);
+      const clientId = registerClient(
+        entry,
+        req.clientId,
+        req.backgroundClient,
+      );
       // This coalescer's attachCount contribution was pre-folded via
       // `coalesceState.count`, so only the ledger is updated here.
       recordAttachRef(entry, clientId);
@@ -9566,7 +9570,11 @@ export function createSessionControlPlane(
         // in flight. Coalescers must not bump attachCount themselves
         // (they read it off the registered entry on the next tick).
         racedEntry.attachCount += 1 + coalesceState.count;
-        const clientId = registerClient(racedEntry, req.clientId);
+        const clientId = registerClient(
+          racedEntry,
+          req.clientId,
+          req.backgroundClient,
+        );
         recordAttachRef(racedEntry, clientId);
         let previousApprovalMode: ApprovalMode | undefined;
         if (req.approvalMode) {
@@ -9682,11 +9690,11 @@ export function createSessionControlPlane(
           lifecycleReason: action,
           lastUserPromptAt: restoredTimeline.lastUserPromptAt,
           recencyAt: restoredTimeline.recencyAt,
-          // Re-seed the persisted parent lineage the caller recovered from the
-          // transcript, so a restored sub-session's status reports its parent.
+          // Re-seed the lineage and creation mode recovered from the transcript.
           ...(req.parentSessionId
             ? { parentSessionId: req.parentSessionId }
             : {}),
+          ...(req.personInitiated ? { personInitiated: true } : {}),
           ...(req.sourceType ? { sourceType: req.sourceType } : {}),
           ...(req.sourceId !== undefined ? { sourceId: req.sourceId } : {}),
         },
@@ -9773,7 +9781,12 @@ export function createSessionControlPlane(
         ci.client.drainEarlyEvents(entry.sessionId, entry);
       }
       assertAttachableSessionEntry(req.sessionId, entry);
-      const clientId = registerClient(entry, req.clientId);
+      const clientId = registerClient(
+        entry,
+        req.clientId,
+        req.backgroundClient,
+      );
+      syncPermissionTimers(entry);
       let previousApprovalMode: ApprovalMode | undefined;
       if (req.approvalMode) {
         previousApprovalMode = await applyApprovalModeForAttach(
@@ -10073,9 +10086,7 @@ export function createSessionControlPlane(
         ) {
           permissionMediator.cancelForTurnCancel(sessionId);
         }
-        permissionMediator.forgetSession(sessionId);
-        entry.pendingPermissionIds.clear();
-        entry.pendingInteractions.clear();
+        forgetSessionPermissions(entry, permissionMediator);
       }
       agentSessionClosed = await notifyAgentSessionClose(
         entry,
@@ -11186,6 +11197,7 @@ export function createSessionControlPlane(
         ...(req.parentSessionId !== undefined
           ? { parentSessionId: req.parentSessionId }
           : {}),
+        ...(req.personInitiated ? { personInitiated: true } : {}),
         ...(req.modelServiceId !== undefined
           ? { modelServiceId: req.modelServiceId }
           : {}),
@@ -18237,9 +18249,7 @@ export function createSessionControlPlane(
       }
       // Resolve permission waits before asking the agent to drain active turns;
       // otherwise a turn blocked in requestPermission can deadlock kill.
-      permissionMediator.forgetSession(sessionId);
-      entry.pendingPermissionIds.clear();
-      entry.pendingInteractions.clear();
+      forgetSessionPermissions(entry, permissionMediator);
       try {
         await notifyAgentSessionClose(entry, ci, 'killSession', {
           throwOnFailure: true,

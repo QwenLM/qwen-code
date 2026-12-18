@@ -1340,6 +1340,32 @@ describe('LiveTaskService', () => {
     expect(harness.sendPrompt).toHaveBeenCalledOnce();
   });
 
+  it('resumes a cold project child without registering a human client', async () => {
+    const harness = makeHarness();
+    const sessionId = 'project-child';
+    const parentSessionId = 'project-parent';
+    persistedSessions.set(sessionId, persisted(sessionId));
+    persistedSessionOwners.set(sessionId, '/project');
+    sessionSources.set(sessionId, { parentSessionId });
+    listWorkspaceSessionsForResponse.mockResolvedValue({
+      sessions: [{ sessionId, parentSessionId, workspaceCwd: '/project' }],
+    });
+
+    await harness.service.handle({
+      callerSessionId: 'live-root',
+      name: 'send_message_to_thread',
+      arguments: { threadId: sessionId, prompt: 'continue this child task' },
+    });
+
+    expect(harness.projectBridge.resumeSession).toHaveBeenCalledWith({
+      sessionId,
+      workspaceCwd: '/project',
+      parentSessionId,
+      backgroundClient: true,
+    });
+    expect(harness.sendPrompt).toHaveBeenCalledOnce();
+  });
+
   it('locates and resumes a cold child standalone task', async () => {
     const harness = makeHarness();
     const childSessionId = '22222222-2222-4222-8222-222222222222';

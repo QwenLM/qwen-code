@@ -123,6 +123,7 @@ export interface ServeArgs {
   'session-prompt-settled-close-grace-ms'?: number;
   'max-sessions-per-child'?: number;
   'permission-response-timeout-ms'?: number;
+  'unattached-permission-timeout-ms'?: number;
   'external-tool-guard-mode': 'off' | 'required';
   'external-tool-guard-endpoint'?: string;
   'external-tool-guard-timeout-ms'?: number;
@@ -552,6 +553,13 @@ export interface ServeOptions {
    * decision or session lifecycle cancellation).
    */
   permissionResponseTimeoutMs?: number;
+  /**
+   * Opt-in timeout in ms before an unattended permission request on an
+   * unattached model-driven sub-session expires automatically. 0 = disabled
+   * (wait for a person, preserving interactive waiting UIs such as Web Shell).
+   * Default: 0.
+   */
+  unattachedPermissionTimeoutMs?: number;
   /**
    * Enable per-tier HTTP rate limiting. Off by default. When enabled,
    * requests exceeding per-tier limits receive 429 + Retry-After.
