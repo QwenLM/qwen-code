@@ -417,6 +417,7 @@ interface ActionSheetTarget {
   standalone?: StandaloneSessionRowAdapter;
   recent?: boolean;
   ambiguousId?: boolean;
+  isArchived?: boolean;
   workspaceLabel?: string;
   childSessionCount?: number;
   stack?: SessionStackInfo;
@@ -6914,22 +6915,16 @@ export function WebShellSidebar({
         (session.sessionId !== connection.sessionId || isCurrent) &&
         canUseWorkspaceQualifiedActions(scope) &&
         isSplitViewSessionSource(session.sourceType);
-      const splitContext = {
-        sessionId: session.sessionId,
-        isCurrent,
-        busy,
-        t,
-      };
-      if (splitEligible && !recent && touch) {
-        appendTouchItems(items, splitContext, scope.cwd);
-      }
-      if (
+      const splitContext = { sessionId: session.sessionId, isCurrent, busy, t };
+      const canSplit =
         splitEligible &&
         !isArchived &&
-        (!recent || scope.kind === 'primary') &&
         canOpenSplitView &&
-        sessionActionItems.has('split')
-      ) {
+        sessionActionItems.has('split');
+      if (canSplit && !recent && touch) {
+        appendTouchItems(items, splitContext, scope.cwd);
+      }
+      if (canSplit && (!recent || scope.kind === 'primary')) {
         appendMenuItem(items, splitContext);
       }
       const forkAction = buildForkToManagedAction(
@@ -7642,6 +7637,7 @@ export function WebShellSidebar({
           standalone,
           recent,
           ambiguousId: options.ambiguousId,
+          isArchived: options.isArchived,
           workspaceLabel: standalone ? t('sidebar.noWorkspace') : undefined,
           childSessionCount: tree?.childCount || undefined,
           stack: tree?.stack ?? stacksById.get(session.sessionId),
@@ -9511,6 +9507,7 @@ export function WebShellSidebar({
       touch: true,
       recent: actionSheetTarget.recent,
       ambiguousId,
+      isArchived: actionSheetTarget.isArchived,
     });
     const showGroup = items.some((item) => item.id === 'group');
     const watch = describeSessionWatch(

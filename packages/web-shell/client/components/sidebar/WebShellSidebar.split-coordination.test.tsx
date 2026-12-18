@@ -130,6 +130,31 @@ function renderSidebar(
   act(() => root?.render(sidebarElement(props)));
 }
 
+function installCoarsePointer(): () => void {
+  const originalMatchMedia = window.matchMedia;
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    writable: true,
+    value: vi.fn((query: string) => ({
+      matches: query.includes('pointer: coarse'),
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  });
+  return () => {
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: originalMatchMedia,
+    });
+  };
+}
+
 async function expandWorkspace(name: string): Promise<void> {
   const button = Array.from(
     container.querySelectorAll<HTMLButtonElement>('button'),
@@ -572,6 +597,64 @@ describe('WebShellSidebar split coordination', () => {
         writable: true,
         value: originalMatchMedia,
       });
+    }
+  });
+
+  it('hides touch ActionSheet split focus when the host disables the split action', async () => {
+    const restoreMatchMedia = installCoarsePointer();
+    try {
+      active.sessions.push(
+        {
+          sessionId: 'current',
+          workspaceCwd: '/tmp/project',
+          displayName: 'Current session',
+        },
+        {
+          sessionId: 'pane-two',
+          workspaceCwd: '/tmp/project',
+          displayName: 'Second pane',
+        },
+      );
+      renderSidebar({
+        canOpenSplitView: true,
+        sessionActions: { items: ['rename'] },
+        splitSessionIds: ['current', 'pane-two'],
+        splitPaneWorkspaceCwds: new Map([
+          ['current', '/tmp/project'],
+          ['pane-two', '/tmp/project'],
+        ]),
+        onFocusSplitPane: vi.fn(),
+        onAddSessionToSplitView: vi.fn(),
+      });
+      await expandWorkspace('project');
+
+      const more = Array.from(
+        container.querySelectorAll<HTMLButtonElement>(
+          'button[aria-label="More actions"]',
+        ),
+      ).find((button) =>
+        button
+          .closest('[class*="sessionRow"]')
+          ?.textContent?.includes('Second pane'),
+      );
+      expect(more).toBeDefined();
+      await act(async () => click(more!));
+      const sheet = await vi.waitFor(() => {
+        const element = portalRoot.querySelector<HTMLElement>(
+          '[data-web-shell-session-action-sheet]',
+        );
+        expect(element).not.toBeNull();
+        return element!;
+      });
+      const labels = Array.from(sheet.querySelectorAll('button')).map(
+        (button) => button.textContent ?? '',
+      );
+      expect(labels.some((label) => label.includes('Focus pane'))).toBe(false);
+      expect(labels.some((label) => label.includes('Add to Split View'))).toBe(
+        false,
+      );
+    } finally {
+      restoreMatchMedia();
     }
   });
 });
