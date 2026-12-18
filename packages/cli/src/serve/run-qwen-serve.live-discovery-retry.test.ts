@@ -6,6 +6,7 @@
 
 import * as fs from 'node:fs/promises';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
@@ -26,7 +27,6 @@ import {
   getLiveDiscoveryPath,
   LiveDiscoveryOwnerActiveError,
 } from './live/discovery.js';
-import { TEST_TLS_CERT, TEST_TLS_KEY } from './test-tls-cert.js';
 
 const trackedWriteLiveDiscoveryFile = vi.hoisted(() => vi.fn());
 
@@ -147,13 +147,9 @@ afterAll(() => {
 });
 
 describe('qwen serve Live Host discovery retry boundaries', () => {
-  it('warns once and stops retrying when the HTTPS listener URL is not publishable', async () => {
+  it('warns once and stops retrying when a non-loopback listener URL is not publishable', async () => {
     const fixture = await createServeFixture();
     useQwenHome(fixture.qwenHome);
-    const certPath = path.join(fixture.root, 'cert.pem');
-    const keyPath = path.join(fixture.root, 'key.pem');
-    await fs.writeFile(certPath, TEST_TLS_CERT);
-    await fs.writeFile(keyPath, TEST_TLS_KEY);
     const stderr = captureStderr();
     let handle: Awaited<ReturnType<typeof runQwenServe>> | undefined;
 
@@ -161,15 +157,13 @@ describe('qwen serve Live Host discovery retry boundaries', () => {
       handle = await runQwenServe(
         {
           port: 0,
-          hostname: '0.0.0.0',
+          hostname: '198.51.100.10',
           mode: 'http-bridge',
           workspace: fixture.workspace,
           maxSessions: 1,
           token: 'integration-test-token',
           requireAuth: true,
           allowOrigins: ['https://app.example'],
-          tlsCert: certPath,
-          tlsKey: keyPath,
         },
         {
           preheatBridge: false,
@@ -178,10 +172,20 @@ describe('qwen serve Live Host discovery retry boundaries', () => {
           liveDiscoveryRetryDelayMs: 20,
           runtimePlatform: 'darwin',
           installSignalHandlers: false,
+          // Bind the test socket on loopback while keeping the advertised
+          // listener hostname non-loopback and non-wildcard so publication
+          // hits the real non-loopback permanent validation path on any host.
+          httpServerFactory: (app) => {
+            const server = createServer(app);
+            const originalListen = server.listen.bind(server);
+            server.listen = ((port?: number) =>
+              originalListen(port ?? 0, '127.0.0.1')) as typeof server.listen;
+            return server;
+          },
         },
       );
 
-      expect(handle.url).toMatch(/^https:\/\/0\.0\.0\.0:/);
+      expect(handle.url).toMatch(/^http:\/\/198\.51\.100\.10:/);
       await vi.waitFor(() => {
         expect(publicationWarnings(stderr)).toHaveLength(1);
       });
