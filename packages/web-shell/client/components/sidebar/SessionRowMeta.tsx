@@ -164,7 +164,9 @@ export function SessionRowMeta({
 
   return (
     <>
-      {splitIndicator}
+      {splitIndicator ? (
+        <span className={styles.sessionSplitIndicator}>{splitIndicator}</span>
+      ) : null}
       <div
         className={cx(
           styles.sessionMetaSlot,

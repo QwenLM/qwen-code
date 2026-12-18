@@ -103,4 +103,22 @@ describe('SessionRowMeta stack marker placement', () => {
     expect(time?.title).toBe('3 min ago');
     expect(time?.getAttribute('aria-label')).toBe('3 min ago');
   });
+
+  it('wraps the split indicator as its own detailed-grid item before the meta slot', () => {
+    render({
+      details: { activity: { full: 'now' } },
+      splitIndicator: <button data-testid="split-indicator">1</button>,
+    });
+
+    const indicator = container.querySelector<HTMLElement>(
+      '[class*="sessionSplitIndicator"]',
+    );
+    const slot = container.querySelector<HTMLElement>(
+      '[class*="sessionMetaSlot"]',
+    );
+    expect(
+      indicator?.querySelector('[data-testid="split-indicator"]'),
+    ).not.toBeNull();
+    expect(indicator?.nextElementSibling).toBe(slot);
+  });
 });
