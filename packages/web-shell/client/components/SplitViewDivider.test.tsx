@@ -98,7 +98,9 @@ describe('SplitViewDivider', () => {
     });
     expect(onResizeStart).not.toHaveBeenCalled();
 
-    // Primary button drag with pointerId 1 starts dragging.
+    // Primary button drag with pointerId 1 starts dragging and focuses the
+    // separator so keyboard resizing works immediately after a mouse drag.
+    expect(document.activeElement).not.toBe(divider);
     act(() => {
       divider.dispatchEvent(
         makePointerEvent('pointerdown', {
@@ -108,6 +110,7 @@ describe('SplitViewDivider', () => {
         }),
       );
     });
+    expect(document.activeElement).toBe(divider);
     expect(onResizeStart).toHaveBeenCalledOnce();
     expect(divider.hasAttribute('data-dragging')).toBe(true);
 

@@ -66,6 +66,7 @@ export function SplitViewDivider({
 
   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
+    dividerRef.current?.focus({ preventScroll: true });
     event.preventDefault();
     cleanupRef.current?.();
 
