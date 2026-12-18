@@ -7534,6 +7534,18 @@ export function registerSessionRoutes(
     ),
   );
 
+  app.post(
+    '/session/:id/retry-now',
+    mutate(),
+    withOwnerMutableSession(
+      'POST /session/:id/retry-now',
+      async (_req, res, sessionId, runtime) => {
+        const result = await runtime.bridge.skipRetryDelay(sessionId);
+        res.status(200).json(result);
+      },
+    ),
+  );
+
   app.delete('/session/:id', async (req, res) => {
     const sessionId = req.params['id'];
     if (rejectActiveLiveSessionMutation(res, [sessionId])) return;
@@ -8983,6 +8995,7 @@ export function registerSessionRoutes(
         ...(session.backgroundTurn
           ? { backgroundTurn: session.backgroundTurn }
           : {}),
+        ...(session.retryStatus ? { retryStatus: session.retryStatus } : {}),
         isWaitingForPermission: session.isWaitingForPermission ?? false,
         isWaitingForUserQuestion: session.isWaitingForUserQuestion ?? false,
         hasTurnError: session.hasTurnError ?? false,
