@@ -156,9 +156,9 @@ class ManagedSchemaTest {
                         }
                     }
                 }
-                assertTrue(uniqueKeys.values().stream()
-                        .anyMatch(columns -> List.copyOf(columns.values()).equals(List.of("id"))),
-                        table + " row identity");
+                assertEquals(1, uniqueKeys.values().stream()
+                        .filter(columns -> List.copyOf(columns.values()).equals(List.of("id")))
+                        .count(), table + " single id unique index");
                 assertTrue(uniqueKeys.values().stream()
                         .anyMatch(columns -> List.copyOf(columns.values()).equals(BUSINESS_KEYS.get(table))),
                         table + " business key " + BUSINESS_KEYS.get(table));
@@ -199,6 +199,18 @@ class ManagedSchemaTest {
                     + " FOREIGN KEY (tenant_id, session_id) REFERENCES ma_session(tenant_id, session_id)");
         }
         assertThrows(IllegalStateException.class, () -> ManagedSchema.validate(foreignKey));
+        assertTrue(ManagedSchemaContract.GuardDomain.RUNTIME_PLACEMENT.value()
+                .compareTo(ManagedSchemaContract.GuardDomain.OUTPUT_PUBLICATION.value()) < 0);
+        DataSource guardDomain = initialized();
+        try (var connection = guardDomain.getConnection(); var statement = connection.createStatement()) {
+            statement.execute("INSERT INTO ma_tenant_guard (tenant_id, guard_domain) VALUES ('tenant', 'placement')");
+            statement.execute("INSERT INTO ma_tenant_guard (tenant_id, guard_domain) VALUES ('tenant', 'publication')");
+            for (String invalid : Set.of("runtime_placement", "output_publication", "placement ", "publication ")) {
+                assertThrows(SQLException.class, () -> statement.execute(
+                        "INSERT INTO ma_tenant_guard (tenant_id, guard_domain)"
+                                + " VALUES ('tenant-invalid', '" + invalid + "')"));
+            }
+        }
     }
 
     @Test

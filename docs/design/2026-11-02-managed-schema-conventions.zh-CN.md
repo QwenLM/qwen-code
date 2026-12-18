@@ -19,8 +19,14 @@ Server 和 Broker 必须继续在 MySQL 8.4 与 H2 上初始化和校验同一�
   因此取锁时先按业务键加锁（`SELECT … FOR UPDATE`），仅在行缺失时执行
   `INSERT … ON DUPLICATE KEY UPDATE` 并再执行一次确认性的 `SELECT … FOR UPDATE`，持有的行只有记录锁。
   在 `READ COMMITTED` 下，缺失行的加锁读不会产生间隙锁，并发首次创建时的重复键 upsert
-  直接获取排他记录锁而不触发 `S → X` 锁升级，从而避免无关租户阻塞和并发首次创建死锁
-  （[#21129](https://github.com/QwenLM/qwen-code/issues/21129)）。
+  直接获取排他锁而不触发 `S → X` 锁升级。由于 InnoDB 对二级唯一索引执行重复键检查时，
+  即便在 `READ COMMITTED` 下仍会在冲突记录及其前置间隙上排队申请 next-key 锁，
+  `ma_tenant_guard.guard_domain` 使用 `'placement'` 与 `'publication'` 并保持标准升序的
+  `uk_ma_tenant_guard_business_key (tenant_id, guard_domain)`（不依赖降序索引，兼容上游 DMS
+  建表规范）。在升序 `utf8mb4_bin` 下 `'placement'` 天然排在 `'publication'` 之前，
+  与全局先 placement 后 publication 的加锁顺序一致；持有 `'placement'` 的事务随后插入
+  `'publication'` 时会落在该记录之后，避免在冲突前置间隙死锁，从而保持无关租户与并发首次创建
+  无间隙锁阻塞和死锁（[#21129](https://github.com/QwenLM/qwen-code/issues/21129)）。
   业务身份、租户范围、幂等及防止旧执行者写入的检查继续使用业务键。
 - 沿用现有 `gmt_create`、`gmt_modified` 命名及所有毫秒时间字段。
   应用时钟、租约截止时间及有序分页依赖现有时间戳约定。不新增重复时间字段。
