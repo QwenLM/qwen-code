@@ -1099,9 +1099,16 @@ export class DaemonSessionClient {
     });
   }
 
-  async cancel(): Promise<void> {
+  async cancel(options?: { cancelReason?: 'user' }): Promise<void> {
+    // Preserve the empty request body for zero-argument callers while allowing
+    // UI surfaces to pass an explicit user cancellation origin.
     const cancelling =
-      this.cancelling ?? this.client.cancel(this.sessionId, this.clientId);
+      this.cancelling ??
+      (options?.cancelReason
+        ? this.client.cancel(this.sessionId, this.clientId, {
+            cancelReason: options.cancelReason,
+          })
+        : this.client.cancel(this.sessionId, this.clientId));
     this.cancelling = cancelling;
     try {
       await cancelling;
@@ -1279,12 +1286,14 @@ export class DaemonSessionClient {
    * One-sentence "where did I leave off" recap of this session. See
    * `DaemonClient.recapSession` for the full contract: best-effort
    * (may return `recap: null`); the optional `signal` aborts only the
-   * local HTTP fetch — the daemon-side wait + the LLM call in the ACP
-   * child both run to completion regardless (no cross-process abort
-   * plumbing in v1).
+   * local HTTP fetch, not shared generation in the ACP child.
    */
-  recap(opts?: { signal?: AbortSignal }): Promise<DaemonSessionRecapResult> {
+  recap(opts?: {
+    signal?: AbortSignal;
+    trigger?: 'automatic';
+  }): Promise<DaemonSessionRecapResult> {
     return this.client.recapSession(this.sessionId, {
+      trigger: opts?.trigger,
       ...(opts?.signal ? { signal: opts.signal } : {}),
       ...(this.clientId ? { clientId: this.clientId } : {}),
     });
@@ -1495,10 +1504,12 @@ export class DaemonSessionClient {
   shellCommand(
     command: string,
     signal?: AbortSignal,
+    executionId?: string,
   ): Promise<DaemonShellCommandResult> {
     return this.client.shellCommand(this.sessionId, command, {
       ...(signal ? { signal } : {}),
       ...(this.clientId ? { clientId: this.clientId } : {}),
+      ...(executionId ? { executionId } : {}),
     });
   }
 

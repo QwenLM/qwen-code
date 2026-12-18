@@ -21,6 +21,7 @@ import {
   ChevronRightIcon,
   GitBranchIcon,
   GitCommitIcon,
+  GitPullRequestIcon,
   FolderGit2Icon,
   GlobeIcon,
   HistoryIcon,
@@ -228,6 +229,8 @@ interface BranchPickerPopoverProps {
   onOpenWorktrees?: () => void;
   /** Opens the commit history graph. */
   onOpenLog?: () => void;
+  /** Opens the workspace pull requests dialog. */
+  onOpenPrs?: () => void;
   /**
    * "Create branch here": turn the session's detached managed worktree
    * into a named branch. Offered only for detached worktree sessions.
@@ -469,6 +472,7 @@ export function BranchPickerPopover({
   onOpenCommit,
   onOpenWorktrees,
   onOpenLog,
+  onOpenPrs,
   onCreateWorktreeBranch,
   onHandoff,
   preservedStateRef,
@@ -1680,7 +1684,8 @@ export function BranchPickerPopover({
     t('branchPicker.action.createBranchHere').toLowerCase().includes(q) ||
     t('branchPicker.action.handoffToLocal').toLowerCase().includes(q) ||
     t('branchPicker.action.moveToWorktree').toLowerCase().includes(q) ||
-    t('branchPicker.action.history').toLowerCase().includes(q);
+    t('branchPicker.action.history').toLowerCase().includes(q) ||
+    (onOpenPrs !== undefined && t('githubPrs.title').toLowerCase().includes(q));
 
   useEffect(() => {
     if (!actionsVisible) {
@@ -1867,6 +1872,25 @@ export function BranchPickerPopover({
                         <HistoryIcon size={14} className={styles.actionIcon} />
                         <span className={styles.actionLabel}>
                           {t('branchPicker.action.history')}
+                        </span>
+                      </button>
+                    )}
+                    {onOpenPrs && (
+                      <button
+                        type="button"
+                        className={styles.actionItem}
+                        onClick={() => {
+                          onOpenPrs();
+                          onOpenChange(false);
+                        }}
+                        data-testid="branch-picker-prs"
+                      >
+                        <GitPullRequestIcon
+                          size={14}
+                          className={styles.actionIcon}
+                        />
+                        <span className={styles.actionLabel}>
+                          {t('githubPrs.title')}
                         </span>
                       </button>
                     )}

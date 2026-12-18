@@ -154,13 +154,15 @@ export const StatsDialog: React.FC<StatsDialogProps> = ({
   useEffect(() => {
     let stale = false;
     setLoading(true);
+    const usageProjectRoot =
+      config.storage?.getProjectRoot?.() ?? config.getProjectRoot();
     const liveRecord = buildCurrentSessionRecord(
       stats.sessionId,
       uiTelemetryService.getRunStartTime(),
-      config.getProjectRoot(),
+      usageProjectRoot,
       uiTelemetryService.getLiveMetrics(),
     );
-    loadStatsData(range, liveRecord, stats.sessionId, config.getProjectRoot())
+    loadStatsData(range, liveRecord, stats.sessionId, usageProjectRoot)
       .then((d) => {
         if (!stale) {
           setData(d);
