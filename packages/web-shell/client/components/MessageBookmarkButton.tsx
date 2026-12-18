@@ -67,9 +67,7 @@ export function MessageBookmarkButton({
 }: MessageBookmarkButtonProps) {
   const { t } = useI18n();
   if (!onToggleBookmark) return null;
-  const title = t(
-    bookmarked ? 'timeline.removeBookmark' : 'timeline.addBookmark',
-  );
+  const title = t('timeline.bookmarkToggle');
   return (
     <button
       type="button"

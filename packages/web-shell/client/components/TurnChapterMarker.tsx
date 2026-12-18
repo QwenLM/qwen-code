@@ -124,6 +124,9 @@ export function TurnChapterMarker({
   }, [missing, store]);
   useEffect(() => () => clearTimeout(timer.current), []);
   useEffect(() => {
+    if (!hasBookmarks) setFilterBookmarksOnly(false);
+  }, [hasBookmarks]);
+  useEffect(() => {
     if (!open || !closed || title !== undefined) return;
     let current = true;
     const delay = setTimeout(() => {
@@ -337,16 +340,8 @@ export function TurnChapterMarker({
                     type="button"
                     data-chapter-turn-bookmark-toggle={ordinal}
                     aria-pressed={isBookmarked}
-                    aria-label={
-                      isBookmarked
-                        ? t('timeline.removeBookmark')
-                        : t('timeline.addBookmark')
-                    }
-                    title={
-                      isBookmarked
-                        ? t('timeline.removeBookmark')
-                        : t('timeline.addBookmark')
-                    }
+                    aria-label={t('timeline.bookmarkToggle')}
+                    title={t('timeline.bookmarkToggle')}
                     className={
                       isBookmarked
                         ? 'me-1 shrink-0 rounded p-1 opacity-100 transition-opacity focus-visible:outline-2 focus-visible:outline-ring'

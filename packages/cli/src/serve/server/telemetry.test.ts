@@ -594,6 +594,37 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
     );
   });
 
+  it('attributes workspace bookmark mutations to the target workspace and decoded session', () => {
+    for (const [method, route] of [
+      ['PUT', 'PUT /workspaces/:workspace/session/:id/bookmarks/:turnId'],
+      ['DELETE', 'DELETE /workspaces/:workspace/session/:id/bookmarks/:turnId'],
+    ] as const) {
+      const req = mockReq(
+        method,
+        '/workspaces/ws-secondary/session/session%2F1/bookmarks/turn-1',
+      );
+      expect(resolveDaemonTelemetryRoute(req)).toEqual({
+        route,
+        sessionId: 'session/1',
+      });
+
+      const mw = daemonTelemetryMiddleware(() => '/workspace/secondary');
+      const res = mockRes(200);
+      mw(req, res, vi.fn() as unknown as NextFunction);
+      res.emit('finish');
+
+      expect(coreMocks.withDaemonRequestSpan).toHaveBeenCalledWith(
+        expect.objectContaining({
+          method,
+          route,
+          sessionId: 'session/1',
+          workspaceHash: 'hash:/workspace/secondary',
+        }),
+        expect.any(Function),
+      );
+    }
+  });
+
   it('attributes Hook-page reads to a stable workspace route and decoded session', () => {
     expect(
       resolveDaemonTelemetryRoute(

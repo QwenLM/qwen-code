@@ -29,7 +29,7 @@ function recordEvent(turnIndex: number, isAssistant: boolean, text: string) {
   };
 }
 
-test('bookmarks toggle from messages, tint collapsed chapters, filter chapter previews, and jump to bookmarked turns', async ({
+test('bookmarks toggle from messages, tint collapsed chapters, filter chapter previews, and jump to bookmarked turns @smoke', async ({
   page,
   baseURL,
 }) => {

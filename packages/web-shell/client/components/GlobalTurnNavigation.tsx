@@ -144,23 +144,27 @@ export function GlobalTurnNavigation({
       announceOrdinal?: number,
     ) => {
       const wasBookmarked = bookmarks.some((item) => item.turnId === turnId);
-      if (announceOrdinal !== undefined) {
-        setBookmarkAnnouncement(
-          `${t('timeline.turnPrefix', { index: announceOrdinal + 1 })} · ${
-            wasBookmarked
-              ? t('timeline.bookmarkRemoved')
-              : t('timeline.bookmarkAdded')
-          }`,
-        );
-      }
-      void store.toggleBookmark(turnId, fallback).catch(() => {
-        if (announceOrdinal !== undefined) setBookmarkAnnouncement('');
-        requestToast(
-          'error',
-          t('timeline.bookmarkUpdateFailed'),
-          scope ?? rail.current,
-        );
-      });
+      void store.toggleBookmark(turnId, fallback).then(
+        (bookmarkedNow) => {
+          if (announceOrdinal === undefined) return;
+          if (bookmarkedNow !== !wasBookmarked) {
+            setBookmarkAnnouncement('');
+            return;
+          }
+          setBookmarkAnnouncement(
+            `${t('timeline.turnPrefix', { index: announceOrdinal + 1 })} · ${
+              wasBookmarked
+                ? t('timeline.bookmarkRemoved')
+                : t('timeline.bookmarkAdded')
+            }`,
+          );
+        },
+        () => {
+          if (announceOrdinal !== undefined) setBookmarkAnnouncement('');
+          const toastScope = scope?.isConnected ? scope : rail.current;
+          requestToast('error', t('timeline.bookmarkUpdateFailed'), toastScope);
+        },
+      );
     },
     [bookmarks, store, t],
   );

@@ -2499,6 +2499,59 @@ describe('SessionService', () => {
         m.to('.cwd.json'),
       );
     },
+    movesBookmarksSidecar: async (kind: MoveKind) => {
+      const m = seeded(kind, '.bookmarks.json');
+      const result = await m.run();
+      expect(result).toMatchObject({ moved: [sessionIdA], errors: [] });
+      expect(renameSyncSpy).toHaveBeenCalledWith(
+        m.from('.bookmarks.json'),
+        m.to('.bookmarks.json'),
+      );
+    },
+    reconcilesBookmarksSidecarOnConflict: async (kind: MoveKind) => {
+      const toArchive = kind === 'archive';
+      const keptBookmarks = toArchive
+        ? `/chats/archive/${sessionIdA}.bookmarks.json`
+        : `/chats/${sessionIdA}.bookmarks.json`;
+      const droppedBookmarks = toArchive
+        ? `/chats/${sessionIdA}.bookmarks.json`
+        : `/chats/archive/${sessionIdA}.bookmarks.json`;
+
+      // Kept side has bookmarks: the dropped lineage's sidecar is removed.
+      vi.mocked(jsonl.readLines).mockResolvedValue([recordA1]);
+      existsFor(keptBookmarks);
+      rmSyncSpy.mockClear();
+      renameSyncSpy.mockClear();
+
+      const keptResult = await mirror(kind).run({ resolveConflicts: true });
+
+      expect(keptResult.resolvedConflicts).toEqual([sessionIdA]);
+      expect(rmSyncSpy).toHaveBeenCalledWith(
+        expect.stringContaining(droppedBookmarks),
+        { force: true },
+      );
+      expect(renameSyncSpy).not.toHaveBeenCalledWith(
+        expect.stringContaining(droppedBookmarks),
+        expect.anything(),
+      );
+
+      // Kept side absent: the dropped lineage's bookmarks move over.
+      vi.mocked(jsonl.readLines).mockResolvedValue([recordA1]);
+      existsSyncSpy.mockReturnValue(false);
+      lstatSyncSpy.mockImplementation(((filePath: fs.PathLike) =>
+        filePath.toString().endsWith(droppedBookmarks)
+          ? ({ isFile: () => true } as fs.Stats)
+          : undefined) as typeof fs.lstatSync);
+      renameSyncSpy.mockClear();
+
+      const absentResult = await mirror(kind).run({ resolveConflicts: true });
+
+      expect(absentResult.resolvedConflicts).toEqual([sessionIdA]);
+      expect(renameSyncSpy).toHaveBeenCalledWith(
+        expect.stringContaining(droppedBookmarks),
+        expect.stringContaining(keptBookmarks),
+      );
+    },
     warnsOnGoalSidecarFailure: async (kind: MoveKind) => {
       const m = seeded(kind);
       vi.mocked(moveSessionGoalSidecar).mockRejectedValueOnce(
@@ -2787,6 +2840,12 @@ describe('SessionService', () => {
     it('should move the cwd sidecar into the archive directory', () =>
       mirrored.movesCwdSidecar('archive'));
 
+    it('should move the bookmarks sidecar into the archive directory', () =>
+      mirrored.movesBookmarksSidecar('archive'));
+
+    it('should keep retained bookmarks on an archive conflict', () =>
+      mirrored.reconcilesBookmarksSidecarOnConflict('archive'));
+
     it('should warn but still archive when the goal sidecar move fails', () =>
       mirrored.warnsOnGoalSidecarFailure('archive'));
 
@@ -3001,6 +3060,12 @@ describe('SessionService', () => {
 
     it('should move the cwd sidecar back to the active directory', () =>
       mirrored.movesCwdSidecar('unarchive'));
+
+    it('should move the bookmarks sidecar back to the active directory', () =>
+      mirrored.movesBookmarksSidecar('unarchive'));
+
+    it('should keep retained bookmarks on an unarchive conflict', () =>
+      mirrored.reconcilesBookmarksSidecarOnConflict('unarchive'));
 
     it('should warn but still unarchive when the goal sidecar move fails', () =>
       mirrored.warnsOnGoalSidecarFailure('unarchive'));

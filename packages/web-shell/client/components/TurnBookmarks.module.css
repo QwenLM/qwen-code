@@ -160,7 +160,7 @@
   line-height: 1.33;
   font-variant-numeric: tabular-nums;
   background: var(--timeline-bookmark-pill-bg, rgba(217, 119, 6, 0.12));
-  color: var(--timeline-bookmark, #d97706);
+  color: var(--timeline-bookmark-text, #92400e);
   cursor: pointer;
   transition:
     background-color 140ms ease,
@@ -169,7 +169,7 @@
 
 .bookmarkFilterPill[aria-pressed='true'] {
   background: var(--timeline-bookmark, #d97706);
-  color: #ffffff;
+  color: var(--timeline-bookmark-pressed-text, #0a0a0b);
 }
 
 .bookmarkFilterPill:focus-visible {

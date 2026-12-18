@@ -328,6 +328,7 @@ export function createDaemonTurnNavigationStore(
   let tooLarge = false;
   let bookmarksSupported = false;
   let serverBookmarks: readonly DaemonSessionTurnBookmark[] = EMPTY_BOOKMARKS;
+  let bookmarkMutationEpoch = 0;
   const pendingBookmarks = new Map<
     string,
     { desired: boolean; fallback?: DaemonSessionTurnBookmark }
@@ -551,6 +552,8 @@ export function createDaemonTurnNavigationStore(
         selectionGeneration += 1;
         headRequest = undefined;
         headDirty = false;
+        pendingBookmarks.clear();
+        bookmarkFlights.clear();
       }
       client = undefined;
       clientOwner = undefined;
@@ -600,12 +603,15 @@ export function createDaemonTurnNavigationStore(
     if (!next.client) {
       const disconnected = client !== undefined;
       let releasedBoundary = false;
+      const clearedPendingBookmarks = pendingBookmarks.size > 0;
       if (client) {
         sessionEpoch += 1;
         selectionGeneration += 1;
         headRequest = undefined;
         headDirty = false;
         releasedBoundary = pageTable.releaseLoadingBoundaries();
+        pendingBookmarks.clear();
+        bookmarkFlights.clear();
       }
       client = undefined;
       clientWasConnected = false;
@@ -613,7 +619,8 @@ export function createDaemonTurnNavigationStore(
         sessionChanged ||
         disconnected ||
         releasedBoundary ||
-        snapshot.selected?.status === 'loading'
+        snapshot.selected?.status === 'loading' ||
+        clearedPendingBookmarks
       ) {
         publish({
           ...(sessionChanged
@@ -623,6 +630,7 @@ export function createDaemonTurnNavigationStore(
                 totalTurns: 0,
               }
             : {}),
+          ...(clearedPendingBookmarks ? { bookmarks: computeBookmarks() } : {}),
           selected: undefined,
           error: undefined,
         });
@@ -636,11 +644,19 @@ export function createDaemonTurnNavigationStore(
       selectionGeneration += 1;
       headRequest = undefined;
       headDirty = false;
-      if (
+      const clearedPendingBookmarks = pendingBookmarks.size > 0;
+      pendingBookmarks.clear();
+      bookmarkFlights.clear();
+      const releaseSelection =
         pageTable.releaseLoadingBoundaries() ||
-        snapshot.selected?.status === 'loading'
-      ) {
-        publish({ selected: undefined, error: undefined });
+        snapshot.selected?.status === 'loading';
+      if (releaseSelection || clearedPendingBookmarks) {
+        publish({
+          ...(releaseSelection
+            ? { selected: undefined, error: undefined }
+            : {}),
+          ...(clearedPendingBookmarks ? { bookmarks: computeBookmarks() } : {}),
+        });
       }
     }
     const shouldRefresh = ownerChanged || !clientWasConnected;
@@ -829,6 +845,7 @@ export function createDaemonTurnNavigationStore(
         if (!activeClient) return;
         const capturedSession = sessionEpoch;
         const capturedChain = chainEpoch;
+        const capturedBookmarkEpoch = bookmarkMutationEpoch;
         const readGeneration = ++headReadGeneration;
         try {
           const response = await activeClient.getTurnIndexPage({
@@ -846,7 +863,7 @@ export function createDaemonTurnNavigationStore(
           ) {
             return;
           }
-          admitHead(response);
+          admitHead(response, capturedBookmarkEpoch);
         } catch (error) {
           if (
             capturedSession !== sessionEpoch ||
@@ -1801,6 +1818,7 @@ export function createDaemonTurnNavigationStore(
     await headRequest;
     if (!current()) throw new Error('History view changed');
     const generation = ++headReadGeneration;
+    const capturedBookmarkEpoch = bookmarkMutationEpoch;
     try {
       const head = await activeClient.getTurnIndexPage({
         limit: indexPageSize,
@@ -1811,7 +1829,7 @@ export function createDaemonTurnNavigationStore(
       });
       if (!current() || generation !== headReadGeneration)
         throw new Error('History view changed');
-      admitHead(head);
+      admitHead(head, capturedBookmarkEpoch);
       if (!current()) throw new Error('History view changed');
       return head;
     } catch (error) {
@@ -1914,7 +1932,10 @@ export function createDaemonTurnNavigationStore(
     }
   }
 
-  function admitHead(response: DaemonSessionTurnIndexPage): void {
+  function admitHead(
+    response: DaemonSessionTurnIndexPage,
+    observedBookmarkEpoch: number,
+  ): void {
     validateIndexResponse(response, sessionId, undefined, indexPageSize);
     if (response.start + response.turns.length !== response.totalTurns) {
       throw new Error('Turn-index head did not contain the newest page');
@@ -1955,7 +1976,9 @@ export function createDaemonTurnNavigationStore(
       clientSupportsBookmarkMutation(client)
     ) {
       bookmarksSupported = true;
-      serverBookmarks = responseBookmarks;
+      if (observedBookmarkEpoch === bookmarkMutationEpoch) {
+        serverBookmarks = responseBookmarks;
+      }
     } else {
       bookmarksSupported = false;
       serverBookmarks = EMPTY_BOOKMARKS;
@@ -2237,11 +2260,20 @@ export function createDaemonTurnNavigationStore(
       }
       const capturedSession = sessionEpoch;
       let lastError: unknown;
+      const releasePending = (pending: {
+        desired: boolean;
+        fallback?: DaemonSessionTurnBookmark;
+      }): void => {
+        if (pendingBookmarks.get(turnId) === pending) {
+          pendingBookmarks.delete(turnId);
+          publish({ bookmarks: computeBookmarks() });
+        }
+      };
       const flight = (async () => {
         while (true) {
           const pending = pendingBookmarks.get(turnId);
+          if (!pending) return;
           if (
-            !pending ||
             capturedSession !== sessionEpoch ||
             !isCurrentClient(activeClient)
           ) {
@@ -2256,8 +2288,10 @@ export function createDaemonTurnNavigationStore(
               capturedSession !== sessionEpoch ||
               !isCurrentClient(activeClient)
             ) {
+              releasePending(pending);
               return;
             }
+            bookmarkMutationEpoch += 1;
             serverBookmarks = normalizeTurnBookmarks(result.bookmarks);
             const latest = pendingBookmarks.get(turnId);
             if (!latest || latest.desired === desired) {
@@ -2271,6 +2305,7 @@ export function createDaemonTurnNavigationStore(
               capturedSession !== sessionEpoch ||
               !isCurrentClient(activeClient)
             ) {
+              releasePending(pending);
               return;
             }
             pendingBookmarks.delete(turnId);

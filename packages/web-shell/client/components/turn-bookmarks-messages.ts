@@ -14,6 +14,7 @@ export const TURN_BOOKMARKS_MESSAGES_EN: Record<string, MessageEntry> = {
   'timeline.bookmarked': 'Bookmarked',
   'timeline.addBookmark': 'Add bookmark',
   'timeline.removeBookmark': 'Remove bookmark',
+  'timeline.bookmarkToggle': 'Bookmark',
   'timeline.bookmarkAdded': 'Bookmark added',
   'timeline.bookmarkRemoved': 'Bookmark removed',
   'timeline.bookmarkUpdateFailed':
@@ -30,6 +31,7 @@ export const TURN_BOOKMARKS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'timeline.bookmarked': '已收藏',
   'timeline.addBookmark': '添加书签',
   'timeline.removeBookmark': '取消书签',
+  'timeline.bookmarkToggle': '收藏',
   'timeline.bookmarkAdded': '已收藏',
   'timeline.bookmarkRemoved': '已取消收藏',
   'timeline.bookmarkUpdateFailed': '更新书签失败，请重试。',
@@ -42,6 +44,7 @@ export const TURN_BOOKMARKS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'timeline.bookmarked': '已收藏',
   'timeline.addBookmark': '加入書籤',
   'timeline.removeBookmark': '移除書籤',
+  'timeline.bookmarkToggle': '書籤',
   'timeline.bookmarkAdded': '已加入書籤',
   'timeline.bookmarkRemoved': '已移除書籤',
   'timeline.bookmarkUpdateFailed': '更新書籤失敗，請重試。',
@@ -54,6 +57,7 @@ export const TURN_BOOKMARKS_MESSAGES_RU: Record<string, MessageEntry> = {
   'timeline.bookmarked': 'В закладках',
   'timeline.addBookmark': 'Добавить закладку',
   'timeline.removeBookmark': 'Удалить закладку',
+  'timeline.bookmarkToggle': 'Закладка',
   'timeline.bookmarkAdded': 'Закладка добавлена',
   'timeline.bookmarkRemoved': 'Закладка удалена',
   'timeline.bookmarkUpdateFailed':
@@ -68,6 +72,7 @@ export const TURN_BOOKMARKS_MESSAGES_AR: Record<string, MessageEntry> = {
   'timeline.bookmarked': 'محفوظ في الإشارات',
   'timeline.addBookmark': 'إضافة إشارة مرجعية',
   'timeline.removeBookmark': 'إزالة الإشارة المرجعية',
+  'timeline.bookmarkToggle': 'إشارة مرجعية',
   'timeline.bookmarkAdded': 'تمت إضافة الإشارة المرجعية',
   'timeline.bookmarkRemoved': 'تمت إزالة الإشارة المرجعية',
   'timeline.bookmarkUpdateFailed':

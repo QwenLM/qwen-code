@@ -40,7 +40,7 @@ export async function mutateSessionTurnBookmark(
   const persisted =
     action === 'add'
       ? addSessionBookmark(sidecarPath, turnId, { validTurnIds })
-      : removeSessionBookmark(sidecarPath, turnId);
+      : removeSessionBookmark(sidecarPath, turnId, { validTurnIds });
   if (persisted.length === 0) return [];
   const page = await reader.readTurnIndexPage(sessionId, {
     limit: 1,

@@ -663,7 +663,7 @@ it('renders Plan A amber bookmark indicators, B shortcut, and chapter filter pil
   const { state, store, select } = await setup(50, false);
   const toggleBookmark = vi
     .spyOn(store, 'toggleBookmark')
-    .mockResolvedValue(true);
+    .mockResolvedValue(false);
   const currentChapterPage = new Map([
     [
       40,
@@ -837,4 +837,371 @@ it('renders Plan A amber bookmark indicators, B shortcut, and chapter filter pil
   )!;
   await act(async () => rowJump.click());
   expect(select).toHaveBeenCalledExactlyOnceWith(5);
+});
+
+it('announces bookmark changes only after the mutation resolves', async () => {
+  const { state, store } = await setup(3);
+  const pending: Array<(bookmarked: boolean) => void> = [];
+  vi.spyOn(store, 'toggleBookmark').mockImplementation(
+    () =>
+      new Promise<boolean>((resolve) => {
+        pending.push(resolve);
+      }),
+  );
+  const renderRail = (bookmarks: typeof state.bookmarks) =>
+    root.render(
+      <GlobalTurnNavigation
+        state={{ ...state, bookmarksSupported: true, bookmarks }}
+        store={store}
+        onSelect={vi.fn()}
+      />,
+    );
+  const pressB = async () => {
+    const button = container.querySelector<HTMLButtonElement>(
+      '[data-turn-ordinal="1"]',
+    )!;
+    await act(async () => {
+      button.focus();
+      button.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'b',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    return button;
+  };
+
+  await act(async () => renderRail([]));
+  await pressB();
+  const live = container.querySelector('[aria-live="polite"]')!;
+  expect(live.textContent).toBe('');
+  expect(pending).toHaveLength(1);
+  await act(async () => pending.shift()!(true));
+  expect(live.textContent).toContain('timeline.bookmarkAdded');
+  expect(live.textContent).toContain('Turn 2');
+
+  await act(async () =>
+    renderRail([
+      {
+        turnId: 'turn-1',
+        ordinal: 1,
+        label: 'Second',
+        createdAt: '2026-12-10T10:20:00.000Z',
+      },
+    ]),
+  );
+  await pressB();
+  expect(live.textContent).not.toContain('timeline.bookmarkRemoved');
+  expect(pending).toHaveLength(1);
+  await act(async () => pending.shift()!(false));
+  expect(live.textContent).toContain('timeline.bookmarkRemoved');
+});
+
+it('clears the bookmark announcement and reports a failed shortcut toggle through the rail', async () => {
+  const { state, store } = await setup(3);
+  const pending: Array<{
+    resolve: (bookmarked: boolean) => void;
+    reject: (error: unknown) => void;
+  }> = [];
+  vi.spyOn(store, 'toggleBookmark').mockImplementation(
+    () =>
+      new Promise<boolean>((resolve, reject) => {
+        pending.push({ resolve, reject });
+      }),
+  );
+  await act(async () =>
+    root.render(
+      <GlobalTurnNavigation
+        state={{ ...state, bookmarksSupported: true, bookmarks: [] }}
+        store={store}
+        onSelect={vi.fn()}
+      />,
+    ),
+  );
+  const pressB = async () => {
+    const button = container.querySelector<HTMLButtonElement>(
+      '[data-turn-ordinal="1"]',
+    )!;
+    await act(async () => {
+      button.focus();
+      button.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'b',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    return button;
+  };
+
+  await pressB();
+  await act(async () => pending.shift()!.resolve(true));
+  const live = container.querySelector('[aria-live="polite"]')!;
+  expect(live.textContent).toContain('timeline.bookmarkAdded');
+
+  const events: Array<{
+    detail: unknown;
+    target: EventTarget | null;
+  }> = [];
+  const onToast = (event: Event) => {
+    events.push({
+      detail: (event as CustomEvent<{ tone: string; message: string }>).detail,
+      target: event.target,
+    });
+  };
+  window.addEventListener('qwen:toast-request', onToast);
+  try {
+    const failedButton = await pressB();
+    await act(async () => pending.shift()!.reject(new Error('network down')));
+    expect(live.textContent).toBe('');
+    expect(events).toEqual([
+      {
+        detail: { tone: 'error', message: 'timeline.bookmarkUpdateFailed' },
+        target: failedButton,
+      },
+    ]);
+  } finally {
+    window.removeEventListener('qwen:toast-request', onToast);
+  }
+});
+
+it('resets the chapter bookmark filter when the chapter has no bookmarks left', async () => {
+  const { state, store } = await setup(50);
+  const toggleBookmark = vi
+    .spyOn(store, 'toggleBookmark')
+    .mockResolvedValue(false);
+  const chapters = [
+    {
+      start: 0,
+      endExclusive: 20,
+      firstTurnId: 'turn-0',
+      lastTurnId: 'turn-19',
+      startTime: '2026-12-08T10:12:00.000Z',
+      endTime: '2026-12-08T11:40:00.000Z',
+      closed: true,
+    },
+    {
+      start: 20,
+      endExclusive: 40,
+      firstTurnId: 'turn-20',
+      lastTurnId: 'turn-39',
+      startTime: '2026-12-09T14:05:00.000Z',
+      endTime: '2026-12-09T16:28:00.000Z',
+      closed: true,
+    },
+    {
+      start: 40,
+      endExclusive: 50,
+      firstTurnId: 'turn-40',
+      lastTurnId: 'turn-49',
+      startTime: '2026-12-10T09:30:00.000Z',
+      endTime: '2026-12-10T11:15:00.000Z',
+      closed: false,
+    },
+  ];
+  const renderRail = (bookmarks: typeof state.bookmarks) =>
+    root.render(
+      <GlobalTurnNavigation
+        state={{
+          ...state,
+          chapters,
+          bookmarksSupported: true,
+          bookmarks,
+        }}
+        store={store}
+        follow={{ start: 44, end: 49, current: 48 }}
+        onSelect={vi.fn()}
+      />,
+    );
+  const bookmark = {
+    turnId: 'turn-5',
+    ordinal: 5,
+    label: 'Early finding',
+    timestamp: '2026-12-08T10:30:00.000Z',
+    createdAt: '2026-12-10T10:00:00.000Z',
+  };
+  const filterPill = () =>
+    document.querySelector<HTMLButtonElement>('[data-chapter-bookmark-filter]');
+
+  await act(async () => renderRail([bookmark]));
+  const chapterBtn = container.querySelector<HTMLButtonElement>(
+    '[data-turn-chapter="turn-0"]',
+  )!;
+  await act(async () => {
+    chapterBtn.focus();
+    chapterBtn.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  expect(filterPill()?.textContent).toContain('1');
+  await act(async () => filterPill()!.click());
+  expect(filterPill()?.getAttribute('aria-pressed')).toBe('true');
+  expect(document.querySelectorAll('[data-chapter-turn-ordinal]').length).toBe(
+    1,
+  );
+
+  const rowToggle = document.querySelector<HTMLButtonElement>(
+    '[data-chapter-turn-bookmark-toggle="5"]',
+  )!;
+  await act(async () => rowToggle.click());
+  expect(toggleBookmark).toHaveBeenLastCalledWith(
+    'turn-5',
+    expect.objectContaining({ ordinal: 5 }),
+  );
+
+  await act(async () => renderRail([]));
+  expect(filterPill()).toBeNull();
+  expect(document.querySelectorAll('[data-chapter-turn-ordinal]').length).toBe(
+    20,
+  );
+
+  const addToggle = document.querySelector<HTMLButtonElement>(
+    '[data-chapter-turn-bookmark-toggle="7"]',
+  )!;
+  await act(async () => addToggle.click());
+  expect(toggleBookmark).toHaveBeenLastCalledWith(
+    'turn-7',
+    expect.objectContaining({ ordinal: 7 }),
+  );
+
+  await act(async () =>
+    renderRail([
+      {
+        turnId: 'turn-7',
+        ordinal: 7,
+        label: 'Turn 8',
+        createdAt: '2026-12-10T10:25:00.000Z',
+      },
+    ]),
+  );
+  expect(filterPill()?.getAttribute('aria-pressed')).toBe('false');
+  expect(document.querySelectorAll('[data-chapter-turn-ordinal]').length).toBe(
+    20,
+  );
+});
+
+it('reports a failed chapter-row bookmark toggle through the rail after the popover closes', async () => {
+  const { state, store } = await setup(50, false);
+  let rejectToggle: ((error: unknown) => void) | undefined;
+  const toggleBookmark = vi.spyOn(store, 'toggleBookmark').mockImplementation(
+    () =>
+      new Promise<boolean>((_resolve, reject) => {
+        rejectToggle = reject;
+      }),
+  );
+  await act(async () =>
+    root.render(
+      <GlobalTurnNavigation
+        state={{
+          ...state,
+          chapters: [
+            {
+              start: 0,
+              endExclusive: 20,
+              firstTurnId: 'turn-0',
+              lastTurnId: 'turn-19',
+              startTime: '2026-12-08T10:12:00.000Z',
+              endTime: '2026-12-08T11:40:00.000Z',
+              closed: true,
+            },
+            {
+              start: 20,
+              endExclusive: 40,
+              firstTurnId: 'turn-20',
+              lastTurnId: 'turn-39',
+              startTime: '2026-12-09T14:05:00.000Z',
+              endTime: '2026-12-09T16:28:00.000Z',
+              closed: true,
+            },
+            {
+              start: 40,
+              endExclusive: 50,
+              firstTurnId: 'turn-40',
+              lastTurnId: 'turn-49',
+              startTime: '2026-12-10T09:30:00.000Z',
+              endTime: '2026-12-10T11:15:00.000Z',
+              closed: false,
+            },
+          ],
+          bookmarksSupported: true,
+          bookmarks: [
+            {
+              turnId: 'turn-5',
+              ordinal: 5,
+              label: 'Early finding',
+              createdAt: '2026-12-10T10:00:00.000Z',
+            },
+          ],
+        }}
+        store={store}
+        follow={{ start: 44, end: 49, current: 48 }}
+        onSelect={vi.fn()}
+      />,
+    ),
+  );
+
+  const toasts: Array<{
+    tone: string;
+    message: string;
+    target: EventTarget | null;
+  }> = [];
+  const onToast = (event: Event) => {
+    toasts.push({
+      ...(event as CustomEvent<{ tone: string; message: string }>).detail,
+      target: event.target,
+    });
+  };
+  window.addEventListener('qwen:toast-request', onToast);
+  try {
+    const chapterBtn = container.querySelector<HTMLButtonElement>(
+      '[data-turn-chapter="turn-0"]',
+    )!;
+    await act(async () => {
+      chapterBtn.focus();
+      chapterBtn.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    const rowToggle = document.querySelector<HTMLButtonElement>(
+      '[data-chapter-turn-bookmark-toggle="5"]',
+    )!;
+    await act(async () => rowToggle.click());
+    expect(toggleBookmark).toHaveBeenCalledWith(
+      'turn-5',
+      expect.objectContaining({ ordinal: 5 }),
+    );
+
+    await act(async () => {
+      rowToggle.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(rowToggle.isConnected).toBe(false);
+
+    await act(async () => rejectToggle!(new Error('network down')));
+    expect(toasts).toEqual([
+      {
+        tone: 'error',
+        message: 'timeline.bookmarkUpdateFailed',
+        target: container.querySelector('[data-global-turn-navigation]'),
+      },
+    ]);
+  } finally {
+    window.removeEventListener('qwen:toast-request', onToast);
+  }
 });

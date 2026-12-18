@@ -4,10 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as fs from 'node:fs';
+import fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '../config/storage.js';
 import { SessionService } from './sessionService.js';
 import {
@@ -15,6 +15,7 @@ import {
   resetSessionTranscriptIndexCacheForTest,
 } from './session-transcript-reader.js';
 import {
+  MAX_BOOKMARK_TURN_ID_LENGTH,
   MAX_SESSION_BOOKMARKS,
   MAX_SESSION_BOOKMARKS_SIDECAR_BYTES,
   SessionBookmarkLimitError,
@@ -76,6 +77,38 @@ describe('session-bookmarks-sidecar', () => {
     expect(fs.existsSync(filePath)).toBe(false);
   });
 
+  it('prunes stale entries when removing the last visible bookmark', () => {
+    const filePath = sessionBookmarksSidecarPath(tmpDir, 'sess-remove-valid');
+    addSessionBookmark(filePath, 'turn-valid', {
+      createdAt: '2026-12-10T10:00:00Z',
+    });
+    addSessionBookmark(filePath, 'turn-stale', {
+      createdAt: '2026-12-10T10:01:00Z',
+    });
+    const removed = removeSessionBookmark(filePath, 'turn-valid', {
+      validTurnIds: new Set(['turn-valid']),
+    });
+    expect(removed).toEqual([]);
+    expect(fs.existsSync(filePath)).toBe(false);
+  });
+
+  it('rewrites pruned entries when re-adding an existing bookmark', () => {
+    const filePath = sessionBookmarksSidecarPath(tmpDir, 'sess-pruned-add');
+    addSessionBookmark(filePath, 'turn-0', {
+      createdAt: '2026-12-10T10:00:00Z',
+    });
+    addSessionBookmark(filePath, 'turn-1', {
+      createdAt: '2026-12-10T10:01:00Z',
+    });
+    const result = addSessionBookmark(filePath, 'turn-0', {
+      validTurnIds: new Set(['turn-0']),
+    });
+    expect(result).toEqual([
+      { turnId: 'turn-0', createdAt: '2026-12-10T10:00:00Z' },
+    ]);
+    expect(readSessionBookmarksSidecar(filePath)).toEqual(result);
+  });
+
   it('enforces the per-session bookmark cap', () => {
     const filePath = sessionBookmarksSidecarPath(tmpDir, 'sess-cap');
     writeSessionBookmarksSidecar(
@@ -123,9 +156,13 @@ describe('session-bookmarks-sidecar', () => {
     expect(readSessionBookmarksSidecar(linkFile)).toEqual([]);
 
     const oversized = sessionBookmarksSidecarPath(tmpDir, 'huge');
+    const oversizedPayload = JSON.stringify({
+      version: 1,
+      bookmarks: [{ turnId: 'turn-1', createdAt: '2026-12-10T10:00:00Z' }],
+    });
     fs.writeFileSync(
       oversized,
-      ' '.repeat(MAX_SESSION_BOOKMARKS_SIDECAR_BYTES + 1),
+      oversizedPayload.padEnd(MAX_SESSION_BOOKMARKS_SIDECAR_BYTES + 1, ' '),
     );
     expect(readSessionBookmarksSidecar(oversized)).toEqual([]);
 
@@ -136,9 +173,58 @@ describe('session-bookmarks-sidecar', () => {
     const wrongVersion = sessionBookmarksSidecarPath(tmpDir, 'v2');
     fs.writeFileSync(
       wrongVersion,
-      JSON.stringify({ version: 2, bookmarks: [] }),
+      JSON.stringify({
+        version: 2,
+        bookmarks: [{ turnId: 'turn-1', createdAt: '2026-12-10T10:00:00Z' }],
+      }),
     );
     expect(readSessionBookmarksSidecar(wrongVersion)).toEqual([]);
+  });
+
+  it('drops malformed, duplicate, and over-cap sidecar entries on read', () => {
+    const mixed = sessionBookmarksSidecarPath(tmpDir, 'mixed');
+    fs.writeFileSync(
+      mixed,
+      JSON.stringify({
+        version: 1,
+        bookmarks: [
+          { turnId: '', createdAt: '2026-12-10T10:00:00Z' },
+          { turnId: '   ', createdAt: '2026-12-10T10:00:00Z' },
+          {
+            turnId: 'x'.repeat(MAX_BOOKMARK_TURN_ID_LENGTH + 1),
+            createdAt: '2026-12-10T10:00:00Z',
+          },
+          { turnId: 'turn-bad-time', createdAt: 123 },
+          'not-an-object',
+          null,
+          { turnId: 'turn-1', createdAt: '2026-12-10T10:00:00Z' },
+          { turnId: 'turn-1', createdAt: '2026-12-10T11:00:00Z' },
+          { turnId: 'turn-2', createdAt: '2026-12-10T12:00:00Z' },
+        ],
+      }),
+    );
+    expect(readSessionBookmarksSidecar(mixed)).toEqual([
+      { turnId: 'turn-1', createdAt: '2026-12-10T10:00:00Z' },
+      { turnId: 'turn-2', createdAt: '2026-12-10T12:00:00Z' },
+    ]);
+
+    const overCap = sessionBookmarksSidecarPath(tmpDir, 'over-cap');
+    fs.writeFileSync(
+      overCap,
+      JSON.stringify({
+        version: 1,
+        bookmarks: Array.from(
+          { length: MAX_SESSION_BOOKMARKS + 2 },
+          (_, i) => ({
+            turnId: `turn-${i}`,
+            createdAt: '2026-12-10T10:00:00Z',
+          }),
+        ),
+      }),
+    );
+    const capped = readSessionBookmarksSidecar(overCap);
+    expect(capped).toHaveLength(MAX_SESSION_BOOKMARKS);
+    expect(capped.at(-1)?.turnId).toBe(`turn-${MAX_SESSION_BOOKMARKS - 1}`);
   });
 
   it('moves and removes sidecars across directories', () => {
@@ -155,6 +241,93 @@ describe('session-bookmarks-sidecar', () => {
     ]);
     removeSessionBookmarksSidecar(to);
     expect(fs.existsSync(to)).toBe(false);
+  });
+
+  it('copies a regular sidecar across devices with a 0o600 destination and removes the source', () => {
+    const from = sessionBookmarksSidecarPath(tmpDir, 'sess-exdev');
+    const to = sessionBookmarksSidecarPath(
+      path.join(tmpDir, 'archived'),
+      'sess-exdev',
+    );
+    addSessionBookmark(from, 'turn-1', {
+      createdAt: '2026-12-10T10:00:00Z',
+    });
+    let attempted = false;
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+      attempted = true;
+      const error = new Error('cross-device') as NodeJS.ErrnoException;
+      error.code = 'EXDEV';
+      throw error;
+    });
+    try {
+      moveSessionBookmarksSidecar(from, to);
+    } finally {
+      rename.mockRestore();
+    }
+    expect(attempted).toBe(true);
+    expect(fs.existsSync(from)).toBe(false);
+    expect(readSessionBookmarksSidecar(to)).toEqual([
+      { turnId: 'turn-1', createdAt: '2026-12-10T10:00:00Z' },
+    ]);
+    expect(fs.statSync(to).mode & 0o777).toBe(0o600);
+  });
+
+  it('does not move or copy through a planted symlink even on EXDEV', () => {
+    const from = sessionBookmarksSidecarPath(tmpDir, 'sess-link');
+    const to = sessionBookmarksSidecarPath(
+      path.join(tmpDir, 'archived'),
+      'sess-link',
+    );
+    const victim = path.join(tmpDir, 'victim.json');
+    fs.writeFileSync(victim, 'victim');
+    fs.symlinkSync(victim, from);
+    let renameCalled = false;
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+      renameCalled = true;
+      const error = new Error('cross-device') as NodeJS.ErrnoException;
+      error.code = 'EXDEV';
+      throw error;
+    });
+    try {
+      moveSessionBookmarksSidecar(from, to);
+    } finally {
+      rename.mockRestore();
+    }
+    expect(renameCalled).toBe(false);
+    expect(fs.existsSync(to)).toBe(false);
+    expect(fs.readFileSync(victim, 'utf8')).toBe('victim');
+    expect(fs.lstatSync(from).isSymbolicLink()).toBe(true);
+  });
+
+  it('replaces a planted destination symlink without writing through it on EXDEV', () => {
+    const from = sessionBookmarksSidecarPath(tmpDir, 'sess-dest-link');
+    const to = sessionBookmarksSidecarPath(
+      path.join(tmpDir, 'archived'),
+      'sess-dest-link',
+    );
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    const victim = path.join(tmpDir, 'victim.json');
+    fs.writeFileSync(victim, 'victim');
+    fs.symlinkSync(victim, to);
+    addSessionBookmark(from, 'turn-1', {
+      createdAt: '2026-12-10T10:00:00Z',
+    });
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+      const error = new Error('cross-device') as NodeJS.ErrnoException;
+      error.code = 'EXDEV';
+      throw error;
+    });
+    try {
+      moveSessionBookmarksSidecar(from, to);
+    } finally {
+      rename.mockRestore();
+    }
+    expect(fs.readFileSync(victim, 'utf8')).toBe('victim');
+    expect(fs.lstatSync(to).isSymbolicLink()).toBe(false);
+    expect(fs.existsSync(from)).toBe(false);
+    expect(readSessionBookmarksSidecar(to)).toEqual([
+      { turnId: 'turn-1', createdAt: '2026-12-10T10:00:00Z' },
+    ]);
   });
 
   it('resolves bookmarks on readTurnIndexPage and preserves them across SessionService archive/unarchive/delete', async () => {

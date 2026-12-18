@@ -1485,6 +1485,9 @@ describe('web-shell zh-TW locale', () => {
       expect(t('timeline.removeBookmark')).not.toBe(
         en('timeline.removeBookmark'),
       );
+      expect(t('timeline.bookmarkToggle')).not.toBe(
+        en('timeline.bookmarkToggle'),
+      );
       expect(t('timeline.bookmarksCount', { count: 3 })).not.toBe(
         en('timeline.bookmarksCount', { count: 3 }),
       );

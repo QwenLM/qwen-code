@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as fs from 'node:fs';
+import fs from 'node:fs';
 import * as path from 'node:path';
 import { atomicWriteFileSync } from '../utils/atomicFileWrite.js';
 import { openSyncNoFollow } from '../utils/no-follow-open.js';
@@ -202,10 +202,16 @@ export function addSessionBookmark(
 export function removeSessionBookmark(
   filePath: string,
   turnId: string,
+  options: {
+    validTurnIds?: ReadonlySet<string>;
+  } = {},
 ): PersistedSessionBookmark[] {
-  const existing = readSessionBookmarksSidecar(filePath);
+  const rawExisting = readSessionBookmarksSidecar(filePath);
+  const existing = options.validTurnIds
+    ? rawExisting.filter((entry) => options.validTurnIds!.has(entry.turnId))
+    : rawExisting;
   const next = existing.filter((entry) => entry.turnId !== turnId);
-  if (next.length !== existing.length) {
+  if (next.length !== rawExisting.length) {
     writeSessionBookmarksSidecar(filePath, next);
   }
   return next;
@@ -220,14 +226,52 @@ export function removeSessionBookmarksSidecar(filePath: string): void {
 }
 
 export function moveSessionBookmarksSidecar(from: string, to: string): void {
-  if (!fs.existsSync(from)) return;
+  let stats: fs.Stats | undefined;
+  try {
+    stats = fs.lstatSync(from, { throwIfNoEntry: false });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  if (!stats?.isFile()) return;
   fs.mkdirSync(path.dirname(to), { recursive: true });
   try {
     fs.renameSync(from, to);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
-    fs.copyFileSync(from, to);
-    fs.unlinkSync(from);
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return;
+    if (code !== 'EXDEV') throw error;
+    let raw: string;
+    let fd: number | undefined;
+    try {
+      fd = openSyncNoFollow(from, { nonBlocking: true });
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile() || stat.size > MAX_SESSION_BOOKMARKS_SIDECAR_BYTES) {
+        return;
+      }
+      raw = fs.readFileSync(fd, 'utf8');
+    } catch {
+      return;
+    } finally {
+      if (fd !== undefined) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // Best-effort descriptor cleanup.
+        }
+      }
+    }
+    atomicWriteFileSync(to, raw, { mode: 0o600, noFollow: true });
+    try {
+      fs.unlinkSync(from);
+    } catch (unlinkError) {
+      try {
+        fs.rmSync(to, { force: true });
+      } catch {
+        // Best-effort rollback of destination copy.
+      }
+      throw unlinkError;
+    }
   }
 }
 

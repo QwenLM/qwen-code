@@ -270,7 +270,7 @@ describe('MessageTimestamp', () => {
       '[data-message-bookmark-toggle]',
     )!;
     expect(toggleBtn.getAttribute('aria-pressed')).toBe('false');
-    expect(toggleBtn.getAttribute('aria-label')).toBe('Add bookmark');
+    expect(toggleBtn.getAttribute('aria-label')).toBe('Bookmark');
     expect(toggleBtn.getAttribute('data-bookmarked')).toBeNull();
     act(() => toggleBtn.click());
     expect(onToggleBookmark).toHaveBeenCalledTimes(1);
@@ -296,7 +296,7 @@ describe('MessageTimestamp', () => {
       '[data-message-bookmark-toggle]',
     )!;
     expect(activeBtn.getAttribute('aria-pressed')).toBe('true');
-    expect(activeBtn.getAttribute('aria-label')).toBe('Remove bookmark');
+    expect(activeBtn.getAttribute('aria-label')).toBe('Bookmark');
     expect(activeBtn.getAttribute('data-bookmarked')).toBe('true');
 
     const docMode = render(

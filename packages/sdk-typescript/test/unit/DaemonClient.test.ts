@@ -4560,6 +4560,77 @@ describe('DaemonClient', () => {
       );
       expect(calls[0]?.headers['x-qwen-client-id']).toBe('client-1');
     });
+
+    it('requests bookmarks through the includeBookmarks query flag', async () => {
+      const body = {
+        v: 1 as const,
+        sessionId: 's-1',
+        snapshot: 'snap-1',
+        totalTurns: 1,
+        start: 0,
+        turns: [],
+        bookmarks: [],
+      };
+      const { fetch, calls } = recordingFetch(() => jsonResponse(200, body));
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+
+      await expect(
+        client.getSessionTurnIndexPage('s-1', {
+          limit: 10,
+          includeBookmarks: true,
+          clientId: 'client-1',
+        }),
+      ).resolves.toEqual(body);
+
+      expect(calls[0]?.url).toBe(
+        'http://daemon/session/s-1/turn-index?limit=10&includeBookmarks=1',
+      );
+      expect(calls[0]?.headers['x-qwen-client-id']).toBe('client-1');
+    });
+  });
+
+  describe('turn bookmark mutations', () => {
+    it('sends encoded PUT and DELETE requests over direct REST with client identity', async () => {
+      const body = { bookmarks: [] };
+      const { fetch, calls } = recordingFetch(() => jsonResponse(200, body));
+      const transportFetch = vi.fn(async () => {
+        throw new Error('replaceable transport must not be used');
+      });
+      const transport: DaemonTransport = {
+        type: 'acp-http',
+        supportsReplay: true,
+        connected: true,
+        fetch: transportFetch,
+        async *subscribeEvents() {},
+        dispose() {},
+      };
+      const client = new DaemonClient({
+        baseUrl: 'http://daemon',
+        fetch,
+        transport,
+      });
+
+      await expect(
+        client.addSessionTurnBookmark('with/slash', 'turn/1', 'client-1'),
+      ).resolves.toEqual(body);
+      await expect(
+        client.removeSessionTurnBookmark('with/slash', 'turn/1', 'client-1'),
+      ).resolves.toEqual(body);
+
+      expect(transportFetch).not.toHaveBeenCalled();
+      expect(calls).toMatchObject([
+        {
+          method: 'PUT',
+          url: 'http://daemon/session/with%2Fslash/bookmarks/turn%2F1',
+          headers: { 'x-qwen-client-id': 'client-1' },
+        },
+        {
+          method: 'DELETE',
+          url: 'http://daemon/session/with%2Fslash/bookmarks/turn%2F1',
+          headers: { 'x-qwen-client-id': 'client-1' },
+        },
+      ]);
+    });
   });
 
   describe('resolveSubagentSession', () => {
@@ -13753,6 +13824,83 @@ describe('DaemonClient', () => {
       expect(calls[0]?.url).toBe(
         'http://daemon/workspaces/workspace%2Fid/session/session%2F1/turn-index?limit=500',
       );
+    });
+
+    it('workspace bookmark mutations use encoded workspace REST and turn-index forwards includeBookmarks', async () => {
+      const bookmarkBody = { bookmarks: [] };
+      const indexBody = {
+        v: 1 as const,
+        sessionId: 'session/1',
+        snapshot: 'snap',
+        totalTurns: 0,
+        start: 0,
+        turns: [],
+        bookmarks: [],
+      };
+      const { fetch, calls } = recordingFetch((req) =>
+        jsonResponse(
+          200,
+          req.url.includes('/turn-index') ? indexBody : bookmarkBody,
+        ),
+      );
+      const transport: DaemonTransport = {
+        type: 'acp-http',
+        supportsReplay: true,
+        connected: true,
+        fetch: vi.fn(async () => {
+          throw new Error('replaceable transport must not be used');
+        }),
+        async *subscribeEvents() {},
+        dispose() {},
+      };
+      const client = new DaemonClient({
+        baseUrl: 'http://daemon',
+        token: 'secret',
+        fetch,
+        transport,
+      });
+      const workspace = client.workspaceById('workspace/id');
+
+      await expect(
+        workspace.addSessionTurnBookmark('session/1', 'turn/1', 'client-1'),
+      ).resolves.toEqual(bookmarkBody);
+      await expect(
+        workspace.removeSessionTurnBookmark('session/1', 'turn/1', 'client-1'),
+      ).resolves.toEqual(bookmarkBody);
+      await expect(
+        workspace.getSessionTurnIndexPage('session/1', {
+          limit: 10,
+          includeBookmarks: true,
+          clientId: 'client-1',
+        }),
+      ).resolves.toEqual(indexBody);
+
+      expect(calls).toMatchObject([
+        {
+          method: 'PUT',
+          url: 'http://daemon/workspaces/workspace%2Fid/session/session%2F1/bookmarks/turn%2F1',
+          headers: {
+            authorization: 'Bearer secret',
+            'x-qwen-client-id': 'client-1',
+          },
+        },
+        {
+          method: 'DELETE',
+          url: 'http://daemon/workspaces/workspace%2Fid/session/session%2F1/bookmarks/turn%2F1',
+          headers: {
+            authorization: 'Bearer secret',
+            'x-qwen-client-id': 'client-1',
+          },
+        },
+        {
+          method: 'GET',
+          url: 'http://daemon/workspaces/workspace%2Fid/session/session%2F1/turn-index?limit=10&includeBookmarks=1',
+          headers: {
+            authorization: 'Bearer secret',
+            'x-qwen-client-id': 'client-1',
+          },
+        },
+      ]);
     });
 
     it('workspace export uses encoded native REST and parses attachment metadata', async () => {

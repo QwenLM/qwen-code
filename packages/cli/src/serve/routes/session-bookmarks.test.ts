@@ -21,6 +21,8 @@ import {
   writeSessionBookmarksSidecar,
 } from '@qwen-code/qwen-code-core/services/session-bookmarks-sidecar.js';
 import {
+  SessionArchivedError,
+  SessionConflictError,
   SessionNotFoundError,
   type AcpSessionBridge,
 } from '../acp-session-bridge.js';
@@ -87,12 +89,34 @@ function makeApp(runtimes: WorkspaceRuntime[]) {
     } as Parameters<typeof registerSessionRoutes>[1]['archiveCoordinator'],
     mutate: () => (_req, _res, next) => next(),
     sendBridgeError: (res: Response, err: unknown) => {
+      if (err instanceof SessionNotFoundError) {
+        res.status(404).json({
+          error: err.message,
+          code: err.code,
+          sessionId: err.sessionId,
+        });
+        return;
+      }
+      if (err instanceof SessionArchivedError) {
+        res.status(409).json({
+          error: err.message,
+          code: 'session_archived',
+          sessionId: err.sessionId,
+        });
+        return;
+      }
+      if (err instanceof SessionConflictError) {
+        res.status(409).json({
+          error: err.message,
+          code: 'session_conflict',
+          sessionId: err.sessionId,
+        });
+        return;
+      }
       const status =
-        err instanceof SessionNotFoundError
-          ? 404
-          : err && typeof err === 'object' && 'statusCode' in err
-            ? Number((err as { statusCode?: number }).statusCode ?? 500)
-            : 500;
+        err && typeof err === 'object' && 'statusCode' in err
+          ? Number((err as { statusCode?: number }).statusCode ?? 500)
+          : 500;
       res.status(status).json({
         error: err instanceof Error ? err.message : String(err),
       });
@@ -254,6 +278,18 @@ describe('session turn bookmark routes', () => {
       { turnId: 'u-3', ordinal: 2, label: 'Third turn prompt' },
     ]);
 
+    // Paginated (older-page) requests omit bookmarks even when requested.
+    const olderPage = await request(app)
+      .get(`/session/${sessionId}/turn-index`)
+      .query({
+        snapshot: indexHead.body.snapshot,
+        start: '0',
+        limit: '1',
+        includeBookmarks: '1',
+      });
+    expect(olderPage.status).toBe(200);
+    expect(olderPage.body.bookmarks).toBeUndefined();
+
     // Unknown turn returns 404.
     const missingTurn = await request(app).put(
       `/session/${sessionId}/bookmarks/u-unknown`,
@@ -371,6 +407,245 @@ describe('session turn bookmark routes', () => {
     ).toEqual(['u-1']);
   });
 
+  it('rejects invalid bookmark turn ids without creating a sidecar', async () => {
+    const sessionId = '33333333-3333-4333-8333-333333333335';
+    const primaryCwd = path.join(tmpDir, 'invalid-anchor');
+    await fs.mkdir(primaryCwd, { recursive: true });
+    await writeTurns(primaryCwd, sessionId, [
+      { uuid: 'u-1', text: 'Turn 1', timestamp: '2026-12-10T10:00:00.000Z' },
+    ]);
+    const { runtime } = makeRuntime({
+      workspaceId: 'ws-primary',
+      workspaceCwd: primaryCwd,
+      primary: true,
+      trusted: true,
+      runtimeBaseDir: runtimeDir,
+    });
+    const app = makeApp([runtime]);
+    const longTurnId = 'x'.repeat(201);
+    const sidecarPath = sessionBookmarksSidecarPath(
+      path.dirname(
+        new SessionTranscriptReader(primaryCwd).getSessionFilePath(sessionId),
+      ),
+      sessionId,
+    );
+
+    for (const method of ['put', 'delete'] as const) {
+      for (const turnId of ['   ', longTurnId]) {
+        const response = await request(app)[method](
+          `/session/${sessionId}/bookmarks/${encodeURIComponent(turnId)}`,
+        );
+        expect(response.status).toBe(400);
+        expect(response.body.code).toBe('invalid_turn_anchor');
+      }
+    }
+    await expect(fs.access(sidecarPath)).rejects.toThrow();
+  });
+
+  it('holds a second bookmark mutation until the first live flush resolves', async () => {
+    const sessionId = '33333333-3333-4333-8333-333333333339';
+    const primaryCwd = path.join(tmpDir, 'serialized-live');
+    await fs.mkdir(primaryCwd, { recursive: true });
+    await writeTurns(primaryCwd, sessionId, [
+      { uuid: 'u-1', text: 'Turn 1', timestamp: '2026-12-10T10:00:00.000Z' },
+      { uuid: 'u-2', text: 'Turn 2', timestamp: '2026-12-10T10:05:00.000Z' },
+    ]);
+    const { runtime, flushSessionTranscript } = makeRuntime({
+      workspaceId: 'ws-primary',
+      workspaceCwd: primaryCwd,
+      primary: true,
+      trusted: true,
+      runtimeBaseDir: runtimeDir,
+      liveSessionIds: new Set([sessionId]),
+    });
+    const app = makeApp([runtime]);
+
+    let releaseFlush!: () => void;
+    flushSessionTranscript.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseFlush = resolve;
+        }),
+    );
+    const firstPromise = request(app)
+      .put(`/session/${sessionId}/bookmarks/u-1`)
+      .then((response) => response);
+    await vi.waitFor(() =>
+      expect(flushSessionTranscript).toHaveBeenCalledTimes(1),
+    );
+    const secondPromise = request(app)
+      .put(`/session/${sessionId}/bookmarks/u-2`)
+      .then((response) => response);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(flushSessionTranscript).toHaveBeenCalledTimes(1);
+    releaseFlush();
+
+    const [first, second] = await Promise.all([firstPromise, secondPromise]);
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect(flushSessionTranscript).toHaveBeenCalledTimes(2);
+    const finalIndex = await request(app)
+      .get(`/session/${sessionId}/turn-index`)
+      .query({ includeBookmarks: '1' });
+    expect(
+      finalIndex.body.bookmarks.map((item: { turnId: string }) => item.turnId),
+    ).toEqual(['u-1', 'u-2']);
+  });
+
+  it('maps archived, missing, and conflicting sessions to lifecycle responses for bookmark mutations', async () => {
+    const primaryCwd = path.join(tmpDir, 'lifecycle');
+    const secondaryCwd = path.join(tmpDir, 'lifecycle-secondary');
+    await fs.mkdir(primaryCwd, { recursive: true });
+    await fs.mkdir(secondaryCwd, { recursive: true });
+    const { runtime } = makeRuntime({
+      workspaceId: 'ws-primary',
+      workspaceCwd: primaryCwd,
+      primary: true,
+      trusted: true,
+      runtimeBaseDir: runtimeDir,
+    });
+    // A single ordinary runtime resolves an exact active/archive conflict to
+    // the active copy; a second ordinary runtime makes the resolver refuse the
+    // conflict instead.
+    const secondary = makeRuntime({
+      workspaceId: 'ws-secondary',
+      workspaceCwd: secondaryCwd,
+      primary: false,
+      trusted: true,
+      runtimeBaseDir: runtimeDir,
+    }).runtime;
+    const app = makeApp([runtime, secondary]);
+    const archivePathFor = (activePath: string) =>
+      path.join(path.dirname(activePath), 'archive', path.basename(activePath));
+
+    const archivedId = '33333333-3333-4333-8333-333333333336';
+    const archivedActive = await writeTurns(primaryCwd, archivedId, [
+      {
+        uuid: 'u-1',
+        text: 'Archived turn',
+        timestamp: '2026-12-10T10:00:00.000Z',
+      },
+    ]);
+    const archivedArchived = archivePathFor(archivedActive);
+    await fs.mkdir(path.dirname(archivedArchived), { recursive: true });
+    await fs.rename(archivedActive, archivedArchived);
+
+    const missingId = '33333333-3333-4333-8333-333333333337';
+
+    const conflictId = '33333333-3333-4333-8333-333333333338';
+    const conflictActive = await writeTurns(primaryCwd, conflictId, [
+      {
+        uuid: 'u-1',
+        text: 'Conflicting turn',
+        timestamp: '2026-12-10T10:00:00.000Z',
+      },
+    ]);
+    const conflictArchived = archivePathFor(conflictActive);
+    await fs.mkdir(path.dirname(conflictArchived), { recursive: true });
+    await fs.copyFile(conflictActive, conflictArchived);
+
+    for (const method of ['put', 'delete'] as const) {
+      const archived = await request(app)[method](
+        `/session/${archivedId}/bookmarks/u-1`,
+      );
+      expect(archived.status).toBe(409);
+      expect(archived.body).toMatchObject({
+        code: 'session_archived',
+        sessionId: archivedId,
+      });
+
+      const missing = await request(app)[method](
+        `/session/${missingId}/bookmarks/u-1`,
+      );
+      expect(missing.status).toBe(404);
+      expect(missing.body).toMatchObject({
+        code: 'session_not_found',
+        sessionId: missingId,
+      });
+
+      const conflict = await request(app)[method](
+        `/session/${conflictId}/bookmarks/u-1`,
+      );
+      expect(conflict.status).toBe(409);
+      expect(conflict.body).toMatchObject({
+        code: 'session_conflict',
+        sessionId: conflictId,
+      });
+    }
+  });
+
+  it('classifies transcripts archived or removed while a live session flushes', async () => {
+    const primaryCwd = path.join(tmpDir, 'flush-race');
+    await fs.mkdir(primaryCwd, { recursive: true });
+    const archivePathFor = (activePath: string) =>
+      path.join(path.dirname(activePath), 'archive', path.basename(activePath));
+    const archivedPutId = '33333333-3333-4333-8333-333333333340';
+    const archivedDeleteId = '33333333-3333-4333-8333-333333333341';
+    const missingPutId = '33333333-3333-4333-8333-333333333342';
+    const missingDeleteId = '33333333-3333-4333-8333-333333333343';
+    const activePaths = new Map<string, string>();
+    for (const sessionId of [
+      archivedPutId,
+      archivedDeleteId,
+      missingPutId,
+      missingDeleteId,
+    ]) {
+      activePaths.set(
+        sessionId,
+        await writeTurns(primaryCwd, sessionId, [
+          {
+            uuid: 'u-1',
+            text: 'Race turn',
+            timestamp: '2026-12-10T10:00:00.000Z',
+          },
+        ]),
+      );
+    }
+    const { runtime, flushSessionTranscript } = makeRuntime({
+      workspaceId: 'ws-primary',
+      workspaceCwd: primaryCwd,
+      primary: true,
+      trusted: true,
+      runtimeBaseDir: runtimeDir,
+      liveSessionIds: new Set(activePaths.keys()),
+    });
+    const app = makeApp([runtime]);
+    const archivedIds = new Set([archivedPutId, archivedDeleteId]);
+    flushSessionTranscript.mockImplementation(async (sessionId: string) => {
+      const activePath = activePaths.get(sessionId)!;
+      if (archivedIds.has(sessionId)) {
+        const archivedPath = archivePathFor(activePath);
+        await fs.mkdir(path.dirname(archivedPath), { recursive: true });
+        await fs.rename(activePath, archivedPath);
+      } else {
+        await fs.rm(activePath);
+      }
+    });
+
+    for (const [method, archivedId, missingId] of [
+      ['put', archivedPutId, missingPutId],
+      ['delete', archivedDeleteId, missingDeleteId],
+    ] as const) {
+      const archived = await request(app)[method](
+        `/session/${archivedId}/bookmarks/u-1`,
+      );
+      expect(archived.status).toBe(409);
+      expect(archived.body).toMatchObject({
+        code: 'session_archived',
+        sessionId: archivedId,
+      });
+
+      const missing = await request(app)[method](
+        `/session/${missingId}/bookmarks/u-1`,
+      );
+      expect(missing.status).toBe(404);
+      expect(missing.body).toMatchObject({
+        code: 'session_not_found',
+        sessionId: missingId,
+      });
+    }
+  });
+
   it('scopes workspace-qualified bookmark routes strictly to the resolved runtime and rejects untrusted secondary workspaces', async () => {
     const sessionId = '33333333-3333-4333-8333-333333333333';
     const primaryCwd = path.join(tmpDir, 'ws-primary');
@@ -426,6 +701,19 @@ describe('session turn bookmark routes', () => {
     expect(trustedPut.body.bookmarks).toMatchObject([
       { turnId: 'u-sec', ordinal: 0, label: 'Secondary prompt' },
     ]);
+
+    const trustedIndex = await request(app)
+      .get(`/workspaces/trusted-id/session/${sessionId}/turn-index`)
+      .query({ includeBookmarks: '1' });
+    expect(trustedIndex.status).toBe(200);
+    expect(trustedIndex.body.bookmarks).toMatchObject([
+      { turnId: 'u-sec', ordinal: 0, label: 'Secondary prompt' },
+    ]);
+    const trustedPlainIndex = await request(app).get(
+      `/workspaces/trusted-id/session/${sessionId}/turn-index`,
+    );
+    expect(trustedPlainIndex.status).toBe(200);
+    expect(trustedPlainIndex.body.bookmarks).toBeUndefined();
 
     // Primary must never have received the secondary workspace's bookmark.
     const primarySidecar = sessionBookmarksSidecarPath(
