@@ -23,12 +23,12 @@ export const statusMessages = {
   'zh-CN': {
     title: '来自会话状态',
     dismiss: '关闭状态建议',
-    review: '查看未解决的评审',
+    review: '查看待处理评审',
     checks: '查看失败的检查',
     conflict: '查看合并冲突',
-    git: '查看本地冲突',
+    git: '查看本地分支冲突',
     failed: '查看失败的子任务',
-    draft: '填入草稿：汇总结果',
+    draft: '填入子任务汇总草稿',
     prompt: '汇总已完成的子任务结果，指出尚未解决的问题。',
   },
   'zh-TW': {
@@ -37,9 +37,9 @@ export const statusMessages = {
     review: '查看未解決的審查',
     checks: '查看失敗的檢查',
     conflict: '查看合併衝突',
-    git: '查看本機衝突',
+    git: '查看本機分支衝突',
     failed: '查看失敗的子任務',
-    draft: '填入草稿：彙整結果',
+    draft: '填入子任務彙整草稿',
     prompt: '彙整已完成的子任務結果，指出尚未解決的問題。',
   },
   ru: {

@@ -1,12 +1,10 @@
 // @vitest-environment jsdom
 import {
   mockConnection,
-  mockSessionActions,
   mockWorkspace,
   testState,
   renderApp,
   flush,
-  makePendingPermissionBlock,
 } from './test/app-fixture';
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
@@ -371,29 +369,9 @@ describe('App mobile new-session header', () => {
     expect(testState.latestChatEditorProps?.contextChipPlacement).toBe('below');
   });
 
-  it('shows a direct New chat button in the mobile session header and starts a new session on click', async () => {
+  it('omits a duplicate New chat button from mobile touch session headers', async () => {
     enableTouchComposer();
     seedPopulatedMessages();
-    const { container } = renderApp();
-    await flush();
-
-    const newSessionBtn = container.querySelector<HTMLButtonElement>(
-      '[data-testid="chat-header-new-session"]',
-    );
-    expect(newSessionBtn).not.toBeNull();
-    await act(async () => {
-      newSessionBtn!.click();
-      await Promise.resolve();
-    });
-    expect(mockSessionActions.clearSession).toHaveBeenCalled();
-  });
-
-  it('hides the New chat header action while a tool approval is pending', async () => {
-    enableTouchComposer();
-    seedPopulatedMessages();
-    // Starting a new session would clear the session the approval belongs to,
-    // leaving the request unanswerable.
-    testState.blocks = [makePendingPermissionBlock()];
     const { container } = renderApp();
     await flush();
 
@@ -412,32 +390,12 @@ describe('App mobile new-session header', () => {
     ).toBeNull();
   });
 
-  it('shows the New chat header action in a narrow non-touch window', async () => {
+  it('keeps the New chat header action off narrow non-touch session headers', async () => {
     const matchMedia = window.matchMedia;
     vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
       ...matchMedia(query),
       matches: query === '(max-width: 459px)' || matchMedia(query).matches,
     }));
-    seedPopulatedMessages();
-    const { container } = renderApp();
-    await flush();
-
-    expect(
-      container.querySelector('[data-testid="chat-header-new-session"]'),
-    ).not.toBeNull();
-  });
-
-  it('stands down the New chat header action on extra-narrow viewports (<= 359px) so the session title and existing controls do not clip', async () => {
-    const matchMedia = window.matchMedia;
-    vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
-      ...matchMedia(query),
-      matches:
-        query === TOUCH_COMPOSER_QUERY ||
-        query === '(max-width: 459px)' ||
-        query === '(max-width: 359px)' ||
-        matchMedia(query).matches,
-    }));
-    mockConnection.sessionId = 'session-extra-narrow';
     seedPopulatedMessages();
     const { container } = renderApp();
     await flush();
