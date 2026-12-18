@@ -16,9 +16,35 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
+import { sampleRunningCommands } from '../services/running-command-clock.js';
 import { BackgroundShellRegistry } from '../services/backgroundShellRegistry.js';
 import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
-import { ShellTool } from './shell.js';
+import { getPty } from '../utils/getPty.js';
+import { ShellTool, type ShellToolInvocation } from './shell.js';
+
+const ptyWitness = vi.hoisted(() => ({ spawnCalls: 0 }));
+
+vi.mock('../utils/getPty.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../utils/getPty.js')>();
+  return {
+    ...actual,
+    getPty: async () => {
+      const impl = await actual.getPty();
+      if (!impl) return impl;
+      return {
+        ...impl,
+        module: {
+          ...impl.module,
+          spawn: (...args: unknown[]) => {
+            const ptyProcess = impl.module.spawn(...args);
+            ptyWitness.spawnCalls += 1;
+            return ptyProcess;
+          },
+        },
+      };
+    },
+  };
+});
 
 const POLL_INTERVAL_MS = 100;
 const SETTLE_TIMEOUT_MS = 15_000;
@@ -68,6 +94,7 @@ function isProcessRunning(pid: number | undefined): boolean {
 }
 
 describe('background shell status sidecar (integration, real spawn)', () => {
+  let mockConfig: Config;
   let shellTool: ShellTool;
   let registry: BackgroundShellRegistry;
   let cwd: string;
@@ -77,7 +104,9 @@ describe('background shell status sidecar (integration, real spawn)', () => {
     const projectTempDir = makeTempDir('qwen-bg-status-tmp-');
     registry = new BackgroundShellRegistry();
 
-    const mockConfig = {
+    mockConfig = {
+      getMonitorRegistry: () => ({ getAll: () => [] }),
+      getDisabledTools: () => new Set(),
       getCoreTools: vi.fn().mockReturnValue([]),
       getPermissionsAllow: vi.fn().mockReturnValue([]),
       getPermissionsAsk: vi.fn().mockReturnValue([]),
@@ -164,6 +193,191 @@ describe('background shell status sidecar (integration, real spawn)', () => {
     expect(settled['exitCode']).toBe(0);
     expect(typeof settled['endTime']).toBe('string');
   });
+
+  it.each([true, false])(
+    'samples only the lifetime and output clock (background=%s)',
+    async (background) => {
+      const invocation = shellTool.build({
+        command: `node -e "setTimeout(() => console.log('secret'), 200); setTimeout(() => console.log('again'), 1000); setTimeout(() => {}, 4000)"`,
+        is_background: background,
+      });
+      const result = invocation.execute(new AbortController().signal);
+      const sample = () => sampleRunningCommands(mockConfig)?.[0];
+      let first: ReturnType<typeof sample>;
+      await waitFor(() => {
+        const current = sample();
+        if (
+          current?.silentMs !== undefined &&
+          current.runtimeMs > current.silentMs
+        ) {
+          first = current;
+          return true;
+        }
+        return false;
+      });
+      expect(first).toEqual({
+        kind: background ? 'background' : 'foreground',
+        runtimeMs: expect.any(Number),
+        silentMs: expect.any(Number),
+      });
+      let second: ReturnType<typeof sample>;
+      await waitFor(() => {
+        const current = sample();
+        if (
+          current?.silentMs !== undefined &&
+          current.runtimeMs - current.silentMs > 800
+        ) {
+          second = current;
+          return true;
+        }
+        return false;
+      }, 6000);
+      expect(second).toMatchObject({
+        kind: background ? 'background' : 'foreground',
+        runtimeMs: expect.any(Number),
+        silentMs: expect.any(Number),
+      });
+      expect(second!.runtimeMs - second!.silentMs!).toBeGreaterThan(800);
+      await result;
+      await waitFor(() => !sample());
+    },
+    SETTLE_TIMEOUT_MS + 5000,
+  );
+
+  it(
+    'resets silence on the PTY output path',
+    async (ctx) => {
+      if (!(await getPty())) {
+        ctx.skip();
+        return;
+      }
+      ptyWitness.spawnCalls = 0;
+      vi.mocked(mockConfig.getShouldUseNodePtyShell).mockReturnValue(true);
+      const invocation = shellTool.build({
+        command: `node -e "setTimeout(() => console.log('pty-output'), 200); setTimeout(() => console.log('pty-again'), 1000); setTimeout(() => {}, 4000)"`,
+        is_background: false,
+      });
+      const result = invocation.execute(new AbortController().signal);
+      const sample = () => sampleRunningCommands(mockConfig)?.[0];
+      let first: ReturnType<typeof sample>;
+      await waitFor(() => {
+        const current = sample();
+        if (
+          current?.silentMs !== undefined &&
+          current.runtimeMs > current.silentMs
+        ) {
+          first = current;
+          return true;
+        }
+        return false;
+      });
+      expect(first).toEqual({
+        kind: 'foreground',
+        runtimeMs: expect.any(Number),
+        silentMs: expect.any(Number),
+      });
+      expect(ptyWitness.spawnCalls).toBe(1);
+      let second: ReturnType<typeof sample>;
+      await waitFor(() => {
+        const current = sample();
+        if (
+          current?.silentMs !== undefined &&
+          current.runtimeMs - current.silentMs > 800
+        ) {
+          second = current;
+          return true;
+        }
+        return false;
+      }, 6000);
+      expect(second).toMatchObject({
+        kind: 'foreground',
+        runtimeMs: expect.any(Number),
+        silentMs: expect.any(Number),
+      });
+      expect(second!.runtimeMs - second!.silentMs!).toBeGreaterThan(800);
+      await result;
+      await waitFor(() => !sample());
+    },
+    SETTLE_TIMEOUT_MS + 5000,
+  );
+
+  it(
+    'keeps lifetime and output clocks continuous across a foreground-to-background promote',
+    async () => {
+      vi.mocked(mockConfig.getShouldUseNodePtyShell).mockReturnValue(false);
+      let promoteAc: AbortController | undefined;
+      const invocation = shellTool.build({
+        command: `node -e "setTimeout(() => console.log('promoted'), 150); setTimeout(() => console.log('after-promote'), 2000); setTimeout(() => {}, 4500)"`,
+        is_background: false,
+      });
+      const resultPromise = (invocation as ShellToolInvocation).execute(
+        new AbortController().signal,
+        undefined,
+        undefined,
+        undefined,
+        (ac: AbortController | undefined) => {
+          if (ac) promoteAc = ac;
+        },
+        () => true,
+      );
+      const sample = () => sampleRunningCommands(mockConfig)?.[0];
+      let before: ReturnType<typeof sample>;
+      await waitFor(() => {
+        const current = sample();
+        if (
+          current?.kind === 'foreground' &&
+          current.silentMs !== undefined &&
+          current.runtimeMs >= 800 &&
+          current.runtimeMs > current.silentMs
+        ) {
+          before = current;
+          return true;
+        }
+        return false;
+      });
+      expect(promoteAc).toBeDefined();
+      promoteAc!.abort({ kind: 'background', shellId: 'promote-clock' });
+      const promoted = await resultPromise;
+      expect(String(promoted.llmContent)).toContain('promoted');
+      let after: ReturnType<typeof sample>;
+      await waitFor(() => {
+        const current = sample();
+        if (current?.kind === 'background' && current.silentMs !== undefined) {
+          after = current;
+          return true;
+        }
+        return false;
+      }, 3000);
+      expect(after).toBeDefined();
+      expect(after).toMatchObject({
+        kind: 'background',
+        runtimeMs: expect.any(Number),
+        silentMs: expect.any(Number),
+      });
+      expect(after!.runtimeMs).toBeGreaterThanOrEqual(before!.runtimeMs);
+      expect(after!.runtimeMs - after!.silentMs!).toBeGreaterThan(80);
+      let refreshed: ReturnType<typeof sample>;
+      await waitFor(() => {
+        const current = sample();
+        if (
+          current?.kind === 'background' &&
+          current.silentMs !== undefined &&
+          current.runtimeMs - current.silentMs > 1500
+        ) {
+          refreshed = current;
+          return true;
+        }
+        return false;
+      }, 6000);
+      expect(refreshed).toMatchObject({
+        kind: 'background',
+        runtimeMs: expect.any(Number),
+        silentMs: expect.any(Number),
+      });
+      await waitFor(() => !sample());
+    },
+    SETTLE_TIMEOUT_MS + 5000,
+  );
 
   it('reports failed with the exit reason for a non-zero exit', async () => {
     const invocation = shellTool.build({

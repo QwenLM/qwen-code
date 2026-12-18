@@ -175,6 +175,7 @@ import {
   ManagedFleetSectionHeader,
 } from './managed/ManagedFleetSection';
 import { OverviewModelControls } from './overview/OverviewModelControls';
+import { RunningCommandFleet } from './overview/RunningCommandFleet';
 import { useOverviewModels } from './overview/use-overview-models';
 import {
   SubSessionsOverview,
@@ -2986,27 +2987,32 @@ function SessionOverviewPanelInner({
             styles.touchControlBar,
           )}
         >
-          <div
-            className="flex flex-wrap items-center gap-1"
-            role="group"
-            aria-label={t('sessionsOverview.statusFilter')}
-          >
-            {STATUS_FILTERS.map((filter) => (
-              <Button
-                key={filter}
-                type="button"
-                size="sm"
-                variant={statusFilter === filter ? 'secondary' : 'ghost'}
-                aria-pressed={statusFilter === filter}
-                data-web-shell-overview-filter={filter}
-                onClick={() => setStatusFilter(filter)}
-              >
-                {t(`sessionsOverview.filter.${filter}`)}
-                <span className="text-xs text-muted-foreground tabular-nums">
-                  {filterCounts[filter]}
-                </span>
-              </Button>
-            ))}
+          <div className="flex min-w-0 flex-wrap items-center gap-1">
+            {managed.providerFilter !== 'managed' && (
+              <RunningCommandFleet cards={searchedCards} onOpen={openSession} />
+            )}
+            <div
+              className="flex flex-wrap items-center gap-1"
+              role="group"
+              aria-label={t('sessionsOverview.statusFilter')}
+            >
+              {STATUS_FILTERS.map((filter) => (
+                <Button
+                  key={filter}
+                  type="button"
+                  size="sm"
+                  variant={statusFilter === filter ? 'secondary' : 'ghost'}
+                  aria-pressed={statusFilter === filter}
+                  data-web-shell-overview-filter={filter}
+                  onClick={() => setStatusFilter(filter)}
+                >
+                  {t(`sessionsOverview.filter.${filter}`)}
+                  <span className="text-xs text-muted-foreground tabular-nums">
+                    {filterCounts[filter]}
+                  </span>
+                </Button>
+              ))}
+            </div>
           </div>
           {managed.providerFilter !== 'managed' && (
             <div className="flex flex-wrap items-center gap-1.5">

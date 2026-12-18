@@ -2137,6 +2137,11 @@ export interface DaemonSessionCatalogVersion {
 }
 
 export interface DaemonSessionLiveState {
+  runningCommands?: Array<{
+    kind: 'foreground' | 'background' | 'monitor';
+    runtimeMs: number;
+    silentMs?: number;
+  }>;
   sessionId: string;
   clientCount: number;
   hasActivePrompt: boolean;

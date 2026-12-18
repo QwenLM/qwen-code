@@ -219,7 +219,7 @@ describe('ShellTool', () => {
       false,
       expect.objectContaining({}),
       background
-        ? { streamStdout: true }
+        ? { streamStdout: true, outputClock: expect.any(Object) }
         : expect.objectContaining({ postPromote: expect.any(Object) }),
     );
 

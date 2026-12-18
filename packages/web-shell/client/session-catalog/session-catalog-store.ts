@@ -9,6 +9,7 @@ import type {
   DaemonSessionListPageOptions,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
+import type { SessionWithRunningCommands } from './running-commands.js';
 
 import { sessionFamilyEntries } from '../components/sidebar/session-family-time.js';
 
@@ -20,8 +21,12 @@ export interface SessionCatalogQuery {
   options: DaemonSessionListPageOptions;
 }
 
+export type SessionCatalogListPage = Omit<DaemonSessionListPage, 'sessions'> & {
+  sessions: SessionWithRunningCommands[];
+};
+
 export interface SessionCatalogSnapshot {
-  page?: DaemonSessionListPage;
+  page?: SessionCatalogListPage;
   loading: boolean;
   stale: boolean;
   error?: Error;
@@ -207,6 +212,8 @@ function liveSessionSnapshotsEqual(
       prior.hasActivePrompt !== session.hasActivePrompt ||
       prior.activeWorkState !== session.activeWorkState ||
       prior.hasRunningBackgroundTasks !== session.hasRunningBackgroundTasks ||
+      JSON.stringify(prior.runningCommands) !==
+        JSON.stringify(session.runningCommands) ||
       JSON.stringify(prior.backgroundTurn) !==
         JSON.stringify(session.backgroundTurn) ||
       JSON.stringify(prior.retryStatus) !==
@@ -1293,6 +1300,8 @@ export class SessionCatalogStore {
           session.activeWorkState === activeWorkState &&
           session.hasRunningBackgroundTasks ===
             live?.hasRunningBackgroundTasks &&
+          JSON.stringify(session.runningCommands) ===
+            JSON.stringify(live?.runningCommands) &&
           JSON.stringify(session.backgroundTurn) ===
             JSON.stringify(live?.backgroundTurn) &&
           JSON.stringify(session.retryStatus) ===
@@ -1318,6 +1327,7 @@ export class SessionCatalogStore {
           clientCount,
           hasActivePrompt,
           activeWorkState,
+          runningCommands: live?.runningCommands,
           backgroundTurn: live?.backgroundTurn,
           retryStatus: live?.retryStatus,
           hasRunningBackgroundTasks: live?.hasRunningBackgroundTasks,
@@ -1398,6 +1408,24 @@ export class SessionCatalogStore {
   private clearLiveSessions(workspaceCwd: string): void {
     if (!this.liveSessionsByWorkspace.delete(workspaceCwd)) return;
     this.liveSessionRevisions.delete(workspaceCwd);
+    for (const entry of this.entries.values()) {
+      const page = entry.snapshot.page;
+      if (
+        entry.query.workspaceCwd !== workspaceCwd ||
+        !page?.sessions.some((session) => session.runningCommands)
+      )
+        continue;
+      const sessions = page.sessions.map((session) =>
+        session.runningCommands &&
+        (!session.workspaceCwd || session.workspaceCwd === workspaceCwd)
+          ? { ...session, runningCommands: undefined }
+          : session,
+      );
+      this.setSnapshot(entry, {
+        ...entry.snapshot,
+        page: { ...page, sessions },
+      });
+    }
     this.liveSessionRequestTimes.delete(workspaceCwd);
     const observationListeners =
       this.liveSessionObservationListeners.get(workspaceCwd);

@@ -11,6 +11,15 @@ type MessageEntry =
   | ((vars?: Record<string, string | number>) => string);
 
 export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
+  'runningCommands.fleet.title': 'Running Commands',
+  'runningCommands.fleet.scope':
+    'Last reports from matching local workspaces, up to 16 commands per session. Reports may be incomplete. Select a command to open its session.',
+  'runningCommands.fleet.foreground': 'Shell',
+  'runningCommands.fleet.background': 'BG Shell',
+  'runningCommands.fleet.monitor': 'Monitor',
+  'runningCommands.fleet.runtimeMs': 'Runtime',
+  'runningCommands.fleet.silentMs': 'Silence',
+  'runningCommands.fleet.empty': 'No command samples available.',
   'sessionsOverview.modelColumn': 'Model',
   'sessionsOverview.selectGroup': 'Select group',
   'sessionsOverview.model.all': 'All models',
@@ -306,6 +315,15 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
 };
 
 export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
+  'runningCommands.fleet.title': '运行中的命令',
+  'runningCommands.fleet.scope':
+    '匹配的本地工作区最近报告，每个会话最多 16 条，可能不完整。选择命令打开所属会话。',
+  'runningCommands.fleet.foreground': '前台 Shell',
+  'runningCommands.fleet.background': '后台 Shell',
+  'runningCommands.fleet.monitor': '监控',
+  'runningCommands.fleet.runtimeMs': '运行时长',
+  'runningCommands.fleet.silentMs': '静默时长',
+  'runningCommands.fleet.empty': '暂无可用的命令样本。',
   'sessionsOverview.modelColumn': '模型',
   'sessionsOverview.selectGroup': '选择整组',
   'sessionsOverview.model.all': '全部模型',
@@ -581,6 +599,15 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
 };
 
 export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
+  'runningCommands.fleet.title': '執行中的命令',
+  'runningCommands.fleet.scope':
+    '相符的本機工作區最近回報，每個工作階段最多 16 筆，可能不完整。選擇命令開啟所屬工作階段。',
+  'runningCommands.fleet.foreground': '前景 Shell',
+  'runningCommands.fleet.background': '背景 Shell',
+  'runningCommands.fleet.monitor': '監控',
+  'runningCommands.fleet.runtimeMs': '執行時間',
+  'runningCommands.fleet.silentMs': '靜默時間',
+  'runningCommands.fleet.empty': '目前沒有可用的命令樣本。',
   'sessionsOverview.modelColumn': '模型',
   'sessionsOverview.selectGroup': '選取整組',
   'sessionsOverview.model.all': '全部模型',
@@ -859,6 +886,15 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
 };
 
 export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
+  'runningCommands.fleet.title': 'Выполняемые команды',
+  'runningCommands.fleet.scope':
+    'Последние данные выбранных локальных рабочих областей, до 16 команд на сеанс. Данные могут быть неполными. Выберите команду, чтобы открыть сеанс.',
+  'runningCommands.fleet.foreground': 'Оболочка',
+  'runningCommands.fleet.background': 'Фоновая оболочка',
+  'runningCommands.fleet.monitor': 'Монитор',
+  'runningCommands.fleet.runtimeMs': 'Время работы',
+  'runningCommands.fleet.silentMs': 'Без вывода',
+  'runningCommands.fleet.empty': 'Нет данных о командах.',
   'sessionsOverview.modelColumn': 'Модель',
   'sessionsOverview.selectGroup': 'Выбрать группу',
   'sessionsOverview.model.all': 'Все модели',
@@ -1161,6 +1197,15 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
 };
 
 export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
+  'runningCommands.fleet.title': 'الأوامر قيد التشغيل',
+  'runningCommands.fleet.scope':
+    'آخر التقارير من مساحات العمل المحلية المطابقة، حتى 16 أمرًا لكل جلسة. قد تكون التقارير غير مكتملة. اختر أمرًا لفتح جلسته.',
+  'runningCommands.fleet.foreground': 'الطرفية',
+  'runningCommands.fleet.background': 'طرفية الخلفية',
+  'runningCommands.fleet.monitor': 'المراقبة',
+  'runningCommands.fleet.runtimeMs': 'مدة التشغيل',
+  'runningCommands.fleet.silentMs': 'مدة الصمت',
+  'runningCommands.fleet.empty': 'لا تتوفر عينات للأوامر.',
   'sessionsOverview.modelColumn': 'النموذج',
   'sessionsOverview.selectGroup': 'تحديد المجموعة',
   'sessionsOverview.model.all': 'كل النماذج',

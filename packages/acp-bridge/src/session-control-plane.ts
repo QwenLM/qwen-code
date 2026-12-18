@@ -288,6 +288,7 @@ import {
   type BridgeRestoredSession,
   type BridgeSessionGoal,
   type BridgeSessionSummary,
+  type BridgeLiveSessionSummary,
   type SessionRetryStatus,
   type BridgeRuntimeStopRequest,
   type BridgeRuntimeStopResult,
@@ -888,6 +889,7 @@ interface SessionEntry {
   childHolds: Map<string, ActiveWorkHoldCategory> | null;
   /** `Date.now()` of the snapshot behind `childHolds`; null while unknown. */
   childHoldsAt: number | null;
+  runningCommands?: BridgeLiveSessionSummary['runningCommands'];
   /**
    * A close-if-unheld request is on the wire. Only one may be outstanding: on
    * timeout the daemon cannot tell whether the child already closed, so it
@@ -3533,6 +3535,7 @@ export function createSessionControlPlane(
             adopted.set(id, category as ActiveWorkHoldCategory);
           }
         }
+        entry.runningCommands = undefined;
         entry.childHolds = adopted;
         entry.childHoldsAt = Date.now();
       }
@@ -3624,6 +3627,7 @@ export function createSessionControlPlane(
         entry.hasRunningBackgroundTasks = running;
         markSessionCatalogChanged();
       }
+      entry.runningCommands = report?.runningCommands;
       entry.childHolds = holds;
       entry.childHoldsAt = now;
       // Only a change in whether the Session holds anything counts as
@@ -14445,17 +14449,28 @@ export function createSessionControlPlane(
       return warnings.length > 0 ? { ...result, warnings } : result;
     },
 
-    listWorkspaceSessions(workspaceCwd) {
+    listWorkspaceSessions(workspaceCwd, options) {
       if (!path.isAbsolute(workspaceCwd)) return [];
       const key =
         workspaceCwd === boundWorkspace
           ? boundWorkspace
           : canonicalizeWorkspace(workspaceCwd);
       if (key !== boundWorkspace) return [];
-      const out: BridgeSessionSummary[] = [];
+      const out: BridgeLiveSessionSummary[] = [];
       for (const entry of byId.values()) {
         if (entry.workspaceCwd === key) {
-          out.push(toSessionSummary(entry));
+          const summary: BridgeLiveSessionSummary = toSessionSummary(entry);
+          if (options?.includeRunningCommands && entry.runningCommands) {
+            const owner = channelInfoForEntry(entry)?.harness;
+            if (
+              owner?.activeWork &&
+              !owner.isDying &&
+              childHoldsAreFresh(entry, owner.activeWork)
+            ) {
+              summary.runningCommands = entry.runningCommands;
+            }
+          }
+          out.push(summary);
         }
       }
       return out;

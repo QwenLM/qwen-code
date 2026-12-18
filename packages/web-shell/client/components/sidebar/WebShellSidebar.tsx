@@ -247,6 +247,7 @@ import { SessionGroupSection } from './SessionGroupSection';
 import { SessionList } from './SessionList';
 import { SelectableSessionRow } from './SelectableSessionRow';
 import { SessionRenameEditor } from './SessionRenameEditor';
+import { CommandMarker } from '../overview/RunningCommandFleet';
 import { SessionRowMeta, hasMobileSecondaryMeta } from './SessionRowMeta';
 import { useSidebarSessionTitleSuggester } from './sessionTitleSuggestion';
 import { SidebarHoverSuppressionContext } from './sidebar-hover-suppression';
@@ -320,14 +321,17 @@ import {
   useWebShellSessions,
 } from '../../session-catalog/session-catalog-hooks';
 import {
+  getSessionCatalogStore,
   mergeWorkspacePageSessions,
   type SessionCatalogQuery,
 } from '../../session-catalog/session-catalog-store';
+import type { SessionWithRunningCommands } from '../../session-catalog/running-commands.js';
 import {
   hasLiveWork,
   sessionBlocksDelete,
 } from '../../session-catalog/session-live-work';
 import { useWorkspaceSessionLiveState } from '../../session-catalog/workspace-session-live-state';
+import { useLiveSessionCommandsWake } from './use-live-session-commands-wake';
 import { StandaloneRecents } from './StandaloneRecents';
 import { RecentSessions } from './RecentSessions';
 import { ActivityDateSessions } from './ActivityDateSessions';
@@ -2879,6 +2883,11 @@ export function WebShellSidebar({
   const primaryLiveStateGroupCatalog = primaryWorkspaceCwd
     ? liveStateGroupCatalogs.get(primaryWorkspaceCwd)
     : undefined;
+  const sessionCatalogStore = useMemo(
+    () => getSessionCatalogStore(workspace.client),
+    [workspace.client],
+  );
+  useLiveSessionCommandsWake(sessionCatalogStore, liveStateWorkspaceCwds);
   const secondaryActiveQueries = useMemo<SessionCatalogQuery[]>(
     () =>
       secondaryWorkspaceCwds.map((workspaceCwd) => ({
@@ -7148,7 +7157,7 @@ export function WebShellSidebar({
 
   const renderSessionRow = useCallback(
     (
-      session: DaemonSessionSummary,
+      session: SessionWithRunningCommands,
       options: {
         isArchived?: boolean;
         renameFormDisabled?: boolean;
@@ -7246,6 +7255,17 @@ export function WebShellSidebar({
         ) : null;
       const resolvedCwd =
         nonEmptyCwd(getSessionWorkspaceCwd(session)) ?? session.workspaceCwd;
+      const liveSession = resolvedCwd
+        ? sessionCatalogStore.getLiveSession(resolvedCwd, session.sessionId)
+        : undefined;
+      const runningCommands = liveSession
+        ? liveSession.runningCommands
+        : session.runningCommands;
+      const showCommandMarker = Boolean(
+        !standalone &&
+          session.worktree?.worktreeRemoved === undefined &&
+          runningCommands?.length,
+      );
       const detailsReadOnly =
         Boolean(standalone) ||
         resolveSessionWorkspaceScope(session).kind === 'untrusted';
@@ -7660,11 +7680,12 @@ export function WebShellSidebar({
       // stack badges move to the second line, leaving only the tree toggle
       // adjacent to the slot.
       const reserveActionsWidth = details
-        ? Boolean(tree && tree.childCount > 0)
+        ? Boolean(tree && tree.childCount > 0) || showCommandMarker
         : hasPrBadge ||
           hasGoalMarker ||
           Boolean(stackInfo) ||
-          Boolean(tree && tree.childCount > 0);
+          Boolean(tree && tree.childCount > 0) ||
+          showCommandMarker;
       const isMobileTwoLineRow =
         useActionSheet &&
         hasMobileSecondaryMeta({
@@ -7790,6 +7811,9 @@ export function WebShellSidebar({
                 className={styles.sessionTreeToggle}
                 dotClassName={styles.sessionTreeCountBadgeDot}
               />
+              {showCommandMarker && runningCommands ? (
+                <CommandMarker commands={runningCommands} />
+              ) : null}
               <SessionRowMeta
                 details={details}
                 useActionSheet={useActionSheet}
@@ -8060,6 +8084,7 @@ export function WebShellSidebar({
       getParentSessionDetails,
       getSessionStackDetails,
       stacksById,
+      sessionCatalogStore,
       language,
       t,
     ],
