@@ -1616,6 +1616,7 @@ export function createServeApp(
                 defaultSessionOwnerIndex.handleBridgeSessionLifecycle,
             }
           : {}),
+        onControlRpcOutcome: healthMonitors.recordAcpControlRpcOutcome,
         maxPendingPromptsPerSession: opts.maxPendingPromptsPerSession,
         eventRingSize: opts.eventRingSize,
         eventRingMaxBytes: opts.eventRingMaxBytes,
@@ -3048,6 +3049,7 @@ export function createServeApp(
     getLoadAdmissionSnapshot: healthMonitors.getLoadAdmissionSnapshot,
     getHostMemorySnapshot: healthMonitors.getHostMemorySnapshot,
     getDiskSpaceSnapshot: healthMonitors.getDiskSpaceSnapshot,
+    getHostResourceLimitsSnapshot: healthMonitors.getHostResourceLimitsSnapshot,
     getChildHeapPolicySnapshot: deps.managedChildProcesses
       ? () => deps.managedChildProcesses!.policy.snapshot()
       : deps.getChildHeapPolicySnapshot,
@@ -3337,8 +3339,8 @@ export function createServeApp(
       ),
     register: async (r) =>
       (
-        await import('./routes/workspace-github-prs.js')
-      ).registerWorkspaceQualifiedGitHubPrsRoutes(r, {
+        await import('./routes/workspace-github-pr-bundle.js')
+      ).registerWorkspaceGitHubPrRoutesBundle(r, {
         workspaceRegistry,
         sendBridgeError,
         mutate,
@@ -4985,7 +4987,8 @@ export function createServeApp(
   if (
     healthMonitors.loadAdmission ||
     healthMonitors.diskSpace ||
-    healthMonitors.hostMemory
+    healthMonitors.hostMemory ||
+    healthMonitors.hostResources
   ) {
     serveAppLifecycle.addAppDrain(async () => {
       healthMonitors.dispose();

@@ -23,7 +23,7 @@ import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { computeKeepaliveIntervalMs } from './server.js';
 import { runQwenServe } from './run-qwen-serve.js';
 import type { RunHandle } from './run-qwen-serve.js';
-import { Storage } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import type { BridgeEvent } from '@qwen-code/acp-bridge/eventBus';
 import { FsError } from './fs/index.js';
 import type { WorkspaceFileSystemFactory } from './fs/index.js';

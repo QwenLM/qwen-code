@@ -546,7 +546,7 @@ final class ManagedSchemaCatalog {
         try (var statement =
                 connection.prepareStatement(
                         "SELECT t.CONSTRAINT_NAME, c.CHECK_CLAUSE, " + enforcement + " FROM"
-                            + " INFORMATION_SCHEMA.TABLE_CONSTRAINTS t JOIN"
+                            + " INFORMATION_SCHEMA.TABLE_CONSTRAINTS t LEFT JOIN"
                             + " INFORMATION_SCHEMA.CHECK_CONSTRAINTS c ON c.CONSTRAINT_SCHEMA ="
                             + " t.CONSTRAINT_SCHEMA AND c.CONSTRAINT_NAME = t.CONSTRAINT_NAME WHERE"
                             + " t.TABLE_SCHEMA = ? AND t.TABLE_NAME = ? AND t.CONSTRAINT_TYPE ="
@@ -555,13 +555,16 @@ final class ManagedSchemaCatalog {
             statement.setString(2, storedName(connection, name));
             try (var result = statement.executeQuery()) {
                 while (result.next()) {
-                    if ("YES".equalsIgnoreCase(result.getString(3))) {
-                        actual.put(lower(result.getString(1)), result.getString(2));
-                    }
+                    // A disabled or unreadable CHECK is present and must still fail validation.
+                    boolean enforced = "YES".equalsIgnoreCase(result.getString(3));
+                    actual.put(lower(result.getString(1)), enforced ? result.getString(2) : null);
                 }
             }
         }
         for (CheckSpec check : checks) {
+            if (!actual.containsKey(check.name())) {
+                continue;
+            }
             String expression = check.expression();
             String stored = actual.get(check.name());
             List<String> expected = expressionTokens(expression);
@@ -576,7 +579,7 @@ final class ManagedSchemaCatalog {
                                 + "."
                                 + check.name()
                                 + " expected="
-                                + expressionTokens(expression)
+                                + expected
                                 + " actual="
                                 + (stored == null ? null : expressionTokens(stored)));
             }

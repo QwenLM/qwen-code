@@ -4,20 +4,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { Config, File } from '@qwen-code/qwen-code-core';
+import { QWEN_CODE_COMPANION_EXTENSION_NAME } from '@qwen-code/qwen-code-core/ide/constants.js';
 import {
-  type Config,
   IdeClient,
-  type File,
-  logIdeConnection,
+  IDEConnectionStatus,
+} from '@qwen-code/qwen-code-core/ide/ide-client.js';
+import { getIdeInstaller } from '@qwen-code/qwen-code-core/ide/ide-installer.js';
+import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
+import { logIdeConnection } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
+import {
   IdeConnectionEvent,
   IdeConnectionType,
-} from '@qwen-code/qwen-code-core';
-import {
-  QWEN_CODE_COMPANION_EXTENSION_NAME,
-  getIdeInstaller,
-  IDEConnectionStatus,
-  ideContextStore,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/telemetry/types.js';
 import path from 'node:path';
 import type {
   CommandContext,
