@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '../config/storage.js';
+import * as jsonl from '../utils/jsonl-utils.js';
 import { ToolCallDecision } from '../telemetry/tool-call-decision.js';
 import type { SessionMetrics } from '../telemetry/uiTelemetry.js';
 import {
@@ -138,6 +139,7 @@ describe('usage_record.jsonl incremental cache & zombie cleanup', () => {
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
     _resetReplayCacheForTest();
@@ -550,5 +552,148 @@ describe('usage_record.jsonl incremental cache & zombie cleanup', () => {
     await _flushPendingUsageSummaryCacheWritesForTest();
     const recovered = await readPersistedUsageSummaryCache(root);
     expect(recovered.has(protectedFile)).toBe(true);
+  });
+
+  it('stale-lock reclaim never deletes a fresh lock acquired by a racing reclaimer', async () => {
+    const ledger = path.join(root, 'usage_record.jsonl');
+    const lockPath = `${ledger}.lock`;
+
+    // Plant a stale lock older than the 5s threshold.
+    fs.writeFileSync(lockPath, '', 'utf8');
+    const staleSec = Math.floor(Date.now() / 1000) - 30;
+    await utimes(lockPath, staleSec, staleSec);
+
+    const origUnlink = fs.unlinkSync;
+    const origRename = fs.renameSync;
+    let raceFired = false;
+    let fresh: fs.BigIntStats | undefined;
+    // A second reclaimer removes the stale lock and acquires a fresh one at
+    // the exact moment this appender is about to destroy the lock it verified
+    // stale. Fires once, on whichever destructive call targets the lock path.
+    const fireRace = () => {
+      if (raceFired) return;
+      raceFired = true;
+      origUnlink(lockPath);
+      const fd = fs.openSync(lockPath, 'wx', 0o600);
+      fresh = fs.fstatSync(fd, { bigint: true });
+      fs.closeSync(fd);
+    };
+    vi.spyOn(fs, 'unlinkSync').mockImplementation((p) => {
+      if (String(p) === lockPath) fireRace();
+      return origUnlink(p);
+    });
+    vi.spyOn(fs, 'renameSync').mockImplementation((oldP, newP) => {
+      if (String(oldP) === lockPath) fireRace();
+      return origRename(oldP, newP);
+    });
+
+    const startedAt = Date.now();
+    appendUsageRecordsLockedSync(ledger, [makeUsageRecord('race-loser', 7)]);
+    const elapsedMs = Date.now() - startedAt;
+
+    // Availability: the loser still appends within the bounded wait.
+    expect(elapsedMs).toBeLessThan(2_000);
+    const lines = fs
+      .readFileSync(ledger, 'utf8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l) as UsageSummaryRecord);
+    expect(lines.map((r) => r.sessionId)).toEqual(['race-loser']);
+
+    // The fresh holder's lock survives with its identity intact, and no
+    // reclaim residue is left behind.
+    expect(fresh).toBeDefined();
+    expect(fs.existsSync(lockPath)).toBe(true);
+    const survivor = fs.lstatSync(lockPath, { bigint: true });
+    expect(survivor.dev).toBe(fresh!.dev);
+    expect(survivor.ino).toBe(fresh!.ino);
+    expect(
+      fs.readdirSync(root).filter((n) => n.includes('.reclaim.')),
+    ).toHaveLength(0);
+  });
+
+  it('refreshes the lock mtime during a long batch so a concurrent reclaimer cannot steal it', () => {
+    vi.useFakeTimers();
+    const start = new Date(2026, 11, 18, 10, 0, 0);
+    vi.setSystemTime(start);
+    const ledger = path.join(root, 'usage_record.jsonl');
+    const lockPath = `${ledger}.lock`;
+    const records = [
+      makeUsageRecord('batch-1', 1),
+      makeUsageRecord('batch-2', 2),
+      makeUsageRecord('batch-3', 3),
+    ];
+
+    let refreshes = 0;
+    const origUtimes = fs.utimesSync;
+    vi.spyOn(fs, 'utimesSync').mockImplementation((p, atime, mtime) => {
+      if (String(p) === lockPath) refreshes++;
+      return origUtimes(p, atime, mtime);
+    });
+
+    let midBatchAgeMs: number | undefined;
+    const origWriteLine = jsonl.writeLineSync;
+    let writes = 0;
+    vi.spyOn(jsonl, 'writeLineSync').mockImplementation((file, record) => {
+      const idx = writes++;
+      const result = origWriteLine(file, record);
+      if (idx === 0) {
+        // Simulate slow storage: the first append spans >5s of wall clock.
+        vi.setSystemTime(new Date(start.getTime() + 6_000));
+      }
+      if (idx === 1) {
+        // Past the stale threshold, the refresh must have kept the lock young
+        // enough that a concurrent reclaimer's >5s gate cannot reclaim it.
+        const st = fs.lstatSync(lockPath, { bigint: true });
+        midBatchAgeMs = Date.now() - Number(st.mtimeNs / 1_000_000n);
+      }
+      return result;
+    });
+
+    appendUsageRecordsLockedSync(ledger, records);
+
+    expect(refreshes).toBeGreaterThanOrEqual(1);
+    expect(midBatchAgeMs).toBeDefined();
+    expect(midBatchAgeMs!).toBeLessThan(5_000);
+    expect(fs.existsSync(lockPath)).toBe(false);
+    const lines = fs
+      .readFileSync(ledger, 'utf8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l) as UsageSummaryRecord);
+    expect(lines.map((r) => r.sessionId)).toEqual([
+      'batch-1',
+      'batch-2',
+      'batch-3',
+    ]);
+  });
+
+  it('a fresh-lock contender appends within the bounded wait without deleting the holder lock', () => {
+    const ledger = path.join(root, 'usage_record.jsonl');
+    const lockPath = `${ledger}.lock`;
+
+    // Hold a live (fresh) lock, as another process would.
+    const fd = fs.openSync(lockPath, 'wx', 0o600);
+    const holder = fs.fstatSync(fd, { bigint: true });
+    fs.closeSync(fd);
+
+    const startedAt = Date.now();
+    appendUsageRecordsLockedSync(ledger, [makeUsageRecord('contender', 9)]);
+    const elapsedMs = Date.now() - startedAt;
+
+    // Bounded wait: returns shortly after the 250ms retry budget, not hanging.
+    expect(elapsedMs).toBeLessThan(2_000);
+    // The record IS persisted despite losing the lock race.
+    const lines = fs
+      .readFileSync(ledger, 'utf8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l) as UsageSummaryRecord);
+    expect(lines.map((r) => r.sessionId)).toEqual(['contender']);
+    // The loser never deletes the holder's fresh lock.
+    expect(fs.existsSync(lockPath)).toBe(true);
+    const stillHeld = fs.lstatSync(lockPath, { bigint: true });
+    expect(stillHeld.dev).toBe(holder.dev);
+    expect(stillHeld.ino).toBe(holder.ino);
   });
 });

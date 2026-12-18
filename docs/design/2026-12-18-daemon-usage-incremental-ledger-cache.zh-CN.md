@@ -38,7 +38,7 @@
 ### 2. `usage_record.jsonl` 增量缓存、加锁追加与按目录僵尸清理（`usage-record-incremental-cache.ts`、`usage-summary-cache.ts`、`usageHistoryService.ts`）
 
 - 从 `parsedBytes` 增量解析 `usage_record.jsonl`（头尾锚点校验、跳过坏行不影响后续行、仅冻结新增记录）。
-- 通过 `appendUsageRecordsLockedSync`（`${target}.lock`，250ms 有界重试 + >5s 陈旧锁回收，异常时安全降级）串行化同步追加，防止多进程大行撕裂粘连。
+- 通过 `appendUsageRecordsLockedSync`（`${target}.lock`，250ms 有界重试 + >5s 陈旧锁回收，异常时安全降级）串行化同步追加，防止多进程大行撕裂粘连。陈旧锁回收采用原子所有权转移（先 rename 到私有 `.reclaim.<uuid>` 路径，复核身份后仅 unlink 该私有路径），确保不会误删竞态回收者新取的锁；批量追加期间约每 1s 刷新一次锁 mtime，避免长批次在中途被当作陈旧锁回收；有界等待取锁失败时先打 debug 日志再降级为无锁追加。
 - 用 `failedDiscoveryDirs` 集合替代全局 `hadDiscoveryDirErrors`（忽略 `ENOENT`/`ENOTDIR`），使 `pruneZombieSummaryCacheEntries` 仅保护磁盘仍存在且确实扫描失败的目录，其余失效条目全部清理。
 
 ## 设计决策、约束与风险
@@ -58,4 +58,5 @@
 ## 后续工作
 
 - 若与 `#21159` 同期合入，在 `usageHistoryService.ts` 附近协同处理极小冲突即可。
+- **已跟踪（待 `#21159` 合入后）：去重两个同级 byte-range helper。** `appendHeadAnchor`/`appendRollingAnchor` 在 `token-usage-ledger-cache.ts` 与 `usage-record-incremental-cache.ts` 中逐字节相同，chunk/`0x0a` carry 循环结构也一致，而精确区间读取器已经分叉（`readExactRange` 短读时返回截断 Buffer；`readExactHandleRange` 返回 `undefined`）。今后任何对偏移/锚点算术的修复都得改两处。应收敛为一个与记录类型无关的共享 byte-range 工具（用逐行回调参数化 parse/freeze/dropped 差异）。此项刻意延后，以避免与开放 PR `#21159` 冲突——后者正改动同一同级 helper 区域；评审接受以跟踪项替代在本 PR 内重构。
 - 活跃月 `bytesRead === stats.size` 缓存守卫（扫描中途截断竞态）与并发更新历史缓存守卫（重叠读取竞态）暂缓配确定性夹具：两者不注入调度器钩子都无法复现，且不为测试单独增加生产接缝。

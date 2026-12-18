@@ -38,7 +38,7 @@ On a live `v0.30.6` daemon, `GET /usage/dashboard` took **18,684ms** and contrib
 ### 2. Incremental `usage_record.jsonl` Cache, Locked Appends, and Scoped Zombie Pruning (`usage-record-incremental-cache.ts`, `usage-summary-cache.ts`, `usageHistoryService.ts`)
 
 - Parse `usage_record.jsonl` incrementally from `parsedBytes` with head/tail anchor validation, skipping malformed lines without breaking subsequent lines and freezing only newly appended records.
-- Serialize sync appends via `appendUsageRecordsLockedSync` (`${target}.lock` with bounded 250ms retry and >5s stale-lock reclamation, graceful fallback on lock failure).
+- Serialize sync appends via `appendUsageRecordsLockedSync` (`${target}.lock` with bounded 250ms retry and >5s stale-lock reclamation, graceful fallback on lock failure). Stale-lock reclaim is an atomic ownership transfer (rename to a private `.reclaim.<uuid>` path, then unlink only that path after re-verifying its identity) so a racing reclaimer's fresh lock is never deleted; the lock's mtime is refreshed ~every 1s during a batch so a long append is not reclaimed mid-batch; and a bounded-wait acquisition failure logs a debug trace before degrading to an unlocked append.
 - Replace global `hadDiscoveryDirErrors` with per-directory `failedDiscoveryDirs` (ignoring `ENOENT`/`ENOTDIR` for absent `chats/` dirs) so `pruneZombieSummaryCacheEntries` only protects entries under still-existing directories whose scan genuinely failed.
 
 ## Design Decisions, Constraints, and Risks
@@ -58,4 +58,5 @@ On a live `v0.30.6` daemon, `GET /usage/dashboard` took **18,684ms** and contrib
 ## Follow-up Work
 
 - Coordinate minor merge with `#21159` if both touch `usageHistoryService.ts` around discovery/sidecar probing.
+- **Tracked (after `#21159` lands): de-duplicate the sibling byte-range helpers.** `appendHeadAnchor`/`appendRollingAnchor` are byte-for-byte identical in `token-usage-ledger-cache.ts` and `usage-record-incremental-cache.ts`, and the chunk/`0x0a` carry loop is structurally the same, while the exact-range readers have already diverged (`readExactRange` returns a truncated Buffer on short read; `readExactHandleRange` returns `undefined`). Any future fix to the offset/anchor arithmetic must currently land twice. Consolidate into a shared record-agnostic byte-range utility (a per-line callback parameterizes the parse/freeze/dropped differences). This is deliberately deferred to avoid conflicting with the open `#21159`, which touches the same sibling-helper region; the reviewer accepted a tracked follow-up rather than a refactor in this PR.
 - The active-month `bytesRead === stats.size` cache guard (mid-scan truncation race) and the concurrent newer-history cache guard (overlapping-reader race) are deferred without deterministic fixtures: neither race can be reproduced without injecting scheduler hooks, and no production seam is added solely for tests.

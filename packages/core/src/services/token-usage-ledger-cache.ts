@@ -576,7 +576,8 @@ function isValidDiskSummary(
         (rec) =>
           expected.isValidRecord(rec) &&
           typeof rec.executionId === 'string' &&
-          rec.executionId.length > 0,
+          rec.executionId.length > 0 &&
+          rec.localDate.slice(0, 7) === expected.month,
       )
     ) {
       return false;
@@ -592,7 +593,10 @@ function isValidDiskSummary(
     if (
       !Array.isArray(value['latestDayRecords']) ||
       value['latestDayRecords'].length > expected.maxEvidenceRecords ||
-      !value['latestDayRecords'].every(expected.isValidRecord)
+      !value['latestDayRecords'].every(
+        (rec) =>
+          expected.isValidRecord(rec) && rec.localDate === value['latestDay'],
+      )
     ) {
       return false;
     }
@@ -678,7 +682,16 @@ export async function readCompletedMonthDiskSummary(options: {
       return undefined;
     }
     return parsed;
-  } catch {
+  } catch (error) {
+    // A missing cache file (ENOENT) is the normal cold-start path; any other
+    // failure (e.g. an unsafe cache directory) is persistent and worth a trace
+    // so a never-hitting disk summary is diagnosable. Still fall back to a full
+    // scan by returning undefined.
+    if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      debugLogger.debug(
+        `Failed to read completed-month token-usage cache for ${options.month}: ${error}`,
+      );
+    }
     return undefined;
   } finally {
     await handle?.close().catch(() => {

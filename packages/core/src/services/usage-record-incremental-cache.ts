@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createDebugLogger } from '../utils/debugLogger.js';
@@ -22,6 +23,7 @@ const TAIL_ANCHOR_BYTES = 256;
 const LOCK_RETRY_TIMEOUT_MS = 250;
 const LOCK_RETRY_STEP_MS = 5;
 const STALE_LOCK_AGE_MS = 5_000;
+const LOCK_REFRESH_INTERVAL_MS = 1_000;
 
 interface IncrementalUsageHistoryEntry {
   dev: bigint;
@@ -509,7 +511,7 @@ function acquireUsageRecordLockSync(
             again.ino === existing.ino &&
             again.mtimeNs === existing.mtimeNs
           ) {
-            fs.unlinkSync(lockPath);
+            reclaimStaleLockSync(lockPath, again);
             continue;
           }
         }
@@ -521,6 +523,61 @@ function acquireUsageRecordLockSync(
       }
       sleepSync(LOCK_RETRY_STEP_MS);
     }
+  }
+}
+
+/**
+ * Reclaims a stale lock by renaming it to a private path before unlinking, so
+ * a fresh lock a racing reclaimer acquires between the identity check and the
+ * rename is never deleted: if the rename moved a different inode than the one
+ * verified stale, it is put back untouched. A failed rename (ENOENT) means
+ * another reclaimer already removed the stale lock.
+ */
+function reclaimStaleLockSync(lockPath: string, stale: fs.BigIntStats): void {
+  const quarantined = `${lockPath}.reclaim.${randomUUID()}`;
+  try {
+    fs.renameSync(lockPath, quarantined);
+  } catch {
+    // Another reclaimer removed the stale lock first; retry until deadline.
+    return;
+  }
+  const moved = fs.lstatSync(quarantined, { bigint: true });
+  if (
+    moved.dev === stale.dev &&
+    moved.ino === stale.ino &&
+    moved.mtimeNs === stale.mtimeNs
+  ) {
+    fs.unlinkSync(quarantined);
+    return;
+  }
+  // The rename moved a fresh lock acquired after our identity check. Restore
+  // it without clobbering any newer lock, then drop our private copy.
+  try {
+    fs.linkSync(quarantined, lockPath);
+  } catch {
+    // A newer lock already exists; only the orphaned copy can be removed.
+  }
+  fs.unlinkSync(quarantined);
+}
+
+/**
+ * Refreshes the lock's mtime so a long batch held under one lock is not
+ * mistaken for a stale lock by a concurrent reclaimer. Only touches the lock
+ * while it still has the identity acquired by this appender.
+ */
+function refreshUsageRecordLockSync(lock: {
+  lockPath: string;
+  dev: bigint;
+  ino: bigint;
+}): void {
+  try {
+    const current = fs.lstatSync(lock.lockPath, { bigint: true });
+    if (current.dev === lock.dev && current.ino === lock.ino) {
+      const now = new Date();
+      fs.utimesSync(lock.lockPath, now, now);
+    }
+  } catch {
+    // Lock vanished or cannot be refreshed; release re-checks identity.
   }
 }
 
@@ -542,7 +599,10 @@ function releaseUsageRecordLockSync(lock: {
 /**
  * Serializes synchronous appends to `usage_record.jsonl` across concurrent
  * processes via a short-lived advisory lockfile so large JSONL lines and
- * multi-record batches cannot interleave or glue together.
+ * multi-record batches cannot interleave or glue together. The lock's mtime is
+ * refreshed periodically so a long batch is not reclaimed mid-append, and a
+ * bounded-wait failure degrades to an unlocked append (availability over
+ * serialization) with a debug trace.
  */
 export function appendUsageRecordsLockedSync(
   filePath: string,
@@ -550,8 +610,18 @@ export function appendUsageRecordsLockedSync(
 ): void {
   if (records.length === 0) return;
   const lock = acquireUsageRecordLockSync(filePath);
+  if (!lock) {
+    debugLogger.debug(
+      `appendUsageRecordsLockedSync: could not acquire '${filePath}.lock' within ${LOCK_RETRY_TIMEOUT_MS}ms; appending without serialization`,
+    );
+  }
+  let lastRefreshMs = Date.now();
   try {
     for (const record of records) {
+      if (lock && Date.now() - lastRefreshMs >= LOCK_REFRESH_INTERVAL_MS) {
+        refreshUsageRecordLockSync(lock);
+        lastRefreshMs = Date.now();
+      }
       jsonl.writeLineSync(filePath, record);
     }
   } finally {

@@ -5,11 +5,12 @@
  */
 
 import fs from 'node:fs';
-import { mkdtemp, rm, utimes } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '../config/storage.js';
+import { setDebugLogSession } from '../utils/debugLogger.js';
 import {
   clearTokenUsageCache,
   getTokenUsageExecutionIds,
@@ -114,6 +115,7 @@ describe('token-usage-ledger-cache (active incremental & completed disk summary)
     vi.useRealTimers();
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
+    setDebugLogSession(null);
     if (origRuntimeDir === undefined) delete process.env['QWEN_RUNTIME_DIR'];
     else process.env['QWEN_RUNTIME_DIR'] = origRuntimeDir;
     if (origQwenHome === undefined) delete process.env['QWEN_HOME'];
@@ -868,5 +870,57 @@ describe('token-usage-ledger-cache (active incremental & completed disk summary)
       structuredClone(duplicateModel.days[0].models[0]),
     );
     await expectRejected(duplicateModel);
+
+    // Date coherence: every latestDayRecords entry must carry latestDay.
+    expect(validDisk.latestDay).toBe('2026-11-11');
+    expect(validDisk.latestDayRecords).toHaveLength(1);
+    const latestDayMismatch = structuredClone(validDisk);
+    latestDayMismatch.latestDayRecords[0].localDate = '2026-11-10';
+    await expectRejected(latestDayMismatch);
+
+    // Date coherence: executionRecords must fall within the summary month.
+    const execOutOfMonth = structuredClone(validDisk);
+    execOutOfMonth.executionRecords[0].localDate = '2026-12-10';
+    await expectRejected(execOutOfMonth);
+  });
+
+  it('logs a debug trace when the completed-month disk cache fails for a non-ENOENT reason', async () => {
+    if (process.platform === 'win32') return;
+    vi.useRealTimers();
+    const completedMonth = '2026-11';
+    const file = getTokenUsageFilePath(completedMonth);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const row = makeRecord({
+      id: 'nov-dbg',
+      executionId: 'e-dbg',
+      localDate: '2026-11-10',
+      localMonth: completedMonth,
+      inputTokens: 100,
+      outputTokens: 20,
+    });
+    fs.writeFileSync(file, `${JSON.stringify(row)}\n`, 'utf8');
+
+    // A group-writable cache dir makes resolveSafeDiskCacheDir throw a
+    // persistent non-ENOENT error on every cold read.
+    const monthsDir = path.join(root, 'cache', 'token-usage-months');
+    fs.mkdirSync(monthsDir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(monthsDir, 0o777);
+
+    const sessionId = 'ledger-cache-read-test';
+    vi.stubEnv('QWEN_DEBUG_LOG_FILE', '1');
+    setDebugLogSession({ getSessionId: () => sessionId });
+
+    const streamSpy = vi.spyOn(fs, 'createReadStream');
+    const table = await loadTokenUsageDailyByModel('2026-11-01', new Map());
+    // The fallback full scan still returns the true totals.
+    expect(streamSpy).toHaveBeenCalledTimes(1);
+    expect(table.get('2026-11-10')?.get('qwen-max')?.inputTokens).toBe(100);
+
+    await vi.waitFor(async () => {
+      const log = await readFile(Storage.getDebugLogPath(sessionId), 'utf8');
+      expect(log).toContain(
+        `Failed to read completed-month token-usage cache for ${completedMonth}`,
+      );
+    });
   });
 });
