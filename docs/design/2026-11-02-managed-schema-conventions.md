@@ -14,16 +14,32 @@ Reference: the MySQL chapter, printed pages 32–35, in the
 
 ## Decisions
 
-- Give every table an unsigned auto-increment, unique `id`. Use it as the primary
-  key except on `ma_session` and `ma_tenant_guard`, which retain their original
-  business primary keys `(tenant_id, session_id)` and `(tenant_id, guard_domain)`.
-  These two tables coordinate existing records through upserts. With `id` as
-  their clustered primary key, native MySQL captured `PRIMARY` supremum locks
-  blocking unrelated Sessions, tenants and guard domains during acquisition.
-  Keep their business clustering and a separate unique `id` index to preserve
-  the existing creation and locking-read protocol. The other 36 tables keep `id`
-  primary keys and unique business keys. Business identities, tenant scoping,
-  idempotency, and fencing continue to use the original business keys.
+- Give every table an unsigned auto-increment `id` primary key and keep each
+  business key as a unique key with its original column order and collation.
+  `ma_session` and `ma_tenant_guard` coordinate their rows by business key: an
+  unconditional upsert there would hit the duplicate through the secondary
+  unique key, whose check takes next-key locks and, under `REPEATABLE READ`,
+  leaves a lock on the `PRIMARY` supremum that blocks unrelated Sessions,
+  tenants and guard domains. Acquisition therefore locks the business key first
+  (`SELECT … FOR UPDATE`), and only when no row exists runs
+  `INSERT … ON DUPLICATE KEY UPDATE` followed by a confirming
+  `SELECT … FOR UPDATE`, so a held row keeps a record lock alone. Under
+  `READ COMMITTED`, a missing-row locking read takes no gap lock and a
+  duplicate-key upsert on concurrent first creation acquires an exclusive lock
+  directly without an `S → X` upgrade. Because InnoDB duplicate checks on a
+  secondary unique index still queue a waiting next-key lock over the gap before
+  the colliding record even under `READ COMMITTED`, `ma_tenant_guard.guard_domain`
+  uses `'placement'` and `'publication'` under the standard ascending
+  `uk_ma_tenant_guard_business_key (tenant_id, guard_domain)` index (avoiding
+  `DESC` index DDL for upstream DMS compatibility). Since `'placement'` sorts
+  before `'publication'` in ascending `utf8mb4_bin` order—matching the global
+  placement-before-publication lock order—a holder's subsequent insert of
+  `'publication'` lands after `'placement'` instead of deadlocking in that gap,
+  keeping unrelated tenants and concurrent first creators free of gap-lock
+  blocking and deadlocks
+  ([#21129](https://github.com/QwenLM/qwen-code/issues/21129)). Business
+  identities, tenant scoping, idempotency, and fencing continue to use the
+  business keys.
 - Keep the existing `gmt_create` and `gmt_modified` names and all
   epoch-millisecond timestamp fields. Application clocks, lease deadlines, and
   ordered pagination depend on the current timestamp contracts.
@@ -84,30 +100,37 @@ columns and confirm that all ordinary MySQL indexes now start with `idx_`.
 
 ## Catalog validation
 
-V1 is the frozen baseline. Apply the ordered migrations on top of it without
-rewriting migration history. Validation must reject missing row IDs, incorrect
+The V1 baseline digest is pinned by `ManagedSchema.FROZEN_V1_SHA256`. Until the
+first formal Managed Agent release, in-place V1 changes re-pin that digest and
+require recreating development catalogs created from an earlier V1; ordered
+`V2+` migrations continue to apply on top of V1 without rewriting migration
+history. Validation must reject missing row IDs, incorrect
 primary or business keys, missing auto-increment behavior, changed integer
 types or signedness, and changed index prefixes. It must continue rejecting
 legacy, partial, and foreign catalogs.
-Shared Server/Broker admission and validation refuse non-strict MySQL or MariaDB
-sessions before schema writes. They accept non-strict global defaults because
-the session mode controls writes. The embedded default Managed Agent pool adds
-`STRICT_TRANS_TABLES` to every new physical MySQL or MariaDB connection, including
-replacement connections, while preserving other session modes. This removes the
-need for an embedded application to change a shared instance's global settings.
-Standalone, maintenance and custom DataSource callers remain responsible for
-initializing every connection with strict mode. Connections must retain it
-throughout operation; a startup check does not police later mode changes. No
-global SQL settings change when configuring the pool. MariaDB's
-existing global and session CHECK-enforcement requirements remain in force.
+Shared Server/Broker admission and validation refuse non-strict or
+non-`READ COMMITTED` MySQL or MariaDB sessions before schema writes. They accept
+non-strict or `REPEATABLE READ` global defaults because session settings control
+application connections. Every managed pool (standalone, embedded, and
+maintenance) and standalone `--check` preflight initialize every new physical
+MySQL or MariaDB connection — including replacement connections — with
+`STRICT_TRANS_TABLES` (preserving other session modes) and `READ COMMITTED`
+transaction isolation. This removes the need for an application to change a
+shared instance's global settings. Read-only snapshot paths and gap-dependent
+collectors explicitly pin `REPEATABLE READ` per transaction. Custom DataSource
+callers remain responsible for initializing every connection with strict mode
+and `READ COMMITTED`, and retaining them throughout operation; a startup check
+does not police later mode or isolation changes. No global SQL settings change
+when configuring the pool. MariaDB's existing global and session
+CHECK-enforcement requirements remain in force.
 
 ## Verification and acceptance
 
 - Exercise Broker and Flyway initialization, repeated validation, row ID
   generation on fresh H2 and disposable MySQL 8.4 databases.
-- Independently verify all 38 generated IDs are unique, both coordination tables
-  retain their ordered business primary keys, and the other 36 retain `id`
-  primary keys. Native concurrency checks must preserve same-key exclusion,
+- Independently verify all 38 generated IDs are unique, every table uses its
+  `id` primary key, and each business key stays unique in its original order.
+  Native concurrency checks must preserve same-key exclusion,
   independent guard domains/tenants/Sessions, concurrent first creation,
   committed migration-fence visibility, SSH overlap arbitration, publication
   ordering and bounded lifecycle completion. Existing failures remain unresolved
@@ -117,15 +140,17 @@ existing global and session CHECK-enforcement requirements remain in force.
   write the renamed columns.
 - Check snapshot/projection contracts, schema drift rejection, and relevant
   queue, publication, scheduling, Workspace and Runtime consumers.
-- Reject non-strict session modes before initialization or validation, without
-  querying global SQL defaults. Verify ordinary negative unsigned writes fail
-  under both supported strict modes on MySQL.
-- On a disposable MySQL 8.4 instance started with an empty global mode, verify
-  simultaneous pooled connections and replacements after physical connection
-  termination are strict, preserve other modes and leave global settings
-  unchanged. Disable Connector/J automatic truncation handling in this test so
-  only the pool initialization can supply strict mode. Verify H2 embedding and
-  existing MariaDB CHECK-enforcement rejection remain intact.
+- Reject non-strict session modes and non-`READ COMMITTED` session isolation
+  before initialization or validation, without querying global SQL defaults.
+  Verify ordinary negative unsigned writes fail under both supported strict
+  modes on MySQL.
+- On a disposable MySQL 8.4 instance, verify simultaneous pooled connections and
+  replacements after physical connection termination receive both
+  `STRICT_TRANS_TABLES` and `READ COMMITTED`, preserve other modes, and leave
+  global settings unchanged even when the URL requests a non-strict
+  `REPEATABLE READ` session. Disable Connector/J automatic truncation handling
+  in this test so only the pool initialization can supply strict mode. Verify H2
+  embedding and existing MariaDB CHECK-enforcement rejection remain intact.
 - Run focused local Maven checks within the module's shared validation budget;
   report full-suite and native-process gaps for CI.
 

@@ -14,6 +14,7 @@ import {
   HookType,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 import type { ManagedHookExecute } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-protocol.js';
+import { sessionIdContext } from '@qwen-code/qwen-code-core/utils/sessionIdContext.js';
 import type {
   ManagedExtensionProcessOwners,
   ManagedExtensionProcessReceipt,
@@ -22,6 +23,24 @@ import {
   ManagedHookRuntime,
   type ManagedHookDefinition,
 } from './managed-hook-runtime.js';
+
+const hookDebug = vi.hoisted(() => vi.fn());
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/debugLogger.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/utils/debugLogger.js')
+      >();
+    return {
+      ...actual,
+      createDebugLogger: (tag?: string) =>
+        tag === 'MANAGED_HOOK'
+          ? { ...actual.createDebugLogger(tag), debug: hookDebug }
+          : actual.createDebugLogger(tag),
+    };
+  },
+);
 
 const key = {
   tenantId: 'tenant',
@@ -35,9 +54,15 @@ const pin = {
 };
 let directory: string;
 let runtimes: ManagedHookRuntime[];
+let loggedSessionId: string | undefined;
 beforeEach(async () => {
   directory = await mkdtemp(path.join(tmpdir(), 'managed-hook-admission-'));
   runtimes = [];
+  loggedSessionId = undefined;
+  hookDebug.mockReset();
+  hookDebug.mockImplementation(() => {
+    loggedSessionId = sessionIdContext.getStore();
+  });
   // Timeouts are faked and nothing advances them before a first answer, so
   // that answer comes from the owner start or from the execution's end, never
   // from the 250 ms bound.
@@ -77,7 +102,8 @@ function owners() {
     mode: 'linux-cgroup' as const,
     child,
     started,
-    start: vi.fn(async () => {
+    start: vi.fn(async (input: { onSpawned?: () => void }) => {
+      input.onSpawned?.();
       markStarted();
       return { ownerId: 'owner', child };
     }),
@@ -224,5 +250,63 @@ describe('ManagedHookRuntime first answer', () => {
       state: 'settled',
       result: { success: true, outcome: 'success' },
     });
+  });
+});
+
+describe('ManagedHookRuntime execution timing', () => {
+  async function loggedStages() {
+    await vi.waitFor(() => expect(hookDebug).toHaveBeenCalledOnce());
+    expect(loggedSessionId).toBe(key.sessionId);
+    const line = String(hookDebug.mock.calls[0]![0]);
+    const stages = [...line.matchAll(/ (\w+)=(\d+\.\d)/g)];
+    const offsets = stages.map(([, , ms]) => Number(ms));
+    expect(offsets).toEqual([...offsets].sort((a, b) => a - b));
+    return { line, stages: stages.map(([, stage]) => stage) };
+  }
+
+  it('logs an async command answered before it ended', async () => {
+    const processes = owners();
+    const instance = runtime(definition(true), processes);
+
+    await instance.control('runtime-session', request());
+    processes.exit();
+
+    const { line, stages } = await loggedStages();
+    expect(line).toContain(
+      'Hook execution timing (ms): operation=execution hook=one async=true state=settled ',
+    );
+    expect(stages).toEqual([
+      'admitted',
+      'dispatched',
+      'spawned',
+      'started',
+      'answered',
+      'ended',
+      'stopped',
+      'settled',
+    ]);
+  });
+
+  it('logs a sync command answered after it settled', async () => {
+    const processes = owners();
+    const instance = runtime(definition(false), processes);
+
+    const answer = instance.control('runtime-session', request());
+    await processes.started;
+    processes.exit();
+    await answer;
+
+    const { line, stages } = await loggedStages();
+    expect(line).toContain('async=false state=settled ');
+    expect(stages).toEqual([
+      'admitted',
+      'dispatched',
+      'spawned',
+      'started',
+      'ended',
+      'stopped',
+      'settled',
+      'answered',
+    ]);
   });
 });

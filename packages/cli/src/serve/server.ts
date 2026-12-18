@@ -147,6 +147,10 @@ import {
 } from './workspace-remember.js';
 import { registerDaemonControlRoutes } from './daemon-maintenance.js';
 import type { DaemonInbox } from './inbox/collector.js';
+import {
+  createInboxRuntimeExecutorDeps,
+  resolveInboxAuditFilePath,
+} from './inbox/runtime-adapter.js';
 import { registerInboxAgentRoutes } from './routes/inbox-agent.js';
 import { registerAutofixPrSessionStartRoutes } from './routes/autofix-pr-session-start.js';
 import { createHealthRoutes } from './routes/health.js';
@@ -1476,13 +1480,14 @@ export function createServeApp(
     );
   }
   const nonLoopbackHttpOrigin = findNonLoopbackHttpOrigin(parsedAllowOrigins);
-  if (nonLoopbackHttpOrigin && !opts.token) {
+  if (nonLoopbackHttpOrigin && !authConfigured) {
     throw new Error(
       `Refusing to start with --allow-origin ${JSON.stringify(
         nonLoopbackHttpOrigin,
       )} but no bearer token configured. Non-loopback HTTP(S) browser ` +
         `origins can drive the full operator API, including code execution ` +
-        `as the daemon user. Set a token or use a loopback origin.`,
+        `as the daemon user. Set a token, configure remote OAuth, or use a ` +
+        `loopback origin.`,
     );
   }
   if (deps.managedLocalWeb) {
@@ -3062,13 +3067,25 @@ export function createServeApp(
       events: inbox.current,
       registry: workspaceRegistry,
       config: () => {
-        const { modelProviders, providerProtocol } = loadLiveSettings();
+        const { modelProviders, providerProtocol, fastModel } =
+          loadLiveSettings();
         return {
           modelProviders,
           providerProtocol,
+          ...(typeof fastModel === 'string' ? { fastModel } : {}),
           env: deps.modelSelectionBaseEnv ?? daemonEnvAtBoot,
         };
       },
+      executorDeps: createInboxRuntimeExecutorDeps({
+        workspaceRegistry,
+        archiveCoordinator,
+        requestedSessionIdAdmission,
+        isClosing: () => runtimeStopsClosing,
+        events: inbox.current,
+        daemonLog,
+        promptDeadlineMs: opts.promptDeadlineMs,
+        auditFilePath: resolveInboxAuditFilePath(workspaceRegistry, opts.port),
+      }),
     });
   }
 

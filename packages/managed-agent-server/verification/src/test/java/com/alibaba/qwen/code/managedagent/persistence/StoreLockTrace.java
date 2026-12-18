@@ -109,7 +109,7 @@ public final class StoreLockTrace extends DelegatingDataSource {
                 continue;
             }
             if (event.sql().startsWith("select tenant_id from ma_tenant_guard ")
-                    && event.sql().contains("guard_domain = 'runtime_placement' for update")
+                    && event.sql().contains("guard_domain = 'placement' for update")
                     && tenant.equals(event.arguments().get(1))) {
                 placements.add(transaction);
             }
