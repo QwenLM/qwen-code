@@ -49,6 +49,7 @@ import {
   isToolExcludedForCurrentContext,
 } from '../agents/runtime/subagent-plan-tool-policy.js';
 import { isMediaPolicyToolHiddenFromModel } from '../omni/policy/model-access.js';
+import { describeTurnedOffTools } from './turned-off-tools.js';
 const debugLogger = createDebugLogger('TOOL_SEARCH');
 
 export interface ToolSearchParams {
@@ -266,12 +267,15 @@ class ToolSearchInvocation extends BaseToolInvocation<
 
     const matches = scored.slice(0, maxResults).map((s) => s.tool.name);
     if (matches.length === 0) {
+      const turnedOff = await this.config
+        .getToolRegistry()
+        .findTurnedOffTools?.(searchTerms);
       return {
-        llmContent: `No tools found matching '${escapeJsonTagCharacters(query)}'. Try broader keywords or use \`select:ToolName\`.`,
+        llmContent: `No tools found matching '${escapeJsonTagCharacters(query)}'. ${turnedOff ? describeTurnedOffTools(turnedOff) : 'Try broader keywords or use `select:ToolName`.'}`,
         returnDisplay: `No matches for '${query}'`,
       };
     }
-    return this.returnSchemas(matches);
+    return this.returnSchemas(matches, [], searchTerms);
   }
 
   /**
@@ -315,6 +319,7 @@ class ToolSearchInvocation extends BaseToolInvocation<
   private async returnSchemas(
     names: string[],
     truncated: string[] = [],
+    searchTerms: readonly string[] = [],
   ): Promise<ToolResult> {
     if (names.length === 0) {
       return {
@@ -326,7 +331,7 @@ class ToolSearchInvocation extends BaseToolInvocation<
 
     const registry = this.config.getToolRegistry();
     const reviewed: AnyDeclarativeTool[] = [];
-    const missing: string[] = [];
+    let missing: string[] = [];
     const blocked: string[] = [];
     const bridgeUnavailable: string[] = [];
     const bridgeAvailable = isDeferredToolBridgeAvailable(registry);
@@ -427,6 +432,14 @@ class ToolSearchInvocation extends BaseToolInvocation<
       reviewed.push(tool);
     }
 
+    const turnedOff = await registry.findTurnedOffTools?.([
+      ...missing,
+      ...searchTerms,
+    ]);
+    if (turnedOff) {
+      missing = missing.filter((name) => !turnedOff.matchedNames.has(name));
+    }
+
     // Record every tool this returned, not only the currently hidden ones: a
     // tool revealed here can be hidden again later (session restore, preload
     // budget), and gating the record on the reveal state at review time made
@@ -459,6 +472,10 @@ class ToolSearchInvocation extends BaseToolInvocation<
     if (missing.length > 0) {
       const header = llmContent ? '\n\n' : '';
       llmContent += `${header}Not found: ${escapeJsonTagCharacters(missing.join(', '))}`;
+    }
+    if (turnedOff) {
+      const header = llmContent ? '\n\n' : '';
+      llmContent += `${header}${describeTurnedOffTools(turnedOff)}`;
     }
     if (ambiguous.length > 0) {
       const header = llmContent ? '\n\n' : '';
@@ -514,6 +531,8 @@ class ToolSearchInvocation extends BaseToolInvocation<
     if (reviewed.length > 0)
       displayParts.push(`Reviewed ${reviewed.length} tool(s)`);
     if (missing.length > 0) displayParts.push(`${missing.length} missing`);
+    if (turnedOff)
+      displayParts.push(`${turnedOff.requested.length} turned off`);
     if (ambiguous.length > 0)
       displayParts.push(`${ambiguous.length} ambiguous`);
     if (blocked.length > 0) displayParts.push(`${blocked.length} unavailable`);

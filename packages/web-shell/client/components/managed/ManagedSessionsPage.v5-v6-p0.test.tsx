@@ -1661,8 +1661,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
   it('renders the Managed header phase badge shrinkable and truncated inside chat-header-location', async () => {
     const summary = makeRunningSummary('s-badge', {
       title: 'Very Long Managed Session Title For Header Overlap Check',
-      phase: 'running',
-      lifecycleStatus: 'active',
+      lifecycleStatus: 'archived',
     });
     const provider = makeProvider(summary, {
       storageKey: 'test-v5-v6-header-badge',
@@ -1695,6 +1694,9 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     expect(badgeTokens).not.toContain('shrink-0');
     const textNode = badge?.querySelector('.truncate');
     expect(textNode).not.toBeNull();
+    expect(textNode?.textContent).toBe(
+      'Thinking / responding · Archived · read only',
+    );
     expect(badge?.getAttribute('title')).toBe(textNode?.textContent);
   });
 });
