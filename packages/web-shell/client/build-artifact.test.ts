@@ -1077,6 +1077,13 @@ describe('build artifact — transcript entry (#11031)', () => {
     expect(js.includes('managed.tasks.')).toBe(false);
   });
 
+  it('keeps Managed deliverable panel copy in the interactive entry', () => {
+    expect(readPackageJavascript()).toContain(
+      'managed.deliverables.turnHistory',
+    );
+    expect(readTranscriptBundle()).not.toContain('managed.deliverables.');
+  });
+
   it('keeps browser notification strings and lookups in the interactive entry only', () => {
     const js = readTranscriptBundle().replace(
       /^const __qwenWebShellCss=[^\n]*\n/,
@@ -1113,6 +1120,36 @@ describe('build artifact — transcript entry (#11031)', () => {
     // ar-transcript.ts would strip the exported document's UI copy while
     // the absence assertions below still pass.
     expect(transcript).toContain(AR_TRANSCRIPT_MESSAGES['footnotes.preview']);
+    const transcriptCatalog: Record<string, unknown> = AR_TRANSCRIPT_MESSAGES;
+    const interactiveCatalog: Record<string, unknown> = AR_INTERACTIVE_MESSAGES;
+    for (const key of [
+      'shell.card.aborted',
+      'shell.card.timedOut',
+      'shell.card.failed',
+      'shell.card.exitCode',
+      'shell.card.rerun',
+      'shell.card.edit',
+      'shell.card.stop',
+      'shell.card.openTerminal',
+      'shell.card.expand',
+      'shell.card.collapse',
+      'shell.card.copyOutput',
+    ]) {
+      expect(transcriptCatalog[key]).toBeDefined();
+      expect(interactiveCatalog[key]).toBeUndefined();
+    }
+    for (const value of [
+      AR_TRANSCRIPT_MESSAGES['shell.card.rerun'],
+      AR_TRANSCRIPT_MESSAGES['shell.card.edit'],
+      AR_TRANSCRIPT_MESSAGES['shell.card.stop'],
+      AR_TRANSCRIPT_MESSAGES['shell.card.openTerminal'],
+      AR_TRANSCRIPT_MESSAGES['shell.card.expand'],
+      AR_TRANSCRIPT_MESSAGES['shell.card.collapse'],
+      AR_TRANSCRIPT_MESSAGES['shell.card.copyOutput'],
+    ]) {
+      expect(typeof value).toBe('string');
+      expect(transcript).toContain(value as string);
+    }
     expect(Object.keys(AR_INTERACTIVE_MESSAGES).length).toBeGreaterThan(500);
     for (const key of [
       'subscription.entryDescription',

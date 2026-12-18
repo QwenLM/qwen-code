@@ -25,7 +25,7 @@ vi.mock('./standalone-update.js', () => ({ performStandaloneUpdate }));
 vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine,
 }));
-vi.mock('../i18n/index.js', () => ({
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
   t: (message: string, params?: Record<string, string | number>) =>
     params
       ? message.replace(/\{\{(\w+)\}\}/g, (match, name) =>

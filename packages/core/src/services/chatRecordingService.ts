@@ -33,10 +33,7 @@ import {
   findDeletedLegacyAgentLaunchIds,
   type RootAgentToolOwnerResolver,
 } from '../agents/agent-transcript.js';
-import {
-  getAgentLaunchPromptId,
-  getCurrentAgentId,
-} from '../agents/runtime/agent-context.js';
+import { getCurrentAgentId } from '../agents/runtime/agent-context.js';
 import { ApprovalMode } from '../config/approval-mode.js';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -95,6 +92,11 @@ import {
   writeFencedSessionAttributionSidecar,
 } from './session-attribution-sidecar.js';
 import {
+  appendFencedSessionTelemetrySidecarRecord,
+  pruneSessionTelemetrySidecar,
+  sessionTelemetrySidecarPath,
+} from './session-telemetry-sidecar.js';
+import {
   addPromptUuidToBloom,
   createPromptUuidBloom,
   decodePromptUuidBloom,
@@ -121,7 +123,7 @@ import type {
 import type { Status } from '../core/coreToolScheduler.js';
 import type { AgentResultDisplay, FileDiff } from '../tools/tools.js';
 import type { UiEvent } from '../telemetry/uiTelemetry.js';
-import { slimUiTelemetryEventForPersistence } from './ui-telemetry-persistence-slim.js';
+import { buildUiTelemetryPayload } from './chat-recording-telemetry.js';
 import type {
   FileHistorySnapshot,
   SerializedFileHistorySnapshot,
@@ -149,6 +151,7 @@ import {
   GENERATED_UI_STATE_SUBTYPE,
   prepareTranscriptRecords,
 } from '../utils/transcript-records.js';
+import { ChatSummaryState, getSummaryTurns } from './chat-summary-state.js';
 import {
   buildChatCompressionRecordPayload,
   getRecordRewindId,
@@ -166,7 +169,6 @@ import {
   messageGroupsSnapshot,
   MessageGroupDeletionError,
   parseMessageGroupTranscript,
-  rootOwnedTelemetrySubagentId,
   telemetryRecordIdentity,
   type DeleteMessageGroupsRequest,
   type DeleteMessageGroupsResult,
@@ -800,6 +802,8 @@ export interface AgentRetryRecordPayload {
 export interface ChatCompressionRecordPayload {
   /** Compression metrics/status returned by the compression service */
   info: ChatCompressionInfo;
+  /** Turn boundaries of full summaries, including ones before the retained tail. */
+  summaryTurns?: number[];
   /**
    * Snapshot of the new history contents that the model should see after
    * compression (summary turns + retained tail). Stored as Content[] for
@@ -1244,6 +1248,7 @@ interface StrictRecordAppendOptions {
   expectedBranchGeneration?: number;
   afterWrite?: (legacyConversationFile?: string) => void;
   projectPromptTitle?: boolean;
+  telemetrySidecar?: boolean;
 }
 
 interface BufferedRecordAppend {
@@ -1264,6 +1269,7 @@ export interface BranchCheckpointCursor {
 }
 
 export interface ChatRecordingRestoreState extends TelemetryDeletionIds {
+  summaryTurns?: number[];
   lastCompletedUuid: string;
   turnParentUuids: Array<string | null>;
   turnPromptIds?: Array<string | undefined>;
@@ -1319,6 +1325,7 @@ export class ChatRecordingService {
   /** Unclosed tool calls at the current active tail. */
   private pendingBranchToolCalls: BranchToolCallIdentity[] = [];
   private readonly idleTrimState = new ChatRecordingIdleTrimState();
+  private readonly summaries = new ChatSummaryState();
   private readonly config: Config;
   /**
    * Tracks the `lastRecordUuid` value just before each user turn was recorded.
@@ -2564,6 +2571,7 @@ export class ChatRecordingService {
     this.currentSessionApprovalMode = undefined;
     this.currentSessionWorkflowMode = undefined;
     this.activeBranchRecords = [];
+    this.summaries.restore();
     this.activeBranchBaseUuid = null;
     this.idleTrimState.clear();
     this.advanceBranch();
@@ -2577,7 +2585,10 @@ export class ChatRecordingService {
       return;
     }
     this.clearPrefixUuidBloom();
-    this.rebuildTurnBoundaries(sessionData.conversation.messages);
+    this.rebuildTurnBoundaries(
+      sessionData.conversation.messages,
+      sessionData.lastCompletedUuid,
+    );
     // Tracked separately from `userDisplayTextsForTitle`: that buffer keeps
     // only the newest 20 prompts, so its head is not the session's first turn.
     let firstPromptText: string | undefined;
@@ -2680,6 +2691,7 @@ export class ChatRecordingService {
     this.resetExternalRecordIndex();
     this.activeBranchBaseUuid = state.lastCompletedUuid;
     this.idleTrimState.clear();
+    this.summaries.restore(state.summaryTurns);
     this.turnParentUuids = [...state.turnParentUuids];
     this.rejectedIds = new Set(state.rejectedPromptIds);
     this.turnPromptIds = state.turnPromptIds
@@ -2838,6 +2850,7 @@ export class ChatRecordingService {
     this.activeBranchRecords = next.records;
     this.activeBranchBaseUuid = next.baseUuid;
     this.pendingBranchToolCalls = next.pendingToolCalls;
+    this.summaries.append(record, this.turnParentUuids.length);
   }
 
   /**
@@ -2994,6 +3007,10 @@ export class ChatRecordingService {
     }
     if (this.topologyFence) {
       this.topologyFence.buffered.push({ record, options });
+      return;
+    }
+    if (options?.telemetrySidecar) {
+      this.enqueueUiTelemetrySidecar(record);
       return;
     }
     const legacyConversationFile = this.writerLeaseRequired
@@ -3476,6 +3493,13 @@ export class ChatRecordingService {
         for (const id of deletionAnchor.deletedTelemetryAgentLaunchIds ?? []) {
           this.deletedTelemetryAgentLaunchIds.add(id);
         }
+        await pruneSessionTelemetrySidecar(
+          sessionTelemetrySidecarPath(
+            path.dirname(lease.transcriptPath),
+            this.getSessionId(),
+          ),
+          (record) => this.isDeletedTelemetry(record),
+        );
         const active = prepareTranscriptRecords(records)
           .records as ChatRecord[];
         this.rebuildTurnBoundaries(active);
@@ -4793,6 +4817,12 @@ export class ChatRecordingService {
       this.lastAttributionSnapshotJson = undefined;
       this.queueAttributionSidecar(undefined);
       await rewindWrite;
+      // The anchor can cut through a turn, so use the surviving checkpoint.
+      this.summaries.restore(
+        getSummaryTurns(
+          retained.findLast((record) => record.subtype === 'chat_compression'),
+        ),
+      );
       resultRecord.parentUuid = this.lastRecordUuid;
       if (
         input.options?.goalContext &&
@@ -4926,6 +4956,14 @@ export class ChatRecordingService {
     }
   }
 
+  getContextSummaryCount(): number {
+    return this.summaries.count;
+  }
+
+  setSummaryCountChangedCallback(callback?: (count: number) => void): void {
+    this.summaries.onChange = callback;
+  }
+
   /**
    * Records a chat compression checkpoint as a system record. This keeps the UI
    * history immutable while allowing resume/continue flows to reconstruct the
@@ -4959,36 +4997,17 @@ export class ChatRecordingService {
   /**
    * Records a UI telemetry event for replaying metrics on resume.
    */
-  recordUiTelemetryEvent(
-    uiEvent:
-      | UiEvent
-      | RequestLifecycleRecord
-      | ToolLifecycleRecord
-      | HookLifecycleRecord,
-  ): void {
+  recordUiTelemetryEvent(uiEvent: UiTelemetryRecordPayload['uiEvent']): void {
     try {
-      const subagentId = rootOwnedTelemetrySubagentId(uiEvent);
-      const launchPromptId = subagentId
-        ? getAgentLaunchPromptId(this.getSessionId())
-        : undefined;
-      const rootOwner =
-        subagentId && !launchPromptId
-          ? this.rootAgentToolOwners()(subagentId)
-          : undefined;
-      const rootAgentPromptId = launchPromptId ?? rootOwner?.promptId;
-      const rootAgentToolUseId = rootOwner?.callId;
       const record: ChatRecord = {
         ...this.createBaseRecord('system'),
         type: 'system',
         subtype: 'ui_telemetry',
-        systemPayload: {
-          uiEvent: slimUiTelemetryEventForPersistence(uiEvent),
-          ...(rootAgentPromptId ? { rootAgentPromptId } : {}),
-          ...(rootAgentToolUseId ? { rootAgentToolUseId } : {}),
-          ...(rootOwner?.legacyLaunchId
-            ? { rootAgentLegacyLaunchId: rootOwner.legacyLaunchId }
-            : {}),
-        } satisfies UiTelemetryRecordPayload,
+        systemPayload: buildUiTelemetryPayload(
+          uiEvent,
+          this.getSessionId(),
+          (agentId) => this.rootAgentToolOwners()(agentId),
+        ),
       };
       if (
         uiEvent['event.name'] === 'hook_lifecycle' &&
@@ -5008,10 +5027,40 @@ export class ChatRecordingService {
           );
         }
       }
-      this.appendRecord(record);
+      this.appendRecord(record, { telemetrySidecar: !this.managedSink });
     } catch (error) {
       debugLogger.error('Error saving ui telemetry record:', error);
     }
+  }
+
+  private enqueueUiTelemetrySidecar(record: ChatRecord): void {
+    const lease = this.binding?.lease;
+    if (this.writerLeaseRequired && !lease) {
+      this.enterWriteFailure(
+        new SessionWriterUnavailableError(),
+        record.sessionId,
+      );
+      return;
+    }
+    const base = lease?.transcriptPath;
+    const dir = base ? path.dirname(base) : this.ensureChatsDir();
+    const file = sessionTelemetrySidecarPath(dir, this.getSessionId());
+    const gen = lease ? undefined : this.captureLegacyArchiveGeneration();
+    this.idleTrimState.recordAppended(record, this.turnParentUuids.length);
+    this.operationTail = this.operationTail.then(async () => {
+      if (this.writeFailure) return;
+      try {
+        await appendFencedSessionTelemetrySidecarRecord(
+          file,
+          record,
+          lease,
+          gen,
+        );
+      } catch (error) {
+        this.enterWriteFailure(error, record.sessionId);
+        debugLogger.error('Error saving ui telemetry sidecar:', error);
+      }
+    });
   }
 
   getRewindTurnIndex(promptId: string): number {
@@ -5188,7 +5237,10 @@ export class ChatRecordingService {
    * the resumed session have correct boundary data. Also updates
    * `lastRecordUuid` to the last record in the chain.
    */
-  rebuildTurnBoundaries(messages: ChatRecord[]): void {
+  rebuildTurnBoundaries(
+    messages: ChatRecord[],
+    lastRecordUuidOverride?: string | null,
+  ): void {
     this.resetExternalRecordIndex();
     this.clearPrefixUuidBloom();
     const turns = collectSessionTurnState(messages, this.getSessionId());
@@ -5198,6 +5250,10 @@ export class ChatRecordingService {
     this.turnDaemonPromptIds = turns.turnDaemonPromptIds;
     this.pendingHookTurnParents.clear();
     this.activeBranchRecords = [...messages];
+    const checkpoint = messages.findLast(
+      (record) => record.subtype === 'chat_compression',
+    );
+    this.summaries.restore(getSummaryTurns(checkpoint));
     this.activeBranchBaseUuid = messages[0]?.parentUuid ?? null;
     this.idleTrimState.resetFromRestoredRecords(
       messages,
@@ -5207,9 +5263,9 @@ export class ChatRecordingService {
     this.advanceBranch();
     this.pendingBranchToolCalls = collectPendingBranchToolCalls(messages);
 
-    // Ensure lastRecordUuid points to the end of the reconstructed chain.
-    if (messages.length > 0) {
-      this.lastRecordUuid = messages[messages.length - 1].uuid;
+    // Merged sidecar events can follow the persisted main-transcript leaf.
+    if (lastRecordUuidOverride || messages.length > 0) {
+      this.lastRecordUuid = lastRecordUuidOverride || messages.at(-1)!.uuid;
       this.lastPersistedRecordUuid = this.lastRecordUuid;
     }
   }

@@ -20,6 +20,14 @@
 - `--yes`: skip the start confirmation (not honored with `--in-place` or when the PR author cannot push). Needed where no dialog can be shown.
 - Free text is passed to every fix, for example `/autofix-pr 123 do not change the public API`.
 
+## Strict Watch and Fix
+
+For a PR bound to a daemon session, select **Strict** in PR watches or use `/autofix-pr 123 --auto-workspace --watch --strict`. This adds a quality policy, not permission to edit or merge. It persists on resume. The fix agent handles trusted comments, CI failures and conflicts, audits the diff and verifies locally. The independent daemon pipeline also checks quiet HEADs. It requires two clean blind reviews, adversarial review and a real verification report for that HEAD. Findings go back for repair; a new HEAD restarts review. Missing evidence or exhausted rounds need human attention.
+
+Enable `serve.autofixPr.centralDriver` and `serve.autofixPr.audit.enabled` in operator settings. Allow at least four audit rounds (eight for a full retry) with `serve.autofixPr.audit.maxAuditRounds`. Start `qwen serve --strict-verifier /absolute/path/to/trusted-verifier`. Without a verifier, independent execution is blocked, not passed. A terminal-only watch cannot run this daemon pipeline.
+
+The operator supplies the executable outside the workspace, not through a PR or project setting (for `qwen-code` itself, install a copy of `scripts/strict-pr-verifier.mjs` outside the repo, e.g. `install -m 700 scripts/strict-pr-verifier.mjs ~/.qwen/strict-verifiers/qwen-code-strict-verifier.mjs`). It receives one JSON argument with `prKey`, `headSha`, `checkout`, and optional `baseRefName` and `headRefName`. It must independently check the exact revision, isolate untrusted code, exercise the changed behavior and redact secrets. It runs directly without a shell, with a curated non-secret environment (preserving tool `PATH`, stripping tokens, API keys, and Node loader overrides such as `NODE_OPTIONS`), bounded by the audit round timeout with process-group termination on cancellation and a 16 KiB stdout limit. Exit zero and print one JSON object repeating `prKey` and `headSha`, with `status` and concise `evidence`. For `passed`, include `scenario`, `ab` and `mutation` strings describing results or why comparisons do not apply. For `not_applicable`, require `noExecutableChange: true` and explain why. Use `failed` for a reproducible defect, `blocked` for missing prerequisites and `inconclusive` for uncertainty. The daemon checks report structure and identity, not the truth of the operator's measurements.
+
 ## Before you start
 
 - `gh` is signed in, with push access to the PR branch: write access to a same-repository PR, or your own fork, or a fork that allows edits from maintainers.

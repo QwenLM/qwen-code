@@ -21,6 +21,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
   type SetStateAction,
@@ -1010,6 +1011,20 @@ const INITIAL_WORKSPACE_EVENT_SIGNALS: DaemonWorkspaceEventSignals = {
 
 const UNHANDLED_SESSION = Symbol('unhandled session');
 
+function applyConnectionUpdate(
+  current: DaemonConnectionState,
+  update: SetStateAction<DaemonConnectionState>,
+): DaemonConnectionState {
+  const next = typeof update === 'function' ? update(current) : update;
+  if (next.contextSummaryCount === undefined) return next;
+  const sameSession =
+    next.sessionId === current.sessionId &&
+    (next.sessionContext === current.sessionContext ||
+      sessionContextKey(next.sessionContext) ===
+        sessionContextKey(current.sessionContext));
+  return sameSession ? next : { ...next, contextSummaryCount: undefined };
+}
+
 function clearNonWorkspaceSessionState(
   current: DaemonConnectionState,
 ): DaemonConnectionState {
@@ -1599,7 +1614,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   const [restoreSessionNonce, setRestoreSessionNonce] = useState(0);
   const [attachSessionNonce, setAttachSessionNonce] = useState(0);
   const [newSessionNonce, setNewSessionNonce] = useState(0);
-  const [connection, setConnection] = useState<DaemonConnectionState>({
+  const [connection, setConnection] = useReducer(applyConnectionUpdate, {
     capabilities: workspace?.capabilities,
     status: sessionContextResolutionError
       ? 'error'
@@ -1784,9 +1799,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   }
   const setConnectionSynchronous = useCallback(
     (update: SetStateAction<DaemonConnectionState>) => {
-      const next =
-        typeof update === 'function' ? update(connectionRef.current) : update;
-      connectionRef.current = next;
+      connectionRef.current = applyConnectionUpdate(
+        connectionRef.current,
+        update,
+      );
       setConnection(update);
     },
     [],
@@ -2706,6 +2722,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               setConnection((current) => ({
                 ...current,
                 sessionId: targetSessionId,
+                retryStatus: undefined,
                 error: undefined,
                 errorStatus: undefined,
                 missingSession: false,
@@ -4091,6 +4108,13 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   modelCurrent && context !== undefined
                     ? mapSessionContextReasoning(context)
                     : current.reasoning,
+                contextSummaryCount:
+                  context?.sessionId === activeSession.sessionId &&
+                  current.contextSummaryCount === atLoad.contextSummaryCount &&
+                  typeof context.state._meta?.['contextSummaryCount'] ===
+                    'number'
+                    ? context.state._meta['contextSummaryCount']
+                    : current.contextSummaryCount,
                 contextWindow:
                   modelCurrent && current.contextWindow === atLoad.contextWindow
                     ? (sessionContextWindow ?? current.contextWindow)
@@ -5046,6 +5070,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               catchingUp: false,
               backgroundTurn: undefined,
               goalState: undefined,
+              retryStatus: undefined,
               error: undefined,
               errorStatus: undefined,
             }));
@@ -5084,6 +5109,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               finishedBackgroundTurnId: undefined,
               backgroundTurnObservedAt: undefined,
               goalState: undefined,
+              retryStatus: undefined,
               error: undefined,
               errorStatus: undefined,
               missingSession: false,
@@ -5418,6 +5444,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 finishedBackgroundTurnId: undefined,
                 backgroundTurnObservedAt: undefined,
                 goalState: undefined,
+                retryStatus: undefined,
                 error: message,
                 errorStatus: resolveConnectionErrorStatus(
                   errorStatus,
@@ -5455,6 +5482,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               finishedBackgroundTurnId: undefined,
               backgroundTurnObservedAt: undefined,
               goalState: undefined,
+              retryStatus: undefined,
               error: message,
               errorStatus: resolveConnectionErrorStatus(
                 errorStatus,
@@ -5870,6 +5898,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                         finishedBackgroundTurnId: undefined,
                         backgroundTurnObservedAt: undefined,
                         goalState: undefined,
+                        retryStatus: undefined,
                         loadingTranscript: undefined,
                         catchingUp: undefined,
                       }

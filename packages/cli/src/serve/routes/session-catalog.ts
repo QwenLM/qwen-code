@@ -24,6 +24,8 @@ import type {
   BridgeSessionSummary,
 } from '../acp-session-bridge.js';
 import {
+  getPersistedSessionListCacheVersions,
+  getSessionListCacheClearEpoch,
   InvalidCursorError,
   invalidateWorkspaceSessionListCache,
   listWorkspaceSessionsForResponse,
@@ -84,6 +86,7 @@ const catalogRequestSchema = z
     options: z
       .object({
         sortBy: z.enum(SESSION_CATALOG_SORT_KEYS).optional(),
+        groupByParent: z.boolean().optional(),
         size: z.number().int().min(1).max(100).optional(),
         archiveState: z.enum(['active', 'archived']).optional(),
         view: z.literal('organized').optional(),
@@ -187,15 +190,44 @@ export interface LiveStateCatalogReconcileTarget {
   workspaceCwd: string;
 }
 
+function liveSessionReconcileSignature(session: BridgeSessionSummary): string {
+  return JSON.stringify([
+    session.updatedAt ?? null,
+    session.recencyAt ?? null,
+    session.lastUserPromptAt ?? null,
+    session.displayName ?? null,
+    session.titleSource ?? null,
+    session.parentSessionId ?? null,
+    session.sourceType ?? null,
+    session.sourceId ?? null,
+    session.scheduledTaskPending === true,
+    session.isArchived === true,
+    session.archivedAt ?? null,
+    session.worktree ?? null,
+    session.dependsOnSessionIds ?? null,
+    session.prs ?? null,
+    session.artifactCount ?? null,
+    session.artifactCountPending === true,
+    session.goal ?? null,
+    session.needsContinuation === true,
+    session.hasTurnError === true,
+    session.branch ?? null,
+    session.baseCommit ?? null,
+    session.isPinned === true,
+    session.pinnedAt ?? null,
+    session.groupId ?? null,
+    session.color ?? null,
+  ]);
+}
+
 /**
- * Tracks the last catalog version and live session membership exposed per
- * bridge by the live-state routes. When a newer version (or first exposure) is
- * observed, reconciles both catalog scopes before answering without wiping a
- * healthy watched snapshot: live sessions (current plus any that just closed
- * since the previous exposure) are marked dirty in `active`, while both
- * `active` and `archived` schedule a lightweight directory reconcile so newly
- * created or removed transcripts surface on the next catalog read. The
- * returned commit callback records the exposed version only after response
+ * Tracks the last catalog version and per-session metadata exposed per bridge
+ * by the live-state routes. First exposure and bridge generation switches
+ * reconcile both `active` and `archived` scopes; subsequent same-generation
+ * polls mark only sessions whose membership or persisted-catalog metadata
+ * changed dirty, or fall back to directory-level reconciliation when the
+ * catalog revision advanced with no live-summary delta (persisted-only writes).
+ * The returned commit callback records the exposed version only after response
  * preparation and runtime-open checks pass, so a throwing request safely
  * re-reconciles on the next poll instead of skipping an unexposed version.
  */
@@ -208,48 +240,143 @@ export function createLiveStateCatalogReconciler(): (
     AcpSessionBridge,
     {
       version: BridgeSessionCatalogVersion;
-      liveSessionIds: ReadonlySet<string>;
+      signatures: ReadonlyMap<string, string>;
+      archivedIds: ReadonlySet<string>;
     }
   >();
   return (target, catalogVersion, liveSessions) => {
     const lastExposed = lastExposedByBridge.get(target.bridge);
-    const currentLiveIds = new Set(
-      liveSessions.map((session) => session.sessionId),
-    );
-    if (
+    const currentSignatures = new Map<string, string>();
+    const currentArchivedIds = new Set<string>();
+    for (const session of liveSessions) {
+      currentSignatures.set(
+        session.sessionId,
+        liveSessionReconcileSignature(session),
+      );
+      if (session.isArchived === true) {
+        currentArchivedIds.add(session.sessionId);
+      }
+    }
+    const isFirstOrGenerationChange =
       lastExposed === undefined ||
-      lastExposed.version.generation !== catalogVersion.generation ||
-      lastExposed.version.revision !== catalogVersion.revision
-    ) {
-      const affectedLiveIds =
-        lastExposed === undefined
-          ? [...currentLiveIds]
-          : [...new Set([...currentLiveIds, ...lastExposed.liveSessionIds])];
+      lastExposed.version.generation !== catalogVersion.generation;
+    const versionChanged =
+      lastExposed !== undefined &&
+      (lastExposed.version.generation !== catalogVersion.generation ||
+        lastExposed.version.revision !== catalogVersion.revision);
+    const changedLiveIds = new Set<string>();
+    const archivedChangedIds = new Set<string>();
+    if (isFirstOrGenerationChange) {
+      for (const sessionId of currentSignatures.keys()) {
+        changedLiveIds.add(sessionId);
+        if (currentArchivedIds.has(sessionId)) {
+          archivedChangedIds.add(sessionId);
+        }
+      }
+      if (lastExposed !== undefined) {
+        for (const sessionId of lastExposed.signatures.keys()) {
+          if (!currentSignatures.has(sessionId)) {
+            changedLiveIds.add(sessionId);
+            archivedChangedIds.add(sessionId);
+          }
+        }
+      }
+    } else {
+      for (const [sessionId, signature] of currentSignatures) {
+        const previous = lastExposed.signatures.get(sessionId);
+        if (previous === undefined || previous !== signature) {
+          changedLiveIds.add(sessionId);
+        }
+        const wasArchived = lastExposed.archivedIds.has(sessionId);
+        const isArchived = currentArchivedIds.has(sessionId);
+        if (wasArchived !== isArchived) {
+          archivedChangedIds.add(sessionId);
+        }
+      }
+      for (const sessionId of lastExposed.signatures.keys()) {
+        if (!currentSignatures.has(sessionId)) {
+          changedLiveIds.add(sessionId);
+          archivedChangedIds.add(sessionId);
+        }
+      }
+    }
+    if (isFirstOrGenerationChange) {
+      // First exposure or bridge generation switch must reconcile both active
+      // and archived scopes (even when there are no live sessions or revision
+      // is unchanged) so cold persisted writes landing before any live-state
+      // call are never missed.
       reconcileWorkspaceSessionListCache({
         runtimeBaseDir: target.sessionRuntimeBaseDir,
         workspaceCwd: target.workspaceCwd,
         archiveStates: ['active'],
-        sessionIds: affectedLiveIds,
+        sessionIds: [...changedLiveIds],
       });
       reconcileWorkspaceSessionListCache({
         runtimeBaseDir: target.sessionRuntimeBaseDir,
         workspaceCwd: target.workspaceCwd,
         archiveStates: ['archived'],
       });
+    } else if (
+      changedLiveIds.size === 0 &&
+      archivedChangedIds.size === 0 &&
+      versionChanged
+    ) {
+      // Catalog revision advanced without any live session summary delta (for
+      // example a persisted-only archive, deletion, or PR backfill via
+      // markSessionCatalogChanged): reconcile both scopes at directory level.
+      // Volatile fields (clientCount, hasActivePrompt) never advance revision
+      // on AcpSessionBridge, so a revision bump always signals a real catalog
+      // write even if volatile state also flipped in the same poll window.
+      reconcileWorkspaceSessionListCache({
+        runtimeBaseDir: target.sessionRuntimeBaseDir,
+        workspaceCwd: target.workspaceCwd,
+        archiveStates: ['active'],
+        sessionIds: [],
+      });
+      reconcileWorkspaceSessionListCache({
+        runtimeBaseDir: target.sessionRuntimeBaseDir,
+        workspaceCwd: target.workspaceCwd,
+        archiveStates: ['archived'],
+      });
+    } else {
+      if (changedLiveIds.size > 0) {
+        reconcileWorkspaceSessionListCache({
+          runtimeBaseDir: target.sessionRuntimeBaseDir,
+          workspaceCwd: target.workspaceCwd,
+          archiveStates: ['active'],
+          sessionIds: [...changedLiveIds],
+        });
+      }
+      if (archivedChangedIds.size > 0) {
+        reconcileWorkspaceSessionListCache({
+          runtimeBaseDir: target.sessionRuntimeBaseDir,
+          workspaceCwd: target.workspaceCwd,
+          archiveStates: ['archived'],
+          sessionIds: [...archivedChangedIds],
+        });
+      }
     }
     return () => {
       lastExposedByBridge.set(target.bridge, {
         version: catalogVersion,
-        liveSessionIds: currentLiveIds,
+        signatures: currentSignatures,
+        archivedIds: currentArchivedIds,
       });
     };
   };
+}
+
+interface InFlightCatalogBatch {
+  controller: AbortController;
+  promise: Promise<CatalogMember[]>;
+  waiters: number;
 }
 
 export function registerSessionCatalogRoutes(
   app: Application,
   workspaceRegistry: WorkspaceRegistry,
 ): void {
+  const inFlightCatalogBatches = new Map<string, InFlightCatalogBatch>();
   app.post('/sessions/catalog', async (req, res) => {
     // Member-level 304 lives inside a 200 envelope, so no HTTP cache may store
     // the batch: a stored envelope would replay stale per-workspace metadata.
@@ -298,17 +425,51 @@ export function registerSessionCatalogRoutes(
       return;
     }
 
-    const controller = new AbortController();
-    const abort = () => controller.abort();
-    const onClose = () => {
-      if (!res.writableEnded) abort();
-    };
-    req.once('aborted', abort);
-    res.once('close', onClose);
-    if (req.aborted || res.destroyed) abort();
+    const registryKey =
+      workspaceRegistry.revision !== undefined
+        ? workspaceRegistry.revision
+        : workspaceRegistry
+            .listEntries()
+            .map((entry) => [
+              entry.workspaceId,
+              entry.workspaceCwd,
+              entry.state,
+              entry.current?.generationId ?? null,
+              entry.current?.runtime.trusted ?? null,
+            ]);
+    const archiveState = options.archiveState ?? 'active';
+    const selectionVersions = selections.map((selection) => {
+      const entry = resolveWorkspaceEntryBySelector(
+        workspaceRegistry,
+        selection.workspace,
+      );
+      const runtime = entry?.current?.runtime;
+      if (!runtime) return null;
+      const catalogVersion = runtime.bridge.getSessionCatalogVersion?.();
+      const persistedVersion = getPersistedSessionListCacheVersions({
+        runtimeBaseDir: runtime.sessionRuntimeBaseDir,
+        workspaceCwd: runtime.workspaceCwd,
+        archiveState,
+      });
+      return [
+        catalogVersion?.generation ?? null,
+        catalogVersion?.revision ?? null,
+        persistedVersion?.contentVersion ?? null,
+        persistedVersion?.sidecarVersion ?? null,
+      ];
+    });
+    const batchKey = JSON.stringify([
+      registryKey,
+      getSessionListCacheClearEpoch(),
+      selectionVersions,
+      selections,
+      parsed.data,
+    ]);
+    if (req.aborted || res.destroyed) return;
 
     const readMember = async (
       selection: (typeof selections)[number],
+      signal: AbortSignal,
     ): Promise<CatalogMember> => {
       const { workspace, cursor } = selection;
       const entry = resolveWorkspaceEntryBySelector(
@@ -380,7 +541,7 @@ export function registerSessionCatalogRoutes(
                   paginateMerged: true,
                   includeGroups,
                   options: { ...options, cursor },
-                  signal: controller.signal,
+                  signal,
                 };
                 const conditionalEtag =
                   selection.etag && selection.etag.trim() !== '*'
@@ -414,7 +575,7 @@ export function registerSessionCatalogRoutes(
                     includeGroups,
                     runtimeBaseDir: runtime.sessionRuntimeBaseDir,
                     worktreeRoot,
-                    signal: controller.signal,
+                    signal,
                     onLiveSessionsObserved: (sessions) => {
                       observedLiveSessions = sessions;
                     },
@@ -423,7 +584,7 @@ export function registerSessionCatalogRoutes(
                     },
                   },
                 );
-                controller.signal.throwIfAborted();
+                signal.throwIfAborted();
                 if (!isCurrent()) return unavailable();
                 const groups = includeGroups
                   ? (page.groups ??
@@ -431,7 +592,7 @@ export function registerSessionCatalogRoutes(
                       runtime.workspaceCwd,
                     ).listGroups()))
                   : undefined;
-                controller.signal.throwIfAborted();
+                signal.throwIfAborted();
                 if (!isCurrent()) return unavailable();
                 // Hash the selector-independent canonical member so requests
                 // addressing the same workspace by id or cwd share one ETag and
@@ -513,38 +674,84 @@ export function registerSessionCatalogRoutes(
       }
     };
 
-    const workspaces: CatalogMember[] = new Array(selections.length);
-    let nextIndex = 0;
-    try {
-      await Promise.all(
-        Array.from(
-          { length: Math.min(READ_CONCURRENCY, selections.length) },
-          async () => {
-            while (
-              !controller.signal.aborted &&
-              nextIndex < selections.length
-            ) {
-              const index = nextIndex++;
-              workspaces[index] = await readMember(selections[index]!);
-            }
-          },
-        ),
-      );
-      if (!controller.signal.aborted) {
-        addDaemonRequestAttribute(
-          'qwen-code.daemon.session_catalog.members',
-          workspaces.length,
-        );
-        addDaemonRequestAttribute(
-          'qwen-code.daemon.session_catalog.truncated',
-          workspaces.some(
-            (member) => 'truncated' in member && member.truncated === true,
+    let batch = inFlightCatalogBatches.get(batchKey);
+    if (batch !== undefined) {
+      batch.waiters += 1;
+    } else {
+      const controller = new AbortController();
+      const created: InFlightCatalogBatch = {
+        controller,
+        promise: Promise.resolve([]),
+        waiters: 1,
+      };
+      created.promise = (async () => {
+        const workspaces: CatalogMember[] = new Array(selections.length);
+        let nextIndex = 0;
+        await Promise.all(
+          Array.from(
+            { length: Math.min(READ_CONCURRENCY, selections.length) },
+            async () => {
+              while (
+                !controller.signal.aborted &&
+                nextIndex < selections.length
+              ) {
+                const index = nextIndex++;
+                workspaces[index] = await readMember(
+                  selections[index]!,
+                  controller.signal,
+                );
+              }
+            },
           ),
         );
-        res.status(200).json({ workspaces });
+        return workspaces;
+      })().finally(() => {
+        if (inFlightCatalogBatches.get(batchKey) === created) {
+          inFlightCatalogBatches.delete(batchKey);
+        }
+      });
+      inFlightCatalogBatches.set(batchKey, created);
+      batch = created;
+    }
+
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      batch.waiters -= 1;
+      if (batch.waiters === 0 && !batch.controller.signal.aborted) {
+        if (inFlightCatalogBatches.get(batchKey) === batch) {
+          inFlightCatalogBatches.delete(batchKey);
+        }
+        batch.controller.abort();
       }
+    };
+    const onAbort = () => release();
+    const onClose = () => {
+      if (!res.writableEnded) release();
+    };
+    req.once('aborted', onAbort);
+    res.once('close', onClose);
+    try {
+      if (req.aborted || res.destroyed) {
+        release();
+        return;
+      }
+      const workspaces = await batch.promise;
+      if (released || batch.controller.signal.aborted) return;
+      addDaemonRequestAttribute(
+        'qwen-code.daemon.session_catalog.members',
+        workspaces.length,
+      );
+      addDaemonRequestAttribute(
+        'qwen-code.daemon.session_catalog.truncated',
+        workspaces.some(
+          (member) => 'truncated' in member && member.truncated === true,
+        ),
+      );
+      res.status(200).json({ workspaces });
     } finally {
-      req.off('aborted', abort);
+      req.off('aborted', onAbort);
       res.off('close', onClose);
     }
   });

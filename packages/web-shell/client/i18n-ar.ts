@@ -9,6 +9,7 @@ import { MANAGED_MCP_MESSAGES_AR } from './components/managed/managed-mcp-messag
 import { MANAGED_TASK_MESSAGES_AR } from './components/managed/managed-task-messages.js';
 import { MCP_APP_MESSAGES_AR } from './mcp-app/messages.js';
 import { MESSAGE_DELETION_MESSAGES_AR } from './components/message-deletion-messages.js';
+import { TURN_BOOKMARKS_MESSAGES_AR } from './components/turn-bookmarks-messages.js';
 import { SETTINGS_MESSAGES_AR } from './settings/messages.js';
 import { TOKEN_USAGE_MESSAGES_AR } from './components/artifacts/token-usage-messages.js';
 import { COMPOSER_COMPRESSION_STRIP_MESSAGES_AR } from './components/composer/composer-compression-strip-messages.js';
@@ -29,6 +30,7 @@ import { MARKDOWN_TABLE_CONTROLS_MESSAGES_AR } from './components/messages/markd
 import { OVERVIEW_MESSAGES_AR } from './components/overview/overview-messages.js';
 import { TRANSCRIPT_TOO_LARGE_MESSAGES_AR } from './components/transcript-too-large-messages.js';
 import { EVENT_INBOX_MESSAGES_AR } from './components/event-inbox/event-inbox-messages.js';
+import { CHANNELS_HUB_MESSAGES_AR } from './components/channels/channels-hub-messages.js';
 import { SESSION_STACK_MESSAGES_AR } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_AR } from './components/sidebar/archived-sessions-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_AR } from './components/sidebar/workspace-pagination-messages.js';
@@ -38,6 +40,7 @@ import { WORKSPACE_PRS_S1_MESSAGES_AR } from './components/dialogs/workspace-prs
 import { WORKSPACE_PRS_S2_MESSAGES_AR } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_AR } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WATCH_FLEET_MESSAGES_AR } from './components/autofixPr/watch-fleet-messages.js';
+import { WATCH_FIX_CHECK_MESSAGES_AR } from './components/watch-fix-check-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_AR } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_AR } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_AR } from './components/dialogs/worktree-lock-messages.js';
@@ -57,6 +60,7 @@ export const AR: Messages = {
   ...MANAGED_TASK_MESSAGES_AR,
   ...MCP_APP_MESSAGES_AR,
   ...MESSAGE_DELETION_MESSAGES_AR,
+  ...TURN_BOOKMARKS_MESSAGES_AR,
   ...SETTINGS_MESSAGES_AR,
   ...TOKEN_USAGE_MESSAGES_AR,
   ...COMPOSER_COMPRESSION_STRIP_MESSAGES_AR,
@@ -72,6 +76,7 @@ export const AR: Messages = {
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_AR,
   ...OVERVIEW_MESSAGES_AR,
   ...EVENT_INBOX_MESSAGES_AR,
+  ...CHANNELS_HUB_MESSAGES_AR,
   ...SESSION_STACK_MESSAGES_AR,
   ...ARCHIVED_SESSIONS_MESSAGES_AR,
   ...FONT_SCALE_MESSAGES_AR,
@@ -84,6 +89,7 @@ export const AR: Messages = {
   ...WORKSPACE_PRS_S2_MESSAGES_AR,
   ...WORKSPACE_PRS_S3_MESSAGES_AR,
   ...WATCH_FLEET_MESSAGES_AR,
+  ...WATCH_FIX_CHECK_MESSAGES_AR,
   ...MANAGED_LOCAL_OPS_MESSAGES_AR,
   ...MONITOR_MESSAGES_AR,
   ...WORKTREE_LOCK_MESSAGES_AR,
