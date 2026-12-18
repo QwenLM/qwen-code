@@ -778,10 +778,12 @@ describe('token-usage-ledger-cache (active incremental & completed disk summary)
     const t1 = await loadTokenUsageDailyByModel('2026-12-01', cache);
     expect(t1.get('2026-12-18')?.get('qwen-max')?.inputTokens).toBe(600);
 
-    // Rewrite middle record with identical byte length & advance mtime.
+    // Rewrite middle record with identical byte length & advance mtime past the
+    // file's actual on-disk mtime (not the fixed fake calendar clock).
     fs.writeFileSync(file, afterContent, 'utf8');
-    const futureSec = Math.floor(Date.now() / 1000) + 10;
-    await utimes(file, futureSec, futureSec);
+    const st = fs.statSync(file);
+    const future = new Date(st.mtimeMs + 10_000);
+    await utimes(file, future, future);
 
     const t2 = await loadTokenUsageDailyByModel('2026-12-01', cache);
     expect(t2.get('2026-12-18')?.get('qwen-max')?.inputTokens).toBe(1300);

@@ -45,6 +45,8 @@ On a live `v0.30.6` daemon, `GET /usage/dashboard` took **18,684ms** and contrib
 
 - **Zero format breakage**: On-disk JSONL files remain byte-compatible; corrupted lines are tolerated identically across cold and incremental reads.
 - **Non-regular files**: Non-regular targets (e.g., FIFOs) bypass incremental caching and fall back directly to `accumulateMonthByDay`.
+- **Append-only contract**: Incremental validation checks `(dev, ino, size, mtime/ctime)` and fixed head/tail anchors. Out-of-band equal-length in-place edits to middle bytes outside those anchors, accompanied by an append, are not detected until the process restarts or an anchor/inode changes (completed-month disk summaries still invalidate on mtime); all in-repo writers only append.
+- **Symlinked chats directories**: Per-directory pruning resolves a failed `chats/` directory with `stat`, so a symlink whose target exists (even if unreadable) keeps its cached entries, while a dangling symlink (`ENOENT`/`ENOTDIR`) is treated as missing and pruned.
 - **Conflict minimization**: Heavy logic lives in two new sibling helpers (`token-usage-ledger-cache.ts`, `usage-record-incremental-cache.ts`), leaving `usageHistoryService.ts` at +9 net lines.
 
 ## Validation Plan and Acceptance Criteria

@@ -342,4 +342,41 @@ describe('usage_record.jsonl incremental cache & zombie cleanup', () => {
     expect(changed).toBe(true);
     expect([...map.keys()].sort()).toEqual([insideEacces, livePath].sort());
   });
+
+  it('pruneZombieSummaryCacheEntries follows symlinked chats dirs instead of treating them as missing', async () => {
+    if (process.platform === 'win32') return;
+    const targetDir = path.join(root, 'external-chats');
+    const symlinkProjectDir = path.join(root, 'projects', 'p-symlink');
+    const symlinkChatsDir = path.join(symlinkProjectDir, 'chats');
+    fs.mkdirSync(targetDir, { recursive: true });
+    fs.mkdirSync(symlinkProjectDir, { recursive: true });
+    fs.symlinkSync(targetDir, symlinkChatsDir, 'dir');
+    const retainedPath = path.join(symlinkChatsDir, 'secret.jsonl');
+
+    const loopProjectDir = path.join(root, 'projects', 'p-loop');
+    const loopChatsDir = path.join(loopProjectDir, 'chats');
+    fs.mkdirSync(loopProjectDir, { recursive: true });
+    fs.symlinkSync(loopChatsDir, loopChatsDir);
+    const loopPath = path.join(loopChatsDir, 'loop.jsonl');
+
+    const danglingProjectDir = path.join(root, 'projects', 'p-dangling');
+    const danglingChatsDir = path.join(danglingProjectDir, 'chats');
+    fs.mkdirSync(danglingProjectDir, { recursive: true });
+    fs.symlinkSync(path.join(root, 'missing-target'), danglingChatsDir, 'dir');
+    const danglingPath = path.join(danglingChatsDir, 'dangling.jsonl');
+
+    const map = new Map<string, unknown>([
+      [retainedPath, {}],
+      [loopPath, {}],
+      [danglingPath, {}],
+    ]);
+
+    const changed = await pruneZombieSummaryCacheEntries(
+      map,
+      new Set(),
+      new Set([symlinkChatsDir, loopChatsDir, danglingChatsDir]),
+    );
+    expect(changed).toBe(true);
+    expect([...map.keys()].sort()).toEqual([loopPath, retainedPath].sort());
+  });
 });

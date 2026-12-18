@@ -45,6 +45,8 @@
 
 - **零格式破坏**：落盘 JSONL 文件与既有工具逐字节兼容，畸形行容错在冷读与增量读下行为一致。
 - **非普通文件兜底**：FIFO 等非普通文件跳过增量缓存，直接走 `accumulateMonthByDay`。
+- **仅追加约定**：增量校验基于 `(dev, ino, size, mtime/ctime)` 与固定头/尾锚点；带外对锚点之外中段字节做等长就地改写并伴随追加时，在进程重启或锚点/inode 变化前不会被发现（完结月磁盘摘要仍按 mtime 失效）；仓库内所有写入方都只做追加。
+- **符号链接 `chats/` 目录**：按目录清理通过 `stat` 解析扫描失败的 `chats/` 目录，目标存在的符号链接（即使目标不可读）会保留其缓存条目，悬空符号链接（`ENOENT`/`ENOTDIR`）按缺失处理并清理。
 - **低冲突边界**：核心增量逻辑收拢于两个新建同级 helper（`token-usage-ledger-cache.ts`、`usage-record-incremental-cache.ts`），`usageHistoryService.ts` 仅净增 +9 行。
 
 ## 验证计划与验收标准

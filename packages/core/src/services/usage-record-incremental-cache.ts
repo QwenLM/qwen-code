@@ -563,7 +563,7 @@ export function appendUsageRecordsLockedSync(
 
 async function isDirectoryMissing(dir: string): Promise<boolean> {
   try {
-    const st = await fs.promises.lstat(dir);
+    const st = await fs.promises.stat(dir);
     return !st.isDirectory();
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
