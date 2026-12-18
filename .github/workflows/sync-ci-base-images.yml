@@ -1,0 +1,80 @@
+name: 'Sync CI Base Images to GHCR'
+
+on:
+  push:
+    branches: ['main']
+    paths:
+      - '.github/ci-base-images.json'
+      - '.github/scripts/sync-ci-base-images.mjs'
+      - '.github/workflows/sync-ci-base-images.yml'
+  workflow_dispatch:
+    inputs:
+      image:
+        description: 'Optional image id from .github/ci-base-images.json to sync'
+        type: 'string'
+        required: false
+        default: ''
+      dry_run:
+        description: 'Check GHCR mirror status without copying images'
+        type: 'boolean'
+        required: false
+        default: false
+
+concurrency:
+  group: 'sync-ci-base-images'
+  cancel-in-progress: false
+
+permissions:
+  contents: 'read'
+  packages: 'write'
+
+jobs:
+  sync:
+    name: 'Sync pinned base images'
+    if: "${{ github.repository == 'QwenLM/qwen-code' }}"
+    runs-on: 'ubuntu-latest'
+    timeout-minutes: 30
+    steps:
+      - uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: 'Ensure skopeo is installed'
+        shell: 'bash'
+        run: |-
+          set -euo pipefail
+          if ! command -v skopeo >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends skopeo
+          fi
+          skopeo --version
+
+      - name: 'Log in to GHCR'
+        shell: 'bash'
+        env:
+          GHCR_ACTOR: '${{ github.actor }}'
+          GHCR_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        run: |-
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | skopeo login ghcr.io -u "$GHCR_ACTOR" --password-stdin
+
+      - name: 'Sync pinned CI base images to GHCR'
+        shell: 'bash'
+        env:
+          IMAGE_FILTER: '${{ inputs.image }}'
+          DRY_RUN: '${{ inputs.dry_run }}'
+        run: |-
+          set -euo pipefail
+          args=()
+          if [ -n "${IMAGE_FILTER:-}" ]; then
+            args+=(--image "$IMAGE_FILTER")
+          fi
+          if [ "${DRY_RUN:-}" = 'true' ]; then
+            args+=(--dry-run)
+          fi
+          node .github/scripts/sync-ci-base-images.mjs "${args[@]}"
+
+      - name: 'Log out of GHCR'
+        if: '${{ always() }}'
+        shell: 'bash'
+        run: 'skopeo logout ghcr.io || true'

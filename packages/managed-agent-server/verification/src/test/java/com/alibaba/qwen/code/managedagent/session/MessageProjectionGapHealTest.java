@@ -8,9 +8,9 @@ import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.EventIdentity;
 import com.alibaba.qwen.code.managedagent.event.MessageMaterializer;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
-import com.alibaba.qwen.code.managedagent.persistence.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -128,12 +128,12 @@ class MessageProjectionGapHealTest {
         assertThat(store.findMaterializationTargets(32)).isEmpty();
     }
 
-    // The gap's permanence rests on the session row lock: appendEvent
-    // allocates a sequence under the same lock the scan holds. This pins
-    // that the scan really holds it — a second connection holding the lock
-    // must stall the scan.
+    // The gap's permanence rests on the event stream row lock: every event
+    // appender allocates a sequence under the same ma_event_stream lock the
+    // scan holds. This pins that the scan really holds it — a second
+    // connection holding the stream lock must stall the scan.
     @Test
-    void theScanHoldsTheSessionRowLockForTheWholeBatch() throws Exception {
+    void theScanHoldsTheEventStreamRowLockForTheWholeBatch() throws Exception {
         ManagedAgentStore store = store();
         String sessionId = store.insertSessionCommand(TENANT,
                 "CREATE_SESSION", "create", "digest", "qwen-code", null, null,
@@ -147,8 +147,10 @@ class MessageProjectionGapHealTest {
         try {
             blocker.setAutoCommit(false);
             try (var statement = blocker.prepareStatement(
-                    "SELECT session_id FROM ma_session WHERE"
-                            + " tenant_id = ? AND session_id = ? FOR UPDATE")) {
+                    "SELECT covered_sequence FROM ma_event_stream WHERE"
+                            + " tenant_id = ? AND session_id = ? AND"
+                            + " stream_kind = 'SESSION' AND stream_id = ''"
+                            + " FOR UPDATE")) {
                 statement.setString(1, TENANT);
                 statement.setString(2, sessionId);
                 statement.executeQuery();
@@ -166,6 +168,63 @@ class MessageProjectionGapHealTest {
             scans.shutdownNow();
         }
         assertThat(covered(sessionId)).isEqualTo(3);
+    }
+
+    @Test
+    void theScanDoesNotWaitForTheSessionRowLock() throws Exception {
+        ManagedAgentStore store = store();
+        String sessionId = store.insertSessionCommand(TENANT,
+                "CREATE_SESSION", "create", "digest", "qwen-code", null, null,
+                List.of(), null).sessionId();
+        materialize(store, sessionId);
+        insertGapEvent(sessionId, 2, "turn-unlocked", "item.output_text.delta",
+                "{\"text\":\"runs while session locked\",\"itemId\":\"item-2\"}");
+
+        Connection blocker = dataSource.getConnection();
+        ExecutorService scans = Executors.newSingleThreadExecutor();
+        try {
+            blocker.setAutoCommit(false);
+            try (var statement = blocker.prepareStatement(
+                    "SELECT session_id FROM ma_session WHERE"
+                            + " tenant_id = ? AND session_id = ? FOR UPDATE")) {
+                statement.setString(1, TENANT);
+                statement.setString(2, sessionId);
+                statement.executeQuery();
+            }
+            var scan = scans.submit(() -> {
+                materialize(store, sessionId);
+                return null;
+            });
+            scan.get(5, TimeUnit.SECONDS);
+            blocker.rollback();
+        } finally {
+            blocker.close();
+            scans.shutdownNow();
+        }
+        assertThat(covered(sessionId)).isEqualTo(2);
+        assertThat(partCount(sessionId, "runs while session locked")).isEqualTo(1);
+    }
+
+    @Test
+    void aRetiredSessionSkipsMaterializationWithoutWritingMessages() {
+        ManagedAgentStore store = store();
+        String sessionId = store.insertSessionCommand(TENANT,
+                "CREATE_SESSION", "create", "digest", "qwen-code", null, null,
+                List.of(), null).sessionId();
+        materialize(store, sessionId);
+        insertGapEvent(sessionId, 2, "turn-retired", "item.output_text.delta",
+                "{\"text\":\"must not resurrect\",\"itemId\":\"item-retired\"}");
+        jdbc.update("UPDATE ma_session SET retired_at = ? WHERE tenant_id = ? AND session_id = ?",
+                now.get(), TENANT, sessionId);
+
+        StoreModels.MaterializationResult result = transactions.execute(transaction ->
+                store.materializeNextBatch(TENANT, sessionId, 200));
+
+        assertThat(result.advanced()).isFalse();
+        assertThat(result.coveredSequence()).isEqualTo(1);
+        assertThat(covered(sessionId)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_message WHERE tenant_id = ? AND session_id = ?",
+                Integer.class, TENANT, sessionId)).isZero();
     }
 
     // The skipped range may have carried a turn's terminal event, whose
@@ -315,7 +374,7 @@ class MessageProjectionGapHealTest {
     private long covered(String sessionId) {
         return jdbc.queryForObject("SELECT covered_sequence FROM"
                         + " ma_event_stream WHERE tenant_id = ? AND session_id"
-                        + " = ? AND stream_kind = 'SESSION' AND stream_id = X''",
+                        + " = ? AND stream_kind = 'SESSION' AND stream_id = ''",
                 Long.class, TENANT, sessionId);
     }
 
@@ -371,7 +430,7 @@ class MessageProjectionGapHealTest {
                 EventIdentity.PROJECTION_VERSION, null, null);
         jdbc.update("UPDATE ma_event_stream SET last_sequence = ?"
                         + " WHERE tenant_id = ? AND session_id = ? AND"
-                        + " stream_kind = 'SESSION' AND stream_id = X''",
+                        + " stream_kind = 'SESSION' AND stream_id = ''",
                 sequence, TENANT, sessionId);
     }
 
@@ -398,6 +457,6 @@ class MessageProjectionGapHealTest {
             public Instant instant() {
                 return Instant.ofEpochMilli(now.get());
             }
-        }, ignored -> {}, new ManagedWorkspaceRegistry(jdbc), new ManagedAgentProperties(), new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
+        }, ignored -> {}, new JdbcManagedWorkspaceRegistry(jdbc), new ManagedAgentProperties(), new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
     }
 }

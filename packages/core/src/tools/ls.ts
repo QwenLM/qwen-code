@@ -23,6 +23,8 @@ import { ToolDisplayNames, ToolNames } from './tool-names.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { Storage } from '../config/storage.js';
 import { getMemoryBaseDir } from '../memory/paths.js';
+import { raceWithAbort } from '../utils/race-with-abort.js';
+import { getCurrentToolCallSource } from '../code-mode/tool-call-runtime.js';
 
 const debugLogger = createDebugLogger('LS');
 
@@ -167,9 +169,14 @@ class LSToolInvocation extends BaseToolInvocation<LSToolParams, ToolResult> {
    * Executes the LS operation with the given parameters
    * @returns Result of the LS operation
    */
-  async execute(_signal: AbortSignal): Promise<ToolResult> {
+  execute(signal: AbortSignal): Promise<ToolResult> {
+    return raceWithAbort(signal, () => this.listDirectory(signal));
+  }
+
+  private async listDirectory(signal: AbortSignal): Promise<ToolResult> {
     try {
       const stats = await fs.stat(this.params.path);
+      signal.throwIfAborted();
       if (!stats) {
         // fs.statSync throws on non-existence, so this check might be redundant
         // but keeping for clarity. Error message adjusted.
@@ -188,11 +195,14 @@ class LSToolInvocation extends BaseToolInvocation<LSToolParams, ToolResult> {
       }
 
       const files = await fs.readdir(this.params.path);
+      signal.throwIfAborted();
+      const codeMode = getCurrentToolCallSource()?.kind === 'code_mode';
       if (files.length === 0) {
         // Changed error message to be more neutral for LLM
         return {
           llmContent: `Directory ${this.params.path} is empty.`,
           returnDisplay: `Directory is empty.`,
+          ...(codeMode && { codeModeData: { entries: [], truncated: false } }),
         };
       }
 
@@ -217,6 +227,7 @@ class LSToolInvocation extends BaseToolInvocation<LSToolParams, ToolResult> {
         });
 
       const entries = [];
+      let skippedEntry = false;
       for (const relativePath of filteredPaths) {
         const fullPath = path.resolve(this.config.getTargetDir(), relativePath);
 
@@ -237,7 +248,9 @@ class LSToolInvocation extends BaseToolInvocation<LSToolParams, ToolResult> {
         } catch (error) {
           // Log error internally but don't fail the whole listing
           debugLogger.warn(`Error accessing ${fullPath}: ${error}`);
+          skippedEntry = true;
         }
+        signal.throwIfAborted();
       }
 
       // Sort entries (directories first, then alphabetically)
@@ -290,8 +303,18 @@ class LSToolInvocation extends BaseToolInvocation<LSToolParams, ToolResult> {
       return {
         llmContent: resultMessage,
         returnDisplay: displayMessage,
+        ...(codeMode && {
+          codeModeData: {
+            entries: entriesToShow.map(({ name, isDirectory }) => ({
+              name,
+              isDirectory,
+            })),
+            truncated: truncated || skippedEntry,
+          },
+        }),
       };
     } catch (error) {
+      signal.throwIfAborted();
       const errorMsg = `Error listing directory: ${error instanceof Error ? error.message : String(error)}`;
       return this.errorResult(
         errorMsg,
@@ -307,6 +330,7 @@ class LSToolInvocation extends BaseToolInvocation<LSToolParams, ToolResult> {
  */
 export class LSTool extends BaseDeclarativeTool<LSToolParams, ToolResult> {
   static readonly Name = ToolNames.LS;
+  override readonly codeModeResultKind = 'entries';
 
   constructor(private config: Config) {
     super(

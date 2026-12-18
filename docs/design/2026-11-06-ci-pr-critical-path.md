@@ -58,11 +58,14 @@ inputs, and a single required aggregate check. Each is a follow-up.
 flowchart LR
     C[Classify PR] --> B[test_build<br/>restore base build, build once<br/>+ bundle closure / core subpath checks]
     C --> L[Lint & Static]
-    B --> U[unit shards 1..8]
-    B --> I[no-AK integration shards 1..3]
-    B --> W[web-shell smoke shards 1..4]
+    B --> U[unit shards 1..2]
+    B --> I[no-AK integration shards 1..2]
     U --> T{{Test ubuntu}}
     I --> R{{Integration Tests no-AK, No Sandbox}}
+    B -.->|off the PR critical path| W[web-shell smoke shards 1..4]
+    L --> W
+    T --> W
+    R --> W
     W --> WR{{web-shell E2E Smoke}}
 ```
 
@@ -87,13 +90,17 @@ host.
 
 - `integration_no_ak` needs `test_build`, installs with
   `QWEN_SKIP_PREPARE=1`, downloads and unpacks `unit-test-tree` the same way
-  the unit shards do, and runs as three shards
-  (`--shard=N/3`; `typecheck:integration` on shard 1). A new
+  the unit shards do, and runs as two shards
+  (`--shard=N/2`; `typecheck:integration` on shard 1). A new
   `integration_no_ak_result` job carries the required name
   `Integration Tests (no-AK, No Sandbox)` and passes only when the build and
   every shard pass.
 - `web_shell_e2e_smoke` drops its hash/restore/build/pack/save steps, needs
-  `test_build`, and unpacks the same tree.
+  `test_build`, and unpacks the same tree. On pull requests it also needs
+  `lint_and_static`, `test_ubuntu` and `integration_no_ak_result` and starts
+  only after all three pass, so browser smoke does not take runner capacity
+  before the required checks. Manual dispatch keeps its ungated `if`, but
+  `needs` still delays it behind Lint and Test.
 - `test_build` builds with `DEV=true`, whose only effect is writing
   `dist/esbuild.json`, and then runs `Check serve fast-path bundle closure`
   and `Check core subpath exports resolve` against the built tree (under two
@@ -101,6 +108,22 @@ host.
   generator imports core's `dist`. All three leave `Lint & Static`, which
   only had `dist` because the bundle check built it, and stay required
   through `Test (ubuntu-latest, Node 22.x)`.
+
+### Browser smoke and test archive size
+
+Playwright splits smoke tests by file across four runners. The shard name and
+both launch commands use the matrix size. Each runner keeps two workers to
+limit contention. Only shard 1 runs the transcript check. Replaying the
+[previous run](https://github.com/QwenLM/qwen-code/actions/runs/49299892368)
+against the new lists assigned all 964 cases exactly once. With two workers
+per shard, the estimated longest browser step fell from 62.0 to 34.9 minutes.
+This estimate excludes queueing, setup and changes in host load.
+
+Only the test archive uses XZ (preset 3, two threads) and omits TypeScript
+incremental state and compiled CLI and core test copies. Vitest reads the
+source tests. Build caches stay intact. Repacking the same tree reduced it
+from 137.7 to 85.7 MB. With one download per shard, six downloads become
+eight and total transfer falls from 826 to 686 MB. Linux runners need XZ.
 
 ### Smaller changes
 
@@ -127,13 +150,15 @@ host.
 | Run the bundle checks in `test_build`, not in a new job       | A new job would duplicate the ~150-line pre-checkout prelude, which cannot be a local composite action because it runs before checkout |
 | Drop the arch from the cache key instead of relabelling hosts | The mixed pool is intentional; the one native output is cheap to recopy                                                                |
 | Restore by base commit, not merge-base                        | `pull_request.base.sha` is in the event payload and its `main` push saved exactly that key; merge-base needs history or an API call    |
-| Three integration shards                                      | ~17 minutes of serial files become about 6 per shard, matching the unit lane                                                           |
+| Two integration shards                                        | ~17 minutes of serial files become about 8–9 per shard; the unit lane was since re-sharded 8→2, so it no longer matches this           |
 
 ## Risks
 
 - **Integration and the browser smoke now wait for `test_build`.** With the
   cache restoring the base build, `test_build` should take about 3–4
   minutes, less than the ~10 minutes each lane spent building.
+- **Browser smoke runs after the required checks on pull requests**, so its
+  verdict arrives later, after the longest required lane.
 - **The first runs after merge start cold**, because the key format changed.
   They stay cold until `main` pushes save `v2` entries.
 - **Cross-arch trees** were already used before this change (ARM64-built
@@ -163,4 +188,10 @@ host.
 - The no-AK integration gate and the web-shell smoke no longer run a build.
 - `Lint & Static` no longer builds or bundles.
 - After `main` has saved `v2` entries, the required-path median drops below 15
-  minutes over 20 runs.
+  minutes over 20 runs. Superseded by the later shard reduction (unit 8→2,
+  smoke 4→2, integration 3→2) for reliability. At that point, the two-shard
+  smoke lane took about 26 minutes.
+- When restoring four smoke shards, verify identical test lists without
+  duplicates, successful unpacking in all three lanes and unchanged runtime
+  files and permissions. Compare queue time, runner minutes, download retries,
+  timeouts and the slowest shard against the two-shard baseline.

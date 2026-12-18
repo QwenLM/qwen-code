@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { randomUUID } from '../utils/random-uuid.js';
+import { resumeAudioContextAfterMic } from '../utils/audio-context-resume.js';
 import {
   useCallback,
   useEffect,
@@ -195,9 +197,7 @@ function describeShareError(error: unknown): string {
 }
 
 function randomNonce(): string {
-  return typeof crypto.randomUUID === 'function'
-    ? crypto.randomUUID()
-    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  return randomUUID();
 }
 
 export function useLiveBrowserHost({
@@ -514,6 +514,15 @@ export function useLiveBrowserHost({
           return;
         }
         resourcesRef.current.stream = stream;
+        // iOS Safari can interrupt or suspend existing AudioContexts while
+        // getUserMedia switches AVAudioSession to PlayAndRecord.
+        if (capture.state !== 'running' || playback.state !== 'running') {
+          await Promise.all([
+            resumeAudioContextAfterMic(capture),
+            resumeAudioContextAfterMic(playback),
+          ]);
+          if (!isCurrent()) return;
+        }
 
         const player = new PcmPlayer(playback);
         resourcesRef.current.player = player;

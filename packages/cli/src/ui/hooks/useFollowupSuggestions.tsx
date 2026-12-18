@@ -12,9 +12,9 @@ import { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import {
   INITIAL_FOLLOWUP_STATE,
   createFollowupController,
-  logPromptSuggestion,
-  PromptSuggestionEvent,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/followup/followupState.js';
+import { logPromptSuggestion } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
+import { PromptSuggestionEvent } from '@qwen-code/qwen-code-core/telemetry/types.js';
 import type { FollowupState, Config } from '@qwen-code/qwen-code-core';
 
 // Re-export for consumers that import from here

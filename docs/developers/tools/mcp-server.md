@@ -61,7 +61,7 @@ The `mcp` object in your `settings.json` allows you to define global rules for a
 
 - **`mcp.serverCommand`** (string): A global command to start an MCP server.
 - **`mcp.allowed`** (array of strings): A list of MCP server names to allow. If this is set, only servers from this list (matching the keys in the `mcpServers` object) will be connected to.
-- **`mcp.excluded`** (array of strings): A list of MCP server names to exclude. Servers in this list will not be connected to.
+- **`mcp.excluded`** (array of strings): A denylist of MCP server names and glob patterns. `*` matches any sequence of characters and `?` matches one character. Outside safe and bare modes, the built-in first-party `channel_loop` runtime server is exempt from `mcp.excluded` glob wildcards. Add the exact `"channel_loop"` entry to `mcp.excluded` to disable it. Safe and bare modes skip `mcp.excluded` from settings. Use `--disable-mcp-server channel_loop` in those modes.
 
 **Example:**
 
@@ -547,6 +547,13 @@ Once discovered, MCP tools are available to the Qwen model like built-in tools. 
 
 ## Status Monitoring and Troubleshooting
 
+HTTP MCP transports reject redirects to a different origin (scheme, host, or
+port) to avoid forwarding credentials to another endpoint. If the connection
+reports that a redirect was not followed, configure the final MCP endpoint
+directly and verify that it is trusted before supplying credentials. Ordinary
+MCP connections can follow same-origin redirects. Credentialed Agent Plugin
+connections refuse redirects even within the same origin.
+
 ### Connection States
 
 The MCP integration tracks several states:
@@ -710,10 +717,13 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 
-const server = new McpServer({
-  name: 'prompt-server',
-  version: '1.0.0',
-});
+const server = new McpServer(
+  {
+    name: 'prompt-server',
+    version: '1.0.0',
+  },
+  { maxToolInputElements: 100_000 },
+);
 
 server.registerPrompt(
   'poem-writer',

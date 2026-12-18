@@ -12,6 +12,7 @@ import { createServer as createHttpServer } from 'node:http';
 import path from 'node:path';
 import WebSocket from 'ws';
 import type { ManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
+import { parseManagedExecutionEvidence } from '@qwen-code/qwen-code-core/managed-runtime/managed-execution-diagnostics.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   fakeToolCall,
@@ -98,13 +99,14 @@ afterEach(async ({ task }) => {
 async function start(
   handler: FakeOpenAIHandler = () => ({ content: 'HOSTED_REPLY' }),
   options: Parameters<HostedHarnessProcess['start']>[1] = {},
+  supportedStorageVersion: 2 | 4 = 2,
 ) {
   cli = new HostedHarnessProcess();
   clientId = '';
   model = await startFakeOpenAIServer(handler);
   await cli.start(model.baseUrl, options);
   sessionId = randomUUID();
-  store = await startHostedSessionStore(sessionId);
+  store = await startHostedSessionStore(sessionId, { supportedStorageVersion });
 }
 
 function connection() {
@@ -254,29 +256,43 @@ async function assertPortReleased(url: string) {
   await new Promise<void>((resolve) => server.close(() => resolve()));
 }
 
+async function startWorkspaceBroker() {
+  const requests: string[] = [];
+  broker = createHttpServer((req, res) => {
+    requests.push(req.url ?? '');
+    req.resume();
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url?.endsWith('/runtimes:warm')) res.end('{}');
+    else if (req.url?.endsWith('/tool-sessions:active-holds'))
+      res.end(JSON.stringify({ heldRuntimeSessionIds: [] }));
+    else
+      res
+        .writeHead(404)
+        .end(JSON.stringify({ code: 'unexpected_runtime_work' }));
+  });
+  broker.listen(0, '127.0.0.1');
+  await once(broker, 'listening');
+  const address = broker.address();
+  if (!address || typeof address === 'string')
+    throw new Error('Missing broker port');
+  return {
+    requests,
+    extraArgs: [
+      '--managed-runtime-broker-url',
+      `http://127.0.0.1:${address.port}`,
+      '--managed-runtime-broker-token',
+      'workspace-fixture',
+    ],
+  };
+}
+
 describe(
   'Hosted packaged no-tool process',
   { timeout: 90_000, retry: 0 },
   () => {
     it('keeps basic tools and Shell todos across a packaged session reload', async () => {
-      const brokerRequests: string[] = [];
-      broker = createHttpServer((req, res) => {
-        brokerRequests.push(req.url ?? '');
-        req.resume();
-        res.setHeader('Content-Type', 'application/json');
-        if (req.url?.endsWith('/runtimes:warm')) res.end('{}');
-        else if (req.url?.endsWith('/tool-sessions:active-holds'))
-          res.end(JSON.stringify({ heldRuntimeSessionIds: [] }));
-        else
-          res
-            .writeHead(404)
-            .end(JSON.stringify({ code: 'unexpected_runtime_work' }));
-      });
-      broker.listen(0, '127.0.0.1');
-      await once(broker, 'listening');
-      const address = broker.address();
-      if (!address || typeof address === 'string')
-        throw new Error('Missing broker port');
+      const { extraArgs, requests: brokerRequests } =
+        await startWorkspaceBroker();
       const todos = [
         { id: 'basic', content: 'Persist a Shell todo', status: 'pending' },
       ];
@@ -289,14 +305,7 @@ describe(
                 ],
               }
             : { content: 'BASIC_TOOLS_OK' },
-        {
-          extraArgs: [
-            '--managed-runtime-broker-url',
-            `http://127.0.0.1:${address.port}`,
-            '--managed-runtime-broker-token',
-            'basic-tools-fixture',
-          ],
-        },
+        { extraArgs },
       );
       const created = await json<{ clientId: string }>('/session', {
         sessionId,
@@ -371,6 +380,126 @@ describe(
       ).toBe(true);
       await json(`/session/${sessionId}`, undefined, 204, 'DELETE');
       expect(store!.failures).toEqual([]);
+    });
+
+    it('uses the pinned external Workspace model and instructions after reload', async () => {
+      const modelId = 'external-revision-one';
+      const marker = 'EXTERNAL_REVISION_ONE_INSTRUCTIONS';
+      const { extraArgs } = await startWorkspaceBroker();
+      await start(undefined, { extraArgs, additionalModel: modelId });
+      const pin = {
+        agentId: `agent_${'a'.repeat(32)}`,
+        revision: '1',
+        digest: 'b'.repeat(64),
+      };
+      const session = {
+        sessionId,
+        sessionScope: 'thread',
+        toolProfile: 'hosted-workspace-external-files/1',
+        managedSessionStore: connection(),
+      };
+      const created = await json<{ clientId: string }>('/session', {
+        ...session,
+        approvalMode: 'default',
+        agentDefinition: {
+          ...pin,
+          model: { id: modelId },
+          instructionsRef: await store!.publishInstructions(marker),
+        },
+      });
+      clientId = created.clientId;
+      await json(`/session/${sessionId}/detach`, {}, 204);
+      const route = `/session/${sessionId}/load`;
+      const conflict = await json<{ error: string }>(
+        route,
+        {
+          ...session,
+          agentDefinition: { ...pin, revision: '2', digest: 'c'.repeat(64) },
+        },
+        409,
+      );
+      expect(conflict.error).toBe('hosted_agent_definition_conflict');
+      const loaded = await json<{ clientId: string }>(route, {
+        ...session,
+        agentDefinition: pin,
+      });
+      clientId = loaded.clientId;
+      const turn = payload('Report readiness.');
+      await submit(turn);
+      assertCompleted(await settled(), turn.promptId, 'HOSTED_REPLY');
+      expect(model!.requests).toHaveLength(1);
+      const { body } = model!.requests[0];
+      expect(body.model).toBe(modelId);
+      const messages = body.messages as Array<{
+        role: string;
+        content: unknown;
+      }>;
+      expect(
+        JSON.stringify(messages.filter(({ role }) => role === 'system')),
+      ).toContain(marker);
+    });
+
+    it('persists an execution diagnostic epoch through packaged text output, replay and reload', async () => {
+      await start(undefined, {}, 4);
+      await open();
+      const body = payload('COLLECT_DIAGNOSTIC_EPOCH');
+      const receipt = await submit(body);
+      assertCompleted(await settled(), body.promptId, 'HOSTED_REPLY');
+      const evidence = async () => {
+        const messages = (await store!.scan()).events.filter(
+          (event) =>
+            event.kind === 'message.committed' &&
+            event.payload['role'] === 'assistant',
+        );
+        return Promise.all(
+          messages.map(async (event) => {
+            const ref = event.payload[
+              'diagnosticsRef'
+            ] as unknown as ManagedSessionDurableRef;
+            expect(ref).toMatchObject({
+              kind: 'managed-execution-diagnostics',
+              schemaVersion: 1,
+            });
+            return {
+              eventId: event.eventId,
+              facts: parseManagedExecutionEvidence(
+                await store!.readResource(ref),
+              ),
+            };
+          }),
+        );
+      };
+      const first = await evidence();
+      expect(first).toHaveLength(1);
+      expect(first[0].facts).toMatchObject({
+        schemaVersion: 1,
+        reducerVersion: 1,
+        startEventId: first[0].eventId,
+        sourceEventId: first[0].eventId,
+        observations: [],
+        omittedObservationCount: 0,
+      });
+      const committed = (await store!.scan()).committed;
+      expect(await submit(body)).toEqual(receipt);
+      expect((await store!.scan()).committed).toBe(committed);
+      expect(await evidence()).toEqual(first);
+      expect(model!.requests).toHaveLength(1);
+      await json(`/session/${sessionId}/detach`, {}, 204);
+      await open(true);
+      const next = payload('AFTER_DIAGNOSTIC_RELOAD');
+      await submit(next);
+      assertCompleted(await settled(), next.promptId, 'HOSTED_REPLY');
+      const restored = await evidence();
+      expect(restored).toHaveLength(2);
+      expect(restored[0]).toEqual(first[0]);
+      expect(restored[1].facts).toMatchObject({
+        epochId: first[0].facts.epochId,
+        startEventId: first[0].eventId,
+        sourceEventId: restored[1].eventId,
+        observations: [],
+      });
+      expect(restored[1].eventId).not.toBe(first[0].eventId);
+      expect(model!.requests).toHaveLength(2);
     });
 
     it('initializes a fresh canonical Session and replays committed text without duplicate inference', async () => {

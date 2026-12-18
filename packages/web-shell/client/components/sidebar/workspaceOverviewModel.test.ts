@@ -17,6 +17,7 @@ import {
   isOverviewFacetKnown,
   isRuntimeDiscoveredFacet,
   mergeOverviewSnapshots,
+  overviewDetail,
   overviewFacetHasIssue,
   summarizeChannels,
   summarizeExtensions,
@@ -100,7 +101,13 @@ describe('summarizeHooks', () => {
         hooks: [{ name: 'a' }, { name: 'b' }] as never,
         events: { BeforeTool: {} } as never,
       }),
-    ).toEqual({ initialized: true, count: 2, disabled: true, untrusted: 0 });
+    ).toEqual({
+      initialized: true,
+      count: 2,
+      disabled: true,
+      untrusted: 0,
+      broken: 0,
+    });
   });
 
   it('counts trust-withheld hooks and flags the facet', () => {
@@ -123,6 +130,61 @@ describe('summarizeHooks', () => {
     expect(overviewFacetHasIssue(snapshot, 'hooks')).toBe(true);
   });
 
+  it('counts broken hooks from the daemon count or per-hook health', () => {
+    const fromCount = summarizeHooks({
+      v: 1,
+      workspaceCwd: '/w',
+      initialized: true,
+      disabled: false,
+      brokenCount: 2,
+      hooks: [{ enabled: true }] as never,
+      events: {} as never,
+    });
+    expect(fromCount.broken).toBe(2);
+    const fromHealth = summarizeHooks({
+      v: 1,
+      workspaceCwd: '/w',
+      initialized: true,
+      disabled: false,
+      hooks: [
+        { enabled: true, health: { status: 'broken' } },
+        { enabled: true, health: { status: 'ok' } },
+        { enabled: true },
+      ] as never,
+      events: {} as never,
+    });
+    expect(fromHealth.broken).toBe(1);
+    const snapshot: WorkspaceOverviewSnapshot = {
+      hooks: fromHealth,
+      fetchedAt: 0,
+    };
+    expect(overviewFacetHasIssue(snapshot, 'hooks')).toBe(true);
+    const t = (key: string, vars?: Record<string, string | number>) =>
+      `${key}:${vars?.['broken'] ?? ''}`;
+    expect(overviewDetail(t as never, snapshot, 'hooks')).toBe(
+      'sidebar.overview.hooksBroken:1',
+    );
+  });
+
+  it('does not flag broken or untrusted hooks as an issue when hooks are disabled', () => {
+    const disabledSnapshot: WorkspaceOverviewSnapshot = {
+      hooks: {
+        initialized: true,
+        count: 2,
+        disabled: true,
+        untrusted: 1,
+        broken: 1,
+      },
+      fetchedAt: 0,
+    };
+    expect(overviewFacetHasIssue(disabledSnapshot, 'hooks')).toBe(false);
+    const t = (key: string, vars?: Record<string, string | number>) =>
+      `${key}:${vars?.['count'] ?? ''}`;
+    expect(overviewDetail(t as never, disabledSnapshot, 'hooks')).toBe(
+      'sidebar.overview.hooksDisabled:2',
+    );
+  });
+
   it('keeps an uninitialized runtime unknown', () => {
     const snapshot: WorkspaceOverviewSnapshot = {
       hooks: summarizeHooks({
@@ -139,12 +201,41 @@ describe('summarizeHooks', () => {
     expect(
       isOverviewFacetKnown(
         {
-          hooks: { initialized: true, count: 0, disabled: false },
+          hooks: {
+            initialized: true,
+            count: 0,
+            disabled: false,
+            untrusted: 0,
+            broken: 0,
+          },
           fetchedAt: 1,
         },
         'hooks',
       ),
     ).toBe(true);
+  });
+  it('exposes the reported pending approval even before child initialization', () => {
+    const snapshot: WorkspaceOverviewSnapshot = {
+      hooks: summarizeHooks({
+        v: 1,
+        workspaceCwd: '/w',
+        initialized: false,
+        disabled: false,
+        hooks: [],
+        events: {},
+        pendingApproval: true,
+        pendingApprovalHooks: ['PreToolUse echo local-check'],
+      }),
+      fetchedAt: 1,
+    };
+    expect(snapshot.hooks).toMatchObject({
+      initialized: true,
+      count: 1,
+      disabled: false,
+      untrusted: 1,
+      broken: 0,
+    });
+    expect(isOverviewFacetKnown(snapshot, 'hooks')).toBe(true);
   });
 });
 
@@ -562,7 +653,13 @@ describe('formatOverviewValue', () => {
     expect(
       formatOverviewValue(
         {
-          hooks: { initialized: true, count: 3, disabled: true },
+          hooks: {
+            initialized: true,
+            count: 3,
+            disabled: true,
+            untrusted: 0,
+            broken: 0,
+          },
           fetchedAt: 1,
         },
         'hooks',
@@ -571,7 +668,13 @@ describe('formatOverviewValue', () => {
     expect(
       formatOverviewValue(
         {
-          hooks: { initialized: true, count: 1, disabled: false },
+          hooks: {
+            initialized: true,
+            count: 1,
+            disabled: false,
+            untrusted: 0,
+            broken: 0,
+          },
           fetchedAt: 1,
         },
         'hooks',
@@ -581,7 +684,13 @@ describe('formatOverviewValue', () => {
     expect(
       formatOverviewValue(
         {
-          hooks: { initialized: false, count: 0, disabled: false },
+          hooks: {
+            initialized: false,
+            count: 0,
+            disabled: false,
+            untrusted: 0,
+            broken: 0,
+          },
           fetchedAt: 1,
         },
         'hooks',

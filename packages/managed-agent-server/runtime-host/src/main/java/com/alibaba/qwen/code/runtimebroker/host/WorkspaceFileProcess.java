@@ -79,8 +79,8 @@ public final class WorkspaceFileProcess implements LocalWorkspaceFiles {
             requireCapability(cached.help(), upload);
             return;
         }
-        var help = HostCommandRunner.run(List.of(node, entry, "managed-runtime-bootstrap", "--help"),
-                new byte[]{'{', '}'}, Duration.ofSeconds(15));
+        var help = HostCommandRunner.probe(List.of(node, entry, "managed-runtime-bootstrap", "--help"),
+                Duration.ofSeconds(15));
         requireCapability(help, upload);
         if (identity != null && identity.equals(identity(node, entry))) {
             cachedCapability = new Capability(identity, help);
@@ -115,10 +115,6 @@ public final class WorkspaceFileProcess implements LocalWorkspaceFiles {
 
     private static RuntimeBrokerException uncertain() {
         return new RuntimeBrokerException(503, "workspace_upload_pending", "Original Workspace upload must be reconciled.", true);
-    }
-
-    static void requireCapability(HostCommandRunner.Result help) {
-        requireCapability(help, false);
     }
 
     public static void requireCapability(HostCommandRunner.Result help, boolean upload) {

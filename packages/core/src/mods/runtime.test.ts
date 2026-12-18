@@ -4,40 +4,34 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ModRuntime, type ModPromptQueue } from './runtime.js';
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  MOD_WORKER_CLOSURE,
+  ModRuntime,
+  resolveDevModWorkerEntry,
+  type ModPromptQueue,
+} from './runtime.js';
 import {
   MOD_MAX_BYTES,
-  type ModLog,
   type ModOptions,
   type ModQueuedPrompt,
   type ModSessionFacts,
 } from './types.js';
 import type { ModToolNext } from './tool-events.js';
-
-const signal = () => new AbortController().signal;
-const fixture = (
-  handler = "return { text: String(++count) + ':' + e.args };",
-) => `
-  let count = 0;
-  export async function register(on) {
-    await Promise.resolve();
-    on('session.start', async ($, e, next) => {
-      const registration = await $.command.register({name:'hello',description:'Hello'});
-      $.ui.log('start:' + registration.command + ':' + e.surface + ':' + e.isInteractive);
-      return next(e);
-    });
-    on('command.run', {command:'hello'}, async ($, e, next) => { ${handler} });
-    on('session.end', ($, e, next) => {
-      $.ui.log('end:' + e.reason + ':' + e.sessionId + ':' + e.resume.id);
-      return next(e);
-    });
-  }
-`;
+import { fixture, setupRuntimeTests, signal } from './runtime-test-fixtures.js';
 
 describe('ModRuntime with the real QuickJS worker', () => {
-  const runtimes: ModRuntime[] = [];
-  const logs: ModLog[] = [];
+  const { runtimes, logs } = setupRuntimeTests();
+
   const create = async (
     source = fixture(),
     abort = signal(),
@@ -70,11 +64,6 @@ describe('ModRuntime with the real QuickJS worker', () => {
     runtimes.push(runtime);
     return runtime;
   };
-
-  afterEach(async () => {
-    await Promise.all(runtimes.splice(0).map((runtime) => runtime.dispose()));
-    logs.length = 0;
-  });
 
   it('awaits register/start, retains closure state, and ends without reloading', async () => {
     const runtime = await create();
@@ -125,6 +114,38 @@ describe('ModRuntime with the real QuickJS worker', () => {
       await runtime.runCommand('hello', 'after-clear', signal()),
     ).toContain('changed:after-clear');
     expect(logs.filter((log) => log.text.startsWith('start:'))).toHaveLength(1);
+  });
+
+  it('starts a desktop host as one that draws, with a person at its prompt', async () => {
+    const runtime = await ModRuntime.createGroup(
+      [
+        {
+          id: 'mod-0',
+          name: 'mod-0',
+          source: {
+            root: '/fixture',
+            entry: '/fixture/mod.js',
+            source: `export function register(on) {
+              on('session.start', async ($, e, next) => {
+                $.ui.log(e.surface + ':' + e.isInteractive + ':'
+                  + JSON.stringify(await $.session.surfaces()) + ':' + await $.session.surface());
+                return next(e);
+              });
+            }`,
+          },
+          options: {},
+        },
+      ],
+      '/workspace',
+      (log) => logs.push(log),
+      signal(),
+      undefined,
+      'desktop',
+    );
+    runtimes.push(runtime);
+    expect(logs).toEqual([
+      { to: 'transcript', text: 'desktop:true:["desktop"]:desktop' },
+    ]);
   });
 
   it('preserves headless identity and presentation defaults', async () => {
@@ -265,6 +286,47 @@ describe('ModRuntime with the real QuickJS worker', () => {
     expect(await runtime.runCommand('hello', '', signal())).toBe('1:');
   });
 
+  it('skips tool hooks on a host that raises no tool events, and says so', async () => {
+    const runtime = await ModRuntime.createGroup(
+      [
+        {
+          id: 'mod-0',
+          name: 'mod-0',
+          source: {
+            root: '/fixture',
+            entry: '/fixture/mod.js',
+            source: `export function register(on) {
+              on('tool.call', ($, e, next) => next(e));
+              on('session.start', async ($, e, next) =>
+                { $.ui.log(JSON.stringify((await $.session.version()).qwen.events.filter((name) => name.startsWith('tool.')))); return next(e); });
+            }`,
+          },
+          options: {},
+        },
+      ],
+      '/workspace',
+      (log) => logs.push(log),
+      signal(),
+      undefined,
+      null,
+      'unknown',
+      undefined,
+      undefined,
+      undefined,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      false,
+    );
+    runtimes.push(runtime);
+    expect(runtime.hasToolHooks).toBe(false);
+    expect(logs.map((log) => log.text)).toEqual([
+      'Hooks for unsupported events will not run: tool.call',
+      '[]',
+    ]);
+  });
+
   it('isolates globals and state between plugins without Node capabilities', async () => {
     const one = await create(
       fixture(
@@ -362,6 +424,30 @@ describe('ModRuntime with the real QuickJS worker', () => {
     });
   });
 
+  it('loads a Mod that hooks events Claude Code 2.1.332 added', async () => {
+    const runtime = await create(`export function register(on) {
+      on('session.stop', ($, e, next) => next(e));
+      on('tool.run', {tool:'Bash'}, ($, e, next) => next(e));
+      on('vcs.*', ($, e, next) => next(e));
+      on('classic.PreSkillShellCommand', ($, e, next) => next(e));
+      on('session.start', async ($, e, next) => {
+        $.ui.invalidate('tool.offer');
+        $.ui.invalidate('tool.list');
+        $.ui.invalidate('ui.offer');
+        await $.command.register({name:'hello',description:'Hello'});
+        return next(e);
+      });
+      on('command.run', {command:'hello'}, () => ({text:'still works'}));
+    }`);
+    expect(logs).toEqual([
+      {
+        to: 'transcript',
+        text: 'Hooks for unsupported events will not run: classic.PreSkillShellCommand, session.stop, tool.run, vcs.*',
+      },
+    ]);
+    expect(await runtime.runCommand('hello', '', signal())).toBe('still works');
+  });
+
   it('fails initialization for skipped hooks when the plugin opts in', async () => {
     await expect(
       ModRuntime.createGroup(
@@ -424,15 +510,17 @@ describe('ModRuntime with the real QuickJS worker', () => {
       {
         version: '1.2.3+wrapped',
         qwen: {
-          claudeCode: '2.1.318',
+          claudeCode: '2.1.332',
           events: [
             'clock.now',
             'clock.sleep',
             'command.register',
             'command.run',
+            'model.complete',
             'session.cwd',
             'session.end',
             'session.id',
+            'session.identity',
             'session.model',
             'session.root',
             'session.start',
@@ -441,6 +529,8 @@ describe('ModRuntime with the real QuickJS worker', () => {
             'session.turns',
             'session.usage',
             'session.version',
+            'telemetry.log',
+            'telemetry.mark',
             'tool.call',
             'tool.check',
             'turn.abort',
@@ -455,6 +545,7 @@ describe('ModRuntime with the real QuickJS worker', () => {
             'command.register',
             'session.cwd',
             'session.id',
+            'session.identity',
             'session.model',
             'session.root',
             'session.surface',
@@ -462,6 +553,8 @@ describe('ModRuntime with the real QuickJS worker', () => {
             'session.turns',
             'session.usage',
             'session.version',
+            'telemetry.log',
+            'telemetry.mark',
             'turn.abort',
             'ui.invalidate',
             'ui.log',
@@ -492,6 +585,7 @@ describe('ModRuntime with the real QuickJS worker', () => {
       context: { tokens: 300, window: 1_000, percent: 30 },
       rateLimits: [],
     },
+    identity: { kind: 'api-key', isVerified: false },
     ...changes,
   });
   const createWithFacts = async (
@@ -543,6 +637,7 @@ describe('ModRuntime with the real QuickJS worker', () => {
           surfaces: await $.session.surfaces(),
           surface: await $.session.surface(),
           usage: await $.session.usage({breakdown: 'summary', columns: 80}),
+          identity: await $.session.identity(),
           invalid: await $.session.usage({breakdown: 'detail'}).then(() => 'answered', String),
         })};`),
       ],
@@ -561,6 +656,7 @@ describe('ModRuntime with the real QuickJS worker', () => {
         surfaces: ['terminal'],
         surface: 'terminal',
         usage: current.usage,
+        identity: { kind: 'api-key', isVerified: false },
         invalid: expect.stringContaining(
           'Invalid Mod session.usage arguments.',
         ),
@@ -870,6 +966,27 @@ describe('ModRuntime with the real QuickJS worker', () => {
       `start ${text.length} true`,
       `complete ${text.length} true`,
     ]);
+  });
+
+  it('takes a turn.complete answer naming its plugins and cache writes, and drops the names', async () => {
+    const runtime = await createTurns([
+      `export function register(on) {
+        on('turn.complete', async ($, e, next) => {
+          const heard = await next(e);
+          $.ui.log('heard ' + Object.keys(heard).join(','));
+          return heard;
+        });
+      }`,
+      `export function register(on) {
+        on('turn.complete', ($, e) => ({
+          text: 'Note',
+          by: ['mod-1'],
+          usage: {...e.usage, ephemeral_5m_input_tokens: 3, ephemeral_1h_input_tokens: 0},
+        }));
+      }`,
+    ]);
+    expect(await runtime.completeTurn(turnEnd, signal())).toBe('Note');
+    expect(logs.map((log) => log.text)).toEqual(['heard text,usage']);
   });
 
   it('names the plugins whose hooks hear the turn events', async () => {
@@ -1609,5 +1726,112 @@ describe('ModRuntime with the real QuickJS worker', () => {
       /timed out/,
     );
     expect(Date.now() - started).toBeLessThan(3000);
+  });
+  describe('resolveDevModWorkerEntry', () => {
+    function scaffoldTree(
+      srcTimeSec: number,
+      distTimeSec: number,
+    ): {
+      root: string;
+      srcRoot: string;
+      distSrcRoot: string;
+    } {
+      const root = mkdtempSync(join(tmpdir(), 'qwen-mod-worker-resolve-'));
+      const srcRoot = join(root, 'src');
+      const distSrcRoot = join(root, 'dist', 'src');
+      for (const rel of MOD_WORKER_CLOSURE) {
+        const srcFile = join(srcRoot, `${rel}.ts`);
+        const distFile = join(distSrcRoot, `${rel}.js`);
+        mkdirSync(join(srcFile, '..'), { recursive: true });
+        mkdirSync(join(distFile, '..'), { recursive: true });
+        writeFileSync(srcFile, 'export {};\n');
+        writeFileSync(distFile, 'export {};\n');
+        utimesSync(srcFile, srcTimeSec, srcTimeSec);
+        utimesSync(distFile, distTimeSec, distTimeSec);
+      }
+      return { root, srcRoot, distSrcRoot };
+    }
+
+    it('reuses built mod-worker.js when the full closure is fresh and coverage is off', () => {
+      const { root, srcRoot, distSrcRoot } = scaffoldTree(1000, 2000);
+      try {
+        const entry = resolveDevModWorkerEntry(srcRoot, distSrcRoot, {});
+        expect(entry?.href).toMatch(/\/dist\/src\/mods\/mod-worker\.js$/);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it('falls back to tsx when any source file in the closure is newer than dist', () => {
+      const { root, srcRoot, distSrcRoot } = scaffoldTree(1000, 2000);
+      try {
+        utimesSync(join(srcRoot, 'tools/tool-names.ts'), 3000, 3000);
+        expect(
+          resolveDevModWorkerEntry(srcRoot, distSrcRoot, {}),
+        ).toBeUndefined();
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it('falls back to tsx when a transitive closure module is newer than dist', () => {
+      const { root, srcRoot, distSrcRoot } = scaffoldTree(1000, 2000);
+      try {
+        utimesSync(join(srcRoot, 'mods/discovery.ts'), 3000, 3000);
+        expect(
+          resolveDevModWorkerEntry(srcRoot, distSrcRoot, {}),
+        ).toBeUndefined();
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it('falls back to tsx when a built sibling file is missing or coverage is enabled', () => {
+      const { root, srcRoot, distSrcRoot } = scaffoldTree(1000, 2000);
+      try {
+        expect(
+          resolveDevModWorkerEntry(srcRoot, distSrcRoot, {
+            QWEN_CI_COVERAGE: '1',
+          }),
+        ).toBeUndefined();
+        rmSync(join(distSrcRoot, 'mods/dispatch.js'));
+        expect(
+          resolveDevModWorkerEntry(srcRoot, distSrcRoot, {}),
+        ).toBeUndefined();
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it('falls back to tsx when a source file in the closure is missing', () => {
+      const { root, srcRoot, distSrcRoot } = scaffoldTree(1000, 2000);
+      try {
+        rmSync(join(srcRoot, 'mods/types.ts'));
+        expect(
+          resolveDevModWorkerEntry(srcRoot, distSrcRoot, {}),
+        ).toBeUndefined();
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it('re-evaluates freshness on successive resolutions', () => {
+      const { root, srcRoot, distSrcRoot } = scaffoldTree(1000, 2000);
+      try {
+        expect(
+          resolveDevModWorkerEntry(srcRoot, distSrcRoot, {})?.href,
+        ).toMatch(/\/dist\/src\/mods\/mod-worker\.js$/);
+        utimesSync(join(srcRoot, 'mods/dispatch.ts'), 3000, 3000);
+        expect(
+          resolveDevModWorkerEntry(srcRoot, distSrcRoot, {}),
+        ).toBeUndefined();
+        utimesSync(join(distSrcRoot, 'mods/dispatch.js'), 4000, 4000);
+        expect(
+          resolveDevModWorkerEntry(srcRoot, distSrcRoot, {})?.href,
+        ).toMatch(/\/dist\/src\/mods\/mod-worker\.js$/);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
   });
 });

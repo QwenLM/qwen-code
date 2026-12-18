@@ -12,6 +12,7 @@ import type { DaemonSessionTaskStatus } from '@qwen-code/sdk/daemon';
 import type { ACPToolCall, TodoItem } from '../../adapters/types';
 import { isSubAgentToolCall } from '../../adapters/toolClassification';
 import { useI18n } from '../../i18n';
+import { resolveScrollBehavior } from '../../hooks/usePrefersReducedMotion';
 import { useTranscriptRenderMode } from '../../transcriptRenderMode';
 import { formatRuntime } from '../../utils/formatRuntime';
 import {
@@ -348,7 +349,11 @@ export function PlanExecutionView({
       // Centring the current step is a convenience; the plain assignment, or
       // skipping it, always beats an unhandled exception.
       if (typeof viewport.scrollTo === 'function') {
-        viewport.scrollTo({ left, top, behavior });
+        viewport.scrollTo({
+          left,
+          top,
+          behavior: resolveScrollBehavior(behavior),
+        });
       } else {
         viewport.scrollLeft = left;
         viewport.scrollTop = top;
@@ -723,7 +728,7 @@ export function PlanExecutionView({
               className={styles.nestedExecution}
               data-plan-interactive
               key={task.id}
-              style={{ paddingLeft: `${Math.min(depth, 3) * 12}px` }}
+              style={{ paddingInlineStart: `${Math.min(depth, 3) * 12}px` }}
               onClick={() => openSubagentDetails(nestedTool)}
               disabled={!onOpenSubagent}
               aria-disabled={
@@ -740,7 +745,7 @@ export function PlanExecutionView({
             <div
               className={styles.nestedExecution}
               key={task.id}
-              style={{ paddingLeft: `${Math.min(depth, 3) * 12}px` }}
+              style={{ paddingInlineStart: `${Math.min(depth, 3) * 12}px` }}
             >
               {content}
             </div>
@@ -752,7 +757,7 @@ export function PlanExecutionView({
             className={styles.nestedExecution}
             data-plan-interactive
             key={nestedTool.callId}
-            style={{ paddingLeft: `${Math.min(depth, 3) * 12}px` }}
+            style={{ paddingInlineStart: `${Math.min(depth, 3) * 12}px` }}
             onClick={() => openSubagentDetails(nestedTool)}
             disabled={!onOpenSubagent}
             aria-disabled={

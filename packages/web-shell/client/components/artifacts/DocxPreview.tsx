@@ -190,7 +190,7 @@ export default function DocxPreview({
       )}
       <div className="relative min-h-0 flex-1">
         <iframe
-          title={`Preview ${workspacePath}`}
+          title={t('artifact.previewTitle', { path: workspacePath })}
           className="h-full w-full border-0"
           style={{ visibility: ready ? 'visible' : 'hidden' }}
           srcDoc={FRAME_DOCUMENT}

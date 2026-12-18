@@ -1,7 +1,13 @@
 package com.alibaba.qwen.code.managedagent.workspace.runtime;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
+import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
+import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeObservation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
@@ -18,9 +24,16 @@ public final class WorkspaceRuntimeProvisioner implements RuntimeProvisioner {
     private final RuntimeProvisioner delegate;
     private final WorkspaceRuntimeResolver resolver;
     private final WorkspaceExecutionStore executionStore;
+    private final RuntimeBindingRepository bindings;
 
     public WorkspaceRuntimeProvisioner(RuntimeProvisioner delegate, WorkspaceRuntimeResolver resolver,
             WorkspaceExecutionStore executionStore) {
+        this(delegate, resolver, executionStore, null);
+    }
+
+    public WorkspaceRuntimeProvisioner(RuntimeProvisioner delegate, WorkspaceRuntimeResolver resolver,
+            WorkspaceExecutionStore executionStore, RuntimeBindingRepository bindings) {
+        this.bindings = bindings;
         this.delegate = delegate;
         this.resolver = resolver;
         this.executionStore = executionStore;
@@ -36,9 +49,28 @@ public final class WorkspaceRuntimeProvisioner implements RuntimeProvisioner {
         if (!WorkspaceExecutionProfile.admitsCapabilityDigest(scope.getCapabilityDigest())) {
             return delegate.createRequest(scope, isolationKey);
         }
+        if (harnessSessionId == null && isolationKey == null
+                && "workspace".equals(scope.getIsolationClass())
+                && (WorkspaceExecutionProfile.CAPABILITY_DIGEST.equals(scope.getCapabilityDigest())
+                        || ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
+                                .equals(scope.getCapabilityDigest()))
+                && scope.getLifecycleAuthority() == null) {
+            if (resolver == null) {
+                throw WorkspaceExecutionStore.unavailable();
+            }
+            resolver.requireExternalWorkspaceCurrent(scope, scope.getWorkspaceId());
+            var selected = delegate.createRequest(scope, null);
+            if (!WorkspaceExecutionProfile.isExternalWorkspaceRequest(selected)
+                    || !scope.equals(selected.getScope())
+                    || selected.getIsolationKey() != null
+                    || !scope.getWorkspaceId().equals(selected.getStorageId())) {
+                throw WorkspaceExecutionStore.unavailable();
+            }
+            return selected;
+        }
         var resolved = resolver.resolve(harnessSessionId, scope.getLifecycleAuthority());
         if (!resolved.scope().equals(scope)) {
-            throw com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore.unavailable();
+            throw WorkspaceExecutionStore.unavailable();
         }
         var selected = delegate.createRequest(scope, isolationKey);
         return new RuntimeProvisionRequest(scope, isolationKey, selected.getProvisionerKind(), resolved.binding().getStorageId());
@@ -57,6 +89,12 @@ public final class WorkspaceRuntimeProvisioner implements RuntimeProvisioner {
     @Override
     public void reserveResource(RuntimeBindingRecord binding) {
         delegate.reserveResource(binding);
+    }
+
+    @Override
+    public RuntimeProvisioner drainProvisioner(RuntimeBindingRecord binding) {
+        // The Broker already holds the drain fence and uses the saved boot identity.
+        return delegate.drainProvisioner(binding);
     }
 
     @Override
@@ -82,11 +120,17 @@ public final class WorkspaceRuntimeProvisioner implements RuntimeProvisioner {
         if (!request.isManagedContext() || !executionStore.verifiedRecoveryEnabled()) {
             return;
         }
+        if (WorkspaceExecutionProfile.isExternalWorkspaceRequest(request)
+                && HarnessOwnership.sharesRuntimeSessions(request)) {
+            resolver.requireExternalWorkspaceCurrent(
+                    request.getScope(), request.getStorageId());
+            return;
+        }
         if (request.getIsolationKey() != null) {
             var resolved = resolver.resolve(request.getIsolationKey(), request.getScope().getLifecycleAuthority());
-            if (!resolved.scope().equals(request.getScope())
+            if (!WorkspaceRuntimeResolver.matchesRecordedScope(resolved.scope(), request.getScope())
                     || !resolved.binding().getStorageId().equals(request.getStorageId())) {
-                throw com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore.unavailable();
+                throw WorkspaceExecutionStore.unavailable();
             }
             return;
         }
@@ -107,15 +151,23 @@ public final class WorkspaceRuntimeProvisioner implements RuntimeProvisioner {
     }
 
     @Override
+    public boolean supportsDrainedStopKind(String kind) {
+        return delegate.supportsDrainedStopKind(kind);
+    }
+
+    @Override
     public boolean supportsDrainedStop(RuntimeBindingRecord binding) {
         return delegate.supportsDrainedStop(binding);
     }
 
     @Override
-    public CompletionStage<com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt> stopDrained(RuntimeBindingRecord binding) {
-        if (binding.getRequest().isManagedContext() ? !executionStore.canStopDrained(binding)
-                : executionStore.hasHolder(binding)) {
-            return CompletableFuture.failedFuture(new com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException(
+    public CompletionStage<RuntimeDrainReceipt> stopDrained(RuntimeBindingRecord binding) {
+        boolean external = WorkspaceExecutionProfile
+                .isExternalWorkspaceRequest(binding.getRequest());
+        if (external ? bindings == null || !executionStore.canStopExternalDrained(binding, bindings)
+                : binding.getRequest().isManagedContext() ? !executionStore.canStopDrained(binding)
+                        : executionStore.hasHolder(binding)) {
+            return CompletableFuture.failedFuture(new RuntimeBrokerException(
                     409, "workspace_close_execution_unsettled", "Original Workspace holder remains.", false));
         }
         return delegate.stopDrained(binding);
@@ -151,8 +203,18 @@ public final class WorkspaceRuntimeProvisioner implements RuntimeProvisioner {
     }
 
     @Override
+    public void forgetPlacement(RuntimeBindingRecord binding) {
+        delegate.forgetPlacement(binding);
+    }
+
+    @Override
     public boolean isUsable(RuntimeLease lease) {
         return delegate.isUsable(lease);
+    }
+
+    @Override
+    public void configureTracer(ManagedTracer tracer) {
+        delegate.configureTracer(tracer);
     }
 
     @Override

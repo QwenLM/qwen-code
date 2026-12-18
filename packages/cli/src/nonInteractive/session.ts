@@ -19,6 +19,7 @@ import { StreamJsonInputReader } from './io/StreamJsonInputReader.js';
 import { StreamJsonOutputAdapter } from './io/StreamJsonOutputAdapter.js';
 import { ModSession } from '../services/mod-session.js';
 import { waitForPendingMemoryTasks } from './memory-tasks.js';
+import { cancelAndSettleWorkflowRuns } from './workflow-shutdown.js';
 import { ControlContext } from './control/ControlContext.js';
 import { ControlDispatcher } from './control/ControlDispatcher.js';
 import { ControlService } from './control/ControlService.js';
@@ -250,10 +251,23 @@ class Session {
       this.configInitialized = true;
       this.registerMonitorRegistrations();
       this.registerMonitorNotifications();
+      this.queueSessionStartMessage();
     } catch (error) {
       debugLogger.error('[Session] Failed to initialize config:', error);
       throw error;
     }
+  }
+
+  private queueSessionStartMessage(): void {
+    const message = this.config.getHookSystem?.()?.takeInitialUserMessage();
+    if (!message) return;
+    this.userMessageQueue.unshift({
+      type: 'user',
+      session_id: this.sessionId,
+      message: { role: 'user', content: message },
+      parent_tool_use_id: null,
+    });
+    this.ensureProcessingStarted();
   }
 
   private registerMonitorNotifications(): void {
@@ -769,6 +783,10 @@ class Session {
       !this.isShuttingDown &&
       !this.sessionAbortController.signal.aborted
     ) {
+      // Pick work once the session is ready: a SessionStart hook's first
+      // message goes ahead of what arrived while the hooks ran. A failed
+      // start is reported by each item.
+      await this.waitForInitialization().catch(() => {});
       if (this.pendingContinueTurn) {
         this.pendingContinueTurn = false;
         try {
@@ -1020,7 +1038,6 @@ class Session {
   private finishShutdown(): void {
     this.abortSession();
     this.dispatcher?.shutdown();
-    this.cleanupSignalHandlers();
   }
 
   private stopMonitorCallbacks(): void {
@@ -1147,7 +1164,11 @@ class Session {
       await this.shutdown();
       throw error;
     } finally {
-      this.cleanupSignalHandlers();
+      try {
+        await cancelAndSettleWorkflowRuns(this.config.getWorkflowRunRegistry());
+      } finally {
+        this.cleanupSignalHandlers();
+      }
     }
   }
 }

@@ -57,7 +57,32 @@ jobs:
             runner: 'windows-2022'
             arch: 'x64'
     steps:
-      - uses: '$/.github/actions/prepare-release-runner'
+      - &prepare_release_runner
+        name: 'Prepare isolated release runner'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        working-directory: '${{ runner.temp }}'
+        env:
+          GH_TOKEN: '${{ github.token }}'
+          WORKFLOW_SHA: '${{ github.workflow_sha }}'
+        shell: 'bash'
+        run: |-
+          set -euo pipefail
+          bootstrap=$(mktemp -d "${RUNNER_TEMP:?}/release-bootstrap.XXXXXX")
+          trap 'rm -rf -- "$bootstrap"' EXIT
+          export GH_CONFIG_DIR="$bootstrap/gh"
+          mkdir -p "$GH_CONFIG_DIR"
+          for script in prepare-release-runner.sh check-disk-floor.sh; do
+            for attempt in 1 2 3; do
+              if gh api "repos/${GITHUB_REPOSITORY}/contents/.github/scripts/${script}?ref=${WORKFLOW_SHA}" --jq .content | base64 --decode > "$bootstrap/$script" && [ -s "$bootstrap/$script" ]; then
+                break
+              fi
+              [ "$attempt" -lt 3 ] || exit 1
+              sleep 2
+            done
+          done
+          bash "$bootstrap/prepare-release-runner.sh"
+          node -e 'if (Number(process.versions.node.split(".")[0]) !== 22) throw new Error("Release hosts require Node 22")'
+          bash "$bootstrap/check-disk-floor.sh" "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
       - uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
         with:
           ref: '${{ inputs.ref || github.sha }}'
@@ -93,11 +118,61 @@ jobs:
       - name: 'Build Linux prebuild'
         if: "${{ startsWith(matrix.os, 'ubuntu') }}"
         working-directory: '.'
+        env:
+          RUNNER_ENVIRONMENT: '${{ runner.environment }}'
         shell: 'bash'
         run: |-
+          set -euo pipefail
+          image_label='node:22.22.3-bookworm'
+          image_digest='sha256:2d178f2785b96dfbf62a416ca2e40f50e30150b4ff3320d706f0d96e90600eb3'
+          if [ "${RUNNER_ENVIRONMENT:-}" = 'self-hosted' ]; then
+            candidates=(
+              "node@${image_digest}"
+              "ghcr.io/qwenlm/qwen-code-mirror/node@${image_digest}"
+              "public.ecr.aws/docker/library/node@${image_digest}"
+              "mirror.gcr.io/library/node@${image_digest}"
+            )
+          else
+            candidates=(
+              "ghcr.io/qwenlm/qwen-code-mirror/node@${image_digest}"
+              "mirror.gcr.io/library/node@${image_digest}"
+              "public.ecr.aws/docker/library/node@${image_digest}"
+              "node@${image_digest}"
+            )
+          fi
+          image=''
+          for ref in "${candidates[@]}"; do
+            inspect_status=0
+            timeout 60 docker image inspect "$ref" >/dev/null 2>&1 || inspect_status=$?
+            if [ "$inspect_status" -eq 0 ]; then
+              image="$ref"
+              break
+            fi
+            if [ "$inspect_status" -eq 124 ]; then
+              echo "::error::docker image inspect timed out after 60s on ${RUNNER_NAME:-this runner}; Docker daemon appears unresponsive"
+              exit 1
+            fi
+          done
+          if [ -z "$image" ]; then
+            for attempt in 1 2; do
+              for ref in "${candidates[@]}"; do
+                if timeout 300 docker pull "$ref"; then
+                  image="$ref"
+                  break 2
+                fi
+              done
+              if [ "$attempt" -lt 2 ]; then
+                sleep 5
+              fi
+            done
+          fi
+          if [ -z "$image" ]; then
+            echo "::error::Failed to pull ${image_label}@${image_digest} from all configured registries"
+            exit 1
+          fi
           docker run --rm --user "$(id -u):$(id -g)" \
             -e HOME=/tmp -e COREPACK_HOME=/tmp/corepack \
-            -v "$PWD:/build" -w /build node:22.22.3-bookworm \
+            -v "$PWD:/build" -w /build "$image" \
             bash -euc '
               if [ -f pnpm-lock.yaml ]; then
                 corepack pnpm --filter @qwen-code/audio-capture install --frozen-lockfile --ignore-scripts --reporter=append-only
@@ -122,7 +197,7 @@ jobs:
     needs: 'build'
     runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.ECS_RELEASE_HOST_RUNNER_ENABLED == ''true'') && fromJSON(''["self-hosted", "linux", "ecs-qwen-release-host"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     steps:
-      - uses: '$/.github/actions/prepare-release-runner'
+      - *prepare_release_runner
 
       - name: 'Merge per-platform prebuilds'
         uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1

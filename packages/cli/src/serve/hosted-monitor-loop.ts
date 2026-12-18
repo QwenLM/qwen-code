@@ -137,6 +137,16 @@ export class HostedMonitorLoop {
     private readonly onNotification?: () => void,
   ) {}
 
+  /**
+   * Whether the loop still observes. The owning Session's map keeps every
+   * loop it ever started, so idle-suspension eligibility tests this flag
+   * rather than the map's size; a parked or stopped loop no longer holds
+   * the Session resident.
+   */
+  get live(): boolean {
+    return !this.ended;
+  }
+
   /** Resolves once every settle queued so far has finished. */
   get done(): Promise<void> {
     if (this.pending === 0) {
@@ -346,6 +356,15 @@ export class HostedMonitorLoop {
     this.lifecycleCleanup = true;
     if (this.idle !== undefined) this.clock.clearTimeout(this.idle);
     this.idle = undefined;
+  }
+
+  // Superseded-placement eviction drops local tracking without sending a remote
+  // broker monitor-stop (which could kill a watch adopted by a live successor);
+  // Broker lease expiry / Workspace cascade and cold-open recovery reclaim it.
+  abandonLocal(): void {
+    this.ended = true;
+    this.settled = true;
+    this.disarm();
   }
 
   private onLine(line: string): void {

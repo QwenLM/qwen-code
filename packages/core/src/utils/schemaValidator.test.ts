@@ -71,6 +71,85 @@ describe('SchemaValidator', () => {
     expect(SchemaValidator.validateStrict(schema, { count: 3 })).toBeNull();
   });
 
+  it('caches compiled validateStrict validators per schema object without cross-schema $id collisions', () => {
+    const sharedId = `https://example.invalid/${probe('strict-shared-id')}`;
+    const schemaA = {
+      $schema: DRAFT_2020,
+      $id: sharedId,
+      type: 'object',
+      additionalProperties: false,
+      required: ['count'],
+      properties: { count: { type: 'integer' } },
+    };
+    const schemaB = {
+      $schema: DRAFT_2020,
+      $id: sharedId,
+      type: 'object',
+      additionalProperties: false,
+      required: ['label'],
+      properties: { label: { type: 'string' } },
+    };
+    const invalidSchema = {
+      $schema: DRAFT_2020,
+      $id: sharedId,
+      type: 'object',
+      unknownStrictKeyword: true,
+    };
+
+    expect(SchemaValidator.validateStrict(schemaA, { count: 1 })).toBeNull();
+    expect(
+      SchemaValidator.validateStrict(schemaA, { count: '1' }),
+    ).not.toBeNull();
+    expect(SchemaValidator.validateStrict(schemaA, { count: 2 })).toBeNull();
+
+    // Distinct schema objects sharing $id must stay isolated.
+    expect(SchemaValidator.validateStrict(schemaB, { label: 'ok' })).toBeNull();
+    expect(
+      SchemaValidator.validateStrict(schemaB, { count: 1 }),
+    ).not.toBeNull();
+
+    // Failed compilation must report an error every time without poisoning valid schemas.
+    expect(SchemaValidator.validateStrict(invalidSchema, {})).toContain(
+      'unknown keyword',
+    );
+    expect(SchemaValidator.validateStrict(invalidSchema, {})).toContain(
+      'unknown keyword',
+    );
+    expect(SchemaValidator.validateStrict(schemaA, { count: 3 })).toBeNull();
+  });
+
+  it('compiles a strict schema once per schema object, not once per call', async () => {
+    // eslint-disable-next-line import/no-internal-modules
+    const Ajv2020Pkg = (await import('ajv/dist/2020.js')).default;
+    const Ajv2020Class = ((Ajv2020Pkg as unknown as { default?: unknown })
+      .default || Ajv2020Pkg) as {
+      prototype: { compile: (...args: unknown[]) => unknown };
+    };
+    const compileSpy = vi.spyOn(Ajv2020Class.prototype, 'compile');
+    const schema = {
+      $schema: DRAFT_2020,
+      $id: `https://example.invalid/${probe('strict-compile-count')}`,
+      type: 'object',
+      additionalProperties: false,
+      required: ['n'],
+      properties: { n: { type: 'integer' } },
+    };
+    const other = {
+      ...schema,
+      $id: `https://example.invalid/${probe('strict-compile-count-other')}`,
+    };
+    try {
+      const before = compileSpy.mock.calls.length;
+      expect(SchemaValidator.validateStrict(schema, { n: 1 })).toBeNull();
+      expect(SchemaValidator.validateStrict(schema, { n: 2 })).toBeNull();
+      expect(compileSpy.mock.calls.length - before).toBe(1);
+      expect(SchemaValidator.validateStrict(other, { n: 3 })).toBeNull();
+      expect(compileSpy.mock.calls.length - before).toBe(2);
+    } finally {
+      compileSpy.mockRestore();
+    }
+  });
+
   it('should allow any params if schema is undefined', () => {
     expect(SchemaValidator.validate(undefined, { foo: 'bar' })).toBeNull();
   });
@@ -222,6 +301,139 @@ describe('SchemaValidator', () => {
         ).toEqual({ urls });
       },
     );
+
+    it('points at the syntax error when a string holds broken JSON', () => {
+      // An array of objects with one bracket too many, passed on as a string.
+      const docs =
+        '\n[{"pages": [1], "fields": {"a": {"raw_value": "x"}]}, "issues": []}]\n';
+      const error = SchemaValidator.validate(
+        obj({ docs: arrayOf(obj({ pages: arrayOf({ type: 'integer' }) })) }),
+        { docs },
+      );
+      expect(error).toContain(
+        'params/docs arrived as a string whose text is not valid JSON at position 50',
+      );
+      expect(error).not.toContain('raw_value');
+      expect(error).toContain(
+        'Fix the JSON syntax and send it as a JSON array',
+      );
+    });
+
+    it.each(['[oops at position 5]', '[oops\n at position 999]'])(
+      'does not take the error position from echoed input: %s',
+      (docs) => {
+        const error = SchemaValidator.validate(obj({ docs: strings() }), {
+          docs,
+        });
+        expect(error).toContain(
+          'arrived as a string whose text is not valid JSON',
+        );
+        expect(error).not.toContain('oops');
+        expect(error).not.toContain('position');
+        expect(error).toContain(
+          'Fix the JSON syntax and send it as a JSON array',
+        );
+      },
+    );
+
+    it('names a nested path once, even under anyOf', () => {
+      const error = SchemaValidator.validate(
+        obj({ outer: obj({ config: orNull(obj({ key: {} })) }) }),
+        { outer: { config: '{"key": 1,}' } },
+      );
+      expect(error).toContain(
+        'params/outer/config arrived as a string whose text is not valid JSON',
+      );
+      expect(error?.split('arrived as a string')).toHaveLength(2);
+      expect(error).toContain('send it as a JSON object, not as a string');
+    });
+
+    it('does not pick the first JSON type from a failed anyOf', () => {
+      const schema = {
+        anyOf: [
+          obj({ docs: strings(), mode: { const: 'list' } }, 'docs', 'mode'),
+          obj(
+            { docs: obj({ field: {} }), mode: { const: 'record' } },
+            'docs',
+            'mode',
+          ),
+        ],
+      };
+      const error = SchemaValidator.validate(schema, {
+        docs: '{"field": 1,}',
+        mode: 'record',
+      });
+      expect(error?.split('arrived as a string')).toHaveLength(2);
+      expect(error).toContain('send it as a JSON array or object');
+    });
+
+    it('reports both JSON types when the type keyword allows either', () => {
+      const error = SchemaValidator.validate(
+        obj({ docs: { type: ['object', 'array'] } }),
+        { docs: '{"field": 1,}' },
+      );
+      expect(error).toContain('send it as a JSON array or object');
+    });
+
+    it('makes the hint conditional when another alternative accepts the string', () => {
+      const schema = {
+        definitions: { list: obj({ docs: strings() }, 'docs') },
+        anyOf: [
+          obj(
+            { docs: { type: 'string' }, mode: { const: 'text' } },
+            'docs',
+            'mode',
+          ),
+          { $ref: '#/definitions/list' },
+        ],
+      };
+      const docs = '[raw text]';
+      const error = SchemaValidator.validate(schema, { docs });
+      expect(error).toContain("must have required property 'mode'");
+      expect(error).toContain(
+        'If the schema alternative requiring a structured value applies, fix the JSON syntax',
+      );
+      expect(
+        SchemaValidator.validate(schema, { docs, mode: 'text' }),
+      ).toBeNull();
+    });
+
+    it('finds broken JSON at an escaped property path', () => {
+      expect(
+        SchemaValidator.validate(obj({ 'a/b~c': strings() }), {
+          'a/b~c': '[1,',
+        }),
+      ).toContain('params/a~1b~0c arrived as a string');
+    });
+
+    it('points at the syntax error for a plain object field', () => {
+      const error = SchemaValidator.validate(obj({ config: obj({}) }), {
+        config: '{"key": 1,}',
+      });
+      expect(error).toContain(
+        'params/config arrived as a string whose text is not valid JSON at position 10',
+      );
+      expect(error).toContain('send it as a JSON object');
+    });
+
+    it('reports the UTF-16 offset after an astral character', () => {
+      const docs = '["😀" 1]';
+      const error = SchemaValidator.validate(obj({ docs: strings() }), {
+        docs,
+      });
+      expect(error).toContain(
+        'at position 6 in the trimmed text (zero-based UTF-16 offset)',
+      );
+      expect(error).not.toContain('😀');
+    });
+
+    it('adds nothing for strings that do not start like JSON', () => {
+      expect(
+        SchemaValidator.validate(obj({ urls: strings() }), {
+          urls: 'hello world',
+        }),
+      ).toBe('params/urls must be array');
+    });
   });
 
   describe('numeric string coercion', () => {

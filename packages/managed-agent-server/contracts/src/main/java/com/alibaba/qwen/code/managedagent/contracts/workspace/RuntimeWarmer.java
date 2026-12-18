@@ -1,9 +1,13 @@
 package com.alibaba.qwen.code.managedagent.contracts.workspace;
 
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 
+import java.util.Collection;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
@@ -30,6 +34,11 @@ public interface RuntimeWarmer {
         return false;
     }
 
+    default boolean supportsWorkspaceClose(String profile) {
+        return !WorkspaceToolProfiles.isExternal(profile)
+                && supportsWorkspaceClose();
+    }
+
     public default boolean supportsWorkspaceClose(ContextBinding binding) {
         return supportsWorkspaceClose();
     }
@@ -45,6 +54,10 @@ public interface RuntimeWarmer {
     public default CompletionStage<Void> closeWorkspace(String tenantId, String sessionId) {
         return CompletableFuture.failedFuture(
                 new UnsupportedOperationException("Workspace close is unavailable"));
+    }
+
+    public default CompletionStage<List<RuntimeDrainReceipt>> drainHarnessReceipts(String tenantId, String sessionId) {
+        return CompletableFuture.failedFuture(new UnsupportedOperationException("Drain receipts are unavailable"));
     }
 
     public default CompletionStage<Void> drainWorkspaceResources(String tenantId, String sessionId,
@@ -89,5 +102,13 @@ public interface RuntimeWarmer {
      */
     public default ChildWorkspaceProvider childWorkspaces() {
         return null;
+    }
+
+    /** Records extension package digests already verified on a prewarmed Worker binding. */
+    public default void recordPrewarmedDigests(RuntimeBindingRecord binding, Collection<String> digests) {
+    }
+
+    /** Clears cached package-presence assumptions for a restarted or retired Worker lease. */
+    public default void invalidateConfirmedDigests(String leaseId) {
     }
 }
