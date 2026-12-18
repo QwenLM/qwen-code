@@ -788,13 +788,28 @@ export function isKeytermEcho(
     );
   const knownFieldRe = fieldRe(knownTypeAtom);
   const customFieldRe = fieldRe(customTypeAtom);
-  let knownFields = 0;
-  let customFields = 0;
-  for (const match of transcript.matchAll(/\{[^{}]*\}/g)) {
-    const block = match[0];
-    knownFields += block.match(knownFieldRe)?.length ?? 0;
-    customFields += block.match(customFieldRe)?.length ?? 0;
+  const braceDepth: number[] = [];
+  let depth = 0;
+  for (let i = 0; i < transcript.length; i++) {
+    braceDepth.push(depth);
+    if (transcript[i] === '{') depth++;
+    else if (transcript[i] === '}') depth = Math.max(0, depth - 1);
   }
+  const inBraces = (match: RegExpExecArray) =>
+    (braceDepth[(match.index ?? 0) + 1] ?? 0) > 0;
+  const knownFields = Array.from(transcript.matchAll(knownFieldRe)).filter(
+    inBraces,
+  ).length;
+  const bareSingleHump = /:[ \t]*(?:readonly[ \t]+)?[A-Z][a-z0-9_$]*\s*$/;
+  const customFields = Array.from(transcript.matchAll(customFieldRe)).filter(
+    (match) => {
+      if (!inBraces(match)) return false;
+      const end = (match.index ?? 0) + match[0].length;
+      return !(
+        bareSingleHump.test(match[0]) && /^\s*,/.test(transcript.slice(end))
+      );
+    },
+  ).length;
   const hasFieldDeclarations = knownFields + customFields >= 2;
   const objectLiteralPairs =
     /\{[^{}]*(?:['"`][^'"`\n]+['"`]|[A-Za-z_$][\w$-]*)\s*:\s*['"`][^'"`\n]+['"`]\s*[,;}][^{}]*(?:['"`][^'"`\n]+['"`]|[A-Za-z_$][\w$-]*)\s*:\s*['"`][^'"`\n]+['"`]\s*[,;}]/.test(
@@ -806,7 +821,7 @@ export function isKeytermEcho(
     )?.length ?? 0;
   const hasCodeSyntax =
     /[{}[\]]/.test(transcript) &&
-    (/(?:[:=]\s*[[{]\s*['"`]|\)\s*=>[^\n;]*;|=>\s*[{[]|\breturn\s+(?:\([^)\n]*\)|[A-Za-z_$][\w$]*)\s*=>)/.test(
+    (/(?:[:=]\s*[[{]\s*['"`]|\b(?:const|let|var)\s+[A-Za-z_$][\w$]*(?:\s*:\s*[^=\n]+)?\s*=\s*(?:async\s+)?(?:<[^>\n]*>\s*)?(?:\([^)\n]*\)|[A-Za-z_$][\w$]*)\s*=>|\bexport\s+default\s+(?:async\s+)?(?:\([^)\n]*\)|[A-Za-z_$][\w$]*)\s*=>|\breturn\s+(?:async\s+)?(?:\([^)\n]*\)|[A-Za-z_$][\w$]*)\s*=>|[=:(,]\s*\([^)\n]*\)\s*=>[^\n;]*;|=>\s*[{[])/.test(
       transcript,
     ) ||
       hasFieldDeclarations ||

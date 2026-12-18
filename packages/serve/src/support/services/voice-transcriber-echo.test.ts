@@ -119,6 +119,9 @@ describe('voice-transcriber keyterm echo', () => {
       ' Use { and } const arrow => result.',
       ' Use { and }\nmemo: draft;\ntemp: note;',
       ' {\n  qwen: string;\n}',
+      ' Use { and } with status: Ready, owner: Team and stuff.',
+      ' Use { status: Ready, owner: Team } and stuff.',
+      ' Use { and } and write (items) => results;',
     ]) {
       expect(
         isKeytermEcho(`${denseTechnicalDictation}${suffix}`, globalKeyterms),
@@ -252,8 +255,26 @@ describe('voice-transcriber keyterm echo', () => {
         'const id = <T>(items: T) =>',
       ),
       'function mapIt(qwen, mcp, grep, regex, localhost, codebase, typescript, javascript, json, yaml, oauth, webhook, grpc, dotfiles) { return items => items; }\n// generated manifest metadata placeholder draft record entry value temp',
+      'function mapIt(qwen, mcp, grep, regex, localhost, codebase, typescript, javascript, json, yaml, oauth, webhook, grpc, dotfiles) { return (items) => items }\n// generated manifest metadata placeholder draft record entry value temp',
+      constArrowExpr.replace('trim());', 'trim())'),
+      constArrowExpr.replace(
+        '(items) => items.map((item) => item.trim());',
+        'items => items.trim()',
+      ),
+      constArrowExpr.replace(
+        '(items) => items.map((item) => item.trim());',
+        '(items) =>\n    items.trim();',
+      ),
+      constArrowExpr.replace(
+        'const mapIt = (items) => items.map((item) => item.trim());',
+        'export default items => items.trim();',
+      ),
       unquotedInterfaceHallucination.replace(/\n/g, ' '),
       unquotedInterfaceHallucination.replace(/;$/gm, ','),
+      unquotedInterfaceHallucination.replace(
+        '  qwen: string;\n  mcp: string;\n',
+        '  qwen: string;\n  nested: { mcp: string; }\n',
+      ),
       interfaceVariant('$1?: string;'),
       interfaceVariant('readonly $1: string;'),
       interfaceVariant('$1: Record<string, string>;'),
@@ -262,6 +283,7 @@ describe('voice-transcriber keyterm echo', () => {
       interfaceVariant('$1: TermId | null;'),
       interfaceVariant('"$1": string;'),
       interfaceVariant('$1: readonly string[];'),
+      interfaceVariant('$1: readonly Config[];'),
       interfaceVariant('$1: TermId;'),
       interfaceVariant('$1: Date;'),
       interfaceVariant('$1: Config;'),
