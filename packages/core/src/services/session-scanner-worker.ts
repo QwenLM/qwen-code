@@ -194,6 +194,10 @@ export function isSessionScannerWorkerEnabled(): boolean {
   return workerModeRefCount > 0;
 }
 
+export function hasActiveSessionScannerWorkerOwners(): boolean {
+  return workerModeRefCount > 0;
+}
+
 /**
  * Enables persistent worker mode for long-lived hosts such as `qwen serve`.
  * Returns an idempotent release function; ref-counted so overlapping hosts in

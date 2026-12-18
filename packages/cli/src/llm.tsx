@@ -90,7 +90,7 @@ import {
   registerCleanup,
   runExitCleanup,
 } from './utils/cleanup.js';
-import { acquireSessionScannerWorkerLifecycle } from './utils/session-scanner-worker-lifecycle.js';
+import { acquireSessionScannerWorkerLifecycle } from '@qwen-code/qwen-code-core/services/session-scanner-worker-lifecycle.js';
 import { persistRunUsageOnExit } from './utils/usage-persistence.js';
 import { AppEvent, appEvents } from './utils/events.js';
 import { readStdin } from './utils/readStdin.js';

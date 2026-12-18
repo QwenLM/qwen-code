@@ -11,16 +11,17 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   acquireSessionScannerWorkerMode,
   getSessionScannerWorkerStatsForTesting,
+  hasActiveSessionScannerWorkerOwners,
   isSessionScannerWorkerEnabled,
   resetSessionScannerWorkersForTesting,
   type SessionScannerWorkerStats,
-} from '@qwen-code/qwen-code-core/services/session-scanner-worker.js';
+} from './session-scanner-worker.js';
 import {
   fingerprintCatalogDirWithRust,
   resolveSessionScanner,
   scanCatalogWithRust,
-} from '@qwen-code/qwen-code-core/services/session-scanner.js';
-import { scanSessionPromptTimesBatchWithRust } from '@qwen-code/qwen-code-core/services/session-prompt-time-scanner.js';
+} from './session-scanner.js';
+import { scanSessionPromptTimesBatchWithRust } from './session-prompt-time-scanner.js';
 import { acquireSessionScannerWorkerLifecycle } from './session-scanner-worker-lifecycle.js';
 
 const WORKER_ENV_KEYS = [
@@ -100,10 +101,12 @@ describe('acquireSessionScannerWorkerLifecycle', () => {
 
     const cleanup = acquireSessionScannerWorkerLifecycle();
     expect(isSessionScannerWorkerEnabled()).toBe(true);
+    expect(hasActiveSessionScannerWorkerOwners()).toBe(true);
     expect(getSessionScannerWorkerStatsForTesting()).toEqual([]);
 
     await Promise.all([cleanup(), cleanup()]);
     expect(isSessionScannerWorkerEnabled()).toBe(false);
+    expect(hasActiveSessionScannerWorkerOwners()).toBe(false);
 
     // Repeating cleanup after another owner acquires must stay a no-op and
     // must not decrement or shut down the later owner.
@@ -111,6 +114,7 @@ describe('acquireSessionScannerWorkerLifecycle', () => {
     try {
       await cleanup();
       expect(isSessionScannerWorkerEnabled()).toBe(true);
+      expect(hasActiveSessionScannerWorkerOwners()).toBe(true);
     } finally {
       otherRelease();
     }
@@ -192,6 +196,40 @@ describe('acquireSessionScannerWorkerLifecycle', () => {
       // Releasing the final owner disables worker mode and terminates the child.
       await cleanupB();
       expect(isSessionScannerWorkerEnabled()).toBe(false);
+      expect(getSessionScannerWorkerStatsForTesting()).toEqual([]);
+      expect(isPidAlive(workerPid!)).toBe(false);
+    },
+  );
+
+  it.skipIf(!nativeBinary)(
+    'shuts down the worker on final owner release even when QWEN_SESSION_SCAN_WORKER=1 forces worker mode',
+    async () => {
+      process.env['QWEN_SESSION_SCAN_WORKER'] = '1';
+      const dir = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'qwen-worker-lifecycle-forced-'),
+      );
+      tempDirs.push(dir);
+      const fixture = createChatsFixture(dir);
+
+      const cleanup = acquireSessionScannerWorkerLifecycle();
+      const fingerprint = await fingerprintCatalogDirWithRust(
+        fixture.chatsDir,
+        {
+          maxFiles: 20,
+        },
+      );
+      expect(fingerprint?.kind).toBe('fingerprinted');
+
+      const statsBefore = getSessionScannerWorkerStatsForTesting(
+        nativeBinary!,
+      ) as SessionScannerWorkerStats | undefined;
+      expect(statsBefore?.alive).toBe(true);
+      const workerPid = statsBefore?.pid;
+      expect(workerPid).toBeTruthy();
+      expect(isPidAlive(workerPid!)).toBe(true);
+
+      await cleanup();
+      expect(hasActiveSessionScannerWorkerOwners()).toBe(false);
       expect(getSessionScannerWorkerStatsForTesting()).toEqual([]);
       expect(isPidAlive(workerPid!)).toBe(false);
     },

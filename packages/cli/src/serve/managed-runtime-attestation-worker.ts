@@ -81,7 +81,7 @@ import {
   ManagedExternalPublication,
   EXTERNAL_PUBLICATION_ROUTES,
 } from './managed-external-publication.js';
-import { acquireSessionScannerWorkerLifecycle } from '../utils/session-scanner-worker-lifecycle.js';
+import { acquireSessionScannerWorkerLifecycle } from '@qwen-code/qwen-code-core/services/session-scanner-worker-lifecycle.js';
 
 const MANAGED_RUNTIME_WORKER_BOOT_LIMIT_BYTES = 32 * 1024;
 const MANAGED_RUNTIME_WORKER_BOOT_TIMEOUT_MS = 30_000;

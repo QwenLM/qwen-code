@@ -88,8 +88,11 @@ vi.mock('./config/config.js', () => ({
   isValidSessionId: vi.fn(() => false),
 }));
 
-vi.mock('./config/settings.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./config/settings.js')>();
+vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@qwen-code/settings/config/settings.js')
+    >();
   return {
     ...actual,
     loadSettings: vi.fn(),
@@ -252,7 +255,9 @@ async function setupMainEnv(options: {
 }): Promise<void> {
   const { loadCliConfig } = await import('./config/config.js');
   const { parseArguments } = await import('./config/parse-arguments.js');
-  const { loadSettings } = await import('./config/settings.js');
+  const { loadSettings } = await import(
+    '@qwen-code/settings/config/settings.js'
+  );
 
   vi.mocked(loadSettings).mockReturnValue({
     user: {
