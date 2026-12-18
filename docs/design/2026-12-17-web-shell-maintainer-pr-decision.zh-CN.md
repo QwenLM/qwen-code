@@ -61,7 +61,7 @@
 
 - GraphQL 查询使用 GitHub GraphQL API v4 真实的 `CheckRun` 平铺字段 `title` 与 `summary` 以及 `comments(last: 100)`。
 - 零配置开箱支持带非空 `title`/`summary` 的标准 Check Run。
-- 声明式规则（`PrAutomationReportRule`，可选从 `<workspaceCwd>/.qwen/pr-automation-reports.json` 加载，≤64 KiB 且仅允许普通文件）对正则语法以及嵌套量词、重复歧义交替、相邻可变数量词与无锚定的无界量词等 ReDoS 模式做 fail-closed 校验；带字面量前缀或有锚点的合法规则（`Verdict:\s*([a-z-]+)`、`Summary:\s*(.+)`、`^\d+\.\d+\.\d+$`）保持接受，位于末尾且其后无失败后缀的歧义分组也予放行。
+- 声明式规则（`PrAutomationReportRule`，可选从 `<workspaceCwd>/.qwen/pr-automation-reports.json` 加载，≤64 KiB 且仅允许普通文件）对正则语法以及嵌套量词、重复歧义交替、相邻可变数量词、反向引用（`\1`/`\k<name>`）与无锚定的无界量词等 ReDoS 模式做 fail-closed 校验；带字面量前缀或有锚点的合法规则（`Verdict:\s*([a-z-]+)`、`Summary:\s*(.+)`、`^\d+\.\d+\.\d+$`）保持接受，位于末尾且其后无失败后缀的歧义分组也予放行。
 - 兼容原地编辑占位评论的机器人：按 `updatedAt ?? createdAt` 取最新匹配，不只看 comment ID。
 - 过期判定（`isStale`）：当报告 `headSha` 与 PR `currentHeadSha` 均存在且大小写不敏感前缀不匹配时置为 `true`，此时 `status` 为 `'stale'` 且保留原 `rawStatus` 与 `verdict`。
 - `GET .../decision` 中的报告拉取保持 fail-open（失败仅回传 `automationReportsError`，不阻塞核心决策数据），按 `(gitRoot, decision.url, decision.headSha)` 缓存 30s，遇 `?refresh=1` 或写操作立即驱逐。

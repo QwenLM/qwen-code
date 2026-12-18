@@ -146,6 +146,12 @@ describe('workspace-pr-decision SDK helpers', () => {
       { add: ['bug'] },
     );
     expect(labelsRes.added).toEqual(['bug']);
+    expect(labelsClient.workspaceJsonRequest).toHaveBeenCalledWith(
+      'primary',
+      '/github/prs/42/labels',
+      'POST /workspaces/:workspace/github/prs/:number/labels',
+      expect.objectContaining({ method: 'POST', timeoutMs: 90_000 }),
+    );
 
     const rerunClient = makeClient({
       headSha: HEAD_SHA,

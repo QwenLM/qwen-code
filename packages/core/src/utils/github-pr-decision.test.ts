@@ -745,6 +745,15 @@ describe('github-pr-decision', () => {
                             detailsUrl:
                               'https://github.com/QwenLM/qwen-code/actions/runs/123/job/0',
                           }),
+                          checkRun({
+                            name: 'max-job',
+                            detailsUrl:
+                              'https://github.com/QwenLM/qwen-code/actions/runs/123/job/9007199254740991',
+                          }),
+                          checkRun({
+                            name: 'oversized-job',
+                            detailsUrl: `https://github.com/QwenLM/qwen-code/actions/runs/123/job/${'9'.repeat(64)}`,
+                          }),
                           statusContext({
                             context: 'status-job',
                             targetUrl:
@@ -768,11 +777,17 @@ describe('github-pr-decision', () => {
         jobId: '456',
         isRerunnableActionsRun: true,
       });
+      expect(byName.get('max-job')).toMatchObject({
+        runId: '123',
+        jobId: '9007199254740991',
+        isRerunnableActionsRun: true,
+      });
       for (const name of [
         'other-repo',
         'other-host',
         'no-workflow',
         'zero-job',
+        'oversized-job',
         'status-job',
       ]) {
         expect(byName.get(name)).toMatchObject({
@@ -1057,6 +1072,7 @@ describe('github-pr-decision', () => {
         }),
       );
       expect(truncatedApprovals.approvedByTruncated).toBe(true);
+      expect(truncatedApprovals.blockingReviewsTruncated).toBe(true);
     });
 
     it('bounds and truncates the PR body', () => {

@@ -561,6 +561,39 @@ describe('github-pr-maintainer-actions', () => {
         removed: ['already-gone'],
       });
     });
+
+    it('reports partially applied removals when a later remove or add fails', async () => {
+      mockExecSequence([
+        { stdout: JSON.stringify([{ name: 'keep' }]) },
+        ghError('gh: Server Error (HTTP 500)'),
+      ]);
+      const partialRemove = await updateGitHubPullRequestLabels(
+        PR_URL,
+        tmpDir,
+        { remove: ['first', 'second'] },
+      );
+      expect(partialRemove).toMatchObject({
+        kind: 'error',
+        removed: ['first'],
+        currentLabels: ['keep'],
+      });
+
+      vi.clearAllMocks();
+      mockExecSequence([
+        { stdout: JSON.stringify([{ name: 'Bug' }]) },
+        { stdout: JSON.stringify([{ name: 'keep' }]) },
+        ghError('gh: Server Error (HTTP 500)'),
+      ]);
+      const partialAdd = await updateGitHubPullRequestLabels(PR_URL, tmpDir, {
+        add: ['bug'],
+        remove: ['docs'],
+      });
+      expect(partialAdd).toMatchObject({
+        kind: 'error',
+        removed: ['docs'],
+        currentLabels: ['keep'],
+      });
+    });
   });
 
   describe('rerunGitHubPullRequestFailedChecks', () => {

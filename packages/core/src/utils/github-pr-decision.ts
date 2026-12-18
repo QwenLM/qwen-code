@@ -68,7 +68,7 @@ const NON_DECISIVE_CHECK_RUN_CONCLUSIONS = new Set([
 ]);
 const FAILING_STATUS_CONTEXT_STATES = new Set(['ERROR', 'FAILURE']);
 const ACTIONS_JOB_URL_PATTERN =
-  /^(https?:\/\/[^/]+\/[^/]+\/[^/]+)\/actions\/runs\/\d+\/job\/(\d+)(?:[/?#]|$)/i;
+  /^(https?:\/\/[^/]+\/[^/]+\/[^/]+)\/actions\/runs\/\d+\/job\/(\d{1,19})(?:[/?#]|$)/i;
 const ACTIONS_JOB_PATH_PATTERN =
   /^\/([\w.-]+)\/([\w.-]+)\/actions\/runs\/([1-9]\d*)\/job\/([1-9]\d*)$/;
 const SAFE_OWNER_REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -156,6 +156,7 @@ export interface GitHubPullRequestDecision {
   approvedByTotal: number;
   approvedByTruncated?: boolean;
   blockingReviews: GitHubPullRequestBlockingReview[];
+  blockingReviewsTruncated?: boolean;
   unresolvedReviewThreads: number;
   unresolvedReviewThreadsTruncated?: boolean;
   bodyExcerpt?: string;
@@ -1240,6 +1241,7 @@ function parseApprovalsAndBlockingReviews(raw: unknown): {
   approvedByTotal: number;
   approvedByTruncated?: boolean;
   blockingReviews: GitHubPullRequestBlockingReview[];
+  blockingReviewsTruncated?: boolean;
 } {
   if (!isRecord(raw) || !Array.isArray(raw['nodes'])) {
     return { approvedBy: [], approvedByTotal: 0, blockingReviews: [] };
@@ -1343,7 +1345,9 @@ function parseApprovalsAndBlockingReviews(raw: unknown): {
   return {
     approvedBy,
     approvedByTotal,
-    ...(hasPreviousPage ? { approvedByTruncated: true } : {}),
+    ...(hasPreviousPage
+      ? { approvedByTruncated: true, blockingReviewsTruncated: true }
+      : {}),
     blockingReviews,
   };
 }
@@ -1713,8 +1717,13 @@ export function parseGitHubPullRequestDecisionGraphQl(
     pullRequest['autoMergeRequest'],
   );
   const reviewDecision = mapReviewDecision(pullRequest['reviewDecision']);
-  const { approvedBy, approvedByTotal, approvedByTruncated, blockingReviews } =
-    parseApprovalsAndBlockingReviews(pullRequest['latestOpinionatedReviews']);
+  const {
+    approvedBy,
+    approvedByTotal,
+    approvedByTruncated,
+    blockingReviews,
+    blockingReviewsTruncated,
+  } = parseApprovalsAndBlockingReviews(pullRequest['latestOpinionatedReviews']);
   const { unresolvedReviewThreads, unresolvedReviewThreadsTruncated } =
     parseReviewThreads(pullRequest['reviewThreads']);
   const { bodyExcerpt, bodyTruncated } = parseBodyExcerpt(pullRequest['body']);
@@ -1753,6 +1762,7 @@ export function parseGitHubPullRequestDecisionGraphQl(
       approvedByTotal,
       ...(approvedByTruncated ? { approvedByTruncated: true } : {}),
       blockingReviews,
+      ...(blockingReviewsTruncated ? { blockingReviewsTruncated: true } : {}),
       unresolvedReviewThreads,
       ...(unresolvedReviewThreadsTruncated
         ? { unresolvedReviewThreadsTruncated: true }

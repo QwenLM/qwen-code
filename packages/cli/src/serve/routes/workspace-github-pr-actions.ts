@@ -773,14 +773,28 @@ export function registerWorkspaceGitHubPrActionsRoutes(
           deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
           if (signal.aborted || res.writableEnded || res.destroyed) return;
           if (outcome.kind === 'error') {
-            sendMappedActionFailure(
-              res,
-              runtime,
+            const mapped = mapActionFailureToHttp(
               outcome.reason,
               outcome.message,
-              outcome.binary,
-              true,
+              runtime.workspaceCwd,
+              {
+                ...(outcome.binary !== undefined
+                  ? { binary: outcome.binary }
+                  : {}),
+                isMutation: true,
+              },
             );
+            res.status(mapped.status).json({
+              error: mapped.message,
+              code: mapped.code,
+              retryable: mapped.retryable,
+              ...(outcome.removed !== undefined
+                ? { removed: outcome.removed }
+                : {}),
+              ...(outcome.currentLabels !== undefined
+                ? { currentLabels: outcome.currentLabels }
+                : {}),
+            });
             return;
           }
           if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;

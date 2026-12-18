@@ -893,6 +893,10 @@ describe('validatePrAutomationReportRule and compilePrAutomationReportRules', ()
       '(?:x[]|a|aa)+b',
       '(x[]|a)+b',
       '(x[^]|a)+b',
+      '^(a+)\\1$',
+      '^(a+)\\1b',
+      '^(?<x>a+)\\k<x>$',
+      '^(a+)(a+)\\2$',
     ]) {
       const result = validatePrAutomationReportRule({
         ...base,
@@ -910,6 +914,7 @@ describe('validatePrAutomationReportRule and compilePrAutomationReportRules', ()
       'Head:\\s*([0-9a-f]{7,40})',
       '(?:\\d{4}-){3}([a-z]+)',
       '(?:foo|bar)+',
+      '^\\\\1$',
     ]) {
       expect(
         validatePrAutomationReportRule({ ...base, markerPattern: safe }).ok,

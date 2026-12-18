@@ -946,16 +946,40 @@ function hasUnanchoredQuantifierRisk(pattern: string): boolean {
   return false;
 }
 
+function hasBackreferencePattern(pattern: string): boolean {
+  let inClass = false;
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i]!;
+    if (ch === '\\') {
+      const next = pattern[i + 1];
+      if (
+        !inClass &&
+        next !== undefined &&
+        ((next >= '1' && next <= '9') ||
+          (next === 'k' && pattern[i + 2] === '<'))
+      ) {
+        return true;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === '[') inClass = true;
+    else if (ch === ']' && inClass) inClass = false;
+  }
+  return false;
+}
+
 /**
  * Conservative detector for user-supplied regexes: rejects repeated groups
  * carrying a variable quantifier (`(a+)+`, `(a+){1,10}`, `(a{2,5})+`),
  * repeated groups with ambiguous alternation (`(a|aa)+`), adjacent
  * variable quantifiers with overlapping character sets (`a+a+b`,
- * `(a+)(a+)b`), and unanchored unbounded quantifiers that would backtrack
- * quadratically on untrusted text, while allowing clearly disjoint cases
- * such as `(?:foo|bar)+`.
+ * `(a+)(a+)b`), backreference patterns (`^(a+)\1$`), and unanchored
+ * unbounded quantifiers that would backtrack quadratically on untrusted
+ * text, while allowing clearly disjoint cases such as `(?:foo|bar)+`.
  */
 function isUnsafeRegexPattern(pattern: string): boolean {
+  if (hasBackreferencePattern(pattern)) return true;
   if (hasUnanchoredQuantifierRisk(pattern)) return true;
   const stack: RegexScanFrame[] = [createRegexScanFrame(0, null)];
   const top = () => stack[stack.length - 1]!;
@@ -1172,7 +1196,7 @@ function validateRulePattern(
   if (isUnsafeRegexPattern(value)) {
     return {
       ok: false,
-      error: `${label} contains an unsafe nested-quantifier, repeated-alternation, or unanchored variable-quantifier pattern.`,
+      error: `${label} contains an unsafe nested-quantifier, repeated-alternation, backreference, or unanchored variable-quantifier pattern.`,
     };
   }
   if (options?.requireCapture && !hasCapturingGroup(value)) {

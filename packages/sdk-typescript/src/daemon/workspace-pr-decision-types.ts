@@ -97,6 +97,7 @@ export interface DaemonGitHubPrDecision {
   approvedByTotal: number;
   approvedByTruncated?: boolean;
   blockingReviews: DaemonSessionPrBlockingReview[];
+  blockingReviewsTruncated?: boolean;
   unresolvedReviewThreads: number;
   unresolvedReviewThreadsTruncated?: boolean;
   bodyExcerpt?: string;
@@ -335,6 +336,7 @@ function isDaemonGitHubPrDecision(
     !isOptionalBoolean(value['approvedByTruncated']) ||
     !Array.isArray(blockingReviews) ||
     !blockingReviews.every(isBlockingReview) ||
+    !isOptionalBoolean(value['blockingReviewsTruncated']) ||
     !isNonNegativeInteger(value['unresolvedReviewThreads']) ||
     !isOptionalBoolean(value['unresolvedReviewThreadsTruncated']) ||
     !isOptionalString(value['bodyExcerpt']) ||

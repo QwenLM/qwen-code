@@ -178,6 +178,7 @@ function mount(
     pr?: DaemonGitHubPullRequest;
     language?: WebShellLanguage;
     onDecisionMutated?: () => void;
+    onDecisionLoaded?: (decision: DaemonGitHubPrDecision) => void;
   } = {},
 ) {
   container = document.createElement('div');
@@ -191,6 +192,7 @@ function mount(
           workspaceCwd="/repo"
           now={1_800_000_000}
           onDecisionMutated={props.onDecisionMutated}
+          onDecisionLoaded={props.onDecisionLoaded}
         />
       </I18nProvider>,
     );
@@ -367,6 +369,7 @@ describe('PrDecisionConsole', () => {
   });
 
   it('requires two-step confirmation for Close PR and submits state change', async () => {
+    const onDecisionLoaded = vi.fn();
     workspaceJsonRequest
       .mockResolvedValueOnce(sampleResponse())
       .mockResolvedValueOnce({
@@ -376,7 +379,7 @@ describe('PrDecisionConsole', () => {
       })
       .mockResolvedValueOnce(sampleResponse({}, { state: 'closed' }));
 
-    mount();
+    mount({ onDecisionLoaded });
     await flush();
 
     const closeBtn = container.querySelector<HTMLButtonElement>(
@@ -407,6 +410,102 @@ describe('PrDecisionConsole', () => {
         body: { action: 'close' },
       }),
     );
+    expect(
+      container.querySelector('[data-testid="pr-decision-close-btn"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="pr-decision-close-confirm-btn"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="pr-decision-reopen-btn"]'),
+    ).not.toBeNull();
+    expect(onDecisionLoaded).toHaveBeenLastCalledWith(
+      expect.objectContaining({ state: 'closed' }),
+    );
+  });
+
+  it('renders untrusted report and comment text as inert text and localizes review states', async () => {
+    const response = sampleResponse();
+    response.decision.recentComments = [
+      {
+        id: 'IC_xss',
+        kind: 'issue_comment',
+        author: 'mallory',
+        createdAt: '2026-12-17T02:00:00Z',
+        state: 'CHANGES_REQUESTED',
+        bodyExcerpt: '<img src=x onerror="window.__prDecisionXss=1">',
+      },
+      {
+        id: 'IC_unknown',
+        kind: 'issue_comment',
+        author: 'bob',
+        createdAt: '2026-12-17T02:01:00Z',
+        state: 'SOME_FUTURE_STATE',
+        bodyExcerpt: '<script>window.__prDecisionXss=2</script>',
+      },
+    ];
+    response.automationReports = response.automationReports?.map((report) => ({
+      ...report,
+      body: '<img src=x onerror="window.__prDecisionXss=3">',
+    }));
+    workspaceJsonRequest.mockResolvedValue(response);
+
+    mount({ language: 'zh-CN' });
+    await flush();
+
+    const reportToggle = container.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-automation-report-toggle-rule:verifier"]',
+    );
+    act(() => {
+      reportToggle!.click();
+    });
+    const discussionToggle = container.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-decision-discussion-toggle"]',
+    );
+    act(() => {
+      discussionToggle!.click();
+    });
+
+    const reportBody = container.querySelector(
+      '[data-testid="pr-automation-report-body-rule:verifier"]',
+    );
+    expect(reportBody?.textContent).toContain(
+      '<img src=x onerror="window.__prDecisionXss=3">',
+    );
+    const text = container.textContent ?? '';
+    expect(text).toContain('<img src=x onerror="window.__prDecisionXss=1">');
+    expect(text).toContain('<script>window.__prDecisionXss=2</script>');
+    expect(text).toContain('已要求修改');
+    expect(text).toContain('· SOME_FUTURE_STATE');
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('script')).toBeNull();
+    expect(
+      (window as unknown as { __prDecisionXss?: unknown }).__prDecisionXss,
+    ).toBeUndefined();
+  });
+
+  it('uses the blocking-review truncation flag only for the blocking count', async () => {
+    workspaceJsonRequest.mockResolvedValue(
+      sampleResponse({}, { approvedByTruncated: true }),
+    );
+    mount();
+    await flush();
+    const pill = () =>
+      container.querySelector('[data-testid="pr-decision-blocking-reviews"]')
+        ?.textContent;
+    expect(pill()).toContain('1 blocking review(s)');
+    expect(pill()).not.toContain('1+');
+
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+    workspaceJsonRequest.mockResolvedValue(
+      sampleResponse({}, { blockingReviewsTruncated: true }),
+    );
+    mount();
+    await flush();
+    expect(pill()).toContain('1+ blocking review(s)');
   });
 
   it('surfaces refresh failures while keeping the previous decision visible', async () => {

@@ -46,7 +46,6 @@ import {
 const WORKSPACE_PR_ACTION_TIMEOUT_MS = 90_000;
 const WORKSPACE_PR_READ_TIMEOUT_MS = 200_000;
 const WORKSPACE_PR_RERUN_TIMEOUT_MS = 800_000;
-const WORKSPACE_PR_LABELS_TIMEOUT_MS = 1_000_000;
 
 export interface DaemonWorkspacePrSelectorOptions {
   cwd?: string;
@@ -189,7 +188,7 @@ export async function updateWorkspaceGitHubPrLabels(
       method: 'POST',
       body: request,
       mode: 'rest',
-      timeoutMs: WORKSPACE_PR_LABELS_TIMEOUT_MS,
+      timeoutMs: WORKSPACE_PR_ACTION_TIMEOUT_MS,
       ...(selector?.signal ? { signal: selector.signal } : {}),
     },
   );

@@ -101,6 +101,11 @@ export const WORKSPACE_PRS_S4_MESSAGES_EN: Record<string, MessageEntry> = {
   'prDecision.discussion.commentsCount': (v) =>
     `${v?.['count'] ?? 0} recent item(s)`,
   'prDecision.discussion.empty': 'No description or recent comments.',
+  'prDecision.reviewState.approved': 'Approved',
+  'prDecision.reviewState.changesRequested': 'Changes requested',
+  'prDecision.reviewState.commented': 'Commented',
+  'prDecision.reviewState.dismissed': 'Dismissed',
+  'prDecision.reviewState.pending': 'Pending',
   'prDecision.reviewDialog.title': (v) => `Review PR #${v?.['number'] ?? ''}`,
   'prDecision.reviewDialog.description': (v) =>
     `Submitting against commit ${v?.['sha'] ?? ''}. If a newer commit lands before submission, GitHub rejects the review to prevent stale sign-off.`,
@@ -206,6 +211,11 @@ export const WORKSPACE_PRS_S4_MESSAGES_ZH: Record<string, MessageEntry> = {
   'prDecision.discussion.heading': 'PR 描述与近期讨论',
   'prDecision.discussion.commentsCount': (v) => `近期 ${v?.['count'] ?? 0} 条`,
   'prDecision.discussion.empty': '暂无描述或近期评论。',
+  'prDecision.reviewState.approved': '已批准',
+  'prDecision.reviewState.changesRequested': '已要求修改',
+  'prDecision.reviewState.commented': '已评论',
+  'prDecision.reviewState.dismissed': '已撤销',
+  'prDecision.reviewState.pending': '待提交',
   'prDecision.reviewDialog.title': (v) => `评审 PR #${v?.['number'] ?? ''}`,
   'prDecision.reviewDialog.description': (v) =>
     `当前锁定提交 ${v?.['sha'] ?? ''}。若提交前有新代码推入，GitHub 会拒绝本次评审以防误批。`,
@@ -309,6 +319,11 @@ export const WORKSPACE_PRS_S4_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'prDecision.discussion.heading': 'PR 描述與近期討論',
   'prDecision.discussion.commentsCount': (v) => `近期 ${v?.['count'] ?? 0} 條`,
   'prDecision.discussion.empty': '暫無描述或近期評論。',
+  'prDecision.reviewState.approved': '已核准',
+  'prDecision.reviewState.changesRequested': '已要求修改',
+  'prDecision.reviewState.commented': '已評論',
+  'prDecision.reviewState.dismissed': '已撤銷',
+  'prDecision.reviewState.pending': '待提交',
   'prDecision.reviewDialog.title': (v) => `審閱 PR #${v?.['number'] ?? ''}`,
   'prDecision.reviewDialog.description': (v) =>
     `目前鎖定提交 ${v?.['sha'] ?? ''}。若提交前有新程式碼推入，GitHub 會拒絕本次審閱以防誤批。`,
@@ -418,6 +433,11 @@ export const WORKSPACE_PRS_S4_MESSAGES_RU: Record<string, MessageEntry> = {
   'prDecision.discussion.commentsCount': (v) =>
     `Недавних: ${v?.['count'] ?? 0}`,
   'prDecision.discussion.empty': 'Нет описания или недавних комментариев.',
+  'prDecision.reviewState.approved': 'Одобрено',
+  'prDecision.reviewState.changesRequested': 'Запрошены изменения',
+  'prDecision.reviewState.commented': 'Прокомментировано',
+  'prDecision.reviewState.dismissed': 'Отклонено',
+  'prDecision.reviewState.pending': 'Ожидает',
   'prDecision.reviewDialog.title': (v) => `Ревью PR #${v?.['number'] ?? ''}`,
   'prDecision.reviewDialog.description': (v) =>
     `Привязано к коммиту ${v?.['sha'] ?? ''}. Если появятся новые коммиты, GitHub отклонит ревью.`,
@@ -528,6 +548,11 @@ export const WORKSPACE_PRS_S4_MESSAGES_AR: Record<string, MessageEntry> = {
   'prDecision.discussion.commentsCount': (v) =>
     `${v?.['count'] ?? 0} عناصر حديثة`,
   'prDecision.discussion.empty': 'لا يوجد وصف أو تعليقات حديثة.',
+  'prDecision.reviewState.approved': 'تمت الموافقة',
+  'prDecision.reviewState.changesRequested': 'طُلبت تغييرات',
+  'prDecision.reviewState.commented': 'تم التعليق',
+  'prDecision.reviewState.dismissed': 'تم الرفض',
+  'prDecision.reviewState.pending': 'قيد الانتظار',
   'prDecision.reviewDialog.title': (v) =>
     `مراجعة طلب السحب #${v?.['number'] ?? ''}`,
   'prDecision.reviewDialog.description': (v) =>

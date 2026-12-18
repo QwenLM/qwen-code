@@ -320,7 +320,9 @@ describe('workspace-github-pr-actions route', () => {
 
   it('updates labels and validates label body shape', async () => {
     const primary = createRuntimeWithDirs(tmpRoot, 'primary', true, true);
-    const updateLabels = vi.fn(async () => ({
+    const updateLabels = vi.fn<
+      NonNullable<WorkspaceGitHubPrActionsRouteDeps['updateLabels']>
+    >(async () => ({
       kind: 'ok' as const,
       added: ['Bug'],
       removed: ['docs'],
@@ -371,6 +373,23 @@ describe('workspace-github-pr-actions route', () => {
     expect(tooMany.status).toBe(400);
     expect(resolvePullRequestUrl).not.toHaveBeenCalled();
     expect(updateLabels).not.toHaveBeenCalled();
+
+    updateLabels.mockResolvedValueOnce({
+      kind: 'error',
+      reason: 'failed',
+      message: 'label update failed midway',
+      removed: ['docs'],
+      currentLabels: ['Bug'],
+    });
+    const partial = await request(app)
+      .post(url)
+      .send({ remove: ['docs'] });
+    expect(partial.status).toBe(502);
+    expect(partial.body).toMatchObject({
+      error: 'label update failed midway',
+      removed: ['docs'],
+      currentLabels: ['Bug'],
+    });
   });
 
   it('reruns failed checks and sanitizes per-run failure messages', async () => {

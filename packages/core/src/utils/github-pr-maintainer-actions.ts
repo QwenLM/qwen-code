@@ -161,6 +161,8 @@ export type UpdateGitHubPullRequestLabelsResult =
       reason: GitHubPrActionFailureReason;
       message: string;
       binary?: string;
+      removed?: string[];
+      currentLabels?: string[];
     };
 
 export interface RerunGitHubPullRequestFailedChecksOptions {
@@ -1146,6 +1148,16 @@ export async function updateGitHubPullRequestLabels(
   }
 
   let currentLabels: string[] | undefined;
+  const appliedRemovals: string[] = [];
+  const withPartialState = (
+    failure: Awaited<ReturnType<typeof classifyGhFailure>>,
+  ) => ({
+    ...failure,
+    ...(appliedRemovals.length > 0 ? { removed: [...appliedRemovals] } : {}),
+    ...(currentLabels !== undefined
+      ? { currentLabels: [...currentLabels] }
+      : {}),
+  });
   for (const label of removals) {
     const raw = await runGhRaw(
       [
@@ -1170,9 +1182,13 @@ export async function updateGitHubPullRequestLabels(
         cwd,
       );
       // Removing an already-absent label is idempotent success.
-      if (failure.reason === 'not_found') continue;
-      return failure;
+      if (failure.reason === 'not_found') {
+        appliedRemovals.push(label);
+        continue;
+      }
+      return withPartialState(failure);
     }
+    appliedRemovals.push(label);
     const parsed = parseLabelArray(raw.stdout);
     if (parsed !== undefined) currentLabels = parsed;
   }
@@ -1200,12 +1216,14 @@ export async function updateGitHubPullRequestLabels(
       const parsed = parseLabelArray(stdout);
       if (parsed !== undefined) currentLabels = parsed;
     } catch (error) {
-      return classifyGhFailure(
-        error,
-        'gh api add-labels',
-        GH_ACTION_TIMEOUT_MS,
-        options.env,
-        cwd,
+      return withPartialState(
+        classifyGhFailure(
+          error,
+          'gh api add-labels',
+          GH_ACTION_TIMEOUT_MS,
+          options.env,
+          cwd,
+        ),
       );
     }
   }

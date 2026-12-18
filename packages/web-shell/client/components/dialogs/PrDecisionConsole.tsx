@@ -144,6 +144,23 @@ function checkStatusRank(status: DaemonGitHubPrCheckItem['status']): number {
   }
 }
 
+function reviewStateLabelKey(state: string): string | undefined {
+  switch (state) {
+    case 'APPROVED':
+      return 'prDecision.reviewState.approved';
+    case 'CHANGES_REQUESTED':
+      return 'prDecision.reviewState.changesRequested';
+    case 'COMMENTED':
+      return 'prDecision.reviewState.commented';
+    case 'DISMISSED':
+      return 'prDecision.reviewState.dismissed';
+    case 'PENDING':
+      return 'prDecision.reviewState.pending';
+    default:
+      return undefined;
+  }
+}
+
 function toDialogPrInfo(
   pr: DaemonGitHubPullRequest,
   decision: DaemonGitHubPrDecision,
@@ -507,7 +524,7 @@ export function PrDecisionConsole({
     Boolean(response?.automationReportsError);
   const approvedByLogins = `${decision.approvedBy.map((u) => `@${u}`).join(', ')}${decision.approvedByTruncated ? ', …' : ''}`;
   const unresolvedThreadsCount = `${decision.unresolvedReviewThreads}${decision.unresolvedReviewThreadsTruncated ? '+' : ''}`;
-  const blockingReviewsCount = `${decision.blockingReviews.length}${decision.approvedByTruncated ? '+' : ''}`;
+  const blockingReviewsCount = `${decision.blockingReviews.length}${decision.blockingReviewsTruncated ? '+' : ''}`;
 
   return (
     <section className={styles.console} data-testid="pr-decision-console">
@@ -1290,12 +1307,17 @@ export function PrDecisionConsole({
                 {decision.recentComments.map((comment) => {
                   const tsSec =
                     Date.parse(comment.updatedAt ?? comment.createdAt) / 1000;
+                  const stateKey = comment.state
+                    ? reviewStateLabelKey(comment.state)
+                    : undefined;
                   return (
                     <div key={comment.id} className={styles.commentCard}>
                       <div className={styles.commentMeta}>
                         <span>
                           <strong>@{comment.author}</strong>
-                          {comment.state ? ` · ${comment.state}` : ''}
+                          {comment.state
+                            ? ` · ${stateKey ? t(stateKey) : comment.state}`
+                            : ''}
                         </span>
                         {Number.isFinite(tsSec) && (
                           <span>{timeAgo(tsSec, now, language)}</span>
