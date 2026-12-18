@@ -34,7 +34,7 @@ import type { WorkspaceFileSystemFactory } from '../fs/index.js';
 import { registerSessionRoutes } from './session.js';
 
 function makeBridge(opts: { liveSessionIds?: ReadonlySet<string> } = {}) {
-  const flushSessionTranscript = vi.fn(async () => {});
+  const flushSessionTranscript = vi.fn(async (_sessionId: string) => {});
   const bridge = {
     getSessionSummary: vi.fn((sessionId: string) => {
       if (opts.liveSessionIds?.has(sessionId)) {
