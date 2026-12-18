@@ -75,6 +75,7 @@ export const StartAutofixPrBodySchema = z
     mode: z.enum(['auto', 'in_place', 'worktree']).optional(),
     autonomous: z.boolean().optional(),
     auditOnStart: z.boolean().optional(),
+    strict: z.boolean().optional(),
     instructions: z.string().max(MAX_INSTRUCTIONS_CHARS).optional(),
   })
   .strict();
@@ -147,6 +148,7 @@ export function buildAutofixPrStartCommand(input: {
   mode?: AutofixPrStartMode;
   autonomous?: boolean;
   auditOnStart?: boolean;
+  strict?: boolean;
   instructions?: string;
 }): string {
   const mode = input.mode ?? 'auto';
@@ -163,6 +165,9 @@ export function buildAutofixPrStartCommand(input: {
   }
   if (input.auditOnStart === true) {
     parts.push('--audit-on-start');
+  }
+  if (input.strict === true) {
+    parts.push('--strict');
   }
   const cleanedInstructions = sanitizeAutofixPrInstructions(input.instructions);
   if (cleanedInstructions !== undefined) {
@@ -228,6 +233,7 @@ export class SlidingStartDedupeStore implements StartDedupeStore {
 }
 
 export interface RegisterAutofixPrSessionStartRoutesDeps {
+  strictSupported?: () => boolean;
   workspaceRegistry: WorkspaceRegistry;
   archiveCoordinator: SessionArchiveCoordinator;
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
@@ -360,11 +366,19 @@ export function registerAutofixPrSessionStartRoutes(
     if (!payload) return;
 
     const { body, urlInfo } = payload;
+    if (body.strict && !deps.strictSupported?.()) {
+      res.status(501).json({
+        code: 'audit_disabled',
+        error: 'Strict requires the central driver and post-fix audit.',
+      });
+      return;
+    }
     const command = buildAutofixPrStartCommand({
       prUrl: urlInfo.prUrl,
       mode: body.mode,
       autonomous: body.autonomous,
       auditOnStart: body.auditOnStart,
+      strict: body.strict,
       instructions: body.instructions,
     });
 

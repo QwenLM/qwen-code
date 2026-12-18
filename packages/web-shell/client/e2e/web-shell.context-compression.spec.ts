@@ -13,19 +13,6 @@ for (const theme of ['light', 'dark']) {
   }, testInfo) => {
     await page.setViewportSize({ width: 1440, height: 1000 });
     const scenario = createWebShellDaemonScenario({
-      settings: {
-        settings: [
-          {
-            key: 'context.autoCompactThreshold',
-            type: 'number',
-            label: 'Auto-compaction threshold',
-            category: 'Context',
-            requiresRestart: true,
-            default: 0.85,
-            values: { effective: 0.85 },
-          },
-        ],
-      },
       supportedCommands: {
         availableCommands: [
           {
@@ -36,19 +23,6 @@ for (const theme of ['light', 'dark']) {
           },
         ],
       },
-      settings: {
-        settings: [
-          {
-            key: 'context.autoCompactThreshold',
-            type: 'number',
-            label: 'Auto-compaction threshold',
-            category: 'Context',
-            requiresRestart: false,
-            default: 0.85,
-            values: { effective: 0.85 },
-          },
-        ],
-      },
       state: {
         models: {
           currentModelId: 'qwen-test',
@@ -56,6 +30,20 @@ for (const theme of ['light', 'dark']) {
             { modelId: 'qwen-test', name: 'Qwen Test', contextLimit: 100_000 },
           ],
         },
+      },
+      settings: {
+        v: 1,
+        settings: [
+          {
+            key: 'context.autoCompactThreshold',
+            type: 'number',
+            label: 'Auto-Compact Threshold',
+            category: 'Context',
+            requiresRestart: false,
+            default: 0.85,
+            values: { effective: 0.85 },
+          },
+        ],
       },
     });
     const daemon = await installMockDaemon(page, scenario, {
@@ -203,10 +191,6 @@ for (const theme of ['light', 'dark']) {
       name: 'Compress context',
       exact: true,
     });
-    const settingsAction = hover.getByRole('button', {
-      name: 'Compaction settings',
-      exact: true,
-    });
     const detailsAction = hover.getByRole('button', {
       name: 'View details',
       exact: true,
@@ -215,10 +199,11 @@ for (const theme of ['light', 'dark']) {
       name: '+ Add focus instructions (optional)',
       exact: true,
     });
+    await expect(
+      hover.getByRole('button', { name: 'Compaction settings' }),
+    ).toHaveCount(0);
     await expect(firstAction).toBeFocused();
     await firstAction.press('Tab');
-    await expect(settingsAction).toBeFocused();
-    await settingsAction.press('Tab');
     await expect(detailsAction).toBeFocused();
     await detailsAction.press('Tab');
     await expect(thirdAction).toBeFocused();
@@ -229,8 +214,6 @@ for (const theme of ['light', 'dark']) {
     await thirdAction.press('Shift+Tab');
     await expect(detailsAction).toBeFocused();
     await detailsAction.press('Shift+Tab');
-    await expect(settingsAction).toBeFocused();
-    await settingsAction.press('Shift+Tab');
     await expect(firstAction).toBeFocused();
     expect(
       daemon.requests.filter((request) =>
@@ -245,8 +228,6 @@ for (const theme of ['light', 'dark']) {
     await ring.focus();
     await ring.press('ArrowDown');
     await firstAction.press('Tab');
-    await expect(settingsAction).toBeFocused();
-    await settingsAction.press('Tab');
     await expect(detailsAction).toBeFocused();
     await detailsAction.press('Enter');
     await expect(hover).not.toBeVisible();
@@ -290,8 +271,6 @@ for (const theme of ['light', 'dark']) {
     await expect(hover).toBeFocused();
     await page.keyboard.press('Shift+Tab');
     await expect(detailsAction).toBeFocused();
-    await page.keyboard.press('Tab');
-    await expect(settingsAction).toBeFocused();
     await page.keyboard.press('Tab');
     await expect(detailsAction).toBeFocused();
     await hover.focus();

@@ -71,7 +71,7 @@ A single JSON manifest lists every mirrored Docker Hub library image with:
   `repo@digest` references in GHCR and verifies the SHA-256 matches `digest`.
 - `.github/workflows/sync-ci-base-images.yml` runs on `ubuntu-latest` for
   `QwenLM/qwen-code` only, triggered on `main` pushes touching the manifest,
-  helper, or workflow, on a weekly schedule, or via `workflow_dispatch` (with
+  helper, or workflow, or via `workflow_dispatch` (with
   optional `image` and `dry_run` inputs).
 
 ### 3. Canonical Digest Pulls with GHCR-First Fallback
@@ -107,11 +107,11 @@ In `.github/workflows/audio-capture-prebuilds.yml`:
 
 ### Phase 2 (follow-up PR — non-fallback consumers)
 
-Once anonymous GHCR pulls are confirmed live:
+After verifying anonymous GHCR pulls, remove the weekly sync and keep manual dispatch for repairs.
 
 1. Switch `.github/workflows/qwen-code-pr-review.yml` fork container image,
-   `Dockerfile` `FROM` lines, and `.github/workflows/desktop-release.yml` Fedora
-   container images to `ghcr.io/qwenlm/qwen-code-mirror/<repo>@<digest>`.
+   issue follow-up container, both `Dockerfile` stages, and the desktop Fedora
+   build and RPM verification images to `ghcr.io/qwenlm/qwen-code-mirror/<repo>@<digest>`.
 2. Evaluate mainland ECS latency to `ghcr.io` before deciding whether
    ECS-only lanes (`pnpm-store.yml`, `verify-maven-repo.yml`, `qwen-triage.yml`)
    should migrate or remain on `node:22-bookworm` via local host mirrors.

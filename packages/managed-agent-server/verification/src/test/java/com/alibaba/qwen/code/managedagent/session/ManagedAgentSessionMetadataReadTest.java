@@ -100,6 +100,29 @@ class ManagedAgentSessionMetadataReadTest {
         assertThatThrownBy(() -> service.getPublicSessionMetadata("tenant", "actor", "session"))
                 .isInstanceOfSatisfying(ManagedAgentException.class,
                         refused -> assertThat(refused.getStatus()).isEqualTo(404));
+        assertThatThrownBy(() -> service.getWebShellSessionMetadata("tenant", "actor", "session"))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        refused -> assertThat(refused.getStatus()).isEqualTo(404));
         verify(harness, never()).inspectRecovery(anyString(), anyString(), any());
+    }
+
+    @Test
+    void webShellMetadataReadsSkipHarnessRecoveryProbeWhileFullWebShellReadsKeepIt() {
+        var ready = new RecoveryStatus("ready", null, "private-prompt", true, true, true);
+        when(harness.cachedRecoveryAttachment("tenant", "session"))
+                .thenReturn(new Attachment("boot", null, 1L, "epoch"));
+        when(harness.inspectRecovery("tenant", "session", "private-prompt")).thenReturn(ready);
+
+        var metadata = service.getWebShellSessionMetadata("tenant", "actor", "session");
+
+        assertThat(metadata.recovery()).isNull();
+        verify(harness, never()).inspectRecovery(anyString(), anyString(), any());
+        verify(harness, never()).inspectUnattachedRecovery(any(), any());
+
+        var full = service.getWebShellSession("tenant", "actor", "session");
+
+        assertThat(full.recovery().nextTurnAllowed()).isTrue();
+        assertThat(full.withRecovery(null)).isEqualTo(metadata);
+        verify(harness).inspectRecovery("tenant", "session", "private-prompt");
     }
 }
