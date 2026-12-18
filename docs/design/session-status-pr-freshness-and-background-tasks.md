@@ -103,7 +103,11 @@ Shell and the daemon status endpoint:
   contexts, every trusted live workspace cwd (matching by `sessionId` so
   multi-workspace Live sessions do not lose the live flag), with fallback to
   `currentSessionSummary?.hasRunningBackgroundTasks`, and pass it into
-  `useBackgroundTasks`.
+  `useBackgroundTasks`. Because the sidebar's project-scoped live-state poller
+  excludes `kind: 'live'` workspaces, the App-level live-state owner also keeps
+  trusted Live connection workspaces covered when the sidebar is enabled, so
+  the live observations (including out-of-band background-task starts) still
+  reach `useLiveBackgroundTaskFlag`.
 
 ### 3. Shared task display formatting and `EnvironmentPanel` prioritization
 

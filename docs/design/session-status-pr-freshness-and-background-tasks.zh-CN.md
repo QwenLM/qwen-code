@@ -79,7 +79,9 @@
   `hasRunningBackgroundTasks`：普通工作区读取当前工作区 cwd，Live 上下文则覆盖全部
   受信任 Live 工作区 cwd 并按 `sessionId` 匹配（避免多 Live 工作区下丢失 live 标记），
   缺省时回退到 `currentSessionSummary?.hasRunningBackgroundTasks`，再传入
-  `useBackgroundTasks`。
+  `useBackgroundTasks`。由于侧栏按项目轮询 live-state 时会排除 `kind: 'live'`
+  工作区，启用侧栏时 App 级 live-state owner 仍会保留受信任 Live 连接工作区的
+  覆盖，使 live 观察（包括带外启动的后台任务）仍能到达 `useLiveBackgroundTaskFlag`。
 
 ### 3. 统一任务标题格式化与 `EnvironmentPanel` 优先级展示
 
