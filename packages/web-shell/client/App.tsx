@@ -29381,6 +29381,9 @@ export function App({
                                 sessionWriteBlocked,
                                 t,
                                 catalogVersion: modelCatalogVersion,
+                                bumpCatalogVersion: () =>
+                                  setModelCatalogVersion((v) => v + 1),
+                                workspaceSettings: panelSettingsState.settings,
                                 onUpdateConfiguration:
                                   handleModelConfigurationUpdate,
                                 onTestConnection: handleTestModelConnection,

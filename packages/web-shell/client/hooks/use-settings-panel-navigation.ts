@@ -84,11 +84,13 @@ export function buildSettingsModelManagementProps(args: {
     };
     loading: boolean;
     error: ModelManagementProps['error'];
+    reload?: () => Promise<unknown>;
   };
   modelConfigurations: {
     models: ModelManagementProps['configurations'];
     loading: boolean;
     error: ModelManagementProps['error'];
+    reload?: () => Promise<unknown>;
   };
   connection: {
     sessionId?: string;
@@ -104,6 +106,10 @@ export function buildSettingsModelManagementProps(args: {
       | 'settings.models.welcomePreselectHint',
   ) => string;
   catalogVersion?: number;
+  bumpCatalogVersion?: () => void;
+  onRefreshModels?: ModelManagementProps['onRefreshModels'];
+  refreshing?: boolean;
+  workspaceSettings?: ModelManagementProps['workspaceSettings'];
   onUpdateConfiguration?: ModelManagementProps['onUpdateConfiguration'];
   onUpdateContextWindow?: ModelManagementProps['onUpdateContextWindow'];
   onTestConnection?: ModelManagementProps['onTestConnection'];
@@ -134,6 +140,32 @@ export function buildSettingsModelManagementProps(args: {
       ? (key, contextWindowSize) =>
           args.onUpdateConfiguration!(key, { contextWindowSize })
       : undefined);
+  const loading =
+    args.providersState.loading || args.modelConfigurations.loading;
+  const reloadProviders = args.providersState.reload;
+  const reloadConfigurations = args.modelConfigurations.reload;
+  const onRefreshModels =
+    args.onRefreshModels ??
+    (reloadProviders || reloadConfigurations
+      ? () => {
+          const tasks: Array<Promise<unknown>> = [];
+          if (reloadProviders) tasks.push(Promise.resolve(reloadProviders()));
+          if (reloadConfigurations) {
+            tasks.push(Promise.resolve(reloadConfigurations()));
+          }
+          args.bumpCatalogVersion?.();
+          return Promise.allSettled(
+            tasks.map((task) =>
+              task.catch((err: unknown) => {
+                console.warn(
+                  '[web-shell] failed to refresh model catalogs',
+                  err,
+                );
+              }),
+            ),
+          );
+        }
+      : undefined);
   return {
     ...args.policy,
     providers: args.providersState.providers,
@@ -147,12 +179,15 @@ export function buildSettingsModelManagementProps(args: {
       : ((args.connection.sessionId
           ? args.connection.currentModel
           : args.currentModel || args.connection.currentModel) ?? undefined),
-    loading: args.providersState.loading || args.modelConfigurations.loading,
+    loading,
     error: args.providersState.error ?? args.modelConfigurations.error,
     busy: args.busy,
     selectionDisabled,
     selectionHint,
     catalogVersion: args.catalogVersion,
+    onRefreshModels,
+    refreshing: args.refreshing ?? loading,
+    workspaceSettings: args.workspaceSettings,
     onSelectModel: (modelId) => {
       if (selectionDisabled || args.secondaryWorkspaceCwdRef?.current) return;
       args.onSelectModel(modelId);

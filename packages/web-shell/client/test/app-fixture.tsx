@@ -609,6 +609,8 @@ const {
   editorRestoreInputAnnotations,
   settingsReload,
   secondarySettingsReload,
+  providersReload,
+  secondaryProvidersReload,
   settingsSetValue,
   settingsUnsetValue,
   qualifiedWorkspaceSettings,
@@ -1504,6 +1506,8 @@ const {
     editorRestoreInputAnnotations: vi.fn(),
     settingsReload: vi.fn().mockResolvedValue(undefined),
     secondarySettingsReload: vi.fn().mockResolvedValue(undefined),
+    providersReload: vi.fn().mockResolvedValue(undefined),
+    secondaryProvidersReload: vi.fn().mockResolvedValue(undefined),
     settingsSetValue,
     settingsUnsetValue,
     qualifiedWorkspaceSettings,
@@ -1668,7 +1672,7 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => {
         // `in` rather than `??`: an explicit undefined means "this workspace has
         // no error", which must not fall back to the session's error.
         error,
-        reload: vi.fn().mockResolvedValue(undefined),
+        reload: scopedCwd ? secondaryProvidersReload : providersReload,
       };
     },
     useStreamingState: () => testState.streamingState,
@@ -4852,6 +4856,10 @@ beforeEach(() => {
   settingsReload.mockResolvedValue(undefined);
   secondarySettingsReload.mockClear();
   secondarySettingsReload.mockResolvedValue(undefined);
+  providersReload.mockClear();
+  providersReload.mockResolvedValue(undefined);
+  secondaryProvidersReload.mockClear();
+  secondaryProvidersReload.mockResolvedValue(undefined);
   settingsSetValue.mockReset();
   settingsSetValue.mockResolvedValue(undefined);
   settingsUnsetValue.mockReset();
@@ -5222,6 +5230,8 @@ export {
   editorRestoreInputAnnotations,
   settingsReload,
   secondarySettingsReload,
+  providersReload,
+  secondaryProvidersReload,
   settingsSetValue,
   settingsUnsetValue,
   qualifiedWorkspaceSettings,

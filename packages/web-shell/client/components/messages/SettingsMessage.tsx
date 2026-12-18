@@ -209,6 +209,11 @@ const SUB_DIALOG_KEYS = new Set([
   'voiceModel',
   'modelFallbacks',
 ]);
+
+const SESSION_DEFAULT_MODEL_KEYS = new Set([
+  'serve.newSessionModel',
+  'serve.subSessionModel',
+]);
 const HIDDEN_SETTING_KEYS = new Set([
   'ui.enableUserFeedback',
   // Compact behavior is fixed on in the web shell; the daemon schema still
@@ -1572,6 +1577,13 @@ export function SettingsMessage({
   const showModelManagement = activeGroup?.items.some(
     (item) => item.type === 'model-management',
   );
+  const sessionDefaultRows = showModelManagement
+    ? activeRows.filter(
+        (item) =>
+          item.type === 'setting' &&
+          SESSION_DEFAULT_MODEL_KEYS.has(item.setting.key),
+      )
+    : [];
   const auxiliaryRows = showModelManagement
     ? activeRows.filter(
         (item) =>
@@ -1580,8 +1592,13 @@ export function SettingsMessage({
           item.setting.key !== 'modelFallbacks',
       )
     : [];
-  const advancedRows = auxiliaryRows.length
-    ? activeRows.filter((item) => !auxiliaryRows.includes(item))
+  const splitModelSections =
+    sessionDefaultRows.length > 0 || auxiliaryRows.length > 0;
+  const advancedRows = splitModelSections
+    ? activeRows.filter(
+        (item) =>
+          !sessionDefaultRows.includes(item) && !auxiliaryRows.includes(item),
+      )
     : [];
   const modelPreferencesCwd =
     showModelManagement &&
@@ -2579,35 +2596,86 @@ export function SettingsMessage({
                     {modelPreferencesCwd ? (
                       <WorkspaceModelSettings
                         {...modelManagementSectionProps}
+                        workspaceSettings={
+                          modelManagementSectionProps.workspaceSettings ??
+                          settingsState.settings
+                        }
                         workspaceCwd={modelPreferencesCwd}
                         scope={scope}
                       />
                     ) : (
                       <ModelManagementSection
                         {...modelManagementSectionProps}
+                        workspaceSettings={
+                          modelManagementSectionProps.workspaceSettings ??
+                          settingsState.settings
+                        }
                       />
                     )}
                   </div>
                 )}
-                {activeRows.length > 0 && (
-                  <Card>
+                {sessionDefaultRows.length > 0 && (
+                  <Card
+                    className={
+                      auxiliaryRows.length > 0 || advancedRows.length > 0
+                        ? 'mb-4'
+                        : undefined
+                    }
+                  >
                     <CardHeader>
                       <CardTitle className="flex items-center gap-2">
                         <CategoryIcon category={activeGroup.id} />
-                        {auxiliaryRows.length
-                          ? t('settings.models.auxiliary')
-                          : activeGroup.label}
+                        {t('settings.models.sessionDefaults')}
                       </CardTitle>
                     </CardHeader>
                     <CardContent className="-mb-(--card-spacing) p-0">
                       <FieldGroup className="gap-0">
-                        {(auxiliaryRows.length
-                          ? auxiliaryRows
-                          : activeRows
-                        ).map(renderPageRowItem)}
+                        {sessionDefaultRows.map(renderPageRowItem)}
                       </FieldGroup>
+                    </CardContent>
+                  </Card>
+                )}
+                {(splitModelSections
+                  ? auxiliaryRows.length > 0 || advancedRows.length > 0
+                  : activeRows.length > 0) && (
+                  <Card
+                    className={
+                      splitModelSections && auxiliaryRows.length === 0
+                        ? 'py-0'
+                        : undefined
+                    }
+                  >
+                    {(!splitModelSections || auxiliaryRows.length > 0) && (
+                      <CardHeader>
+                        <CardTitle className="flex items-center gap-2">
+                          <CategoryIcon category={activeGroup.id} />
+                          {auxiliaryRows.length
+                            ? t('settings.models.auxiliary')
+                            : activeGroup.label}
+                        </CardTitle>
+                      </CardHeader>
+                    )}
+                    <CardContent
+                      className={
+                        !splitModelSections || auxiliaryRows.length > 0
+                          ? '-mb-(--card-spacing) p-0'
+                          : 'p-0'
+                      }
+                    >
+                      {(!splitModelSections || auxiliaryRows.length > 0) && (
+                        <FieldGroup className="gap-0">
+                          {(auxiliaryRows.length
+                            ? auxiliaryRows
+                            : activeRows
+                          ).map(renderPageRowItem)}
+                        </FieldGroup>
+                      )}
                       {advancedRows.length > 0 && (
-                        <Collapsible className="border-t">
+                        <Collapsible
+                          className={
+                            auxiliaryRows.length > 0 ? 'border-t' : undefined
+                          }
+                        >
                           <CollapsibleTrigger className="group flex min-h-11 w-full items-center justify-between px-5 text-sm font-medium max-md:px-4">
                             {t('settings.models.advanced')}
                             <ChevronDownIcon

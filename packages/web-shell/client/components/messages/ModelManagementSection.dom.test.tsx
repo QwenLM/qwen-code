@@ -353,7 +353,12 @@ describe('ModelManagementSection', () => {
       'Provider configuration',
       'Delete',
     ]);
-    expect(radio(container, 'second').disabled).toBe(true);
+    const secondRadio = container.querySelector<HTMLInputElement>(
+      'input[aria-label^="second · Current"]',
+    )!;
+    expect(secondRadio.disabled).toBe(true);
+    expect(secondRadio.title).toContain('Image');
+    expect(secondRadio.getAttribute('aria-label')).toContain('Image');
     expect(providerDetails(container, 'first').textContent).toContain(
       'Image generation',
     );

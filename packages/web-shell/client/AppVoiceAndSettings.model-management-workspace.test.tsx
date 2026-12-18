@@ -12,6 +12,8 @@ import {
   mockWorkspace,
   mockWorkspaceActions,
   testState,
+  providersReload,
+  secondaryProvidersReload,
   secondarySettingsReload,
   renderApp,
   flush,
@@ -174,6 +176,27 @@ describe('App Settings → Model multi-workspace management', () => {
     );
     expect(modelProps.currentModelId).toBe('primary-only(openai)');
     expect(modelProps.selectionDisabled).toBe(false);
+    expect(Array.isArray(modelProps.workspaceSettings)).toBe(true);
+
+    // Manual refresh on primary workspace reloads only primary providers + modelConfigurations and bumps catalogVersion.
+    const primaryVersionBeforeRefresh = modelProps.catalogVersion ?? 0;
+    providersReload.mockClear();
+    secondaryProvidersReload.mockClear();
+    (
+      mockWorkspace.client.modelConfigurations as ReturnType<typeof vi.fn>
+    ).mockClear();
+    secondaryModelConfigs.mockClear();
+    await act(async () => {
+      await modelProps.onRefreshModels?.();
+    });
+    await flush();
+    expect(providersReload).toHaveBeenCalledTimes(1);
+    expect(secondaryProvidersReload).not.toHaveBeenCalled();
+    expect(mockWorkspace.client.modelConfigurations).toHaveBeenCalledTimes(1);
+    expect(secondaryModelConfigs).not.toHaveBeenCalled();
+    expect(
+      (testState.latestModelManagement as ModelManagementProps).catalogVersion,
+    ).toBeGreaterThan(primaryVersionBeforeRefresh);
 
     // Switch Settings workspace selector to secondary workspace.
     const workspaceSelect =
@@ -195,6 +218,26 @@ describe('App Settings → Model multi-workspace management', () => {
     expect(modelProps.currentModelId).toBeUndefined();
     expect(modelProps.selectionDisabled).toBe(true);
     expect(modelProps.selectionHint).toContain('active session workspace');
+
+    // Manual refresh on secondary workspace reloads only secondary providers + configurations and bumps catalogVersion.
+    const secondaryVersionBeforeRefresh = modelProps.catalogVersion ?? 0;
+    providersReload.mockClear();
+    secondaryProvidersReload.mockClear();
+    (
+      mockWorkspace.client.modelConfigurations as ReturnType<typeof vi.fn>
+    ).mockClear();
+    secondaryModelConfigs.mockClear();
+    await act(async () => {
+      await modelProps.onRefreshModels?.();
+    });
+    await flush();
+    expect(secondaryProvidersReload).toHaveBeenCalledTimes(1);
+    expect(providersReload).not.toHaveBeenCalled();
+    expect(secondaryModelConfigs).toHaveBeenCalledTimes(1);
+    expect(mockWorkspace.client.modelConfigurations).not.toHaveBeenCalled();
+    expect(
+      (testState.latestModelManagement as ModelManagementProps).catalogVersion,
+    ).toBeGreaterThan(secondaryVersionBeforeRefresh);
 
     // Selecting a row in Workspace B never switches Workspace A's chat session.
     act(() => modelProps.onSelectModel('secondary-only(openai)'));

@@ -205,6 +205,62 @@ describe('buildSettingsModelManagementProps', () => {
       contextWindowSize: 65536,
     });
   });
+
+  it('wires onRefreshModels to reload the targeted workspace providers/configurations, bump catalogVersion, and forward refreshing/workspaceSettings', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const reloadProviders = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('transient'));
+      const reloadConfigs = vi.fn().mockResolvedValue(undefined);
+      const bumpCatalogVersion = vi.fn();
+      const workspaceSettings = [
+        {
+          key: 'fastModel',
+          type: 'string' as const,
+          label: 'Fast Model',
+          category: 'Model',
+          requiresRestart: false,
+          default: '',
+          values: { effective: 'openai:gpt-4o', user: 'openai:gpt-4o' },
+        },
+      ];
+      const props = buildSettingsModelManagementProps({
+        ...baseArgs(),
+        providersState: {
+          providers: [],
+          loading: true,
+          error: undefined,
+          reload: reloadProviders,
+        },
+        modelConfigurations: {
+          models: [],
+          loading: false,
+          error: undefined,
+          reload: reloadConfigs,
+        },
+        bumpCatalogVersion,
+        workspaceSettings,
+      })!;
+      expect(props.refreshing).toBe(true);
+      expect(props.workspaceSettings).toBe(workspaceSettings);
+      await props.onRefreshModels?.();
+      expect(reloadProviders).toHaveBeenCalledOnce();
+      expect(reloadConfigs).toHaveBeenCalledOnce();
+      expect(bumpCatalogVersion).toHaveBeenCalledOnce();
+      expect(warn).toHaveBeenCalled();
+
+      // Explicit refreshing overrides derived loading.
+      const overrideProps = buildSettingsModelManagementProps({
+        ...baseArgs(),
+        providersState: { providers: [], loading: true, error: undefined },
+        refreshing: false,
+      })!;
+      expect(overrideProps.refreshing).toBe(false);
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });
 
 describe('reloadModelCatalogs', () => {

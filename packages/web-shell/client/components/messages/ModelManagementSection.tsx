@@ -3,16 +3,19 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type {
   DaemonModelConfiguration,
   DaemonModelConfigurationPatch,
+  DaemonModelConfigurationPurpose,
   DaemonModelConfigurationUpdateResult,
   DaemonModelConnectionTestResult,
   DaemonModelPreferenceRow,
   DaemonModelPreferenceScope,
+  DaemonSettingDescriptor,
   DaemonStatusCell,
 } from '@qwen-code/sdk/daemon';
 import {
   AlertCircleIcon,
   AlertTriangleIcon,
   MoreHorizontalIcon,
+  RefreshCwIcon,
 } from 'lucide-react';
 import { Alert, AlertDescription, AlertTitle } from '../ui/alert';
 import { Button } from '../ui/button';
@@ -53,6 +56,10 @@ import {
   ModelProviderEditDialog,
   type ModelProviderEditDialogEntry,
 } from './ModelProviderEditDialog';
+import {
+  computeModelDeleteImpact,
+  type ModelDeleteImpactEntry,
+} from './model-delete-impact';
 import styles from './ModelManagementSection.module.css';
 
 export interface ModelDeleteTarget {
@@ -88,12 +95,36 @@ export interface ModelManagementProps extends WebShellModelManagementOptions {
   selectionHint?: string;
   /** Monotonic counter bumped after mutations so scoped defaults reload. */
   catalogVersion?: number;
+  /** Manually reloads providers, model configurations, and scoped defaults. */
+  onRefreshModels?: () => void | Promise<unknown>;
+  /** True while a manual or background catalog refresh is in flight. */
+  refreshing?: boolean;
+  /** Active workspace settings snapshot used to preview delete impacts. */
+  workspaceSettings?: readonly DaemonSettingDescriptor[];
   onSelectModel: (modelId: string) => void;
   onDeleteModel: (target: ModelDeleteTarget) => void;
   onAddModel: () => void;
   /** Per-model defaults, when the workspace can edit them. */
   defaults?: ModelDefaultsState;
 }
+
+type NonChatModelPurpose = Exclude<DaemonModelConfigurationPurpose, 'chat'>;
+
+const PURPOSE_BADGE_KEYS: Record<NonChatModelPurpose, string> = {
+  fast: 'settings.models.badge.fast',
+  vision: 'settings.models.badge.vision',
+  image: 'settings.models.badge.image',
+  voice: 'settings.models.badge.voice',
+  realtime: 'settings.models.badge.realtime',
+};
+
+const PURPOSE_FULL_LABEL_KEYS: Record<NonChatModelPurpose, string> = {
+  fast: 'settings.models.purpose.fast',
+  vision: 'settings.models.purpose.vision',
+  image: 'auth.purpose.image',
+  voice: 'auth.purpose.voice',
+  realtime: 'settings.models.purpose.realtime',
+};
 
 /** Rows past which the list offers a filter field. */
 const FILTER_THRESHOLD = 8;
@@ -336,7 +367,13 @@ function ScopedModelSettings({
     scope,
     catalogVersion,
   );
-  return <ModelManagementSection {...props} defaults={defaults} />;
+  return (
+    <ModelManagementSection
+      {...props}
+      refreshing={Boolean(props.refreshing || defaults.loading)}
+      defaults={defaults}
+    />
+  );
 }
 
 export function ModelManagementSection({
@@ -354,6 +391,9 @@ export function ModelManagementSection({
   busy,
   selectionDisabled = false,
   selectionHint,
+  onRefreshModels,
+  refreshing = false,
+  workspaceSettings,
   onSelectModel,
   onDeleteModel,
   onAddModel,
@@ -362,9 +402,12 @@ export function ModelManagementSection({
   const { t, language } = useI18n();
   const filterId = useId();
   const [filter, setFilter] = useState('');
+  const [refreshPending, setRefreshPending] = useState(false);
+  const refreshTokenRef = useRef(0);
   const [pendingDelete, setPendingDelete] = useState<{
     label: string;
     target: ModelDeleteTarget;
+    impactEntry?: ModelDeleteImpactEntry;
   } | null>(null);
   const [openDialogTarget, setOpenDialogTarget] = useState<{
     rowKey: string;
@@ -377,8 +420,40 @@ export function ModelManagementSection({
   const radioName = useId();
 
   useEffect(() => {
+    return () => {
+      refreshTokenRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
     if (!allowDelete) setPendingDelete(null);
   }, [allowDelete]);
+
+  const isRefreshing = Boolean(refreshing || refreshPending);
+  const handleRefreshModels = () => {
+    if (!onRefreshModels || busy || isRefreshing) return;
+    let result: void | Promise<unknown>;
+    try {
+      result = onRefreshModels();
+    } catch {
+      return;
+    }
+    if (
+      result !== null &&
+      result !== undefined &&
+      typeof (result as PromiseLike<unknown>).then === 'function'
+    ) {
+      const token = ++refreshTokenRef.current;
+      setRefreshPending(true);
+      Promise.resolve(result)
+        .catch(() => {
+          /* Loader hooks surface fetch errors in state. */
+        })
+        .finally(() => {
+          if (refreshTokenRef.current === token) setRefreshPending(false);
+        });
+    }
+  };
 
   const entries = buildEntries(
     providers,
@@ -470,6 +545,41 @@ export function ModelManagementSection({
       ? (dialogEntryPayload ?? lastDialogEntryRef.current)
       : undefined;
 
+  const toDeleteImpactEntry = (
+    entry: ModelEntry,
+  ): ModelDeleteImpactEntry | undefined => {
+    if (!entry.provider || !entry.model) return undefined;
+    return {
+      rowKey: entry.rowKey,
+      authType: entry.provider.authType,
+      modelId: entry.model.baseModelId,
+      baseUrl: entry.model.baseUrl ?? entry.configuration?.baseUrl,
+      isCurrent: entry.current,
+      isRuntime: entry.model.isRuntime,
+      configuration: entry.configuration,
+    };
+  };
+  const allImpactEntries = entries
+    .map(toDeleteImpactEntry)
+    .filter((item): item is ModelDeleteImpactEntry => item !== undefined);
+  const activeDeleteImpactEntry = pendingDelete?.impactEntry
+    ? (allImpactEntries.find(
+        (item) => item.rowKey === pendingDelete.impactEntry?.rowKey,
+      ) ?? pendingDelete.impactEntry)
+    : undefined;
+  const deleteImpact = activeDeleteImpactEntry
+    ? computeModelDeleteImpact(
+        activeDeleteImpactEntry,
+        allImpactEntries,
+        workspaceSettings,
+      )
+    : undefined;
+  const hasAffectedReferences = Boolean(
+    deleteImpact &&
+      (deleteImpact.clearsActiveModel ||
+        deleteImpact.affectedReferences.length > 0),
+  );
+
   return (
     <div className={styles.section} data-testid="model-management">
       <div className={styles.header}>
@@ -488,16 +598,43 @@ export function ModelManagementSection({
             </span>
           )}
         </div>
-        {allowAdd && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={busy}
-            onClick={onAddModel}
-          >
-            {t('settings.models.add')}
-          </Button>
+        {(onRefreshModels || allowAdd) && (
+          <div className={styles.headerActions}>
+            {onRefreshModels && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busy || isRefreshing}
+                aria-label={t('settings.models.refreshModels')}
+                aria-busy={isRefreshing || undefined}
+                title={t('settings.models.refreshModels')}
+                onClick={handleRefreshModels}
+              >
+                <RefreshCwIcon
+                  aria-hidden="true"
+                  data-icon="inline-start"
+                  className={
+                    isRefreshing
+                      ? 'animate-spin motion-reduce:animate-none'
+                      : undefined
+                  }
+                />
+                <span>{t('settings.models.refresh')}</span>
+              </Button>
+            )}
+            {allowAdd && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={onAddModel}
+              >
+                {t('settings.models.add')}
+              </Button>
+            )}
+          </div>
         )}
       </div>
 
@@ -641,6 +778,7 @@ export function ModelManagementSection({
                       modelId: model.baseModelId,
                       ...(model.baseUrl ? { baseUrl: model.baseUrl } : {}),
                     },
+                    impactEntry: toDeleteImpactEntry(entry),
                   });
                 }}
               />
@@ -691,6 +829,66 @@ export function ModelManagementSection({
               {t('settings.models.deleteDescription')}
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {deleteImpact && (deleteImpact.scope || hasAffectedReferences) && (
+            <div className={styles.deleteImpact} data-testid="delete-impact">
+              {deleteImpact.scope && (
+                <div className={styles.deleteImpactScope}>
+                  <span className={styles.deleteImpactLabel}>
+                    {t('settings.models.deleteScopeFile')}
+                  </span>
+                  <span>
+                    {t(
+                      deleteImpact.scope === 'workspace'
+                        ? 'settings.modelPreferences.source.workspace'
+                        : 'settings.modelPreferences.source.user',
+                    )}
+                  </span>
+                  <code dir="ltr">
+                    {deleteImpact.scope === 'workspace'
+                      ? '.qwen/settings.json'
+                      : '~/.qwen/settings.json'}
+                  </code>
+                </div>
+              )}
+              {hasAffectedReferences && (
+                <div className={styles.deleteImpactAffected}>
+                  <div className={styles.deleteImpactHeading}>
+                    {t('settings.models.deleteImpactTitle')}
+                  </div>
+                  <ul className={styles.deleteImpactList}>
+                    {deleteImpact.clearsActiveModel && (
+                      <li>{t('settings.models.deleteImpactActiveModel')}</li>
+                    )}
+                    {deleteImpact.affectedReferences.map((ref) => {
+                      const label = t(`settings.label.${ref.kind}`);
+                      const text =
+                        ref.kind === 'modelFallbacks'
+                          ? t('settings.models.deleteImpactFallbacks', {
+                              label,
+                            })
+                          : label;
+                      const scopeSummary = ref.scopes?.length
+                        ? ref.scopes
+                            .map((s) =>
+                              t(
+                                s === 'workspace'
+                                  ? 'settings.modelPreferences.source.workspace'
+                                  : 'settings.modelPreferences.source.user',
+                              ),
+                            )
+                            .join(', ')
+                        : undefined;
+                      return (
+                        <li key={ref.kind}>
+                          {scopeSummary ? `${text} · ${scopeSummary}` : text}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
           <AlertDialogFooter>
             <AlertDialogCancel>{t('settings.models.cancel')}</AlertDialogCancel>
             <AlertDialogAction
@@ -744,10 +942,43 @@ function ModelRow({
   onDelete: () => void;
 }) {
   const { t } = useI18n();
-  const { model } = entry;
+  const { model, configuration } = entry;
   const canDelete = allowDelete && model !== undefined && !model.isRuntime;
   const currentLabel = t('settings.models.current');
-  const radioTitle = selectionDisabled ? selectionHint : undefined;
+  const nonChatPurpose: NonChatModelPurpose | undefined =
+    configuration && configuration.purpose !== 'chat'
+      ? configuration.purpose
+      : undefined;
+  const purposeBadgeLabel = nonChatPurpose
+    ? t(PURPOSE_BADGE_KEYS[nonChatPurpose])
+    : undefined;
+  const purposeFullLabel = nonChatPurpose
+    ? t(PURPOSE_FULL_LABEL_KEYS[nonChatPurpose])
+    : undefined;
+  const showSavedFallback = Boolean(
+    model && !entry.canSelect && !nonChatPurpose,
+  );
+  const showVisionCapability = Boolean(
+    !nonChatPurpose && model?.modalities?.image,
+  );
+  const scopeLabel = configuration?.scope
+    ? t(
+        configuration.scope === 'workspace'
+          ? 'settings.modelPreferences.source.workspace'
+          : 'settings.modelPreferences.source.user',
+      )
+    : undefined;
+  const nonChatDisabledReason =
+    !entry.canSelect && purposeBadgeLabel
+      ? t('settings.models.purposeNotSelectable', {
+          purpose: purposeBadgeLabel,
+        })
+      : undefined;
+  const radioTitle =
+    nonChatDisabledReason ?? (selectionDisabled ? selectionHint : undefined);
+  const radioAriaLabel = nonChatDisabledReason
+    ? `${entry.name} · ${currentLabel} — ${nonChatDisabledReason}`
+    : `${entry.name} · ${currentLabel}`;
 
   return (
     <div role="row" className={styles.row} data-current={entry.current}>
@@ -780,17 +1011,44 @@ function ModelRow({
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
-        <div className={styles.host}>
-          <bdi dir="ltr">{entry.host}</bdi>
+        <div className={styles.metaRow}>
+          <span className={styles.host}>
+            <bdi dir="ltr">{entry.host}</bdi>
+          </span>
+          {model?.isRuntime && (
+            <Badge variant="outline" className={styles.metaBadge}>
+              {t('settings.models.runtime')}
+            </Badge>
+          )}
+          {purposeBadgeLabel && (
+            <Badge
+              variant="secondary"
+              className={styles.metaBadge}
+              title={purposeFullLabel}
+            >
+              {purposeBadgeLabel}
+            </Badge>
+          )}
+          {showSavedFallback && (
+            <Badge variant="outline" className={styles.metaBadge}>
+              {t('settings.models.savedConfiguration')}
+            </Badge>
+          )}
+          {showVisionCapability && (
+            <Badge
+              variant="outline"
+              className={styles.metaBadge}
+              title={t('settings.models.visionCapableHint')}
+            >
+              {t('settings.models.badge.vision')}
+            </Badge>
+          )}
+          {scopeLabel && (
+            <Badge variant="outline" className={styles.scopeBadge}>
+              {scopeLabel}
+            </Badge>
+          )}
         </div>
-        {model?.isRuntime && (
-          <Badge variant="outline">{t('settings.models.runtime')}</Badge>
-        )}
-        {model && !entry.canSelect && (
-          <Badge variant="outline">
-            {t('settings.models.savedConfiguration')}
-          </Badge>
-        )}
       </div>
       {defaults &&
         (entry.preferences ? (
@@ -815,7 +1073,7 @@ function ModelRow({
           <input
             type="radio"
             name={radioName}
-            aria-label={`${entry.name} · ${currentLabel}`}
+            aria-label={radioAriaLabel}
             checked={entry.current}
             disabled={busy || selectionDisabled || !entry.canSelect}
             title={radioTitle}

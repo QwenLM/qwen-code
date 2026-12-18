@@ -116,6 +116,8 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.models.saved': 'Saved',
   'model.setCompaction': 'Set Compaction Model',
   'settings.label.advisorModel': 'Advisor Model',
+  'settings.label.fastModel': 'Fast Model',
+  'settings.label.modelFallbacks': 'Model Fallbacks',
   'settings.option.serve.newSessionModel.default': 'Agent default',
   'settings.option.serve.subSessionModel.default': 'Agent default',
   'settings.option.serve.subSessionModel.inherit': 'Parent’s current model',
@@ -246,8 +248,11 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.localControl.openConnections': 'Remote access & connections',
   'settings.localControl.openInSettings': 'Open Local Control in Settings',
   'settings.models.title': 'Models',
+  'settings.models.sessionDefaults': 'Session defaults',
   'settings.models.auxiliary': 'Auxiliary models',
   'settings.models.advanced': 'Advanced settings',
+  'settings.models.refresh': 'Refresh',
+  'settings.models.refreshModels': 'Refresh models',
   'settings.models.count': (v) =>
     v?.count === 1 ? '1 model' : `${v?.count ?? 0} models`,
   'settings.models.current': 'Current',
@@ -264,6 +269,12 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.models.deleteTitle': (v) => `Delete ${v?.model ?? ''}?`,
   'settings.models.deleteDescription':
     'The model is removed from your configuration and can no longer be selected.',
+  'settings.models.deleteScopeFile': 'Configuration file',
+  'settings.models.deleteImpactTitle': 'Also cleared or updated on delete:',
+  'settings.models.deleteImpactActiveModel':
+    'Current active model (selection will be cleared)',
+  'settings.models.deleteImpactFallbacks': (v) =>
+    `${v?.label ?? ''} (removed from fallback list)`,
   'settings.models.defaults': 'Model defaults',
   'settings.models.name': 'Model name',
   'settings.models.thinking': 'Thinking',
@@ -288,6 +299,14 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.models.purpose.fast': 'Fast',
   'settings.models.purpose.vision': 'Vision',
   'settings.models.purpose.realtime': 'Realtime',
+  'settings.models.badge.fast': 'Fast',
+  'settings.models.badge.vision': 'Vision',
+  'settings.models.badge.image': 'Image',
+  'settings.models.badge.voice': 'Voice',
+  'settings.models.badge.realtime': 'Live Voice',
+  'settings.models.visionCapableHint': 'Supports image input',
+  'settings.models.purposeNotSelectable': (v) =>
+    `Configured for ${v?.purpose ?? ''} only — cannot be selected as the current chat model.`,
   'settings.models.scope': 'Scope',
   'settings.models.invalidBaseUrl':
     'Enter an http(s) URL without credentials, query parameters, or fragments.',
@@ -517,8 +536,11 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.localControl.openConnections': '远程访问与连接',
   'settings.localControl.openInSettings': '在设置中打开本地控制',
   'settings.models.title': '模型',
+  'settings.models.sessionDefaults': '会话默认模型',
   'settings.models.auxiliary': '辅助模型',
   'settings.models.advanced': '高级设置',
+  'settings.models.refresh': '刷新',
+  'settings.models.refreshModels': '刷新模型列表',
   'settings.models.count': (v) => `${v?.count ?? 0} 个模型`,
   'settings.models.current': '当前',
   'settings.models.currentSummary': (v) => `当前：${v?.model ?? ''}`,
@@ -532,6 +554,11 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.models.actions': '模型操作',
   'settings.models.deleteTitle': (v) => `删除 ${v?.model ?? ''}？`,
   'settings.models.deleteDescription': '该模型会从配置中移除，之后不能再选用。',
+  'settings.models.deleteScopeFile': '配置文件',
+  'settings.models.deleteImpactTitle': '删除时将同步清除或更新以下引用：',
+  'settings.models.deleteImpactActiveModel': '当前激活模型（将清除当前选择）',
+  'settings.models.deleteImpactFallbacks': (v) =>
+    `${v?.label ?? ''}（将从回退列表移除）`,
   'settings.models.defaults': '模型默认设置',
   'settings.models.name': '模型名称',
   'settings.models.thinking': '思考',
@@ -556,6 +583,14 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.models.purpose.fast': '快速模型',
   'settings.models.purpose.vision': '视觉模型',
   'settings.models.purpose.realtime': '实时语音',
+  'settings.models.badge.fast': '快速',
+  'settings.models.badge.vision': '视觉',
+  'settings.models.badge.image': '生图',
+  'settings.models.badge.voice': '语音',
+  'settings.models.badge.realtime': '实时语音',
+  'settings.models.visionCapableHint': '支持图像输入',
+  'settings.models.purposeNotSelectable': (v) =>
+    `仅用于${v?.purpose ?? ''}，无法设为当前对话模型。`,
   'settings.models.scope': '作用域',
   'settings.models.invalidBaseUrl':
     '请输入不带凭据、查询参数或片段的 http(s) 地址。',
@@ -1140,8 +1175,11 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.localControl.openConnections': 'Удалённый доступ и подключения',
   'settings.localControl.openInSettings': 'Открыть Local Control в настройках',
   'settings.models.title': 'Модели',
+  'settings.models.sessionDefaults': 'Модели сессий по умолчанию',
   'settings.models.auxiliary': 'Вспомогательные модели',
   'settings.models.advanced': 'Дополнительные настройки',
+  'settings.models.refresh': 'Обновить',
+  'settings.models.refreshModels': 'Обновить список моделей',
   'settings.models.count': (v) => `Моделей: ${v?.count ?? 0}`,
   'settings.models.current': 'Текущая',
   'settings.models.currentSummary': (v) => `Текущая: ${v?.model ?? ''}`,
@@ -1157,6 +1195,13 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.models.deleteTitle': (v) => `Удалить ${v?.model ?? ''}?`,
   'settings.models.deleteDescription':
     'Модель будет удалена из конфигурации и больше не будет доступна для выбора.',
+  'settings.models.deleteScopeFile': 'Файл конфигурации',
+  'settings.models.deleteImpactTitle':
+    'Также будет очищено или обновлено при удалении:',
+  'settings.models.deleteImpactActiveModel':
+    'Текущая активная модель (выбор будет сброшен)',
+  'settings.models.deleteImpactFallbacks': (v) =>
+    `${v?.label ?? ''} (будет удалена из списка резервных)`,
   'settings.models.defaults': 'Настройки моделей по умолчанию',
   'settings.models.name': 'Название модели',
   'settings.models.thinking': 'Размышление',
@@ -1181,6 +1226,14 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.models.purpose.fast': 'Быстрая модель',
   'settings.models.purpose.vision': 'Зрение',
   'settings.models.purpose.realtime': 'Реальное время',
+  'settings.models.badge.fast': 'Быстрая',
+  'settings.models.badge.vision': 'Зрение',
+  'settings.models.badge.image': 'Изображения',
+  'settings.models.badge.voice': 'Голос',
+  'settings.models.badge.realtime': 'Живой голос',
+  'settings.models.visionCapableHint': 'Поддерживает ввод изображений',
+  'settings.models.purposeNotSelectable': (v) =>
+    `Назначена только для «${v?.purpose ?? ''}» — нельзя выбрать как текущую модель чата.`,
   'settings.models.scope': 'Область',
   'settings.models.invalidBaseUrl':
     'Введите URL http(s) без учётных данных, параметров запроса и фрагментов.',
@@ -1735,8 +1788,11 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.localControl.openConnections': 'الوصول عن بُعد والاتصالات',
   'settings.localControl.openInSettings': 'فتح التحكم المحلي في الإعدادات',
   'settings.models.title': 'النماذج',
+  'settings.models.sessionDefaults': 'النماذج الافتراضية للجلسات',
   'settings.models.auxiliary': 'النماذج المساعدة',
   'settings.models.advanced': 'إعدادات متقدمة',
+  'settings.models.refresh': 'تحديث',
+  'settings.models.refreshModels': 'تحديث قائمة النماذج',
   'settings.models.count': (v) => `عدد النماذج: ${v?.count ?? 0}`,
   'settings.models.current': 'الحالي',
   'settings.models.currentSummary': (v) => `الحالي: ${v?.model ?? ''}`,
@@ -1752,6 +1808,13 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.models.deleteTitle': (v) => `حذف ${v?.model ?? ''}؟`,
   'settings.models.deleteDescription':
     'ستتم إزالة النموذج من الإعدادات ولن يعود متاحًا للاختيار.',
+  'settings.models.deleteScopeFile': 'ملف الإعدادات',
+  'settings.models.deleteImpactTitle':
+    'سيتم أيضًا مسح أو تحديث المراجع التالية عند الحذف:',
+  'settings.models.deleteImpactActiveModel':
+    'النموذج النشط الحالي (سيتم مسح الاختيار)',
+  'settings.models.deleteImpactFallbacks': (v) =>
+    `${v?.label ?? ''} (ستتم إزالته من قائمة الاحتياط)`,
   'settings.models.defaults': 'إعدادات النماذج الافتراضية',
   'settings.models.name': 'اسم النموذج',
   'settings.models.thinking': 'التفكير',
@@ -1776,6 +1839,14 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.models.purpose.fast': 'سريع',
   'settings.models.purpose.vision': 'رؤية',
   'settings.models.purpose.realtime': 'الوقت الفعلي',
+  'settings.models.badge.fast': 'سريع',
+  'settings.models.badge.vision': 'رؤية',
+  'settings.models.badge.image': 'صور',
+  'settings.models.badge.voice': 'صوت',
+  'settings.models.badge.realtime': 'صوت مباشر',
+  'settings.models.visionCapableHint': 'يدعم إدخال الصور',
+  'settings.models.purposeNotSelectable': (v) =>
+    `مخصص لـ ${v?.purpose ?? ''} فقط — لا يمكن اختياره كنموذج المحادثة الحالي.`,
   'settings.models.scope': 'النطاق',
   'settings.models.invalidBaseUrl':
     'أدخل عنوان http(s) بدون بيانات اعتماد أو معلمات استعلام أو أجزاء.',
