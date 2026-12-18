@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
   DaemonSessionAgentTaskStatus,
   DaemonSessionShellTaskStatus,
+  DaemonSessionSubSessionTaskStatus,
   DaemonSessionWorkflowTaskStatus,
 } from '@qwen-code/sdk/daemon';
 import { I18nProvider, type WebShellLanguage } from '../i18n';
@@ -922,5 +923,72 @@ describe('ComposerTaskChips upgraded single-task & quick-stop surfaces', () => {
     );
     expect(container!.innerHTML).not.toContain('\x1b');
     expect(container!.innerHTML).not.toContain('\u202e');
+  });
+
+  it('keeps fleet cancel on sub-session rows and quick stop on the single shell chip', async () => {
+    const shell = makeShell({ id: 'bg_fleet_side' });
+    const subSessions: DaemonSessionSubSessionTaskStatus[] = ['a', 'b'].map(
+      (suffix): DaemonSessionSubSessionTaskStatus => ({
+        kind: 'session',
+        id: `sub-${suffix}`,
+        sessionId: `sess-sub-${suffix}`,
+        workspaceCwd: '/tmp/repo',
+        label: `Worker sub-${suffix}`,
+        status: 'running',
+        startTime: 10_000,
+        runtimeMs: 0,
+        byPerson: false,
+      }),
+    );
+    const onCancelTask = vi.fn().mockResolvedValue(undefined);
+    const onCancelSubSession = vi.fn().mockResolvedValue(undefined);
+    mount(
+      <ComposerTaskChips
+        tasks={[shell, ...subSessions]}
+        includeAgents={false}
+        onSelectTask={vi.fn()}
+        onCancelTask={onCancelTask}
+        subSessionFleet={{ subSessions, onCancelSubSession }}
+      />,
+    );
+
+    const fleetChip = container!.querySelector<HTMLButtonElement>(
+      'button[data-kind="session"][data-fleet="true"]',
+    )!;
+    expect(fleetChip).not.toBeNull();
+    const shellStop = container!.querySelector<HTMLButtonElement>(
+      '[data-testid="composer-task-stop"][data-stop-surface="chip"][data-stop-kind="shell"]',
+    )!;
+    expect(shellStop).not.toBeNull();
+
+    act(() => fleetChip.click());
+    const list = container!.querySelector(
+      '[data-testid="composer-task-list"]',
+    )!;
+    expect(list).not.toBeNull();
+    expect(
+      list.querySelectorAll('[data-testid="composer-fleet-stop"]'),
+    ).toHaveLength(2);
+    expect(
+      list.querySelectorAll('[data-testid="composer-task-stop"]'),
+    ).toHaveLength(0);
+
+    await act(async () => {
+      list
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="composer-fleet-stop"]',
+        )!
+        .click();
+      await Promise.resolve();
+    });
+    expect(onCancelSubSession).toHaveBeenCalledTimes(1);
+    expect(onCancelTask).not.toHaveBeenCalled();
+
+    await act(async () => {
+      shellStop.click();
+      await Promise.resolve();
+    });
+    expect(onCancelTask).toHaveBeenCalledWith(shell);
+    expect(onCancelSubSession).toHaveBeenCalledTimes(1);
   });
 });
