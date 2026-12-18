@@ -439,7 +439,7 @@ const DaemonSessionTranscriptViewport = forwardRef<
   }, []);
   useLayoutEffect(() => {
     scheduleFollow();
-  }, [scheduleFollow, updateFollow]);
+  }, [scheduleFollow, updateFollow, viewKey]);
   useLayoutEffect(() => {
     const scroll = scroller();
     if (!scroll || typeof ResizeObserver === 'undefined') return;
@@ -505,7 +505,10 @@ const DaemonSessionTranscriptViewport = forwardRef<
         : undefined;
     appliedTarget.current = viewport.target?.token;
     if (!changedView && !changedMessages && !target) return;
-    if (changedView) anchor.current = undefined;
+    if (changedView) {
+      anchor.current = undefined;
+      setFollow(undefined);
+    }
     if (!historical && !target) return;
     restoring.current = true;
     let frame = 0;

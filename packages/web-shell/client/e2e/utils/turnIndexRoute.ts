@@ -84,6 +84,16 @@ export function fulfillTurnIndex(
       json: { error: '`start` requires `snapshot`' },
     });
   }
+  if (start > mock.totalTurns) {
+    return route.fulfill({
+      status: 400,
+      json: {
+        error: 'Invalid transcript cursor',
+        code: 'invalid_transcript_cursor',
+        sessionId: mock.sessionId,
+      },
+    });
+  }
   return route.fulfill({
     json: {
       v: 1,

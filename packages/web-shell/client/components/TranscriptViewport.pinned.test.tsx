@@ -8,6 +8,7 @@ import type { MessageListHandle, MessageListProps } from './MessageList';
 
 const observed = vi.hoisted(() => ({
   navigation: undefined as unknown,
+  viewKey: 'live',
   railVisible: false,
   loading: false,
   error: undefined as string | undefined,
@@ -39,11 +40,11 @@ vi.mock('../hooks/useTranscriptViewport', () => ({
   useTranscriptViewport: (messages: Message[]) => ({
     navigation: observed.navigation,
     messages,
-    historical: false,
+    historical: observed.viewKey !== 'live',
     loading: observed.loading,
     error: observed.error,
     retry: observed.retry,
-    viewKey: 'live',
+    viewKey: observed.viewKey,
     toolSources: new Map(),
     pin: vi.fn(),
     returnToLive: vi.fn(),
@@ -132,6 +133,7 @@ let root: Root | undefined;
 let container: HTMLDivElement | undefined;
 
 beforeEach(() => {
+  observed.viewKey = 'live';
   observed.rows = [];
   observed.navigation = navigation();
   observed.railVisible = false;
@@ -229,6 +231,37 @@ describe('TranscriptViewport pinned prompt', () => {
     act(() => {
       list.dispatchEvent(new Event('scroll'));
     });
+    flushFrame();
+    expect(pinnedText()).toBe('Second prompt');
+  });
+
+  it('clears the previous prompt until the new view restores its position', () => {
+    observed.rows = [{ id: 'output-1a', top: 0, bottom: 300 }];
+    renderViewport();
+    expect(pinnedText()).toBe('Second prompt');
+
+    observed.viewKey = 'history';
+    observed.rows = [{ id: 'output-0a', top: 0, bottom: 300 }];
+    updateViewport();
+    expect(pinnedText()).toBeUndefined();
+    for (let frame = 0; frame < 7; frame++) flushFrame();
+    expect(pinnedText()).toBe('First prompt');
+
+    observed.viewKey = 'live';
+    observed.rows = [{ id: 'output-1a', top: 0, bottom: 300 }];
+    updateViewport();
+    expect(pinnedText()).toBeUndefined();
+    flushFrame();
+    expect(pinnedText()).toBe('Second prompt');
+  });
+
+  it('maps new output to its turn when only messages change', () => {
+    observed.rows = [{ id: 'output-0a', top: 0, bottom: 300 }];
+    renderViewport();
+    expect(pinnedText()).toBe('First prompt');
+
+    observed.rows = [{ id: 'output-1c', top: 0, bottom: 300 }];
+    updateViewport({ messages: [...messages, message('output-1c')] });
     flushFrame();
     expect(pinnedText()).toBe('Second prompt');
   });

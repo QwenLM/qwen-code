@@ -444,7 +444,7 @@ for (const pageRecords of [16, 200]) {
   });
 }
 
-test('stacks the pinned prompt below the history error banner, and its Retry loads the page', async ({
+test('stacks the pinned prompt below the history error banner, and its Retry loads the page @smoke', async ({
   page,
   baseURL,
 }) => {

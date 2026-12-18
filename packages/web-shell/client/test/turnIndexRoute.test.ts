@@ -50,3 +50,16 @@ it('defaults to the newest 100 turns', async () => {
   expect(json.start).toBe(20);
   expect(json.turns).toHaveLength(100);
 });
+
+it('accepts the end of the index and rejects starts beyond it', async () => {
+  expect(await request('start=120&snapshot=mock-snapshot')).toMatchObject({
+    json: { start: 120, turns: [] },
+  });
+  expect(await request('start=121&snapshot=mock-snapshot')).toMatchObject({
+    status: 400,
+    json: {
+      error: 'Invalid transcript cursor',
+      code: 'invalid_transcript_cursor',
+    },
+  });
+});
