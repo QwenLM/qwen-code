@@ -14,6 +14,7 @@ import {
 } from './paths.js';
 import { listTrustedMemoryMarkdownFiles } from './trusted-memory-filesystem.js';
 import { planManagedAutoMemoryDreamByAgent } from './dreamAgentPlanner.js';
+import { prepareDreamBaseline } from './dream-baseline.js';
 import {
   rebuildManagedAutoMemoryIndex,
   rebuildProjectMemoryIndexLocked,
@@ -54,6 +55,7 @@ export interface AutoMemoryDreamResult {
    * rebuild; the counters stay agent-attributed.
    */
   hasFilesystemChanges?: boolean;
+  commitBaseline?: () => Promise<void>;
   systemMessage?: string;
 }
 
@@ -217,6 +219,7 @@ async function runDreamByAgent(
   abortSignal?: AbortSignal,
   options: {
     suppressChatRecording?: boolean;
+    sessionIds?: readonly string[];
     projectMemoryOwner?: ProjectMemoryOwner;
   } = {},
 ): Promise<AutoMemoryDreamResult> {
@@ -226,13 +229,31 @@ async function runDreamByAgent(
     force: true,
   });
   const before = await snapshotDreamFiles(memoryRoot, 'project', owner);
+  const baseline = options.sessionIds
+    ? await prepareDreamBaseline(projectRoot, owner, before, options.sessionIds)
+    : undefined;
+  abortSignal?.throwIfAborted();
+  const delta = baseline?.delta;
+  if (
+    delta &&
+    !delta.changed.length &&
+    !delta.removed.length &&
+    !delta.transcripts.length
+  ) {
+    return {
+      ...diffDreamSnapshots(before, before),
+      dedupedEntries: 0,
+      splitEntries: 0,
+      systemMessage: 'Project Dream skipped: no changed topics or transcripts.',
+    };
+  }
   let result;
   try {
     result = await planManagedAutoMemoryDreamByAgent(
       config,
       projectRoot,
       abortSignal,
-      options,
+      delta ? { ...options, delta } : options,
     );
   } catch (error) {
     await fs
@@ -285,6 +306,9 @@ async function runDreamByAgent(
     const observed = diffDreamSnapshots(before, after);
     return {
       ...changes,
+      ...(baseline && {
+        commitBaseline: () => baseline.commit(after, writtenPaths),
+      }),
       dedupedEntries: operations.dedupedEntries,
       splitEntries: operations.splitEntries,
       hasFilesystemChanges:
@@ -317,6 +341,7 @@ export async function runManagedAutoMemoryDream(
   abortSignal?: AbortSignal,
   options: {
     trigger?: 'auto' | 'manual';
+    sessionIds?: readonly string[];
     projectMemoryOwner?: ProjectMemoryOwner;
     recordMetadata?: boolean;
     suppressChatRecording?: boolean;
@@ -380,6 +405,8 @@ export async function runManagedAutoMemoryDream(
 
   const agentResult = await runDreamByAgent(projectRoot, config, abortSignal, {
     suppressChatRecording: options.suppressChatRecording,
+    ...(options.trigger !== 'manual' &&
+      options.sessionIds && { sessionIds: options.sessionIds }),
     projectMemoryOwner: owner,
   });
   // Cancel-aware ordering:

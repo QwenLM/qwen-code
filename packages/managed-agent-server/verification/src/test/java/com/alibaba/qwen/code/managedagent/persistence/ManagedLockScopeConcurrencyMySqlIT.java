@@ -86,7 +86,7 @@ class ManagedLockScopeConcurrencyMySqlIT {
                 "sha256:" + "d".repeat(64), "close", "close-digest").operation());
         var claimed = transactions.execute(status -> agents.claimOperation(TENANT, session, admitted.operationId(),
                 "owner", Duration.ofMinutes(1)).orElseThrow());
-        assertWithoutGuardWait("answered", "runtime_placement", () -> transactions.executeWithoutResult(status ->
+        assertWithoutGuardWait("answered", "placement", () -> transactions.executeWithoutResult(status ->
                 agents.markOperationAnswered(TENANT, session, claimed.operationId(), "owner", claimed.claimGeneration())));
         assertThat(jdbc.queryForObject("SELECT budget_exempt_attempt FROM ma_operation WHERE operation_id = ?",
                 Integer.class, claimed.operationId())).isEqualTo(1);
@@ -108,7 +108,7 @@ class ManagedLockScopeConcurrencyMySqlIT {
                 new AcquireWriterRequest("workspace", "writer", 60_000L)));
         var request = new PublishToolResultRequest("workspace", "writer", 1, "result",
                 "managed-tool-result-content", 1, 1, DigestUtils.sha256Hex(new byte[] {1}), "AQ==");
-        assertWithoutGuardWait("inline-result", "output_publication", () -> transactions.executeWithoutResult(status ->
+        assertWithoutGuardWait("inline-result", "publication", () -> transactions.executeWithoutResult(status ->
                 journal.publishToolResult(TENANT, "journal-session", TOKEN, request)));
     }
 
@@ -158,7 +158,7 @@ class ManagedLockScopeConcurrencyMySqlIT {
     void lifecycleRenewDoesNotWaitForUnrelatedTenantPlacement() throws Exception {
         var fixture = new WorkspaceLifecycleStoreTest.Fixture(database.source());
         var operation = fixture.admit(OperationKind.CLOSE);
-        assertWithoutGuardWait("lifecycle-renew", "runtime_placement", "tenant", () ->
+        assertWithoutGuardWait("lifecycle-renew", "placement", "tenant", () ->
                 assertThat(fixture.transactions.<Boolean>execute(status -> fixture.store.renewLifecycleOperation(
                         "tenant", fixture.session, operation.operationId(), operation.leaseOwner(),
                         operation.claimGeneration(), Duration.ofSeconds(30)))).isTrue());
@@ -650,7 +650,7 @@ class ManagedLockScopeConcurrencyMySqlIT {
     private void assertWithoutGuardWait(String label, String domain, String tenant, Runnable operation) throws Exception {
         try (Connection blocker = database.source().getConnection(); var executor = Executors.newVirtualThreadPerTaskExecutor()) {
             blocker.setAutoCommit(false);
-            if ("runtime_placement".equals(domain)) {
+            if ("placement".equals(domain)) {
                 JdbcRuntimeBindingRepository.lockPlacementDomain(blocker, tenant);
             } else {
                 new TransactionTemplate(new DataSourceTransactionManager(database.source())).executeWithoutResult(status ->

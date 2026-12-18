@@ -137,6 +137,7 @@ it('caps the command prefix scan at 256 characters', () => {
       command: `${' '.repeat(300)}npm run build --secret`,
     },
   });
+  expect(withoutDescription.querySelectorAll('code')).toHaveLength(1);
   expect(withoutDescription.querySelector('code')?.textContent).toBe('Shell');
   expect(withoutDescription.outerHTML).not.toContain('secret');
 
@@ -148,7 +149,7 @@ it('caps the command prefix scan at 256 characters', () => {
     },
   });
   expect(withDescription.textContent).toContain('Build project');
-  expect(withDescription.querySelector('code')).toBeNull();
+  expect(withDescription.querySelectorAll('code')).toHaveLength(0);
   expect(withDescription.outerHTML).not.toContain('secret');
 });
 
@@ -163,17 +164,17 @@ it('omits the redundant generic Shell second row when a description exists and i
   expect(describedGeneric.textContent).toContain(
     'Search bundle for disk warnings',
   );
-  expect(describedGeneric.querySelector('code')).toBeNull();
+  expect(describedGeneric.querySelectorAll('code')).toHaveLength(0);
   expect(describedGeneric.querySelector('time')?.textContent).toBe('0:09');
 
   const undescribed = render({
     ...shell,
     args: { command: 'git diff --stat' },
   });
-  const inlineCode = undescribed.querySelector('code');
-  expect(inlineCode?.textContent).toBe('git diff');
-  expect(inlineCode?.parentElement?.querySelector('time')).toBeNull();
-  expect(inlineCode?.parentElement?.textContent).toContain('Running');
+  const undescribedCodes = undescribed.querySelectorAll('code');
+  expect(undescribedCodes).toHaveLength(1);
+  expect(undescribedCodes[0]?.textContent).toBe('git diff');
+  expect(undescribedCodes[0]?.parentElement?.textContent).toContain('Running');
 });
 
 it.each([
@@ -190,6 +191,7 @@ it.each([
   ['TOKEN="private text" yarn build', 'Shell'],
 ])('limits the core of %s to %s', (command, core) => {
   const button = render({ ...shell, args: { command } });
+  expect(button.querySelectorAll('code')).toHaveLength(1);
   expect(button.querySelector('code')?.textContent).toBe(core);
   expect(button.outerHTML).not.toContain('private');
 });
@@ -481,7 +483,7 @@ it('redacts common credential shapes and keeps benign tail text intact', () => {
     render({
       ...shell,
       rawOutput: { ansiOutput: [[{ text }]], totalLines: 2 },
-    }).textContent;
+    }).querySelector('[class*="tail"]')?.textContent ?? '';
   const secrets = [
     ['{"token":"supersecret"}', 'supersecret', '{"token":…}'],
     ['{"password": "hunter2"}', 'hunter2', '{"password": …}'],
@@ -500,6 +502,10 @@ it('redacts common credential shapes and keeps benign tail text intact', () => {
       'hunter2',
       'ssh://deploy:…@example.invalid/repo',
     ],
+    ['https://user:pa@ss@host/x', 'ss@host', 'https://user:…@host/x'],
+    ['https://user:a@b@c@host/x', 'b@c', 'https://user:…@host/x'],
+    ['https://:pa@ss@host/x', 'ss@host', 'https://:…@host/x'],
+    ['https://u@1:pass@host/x', 'pass', 'https://u@1:…@host/x'],
     [
       'Authorization: Basic dXNlcjpwYXNz',
       'dXNlcjpwYXNz',
@@ -516,6 +522,11 @@ it('redacts common credential shapes and keeps benign tail text intact', () => {
       'Proxy-Authorization: Basic …',
     ],
     [
+      'HTTP_AUTHORIZATION=Basic dXNlcjpwYXNz',
+      'dXNlcjpwYXNz',
+      'HTTP_AUTHORIZATION=Basic …',
+    ],
+    [
       'curl --token abcdef123456 https://example.invalid',
       'abcdef123456',
       'curl --token … https://example.invalid',
@@ -525,11 +536,15 @@ it('redacts common credential shapes and keeps benign tail text intact', () => {
       'abc def',
       'curl --token … https://example.invalid',
     ],
+    ['curl --token "unclosed secret', 'unclosed secret', 'curl --token …'],
     [
       'curl --access-token abcdef123456 https://example.invalid',
       'abcdef123456',
       'curl --access-token … https://example.invalid',
     ],
+    ['cmd --arg --token supersecret', 'supersecret', 'cmd --arg --token …'],
+    ['url=https://x?token=supersecret', 'supersecret', 'url=https://x?token=…'],
+    ['token="unclosed secret value', 'unclosed secret', 'token=…'],
     [
       '{"Authorization":"Basic dXNlcjpwYXNz"}',
       'dXNlcjpwYXNz',
@@ -551,6 +566,31 @@ it('redacts common credential shapes and keeps benign tail text intact', () => {
       'curl -u… https://example.invalid',
     ],
     [
+      'curl -u user:p@ss@word https://example.invalid',
+      '@word',
+      'curl -u … https://example.invalid',
+    ],
+    [
+      'curl -u alice@corp.com:p@ssword https://example.invalid',
+      'p@ssword',
+      'curl -u … https://example.invalid',
+    ],
+    [
+      'curl -u :supersecret https://example.invalid',
+      'supersecret',
+      'curl -u … https://example.invalid',
+    ],
+    [
+      'curl -u supersecret: https://example.invalid',
+      'supersecret',
+      'curl -u … https://example.invalid',
+    ],
+    [
+      'curl -u "admin:p@ss word" https://example.invalid',
+      'p@ss word',
+      'curl -u … https://example.invalid',
+    ],
+    [
       'curl --user=admin:s3cr3t https://example.invalid',
       's3cr3t',
       'curl --user=… https://example.invalid',
@@ -561,36 +601,52 @@ it('redacts common credential shapes and keeps benign tail text intact', () => {
     ['glpat-abcdefghij1234567890', 'abcdefghij1234567890', '…'],
     ['AIzaSyA1234567890abcdefghijk', 'SyA1234567890', '…'],
     ['npm_abcdefghijklmnopqrstuvwxyz0123456789', 'abcdefghijklmnop', '…'],
+    ['sk-1234567890abcdef- done', '1234567890abcdef', '… done'],
     [
       'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9',
       'eyJhbGciOiJIUzI1NiJ9',
       '…',
     ],
     [
+      'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.sig-end- done',
+      'sig-end-',
+      '… done',
+    ],
+    [
       `https://user:${'B'.repeat(300)}@host/x`,
       'BBBBBBBBBBBBBBBB',
+      'https://user:…@host/x',
+    ],
+    [
+      `https://user:${'C'.repeat(4200)}@host/x`,
+      'CCCCCCCCCCCCCCCC',
       'https://user:…@host/x',
     ],
   ] as const;
   for (const [line, secret, expected] of secrets) {
     const tail = renderTail(line);
     expect(tail).not.toContain(secret);
-    expect(tail).toContain(expected);
+    expect(tail).toBe(expected);
   }
-  expect(renderTail('Authorization: Basic …')).not.toContain('… …');
+  expect(renderTail('Authorization: Basic …')).toBe('Authorization: Basic …');
   for (const benign of [
     'https://example.invalid:8443/path?x=1',
+    'https://example.invalid:8443/path?email=a@b',
+    'https://example.invalid:8443#a@b',
     'ssh://git@github.com/repo.git',
+    'ssh://git@github.com:22/org/repo.git',
     'Authorization required',
     'token expiry in 5m',
     'password policy updated',
+    'curl -u alice https://example.invalid',
     'curl --user-agent agent https://example.invalid',
+    'curl --user-agent:foo https://example.invalid',
   ]) {
-    expect(renderTail(benign)).toContain(benign);
+    expect(renderTail(benign)).toBe(benign);
   }
 });
 
-it('renders singular line progress, ignores trailing blank lines, and isolates tail direction', () => {
+it('renders singular line progress, ignores trailing blank lines, rejects malformed live output, and isolates tail direction', () => {
   const single = render({
     ...shell,
     rawOutput: {
@@ -603,6 +659,18 @@ it('renders singular line progress, ignores trailing blank lines, and isolates t
   const tail = single.querySelector('[class*="tail"]');
   expect(tail?.textContent).toBe('done');
   expect(tail?.getAttribute('dir')).toBe('ltr');
+
+  const malformed = render({
+    ...shell,
+    rawOutput: { ansiOutput: 'invalid', totalLines: 5 },
+  });
+  expect(malformed.textContent).not.toContain('5 lines');
+
+  const fractional = render({
+    ...shell,
+    rawOutput: { totalLines: 0.5 },
+  });
+  expect(fractional.textContent).not.toContain('0 lines');
 });
 
 it('caps parallel live commands and summarizes the rest', () => {

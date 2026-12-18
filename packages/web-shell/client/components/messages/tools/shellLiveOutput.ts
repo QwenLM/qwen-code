@@ -38,11 +38,12 @@ export function summarizeShellLiveOutput(
   const totalLines =
     typeof value.totalLines === 'number' &&
     Number.isFinite(value.totalLines) &&
-    value.totalLines > 0
+    value.totalLines >= 1
       ? Math.floor(value.totalLines)
       : undefined;
   let tailLine: string | undefined;
-  if (Array.isArray(value.ansiOutput)) {
+  if (value.ansiOutput !== undefined) {
+    if (!Array.isArray(value.ansiOutput)) return undefined;
     for (
       let lineIndex = value.ansiOutput.length - 1;
       lineIndex >= 0 && tailLine === undefined;

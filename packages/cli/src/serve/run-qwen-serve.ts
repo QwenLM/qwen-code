@@ -9410,6 +9410,12 @@ async function runQwenServeImpl(
           }
           await workspaceRuntimeRemoval.runtimeAdded(runtimeAdded);
         },
+        onHistoryIncomplete: (entry) => {
+          daemonLog.warn(
+            'snapshot consumer history is incomplete: worktree snapshot anchors are preserved instead of reclaimed, and trust increases are not applied.',
+            { workspace: entry.workspaceCwd },
+          );
+        },
         onError: (entry, error) => {
           daemonLog.error(
             `workspace trust reconciliation failed for ${entry.workspaceCwd}`,
@@ -9937,8 +9943,15 @@ async function runQwenServeImpl(
               for (const baseDir of targetBaseDirs) {
                 pendingLiveDiscoveryBaseDirs.add(baseDir);
               }
+              const liveDiscoveryUrl = hostedHarnessPullMode
+                ? ''
+                : formatChannelWorkerDaemonUrl(
+                    optsIn.hostname,
+                    actualPort,
+                    tlsOptions !== undefined,
+                  );
               const record = {
-                url,
+                url: liveDiscoveryUrl,
                 ...(token ? { token } : {}),
                 protocolVersion: LIVE_HOST_PROTOCOL_VERSION,
                 pid: process.pid,

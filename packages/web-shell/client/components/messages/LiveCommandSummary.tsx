@@ -18,31 +18,36 @@ import styles from './LiveCommandSummary.module.css';
 const MAX_VISIBLE_COMMANDS = 3;
 const MAX_DESCRIPTION_CHARS = 120;
 const MAX_TAIL_CHARS = 80;
-const MAX_TAIL_INPUT_CHARS = 4096;
 
 function redactLiveTail(line: string) {
   return line
     .replace(
-      /\b((?:proxy-)?authorization["']?\s*[:=]\s*["']?(?:[a-z][\w-]*\s+)?)[^"\r\n]+/gi,
-      '$1…',
+      /(?<![\w-])(?=[\w-]*authorization)([\w-]+)(?![\w-])(["']?\s*[:=]\s*["']?(?:[a-z][\w-]*\s+)?)[^"\r\n]+/gi,
+      '$1$2…',
     )
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{4,}/gi, 'Bearer …')
     .replace(
-      /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/[^/\s:@]*):[^/\s@]+@/gi,
+      /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/[^/\s:?#]*):[^/\s?#]+@/gi,
       '$1:…@',
     )
     .replace(
-      /(^|[\s"'=(])((?:--?)[\w-]*(?:token|secret|password|passwd|api[-_]?key|apikey|authorization|credential)[\w-]*[ \t]+)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;"]+)/gi,
+      /(^|[\s"'=(])(?=--?[\w-]*(?:token|secret|password|passwd|api[-_]?key|apikey|authorization|credential))(--?[\w-]+)(?![\w-])([ \t]+)("(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|[^\s,;"]+)/gi,
+      '$1$2$3…',
+    )
+    .replace(
+      /(^|[\s"'=(])(-u[ \t]*|--user(?:[ \t]+|=))("(?:[^"\\:]|\\.)*:(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\:]|\\.)*:(?:[^'\\]|\\.)*(?:'|$)|[^\s:]*:[^\s,;"]+|[^\s:]+:)/gi,
       '$1$2…',
     )
-    .replace(/(^|[\s"'=(])(-u|--user)([ \t]+|=)?[^\s:@]+:[^\s@]+/gi, '$1$2$3…')
     .replace(
-      /(?<![\w-])([\w-]*(?:token|secret|password|passwd|api[-_]?key|apikey|credential)[\w-]*["']?\s*[=:]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;]+)/gi,
-      '$1…',
+      /(?<![\w-])(?=[\w-]*(?:token|secret|password|passwd|api[-_]?key|apikey|credential))([\w-]+)(?![\w-])(["']?\s*[=:]\s*)("(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|[^\s,;]+)/gi,
+      '$1$2…',
     )
-    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '…')
     .replace(
-      /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|npm_[A-Za-z0-9]{36}|sk-[A-Za-z0-9_-]{16,})\b/g,
+      /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?![A-Za-z0-9_-])/g,
+      '…',
+    )
+    .replace(
+      /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|npm_[A-Za-z0-9]{36}|sk-[A-Za-z0-9_-]{16,})(?![A-Za-z0-9_-])/g,
       '…',
     );
 }
@@ -114,23 +119,23 @@ export function LiveCommandSummary({ tools }: { tools: ACPToolCall[] }) {
   const now = useSharedNow(
     tools.some((tool) => Number.isFinite(tool.startTime)),
   );
+  const visibleTools = useMemo(
+    () => tools.slice(0, MAX_VISIBLE_COMMANDS),
+    [tools],
+  );
+  const hiddenCount = tools.length - visibleTools.length;
   const progress = useMemo(() => {
     const byCallId = new Map<string, { lines?: number; tail?: string }>();
-    for (const tool of tools) {
+    for (const tool of visibleTools) {
       const summary = summarizeShellLiveOutput(tool.rawOutput);
       if (!summary) continue;
       const tail = summary.tailLine
-        ? capEscapedText(
-            redactLiveTail(summary.tailLine.slice(0, MAX_TAIL_INPUT_CHARS)),
-            MAX_TAIL_CHARS,
-          )
+        ? capEscapedText(redactLiveTail(summary.tailLine), MAX_TAIL_CHARS)
         : undefined;
       byCallId.set(tool.callId, { lines: summary.totalLines, tail });
     }
     return byCallId;
-  }, [tools]);
-  const visibleTools = tools.slice(0, MAX_VISIBLE_COMMANDS);
-  const hiddenCount = tools.length - visibleTools.length;
+  }, [visibleTools]);
   return (
     <>
       {visibleTools.map((tool) => {
