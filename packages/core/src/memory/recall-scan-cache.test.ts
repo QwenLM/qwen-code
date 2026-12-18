@@ -34,13 +34,16 @@ import {
   BoundedAutoMemoryDocumentCache,
   clearAutoMemoryScanCaches,
   clearSharedAutoMemoryDocumentCache,
+  CORPUS_STATUS_CACHE_MAX_ENTRIES,
   CORPUS_STATUS_CACHE_TTL_MS,
   createCooperativeYielder,
   getAutoMemoryScanCacheStats,
   getSharedAutoMemoryDocumentCache,
   listTrustedMemoryMarkdownFilesCached,
   lookupCachedCorpusStatus,
+  MAX_WATCHED_DIRS_PER_ROOT,
   runWithConcurrency,
+  storeCachedCorpusStatus,
 } from './recall-scan-cache.js';
 import { selectRelevantAutoMemoryDocumentsByModel } from './relevanceSelector.js';
 import { ensureAutoMemoryScaffold } from './store.js';
@@ -262,8 +265,8 @@ describe('auto-memory recall scan cache & optimizations', () => {
       const v1 = legacyTopic('Alpha Title', 'first body');
       const v2 = v1.replace('Alpha Title', 'Bravo Title');
       await fs.writeFile(topicPath, v1, 'utf-8');
-      const originalMtime = (await fs.stat(topicPath)).mtime;
       await ageTreeBackAndSettle(tempDir);
+      const cachedMtime = (await fs.stat(topicPath)).mtime;
 
       const shared = getSharedAutoMemoryDocumentCache();
       const first = await scanAllAutoMemoryTopicDocuments(projectRoot, shared);
@@ -272,7 +275,7 @@ describe('auto-memory recall scan cache & optimizations', () => {
       ).toBe('Alpha Title');
 
       await fs.writeFile(topicPath, v2, 'utf-8');
-      await fs.utimes(topicPath, originalMtime, originalMtime);
+      await fs.utimes(topicPath, cachedMtime, cachedMtime);
 
       const second = await scanAllAutoMemoryTopicDocuments(projectRoot, shared);
       expect(
@@ -345,6 +348,7 @@ describe('auto-memory recall scan cache & optimizations', () => {
         documentCache: shared,
         projectMemoryOwner: ownerA,
       });
+      expect(snapshot.docs.map((d) => d.title)).toEqual(['Owner A Note']);
       expect(snapshot.docs.some((d) => d.title === 'Outside Secret')).toBe(
         false,
       );
@@ -387,7 +391,8 @@ describe('auto-memory recall scan cache & optimizations', () => {
           await new Promise((resolve) => setTimeout(resolve, 5));
         }),
       ).rejects.toThrow('boom');
-      expect(startedAfterError).toBeLessThan(items.length - 1);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(startedAfterError).toBe(1);
     });
 
     it('yields via a macrotask only when batch thresholds are reached and coalesces concurrent waiters', async () => {
@@ -410,6 +415,16 @@ describe('auto-memory recall scan cache & optimizations', () => {
       await Promise.all([p3, p4]);
       expect(events[0]).toBe('microtask');
       expect(events).toEqual(['microtask', 'w3', 'w4']);
+
+      // Warm cache-hit scans hit handledBatchSize without parsing any files.
+      const handledYielder = createCooperativeYielder(100, 3);
+      events.length = 0;
+      await handledYielder(false);
+      await handledYielder(false);
+      const pHandled = handledYielder(false).then(() => events.push('h3'));
+      Promise.resolve().then(() => events.push('microtask'));
+      await pHandled;
+      expect(events).toEqual(['microtask', 'h3']);
     });
 
     it('bounds in-flight file stat concurrency and invokes cooperative yielding during multi-file cold scans', async () => {
@@ -509,6 +524,28 @@ describe('auto-memory recall scan cache & optimizations', () => {
       expect(second.cacheHit).toBe(true);
       expect(readdirSpy).not.toHaveBeenCalled();
       expect(getAutoMemoryScanCacheStats().directoryListingHits).toBe(1);
+
+      // ctime-only metadata change (chmod without altering mtime) invalidates the listing cache.
+      const subDirStatBefore = await fs.stat(subDir, { bigint: true });
+      await fs.chmod(subDir, 0o750);
+      await new Promise((resolve) =>
+        setTimeout(resolve, MIN_RACY_FILE_AGE_MS + 25),
+      );
+      const subDirStatAfter = await fs.stat(subDir, { bigint: true });
+      expect(subDirStatAfter.mtimeNs).toBe(subDirStatBefore.mtimeNs);
+      const afterCtimeOnly = await listTrustedMemoryMarkdownFilesCached(
+        memRoot,
+        anchor,
+        AUTO_MEMORY_INDEX_FILENAME,
+      );
+      expect(afterCtimeOnly.cacheHit).toBe(false);
+      await fs.chmod(subDir, 0o755);
+      await ageTreeBackAndSettle(tempDir);
+      await listTrustedMemoryMarkdownFilesCached(
+        memRoot,
+        anchor,
+        AUTO_MEMORY_INDEX_FILENAME,
+      );
 
       // Adding a file inside a previously empty subdirectory invalidates immediately.
       const fileInEmpty = path.join(emptySubDir, 'first.md');
@@ -793,8 +830,13 @@ describe('auto-memory recall scan cache & optimizations', () => {
       expect(initial.ready).toBe(false);
       expect(initial.legacyFiles).toBe(1);
 
-      // In-place edit of witness file (does not change directory mtime) flips ready to true.
+      // In-place edit of witness file (does not change directory mtime), settled
+      // past MIN_RACY_FILE_AGE_MS so invalidation exercises the witness stat
+      // fingerprint comparisons rather than isStatSettled alone.
       await fs.writeFile(legacyFile, structuredTopic('Only Legacy'), 'utf-8');
+      await new Promise((resolve) =>
+        setTimeout(resolve, MIN_RACY_FILE_AGE_MS + 25),
+      );
       const afterWitnessEdit = await scanMemoryMetadataCorpusStatus({
         projectRoot,
         teamMemoryEnabled: false,
@@ -821,6 +863,7 @@ describe('auto-memory recall scan cache & optimizations', () => {
         legacyTopic('Local Legacy'),
         'utf-8',
       );
+      await ageTreeBackAndSettle(tempDir);
       const afterNewRoot = await scanMemoryMetadataCorpusStatus({
         projectRoot,
         teamMemoryEnabled: false,
@@ -828,8 +871,9 @@ describe('auto-memory recall scan cache & optimizations', () => {
       });
       expect(afterNewRoot.files).toBe(2);
       expect(afterNewRoot.legacyFiles).toBe(2);
+      expect(getAutoMemoryScanCacheStats().corpusStatuses).toBe(1);
 
-      // commitMigratedMemoryMetadata invalidates corpus cache immediately.
+      // Removing a previously cached watched root invalidates the cached files:2 record.
       await fs.rm(repoLocalRoot, { recursive: true, force: true });
       await ageTreeBackAndSettle(tempDir);
       const beforeCommit = await scanMemoryMetadataCorpusStatus({
@@ -838,6 +882,7 @@ describe('auto-memory recall scan cache & optimizations', () => {
         trustedProject: true,
       });
       expect(beforeCommit.ready).toBe(false);
+      expect(beforeCommit.files).toBe(1);
       expect(getAutoMemoryScanCacheStats().corpusStatuses).toBe(1);
 
       const [candidate] = await scanMemoryMetadataMigrationCandidates(
@@ -858,7 +903,7 @@ describe('auto-memory recall scan cache & optimizations', () => {
       expect(commitStatus).toBe('committed');
       expect(getAutoMemoryScanCacheStats().corpusStatuses).toBe(0);
 
-      // TTL expiry drops cached corpus status.
+      // TTL expiry drops cached corpus status (verify positive hit before advancing clock).
       await fs.writeFile(legacyFile, legacyTopic('TTL Legacy'), 'utf-8');
       await ageTreeBackAndSettle(tempDir);
       await scanMemoryMetadataCorpusStatus({
@@ -868,12 +913,15 @@ describe('auto-memory recall scan cache & optimizations', () => {
       });
       expect(getAutoMemoryScanCacheStats().corpusStatuses).toBe(1);
 
-      const future = Date.now() + CORPUS_STATUS_CACHE_TTL_MS + 1_000;
       const cacheKey = [
         `project\0${memRoot}\0${getMemoryRootTrustedAnchor(memRoot)}`,
         `project\0${repoLocalRoot}\0${getMemoryRootTrustedAnchor(repoLocalRoot)}`,
         `user\0${path.join(tempDir, 'memory-base', 'memories')}\0${path.join(tempDir, 'memory-base')}`,
       ].join('\n');
+      await expect(lookupCachedCorpusStatus(cacheKey)).resolves.toMatchObject({
+        ready: false,
+      });
+      const future = Date.now() + CORPUS_STATUS_CACHE_TTL_MS + 1_000;
       await expect(lookupCachedCorpusStatus(cacheKey, future)).resolves.toBe(
         undefined,
       );
@@ -958,6 +1006,245 @@ describe('auto-memory recall scan cache & optimizations', () => {
         trustedProject: true,
       });
       expect(recovered.ready).toBe(true);
+    });
+
+    it('pins unsettled racy rejection, MAX_WATCHED_DIRS_PER_ROOT cap, allRootsCacheable, watched-dir invalidation, multi-scope witness cap, setLru eviction, and document dev guard', async () => {
+      // 1. Unsettled directory & witness timestamps must NOT be cached (R1-5).
+      const freshRoot = path.join(tempDir, 'fresh-unsettled-root');
+      await fs.mkdir(freshRoot, { recursive: true });
+      await fs.writeFile(
+        path.join(freshRoot, 'fresh.md'),
+        legacyTopic('Fresh'),
+        'utf-8',
+      );
+      const freshListing = await listTrustedMemoryMarkdownFilesCached(
+        freshRoot,
+        tempDir,
+        AUTO_MEMORY_INDEX_FILENAME,
+      );
+      expect(freshListing.directories).toBeUndefined();
+      expect(getAutoMemoryScanCacheStats().directoryListings).toBe(0);
+
+      // 2. Document cache dev comparison invalidates stale entry on device mismatch (R1-16).
+      const memRoot = getAutoMemoryRoot(projectRoot);
+      const devFile = path.join(memRoot, 'project', 'dev-check.md');
+      await fs.mkdir(path.dirname(devFile), { recursive: true });
+      await fs.writeFile(devFile, legacyTopic('Real Disk Doc'), 'utf-8');
+      await ageTreeBackAndSettle(tempDir);
+      const realStat = await fs.stat(devFile);
+      const resolvedDevFile = fsSync.realpathSync(devFile);
+      const shared = getSharedAutoMemoryDocumentCache();
+      const resolvedMemRoot = fsSync.realpathSync(memRoot);
+      const devCacheKey = `project\0${resolvedMemRoot}\0project/dev-check.md\0${resolvedDevFile}`;
+      shared.set(devCacheKey, {
+        mtimeMs: realStat.mtimeMs,
+        ctimeMs: realStat.ctimeMs,
+        size: realStat.size,
+        ino: realStat.ino,
+        dev: realStat.dev + 9999,
+        document: {
+          scope: 'project',
+          filename: 'dev-check.md',
+          relativePath: 'project/dev-check.md',
+          filePath: resolvedDevFile,
+          title: 'Stale Wrong Dev',
+          description: 'stale',
+          type: 'project',
+          category: 'project_introduction',
+          keywords: ['stale'],
+          usageScenarios: ['stale'],
+          body: 'stale',
+          mtimeMs: realStat.mtimeMs,
+        },
+      });
+      const scannedDev = await scanAllAutoMemoryTopicDocuments(
+        projectRoot,
+        shared,
+      );
+      expect(
+        scannedDev.find((d) => d.relativePath === 'project/dev-check.md')
+          ?.title,
+      ).toBe('Real Disk Doc');
+
+      // 3. Watched-directory mutation invalidates corpus cache without touching the witness (R1-8).
+      clearAutoMemoryScanCaches();
+      const initialDirStatus = await scanMemoryMetadataCorpusStatus({
+        projectRoot,
+        teamMemoryEnabled: false,
+        trustedProject: true,
+      });
+      expect(initialDirStatus.files).toBe(1);
+      expect(initialDirStatus.legacyFiles).toBe(1);
+      expect(getAutoMemoryScanCacheStats().corpusStatuses).toBe(1);
+      const hitsBeforeDirAdd = getAutoMemoryScanCacheStats().corpusStatusHits;
+
+      await fs.writeFile(
+        path.join(memRoot, 'project', 'second-legacy.md'),
+        legacyTopic('Second Legacy'),
+        'utf-8',
+      );
+      const afterDirAdd = await scanMemoryMetadataCorpusStatus({
+        projectRoot,
+        teamMemoryEnabled: false,
+        trustedProject: true,
+      });
+      expect(afterDirAdd.files).toBe(2);
+      expect(afterDirAdd.legacyFiles).toBe(2);
+      expect(getAutoMemoryScanCacheStats().corpusStatusHits).toBe(
+        hitsBeforeDirAdd,
+      );
+
+      // 4. Multi-scope per-scope witness pass when project scope has >4 legacy files + user scope has 1 (R1-10).
+      clearAutoMemoryScanCaches();
+      for (let i = 0; i < 6; i += 1) {
+        await fs.writeFile(
+          path.join(memRoot, 'project', `proj-legacy-${i}.md`),
+          legacyTopic(`Proj Legacy ${i}`),
+          'utf-8',
+        );
+      }
+      const userMemDir = path.join(tempDir, 'memory-base', 'memories', 'user');
+      await fs.mkdir(userMemDir, { recursive: true });
+      const userLegacyFile = path.join(userMemDir, 'user-legacy.md');
+      await fs.writeFile(userLegacyFile, legacyTopic('User Legacy'), 'utf-8');
+      await ageTreeBackAndSettle(tempDir);
+
+      const multi1 = await scanMemoryMetadataCorpusStatus({
+        projectRoot,
+        teamMemoryEnabled: false,
+        trustedProject: true,
+      });
+      expect(multi1.legacyByScope.user).toBe(1);
+      expect(getAutoMemoryScanCacheStats().corpusStatuses).toBe(1);
+
+      // Edit the user-scope legacy file in place and settle it; must invalidate via user witness!
+      await fs.writeFile(
+        userLegacyFile,
+        structuredTopic('User Migrated'),
+        'utf-8',
+      );
+      await new Promise((resolve) =>
+        setTimeout(resolve, MIN_RACY_FILE_AGE_MS + 25),
+      );
+      const multi2 = await scanMemoryMetadataCorpusStatus({
+        projectRoot,
+        teamMemoryEnabled: false,
+        trustedProject: true,
+      });
+      expect(multi2.legacyByScope.user).toBe(0);
+
+      // 5. MAX_WATCHED_DIRS_PER_ROOT (256) cap skips listing cache & allRootsCacheable skips corpus cache (R1-18 + R1-11).
+      clearAutoMemoryScanCaches();
+      const manyDirsRoot = path.join(memRoot, 'many-dirs');
+      await fs.mkdir(manyDirsRoot, { recursive: true });
+      await Promise.all(
+        Array.from({ length: MAX_WATCHED_DIRS_PER_ROOT + 1 }, (_, i) =>
+          fs.mkdir(path.join(manyDirsRoot, `d-${i}`), { recursive: true }),
+        ),
+      );
+      await ageTreeBackAndSettle(tempDir);
+      const manyList = await listTrustedMemoryMarkdownFilesCached(
+        memRoot,
+        getMemoryRootTrustedAnchor(memRoot),
+        AUTO_MEMORY_INDEX_FILENAME,
+      );
+      expect(manyList.directories).toBeUndefined();
+      expect(getAutoMemoryScanCacheStats().directoryListings).toBe(0);
+
+      const manyCorpus = await scanMemoryMetadataCorpusStatus({
+        projectRoot,
+        teamMemoryEnabled: false,
+        trustedProject: true,
+      });
+      expect(manyCorpus.ready).toBe(false);
+      expect(getAutoMemoryScanCacheStats().corpusStatuses).toBe(0);
+      await fs.rm(manyDirsRoot, { recursive: true, force: true });
+
+      // 6. setLru eviction and refresh on corpusStatusCache (cap 32) (R1-19).
+      clearAutoMemoryScanCaches();
+      await ageTreeBackAndSettle(tempDir);
+      const witnessPath = path.join(memRoot, 'project', 'proj-legacy-0.md');
+      const witnessStat = await fs.lstat(witnessPath, { bigint: true });
+      const dirStat = await fs.lstat(memRoot, { bigint: true });
+      const startedAt = Date.now();
+      const dummyStatus = {
+        ready: false,
+        files: 1,
+        structuredFiles: 0,
+        legacyFiles: 1,
+        legacyByScope: { project: 1, user: 0, team: 0 },
+        unreadableDirs: 0,
+        revision: 'r1',
+      };
+      const lruInput = {
+        roots: [
+          {
+            scope: 'project' as const,
+            root: memRoot,
+            trustedAnchor: getMemoryRootTrustedAnchor(memRoot),
+            exists: true,
+            resolvedRoot: resolvedMemRoot,
+          },
+        ],
+        directories: [
+          {
+            path: resolvedMemRoot,
+            dev: dirStat.dev,
+            ino: dirStat.ino,
+            mtimeNs: dirStat.mtimeNs,
+            ctimeNs: dirStat.ctimeNs,
+          },
+        ],
+        witnesses: [
+          {
+            resolvedPath: fsSync.realpathSync(witnessPath),
+            stat: {
+              exists: true as const,
+              isDirectory: false,
+              dev: witnessStat.dev,
+              ino: witnessStat.ino,
+              size: witnessStat.size,
+              mtimeNs: witnessStat.mtimeNs,
+              ctimeNs: witnessStat.ctimeNs,
+            },
+          },
+        ],
+        status: dummyStatus,
+      };
+      for (let i = 0; i < CORPUS_STATUS_CACHE_MAX_ENTRIES; i += 1) {
+        expect(
+          storeCachedCorpusStatus(
+            `lru-key-${i}`,
+            lruInput,
+            startedAt,
+            startedAt,
+          ),
+        ).toBe(true);
+      }
+      expect(getAutoMemoryScanCacheStats().corpusStatuses).toBe(
+        CORPUS_STATUS_CACHE_MAX_ENTRIES,
+      );
+      // Refresh lru-key-0 so lru-key-1 becomes oldest.
+      await expect(
+        lookupCachedCorpusStatus('lru-key-0', startedAt),
+      ).resolves.toMatchObject({ ready: false });
+      expect(
+        storeCachedCorpusStatus(
+          'lru-key-overflow',
+          lruInput,
+          startedAt,
+          startedAt,
+        ),
+      ).toBe(true);
+      expect(getAutoMemoryScanCacheStats().corpusStatuses).toBe(
+        CORPUS_STATUS_CACHE_MAX_ENTRIES,
+      );
+      await expect(
+        lookupCachedCorpusStatus('lru-key-0', startedAt),
+      ).resolves.toMatchObject({ ready: false });
+      await expect(
+        lookupCachedCorpusStatus('lru-key-1', startedAt),
+      ).resolves.toBeUndefined();
     });
   });
 });

@@ -8,6 +8,8 @@ import * as fs from 'node:fs/promises';
 import {
   isStatRacy,
   MIN_RACY_FILE_AGE_MS,
+  setLru,
+  timestampCoherenceSeparationMs,
   type StatFingerprint,
 } from './memory-bootstrap-cache.js';
 import {
@@ -180,35 +182,6 @@ const directoryListingCache = new Map<string, DirectoryListingCacheRecord>();
 const corpusStatusCache = new Map<string, CorpusStatusCacheRecord>();
 let directoryListingHits = 0;
 let corpusStatusHits = 0;
-
-function setLru<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number): void {
-  if (map.has(key)) {
-    map.delete(key);
-  }
-  map.set(key, value);
-  while (map.size > maxSize) {
-    const oldest = map.keys().next().value;
-    if (oldest === undefined) break;
-    map.delete(oldest);
-  }
-}
-
-function greatestCommonDivisor(a: bigint, b: bigint): bigint {
-  while (b !== 0n) {
-    [a, b] = [b, a % b];
-  }
-  return a < 0n ? -a : a;
-}
-
-function timestampCoherenceSeparationMs(timestampNs: bigint): number {
-  if (timestampNs % 1_000_000_000n === 0n) {
-    return 2_000 + MIN_RACY_FILE_AGE_MS;
-  }
-  const alignedMs = Number(
-    greatestCommonDivisor(timestampNs, 1_000_000_000n) / 1_000_000n,
-  );
-  return MIN_RACY_FILE_AGE_MS + alignedMs;
-}
 
 function isStatSettled(
   stat: { mtimeNs: bigint; ctimeNs: bigint },
