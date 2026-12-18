@@ -390,6 +390,7 @@ final class ManagedSchemaCatalog {
             throw new SQLException("Managed schema primary key differs: " + name);
         }
         Map<String, Map<Integer, String>> indexes = new HashMap<>();
+        Map<String, Map<Integer, Boolean>> indexDescending = new HashMap<>();
         Set<String> uniqueIndexes = new HashSet<>();
         try (var result =
                 metadata.getIndexInfo(
@@ -402,10 +403,14 @@ final class ManagedSchemaCatalog {
                 String index = result.getString("INDEX_NAME");
                 String column = result.getString("COLUMN_NAME");
                 if (index != null && column != null) {
-                    indexes.computeIfAbsent(lower(index), ignored -> new TreeMap<>())
-                            .put(result.getInt("ORDINAL_POSITION"), lower(column));
+                    String key = lower(index);
+                    int ordinal = result.getInt("ORDINAL_POSITION");
+                    indexes.computeIfAbsent(key, ignored -> new TreeMap<>())
+                            .put(ordinal, lower(column));
+                    indexDescending.computeIfAbsent(key, ignored -> new TreeMap<>())
+                            .put(ordinal, "D".equalsIgnoreCase(result.getString("ASC_OR_DESC")));
                     if (!result.getBoolean("NON_UNIQUE")) {
-                        uniqueIndexes.add(lower(index));
+                        uniqueIndexes.add(key);
                     }
                 }
             }
@@ -416,7 +421,12 @@ final class ManagedSchemaCatalog {
                             .anyMatch(
                                     index ->
                                             new ArrayList<>(indexes.get(index).values())
-                                                    .equals(required.columns()));
+                                                    .equals(required.columns())
+                                                    && new ArrayList<>(
+                                                                    indexDescending
+                                                                            .get(index)
+                                                                            .values())
+                                                            .equals(required.descending()));
             if (!found) {
                 throw new SQLException(
                         "Managed schema unique key is missing: " + name + required.columns());

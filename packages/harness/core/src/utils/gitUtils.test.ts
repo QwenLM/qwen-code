@@ -20,8 +20,10 @@ import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import {
   createGitCommandEnv,
+  findGitRoot,
   findGitRootAsync,
   GitMetadataProbeTimeoutError,
+  isGitRepository,
   isGitWorktree,
   isGitWorktreeAsync,
   readGitHead,
@@ -125,6 +127,86 @@ describe('resolveGitRepositoryLayout', () => {
       resolveGitRepositoryLayout(root, { throwOnError: true }),
     ).resolves.toBeNull();
     expect(resolvePath).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops discovery at GIT_CEILING_DIRECTORIES', async () => {
+    const root = await realpath(await createTempRoot());
+    const data = path.join(root, 'data');
+    const workspace = path.join(data, 'harness');
+    await mkdir(workspace, { recursive: true });
+    const gitDir = path.join(root, '.git');
+    await createGitStorage(gitDir);
+    await writeFile(path.join(gitDir, 'HEAD'), 'ref: refs/heads/main\n');
+    const previousCeiling = process.env['GIT_CEILING_DIRECTORIES'];
+    delete process.env['GIT_CEILING_DIRECTORIES'];
+    try {
+      await expect(resolveGitRepositoryLayout(workspace)).resolves.toMatchObject(
+        { worktreeRoot: root },
+      );
+      process.env['GIT_CEILING_DIRECTORIES'] = data;
+      await expect(resolveGitRepositoryLayout(workspace)).resolves.toBeNull();
+      await expect(findGitRootAsync(workspace)).resolves.toBeNull();
+      expect(findGitRoot(workspace)).toBeNull();
+      expect(isGitRepository(workspace)).toBe(false);
+      expect(createGitCommandEnv()['GIT_CEILING_DIRECTORIES']).toBe(data);
+      delete process.env['GIT_CEILING_DIRECTORIES'];
+      expect(findGitRoot(workspace)).toBe(root);
+      expect(isGitRepository(workspace)).toBe(true);
+    } finally {
+      if (previousCeiling === undefined) {
+        delete process.env['GIT_CEILING_DIRECTORIES'];
+      } else {
+        process.env['GIT_CEILING_DIRECTORIES'] = previousCeiling;
+      }
+    }
+  });
+
+  it('does not inspect a ceiling directory itself when starting below it', async () => {
+    const root = await realpath(await createTempRoot());
+    const data = path.join(root, 'data');
+    const workspace = path.join(data, 'harness');
+    await mkdir(workspace, { recursive: true });
+    const gitDir = path.join(data, '.git');
+    await createGitStorage(gitDir);
+    await writeFile(path.join(gitDir, 'HEAD'), 'ref: refs/heads/main\n');
+    const previousCeiling = process.env['GIT_CEILING_DIRECTORIES'];
+    process.env['GIT_CEILING_DIRECTORIES'] = data;
+    try {
+      await expect(resolveGitRepositoryLayout(workspace)).resolves.toBeNull();
+      await expect(findGitRootAsync(workspace)).resolves.toBeNull();
+      expect(findGitRoot(workspace)).toBeNull();
+      expect(isGitRepository(workspace)).toBe(false);
+
+      await expect(resolveGitRepositoryLayout(data)).resolves.toMatchObject({
+        worktreeRoot: data,
+      });
+      await expect(findGitRootAsync(data)).resolves.toBe(data);
+      expect(findGitRoot(data)).toBe(data);
+      expect(isGitRepository(data)).toBe(true);
+
+      const outer = path.join(root, 'outer');
+      const ceiling = path.join(outer, 'ceiling');
+      await mkdir(ceiling, { recursive: true });
+      const outerGitDir = path.join(outer, '.git');
+      await createGitStorage(outerGitDir);
+      await writeFile(
+        path.join(outerGitDir, 'HEAD'),
+        'ref: refs/heads/main\n',
+      );
+      process.env['GIT_CEILING_DIRECTORIES'] = ceiling;
+      await expect(resolveGitRepositoryLayout(ceiling)).resolves.toMatchObject({
+        worktreeRoot: outer,
+      });
+      await expect(findGitRootAsync(ceiling)).resolves.toBe(outer);
+      expect(findGitRoot(ceiling)).toBe(outer);
+      expect(isGitRepository(ceiling)).toBe(true);
+    } finally {
+      if (previousCeiling === undefined) {
+        delete process.env['GIT_CEILING_DIRECTORIES'];
+      } else {
+        process.env['GIT_CEILING_DIRECTORIES'] = previousCeiling;
+      }
+    }
   });
 
   it('matches Git for a workspace symlink pointing into a real repository', async () => {
@@ -466,11 +548,13 @@ describe('public Git helpers', () => {
       GIT_DIR: '/other/.git',
       GIT_WORK_TREE: '/other',
       GIT_COMMON_DIR: '/other/.git',
+      GIT_CEILING_DIRECTORIES: '/ceiling',
       HTTPS_PROXY: 'http://proxy.example',
     });
 
     expect(env).toEqual({
       GIT_OPTIONAL_LOCKS: '0',
+      GIT_CEILING_DIRECTORIES: '/ceiling',
       PATH: '/usr/bin',
       HTTPS_PROXY: 'http://proxy.example',
     });
