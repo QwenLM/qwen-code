@@ -88,6 +88,7 @@ type CalcNode =
   | { kind: 'neg'; node: CalcNode }
   | { kind: 'add'; items: CalcNode[] }
   | { kind: 'mul'; items: CalcNode[] }
+  | { kind: 'div'; left: CalcNode; right: CalcNode }
   | { kind: 'unknown' };
 
 function tokenizeCalcExpression(value: string): CalcToken[] {
@@ -198,9 +199,8 @@ function parseCalcProduct(
   tokens: CalcToken[],
   state: CalcParserState,
 ): CalcNode | null {
-  const first = parseCalcFactor(tokens, state);
-  if (!first) return null;
-  const items: CalcNode[] = [first];
+  let node = parseCalcFactor(tokens, state);
+  if (!node) return null;
   while (true) {
     const token = tokens[state.index];
     if (
@@ -210,12 +210,16 @@ function parseCalcProduct(
     ) {
       break;
     }
+    const op = token.value;
     state.index += 1;
-    const next = parseCalcFactor(tokens, state);
-    if (!next) break;
-    items.push(next);
+    const right = parseCalcFactor(tokens, state);
+    if (!right) break;
+    node =
+      op === '*'
+        ? { kind: 'mul', items: [node, right] }
+        : { kind: 'div', left: node, right };
   }
-  return items.length === 1 ? items[0]! : { kind: 'mul', items };
+  return node;
 }
 
 function parseCalcSum(
@@ -298,6 +302,13 @@ function evaluateConstantCalcNode(node: CalcNode): ConstCalcValue | null {
         unit,
       };
     }
+    case 'div': {
+      const left = evaluateConstantCalcNode(node.left);
+      const right = evaluateConstantCalcNode(node.right);
+      if (left === null || right === null || right.value === 0) return null;
+      if (right.unit !== '') return null;
+      return { value: left.value / right.value, unit: left.unit };
+    }
     case 'call': {
       const name = node.name.toLowerCase();
       if (name === 'calc' && node.args.length === 1) {
@@ -334,6 +345,69 @@ function evaluateConstantCalcNode(node: CalcNode): ConstCalcValue | null {
           };
         }
       }
+      if (name === 'abs' && node.args.length === 1) {
+        const value = evaluateConstantCalcNode(node.args[0]!);
+        return value === null
+          ? null
+          : { value: Math.abs(value.value), unit: value.unit };
+      }
+      if ((name === 'mod' || name === 'rem') && node.args.length === 2) {
+        const dividend = evaluateConstantCalcNode(node.args[0]!);
+        const divisor = evaluateConstantCalcNode(node.args[1]!);
+        if (
+          dividend === null ||
+          divisor === null ||
+          divisor.value === 0 ||
+          dividend.unit !== divisor.unit
+        ) {
+          return null;
+        }
+        const quotient = dividend.value / divisor.value;
+        return {
+          value:
+            name === 'mod'
+              ? dividend.value - divisor.value * Math.floor(quotient)
+              : dividend.value % divisor.value,
+          unit: dividend.unit,
+        };
+      }
+      if (name === 'round') {
+        const firstArg = node.args[0];
+        let rest = node.args;
+        let strategy = 'nearest';
+        if (firstArg?.kind === 'ident') {
+          const candidate = firstArg.value.toLowerCase();
+          if (!['nearest', 'up', 'down', 'to-zero'].includes(candidate)) {
+            return null;
+          }
+          strategy = candidate;
+          rest = rest.slice(1, 3);
+        }
+        if (rest.length < 1 || rest.length > 2) return null;
+        const value = evaluateConstantCalcNode(rest[0]!);
+        const step =
+          rest.length === 2
+            ? evaluateConstantCalcNode(rest[1]!)
+            : { value: 1, unit: '' };
+        if (
+          value === null ||
+          step === null ||
+          step.value === 0 ||
+          (value.unit && step.unit && value.unit !== step.unit)
+        ) {
+          return null;
+        }
+        const quotient = value.value / step.value;
+        const rounded =
+          strategy === 'up'
+            ? Math.ceil(quotient)
+            : strategy === 'down'
+              ? Math.floor(quotient)
+              : strategy === 'to-zero'
+                ? Math.trunc(quotient)
+                : Math.round(quotient);
+        return { value: rounded * step.value, unit: value.unit || step.unit };
+      }
       return null;
     }
     default:
@@ -357,6 +431,11 @@ function isZeroCalcNode(node: CalcNode): boolean {
         node.items.some(isZeroCalcNode) ||
         isZeroConstant(evaluateConstantCalcNode(node))
       );
+    case 'div': {
+      const value = evaluateConstantCalcNode(node);
+      if (value !== null) return isZeroConstant(value);
+      return isZeroCalcNode(node.left) && !isZeroCalcNode(node.right);
+    }
     case 'add':
       return isZeroConstant(evaluateConstantCalcNode(node));
     case 'call': {
@@ -368,7 +447,33 @@ function isZeroCalcNode(node: CalcNode): boolean {
       ) {
         return true;
       }
-      if (name === 'min' || name === 'max' || name === 'clamp') {
+      if (name === 'min') {
+        return (
+          node.args.some(isZeroCalcNode) ||
+          isZeroConstant(evaluateConstantCalcNode(node))
+        );
+      }
+      if (name === 'max') {
+        return (
+          (node.args.length > 0 && node.args.every(isZeroCalcNode)) ||
+          isZeroConstant(evaluateConstantCalcNode(node))
+        );
+      }
+      if (name === 'clamp') {
+        return (
+          (node.args.length === 3 &&
+            isZeroCalcNode(node.args[0]!) &&
+            isZeroCalcNode(node.args[2]!)) ||
+          isZeroConstant(evaluateConstantCalcNode(node))
+        );
+      }
+      if (name === 'abs' && node.args.length === 1) {
+        return (
+          isZeroCalcNode(node.args[0]!) ||
+          isZeroConstant(evaluateConstantCalcNode(node))
+        );
+      }
+      if (name === 'mod' || name === 'rem' || name === 'round') {
         return isZeroConstant(evaluateConstantCalcNode(node));
       }
       return false;
@@ -388,14 +493,20 @@ function calcNodeUsesLiveScale(node: CalcNode, relPath: string): boolean {
     case 'neg':
       return calcNodeUsesLiveScale(node.node, relPath);
     case 'call':
+      if (isZeroCalcNode(node)) return false;
       return node.args.some((arg) => calcNodeUsesLiveScale(arg, relPath));
     case 'add':
+      if (isZeroCalcNode(node)) return false;
       return node.items.some((item) => calcNodeUsesLiveScale(item, relPath));
     case 'mul':
-      if (node.items.some(isZeroCalcNode)) {
-        return false;
-      }
+      if (isZeroCalcNode(node)) return false;
       return node.items.some((item) => calcNodeUsesLiveScale(item, relPath));
+    case 'div':
+      if (isZeroCalcNode(node)) return false;
+      return (
+        calcNodeUsesLiveScale(node.left, relPath) ||
+        calcNodeUsesLiveScale(node.right, relPath)
+      );
     default:
       return false;
   }
@@ -452,6 +563,7 @@ function splitTopLevelCommas(input: string): string[] {
 function expandSameRuleCustomProperties(
   decl: Declaration,
   value: string,
+  relPath: string,
   depth = 0,
 ): string {
   if (depth >= 8 || !/var\(/i.test(value)) {
@@ -504,18 +616,22 @@ function expandSameRuleCustomProperties(
       result += expandSameRuleCustomProperties(
         decl,
         customProperties.get(name)!,
+        relPath,
         depth + 1,
       );
-    } else if (
-      /^--web-shell-(?:text-|font-scale$|care-font-scale$)/.test(name)
-    ) {
+    } else if (isLiveScaleIdentifier(name, relPath)) {
       // Keep live scale references verbatim so the token check still sees
       // them after resolving surrounding fallback wrappers.
       result += value.slice(start, index + 1);
     } else if (fallback) {
       // For an undefined property the fallback is the value CSS uses; expand
       // it recursively so a same-rule custom property hidden inside is caught.
-      result += expandSameRuleCustomProperties(decl, fallback, depth + 1);
+      result += expandSameRuleCustomProperties(
+        decl,
+        fallback,
+        relPath,
+        depth + 1,
+      );
     } else {
       result += value.slice(start, index + 1);
     }
@@ -539,7 +655,7 @@ function findRawPxFontSizeViolations(
       return;
     }
     const normalized = decl.value.replace(/\s+/g, ' ').trim();
-    const resolved = expandSameRuleCustomProperties(decl, normalized);
+    const resolved = expandSameRuleCustomProperties(decl, normalized, relPath);
     if (
       CSS_WIDE_KEYWORDS.has(normalized.toLowerCase()) ||
       CSS_WIDE_KEYWORDS.has(resolved.toLowerCase())
@@ -730,6 +846,44 @@ describe('raw-px font-size ratchet guard across packages/web-shell/client', () =
       findRawPxFontSizeViolations(
         '.ok-upper-scaled { --probe-size: calc(12px * var(--web-shell-font-scale, 1)); font-size: VAR(--probe-size); } .ok-upper-scale-var { font-size: calc(12px * VAR(--web-shell-font-scale, 1)); } .ok-paren-nonzero { font-size: calc(12px + var(--web-shell-font-scale, 1) * (1px)); } .ok-parenthesized-sum { font-size: calc((12px + 4px) * var(--web-shell-font-scale, 1)); }',
         'components/Example.module.css',
+      ),
+    ).toEqual([]);
+  });
+
+  it('rejects zero-factor math functions, division zeros, and fake/care token fallback indirection', () => {
+    expect(
+      findRawPxFontSizeViolations(
+        '.div-sub-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * 1px * (1 / 2 - 0.5)); } .min-var-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * min(0px, calc(1px * var(--web-shell-font-scale, 1)))); } .clamp-var-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * clamp(0px, calc(1px * var(--web-shell-font-scale, 1)), 0px)); } .min-vw-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * min(0px, 1vw)); } .min-pct-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * min(0px, 10%)); } .fake-token-fallback { --probe-size: 12px; font-size: var(--web-shell-text-fake, var(--probe-size)); } .care-outside-fallback { --probe-size: 12px; font-size: var(--web-shell-care-font-scale, var(--probe-size)); } .nested-fake-fallback { --probe-size: 12px; font-size: var(--missing-size, var(--web-shell-text-fake, var(--probe-size))); } .abs-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * abs(0px)); } .mod-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * mod(1px, 1px)); } .rem-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * rem(1px, 1px)); } .round-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * round(0px, 1px)); }',
+        'components/Example.module.css',
+      ).map((v) => v.selector),
+    ).toEqual([
+      '.div-sub-zero',
+      '.min-var-zero',
+      '.clamp-var-zero',
+      '.min-vw-zero',
+      '.min-pct-zero',
+      '.fake-token-fallback',
+      '.care-outside-fallback',
+      '.nested-fake-fallback',
+      '.abs-zero',
+      '.mod-zero',
+      '.rem-zero',
+      '.round-zero',
+    ]);
+
+    expect(
+      findRawPxFontSizeViolations(
+        '.ok-real-token-fallback { --probe-size: 12px; font-size: var(--web-shell-text-xs, var(--probe-size)); } .ok-div-nonzero { font-size: calc(12px * var(--web-shell-font-scale, 1) * (3 / 2 - 0.5)); } .ok-abs-nonzero { font-size: calc(12px * var(--web-shell-font-scale, 1) * abs(-1px)); } .ok-mod-nonzero { font-size: calc(12px * var(--web-shell-font-scale, 1) * mod(2px, 3px)); } .ok-round-nonzero { font-size: calc(12px * var(--web-shell-font-scale, 1) * round(1px, 1px)); }',
+        'components/Example.module.css',
+      ),
+    ).toEqual([]);
+
+    // In care mode the care-scale token itself is live and its fallback is
+    // not used, so the same declaration is allowed there.
+    expect(
+      findRawPxFontSizeViolations(
+        '.care-token-fallback { --probe-size: 12px; font-size: var(--web-shell-care-font-scale, var(--probe-size)); }',
+        'care-mode/care-mode.css',
       ),
     ).toEqual([]);
   });

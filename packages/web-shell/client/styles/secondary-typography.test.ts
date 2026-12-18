@@ -72,7 +72,9 @@ const CSS_WIDE_KEYWORDS = new Set([
 
 type CssLength = { value: number; unit: 'px' | null };
 
-const CSS_REFERENCE_VIEWPORT_WIDTH_PX = 1280;
+// Evaluate the contract at a narrow mobile viewport so vw-based sizes cannot
+// hide sub-12px text behind a desktop-sized reference.
+const CSS_REFERENCE_VIEWPORT_WIDTH_PX = 375;
 
 const TEXT_TOKEN_BASE_PX = new Map<string, number>();
 for (const match of readFileSync(
@@ -526,6 +528,20 @@ describe('secondary typography floor, scaling, and anti-clipping contracts', () 
         relPath,
         selector,
         'var(--web-shell-text-3xs, calc(12px * var(--web-shell-font-scale, 1)))',
+      ),
+    ).toThrow(/Sub-12px effective font-size/);
+    expect(() =>
+      assertFontSizeFloor(
+        relPath,
+        selector,
+        'clamp(10px, calc(1vw * var(--web-shell-font-scale, 1)), 30px)',
+      ),
+    ).toThrow(/Sub-12px effective font-size/);
+    expect(() =>
+      assertFontSizeFloor(
+        relPath,
+        selector,
+        'max(10px, calc(1vw * var(--web-shell-font-scale, 1)))',
       ),
     ).toThrow(/Sub-12px effective font-size/);
     for (const flatOrInverted of [
