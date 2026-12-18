@@ -4867,9 +4867,31 @@ export const MessageList = memo(
       const firstUserId = hideFirstUserMessage
         ? mergedMessages.find((message) => message.role === 'user')?.id
         : undefined;
+      const hasWatchTrigger =
+        collapseEnabled &&
+        !deletion?.active &&
+        displayItems.some(
+          (item) =>
+            item.type === 'message' &&
+            item.message.role === 'user' &&
+            /\/autofix-pr\b/i.test(item.message.content),
+        );
+      const watchSourceItems = hasWatchTrigger
+        ? applyBackgroundRoundCollapse(
+            pinActiveParallelAgentsToTurnEnd(
+              displayItems,
+              automaticallyExpandedAgentKeys,
+            ),
+            {
+              overrides: backgroundRoundOverrides,
+              pendingApprovalCallId: pendingApproval?.toolCallId ?? null,
+              enabled: collapseEnabled,
+            },
+          )
+        : displayItems;
       const watchItems = foldWatch({
         items: pinnedItems,
-        sourceItems: displayItems,
+        sourceItems: watchSourceItems,
         enabled: collapseEnabled && !deletion?.active,
         isResponding,
         pendingApprovalCallId: pendingApproval?.toolCallId ?? null,

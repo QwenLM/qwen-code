@@ -370,4 +370,170 @@ describe('WatchFixRoundCard', () => {
     });
     expect(container.textContent).toContain('Prepare PR #21076');
   });
+
+  it('keeps folded background shell rounds hidden in default completed-turn state and across round-card expand/collapse toggles (F5 DOM)', () => {
+    function makeBgRound(n: number): Message[] {
+      const startedAt = 20_000 + n * 60_000;
+      const label = `BG_ROUND_MARKER_${n}`;
+      return [
+        {
+          id: `bg-start-${n}`,
+          role: 'system',
+          variant: 'info',
+          source: 'background_notification_turn_started',
+          content: label,
+          timestamp: startedAt,
+          backgroundTurn: {
+            turnId: `bg-turn-${n}`,
+            taskId: `bg_${n}`,
+            kind: 'shell',
+            label,
+            toolUseId: n > 1 ? `call_bg_${n - 1}` : 'call_bg_0',
+            startedAt,
+          },
+          data: {
+            turnId: `bg-turn-${n}`,
+            taskId: `bg_${n}`,
+            kind: 'shell',
+            label,
+            toolUseId: n > 1 ? `call_bg_${n - 1}` : 'call_bg_0',
+            startedAt,
+            backgroundTask: { status: 'completed' },
+          },
+        },
+        {
+          id: `bg-tool-${n}`,
+          role: 'tool_group',
+          tools: [
+            {
+              callId: `call_bg_${n}`,
+              toolName: 'run_shell_command',
+              kind: 'execute',
+              status: 'completed',
+              title: label,
+              rawOutput: `Background shell bg_${n + 1} started (pid 900${n}).`,
+            },
+          ],
+        },
+        {
+          id: `bg-asst-${n}`,
+          role: 'assistant',
+          content: `BG_REPLY_${n}`,
+          timestamp: startedAt + 1_000,
+        },
+      ];
+    }
+
+    const messages: Message[] = [
+      {
+        id: 'u-bg-f5',
+        role: 'user',
+        content: '/autofix-pr https://github.com/QwenLM/qwen-code/pull/21188',
+        timestamp: 1_000,
+      },
+      {
+        id: 'tg-bg-f5',
+        role: 'tool_group',
+        timestamp: 2_000,
+        tools: [
+          {
+            callId: 'c-f5-rb',
+            toolName: 'autofix_pr',
+            title: 'autofix_pr round-begin 21188',
+            kind: 'execute',
+            status: 'completed',
+            args: { command: 'round-begin', pr: 21188 },
+            rawOutput: JSON.stringify({
+              action: 'fix',
+              pr: 21188,
+              eventCount: 1,
+            }),
+          },
+          {
+            callId: 'c-f5-rf',
+            toolName: 'autofix_pr',
+            title: 'autofix_pr round-finish 21188',
+            kind: 'execute',
+            status: 'completed',
+            args: { command: 'round-finish', pr: 21188 },
+            rawOutput: JSON.stringify({
+              phase: 'done',
+              pushed: true,
+              sha: '12345678',
+              replied: false,
+            }),
+          },
+        ],
+      },
+      ...makeBgRound(1),
+      ...makeBgRound(2),
+      ...makeBgRound(3),
+      ...makeBgRound(4),
+    ];
+
+    act(() => {
+      root.render(
+        <CompactModeContext.Provider value={false}>
+          <I18nProvider language="en">
+            <MessageList
+              messages={messages}
+              pendingApproval={null}
+              isResponding={false}
+              collapseCompletedTurns={true}
+            />
+          </I18nProvider>
+        </CompactModeContext.Provider>,
+      );
+    });
+
+    const card = container.querySelector<HTMLElement>(
+      '[data-watch-fix-round="u-bg-f5"]',
+    );
+    expect(card).not.toBeNull();
+    expect(card!.getAttribute('data-collapsed')).toBe('true');
+
+    // Default completed-turn state: folded background replies 1..3 stay hidden, latest 4 stays visible.
+    expect(
+      container.querySelectorAll('[data-background-round-collapse]'),
+    ).toHaveLength(1);
+    expect(container.textContent).not.toContain('BG_REPLY_1');
+    expect(container.textContent).not.toContain('BG_REPLY_2');
+    expect(container.textContent).not.toContain('BG_REPLY_3');
+    expect(container.textContent).toContain('BG_REPLY_4');
+
+    // Expand round card: background collapse stays collapsed and unique.
+    act(() => {
+      card!.click();
+    });
+    expect(card!.getAttribute('data-collapsed')).toBe('false');
+    expect(
+      container.querySelectorAll('[data-background-round-collapse]'),
+    ).toHaveLength(1);
+    expect(container.textContent).not.toContain('BG_REPLY_1');
+    expect(container.textContent).toContain('BG_REPLY_4');
+
+    // Collapse round card again: folded background replies 1..3 remain hidden.
+    act(() => {
+      card!.click();
+    });
+    expect(card!.getAttribute('data-collapsed')).toBe('true');
+    expect(
+      container.querySelectorAll('[data-background-round-collapse]'),
+    ).toHaveLength(1);
+    expect(container.textContent).not.toContain('BG_REPLY_1');
+    expect(container.textContent).not.toContain('BG_REPLY_2');
+    expect(container.textContent).not.toContain('BG_REPLY_3');
+    expect(container.textContent).toContain('BG_REPLY_4');
+
+    // Expanding the background-round collapse row itself reveals BG_REPLY_1..3.
+    const bgRow = container.querySelector<HTMLElement>(
+      '[data-background-round-collapse]',
+    );
+    act(() => {
+      bgRow!.click();
+    });
+    expect(container.textContent).toContain('BG_REPLY_1');
+    expect(container.textContent).toContain('BG_REPLY_2');
+    expect(container.textContent).toContain('BG_REPLY_3');
+  });
 });

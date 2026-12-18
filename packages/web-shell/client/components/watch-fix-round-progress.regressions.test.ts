@@ -109,6 +109,16 @@ describe('watch-fix-round-progress regressions (F5 and failure/approval variants
     expect(
       collapsed.filter((item) => item.type === 'background_round_collapse'),
     ).toHaveLength(1);
+    // Anchored in place before latest visible reply, not appended to the end.
+    const collapsedOrder = collapsed.map((item) =>
+      item.type === 'message' && item.message ? item.message.id : item.type,
+    );
+    expect(collapsedOrder).toEqual([
+      'u-bg',
+      'watch_fix_round',
+      'background_round_collapse',
+      'bg-a3',
+    ]);
     const visibleMsgIds = collapsed
       .filter((item) => item.type === 'message' && item.message)
       .map((item) => item.message!.id);
@@ -256,5 +266,68 @@ describe('watch-fix-round-progress regressions (F5 and failure/approval variants
     expect(
       isFoldableWatchFixTool(parentWithPendingSubTool, 'nested-sub-1'),
     ).toBe(false);
+  });
+
+  it('narrows tool_search folding and keeps thinking visible when a round has nothing foldable', () => {
+    const narrowMatch: ACPToolCall = {
+      callId: 'ts-select-agent',
+      toolName: 'tool_search',
+      title: 'tool_search',
+      kind: 'other',
+      status: 'completed',
+      args: { query: 'select:agent' },
+    };
+    const broadProse: ACPToolCall = {
+      callId: 'ts-user-agent',
+      toolName: 'tool_search',
+      title: 'tool_search',
+      kind: 'other',
+      status: 'completed',
+      args: { query: 'search for user agent header' },
+    };
+    const cronProse: ACPToolCall = {
+      callId: 'ts-cron-prose',
+      toolName: 'tool_search',
+      title: 'tool_search',
+      kind: 'other',
+      status: 'completed',
+      args: { query: 'cron expression parser' },
+    };
+    expect(isFoldableWatchFixTool(narrowMatch)).toBe(true);
+    expect(isFoldableWatchFixTool(broadProse)).toBe(false);
+    expect(isFoldableWatchFixTool(cronProse)).toBe(false);
+
+    // Round with only a pending autofix tool has 0 foldable tools, so thinking stays visible.
+    const sourceItems: WatchFixCollapseCompatibleItem[] = [
+      msgItem({
+        id: 'u-think',
+        role: 'user',
+        content: '/autofix-pr https://github.com/QwenLM/qwen-code/pull/21188',
+      }),
+      msgItem({
+        id: 'th-1',
+        role: 'thinking',
+        content: 'Waiting for push approval',
+      }),
+      msgItem({
+        id: 'tg-pending-only',
+        role: 'tool_group',
+        tools: [
+          makeAutofixTool('c-only-pending', 'push', undefined, {
+            status: 'pending',
+          }),
+        ],
+      }),
+    ];
+    const result = applyWatchFixRoundProgress(sourceItems, {
+      sourceItems,
+      enabled: true,
+      isResponding: true,
+      pendingApprovalCallId: 'c-only-pending',
+    });
+    const visibleIds = result
+      .filter((item) => item.type === 'message' && item.message)
+      .map((item) => item.message!.id);
+    expect(visibleIds).toContain('th-1');
   });
 });
