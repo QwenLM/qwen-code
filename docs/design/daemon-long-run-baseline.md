@@ -128,9 +128,10 @@ silent degradation that cause unplanned restarts or host exhaustion within days:
   `packages/cli/src/serve/routes/daemon-storage-inventory.ts` expose process-global
   `GET /daemon/storage/inventory` (primary listener + runtime credential only,
   `Cache-Control: no-store`, excluded under `hosted-harness`). Walking is
-  strictly bounded by `topN` (1–100, default 10), `maxDurationMs` (1–60000,
-  default 3000), max entries (100,000), and depth (8); hitting any budget returns
-  partial data with `truncated: true`.
+  strictly bounded by `maxDurationMs` (1–60000, default 3000), max entries
+  (100,000), and depth (8), while ranked outputs are capped at `topN` (1–100,
+  default 10); hitting a scan budget returns partial data with
+  `truncated: true`.
 
 ### S4: Host Resource-Limit & ACP RPC Timeout Monitoring
 

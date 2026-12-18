@@ -193,6 +193,30 @@ describe('daemon housekeeping runtime hygiene', () => {
     expect(fs.existsSync(secondStaleDiscovery)).toBe(false);
   });
 
+  it('passes the managed qwen root so symlinked updates roots are not swept', async () => {
+    const outsideUpdates = path.join(tempRoot, 'outside-updates');
+    const staleLease = path.join(
+      outsideUpdates,
+      'npm',
+      '0123456789abcdef',
+      'leases',
+      `${deadPid}.json`,
+    );
+    writeFileWithAge(
+      staleLease,
+      2 * HOUR_MS,
+      JSON.stringify({ version: '0.30.3', pid: deadPid }),
+    );
+    fs.symlinkSync(outsideUpdates, path.join(fakeQwenDir, 'updates'));
+
+    await runPass();
+
+    expect(fs.existsSync(staleLease)).toBe(true);
+    expect(
+      fs.existsSync(path.join(fakeQwenDir, `${MARKER_PREFIX}leases`)),
+    ).toBe(true);
+  });
+
   it('keeps other sweeps independent when a runtime hygiene sweep throws', async () => {
     const staleHistory = path.join(
       fakeQwenDir,

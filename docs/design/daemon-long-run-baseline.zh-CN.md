@@ -57,7 +57,7 @@
   - `cleanupStaleUpdateLeases`：用 `fs-safety` 对受管 qwen 根目录校验 `updatesDir` 根与祖先，跳过 symlink 的 `updates/npm` 或 `updates` 路径；仅清理确认 PID 已死的 `updates/npm/*/leases/*.json`，绝不触碰 `active.json` 与 `versions/`。
   - `cleanupOldRunLogDirs`：清理超期的 `logs/runs/*` 目录，同时保护 `logs/latest` 软链指向目标、跳过 symlink，并保护名称带 `-p<pid>` 后缀且对应进程仍存活的运行目录。
 - 通过独立 `runIsolatedSweep` + `runThrottledOnce` 接入 `packages/cli/src/serve/daemon-housekeeping.ts`（marker：`.daemon-runtime-hygiene-{discovery,leases,run-logs}`）。
-- `packages/cli/src/serve/daemon-storage-inventory.ts` 与 `packages/cli/src/serve/routes/daemon-storage-inventory.ts` 暴露进程级只读路由 `GET /daemon/storage/inventory`（仅限 primary listener + runtime credential，`Cache-Control: no-store`，`hosted-harness` 下不注册）。扫描严格受限于 `topN`（1–100，默认 10）、`maxDurationMs`（1–60000，默认 3000）、最大条目数（100,000）与深度（8），超预算时返回部分结果并标记 `truncated: true`。
+- `packages/cli/src/serve/daemon-storage-inventory.ts` 与 `packages/cli/src/serve/routes/daemon-storage-inventory.ts` 暴露进程级只读路由 `GET /daemon/storage/inventory`（仅限 primary listener + runtime credential，`Cache-Control: no-store`，`hosted-harness` 下不注册）。扫描严格受限于 `maxDurationMs`（1–60000，默认 3000）、最大条目数（100,000）与深度（8），排序输出分别截断为 `topN`（1–100，默认 10）；触发扫描预算时返回部分结果并标记 `truncated: true`。
 
 ### S4：宿主机资源上限与 ACP 控制面超时率监控
 
