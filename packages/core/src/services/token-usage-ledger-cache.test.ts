@@ -788,4 +788,85 @@ describe('token-usage-ledger-cache (active incremental & completed disk summary)
     const t2 = await loadTokenUsageDailyByModel('2026-12-01', cache);
     expect(t2.get('2026-12-18')?.get('qwen-max')?.inputTokens).toBe(1300);
   });
+
+  it('rejects disk summaries whose source size mismatches, or that carry incompleteEvidence+executionRecords, duplicate days, or duplicate models', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 18, 10, 0, 0));
+
+    const completedMonth = '2026-11';
+    const file = getTokenUsageFilePath(completedMonth);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const rowA = makeRecord({
+      id: 'guard-a',
+      executionId: 'e-guard-a',
+      sessionId: 's-guard-a',
+      localDate: '2026-11-10',
+      localMonth: completedMonth,
+      model: 'model-a',
+      inputTokens: 100,
+      outputTokens: 20,
+    });
+    const rowB = makeRecord({
+      id: 'guard-b',
+      executionId: 'e-guard-b',
+      sessionId: 's-guard-b',
+      localDate: '2026-11-11',
+      localMonth: completedMonth,
+      model: 'model-b',
+      inputTokens: 200,
+      outputTokens: 40,
+    });
+    fs.writeFileSync(
+      file,
+      `${JSON.stringify(rowA)}\n${JSON.stringify(rowB)}\n`,
+      'utf8',
+    );
+
+    const diskCachePath = _getTokenUsageDiskCachePathForTest(
+      root,
+      completedMonth,
+    );
+    // Populate a valid disk summary, then capture it as the tamper baseline.
+    await loadTokenUsageDailyByModel('2026-11-01', new Map());
+    expect(fs.existsSync(diskCachePath)).toBe(true);
+    const validDisk = JSON.parse(fs.readFileSync(diskCachePath, 'utf8'));
+    expect(Array.isArray(validDisk.executionRecords)).toBe(true);
+    expect(validDisk.days).toHaveLength(2);
+
+    const streamSpy = vi.spyOn(fs, 'createReadStream');
+    // A rejected summary forces a full ledger re-read (1 stream) and must still
+    // return the true totals; an accepted tampered summary would read 0 streams.
+    const expectRejected = async (crafted: unknown) => {
+      fs.writeFileSync(diskCachePath, JSON.stringify(crafted), 'utf8');
+      streamSpy.mockClear();
+      const table = await loadTokenUsageDailyByModel('2026-11-01', new Map());
+      expect(streamSpy).toHaveBeenCalledTimes(1);
+      expect(table.get('2026-11-10')?.get('model-a')?.inputTokens).toBe(100);
+      expect(table.get('2026-11-11')?.get('model-b')?.inputTokens).toBe(200);
+    };
+
+    // S3: recorded source size differs from the actual ledger size while mtime
+    // is unchanged (only the summary JSON is edited, the ledger is untouched),
+    // so the size guard — not the mtime guard — must reject it.
+    const sizeTampered = structuredClone(validDisk);
+    sizeTampered.size = validDisk.size + 4096;
+    await expectRejected(sizeTampered);
+
+    // incompleteEvidence must not carry executionRecords (mutual exclusion).
+    const incompleteWithExec = structuredClone(validDisk);
+    incompleteWithExec.incompleteEvidence = true;
+    await expectRejected(incompleteWithExec);
+
+    // Duplicate day entries must be rejected.
+    const duplicateDay = structuredClone(validDisk);
+    duplicateDay.days.push(structuredClone(duplicateDay.days[0]));
+    await expectRejected(duplicateDay);
+
+    // Duplicate models within a single day must be rejected.
+    const duplicateModel = structuredClone(validDisk);
+    duplicateModel.days[0].models.push(
+      structuredClone(duplicateModel.days[0].models[0]),
+    );
+    await expectRejected(duplicateModel);
+  });
 });

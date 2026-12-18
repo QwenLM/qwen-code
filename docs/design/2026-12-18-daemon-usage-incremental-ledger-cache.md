@@ -45,8 +45,9 @@ On a live `v0.30.6` daemon, `GET /usage/dashboard` took **18,684ms** and contrib
 
 - **Zero format breakage**: On-disk JSONL files remain byte-compatible; corrupted lines are tolerated identically across cold and incremental reads.
 - **Non-regular files**: Non-regular targets (e.g., FIFOs) bypass incremental caching and fall back directly to `accumulateMonthByDay`.
-- **Append-only contract**: Incremental validation checks `(dev, ino, size, mtime/ctime)` and fixed head/tail anchors. Out-of-band equal-length in-place edits to middle bytes outside those anchors, accompanied by an append, are not detected until the process restarts or an anchor/inode changes (completed-month disk summaries still invalidate on mtime); all in-repo writers only append.
+- **Append-only contract**: Incremental validation checks `(dev, ino, size, mtime/ctime)` and fixed head/tail anchors; it never re-reads already-committed middle bytes. A same-length in-place rewrite of middle bytes outside those anchors is out of contract **with or without an accompanying append**: incremental resume from the committed offset misses the edited middle bytes until an inode/anchor/size/mtime change or a process restart forces a full re-scan. Completed-month disk summaries are unaffected because they invalidate on `mtime`; all in-repo writers only append.
 - **Symlinked chats directories**: Per-directory pruning resolves a failed `chats/` directory with `stat`, so a symlink whose target exists (even if unreadable) keeps its cached entries, while a dangling symlink (`ENOENT`/`ENOTDIR`) is treated as missing and pruned.
+- **Cold-path overhead (accepted tradeoff)**: Building the incremental state and anchors makes the first (cold) scan slower than a base full read — measured on a 40 MiB active-month ledger: JS byte-range cold `516.72ms` vs base `369.89ms`, native Rust cold `40.24ms` vs `28.86ms`. This is accepted because steady-state hits and appends are far faster (unchanged refresh `0.80ms` with zero reads; an append-only refresh reads just the appended bytes), which is the dominant dashboard workload.
 - **Conflict minimization**: Heavy logic lives in two new sibling helpers (`token-usage-ledger-cache.ts`, `usage-record-incremental-cache.ts`), leaving `usageHistoryService.ts` at +9 net lines.
 
 ## Validation Plan and Acceptance Criteria
@@ -57,3 +58,4 @@ On a live `v0.30.6` daemon, `GET /usage/dashboard` took **18,684ms** and contrib
 ## Follow-up Work
 
 - Coordinate minor merge with `#21159` if both touch `usageHistoryService.ts` around discovery/sidecar probing.
+- The active-month `bytesRead === stats.size` cache guard (mid-scan truncation race) and the concurrent newer-history cache guard (overlapping-reader race) are deferred without deterministic fixtures: neither race can be reproduced without injecting scheduler hooks, and no production seam is added solely for tests.

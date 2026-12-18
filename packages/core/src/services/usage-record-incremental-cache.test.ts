@@ -10,11 +10,15 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '../config/storage.js';
+import { ToolCallDecision } from '../telemetry/tool-call-decision.js';
+import type { SessionMetrics } from '../telemetry/uiTelemetry.js';
 import {
   _flushPendingUsageSummaryCacheWritesForTest,
   _resetReplayCacheForTest,
   loadPersistedUsageHistory,
+  loadUsageHistory,
   loadUsageHistoryWithLive,
+  persistSessionUsage,
   type UsageSummaryRecord,
 } from './usageHistoryService.js';
 import {
@@ -25,6 +29,7 @@ import {
   appendUsageRecordsLockedSync,
   pruneZombieSummaryCacheEntries,
 } from './usage-record-incremental-cache.js';
+import * as usageRecordIncrementalCache from './usage-record-incremental-cache.js';
 
 function makeUsageRecord(sessionId: string, tokens = 100): UsageSummaryRecord {
   return {
@@ -47,6 +52,72 @@ function makeUsageRecord(sessionId: string, tokens = 100): UsageSummaryRecord {
     tools: { totalCalls: 0, totalSuccess: 0, totalFail: 0, byName: {} },
     files: { linesAdded: 0, linesRemoved: 0 },
     runScoped: true,
+  };
+}
+
+// A summarizable transcript: a user turn plus an api_response telemetry event.
+function buildTranscript(sessionId: string, now: number): string {
+  return (
+    [
+      JSON.stringify({
+        sessionId,
+        cwd: '/tmp/proj',
+        type: 'user',
+        timestamp: new Date(now - 5_000).toISOString(),
+      }),
+      JSON.stringify({
+        sessionId,
+        cwd: '/tmp/proj',
+        type: 'system',
+        subtype: 'ui_telemetry',
+        timestamp: new Date(now - 1_000).toISOString(),
+        systemPayload: {
+          uiEvent: {
+            'event.name': 'qwen-code.api_response',
+            'event.timestamp': new Date(now - 1_000).toISOString(),
+            model: 'qwen-max',
+            duration_ms: 10,
+            input_token_count: 10,
+            output_token_count: 5,
+            cached_content_token_count: 0,
+            thoughts_token_count: 0,
+            total_token_count: 15,
+          },
+        },
+      }),
+    ].join('\n') + '\n'
+  );
+}
+
+function minimalSessionMetrics(): SessionMetrics {
+  return {
+    models: {
+      'qwen-max': {
+        api: { totalRequests: 1, totalErrors: 0, totalLatencyMs: 10 },
+        tokens: {
+          prompt: 100,
+          candidates: 20,
+          total: 120,
+          cached: 0,
+          thoughts: 0,
+        },
+        bySource: {},
+      },
+    },
+    tools: {
+      totalCalls: 0,
+      totalSuccess: 0,
+      totalFail: 0,
+      totalDurationMs: 0,
+      totalDecisions: {
+        [ToolCallDecision.ACCEPT]: 0,
+        [ToolCallDecision.REJECT]: 0,
+        [ToolCallDecision.MODIFY]: 0,
+        [ToolCallDecision.AUTO_ACCEPT]: 0,
+      },
+      byName: {},
+    },
+    files: { totalLinesAdded: 0, totalLinesRemoved: 0 },
   };
 }
 
@@ -378,5 +449,106 @@ describe('usage_record.jsonl incremental cache & zombie cleanup', () => {
     );
     expect(changed).toBe(true);
     expect([...map.keys()].sort()).toEqual([loopPath, retainedPath].sort());
+  });
+
+  it('persistSessionUsage acquires the usage-history lock at its call site', () => {
+    const lockSpy = vi.spyOn(
+      usageRecordIncrementalCache,
+      'appendUsageRecordsLockedSync',
+    );
+
+    persistSessionUsage({
+      sessionId: 'lock-call-site',
+      startTime: new Date('2026-12-18T09:59:00.000Z'),
+      endTime: new Date('2026-12-18T10:00:00.000Z'),
+      project: '/tmp/proj',
+      metrics: minimalSessionMetrics(),
+    });
+
+    // The caller must route through the locked append helper, not an unlocked
+    // write; a call-site bypass would leave this spy uncalled.
+    expect(lockSpy).toHaveBeenCalledTimes(1);
+    expect(
+      String(lockSpy.mock.calls[0]?.[0]).endsWith('usage_record.jsonl'),
+    ).toBe(true);
+    expect(lockSpy.mock.calls[0]?.[1]).toHaveLength(1);
+    expect(lockSpy.mock.calls[0]?.[1]?.[0]?.sessionId).toBe('lock-call-site');
+  });
+
+  it('the rebuild batch persists through the usage-history lock at its call site', async () => {
+    const now = Date.now();
+    const chatsDir = path.join(root, 'projects', 'p-batch', 'chats');
+    fs.mkdirSync(chatsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(chatsDir, 'batch-session.jsonl'),
+      buildTranscript('batch-session', now),
+      'utf8',
+    );
+
+    const lockSpy = vi.spyOn(
+      usageRecordIncrementalCache,
+      'appendUsageRecordsLockedSync',
+    );
+    // loadUsageHistoryWithLive is a read-only caller (persist: false); the
+    // one-time migration batch only runs through loadUsageHistory.
+    await loadUsageHistory(undefined, { readAt: now });
+    await _flushPendingUsageSummaryCacheWritesForTest();
+
+    const batchCall = lockSpy.mock.calls.find((call) => call[1].length > 0);
+    expect(batchCall).toBeDefined();
+    expect(String(batchCall?.[0]).endsWith('usage_record.jsonl')).toBe(true);
+  });
+
+  it('protects cached entries under a chats dir whose discovery genuinely fails (EACCES) through the service caller until a successful discovery clears the failed set', async () => {
+    if (process.platform === 'win32') return;
+    // root bypasses directory permission checks, so EACCES cannot be provoked.
+    if (process.getuid && process.getuid() === 0) return;
+    const now = Date.now();
+    const activeChats = path.join(root, 'projects', 'p-active', 'chats');
+    const protectedChats = path.join(root, 'projects', 'p-protected', 'chats');
+    fs.mkdirSync(activeChats, { recursive: true });
+    fs.mkdirSync(protectedChats, { recursive: true });
+    const keepFile = path.join(activeChats, 'keep.jsonl');
+    const zombieFile = path.join(activeChats, 'zombie.jsonl');
+    const protectedFile = path.join(protectedChats, 'protected.jsonl');
+    fs.writeFileSync(keepFile, buildTranscript('keep', now), 'utf8');
+    fs.writeFileSync(zombieFile, buildTranscript('zombie', now), 'utf8');
+    fs.writeFileSync(protectedFile, buildTranscript('protected', now), 'utf8');
+    const cacheDir = path.join(root, 'cache', 'usage-summary');
+    fs.mkdirSync(cacheDir, { recursive: true });
+    fs.writeFileSync(path.join(cacheDir, 'usage-summary.v2.json'), '', 'utf8');
+
+    // Round 1: every dir readable -> all three entries are persisted.
+    await loadUsageHistoryWithLive({ qwenHomeDir: root, readAt: now });
+    await _flushPendingUsageSummaryCacheWritesForTest();
+    const seeded = await readPersistedUsageSummaryCache(root);
+    expect(seeded.has(keepFile)).toBe(true);
+    expect(seeded.has(zombieFile)).toBe(true);
+    expect(seeded.has(protectedFile)).toBe(true);
+
+    // Round 2: the protected dir becomes unreadable (a real EACCES discovery
+    // failure) and the zombie transcript is deleted. The failed dir must shield
+    // its cached entry from pruning even though it was not discovered.
+    fs.chmodSync(protectedChats, 0o000);
+    fs.unlinkSync(zombieFile);
+    _resetReplayCacheForTest();
+    try {
+      await loadUsageHistoryWithLive({ qwenHomeDir: root, readAt: now + 1000 });
+      await _flushPendingUsageSummaryCacheWritesForTest();
+    } finally {
+      fs.chmodSync(protectedChats, 0o755);
+    }
+    const pruned = await readPersistedUsageSummaryCache(root);
+    expect(pruned.has(keepFile)).toBe(true);
+    expect(pruned.has(zombieFile)).toBe(false);
+    expect(pruned.has(protectedFile)).toBe(true);
+
+    // Round 3: the dir is readable again -> a successful discovery clears the
+    // failed set and the entry is retained as a live transcript.
+    _resetReplayCacheForTest();
+    await loadUsageHistoryWithLive({ qwenHomeDir: root, readAt: now + 2000 });
+    await _flushPendingUsageSummaryCacheWritesForTest();
+    const recovered = await readPersistedUsageSummaryCache(root);
+    expect(recovered.has(protectedFile)).toBe(true);
   });
 });
