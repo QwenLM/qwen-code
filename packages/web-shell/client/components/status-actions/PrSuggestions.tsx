@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { GitPullRequestIcon } from 'lucide-react';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import type { EditorHandle } from '../../hooks/useComposerCore';
@@ -31,7 +32,6 @@ import { statusLifetime } from './actions';
 
 export interface PrSuggestionOptions {
   watch: AutofixPrContextValue | null;
-  compact: boolean;
   preparing?: boolean;
   fill: (prompt: string) => boolean;
   submit: EditorHandle['selectFollowupChip'];
@@ -62,7 +62,7 @@ export function usePrSuggestions(
     }
   }, [eligible, session?.sessionId, session?.prs]);
   if (!eligible) return;
-  const { watch, compact, submit, clear } = options;
+  const { watch, submit, clear } = options;
   const text = prMessages[language];
   if (watch && !isAutofixWatchStateReady(watch, session.workspaceCwd)) return;
   const now = Date.now();
@@ -127,9 +127,8 @@ export function usePrSuggestions(
       <FollowupSuggestions
         key={owner + key}
         disabled={options.preparing}
-        suggestions={
-          placement === 'reply' && compact ? actions.slice(0, 2) : actions
-        }
+        suggestions={actions}
+        icon={GitPullRequestIcon}
         showSendControls={placement === 'details'}
         onSelect={(label, edited) => {
           const action = actions.find((item) => item.label === label);
