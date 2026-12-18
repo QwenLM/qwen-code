@@ -2698,6 +2698,9 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
       cancelCalls.push({ sessionId, req, ...(context ? { context } : {}) });
       return cancelImpl(sessionId, req, context);
     },
+    async skipRetryDelay() {
+      return { skipped: false };
+    },
     subscribeEvents(sessionId, subOpts) {
       if (opts.subscribeImpl) return opts.subscribeImpl(sessionId, subOpts);
       // Default: empty stream
