@@ -156,9 +156,9 @@ class ManagedSchemaTest {
                         }
                     }
                 }
-                assertTrue(uniqueKeys.values().stream()
-                        .anyMatch(columns -> List.copyOf(columns.values()).equals(List.of("id"))),
-                        table + " row identity");
+                assertEquals(1, uniqueKeys.values().stream()
+                        .filter(columns -> List.copyOf(columns.values()).equals(List.of("id")))
+                        .count(), table + " single id unique index");
                 assertTrue(uniqueKeys.values().stream()
                         .anyMatch(columns -> List.copyOf(columns.values()).equals(BUSINESS_KEYS.get(table))),
                         table + " business key " + BUSINESS_KEYS.get(table));
@@ -199,6 +199,13 @@ class ManagedSchemaTest {
                     + " FOREIGN KEY (tenant_id, session_id) REFERENCES ma_session(tenant_id, session_id)");
         }
         assertThrows(IllegalStateException.class, () -> ManagedSchema.validate(foreignKey));
+        DataSource ascendingGuard = initialized();
+        try (var connection = ascendingGuard.getConnection(); var statement = connection.createStatement()) {
+            statement.execute("ALTER TABLE ma_tenant_guard DROP INDEX uk_ma_tenant_guard_business_key");
+            statement.execute("ALTER TABLE ma_tenant_guard ADD CONSTRAINT uk_ma_tenant_guard_business_key"
+                    + " UNIQUE (tenant_id, guard_domain)");
+        }
+        assertThrows(IllegalStateException.class, () -> ManagedSchema.validate(ascendingGuard));
     }
 
     @Test
