@@ -23,14 +23,15 @@ As a project or user memory library grows past hundreds of Markdown topic files,
 3. **Condense safely and recoverably**:
    - Strengthen Dream prompt instructions to strip repeated explanations and incidental logs while preserving conclusions, applicability, exceptions, evidence, and unresolved conflicts, and never discarding facts due to age or length alone.
    - Add an optional `archive` list to `.dream-operations.json` that writes collision-safe, symlink-checked exclusive backups under `archive/` and re-verifies both source and backup before unlinking, rolling back created backups on pre-unlink failure.
-   - Protect `pinned/` and `archive/` from modification, selection, deletion, and archiving, and restore original files — including a protected file the run removed — if a Dream rewrite fails validation or throws mid-run (without overwriting edits that land after the failed snapshot).
-4. **Aggregate-only reporting**: Compute and return a structured `DreamCompactionReport` and deterministic `systemMessage` showing before/after counts for active topics, body characters, index size, and omitted topics, plus shortened, merged, archived, and deferred counts — with no file names or memory text exposed.
+   - Protect `pinned/` from modification, selection, deletion, and archiving, and restore original files — including a protected file the run removed — if a Dream rewrite fails validation or throws mid-run (without overwriting edits that land after the failed snapshot). `archive/` is excluded from candidate selection and rejected as a manifest target, but the memory scanners never enumerate it, so the snapshot diff cannot police an unreported agent write there; that path relies on the write permissions the dream agent is denied.
+4. **Aggregate-only reporting**: Compute and return a structured `DreamCompactionReport` and deterministic `systemMessage` showing before/after counts for active topics, body characters, index size, and omitted topics, plus shortened, merged, archived, and deferred counts — with no file names or memory text exposed. A post-run library scan that fails is reported as unavailable instead of as a zero-topic library, and neither a fingerprint nor a topic count from an unsuccessful measurement is persisted.
 
 ### Out of Scope
 
 - Replacing the full directory safety snapshot or introducing SQLite/Git baselines (tracked separately by #21233).
 - Changing private index usage ranking or cold-age read ledgers (tracked separately by #21231 and #21232).
 - Modifying conversation-history catalog snapshot diffing (tracked separately by #21247).
+- Enumerating `archive/` in a second pre/post snapshot so the rollback can also police unreported writes there; that needs a way to tell manifest-created backups from agent-created files, so it is left as follow-up.
 
 ## Proposed Solution
 
@@ -50,7 +51,8 @@ Add `trimIndexToBudgetWithIndices` in `index-budget.ts` and `buildManagedAutoMem
 - `.dream-operations.json` accepts optional `archive?: string[]`. Paths are normalized and checked against `pinned/`, `archive/`, `MEMORY.md`, traversal, symlinks, and pre-dream snapshots.
 - Each archived source is written exclusively (`wx` + `fsync`) under `archive/`, appending a timestamp+random suffix on filename collision so existing archived files are never overwritten; a write or sync failure removes the partially written file so `archive/` never keeps a corrupt entry that looks recoverable.
 - After the awaited pre-delete callback and immediately before unlinking, every source and archive backup is re-verified for path safety and exact content match; any pre-unlink failure preserves all originals and removes only backups created during that attempt whose source still exists, so a backup is never deleted once its source has disappeared.
-- If a Dream rewrite produces an invalid document, modifies or removes a `pinned/` or `archive/` file, or throws mid-run after writing an invalid file, `restoreFailedDreamChanges` restores the pre-dream file (recreating a removed protected file, or removing a newly created invalid file) only if on-disk bytes still match the failed snapshot, protecting writes that land after it. A protected file changed during the run is reverted even though its author is unknown: no runtime writer may touch `pinned/`, and reverting is the only way to keep the pre-run bytes of a rule that steers later sessions.
+- If a Dream rewrite produces an invalid document, modifies or removes a `pinned/` file, or throws mid-run after writing an invalid file, `restoreFailedDreamChanges` restores the pre-dream file (recreating a removed protected file, or removing a newly created invalid file) only if on-disk bytes still match the failed snapshot, protecting writes that land after it. Snapshots enumerate through `listTrustedMemoryMarkdownFiles`, which skips the top-level `archive/` directory, so this rollback covers `pinned/` and writable topics only. A protected file changed during the run is reverted even though its author is unknown: no runtime writer may touch `pinned/`, and reverting is the only way to keep the pre-run bytes of a rule that steers later sessions.
+- `analyzeDreamCompactionSafe` keeps its empty-library fallback for callers that need a plan object (prompts and scheduling), while the post-run report and the metadata it persists measure through `measureDreamCompaction`, which returns nothing when the scan fails so an unmeasured library is never recorded as a genuine zero.
 
 ### 4. Scheduling Integration (`types.ts`, `manager.ts`, `user-dream.ts`)
 
