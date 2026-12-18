@@ -44,6 +44,7 @@ This happened because `bundledGeneratedUi` was registered as a standard stdio MC
 - **No periodic health check on lazy clients**: Lazily spawned bundled `generated-ui` clients do not attach a periodic health-check timer; if the local child exits unexpectedly between calls, the next invocation detects the non-`CONNECTED` client status and transparently respawns a fresh process.
 - **Workspace restart isolation (`restorePooledConnection`)**: Pooled workspace MCP restarts exclude the lazy bundled `generated-ui` server from `restorePooledConnection` so idle sessions do not eagerly invoke `pool.acquire` on restart.
 - **Manual server isolation**: User-configured manual `generated-ui` servers continue to use the normal MCP lifecycle without static interception.
+- **Single idle knob (`mcpToolIdleTimeoutMs`)**: the per-call inactivity abort timeout is reused as the bundled `generated-ui` child's idle-reclaim/residency timeout; there is no separate reclaim knob. Lowering it (e.g. to 15s) aborts stalled calls sooner AND kills the idle child sooner, reintroducing cold-spawn latency; `0` disables both per-call abort and idle reclaim, keeping the child resident. The defaults match (300s), so the coupling is benign at the default.
 - **File size ratchet**: `mcp-client-manager.ts` grew by 634 lines (634 added / 6 removed; non-blocking Advisory, Exit 0).
 
 ## Validation Plan and Acceptance Criteria

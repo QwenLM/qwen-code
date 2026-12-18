@@ -1461,6 +1461,11 @@ export interface ConfigParameters {
    * not produce any response or progress update within this time, the call
    * is aborted. Default: 300000 (5 minutes). Can be overridden via
    * QWEN_CODE_MCP_TOOL_IDLE_TIMEOUT_MS environment variable.
+   *
+   * This value also governs idle reclaim of the bundled generated-ui MCP
+   * child (how long the child stays resident after its last call); there is
+   * no separate reclaim knob. `0` disables both per-call abort and idle
+   * reclaim, keeping the child resident.
    */
   mcpToolIdleTimeoutMs?: number;
   /**

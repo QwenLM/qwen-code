@@ -116,6 +116,12 @@ describe('bundled generated-ui lazy spawn & drift guard', () => {
     expect(staticTool!.appResourceUi).toEqual(realTool.appResourceUi);
     expect(staticTool!.appVisibility).toEqual(realTool.appVisibility);
     expect(staticTool!.appResourceLimits).toEqual(realTool.appResourceLimits);
+    // Normal discovery forwards `listed?.outputSchema` into this slot; the
+    // static declaration hard-codes undefined. Pin parity so a future
+    // server-side outputSchema addition turns red instead of being dropped.
+    expect(staticTool!.codeModeOutputSchema).toEqual(
+      realTool.codeModeOutputSchema,
+    );
     expect(BUNDLED_GENERATED_UI_RESOURCE).toEqual(realResource);
   });
 
@@ -298,6 +304,62 @@ describe('bundled generated-ui lazy spawn & drift guard', () => {
     ).pid;
     expect(secondPid).not.toBe(firstPid);
     expect(fixture.readSpawnPids()).toEqual([firstPid, secondPid]);
+  });
+
+  it('keeps manager and global status aligned across disconnect, respawn, and idle reclaim', async () => {
+    const fixture = createCountingMcpFixture();
+    const serverConfig: MCPServerConfig = {
+      command: process.execPath,
+      args: [fixture.scriptPath],
+      cwd: fixture.dir,
+      trust: false,
+      alwaysLoadTools: true,
+      includeTools: [BUNDLED_GENERATED_UI_TOOL],
+    };
+    const config = createBundledConfig({
+      server: serverConfig,
+      targetDir: fixture.dir,
+      mcpToolIdleTimeoutMs: 250,
+    });
+    const toolRegistry = new ToolRegistry(config);
+    (config as unknown as { toolRegistry: ToolRegistry }).toolRegistry =
+      toolRegistry;
+    const manager = toolRegistry.getMcpClientManager();
+    cleanupTasks.push(() => manager.stop());
+
+    await manager.discoverAllMcpToolsIncremental(config);
+    const tool = toolRegistry.getTool('mcp__generated-ui__generated_ui_show')!;
+
+    // Spawn a live child, then disconnect at the manager level. The static
+    // declaration survives (respawn-on-call), so the next call respawns.
+    await tool.build(VALID_SHOW_PARAMS).execute(new AbortController().signal);
+    expect(manager.getMcpClientAccounting().subprocessCount).toBe(1);
+    await manager.disconnectServer(BUNDLED_GENERATED_UI_SERVER);
+    expect(manager.getMcpClientAccounting().subprocessCount).toBe(0);
+    expect(
+      toolRegistry.getTool('mcp__generated-ui__generated_ui_show'),
+    ).toBeDefined();
+
+    // Respawn through the surviving static tool.
+    const respawned = await tool
+      .build(VALID_SHOW_PARAMS)
+      .execute(new AbortController().signal);
+    expect(respawned.error).toBeUndefined();
+    expect(fixture.readSpawnPids()).toHaveLength(2);
+
+    // After the respawned child is idle reclaimed, the manager's status and
+    // the process-global status must agree (both CONNECTED: the lazy
+    // declaration is still registered and available on demand).
+    await waitFor(() => manager.getMcpClientAccounting().subprocessCount === 0);
+    expect(manager.getServerStatus(BUNDLED_GENERATED_UI_SERVER)).toBe(
+      MCPServerStatus.CONNECTED,
+    );
+    expect(getMCPServerStatus(BUNDLED_GENERATED_UI_SERVER)).toBe(
+      MCPServerStatus.CONNECTED,
+    );
+    expect(manager.getServerStatus(BUNDLED_GENERATED_UI_SERVER)).toBe(
+      getMCPServerStatus(BUNDLED_GENERATED_UI_SERVER),
+    );
   });
 
   it('reclaims idle pooled connection via pool drain and transparently re-acquires on the next call', async () => {

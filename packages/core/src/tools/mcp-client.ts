@@ -603,8 +603,14 @@ export class McpClient {
   constructor(
     private readonly serverName: string,
     private readonly serverConfig: MCPServerConfig,
-    private readonly toolRegistry: ToolRegistry,
-    private readonly promptRegistry: PromptRegistry,
+    // Structural subset: McpClient only registers discovered tools/prompts and
+    // reads the isolation flag. Accepting a `Pick` lets the pool's unpooled
+    // path pass its session-registry views without a full ToolRegistry.
+    private readonly toolRegistry: Pick<
+      ToolRegistry,
+      'registerTool' | 'mcpStatusIsolated'
+    >,
+    private readonly promptRegistry: Pick<PromptRegistry, 'registerPrompt'>,
     private readonly workspaceContext: WorkspaceContext,
     private readonly debugMode: boolean,
     private readonly sendSdkMcpMessage?: SendSdkMcpMessage,

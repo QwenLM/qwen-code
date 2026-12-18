@@ -7,6 +7,11 @@
 import type { Config, MCPServerConfig } from '../config/config.js';
 import { isSdkMcpServerConfig } from '../config/config.js';
 import type { ToolRegistry } from './tool-registry.js';
+import type {
+  SessionPromptRegistry,
+  SessionResourceRegistry,
+  SessionToolRegistry,
+} from './session-mcp-view.js';
 import {
   McpClient,
   MCPDiscoveryState,
@@ -22,8 +27,6 @@ import {
   updateMCPServerStatus,
 } from './mcp-client.js';
 import type { SendSdkMcpMessage } from './mcp-client.js';
-import type { PromptRegistry } from '../prompts/prompt-registry.js';
-import type { ResourceRegistry } from '../resources/resource-registry.js';
 import {
   BUNDLED_GENERATED_UI_DEFAULT_IDLE_TIMEOUT_MS,
   BUNDLED_GENERATED_UI_RESOURCE,
@@ -34,6 +37,7 @@ import {
   type McpDirectClient,
 } from './mcp-tool.js';
 import { getErrorMessage } from '../utils/errors.js';
+import { raceWithAbort } from '../utils/race-with-abort.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { recordStartupEvent } from '../utils/startupEventSink.js';
 import type { EventEmitter } from 'node:events';
@@ -78,45 +82,24 @@ export { RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG } from '../config/mcp-server-config.j
 
 const debugLogger = createDebugLogger('MCP');
 
-const NOOP_POOL_TOOL_REGISTRY = {
+// No-op session registries for the lazy bundled acquire: the pool's
+// `SessionMcpView` contract (plus the `mcpStatusIsolated` flag the unpooled
+// `McpClient` reads) is typed structurally, so a future view call to any other
+// registry method fails to compile instead of throwing at runtime.
+const NOOP_POOL_TOOL_REGISTRY: SessionToolRegistry &
+  Pick<ToolRegistry, 'mcpStatusIsolated'> = {
   removeMcpToolsByServer() {},
   registerTool() {},
-} as unknown as ToolRegistry;
-const NOOP_POOL_PROMPT_REGISTRY = {
+  mcpStatusIsolated: false,
+};
+const NOOP_POOL_PROMPT_REGISTRY: SessionPromptRegistry = {
   removePromptsByServer() {},
   registerPrompt() {},
-} as unknown as PromptRegistry;
-const NOOP_POOL_RESOURCE_REGISTRY = {
+};
+const NOOP_POOL_RESOURCE_REGISTRY: SessionResourceRegistry = {
   removeResourcesByServer() {},
   registerResource() {},
-} as unknown as ResourceRegistry;
-
-function raceWithSignal<T>(
-  promise: Promise<T>,
-  signal?: AbortSignal,
-): Promise<T> {
-  if (!signal) return promise;
-  if (signal.aborted) {
-    return Promise.reject(
-      signal.reason ?? new DOMException('Aborted', 'AbortError'),
-    );
-  }
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () =>
-      reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
-    signal.addEventListener('abort', onAbort, { once: true });
-    promise.then(
-      (value) => {
-        signal.removeEventListener('abort', onAbort);
-        resolve(value);
-      },
-      (err) => {
-        signal.removeEventListener('abort', onAbort);
-        reject(err);
-      },
-    );
-  });
-}
+};
 
 /**
  * Configuration for MCP health monitoring
@@ -4003,6 +3986,19 @@ export class McpClientManager {
       throw new Error('Bundled Generated UI is unavailable for this session.');
     }
 
+    // A direct `disconnectServer` clears `bundledLazyRegistered` but leaves the
+    // static tool/resource registered so the next call respawns. Restore the
+    // flag (and its config key) here so the lazy declaration stays consistent
+    // with that surviving registration: once the respawned child is idle
+    // reclaimed, `releaseBundledGeneratedUiTransport(false)` republishes
+    // CONNECTED and `getServerStatus` agrees with the global status instead of
+    // reporting DISCONNECTED while the global pill still shows CONNECTED.
+    this.bundledLazyRegistered = true;
+    this.bundledLazyConfigKey = this.singleSessionConnectedKeyOf(
+      BUNDLED_GENERATED_UI_SERVER,
+      serverConfig,
+    );
+
     if (this.pool) {
       const existing = this.pooledConnections.get(BUNDLED_GENERATED_UI_SERVER);
       if (existing) {
@@ -4028,7 +4024,8 @@ export class McpClientManager {
     }
 
     if (this.bundledConnectInFlight) {
-      return raceWithSignal(this.bundledConnectInFlight, signal);
+      const inFlight = this.bundledConnectInFlight;
+      return raceWithAbort(signal, () => inFlight);
     }
 
     const epoch = this.bundledEpoch;
@@ -4184,7 +4181,7 @@ export class McpClientManager {
     // the background connect settles.
     tracked.catch(() => {});
     this.bundledConnectInFlight = tracked;
-    return raceWithSignal(tracked, signal);
+    return raceWithAbort(signal, () => tracked);
   }
 
   private scheduleBundledIdleReclaim(): void {
