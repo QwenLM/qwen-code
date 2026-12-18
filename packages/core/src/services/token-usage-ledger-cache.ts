@@ -167,7 +167,6 @@ export function canResumeActiveMonthIncrementally(
   }
   if (
     stats.size === state.stats.size &&
-    state.parsedBytes === stats.size &&
     (stats.mtimeMs !== state.stats.mtimeMs ||
       stats.ctimeMs !== state.stats.ctimeMs)
   ) {
@@ -531,18 +530,33 @@ function isValidDiskSummary(
     return false;
   }
 
+  if (
+    !value['incompleteEvidence'] &&
+    value['validCount'] > expected.maxEvidenceRecords
+  ) {
+    return false;
+  }
+  if (value['incompleteEvidence'] && value['executionRecords'] !== undefined) {
+    return false;
+  }
+
+  const seenDays = new Set<string>();
   for (const dayEntry of value['days']) {
     if (
       !isObj(dayEntry) ||
       typeof dayEntry['day'] !== 'string' ||
+      seenDays.has(dayEntry['day']) ||
       !Array.isArray(dayEntry['models'])
     ) {
       return false;
     }
+    seenDays.add(dayEntry['day']);
+    const seenModels = new Set<string>();
     for (const modelEntry of dayEntry['models']) {
       if (
         !isObj(modelEntry) ||
         !isSafeModelName(modelEntry['model']) ||
+        seenModels.has(modelEntry['model']) ||
         !isValidDayModelTotals(modelEntry['totals']) ||
         !isStringArray(modelEntry['sessionIds']) ||
         (modelEntry['unidentifiedSessionIds'] !== undefined &&
@@ -550,6 +564,7 @@ function isValidDiskSummary(
       ) {
         return false;
       }
+      seenModels.add(modelEntry['model']);
     }
   }
 
@@ -557,7 +572,12 @@ function isValidDiskSummary(
     if (
       !Array.isArray(value['executionRecords']) ||
       value['executionRecords'].length > expected.maxEvidenceRecords ||
-      !value['executionRecords'].every(expected.isValidRecord)
+      !value['executionRecords'].every(
+        (rec) =>
+          expected.isValidRecord(rec) &&
+          typeof rec.executionId === 'string' &&
+          rec.executionId.length > 0,
+      )
     ) {
       return false;
     }
@@ -741,7 +761,7 @@ export async function writeCompletedMonthDiskSummary(options: {
   }
 }
 
-export function getTokenUsageDiskCachePathForTest(
+export function _getTokenUsageDiskCachePathForTest(
   runtimeBaseDir: string,
   month: string,
 ): string {

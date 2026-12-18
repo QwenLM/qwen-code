@@ -26,7 +26,7 @@ import {
   type TokenUsageDailyByModel,
   type TokenUsageRecord,
 } from './tokenUsageService.js';
-import { getTokenUsageDiskCachePathForTest } from './token-usage-ledger-cache.js';
+import { _getTokenUsageDiskCachePathForTest } from './token-usage-ledger-cache.js';
 
 function makeRecord(
   overrides: Partial<TokenUsageRecord> & {
@@ -574,7 +574,7 @@ describe('token-usage-ledger-cache (active incremental & completed disk summary)
       'utf8',
     );
 
-    const diskCachePath = getTokenUsageDiskCachePathForTest(
+    const diskCachePath = _getTokenUsageDiskCachePathForTest(
       root,
       completedMonth,
     );
@@ -648,5 +648,142 @@ describe('token-usage-ledger-cache (active incremental & completed disk summary)
 
     clearTokenUsageCache(cache5);
     expect(cache5.size).toBe(0);
+  });
+
+  it('rejects symlinks, honors QWEN_DISABLE_USAGE_SUMMARY_CACHE, and rejects inconsistent disk summaries fail-closed', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 18, 10, 0, 0));
+
+    const completedMonth = '2026-11';
+    const file = getTokenUsageFilePath(completedMonth);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const row = makeRecord({
+      id: 'nov-sec-1',
+      executionId: 'e-sec-1',
+      localDate: '2026-11-10',
+      localMonth: completedMonth,
+      inputTokens: 111,
+      outputTokens: 22,
+    });
+    fs.writeFileSync(file, `${JSON.stringify(row)}\n`, 'utf8');
+
+    const diskCachePath = _getTokenUsageDiskCachePathForTest(
+      root,
+      completedMonth,
+    );
+
+    // 1. Opt-out env skips writing and reading disk cache.
+    vi.stubEnv('QWEN_DISABLE_USAGE_SUMMARY_CACHE', '1');
+    await loadTokenUsageDailyByModel('2026-11-01', new Map());
+    expect(fs.existsSync(diskCachePath)).toBe(false);
+    vi.stubEnv('QWEN_DISABLE_USAGE_SUMMARY_CACHE', '');
+
+    // 2. Plant a symlink at the disk cache path; loader must neither read nor overwrite the target.
+    fs.mkdirSync(path.dirname(diskCachePath), { recursive: true, mode: 0o700 });
+    const targetFile = path.join(root, 'sentinel.txt');
+    fs.writeFileSync(targetFile, 'untouched', 'utf8');
+    fs.symlinkSync(targetFile, diskCachePath);
+
+    const streamSpy = vi.spyOn(fs, 'createReadStream');
+    const viaSymlink = await loadTokenUsageDailyByModel(
+      '2026-11-01',
+      new Map(),
+    );
+    expect(streamSpy).toHaveBeenCalledTimes(1);
+    expect(viaSymlink.get('2026-11-10')?.get('qwen-max')?.inputTokens).toBe(
+      111,
+    );
+    expect(fs.readFileSync(targetFile, 'utf8')).toBe('untouched');
+    expect(fs.lstatSync(diskCachePath).isSymbolicLink()).toBe(true);
+
+    // 3. Remove symlink, let valid cache be written, then craft inconsistent payloads.
+    fs.unlinkSync(diskCachePath);
+    await loadTokenUsageDailyByModel('2026-11-01', new Map());
+    expect(fs.lstatSync(diskCachePath).isFile()).toBe(true);
+    const validDisk = JSON.parse(fs.readFileSync(diskCachePath, 'utf8'));
+
+    // 3a. Crafted executionRecords entry missing executionId must be rejected.
+    const craftedNoExecId = structuredClone(validDisk);
+    delete craftedNoExecId.executionRecords[0].executionId;
+    fs.writeFileSync(diskCachePath, JSON.stringify(craftedNoExecId), 'utf8');
+    streamSpy.mockClear();
+    const afterMissingExecId = await loadTokenUsageDailyByModel(
+      '2026-11-01',
+      new Map(),
+    );
+    expect(streamSpy).toHaveBeenCalledTimes(1);
+    expect(
+      getTokenUsageExecutionIds(afterMissingExecId, '2026-11-10', 'qwen-max'),
+    ).toEqual(new Set(['e-sec-1']));
+
+    // 3b. Crafted validCount > budget with incompleteEvidence:false must be rejected.
+    const craftedOverBudget = structuredClone(validDisk);
+    craftedOverBudget.incompleteEvidence = false;
+    craftedOverBudget.validCount = MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS + 1;
+    fs.writeFileSync(diskCachePath, JSON.stringify(craftedOverBudget), 'utf8');
+    streamSpy.mockClear();
+    await loadTokenUsageDailyByModel('2026-11-01', new Map());
+    expect(streamSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-reads fully when middle bytes beyond head/tail anchors are rewritten at the same size with a trailing half-line', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 18, 10, 0, 0));
+
+    const month = '2026-12';
+    const file = getTokenUsageFilePath(month);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+
+    const r1 = makeRecord({
+      id: 'head-row',
+      executionId: 'e-head',
+      localDate: '2026-12-18',
+      localMonth: month,
+      inputTokens: 100,
+    });
+    const rMidBefore = makeRecord({
+      id: 'mid-row',
+      executionId: 'e-mid',
+      localDate: '2026-12-18',
+      localMonth: month,
+      inputTokens: 200,
+    });
+    const rMidAfter = makeRecord({
+      id: 'mid-row',
+      executionId: 'e-mid',
+      localDate: '2026-12-18',
+      localMonth: month,
+      inputTokens: 900,
+    });
+    const rTail = makeRecord({
+      id: 'tail-row-with-extra-padding-to-exceed-tail-anchor-bytes',
+      executionId: 'e-tail',
+      localDate: '2026-12-18',
+      localMonth: month,
+      inputTokens: 300,
+    });
+    const halfLine = '{"schemaVersion":1,"id":"incomplete';
+
+    const buildContent = (mid: TokenUsageRecord) =>
+      `${JSON.stringify(r1)}\n${JSON.stringify(mid)}\n${JSON.stringify(rTail)}\n${halfLine}`;
+
+    const beforeContent = buildContent(rMidBefore);
+    const afterContent = buildContent(rMidAfter);
+    expect(Buffer.byteLength(afterContent)).toBe(
+      Buffer.byteLength(beforeContent),
+    );
+
+    fs.writeFileSync(file, beforeContent, 'utf8');
+    const cache: TokenUsageCompletedMonthCache = new Map();
+    const t1 = await loadTokenUsageDailyByModel('2026-12-01', cache);
+    expect(t1.get('2026-12-18')?.get('qwen-max')?.inputTokens).toBe(600);
+
+    // Rewrite middle record with identical byte length & advance mtime.
+    fs.writeFileSync(file, afterContent, 'utf8');
+    const futureSec = Math.floor(Date.now() / 1000) + 10;
+    await utimes(file, futureSec, futureSec);
+
+    const t2 = await loadTokenUsageDailyByModel('2026-12-01', cache);
+    expect(t2.get('2026-12-18')?.get('qwen-max')?.inputTokens).toBe(1300);
   });
 });

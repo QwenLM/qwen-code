@@ -1274,7 +1274,11 @@ async function loadActiveMonthWithIncrementalCache(options: {
         bytesRead = full.bytesReadTotal;
       }
     }
-    if (state && effectiveStats.ino !== 0) {
+    if (
+      state &&
+      effectiveStats.ino !== 0 &&
+      bytesRead === effectiveStats.size
+    ) {
       const concurrent = activeCache.get(filePath);
       const concurrentIsNewerSameFile =
         concurrent !== undefined &&

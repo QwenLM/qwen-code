@@ -274,7 +274,6 @@ function canResumeUsageHistoryIncrementally(
   }
   if (
     before.size === cached.size &&
-    cached.parsedBytes === size &&
     (before.mtimeNs !== cached.mtimeNs || before.ctimeNs !== cached.ctimeNs)
   ) {
     return false;
@@ -392,25 +391,33 @@ export async function loadPersistedUsageHistoryIncremental(
       totalContentBytes <= options.maxBytes &&
       signature === fileStamp(await handle.stat({ bigint: true }))
     ) {
-      historyCache.delete(key);
-      if (historyCache.size >= MAX_CACHED_HISTORY_FILES) {
-        historyCache.delete(historyCache.keys().next().value!);
+      const concurrent = historyCache.get(key);
+      const concurrentIsNewerSameFile =
+        concurrent !== undefined &&
+        concurrent.dev === before.dev &&
+        concurrent.ino === before.ino &&
+        concurrent.size > before.size;
+      if (!concurrentIsNewerSameFile) {
+        historyCache.delete(key);
+        if (historyCache.size >= MAX_CACHED_HISTORY_FILES) {
+          historyCache.delete(historyCache.keys().next().value!);
+        }
+        historyCache.set(key, {
+          dev: before.dev,
+          ino: before.ino,
+          size: before.size,
+          mtimeNs: before.mtimeNs,
+          ctimeNs: before.ctimeNs,
+          parsedBytes,
+          headAnchorBytes,
+          tailAnchorOffset,
+          tailAnchorBytes,
+          committedContentBytes,
+          committedRecords,
+          snapshotStamp: signature,
+          snapshotRecords: snapshotRecords as UsageSummaryRecord[],
+        });
       }
-      historyCache.set(key, {
-        dev: before.dev,
-        ino: before.ino,
-        size: before.size,
-        mtimeNs: before.mtimeNs,
-        ctimeNs: before.ctimeNs,
-        parsedBytes,
-        headAnchorBytes,
-        tailAnchorOffset,
-        tailAnchorBytes,
-        committedContentBytes,
-        committedRecords,
-        snapshotStamp: signature,
-        snapshotRecords: snapshotRecords as UsageSummaryRecord[],
-      });
     } else {
       historyCache.delete(key);
     }
@@ -462,7 +469,14 @@ function acquireUsageRecordLockSync(
   try {
     target = fs.realpathSync(target);
   } catch {
-    // File may not exist yet; lock alongside the resolved path.
+    try {
+      target = path.join(
+        fs.realpathSync(path.dirname(target)),
+        path.basename(target),
+      );
+    } catch {
+      // Parent dir may not exist yet; lock alongside the resolved path.
+    }
   }
   const dir = path.dirname(target);
   if (!fs.existsSync(dir)) {

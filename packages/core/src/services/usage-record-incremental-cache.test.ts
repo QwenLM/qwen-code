@@ -193,6 +193,32 @@ describe('usage_record.jsonl incremental cache & zombie cleanup', () => {
     expect(
       (await loadPersistedUsageHistory(root)).map((r) => r.sessionId),
     ).toEqual(['x', 'y', 'z']);
+
+    // Same-size middle-byte rewrite while a trailing half-line is present (beyond head/tail anchors).
+    const half = '{"version":1,"sessionId":"half';
+    const mk = (midId: string) =>
+      `${JSON.stringify(makeUsageRecord('head-fixed-id-1234567890'))}\n${JSON.stringify(makeUsageRecord(midId))}\n${JSON.stringify(makeUsageRecord('tail-fixed-id-1234567890-padding'))}\n${half}`;
+    const v1 = mk('mid-AAA');
+    const v2 = mk('mid-BBB');
+    expect(Buffer.byteLength(v2)).toBe(Buffer.byteLength(v1));
+    fs.writeFileSync(ledger, v1, 'utf8');
+    expect(
+      (await loadPersistedUsageHistory(root)).map((r) => r.sessionId),
+    ).toEqual([
+      'head-fixed-id-1234567890',
+      'mid-AAA',
+      'tail-fixed-id-1234567890-padding',
+    ]);
+    fs.writeFileSync(ledger, v2, 'utf8');
+    const futureSec = Math.floor(Date.now() / 1000) + 10;
+    await utimes(ledger, futureSec, futureSec);
+    expect(
+      (await loadPersistedUsageHistory(root)).map((r) => r.sessionId),
+    ).toEqual([
+      'head-fixed-id-1234567890',
+      'mid-BBB',
+      'tail-fixed-id-1234567890-padding',
+    ]);
   });
 
   it('serializes appends with advisory lockfile and reclaims stale locks without leaving residue', async () => {
