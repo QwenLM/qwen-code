@@ -8,7 +8,7 @@ The compact PR button stacks two icons, a dot and 9px text in 34×30px. Secondar
 
 ## Design
 
-In `SessionPrHeaderStatus.module.css`, place PR and Watch icons side by side. Keep the attention dot, human request count, accessible name and tap for details. In `ChatContextHeader`, use the existing compact action menu for environment, scheduled tasks and mobile access. Keep the activity dot on the trigger and task details in the menu. Move artifacts there when the header is too narrow. Keep new session and PR directly accessible. Preserve the QR popover lifetime while switching surfaces.
+In `SessionPrHeaderStatus.module.css`, place PR and Watch icons side by side. Keep the attention dot, human request count, accessible name and tap for details. In `ChatContextHeader`, use the existing compact action menu for environment, scheduled tasks and mobile access. Keep the activity dot on the trigger and task details in the menu. Move artifacts there when the header is too narrow. Keep PR directly accessible and omit a duplicate new-session button from the session header so the title keeps full room (new sessions start from the sidebar drawer's 44px button). Collapse empty `.location` wrappers (`display: none`) so single-host headers do not reserve blank margin. Preserve the QR popover lifetime while switching surfaces.
 
 ## Acceptance
 

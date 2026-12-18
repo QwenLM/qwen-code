@@ -17,7 +17,9 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
@@ -52,12 +54,21 @@ public class JdbcManagedUserMessageStore
     private long retirementCursor;
     private long retirementRoundEnd;
 
-    public JdbcManagedUserMessageStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc, @Qualifier("managedAgentObjectMapper") ObjectMapper json, RequestDigests digests, @Qualifier("managedUserMessagePolicy") UserMessagePolicy agents) {
+    public JdbcManagedUserMessageStore(JdbcTemplate jdbc, ObjectMapper json, RequestDigests digests, UserMessagePolicy agents) {
+        this(jdbc, json, digests, agents, new DataSourceTransactionManager(jdbc.getDataSource()));
+    }
+
+    @Autowired
+    public JdbcManagedUserMessageStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
+            @Qualifier("managedAgentObjectMapper") ObjectMapper json, RequestDigests digests,
+            @Qualifier("managedUserMessagePolicy") UserMessagePolicy agents,
+            @Qualifier("managedAgentTransactionManager") @Nullable PlatformTransactionManager manager) {
         this.jdbc = jdbc;
         this.json = json;
         this.digests = digests;
         this.agents = agents;
-        this.lockedQuery = new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
+        this.lockedQuery = new TransactionTemplate(manager != null
+                ? manager : new DataSourceTransactionManager(jdbc.getDataSource()));
         this.lockedQuery.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
 

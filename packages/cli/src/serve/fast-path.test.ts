@@ -930,6 +930,10 @@ describe('serve fast path argument parsing', () => {
         'managed-runtime-broker-token',
         ['--managed-runtime-broker-token', 'test-token'],
       ],
+      [
+        'managed-runtime-broker-require-tls',
+        ['--managed-runtime-broker-require-tls=false'],
+      ],
       ['restore-ask-user-question', ['--restore-ask-user-question']],
       ['external-tool-guard-mode', ['--external-tool-guard-mode', 'off']],
       [
@@ -976,6 +980,7 @@ describe('serve fast path argument parsing', () => {
       'experimental-managed-runtime-token',
       'managed-runtime-broker-url',
       'managed-runtime-broker-token',
+      'managed-runtime-broker-require-tls',
       'external-tool-guard-endpoint',
       'external-tool-guard-mode',
       'external-tool-guard-timeout-ms',
