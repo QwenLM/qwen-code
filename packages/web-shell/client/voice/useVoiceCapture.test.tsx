@@ -1230,6 +1230,112 @@ describe('useVoiceCapture', () => {
     expect(onError).not.toHaveBeenCalled();
     expect(capture?.status).toBe('recording');
   });
+
+  it('clears the no-response timer when ready arrives after recording is active', async () => {
+    vi.useFakeTimers();
+    const mic = deferGetUserMedia();
+    const result = await renderHookHost();
+    act(() => {
+      result.start();
+    });
+    const ws = MockWebSocket.latest;
+    if (!ws) throw new Error('WebSocket was not created');
+    await act(async () => {
+      mic.resolve({ getTracks: () => [track] });
+      await Promise.resolve();
+    });
+    expect(capture?.status).toBe('connecting');
+    await act(async () => {
+      ws.onopen?.();
+    });
+    expect(capture?.status).toBe('recording');
+    await act(async () => {
+      ws.onmessage?.({
+        data: JSON.stringify({ type: 'ready', streaming: false, model: 'm' }),
+      } as MessageEvent);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(onError).not.toHaveBeenCalled();
+    expect(capture?.status).toBe('recording');
+  });
+
+  it('aborts a second session releaseHold before audio is ready', async () => {
+    const mic1 = deferGetUserMedia();
+    const result = await renderHookHost();
+    await act(async () => {
+      result.start();
+    });
+    const ws1 = MockWebSocket.latest;
+    if (!ws1) throw new Error('WebSocket was not created');
+    await act(async () => {
+      ws1.onopen?.();
+      mic1.resolve({ getTracks: () => [track] });
+      await Promise.resolve();
+    });
+    expect(capture?.status).toBe('recording');
+    await act(async () => {
+      ws1.onmessage?.({
+        data: JSON.stringify({ type: 'final', text: 'one' }),
+      } as MessageEvent);
+    });
+    expect(capture?.status).toBe('idle');
+
+    const mic2 = deferGetUserMedia();
+    MockWebSocket.latest = undefined;
+    await act(async () => {
+      result.start();
+    });
+    const ws2 = MockWebSocket.latest;
+    if (!ws2) throw new Error('WebSocket was not created');
+    await act(async () => {
+      ws2.onopen?.();
+    });
+    expect(capture?.status).toBe('connecting');
+    await act(async () => {
+      result.releaseHold();
+    });
+    expect(capture?.status).toBe('idle');
+    expect(ws2.sent).toEqual([
+      JSON.stringify({ type: 'start' }),
+      JSON.stringify({ type: 'abort' }),
+    ]);
+    expect(mic2.getUserMedia).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not carry a deferred stop into a new session after abort', async () => {
+    deferGetUserMedia();
+    const result = await renderHookHost();
+    act(() => {
+      result.start();
+    });
+    const ws1 = MockWebSocket.latest;
+    if (!ws1) throw new Error('WebSocket was not created');
+    await act(async () => {
+      result.stop();
+    });
+    expect(capture?.status).toBe('connecting');
+    await act(async () => {
+      result.abort();
+    });
+    expect(capture?.status).toBe('idle');
+
+    const mic2 = deferGetUserMedia();
+    MockWebSocket.latest = undefined;
+    await act(async () => {
+      result.start();
+    });
+    const ws2 = MockWebSocket.latest;
+    if (!ws2) throw new Error('WebSocket was not created');
+    await act(async () => {
+      ws2.onopen?.();
+      mic2.resolve({ getTracks: () => [track] });
+      await Promise.resolve();
+    });
+    expect(capture?.status).toBe('recording');
+    expect(ws2.sent).toEqual([JSON.stringify({ type: 'start' })]);
+  });
 });
 
 describe('useVoiceCapture flush', () => {
