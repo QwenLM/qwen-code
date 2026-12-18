@@ -26,8 +26,10 @@ import { DaemonEtagCache } from './etag-cache.js';
 import { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 export { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 import { postDaemonJsonNoTimeout } from './restJson.js';
+import { turnBookmarkRequest } from './session-turn-bookmarks.js';
 import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
 import type * as Cleanup from './cleanup-types.js';
+import * as InboxAgent from './inbox-agent.js';
 import type {
   DaemonSessionTitleSuggestionOptions,
   DaemonSessionTitleSuggestionResult,
@@ -164,6 +166,7 @@ import type {
   DaemonSessionToolCalls,
   DaemonSessionTranscriptPage,
   DaemonSessionTranscriptPageOptions,
+  DaemonSessionTurnBookmarksResult,
   DaemonSessionTurnChapterTitleRequest,
   DaemonSessionTurnIndexPage,
   DaemonSessionTurnIndexPageOptions,
@@ -1590,6 +1593,7 @@ export class DaemonClient {
       capability === 'session_last_user_prompt_sort' ||
       capability === 'session_created_at_sort' ||
       capability === 'session_recency_sort' ||
+      capability === 'session_parent_activity_sort' ||
       capability === 'session_archived_at_sort'
     ) {
       const cache = this.capabilitiesCache;
@@ -1671,6 +1675,37 @@ export class DaemonClient {
       '/daemon/update/restart',
       'POST /daemon/update/restart',
       { method: 'POST', body: {}, mode: 'rest' },
+    );
+  }
+
+  getInboxAgent(
+    signal?: AbortSignal,
+  ): Promise<InboxAgent.DaemonInboxAgentState> {
+    return this.jsonRequest(...InboxAgent.getInboxAgentRequest(signal));
+  }
+
+  analyzeInbox(
+    request: { modelServiceId: string; question?: string },
+    signal?: AbortSignal,
+  ): Promise<InboxAgent.DaemonInboxAnalysis> {
+    return this.jsonRequest(...InboxAgent.analyzeInboxRequest(request, signal));
+  }
+
+  executeInboxActions(
+    request: { actionIds: string[]; confirmed: true },
+    signal?: AbortSignal,
+  ): Promise<InboxAgent.DaemonInboxExecuteResult> {
+    return this.jsonRequest(
+      ...InboxAgent.executeInboxActionsRequest(request, signal),
+    );
+  }
+
+  undoInboxAction(
+    request: { executionId: string },
+    signal?: AbortSignal,
+  ): Promise<InboxAgent.DaemonInboxUndoResult> {
+    return this.jsonRequest(
+      ...InboxAgent.undoInboxActionRequest(request, signal),
     );
   }
 
@@ -3854,6 +3889,7 @@ export class DaemonClient {
     workspaceCwd: string,
     options?: {
       sortBy?: DaemonSessionListPageOptions['sortBy'];
+      groupByParent?: boolean;
       pageSize?: number;
       archiveState?: DaemonSessionArchiveState;
       parentSessionId?: string;
@@ -3872,6 +3908,8 @@ export class DaemonClient {
   ): Promise<DaemonSessionListPage> {
     if (options?.sortBy !== undefined)
       await this.requireCapability(sessionSortCapability(options.sortBy));
+    if (options?.groupByParent)
+      await this.requireCapability('session_parent_activity_sort');
     if (options?.sourceType !== undefined || options?.sourceId !== undefined) {
       await this.requireCapability('session_source_metadata');
     }
@@ -3879,13 +3917,14 @@ export class DaemonClient {
       options,
       DEFAULT_SESSION_LIST_PAGE_SIZE,
     );
-    // The ACP session/list mapping carries neither liveOnly nor sortBy; force
-    // native REST rather than silently serving a different result.
+    // ACP session/list cannot express live-only or custom ordering.
     return await this.jsonRequest<DaemonSessionListPage>(
       `/workspace/${urlEncode(workspaceCwd)}/sessions${suffix}`,
       'GET /workspace/sessions',
       {
-        ...(options?.liveOnly === true || options?.sortBy !== undefined
+        ...(options?.liveOnly ||
+        options?.groupByParent ||
+        options?.sortBy !== undefined
           ? { mode: 'rest' as const }
           : {}),
         conditionalGet: true,
@@ -3908,6 +3947,8 @@ export class DaemonClient {
       await this.requireCapability(
         sessionSortCapability(request.options.sortBy),
       );
+    if (request.options?.groupByParent)
+      await this.requireCapability('session_parent_activity_sort');
     const { pageSize, ...options } = request.options ?? {};
     return await this.jsonRequest<DaemonSessionCatalogResult>(
       '/sessions/catalog',
@@ -4253,6 +4294,18 @@ export class DaemonClient {
       `/session/${urlEncode(sessionId)}/turn-chapter-title`,
       'POST /session/:id/turn-chapter-title',
       { method: 'POST', body: chapter, clientId, mode: 'rest' },
+    );
+  }
+
+  addSessionTurnBookmark(id: string, turnId: string, clientId?: string) {
+    return this.jsonRequest<DaemonSessionTurnBookmarksResult>(
+      ...turnBookmarkRequest('PUT', id, turnId, clientId),
+    );
+  }
+
+  removeSessionTurnBookmark(id: string, turnId: string, clientId?: string) {
+    return this.jsonRequest<DaemonSessionTurnBookmarksResult>(
+      ...turnBookmarkRequest('DELETE', id, turnId, clientId),
     );
   }
 
@@ -8019,6 +8072,26 @@ export class DaemonClient {
     );
   }
 
+  async retryNow(
+    sessionId: string,
+    clientId?: string,
+  ): Promise<{ skipped: boolean }> {
+    return await this.fetchWithTimeout(
+      `${this.baseUrl}/session/${urlEncode(sessionId)}/retry-now`,
+      {
+        method: 'POST',
+        headers: this.headers({ 'Content-Type': 'application/json' }, clientId),
+        body: '{}',
+      },
+      async (res) => {
+        if (!res.ok) {
+          throw await this.failOnError(res, 'POST /session/:id/retry-now');
+        }
+        return (await res.json()) as { skipped: boolean };
+      },
+    );
+  }
+
   // -- Events stream -----------------------------------------------------
 
   async *subscribeEvents(
@@ -10326,18 +10399,22 @@ export class WorkspaceDaemonClient {
     if (options?.sourceType !== undefined || options?.sourceId !== undefined) {
       await this.client.requireCapability('session_source_metadata');
     }
+    if (options?.groupByParent) {
+      await this.client.requireCapability('session_parent_activity_sort');
+    }
     const suffix = sessionListPageSuffix(
       options,
       DEFAULT_SESSION_LIST_PAGE_SIZE,
     );
-    // The ACP session/list mapping carries neither liveOnly nor sortBy; force
-    // native REST rather than silently serving a different result.
+    // ACP session/list cannot express live-only or custom ordering.
     return await this.client.workspaceJsonRequest<DaemonSessionListPage>(
       this.workspaceSelector,
       `/sessions${suffix}`,
       'GET /workspaces/:workspace/sessions',
       {
-        ...(options?.liveOnly === true || options?.sortBy !== undefined
+        ...(options?.liveOnly ||
+        options?.groupByParent ||
+        options?.sortBy !== undefined
           ? { mode: 'rest' as const }
           : {}),
         conditionalGet: true,
@@ -10435,6 +10512,20 @@ export class WorkspaceDaemonClient {
       `/session/${urlEncode(sessionId)}/turn-index${turnIndexPageSuffix(opts)}`,
       'GET /workspaces/:workspace/session/:id/turn-index',
       { clientId: opts.clientId, mode: 'rest' },
+    );
+  }
+
+  addSessionTurnBookmark(id: string, turnId: string, clientId?: string) {
+    return this.client.workspaceJsonRequest<DaemonSessionTurnBookmarksResult>(
+      this.workspaceSelector,
+      ...turnBookmarkRequest('PUT', id, turnId, clientId, true),
+    );
+  }
+
+  removeSessionTurnBookmark(id: string, turnId: string, clientId?: string) {
+    return this.client.workspaceJsonRequest<DaemonSessionTurnBookmarksResult>(
+      this.workspaceSelector,
+      ...turnBookmarkRequest('DELETE', id, turnId, clientId, true),
     );
   }
 

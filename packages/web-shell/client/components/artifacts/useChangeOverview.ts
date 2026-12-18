@@ -6,6 +6,7 @@ import type {
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
+import { fetchSessionStatusDeduped } from '../../daemon/session/in-flight-dedup.js';
 import {
   buildCommitFallbackUnits,
   commitFallbackRange,
@@ -72,7 +73,7 @@ export function useChangeOverview(
       if (sessionId) {
         let summary: DaemonSessionSummary | undefined;
         try {
-          summary = await client.sessionStatus(sessionId);
+          summary = await fetchSessionStatusDeduped(client, sessionId);
         } catch {
           // A rejected summary must not silently repoint a worktree session at
           // the primary checkout and present that as the session's own work;

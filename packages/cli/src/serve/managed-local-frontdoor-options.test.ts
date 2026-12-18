@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   buildFrontDoorRunQwenServeOptions,
@@ -42,6 +43,7 @@ function baseArgv(
     'experimental-managed-agents': false,
     'experimental-managed-runtime-worker': false,
     'experimental-managed-runtime-auto-local': false,
+    'managed-runtime-broker-require-tls': 'true',
     'external-tool-guard-mode': 'off',
     ...overrides,
   };
@@ -90,6 +92,7 @@ describe('managed-local front-door flag validation', () => {
         '--session-prompt-settled-close-grace-ms=45000',
         '--writer-idle-timeout-ms=30000',
         '--channel-idle-timeout-ms=60000',
+        '--idle-acp-reclaim-after-ms=120000',
         '--prompt-deadline-ms=120000',
         '--permission-response-timeout-ms=60000',
         '--mcp-client-budget=12',
@@ -226,6 +229,7 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
         'max-total-sessions': 64,
         'max-sessions-per-child': 4,
         'memory-budget-mb': 4096,
+        'idle-acp-reclaim-after-ms': 120000,
         'initialize-timeout-ms': 15000,
         'mcp-client-budget': 10,
         'rate-limit': true,
@@ -266,6 +270,7 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
       maxTotalSessions: 64,
       maxSessionsPerChild: 4,
       memoryBudgetMb: 4096,
+      idleAcpReclaimAfterMs: 120000,
       initializeTimeoutMs: 15000,
       mcpClientBudget: 10,
       mcpBudgetMode: 'warn',
@@ -397,6 +402,16 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
     expect(
       buildManagedLocalServeOptionsFromArgv(baseArgv()).dataDirectory,
     ).toBeUndefined();
+  });
+
+  it('rejects --managed-data-dir containing the GIT_CEILING_DIRECTORIES delimiter', () => {
+    expect(() =>
+      buildManagedLocalServeOptionsFromArgv(
+        baseArgv({
+          'managed-data-dir': `/private/data${path.delimiter}backup`,
+        }),
+      ),
+    ).toThrow(/--managed-data-dir must not contain/u);
   });
 
   it('rejects repeated single-value options instead of crashing on an array', () => {

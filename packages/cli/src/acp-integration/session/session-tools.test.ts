@@ -5279,11 +5279,8 @@ describe('Session', () => {
       const subagentUpdates = vi
         .mocked(mockClient.sessionUpdate)
         .mock.calls.map(([params]) => params.update)
-        .filter(
-          (update) =>
-            update.sessionUpdate === 'tool_call_update' &&
-            update._meta?.provenance === 'subagent',
-        );
+        .filter((update) => update.sessionUpdate === 'tool_call_update')
+        .filter((update) => update._meta?.provenance === 'subagent');
       expect(subagentUpdates).toEqual([]);
     });
 
@@ -5406,27 +5403,22 @@ describe('Session', () => {
       const subagentUpdates = vi
         .mocked(mockClient.sessionUpdate)
         .mock.calls.map(([params]) => params.update)
-        .filter(
-          (update) =>
-            update.sessionUpdate === 'tool_call_update' &&
-            update._meta?.provenance === 'subagent',
-        );
+        .filter((update) => update.sessionUpdate === 'tool_call_update')
+        .filter((update) => update._meta?.provenance === 'subagent');
       // Filter out the new subagentProgress frames, as they are intentionally
       // emitted before the cancellation check to keep the parent card live.
       // The new contract allows the pre cancellation approval progress update.
 
       const progressUpdates = subagentUpdates.filter(
-        (update: { _meta?: { subagentProgress?: boolean } }) =>
-          update?._meta?.subagentProgress,
+        (update) => update?._meta?.subagentProgress,
       );
       expect(progressUpdates).toHaveLength(1);
-      expect(progressUpdates[0].content?.[0]?.content?.text).toContain(
-        'Waiting for permission',
-      );
+      expect(progressUpdates[0].content?.[0]).toMatchObject({
+        content: { text: expect.stringContaining('Waiting for permission') },
+      });
 
       const nonProgressUpdates = subagentUpdates.filter(
-        (update: { _meta?: { subagentProgress?: boolean } }) =>
-          !update?._meta?.subagentProgress,
+        (update) => !update?._meta?.subagentProgress,
       );
       expect(nonProgressUpdates).toEqual([]);
     });

@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.runtimebroker.managedschema;
 
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -34,7 +35,11 @@ final class ManagedSchemaDdlParser {
             List<IndexSpec> inlineIndexes,
             List<CheckSpec> checks) {}
 
-    record UniqueKeySpec(String name, List<String> columns) {}
+    record UniqueKeySpec(String name, List<String> columns, List<Boolean> descending) {
+        UniqueKeySpec(String name, List<String> columns) {
+            this(name, columns, Collections.nCopies(columns.size(), false));
+        }
+    }
 
     record ColumnSpec(
             String name,
@@ -44,6 +49,7 @@ final class ManagedSchemaDdlParser {
             boolean autoIncrement,
             boolean notNull,
             boolean inlinePrimaryKey,
+            String collation,
             String generatedExpression) {}
 
     record IndexSpec(
@@ -169,10 +175,10 @@ final class ManagedSchemaDdlParser {
                     idx++;
                 }
                 int afterPos = idx > 0 ? tokens.get(idx - 1).end() : tokens.get(0).end();
+                IndexFields fields =
+                        parseIndexFields(findParenGroupAfter(entry, afterPos).content());
                 uniqueKeys.add(
-                        new UniqueKeySpec(
-                                uniqueName,
-                                parseIndexFields(findParenGroupAfter(entry, afterPos).content()).columns()));
+                        new UniqueKeySpec(uniqueName, fields.columns(), fields.descending()));
             } else if ("INDEX".equals(first) || "KEY".equals(first)) {
                 if (tokens.size() < 2 || tokens.get(1).kind() != TokenKind.WORD) {
                     throw new SQLException("Malformed inline INDEX in " + tableName + ": " + entry);
@@ -279,11 +285,9 @@ final class ManagedSchemaDdlParser {
                     idx++;
                 }
             }
-            uniqueKeys.add(
-                    new UniqueKeySpec(
-                            name,
-                            parseIndexFields(findParenGroupAfter(entry, tokens.get(idx - 1).end()).content())
-                                    .columns()));
+            IndexFields fields =
+                    parseIndexFields(findParenGroupAfter(entry, tokens.get(idx - 1).end()).content());
+            uniqueKeys.add(new UniqueKeySpec(name, fields.columns(), fields.descending()));
         } else if ("CHECK".equals(kind)) {
             checks.add(new CheckSpec(name, parenGroupAfter(entry, tokens.get(2).end())));
         } else {
@@ -320,6 +324,7 @@ final class ManagedSchemaDdlParser {
         boolean autoIncrement = false;
         boolean notNull = false;
         boolean inlinePrimaryKey = false;
+        String collation = null;
         String generatedExpression = null;
 
         while (idx < tokens.size()) {
@@ -332,6 +337,9 @@ final class ManagedSchemaDdlParser {
             if ("UNSIGNED".equals(word)) {
                 unsigned = true;
                 idx++;
+            } else if ("COLLATE".equals(word) && idx + 1 < tokens.size()) {
+                collation = lower(unquote(tokens.get(idx + 1).text()));
+                idx += 2;
             } else if ("AUTO_INCREMENT".equals(word)) {
                 autoIncrement = true;
                 idx++;
@@ -363,14 +371,15 @@ final class ManagedSchemaDdlParser {
             }
         }
         return new ColumnSpec(
-                colName, typeName, length, unsigned, autoIncrement, notNull, inlinePrimaryKey, generatedExpression);
+                colName, typeName, length, unsigned, autoIncrement, notNull, inlinePrimaryKey, collation, generatedExpression);
     }
 
-    record IndexFields(List<String> columns, List<Integer> prefixes) {}
+    record IndexFields(List<String> columns, List<Integer> prefixes, List<Boolean> descending) {}
 
     static IndexFields parseIndexFields(String rawList) throws SQLException {
         List<String> cols = new ArrayList<>();
         List<Integer> prefixes = new ArrayList<>();
+        List<Boolean> descending = new ArrayList<>();
         for (String item : splitTopLevel(rawList, ',')) {
             String trimmed = item.trim();
             if (trimmed.isEmpty()) {
@@ -388,13 +397,18 @@ final class ManagedSchemaDdlParser {
             }
             String col = lower(idMatcher.group(1));
             String rest = idMatcher.group(2).trim();
-            if (rest.startsWith("(") && rest.endsWith(")")) {
-                prefix = Integer.valueOf(rest.substring(1, rest.length() - 1).trim());
+            if (rest.startsWith("(")) {
+                int close = rest.indexOf(')');
+                if (close > 0) {
+                    prefix = Integer.valueOf(rest.substring(1, close).trim());
+                    rest = rest.substring(close + 1).trim();
+                }
             }
             cols.add(col);
             prefixes.add(prefix);
+            descending.add("DESC".equalsIgnoreCase(rest));
         }
-        return new IndexFields(cols, prefixes);
+        return new IndexFields(cols, prefixes, descending);
     }
 
     record ParenSlice(String content, int openIndex, int closeIndex) {}

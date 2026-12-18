@@ -103,6 +103,7 @@ export interface ServeArgs {
   'allow-origin'?: string[];
   'allow-private-auth-base-url': boolean;
   'prompt-deadline-ms'?: number;
+  'strict-verifier'?: string;
   'experimental-paired-engines': boolean;
   'experimental-managed-agents': boolean;
   'experimental-managed-runtime-worker': boolean;
@@ -110,9 +111,11 @@ export interface ServeArgs {
   'experimental-managed-runtime-url'?: string;
   'experimental-managed-runtime-token'?: string;
   'managed-runtime-broker-url'?: string;
+  'managed-runtime-broker-require-tls': 'true' | 'false';
   'managed-runtime-broker-token'?: string;
   'writer-idle-timeout-ms'?: number;
   'channel-idle-timeout-ms'?: number;
+  'idle-acp-reclaim-after-ms'?: number;
   'initialize-timeout-ms'?: number;
   'session-restore-timeout-ms'?: number;
   'session-reap-interval-ms'?: number;
@@ -460,6 +463,7 @@ export interface ServeOptions {
    * endpoints.
    */
   allowPrivateAuthBaseUrl?: boolean;
+  strictVerifier?: string;
   /**
    * Server-side wallclock cap on a single
    * `POST /session/:id/prompt` from receipt to completion.
@@ -483,6 +487,8 @@ export interface ServeOptions {
   experimentalManagedRuntimeToken?: string;
   /** Java Runtime Broker origin used only by the Hosted Harness profile. */
   managedRuntimeBrokerUrl?: string;
+  /** Require HTTPS for a non-loopback Broker origin. Defaults to true. */
+  managedRuntimeBrokerRequireTls?: boolean;
   /** Service credential used only for Harness-to-Broker calls. */
   managedRuntimeBrokerToken?: string;
   /** Deployment-generated digest for the Hosted Harness private contract. */
@@ -500,6 +506,13 @@ export interface ServeOptions {
   writerIdleTimeoutMs?: number;
   /** ACP child auto-reap delay. Keepalive windows may extend it. */
   channelIdleTimeoutMs?: number;
+  /**
+   * Minimum idle time (ms) of a zero-session ACP channel before the periodic
+   * idle sweep reclaims it. `0` disables the sweep. Default: 300000 (5 min).
+   * An explicit positive `channelIdleTimeoutMs` raises the effective threshold
+   * to at least that value; hard/critical tree memory pressure lowers it to 0.
+   */
+  idleAcpReclaimAfterMs?: number;
   /** Session reaper scan interval in ms. 0 = disabled. Default: 60000. */
   sessionReapIntervalMs?: number;
   /** Session idle timeout in ms. 0 = disabled. Default: 1800000 (30 min). */

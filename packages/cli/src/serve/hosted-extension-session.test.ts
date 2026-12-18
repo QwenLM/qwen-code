@@ -547,4 +547,43 @@ describe('Hosted extension Session configuration', () => {
       });
     },
   );
+
+  it('reuses broker across submit/continue and skips redundant post-activate status', async () => {
+    const context = await fixture();
+    await context.manager.submit(context.command());
+    const statusCalls = context.control.mock.calls.filter(
+      ([operation]) => operation.kind === 'extension-status',
+    );
+    // 1 initial runtime check + 1 post-prepare check (reuses broker in continue and activate response)
+    expect(statusCalls).toHaveLength(2);
+    const prepareCalls = context.control.mock.calls.filter(
+      ([operation]) => operation.kind === 'extension-prepare',
+    );
+    const activateCalls = context.control.mock.calls.filter(
+      ([operation]) => operation.kind === 'extension-activate',
+    );
+    expect(prepareCalls).toHaveLength(1);
+    expect(activateCalls).toHaveLength(1);
+  });
+
+  it('reuses in-memory bundle and packages from prepare in continue without store read-backs', async () => {
+    const context = await fixture();
+    const readSpy = vi.spyOn(context.session.resources, 'read');
+    await context.manager.submit(context.command());
+    expect(context.callbacks.drain).toHaveBeenCalledTimes(1);
+    expect(context.callbacks.enable).toHaveBeenCalledTimes(1);
+    expect(context.callbacks.enable).toHaveBeenCalledWith(
+      expect.objectContaining({ configRevision: 1 }),
+      expect.arrayContaining([
+        expect.objectContaining({ extensionId: 'sample' }),
+      ]),
+      expect.any(String),
+    );
+    // In-pass prepare -> continue must not re-read package contributions or the prepared bundle back from the store.
+    const readKinds = readSpy.mock.calls.map(([ref]) => ref.kind);
+    expect(readKinds).not.toContain('managed-extension-contributions');
+    expect(
+      readKinds.filter((kind) => kind === 'managed-extension-config-bundle'),
+    ).toHaveLength(1);
+  });
 });
