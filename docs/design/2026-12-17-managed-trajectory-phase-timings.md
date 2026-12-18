@@ -26,7 +26,7 @@ Every slice (S1–S5) must uphold the following hard boundaries:
    - Do **not** modify `managed-tool-measurements/1` (`ManagedToolMeasurements`) or any Worker measurement packet schema.
    - Do **not** touch `ma_session_journal_tx`, `ma_turn.payload_digest`, `ma_tool_execution.request_digest`, canonical JSON signatures, or optimistic lock `version` / `record_version` columns.
    - `phase_timings_json` has the exact same diagnostic-only status as `traceparent` and `tracestate`: strictly excluded from all digests, journal hash chains, and idempotency checks. Idempotent replay (matching `Idempotency-Key` / `ma_request_receipt`) must never overwrite the originally recorded values or alter replay equivalence.
-3. **Frozen V1 baseline & additive V2 Flyway migration:**
+3. **Frozen V1 baseline & additive V7 Flyway migration:**
    - `V1__managed_schema.sql` is frozen by `ManagedSchema.FROZEN_V1_SHA256` and must never be edited in place.
    - Schema changes land in an incremental Flyway migration: `packages/managed-agent-server/persistence/src/main/resources/db/managed-schema/V7__add_phase_timings.sql`.
    - Both `ma_turn` and `ma_tool_execution` gain a nullable `phase_timings_json VARCHAR(1024)` column with no foreign keys and strict MySQL 8.4 `sql_mode` compatibility.
@@ -130,12 +130,12 @@ ALTER TABLE ma_tool_execution
 ### S2 Acceptance Criteria (This Slice)
 
 1. `V1__managed_schema.sql` is untouched and `ManagedSchema.requireFrozenBaseline` passes.
-2. Fresh H2 and upgraded V1 -> V2 H2 databases migrate cleanly, preserve existing V1 rows, and match `ManagedSchemaProjection` and `ManagedSchemaContract`.
+2. Fresh H2 and upgraded V1 -> V7 H2 databases migrate cleanly, preserve existing V1 rows, and match `ManagedSchemaProjection` and `ManagedSchemaContract`.
 3. `TurnPhaseTimings` and `ToolPhaseTimings` strictly reject negative values, non-integers, out-of-range numbers, duplicate keys, unknown/topology keys, and payloads exceeding 1024 UTF-8 bytes; omitted fields serialize as absent and never `0`.
 4. `TraceContext.extractTraceId` accepts valid W3C `traceparent` strings (normalizing uppercase hex to lowercase), returns `null` for absent/malformed/all-zero inputs, and never returns `tracestate` or `spanId`.
 5. Writing `phase_timings_json` on `ma_turn` and `ma_tool_execution` leaves `payload_digest`, `request_digest`, `version`, `record_version`, `ma_session_journal_tx`, and idempotent replay behavior completely unchanged.
 6. Control-Plane (`HarnessCoordinator`), Adapters (`HarnessPoolConnector`, `HarnessRequestChannel`), Persistence (`JdbcManagedActionStore`, `JdbcToolExecutionPhaseTimings`), and Broker (`RuntimeExecutionDispatcher`) capture real observed durations without altering existing OTel spans or Micrometer histograms, and gracefully ignore storage failures.
-7. `ModuleArchitectureTest`, `ClassSizeRatchetTest`, both Checkstyle profiles (`checkstyle:check` and `checkstyle:check@runtime-broker-checkstyle`), and SpotBugs (`compile spotbugs:check`) pass. MySQL 8.4 upgrade and integration gates are verified in CI when no local MySQL 8.4 instance is available.
+7. `ModuleArchitectureTest`, `ClassSizeRatchetTest`, both Checkstyle profiles (`checkstyle:check` and `checkstyle:check@runtime-broker-checkstyle`), and SpotBugs (`compile spotbugs:check`) pass. MySQL 8.4 upgrade, migration, phase-timing merge/read and lock-timeout integration gates are verified locally against MySQL 8.4 (`PhaseTimingsMySqlIT`) and in CI.
 
 ### S1 / S3 / S4 / S5 Acceptance Criteria (Follow-up Slices)
 

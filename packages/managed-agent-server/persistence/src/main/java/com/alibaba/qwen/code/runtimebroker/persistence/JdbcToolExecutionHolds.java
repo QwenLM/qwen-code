@@ -31,6 +31,15 @@ final class JdbcToolExecutionHolds {
         return JdbcRepositorySupport.read(dataSource, connection -> {
             List<ToolHoldRow> matches = new ArrayList<>();
             String cursor = after;
+            // Same windowing as findBackgroundProcesses, but scoped by the
+            // harness session instead of one Runtime Session, and WITHOUT the
+            // terminal-state filter: a hold row's settle discharges nothing —
+            // only the Runtime Session's recorded release does, and that
+            // filter is the caller's (#13930 R1-2 review). The projection is
+            // narrowed to the two fields the caller reads: full
+            // mapExecution would parse the result payload and re-verify three
+            // digests for every scanned row, almost all of them non-hold
+            // (#13986 review R1-7).
             for (;;) {
                 String sql = "SELECT execution_call_id, harness_session_id, "
                         + "runtime_session_id, reference_json FROM ma_tool_execution "
@@ -47,6 +56,11 @@ final class JdbcToolExecutionHolds {
                         while (result.next()) {
                             scanned++;
                             lastScanned = result.getString("execution_call_id");
+                            // The canonical schema compares identities
+                            // byte-exactly, so the SQL's `=` is already
+                            // exact; this fence keeps the exact Harness
+                            // identity guarantee independent of the store's
+                            // comparison semantics (#13986 review).
                             if (!harnessSessionId.equals(
                                     result.getString("harness_session_id"))) {
                                 continue;

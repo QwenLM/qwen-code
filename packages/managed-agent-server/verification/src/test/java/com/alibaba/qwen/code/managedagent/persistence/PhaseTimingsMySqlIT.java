@@ -125,6 +125,22 @@ class PhaseTimingsMySqlIT {
     }
 
     @Test
+    void mergePhaseTimingsBackfillsSettledActionApprovalWaitOnMysql() {
+        JdbcToolExecutionRepository executions = prepareToolExecution("exec-backfill", "call-bf");
+        insertDecidedAction("tool_approval_" + "c".repeat(32), "call-bf", 1000L, 2200L);
+        executions.mergePhaseTimings("exec-backfill",
+                new ToolPhaseTimings(null, 10L, 20L, 30L));
+        assertThat(executions.findPhaseDiagnostics("exec-backfill").orElseThrow().phaseTimings())
+                .isEqualTo(new ToolPhaseTimings(1200L, 10L, 20L, 30L));
+
+        insertDecidedAction("tool_approval_" + "d".repeat(32), "call-bf", 5000L, 9000L);
+        executions.mergePhaseTimings("exec-backfill",
+                new ToolPhaseTimings(null, 11L, 21L, 31L));
+        assertThat(executions.findPhaseDiagnostics("exec-backfill").orElseThrow().phaseTimings())
+                .isEqualTo(new ToolPhaseTimings(1200L, 11L, 21L, 31L));
+    }
+
+    @Test
     void approvalWaitMergeTimesOutInsteadOfStallingTheDecisionUnderMysqlRowLock() throws Exception {
         JdbcToolExecutionRepository executions = prepareToolExecution("exec-lock", "call-lock");
         String actionId = "tool_approval_" + "b".repeat(32);

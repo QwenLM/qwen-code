@@ -92,4 +92,53 @@ class ActionApprovalWaitTimingTest {
         assertThat(afterReplay.phaseTimings())
                 .isEqualTo(new ToolPhaseTimings(650L, 15L, null, null));
     }
+
+    @Test
+    void mergePhaseTimingsBackfillsApprovalWaitFromSettledActionWithoutOverwritingIt() {
+        JdbcDataSource source = new JdbcDataSource();
+        source.setURL("jdbc:h2:mem:tool-approval-backfill-" + UUID.randomUUID()
+                + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        ManagedSchema.initialize(source);
+        JdbcTemplate jdbc = new JdbcTemplate(source);
+        JdbcRuntimeBindingRepository bindings = new JdbcRuntimeBindingRepository(source, PROTECTOR);
+        JdbcToolExecutionRepository repo = new JdbcToolExecutionRepository(source);
+        RuntimeScope scope = new RuntimeScope("tenant-bf", "ws-bf", "1", "/workspace",
+                WorkspaceExecutionProfile.MEASURED_CAPABILITY_DIGEST, "workspace");
+        RuntimeBindingRecord binding = bindings.findOrCreate(
+                new RuntimeProvisionRequest(scope, null, "local-process", "storage-bf"));
+        repo.findOrCreate(new ToolExecutionRecord(
+                "exec-bf-1", "idem-bf-1", binding.getBindingId(), binding.getGeneration(),
+                "sess-bf-1", "rt-bf-1", "prompt-bf-1", "call-bf-1",
+                "sha256:" + "f".repeat(64),
+                Map.of("sessionId", "rt-bf-1", "promptId", "prompt-bf-1",
+                        "callId", "call-bf-1", "argsDigest", "sha256:" + "f".repeat(64)),
+                ToolExecutionRecord.State.PREPARED, null, null, 0L, false,
+                null, null, 0L, 0L, null));
+        ObjectNode options = MAPPER.createObjectNode().put("turnId", "prompt-bf-1")
+                .put("functionCallId", "call-bf-1").put("createdAt", 2000L);
+        jdbc.update("INSERT INTO ma_session_record (tenant_id, workspace_id, session_id, domain,"
+                        + " record_id, revision, gmt_create, settled_at, record_kind, state,"
+                        + " action_id, action_version, options_json, prompt_id)"
+                        + " VALUES (?, 'ws-bf', 'sess-bf-1', 'action', ?, 1, 2000, 2875, 'ACTION',"
+                        + " 'decided', ?, 1, ?, 'prompt-bf-1')",
+                "tenant-bf", "tool_approval_" + "a".repeat(32), "tool_approval_" + "a".repeat(32),
+                options.toString());
+
+        repo.mergePhaseTimings("exec-bf-1", new ToolPhaseTimings(null, 7L, null, null));
+        assertThat(repo.findPhaseDiagnostics("exec-bf-1").orElseThrow().phaseTimings())
+                .isEqualTo(new ToolPhaseTimings(875L, 7L, null, null));
+
+        // Later merge (with a newer settled action) must keep the first backfilled value.
+        jdbc.update("INSERT INTO ma_session_record (tenant_id, workspace_id, session_id, domain,"
+                        + " record_id, revision, gmt_create, settled_at, record_kind, state,"
+                        + " action_id, action_version, options_json, prompt_id)"
+                        + " VALUES (?, 'ws-bf', 'sess-bf-1', 'action', ?, 1, 3000, 5000, 'ACTION',"
+                        + " 'decided', ?, 1, ?, 'prompt-bf-1')",
+                "tenant-bf", "tool_approval_" + "b".repeat(32), "tool_approval_" + "b".repeat(32),
+                MAPPER.createObjectNode().put("turnId", "prompt-bf-1")
+                        .put("functionCallId", "call-bf-1").put("createdAt", 3000L).toString());
+        repo.mergePhaseTimings("exec-bf-1", new ToolPhaseTimings(null, 9L, null, null));
+        assertThat(repo.findPhaseDiagnostics("exec-bf-1").orElseThrow().phaseTimings())
+                .isEqualTo(new ToolPhaseTimings(875L, 9L, null, null));
+    }
 }

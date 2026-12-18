@@ -26,7 +26,7 @@
    - **不修改** `managed-tool-measurements/1`（`ManagedToolMeasurements`）或任何 Worker 测量包契约。
    - **不触碰** `ma_session_journal_tx`、`ma_turn.payload_digest`、`ma_tool_execution.request_digest`、规范 JSON 签名以及乐观锁 `version` / `record_version` 列。
    - `phase_timings_json` 与既有 `traceparent` / `tracestate` 列同级：纯诊断字段，严禁参与任何摘要、Journal 哈希链或幂等校验。幂等重放（命中 `Idempotency-Key` / `ma_request_receipt`）绝不得覆盖首次已记录的值，也不得破坏重放等价性。
-3. **冻结 V1 基线与 V2 增量 Flyway 迁移：**
+3. **冻结 V1 基线与 V7 增量 Flyway 迁移：**
    - `V1__managed_schema.sql` 已被 `ManagedSchema.FROZEN_V1_SHA256` 锁死，严禁原地修改。
    - 表结构变更必须落在增量 Flyway 迁移文件中：`packages/managed-agent-server/persistence/src/main/resources/db/managed-schema/V7__add_phase_timings.sql`。
    - 仅为 `ma_turn` 和 `ma_tool_execution` 各新增可空列 `phase_timings_json VARCHAR(1024)`，不设外键，严格兼容 MySQL 8.4 `sql_mode`。
@@ -130,12 +130,12 @@ ALTER TABLE ma_tool_execution
 ### S2 验收标准（本切片）
 
 1. `V1__managed_schema.sql` 保持零改动，且 `ManagedSchema.requireFrozenBaseline` 通过。
-2. 全新 H2 建库与从冻结 V1 升级至 V2 的 H2 连续性迁移均通过，保留既有 V1 历史行，并与 `ManagedSchemaProjection`、`ManagedSchemaContract` 完全一致。
+2. 全新 H2 建库与从冻结 V1 升级至 V7 的 H2 连续性迁移均通过，保留既有 V1 历史行，并与 `ManagedSchemaProjection`、`ManagedSchemaContract` 完全一致。
 3. `TurnPhaseTimings` 与 `ToolPhaseTimings` 严格拒绝负值、非整数、越界大数、重复键、未知/拓扑键以及超过 1024 UTF-8 字节的载荷；缺失字段序列化时省略，绝不写成 `0`。
 4. `TraceContext.extractTraceId` 接受合法 W3C `traceparent`（自动将大写十六进制归一化为小写），对缺失/非法/全零输入返回 `null`，且永不返回 `tracestate` 或 `spanId`。
 5. 写入 `ma_turn` 与 `ma_tool_execution` 的 `phase_timings_json` 不改变 `payload_digest`、`request_digest`、`version`、`record_version`、`ma_session_journal_tx` 及幂等重放行为。
 6. 控制面（`HarnessCoordinator`）、适配器（`HarnessPoolConnector`、`HarnessRequestChannel`）、持久层（`JdbcManagedActionStore`、`JdbcToolExecutionPhaseTimings`）与 Broker（`RuntimeExecutionDispatcher`）采集真实观测耗时，既有 OTel Span 与 Micrometer 直方图行为保持不变，落盘异常优雅降级不阻塞主链路。
-7. `ModuleArchitectureTest`、`ClassSizeRatchetTest`、双套 Checkstyle（`checkstyle:check` 与 `checkstyle:check@runtime-broker-checkstyle`）以及 SpotBugs（`compile spotbugs:check`）全部通过；若无本地 MySQL 8.4 实例，将 MySQL 8.4 升级与集成门禁明确标记为待 CI 验证。
+7. `ModuleArchitectureTest`、`ClassSizeRatchetTest`、双套 Checkstyle（`checkstyle:check` 与 `checkstyle:check@runtime-broker-checkstyle`）以及 SpotBugs（`compile spotbugs:check`）全部通过；MySQL 8.4 升级、迁移、阶段耗时合并/读取及锁超时集成门禁已在本地对 MySQL 8.4 实际验证（`PhaseTimingsMySqlIT`）并在 CI 中验证。
 
 ### S1 / S3 / S4 / S5 验收标准（后续切片）
 

@@ -47,7 +47,7 @@ final class ActionApprovalWaitTiming {
         }
         long createdAt = createdNode.asLong();
         long occurredAt = occurredNode.asLong();
-        if (occurredAt < createdAt) {
+        if (createdAt < 0L || occurredAt < 0L || occurredAt < createdAt) {
             return;
         }
         ToolPhaseTimings delta = new ToolPhaseTimings(occurredAt - createdAt, null, null, null);
