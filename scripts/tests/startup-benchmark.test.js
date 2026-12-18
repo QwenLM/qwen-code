@@ -53,6 +53,18 @@ describe('parseStrace', () => {
       jsBytes: 10 + 100 + 100 + 1000,
     });
   });
+
+  it('counts the selected runtime images instead of Node', () => {
+    const bunTrace = [
+      '200 2000.000 execve("/opt/bun/bin/bun", ["bun", "/q/cli.js"], 0x1 /* 6 vars */) = 0',
+      '200 2000.010 openat(AT_FDCWD, "/q/cli.js", O_RDONLY|O_CLOEXEC) = 17',
+      '201 2000.020 execve("/usr/bin/node", ["node", "/q/cli.js"], 0x2 /* 6 vars */) = 0',
+      '202 2000.030 execve("/opt/bun/bin/bun", ["bun", "/q/cli.js"], 0x3 /* 6 vars */) = 0',
+    ].join('\n');
+    expect(parseStrace(bunTrace, Infinity, fileSize, new Set(['bun']))).toEqual(
+      { nodeProcesses: 2, jsBytes: 100 },
+    );
+  });
 });
 
 describe('makeRunEnvironment', () => {
@@ -180,6 +192,19 @@ describe('resolveLaunchCommand', () => {
     });
   });
 
+  it('resolves a relative runtime before the launcher changes directory', () => {
+    const script = path.join(root, 'cli-entry.js');
+    fs.writeFileSync(script, '');
+    expect(resolveLaunchCommand(script, { runtime: './tools/bun' })).toEqual({
+      command: path.resolve('./tools/bun'),
+      args: [script],
+    });
+    expect(resolveLaunchCommand(script, { runtime: 'bun' })).toEqual({
+      command: 'bun',
+      args: [script],
+    });
+  });
+
   it('launches compiled executables directly without a JS interpreter', () => {
     const bin = path.join(root, 'qwen-aot');
     fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n');
@@ -202,5 +227,11 @@ describe('quantiles', () => {
   it('computes p50, p75, and p95 by linear interpolation', () => {
     const values = Array.from({ length: 21 }, (_, i) => i * 10);
     expect(quantiles(values)).toEqual({ p50: 100, p75: 150, p95: 190 });
+    // Fractional indices: every quantile falls between two samples.
+    expect(quantiles([0, 4, 8, 12, 16, 20])).toEqual({
+      p50: 10,
+      p75: 15,
+      p95: 19,
+    });
   });
 });

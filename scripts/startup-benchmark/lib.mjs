@@ -104,7 +104,10 @@ const JS_SCRIPT_RE = /\.(?:[cm]?js)$/i;
 export function resolveLaunchCommand(target, { runtime } = {}) {
   const resolved = path.resolve(target);
   if (runtime) {
-    return { command: runtime, args: [resolved] };
+    // Both launchers chdir into an isolated workspace, so a path-like runtime
+    // has to be resolved here; a bare name must stay a PATH lookup.
+    const command = runtime.includes('/') ? path.resolve(runtime) : runtime;
+    return { command, args: [resolved] };
   }
   if (JS_SCRIPT_RE.test(resolved)) {
     return { command: process.execPath, args: [resolved] };

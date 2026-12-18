@@ -7,7 +7,7 @@
 
 // Startup proxies for one build, which move only when the process chain or
 // the module graph loaded at startup changes:
-//   D1  Node processes started before the prompt is typeable (and for `-p`,
+//   D1  runtime processes started before the prompt is typeable (and for `-p`,
 //       before it exits)
 //   D2  bytes of JavaScript those processes opened
 //
@@ -144,6 +144,6 @@ for (const mode of ['interactive', 'headless']) {
     quantiles(results[mode].map((r) => r.jsBytes)).p50 / 1e6
   ).toFixed(1);
   console.log(
-    `${mode.padEnd(11)}  Node processes: ${counts.join(', ')}  JS loaded (median): ${megabytes} MB`,
+    `${mode.padEnd(11)}  ${path.basename(launch.command)} processes: ${counts.join(', ')}  JS loaded (median): ${megabytes} MB`,
   );
 }
