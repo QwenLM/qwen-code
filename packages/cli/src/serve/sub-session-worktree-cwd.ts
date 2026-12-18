@@ -5,15 +5,8 @@
  */
 
 import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
-import {
-  basename,
-  dirname,
-  isAbsolute,
-  join,
-  relative,
-  resolve,
-  sep,
-} from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
+import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import {
   extractWorktreeFromPath,
   InvalidWorktreeRootError,
@@ -99,14 +92,6 @@ function resolveCommonGitDir(checkout: string): string | null {
   }
 }
 
-function isWithinDirectory(candidate: string, root: string): boolean {
-  const rel = relative(root, candidate);
-  return (
-    rel === '' ||
-    (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
-  );
-}
-
 function adminWorktreeContainsCwd(
   commonDir: string,
   recordedCwd: string,
@@ -133,7 +118,7 @@ function adminWorktreeContainsCwd(
     if (!raw) continue;
     const gitLink = resolve(realOrResolved(entryDir), raw);
     const worktreeDir = realOrResolved(dirname(gitLink));
-    if (isWithinDirectory(recorded, worktreeDir)) return true;
+    if (isWithinRoot(recorded, worktreeDir)) return true;
   }
   return false;
 }
@@ -141,6 +126,7 @@ function adminWorktreeContainsCwd(
 export interface RecordedCwdWorktreeClassification {
   recordedInWorktree: boolean;
   invalidWorktreeRoot: boolean;
+  classificationError?: string;
 }
 
 export function classifyRecordedSubSessionCwd(
@@ -155,6 +141,7 @@ export function classifyRecordedSubSessionCwd(
   }
   let recordedInWorktree = false;
   let invalidWorktreeRoot = false;
+  let classificationError: string | undefined;
   try {
     let anchoredWorktreePath: string | undefined;
     try {
@@ -228,10 +215,7 @@ export function classifyRecordedSubSessionCwd(
       (foreignLinkedWorktree ? undefined : unanchoredWorktreePath);
     if (worktreePath) {
       const resolvedWorktree = resolve(worktreePath);
-      const rel = relative(resolvedWorktree, resolvedBound);
-      const boundInsideWorktree =
-        rel === '' ||
-        (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+      const boundInsideWorktree = isWithinRoot(resolvedBound, resolvedWorktree);
       recordedInWorktree =
         resolvedWorktree !== resolvedBound && !boundInsideWorktree;
     } else if (!recordedInSubmodule && !foreignLinkedWorktree) {
@@ -244,8 +228,14 @@ export function classifyRecordedSubSessionCwd(
         recordedInWorktree = true;
       }
     }
-  } catch {
+  } catch (error) {
     recordedInWorktree = true;
+    classificationError =
+      error instanceof Error ? error.message : String(error);
   }
-  return { recordedInWorktree, invalidWorktreeRoot };
+  return {
+    recordedInWorktree,
+    invalidWorktreeRoot,
+    ...(classificationError !== undefined ? { classificationError } : {}),
+  };
 }

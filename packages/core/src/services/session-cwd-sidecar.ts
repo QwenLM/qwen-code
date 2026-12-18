@@ -44,20 +44,28 @@ export function sessionCwdSidecarPathForTranscript(
   return `${base}${SESSION_CWD_SIDECAR_SUFFIX}`;
 }
 
-export function readSessionCwdSidecar(
+export type SessionCwdSidecarReadResult =
+  | { status: 'found'; sidecar: SessionCwdSidecar }
+  | { status: 'absent' }
+  | { status: 'unreadable' };
+
+export function readSessionCwdSidecarWithStatus(
   filePath: string,
-): SessionCwdSidecar | undefined {
+): SessionCwdSidecarReadResult {
   let raw: string;
   let fd: number | undefined;
   try {
     fd = openSyncNoFollow(filePath, { nonBlocking: true });
     const stat = fs.fstatSync(fd);
     if (!stat.isFile() || stat.size > MAX_SESSION_CWD_SIDECAR_BYTES) {
-      return undefined;
+      return { status: 'unreadable' };
     }
     raw = fs.readFileSync(fd, 'utf8');
-  } catch {
-    return undefined;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === 'ENOENT' || code === 'ENOTDIR'
+      ? { status: 'absent' }
+      : { status: 'unreadable' };
   } finally {
     if (fd !== undefined) {
       try {
@@ -71,15 +79,24 @@ export function readSessionCwdSidecar(
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return undefined;
+    return { status: 'unreadable' };
   }
-  if (typeof parsed !== 'object' || parsed === null) return undefined;
+  if (typeof parsed !== 'object' || parsed === null) {
+    return { status: 'unreadable' };
+  }
   const record = parsed as Record<string, unknown>;
   const cwd = typeof record['cwd'] === 'string' ? record['cwd'].trim() : '';
   if (record['version'] !== 1 || cwd.length === 0 || !path.isAbsolute(cwd)) {
-    return undefined;
+    return { status: 'unreadable' };
   }
-  return { version: 1, cwd };
+  return { status: 'found', sidecar: { version: 1, cwd } };
+}
+
+export function readSessionCwdSidecar(
+  filePath: string,
+): SessionCwdSidecar | undefined {
+  const result = readSessionCwdSidecarWithStatus(filePath);
+  return result.status === 'found' ? result.sidecar : undefined;
 }
 
 /** Best-effort: a failed marker write must not fail transcript persistence. */

@@ -6229,6 +6229,7 @@ async function runQwenServeImpl(
           runtimeEffectiveEnv,
           trustedWorkspace,
         ),
+      warn: (message, fields) => daemonLog.warn(message, fields),
     });
     const attachmentsRoots = sessionAttachmentsRoots(
       boundWorkspace,
@@ -6921,6 +6922,7 @@ async function runQwenServeImpl(
             secondaryEnv.effectiveEnv,
             secondaryTrusted,
           ),
+        warn: (message, fields) => daemonLog.warn(message, fields),
       });
       const secondaryAttachmentsRoots = sessionAttachmentsRoots(
         workspaceInput.cwd,
@@ -7671,6 +7673,7 @@ async function runQwenServeImpl(
         restoreColdWorktreeSession: restorerFor(() => wsRef.current),
         getWorktreeRoot: () =>
           loadOptionalWorkspaceWorktreeRoot(cwd, wsEnv.effectiveEnv, trusted),
+        warn: (message, fields) => daemonLog.warn(message, fields),
         boundWorkspace: cwd,
         workspaceId: wsHash,
         runtimeBaseDir: wsEnv.sessionRuntimeBaseDir,
