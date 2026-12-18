@@ -204,12 +204,14 @@ contain the platform path-list separator (`:` on POSIX, `;` on Windows). If
 your home directory itself (`~/.git`) or a non-symlink `~/.qwen` (`~/.qwen/.git`)
 contains Git metadata—for example a dotfiles repository—an untracked data
 directory beneath it is allowed and automatically isolated with a private
-`.gitignore` (`*`) and `GIT_CEILING_DIRECTORIES`; tracked data directories and
-project repositories remain rejected. One launcher may use it at a time; Java
-also holds an exclusive database file lock. Private service ports and
-credentials remain stable across restarts. A private port occupied by another
-application causes startup to fail; choose a different fresh data directory or
-stop the conflicting service rather than editing persisted facts.
+`.gitignore` (`*`) and `GIT_CEILING_DIRECTORIES`; data tracked in the index,
+`HEAD`, or any branch, tag, or remote ref (for example, a path `git reset
+--hard` could restore) and project repositories remain rejected. One launcher
+may use it at a time; Java also holds an exclusive database file lock. Private
+service ports and credentials remain stable across restarts. A private port
+occupied by another application causes startup to fail; choose a different
+fresh data directory or stop the conflicting service rather than editing
+persisted facts.
 
 Startup creates an application-owned default Workspace and its OWNER grant
 through the existing idempotent Workspace API. To use an existing local project,

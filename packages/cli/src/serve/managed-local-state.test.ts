@@ -41,6 +41,37 @@ async function runGit(cwd: string, args: string[]): Promise<string> {
   return stdout;
 }
 
+async function configureGitIdentity(cwd: string): Promise<void> {
+  await runGit(cwd, ['config', 'user.name', 'Test']);
+  await runGit(cwd, ['config', 'user.email', 'test@example.com']);
+}
+
+function extractRemediationCommand(message: string): string {
+  const match = /\(for example, (.+?)\) or use --managed-data-dir/u.exec(
+    message,
+  );
+  if (!match?.[1]) {
+    throw new Error(`No remediation command in error: ${message}`);
+  }
+  return match[1];
+}
+
+async function runRemediationCommand(
+  fakeHome: string,
+  message: string,
+): Promise<void> {
+  await execFileAsync('sh', ['-c', extractRemediationCommand(message)], {
+    env: {
+      PATH: process.env['PATH'],
+      HOME: fakeHome,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_TERMINAL_PROMPT: '0',
+      LC_ALL: 'C',
+    },
+  });
+}
+
 describe.skipIf(process.platform === 'win32')(
   'Managed local persistent state',
   () => {
@@ -478,10 +509,11 @@ describe.skipIf(process.platform === 'win32')(
       }
     });
 
-    it('rejects index- and HEAD-tracked files until removal is committed', async () => {
-      const fakeHome = path.join(temporary, 'home-git-tracked');
+    it('rejects staged data and prints a working unstaging remediation', async () => {
+      const fakeHome = path.join(temporary, 'home-git-staged');
       await mkdir(fakeHome, { recursive: true });
       await runGit(fakeHome, ['init', '-q']);
+      await configureGitIdentity(fakeHome);
       vi.stubEnv('HOME', fakeHome);
       vi.stubEnv('QWEN_HOME', '');
       const opened = await openManagedLocalState(undefined, {
@@ -490,20 +522,70 @@ describe.skipIf(process.platform === 'win32')(
       await opened.release();
 
       await runGit(fakeHome, ['add', '-f', '.qwen/managed-local/state.json']);
-      await expect(
-        openManagedLocalState(undefined, { cliVersion: '0.30.5' }),
-      ).rejects.toThrow('contains files tracked by');
+      const stagedError = await openManagedLocalState(undefined, {
+        cliVersion: '0.30.5',
+      }).then(
+        () => undefined,
+        (error: unknown) => error as Error,
+      );
+      expect(stagedError?.message).toContain('contains files tracked by');
+      expect(stagedError?.message).toContain('rm -r --cached --');
+      expect(stagedError?.message).not.toContain('commit -m');
 
-      await runGit(fakeHome, [
-        '-c',
-        'user.name=Test',
-        '-c',
-        'user.email=test@example.com',
-        'commit',
-        '-q',
-        '-m',
-        'Track managed data',
-      ]);
+      await runRemediationCommand(fakeHome, stagedError!.message);
+      const recovered = await openManagedLocalState(undefined, {
+        cliVersion: '0.30.5',
+      });
+      await recovered.release();
+    });
+
+    it('rejects committed tracked data and prints a working rm-and-commit remediation', async () => {
+      const fakeHome = path.join(temporary, 'home-git-committed');
+      await mkdir(fakeHome, { recursive: true });
+      await runGit(fakeHome, ['init', '-q']);
+      await configureGitIdentity(fakeHome);
+      vi.stubEnv('HOME', fakeHome);
+      vi.stubEnv('QWEN_HOME', '');
+      const opened = await openManagedLocalState(undefined, {
+        cliVersion: '0.30.5',
+      });
+      await opened.release();
+
+      await runGit(fakeHome, ['add', '-f', '.qwen/managed-local/state.json']);
+      await runGit(fakeHome, ['commit', '-q', '-m', 'Track managed data']);
+      const trackedError = await openManagedLocalState(undefined, {
+        cliVersion: '0.30.5',
+      }).then(
+        () => undefined,
+        (error: unknown) => error as Error,
+      );
+      expect(trackedError?.message).toContain('contains files tracked by');
+      expect(trackedError?.message).toContain('rm -r --cached --');
+      expect(trackedError?.message).toContain(
+        'commit -m "Untrack managed local data"',
+      );
+
+      await runRemediationCommand(fakeHome, trackedError!.message);
+      const recovered = await openManagedLocalState(undefined, {
+        cliVersion: '0.30.5',
+      });
+      await recovered.release();
+    });
+
+    it('rejects HEAD-only tracked data and prints a working commit-only remediation', async () => {
+      const fakeHome = path.join(temporary, 'home-git-head-only');
+      await mkdir(fakeHome, { recursive: true });
+      await runGit(fakeHome, ['init', '-q']);
+      await configureGitIdentity(fakeHome);
+      vi.stubEnv('HOME', fakeHome);
+      vi.stubEnv('QWEN_HOME', '');
+      const opened = await openManagedLocalState(undefined, {
+        cliVersion: '0.30.5',
+      });
+      await opened.release();
+
+      await runGit(fakeHome, ['add', '-f', '.qwen/managed-local/state.json']);
+      await runGit(fakeHome, ['commit', '-q', '-m', 'Track managed data']);
       await runGit(fakeHome, [
         'rm',
         '-r',
@@ -519,24 +601,72 @@ describe.skipIf(process.platform === 'win32')(
       );
       expect(headTrackedError?.message).toContain('contains files tracked by');
       expect(headTrackedError?.message).toContain(' in HEAD');
+      expect(headTrackedError?.message).not.toContain('rm -r --cached');
       expect(headTrackedError?.message).toContain(
         'commit -m "Untrack managed local data"',
       );
 
-      await runGit(fakeHome, [
-        '-c',
-        'user.name=Test',
-        '-c',
-        'user.email=test@example.com',
-        'commit',
-        '-q',
-        '-m',
-        'Untrack managed local data',
-      ]);
+      await runRemediationCommand(fakeHome, headTrackedError!.message);
       const recovered = await openManagedLocalState(undefined, {
         cliVersion: '0.30.5',
       });
       await recovered.release();
+    });
+
+    it('rejects data tracked only in another branch, tag, or remote ref', async () => {
+      const cases = {
+        branch: 'refs/heads/old',
+        tag: 'refs/tags/old',
+        remote: 'refs/remotes/origin/old',
+      } as const;
+      for (const kind of Object.keys(cases) as Array<keyof typeof cases>) {
+        const fakeHome = path.join(temporary, `home-git-other-${kind}`);
+        await mkdir(fakeHome, { recursive: true });
+        await runGit(fakeHome, ['init', '-q']);
+        await configureGitIdentity(fakeHome);
+        vi.stubEnv('HOME', fakeHome);
+        vi.stubEnv('QWEN_HOME', '');
+        const opened = await openManagedLocalState(undefined, {
+          cliVersion: '0.30.5',
+        });
+        await opened.release();
+
+        await runGit(fakeHome, ['add', '-f', '.qwen/managed-local/state.json']);
+        await runGit(fakeHome, ['commit', '-q', '-m', 'Track managed data']);
+        const trackedCommit = (
+          await runGit(fakeHome, ['rev-parse', 'HEAD'])
+        ).trim();
+        if (kind === 'branch') {
+          await runGit(fakeHome, ['branch', 'old', trackedCommit]);
+        } else if (kind === 'tag') {
+          await runGit(fakeHome, [
+            'tag',
+            '-a',
+            'old',
+            trackedCommit,
+            '-m',
+            'old tracking',
+          ]);
+        } else {
+          await runGit(fakeHome, [
+            'update-ref',
+            'refs/remotes/origin/old',
+            trackedCommit,
+          ]);
+        }
+        await runGit(fakeHome, [
+          'rm',
+          '-r',
+          '--cached',
+          '--',
+          '.qwen/managed-local',
+        ]);
+        await runGit(fakeHome, ['commit', '-q', '-m', 'Untrack managed data']);
+
+        await expect(
+          openManagedLocalState(undefined, { cliVersion: '0.30.5' }),
+        ).rejects.toThrow(`in ${cases[kind]}`);
+      }
     });
 
     it('rejects HEAD-tracked data when the Git index is missing', async () => {
@@ -561,9 +691,18 @@ describe.skipIf(process.platform === 'win32')(
         'Track managed data',
       ]);
       await rm(path.join(fakeHome, '.git', 'index'), { force: true });
-      await expect(
-        openManagedLocalState(undefined, { cliVersion: '0.30.5' }),
-      ).rejects.toThrow('contains files tracked by');
+      const missingIndexError = await openManagedLocalState(undefined, {
+        cliVersion: '0.30.5',
+      }).then(
+        () => undefined,
+        (error: unknown) => error as Error,
+      );
+      expect(missingIndexError?.message).toContain('contains files tracked by');
+      expect(missingIndexError?.message).toContain('Git index is missing');
+      expect(missingIndexError?.message).toContain('reset');
+      expect(missingIndexError?.message).not.toContain(
+        'commit -m "Untrack managed local data"',
+      );
     });
 
     it('fails closed when git is unavailable and .git has HEAD or index', async () => {

@@ -266,14 +266,38 @@ async function isReservedDataRoot(canonical: string): Promise<boolean> {
   }
 }
 
+type TrackedScope =
+  | { kind: 'index'; headTracked: boolean }
+  | { kind: 'HEAD'; indexMissing: boolean }
+  | { kind: 'ref'; refName: string };
+
 function trackedFilesError(
   canonical: string,
   gitRoot: string,
   gitPathSpec: string,
-  scope: 'index' | 'HEAD',
+  scope: TrackedScope,
 ): string {
-  const trackedIn = scope === 'HEAD' ? ' in HEAD' : '';
-  return `Managed data directory "${canonical}" contains files tracked by "${path.join(gitRoot, '.git')}"${trackedIn}. Remove them from Git tracking and commit the removal (for example, git -C "${gitRoot}" rm -r --cached -- "${gitPathSpec}" && git -C "${gitRoot}" commit -m "Untrack managed local data") or use --managed-data-dir outside that repository.`;
+  const gitDir = path.join(gitRoot, '.git');
+  if (scope.kind === 'ref') {
+    return `Managed data directory "${canonical}" contains files tracked by "${gitDir}" in ${scope.refName}. Remove the path from that Git ref or use --managed-data-dir outside that repository.`;
+  }
+  if (scope.kind === 'HEAD' && scope.indexMissing) {
+    return `Managed data directory "${canonical}" contains files tracked by "${gitDir}" in HEAD, but the Git index is missing. Restore the index (for example, git -C "${gitRoot}" reset) before removing the tracked path, or use --managed-data-dir outside that repository.`;
+  }
+  const trackedIn = scope.kind === 'HEAD' ? ' in HEAD' : '';
+  const removeFromIndex = `git -C "${gitRoot}" rm -r --cached -- "${gitPathSpec}"`;
+  const commitRemoval = `git -C "${gitRoot}" commit -m "Untrack managed local data"`;
+  const remediation =
+    scope.kind === 'HEAD'
+      ? commitRemoval
+      : scope.headTracked
+        ? `${removeFromIndex} && ${commitRemoval}`
+        : removeFromIndex;
+  const action =
+    scope.kind === 'index' && !scope.headTracked
+      ? `Remove them from the Git index (for example, ${removeFromIndex}) or use --managed-data-dir outside that repository.`
+      : `Remove them from Git tracking and commit the removal (for example, ${remediation}) or use --managed-data-dir outside that repository.`;
+  return `Managed data directory "${canonical}" contains files tracked by "${gitDir}"${trackedIn}. ${action}`;
 }
 
 function unverifiedGitDataError(
@@ -307,12 +331,13 @@ async function assertUntrackedInGitAncestor(
       ? { GIT_CEILING_DIRECTORIES: parentOfGitRoot }
       : {}),
   };
-  let stdout: string;
+  let indexTracked = false;
   try {
-    stdout = await execGit(
+    const stdout = await execGit(
       ['-C', gitRoot, 'ls-files', '-z', '--', gitPathSpec],
       env,
     );
+    indexTracked = stdout.length > 0;
   } catch (error) {
     const execError = error as Omit<NodeJS.ErrnoException, 'code'> & {
       code?: number | string;
@@ -320,7 +345,10 @@ async function assertUntrackedInGitAncestor(
     };
     if (execError.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
       throw new Error(
-        trackedFilesError(canonical, gitRoot, gitPathSpec, 'index'),
+        trackedFilesError(canonical, gitRoot, gitPathSpec, {
+          kind: 'index',
+          headTracked: true,
+        }),
       );
     }
     if (
@@ -354,14 +382,9 @@ async function assertUntrackedInGitAncestor(
     }
     throw new Error(unverifiedGitDataError(canonical, gitRoot, error));
   }
-  if (stdout.length > 0) {
-    throw new Error(
-      trackedFilesError(canonical, gitRoot, gitPathSpec, 'index'),
-    );
-  }
-  let headStdout: string;
+  let headTracked = false;
   try {
-    headStdout = await execGit(
+    const headStdout = await execGit(
       [
         '-C',
         gitRoot,
@@ -375,6 +398,7 @@ async function assertUntrackedInGitAncestor(
       ],
       env,
     );
+    headTracked = headStdout.length > 0;
   } catch (error) {
     const execError = error as Omit<NodeJS.ErrnoException, 'code'> & {
       code?: number | string;
@@ -382,23 +406,114 @@ async function assertUntrackedInGitAncestor(
     };
     if (execError.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
       throw new Error(
-        trackedFilesError(canonical, gitRoot, gitPathSpec, 'HEAD'),
+        indexTracked
+          ? trackedFilesError(canonical, gitRoot, gitPathSpec, {
+              kind: 'index',
+              headTracked: true,
+            })
+          : trackedFilesError(canonical, gitRoot, gitPathSpec, {
+              kind: 'HEAD',
+              indexMissing: false,
+            }),
       );
     }
     if (
       execError.code === 128 &&
       typeof execError.stderr === 'string' &&
-      (/not a git repository/iu.test(execError.stderr) ||
-        /Not a valid object name HEAD|required a single commit/iu.test(
-          execError.stderr,
-        ))
+      /Not a valid object name HEAD|required a single commit/iu.test(
+        execError.stderr,
+      )
     ) {
-      return;
+      headTracked = false;
+    } else {
+      throw new Error(unverifiedGitDataError(canonical, gitRoot, error));
     }
+  }
+  if (indexTracked) {
+    throw new Error(
+      trackedFilesError(canonical, gitRoot, gitPathSpec, {
+        kind: 'index',
+        headTracked,
+      }),
+    );
+  }
+  if (headTracked) {
+    let indexPath = path.join(gitRoot, '.git', 'index');
+    try {
+      const resolvedIndex = (
+        await execGit(['-C', gitRoot, 'rev-parse', '--git-path', 'index'], env)
+      ).trim();
+      if (resolvedIndex) indexPath = path.resolve(gitRoot, resolvedIndex);
+    } catch {
+      /* fall back to the default .git/index path */
+    }
+    const indexMissing = await lstat(indexPath).then(
+      () => false,
+      (error: NodeJS.ErrnoException) => error.code === 'ENOENT',
+    );
+    throw new Error(
+      trackedFilesError(canonical, gitRoot, gitPathSpec, {
+        kind: 'HEAD',
+        indexMissing,
+      }),
+    );
+  }
+  let refsStdout: string;
+  try {
+    refsStdout = await execGit(
+      ['-C', gitRoot, 'for-each-ref', '--format=%(objectname)%00%(refname)'],
+      env,
+    );
+  } catch (error) {
     throw new Error(unverifiedGitDataError(canonical, gitRoot, error));
   }
-  if (headStdout.length > 0) {
-    throw new Error(trackedFilesError(canonical, gitRoot, gitPathSpec, 'HEAD'));
+  const checkedObjects = new Set<string>();
+  for (const line of refsStdout.split(/\r?\n/u)) {
+    if (!line) continue;
+    const separator = line.indexOf('\0');
+    if (separator <= 0) continue;
+    const objectName = line.slice(0, separator);
+    const refName = line.slice(separator + 1);
+    if (checkedObjects.has(objectName)) continue;
+    checkedObjects.add(objectName);
+    let refStdout: string;
+    try {
+      refStdout = await execGit(
+        [
+          '-C',
+          gitRoot,
+          'ls-tree',
+          '-r',
+          '--name-only',
+          '-z',
+          objectName,
+          '--',
+          gitPathSpec,
+        ],
+        env,
+      );
+    } catch (error) {
+      const execError = error as Omit<NodeJS.ErrnoException, 'code'> & {
+        code?: number | string;
+      };
+      if (execError.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+        throw new Error(
+          trackedFilesError(canonical, gitRoot, gitPathSpec, {
+            kind: 'ref',
+            refName,
+          }),
+        );
+      }
+      throw new Error(unverifiedGitDataError(canonical, gitRoot, error));
+    }
+    if (refStdout.length > 0) {
+      throw new Error(
+        trackedFilesError(canonical, gitRoot, gitPathSpec, {
+          kind: 'ref',
+          refName,
+        }),
+      );
+    }
   }
 }
 

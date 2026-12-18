@@ -375,9 +375,8 @@ async function locateGitMarker(
     const markerPath = path.join(currentDir, '.git');
     const markerKind = await classifyGitMarker(markerPath, throwOnError);
     if (markerKind) return { root: currentDir, markerPath, markerKind };
-    if (ceilings.has(currentDir)) return null;
     const parentDir = path.dirname(currentDir);
-    if (parentDir === currentDir) return null;
+    if (parentDir === currentDir || ceilings.has(parentDir)) return null;
     currentDir = parentDir;
   }
 }
@@ -737,14 +736,11 @@ export function isGitRepository(directory: string): boolean {
         return true;
       }
 
-      if (ceilings.has(currentDir)) {
-        break;
-      }
-
       const parentDir = path.dirname(currentDir);
 
-      // If we've reached the root directory, stop searching
-      if (parentDir === currentDir) {
+      // If we've reached the root directory or would ascend into a ceiling
+      // directory, stop searching
+      if (parentDir === currentDir || ceilings.has(parentDir)) {
         break;
       }
 
@@ -775,13 +771,9 @@ export function findGitRoot(directory: string): string | null {
         return currentDir;
       }
 
-      if (ceilings.has(currentDir)) {
-        break;
-      }
-
       const parentDir = path.dirname(currentDir);
 
-      if (parentDir === currentDir) {
+      if (parentDir === currentDir || ceilings.has(parentDir)) {
         break;
       }
 
