@@ -734,8 +734,6 @@ type RunToolResult = {
   parts: Part[];
   stopAfterPermissionCancel: boolean;
   loopDetected?: boolean;
-  /** An Agent tool call in this batch ran (it may still have failed). */
-  ranAgentTool?: boolean;
   memoryWriteCandidates?: MemoryWriteCandidate[];
   /**
    * A tool in this batch asked to end the turn once its result is recorded.
@@ -754,15 +752,12 @@ type RunToolResult = {
 
 type MidTurnDrainResult = {
   parts: Part[];
-  hasQueuedPrompt: boolean;
-  reliable: boolean;
 };
 
 type TodoStopGuardClaimResult = 'claimed' | 'queued' | 'unavailable';
 
 type NextMessageAfterToolRun = {
   message: Content | null;
-  hadMidTurnUserInput: boolean;
 };
 
 type TodoStopGuardBackgroundBaseline = {
@@ -793,7 +788,6 @@ type PendingToolResultRecord = {
    */
   responsePartsWithoutHookContext?: Part[];
   persistedOutputFiles?: string[];
-  policyToolName?: string;
   /** Skip the durable JSONL write; the in-memory result is still produced. */
   skipPersistence?: boolean;
   /** A question was explicitly declined before lifecycle interruption. */
@@ -1450,39 +1444,6 @@ function parseMidTurnDrainResponse(response: unknown): DrainedMidTurnMessage[] {
         typeof message === 'string' && message.trim().length > 0,
     )
     .map((message) => ({ kind: 'text', message }));
-}
-
-function isValidMidTurnDrainResponse(
-  response: unknown,
-  requireQueuedPromptState: boolean,
-): boolean {
-  if (
-    !isRecord(response) ||
-    (requireQueuedPromptState &&
-      typeof response['hasQueuedPrompt'] !== 'boolean')
-  ) {
-    return false;
-  }
-
-  if (Array.isArray(response['items'])) {
-    return response['items'].every(
-      (item) =>
-        isRecord(item) &&
-        Array.isArray(item['content']) &&
-        item['content'].length > 0 &&
-        item['content'].every(isContentBlock) &&
-        (item['attachmentReferences'] === undefined ||
-          readDaemonAttachmentReferences(item['attachmentReferences']) !==
-            undefined),
-    );
-  }
-
-  return (
-    Array.isArray(response['messages']) &&
-    response['messages'].every(
-      (message) => typeof message === 'string' && message.trim().length > 0,
-    )
-  );
 }
 
 class MidTurnDrainTimeoutError extends Error {
@@ -9846,10 +9807,7 @@ export class Session implements SessionContext {
   }
 
   #recordPromptCompletionEffects(
-    result: {
-      stopReason: PromptResponse['stopReason'];
-      loopProtectionStopped?: boolean;
-    },
+    result: { stopReason: PromptResponse['stopReason'] },
     responseCapture: AgentResponseCapture,
     isFreshUserTurn: boolean,
     {
@@ -9867,11 +9825,7 @@ export class Session implements SessionContext {
     if (result.stopReason !== 'cancelled') {
       responseCapture.agentOutput.writeToSpan(getActiveInteractionSpan());
     }
-    if (
-      !isFreshUserTurn ||
-      result.stopReason !== 'end_turn' ||
-      result.loopProtectionStopped
-    ) {
+    if (!isFreshUserTurn || result.stopReason !== 'end_turn') {
       return;
     }
     const llmClient = this.config.getLlmClient();
@@ -9894,7 +9848,7 @@ export class Session implements SessionContext {
   ): Promise<NextMessageAfterToolRun> {
     if (toolRun.loopDetected) {
       debugLogger.debug('Stopping ACP turn after daemon loop detection.');
-      return { message: null, hadMidTurnUserInput: false };
+      return { message: null };
     }
     const drained = await this.#drainMidTurnInput(abortSignal, {
       onFullTurnModel,
@@ -9903,8 +9857,7 @@ export class Session implements SessionContext {
       promptId,
       abortSignal,
     );
-    const hadMidTurnUserInput = drained.parts.length > 0;
-    if (hadMidTurnUserInput) {
+    if (drained.parts.length > 0) {
       this.todoStopGuard.acceptMidTurnUserInput();
     }
     return {
@@ -9912,7 +9865,6 @@ export class Session implements SessionContext {
         role: 'user',
         parts: [...toolRun.parts, ...drained.parts, ...backgroundParts],
       },
-      hadMidTurnUserInput,
     };
   }
 
@@ -10120,7 +10072,6 @@ export class Session implements SessionContext {
   async #drainMidTurnInput(
     abortSignal: AbortSignal,
     options: {
-      watchQueuedPrompt?: boolean;
       onFullTurnModel?: (model: string) => boolean;
       preserveFallbackOnAbort?: boolean;
       prefix?: string;
@@ -10141,36 +10092,24 @@ export class Session implements SessionContext {
     if (this.midTurnDrainUnavailable || abortSignal.aborted) {
       return {
         parts: await this.#buildMidTurnParts(recovered, abortSignal, options),
-        hasQueuedPrompt: false,
-        reliable: false,
       };
     }
 
     const drained = await this.#requestMidTurnDrain(
       this.#midTurnDrainPromptId(),
-      options.watchQueuedPrompt === true,
     );
     if (!drained) {
       // Even on a failed/timed-out drain, still inject anything recovered from
       // an EARLIER timeout so a transient stall never strands those messages.
       return {
         parts: await this.#buildMidTurnParts(recovered, abortSignal, options),
-        hasQueuedPrompt: false,
-        reliable: false,
       };
     }
-    const { response } = drained;
     return {
       parts: await this.#buildMidTurnParts(
-        [...recovered, ...parseMidTurnDrainResponse(response)],
+        [...recovered, ...parseMidTurnDrainResponse(drained.response)],
         abortSignal,
         options,
-      ),
-      hasQueuedPrompt:
-        isRecord(response) && response['hasQueuedPrompt'] === true,
-      reliable: isValidMidTurnDrainResponse(
-        response,
-        options.watchQueuedPrompt === true,
       ),
     };
   }
@@ -10189,7 +10128,6 @@ export class Session implements SessionContext {
    */
   async #requestMidTurnDrain(
     promptId: string | undefined,
-    watchQueuedPrompt: boolean,
     sendNow?: {
       /** Takes what a timed-out drain still hands over afterwards. */
       onLate: (messages: DrainedMidTurnMessage[]) => void;
@@ -10204,8 +10142,6 @@ export class Session implements SessionContext {
       drainPromise = this.client.extMethod(MID_TURN_QUEUE_DRAIN_METHOD, {
         sessionId: this.sessionId,
         ...(promptId ? { promptId } : {}),
-        // Keep the legacy wire name for ACP host compatibility.
-        ...(watchQueuedPrompt ? { todoStopGuardWatchQueuedPrompt: true } : {}),
         // Send-now takes the user's messages only; queue-only steering stays
         // for the tool boundary.
         ...(sendNow ? { userInputOnly: true } : {}),
@@ -10357,7 +10293,7 @@ export class Session implements SessionContext {
         }
       };
       const drain = (async () => {
-        const drained = await this.#requestMidTurnDrain(promptId, false, {
+        const drained = await this.#requestMidTurnDrain(promptId, {
           // A late answer counts only while this response still streams;
           // after that it takes the existing late-recovery path, which
           // delivers it at the next tool boundary.
@@ -14006,24 +13942,8 @@ export class Session implements SessionContext {
       };
     }
 
-    const registry = this.config.getToolRegistry();
     const memoryWriteCandidates: MemoryWriteCandidate[] = [];
-    let ranAgentTool = false;
-    for (const {
-      origin,
-      executionRequest,
-      response,
-      status,
-    } of batch.results) {
-      if (
-        canonicalToolName(
-          registry.getTool(executionRequest.name)?.name ?? '',
-        ) === ToolNames.AGENT &&
-        response.executionStatus !== undefined &&
-        response.executionStatus !== 'not_started'
-      ) {
-        ranAgentTool = true;
-      }
+    for (const { origin, executionRequest, status } of batch.results) {
       if (origin === 'executed' && status === 'success') {
         memoryWriteCandidates.push({
           toolName: executionRequest.name,
@@ -14055,7 +13975,6 @@ export class Session implements SessionContext {
       ...(batch.hookStopReason !== undefined
         ? { hookStopReason: batch.hookStopReason }
         : {}),
-      ...(ranAgentTool ? { ranAgentTool: true } : {}),
       memoryWriteCandidates,
     };
   }
@@ -14291,11 +14210,6 @@ export class Session implements SessionContext {
         (left, right) =>
           left.ordinal - right.ordinal || left.sequence - right.sequence,
       );
-      const ranAgentTool = orderedRecords.some(
-        (record) =>
-          canonicalToolName(record.policyToolName ?? '') === ToolNames.AGENT &&
-          record.metadata.executionStatus !== 'not_started',
-      );
       if (orderedRecords.length === 0) {
         return {
           ...result,
@@ -14306,7 +14220,6 @@ export class Session implements SessionContext {
       return {
         ...result,
         parts: finalized.flatMap((entry) => entry.responseParts),
-        ...(ranAgentTool ? { ranAgentTool: true } : {}),
         ...(batchTerminatesTurn ? { terminateTurn: true } : {}),
       };
     };
@@ -15131,7 +15044,6 @@ export class Session implements SessionContext {
       | undefined;
     let toolType: 'native' | 'mcp' = 'native';
     let mcpServerName: string | undefined = undefined;
-    const guardContext: { policyToolName?: string } = {};
     // Sanitized hook additionalContext for this call (and, for exec, its
     // nested calls), appended to the model-facing functionResponse only —
     // never to UI/error projections. A nested call hands it to its parent
@@ -15399,7 +15311,6 @@ export class Session implements SessionContext {
           ? { responsePartsWithoutHookContext: errorParts }
           : {}),
         persistedOutputFiles: opts.settledMetadata?.persistedOutputFiles,
-        policyToolName: guardContext.policyToolName,
         ...(opts.skipPersistence === true ? { skipPersistence: true } : {}),
         ...(questionDeclined ? { questionDeclined: true as const } : {}),
         ...(questionSessionClosed
@@ -15556,7 +15467,6 @@ export class Session implements SessionContext {
     mcpServerName =
       tool instanceof DiscoveredMCPTool ? tool.serverName : undefined;
     const policyToolName = tool.name;
-    guardContext.policyToolName = policyToolName;
     const originalShellCommand =
       typeof args['command'] === 'string' ? args['command'] : null;
 
@@ -18261,7 +18171,6 @@ export class Session implements SessionContext {
               ? { responsePartsWithoutHookContext: responseParts }
               : {}),
             persistedOutputFiles: settledPersistedOutputFiles,
-            policyToolName,
             metadata: {
               callId,
               status,
