@@ -7,6 +7,8 @@ import org.flywaydb.core.Flyway;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import javax.sql.DataSource;
@@ -441,18 +443,23 @@ class ManagedLocalH2MigrationTest {
         new ManagedSchemaConfiguration().freshManagedSchema(source, v1Chain()).migrate(flyway);
     }
 
-    @Test
-    void upgradesFileBackedV1ToTheShippedSchema(@TempDir Path tempDir) throws Exception {
+    @ParameterizedTest
+    @ValueSource(ints = {1, 4})
+    void upgradesFileBackedCatalogToTheShippedSchema(int version, @TempDir Path tempDir) throws Exception {
         Path dataDir = prepareLocalDataDir(tempDir);
         DataSource source = fileH2DataSource(dataDir);
-        migrateV1(source, tempDir);
+        Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION)
+                .target(Integer.toString(version)).load().migrate();
         seedHistoricalLocalData(source);
 
         DataSource reopened = fileH2DataSource(dataDir);
         Flyway flyway = Flyway.configure().dataSource(reopened)
                 .locations(ManagedSchema.FLYWAY_LOCATION).load();
         new ManagedSchemaConfiguration().freshManagedSchema(reopened).migrate(flyway);
-        assertThat(ManagedSchema.schemaVersion(reopened)).isEqualTo(3);
+        assertThat(ManagedSchema.schemaVersion(reopened)).isEqualTo(6);
+        assertThat(new JdbcTemplate(reopened).queryForList(
+                "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
+                String.class)).containsExactly("1", "2", "3", "4", "5", "6");
         assertThat(new JdbcTemplate(reopened).queryForObject(
                 "SELECT agent_id FROM ma_session WHERE session_id = 'sess-v1'", String.class))
                 .isEqualTo("qwen-code");

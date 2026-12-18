@@ -276,7 +276,7 @@ final class ManagedSchemaCatalog {
         boolean nativeDatabase = "MySQL".equals(connection.getMetaData().getDatabaseProductName())
                 || isMariaDb(connection);
         if (nativeDatabase) {
-            // A history-free V1 database must not be baselined at V2 without the workspace migration.
+            // Do not baseline a history-free catalog before its workspace collation matches V5.
             boolean checkWorkspaceId = "ma_workspace".equals(name) && table.columns().stream()
                     .anyMatch(column -> "workspace_id".equals(column.name()) && column.collation() == null);
             try (var statement =

@@ -69,7 +69,7 @@ public enum ManagedSchemaProjection {
                     + "storage_id, physical_id, state, revision, payload_json, "
                     + "evidence_resource_ref, evidence_sha256, gmt_create, gmt_modified"),
     OUTPUT_CAPTURE(
-            "gmt_create, gmt_modified, scope_ref, tenant_id, workspace_id, session_id, publication_id, "
+            "scope_ref, tenant_id, workspace_id, session_id, publication_id, "
                     + "execution_call_id, capture_id, binding_json, binding_digest, token_hash, state, "
                     + "expires_at, capture_bytes, producer_bytes, admission_bytes, producer_phase, "
                     + "is_quarantined, active_operation_id, finish_operation_id, finish_predecessor_id, "
@@ -78,7 +78,7 @@ public enum ManagedSchemaProjection {
                     + "capture_used_bytes, producer_used_bytes, admission_used_bytes, retention_state, "
                     + "is_write_evidence, is_accepted_complete, collected_at, collected_bytes, "
                     + "released_held_bytes, manifest_resource_ref, "
-                    + "seal_manifest_resource_ref, seal_manifest_sha256"),
+                    + "seal_manifest_resource_ref, seal_manifest_sha256, gmt_create, gmt_modified"),
     PUBLIC_EVENT(
             "tenant_id, session_id, sequence_id, event_id, turn_id, event_type, data_json, "
                     + "is_terminal, source_key, gmt_create, schema_version, projection_version, item_id, "

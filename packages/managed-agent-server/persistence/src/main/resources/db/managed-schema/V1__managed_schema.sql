@@ -70,8 +70,6 @@ CREATE TABLE ma_session (
     CONSTRAINT ck_ma_session_plan CHECK (is_plan_enabled = 0 OR (selected_approval_mode IS NOT NULL AND approval_revision >= 1)),
     public_child_agents_version INT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Public child-Agent protocol version, with zero meaning disabled.',
     CONSTRAINT ck_ma_public_child_agents CHECK (public_child_agents_version >= 0 AND public_child_agents_version <= 1),
-    external_package_child_proof_json LONGTEXT COMMENT 'Immutable shared external-workspace binding and package proof persisted when admitting a depth-1 external package child Session.',
-    CONSTRAINT ck_ma_session_external_package_child_proof CHECK (external_package_child_proof_json IS NULL OR (parent_session_id IS NOT NULL AND child_depth = 1 AND OCTET_LENGTH(external_package_child_proof_json) <= 65536)),
     harness_instance_id VARCHAR(128) COMMENT 'Harness pool instance currently assigned to the Session.',
     harness_owner_boot_id VARCHAR(64) COMMENT 'Boot identity of the Harness process owning the assignment.',
     harness_placement_epoch BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Monotonic Harness assignment generation.',
@@ -559,9 +557,6 @@ CREATE INDEX idx_ma_ref_resource ON ma_resource_ref (resource_id, tenant_id, ses
 CREATE INDEX idx_ma_ref_journal ON ma_resource_ref (tenant_id, session_id, journal_revision, resource_id);
 
 CREATE TABLE ma_output_capture (
-    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
-    gmt_create BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Record creation time in Unix epoch milliseconds.',
-    gmt_modified BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Last record update time in Unix epoch milliseconds.',
     scope_ref VARBINARY(512) NOT NULL COMMENT 'Canonical tenant, Workspace, and Session publication scope reference.',
     tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',
     workspace_id VARCHAR(512) NOT NULL COMMENT 'Workspace identity within the tenant.',
@@ -605,6 +600,9 @@ CREATE TABLE ma_output_capture (
     manifest_resource_ref VARBINARY(1024) COMMENT 'Canonical reference of the resource containing the capture manifest.',
     seal_manifest_resource_ref VARBINARY(1024) COMMENT 'Canonical reference of the resource containing the sealed output manifest.',
     seal_manifest_sha256 CHAR(64) COMMENT 'SHA-256 digest of the sealed output manifest.',
+    gmt_create BIGINT UNSIGNED NOT NULL DEFAULT (CAST(UNIX_TIMESTAMP() AS DECIMAL(20, 0)) * 1000 + FLOOR(EXTRACT(MICROSECOND FROM CURRENT_TIMESTAMP(6)) / 1000)) COMMENT 'Record creation time in Unix epoch milliseconds.',
+    gmt_modified BIGINT UNSIGNED NOT NULL DEFAULT (CAST(UNIX_TIMESTAMP() AS DECIMAL(20, 0)) * 1000 + FLOOR(EXTRACT(MICROSECOND FROM CURRENT_TIMESTAMP(6)) / 1000)) COMMENT 'Last record update time in Unix epoch milliseconds.',
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
     CONSTRAINT pk_ma_output_capture_id PRIMARY KEY (id),
     CONSTRAINT ck_ma_output_capture_boolean_values CHECK ((is_quarantined >= 0 AND is_quarantined <= 1) AND (is_write_evidence >= 0 AND is_write_evidence <= 1) AND (is_accepted_complete >= 0 AND is_accepted_complete <= 1))
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Tool output capture, publication admission, capacity accounting, and retention state.';
@@ -720,7 +718,7 @@ CREATE TABLE ma_request_receipt (
     gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last record update time in Unix epoch milliseconds.',
     CONSTRAINT uk_ma_request_receipt_business_key UNIQUE (receipt_key),
     CONSTRAINT uk_ma_request UNIQUE (namespace, tenant_id, scope_ref, idempotency_digest),
-    CONSTRAINT ck_ma_request_namespace CHECK ((CASE namespace WHEN 'SESSION_COMMAND' THEN 15 WHEN 'SESSION_CREATE_MODE' THEN 19 WHEN 'SESSION_CREATE_ACTOR' THEN 20 WHEN 'AGENT_DEFINITION' THEN 16 WHEN 'SOURCE_DEFINITION_PREPARATION' THEN 29 WHEN 'AUTOMATION' THEN 10 WHEN 'CHANNEL_INGRESS' THEN 15 WHEN 'PR_WATCH_INJECT' THEN 15 WHEN 'ACTION_DECISION' THEN 15 WHEN 'WORKSPACE_CREATE' THEN 16 WHEN 'EXTERNAL_STORAGE' THEN 16 WHEN 'EXTERNAL_WORKSPACE' THEN 18 WHEN 'MEMORY' THEN 6 WHEN 'SIDE_QUERY' THEN 10 WHEN 'RESOURCE_ALLOCATE' THEN 17 ELSE -1 END = CHAR_LENGTH(namespace))),
+    CONSTRAINT ck_ma_request_namespace CHECK ((CASE namespace WHEN 'SESSION_COMMAND' THEN 15 WHEN 'SESSION_CREATE_MODE' THEN 19 WHEN 'SESSION_CREATE_ACTOR' THEN 20 WHEN 'AGENT_DEFINITION' THEN 16 WHEN 'AUTOMATION' THEN 10 WHEN 'CHANNEL_INGRESS' THEN 15 WHEN 'PR_WATCH_INJECT' THEN 15 WHEN 'ACTION_DECISION' THEN 15 WHEN 'WORKSPACE_CREATE' THEN 16 WHEN 'EXTERNAL_STORAGE' THEN 16 WHEN 'EXTERNAL_WORKSPACE' THEN 18 WHEN 'MEMORY' THEN 6 WHEN 'SIDE_QUERY' THEN 10 WHEN 'RESOURCE_ALLOCATE' THEN 17 ELSE -1 END = CHAR_LENGTH(namespace))),
     CONSTRAINT ck_ma_request_scope CHECK ((CASE scope_kind WHEN 'TENANT' THEN 6 WHEN 'ACTOR' THEN 5 WHEN 'SESSION' THEN 7 WHEN 'CHANNEL' THEN 7 ELSE -1 END = CHAR_LENGTH(scope_kind))),
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
     CONSTRAINT pk_ma_request_receipt_id PRIMARY KEY (id),
@@ -859,7 +857,6 @@ CREATE TABLE ma_workspace (
     display_name VARCHAR(512) NOT NULL COMMENT 'User-visible Workspace name.',
     config_ref VARBINARY(2048) NOT NULL COMMENT 'Reference to the Workspace execution configuration.',
     policy_ref VARBINARY(2048) NOT NULL COMMENT 'Reference to the Workspace execution policy.',
-    materialization_receipt_key CHAR(64) COMMENT 'Receipt that created this Workspace through external materialization.',
     state VARCHAR(16) NOT NULL COMMENT 'Workspace lifecycle state: ACTIVE, DRAINING, or REMOVED.',
     CONSTRAINT uk_ma_workspace_business_key UNIQUE (tenant_id, workspace_id),
     CONSTRAINT ck_ma_workspace_generation CHECK (workspace_generation > 0),
@@ -993,7 +990,6 @@ CREATE TABLE ma_storage (
     tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',
     storage_id VARCHAR(256) NOT NULL COMMENT 'Logical storage identity.',
     physical_id VARBINARY(512) COMMENT 'Canonical physical storage identity reference shared by logical aliases.',
-    alias_path_hash CHAR(64) COMMENT 'SHA-256 digest of the external storage alias path for O(1) cross-tenant uniqueness.',
     registration_state VARCHAR(16) NOT NULL DEFAULT 'FENCE_ONLY' COMMENT 'Registration state: FENCE_ONLY, REGISTERED, RETIRING, or RETIRED.',
     storage_kind VARCHAR(16) NOT NULL DEFAULT 'UNREGISTERED' COMMENT 'Storage backend or registration kind.',
     registration_revision BIGINT UNSIGNED COMMENT 'Revision of the verified physical storage registration.',
@@ -1003,7 +999,6 @@ CREATE TABLE ma_storage (
     gmt_create BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Record creation time in Unix epoch milliseconds.',
     gmt_modified BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Last record update time in Unix epoch milliseconds.',
     CONSTRAINT uk_ma_storage_business_key UNIQUE (tenant_id, storage_id),
-    CONSTRAINT uk_ma_storage_alias_path_hash UNIQUE (alias_path_hash),
     CONSTRAINT ck_ma_storage_registration CHECK ((CASE registration_state WHEN 'FENCE_ONLY' THEN 10 WHEN 'REGISTERED' THEN 10 WHEN 'RETIRING' THEN 8 WHEN 'RETIRED' THEN 7 ELSE -1 END = CHAR_LENGTH(registration_state))),
     CONSTRAINT ck_ma_storage_registered CHECK (registration_state = 'FENCE_ONLY' OR (physical_id IS NOT NULL AND registration_revision IS NOT NULL AND registration_json IS NOT NULL)),
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
@@ -1839,67 +1834,3 @@ CREATE TABLE ma_recovery_image (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
     CONSTRAINT pk_ma_recovery_image_id PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='The newest Harness-published recovery image of each Hosted Session, restored with the journal tail after it.';
-
-CREATE TABLE ma_session_deliverable (
-    tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',
-    session_id VARCHAR(64) NOT NULL COMMENT 'Managed Session identity.',
-    deliverable_id VARCHAR(64) NOT NULL COMMENT 'Stable Deliverable Artifact identity within the Session.',
-    dedupe_key VARCHAR(64) NOT NULL COMMENT 'SHA-256 hex digest of the canonical storage and locator identity.',
-    kind VARCHAR(32) NOT NULL COMMENT 'Deliverable kind aligned with Session Artifact kinds.',
-    storage VARCHAR(32) NOT NULL COMMENT 'Deliverable storage locator kind.',
-    source VARCHAR(32) NOT NULL COMMENT 'Latest producer source that created or updated the deliverable.',
-    status VARCHAR(32) NOT NULL COMMENT 'Deliverable lifecycle status.',
-    content_status VARCHAR(32) NOT NULL DEFAULT 'none' COMMENT 'Binary content availability state in object storage.',
-    title VARCHAR(200) NOT NULL COMMENT 'Human-readable title of the deliverable.',
-    description VARCHAR(2000) COMMENT 'Optional short description of the deliverable.',
-    workspace_path VARCHAR(500) COMMENT 'Canonical workspace-root-relative path when storage is workspace.',
-    managed_id VARCHAR(256) COMMENT 'Managed entity identifier when storage is managed.',
-    url VARCHAR(2048) COMMENT 'Validated http(s) URL when storage is external_url or published.',
-    mime_type VARCHAR(255) COMMENT 'Optional MIME type reported by the producer.',
-    size_bytes BIGINT UNSIGNED COMMENT 'Byte length of the deliverable content when known.',
-    sha256 CHAR(64) COMMENT 'SHA-256 hex digest of stored deliverable bytes when uploaded.',
-    object_key VARCHAR(512) COMMENT 'Immutable object-storage key under the managed-deliverables prefix.',
-    metadata_json LONGTEXT COMMENT 'Optional flat primitive metadata JSON map.',
-    revision BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'Monotonic positive revision incremented on material changes.',
-    latest_turn_id VARCHAR(64) COMMENT 'Authoritative Turn identity of the latest create, update, reference, or removal.',
-    tool_name VARCHAR(128) COMMENT 'Optional producing tool name.',
-    tool_call_id VARCHAR(128) COMMENT 'Optional producing tool-call identifier.',
-    hook_event_name VARCHAR(64) COMMENT 'Optional producing hook event name.',
-    gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Creation timestamp in Unix epoch milliseconds.',
-    gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last modification timestamp in Unix epoch milliseconds.',
-    version BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Optimistic concurrency version for CAS updates.',
-    CONSTRAINT uk_ma_session_deliverable_business_key UNIQUE (tenant_id, session_id, deliverable_id),
-    CONSTRAINT uk_ma_session_deliverable_dedupe_key UNIQUE (tenant_id, session_id, dedupe_key),
-    CONSTRAINT ck_ma_session_deliverable_kind CHECK ((CASE kind WHEN 'file' THEN 4 WHEN 'link' THEN 4 WHEN 'html' THEN 4 WHEN 'image' THEN 5 WHEN 'video' THEN 5 WHEN 'audio' THEN 5 WHEN 'pdf' THEN 3 WHEN 'notebook' THEN 8 WHEN 'document' THEN 8 WHEN 'other' THEN 5 ELSE -1 END = CHAR_LENGTH(kind))),
-    CONSTRAINT ck_ma_session_deliverable_storage CHECK ((CASE storage WHEN 'workspace' THEN 9 WHEN 'managed' THEN 7 WHEN 'external_url' THEN 12 WHEN 'published' THEN 9 ELSE -1 END = CHAR_LENGTH(storage))),
-    CONSTRAINT ck_ma_session_deliverable_source CHECK ((CASE source WHEN 'tool' THEN 4 WHEN 'hook' THEN 4 WHEN 'client' THEN 6 ELSE -1 END = CHAR_LENGTH(source))),
-    CONSTRAINT ck_ma_session_deliverable_status CHECK ((CASE status WHEN 'available' THEN 9 WHEN 'removed' THEN 7 ELSE -1 END = CHAR_LENGTH(status))),
-    CONSTRAINT ck_ma_session_deliverable_content_status CHECK ((CASE content_status WHEN 'none' THEN 4 WHEN 'available' THEN 9 WHEN 'oversized' THEN 9 WHEN 'unavailable' THEN 11 ELSE -1 END = CHAR_LENGTH(content_status))),
-    CONSTRAINT ck_ma_session_deliverable_revision CHECK (revision >= 1 AND revision <= 9007199254740991),
-    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
-    CONSTRAINT pk_ma_session_deliverable_id PRIMARY KEY (id)
-) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Session-scoped deliverable artifacts independent from stdout/stderr tool-output captures.';
-
-CREATE INDEX idx_ma_session_deliverable_session_order ON ma_session_deliverable (tenant_id, session_id, status, gmt_modified, deliverable_id);
-
-CREATE TABLE ma_session_deliverable_turn (
-    tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',
-    session_id VARCHAR(64) NOT NULL COMMENT 'Managed Session identity.',
-    deliverable_id VARCHAR(64) NOT NULL COMMENT 'Deliverable Artifact identity within the Session.',
-    turn_id VARCHAR(64) NOT NULL COMMENT 'Authoritative Turn identity attributed to this deliverable.',
-    action VARCHAR(32) NOT NULL COMMENT 'Attribution action recorded for this Turn.',
-    revision BIGINT UNSIGNED NOT NULL COMMENT 'Deliverable revision associated with this Turn action.',
-    source VARCHAR(32) NOT NULL COMMENT 'Producer source that recorded this Turn action.',
-    tool_name VARCHAR(128) COMMENT 'Optional producing tool name for this Turn action.',
-    tool_call_id VARCHAR(128) COMMENT 'Optional producing tool-call identifier for this Turn action.',
-    hook_event_name VARCHAR(64) COMMENT 'Optional producing hook event name for this Turn action.',
-    occurred_at BIGINT UNSIGNED NOT NULL COMMENT 'Timestamp of this Turn attribution in Unix epoch milliseconds.',
-    CONSTRAINT uk_ma_session_deliverable_turn_business_key UNIQUE (tenant_id, session_id, deliverable_id, turn_id),
-    CONSTRAINT ck_ma_session_deliverable_turn_action CHECK ((CASE action WHEN 'created' THEN 7 WHEN 'updated' THEN 7 WHEN 'referenced' THEN 10 WHEN 'removed' THEN 7 ELSE -1 END = CHAR_LENGTH(action))),
-    CONSTRAINT ck_ma_session_deliverable_turn_source CHECK ((CASE source WHEN 'tool' THEN 4 WHEN 'hook' THEN 4 WHEN 'client' THEN 6 ELSE -1 END = CHAR_LENGTH(source))),
-    CONSTRAINT ck_ma_session_deliverable_turn_revision CHECK (revision >= 1 AND revision <= 9007199254740991),
-    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
-    CONSTRAINT pk_ma_session_deliverable_turn_id PRIMARY KEY (id)
-) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Cross-turn attribution history for Session-scoped deliverable artifacts.';
-
-CREATE INDEX idx_ma_session_deliverable_turn_lookup ON ma_session_deliverable_turn (tenant_id, session_id, turn_id, deliverable_id);

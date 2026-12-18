@@ -66,7 +66,7 @@ class ManagedSchemaIdentityColumnsMySqlIT {
         try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
             var source = database.source();
             Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION)
-                    .target("2").load().migrate();
+                    .target("5").load().migrate();
             var flyway = Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load();
             new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flyway);
 
