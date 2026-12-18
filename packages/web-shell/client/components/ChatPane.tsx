@@ -3109,10 +3109,8 @@ export function ChatPane({
                         : followupState,
                       onAcceptFollowup,
                       onDismissFollowup,
-                      hasFollowupGroup: visibleModelSuggestions.length > 0,
+                      ...followupList.composerProps,
                       onInputTextChange: followupList.syncDraft,
-                      onFollowupCursorChange:
-                        followupList.onFollowupCursorChange,
                       onShellModeChange: setComposerShellMode,
                       onImageIngestionNotice,
                       onImagePreview: handleImagePreview,

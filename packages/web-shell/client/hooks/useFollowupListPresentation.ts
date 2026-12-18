@@ -54,15 +54,23 @@ export function useFollowupListPresentation(
   suggestions: readonly string[],
   draftRef: { current: string },
   isTouch: boolean,
+  watchEmpty = false,
 ): {
   suggestions: readonly string[];
   syncDraft: (text: string) => void;
   onFollowupCursorChange: (atEnd: boolean) => void;
+  composerProps: {
+    hasFollowupGroup: boolean;
+    onFollowupCursorChange: (atEnd: boolean) => void;
+  };
 } {
   const [atEnd, onFollowupCursorChange] = useState(true);
   const suggestionsRef = useRef(suggestions);
   suggestionsRef.current = suggestions;
+  const watchEmptyRef = useRef(watchEmpty);
+  watchEmptyRef.current = watchEmpty;
   const hiddenRef = useRef(false);
+  const emptyRef = useRef(true);
   const [, setRevision] = useState(0);
   const hidden = followupPrimaryHiddenFromList(
     suggestions,
@@ -70,6 +78,7 @@ export function useFollowupListPresentation(
     isTouch,
   );
   hiddenRef.current = hidden;
+  emptyRef.current = draftRef.current === '';
   const syncDraft = useCallback(
     (text: string) => {
       draftRef.current = text;
@@ -78,8 +87,13 @@ export function useFollowupListPresentation(
         text,
         isTouch,
       );
-      if (next !== hiddenRef.current) {
-        hiddenRef.current = next;
+      const isEmpty = text === '';
+      const hiddenChanged = next !== hiddenRef.current;
+      const emptyChanged =
+        watchEmptyRef.current && isEmpty !== emptyRef.current;
+      hiddenRef.current = next;
+      emptyRef.current = isEmpty;
+      if (hiddenChanged || emptyChanged) {
         setRevision((value) => value + 1);
       }
     },
@@ -89,9 +103,15 @@ export function useFollowupListPresentation(
     () => (hidden && atEnd ? suggestions.slice(1) : suggestions),
     [hidden, atEnd, suggestions],
   );
+  const hasFollowupGroup = suggestions.length > 0;
+  const composerProps = useMemo(
+    () => ({ hasFollowupGroup, onFollowupCursorChange }),
+    [hasFollowupGroup],
+  );
   return {
     suggestions: presented,
     syncDraft,
     onFollowupCursorChange,
+    composerProps,
   };
 }

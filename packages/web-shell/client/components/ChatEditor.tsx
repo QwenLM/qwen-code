@@ -2251,7 +2251,9 @@ export const ChatEditor = memo(
     });
 
     useLayoutEffect(() => {
-      onShellModeChange?.(core.shellMode);
+      if (!core.shellMode) return;
+      onShellModeChange?.(true);
+      return () => onShellModeChange?.(false);
     }, [core.shellMode, onShellModeChange]);
 
     const composerSubmitBlocked = core.submitBlocked || core.submitPreparing;

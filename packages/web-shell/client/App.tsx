@@ -99,7 +99,6 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
-  useReducer,
   useState,
   useSyncExternalStore,
   type CSSProperties,
@@ -9613,8 +9612,6 @@ export function App({
   const composerTextRef = useRef('');
   const followupListSyncRef = useRef<(text: string) => void>(() => {});
   const [composerShellMode, setComposerShellMode] = useState(false);
-  const hasTaskSuggestionsRef = useRef(false);
-  const [, refreshTaskDrafts] = useReducer((n: number) => n + 1, 0);
   const [hasComposerText, setHasComposerText] = useState(false);
   const effectiveComposerCollapsedRef = useRef(false);
   const mobileComposerCollapseState = useMobileComposerCollapseState({
@@ -19435,11 +19432,8 @@ export function App({
   const handleComposerTextChange = useCallback(
     (text: string) => {
       if (text !== composerTextRef.current) dismissAutoRecap();
-      const wasEmpty = composerTextRef.current === '';
       composerTextRef.current = text;
       followupListSyncRef.current(text);
-      if (hasTaskSuggestionsRef.current && wasEmpty !== (text === ''))
-        refreshTaskDrafts();
       if (effectiveComposerCollapsedRef.current) {
         setHasComposerText(text.trim().length > 0);
       }
@@ -26610,7 +26604,6 @@ export function App({
     editorRef,
     effectiveComposerCollapsed ? expandMobileComposerIfCollapsed : undefined,
   );
-  hasTaskSuggestionsRef.current = !!subSessions.currentTasks?.length;
   const { leadingTail, prDetails, hasStatusActions } = useStatusTail({
     language: selectedLanguage,
     prOptions:
@@ -26646,9 +26639,7 @@ export function App({
     onTasks: subSessions.banner.onOpenPanel,
     onGit: handleOpenGitDiff,
     empty:
-      !composerShellMode &&
-      composerTextRef.current === '' &&
-      !hasComposerAttachments,
+      !composerShellMode && !composerTextRef.current && !hasComposerAttachments,
     editorRef,
     expand: expandMobileComposerIfCollapsed,
   });
@@ -26689,14 +26680,13 @@ export function App({
   const followupState = hidePredictions ? undefined : modelFollowup;
   const visibleModelSuggestions =
     hidePredictions || hasStatusActions ? [] : modelSuggestions;
-  const followupList = useFollowupListPresentation(
+  const followup = useFollowupListPresentation(
     visibleModelSuggestions,
     composerTextRef,
     isTouchComposer,
+    !!subSessions.currentTasks?.length,
   );
-  const { suggestions: followupSuggestions, onFollowupCursorChange } =
-    followupList;
-  followupListSyncRef.current = followupList.syncDraft;
+  followupListSyncRef.current = followup.syncDraft;
   const { tailContent: followupTail, tailKey: transcriptTailKey } =
     useFollowupTranscriptTail({
       leadingTail: withModelRetry(
@@ -26706,7 +26696,7 @@ export function App({
         handleRetry,
       ),
       leadingTailKey: 'session-agent-runs',
-      suggestions: followupSuggestions,
+      suggestions: followup.suggestions,
       groupSource: visibleModelSuggestions,
       disabled: tailDisabled,
       onFill: fillFollowup,
@@ -30828,7 +30818,7 @@ export function App({
                       )}
                       <DaemonAutoRecapHint
                         recap={autoRecapEnabled ? autoRecap : null}
-                        suggestions={tailDisabled ? [] : followupSuggestions}
+                        suggestions={tailDisabled ? [] : followup.suggestions}
                         inline={
                           !tailDisabled &&
                           !effectiveComposerCollapsed &&
@@ -31483,9 +31473,7 @@ export function App({
                           followupState,
                           onAcceptFollowup,
                           onDismissFollowup,
-                          hasFollowupGroup:
-                            visibleModelSuggestions.length > 0,
-                          onFollowupCursorChange,
+                          ...followup.composerProps,
                           onShellModeChange: setComposerShellMode,
                           composerInput,
                           composerInputVersion,
