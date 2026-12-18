@@ -24,6 +24,8 @@ describe('live-command i18n catalog parity & transcript stub', () => {
   it('defines the exact same keys across all five locale packs directly', () => {
     const enKeys = Object.keys(liveCommandReal.LIVE_COMMAND_MESSAGES.en).sort();
     expect(enKeys).toEqual([
+      'runningCommands.live.lines',
+      'runningCommands.live.more',
       'runningCommands.live.remaining',
       'runningCommands.live.running',
       'runningCommands.live.waiting',

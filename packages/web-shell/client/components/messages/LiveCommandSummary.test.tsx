@@ -53,7 +53,11 @@ function render(...tools: ACPToolCall[]) {
 
 it('shows the command and description without assignment values or argument tails', () => {
   const button = render(shell);
-  expect(button.textContent).toContain('Build project');
+  const summary = button.children[1];
+  expect(summary.children).toHaveLength(1);
+  expect(summary.textContent).toContain('Build project');
+  expect(summary.textContent).toContain('npm run build');
+  expect(summary.textContent).toContain('0:09');
   expect(button.querySelector('code bdi[dir=ltr]')?.textContent).toBe(
     'npm run build',
   );
@@ -61,7 +65,11 @@ it('shows the command and description without assignment values or argument tail
   expect(button.querySelector('time')?.textContent).toBe('0:09');
   act(() => button.click());
   expect(button.getAttribute('aria-expanded')).toBe('true');
-  expect(button.querySelector('time')).toBeNull();
+  expect(button.querySelector('time')?.textContent).toBe('0:09');
+  act(() => {
+    vi.advanceTimersByTime(3000);
+  });
+  expect(button.querySelector('time')?.textContent).toBe('0:12');
   act(() => button.click());
   expect(button.querySelector('time')).not.toBeNull();
 });
@@ -70,7 +78,7 @@ it('shares a clock, keeps Waiting at zero and removes rows only on status update
   const button = render(shell, wait);
   const times = () =>
     Array.from(button.querySelectorAll('time'), (el) => el.textContent);
-  expect(times()).toEqual(['0:09', '0:04']);
+  expect(times()).toEqual(['0:09']);
   expect(button.textContent).toContain('Waiting');
   expect(button.textContent).toContain('Allow sync');
   expect(button.textContent).toContain('sleep 6');
@@ -80,7 +88,7 @@ it('shares a clock, keeps Waiting at zero and removes rows only on status update
   act(() => {
     vi.advanceTimersByTime(3000);
   });
-  expect(times()).toEqual(['0:12', '0:07']);
+  expect(times()).toEqual(['0:12']);
   expect(button.textContent).toContain('Waiting');
   expect(button.textContent).toContain('0:00 left');
   const done = { ...wait, status: 'completed' as const };
@@ -117,7 +125,8 @@ it('accepts a single trailing line terminator on a literal sleep', () => {
     const button = render({ ...wait, args: { command } });
     expect(button.textContent).toContain('Waiting');
     expect(button.textContent).toContain('0:01 left');
-    expect(button.querySelector('time')?.textContent).toBe('0:04');
+    expect(button.querySelector('time')).toBeNull();
+    expect(button.querySelector('code')?.textContent).toBe('sleep 5');
   }
 });
 
@@ -269,9 +278,11 @@ it('refuses unsafe or oversized sleep values', () => {
 });
 
 it('clamps a future start to zero elapsed and scales hour and day units', () => {
-  const future = render({ ...wait, startTime: 12000 });
+  const future = render({ ...shell, startTime: 12000 });
   expect(future.querySelector('time')?.textContent).toBe('0:00');
-  expect(container.textContent).toContain('0:06 left');
+  expect(render({ ...wait, startTime: 12000 }).textContent).toContain(
+    '0:06 left',
+  );
   expect(
     render({ ...wait, args: { command: 'sleep 2h' } }).textContent,
   ).toContain('119:56 left');
@@ -364,3 +375,88 @@ it.each([
     expect(container.textContent).toContain(remaining);
   },
 );
+
+const liveOutput = {
+  ansiOutput: [[{ text: 'PASS src/a.test.ts' }], [{ text: 'Tests 2 passed' }]],
+  totalLines: 2,
+  totalBytes: 40,
+};
+
+it('keeps the sleep countdown in the header while expanded', () => {
+  const button = render(wait);
+  expect(button.textContent).toContain('0:02 left');
+  act(() => button.click());
+  expect(button.getAttribute('aria-expanded')).toBe('true');
+  expect(button.textContent).toContain('0:02 left');
+  act(() => {
+    vi.advanceTimersByTime(3000);
+  });
+  expect(button.textContent).toContain('Waiting');
+  expect(button.textContent).toContain('0:00 left');
+});
+
+it('appends output progress to running command rows but not sleep rows', () => {
+  const button = render({ ...shell, rawOutput: liveOutput });
+  expect(button.textContent).toContain('Build project');
+  expect(button.textContent).toContain('npm run build');
+  expect(button.textContent).toContain('0:09');
+  expect(button.textContent).toContain('2 lines');
+  expect(button.textContent).toContain('Tests 2 passed');
+  const waited = render({ ...wait, rawOutput: liveOutput });
+  expect(waited.textContent).toContain('0:02 left');
+  expect(waited.textContent).not.toContain('2 lines');
+  expect(waited.textContent).not.toContain('Tests 2 passed');
+});
+
+it('redacts secrets from the live output tail and truncates long lines', () => {
+  const secrets = render({
+    ...shell,
+    rawOutput: {
+      ansiOutput: [
+        [
+          {
+            text: 'Authorization: Bearer supersecret token=abcd https://u:p@example.invalid/x ghp_abcdefghijklmnopqrstuvwx',
+          },
+        ],
+      ],
+      totalLines: 2,
+      totalBytes: 100,
+    },
+  });
+  expect(secrets.outerHTML).not.toMatch(/supersecret|token=abcd|u:p@|ghp_/);
+  expect(secrets.textContent).toContain('2 lines');
+  const long = render({
+    ...shell,
+    rawOutput: { ansiOutput: [[{ text: 'x'.repeat(100) }]], totalLines: 2 },
+  });
+  expect(long.textContent).toContain(`${'x'.repeat(80)}...`);
+  expect(long.textContent).not.toContain('x'.repeat(81));
+  const escaped = render({
+    ...shell,
+    rawOutput: {
+      ansiOutput: [[{ text: `\u0007${'y'.repeat(100)}` }]],
+      totalLines: 2,
+    },
+  });
+  expect(escaped.textContent).toContain('\\u0007');
+  expect(escaped.outerHTML).not.toContain('\u0007');
+});
+
+it('caps parallel live commands and summarizes the rest', () => {
+  const tools: ACPToolCall[] = ['alpha', 'beta', 'gamma', 'delta'].map(
+    (callId, index) => ({
+      ...shell,
+      callId,
+      args: {
+        ...shell.args,
+        description: `Task ${index + 1}`,
+        command: 'npm test',
+      },
+    }),
+  );
+  const button = render(...tools);
+  expect(button.querySelectorAll('code')).toHaveLength(3);
+  expect(button.textContent).toContain('Task 3');
+  expect(button.textContent).not.toContain('Task 4');
+  expect(button.textContent).toContain('+1 more');
+});

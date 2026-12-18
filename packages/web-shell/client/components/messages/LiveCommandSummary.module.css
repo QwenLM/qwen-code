@@ -1,37 +1,67 @@
 .row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  column-gap: 0.75em;
+  display: flex;
   align-items: baseline;
-  justify-items: end;
+  min-width: 0;
+  gap: 0.45em;
   font-variant-numeric: tabular-nums;
   line-height: 1.5;
   -webkit-text-fill-color: currentColor;
 }
 
-.row + .row {
-  margin-top: 0.5em;
+.row + .row,
+.row + .more {
+  margin-top: 2px;
 }
 
-.label,
-.command {
-  justify-self: stretch;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.state,
+.separator,
+.command,
+.metric {
+  flex-shrink: 0;
 }
 
-.label {
-  display: flex;
-  gap: 0.5em;
+.state {
+  color: var(--muted-foreground);
+}
+
+.separator {
+  color: var(--muted-foreground);
+  opacity: 0.55;
 }
 
 .description {
+  min-width: 0;
+  flex: 0 1 auto;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--foreground);
 }
 
 .command {
-  grid-column: 1;
   font-size: 0.95em;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+}
+
+.metric {
+  white-space: nowrap;
+  color: var(--muted-foreground);
+}
+
+.tail {
+  min-width: 0;
+  flex: 0 1 auto;
+  max-width: 42ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--agent-blue-400, var(--muted-foreground));
+}
+
+.more {
+  display: flex;
+  margin-top: 2px;
+  color: var(--muted-foreground);
+  -webkit-text-fill-color: currentColor;
 }

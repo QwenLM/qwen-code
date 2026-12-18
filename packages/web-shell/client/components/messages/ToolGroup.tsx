@@ -2358,7 +2358,6 @@ export const ToolGroup = memo(function ToolGroup({
     import.meta.env.MODE !== 'transcript' &&
     transcriptRenderMode === 'interactive' &&
     hasRunningTool &&
-    !showGroupContent &&
     !renderToolHeaderExtra
       ? liveCommands(tools)
       : undefined;
@@ -2613,7 +2612,9 @@ export const ToolGroup = memo(function ToolGroup({
             className={
               showGroupContent
                 ? styles.chatChevronDown
-                : styles.chatChevronRight
+                : commands
+                  ? `${styles.chatChevronRight} ${styles.chatChevronRightLive}`
+                  : styles.chatChevronRight
             }
             aria-hidden="true"
           />

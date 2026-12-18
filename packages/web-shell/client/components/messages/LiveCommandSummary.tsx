@@ -1,16 +1,35 @@
+import { useMemo } from 'react';
 import type { ACPToolCall } from '../../adapters/types';
 import { isBackgroundSubAgentToolCall } from '../../adapters/toolClassification';
 import { useSharedNow } from '../../hooks/useSharedNow';
 import { useI18n } from '../../i18n';
 import { MachineText } from '../ui/machine-text';
 import {
+  capEscapedText,
   getShellToolSemanticDescription,
   isActiveToolStatus,
   isShellToolName,
   sanitizeControlChars,
   truncateText,
 } from './toolFormatting';
+import { summarizeShellLiveOutput } from './tools/shellLiveOutput';
 import styles from './LiveCommandSummary.module.css';
+
+const MAX_VISIBLE_COMMANDS = 3;
+const MAX_DESCRIPTION_CHARS = 120;
+const MAX_TAIL_CHARS = 80;
+const MAX_TAIL_INPUT_CHARS = 240;
+
+function redactLiveTail(line: string) {
+  return line
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{4,}/gi, 'Bearer …')
+    .replace(/(\bhttps?:\/\/[^/\s:@]+):[^/\s@]+@/gi, '$1:…@')
+    .replace(
+      /\b([\w-]*(?:token|secret|password|passwd|api[-_]?key|apikey|authorization|credential)[\w-]*\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;]+)/gi,
+      '$1…',
+    )
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{16,})\b/g, '…');
+}
 
 export function liveCommands(tools: ACPToolCall[]) {
   const active = tools.filter(
@@ -79,9 +98,28 @@ export function LiveCommandSummary({ tools }: { tools: ACPToolCall[] }) {
   const now = useSharedNow(
     tools.some((tool) => Number.isFinite(tool.startTime)),
   );
+  const progress = useMemo(() => {
+    const byCallId = new Map<string, { lines?: number; tail?: string }>();
+    for (const tool of tools) {
+      const summary = summarizeShellLiveOutput(tool.rawOutput);
+      if (!summary) continue;
+      const tail = summary.tailLine
+        ? capEscapedText(
+            redactLiveTail(
+              truncateText(summary.tailLine, MAX_TAIL_INPUT_CHARS),
+            ),
+            MAX_TAIL_CHARS,
+          )
+        : undefined;
+      byCallId.set(tool.callId, { lines: summary.totalLines, tail });
+    }
+    return byCallId;
+  }, [tools]);
+  const visibleTools = tools.slice(0, MAX_VISIBLE_COMMANDS);
+  const hiddenCount = tools.length - visibleTools.length;
   return (
     <>
-      {tools.map((tool) => {
+      {visibleTools.map((tool) => {
         const { core, seconds } = describeCommand(tool);
         const description = getShellToolSemanticDescription(tool);
         const start = tool.startTime;
@@ -89,38 +127,93 @@ export function LiveCommandSummary({ tools }: { tools: ACPToolCall[] }) {
           start && Number.isFinite(start)
             ? Math.max(0, (now - start) / 1000)
             : undefined;
+        const waiting = seconds !== undefined;
+        const remainingSeconds =
+          waiting && elapsed !== undefined && seconds !== undefined
+            ? Math.max(0, Math.ceil(seconds - elapsed))
+            : undefined;
+        const elapsedSeconds =
+          !waiting && elapsed !== undefined ? Math.floor(elapsed) : undefined;
+        const live = waiting ? undefined : progress.get(tool.callId);
         return (
           <span className={styles.row} key={tool.callId}>
-            <span className={styles.label}>
+            <span className={styles.state}>
               {t(
-                seconds === undefined
-                  ? 'runningCommands.live.running'
-                  : 'runningCommands.live.waiting',
-              )}
-              {description && (
-                <bdi className={styles.description}>
-                  {sanitizeControlChars(truncateText(description, 120))}
-                </bdi>
+                waiting
+                  ? 'runningCommands.live.waiting'
+                  : 'runningCommands.live.running',
               )}
             </span>
-            {elapsed !== undefined && (
-              <time dir="ltr" dateTime={`PT${Math.floor(elapsed)}S`}>
-                {clock(Math.floor(elapsed))}
-              </time>
+            {description && (
+              <>
+                <span className={styles.separator} aria-hidden="true">
+                  ·
+                </span>
+                <bdi className={styles.description}>
+                  {sanitizeControlChars(
+                    truncateText(description, MAX_DESCRIPTION_CHARS),
+                  )}
+                </bdi>
+              </>
             )}
+            <span className={styles.separator} aria-hidden="true">
+              ·
+            </span>
             <code className={styles.command}>
               <MachineText>{core}</MachineText>
             </code>
-            {elapsed !== undefined && seconds !== undefined && (
-              <span>
-                {t('runningCommands.live.remaining', {
-                  time: clock(Math.max(0, Math.ceil(seconds - elapsed))),
-                })}
-              </span>
+            {remainingSeconds !== undefined && (
+              <>
+                <span className={styles.separator} aria-hidden="true">
+                  ·
+                </span>
+                <span className={styles.metric}>
+                  {t('runningCommands.live.remaining', {
+                    time: clock(remainingSeconds),
+                  })}
+                </span>
+              </>
+            )}
+            {elapsedSeconds !== undefined && (
+              <>
+                <span className={styles.separator} aria-hidden="true">
+                  ·
+                </span>
+                <time
+                  className={styles.metric}
+                  dir="ltr"
+                  dateTime={`PT${elapsedSeconds}S`}
+                >
+                  {clock(elapsedSeconds)}
+                </time>
+              </>
+            )}
+            {live?.lines !== undefined && (
+              <>
+                <span className={styles.separator} aria-hidden="true">
+                  ·
+                </span>
+                <span className={styles.metric}>
+                  {t('runningCommands.live.lines', { count: live.lines })}
+                </span>
+              </>
+            )}
+            {live?.tail && (
+              <>
+                <span className={styles.separator} aria-hidden="true">
+                  ·
+                </span>
+                <span className={styles.tail}>{live.tail}</span>
+              </>
             )}
           </span>
         );
       })}
+      {hiddenCount > 0 && (
+        <span className={styles.more}>
+          {t('runningCommands.live.more', { count: hiddenCount })}
+        </span>
+      )}
     </>
   );
 }
