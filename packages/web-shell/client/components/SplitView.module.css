@@ -43,13 +43,19 @@
 }
 
 .title {
-  font-size: 14px;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
 }
 
 .count {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .addWrap {
@@ -64,7 +70,10 @@
   border-radius: 8px;
   background: var(--warning-bg);
   color: var(--warning-color);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   cursor: pointer;
 }
 
@@ -75,7 +84,10 @@
   border-radius: 8px;
   background: var(--primary);
   color: var(--background);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   cursor: pointer;
 }
@@ -127,7 +139,10 @@
   border-radius: 6px;
   background: var(--background);
   color: var(--foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.4;
   outline: none;
 }
@@ -156,7 +171,10 @@
   border-radius: 6px;
   background: transparent;
   color: var(--foreground);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   cursor: pointer;
 }
 
@@ -170,7 +188,10 @@
 .pickerEmpty {
   padding: 7px 10px;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .pickerItemTitle {
@@ -189,7 +210,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(
     --muted-foreground,
     color-mix(in srgb, var(--foreground) 55%, transparent)
@@ -197,7 +221,10 @@
 }
 
 .pickerItemMeta {
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(
     --muted-foreground,
     color-mix(in srgb, var(--foreground) 55%, transparent)
@@ -244,14 +271,19 @@
   align-items: center;
   gap: 6px;
   max-width: 196px;
-  height: 24px;
-  padding: 0 10px;
+  min-height: 24px;
+  height: auto;
+  padding: 3px 10px;
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
+  line-height: 1.35;
   cursor: pointer;
 }
 
@@ -324,7 +356,10 @@
   align-items: center;
   justify-content: center;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .paneError {
@@ -341,12 +376,18 @@
 }
 
 .paneErrorTitle {
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
 }
 
 .paneErrorMessage {
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
 }
 
@@ -357,6 +398,9 @@
   border-radius: 6px;
   background: transparent;
   color: var(--foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   cursor: pointer;
 }
