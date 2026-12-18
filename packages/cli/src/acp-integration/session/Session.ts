@@ -2102,10 +2102,9 @@ export class Session implements SessionContext {
   private pendingCronChildren = 0;
   private cronAbortController: AbortController | null = null;
   // Resolves the `<<loop.md>>` / `<<loop.md-dynamic>>` sentinels at fire time.
-  // Lazily created on the first loop tick; its content cache is reset on
-  // compaction (see #sendMessageStreamWithAutoCompression) and it is rebuilt if
-  // the working dir changes (e.g. /cd) so it always reads the current project's
-  // loop.md.
+  // Lazily created on the first loop tick; its content cache is reset when a
+  // round reports compaction, and it is rebuilt if the working dir changes
+  // (e.g. /cd) so it always reads the current project's loop.md.
   private loopTickResolver: LoopTickResolver | null = null;
   private loopTickResolverRoot: string | null = null;
   private cronCompletion: Promise<void> | null = null;
