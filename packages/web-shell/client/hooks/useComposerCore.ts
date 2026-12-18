@@ -4442,8 +4442,8 @@ export function useComposerCore(
       {
         ...(inputAnnotations.length > 0 ? { inputAnnotations } : {}),
         ...(continuationCommand ? { continuationCommand } : {}),
+        ...(tags.length > 0 ? { draftTags: tags } : {}),
         draftText: text,
-        draftTags: tags,
         isCurrentDraft,
         retainDraftDuringSessionCreation,
       },
