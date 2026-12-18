@@ -2847,7 +2847,9 @@ for (const theme of THEMES) {
 
       await page.getByRole('button', { name: 'PR watches' }).first().click();
       const watchesPage = page.getByTestId('pr-watches-page');
-      await expect(watchesPage.getByTestId('autofix-pr-watch')).toHaveCount(3);
+      await expect(
+        watchesPage.locator('article[data-kind="watch"]'),
+      ).toHaveCount(3);
       await watchesPage.getByText('Needs your decision (1)').click();
       await captureScreenshot(page, `pr-watches-${theme}`);
 

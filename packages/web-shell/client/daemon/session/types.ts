@@ -196,6 +196,13 @@ export interface DaemonConnectionState {
   /** True while replaying buffered events after a reconnect. */
   catchingUp?: boolean;
   /**
+   * True when the active session was freshly created by this client
+   * (`attached === false`, empty replay snapshot, no active prompt or
+   * background work). Cleared automatically on the first session activity,
+   * reload, or reconnect.
+   */
+  freshEmptySession?: boolean;
+  /**
    * Restored artifact snapshot embedded in the load response. Available before
    * the replay renders so a session-level artifact entry can appear early;
    * live updates still come from the gated artifact fetch.
@@ -795,6 +802,8 @@ export interface DaemonSessionActions {
     approvalMode?: DaemonApprovalMode;
     planMode?: boolean;
     sourceType?: string;
+    displayName?: string;
+    titleSource?: 'manual' | 'auto';
     worktree?: { slug?: string };
     branch?: { name: string };
     keepOnNavigation?: boolean;
