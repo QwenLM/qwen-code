@@ -46,6 +46,27 @@ export function isStatusCollapseType(type: string): boolean {
   );
 }
 
+export function isWatchFixDisplayItem(item: {
+  type: string;
+}): item is WatchFixDisplayItem {
+  return (
+    item.type === 'watch_fix_check_collapse' || item.type === 'watch_fix_round'
+  );
+}
+
+export function hasWatchFixTrigger(
+  items: readonly WatchFixCollapseCompatibleItem[],
+): boolean {
+  return items.some(
+    (item) =>
+      item.type === 'message' &&
+      'message' in item &&
+      item.message !== undefined &&
+      item.message.role === 'user' &&
+      /\/autofix-pr\b/i.test(item.message.content),
+  );
+}
+
 export function getWatchFixTurnId(item: WatchFixDisplayItem): string {
   return item.type === 'watch_fix_check_collapse'
     ? item.watchFixCheckCollapse.groupId

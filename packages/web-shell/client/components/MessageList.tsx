@@ -1399,10 +1399,7 @@ export function findTurnIdForIndex(
     if (item.type === 'message' && isTurnStartMessage(item.message)) {
       return item.message.id;
     }
-    if (
-      item.type === 'watch_fix_check_collapse' ||
-      item.type === 'watch_fix_round'
-    ) {
+    if (watchFixUi.isWatchFixDisplayItem(item)) {
       return watchFixUi.getWatchFixTurnId(item);
     }
   }
@@ -1417,10 +1414,7 @@ export function getTurnIdByDisplayIndex(
   for (const item of items) {
     if (item.type === 'message' && isTurnStartMessage(item.message)) {
       currentTurnId = item.message.id;
-    } else if (
-      item.type === 'watch_fix_check_collapse' ||
-      item.type === 'watch_fix_round'
-    ) {
+    } else if (watchFixUi.isWatchFixDisplayItem(item)) {
       currentTurnId = watchFixUi.getWatchFixTurnId(item);
     }
     turnIds.push(currentTurnId);
@@ -2903,10 +2897,7 @@ function displayItemSourceBlockIds(
     if (item.type === 'background_round_collapse') {
       return item.backgroundRoundCollapse.hiddenMessageIdSet.has(message.id);
     }
-    if (
-      item.type === 'watch_fix_check_collapse' ||
-      item.type === 'watch_fix_round'
-    ) {
+    if (watchFixUi.isWatchFixDisplayItem(item)) {
       return watchFixUi.matchesCollapsedWatchFixMessage(item, message.id);
     }
     return (
@@ -4853,46 +4844,36 @@ export const MessageList = memo(
             };
           })
         : collapsedItems;
+      const bgOpts = {
+        overrides: backgroundRoundOverrides,
+        pendingApprovalCallId: pendingApproval?.toolCallId ?? null,
+        enabled: collapseEnabled,
+      };
       const pinnedItems = applyBackgroundRoundCollapse(
         pinActiveParallelAgentsToTurnEnd(
           itemsWithMetrics,
           automaticallyExpandedAgentKeys,
         ),
-        {
-          overrides: backgroundRoundOverrides,
-          pendingApprovalCallId: pendingApproval?.toolCallId ?? null,
-          enabled: collapseEnabled,
-        },
+        bgOpts,
       );
       const firstUserId = hideFirstUserMessage
         ? mergedMessages.find((message) => message.role === 'user')?.id
         : undefined;
-      const hasWatchTrigger =
-        collapseEnabled &&
-        !deletion?.active &&
-        displayItems.some(
-          (item) =>
-            item.type === 'message' &&
-            item.message.role === 'user' &&
-            /\/autofix-pr\b/i.test(item.message.content),
-        );
-      const watchSourceItems = hasWatchTrigger
-        ? applyBackgroundRoundCollapse(
-            pinActiveParallelAgentsToTurnEnd(
-              displayItems,
-              automaticallyExpandedAgentKeys,
-            ),
-            {
-              overrides: backgroundRoundOverrides,
-              pendingApprovalCallId: pendingApproval?.toolCallId ?? null,
-              enabled: collapseEnabled,
-            },
-          )
-        : displayItems;
+      const watchEnabled = collapseEnabled && !deletion?.active;
+      const watchSourceItems =
+        watchEnabled && watchFixUi.hasWatchFixTrigger(displayItems)
+          ? applyBackgroundRoundCollapse(
+              pinActiveParallelAgentsToTurnEnd(
+                displayItems,
+                automaticallyExpandedAgentKeys,
+              ),
+              bgOpts,
+            )
+          : displayItems;
       const watchItems = foldWatch({
         items: pinnedItems,
         sourceItems: watchSourceItems,
-        enabled: collapseEnabled && !deletion?.active,
+        enabled: watchEnabled,
         isResponding,
         pendingApprovalCallId: pendingApproval?.toolCallId ?? null,
         historicalEdgeTurns,
@@ -6879,10 +6860,7 @@ export const MessageList = memo(
             );
           }
 
-          if (
-            displayItem.type === 'watch_fix_check_collapse' ||
-            displayItem.type === 'watch_fix_round'
-          ) {
+          if (watchFixUi.isWatchFixDisplayItem(displayItem)) {
             return renderWatch(displayItem);
           }
           const finalAssistantTurnId =
@@ -7233,8 +7211,7 @@ export const MessageList = memo(
               ? item.turnCollapse.turnId
               : item.type === 'background_round_collapse'
                 ? item.backgroundRoundCollapse.turnId
-                : item.type === 'watch_fix_check_collapse' ||
-                    item.type === 'watch_fix_round'
+                : watchFixUi.isWatchFixDisplayItem(item)
                   ? watchFixUi.getWatchFixTurnId(item)
                   : item.turnId;
         return (
