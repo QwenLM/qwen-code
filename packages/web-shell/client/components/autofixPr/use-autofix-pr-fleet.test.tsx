@@ -311,6 +311,24 @@ describe('useAutofixPrFleet', () => {
       queued: 0,
       degradedCount: 2,
       failed: [],
+      results: [
+        {
+          prKey: 'github.com/acme/widgets#201',
+          prNumber: 201,
+          prUrl: 'https://github.com/acme/widgets/pull/201',
+          status: 'started',
+          queued: false,
+          degraded: true,
+        },
+        {
+          prKey: 'github.com/acme/widgets#202',
+          prNumber: 202,
+          prUrl: 'https://github.com/acme/widgets/pull/202',
+          status: 'started',
+          queued: false,
+          degraded: true,
+        },
+      ],
     });
     expect(hook.current.lastNotice).toEqual({
       kind: 'batch_degraded',
@@ -521,6 +539,81 @@ describe('useAutofixPrFleet', () => {
       total: 2,
       failed: summary.failed,
     });
+  });
+
+  it('deduplicates batch targets by canonical PR key and returns ordered per-item results', async () => {
+    const startWatch = vi.fn(
+      async (input: { prNumber: number; prUrl: string }) =>
+        input.prNumber === 902 && input.prUrl.includes('/widgets/')
+          ? { ok: false as const, unsupported: false as const, error: 'boom' }
+          : { ok: true as const, queued: input.prNumber === 901 },
+    );
+    const startClient: AutofixPrStartClient = {
+      startWatch,
+      getFleet: vi.fn().mockResolvedValue({
+        supported: true,
+        snapshot: {
+          paused: false,
+          running: 0,
+          maxConcurrent: 4,
+          queued: 0,
+          items: [],
+        },
+      }),
+      pauseFleet: vi.fn(),
+      resumeFleet: vi.fn(),
+    };
+    const hook = mountHook({
+      enabled: true,
+      activeView: true,
+      startClient,
+      workspaces: [{ id: 'ws-1', cwd: '/repo', primary: true }],
+      reloadWatches: vi.fn().mockResolvedValue(undefined),
+      fallbackStartInSession: vi.fn().mockResolvedValue(undefined),
+      fallbackStartInNewSession: vi.fn().mockResolvedValue(undefined),
+    });
+    await flush();
+    const target = (repo: string, prNumber: number) => ({
+      prNumber,
+      prUrl: `https://github.com/acme/${repo}/pull/${prNumber}`,
+      sessionId: `s-${repo}-${prNumber}`,
+      workspaceCwd: '/repo',
+      fallbackPrompt: `/autofix-pr ${repo} ${prNumber}`,
+    });
+    let summary!: Awaited<
+      ReturnType<AutofixPrFleetContextValue['startBatchWatch']>
+    >;
+    await act(async () => {
+      summary = await hook.current.startBatchWatch([
+        target('widgets', 901),
+        target('widgets', 902),
+        target('widgets', 901),
+        target('widgets', 903),
+        target('other', 902),
+      ]);
+    });
+
+    expect(summary.total).toBe(4);
+    expect(startWatch).toHaveBeenCalledTimes(4);
+    expect(
+      summary.results?.map((result) => [result.prKey, result.status]),
+    ).toEqual([
+      ['github.com/acme/widgets#901', 'started'],
+      ['github.com/acme/widgets#902', 'failed'],
+      ['github.com/acme/widgets#903', 'started'],
+      ['github.com/acme/other#902', 'started'],
+    ]);
+    expect(summary.results?.[0]).toMatchObject({
+      status: 'started',
+      queued: true,
+    });
+    expect(summary.results?.[1]).toMatchObject({
+      status: 'failed',
+      error: 'boom',
+    });
+    expect(summary.failed.map((failure) => failure.prUrl)).toEqual([
+      'https://github.com/acme/widgets/pull/902',
+    ]);
   });
 
   it('marks batch-admitted targets as busy so admitted PRs cannot be started twice', async () => {

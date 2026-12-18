@@ -112,13 +112,24 @@ it('uses only registered chat credentials and sends nothing during discovery or 
     { modelServiceId: 'demo' },
     { modelServiceId: model.baseUrl },
     { prompt: ' ' },
-    { prompt: '字'.repeat(12000) },
+    { prompt: '字'.repeat(33000) },
     { signal: AbortSignal.abort() },
   ])
     await expect(engine.run({ ...input, ...patch })).rejects.toThrow();
+  expect(t.requests).toHaveLength(0);
+  const long = '字'.repeat(12000);
+  await expect(engine.run({ ...input, prompt: long })).resolves.toBe('ok');
+  await expect(engine.run({ ...input, prompt: 'next' })).resolves.toBe('ok');
+  expect(t.requests.map((r) => r.body.messages)).toEqual([
+    [{ role: 'user', content: long }],
+    [
+      { role: 'user', content: long },
+      { role: 'assistant', content: 'ok' },
+      { role: 'user', content: 'next' },
+    ],
+  ]);
   t.scope.key = undefined;
   await expect(engine.run(input)).rejects.toThrow();
-  expect(t.requests).toHaveLength(0);
 });
 
 it('sends only text, resumes private state and bounds complete pairs', async () => {
