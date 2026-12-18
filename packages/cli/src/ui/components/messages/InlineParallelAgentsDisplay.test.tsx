@@ -285,6 +285,24 @@ describe('<InlineParallelAgentsDisplay />', () => {
     expect(frame).toContain('Agent 1: abcd');
   });
 
+  it('strips escape sequences and control bytes from the activity cell (R13-1)', () => {
+    // The same hostile text as a model-authored activity description. The
+    // name-cell case above renders no activity, so on its own it says
+    // nothing about this cell's sanitizer.
+    const { lastFrame } = renderInline({
+      toolCalls: [oneAgentCall()],
+      config: configWithActivity({
+        name: 'shell',
+        description: 'a\x1b]0;pwned\x07b\x00c\x07d',
+      }),
+    });
+    const frame = lastFrame() ?? '';
+    expect(frame).not.toContain('pwned');
+    expect(frame).not.toContain('\x07');
+    expect(frame).not.toContain('\x00');
+    expect(frame).toContain('shell abcd');
+  });
+
   it('renders nothing for an empty toolCalls list', () => {
     const { lastFrame } = renderInline({ toolCalls: [] });
     expect(lastFrame() ?? '').toBe('');
