@@ -241,6 +241,17 @@ export async function routeManagedTrajectoryApi(page: Page) {
       return route.fulfill({ json: TRAJECTORY_TRANSCRIPT });
     if (path.endsWith('/session-activity/query'))
       return route.fulfill({ json: TRAJECTORY_ACTIVITY });
+    if (path.endsWith('/session-turn-timings/query'))
+      return route.fulfill({
+        json: {
+          schemaVersion: 1,
+          sessionId: 's1',
+          availability: 'not_recorded',
+          items: [],
+          hasMore: false,
+          nextCursor: null,
+        },
+      });
     if (path.endsWith('/session-stats/query'))
       return route.fulfill({ json: TRAJECTORY_STATS });
     if (path.endsWith('/deliverables/query'))

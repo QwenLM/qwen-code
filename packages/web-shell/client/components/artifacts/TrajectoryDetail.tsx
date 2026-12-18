@@ -19,6 +19,7 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
   CopyIcon,
+  ExternalLinkIcon,
   XIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
@@ -40,7 +41,20 @@ import {
   toolCallContent,
 } from './tool-call-content';
 import { phaseRowContent, turnPhaseFacts } from './turn-phase-detail';
+import {
+  resolveSafeTraceUrl,
+  toolPhaseFact,
+  type TraceUrlBuilder,
+} from './tool-phase-detail';
 import styles from './TrajectoryDetail.module.css';
+
+const PHASE_BAR_CLASSES = {
+  phaseBar: styles.phaseBar,
+  phaseSegment: styles.phaseSegment,
+  phaseLegend: styles.phaseLegend,
+  phaseLegendItem: styles.phaseLegendItem,
+  phaseDot: styles.phaseDot,
+};
 
 const EXPANDED_LENGTH = 40_000;
 
@@ -59,6 +73,10 @@ interface Fact {
   wide?: boolean;
 }
 
+type IdField =
+  | [label: string, value: string]
+  | [label: string, value: string, href: string];
+
 interface Section {
   key: string;
   label: string;
@@ -69,7 +87,7 @@ interface Section {
   diff?: string;
   /** Collapsed until opened: identifiers and lifecycle. */
   collapsed?: boolean;
-  fields?: Array<[label: string, value: string]>;
+  fields?: IdField[];
 }
 
 type Status = 'failed' | 'cancelled' | 'running';
@@ -86,12 +104,17 @@ function toolStatus(row: Extract<TrajectoryRow, { kind: 'tool' }>) {
 function idFields(
   t: Translate,
   ids: Array<[key: string, value: string | undefined]>,
-): Array<[string, string]> {
-  return ids.flatMap(([key, value]) =>
-    value
-      ? [[t(`trajectory.inspector.${key}`), value] as [string, string]]
-      : [],
-  );
+  buildTraceUrl?: TraceUrlBuilder,
+): IdField[] {
+  return ids.flatMap(([key, value]): IdField[] => {
+    if (!value) return [];
+    const label = t(`trajectory.inspector.${key}`);
+    if (key === 'traceId') {
+      const safeUrl = resolveSafeTraceUrl(value, buildTraceUrl);
+      if (safeUrl) return [[label, value, safeUrl]];
+    }
+    return [[label, value]];
+  });
 }
 
 /** A recorded value as written: strings unchanged, anything else as JSON. */
@@ -125,6 +148,7 @@ function rowContent(
   lifecycle: TrajectoryLifecycleEntry | undefined,
   t: Translate,
   language: string,
+  buildTraceUrl?: TraceUrlBuilder,
 ): { status?: Status; facts: Fact[]; sections: Section[] } {
   if (row.kind === 'request') {
     const { durationMs, startedAt, ttftMs } = row.timing;
@@ -202,13 +226,18 @@ function rowContent(
           key: 'ids',
           label: t('trajectory.detail.identifiers'),
           collapsed: true,
-          fields: idFields(t, [
-            ['executionId', row.executionId],
-            ['responseId', row.responseId],
-            ['promptId', row.promptId],
-            ['subagent', row.subagentId],
-            ['parentCall', row.parentToolCallId],
-          ]),
+          fields: idFields(
+            t,
+            [
+              ['executionId', row.executionId],
+              ['responseId', row.responseId],
+              ['promptId', row.promptId],
+              ['subagent', row.subagentId],
+              ['parentCall', row.parentToolCallId],
+              ['traceId', row.traceId],
+            ],
+            buildTraceUrl,
+          ),
         },
         ...(lifecycle
           ? [
@@ -250,6 +279,7 @@ function rowContent(
       tool.args?.directory;
     const pattern = tool.args?.pattern ?? tool.args?.query;
     const status = toolStatus(row);
+    const toolPhase = toolPhaseFact(row, t, PHASE_BAR_CLASSES);
     return {
       ...(status ? { status } : {}),
       facts: [
@@ -257,6 +287,7 @@ function rowContent(
           label: t('trajectory.inspector.duration'),
           value: timing ? formatDuration(timing.durationMs) : undefined,
         },
+        ...(toolPhase ? [toolPhase] : []),
         {
           label: t('trajectory.inspector.start'),
           value:
@@ -361,10 +392,15 @@ function rowContent(
           key: 'ids',
           label: t('trajectory.detail.identifiers'),
           collapsed: true,
-          fields: idFields(t, [
-            ['callId', block.toolCallId],
-            ['parentCall', block.parentToolCallId],
-          ]),
+          fields: idFields(
+            t,
+            [
+              ['callId', block.toolCallId],
+              ['parentCall', block.parentToolCallId],
+              ['traceId', row.traceId],
+            ],
+            buildTraceUrl,
+          ),
         },
       ],
     };
@@ -531,13 +567,7 @@ function turnFacts(
             ? formatDuration(turn.requestMs)
             : undefined,
     },
-    ...turnPhaseFacts(turn, t, requestRecordsAvailable, {
-      phaseBar: styles.phaseBar,
-      phaseSegment: styles.phaseSegment,
-      phaseLegend: styles.phaseLegend,
-      phaseLegendItem: styles.phaseLegendItem,
-      phaseDot: styles.phaseDot,
-    }),
+    ...turnPhaseFacts(turn, t, requestRecordsAvailable, PHASE_BAR_CLASSES),
   ];
 }
 
@@ -651,6 +681,7 @@ export function TrajectoryDetail({
   onClose,
   onStep,
   onFocusedUnmount,
+  buildTraceUrl,
 }: {
   /** For a turn, its prompt; absent when the window cut the turn's head off. */
   row?: TrajectoryRow;
@@ -676,6 +707,8 @@ export function TrajectoryDetail({
   /** Steps to the previous or next record in the list; absent for executions. */
   onStep?: (direction: 1 | -1) => void;
   onFocusedUnmount?: () => void;
+  /** Optional host callback mapping a validated W3C traceId to an http(s) URL. */
+  buildTraceUrl?: TraceUrlBuilder;
 }) {
   const { t, language } = useI18n();
   const [expanded, setExpanded] = useState(false);
@@ -726,7 +759,9 @@ export function TrajectoryDetail({
   const [missing, setMissing] = useState<TrajectoryRow>();
   const content = useMemo(() => {
     if (execution) return executionContent(execution, t, language);
-    const recorded = row ? rowContent(row, lifecycle, t, language) : undefined;
+    const recorded = row
+      ? rowContent(row, lifecycle, t, language, buildTraceUrl)
+      : undefined;
     if (recorded && row?.kind === 'tool' && rows) {
       const group = parallelGroup(rows, row);
       if (group) {
@@ -747,12 +782,43 @@ export function TrajectoryDetail({
       }
     }
     if (!turn) return recorded;
+    const baseSections = recorded?.sections ?? [];
+    const turnTraceFields = turn.traceId
+      ? idFields(t, [['traceId', turn.traceId]], buildTraceUrl)
+      : [];
+    let sections = baseSections;
+    if (turnTraceFields.length > 0) {
+      const existingIdsIndex = baseSections.findIndex(
+        (section) => section.key === 'ids',
+      );
+      if (existingIdsIndex >= 0) {
+        const existing = baseSections[existingIdsIndex]!;
+        sections = baseSections.map((section, index) =>
+          index === existingIdsIndex
+            ? {
+                ...existing,
+                fields: [...(existing.fields ?? []), ...turnTraceFields],
+              }
+            : section,
+        );
+      } else {
+        sections = [
+          ...baseSections,
+          {
+            key: 'ids',
+            label: t('trajectory.detail.identifiers'),
+            collapsed: true,
+            fields: turnTraceFields,
+          },
+        ];
+      }
+    }
     return {
       facts: [
         ...turnFacts(turn, t, requestRecordsAvailable),
         ...(recorded?.facts ?? []),
       ],
-      sections: recorded?.sections ?? [],
+      sections,
     };
   }, [
     execution,
@@ -763,6 +829,7 @@ export function TrajectoryDetail({
     t,
     language,
     requestRecordsAvailable,
+    buildTraceUrl,
   ]);
   const limit = expanded ? EXPANDED_LENGTH : MAX_DETAIL_LENGTH;
   const canExpand = !!content?.sections.some(
@@ -788,21 +855,36 @@ export function TrajectoryDetail({
     if (section.fields)
       return section.fields.length > 0 ? (
         <dl className={styles.ids}>
-          {section.fields.map(([label, value]) => (
+          {section.fields.map(([label, value, href]) => (
             <div key={label} className={styles.idRow}>
               <dt>{label}</dt>
-              <dd>{value}</dd>
-              <button
-                type="button"
-                className={styles.iconButton}
-                aria-label={t('trajectory.detail.copySection', {
-                  section: label,
-                })}
-                title={t('trajectory.detail.copySection', { section: label })}
-                onClick={() => void copy(value)}
-              >
-                <CopyIcon size={12} aria-hidden="true" />
-              </button>
+              <dd title={value}>{value}</dd>
+              <div className={styles.idRowActions}>
+                {href && (
+                  <a
+                    href={href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={styles.iconButton}
+                    data-testid="trajectory-trace-link"
+                    aria-label={t('trajectory.detail.openTrace')}
+                    title={t('trajectory.detail.openTrace')}
+                  >
+                    <ExternalLinkIcon size={12} aria-hidden="true" />
+                  </a>
+                )}
+                <button
+                  type="button"
+                  className={styles.iconButton}
+                  aria-label={t('trajectory.detail.copySection', {
+                    section: label,
+                  })}
+                  title={t('trajectory.detail.copySection', { section: label })}
+                  onClick={() => void copy(value)}
+                >
+                  <CopyIcon size={12} aria-hidden="true" />
+                </button>
+              </div>
             </div>
           ))}
         </dl>
