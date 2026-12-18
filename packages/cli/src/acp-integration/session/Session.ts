@@ -11672,6 +11672,13 @@ export class Session implements SessionContext {
       );
     }
 
+    if (options.newTurn && !message.some((part) => part.functionResponse)) {
+      const promptText = message
+        .map((part) => (typeof part.text === 'string' ? part.text : ''))
+        .join('\n');
+      await this.config.enableAutofixPrToolForPrompt?.(promptText);
+    }
+
     const chat = this.#getCurrentChat();
     const request = {
       message,
