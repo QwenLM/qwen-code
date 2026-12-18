@@ -22,6 +22,7 @@ import type {
   ManagedToolResultReader,
   ManagedWorkspaceArtifactReader,
 } from './managed-tool-result-types';
+import type { ManagedDeliverablesProvider } from './managed-deliverables-types';
 export type ManagedAgentSessionPhase =
   | 'created'
   | 'admitted'
@@ -57,6 +58,7 @@ export type ManagedInputBlock = components['schemas']['InputBlock'];
 export type ManagedSessionSkills =
   components['schemas']['WebShellSessionSkills'];
 export type ManagedSessionMcp = components['schemas']['PublicMcpCatalog'];
+export type ManagedSessionHooks = components['schemas']['PublicHookCatalog'];
 export type ManagedWorkspaceFileLocator =
   | { sessionId: string; workspaceId?: never; cwdRelative?: never }
   | { sessionId?: never; workspaceId: string; cwdRelative: string };
@@ -322,6 +324,7 @@ export type ManagedAgentSessionEventType =
   | 'cancelling'
   | 'cancelled'
   | 'action_updated'
+  | 'artifact_changed'
   | 'context_changed'
   | 'stream_gap';
 
@@ -528,6 +531,12 @@ export interface ManagedAgentProvider {
       options: ManagedAgentRequestOptions,
     ): Promise<ManagedSessionMcp>;
   };
+  readonly hooks?: {
+    list(
+      sessionId: string,
+      options: ManagedAgentRequestOptions,
+    ): Promise<ManagedSessionHooks>;
+  };
   /**
    * The authenticated transport for the client filesystem bridge. The browser
    * entry is gated on the deployment's client-files capability; this transport
@@ -670,6 +679,8 @@ export interface ManagedAgentProvider {
     ): Promise<void>;
   };
   readonly toolResults?: ManagedToolResultReader;
+  /** Session-scoped deliverable artifacts (distinct from raw stdout/stderr toolResults). */
+  readonly deliverables?: ManagedDeliverablesProvider;
   /** Present when the provider can list a Workspace's artifacts across Sessions. */
   readonly workspaceArtifacts?: ManagedWorkspaceArtifactReader;
   readonly terminal?: ManagedAgentTerminalProvider;
