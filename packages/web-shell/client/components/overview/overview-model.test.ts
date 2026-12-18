@@ -17,12 +17,16 @@ import {
   deriveSessionCards,
   deriveSessionPrSummary,
   getSessionIdentity,
+  getStackMemberLabel,
   isCancellableCard,
   isSessionLive,
+  isStackBlockingCard,
   matchesOverviewFilter,
   readGroupByParentPreference,
+  readOverviewGroupingPreference,
   STATUS_FILTERS,
   writeGroupByParentPreference,
+  writeOverviewGroupingPreference,
 } from './overview-model';
 
 function makeSession(
@@ -410,6 +414,11 @@ describe('overview-model parent/child grouping', () => {
       running: 1,
       background: 1,
       prAttention: 1,
+      queued: 0,
+      merged: 0,
+      mergeReady: 0,
+      blocked: 2,
+      downstreamAffected: 0,
     });
     expect(collapsed[2]!.isOrphanChild).toBe(true);
 
@@ -528,5 +537,532 @@ describe('overview-model parent/child grouping', () => {
 
     // Caller's input array remains untouched.
     expect(cards.map((card) => card.sessionId)).toEqual(originalOrder);
+  });
+});
+
+describe('overview-model stack derivation', () => {
+  it('attaches stack order and membership derived from stacked PR bases', () => {
+    const cards = deriveSessionCards(
+      [
+        makeSession('base', {
+          prs: [
+            makePr(701, {
+              headRefName: 'feat/base',
+              baseRefName: 'main',
+            }),
+          ],
+        }),
+        makeSession('middle', {
+          prs: [
+            makePr(702, {
+              headRefName: 'feat/middle',
+              baseRefName: 'feat/base',
+            }),
+          ],
+        }),
+        makeSession('top', {
+          prs: [
+            makePr(703, {
+              headRefName: 'feat/top',
+              baseRefName: 'feat/middle',
+            }),
+          ],
+        }),
+        makeSession('solo'),
+      ],
+      undefined,
+    );
+
+    const byId = new Map(cards.map((card) => [card.sessionId, card]));
+    expect(byId.get('base')?.stack).toMatchObject({
+      stackPosition: 1,
+      stackSize: 3,
+      stackChain: ['base', 'middle', 'top'],
+      upstreamSessionIds: [],
+      downstreamSessionIds: ['middle'],
+    });
+    expect(byId.get('middle')?.stack).toMatchObject({
+      stackPosition: 2,
+      stackSize: 3,
+      upstreamSessionIds: ['base'],
+      downstreamSessionIds: ['top'],
+    });
+    expect(byId.get('top')?.stack).toMatchObject({
+      stackPosition: 3,
+      stackSize: 3,
+      upstreamSessionIds: ['middle'],
+      downstreamSessionIds: [],
+    });
+    expect(byId.get('solo')?.stack).toBeUndefined();
+  });
+
+  it('attaches stacks derived from worktree bases and explicit dependencies', () => {
+    const cards = deriveSessionCards(
+      [
+        makeSession('wt-parent', {
+          worktree: {
+            slug: 'wt-parent',
+            path: '/tmp/wt-parent',
+            branch: 'feat/wt-parent',
+          },
+        }),
+        makeSession('wt-child', {
+          worktree: {
+            slug: 'wt-child',
+            path: '/tmp/wt-child',
+            branch: 'feat/wt-child',
+            baseBranch: 'feat/wt-parent',
+          },
+        }),
+        makeSession('dep-parent'),
+        makeSession('dep-child', { dependsOnSessionIds: ['dep-parent'] }),
+      ],
+      undefined,
+    );
+
+    const byId = new Map(cards.map((card) => [card.sessionId, card]));
+    expect(byId.get('wt-child')?.stack).toMatchObject({
+      stackPosition: 2,
+      stackSize: 2,
+      upstreamSessionIds: ['wt-parent'],
+    });
+    expect(byId.get('dep-child')?.stack).toMatchObject({
+      stackPosition: 2,
+      stackSize: 2,
+      upstreamSessionIds: ['dep-parent'],
+    });
+  });
+});
+
+describe('overview-model stack grouping', () => {
+  it('folds a stack under its bottom member with a stack-wide aggregate and chain order', () => {
+    const cards = deriveSessionCards(
+      [
+        makeSession('solo', {
+          displayName: 'Solo',
+          updatedAt: '2026-12-14T12:00:00Z',
+        }),
+        makeSession('a2', {
+          hasTurnError: true,
+          updatedAt: '2026-12-14T10:05:00Z',
+          prs: [
+            makePr(802, {
+              headRefName: 'feat/a2',
+              baseRefName: 'feat/a1',
+            }),
+          ],
+        }),
+        makeSession('a1', {
+          updatedAt: '2026-12-14T10:00:00Z',
+          prs: [
+            makePr(801, {
+              headRefName: 'feat/a1',
+              baseRefName: 'main',
+            }),
+          ],
+        }),
+        makeSession('a3', {
+          hasActivePrompt: true,
+          updatedAt: '2026-12-14T10:10:00Z',
+          prs: [
+            makePr(803, {
+              headRefName: 'feat/a3',
+              baseRefName: 'feat/a2',
+            }),
+          ],
+        }),
+      ],
+      undefined,
+    );
+
+    const collapsed = buildOverviewDisplayRows(cards, {
+      groupByParent: false,
+      groupByStack: true,
+      expandedParentIds: new Set(),
+    });
+    expect(collapsed.map((row) => row.card.sessionId)).toEqual(['a1', 'solo']);
+    expect(collapsed[0]).toMatchObject({
+      isGroupParent: true,
+      groupKind: 'stack',
+      depth: 0,
+      isExpanded: false,
+      childAggregate: {
+        total: 3,
+        attention: 0,
+        error: 1,
+        running: 1,
+        background: 0,
+        prAttention: 0,
+        downstreamAffected: 1,
+      },
+    });
+    expect(collapsed[0]!.groupMembers?.map((card) => card.sessionId)).toEqual([
+      'a1',
+      'a2',
+      'a3',
+    ]);
+
+    const expanded = buildOverviewDisplayRows(cards, {
+      groupByParent: false,
+      groupByStack: true,
+      expandedParentIds: new Set([getSessionIdentity(collapsed[0]!.card)]),
+    });
+    expect(expanded.map((row) => [row.card.sessionId, row.depth])).toEqual([
+      ['a1', 0],
+      ['a2', 1],
+      ['a3', 1],
+      ['solo', 0],
+    ]);
+
+    // Filtering away the bottom member re-roots the group at the first visible
+    // member, while a single visible member stays an ungrouped row.
+    const partial = buildOverviewDisplayRows(
+      cards.filter((card) => card.sessionId !== 'a1'),
+      {
+        groupByParent: false,
+        groupByStack: true,
+        expandedParentIds: new Set(),
+      },
+    );
+    expect(partial[0]!.card.sessionId).toBe('a2');
+    expect(partial[0]!.isGroupParent).toBe(true);
+    expect(partial[0]!.childAggregate?.total).toBe(2);
+
+    const single = buildOverviewDisplayRows(
+      cards.filter((card) => card.sessionId === 'a2'),
+      {
+        groupByParent: false,
+        groupByStack: true,
+        expandedParentIds: new Set(),
+      },
+    );
+    expect(single[0]).toMatchObject({
+      card: { sessionId: 'a2' },
+      isGroupParent: false,
+    });
+    expect(single[0]!.groupKind).toBeUndefined();
+  });
+
+  it('aggregates merge progress, queued prompts, and deduplicated blockers for stack and parent groups', () => {
+    const mergedPr = makePr(901, {
+      state: 'merged',
+      headRefName: 'feat/a1',
+      baseRefName: 'main',
+    });
+    const readyPr = makePr(902, {
+      headRefName: 'feat/a2',
+      baseRefName: 'feat/a1',
+      activity: {
+        observedAt: '2026-12-14T10:00:00Z',
+        commentsObservedAt: '2026-12-14T10:00:00Z',
+        mergeStateStatus: 'clean',
+        unresolvedReviewThreads: 0,
+      },
+    });
+    const failingPr = makePr(903, {
+      headRefName: 'feat/a3',
+      baseRefName: 'feat/a2',
+      activity: {
+        observedAt: '2026-12-14T10:00:00Z',
+        checks: 'failing',
+        failingChecksTotal: 1,
+      },
+    });
+    const stackCards = deriveSessionCards(
+      [
+        makeSession('a1', { prs: [mergedPr] }),
+        makeSession('a2', { prs: [readyPr] }),
+        makeSession('a3', { prs: [failingPr], pendingPromptCount: 2 }),
+      ],
+      undefined,
+    );
+    const stackRows = buildOverviewDisplayRows(stackCards, {
+      groupByParent: false,
+      groupByStack: true,
+      expandedParentIds: new Set(),
+    });
+    expect(stackRows[0]!.childAggregate).toEqual({
+      total: 3,
+      attention: 0,
+      error: 0,
+      running: 0,
+      background: 0,
+      prAttention: 1,
+      queued: 2,
+      merged: 1,
+      mergeReady: 1,
+      blocked: 1,
+      downstreamAffected: 0,
+    });
+
+    const parentCards = deriveSessionCards(
+      [
+        makeSession('parent'),
+        makeSession('child-wait', {
+          parentSessionId: 'parent',
+          isWaitingForPermission: true,
+        }),
+        makeSession('child-blocked', {
+          parentSessionId: 'parent',
+          hasTurnError: true,
+          prs: [
+            makePr(904, {
+              activity: {
+                observedAt: '2026-12-14T10:00:00Z',
+                checks: 'failing',
+              },
+            }),
+          ],
+        }),
+      ],
+      undefined,
+    );
+    const parentRows = buildOverviewDisplayRows(parentCards, {
+      groupByParent: true,
+      expandedParentIds: new Set(),
+    });
+    // child-blocked is both an error and a PR alert, but counts once as blocked.
+    expect(parentRows[0]!.childAggregate).toMatchObject({
+      total: 2,
+      attention: 1,
+      error: 1,
+      prAttention: 1,
+      blocked: 2,
+      downstreamAffected: 0,
+    });
+  });
+
+  it('derives upstream wait counts, downstream impact, and treats merged members as unblocked', () => {
+    const cards = deriveSessionCards(
+      [
+        makeSession('base', {
+          prs: [
+            makePr(1001, {
+              headRefName: 'f1',
+              baseRefName: 'main',
+              activity: {
+                observedAt: '2026-12-14T10:00:00Z',
+                checks: 'failing',
+              },
+            }),
+          ],
+        }),
+        makeSession('mid', {
+          prs: [makePr(1002, { headRefName: 'f2', baseRefName: 'f1' })],
+        }),
+        makeSession('top', {
+          hasTurnError: true,
+          prs: [makePr(1003, { headRefName: 'f3', baseRefName: 'f2' })],
+        }),
+        makeSession('tip', {
+          prs: [makePr(1004, { headRefName: 'f4', baseRefName: 'f3' })],
+        }),
+      ],
+      undefined,
+    );
+    const byId = new Map(cards.map((card) => [card.sessionId, card]));
+    expect(isStackBlockingCard(byId.get('base')!)).toBe(true);
+    expect(byId.get('base')?.stackImpact).toEqual({
+      blockedUpstreamCount: 0,
+      downstreamCount: 3,
+    });
+    expect(byId.get('mid')?.stackImpact).toEqual({
+      blockedUpstreamCount: 1,
+      downstreamCount: 2,
+    });
+    expect(byId.get('top')?.stackImpact).toEqual({
+      blockedUpstreamCount: 1,
+      downstreamCount: 1,
+    });
+    expect(byId.get('tip')?.stackImpact).toEqual({
+      blockedUpstreamCount: 2,
+      downstreamCount: 0,
+    });
+    const rows = buildOverviewDisplayRows(cards, {
+      groupByParent: false,
+      groupByStack: true,
+      expandedParentIds: new Set(),
+    });
+    expect(rows[0]!.card.sessionId).toBe('base');
+    expect(rows[0]!.childAggregate).toMatchObject({
+      blocked: 2,
+      downstreamAffected: 3,
+    });
+
+    const mergedCards = deriveSessionCards(
+      [
+        makeSession('m-base', {
+          hasTurnError: true,
+          prs: [
+            makePr(1011, {
+              state: 'merged',
+              headRefName: 'g1',
+              baseRefName: 'main',
+            }),
+          ],
+        }),
+        makeSession('m-tip', {
+          prs: [makePr(1012, { headRefName: 'g2', baseRefName: 'g1' })],
+        }),
+      ],
+      undefined,
+    );
+    const mergedById = new Map(
+      mergedCards.map((card) => [card.sessionId, card]),
+    );
+    expect(isStackBlockingCard(mergedById.get('m-base')!)).toBe(false);
+    expect(mergedById.get('m-tip')?.stackImpact).toEqual({
+      blockedUpstreamCount: 0,
+      downstreamCount: 0,
+    });
+
+    const partiallyMergedCards = deriveSessionCards(
+      [
+        makeSession('p-base', {
+          prs: [
+            makePr(1021, {
+              headRefName: 'h1',
+              baseRefName: 'main',
+              activity: {
+                observedAt: '2026-12-14T10:00:00Z',
+                checks: 'failing',
+              },
+            }),
+          ],
+        }),
+        makeSession('p-mid', {
+          prs: [makePr(1022, { headRefName: 'h2', baseRefName: 'h1' })],
+        }),
+        makeSession('p-top', {
+          prs: [
+            makePr(1023, {
+              state: 'merged',
+              headRefName: 'h3',
+              baseRefName: 'h2',
+            }),
+          ],
+        }),
+      ],
+      undefined,
+    );
+    const partiallyMergedById = new Map(
+      partiallyMergedCards.map((card) => [card.sessionId, card]),
+    );
+    expect(partiallyMergedById.get('p-base')?.stackImpact).toEqual({
+      blockedUpstreamCount: 0,
+      downstreamCount: 1,
+    });
+  });
+
+  it('keeps parallel branch siblings out of each other’s stack impact', () => {
+    const sessions = [
+      makeSession('base', {
+        prs: [
+          makePr(1101, {
+            headRefName: 'f1',
+            baseRefName: 'main',
+            activity: {
+              observedAt: '2026-12-14T10:00:00Z',
+              checks: 'failing',
+            },
+          }),
+        ],
+      }),
+      makeSession('branch-a', {
+        prs: [makePr(1102, { headRefName: 'fa', baseRefName: 'f1' })],
+      }),
+      makeSession('branch-b', {
+        prs: [makePr(1103, { headRefName: 'fb', baseRefName: 'f1' })],
+      }),
+    ];
+    for (const ordered of [sessions, [...sessions].reverse()]) {
+      const cards = deriveSessionCards(ordered, undefined);
+      const byId = new Map(cards.map((card) => [card.sessionId, card]));
+      expect(byId.get('base')?.stackImpact).toEqual({
+        blockedUpstreamCount: 0,
+        downstreamCount: 2,
+      });
+      expect(byId.get('branch-a')?.stackImpact).toEqual({
+        blockedUpstreamCount: 1,
+        downstreamCount: 0,
+      });
+      expect(byId.get('branch-b')?.stackImpact).toEqual({
+        blockedUpstreamCount: 1,
+        downstreamCount: 0,
+      });
+    }
+
+    const explicitCards = deriveSessionCards(
+      [
+        makeSession('dep-base', {
+          prs: [
+            makePr(1111, {
+              headRefName: 'g1',
+              baseRefName: 'main',
+              activity: {
+                observedAt: '2026-12-14T10:00:00Z',
+                checks: 'failing',
+              },
+            }),
+          ],
+        }),
+        makeSession('dep-a', { dependsOnSessionIds: ['dep-base'] }),
+        makeSession('dep-b', { dependsOnSessionIds: ['dep-base'] }),
+      ],
+      undefined,
+    );
+    const explicitById = new Map(
+      explicitCards.map((card) => [card.sessionId, card]),
+    );
+    expect(explicitById.get('dep-a')?.stackImpact).toEqual({
+      blockedUpstreamCount: 1,
+      downstreamCount: 0,
+    });
+    expect(explicitById.get('dep-b')?.stackImpact).toEqual({
+      blockedUpstreamCount: 1,
+      downstreamCount: 0,
+    });
+  });
+
+  it('labels stack members with the latest non-review PR', () => {
+    const card = deriveSessionCards(
+      [
+        makeSession('s', {
+          displayName: 'Session',
+          prs: [makePr(71), makePr(72), makePr(73, { source: 'review' })],
+        }),
+      ],
+      undefined,
+    )[0]!;
+    expect(getStackMemberLabel(card, 's')).toBe('#72');
+    const reviewOnly = deriveSessionCards(
+      [
+        makeSession('r', {
+          displayName: 'Review',
+          prs: [makePr(74, { source: 'review' })],
+        }),
+      ],
+      undefined,
+    )[0]!;
+    expect(getStackMemberLabel(reviewOnly, 'r')).toBe('Review');
+    expect(getStackMemberLabel(undefined, 'abcdef123456')).toBe('abcdef12');
+  });
+
+  it('persists flat, parent, and stack grouping in the legacy preference key', () => {
+    window.localStorage.clear();
+    expect(readOverviewGroupingPreference()).toBe('flat');
+    writeOverviewGroupingPreference('parent');
+    expect(readOverviewGroupingPreference()).toBe('parent');
+    expect(readGroupByParentPreference()).toBe(true);
+    writeOverviewGroupingPreference('stack');
+    expect(readOverviewGroupingPreference()).toBe('stack');
+    expect(readGroupByParentPreference()).toBe(false);
+    expect(
+      window.localStorage.getItem(
+        'qwen-web-shell-session-overview-group-by-parent',
+      ),
+    ).toBe('stack');
+    writeOverviewGroupingPreference('flat');
+    expect(readOverviewGroupingPreference()).toBe('flat');
   });
 });

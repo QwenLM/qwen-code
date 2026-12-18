@@ -7,19 +7,31 @@ import {
 } from './shadowDom';
 
 describe('isPluginShadowPanel', () => {
-  it.each(['plugins', 'extensions', 'mcp', 'skills', 'agents', 'channels'])(
-    'includes the %s management surface',
-    (panel) => {
-      expect(isPluginShadowPanel(panel)).toBe(true);
-    },
-  );
+  it.each([
+    'plugins',
+    'extensions',
+    'mcp',
+    'skills',
+    'agents',
+    'channels',
+    'channel-events',
+  ])('includes the %s management surface', (panel) => {
+    expect(isPluginShadowPanel(panel)).toBe(true);
+  });
 
-  it.each([null, 'settings', 'status', 'sessions'])(
-    'excludes the %s non-plugin surface',
-    (panel) => {
-      expect(isPluginShadowPanel(panel)).toBe(false);
-    },
-  );
+  it.each([
+    null,
+    'settings',
+    'status',
+    'sessions',
+    'monitor',
+    'event-inbox',
+    'live',
+    'workspaces',
+    'custom:demo',
+  ])('excludes the %s non-plugin surface', (panel) => {
+    expect(isPluginShadowPanel(panel)).toBe(false);
+  });
 });
 
 describe('resolveWebShellShadowDom', () => {
