@@ -42,15 +42,10 @@ const mockQr = vi.hoisted(() => ({
   ),
   setErrorLevel: vi.fn(),
 }));
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    openBrowserSecurely: mockOpenBrowserSecurely,
-    shouldLaunchBrowser: mockShouldLaunchBrowser,
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/utils/secure-browser-launcher.js', () => ({
+  openBrowserSecurely: mockOpenBrowserSecurely,
+  shouldLaunchBrowser: mockShouldLaunchBrowser,
+}));
 vi.mock('qrcode-terminal', () => ({ default: mockQr }));
 vi.mock('../serve/run-qwen-serve.js', () => ({
   runQwenServe: mockRunQwenServe,
@@ -401,6 +396,13 @@ describe('serve command args', () => {
   it('defaults authenticated open to disabled', () => {
     const parsed = buildParser().parseSync('');
     expect(parsed['open-with-auth']).toBe(false);
+  });
+
+  it.each([
+    '--managed-runtime-broker-require-tls=',
+    '--managed-runtime-broker-require-tls=flase',
+  ])('rejects an invalid transport setting %s', (flag) => {
+    expect(() => buildParser().parseSync([flag])).toThrow();
   });
 
   it('parses standalone --open-with-auth', () => {
@@ -1602,6 +1604,22 @@ describe('serve rate limit env parsing', () => {
       handler(argv as Parameters<typeof handler>[0]),
     ).rejects.toThrow('process.exit(1) called');
     expect(mockRunQwenServe).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['', true],
+    ['--managed-runtime-broker-require-tls=false', false],
+  ])('passes Hosted Harness Broker TLS policy for "%s"', async (args, tls) => {
+    mockRunQwenServe.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:4170/',
+      webShellMounted: false,
+    });
+    await startServeHandlerWithArgs(
+      `--profile hosted-harness --no-web ${args}`,
+    );
+    expect(mockRunQwenServe.mock.calls[0]?.[0]).toMatchObject({
+      managedRuntimeBrokerRequireTls: tls,
+    });
   });
 
   it('takes the Broker pair from the environment and removes it', async () => {

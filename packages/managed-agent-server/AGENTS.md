@@ -12,7 +12,7 @@ DataWorks and other product-specific integrations outside this module. Preserve
 the ownership boundary between control-plane lifecycle state, Runtime Broker
 execution bindings, and Hosted Harness execution:
 
-- The reactor builds twelve production modules plus unpublished `verification`;
+- The reactor builds thirteen production modules plus unpublished `verification`;
   preserve the dependency and package-ownership matrix in the
   [README module table](README.md#maven-modules-and-java-packages) and
   `ModuleArchitectureTest` (each production Java package belongs to one module;
@@ -163,7 +163,9 @@ rather than substituting H2 or claiming acceptance.
 
 Before MySQL tests, verify MySQL 8.4, task-owned credentials/permissions, and
 required server settings (`max_allowed_packet >= 134217728` for large-object
-cases; Linux CI uses `--innodb-use-native-aio=0` and `--skip-log-bin`;
+cases; `--transaction-isolation=READ-COMMITTED` so raw test connections satisfy
+the session isolation contract; Linux CI uses `--innodb-use-native-aio=0` and
+`--skip-log-bin`;
 multi-fork runs require one MySQL instance per fork to isolate server-wide
 deadlock counters). Hand-started instances must follow the
 [disposable MySQL safety procedure](README.md#disposable-mysql-safety): capped
@@ -194,15 +196,15 @@ adding modules.
   RocketMQ soft-degrade and bounded producer retries — never rely on
   single-node in-memory authority); preserve retryable HTTP 503
   `tenant_guard_contended` semantics under contention.
-- Server and Broker share the frozen
-  [V1 schema baseline](persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql)
-  (`ManagedSchema.FROZEN_V1_SHA256`, enforced at migration discovery before fresh
-  initialization or Flyway baseline) and fold ordered `V2+` Flyway SQL migrations
-  on top of it. Do not edit `V1__managed_schema.sql` in place — modifying an
-  already-applied baseline breaks local H2 dogfooding catalogs with Flyway
-  checksum mismatches; add an incremental `V2__<description>.sql` migration under
-  `persistence/src/main/resources/db/managed-schema/` instead, and verify H2
-  upgrade continuity from the frozen V1 snapshot. Keep DDL conventions (no foreign
+- Server and Broker share the
+  [V1 schema baseline](persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql),
+  pinned by `ManagedSchema.FROZEN_V1_SHA256` (enforced at migration discovery
+  before fresh initialization or Flyway baseline); the loader still folds ordered
+  `V2+` Flyway SQL migrations on top of it. Until the first formal Managed Agent
+  release, change `V1__managed_schema.sql` in place instead of adding `V2+`
+  migrations, re-pin `FROZEN_V1_SHA256` in the same change, and recreate
+  development catalogs, including local H2 dogfooding catalogs, created from an
+  earlier V1. Keep DDL conventions (no foreign
   keys, `is_*` unsigned boolean columns, unsigned nonnegative counters/versions,
   `pk_`/`uk_`/`idx_` naming, strict MySQL `sql_mode`) and `ManagedSchemaContract`
   validation synchronized across Server and Broker. Preserve fail-closed refusal

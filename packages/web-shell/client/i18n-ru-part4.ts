@@ -42,6 +42,10 @@ export const RU_PART4: Record<
   'sidebar.clients': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'клиент', 'клиента', 'клиентов')}`,
   'sidebar.running': 'Выполняется',
+  'retryStatus.compact': (v) => {
+    const reason = v?.['reason'];
+    return `Повтор (${v?.attempt ?? 0}/${v?.maxRetries ?? 0}${reason ? ` · ${reason}` : ''})`;
+  },
   'sidebar.activeWork': 'Активная работа',
   'sidebar.activityUnknown': 'Фоновая активность неизвестна',
   'sidebar.waitingForApproval': 'Ожидание подтверждения',
@@ -214,6 +218,7 @@ export const RU_PART4: Record<
   'background.peerProcess': (v) => `Процесс (${v?.who ?? ''})`,
   'background.source': 'Источник',
   'background.pending': 'Ожидает обработки',
+  'background.pendingCompact': 'Ожидает',
   'background.rounds.shell': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'цикл фоновой команды shell', 'цикла фоновых команд shell', 'циклов фоновых команд shell')}`,
   'background.rounds.monitor': (v) =>

@@ -53,6 +53,11 @@ final class ManagedSchemaCatalog {
                             + " refused before DDL");
                 }
             }
+            String isolation = sessionTransactionIsolation(connection);
+            if (isolation == null || !"READ-COMMITTED".equalsIgnoreCase(isolation.trim())) {
+                throw new SQLException("Managed schema requires READ COMMITTED transaction isolation"
+                        + " for the current session; refused before DDL");
+            }
             if (isMariaDb(connection)) {
                 try (var statement = connection.prepareStatement(
                         "SELECT @@GLOBAL.check_constraint_checks, @@SESSION.check_constraint_checks");
@@ -63,6 +68,17 @@ final class ManagedSchemaCatalog {
                     }
                 }
             }
+        }
+    }
+
+    private static String sessionTransactionIsolation(Connection connection) throws SQLException {
+        // Query the server session variable directly instead of Connection.getTransactionIsolation(),
+        // which pooled wrappers such as Druid cache at physical connection creation time.
+        try (var statement = isMariaDb(connection)
+                        ? connection.prepareStatement("SELECT @@SESSION.tx_isolation")
+                        : connection.prepareStatement("SELECT @@SESSION.transaction_isolation");
+                var result = statement.executeQuery()) {
+            return result.next() ? result.getString(1) : null;
         }
     }
 
@@ -276,17 +292,24 @@ final class ManagedSchemaCatalog {
         boolean nativeDatabase = "MySQL".equals(connection.getMetaData().getDatabaseProductName())
                 || isMariaDb(connection);
         if (nativeDatabase) {
+            // Do not baseline a history-free catalog before its workspace collation matches V5.
+            boolean checkWorkspaceId = "ma_workspace".equals(name) && table.columns().stream()
+                    .anyMatch(column -> "workspace_id".equals(column.name()) && column.collation() == null);
             try (var statement =
                     connection.prepareStatement(
-                            "SELECT COLUMN_NAME,COLUMN_TYPE FROM INFORMATION_SCHEMA.COLUMNS"
+                            "SELECT COLUMN_NAME,COLUMN_TYPE,COLLATION_NAME FROM INFORMATION_SCHEMA.COLUMNS"
                                     + " WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?")) {
                 statement.setString(1, schema(connection));
                 statement.setString(2, name);
                 try (var result = statement.executeQuery()) {
                     while (result.next()) {
-                        unsigned.put(
-                                lower(result.getString(1)),
-                                lower(result.getString(2)).contains("unsigned"));
+                        String column = lower(result.getString(1));
+                        unsigned.put(column, lower(result.getString(2)).contains("unsigned"));
+                        if (checkWorkspaceId && "workspace_id".equals(column)
+                                && !"utf8mb4_bin".equalsIgnoreCase(result.getString(3))) {
+                            throw new SQLException("Managed schema collation differs: ma_workspace.workspace_id"
+                                    + " must use utf8mb4_bin");
+                        }
                     }
                 }
             }
@@ -523,7 +546,7 @@ final class ManagedSchemaCatalog {
         try (var statement =
                 connection.prepareStatement(
                         "SELECT t.CONSTRAINT_NAME, c.CHECK_CLAUSE, " + enforcement + " FROM"
-                            + " INFORMATION_SCHEMA.TABLE_CONSTRAINTS t JOIN"
+                            + " INFORMATION_SCHEMA.TABLE_CONSTRAINTS t LEFT JOIN"
                             + " INFORMATION_SCHEMA.CHECK_CONSTRAINTS c ON c.CONSTRAINT_SCHEMA ="
                             + " t.CONSTRAINT_SCHEMA AND c.CONSTRAINT_NAME = t.CONSTRAINT_NAME WHERE"
                             + " t.TABLE_SCHEMA = ? AND t.TABLE_NAME = ? AND t.CONSTRAINT_TYPE ="
@@ -532,13 +555,16 @@ final class ManagedSchemaCatalog {
             statement.setString(2, storedName(connection, name));
             try (var result = statement.executeQuery()) {
                 while (result.next()) {
-                    if ("YES".equalsIgnoreCase(result.getString(3))) {
-                        actual.put(lower(result.getString(1)), result.getString(2));
-                    }
+                    // A disabled or unreadable CHECK is present and must still fail validation.
+                    boolean enforced = "YES".equalsIgnoreCase(result.getString(3));
+                    actual.put(lower(result.getString(1)), enforced ? result.getString(2) : null);
                 }
             }
         }
         for (CheckSpec check : checks) {
+            if (!actual.containsKey(check.name())) {
+                continue;
+            }
             String expression = check.expression();
             String stored = actual.get(check.name());
             List<String> expected = expressionTokens(expression);
@@ -553,7 +579,7 @@ final class ManagedSchemaCatalog {
                                 + "."
                                 + check.name()
                                 + " expected="
-                                + expressionTokens(expression)
+                                + expected
                                 + " actual="
                                 + (stored == null ? null : expressionTokens(stored)));
             }
