@@ -269,4 +269,21 @@ describe('idle eviction local eligibility clauses', () => {
       }),
     ).toBe(true);
   });
+
+  it('lets orphaned active-work children bypass hasRunningBackgroundTasks without bypassing other blockers', () => {
+    const runningTasks = entry({ hasRunningBackgroundTasks: true });
+    expect(hasLocalIdleEvictionBlocker(runningTasks, new Map())).toBe(true);
+    expect(
+      hasLocalIdleEvictionBlocker(runningTasks, new Map(), {
+        ignoreRunningBackgroundTasks: true,
+      }),
+    ).toBe(false);
+    expect(
+      hasLocalIdleEvictionBlocker(
+        entry({ hasRunningBackgroundTasks: true, promptActive: true }),
+        new Map(),
+        { ignoreRunningBackgroundTasks: true },
+      ),
+    ).toBe(true);
+  });
 });

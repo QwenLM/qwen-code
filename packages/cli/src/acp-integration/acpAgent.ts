@@ -598,6 +598,7 @@ import {
   AGENT_SESSION_SOURCE_TYPE,
 } from '../runtime/agent-session-source.js';
 import {
+  ACTIVE_WORK_ALLOW_SHELL_ONLY_HOLDS_PARAM,
   ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM,
   ACTIVE_WORK_HEARTBEAT_META_KEY,
   ACTIVE_WORK_HEARTBEAT_VERSION,
@@ -1000,31 +1001,7 @@ async function shutdownSessionConfig(config: Config): Promise<void> {
   }
 }
 
-async function waitForSessionDrain(
-  operation: Promise<void>,
-  timeoutMs: number,
-  kind: 'close' | 'restore',
-  displayTimeoutMs?: number,
-): Promise<void> {
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () =>
-        reject(
-          new Error(
-            `Session ${kind} timed out after ${displayTimeoutMs ?? timeoutMs}ms`,
-          ),
-        ),
-      timeoutMs,
-    );
-    timer.unref();
-  });
-  try {
-    await Promise.race([operation, timeout]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
+import { waitForSessionDrain } from './session-close-gate.js';
 
 async function beginSessionCloseAfterCurrentGate(
   session: Session,
@@ -5200,6 +5177,7 @@ class QwenAgent implements Agent {
        * unset and keep their force semantics.
        */
       onlyIfUnheld?: boolean;
+      allowShellOnlyHolds?: boolean;
       /**
        * Skip the #13004 memory flush — process teardown, where the design
        * record already counts skipped turns as lost. The generation aborts
@@ -5258,6 +5236,9 @@ class QwenAgent implements Agent {
     if (opts?.onlyIfUnheld) {
       const holds = session.collectActiveWorkHolds({
         includeScheduledTasks: true,
+        ...(opts.allowShellOnlyHolds === true
+          ? { ignoreRunningBackgroundShells: true }
+          : {}),
       });
       if (holds.length > 0) {
         cancelClose();
@@ -5277,6 +5258,9 @@ class QwenAgent implements Agent {
         );
         const holds = session.collectActiveWorkHolds({
           includeScheduledTasks: true,
+          ...(opts.allowShellOnlyHolds === true
+            ? { ignoreRunningBackgroundShells: true }
+            : {}),
         });
         if (holds.length > 0) {
           return { closed: false, holds };
@@ -5368,6 +5352,9 @@ class QwenAgent implements Agent {
           if (opts?.onlyIfUnheld) {
             const holds = session.collectActiveWorkHolds({
               includeScheduledTasks: true,
+              ...(opts.allowShellOnlyHolds === true
+                ? { ignoreRunningBackgroundShells: true }
+                : {}),
             });
             if (holds.length > 0) {
               return { closed: false, holds };
@@ -13587,12 +13574,15 @@ class QwenAgent implements Agent {
           );
         }
         const operationId = params['retirementOperationId'];
+        const allowShellOnlyHolds =
+          params[ACTIVE_WORK_ALLOW_SHELL_ONLY_HOLDS_PARAM] === true;
         if (
           operationId !== undefined &&
           (typeof operationId !== 'string' ||
             operationId.length !== 36 ||
             params['requireFlush'] !== true ||
             params[ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM] !== true ||
+            allowShellOnlyHolds ||
             cancelReason !== undefined)
         )
           throw RequestError.invalidParams(
@@ -13604,6 +13594,7 @@ class QwenAgent implements Agent {
           ...(cancelReason === 'user' ? { cancelReason } : {}),
           requireFlush: params['requireFlush'] === true,
           onlyIfUnheld: params[ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM] === true,
+          ...(allowShellOnlyHolds ? { allowShellOnlyHolds: true } : {}),
           ...(typeof rawDrainTimeoutMs === 'number'
             ? { drainTimeoutMs: rawDrainTimeoutMs }
             : {}),
