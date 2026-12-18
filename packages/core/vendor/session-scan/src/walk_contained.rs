@@ -49,6 +49,7 @@ pub(crate) struct WalkContainedArgs {
     pub(crate) max_depth: Option<usize>,
     pub(crate) max_entries: Option<usize>,
     pub(crate) threads: Option<usize>,
+    pub(crate) fallback_on_dir_symlink: bool,
 }
 
 pub(crate) fn parse_walk_contained_args(args: &[String]) -> Result<WalkContainedArgs, String> {
@@ -61,6 +62,7 @@ pub(crate) fn parse_walk_contained_args(args: &[String]) -> Result<WalkContained
     let mut max_depth: Option<usize> = None;
     let mut max_entries: Option<usize> = None;
     let mut threads: Option<usize> = None;
+    let mut fallback_on_dir_symlink = false;
 
     let mut i = 0usize;
     while i < args.len() {
@@ -126,6 +128,9 @@ pub(crate) fn parse_walk_contained_args(args: &[String]) -> Result<WalkContained
                     None => return Err("invalid --threads".to_string()),
                 }
             }
+            "--fallback-on-dir-symlink" => {
+                fallback_on_dir_symlink = true;
+            }
             other => {
                 if search_dir.is_none() && !other.starts_with('-') {
                     search_dir = Some(other.to_string());
@@ -156,6 +161,7 @@ pub(crate) fn parse_walk_contained_args(args: &[String]) -> Result<WalkContained
         max_depth,
         max_entries,
         threads,
+        fallback_on_dir_symlink,
     })
 }
 
@@ -623,11 +629,13 @@ struct WalkShared<'a, W: Write> {
     skip_dir_names: HashSet<String>,
     max_depth: Option<usize>,
     max_entries: Option<usize>,
+    fallback_on_dir_symlink: bool,
     queue_lock: Mutex<WalkQueue>,
     queue_cv: Condvar,
     out_lock: Mutex<OutState<W>>,
     stop_flag: AtomicBool,
     non_utf8: AtomicBool,
+    dir_symlink_unsupported: AtomicBool,
     cancel: &'a AtomicBool,
 }
 
@@ -892,6 +900,25 @@ fn process_dir_item<W: Write>(
                 git_ignore: git_layer.clone(),
             });
         } else {
+            if shared.fallback_on_dir_symlink
+                && ft.is_symlink()
+                && fs::metadata(&entry_path).map(|m| m.is_dir()).unwrap_or(false)
+            {
+                let needs_fallback = match shared.canonical_root.as_ref() {
+                    Some(root) => fs::canonicalize(&entry_path)
+                        .map(|real| is_within_canonical_root(&real, root))
+                        .unwrap_or(false),
+                    None => true,
+                };
+                if needs_fallback {
+                    shared
+                        .dir_symlink_unsupported
+                        .store(true, Ordering::Release);
+                    shared.signal_stop();
+                    return;
+                }
+            }
+
             // Regular file, symlink (including outward/dangling), or other
             // non-directory entry inside an already-verified parent directory.
             let rel_path = if item.rel_from_search.is_empty() {
@@ -952,13 +979,12 @@ pub(crate) fn walk_contained_to_writer<W: Write + Send>(
             return write_done_frame(&mut out, false, 0, false);
         }
     };
-    let search_meta = match fs::metadata(&canonical_search) {
-        Ok(m) if m.is_dir() => m,
-        _ => {
-            return write_done_frame(&mut out, false, 0, false);
-        }
-    };
-    let _ = search_meta;
+    if !fs::metadata(&canonical_search)
+        .map(|m| m.is_dir())
+        .unwrap_or(false)
+    {
+        return write_done_frame(&mut out, false, 0, false);
+    }
 
     if let Some(ref root) = canonical_root {
         if !is_within_canonical_root(&canonical_search, root) {
@@ -1016,6 +1042,7 @@ pub(crate) fn walk_contained_to_writer<W: Write + Send>(
         skip_dir_names,
         max_depth: args.max_depth,
         max_entries: args.max_entries,
+        fallback_on_dir_symlink: args.fallback_on_dir_symlink,
         queue_lock: Mutex::new(WalkQueue {
             dirs: initial_dirs,
             active_workers: 0,
@@ -1032,6 +1059,7 @@ pub(crate) fn walk_contained_to_writer<W: Write + Send>(
         }),
         stop_flag: AtomicBool::new(false),
         non_utf8: AtomicBool::new(false),
+        dir_symlink_unsupported: AtomicBool::new(false),
         cancel,
     };
 
@@ -1122,6 +1150,9 @@ pub(crate) fn walk_contained_to_writer<W: Write + Send>(
     if shared.non_utf8.load(Ordering::Acquire) {
         return write_unsupported_frame(&mut out_state.writer, "non_utf8_path");
     }
+    if shared.dir_symlink_unsupported.load(Ordering::Acquire) {
+        return write_unsupported_frame(&mut out_state.writer, "dir_symlink");
+    }
 
     write_done_frame(
         &mut out_state.writer,
@@ -1207,6 +1238,7 @@ mod tests {
             max_depth: None,
             max_entries: None,
             threads: None,
+            fallback_on_dir_symlink: false,
         }
     }
 
@@ -1446,6 +1478,95 @@ mod tests {
         let (entries, _) = run_walk(&args, 2);
         assert!(entries.contains(&"bdir/keep.ts".to_string()), "{entries:?}");
         assert!(entries.contains(&"foo/keep.ts".to_string()), "{entries:?}");
+    }
+
+    #[test]
+    fn trailing_globstar_requires_at_least_one_segment_for_nested_negation() {
+        let dir = TestDir::new("trailing-globstar");
+        fs::create_dir_all(dir.join(".git")).unwrap();
+        // `only/**` ignores children of `only/`, not `only/` itself, so nested
+        // `only/.gitignore` `!keep.ts` remains reachable.
+        write_file(&dir.join(".gitignore"), "only/**\n");
+        write_file(&dir.join("only/.gitignore"), "!keep.ts\n");
+        write_file(&dir.join("only/keep.ts"), "k");
+        write_file(&dir.join("only/drop.ts"), "d");
+
+        let mut args = base_args(&dir.0, Some(&dir.0));
+        args.project_root = Some(dir.0.to_string_lossy().into_owned());
+        args.respect_git_ignore = true;
+
+        let (entries, _) = run_walk(&args, 2);
+        assert!(
+            entries.contains(&"only/keep.ts".to_string()),
+            "expected only/ not to be pruned by only/**, got {entries:?}"
+        );
+    }
+
+    #[test]
+    fn bracket_wildcard_rule_fails_open_without_pruning() {
+        let dir = TestDir::new("bracket-wildcard");
+        fs::create_dir_all(dir.join(".git")).unwrap();
+        // Positive rules containing `[` must fail open so Rust never interprets
+        // bracketed wildcards differently from JS `ignore@7`.
+        write_file(&dir.join(".gitignore"), "a[*]b/\n");
+        write_file(&dir.join("a[x]b/f.ts"), "f");
+
+        let mut args = base_args(&dir.0, Some(&dir.0));
+        args.project_root = Some(dir.0.to_string_lossy().into_owned());
+        args.respect_git_ignore = true;
+
+        let (entries, _) = run_walk(&args, 2);
+        assert!(
+            entries.contains(&"a[x]b/f.ts".to_string()),
+            "expected a[*]b/ to fail open, got {entries:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fallback_on_dir_symlink_signals_unsupported_only_when_traversal_needed() {
+        use std::os::unix::fs::symlink;
+
+        let outside = TestDir::new("dir-sym-outside");
+        write_file(&outside.join("secret.txt"), "secret");
+
+        // Contained with outward dir symlink + file symlink + dangling symlink:
+        // none can be legitimately descended under containmentRoot, so no fallback.
+        let outward_only = TestDir::new("dir-sym-outward");
+        write_file(&outward_only.join("a.ts"), "a");
+        symlink(&outside.0, outward_only.join("peek")).unwrap();
+        symlink(outside.join("secret.txt"), outward_only.join("file_link")).unwrap();
+        symlink(outside.join("missing"), outward_only.join("dangling")).unwrap();
+
+        let mut args_contained = base_args(&outward_only.0, Some(&outward_only.0));
+        args_contained.fallback_on_dir_symlink = true;
+        let (entries, tail) = run_walk(&args_contained, 2);
+        assert!(tail.contains("\"kind\":\"done\""), "expected done, got {tail}");
+        assert!(entries.contains(&"a.ts".to_string()), "{entries:?}");
+        assert!(entries.contains(&"peek".to_string()), "{entries:?}");
+
+        // Without containmentRoot, outward dir symlink CAN be entered by JS glob.
+        let mut args_uncontained = base_args(&outward_only.0, None);
+        args_uncontained.fallback_on_dir_symlink = true;
+        let (_, tail_uncontained) = run_walk(&args_uncontained, 2);
+        assert!(
+            tail_uncontained.contains("\"kind\":\"unsupported\"")
+                && tail_uncontained.contains("dir_symlink"),
+            "expected dir_symlink unsupported in uncontained mode, got {tail_uncontained}"
+        );
+
+        // Under containmentRoot, inward dir symlink CAN be entered by JS glob.
+        let inward = TestDir::new("dir-sym-inward");
+        write_file(&inward.join("real/index.ts"), "idx");
+        symlink(inward.join("real"), inward.join("inlink")).unwrap();
+        let mut args_inward = base_args(&inward.0, Some(&inward.0));
+        args_inward.fallback_on_dir_symlink = true;
+        let (_, tail_inward) = run_walk(&args_inward, 2);
+        assert!(
+            tail_inward.contains("\"kind\":\"unsupported\"")
+                && tail_inward.contains("dir_symlink"),
+            "expected dir_symlink unsupported for inward dir symlink, got {tail_inward}"
+        );
     }
 
     #[test]

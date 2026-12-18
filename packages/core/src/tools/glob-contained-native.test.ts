@@ -637,6 +637,104 @@ describe.skipIf(!binary)('searchGlobDirectoryContainedNative', () => {
     expect(jsRes.entries).toEqual([]);
   });
 
+  it('matches JS parity for wildcard and post-globstar patterns traversing symlinked directories', async () => {
+    await put(sessionDir, 'real/index.ts', 'idx');
+    await put(sessionDir, 'real/sub/deep.ts', 'deep');
+    await put(sessionDir, 'top/keep.ts', 'keep');
+    await put(outsideDir, 'secret.txt', 'secret');
+    await fs.symlink(
+      path.join(sessionDir, 'real'),
+      path.join(sessionDir, 'inlink'),
+    );
+    await fs.symlink(sessionDir, path.join(sessionDir, 'loop_self'));
+    await fs.symlink(outsideDir, path.join(sessionDir, 'peek'));
+
+    const fileService = new FileDiscoveryService(sessionDir);
+    const signal = new AbortController().signal;
+
+    const containedPatterns = [
+      '*/*.ts',
+      '*/*/*.ts',
+      '**/inlink/*.ts',
+      '**/inlink/**',
+      '*/inlink/*.ts',
+      '**/loop_self/*.ts',
+      '**/inlink/index.ts',
+    ];
+    for (const pattern of containedPatterns) {
+      const tool = new GlobTool(makeConfig(sessionDir), {
+        containmentRoot: sessionDir,
+        executionTimeoutMs: 5_000,
+      });
+      const res = await tool.build({ pattern }).execute(signal);
+      expect(res.error, `contained ${pattern}`).toBeUndefined();
+      const jsRes = await searchGlobDirectory(
+        makeSearch({ pattern }),
+        fileService,
+        signal,
+      );
+      expect(
+        (res.collectedFilePaths ?? []).slice().sort(),
+        `contained ${pattern}`,
+      ).toEqual(sortedPaths(jsRes.entries));
+    }
+
+    // Uncontained non-globstar directory segments can also traverse outward symlinks.
+    for (const pattern of ['*/*.ts', '**/inlink/*.ts', '**/peek/*.txt']) {
+      const tool = new GlobTool(makeConfig(sessionDir), {
+        executionTimeoutMs: 5_000,
+      });
+      const res = await tool.build({ pattern }).execute(signal);
+      expect(res.error, `uncontained ${pattern}`).toBeUndefined();
+      const jsRes = await searchGlobDirectory(
+        makeSearch({ containmentRoot: undefined, pattern }),
+        fileService,
+        signal,
+      );
+      expect(
+        (res.collectedFilePaths ?? []).slice().sort(),
+        `uncontained ${pattern}`,
+      ).toEqual(sortedPaths(jsRes.entries));
+    }
+
+    // Pure `**/*.ts` keeps the native fast path even when inward dir symlinks exist.
+    const events: ContainedGlobNativeEvent[] = [];
+    setContainedGlobNativeHookForTesting((e) => events.push(e));
+    const fastRes = await searchGlobDirectoryContainedNative(
+      makeSearch({ pattern: '**/*.ts' }),
+      fileService,
+      signal,
+      5_000,
+    );
+    expect(fastRes).not.toBeNull();
+    expect(events.at(-1)?.mode).toBe('oneshot');
+  });
+
+  it('rejects via remainingTimeoutMs guard when native fallback exhausts executionTimeoutMs', async () => {
+    await put(sessionDir, 'a.ts', 'a');
+
+    // Synchronously burn past the 20ms timeout inside spawnImpl before throwing,
+    // so searchGlobDirectoryContainedNative returns null (fallback) right after
+    // deadline expiry and glob.ts must reject via remainingTimeoutMs <= 0.
+    setContainedGlobSpawnForTesting((() => {
+      const end = Date.now() + 30;
+      while (Date.now() < end) {
+        // Intentional short spin to expire the 20ms budget before returning null.
+      }
+      throw new Error('simulated spawn failure after deadline');
+    }) as Parameters<typeof setContainedGlobSpawnForTesting>[0]);
+
+    const tool = new GlobTool(makeConfig(sessionDir), {
+      containmentRoot: sessionDir,
+      executionTimeoutMs: 20,
+    });
+    const res = await tool
+      .build({ pattern: '**/*.ts' })
+      .execute(new AbortController().signal);
+    expect(res.error?.type).toBe(ToolErrorType.GLOB_EXECUTION_ERROR);
+    expect(res.llmContent).toContain('Glob search exceeded 0.02 seconds.');
+  });
+
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
     'skips unreadable 0o000 subdirectories and falls back cleanly on non-UTF-8 paths',
     async () => {

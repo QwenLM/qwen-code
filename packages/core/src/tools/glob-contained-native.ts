@@ -173,6 +173,27 @@ function hasInwardSymlinkedLiteralDirPrefix(
   return false;
 }
 
+function mayTraverseSymlinkDirectory(patterns: readonly string[]): boolean {
+  for (const pattern of patterns) {
+    const parts = pattern.split('/');
+    let seenWildcardOrGlobstar = false;
+    for (let i = 0; i < parts.length - 1; i++) {
+      const segment = parts[i];
+      if (!segment) {
+        continue;
+      }
+      if (segment === '**') {
+        seenWildcardOrGlobstar = true;
+        continue;
+      }
+      if (GLOB_MAGIC_SEGMENT_RE.test(segment) || seenWildcardOrGlobstar) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 type ContainedWalkPlan =
   | { shortCircuitEmpty: true; reason: string }
   | {
@@ -256,6 +277,11 @@ function buildContainedWalkPlan(
     return null;
   }
 
+  const expandedPatterns =
+    prepared.matcher.globSet.length > 0
+      ? prepared.matcher.globSet
+      : [effectivePattern];
+
   // `glob` traverses into a symlink named directly as a literal directory
   // prefix even with `follow: false`. Outward symlinks are pruned by
   // `escapesRoot` in both JS and Rust, so only an inward symlink prefix needs
@@ -263,14 +289,14 @@ function buildContainedWalkPlan(
   if (
     hasInwardSymlinkedLiteralDirPrefix(
       canonicalSearchDir,
-      prepared.matcher.globSet.length > 0
-        ? prepared.matcher.globSet
-        : [effectivePattern],
+      expandedPatterns,
       canonicalRoot,
     )
   ) {
     return null;
   }
+
+  const fallbackOnDirSymlink = mayTraverseSymlinkDirectory(expandedPatterns);
 
   const resolvedProjectRoot = path.resolve(options.projectRoot);
   const canonicalProjectRoot =
@@ -348,6 +374,9 @@ function buildContainedWalkPlan(
   const args: string[] = ['--search-dir', canonicalSearchDir];
   if (canonicalRoot !== undefined) {
     args.push('--containment-root', canonicalRoot);
+  }
+  if (fallbackOnDirSymlink) {
+    args.push('--fallback-on-dir-symlink');
   }
   args.push(...ignoreArgs);
   if (prepared.maxDepth !== undefined) {

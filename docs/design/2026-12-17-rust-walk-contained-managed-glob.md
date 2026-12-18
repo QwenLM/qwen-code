@@ -58,6 +58,7 @@ qwen-session-scan walk-contained
   [--max-depth <n>]
   [--max-entries <n>]
   [--threads <n>]
+  [--fallback-on-dir-symlink]
 ```
 
 - `worker.rs` adds `"walk-contained"` to `WORKER_CAPABILITIES` and routes requests through `runtime.acquire_task_threads(parsed.threads)` and `walk_contained_to_writer(..., &mut output_sink, &cancel)`.
@@ -105,7 +106,7 @@ Large workspaces contain hundreds of thousands of ignored entries under `.git`, 
 | Paused `PassThrough` deadlocking `WorkerChildAdapter.waitStreamDrain` when `hitLimit` fires right after a 4 ms drain yield | `terminate()` unconditionally resumes `child.stdout` and `child.stderr` before cancelling/killing; pinned by dedicated burst regression test in `glob-contained-native.test.ts`.                         |
 | `unref()` on one-shot child allowing short-lived CLI processes to exit before `GlobTool` resolves                          | One-shot child and deadline timer stay referenced during active search and are always cleaned up in `finally` / `terminate()`.                                                                           |
 | Cross-platform compilation & `x86_64-pc-windows-msvc` warnings                                                             | All Unix-specific code gated under `#[cfg(unix)]`; `ft.is_dir() && !ft.is_symlink()` + `canonicalize` containment guard; verified across all 5 Rust targets with `-D warnings`.                          |
-| Prebuilt binaries across 4 shipped targets                                                                                 | `x64-linux` and `riscv64-linux` rebuilt locally (`source sha256: 045c7a7f3270`); `arm64-linux` and `arm64-darwin` require CI artifact backfill from `Verify Session Scan helper` after PR push (see §6). |
+| Prebuilt binaries across 4 shipped targets                                                                                 | `x64-linux` and `riscv64-linux` rebuilt locally (`source sha256: 7ee80d0fea63`); `arm64-linux` and `arm64-darwin` require CI artifact backfill from `Verify Session Scan helper` after PR push (see §6). |
 | Ignore rule divergence on complex syntax (`[!a]`, escapes, non-ASCII)                                                      | Rust pruner fails open on unsafe syntax; TS `FileDiscoveryService.filterFiles` always performs authoritative post-filtering on matched paths.                                                            |
 
 ---
@@ -114,7 +115,7 @@ Large workspaces contain hundreds of thousands of ignored entries under `.git`, 
 
 ### 5.1 Test & Static Gate Coverage
 
-- **Rust unit tests (`RUSTFLAGS="-D warnings" cargo test --offline`):** 175 passed, 0 failed (covering containment escape, sibling prefix collision, outward/inward/dangling symlinks, loop prevention, nested/negated `.gitignore`, `.qwenignore`, bracket/escape soundness guard, `max_depth`/`max_entries` N vs N+1, `0o000` unreadable subdir, non-UTF-8 unsupported frame, special `[id].tsx`/`{slug}.ts` framing, cancel early stop, and worker parity).
+- **Rust unit tests (`RUSTFLAGS="-D warnings" cargo test --offline`):** 178 passed, 0 failed (covering containment escape, sibling prefix collision, outward/inward/dangling symlinks, loop prevention, `--fallback-on-dir-symlink` parity guard, nested/negated `.gitignore`, `.qwenignore`, trailing `**` + nested negation, bracket/escape soundness guard, `max_depth`/`max_entries` N vs N+1, `0o000` unreadable subdir, non-UTF-8 unsupported frame, special `[id].tsx`/`{slug}.ts` framing, cancel early stop, and worker parity).
 - **5-target Rust cross-check (`CARGO_ENCODED_RUSTFLAGS="-D\x1fwarnings" cargo check --offline --target <t>`):** All 5 targets (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`, `riscv64gc-unknown-linux-musl`, `x86_64-pc-windows-msvc`) passed with zero warnings.
 - **Core & CLI unit tests:**
   - `packages/core`: `glob.test.ts` (79), `glob-native.test.ts` (46), `glob-search-worker.test.ts` (7), `glob-dependency-security.test.ts` (3), `glob-contained-native.test.ts` (8), all 10 `session-scanner*.test.ts` suites (135) — 278 passed, 0 failed.
@@ -172,4 +173,4 @@ Large workspaces contain hundreds of thousands of ignored entries under `.git`, 
 - [x] Strict containment invariants, symlink semantics, conservative sound ignore pruning, non-UTF-8 fallback, and cooperative cancel verified by Rust + Core + CLI tests.
 - [x] `GlobTool` wired for `containmentRoot` and `executionTimeoutMs` with strict deadline/abort propagation (no JS fallback masking timeouts) and legacy binary capability negotiation.
 - [x] 5-target Rust `-D warnings` check passed; `x64-linux` and `riscv64-linux` prebuilts updated locally.
-- [ ] **CI follow-up (after PR push / slice S3):** Backfill `packages/core/vendor/session-scan/arm64-linux/qwen-session-scan` and `packages/core/vendor/session-scan/arm64-darwin/qwen-session-scan` from the `Verify Session Scan helper` workflow artifacts so all 4 shipped targets embed source digest `045c7a7f3270...`, and add `walk-contained` parity checks to `verify-session-scan-helper.yml` in slice S3.
+- [ ] **CI follow-up (after PR push / slice S3):** Backfill `packages/core/vendor/session-scan/arm64-linux/qwen-session-scan` and `packages/core/vendor/session-scan/arm64-darwin/qwen-session-scan` from the `Verify Session Scan helper` workflow artifacts so all 4 shipped targets embed source digest `7ee80d0fea63...`, and add `walk-contained` parity checks to `verify-session-scan-helper.yml` in slice S3.
