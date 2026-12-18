@@ -32,6 +32,7 @@ import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.time.Clock;
 import java.time.Duration;
@@ -63,6 +64,8 @@ import static org.mockito.Mockito.when;
 
 /** Broker sequencing witnesses; physical SQL ownership and native provider proof need separate integration tests. */
 class RuntimeExternalWorkspaceDrainTest {
+    private static final String EXTENSION_CACHE_DIRECTORY = Path.of("cache", "extensions").toAbsolutePath().toString();
+
     @Test
     void lostMandatoryAckNeverStopsAndRetryCommitsReceiptBeforeRetiredCleanup() {
         try (var fixture = new Fixture()) {
@@ -514,7 +517,7 @@ class RuntimeExternalWorkspaceDrainTest {
             public CompletionStage<Map<String, Object>> reattach(Map<String, Object> ignored) {
                 return CompletableFuture.failedFuture(new AssertionError("No remote reattach"));
             }
-        }, registrations, "provider", Duration.ofSeconds(5), extensionProfile ? "/cache/extensions" : null)) {
+        }, registrations, "provider", Duration.ofSeconds(5), extensionProfile ? EXTENSION_CACHE_DIRECTORY : null)) {
             RuntimeProvisioner rawProvider = new RuntimeProvisioner() {
                 public String kind() { return ExternalWorkspaceProvisioner.KIND; }
                 public RuntimeProvisionRequest createRequest(RuntimeScope selected, String isolation) {
@@ -808,7 +811,7 @@ class RuntimeExternalWorkspaceDrainTest {
             public CompletionStage<Map<String, Object>> reattach(Map<String, Object> ignored) {
                 return CompletableFuture.failedFuture(new AssertionError("No remote reattach"));
             }
-        }, registrations, "provider", Duration.ofSeconds(5), "/cache/extensions")) {
+        }, registrations, "provider", Duration.ofSeconds(5), EXTENSION_CACHE_DIRECTORY)) {
             RuntimeProvisioner rawProvider = new RuntimeProvisioner() {
                 public String kind() { return ExternalWorkspaceProvisioner.KIND; }
                 public RuntimeProvisionRequest createRequest(RuntimeScope selected, String isolation) {
