@@ -349,6 +349,14 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/message-deletion-messages.transcript-stub.ts',
     ],
     [
+      './client/components/turn-bookmarks-messages.ts',
+      './client/components/turn-bookmarks-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/MessageBookmarkButton.tsx',
+      './client/components/MessageBookmarkButton.transcript-stub.tsx',
+    ],
+    [
       './client/trajectory/TrajectoryLink.tsx',
       './client/trajectory/TrajectoryLink.transcript-stub.tsx',
     ],

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { ArrowUpRightIcon } from 'lucide-react';
+import { ArrowUpRightIcon, MessageCircleIcon } from 'lucide-react';
 import {
   memo,
   useCallback,
@@ -14,7 +14,9 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
+import { flushSync } from 'react-dom';
 import { useI18n } from '../i18n';
+import { cn } from '../lib/utils';
 import { followupKey } from '../daemon/useDaemonFollowupSuggestion';
 import type { EditorHandle } from '../hooks/useComposerCore';
 import { Button } from './ui/button';
@@ -25,18 +27,14 @@ export interface FollowupSuggestionsProps {
     | readonly string[]
     | readonly { label: string; prompt: string }[];
   readonly disabled?: boolean;
+  readonly showSendControls?: boolean;
   readonly onSelect: (label: string, edited?: string) => boolean | void;
 }
 
-/**
- * Clickable follow-up prompt list rendered directly beneath the latest
- * completed assistant turn (inside the transcript tail). Clicking an option
- * submits it immediately while leaving any unsent composer draft intact; the
- * list clears as soon as a follow-up is clicked or a new turn begins.
- */
 export const FollowupSuggestions = memo(function FollowupSuggestions({
   suggestions,
   disabled = false,
+  showSendControls = false,
   onSelect,
 }: FollowupSuggestionsProps) {
   const { t } = useI18n();
@@ -87,7 +85,13 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
       role="group"
       aria-label={t('chat.followupSuggestions')}
     >
-      <ul role="list" className="m-0 flex list-none flex-col gap-0.5 p-0">
+      <ul
+        role="list"
+        className={cn(
+          'm-0 flex list-none flex-col p-0',
+          showSendControls ? 'gap-0.5' : 'gap-1.5',
+        )}
+      >
         {items.map(({ key, text, prompt }) => (
           <li key={key} className="flex min-w-0 items-center">
             <Button
@@ -96,29 +100,45 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
               disabled={disabled}
               title={text}
               data-web-shell-followup-chip
-              className="h-auto min-w-0 shrink cursor-pointer gap-1.5 rounded-[20px] border-0 px-3 py-1 text-start text-[14px] font-normal leading-[22px] text-[#696d7d] whitespace-normal transition-colors hover:bg-[#f3f4f6] hover:text-(--agent-gray-800) disabled:opacity-55 active:translate-y-0 pointer-coarse:min-h-[44px] dark:text-foreground/70 dark:hover:bg-accent dark:hover:text-foreground"
+              className={cn(
+                'h-auto min-w-0 shrink cursor-pointer gap-1.5 rounded-[20px] border-0 px-3 text-start text-[14px] font-normal leading-[22px] text-[#696d7d] whitespace-normal transition-colors hover:text-(--agent-gray-800) disabled:opacity-55 active:translate-y-0 pointer-coarse:min-h-[44px] dark:text-foreground/70 dark:hover:text-foreground',
+                showSendControls
+                  ? 'py-1 hover:bg-[#f3f4f6] dark:hover:bg-accent'
+                  : 'py-0 hover:bg-transparent dark:hover:bg-transparent',
+              )}
               onMouseDown={(event) => event.preventDefault()}
               onClick={(event) => {
                 event.stopPropagation();
                 select(text);
               }}
             >
+              {!showSendControls && (
+                <MessageCircleIcon
+                  size={16}
+                  aria-hidden="true"
+                  className="size-4 text-[#b9bccb] transition-colors group-hover/button:text-[#808598] dark:text-muted-foreground/70 dark:group-hover/button:text-muted-foreground"
+                />
+              )}
               <span className="line-clamp-2 min-w-0 break-words">{text}</span>
-              <ArrowUpRightIcon
-                size={16}
-                strokeWidth={1.8}
-                aria-hidden="true"
-                className="size-4 text-[#b9bccb] transition-colors group-hover/button:text-(--agent-gray-500) rtl:-scale-x-100 dark:text-muted-foreground/70 dark:group-hover/button:text-muted-foreground"
-              />
+              {showSendControls && (
+                <ArrowUpRightIcon
+                  size={16}
+                  strokeWidth={1.8}
+                  aria-hidden="true"
+                  className="size-4 text-[#b9bccb] transition-colors group-hover/button:text-(--agent-gray-500) rtl:-scale-x-100 dark:text-muted-foreground/70 dark:group-hover/button:text-muted-foreground"
+                />
+              )}
             </Button>
-            <FollowupEditor
-              key={prompt}
-              label={text}
-              prompt={prompt}
-              disabled={disabled}
-              source={typeof suggestions[0] === 'string' ? suggestions : prompt}
-              onSend={(edited) => select(text, edited)}
-            />
+            {showSendControls && (
+              <FollowupEditor
+                key={prompt}
+                label={text}
+                prompt={prompt}
+                disabled={disabled}
+                source={prompt}
+                onSend={(edited) => select(text, edited)}
+              />
+            )}
           </li>
         ))}
       </ul>
@@ -126,13 +146,38 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
   );
 });
 
+export function useFillFollowup(
+  editorRef: RefObject<EditorHandle | null>,
+  expand?: () => void,
+) {
+  return useCallback(
+    (text: string) => {
+      const editor = editorRef.current;
+      if (!editor || editor.isShellMode()) return false;
+      const draft = editor.getText();
+      // The submit path also treats command prefixes in prompt mode specially.
+      if (/^\s*[!/]/.test(draft)) return false;
+      // The hidden textarea must be visible before insertText focuses it.
+      if (expand) flushSync(expand);
+      if (draft === text || draft.endsWith('\n' + text)) {
+        editor.focus();
+        return true;
+      }
+      const prefix = draft && !draft.endsWith('\n') ? '\n' : '';
+      editor.insertText(prefix + text, { position: 'end' });
+      return true;
+    },
+    [editorRef, expand],
+  );
+}
+
 export interface UseFollowupTranscriptTailOptions {
   readonly leadingTail?: ReactNode;
   readonly leadingTailKey?: string;
   readonly suggestions: readonly string[] | undefined;
   readonly hidden?: boolean;
   readonly disabled?: boolean;
-  readonly editorRef: RefObject<EditorHandle | null>;
+  readonly onFill: (text: string) => boolean;
   readonly onCommitFollowup: () => void;
 }
 
@@ -148,28 +193,13 @@ export function useFollowupTranscriptTail({
   suggestions,
   hidden = false,
   disabled = false,
-  editorRef,
+  onFill,
   onCommitFollowup,
 }: UseFollowupTranscriptTailOptions): {
   tailContent: ReactNode | undefined;
   tailKey: string;
 } {
   const hasFollowups = !hidden && (suggestions?.length ?? 0) > 0;
-  const onSelect = useCallback(
-    (text: string, edited?: string) => {
-      const fromKeyboardFocus = Boolean(
-        typeof document !== 'undefined' &&
-          document.activeElement?.closest?.('[data-web-shell-followup-chip]'),
-      );
-      const submitted = editorRef.current?.selectFollowupChip(
-        edited ?? text,
-        onCommitFollowup,
-      );
-      if (fromKeyboardFocus && submitted) editorRef.current?.focus();
-      return submitted ?? false;
-    },
-    [editorRef, onCommitFollowup],
-  );
   const effectiveDisabled = hasFollowups && disabled;
   const tailContent = useMemo(() => {
     if (!hasFollowups) return leadingTail ?? undefined;
@@ -179,10 +209,19 @@ export function useFollowupTranscriptTail({
         <FollowupSuggestions
           suggestions={suggestions ?? []}
           disabled={effectiveDisabled}
-          onSelect={onSelect}
+          onSelect={(text) => {
+            if (onFill(text)) onCommitFollowup();
+          }}
         />
       </>
     );
-  }, [leadingTail, hasFollowups, suggestions, effectiveDisabled, onSelect]);
+  }, [
+    leadingTail,
+    hasFollowups,
+    suggestions,
+    effectiveDisabled,
+    onFill,
+    onCommitFollowup,
+  ]);
   return { tailContent, tailKey: leadingTailKey };
 }
