@@ -6,7 +6,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { MonitorIcon } from 'lucide-react';
+import { ChevronRightIcon, MonitorIcon } from 'lucide-react';
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import {
   useConnection,
@@ -609,6 +609,8 @@ interface DesktopRelayControlProps {
   /** Class for the trigger, supplied by the sidebar so it matches its neighbours. */
   triggerClassName: string;
   portalContainer?: HTMLElement | null;
+  menuItem?: boolean;
+  showChevron?: boolean;
   workspaces?: readonly DaemonWorkspaceCapability[];
   showWhenIdle?: boolean;
 }
@@ -620,9 +622,12 @@ interface DesktopRelayControlProps {
 export function DesktopRelayControl({
   triggerClassName,
   portalContainer,
+  menuItem = false,
+  showChevron = false,
   workspaces,
   showWhenIdle = true,
 }: DesktopRelayControlProps) {
+  const { isRtl } = useI18n();
   const t = useDesktopRelayCopy();
   const { baseUrl, token, capabilities } = useWorkspace();
   const { sessionId, workspaceCwd } = useConnection();
@@ -794,8 +799,42 @@ export function DesktopRelayControl({
           aria-label={t('desktopRelay.trigger')}
           title={t('desktopRelay.trigger')}
         >
-          <MonitorIcon size={16} strokeWidth={1.2} aria-hidden="true" />
-          {watching ? (
+          <MonitorIcon
+            size={16}
+            strokeWidth={1.2}
+            aria-hidden="true"
+            className="shrink-0"
+          />
+          {menuItem ? (
+            <span data-web-shell-more-label>{t('desktopRelay.trigger')}</span>
+          ) : null}
+          {menuItem ? (
+            watching || showChevron ? (
+              <span
+                aria-hidden="true"
+                className="ms-auto inline-flex shrink-0 items-center gap-1.5"
+              >
+                {watching ? (
+                  <span
+                    data-web-shell-desktop-relay-dot
+                    className={cn(
+                      'h-2 w-2 rounded-full',
+                      status.phase === 'connected'
+                        ? 'bg-primary'
+                        : 'bg-muted-foreground',
+                    )}
+                  />
+                ) : null}
+                {showChevron ? (
+                  <ChevronRightIcon
+                    size={14}
+                    strokeWidth={1.5}
+                    className="text-muted-foreground rtl:rotate-180"
+                  />
+                ) : null}
+              </span>
+            ) : null
+          ) : watching ? (
             <span
               aria-hidden="true"
               className={cn(
@@ -809,7 +848,9 @@ export function DesktopRelayControl({
         </button>
       </PopoverTrigger>
       <PopoverContent
+        side={showChevron ? (isRtl ? 'left' : 'right') : undefined}
         align="end"
+        sideOffset={showChevron ? 14 : undefined}
         className="w-80"
         data-web-shell-desktop-relay-panel
       >
