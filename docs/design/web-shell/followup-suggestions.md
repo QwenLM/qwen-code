@@ -12,7 +12,7 @@ generation keep their existing behavior.
 
 ## Interaction
 
-`FollowupSuggestions` shows a speech bubble before each label below the reply.
+`FollowupSuggestions` uses a bubble for model suggestions and a pull request icon for PR shortcuts.
 Remove the trailing arrow, edit button and separate send control. Keep the localized group name and
 native keyboard activation. A click, tap, Enter or Space expands a collapsed
 composer and focuses the draft. Append on a new line after any existing

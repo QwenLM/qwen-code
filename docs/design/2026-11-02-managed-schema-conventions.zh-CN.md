@@ -15,9 +15,15 @@ Server 和 Broker 必须继续在 MySQL 8.4 与 H2 上初始化和校验同一�
 
 - 每张表增加无符号、自增且唯一的 `id`，除 `ma_session` 和 `ma_tenant_guard` 外均用作主键。
   这两张表保留原业务主键 `(tenant_id, session_id)` 和 `(tenant_id, guard_domain)`。
-  两表通过 upsert 协调已有记录；以 `id` 作为聚簇主键时，原生 MySQL 已捕获取锁过程中的
+  两表最初通过 upsert 协调已有记录；以 `id` 作为聚簇主键时，原生 MySQL 已捕获取锁过程中的
   `PRIMARY` supremum 锁，阻塞了无关 Session、租户及锁域。
-  保留业务聚簇和单独的 `id` 唯一索引，以保留现有首次创建及加锁读取协议。
+  保留业务聚簇和单独的 `id` 唯一索引。
+  现在的取锁方式是先按业务键加锁（`SELECT … FOR UPDATE`），仅在行缺失时执行
+  `INSERT … ON DUPLICATE KEY UPDATE` 并再执行一次确认性的 `SELECT … FOR UPDATE`。
+  因此无论主键是哪一种，持有的行都只有记录锁。
+  在 `READ COMMITTED` 下，缺失行的加锁读不会产生间隙锁，并发首次创建时的重复键 upsert
+  直接获取排他记录锁而不触发 `S → X` 锁升级，从而避免无关租户阻塞和并发首次创建死锁
+  （[#21129](https://github.com/QwenLM/qwen-code/issues/21129)）。
   其余 36 张表继续使用 `id` 主键和业务唯一键。
   业务身份、租户范围、幂等及防止旧执行者写入的检查继续使用原业务键。
 - 沿用现有 `gmt_create`、`gmt_modified` 命名及所有毫秒时间字段。
@@ -40,18 +46,43 @@ Server 和 Broker 必须继续在 MySQL 8.4 与 H2 上初始化和校验同一�
 - 短判别字符串保留完整索引：覆盖查询和有序查询需要完整值，截短会丢失信息。
   较长的主机身份查询使用有界前缀。通过 MySQL 可执行注释声明前缀，H2 使用对应完整列索引。
 
+## V3 索引命名
+
+`V3__managed_index_names.sql` 替换冻结基线中的四个普通索引。
+索引列、列顺序和唯一性保持不变。MySQL 和 H2 共用同一份 SQL。
+先建好四个新索引，再删除旧索引，确保迁移期间各项查询始终有索引可用。
+新旧索引同时存在时 MySQL 8.4 会报告 1831 警告，迁移完成后只保留新索引。
+
+| 表                   | 原索引名                            | 新索引名                          |
+| -------------------- | ----------------------------------- | --------------------------------- |
+| `ma_journal_pack`    | `ix_ma_journal_pack_through`        | `idx_ma_journal_pack_through`     |
+| `ma_journal_pack`    | `ix_ma_journal_pack_state`          | `idx_ma_journal_pack_state`       |
+| `ma_runtime_binding` | `qwen_runtime_harness_bindings_idx` | `idx_ma_runtime_harness_bindings` |
+| `ma_runtime_binding` | `qwen_runtime_storage_bindings_idx` | `idx_ma_runtime_storage_bindings` |
+
+有版本历史的库由 Flyway 在升级前校验已应用的迁移，应保留旧索引直至 Flyway 执行。
+对于无 Flyway 历史的外部托管库，先完成 V2，在启动新版前建好新索引，
+等旧版 Server 和 Broker 实例全部下线后再删除旧索引。
+如果库仍无版本历史，重启旧版前需恢复原索引名。若 Flyway 已记录 V3，
+即使恢复原索引名，V2 Server 也会拒绝该版本，应前向修复或恢复兼容的数据库快照。
+
+在 MySQL 8.4 和 H2 上验证从 V2 升级及新建库，核对索引列顺序，
+并确认 MySQL 的普通索引全部以 `idx_` 开头。
+
 ## 数据库校验
 
-标准资源继续使用 V1。已有开发数据库需要重建，不引入修复、升级迁移或历史改写。
+以冻结的 V1 为基线，按顺序执行增量迁移，保留既有迁移历史。
 校验必须拒绝缺失的行 ID、错误的主键或业务唯一键、缺少自增行为、错误的整数类型或符号属性，
 以及变化的索引前缀。继续拒绝旧版、不完整及包含其他业务对象的数据库。
-Server/Broker 共享准入和校验入口，在写入结构前拒绝非严格模式的 MySQL 或 MariaDB 会话。
-写入行为由会话模式决定，因此允许全局默认值为非严格模式。内嵌默认 Managed Agent 连接池为每条新建的
-MySQL 或 MariaDB 物理连接追加 `STRICT_TRANS_TABLES`，包括重建连接，并保留其他会话模式。
-这样内嵌应用无需修改共享实例的全局设置。
-Standalone、维护工具和自定义 DataSource 调用方仍负责为每条连接初始化严格模式。
-连接在整个运行期间必须保留严格模式；启动检查不控制之后的模式变更。
-不修改全局 SQL 设置、结构对象或数据库版本。MariaDB 现有的全局及会话 CHECK 执行要求继续保留。
+Server/Broker 共享准入和校验入口，在写入结构前拒绝非严格模式或非 `READ COMMITTED` 的
+MySQL 或 MariaDB 会话。应用连接行为由会话设置决定，因此允许全局默认值为非严格模式或
+`REPEATABLE READ`。所有受管连接池（standalone、内嵌与维护工具）以及 standalone `--check`
+预检都会为每条新建的 MySQL 或 MariaDB 物理连接（包括重建连接）追加 `STRICT_TRANS_TABLES`
+（保留其他会话模式）并设置 `READ COMMITTED` 事务隔离级别。这样应用无需修改共享实例的全局设置。
+依赖快照一致性的只读路径以及依赖间隙锁的回收器按事务显式固定 `REPEATABLE READ`。
+自定义 DataSource 调用方仍负责为每条连接初始化严格模式和 `READ COMMITTED`，并在整个运行期间保持；
+启动检查不控制之后的模式或隔离级别变更。连接池配置不修改全局 SQL 设置。
+MariaDB 现有的全局及会话 CHECK 执行要求继续保留。
 
 ## 验证与验收
 
@@ -61,10 +92,11 @@ Standalone、维护工具和自定义 DataSource 调用方仍负责为每条连�
   SSH 目录重叠仲裁、发布锁顺序及有界生命周期完成。修复版本通过必需原生门禁前，原失败仍保留为未解决。
 - 验证重复业务身份仍被拒绝，标志值及可空性保持一致，代表性的 Server/Broker 存储仍能读写更名后的列。
 - 检查快照和投影约定、结构偏移拒绝行为，以及相关队列、发布、调度、Workspace 和 Runtime 消费者。
-- 在初始化或校验前拒绝非严格的会话模式，不查询全局 SQL 默认值。
+- 在初始化或校验前拒绝非严格的会话模式和非 `READ COMMITTED` 会话隔离级别，不查询全局 SQL 默认值。
   在 MySQL 的两种严格模式下验证普通负数无符号写入被拒绝。
-- 在以空全局模式启动的临时 MySQL 8.4 实例上，验证同时借出的连接及物理连接终止后的替代连接均为严格模式，
-  保留其他模式，且不改变全局设置。测试禁用 Connector/J 自动补严格模式的行为，确保严格模式来自连接池初始化。
+- 在临时 MySQL 8.4 实例上，即使连接 URL 请求非严格模式和 `REPEATABLE READ` 会话，仍验证同时借出的连接
+  及物理连接终止后的替代连接同时具备 `STRICT_TRANS_TABLES` 和 `READ COMMITTED`，保留其他模式，且不改变
+  全局设置。测试禁用 Connector/J 自动补严格模式的行为，确保严格模式和隔离级别来自连接池初始化。
   验证 H2 内嵌模式及现有 MariaDB CHECK 执行拒绝行为保持有效。
 - 在模块共享验证预算内运行针对性的本地 Maven 检查；将全量测试及原生进程验证缺口交给 CI 并明确记录。
 
