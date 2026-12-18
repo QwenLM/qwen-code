@@ -754,7 +754,8 @@ class HarnessWorkPollTest {
         when(placements.unreservedDemand()).thenAnswer(call -> mark.get());
 
         var pending = work.poll("test-token", poll(1, 20_000));
-        Thread.sleep(300);
+        // Demand is read every 250 ms; its first read wakes the poll once.
+        Thread.sleep(600);
         int settled = attempts.get();
         Thread.sleep(500);
         assertThat(attempts).hasValue(settled);

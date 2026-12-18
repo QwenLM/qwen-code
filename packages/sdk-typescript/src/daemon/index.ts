@@ -5,9 +5,16 @@
  */
 
 export type {
+  DaemonInboxActionKind,
   DaemonInboxAgentState,
   DaemonInboxAnalysis,
+  DaemonInboxAuditEntry,
+  DaemonInboxAuditStatus,
   DaemonInboxEvent,
+  DaemonInboxExecuteResult,
+  DaemonInboxPlanStats,
+  DaemonInboxProposedAction,
+  DaemonInboxUndoResult,
 } from './inbox-agent.js';
 export type {
   DaemonCleanupCategory,
@@ -177,6 +184,7 @@ export {
   estimateDaemonTranscriptBlockBytes,
   extractContentPart,
   extractServerTimestamp,
+  extractToolPhaseBreakdown,
   extractTranscriptTiming,
   formatBlockTimestamp,
   findDaemonRewindUserBlock,
@@ -190,6 +198,7 @@ export {
   isTrimmedToolBlockId,
   isUnrecognizedDiagnosticReason,
   normalizeDaemonEvent,
+  normalizeTranscriptTraceId,
   redactDaemonUiSensitiveFields,
   rebuildDaemonTranscriptBlockIndex,
   reduceDaemonTranscriptEvents,
@@ -249,6 +258,7 @@ export type {
   DaemonTranscriptState,
   DaemonTranscriptStore,
   DaemonTranscriptTimingMeta,
+  DaemonTranscriptToolPhaseBreakdown,
   DaemonTranscriptTruncationDetail,
   DaemonTurnUsage,
   DaemonUiAssistantDoneEvent,
@@ -739,6 +749,9 @@ export type {
   DaemonSessionPrRole,
   DaemonSessionPrUpdateBranchOptions,
   DaemonSessionPrUpdateBranchResult,
+  DaemonSessionPrVerification,
+  DaemonSessionPrVerificationReason,
+  DaemonSessionPrVerificationStatus,
   DaemonSessionGoalInfo,
   DaemonBranchPoint,
   DaemonSessionExportFormat,
@@ -1212,5 +1225,14 @@ export type {
   DaemonHostMemorySnapshot,
   DaemonHostMemorySource,
 } from './host-memory-types.js';
+
+export type {
+  DaemonHostResourceAcpControlRpcSnapshot,
+  DaemonHostResourceFdSnapshot,
+  DaemonHostResourceInotifySnapshot,
+  DaemonHostResourceLevel,
+  DaemonHostResourceLimitsSnapshot,
+  DaemonHostResourceProcessTreeSnapshot,
+} from './host-resource-limits-types.js';
 
 export type { DaemonStatusQuarantinedChannel } from './status-report-types.js';

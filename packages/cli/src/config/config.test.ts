@@ -43,7 +43,7 @@ import { resetMcpApprovalsForTesting } from './mcpApprovals.js';
 import {
   applyProjectHooksApproval,
   getProjectHooksApprovalState,
-} from './hook-approvals.js';
+} from '@qwen-code/serve/support/config/hook-approvals.js';
 import { addCommand } from '../commands/mcp/add.js';
 import * as Mem0Settings from '@qwen-code/settings/config/mem0-settings.js';
 import {
@@ -52,28 +52,34 @@ import {
 } from '../peerMessaging/enabled.js';
 
 const sshWorkspaceProbe = vi.hoisted(() => vi.fn());
-vi.mock('./hook-approvals.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./hook-approvals.js')>();
-  const getProjectHooksApprovalState = vi.fn<
-    typeof actual.getProjectHooksApprovalState
-  >(() => undefined);
-  return {
-    ...actual,
-    getProjectHooksApprovalState,
-    applyProjectHooksApproval: (
-      config: Parameters<typeof actual.applyProjectHooksApproval>[0],
-      approval: Parameters<typeof actual.applyProjectHooksApproval>[1],
-    ) => {
-      const state = getProjectHooksApprovalState(approval);
-      config.setProjectHooksApproval?.(approval, state);
-      config.setProjectHooksPendingApproval(
-        state !== undefined && state !== 'approved',
-        state === 'rejected',
-      );
-      return state;
-    },
-  };
-});
+vi.mock(
+  '@qwen-code/serve/support/config/hook-approvals.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/config/hook-approvals.js')
+      >();
+    const getProjectHooksApprovalState = vi.fn<
+      typeof actual.getProjectHooksApprovalState
+    >(() => undefined);
+    return {
+      ...actual,
+      getProjectHooksApprovalState,
+      applyProjectHooksApproval: (
+        config: Parameters<typeof actual.applyProjectHooksApproval>[0],
+        approval: Parameters<typeof actual.applyProjectHooksApproval>[1],
+      ) => {
+        const state = getProjectHooksApprovalState(approval);
+        config.setProjectHooksApproval?.(approval, state);
+        config.setProjectHooksPendingApproval(
+          state !== undefined && state !== 'approved',
+          state === 'rejected',
+        );
+        return state;
+      },
+    };
+  },
+);
 
 vi.mock('@qwen-code/serve/support/serve/ssh-workspace-store.js', () => ({
   readSshWorkspace: sshWorkspaceProbe,
