@@ -80,6 +80,21 @@ function ghPrCreateHeadKey(head: string, repo?: string): string {
   return `${repo ?? ''}\u0000${head}`;
 }
 
+/**
+ * Whether the command output carries `url` as a complete PR URL (`.../pull/12`
+ * must not match inside `.../pull/123`). Checking the URL boundary keeps a
+ * different PR's longer URL in the output from vouching for a shorter id.
+ */
+function outputContainsCreatedPrUrl(output: string, url: string): boolean {
+  let from = 0;
+  for (;;) {
+    const index = output.indexOf(url, from);
+    if (index === -1) return false;
+    if (!/[0-9]/.test(output.charAt(index + url.length))) return true;
+    from = index + 1;
+  }
+}
+
 function programBasename(token: string): string {
   const slash = Math.max(token.lastIndexOf('/'), token.lastIndexOf('\\'));
   return slash === -1 ? token : token.slice(slash + 1);
@@ -462,7 +477,7 @@ async function bindBranchGhPrCreate(
     });
     return;
   }
-  if (!output.includes(created.url)) {
+  if (!outputContainsCreatedPrUrl(output, created.url)) {
     debugLogger.debug(
       'gh pr create not bound: URL absent from the command output',
     );
@@ -565,7 +580,7 @@ async function bindHeadGhPrCreate(
         });
         continue;
       }
-      if (!output.includes(created.url)) {
+      if (!outputContainsCreatedPrUrl(output, created.url)) {
         debugLogger.debug(
           'gh pr create not bound: URL absent from the command output',
         );
@@ -585,7 +600,7 @@ export async function bindGhPrCreateOutcomes(
 ): Promise<void> {
   if (params.invocations.length === 0) return;
   const hasHeadless = params.invocations.some(
-    (invocation) => invocation.head === undefined && !invocation.headUnresolved,
+    (invocation) => invocation.head === undefined,
   );
   if (hasHeadless) {
     await bindBranchGhPrCreate(params);

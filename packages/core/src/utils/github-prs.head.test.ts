@@ -178,6 +178,12 @@ describe('fetchPullRequestsForHead and fork-branch fallback', () => {
           null,
           JSON.stringify([
             {
+              number: 999,
+              url: 'https://github.com/QwenLM/qwen-code/pull/999',
+              state: 'OPEN',
+              headRepositoryOwner: { login: 'someone-else' },
+            },
+            {
               number: 21192,
               url: 'https://github.com/QwenLM/qwen-code/pull/21192',
               state: 'OPEN',

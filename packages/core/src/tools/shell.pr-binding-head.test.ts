@@ -95,6 +95,19 @@ describe('shell-pr-binding', () => {
       ).toEqual([{}]);
     });
 
+    it('does not misread unquoted value-taking flag values as --head / --repo', async () => {
+      expect(
+        await extractGhPrCreateInvocations(
+          'gh pr create --title -Hfake --fill',
+        ),
+      ).toEqual([{}]);
+      expect(
+        await extractGhPrCreateInvocations(
+          'gh pr create --body -Rother/repo --fill',
+        ),
+      ).toEqual([{}]);
+    });
+
     it('marks non-literal --head / --repo expansions as unresolved (fail closed)', async () => {
       expect(
         await extractGhPrCreateInvocations(
@@ -343,6 +356,140 @@ describe('shell-pr-binding', () => {
         '/test/proj/chats/session-1.pr.json',
         [expect.objectContaining({ number: 88, source: 'create' })],
       );
+    });
+
+    it('falls back to the branch path for a dynamic --head expansion', async () => {
+      const invocations = await extractGhPrCreateInvocations(
+        'gh pr create --head "$(git branch --show-current)" --fill',
+      );
+      expect(invocations).toEqual([{ headUnresolved: true }]);
+      fetchCurrentBranchPullRequestMock.mockResolvedValueOnce({
+        status: 'pr',
+        number: 4201,
+        url: 'https://github.com/o/r/pull/4201',
+        state: 'open',
+        headRefName: 'fix/x',
+      });
+
+      await bindGhPrCreateOutcomes({
+        output: 'https://github.com/o/r/pull/4201\n',
+        cwd: '/repo',
+        sessionId: 'session-1',
+        sessionService,
+        preRunPrSnapshot: { status: 'none' },
+        preRunBranch: 'fix/x',
+        preRunRepoKeys: { resolved: 'github.com/o/r' },
+        ghCreateEnv: undefined,
+        invocations,
+        preRunHeadSnapshots: new Map(),
+      });
+
+      expect(fetchPullRequestsForHeadMock).not.toHaveBeenCalled();
+      expect(upsertSessionPrsMock).toHaveBeenCalledWith(
+        '/test/proj/chats/session-1.pr.json',
+        [expect.objectContaining({ number: 4201, source: 'create' })],
+      );
+    });
+
+    it('declines a dynamic --head that resolved to a different branch', async () => {
+      const invocations = await extractGhPrCreateInvocations(
+        'gh pr create --head "$(printf other-target)" --fill',
+      );
+      expect(invocations).toEqual([{ headUnresolved: true }]);
+      fetchCurrentBranchPullRequestMock.mockResolvedValueOnce({
+        status: 'pr',
+        number: 4201,
+        url: 'https://github.com/o/r/pull/4201',
+        state: 'open',
+        headRefName: 'other-target',
+      });
+
+      await bindGhPrCreateOutcomes({
+        output: 'https://github.com/o/r/pull/4201\n',
+        cwd: '/repo',
+        sessionId: 'session-1',
+        sessionService,
+        preRunPrSnapshot: { status: 'none' },
+        preRunBranch: 'fix/x',
+        preRunRepoKeys: { resolved: 'github.com/o/r' },
+        ghCreateEnv: undefined,
+        invocations,
+        preRunHeadSnapshots: new Map(),
+      });
+
+      expect(upsertSessionPrsMock).not.toHaveBeenCalled();
+    });
+
+    it('declines an explicit --head create whose PR belongs to another repo', async () => {
+      const invocations = await extractGhPrCreateInvocations(
+        'gh pr create --repo o/r --head wenshao:feat/x --fill',
+      );
+      fetchPullRequestsForHeadMock
+        .mockResolvedValueOnce({ status: 'ok', prs: [] })
+        .mockResolvedValueOnce({
+          status: 'ok',
+          prs: [
+            {
+              number: 4201,
+              url: 'https://github.com/other/x/pull/4201',
+              state: 'open',
+              headRefName: 'feat/x',
+              headOwner: 'wenshao',
+            },
+          ],
+        });
+
+      const preHead = await snapshotGhPrCreateHeads('/repo', invocations);
+      await bindGhPrCreateOutcomes({
+        output: 'https://github.com/other/x/pull/4201\n',
+        cwd: '/repo',
+        sessionId: 'session-1',
+        sessionService,
+        preRunPrSnapshot: { status: 'none' },
+        preRunBranch: undefined,
+        preRunRepoKeys: { resolved: 'github.com/o/r' },
+        ghCreateEnv: undefined,
+        invocations,
+        preRunHeadSnapshots: preHead,
+      });
+
+      expect(upsertSessionPrsMock).not.toHaveBeenCalled();
+    });
+
+    it('does not bind when output only contains a longer URL with the created URL as a prefix', async () => {
+      const invocations = await extractGhPrCreateInvocations(
+        'gh pr create --repo o/r --head wenshao:feat/x --fill',
+      );
+      fetchPullRequestsForHeadMock
+        .mockResolvedValueOnce({ status: 'ok', prs: [] })
+        .mockResolvedValueOnce({
+          status: 'ok',
+          prs: [
+            {
+              number: 42,
+              url: 'https://github.com/o/r/pull/42',
+              state: 'open',
+              headRefName: 'feat/x',
+              headOwner: 'wenshao',
+            },
+          ],
+        });
+
+      const preHead = await snapshotGhPrCreateHeads('/repo', invocations);
+      await bindGhPrCreateOutcomes({
+        output: 'https://github.com/o/r/pull/429\n',
+        cwd: '/repo',
+        sessionId: 'session-1',
+        sessionService,
+        preRunPrSnapshot: { status: 'none' },
+        preRunBranch: undefined,
+        preRunRepoKeys: { resolved: 'github.com/o/r' },
+        ghCreateEnv: undefined,
+        invocations,
+        preRunHeadSnapshots: preHead,
+      });
+
+      expect(upsertSessionPrsMock).not.toHaveBeenCalled();
     });
   });
 });

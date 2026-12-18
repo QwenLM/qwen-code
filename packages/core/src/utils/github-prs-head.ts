@@ -141,8 +141,6 @@ export function pickBranchPullRequestMatch(
   prs: readonly PullRequestHeadMatch[],
   branch: string,
 ): PullRequestHeadMatch | undefined {
-  const matching = prs.filter(
-    (pr) => pr.headRefName === undefined || pr.headRefName === branch,
-  );
+  const matching = prs.filter((pr) => pr.headRefName === branch);
   return matching.find((pr) => pr.state === 'open') ?? matching[0];
 }

@@ -333,6 +333,50 @@ describe.skipIf(process.platform === 'win32')(
       expect(prs.map((pr) => pr.number)).toEqual([PR_NUMBER]);
     });
 
+    it('binds a PR created with a dynamic --head equal to the current branch', async () => {
+      const result = await run(
+        `cd ${worktree} && gh pr create --head "$(git branch --show-current)" --fill`,
+      );
+      expect(result.error).toBeUndefined();
+
+      const prs = await waitForSidecar();
+      expect(prs.map((pr) => pr.number)).toEqual([PR_NUMBER]);
+    });
+
+    it('declines a dynamic --head that targets a different branch', async () => {
+      const result = await run(
+        `cd ${worktree} && gh pr create --head "$(printf other-branch)" --fill`,
+      );
+      expect(result.error).toBeUndefined();
+      expect(
+        fs.existsSync(
+          path.join(tmp, 'gh-state', 'other-branch'.replace(/\//g, '_')),
+        ),
+      ).toBe(true);
+
+      const logPath = path.join(tmp, 'gh-state', 'calls.log');
+      const deadline = Date.now() + 10_000;
+      for (;;) {
+        const raw = fs.existsSync(logPath)
+          ? fs.readFileSync(logPath, 'utf8')
+          : '';
+        const views = raw
+          .split('\n')
+          .filter((line) => line.includes('\tpr view')).length;
+        const lists = raw
+          .split('\n')
+          .filter((line) => line.includes('\tpr list')).length;
+        if (views >= 2 && lists >= 2) break;
+        if (Date.now() > deadline) {
+          throw new Error(
+            `attribution legs did not settle within 10s; gh calls:\n${raw}`,
+          );
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect((await readSessionPrs(sidecar)) ?? []).toEqual([]);
+    });
+
     it('binds a fork-layout PR when parameterless gh pr view finds no tracked PR', async () => {
       process.env['GH_STUB_FORCE_VIEW_MISS'] = '1';
       try {

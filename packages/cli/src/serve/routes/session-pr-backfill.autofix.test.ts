@@ -7,6 +7,8 @@
 import * as fsp from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import express from 'express';
+import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@qwen-code/qwen-code-core/utils/github-prs.js', async (actual) => {
@@ -31,9 +33,17 @@ import {
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import { readSessionPrs } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
-import { bindSessionPrsFromPromptCommand } from './session-pr-backfill.js';
+import {
+  backfillWorkspaceSessionPrs,
+  bindSessionPrsFromPromptCommand,
+  registerSessionPrBackfillRoutes,
+} from './session-pr-backfill.js';
+import { sendBridgeError } from '../server/error-response.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
-import type { WorkspaceRuntime } from '../workspace-registry.js';
+import type {
+  WorkspaceRegistry,
+  WorkspaceRuntime,
+} from '../workspace-registry.js';
 
 const fetchAttributionRepoKeysMock = vi.mocked(fetchAttributionRepoKeys);
 const fetchGitHubPullRequestsMock = vi.mocked(fetchGitHubPullRequests);
@@ -177,5 +187,150 @@ describe('bindSessionPrsFromPromptCommand (/autofix-pr)', () => {
         sessionService.getPrSessionPathForArchiveState(SESSION_A, 'active'),
       ),
     ).toBeNull();
+  });
+
+  const writeTranscript = async (records: unknown[]) => {
+    const dir = path.dirname(
+      sessionService.getWorktreeSessionPathForArchiveState(SESSION_A, 'active'),
+    );
+    await fsp.mkdir(dir, { recursive: true });
+    const transcriptPath = path.join(dir, `${SESSION_A}.jsonl`);
+    await fsp.writeFile(
+      transcriptPath,
+      `${records.map((record) => JSON.stringify(record)).join('\n')}\n`,
+      'utf8',
+    );
+    return transcriptPath;
+  };
+
+  it.each([
+    [
+      'user record',
+      () => ({
+        uuid: `${SESSION_A}-autofix-user-88`,
+        parentUuid: null,
+        sessionId: SESSION_A,
+        timestamp: '2026-08-02T00:00:00.000Z',
+        type: 'user',
+        message: { parts: [{ text: '/autofix-pr 88' }] },
+        cwd: workspaceCwd,
+      }),
+    ],
+    [
+      'slash-command record',
+      () => ({
+        uuid: `${SESSION_A}-autofix-slash-88`,
+        parentUuid: null,
+        sessionId: SESSION_A,
+        timestamp: '2026-08-02T00:00:00.000Z',
+        type: 'system',
+        subtype: 'slash_command',
+        systemPayload: { phase: 'invocation', rawCommand: '/autofix-pr 88' },
+        cwd: workspaceCwd,
+      }),
+    ],
+  ])(
+    'binds /autofix-pr from a %s in the default scanner sweep',
+    async (_label, makeRecord) => {
+      await writeTranscript([makeRecord()]);
+
+      const result = await backfillWorkspaceSessionPrs(runtime);
+
+      expect(result).toMatchObject({ scanned: 1, bound: 1 });
+      expect(
+        await readSessionPrs(
+          sessionService.getPrSessionPathForArchiveState(SESSION_A, 'active'),
+        ),
+      ).toMatchObject([{ number: 88, source: 'review', role: 'fix' }]);
+    },
+  );
+
+  it('binds /autofix-pr from a transcript sweep with the JS fallback scanner', async () => {
+    await writeTranscript([
+      {
+        uuid: `${SESSION_A}-autofix-77`,
+        parentUuid: null,
+        sessionId: SESSION_A,
+        timestamp: '2026-08-02T00:00:01.000Z',
+        type: 'user',
+        message: { parts: [{ text: '/autofix-pr resume 77' }] },
+        cwd: workspaceCwd,
+      },
+    ]);
+    const previous = process.env['QWEN_DISABLE_RUST_PR_COMMAND_SCAN'];
+    process.env['QWEN_DISABLE_RUST_PR_COMMAND_SCAN'] = '1';
+    try {
+      const result = await backfillWorkspaceSessionPrs(runtime);
+      expect(result).toMatchObject({ scanned: 1, bound: 1 });
+      expect(
+        await readSessionPrs(
+          sessionService.getPrSessionPathForArchiveState(SESSION_A, 'active'),
+        ),
+      ).toMatchObject([{ number: 77, source: 'review', role: 'fix' }]);
+    } finally {
+      if (previous === undefined) {
+        delete process.env['QWEN_DISABLE_RUST_PR_COMMAND_SCAN'];
+      } else {
+        process.env['QWEN_DISABLE_RUST_PR_COMMAND_SCAN'] = previous;
+      }
+    }
+  });
+
+  it('does not bind a hostile /autofix-pr status transcript record', async () => {
+    await writeTranscript([
+      {
+        uuid: `${SESSION_A}-autofix-status`,
+        parentUuid: null,
+        sessionId: SESSION_A,
+        timestamp: '2026-08-02T00:00:02.000Z',
+        type: 'user',
+        message: {
+          parts: [
+            { text: '/autofix-pr status https://github.com/o/r/pull/77' },
+          ],
+        },
+        cwd: workspaceCwd,
+      },
+    ]);
+
+    const result = await backfillWorkspaceSessionPrs(runtime);
+    expect(result).toMatchObject({ scanned: 1, bound: 0 });
+    expect(
+      await readSessionPrs(
+        sessionService.getPrSessionPathForArchiveState(SESSION_A, 'active'),
+      ),
+    ).toBeNull();
+  });
+
+  it('binds /autofix-pr through the real HTTP backfill route', async () => {
+    await writeTranscript([
+      {
+        uuid: `${SESSION_A}-autofix-http`,
+        parentUuid: null,
+        sessionId: SESSION_A,
+        timestamp: '2026-08-02T00:00:03.000Z',
+        type: 'user',
+        message: { parts: [{ text: '/autofix-pr 77' }] },
+        cwd: workspaceCwd,
+      },
+    ]);
+    const app = express();
+    registerSessionPrBackfillRoutes(app, {
+      workspaceRegistry: {
+        listAll: () => [runtime],
+      } as unknown as WorkspaceRegistry,
+      sendBridgeError,
+      mutate: () => (_req, _res, next) => next(),
+    });
+
+    const response = await request(app).post('/sessions/backfill-prs');
+
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({ v: 1, scanned: 1, bound: 1 });
+    expect(
+      await readSessionPrs(
+        sessionService.getPrSessionPathForArchiveState(SESSION_A, 'active'),
+      ),
+    ).toMatchObject([{ number: 77, source: 'review', role: 'fix' }]);
   });
 });
