@@ -607,7 +607,11 @@ function sessionRecords(
   volatile?: Volatile,
 ): unknown[] {
   return files(runtimeDir)
-    .filter((file) => file.endsWith('.jsonl') && file.includes('chats'))
+    .filter(
+      (file) =>
+        file.includes('chats') &&
+        (file.endsWith('.jsonl') || file.endsWith('.telemetry.json')),
+    )
     .flatMap((file) =>
       readFileSync(file, 'utf8')
         .split('\n')

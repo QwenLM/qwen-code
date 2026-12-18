@@ -2852,15 +2852,42 @@ describe('App session callbacks', () => {
         ?.click();
       await Promise.resolve();
     });
+    await flush();
 
     const panel = container.querySelector('[data-testid="inline-panel"]');
     expect(panel?.getAttribute('aria-label')).toBe('Settings');
+    const hubBefore = panel?.querySelector('[data-testid="channels-hub-page"]');
+    expect(hubBefore).not.toBeNull();
     expect(
       panel?.querySelector('[data-testid="channels-manager-page"]'),
     ).not.toBeNull();
     expect(testState.latestChannelsManagerProps).toMatchObject({
       channelSetupTypes: ['dingtalk-webhook'],
+      embedded: true,
     });
+
+    const logsTab = panel?.querySelector<HTMLButtonElement>(
+      '[role="tab"][id*="logs"], [role="tab"]:nth-of-type(2)',
+    );
+    expect(logsTab?.textContent).toBe('Activity logs');
+    await act(async () => {
+      logsTab!.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0 }),
+      );
+      logsTab!.click();
+      await Promise.resolve();
+    });
+    await flush();
+
+    // Switching between Configuration and Activity logs keeps ChannelsHubPage
+    // mounted (shared workspace and channel-filter state survive the URL change).
+    const hubAfter = panel?.querySelector('[data-testid="channels-hub-page"]');
+    expect(hubAfter).toBe(hubBefore);
+    expect(hubAfter?.isConnected).toBe(true);
+    expect(
+      panel?.querySelector('[data-testid="channel-events-page"]'),
+    ).not.toBeNull();
+    expect(panel?.getAttribute('aria-label')).toBe('Activity logs');
   });
 
   it('shadow-isolates the unified plugin manager body when plugins is enabled', async () => {

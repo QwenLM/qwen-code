@@ -44,6 +44,12 @@ import type { DaemonWorkspaceCapability } from './workspace-capability.js';
 import type { DaemonWorkspaceProviderModel } from './workspace-provider-model.js';
 import type { DaemonPendingInteraction } from './pending-interaction-types.js';
 import type { DaemonSessionArtifactTurnAttribution } from './session-artifacts.js';
+import type { DaemonSessionRetryStatus } from './retry-status-types.js';
+export type {
+  DaemonSessionRetryStatus,
+  DaemonRetryStatusEventData,
+  DaemonRetryStatusEvent,
+} from './retry-status-types.js';
 import type { DaemonSessionPrInfo } from './session-pr-types.js';
 import type { DaemonSessionTurnIndexPageOptions } from './session-turn-chapter-types.js';
 import type {
@@ -53,6 +59,8 @@ import type {
 import type { DaemonWorktreeInfo } from './worktree-types.js';
 
 export type {
+  DaemonSessionTurnBookmark,
+  DaemonSessionTurnBookmarksResult,
   DaemonSessionTurnChapter,
   DaemonSessionTurnChapterTitleRequest,
   DaemonSessionTurnIndexEntry,
@@ -1811,6 +1819,8 @@ export interface DaemonSessionSummary {
   lastUserPromptAt?: string;
   /** Persisted start time of the latest logical turn, independent of maintenance writes. */
   recencyAt?: string;
+  /** Derived ISO sort time for parents promoted by descendant activity. */
+  groupSortAt?: string;
   displayName?: string;
   titleSource?: 'manual' | 'auto';
   /** Id of the session that spawned this one (via `create_sub_session`), or
@@ -1850,6 +1860,8 @@ export interface DaemonSessionSummary {
     code?: string;
     errorKind?: string;
   };
+  /** Live model-retry backoff state; absent outside an active retry wait. */
+  retryStatus?: DaemonSessionRetryStatus;
   /** Present for live sessions in status and workspace-list responses. */
   pendingInteractions?: DaemonPendingInteraction[];
   isArchived?: boolean;
@@ -2056,6 +2068,8 @@ export type DaemonSessionGroupFilter =
   | (string & {});
 
 export interface DaemonSessionListPageOptions {
+  /** Rank active parents by descendant activity before paging. Requires session_parent_activity_sort. */
+  groupByParent?: boolean;
   /**
    * Ordering key. Archive time (`archivedAt`) and alphabetical (`alphabetical`)
    * require `session_archived_at_sort`, creation time requires
@@ -2131,6 +2145,7 @@ export interface DaemonSessionLiveState {
   /** Absent when talking to an older daemon. */
   activeWorkState?: 'active' | 'idle' | 'unknown' | 'unsupported';
   backgroundTurn?: DaemonBackgroundTurn;
+  retryStatus?: DaemonSessionRetryStatus;
   hasRunningBackgroundTasks?: boolean;
   isWaitingForPermission: boolean;
   isWaitingForUserQuestion: boolean;

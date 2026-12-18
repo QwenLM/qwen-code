@@ -79,6 +79,51 @@ async function flush() {
 }
 
 describe('useAutofixPrFleet', () => {
+  it('keeps a saved Strict choice fail-closed without capability or session', async () => {
+    const store = window.localStorage;
+    store.setItem(WATCH_FLEET_PREFS_STORAGE_KEY, '{"strict":true}');
+    const fallback = vi.fn();
+    const startWatch = vi.fn();
+    const noop = vi.fn();
+    const empty = { items: [] };
+    const noCap = { supported: true, snapshot: empty };
+    const cap = {
+      supported: true,
+      snapshot: { ...empty, strictSupported: true },
+    };
+    const getFleet = vi
+      .fn()
+      .mockResolvedValueOnce(noCap)
+      .mockResolvedValue(cap);
+    const hook = mountHook({
+      enabled: true,
+      activeView: true,
+      startClient: {
+        startWatch,
+        getFleet,
+        pauseFleet: noop,
+        resumeFleet: noop,
+      },
+      reloadWatches: noop,
+      fallbackStartInSession: fallback,
+      fallbackStartInNewSession: fallback,
+    });
+    await flush();
+    const url = 'https://github.com/acme/widgets/pull/42';
+    const target = { prNumber: 42, prUrl: url, fallbackPrompt: 'legacy' };
+    await act(async () => {
+      const a = await hook.current.startWatchNonPreemptive({
+        ...target,
+        sessionId: 's',
+      });
+      expect(a.ok).toBe(false);
+      await hook.current.reloadFleet();
+      const b = await hook.current.startWatchNonPreemptive(target);
+      expect(b.ok).toBe(false);
+    });
+    expect(startWatch).not.toHaveBeenCalled();
+    expect(fallback).not.toHaveBeenCalled();
+  });
   it('supports concurrent non-preemptive starts with independent pendingPrKeys and queued tracking', async () => {
     const resolvers = new Map<
       number,
