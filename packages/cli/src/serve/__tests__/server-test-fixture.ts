@@ -26,12 +26,12 @@ import type {
   SetSessionModelRequest,
   SetSessionModelResponse,
 } from '@agentclientprotocol/sdk';
-import {
-  ApprovalMode,
-  Storage,
-  type GoalControlRequest,
-  type GoalSnapshotV2,
+import type {
+  GoalControlRequest,
+  GoalSnapshotV2,
 } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import type { DaemonStatusProvider } from '@qwen-code/acp-bridge';
 import {
   SessionNotFoundError,
@@ -188,13 +188,8 @@ vi.mock('node:fs', async (importOriginal) => {
     realpath: wrappedAsync,
   };
 });
-// The worktree doubles live on the modules that define them, because the
-// shared restore core (`server/session-restore.ts`) imports those deep paths
-// rather than the barrel. The barrel mock below re-exports them, so a route
-// reading through the barrel and the restore reading through the deep path
-// observe the same double. The dependency runs barrel → deep only: a deep
-// factory that imported the mocked barrel would deadlock, since the barrel's
-// own `importOriginal` reaches these modules.
+// The worktree doubles live on the modules that define them; serve routes and
+// session-restore both import these leaf subpaths directly.
 vi.mock(
   '@qwen-code/qwen-code-core/services/gitWorktreeService.js',
   async (importOriginal) => {
@@ -257,29 +252,6 @@ vi.mock(
     };
   },
 );
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const original =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  const gitWorktree = await import(
-    '@qwen-code/qwen-code-core/services/gitWorktreeService.js'
-  );
-  const worktreeSession = await import(
-    '@qwen-code/qwen-code-core/services/worktreeSessionService.js'
-  );
-  return {
-    ...original,
-    createWorktreeSessionMarkerExclusive:
-      gitWorktree.createWorktreeSessionMarkerExclusive,
-    readWorktreeSessionMarkerStrict:
-      gitWorktree.readWorktreeSessionMarkerStrict,
-    readWorktreeSessionMarker: gitWorktree.readWorktreeSessionMarker,
-    GitWorktreeService: gitWorktree.GitWorktreeService,
-    readWorktreeSession: worktreeSession.readWorktreeSession,
-    readWorktreeSessionStrict: worktreeSession.readWorktreeSessionStrict,
-    writeWorktreeSession: worktreeSession.writeWorktreeSession,
-  };
-});
-
 // ── Branch git-ops mock infrastructure ─────────────────────────────
 // The branch creation route delegates git mutations to
 // ../server/git-branch-ops.js. Mock the module so the git-mutation
