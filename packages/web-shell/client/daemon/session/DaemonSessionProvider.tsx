@@ -185,7 +185,6 @@ import {
   mapSupportedCommands,
   mapWorkspaceSkills,
   mergeModelMetadata,
-  selectGoalStateFromRead,
   updateConnectionFromDaemonEvent,
 } from './mappers.js';
 import {
@@ -228,6 +227,7 @@ import {
   isMissingSessionHttpStatus,
   resolveConnectionErrorStatus,
 } from './status.js';
+import * as freshState from './fresh-session-state.js';
 import type {
   ActivePrompt,
   AddDaemonSessionNotice,
@@ -1642,6 +1642,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   );
   const connectionRef = useRef(connection);
   connectionRef.current = connection;
+  const freshSession = freshState.useFreshEmptySessionTracker(setConnection);
   const inheritedGeneratedUi = useContext(GeneratedUiScopeContext);
   const ownGeneratedUiLifecycle = useMemo<GeneratedUiLifecycle>(() => {
     const listeners = new Set<(event: McpAppGeneratedUiInvalidation) => void>();
@@ -1963,6 +1964,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     const navigationSession = {
       sessionId: connection.sessionId,
       supported: turnNavigationSupported,
+      skipInitialRefresh: connection.freshEmptySession === true,
     };
     const activeSession = sessionRef.current;
     const connectedSession =
@@ -2002,6 +2004,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     return () => cancelAnimationFrame(frame);
   }, [
     awaitingInitialHistory,
+    connection.freshEmptySession,
     connection.loadingTranscript,
     connection.sessionId,
     connection.status,
@@ -2881,6 +2884,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   );
               if (adapter) adapterOwnedSessions.add(nextSession);
               standaloneCreateAttempted = false;
+              freshSession.markIfFresh(nextSession);
             } else {
               if (effectSessionContext?.kind === 'live') {
                 productContextFailure = true;
@@ -2905,6 +2909,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 requestClientId,
               );
               productContextFailure = false;
+              freshSession.markIfFresh(nextSession);
             }
             loadingRequestedSession = false;
             inFlight.set(nextSession);
@@ -3802,6 +3807,14 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           const reuseWorkflowMode =
             workflowModeSessionRef.current === activeSession;
           workflowModeSessionRef.current = activeSession;
+          const isFreshEmptySession = freshSession.resolveOnConnect({
+            activeSession,
+            isSameSessionReconnect,
+            resyncSnapshotPending,
+            skipMetadataRefreshThisIteration,
+            replayInjected,
+            reconnectAttempt,
+          });
           setConnectionSynchronous((current) => ({
             ...current,
             capabilities: capabilities ?? current.capabilities,
@@ -3810,6 +3823,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             workflowModePending: false,
             status: 'connected',
             sessionId: activeSession.sessionId,
+            freshEmptySession: isFreshEmptySession ? true : undefined,
             followupScope,
             sessionContext: activeProductSessionContext,
             ...(activeSession.clientId
@@ -3843,10 +3857,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               (current.sessionId === activeSession.sessionId
                 ? current.contextWindow
                 : undefined),
-            goalState:
-              current.sessionId === activeSession.sessionId
-                ? current.goalState
-                : undefined,
+            goalState: freshState.resolveFreshConnectedGoalState(
+              isFreshEmptySession,
+              current,
+              activeSession.sessionId,
+            ),
             restoredArtifacts: activeSession.restoredArtifacts,
             restoredArtifactsSessionId: activeSession.sessionId,
             artifactCountHint: undefined,
@@ -3906,15 +3921,18 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 eventStreamRef.current === eventStream));
           const atLoad = connectionRef.current;
           const goalStateAtLoadStart = atLoad.goalState;
-          const gitPromise = skipMetadataRefreshThisIteration
-            ? Promise.resolve({ branch: atLoad.gitBranch })
-            : activeWorkspaceScoped && prefetchGitBranch
-              ? activeSession.workspaceCwd
-                ? client
-                    .workspaceByCwd(activeSession.workspaceCwd)
-                    .workspaceGit()
-                : client.workspaceGit()
-              : Promise.resolve(undefined);
+          const { providersPromise, gitPromise } =
+            freshState.resolveInitialWorkspaceMetadataPromises({
+              isFreshEmptySession,
+              activeWorkspaceScoped,
+              prefetchGitBranch,
+              skipMetadataRefreshThisIteration,
+              canReuseSessionMetadata,
+              activeSession,
+              activeProductSessionContext,
+              atLoad,
+              client,
+            });
           const readRecovery =
             !canReuseSessionMetadata || !!atLoad.context?.recovery;
           const recoveryGeneration = readRecovery
@@ -3925,9 +3943,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             : undefined;
           const metadataReadOrder = startMetadataModelRead(readRecovery);
           const metadataPromise = Promise.allSettled([
-            canReuseSessionMetadata || !activeWorkspaceScoped
-              ? Promise.resolve(undefined)
-              : client.workspaceProviders(),
+            providersPromise,
             canReuseSessionMetadata
               ? Promise.resolve(undefined)
               : activeSession.supportedCommands(),
@@ -3935,44 +3951,21 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             gitPromise,
           ]);
           // Hydrate Goal ownership independently so unrelated metadata cannot
-          // leave Slash commands blocked. Reconcile against any Goal frame
-          // that landed while the read was in flight.
-          void activeSession
-            .goal()
-            .then(
-              (response) => response.snapshot,
-              () => undefined,
-            )
-            .then((goalState) => {
-              if (!isConfigOwner()) return;
-              setConnection((current) => {
-                if (current.sessionId !== activeSession.sessionId) {
-                  return current;
-                }
-                if (!goalState && goalStateAtLoadStart !== undefined) {
-                  return current;
-                }
-                return {
-                  ...current,
-                  goalState: goalState
-                    ? selectGoalStateFromRead(
-                        current.goalState,
-                        goalState,
-                        goalStateAtLoadStart?.goal?.goalId,
-                      )
-                    : (current.goalState ?? {
-                        v: 2,
-                        goal: null,
-                        activity: 'idle',
-                      }),
-                };
-              });
-            });
+          // leave Slash commands blocked; skipped for freshly created empty
+          // sessions until a goal frame or explicit goal action arrives.
+          freshState.hydrateInitialSessionGoalState({
+            isFreshEmptySession,
+            activeSession,
+            goalStateAtLoadStart,
+            isConfigOwner,
+            setConnection,
+          });
 
           const liveUpdates = new Set<DaemonEvent['type']>();
           // Until context arrives, a live turn may already invalidate
           // interrupted-prompt recovery in that snapshot.
           let recoverySupported = readRecovery;
+          let freshInitialContextApplied = false;
           const applyMetadata = async () => {
             const [providerResult, commandResult, contextResult, gitResult] =
               await metadataPromise;
@@ -4037,6 +4030,12 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               mapSupportedCommands(supportedCommands);
             const currentMode = getCurrentMode(context);
             const configSnapshotCurrent = configCurrent();
+            if (
+              isFreshEmptySession &&
+              configSnapshotCurrent &&
+              context !== undefined
+            )
+              freshInitialContextApplied = true;
 
             setConnectionSynchronous((current) => {
               if (current.sessionId !== activeSession.sessionId) {
@@ -4120,12 +4119,16 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                     ? getPlanExecutionMode(context)
                     : current.planExecutionMode,
                 ...(acceptedMetadataContext
-                  ? {
-                      ...mapWorkflowMode(
+                  ? isFreshEmptySession
+                    ? mapWorkflowMode(
                         acceptedMetadataContext.state.configOptions ?? [],
-                      ),
-                      workflowModeStatus: 'syncing' as const,
-                    }
+                      )
+                    : {
+                        ...mapWorkflowMode(
+                          acceptedMetadataContext.state.configOptions ?? [],
+                        ),
+                        workflowModeStatus: 'syncing' as const,
+                      }
                   : {}),
                 reasoning:
                   modelCurrent && acceptedMetadataContext !== undefined
@@ -4327,9 +4330,15 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               return;
             initialConfigReadRequested = true;
             // A second configuration read supersedes the first. Keep it
-            // behind the snapshot without delaying event consumption.
-            void metadataReady.then(refreshConfig);
+            // behind the snapshot without delaying event consumption. For a
+            // freshly created empty session, the initial read is already
+            // authoritative unless it failed.
+            void metadataReady.then(() => {
+              if (isFreshEmptySession && freshInitialContextApplied) return;
+              refreshConfig();
+            });
           };
+          const startedReplayingEvents = replayingEvents;
           const sseConnectReason = nextSseConnectReason;
           nextSseConnectReason = undefined;
           const recoveryEventCursor = activeSession.lastEventId ?? 0;
@@ -4345,6 +4354,9 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           })) {
             if (sessionRef.current !== activeSession) {
               break;
+            }
+            if (!freshState.isFreshEmptyPassiveEvent(event.type)) {
+              freshSession.clear(activeSession);
             }
             if (event.type === 'replay_complete') replayingEvents = false;
             maybeRefreshConfigOnModelSwitch(
@@ -4408,7 +4420,13 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               );
             }
             try {
-              turnNavigationStore.handleSessionEvent(event.type);
+              if (
+                freshState.shouldForwardTurnNavigationEvent(
+                  event.type,
+                  startedReplayingEvents,
+                )
+              )
+                turnNavigationStore.handleSessionEvent(event.type);
               acceptedPermissions.observeEvent(activeSession.sessionId, event);
               if (event.type === 'session_messages_deleted') {
                 invalidateGeneratedUi(activeSession, 'deleted');
@@ -5757,6 +5775,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     turnNavigationStore,
     trajectoryLiveStore,
     acceptedPermissions,
+    freshSession,
     restoreSessionId,
     restoreSessionContext,
     restoreMode,
@@ -6129,6 +6148,8 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           liveJournalRepairRef.current?.controller?.abort();
           liveJournalRepairRef.current = undefined;
         },
+        markFreshEmptySession: freshSession.mark,
+        clearFreshEmptySession: freshSession.clear,
         onGeneratedUiInvalidated: invalidateGeneratedUi,
         onPromptSettled: publishPromptSettlement,
         onPromptAdmitted: (owner, admission) => {
@@ -6201,6 +6222,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       store,
       turnNavigationStore,
       acceptedPermissions,
+      freshSession,
     ],
   );
   repairReloadRef.current = actions.reloadSession;
