@@ -21,12 +21,15 @@ Reference: the MySQL chapter, printed pages 32–35, in the
   `id` as their clustered primary key, native MySQL captured `PRIMARY` supremum
   locks blocking unrelated Sessions, tenants and guard domains during
   acquisition. Keep their business clustering and a separate unique `id` index.
-  Acquisition now locks the business key first and inserts only a missing row,
-  then falls back to the locking read when a concurrent creator wins the insert.
-  A held row therefore keeps a record lock alone on either primary key. Under
-  REPEATABLE READ, concurrent first creators that miss in one business-key gap
-  can still wait or deadlock; that cost, limited to first creation, is accepted
-  ([#21129](https://github.com/QwenLM/qwen-code/issues/21129)). The other 36 tables keep `id`
+  Acquisition now locks the business key first (`SELECT … FOR UPDATE`), and
+  only when no row exists runs `INSERT … ON DUPLICATE KEY UPDATE` followed by a
+  confirming `SELECT … FOR UPDATE`. A held row therefore keeps a record lock
+  alone on either primary key. Under `READ COMMITTED`, a missing-row locking
+  read takes no gap lock and a duplicate-key upsert on concurrent first
+  creation takes an exclusive record lock directly without an `S → X` upgrade,
+  keeping unrelated tenants and concurrent first creators free of gap-lock
+  blocking and deadlocks ([#21129](https://github.com/QwenLM/qwen-code/issues/21129)).
+  The other 36 tables keep `id`
   primary keys and unique business keys. Business identities, tenant scoping,
   idempotency, and fencing continue to use the original business keys.
 - Keep the existing `gmt_create` and `gmt_modified` names and all
@@ -67,17 +70,21 @@ recreated; no repair, migration, or history rewrite is introduced. Validation
 must reject missing row IDs, incorrect primary or business keys, missing
 auto-increment behavior, changed integer types or signedness, and changed index
 prefixes. It must continue rejecting legacy, partial, and foreign catalogs.
-Shared Server/Broker admission and validation refuse non-strict MySQL or MariaDB
-sessions before schema writes. They accept non-strict global defaults because
-the session mode controls writes. The embedded default Managed Agent pool adds
-`STRICT_TRANS_TABLES` to every new physical MySQL or MariaDB connection, including
-replacement connections, while preserving other session modes. This removes the
-need for an embedded application to change a shared instance's global settings.
-Standalone, maintenance and custom DataSource callers remain responsible for
-initializing every connection with strict mode. Connections must retain it
-throughout operation; a startup check does not police later mode changes. No
-global SQL settings, schema objects or database versions change. MariaDB's
-existing global and session CHECK-enforcement requirements remain in force.
+Shared Server/Broker admission and validation refuse non-strict or
+non-`READ COMMITTED` MySQL or MariaDB sessions before schema writes. They accept
+non-strict or `REPEATABLE READ` global defaults because session settings control
+application connections. Every managed pool (standalone, embedded, and
+maintenance) and standalone `--check` preflight initialize every new physical
+MySQL or MariaDB connection — including replacement connections — with
+`STRICT_TRANS_TABLES` (preserving other session modes) and `READ COMMITTED`
+transaction isolation. This removes the need for an application to change a
+shared instance's global settings. Read-only snapshot paths and gap-dependent
+collectors explicitly pin `REPEATABLE READ` per transaction. Custom DataSource
+callers remain responsible for initializing every connection with strict mode
+and `READ COMMITTED`, and retaining them throughout operation; a startup check
+does not police later mode or isolation changes. No global SQL settings, schema
+objects or database versions change. MariaDB's existing global and session
+CHECK-enforcement requirements remain in force.
 
 ## Verification and acceptance
 
@@ -95,15 +102,17 @@ existing global and session CHECK-enforcement requirements remain in force.
   write the renamed columns.
 - Check snapshot/projection contracts, schema drift rejection, and relevant
   queue, publication, scheduling, Workspace and Runtime consumers.
-- Reject non-strict session modes before initialization or validation, without
-  querying global SQL defaults. Verify ordinary negative unsigned writes fail
-  under both supported strict modes on MySQL.
-- On a disposable MySQL 8.4 instance started with an empty global mode, verify
-  simultaneous pooled connections and replacements after physical connection
-  termination are strict, preserve other modes and leave global settings
-  unchanged. Disable Connector/J automatic truncation handling in this test so
-  only the pool initialization can supply strict mode. Verify H2 embedding and
-  existing MariaDB CHECK-enforcement rejection remain intact.
+- Reject non-strict session modes and non-`READ COMMITTED` session isolation
+  before initialization or validation, without querying global SQL defaults.
+  Verify ordinary negative unsigned writes fail under both supported strict
+  modes on MySQL.
+- On a disposable MySQL 8.4 instance, verify simultaneous pooled connections and
+  replacements after physical connection termination receive both
+  `STRICT_TRANS_TABLES` and `READ COMMITTED`, preserve other modes, and leave
+  global settings unchanged even when the URL requests a non-strict
+  `REPEATABLE READ` session. Disable Connector/J automatic truncation handling
+  in this test so only the pool initialization can supply strict mode. Verify H2
+  embedding and existing MariaDB CHECK-enforcement rejection remain intact.
 - Run focused local Maven checks within the module's shared validation budget;
   report full-suite and native-process gaps for CI.
 

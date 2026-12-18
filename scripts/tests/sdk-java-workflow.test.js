@@ -6663,7 +6663,7 @@ describe('SDK Java MySQL lane on the ECS pool', () => {
     // The shell tests below execute this body verbatim.
     expect(start.run).not.toContain('${{');
     expect(start.run).toContain(
-      'mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin',
+      'mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin --transaction-isolation=READ-COMMITTED',
     );
     expect(start.run).toContain("--publish '127.0.0.1::3306'");
     expect(start.run).toContain(
@@ -6804,13 +6804,13 @@ describe('SDK Java MySQL lane on the ECS pool', () => {
         expect(result.error).toBeUndefined();
         const trace = readFileSync(join(dir, 'trace'), 'utf8');
         expect(trace).toContain(
-          `run --detach --name ${container}-1 --publish 127.0.0.1::3306 --mount type=tmpfs,destination=/var/lib/mysql --env MYSQL_ROOT_PASSWORD=runtime-broker mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin`,
+          `run --detach --name ${container}-1 --publish 127.0.0.1::3306 --mount type=tmpfs,destination=/var/lib/mysql --env MYSQL_ROOT_PASSWORD=runtime-broker mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin --transaction-isolation=READ-COMMITTED`,
         );
-        expect(trace).toContain('ARGC<13>');
+        expect(trace).toContain('ARGC<14>');
         expect(trace).toContain(`exec ${container}-1 mysqladmin`);
         if (mode === 'ready' || mode.endsWith('-second')) {
           expect(trace).toContain(
-            `run --detach --name ${container}-2 --publish 127.0.0.1::3306 --mount type=tmpfs,destination=/var/lib/mysql --env MYSQL_ROOT_PASSWORD=runtime-broker mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin`,
+            `run --detach --name ${container}-2 --publish 127.0.0.1::3306 --mount type=tmpfs,destination=/var/lib/mysql --env MYSQL_ROOT_PASSWORD=runtime-broker mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin --transaction-isolation=READ-COMMITTED`,
           );
           expect(trace).toContain(`exec ${container}-2 mysqladmin`);
         }

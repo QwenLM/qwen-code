@@ -13,7 +13,6 @@ import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.Operatio
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.ArgumentPreparedStatementSetter;
 import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -103,16 +102,14 @@ public final class ToolPublicationRetentionStore implements ToolPublicationReten
             List<Boolean> registered = lockRegistration(jdbc, tenant, session, timeoutSeconds);
             if (registered.isEmpty()) {
                 long time = now(jdbc);
-                try {
-                    jdbc.update("INSERT INTO ma_session (tenant_id, session_id, session_kind,"
-                            + " is_publication_retention_registered, gmt_create, gmt_modified) VALUES (?, ?, 'CONTROL', 1, ?, ?)",
-                            boundedParameters(jdbc, timeoutSeconds, tenant, session, time, time));
-                    return null;
-                } catch (DuplicateKeyException concurrentCreation) {
-                    registered = lockRegistration(jdbc, tenant, session, timeoutSeconds);
-                    if (registered.isEmpty()) {
-                        throw concurrentCreation;
-                    }
+                jdbc.update("INSERT INTO ma_session (tenant_id, session_id, session_kind,"
+                        + " is_publication_retention_registered, gmt_create, gmt_modified)"
+                        + " VALUES (?, ?, 'CONTROL', 1, ?, ?)"
+                        + " ON DUPLICATE KEY UPDATE is_publication_retention_registered = 1",
+                        boundedParameters(jdbc, timeoutSeconds, tenant, session, time, time));
+                registered = lockRegistration(jdbc, tenant, session, timeoutSeconds);
+                if (registered.isEmpty()) {
+                    throw new IllegalStateException("Session root missing after create");
                 }
             }
             if (!registered.getFirst()) {

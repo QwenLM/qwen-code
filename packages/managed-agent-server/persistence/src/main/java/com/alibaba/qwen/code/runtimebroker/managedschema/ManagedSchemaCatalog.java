@@ -53,6 +53,11 @@ final class ManagedSchemaCatalog {
                             + " refused before DDL");
                 }
             }
+            String isolation = sessionTransactionIsolation(connection);
+            if (isolation == null || !"READ-COMMITTED".equalsIgnoreCase(isolation.trim())) {
+                throw new SQLException("Managed schema requires READ COMMITTED transaction isolation"
+                        + " for the current session; refused before DDL");
+            }
             if (isMariaDb(connection)) {
                 try (var statement = connection.prepareStatement(
                         "SELECT @@GLOBAL.check_constraint_checks, @@SESSION.check_constraint_checks");
@@ -63,6 +68,17 @@ final class ManagedSchemaCatalog {
                     }
                 }
             }
+        }
+    }
+
+    private static String sessionTransactionIsolation(Connection connection) throws SQLException {
+        // Query the server session variable directly instead of Connection.getTransactionIsolation(),
+        // which pooled wrappers such as Druid cache at physical connection creation time.
+        try (var statement = isMariaDb(connection)
+                        ? connection.prepareStatement("SELECT @@SESSION.tx_isolation")
+                        : connection.prepareStatement("SELECT @@SESSION.transaction_isolation");
+                var result = statement.executeQuery()) {
+            return result.next() ? result.getString(1) : null;
         }
     }
 

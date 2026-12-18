@@ -10,11 +10,13 @@ public final class TenantGuards {
     private static final String LOCK_PLACEMENT = "SELECT tenant_id FROM ma_tenant_guard"
             + " WHERE tenant_id = ? AND guard_domain = 'runtime_placement' FOR UPDATE";
     private static final String CREATE_PLACEMENT =
-            "INSERT INTO ma_tenant_guard (tenant_id, guard_domain) VALUES (?, 'runtime_placement')";
+            "INSERT INTO ma_tenant_guard (tenant_id, guard_domain) VALUES (?, 'runtime_placement')"
+                    + " ON DUPLICATE KEY UPDATE tenant_id = tenant_id";
     private static final String LOCK_PUBLICATION = "SELECT tenant_id FROM ma_tenant_guard"
             + " WHERE tenant_id = ? AND guard_domain = 'output_publication' FOR UPDATE";
     private static final String CREATE_PUBLICATION =
-            "INSERT INTO ma_tenant_guard (tenant_id, guard_domain) VALUES (?, 'output_publication')";
+            "INSERT INTO ma_tenant_guard (tenant_id, guard_domain) VALUES (?, 'output_publication')"
+                    + " ON DUPLICATE KEY UPDATE tenant_id = tenant_id";
 
     private TenantGuards() {
     }
@@ -30,12 +32,12 @@ public final class TenantGuards {
     }
 
     /**
-     * Locks the existing row and inserts it only when missing, so a held guard
-     * keeps a record lock alone. An upsert reaches the duplicate on every call,
-     * and a duplicate found through a secondary unique key also locks the
-     * neighbouring gaps and, under REPEATABLE READ, the AUTO_INCREMENT tail
-     * (#21129). A concurrent creator turns the insert into a duplicate, after
-     * which the locking read finds the row.
+     * Locks the existing row first and upserts only when missing, so a held
+     * guard keeps a record lock alone (#21129). On the cold miss path, using
+     * {@code ON DUPLICATE KEY UPDATE} under {@code READ COMMITTED} acquires the
+     * exclusive record lock directly on a concurrent first-creation race instead
+     * of sharing an {@code S} duplicate-check lock that deadlocks on {@code S -> X}
+     * upgrade, and the follow-up locking read confirms the row is held.
      */
     private static void lock(Connection connection, String tenantId, String lockSql, String createSql,
             int timeoutSeconds) throws SQLException {
@@ -46,11 +48,9 @@ public final class TenantGuards {
             insert.setQueryTimeout(timeoutSeconds);
             insert.setString(1, tenantId);
             insert.executeUpdate();
-        } catch (SQLException failure) {
-            if (!JdbcRepositorySupport.isConstraintViolation(failure)
-                    || !lockExisting(connection, tenantId, lockSql, timeoutSeconds)) {
-                throw failure;
-            }
+        }
+        if (!lockExisting(connection, tenantId, lockSql, timeoutSeconds)) {
+            throw new IllegalStateException("Tenant guard missing after create");
         }
     }
 

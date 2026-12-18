@@ -36,6 +36,26 @@ class ManagedSchemaCatalogTest {
     }
 
     @Test
+    void requiresReadCommittedSessionIsolationWithoutReadingGlobalDefaults() throws Exception {
+        for (String[] engine : new String[][] {
+                {"MySQL", "8.4.11"},
+                {"MariaDB", "10.11.18-MariaDB"},
+                {"MySQL", "10.11.18-MariaDB"}}) {
+            try (var data = fixture(false)) {
+                ManagedSchemaCatalog.requireApplicationCatalog(adapted(data, engine[0], engine[1], 1, 1,
+                        "STRICT_TRANS_TABLES", "READ-COMMITTED"));
+                for (String isolation : new String[] {
+                        "", "REPEATABLE-READ", "READ-UNCOMMITTED", "SERIALIZABLE"}) {
+                    var connection = adapted(data, engine[0], engine[1], 1, 1, "STRICT_TRANS_TABLES", isolation);
+                    var error = assertThrows(SQLException.class,
+                            () -> ManagedSchemaCatalog.requireApplicationCatalog(connection));
+                    assertTrue(error.getMessage().contains("requires READ COMMITTED transaction isolation"));
+                }
+            }
+        }
+    }
+
+    @Test
     void acceptsMariaDbMetadataWithEitherDriverProductName() throws Exception {
         for (String product : new String[] {"MySQL", "MariaDB"}) {
             try (var data = fixture(false)) {
@@ -295,6 +315,11 @@ class ManagedSchemaCatalogTest {
 
     private static Connection adapted(Connection data, String product, String version,
             int global, int session, String sessionMode) {
+        return adapted(data, product, version, global, session, sessionMode, "READ-COMMITTED");
+    }
+
+    private static Connection adapted(Connection data, String product, String version,
+            int global, int session, String sessionMode, String sessionIsolation) {
         DatabaseMetaData metadata = (DatabaseMetaData) Proxy.newProxyInstance(
                 ManagedSchemaCatalogTest.class.getClassLoader(), new Class<?>[] {DatabaseMetaData.class},
                 (proxy, method, args) -> switch (method.getName()) {
@@ -302,6 +327,7 @@ class ManagedSchemaCatalogTest {
                     case "getDatabaseProductVersion" -> version;
                     default -> invoke(method, data.getMetaData(), args);
                 });
+        boolean mariaDb = "MariaDB".equals(product) || version.toLowerCase(java.util.Locale.ROOT).contains("mariadb");
         return (Connection) Proxy.newProxyInstance(ManagedSchemaCatalogTest.class.getClassLoader(),
                 new Class<?>[] {Connection.class}, (proxy, method, args) -> {
                     if ("getMetaData".equals(method.getName())) {
@@ -309,10 +335,16 @@ class ManagedSchemaCatalogTest {
                     }
                     if ("prepareStatement".equals(method.getName())) {
                         String sql = (String) args[0];
-                        if (sql.contains("@@GLOBAL.sql_mode")) {
+                        if (sql.contains("@@GLOBAL.sql_mode")
+                                || sql.contains("@@GLOBAL.transaction_isolation")
+                                || sql.contains("@@GLOBAL.tx_isolation")) {
                             throw new AssertionError("Schema admission must not require global SQL defaults");
                         } else if (sql.equals("SELECT @@SESSION.sql_mode")) {
                             args[0] = "SELECT '" + sessionMode + "'";
+                        } else if (sql.equals(mariaDb
+                                ? "SELECT @@SESSION.tx_isolation"
+                                : "SELECT @@SESSION.transaction_isolation")) {
+                            args[0] = "SELECT '" + sessionIsolation + "'";
                         } else {
                             args[0] = sql.contains("@@GLOBAL.check_constraint_checks")
                                     ? "SELECT " + global + ", " + session

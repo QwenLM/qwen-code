@@ -93,7 +93,7 @@ public class JdbcManagedSessionStore
         }
         var manager = new DataSourceTransactionManager(jdbc.getDataSource());
         this.writerTransactions = new TransactionTemplate(manager);
-        this.writerTransactions.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        this.writerTransactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         this.writerTransactions.setTimeout(30);
         ToolPublicationRetentionStore outputRetention = new ToolPublicationRetentionStore(jdbc, manager);
         this.journalPacks = sessionResourceSettings == null ? null
@@ -301,7 +301,7 @@ public class JdbcManagedSessionStore
         return historyQueries.restore(tenantId, workspaceId, sessionId, writerToken);
     }
 
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public TransactionPage transactions(String tenantId, String workspaceId,
             String sessionId, String writerToken, long afterRevision,
             int limit) {

@@ -479,23 +479,26 @@ class ManagedLockScopeConcurrencyMySqlIT {
     }
 
     /**
-     * Two first callers both find one key missing before either inserts.
-     * READ COMMITTED serializes them on the new row, the second through its
-     * duplicate-key fallback. REPEATABLE READ gap-locks each miss, so one is a
-     * deadlock victim, named as retryable, and its retry finds the row (#21129).
+     * Concurrent first callers all find one key missing before any inserts.
+     * Under READ COMMITTED, four concurrent callers serialize on the new row
+     * through the cold-path upsert without S -> X upgrade deadlocks. Under
+     * REPEATABLE READ, two callers gap-lock each miss, so one is a deadlock
+     * victim, named as retryable, and its retry finds the row (#21129).
      */
     @ParameterizedTest
     @CsvSource({"REPEATABLE_READ, placement", "REPEATABLE_READ, publication", "REPEATABLE_READ, root",
             "READ_COMMITTED, placement", "READ_COMMITTED, publication", "READ_COMMITTED, root"})
     void concurrentFirstCreationIsBoundedAndRetryable(String isolation, String kind) throws Exception {
-        DataSource source = pausedAfterFirstProbes(database.source(), new CyclicBarrier(2));
+        int concurrency = "READ_COMMITTED".equals(isolation) ? 4 : 2;
+        DataSource source = pausedAfterFirstProbes(database.source(), new CyclicBarrier(concurrency));
         var probing = new ManagedSchemaJdbcTemplate(source);
         var locking = isolated(isolation, source);
         List<Throwable> failures = new ArrayList<>();
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            List<Future<?>> callers = List.of(
-                    executor.submit(() -> locking.executeWithoutResult(status -> lockRow(probing, kind, "key-1"))),
-                    executor.submit(() -> locking.executeWithoutResult(status -> lockRow(probing, kind, "key-1"))));
+            List<Future<?>> callers = new ArrayList<>();
+            for (int index = 0; index < concurrency; index++) {
+                callers.add(executor.submit(() -> locking.executeWithoutResult(status -> lockRow(probing, kind, "key-1"))));
+            }
             for (Future<?> caller : callers) {
                 try {
                     caller.get(10, TimeUnit.SECONDS);
@@ -517,6 +520,39 @@ class ManagedLockScopeConcurrencyMySqlIT {
                         + " AND is_publication_retention_registered = 1", Long.class, TENANT)
                 : jdbc.queryForObject("SELECT COUNT(*) FROM ma_tenant_guard WHERE tenant_id = 'key-1'", Long.class))
                 .isEqualTo(1);
+    }
+
+    /**
+     * Creating and holding the very first row on an empty table under READ COMMITTED
+     * acquires only a record lock and does not block an independent tenant or Session.
+     */
+    @ParameterizedTest
+    @CsvSource({"placement", "publication", "root"})
+    void firstCreationOnEmptyTableDoesNotBlockDistinctKeys(String kind) throws Exception {
+        var locking = isolated("READ_COMMITTED", database.source());
+        CountDownLatch held = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<?> holder = executor.submit(() -> locking.executeWithoutResult(status -> {
+                lockRow(jdbc, kind, "key-a");
+                held.countDown();
+                awaitRelease(release);
+            }));
+            assertThat(held.await(5, TimeUnit.SECONDS)).isTrue();
+            try {
+                assertThat(jdbc.queryForList("SELECT LOCK_MODE FROM performance_schema.data_locks"
+                        + " WHERE OBJECT_SCHEMA = DATABASE() AND LOCK_TYPE = 'RECORD'", String.class))
+                        .as("first creation on an empty table holds record locks only")
+                        .isNotEmpty().containsOnly("X,REC_NOT_GAP");
+                Future<?> other = executor.submit(() -> locking.executeWithoutResult(status -> lockRow(jdbc, kind, "key-b")));
+                assertThat(waitsForLock(kind + "-empty-distinct", other))
+                        .as("independent key proceeds on an empty table").isFalse();
+                other.get(5, TimeUnit.SECONDS);
+            } finally {
+                release.countDown();
+            }
+            holder.get(5, TimeUnit.SECONDS);
+        }
     }
 
     private static void lockRow(ManagedSchemaJdbcTemplate jdbc, String kind, String key) {
@@ -542,8 +578,9 @@ class ManagedLockScopeConcurrencyMySqlIT {
         }
     }
 
-    // Holds the first two lock-first probes until both have run, so both callers miss before either inserts.
+    // Holds the first lock-first probes until all callers have run, so all callers miss before any inserts.
     private static DataSource pausedAfterFirstProbes(DataSource source, CyclicBarrier probes) {
+        int parties = probes.getParties();
         AtomicInteger arrivals = new AtomicInteger();
         return new DelegatingDataSource(source) {
             @Override
@@ -560,7 +597,7 @@ class ManagedLockScopeConcurrencyMySqlIT {
                             return Proxy.newProxyInstance(PreparedStatement.class.getClassLoader(),
                                     new Class<?>[] {PreparedStatement.class}, (prepared, call, values) -> {
                                         Object value = invoke(call, statement, values);
-                                        if ("executeQuery".equals(call.getName()) && arrivals.getAndIncrement() < 2) {
+                                        if ("executeQuery".equals(call.getName()) && arrivals.getAndIncrement() < parties) {
                                             probes.await(5, TimeUnit.SECONDS);
                                         }
                                         return value;
