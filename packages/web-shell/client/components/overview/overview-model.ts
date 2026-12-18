@@ -7,6 +7,7 @@
 import type {
   DaemonSessionGroupPresetColor,
   DaemonSessionPrInfo,
+  DaemonSessionRetryStatus,
   DaemonSessionSummary,
   DaemonStatusReportSession,
 } from '@qwen-code/sdk/daemon';
@@ -59,6 +60,7 @@ export type OverviewPrSignalKind =
 export interface OverviewPrSummary {
   kind: OverviewPrSignalKind;
   prNumber: number;
+  prUrl?: string;
   count?: number;
   needsAction: boolean;
   mergedPendingCleanup: boolean;
@@ -97,9 +99,17 @@ export interface SessionCard {
   pendingPromptCount: number;
   /** True when the session is loaded in daemon memory (holds RAM / ACP slot). */
   isLive: boolean;
+  /** Live model-retry backoff state; present only while waiting to retry. */
+  retryStatus?: DaemonSessionRetryStatus;
   prSummary?: OverviewPrSummary;
   hasPrNeedsAction: boolean;
   hasPrMergedPendingCleanup: boolean;
+}
+
+export function isRetryingCard(
+  card: Pick<SessionCard, 'status' | 'retryStatus'>,
+): boolean {
+  return card.status === 'running' && card.retryStatus !== undefined;
 }
 
 export type SessionIdentity = Pick<SessionCard, 'sessionId' | 'workspaceCwd'>;
@@ -211,6 +221,7 @@ export function deriveSessionPrSummary(
       consider({
         kind: 'conflict',
         prNumber: pr.number,
+        prUrl: pr.url,
         needsAction: true,
         mergedPendingCleanup: false,
       });
@@ -219,6 +230,7 @@ export function deriveSessionPrSummary(
       consider({
         kind: 'failingCi',
         prNumber: pr.number,
+        prUrl: pr.url,
         count:
           attention.failingChecksCount > 0
             ? attention.failingChecksCount
@@ -231,6 +243,7 @@ export function deriveSessionPrSummary(
       consider({
         kind: 'changesRequested',
         prNumber: pr.number,
+        prUrl: pr.url,
         needsAction: true,
         mergedPendingCleanup: false,
       });
@@ -239,6 +252,7 @@ export function deriveSessionPrSummary(
       consider({
         kind: 'unresolvedThreads',
         prNumber: pr.number,
+        prUrl: pr.url,
         count: attention.unresolvedReviewThreadsCount,
         needsAction: true,
         mergedPendingCleanup: false,
@@ -248,6 +262,7 @@ export function deriveSessionPrSummary(
       consider({
         kind: 'behind',
         prNumber: pr.number,
+        prUrl: pr.url,
         needsAction: true,
         mergedPendingCleanup: false,
       });
@@ -256,6 +271,7 @@ export function deriveSessionPrSummary(
       consider({
         kind: 'mergeBlocked',
         prNumber: pr.number,
+        prUrl: pr.url,
         needsAction: true,
         mergedPendingCleanup: false,
       });
@@ -264,6 +280,7 @@ export function deriveSessionPrSummary(
       consider({
         kind: 'mergeReady',
         prNumber: pr.number,
+        prUrl: pr.url,
         needsAction: false,
         mergedPendingCleanup: false,
       });
@@ -272,6 +289,7 @@ export function deriveSessionPrSummary(
       consider({
         kind: 'pendingCi',
         prNumber: pr.number,
+        prUrl: pr.url,
         needsAction: false,
         mergedPendingCleanup: false,
       });
@@ -285,6 +303,7 @@ export function deriveSessionPrSummary(
       ? {
           kind: 'merged' as const,
           prNumber: latestMergedPr.number,
+          prUrl: latestMergedPr.url,
           needsAction: false,
           mergedPendingCleanup: true,
         }
@@ -461,6 +480,7 @@ export function deriveSessionCards(
       hasRunningBackgroundTasks: session.hasRunningBackgroundTasks === true,
       pendingPromptCount,
       isLive: isSessionLive(session, statusSession),
+      ...(session.retryStatus ? { retryStatus: session.retryStatus } : {}),
       ...prDerived,
     };
   });

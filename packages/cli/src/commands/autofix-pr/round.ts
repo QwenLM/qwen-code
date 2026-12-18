@@ -111,6 +111,7 @@ export interface RoundWatchSummary {
   maxPushes: number;
   /** Whether proactive first-round self-audit is enabled for this watch. */
   auditOnStart?: boolean;
+  strict?: boolean;
   /** What the watch was started with: the round passes `--no-reply` /
    * `--no-resolve` from here, since it does not call `status` separately. */
   reply: boolean;
@@ -341,6 +342,7 @@ function watchSummaryOf(
     pushes: state.pushCount ?? 0,
     maxPushes: resolveEffectiveMaxPushes(state, profile),
     ...(auditOnStart ? { auditOnStart: true } : {}),
+    ...(state.strict === true ? { strict: true } : {}),
     reply: state.watch?.reply !== false,
     resolve: state.watch?.resolve !== false,
   };
