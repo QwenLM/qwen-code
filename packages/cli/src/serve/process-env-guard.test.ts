@@ -58,6 +58,17 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/cli/src/serve/hosted-deliverable-publisher.ts',
+    {
+      reason:
+        'Session deliverables are a deployment-owned capability: the record_artifact opt-in and the per-deliverable content byte cap are process-scoped defaults, each read only as the fallback when the Workspace supplies no explicit value, and the cap is clamped to MANAGED_DELIVERABLE_MAX_TOTAL_BYTES.',
+      accesses: {
+        'key:QWEN_MANAGED_AGENT_DELIVERABLE_MAX_CONTENT_BYTES': 1,
+        'key:QWEN_MANAGED_AGENT_RECORD_ARTIFACT_ENABLED': 1,
+      },
+    },
+  ],
+  [
     'packages/cli/src/serve/hosted-harness-contract.ts',
     {
       reason:
@@ -373,6 +384,16 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/cli/src/serve/managed-local-state.ts',
+    {
+      reason:
+        'Opening the launcher-owned Managed local state directory locates git via host PATH with an otherwise scrubbed environment to verify that an ambient $HOME/.git or ~/.qwen/.git repository does not track the private data directory.',
+      accesses: {
+        'key:PATH': 1,
+      },
+    },
+  ],
+  [
     'packages/cli/src/serve/managed-local-serve.ts',
     {
       reason:
@@ -476,6 +497,26 @@ const allowedProcessEnvAccesses = normalizeAllowances([
       reason:
         'The fixture launches a real Runtime worker CLI child and builds its environment from a snapshot of the test process environment minus VITEST_*; unlike the *.test.ts cases it was extracted from, this file is inside the scanned roots.',
       accesses: { whole: 1 },
+    },
+  ],
+  [
+    'packages/cli/src/serve/__tests__/server-session-fixture.ts',
+    {
+      reason:
+        'Session list and transcript tests isolate QWEN_RUNTIME_DIR per test and restore or delete it during teardown.',
+      accesses: { 'key:QWEN_RUNTIME_DIR': 4 },
+    },
+  ],
+  [
+    'packages/cli/src/serve/__tests__/server-test-fixture.ts',
+    {
+      reason:
+        'The serve fixture saves and overrides QWEN_HOME and QWEN_RUNTIME_DIR for suite isolation, then restores or deletes each key during teardown.',
+      accesses: {
+        'key:QWEN_HOME': 2,
+        'key:QWEN_RUNTIME_DIR': 2,
+        'computed:key': 2,
+      },
     },
   ],
   [

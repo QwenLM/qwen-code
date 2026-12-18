@@ -200,6 +200,8 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
     }
 
     @Override
+    // A single conditional UPDATE needs no transaction around it.
+    @Transactional(transactionManager = "managedAgentTransactionManager", propagation = Propagation.SUPPORTS)
     public boolean reply(String tenant, String requestId, String bootId, Reply reply) {
         return jdbc.update(UPDATE_BY_KEY + " SET state = 'ANSWERED', reply_status = ?,"
                 + " reply_headers_json = ?, reply_body = ?, gmt_modified = " + NOW
@@ -247,7 +249,7 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
     }
 
     @Override
-    // The holder-wait tick runs every 50 ms; its reads need no transaction around them.
+    // The holder-wait tick runs every 10 ms; its reads need no transaction around them.
     @Transactional(transactionManager = "managedAgentTransactionManager", propagation = Propagation.SUPPORTS)
     public Set<Key> findOpen(Collection<Key> keys) {
         List<Key> all = List.copyOf(keys);
@@ -269,7 +271,7 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
     }
 
     @Override
-    // The work poll ticks every 50 ms; a single read needs no transaction around it.
+    // The work poll ticks every 10 ms; a single read needs no transaction around it.
     @Transactional(transactionManager = "managedAgentTransactionManager", propagation = Propagation.SUPPORTS)
     public Set<String> findPendingBoots(Collection<String> bootIds, Collection<String> full) {
         if (bootIds.isEmpty()) {

@@ -41,6 +41,7 @@ import {
   validateAndCanonicalizeWorkspaceInput,
   type RunHandle,
 } from './run-qwen-serve.js';
+import { validateDistinctNonNestedWorkspaces } from './serve-option-validation.js';
 import { loadServingTlsFiles } from './serving-tls-options.js';
 import { resolveWebShellDir } from './web-shell-resolver.js';
 import {
@@ -63,6 +64,35 @@ export function resolveManagedLocalTenantId(
   state: Pick<ManagedLocalState, 'installationId'>,
 ): string {
   return state.installationId;
+}
+
+function withGitCeilingDirectories(
+  existing: string | undefined,
+  ...directories: string[]
+): string | undefined {
+  const entries: string[] = [];
+  const seen = new Set<string>();
+  const add = (value: string) => {
+    if (!value || seen.has(value)) {
+      return;
+    }
+    seen.add(value);
+    entries.push(value);
+  };
+  if (existing) {
+    for (const entry of existing.split(path.delimiter)) {
+      add(entry);
+    }
+  }
+  for (const directory of directories) {
+    if (directory.includes(path.delimiter)) {
+      throw new Error(
+        `Managed data directory "${directory}" cannot contain "${path.delimiter}" because GIT_CEILING_DIRECTORIES uses it as the path list separator. Use a different --managed-data-dir.`,
+      );
+    }
+    add(directory);
+  }
+  return entries.length > 0 ? entries.join(path.delimiter) : undefined;
 }
 
 export function managedLocalJavaEnvironment(
@@ -94,8 +124,15 @@ export function managedLocalJavaEnvironment(
       );
     }),
   );
+  const gitCeilingDirectories = withGitCeilingDirectories(
+    environment['GIT_CEILING_DIRECTORIES'],
+    directory,
+  );
   return {
     ...environment,
+    ...(gitCeilingDirectories
+      ? { GIT_CEILING_DIRECTORIES: gitCeilingDirectories }
+      : {}),
     SPRING_APPLICATION_JSON: JSON.stringify({
       'server.address': '127.0.0.1',
       'server.port': String(state.javaPort),
@@ -213,20 +250,21 @@ export async function runManagedLocalServe(
     parseAllowOriginPatterns(options.allowOrigins);
   }
   loadServingTlsFiles(validated.tlsCert, validated.tlsKey);
-  // Fail fast on a relative/nonexistent workspace before paying a full private
-  // stack boot (runtime resolution, state open, Java+Harness spawn, readiness).
-  // runQwenServe still canonicalizes and rejects duplicate/nested entries.
+  // Fail fast on relative, nonexistent, duplicate, or nested workspaces before
+  // paying a full private stack boot (runtime resolution, state open,
+  // Java+Harness spawn, readiness).
   const workspaceEntries = Array.isArray(validated.workspace)
     ? validated.workspace
     : [validated.workspace];
-  for (const entry of workspaceEntries) {
-    validateAndCanonicalizeWorkspaceInput(entry);
-  }
+  const canonicalWorkspaces = workspaceEntries.map((entry) =>
+    validateAndCanonicalizeWorkspaceInput(entry),
+  );
+  validateDistinctNonNestedWorkspaces(canonicalWorkspaces);
   const runtime = await resolveManagedLocalRuntime();
   const webShellDir = resolveWebShellDir();
   if (!webShellDir)
     throw new Error('The Managed distribution requires built WebShell assets.');
-  const local = await openManagedLocalState(options.dataDirectory, {
+  const local = await openManagedLocalState(validated.dataDirectory, {
     serverJarPath: runtime.serverJar,
   });
   const { state, directory } = local;
@@ -336,6 +374,11 @@ export async function runManagedLocalServe(
       );
     }
     writeStdoutLine(`Starting Managed local services. Data: ${directory}`);
+    if (local.ambientGitAncestors?.length) {
+      writeStdoutLine(
+        `Detected ambient Git metadata at ${local.ambientGitAncestors.map((root) => path.join(root, '.git')).join(', ')}; isolated Managed data with .gitignore and GIT_CEILING_DIRECTORIES.`,
+      );
+    }
     if (local.storageBackup?.backupCreated && local.storageBackup.backupPath) {
       writeStdoutLine(
         `Created pre-upgrade H2 backup: ${local.storageBackup.backupPath}`,
@@ -353,6 +396,11 @@ export async function runManagedLocalServe(
       HOSTED_HARNESS_HEALTH_FILENAME,
     );
     rmSync(harnessHealthFile, { force: true });
+    const harnessBaseEnv: NodeJS.ProcessEnv = { ...process.env };
+    const harnessGitCeilingDirectories = withGitCeilingDirectories(
+      harnessBaseEnv['GIT_CEILING_DIRECTORIES'],
+      directory,
+    );
     const harnessChild = start(
       'harness',
       process.execPath,
@@ -367,7 +415,10 @@ export async function runManagedLocalServe(
         harnessDir,
       ],
       {
-        ...process.env,
+        ...harnessBaseEnv,
+        ...(harnessGitCeilingDirectories
+          ? { GIT_CEILING_DIRECTORIES: harnessGitCeilingDirectories }
+          : {}),
         OTEL_SERVICE_NAME:
           process.env['QWEN_HOSTED_HARNESS_OTEL_SERVICE_NAME'] ??
           (process.env['OTEL_SERVICE_NAME']

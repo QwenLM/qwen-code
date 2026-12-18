@@ -5,164 +5,195 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import type { SessionCard } from '../overview/overview-model';
+import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import {
+  deriveSessionCards,
+  getSessionIdentity,
+} from '../overview/overview-model';
 import {
   evaluateEventInboxSessionActions,
-  executeEventInboxSessionMutation,
+  inboxBatches,
+  mutateInboxSessions,
 } from './event-inbox-actions';
 
-function makeCard(overrides: Partial<SessionCard> = {}): SessionCard {
-  return {
-    sessionId: 'sess-1',
-    label: 'Session One',
-    status: 'idle',
-    updatedAt: '2026-12-14T10:00:00.000Z',
-    isCurrent: false,
-    workspaceCwd: '/repo/alpha',
-    hasActivePrompt: false,
-    hasRunningBackgroundTasks: false,
-    pendingPromptCount: 0,
-    isLive: true,
-    hasPrNeedsAction: false,
-    hasPrMergedPendingCleanup: false,
-    ...overrides,
-  };
+const session: DaemonSessionSummary = {
+  sessionId: 'one',
+  workspaceCwd: '/a',
+  clientCount: 1,
+  updatedAt: '2026-12-14T10:00:00.000Z',
+};
+const features = [
+  'session_archive',
+  'session_archive_idle_guard',
+  'session_delete_idle_guard',
+  'session_worktree_restore_v1',
+];
+function caps(
+  change: Partial<DaemonSessionSummary> = {},
+  options: Partial<Parameters<typeof evaluateEventInboxSessionActions>[0]> = {},
+) {
+  const row = { ...session, ...change };
+  const [card] = deriveSessionCards([row], undefined, []);
+  return evaluateEventInboxSessionActions({
+    card: card!,
+    session: row,
+    trusted: true,
+    duplicate: false,
+    features,
+    ...options,
+  });
 }
-
-describe('event-inbox-actions', () => {
-  it('blocks all mutations on untrusted workspaces and realtime voice sessions', () => {
+const none = {
+  cancel: false,
+  release: false,
+  archive: false,
+  delete: false,
+  restore: false,
+};
+describe('Event Inbox controls', () => {
+  it('rejects missing, untrusted, voice, queued, background and uncertain work', () => {
+    expect(caps({}, { session: undefined })).toEqual(none);
+    expect(caps({ hasActivePrompt: true }, { trusted: false })).toEqual(none);
+    expect(caps({ sourceType: 'qwen-live' })).toEqual(none);
+    expect(caps({ pendingPromptCount: 2 })).toEqual(none);
+    expect(caps({ hasRunningBackgroundTasks: true })).toEqual(none);
+    expect(caps({ activeWorkState: 'unknown' })).toEqual(none);
+    expect(caps({ hasTurnError: true, activeWorkState: 'active' })).toEqual(
+      none,
+    );
+  });
+  it('only stops cancellable work, refusing ambiguous controls and release of the current session', () => {
+    expect(caps({ hasActivePrompt: true })).toEqual({ ...none, cancel: true });
+    expect(caps({ isWaitingForPermission: true })).toEqual({
+      ...none,
+      cancel: true,
+    });
+    expect(caps({ hasActivePrompt: true }, { duplicate: true })).toEqual(none);
+    expect(caps({}, { duplicate: true })).toEqual({
+      ...none,
+      archive: true,
+      delete: true,
+    });
     expect(
-      evaluateEventInboxSessionActions({
-        card: makeCard({ status: 'running', hasActivePrompt: true }),
-        isUntrustedWorkspace: true,
-        isDuplicateSessionId: false,
-        sessionArchiveEnabled: true,
-      }),
-    ).toEqual({ canStop: false, canRelease: false, canArchive: false });
-
+      caps({}, { card: deriveSessionCards([session], 'one', [])[0]! }),
+    ).toEqual({ ...none, archive: true, delete: true });
+    expect(caps({}, { features: ['session_archive'] })).toEqual({
+      ...none,
+      release: true,
+    });
+  });
+  it('allows restore and archive but not delete on a removed worktree', () => {
+    const worktree = {
+      path: '/a/b',
+      slug: 'b',
+      branch: '',
+      worktreeRemoved: { archiveKey: 'snap' },
+      canRestore: true,
+    };
+    expect(caps({ worktree })).toMatchObject({
+      restore: true,
+      archive: true,
+      delete: false,
+    });
+    expect(caps({ worktree: { ...worktree, canRestore: false } }).restore).toBe(
+      false,
+    );
     expect(
-      evaluateEventInboxSessionActions({
-        card: makeCard({ sourceType: 'qwen-live' }),
-        isUntrustedWorkspace: false,
-        isDuplicateSessionId: false,
-        sessionArchiveEnabled: true,
-      }),
-    ).toEqual({ canStop: false, canRelease: false, canArchive: false });
+      caps({ worktree: { path: '/a/b', slug: 'b', branch: 'b' } }).delete,
+    ).toBe(false);
+  });
+  it('chunks per owner and isolates equal IDs across primary, secondary and standalone', async () => {
+    const [first] = deriveSessionCards([session], undefined, []);
+    const secondary = { ...first!, workspaceCwd: '/b' };
+    const standalone = {
+      ...first!,
+      workspaceCwd: '',
+      sourceType: 'standalone' as const,
+    };
+    const cards = [first!, secondary, standalone];
+    expect(
+      inboxBatches(
+        [
+          ...cards,
+          ...Array.from({ length: 100 }, (_, i) => ({
+            ...first!,
+            sessionId: String(i),
+          })),
+        ],
+        'archive',
+      ).map((group) => group.length),
+    ).toEqual([100, 1, 1, 1]);
+    const ok = {
+      archived: ['one'],
+      alreadyArchived: [],
+      errors: [],
+      notFound: [],
+    };
+    const archiveSessionsData = vi.fn().mockResolvedValue(ok);
+    const archiveStandaloneSessions = vi.fn().mockResolvedValue(ok);
+    const other = vi.fn().mockResolvedValue({
+      ...ok,
+      archived: [],
+      errors: [{ sessionId: 'one', error: 'busy' }],
+    });
+    const workspaceByCwd = vi.fn(() => ({ archiveSessionsData: other }));
+    const client = {
+      archiveSessionsData,
+      archiveStandaloneSessions,
+      workspaceByCwd,
+    } as unknown as DaemonClient;
+    const results = await Promise.all(
+      inboxBatches(cards, 'archive').map((group) =>
+        mutateInboxSessions(client, '/a', group, 'archive', 'missing'),
+      ),
+    );
+    expect(results).toEqual([
+      new Map(),
+      new Map([[getSessionIdentity(secondary), 'busy']]),
+      new Map(),
+    ]);
+    expect(workspaceByCwd).toHaveBeenCalledWith('/b');
+    expect(archiveSessionsData).toHaveBeenCalledWith(['one'], {
+      requireIdle: true,
+    });
+    expect(other).toHaveBeenCalledWith(['one'], { requireIdle: true });
+    expect(archiveStandaloneSessions).toHaveBeenCalledWith(['one']);
   });
 
-  it('blocks cancel and release when duplicate live session IDs exist across workspaces', () => {
-    expect(
-      evaluateEventInboxSessionActions({
-        card: makeCard({ status: 'running', hasActivePrompt: true }),
-        isUntrustedWorkspace: false,
-        isDuplicateSessionId: true,
-        sessionArchiveEnabled: true,
-      }),
-    ).toEqual({ canStop: false, canRelease: false, canArchive: false });
+  it('routes cwd-less legacy cards and deletion invalidation to the primary workspace', async () => {
+    const [card] = deriveSessionCards([session], undefined, []);
+    const legacy = {
+      ...card!,
+      workspaceCwd: undefined as unknown as string,
+    };
+    const deleteSessionsData = vi.fn().mockResolvedValue({
+      removed: ['one'],
+      notFound: [],
+      errors: [],
+    });
+    const invalidate = vi.fn();
+    const captureDeletion = vi.fn(() => invalidate);
+    const workspaceByCwd = vi.fn();
+    const client = {
+      deleteSessionsData,
+      workspaceByCwd,
+    } as unknown as DaemonClient;
 
-    expect(
-      evaluateEventInboxSessionActions({
-        card: makeCard({ status: 'idle', isLive: true }),
-        isUntrustedWorkspace: false,
-        isDuplicateSessionId: true,
-        sessionArchiveEnabled: true,
-      }),
-    ).toEqual({ canStop: false, canRelease: false, canArchive: true });
-  });
-
-  it('forbids releasing the currently active session or sessions with background tasks', () => {
-    expect(
-      evaluateEventInboxSessionActions({
-        card: makeCard({ isCurrent: true, isLive: true, status: 'idle' }),
-        isUntrustedWorkspace: false,
-        isDuplicateSessionId: false,
-        sessionArchiveEnabled: true,
-      }),
-    ).toEqual({ canStop: false, canRelease: false, canArchive: true });
-
-    expect(
-      evaluateEventInboxSessionActions({
-        card: makeCard({ hasRunningBackgroundTasks: true, status: 'idle' }),
-        isUntrustedWorkspace: false,
-        isDuplicateSessionId: false,
-        sessionArchiveEnabled: true,
-      }),
-    ).toEqual({ canStop: false, canRelease: false, canArchive: false });
-
-    // Running / active-prompt sessions cannot be archived or released (m18).
-    expect(
-      evaluateEventInboxSessionActions({
-        card: makeCard({ status: 'running', hasActivePrompt: true }),
-        isUntrustedWorkspace: false,
-        isDuplicateSessionId: false,
-        sessionArchiveEnabled: true,
-      }),
-    ).toEqual({ canStop: true, canRelease: false, canArchive: false });
-    expect(
-      evaluateEventInboxSessionActions({
-        card: makeCard({ status: 'idle', hasActivePrompt: true }),
-        isUntrustedWorkspace: false,
-        isDuplicateSessionId: false,
-        sessionArchiveEnabled: true,
-      }),
-    ).toEqual({ canStop: true, canRelease: false, canArchive: false });
-  });
-
-  it('routes cancel, release, and archive with isolated workspace vs standalone refresh callbacks', async () => {
-    const cancelCurrentSession = vi.fn().mockResolvedValue(undefined);
-    const cancelSession = vi.fn().mockResolvedValue(undefined);
-    const releaseSession = vi.fn().mockResolvedValue(undefined);
-    const archiveSession = vi.fn().mockResolvedValue(undefined);
-    const onRefreshWorkspace = vi.fn();
-    const onRefreshStandalone = vi.fn();
-
-    await executeEventInboxSessionMutation(
-      makeCard({ sessionId: 'cur-1', isCurrent: true, status: 'running' }),
-      'cancel',
-      {
-        currentClientId: 'cid-1',
-        cancelCurrentSession,
-        cancelSession,
-        releaseSession,
-        archiveSession,
-        onRefreshWorkspace,
-        onRefreshStandalone,
-      },
+    const results = await mutateInboxSessions(
+      client,
+      '/a',
+      [legacy],
+      'delete',
+      'missing',
+      captureDeletion,
     );
-    expect(cancelCurrentSession).toHaveBeenCalledTimes(1);
-    expect(cancelSession).not.toHaveBeenCalled();
-    expect(onRefreshWorkspace).toHaveBeenCalledWith('/repo/alpha');
-    expect(onRefreshStandalone).not.toHaveBeenCalled();
 
-    onRefreshWorkspace.mockClear();
-    await executeEventInboxSessionMutation(
-      makeCard({
-        sessionId: 'st-2',
-        workspaceCwd: '',
-        sourceType: 'standalone',
-        status: 'idle',
-      }),
-      'archive',
-      {
-        archiveSession,
-        onRefreshWorkspace,
-        onRefreshStandalone,
-      },
-    );
-    expect(archiveSession).toHaveBeenCalledWith('st-2', undefined, true);
-    expect(onRefreshStandalone).toHaveBeenCalledTimes(1);
-    expect(onRefreshWorkspace).not.toHaveBeenCalled();
-
-    await executeEventInboxSessionMutation(
-      makeCard({ sessionId: 'idle-3', workspaceCwd: '/repo/beta' }),
-      'release',
-      {
-        releaseSession,
-        onRefreshWorkspace,
-        onRefreshStandalone,
-      },
-    );
-    expect(releaseSession).toHaveBeenCalledWith('idle-3');
-    expect(onRefreshWorkspace).toHaveBeenCalledWith('/repo/beta');
+    expect(results).toEqual(new Map());
+    expect(workspaceByCwd).not.toHaveBeenCalled();
+    expect(deleteSessionsData).toHaveBeenCalledWith(['one'], {
+      requireIdle: true,
+    });
+    expect(captureDeletion).toHaveBeenCalledWith('/a');
+    expect(invalidate).toHaveBeenCalledWith(['one']);
   });
 });

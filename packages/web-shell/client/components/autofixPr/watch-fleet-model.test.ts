@@ -54,6 +54,94 @@ function makeWatchEntry(
   return [...indexed.values()][0]!;
 }
 
+describe('Strict watch readiness', () => {
+  const watchEntry = makeWatchEntry({ strict: true });
+  const activity = {
+    reviewDecision: 'approved',
+    checks: 'passing',
+    mergeable: 'mergeable',
+    unresolvedReviewThreads: 0,
+  };
+  const clean = {
+    phase: 'clean',
+    sessionId: 'sess-1',
+    strict: true,
+    auditedHeadSha: watchEntry.watch.headSha,
+    realEnv: { status: 'passed', evidence: 'Chromium 12/12' },
+  };
+  const snapshot = (entry: unknown) =>
+    parseAutofixPrFleetSnapshot({
+      v: 1,
+      items: [],
+      auditStates: { 'github.com/acme/widgets#42': entry },
+    })?.auditStates?.['github.com/acme/widgets#42'];
+  const classify = (entry: unknown, changes = {}) =>
+    classifyPrDecisionBucket({
+      watchEntry,
+      activity: { ...activity, ...changes },
+      auditEntry: snapshot(entry),
+    });
+  it('requires strict proof for this HEAD and retains conflicting clone heads', () => {
+    const strictWatch = makeWatchEntry({
+      strict: true,
+      headSha: 'b'.repeat(40),
+    }).watch;
+    const lists = new Map([
+      ['a', { available: true, watches: [makeWatchEntry().watch] }],
+      ['b', { available: true, watches: [strictWatch] }],
+    ]);
+    const cloneDirs = new Map([
+      ['a', '/a'],
+      ['b', '/b'],
+    ]);
+    const [entry] = indexAutofixPrWatches(lists, cloneDirs).values();
+    expect(entry).toMatchObject({
+      strictInOtherClone: true,
+      cloneHeadMismatch: true,
+    });
+    expect(
+      classifyPrDecisionBucket({
+        watchEntry: entry,
+        activity,
+        auditEntry: snapshot(clean),
+      }),
+    ).not.toBe('ready_to_merge');
+
+    expect(
+      classify({
+        ...clean,
+        realEnv: { status: 'not_applicable', evidence: 'Documentation only' },
+      }),
+    ).toBe('ready_to_merge');
+    expect(classify(clean)).toBe('ready_to_merge');
+    expect(
+      classify({ ...clean, auditedHeadSha: 'old' }, { headSha: 'old' }),
+    ).not.toBe('ready_to_merge');
+    expect(classify(clean, { headSha: '' })).not.toBe('ready_to_merge');
+    expect(classify({ ...clean, phase: 'real_verification' })).toBe('auditing');
+    for (const entry of [
+      undefined,
+      { ...clean, strict: false },
+      { ...clean, phase: 'error' },
+      {
+        ...clean,
+        auditedHeadSha: undefined,
+        targetHeadSha: watchEntry.watch.headSha,
+      },
+      { ...clean, auditedHeadSha: 'stale' },
+      { ...clean, realEnv: undefined },
+      { ...clean, realEnv: { status: 'passed', evidence: '  ' } },
+      ...['failed', 'blocked', 'inconclusive', 'invalid'].map((status) => ({
+        ...clean,
+        realEnv: { status, evidence: 'note' },
+      })),
+    ])
+      expect(classify(entry)).not.toBe('ready_to_merge');
+    for (const change of [{ headSha: 'new' }, { checks: 'failing' }])
+      expect(classify(clean, change)).not.toBe('ready_to_merge');
+  });
+});
+
 describe('watch-fleet-model preferences persistence', () => {
   it('defaults to auto mode without auditOnStart and round-trips through storage', () => {
     const store = new Map<string, string>();
@@ -558,6 +646,7 @@ describe('classifyPrDecisionBucket & classifyOpenPrFleet', () => {
       all: 6,
       readyToMerge: 1,
       needsHuman: 1,
+      auditing: 0,
       active: 2,
       fixing: 0,
       queued: 1,
@@ -566,6 +655,8 @@ describe('classifyPrDecisionBucket & classifyOpenPrFleet', () => {
     });
 
     expect(matchesWatchFleetFilter('fixing', 'active')).toBe(true);
+    expect(matchesWatchFleetFilter('auditing', 'auditing')).toBe(true);
+    expect(matchesWatchFleetFilter('auditing', 'active')).toBe(true);
     expect(matchesWatchFleetFilter('queued', 'active')).toBe(true);
     expect(matchesWatchFleetFilter('watching', 'active')).toBe(true);
     expect(matchesWatchFleetFilter('ready_to_merge', 'active')).toBe(false);
@@ -573,5 +664,158 @@ describe('classifyPrDecisionBucket & classifyOpenPrFleet', () => {
     // Batch targets exclude watched (#13), queued (#14), and non-startable (#16).
     const targets = selectBatchWatchTargets(fleet);
     expect(targets.map((item) => item.prNumber)).toEqual([15, 12, 11]);
+  });
+
+  it('parses optional Slice 7 audit extensions backward-compatibly and guards ready_to_merge by headSha', () => {
+    const parsed = parseAutofixPrFleetSnapshot({
+      v: 1,
+      paused: false,
+      maxConcurrentRounds: 3,
+      centralDriverEnabled: true,
+      running: [],
+      queued: [],
+      auditing: [
+        {
+          prKey: 'github.com/acme/widgets#20',
+          prNumber: 20,
+          prUrl: 'https://github.com/acme/widgets/pull/20',
+          sessionId: 'sess-20',
+          workspaceCwd: '/repo',
+          phase: 'open_ended',
+          targetHeadSha: 'sha-20',
+          openEndedCleanRounds: 1,
+          requiredCleanRounds: 2,
+          totalRounds: 2,
+          maxAuditRounds: 6,
+          adversarialPassed: false,
+          auditSessionId: 'audit-20',
+          modelServiceId: 'deepseek-v4.1-flash-1217',
+          reasoningEffort: 'max',
+          updatedAt: '2026-12-15T01:00:00Z',
+        },
+      ],
+      auditStates: {
+        'github.com/acme/widgets#21': {
+          prKey: 'github.com/acme/widgets#21',
+          sessionId: 'sess-21',
+          workspaceCwd: '/repo',
+          phase: 'findings_dispatched',
+          targetHeadSha: 'sha-21',
+          openEndedCleanRounds: 0,
+          requiredCleanRounds: 2,
+          totalRounds: 1,
+          maxAuditRounds: 6,
+          adversarialPassed: false,
+          updatedAt: '2026-12-15T01:01:00Z',
+        },
+      },
+      collisionGroups: [
+        {
+          groupKey: 'g1',
+          prKeys: ['github.com/acme/widgets#20', 'github.com/acme/widgets#21'],
+          sharedFiles: ['src/index.ts'],
+          activePrKey: 'github.com/acme/widgets#20',
+        },
+      ],
+    });
+    expect(parsed?.auditing).toHaveLength(1);
+    expect(parsed?.auditStates?.['github.com/acme/widgets#21']?.phase).toBe(
+      'findings_dispatched',
+    );
+    expect(parsed?.collisionGroups).toHaveLength(1);
+
+    const readyActivity = {
+      reviewDecision: 'approved',
+      checks: 'passing',
+      unresolvedReviewThreads: 0,
+      mergeable: 'mergeable',
+      mergeStateStatus: 'clean',
+      isDraft: false,
+    };
+
+    // Active open_ended audit -> auditing bucket, NOT ready_to_merge, excluded from batch targets.
+    const fleet = classifyOpenPrFleet([
+      {
+        prNumber: 20,
+        prUrl: 'https://github.com/acme/widgets/pull/20',
+        prState: 'open',
+        headSha: 'sha-20',
+        activity: readyActivity,
+        auditEntry: parsed!.auditing![0],
+      },
+      {
+        // findings_dispatched on matching headSha -> conservatively NOT ready_to_merge.
+        prNumber: 21,
+        prUrl: 'https://github.com/acme/widgets/pull/21',
+        prState: 'open',
+        headSha: 'sha-21',
+        activity: readyActivity,
+        auditEntry: parsed!.auditStates!['github.com/acme/widgets#21'],
+      },
+      {
+        // findings_dispatched on STALE headSha -> does not block new headSha.
+        prNumber: 22,
+        prUrl: 'https://github.com/acme/widgets/pull/22',
+        prState: 'open',
+        headSha: 'sha-22-new',
+        activity: readyActivity,
+        auditEntry: {
+          ...parsed!.auditStates!['github.com/acme/widgets#21']!,
+          prKey: 'github.com/acme/widgets#22',
+          targetHeadSha: 'sha-22-old',
+        },
+      },
+      {
+        // needs_human audit on matching headSha -> needs_human, NOT ready_to_merge.
+        prNumber: 23,
+        prUrl: 'https://github.com/acme/widgets/pull/23',
+        prState: 'open',
+        headSha: 'sha-23',
+        activity: readyActivity,
+        auditEntry: {
+          ...parsed!.auditStates!['github.com/acme/widgets#21']!,
+          prKey: 'github.com/acme/widgets#23',
+          phase: 'needs_human',
+          targetHeadSha: 'sha-23',
+        },
+      },
+      {
+        // clean audit on matching headSha -> allowed into ready_to_merge.
+        prNumber: 24,
+        prUrl: 'https://github.com/acme/widgets/pull/24',
+        prState: 'open',
+        headSha: 'sha-24',
+        activity: readyActivity,
+        auditEntry: {
+          ...parsed!.auditStates!['github.com/acme/widgets#21']!,
+          prKey: 'github.com/acme/widgets#24',
+          phase: 'clean',
+          auditedHeadSha: 'sha-24',
+          targetHeadSha: 'sha-24',
+        },
+      },
+    ]);
+
+    expect(fleet.map((item) => [item.prNumber, item.bucket])).toEqual([
+      [23, 'needs_human'],
+      [24, 'ready_to_merge'],
+      [22, 'ready_to_merge'],
+      [20, 'auditing'],
+      [21, 'watching'],
+    ]);
+    expect(summarizeWatchFleetBuckets(fleet)).toEqual({
+      all: 5,
+      readyToMerge: 2,
+      needsHuman: 1,
+      auditing: 1,
+      active: 2,
+      fixing: 0,
+      queued: 0,
+      watching: 1,
+      unwatched: 0,
+    });
+    expect(
+      selectBatchWatchTargets(fleet).map((item) => item.prNumber),
+    ).not.toContain(20);
   });
 });

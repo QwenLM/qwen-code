@@ -129,6 +129,11 @@ import type {
   DaemonRestartRecoveryBatchResult,
   DaemonRestartRecoveryContinueRequest,
   DaemonRestartRecoveryContinueResult,
+  DaemonRestartRecoveryDismissBatchResult,
+  DaemonRestartRecoveryDismissRequest,
+  DaemonRestartRecoveryDismissResult,
+  DaemonSessionTurnBookmark,
+  DaemonSessionTurnBookmarksResult,
   DaemonSessionTurnChapter,
   DaemonSessionTurnChapterTitleRequest,
   DaemonSessionTurnIndexEntry,
@@ -176,8 +181,15 @@ import type {
   DaemonHostMemoryScope,
   DaemonHostMemorySnapshot,
   DaemonHostMemorySource,
+  DaemonCleanupCategory,
+  DaemonCleanupCategoryReport,
+  DaemonCleanupReason,
+  DaemonCleanupReport,
+  DaemonCleanupRunRequest,
+  DaemonCleanupRunResponse,
   DaemonCleanupSnapshot,
   DaemonCleanupLastRunSummary,
+  DaemonCleanupStatusResponse,
   DaemonStatusQuarantinedChannel,
   DaemonStreamErrorData,
   DaemonStreamErrorEvent,
@@ -415,6 +427,12 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     expectTypeOf<DaemonSessionTurnIndexEntry>().not.toBeNever();
     expectTypeOf<DaemonSessionTurnIndexPage['chapters']>().toEqualTypeOf<
       DaemonSessionTurnChapter[] | undefined
+    >();
+    expectTypeOf<DaemonSessionTurnIndexPage['bookmarks']>().toEqualTypeOf<
+      DaemonSessionTurnBookmark[] | undefined
+    >();
+    expectTypeOf<DaemonSessionTurnBookmarksResult['bookmarks']>().toEqualTypeOf<
+      DaemonSessionTurnBookmark[]
     >();
     expectTypeOf<
       DaemonSessionTurnChapterTitleRequest['chapterTimeZone']
@@ -662,6 +680,7 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     expectTypeOf<DaemonStatusRequestOptions>().toEqualTypeOf<{
       includeMetrics?: boolean;
       metricsSince?: number;
+      workspace?: string;
     }>();
     const detailVar = 'summary' as DaemonStatusReportDetail;
     const typedClient = {
@@ -890,6 +909,7 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
       hasActivePrompt: boolean;
       activeWorkState?: 'active' | 'idle' | 'unknown' | 'unsupported';
       backgroundTurn?: Public.DaemonBackgroundTurn;
+      retryStatus?: Public.DaemonSessionRetryStatus;
       hasRunningBackgroundTasks?: boolean;
       isWaitingForPermission: boolean;
       isWaitingForUserQuestion: boolean;
@@ -942,6 +962,9 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     expect(typeof Public.DaemonClient.prototype.continueRestartRecoveries).toBe(
       'function',
     );
+    expect(typeof Public.DaemonClient.prototype.dismissRestartRecoveries).toBe(
+      'function',
+    );
     expectTypeOf<DaemonRestartRecoveryBatchRequest>().toEqualTypeOf<{
       workspaces: string[];
       sinceMs?: number;
@@ -950,6 +973,18 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
       sessions: Array<{ workspace: string; sessionId: string }>;
       confirmToolTurn?: boolean;
     }>();
+    expectTypeOf<DaemonRestartRecoveryDismissRequest>().toEqualTypeOf<{
+      sessions: Array<{ workspace: string; sessionId: string }>;
+    }>();
+    expectTypeOf<DaemonRestartRecoveryDismissResult['status']>().toEqualTypeOf<
+      'dismissed' | 'already_settled' | 'rejected' | 'error'
+    >();
+    expectTypeOf<DaemonClient['dismissRestartRecoveries']>().toEqualTypeOf<
+      (
+        request: DaemonRestartRecoveryDismissRequest,
+        opts?: { signal?: AbortSignal; timeoutMs?: number },
+      ) => Promise<DaemonRestartRecoveryDismissBatchResult>
+    >();
     expectTypeOf<DaemonRestartRecoveryContinueResult['status']>().toEqualTypeOf<
       | 'accepted'
       | 'not_continuable'
@@ -1273,6 +1308,24 @@ it('exports runtime.cleanup from the main SDK entry', () => {
   expectTypeOf<
     NonNullable<DaemonCleanupSnapshot['lastRun']>
   >().toEqualTypeOf<DaemonCleanupLastRunSummary>();
+  expectTypeOf<DaemonCleanupStatusResponse>().toEqualTypeOf<{
+    categories: DaemonCleanupCategory[];
+    cleanupStatus: DaemonCleanupSnapshot;
+  }>();
+  expectTypeOf<DaemonCleanupRunRequest>().toEqualTypeOf<{
+    dryRun?: boolean;
+    categories?: DaemonCleanupCategory[];
+  }>();
+  expectTypeOf<DaemonCleanupRunResponse>().toEqualTypeOf<{
+    cleanup: DaemonCleanupReport;
+    cleanupStatus: DaemonCleanupSnapshot;
+  }>();
+  expectTypeOf<DaemonCleanupReport['categories']>().toEqualTypeOf<
+    DaemonCleanupCategoryReport[]
+  >();
+  expectTypeOf<
+    DaemonCleanupLastRunSummary['reason']
+  >().toEqualTypeOf<DaemonCleanupReason>();
 });
 
 it('mirrors runtime.nativeScanner as an additive path-free optional member', () => {

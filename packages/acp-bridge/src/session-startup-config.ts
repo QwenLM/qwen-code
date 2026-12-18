@@ -151,7 +151,7 @@ export async function applySessionStartupConfig(
   const modelServiceId = model.configOptions?.find(
     (option) => option.id === 'model',
   )?.currentValue;
-  if (!modelServiceId) {
+  if (typeof modelServiceId !== 'string' || !modelServiceId) {
     throw new SessionStartupConfigError(
       'startup_config_rejected',
       'The session did not confirm its model selection.',
@@ -338,4 +338,18 @@ export function assertStartupPlanModeApplied(
       session.sessionId,
     );
   }
+}
+
+export function modelIdFromConfigOptionResponse(response: {
+  configOptions?: unknown;
+}): string | undefined {
+  const options = response.configOptions as
+    | Array<{ id?: string; currentValue?: unknown }>
+    | undefined;
+  const current = options?.find(
+    (option) => option.id === 'model',
+  )?.currentValue;
+  return typeof current === 'string' && current.length > 0
+    ? current
+    : undefined;
 }

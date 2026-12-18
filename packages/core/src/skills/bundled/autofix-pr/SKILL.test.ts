@@ -868,6 +868,20 @@ describe('bundled autofix-pr skill', () => {
     );
   });
 
+  it('carries Strict into the fix brief without promising independent audits', () => {
+    const { config, body } = loadSkill();
+    expect(config.description).toContain('[--strict]');
+    expect(body).toContain('`strict: true` to `prepare`');
+    expect(body).toContain('`serve.autofixPr.audit.enabled`');
+    expect(body).toContain(
+      'treat it as `verified: false`, report the gap and skip push',
+    );
+    const brief = body.split('```markdown')[1]?.split('```')[0] ?? '';
+    expect(brief).toContain('Strict: <strict>');
+    expect(brief).toContain('mutation tests');
+    expect(brief).toMatch(/Missing prerequisites[^`]+`verified: false`/);
+  });
+
   it('documents --auto-workspace, --autonomous, and --audit-on-start with external-author red lines', () => {
     const { config, body } = loadSkill();
     expect(config.description).toContain('[--auto-workspace]');
@@ -898,5 +912,71 @@ describe('bundled autofix-pr skill', () => {
     expect(body).toContain(
       'a non-autonomous in-place watch never holds an `unattended` grant',
     );
+  });
+
+  it('defines a human-facing communication contract that hides internal protocol terms and keeps quiet ticks silent', () => {
+    const { body } = loadSkill();
+    const commSection = body.slice(
+      body.indexOf('## Communication & Pace'),
+      body.indexOf('## Refusals'),
+    );
+    expect(commSection).toContain('Keep internal protocol vocabulary out');
+    for (const token of [
+      '`tool_search`',
+      '`prepare`',
+      '`schedule`',
+      '`round-begin`',
+      '`round-finish`',
+      '`roundId`',
+      '`resolvedWorkspaceMode`',
+      '`authorCanPush`',
+      '`plan.json`',
+      '`plan_data`',
+      '`brief.md`',
+      '`SKILL.md`',
+    ]) {
+      expect(commSection).toContain(token);
+    }
+    expect(commSection).toContain('2–3 beat rhythm');
+    expect(commSection).toContain('One-line triage after reading PR state');
+    expect(commSection).toContain('Silent execution');
+    expect(commSection).toContain('Compact closing summary');
+    expect(commSection).toContain('Strict silence on quiet ticks');
+    expect(commSection).toContain('`fix_in_flight`');
+  });
+
+  it('tightens the main-agent triage boundary and prefers briefPath, failureDigest, plan_data, and watchActive with legacy fallbacks', () => {
+    const { body } = loadSkill();
+    const startSection = body.split('## Start')[1]?.split('## Round')[0] ?? '';
+    const roundSection =
+      body.split('## Round')[1]?.split('## In-place')[0] ?? '';
+    const resumeSection = body.split('## Resume')[1] ?? '';
+
+    // Main-agent triage boundary: classify from compact digests and delegate deep investigation.
+    expect(roundSection).toContain('**Main-agent triage boundary');
+    expect(roundSection).toContain('`ciLogs.*.failureDigest`');
+    expect(roundSection).toContain('`ciNoiseHints`');
+    expect(roundSection).toContain('`grep`, `sed`, `jq`');
+    expect(roundSection).toContain('delegate deep log investigation');
+
+    // Auto-generated briefPath preferred, with fallback to writing the brief template.
+    expect(roundSection).toContain('When `round-begin` returned `briefPath`');
+    expect(roundSection).toContain('pass that `briefPath` directly');
+    expect(roundSection).toContain('when `briefPath` is absent');
+
+    // Inline plan_data preferred through autofix_pr, with plan file path fallback.
+    expect(body).toContain('inline `plan_data` JSON object');
+    expect(roundSection).toContain('inline via `plan_data`');
+    expect(roundSection).toContain('older CLI without `plan_data`');
+
+    // watchActive fast path in Start step 8 and Resume step 6, with status fallback.
+    expect(roundSection).toContain('optional `watchActive` boolean');
+    expect(startSection).toContain('`watchActive: true`');
+    expect(startSection).toContain('`watchActive: false`');
+    expect(startSection).toContain(
+      'without an extra `autofix-pr status <n>` call',
+    );
+    expect(resumeSection).toContain('`watchActive: true`');
+    expect(resumeSection).toContain('`watchActive: false`');
   });
 });

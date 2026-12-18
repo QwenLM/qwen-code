@@ -18,6 +18,7 @@ export type SettingsScope = 'workspace' | 'user';
 export type LocalSettingKey =
   | 'chatWidth'
   | 'fontSize'
+  | 'appearance'
   | 'careMode'
   | 'arrowKeyHistory'
   | 'browserNotifications'
@@ -75,6 +76,16 @@ export function isSettingVisibleInScope(
   scope: SettingsScope,
   workspaceSettingsWritable: boolean,
 ): boolean {
+  if (
+    setting.key === 'serve.newSessionModel' ||
+    setting.key === 'serve.subSessionModel'
+  ) {
+    return (
+      scope === 'workspace' &&
+      workspaceSettingsWritable &&
+      isSettingWritableInScope(setting, scope)
+    );
+  }
   if (setting.key === 'general.displayLanguage' && scope !== 'user') {
     return false;
   }
@@ -170,6 +181,25 @@ export function matchesLocalSettingQuery(
   t: TranslateFn,
 ): boolean {
   if (!normalizedQuery) return true;
+  if (localKey === 'appearance') {
+    return [
+      'title',
+      'mode',
+      'system',
+      'theme',
+      'accent',
+      'font',
+      'background',
+      'foreground',
+      'advanced',
+      'reset',
+    ].some(
+      (key) =>
+        t('appearance.' + key)
+          .toLowerCase()
+          .includes(normalizedQuery) || key.includes(normalizedQuery),
+    );
+  }
   if (localKey === 'careMode') {
     const terms = [
       'ui.careMode',
