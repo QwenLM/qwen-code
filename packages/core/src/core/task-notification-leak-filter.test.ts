@@ -225,6 +225,7 @@ describe('TaskNotificationLeakFilter', () => {
       'user<task-notification>\n\nSome prose `<status>` here.\n\n```xml\n</task-notification>\n```',
       // A `>` in prose is a comparison, not the opening tag's field separator.
       'user<task-notification> is prose > <status>\n\nand more.\n</task-notification>\nTail.',
+      'user<task-notification> means <task-notification> <status>\nMore prose.\n</task-notification>\nTail.',
       'user<task-notification>\n\nUse > <status> here.\n</task-notification>\nTail.',
       'user<task-notification>\n\nA >    <summary>B\n</task-notification>\nTail.',
       '```xml\n<task-notification>\n<status>completed</status>\n</task-notification>\n```',

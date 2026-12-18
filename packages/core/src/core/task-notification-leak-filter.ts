@@ -36,7 +36,7 @@ const USER_ROLE_OPEN_RE = /^ {0,3}user</i;
 // quoting `<status>` inline stays prose. Horizontal whitespace counts only
 // right after the opening tag itself, so a prose `> <status>` stays prose too.
 const ENVELOPE_FIELD_RE = new RegExp(
-  `(?:^ {0,3}|<task-notification(?:\\s[^>]*)?>[ \\t]*|>)<(?!\\/)(${NOTIFICATION_FIELDS})[\\s>/]`,
+  `(?:^ {0,3}(?:(?:user)?<task-notification(?:\\s[^<>]*)?>[ \\t]*)?|>)<(?!\\/)(${NOTIFICATION_FIELDS})[\\s>/]`,
   'im',
 );
 
