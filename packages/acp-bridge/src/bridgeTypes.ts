@@ -1585,6 +1585,12 @@ export interface SessionPrIssueInfo {
 export interface SessionMetadataUpdate {
   displayName?: string;
   titleSource?: 'manual' | 'auto';
+  /**
+   * Persist a folded first auto title through the initial-title path
+   * (recordInitialTitle, notify=false) so it does not re-broadcast a second
+   * metadata event after the synchronous update.
+   */
+  initialTitle?: boolean;
   /** Observations are daemon-derived, never client-bound — input omits them. */
   pr?: Omit<SessionPrInfo, 'issues' | 'activity'>;
   /** Full binding list after the update (return value only; ignored on input). */
