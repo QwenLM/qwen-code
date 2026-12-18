@@ -180,6 +180,7 @@ const persistedSessionListCache = new PersistedSessionListCache(
       }
     },
     onSidecarMaskDirty: (snapshot, sessionId) => {
+      sidecarMaskDirtyEpoch += 1;
       if (sessionId === null) {
         for (const summary of snapshot.summaryById?.values() ??
           snapshot.sessions) {
@@ -226,6 +227,7 @@ const persistedSidecarMasks = new WeakMap<
   Readonly<BridgeSessionSummary>,
   number
 >();
+let sidecarMaskDirtyEpoch = 0;
 
 export type SessionListSortBy =
   | 'updatedAt'
@@ -856,6 +858,7 @@ export async function enrichWorktreeSidecars(
   signal?: AbortSignal,
   isSessionRetirementFenced?: (sessionId: string) => boolean,
   sharedGetRuntimeRoots?: () => Promise<readonly string[]>,
+  onObservedFile?: (sessionId: string) => void,
 ): Promise<void> {
   const getRuntimeRoots =
     sharedGetRuntimeRoots ?? createRuntimeRootsLoader(sessionService);
@@ -881,6 +884,7 @@ export async function enrichWorktreeSidecars(
     }
     if (!sidecar) {
       if (readFailed) {
+        onObservedFile?.(sessionId);
         if (summary.worktree?.worktreeRemoved) {
           bySessionId.set(sessionId, {
             ...summary,
@@ -897,6 +901,7 @@ export async function enrichWorktreeSidecars(
       }
       continue;
     }
+    onObservedFile?.(sessionId);
     let removed = sidecar.worktreeRemoved;
     if (
       !removed &&
@@ -1062,6 +1067,7 @@ async function enrichPrSidecars(
   // the wrong chats dir and drop every binding.
   archiveState: SessionArchiveState,
   signal?: AbortSignal,
+  onObservedFile?: (sessionId: string) => void,
 ): Promise<void> {
   for (const [sessionId, summary] of bySessionId) {
     signal?.throwIfAborted();
@@ -1077,6 +1083,9 @@ async function enrichPrSidecars(
     } catch {
       signal?.throwIfAborted();
       result = { status: 'invalid' };
+    }
+    if (result.status !== 'absent') {
+      onObservedFile?.(sessionId);
     }
     if (result.status === 'ok') {
       bySessionId.set(sessionId, {
@@ -1411,6 +1420,7 @@ async function enrichSingleRowSidecars(
   isSessionRetirementFenced?: (sessionId: string) => boolean,
   sharedGetRuntimeRoots?: () => Promise<readonly string[]>,
   sidecarMask?: number,
+  observedMaskOut?: { mask: number },
 ): Promise<BridgeSessionSummary> {
   signal?.throwIfAborted();
   const checkLedger =
@@ -1454,10 +1464,23 @@ async function enrichSingleRowSidecars(
     ? new Map([[session.sessionId, { ...session }]])
     : undefined;
 
+  let observedMask = 0;
+  const markBit = (bit: number) =>
+    observedMaskOut
+      ? () => {
+          observedMask |= bit;
+        }
+      : undefined;
   const tasks: Array<Promise<void>> = [];
   if (continuationRows) {
     tasks.push(
-      enrichPromptContinuation(continuationRows, service, archiveState, signal),
+      enrichPromptContinuation(
+        continuationRows,
+        service,
+        archiveState,
+        signal,
+        markBit(CATALOG_SIDECAR_BIT_LEDGER),
+      ),
     );
   }
   if (worktreeRows) {
@@ -1469,22 +1492,48 @@ async function enrichSingleRowSidecars(
         signal,
         isSessionRetirementFenced,
         sharedGetRuntimeRoots,
+        markBit(CATALOG_SIDECAR_BIT_WORKTREE),
       ),
     );
   }
   if (prRows) {
-    tasks.push(enrichPrSidecars(prRows, service, archiveState, signal));
+    tasks.push(
+      enrichPrSidecars(
+        prRows,
+        service,
+        archiveState,
+        signal,
+        markBit(CATALOG_SIDECAR_BIT_PR),
+      ),
+    );
   }
   if (artifactRows) {
     tasks.push(
-      enrichArtifactSummaries(artifactRows, service, archiveState, signal),
+      enrichArtifactSummaries(
+        artifactRows,
+        service,
+        archiveState,
+        signal,
+        markBit(CATALOG_SIDECAR_BIT_ARTIFACTS),
+      ),
     );
   }
   if (goalRows) {
-    tasks.push(enrichGoalSidecars(goalRows, service, archiveState, signal));
+    tasks.push(
+      enrichGoalSidecars(
+        goalRows,
+        service,
+        archiveState,
+        signal,
+        markBit(CATALOG_SIDECAR_BIT_GOAL),
+      ),
+    );
   }
   await Promise.all(tasks);
   signal?.throwIfAborted();
+  if (observedMaskOut !== undefined && sidecarMask === undefined) {
+    observedMaskOut.mask = observedMask;
+  }
   const merged: BridgeSessionSummary = { ...session };
   const continuation = continuationRows?.get(session.sessionId);
   if (continuation?.needsContinuation !== undefined) {
@@ -1584,6 +1633,8 @@ function readPersistedSidecars(
     const controller = new AbortController();
     // A silently missed create must still be discovered by the 15s watchdog.
     if (sidecarExpired) persistedSidecarMasks.delete(session);
+    const maskEpochBefore = sidecarMaskDirtyEpoch;
+    let observedMask: number | undefined;
     const previousSummary =
       cachedLoad?.settled && !cachedLoad.controller.signal.aborted
         ? cachedLoad.promise.catch(() => undefined)
@@ -1604,15 +1655,24 @@ function readPersistedSidecars(
                 : {}),
             }
           : session;
-      return enrichSingleRowSidecars(
+      const activeMask = isWatcherHealthy()
+        ? persistedSidecarMasks.get(session)
+        : undefined;
+      const maskOut = activeMask === undefined ? { mask: 0 } : undefined;
+      const enriched = await enrichSingleRowSidecars(
         seeded,
         service,
         archiveState,
         controller.signal,
         isSessionRetirementFenced,
         sharedGetRuntimeRoots,
-        isWatcherHealthy() ? persistedSidecarMasks.get(session) : undefined,
+        activeMask,
+        maskOut,
       );
+      if (maskOut !== undefined) {
+        observedMask = maskOut.mask;
+      }
+      return enriched;
     };
     const started: PersistedSidecarLoad = {
       controller,
@@ -1622,6 +1682,14 @@ function readPersistedSidecars(
         .then(read)
         .then((result) => {
           started.completedAt = Date.now();
+          if (
+            observedMask !== undefined &&
+            isWatcherHealthy() &&
+            persistedSidecarLoads.get(session) === started &&
+            sidecarMaskDirtyEpoch === maskEpochBefore
+          ) {
+            persistedSidecarMasks.set(session, observedMask);
+          }
           return result;
         })
         .catch((error: unknown) => {
