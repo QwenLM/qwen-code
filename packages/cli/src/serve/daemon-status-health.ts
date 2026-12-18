@@ -9,6 +9,7 @@ import {
   type DiskSpaceSnapshot,
 } from './disk-space-monitor.js';
 import type { HostMemorySnapshot } from './host-memory-monitor.js';
+import type { HostResourceLimitsSnapshot } from './host-resource-limits.js';
 import type { LoadAdmissionSnapshot } from './load-admission.js';
 import type {
   DaemonStatusIssue,
@@ -48,6 +49,7 @@ export interface DaemonStatusHealthResponse {
     loadAdmission?: LoadAdmissionSnapshot;
     hostMemory?: HostMemorySnapshot;
     diskSpace?: DiskSpaceSnapshot;
+    hostResources?: HostResourceLimitsSnapshot;
   };
 }
 
@@ -90,6 +92,7 @@ export function buildDaemonStatusHealthResponse(input: {
   loadAdmission?: LoadAdmissionSnapshot;
   hostMemory?: HostMemorySnapshot;
   diskSpace?: DiskSpaceSnapshot;
+  hostResources?: HostResourceLimitsSnapshot;
 }): DaemonStatusHealthResponse {
   const diskSpace = compactDiskSpaceForHealth(input.diskSpace);
   return {
@@ -114,6 +117,7 @@ export function buildDaemonStatusHealthResponse(input: {
       ...(input.loadAdmission ? { loadAdmission: input.loadAdmission } : {}),
       ...(input.hostMemory ? { hostMemory: input.hostMemory } : {}),
       ...(diskSpace ? { diskSpace } : {}),
+      ...(input.hostResources ? { hostResources: input.hostResources } : {}),
     },
   };
 }
@@ -126,6 +130,7 @@ export function buildBootstrapDaemonStatusHealthResponse(input: {
   runtimeError?: string;
   hostMemory?: HostMemorySnapshot;
   diskSpace?: DiskSpaceSnapshot;
+  hostResources?: HostResourceLimitsSnapshot;
 }): DaemonStatusHealthResponse {
   const diskSpace = compactDiskSpaceForHealth(input.diskSpace);
   return {
@@ -154,6 +159,7 @@ export function buildBootstrapDaemonStatusHealthResponse(input: {
       },
       ...(input.hostMemory ? { hostMemory: input.hostMemory } : {}),
       ...(diskSpace ? { diskSpace } : {}),
+      ...(input.hostResources ? { hostResources: input.hostResources } : {}),
     },
   };
 }

@@ -365,7 +365,6 @@ import { ReportedArtifactRegistration } from './components/ReportedArtifactRegis
 import { TodoPanel } from './components/panels/TodoPanel';
 import {
   EnvironmentPanel,
-  SubSessionFleetBanner,
   isTaskInProgress,
   type EnvironmentAgentTask,
 } from './components/panels/EnvironmentPanel';
@@ -587,6 +586,8 @@ import {
   type AutofixPrStartSessionRequest,
 } from './components/autofixPr/AutofixPrContext';
 import { useAutofixPrFleet } from './components/autofixPr/use-autofix-pr-fleet';
+import { useLocallyStartedPrs } from './components/autofixPr/use-locally-started-prs';
+import { useAutofixPrWorkspaceGate } from './components/autofixPr/use-autofix-pr-workspace-gate';
 import { startDetachedAutofixPrompt } from './components/autofixPr/autofix-pr-detached-prompt';
 import {
   autofixPrWatchesKey,
@@ -653,6 +654,8 @@ import { AddWorkspaceDialog } from './components/dialogs/AddWorkspaceDialog';
 import { WorkspaceExecutionSelect } from './components/workspaces/WorkspaceExecutionSelect';
 import { WorkspaceAddStatusDialog } from './components/dialogs/WorkspaceAddStatusDialog';
 import { StandaloneContext } from './config/standalone';
+import { PromptLinkDialog } from './components/PromptLinkDialog';
+import { promptLinkWorkspaceId } from './utils/prompt-link';
 import {
   WorkspaceHostsEnabled,
   rememberWorkspaceHost,
@@ -857,6 +860,12 @@ import {
   createAndAttachSessionForPrompt,
   isDaemonApprovalMode,
 } from './utils/sessionPreparation';
+import { createFirstPromptPostCreateController } from './utils/first-prompt-fast-path';
+import {
+  claimJoinedPromptPreparation,
+  createOwner,
+  registerJoinedPromptSession,
+} from './utils/prompt-session-preparation';
 import {
   createPendingWelcomePrompt,
   resolveActivePendingWelcomePrompt,
@@ -1807,6 +1816,7 @@ type PromptSessionAllocation = {
   sessionId: string;
   detachedSession?: DaemonSessionClient;
   finishPreparation: () => void;
+  flushPostCreateEffects?: () => void;
 };
 
 type StandaloneRecoveryResolution =
@@ -13560,13 +13570,8 @@ export function App({
       workspacesRef.current.find((entry) => entry.primary)?.cwd
     );
   }, []);
-  type PreparationOwner = {
-    retainOnNavigation: boolean;
-    retainAttachedSession: boolean;
-    showInSidebar?: (title?: string, token?: symbol) => void;
-  };
   const sessionPreparationOwnersRef = useRef(
-    new WeakMap<object, PreparationOwner>(),
+    new WeakMap<object, ReturnType<typeof createOwner>>(),
   );
   const { begin: beginSidebarCreation, creations } = useSidebarCreations(
     workspace.client,
@@ -13582,6 +13587,7 @@ export function App({
         retainOnNavigation?: boolean;
         retainAttachedSession?: boolean;
         welcomeToken?: symbol;
+        deferPostCreateEffects?: boolean;
       },
     ) => {
       const retainOnNavigation = options?.retainOnNavigation ?? true;
@@ -13593,15 +13599,28 @@ export function App({
           composerSourceVersionRef.current ===
             preparingSessionSourceVersionRef.current
         ) {
-          const owner = sessionPreparationOwnersRef.current.get(
-            createSessionPromiseRef.current,
-          );
-          if (owner && retainOnNavigation) owner.retainOnNavigation = true;
-          if (owner && options?.retainAttachedSession) {
-            owner.retainAttachedSession = true;
-            owner.showInSidebar?.(initialTitle, options.welcomeToken);
+          const pendingCreation = createSessionPromiseRef.current;
+          const owner =
+            sessionPreparationOwnersRef.current.get(pendingCreation);
+          claimJoinedPromptPreparation(owner, {
+            retainOnNavigation,
+            retainAttachedSession: options?.retainAttachedSession,
+            deferPostCreateEffects: options?.deferPostCreateEffects,
+            initialTitle,
+            welcomeToken: options?.welcomeToken,
+          });
+          if (notify || initialTitle) {
+            return pendingCreation.then((allocation) =>
+              registerJoinedPromptSession(
+                allocation,
+                initialTitle,
+                owner?.catalogWorkspaceCwd,
+                notify,
+                sessionCatalogController,
+              ),
+            );
           }
-          return createSessionPromiseRef.current;
+          return pendingCreation;
         }
         if (currentSessionId) return Promise.resolve(undefined);
         // A new draft started while another draft's creation is in flight:
@@ -13621,10 +13640,7 @@ export function App({
         return Promise.resolve(undefined);
       }
       const pendingManualTitle = pendingManualTitleRef.current;
-      const preparationOwner: PreparationOwner = {
-        retainOnNavigation,
-        retainAttachedSession: options?.retainAttachedSession ?? false,
-      };
+      const preparationOwner = createOwner(retainOnNavigation, options);
       const finishPreparation = () => {
         preparationOwner.retainAttachedSession = false;
       };
@@ -13704,6 +13720,7 @@ export function App({
           creationSessionContext?.kind === 'workspace'
             ? creationSessionContext.cwd
             : undefined;
+        preparationOwner.catalogWorkspaceCwd = catalogWorkspaceCwd;
         const requestsWorktree =
           creationSessionContext?.kind === 'workspace' &&
           gitModeIntentRef.current.mode === 'worktree';
@@ -13742,6 +13759,20 @@ export function App({
           !reasoningEffort &&
           draftProviders?.workspaceCwd === catalogWorkspaceCwd &&
           draftProviders?.current?.modelId === modelId;
+        const postCreate = createFirstPromptPostCreateController({
+          pendingManualTitle,
+          pendingManualTitleRef,
+          initialTitle,
+          catalogWorkspaceCwd,
+          isStandaloneContext: creationSessionContext?.kind === 'standalone',
+          externalOnSessionCreated: onSessionCreated
+            ? (sessionId: string) => onSessionCreatedRef.current?.(sessionId)
+            : undefined,
+          sessionActions,
+          sessionCatalogController,
+          reloadStandaloneSessions: () =>
+            setStandaloneSessionsReloadToken((value) => value + 1),
+        });
         try {
           // An explicit pick can equal the agent default but differ from the
           // new-thread policy. Do not collapse that choice into an omission.
@@ -13778,57 +13809,7 @@ export function App({
                 ? { name: gitModeIntentRef.current.name }
                 : undefined,
             sessionSourceType: sessionSourceTypeRef.current,
-            onSessionCreated: async (
-              sessionId,
-              detachedSession,
-              createdSession,
-            ) => {
-              // The current view may belong to another session.
-              const rename = (displayName: string) =>
-                detachedSession
-                  ? detachedSession.updateMetadata({ displayName })
-                  : sessionActions.renameSession(displayName);
-              if (
-                pendingManualTitle &&
-                pendingManualTitleRef.current === pendingManualTitle
-              ) {
-                try {
-                  await rename(pendingManualTitle.displayName);
-                  if (catalogWorkspaceCwd) {
-                    sessionCatalogController.renamed(
-                      catalogWorkspaceCwd,
-                      sessionId,
-                      pendingManualTitle.displayName,
-                    );
-                  }
-                } catch {
-                  pendingManualTitleRef.current = undefined;
-                }
-              } else if (initialTitle && createdSession.updateMetadata) {
-                // The catalog already has a provisional title. Reconcile
-                // through daemon events and reads, since a manual rename can
-                // land while this request is still in flight.
-                void createdSession
-                  .updateMetadata({ initialDisplayName: initialTitle })
-                  .catch(() => {});
-              }
-              if (catalogWorkspaceCwd) {
-                freshHelpers.recordCreatedSessionInCatalog(
-                  sessionCatalogController,
-                  catalogWorkspaceCwd,
-                  sessionId,
-                  {
-                    pendingManualTitle,
-                    initialTitle,
-                    detachedSession,
-                    createdSession,
-                  },
-                );
-              } else if (creationSessionContext?.kind === 'standalone') {
-                setStandaloneSessionsReloadToken((value) => value + 1);
-              }
-              await onSessionCreatedRef.current?.(sessionId);
-            },
+            ...postCreate.createSessionOptions,
             onSessionAllocated: (sessionId) => {
               draftMaterializedSessionIdRef.current = sessionId;
               composerMaterializedSessionRef.current = sessionId;
@@ -13934,13 +13915,31 @@ export function App({
         }
         // A menu alone does not own background work after navigation. A prompt
         // sharing this preparation keeps the detached client for admission.
+        const flushPostCreateEffects = postCreate.createFlush(
+          allocatedSessionId,
+          {
+            detachedSession: preparedSession.detachedSession,
+            createdSession: {
+              worktree: preparedSession.worktree,
+              branch: preparedSession.branch,
+            },
+          },
+        );
         if (
           preparedSession.detachedSession &&
           !preparationOwner.retainOnNavigation
         ) {
-          await preparedSession.detachedSession.detach();
-          finishPreparation();
+          flushPostCreateEffects();
+          sidebarCreation?.cancel();
+          try {
+            await preparedSession.detachedSession.detach();
+          } finally {
+            finishPreparation();
+          }
           throw new DOMException('The composer changed', 'AbortError');
+        }
+        if (!preparationOwner.deferPostCreateEffects) {
+          flushPostCreateEffects();
         }
         return {
           sessionId: allocatedSessionId,
@@ -13948,6 +13947,7 @@ export function App({
             return preparedSession.detachedSession;
           },
           finishPreparation,
+          flushPostCreateEffects,
         };
       })();
       createSessionPromiseRef.current = promise;
@@ -13968,6 +13968,7 @@ export function App({
       beginSidebarCreation,
       getComposerWorkspaceCwd,
       lockedWorkspaceCwd,
+      onSessionCreated,
       pushToast,
       sessionActions,
       sessionCatalogController,
@@ -14630,13 +14631,18 @@ export function App({
           opts?.suppressSessionTitle
             ? undefined
             : titleFromPrompt(preparedPrompt, preparedInputAnnotations),
-          { retainAttachedSession: true, welcomeToken: pendingWelcomeToken },
+          {
+            retainAttachedSession: true,
+            welcomeToken: pendingWelcomeToken,
+            deferPostCreateEffects: true,
+          },
         );
         allocatedSessionId = allocation?.sessionId;
         detachedSession = allocation?.detachedSession;
         // A detached allocation is dispatched to its own session below; the
         // current-connection guards only apply to the attached path.
         if (!detachedSession && !admissionSourceIsCurrent(allocatedSessionId)) {
+          allocation?.flushPostCreateEffects?.();
           clearPendingWelcome();
           restoreCancelledSubmitState();
           return;
@@ -14646,6 +14652,7 @@ export function App({
           detachedSession = allocation?.detachedSession;
         }
       } catch (error) {
+        allocation?.flushPostCreateEffects?.();
         clearPendingWelcome();
         if (
           !allocation &&
@@ -14668,375 +14675,394 @@ export function App({
           finishPreparing();
         }
       }
-      if (detachedSession && allocatedSessionId) {
-        clearPendingWelcome();
-        // Preparation outlived the current view. Dispatch admission-only
-        // through the created client. The transcript store, prompt status,
-        // and composer belong to the session the user opened — never touch
-        // them here. The daemon runs the turn in the background.
-        const detachedSessionId = allocatedSessionId;
-        const detachedOwner = allocatedSessionCatalogOwnerRef.current;
-        const detachedWorkspaceCwd =
-          detachedOwner?.sessionId === detachedSessionId
-            ? detachedOwner.workspaceCwd
+      try {
+        if (detachedSession && allocatedSessionId) {
+          clearPendingWelcome();
+          // Preparation outlived the current view. Dispatch admission-only
+          // through the created client. The transcript store, prompt status,
+          // and composer belong to the session the user opened — never touch
+          // them here. The daemon runs the turn in the background.
+          const detachedSessionId = allocatedSessionId;
+          const detachedOwner = allocatedSessionCatalogOwnerRef.current;
+          const detachedWorkspaceCwd =
+            detachedOwner?.sessionId === detachedSessionId
+              ? detachedOwner.workspaceCwd
+              : undefined;
+          dispatchSessionChangeRef.current?.({
+            type: 'submit',
+            sessionId: detachedSessionId,
+            prompt: preparedPrompt,
+            queued: false,
+          });
+          let beforeDetachedDispatchRejected = false;
+          const wrappedBeforeDetachedDispatch = opts?.beforeDetachedDispatch
+            ? (clientId: string | undefined): void | Promise<void> => {
+                beforeDetachedDispatchRejected = false;
+                try {
+                  const result = opts.beforeDetachedDispatch!(clientId);
+                  if (
+                    result &&
+                    typeof (result as Promise<void>).then === 'function'
+                  ) {
+                    return (result as Promise<void>).catch((error: unknown) => {
+                      beforeDetachedDispatchRejected = true;
+                      throw error;
+                    });
+                  }
+                  return result;
+                } catch (error) {
+                  beforeDetachedDispatchRejected = true;
+                  throw error;
+                }
+              }
             : undefined;
-        dispatchSessionChangeRef.current?.({
-          type: 'submit',
-          sessionId: detachedSessionId,
-          prompt: preparedPrompt,
-          queued: false,
-        });
-        let beforeDetachedDispatchRejected = false;
-        const wrappedBeforeDetachedDispatch = opts?.beforeDetachedDispatch
+          try {
+            const detachedPromise = sessionActions.sendDetachedPrompt(
+              detachedSession,
+              preparedPrompt,
+              {
+                ...(opts?.submittedPrompt !== undefined
+                  ? { submittedPrompt: opts.submittedPrompt }
+                  : {}),
+                ...(opts?.suppressInputHistory
+                  ? { suppressInputHistory: true }
+                  : {}),
+                images,
+                files,
+                ...(preparedExtraBlocks
+                  ? { extraBlocks: preparedExtraBlocks }
+                  : {}),
+                inputAnnotations:
+                  preparedInputAnnotations.length > 0
+                    ? preparedInputAnnotations
+                    : undefined,
+                retry: opts?.retry,
+                ...(opts?.idempotencyKey
+                  ? { idempotencyKey: opts.idempotencyKey }
+                  : {}),
+                ...(wrappedBeforeDetachedDispatch
+                  ? {
+                      beforeDetachedDispatch: wrappedBeforeDetachedDispatch,
+                    }
+                  : {}),
+                onAdmissionStarted: () => {
+                  opts?.onAdmissionStarted?.(detachedSessionId);
+                },
+                onAdmitted: (admission) => {
+                  if (detachedWorkspaceCwd) {
+                    sessionCatalogController.promptAdmitted(
+                      detachedWorkspaceCwd,
+                      detachedSessionId,
+                    );
+                  }
+                  opts?.onAdmitted?.(admission);
+                },
+              },
+            );
+            allocation?.flushPostCreateEffects?.();
+            await detachedPromise;
+            if (!preserveComposer) {
+              // Navigation-safe: commitAccepted's sourceChanged branch clears
+              // the original draft without touching the current composer. On
+              // failure the draft text stays so the user can resend it.
+              opts?.commitComposerAccepted?.();
+            }
+          } catch (error) {
+            allocation?.flushPostCreateEffects?.();
+            if (
+              detachedWorkspaceCwd &&
+              !beforeDetachedDispatchRejected &&
+              !isDefinitelyRejectedPromptAdmission(error)
+            ) {
+              sessionCatalogController.promptAdmissionUncertain(
+                detachedWorkspaceCwd,
+              );
+            }
+            if (opts?.rethrowDetachedError) {
+              throw error;
+            }
+            if (appMountedRef.current) {
+              reportError(error, 'Failed to send message');
+            }
+          }
+          return;
+        }
+        if (!appMountedRef.current) {
+          allocation?.flushPostCreateEffects?.();
+          clearPendingWelcome();
+          return;
+        }
+        if (!admissionSourceIsCurrent(allocatedSessionId)) {
+          allocation?.flushPostCreateEffects?.();
+          clearPendingWelcome();
+          restoreCancelledSubmitState();
+          return;
+        }
+        if (refuseModelSetup(preparedPrompt)) {
+          allocation?.flushPostCreateEffects?.();
+          clearPendingWelcome();
+          restoreCancelledSubmitState();
+          return;
+        }
+        const sessionIdAfterEnsure =
+          connectionRef.current.sessionId ?? allocatedSessionId;
+        if (!sessionIdAfterEnsure) {
+          allocation?.flushPostCreateEffects?.();
+          clearPendingWelcome();
+          restoreCancelledSubmitState();
+          return false;
+        }
+        const allocatedOwner = allocatedSessionCatalogOwnerRef.current;
+        const promptWorkspaceCwd = allocatedSessionId
+          ? allocatedOwner?.sessionId === allocatedSessionId
+            ? allocatedOwner.workspaceCwd
+            : undefined
+          : existingSessionWorkspaceCwd;
+        const isSlashPreparedSubmit = preparedPrompt
+          .trimStart()
+          .startsWith('/');
+        if (
+          !preserveComposer &&
+          !opts?.retry &&
+          opts?.optimisticUserMessage !== false &&
+          !isSlashPreparedSubmit
+        ) {
+          lastSubmittedPromptRef.current = preparedPrompt;
+          lastSubmittedImagesRef.current = images;
+          lastSubmittedFilesRef.current = files;
+          lastSubmittedExtraBlocksRef.current = preparedExtraBlocks;
+          lastSubmittedInputAnnotationsRef.current =
+            preparedInputAnnotations.length > 0
+              ? preparedInputAnnotations
+              : undefined;
+          lastSubmittedSuppressInputHistoryRef.current =
+            opts?.suppressInputHistory === true;
+          lastSubmittedSourceVersionRef.current =
+            composerSourceVersionRef.current;
+          retryableTurnErrorIdRef.current = null;
+          retryableTurnErrorIdentityRef.current = undefined;
+          retriedTurnErrorIdRef.current = null;
+          turnErrorRetryIdempotencyKeyRef.current = null;
+          failedTurnErrorRetryRef.current = null;
+          retryOwnerRef.current = {
+            sessionId: sessionIdAfterEnsure,
+            workspaceCwd: promptWorkspaceCwd,
+            sessionKey: getLogicalSessionKey(
+              sessionIdAfterEnsure,
+              promptWorkspaceCwd,
+            ),
+            sourceVersion: composerSourceVersionRef.current,
+            snapshot: sessionOwnerGuard.capture(),
+          };
+        } else if (
+          !preserveComposer &&
+          !opts?.retry &&
+          opts?.optimisticUserMessage !== false &&
+          isSlashPreparedSubmit
+        ) {
+          // A slash submit is never retried; disarm the previous submit's
+          // recorded retry state so a turn error on the slash turn cannot
+          // resend the already-succeeded earlier prompt.
+          disarmSubmittedPromptRetry();
+        }
+        if (!preserveComposer) setShowRetryHint(false);
+        finishPreparing();
+        if (opts?.ownerRef) opts.ownerRef.current = sessionOwnerGuard.capture();
+        if (!preserveComposer) {
+          clearFollowup();
+          dismissAutoRecap();
+          if (
+            opts?.commitComposerAccepted ||
+            opts?.clearComposerOnPromptStart
+          ) {
+            markPastedImagesSubmitted(images);
+          }
+          if (opts?.commitComposerAccepted) {
+            opts.commitComposerAccepted();
+          } else if (opts?.clearComposerOnPromptStart) {
+            editorRef.current?.clear();
+          }
+        }
+        let admissionStarted = false;
+        let admitted = false;
+        const previousUserMessage = getLatestUserBlock(
+          store.getSnapshot().blocks,
+        );
+        let inFlightPrompt: InFlightPrompt | undefined;
+        const ownsAllocatedSession = () =>
+          !allocatedSessionId || admissionOwnerIsCurrent(allocatedSessionId);
+        // A text prompt gets its transcript block as it is sent, one with
+        // attachments only once it is admitted, so both points try.
+        const trackInFlightPrompt = () => {
+          if (
+            !ownsAllocatedSession() ||
+            preserveComposer ||
+            inFlightPrompt ||
+            opts?.retry ||
+            opts?.optimisticUserMessage === false ||
+            isSlashPreparedSubmit
+          ) {
+            return;
+          }
+          const block = getLatestUserBlock(store.getSnapshot().blocks);
+          if (!block || block === previousUserMessage) return;
+          inFlightPrompt = {
+            block,
+            text: preparedPrompt,
+            images,
+            files,
+            extraBlocks: preparedExtraBlocks,
+            inputAnnotations: preparedInputAnnotations,
+          };
+          inFlightPromptRef.current = inFlightPrompt;
+        };
+        let beforeDispatchRejected = false;
+        const wrappedBeforeDispatch = opts?.beforeDispatch
           ? (clientId: string | undefined): void | Promise<void> => {
-              beforeDetachedDispatchRejected = false;
+              beforeDispatchRejected = false;
               try {
-                const result = opts.beforeDetachedDispatch!(clientId);
+                const result = opts.beforeDispatch!(clientId);
                 if (
                   result &&
                   typeof (result as Promise<void>).then === 'function'
                 ) {
                   return (result as Promise<void>).catch((error: unknown) => {
-                    beforeDetachedDispatchRejected = true;
+                    beforeDispatchRejected = true;
                     throw error;
                   });
                 }
                 return result;
               } catch (error) {
-                beforeDetachedDispatchRejected = true;
+                beforeDispatchRejected = true;
                 throw error;
               }
             }
           : undefined;
-        try {
-          await sessionActions.sendDetachedPrompt(
-            detachedSession,
-            preparedPrompt,
-            {
-              ...(opts?.submittedPrompt !== undefined
-                ? { submittedPrompt: opts.submittedPrompt }
-                : {}),
-              ...(opts?.suppressInputHistory
-                ? { suppressInputHistory: true }
-                : {}),
-              images,
-              files,
-              ...(preparedExtraBlocks
-                ? { extraBlocks: preparedExtraBlocks }
-                : {}),
-              inputAnnotations:
-                preparedInputAnnotations.length > 0
-                  ? preparedInputAnnotations
-                  : undefined,
-              retry: opts?.retry,
-              ...(opts?.idempotencyKey
-                ? { idempotencyKey: opts.idempotencyKey }
-                : {}),
-              ...(wrappedBeforeDetachedDispatch
-                ? {
-                    beforeDetachedDispatch: wrappedBeforeDetachedDispatch,
-                  }
-                : {}),
-              onAdmissionStarted: () => {
-                opts?.onAdmissionStarted?.(detachedSessionId);
-              },
-              onAdmitted: (admission) => {
-                if (detachedWorkspaceCwd) {
-                  sessionCatalogController.promptAdmitted(
-                    detachedWorkspaceCwd,
-                    detachedSessionId,
-                  );
-                }
-                opts?.onAdmitted?.(admission);
-              },
-            },
-          );
-          if (!preserveComposer) {
-            // Navigation-safe: commitAccepted's sourceChanged branch clears
-            // the original draft without touching the current composer. On
-            // failure the draft text stays so the user can resend it.
-            opts?.commitComposerAccepted?.();
-          }
-        } catch (error) {
-          if (
-            detachedWorkspaceCwd &&
-            !beforeDetachedDispatchRejected &&
-            !isDefinitelyRejectedPromptAdmission(error)
-          ) {
-            sessionCatalogController.promptAdmissionUncertain(
-              detachedWorkspaceCwd,
-            );
-          }
-          if (opts?.rethrowDetachedError) {
-            throw error;
-          }
-          if (appMountedRef.current) {
-            reportError(error, 'Failed to send message');
-          }
-        }
-        return;
-      }
-      if (!appMountedRef.current) {
-        clearPendingWelcome();
-        return;
-      }
-      if (!admissionSourceIsCurrent(allocatedSessionId)) {
-        clearPendingWelcome();
-        restoreCancelledSubmitState();
-        return;
-      }
-      if (refuseModelSetup(preparedPrompt)) {
-        clearPendingWelcome();
-        restoreCancelledSubmitState();
-        return;
-      }
-      const sessionIdAfterEnsure =
-        connectionRef.current.sessionId ?? allocatedSessionId;
-      if (!sessionIdAfterEnsure) {
-        clearPendingWelcome();
-        restoreCancelledSubmitState();
-        return false;
-      }
-      const allocatedOwner = allocatedSessionCatalogOwnerRef.current;
-      const promptWorkspaceCwd = allocatedSessionId
-        ? allocatedOwner?.sessionId === allocatedSessionId
-          ? allocatedOwner.workspaceCwd
-          : undefined
-        : existingSessionWorkspaceCwd;
-      const isSlashPreparedSubmit = preparedPrompt.trimStart().startsWith('/');
-      if (
-        !preserveComposer &&
-        !opts?.retry &&
-        opts?.optimisticUserMessage !== false &&
-        !isSlashPreparedSubmit
-      ) {
-        lastSubmittedPromptRef.current = preparedPrompt;
-        lastSubmittedImagesRef.current = images;
-        lastSubmittedFilesRef.current = files;
-        lastSubmittedExtraBlocksRef.current = preparedExtraBlocks;
-        lastSubmittedInputAnnotationsRef.current =
-          preparedInputAnnotations.length > 0
-            ? preparedInputAnnotations
-            : undefined;
-        lastSubmittedSuppressInputHistoryRef.current =
-          opts?.suppressInputHistory === true;
-        lastSubmittedSourceVersionRef.current =
-          composerSourceVersionRef.current;
-        retryableTurnErrorIdRef.current = null;
-        retryableTurnErrorIdentityRef.current = undefined;
-        retriedTurnErrorIdRef.current = null;
-        turnErrorRetryIdempotencyKeyRef.current = null;
-        failedTurnErrorRetryRef.current = null;
-        retryOwnerRef.current = {
-          sessionId: sessionIdAfterEnsure,
-          workspaceCwd: promptWorkspaceCwd,
-          sessionKey: getLogicalSessionKey(
-            sessionIdAfterEnsure,
-            promptWorkspaceCwd,
-          ),
-          sourceVersion: composerSourceVersionRef.current,
-          snapshot: sessionOwnerGuard.capture(),
-        };
-      } else if (
-        !preserveComposer &&
-        !opts?.retry &&
-        opts?.optimisticUserMessage !== false &&
-        isSlashPreparedSubmit
-      ) {
-        // A slash submit is never retried; disarm the previous submit's
-        // recorded retry state so a turn error on the slash turn cannot
-        // resend the already-succeeded earlier prompt.
-        disarmSubmittedPromptRetry();
-      }
-      if (!preserveComposer) setShowRetryHint(false);
-      finishPreparing();
-      if (opts?.ownerRef) opts.ownerRef.current = sessionOwnerGuard.capture();
-      if (!preserveComposer) {
-        clearFollowup();
-        dismissAutoRecap();
-        if (opts?.commitComposerAccepted || opts?.clearComposerOnPromptStart) {
-          markPastedImagesSubmitted(images);
-        }
-        if (opts?.commitComposerAccepted) {
-          opts.commitComposerAccepted();
-        } else if (opts?.clearComposerOnPromptStart) {
-          editorRef.current?.clear();
-        }
-      }
-      let admissionStarted = false;
-      let admitted = false;
-      const previousUserMessage = getLatestUserBlock(
-        store.getSnapshot().blocks,
-      );
-      let inFlightPrompt: InFlightPrompt | undefined;
-      const ownsAllocatedSession = () =>
-        !allocatedSessionId || admissionOwnerIsCurrent(allocatedSessionId);
-      // A text prompt gets its transcript block as it is sent, one with
-      // attachments only once it is admitted, so both points try.
-      const trackInFlightPrompt = () => {
-        if (
-          !ownsAllocatedSession() ||
-          preserveComposer ||
-          inFlightPrompt ||
-          opts?.retry ||
-          opts?.optimisticUserMessage === false ||
-          isSlashPreparedSubmit
-        ) {
-          return;
-        }
-        const block = getLatestUserBlock(store.getSnapshot().blocks);
-        if (!block || block === previousUserMessage) return;
-        inFlightPrompt = {
-          block,
-          text: preparedPrompt,
+        const promptOptions: SendPromptOptions = {
+          ...(opts?.submittedPrompt !== undefined
+            ? { submittedPrompt: opts.submittedPrompt }
+            : {}),
+          ...(opts?.suppressInputHistory ? { suppressInputHistory: true } : {}),
+          ...(opts?.source ? { source: opts.source } : {}),
           images,
           files,
-          extraBlocks: preparedExtraBlocks,
-          inputAnnotations: preparedInputAnnotations,
-        };
-        inFlightPromptRef.current = inFlightPrompt;
-      };
-      let beforeDispatchRejected = false;
-      const wrappedBeforeDispatch = opts?.beforeDispatch
-        ? (clientId: string | undefined): void | Promise<void> => {
-            beforeDispatchRejected = false;
-            try {
-              const result = opts.beforeDispatch!(clientId);
-              if (
-                result &&
-                typeof (result as Promise<void>).then === 'function'
-              ) {
-                return (result as Promise<void>).catch((error: unknown) => {
-                  beforeDispatchRejected = true;
-                  throw error;
-                });
-              }
-              return result;
-            } catch (error) {
-              beforeDispatchRejected = true;
-              throw error;
-            }
-          }
-        : undefined;
-      const promptOptions: SendPromptOptions = {
-        ...(opts?.submittedPrompt !== undefined
-          ? { submittedPrompt: opts.submittedPrompt }
-          : {}),
-        ...(opts?.suppressInputHistory ? { suppressInputHistory: true } : {}),
-        ...(opts?.source ? { source: opts.source } : {}),
-        images,
-        files,
-        ...(preparedExtraBlocks ? { extraBlocks: preparedExtraBlocks } : {}),
-        inputAnnotations:
-          preparedInputAnnotations.length > 0
-            ? preparedInputAnnotations
-            : undefined,
-        optimisticUserMessage: opts?.optimisticUserMessage,
-        ...(opts?.bindBlockId ? { bindBlockId: opts.bindBlockId } : {}),
-        retry: opts?.retry,
-        ...(allocatedSessionId ? { keepOnNavigation: true } : {}),
-        ...(opts?.idempotencyKey
-          ? { idempotencyKey: opts.idempotencyKey }
-          : {}),
-        ...(wrappedBeforeDispatch
-          ? { beforeDispatch: wrappedBeforeDispatch }
-          : {}),
-        onAdmissionStarted: () => {
-          opts?.onAdmissionStarted?.(
-            sessionIdAfterEnsure ?? connectionRef.current.sessionId,
-          );
-          admissionStarted = true;
-        },
-        onAdmitted: (admission) => {
-          admitted = true;
-          if (preserveComposer && admissionOwnerIsCurrent()) {
-            disarmSubmittedPromptRetry();
-            setShowRetryHint(false);
-          }
-          if (sessionIdAfterEnsure && promptWorkspaceCwd) {
-            sessionCatalogController.promptAdmitted(
-              promptWorkspaceCwd,
-              sessionIdAfterEnsure,
+          ...(preparedExtraBlocks ? { extraBlocks: preparedExtraBlocks } : {}),
+          inputAnnotations:
+            preparedInputAnnotations.length > 0
+              ? preparedInputAnnotations
+              : undefined,
+          optimisticUserMessage: opts?.optimisticUserMessage,
+          ...(opts?.bindBlockId ? { bindBlockId: opts.bindBlockId } : {}),
+          retry: opts?.retry,
+          ...(allocatedSessionId ? { keepOnNavigation: true } : {}),
+          ...(opts?.idempotencyKey
+            ? { idempotencyKey: opts.idempotencyKey }
+            : {}),
+          ...(wrappedBeforeDispatch
+            ? { beforeDispatch: wrappedBeforeDispatch }
+            : {}),
+          onAdmissionStarted: () => {
+            opts?.onAdmissionStarted?.(
+              sessionIdAfterEnsure ?? connectionRef.current.sessionId,
             );
-          }
-          trackInFlightPrompt();
-          if (inFlightPrompt && admission?.promptId) {
-            inFlightPrompt.promptId = admission.promptId;
-          }
-          opts?.onAdmitted?.(admission);
-        },
-      };
-      if (
-        sessionIdAfterEnsure &&
-        (preparedPrompt.trim() ||
-          (images?.length ?? 0) > 0 ||
-          (files?.length ?? 0) > 0 ||
-          (preparedExtraBlocks?.length ?? 0) > 0)
-      ) {
-        dispatchSessionChangeRef.current?.({
-          type: 'submit',
-          sessionId: sessionIdAfterEnsure,
-          prompt: preparedPrompt,
-          queued: false,
-        });
-      }
-      const resultPromise = sessionActions.sendPrompt(
-        preparedPrompt,
-        promptOptions,
-      );
-      trackInFlightPrompt();
-      let optimisticUserMessageReported = false;
-      const reportOptimisticUserMessage = () => {
+            admissionStarted = true;
+          },
+          onAdmitted: (admission) => {
+            admitted = true;
+            if (preserveComposer && admissionOwnerIsCurrent()) {
+              disarmSubmittedPromptRetry();
+              setShowRetryHint(false);
+            }
+            if (sessionIdAfterEnsure && promptWorkspaceCwd) {
+              sessionCatalogController.promptAdmitted(
+                promptWorkspaceCwd,
+                sessionIdAfterEnsure,
+              );
+            }
+            trackInFlightPrompt();
+            if (inFlightPrompt && admission?.promptId) {
+              inFlightPrompt.promptId = admission.promptId;
+            }
+            opts?.onAdmitted?.(admission);
+          },
+        };
         if (
-          !ownsAllocatedSession() ||
-          optimisticUserMessageReported ||
-          !sessionIdAfterEnsure ||
-          opts?.optimisticUserMessage === false ||
-          !opts?.onOptimisticUserMessage
+          sessionIdAfterEnsure &&
+          (preparedPrompt.trim() ||
+            (images?.length ?? 0) > 0 ||
+            (files?.length ?? 0) > 0 ||
+            (preparedExtraBlocks?.length ?? 0) > 0)
         ) {
-          return;
-        }
-        const message = getLatestUserBlock(store.getSnapshot().blocks);
-        if (message && message !== previousUserMessage) {
-          optimisticUserMessageReported = true;
-          opts.onOptimisticUserMessage({
+          dispatchSessionChangeRef.current?.({
+            type: 'submit',
             sessionId: sessionIdAfterEnsure,
-            messageId: message.id,
-            identity: { block: message },
-            owner: retryOwnerRef.current,
-            ...(previousUserMessage
-              ? { previousIdentity: { block: previousUserMessage } }
-              : {}),
+            prompt: preparedPrompt,
+            queued: false,
           });
         }
-      };
-      reportOptimisticUserMessage();
-      if (
-        getLatestUserBlock(store.getSnapshot().blocks) !== previousUserMessage
-      ) {
-        clearPendingWelcome();
-      }
-      try {
-        return await resultPromise;
-      } catch (error) {
+        const resultPromise = sessionActions.sendPrompt(
+          preparedPrompt,
+          promptOptions,
+        );
+        allocation?.flushPostCreateEffects?.();
+        trackInFlightPrompt();
+        let optimisticUserMessageReported = false;
+        const reportOptimisticUserMessage = () => {
+          if (
+            !ownsAllocatedSession() ||
+            optimisticUserMessageReported ||
+            !sessionIdAfterEnsure ||
+            opts?.optimisticUserMessage === false ||
+            !opts?.onOptimisticUserMessage
+          ) {
+            return;
+          }
+          const message = getLatestUserBlock(store.getSnapshot().blocks);
+          if (message && message !== previousUserMessage) {
+            optimisticUserMessageReported = true;
+            opts.onOptimisticUserMessage({
+              sessionId: sessionIdAfterEnsure,
+              messageId: message.id,
+              identity: { block: message },
+              owner: retryOwnerRef.current,
+              ...(previousUserMessage
+                ? { previousIdentity: { block: previousUserMessage } }
+                : {}),
+            });
+          }
+        };
         reportOptimisticUserMessage();
         if (
-          admissionStarted &&
-          !admitted &&
-          !beforeDispatchRejected &&
-          !(preserveComposer
-            ? isMcpAppPromptAdmissionRejected(error)
-            : isDefinitelyRejectedPromptAdmission(error)) &&
-          promptWorkspaceCwd
+          getLatestUserBlock(store.getSnapshot().blocks) !== previousUserMessage
         ) {
-          sessionCatalogController.promptAdmissionUncertain(promptWorkspaceCwd);
+          clearPendingWelcome();
         }
-        throw error;
+        try {
+          return await resultPromise;
+        } catch (error) {
+          reportOptimisticUserMessage();
+          if (
+            admissionStarted &&
+            !admitted &&
+            !beforeDispatchRejected &&
+            !(preserveComposer
+              ? isMcpAppPromptAdmissionRejected(error)
+              : isDefinitelyRejectedPromptAdmission(error)) &&
+            promptWorkspaceCwd
+          ) {
+            sessionCatalogController.promptAdmissionUncertain(
+              promptWorkspaceCwd,
+            );
+          }
+          throw error;
+        } finally {
+          clearPendingWelcome();
+          if (inFlightPrompt && inFlightPromptRef.current === inFlightPrompt) {
+            inFlightPromptRef.current = null;
+          }
+        }
       } finally {
-        clearPendingWelcome();
-        if (inFlightPrompt && inFlightPromptRef.current === inFlightPrompt) {
-          inFlightPromptRef.current = null;
-        }
+        allocation?.flushPostCreateEffects?.();
       }
     },
     [
@@ -21114,6 +21140,7 @@ export function App({
       batchAvailable: prWatchesBatchAvailable,
     },
   );
+  const autofixLocalStarts = useLocallyStartedPrs(autofixPrWatchIndex);
   const resolveAutofixWorkspaceCwd = useCallback(
     (requestedCwd?: string): string | undefined => {
       const normalized = nonEmptyCwd(requestedCwd);
@@ -21177,17 +21204,12 @@ export function App({
       workspace.capabilities?.workspaceCwd,
     ],
   );
-  const isAutofixWatchStateReadyForWorkspace = useCallback(
-    (workspaceCwd?: string): boolean => {
-      if (!sharedAutofixPrWatches.loaded) return false;
-      const key = resolveAutofixWatchListKeyForWorkspace(workspaceCwd);
-      return key !== undefined && sharedAutofixPrWatches.lists.has(key);
-    },
-    [
-      resolveAutofixWatchListKeyForWorkspace,
-      sharedAutofixPrWatches.lists,
-      sharedAutofixPrWatches.loaded,
-    ],
+  const {
+    isReady: isAutofixWatchStateReadyForWorkspace,
+    errorForWorkspace: getAutofixWatchErrorForWorkspace,
+  } = useAutofixPrWorkspaceGate(
+    sharedAutofixPrWatches,
+    resolveAutofixWatchListKeyForWorkspace,
   );
   const getAutofixWatchListForWorkspace = useCallback(
     (workspaceCwd?: string) => {
@@ -21270,7 +21292,7 @@ export function App({
       }
       if (!created) {
         disarmCarriedAutofixTitle(carriedManualTitleToken);
-        return;
+        throw new Error(t('autofixPrWatches.startFailed'));
       }
       onSessionIdChange?.(undefined);
       const invocation = sessionOpenInvocationRef.current;
@@ -21310,7 +21332,10 @@ export function App({
         // Match the in-session rule: only a deliberate drop is silent. An
         // "already dispatching" refusal is an AbortError too but must surface,
         // and the generic sink discards AbortErrors, so use the abort-aware sink.
-        if (isScheduledTaskDrop(error)) return;
+        if (isScheduledTaskDrop(error)) {
+          if (request.surfaceFailure) throw error;
+          return;
+        }
         if (error instanceof DOMException && error.name === 'AbortError') {
           if (isScheduledTaskCancellation(error)) {
             reportScheduledTaskError(error, t('autofixPrWatches.startFailed'));
@@ -21341,7 +21366,10 @@ export function App({
         // click just made — notably "already dispatching" — starts nothing and
         // must still be reported. It is an AbortError, which the generic sink
         // discards, so this needs the abort-aware one.
-        if (isScheduledTaskDrop(error)) return;
+        if (isScheduledTaskDrop(error)) {
+          if (request.surfaceFailure) throw error;
+          return;
+        }
         reportScheduledTaskError(
           error,
           request.failureFallback ?? t('autofixPrWatches.startFailed'),
@@ -21430,8 +21458,14 @@ export function App({
             watchIndex: autofixPrWatchIndex,
             lists: sharedAutofixPrWatches.lists,
             error: sharedAutofixPrWatches.error,
+            errorForWorkspace: getAutofixWatchErrorForWorkspace,
             loaded: sharedAutofixPrWatches.loaded,
             reload: sharedAutofixPrWatches.reload,
+            refresh: sharedAutofixPrWatches.refresh,
+            refreshing: sharedAutofixPrWatches.refreshing,
+            lastSyncedAt: sharedAutofixPrWatches.lastSyncedAt,
+            locallyStartedPrKeys: autofixLocalStarts.locallyStartedPrKeys,
+            markLocallyStarted: autofixLocalStarts.markLocallyStarted,
             isWatchStateReady: isAutofixWatchStateReadyForWorkspace,
             getWatchListForWorkspace: getAutofixWatchListForWorkspace,
             canStartInWorkspace: canStartAutofixInWorkspace,
@@ -21443,10 +21477,13 @@ export function App({
           }
         : null,
     [
+      autofixLocalStarts.locallyStartedPrKeys,
+      autofixLocalStarts.markLocallyStarted,
       autofixPrEnabled,
       autofixPrFleet,
       autofixPrWatchIndex,
       canStartAutofixInWorkspace,
+      getAutofixWatchErrorForWorkspace,
       getAutofixWatchListForWorkspace,
       isAutofixWatchStateReadyForWorkspace,
       openAutofixPrWatch,
@@ -21455,6 +21492,9 @@ export function App({
       sharedAutofixPrWatches.lists,
       sharedAutofixPrWatches.loaded,
       sharedAutofixPrWatches.reload,
+      sharedAutofixPrWatches.refresh,
+      sharedAutofixPrWatches.refreshing,
+      sharedAutofixPrWatches.lastSyncedAt,
       startAutofixPrFromAction,
       startAutofixPrInSession,
     ],
@@ -26242,6 +26282,13 @@ export function App({
       ? [...sessionTasks, ...subSessions.tasks, ...remoteRuns]
       : sessionTasks;
   }, [sessionTasks, subSessions.tasks, sessionAgentRuns.runs]);
+  const composerSubSessionFleet = useMemo(
+    () =>
+      environmentPanelReachable && environmentPanelItems.includes('subSessions')
+        ? subSessions.fleet
+        : { ...subSessions.fleet, onOpenPanel: undefined },
+    [environmentPanelItems, environmentPanelReachable, subSessions.fleet],
+  );
   useEffect(() => {
     if (
       runFocusRequest &&
@@ -26503,7 +26550,7 @@ export function App({
     git: selectedWorkspaceGitStatus,
     tasks: subSessions.currentTasks,
     showTasks: environmentPanelItems.includes('subSessions'),
-    onTasks: subSessions.banner.onOpenPanel,
+    onTasks: subSessions.fleet.onOpenPanel,
     onGit: handleOpenGitDiff,
     empty: !hasComposerText && !hasComposerAttachments,
     editorRef,
@@ -28031,6 +28078,33 @@ export function App({
         >
           <GeneratedUiRuntimeProvider>
           {mcpAppMessages.review}
+          {standalone && !managedMode && (
+            <PromptLinkDialog
+              editor={editorRef}
+              sessionId={connection.sessionId}
+              cwd={composerWorkspaceCwd}
+              workspaceId={promptLinkWorkspaceId(
+                ordinaryWorkspaces,
+                composerWorkspaceCwd,
+              )}
+              version={composerSourceVersionRef.current}
+              getCurrentSourceVersion={() => composerSourceVersionRef.current}
+              ready={
+                connected &&
+                mainView === 'chat' &&
+                !activePanel &&
+                !isDisabled &&
+                !interactionBlocked &&
+                !approvalOverlayActive &&
+                !sessionWriteBlocked &&
+                hasComposerAttachments === false &&
+                !hasQueuedPrompts &&
+                (!workspace.baseUrl ||
+                  workspace.baseUrl === window.location.origin) &&
+                (Boolean(connection.sessionId) || isChatEmptyState)
+              }
+            />
+          )}
           {capacityRecovery && <CapacityRecoveryDialog intent={capacityRecovery} onClose={capacityRecoveryDraft.onClose} onCancel={capacityRecoveryDraft.onCancel} />}
           {!onToast && (
             <ToastHost
@@ -29361,7 +29435,6 @@ export function App({
                     />
                   </>
                 )}
-              {chatActive && <SubSessionFleetBanner {...subSessions.banner} />}
               <div
                 ref={contextBodyRef}
                 data-testid="context-body"
@@ -30870,6 +30943,7 @@ export function App({
                               ref={composerTaskChipsRef}
                               tasks={CustomFooter ? [] : composerChipTasks}
                               intents={intents}
+                              sessionKey={connection.sessionId}
                               taskSnapshotAt={
                                 connection.status === 'connected' ? taskSnapshotAt : 0
                               }
@@ -30890,6 +30964,7 @@ export function App({
                                   ? openEnvironmentScheduledTasks
                                   : undefined
                               }
+                              subSessionFleet={composerSubSessionFleet}
                               listContainerRef={composerTaskListSlotRef}
                             />
                           )}
