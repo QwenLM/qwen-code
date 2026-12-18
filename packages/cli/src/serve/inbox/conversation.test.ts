@@ -19,7 +19,7 @@ import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createInboxConversation } from './conversation.js';
 import {
-  complete,
+  completeSupervisor,
   type CompletionError,
   inboxRoutes,
 } from './conversation-model.js';
@@ -118,13 +118,24 @@ it('uses only registered chat credentials and sends nothing during discovery or 
     { modelServiceId: 'demo' },
     { modelServiceId: model.baseUrl },
     { prompt: ' ' },
-    { prompt: '字'.repeat(12000) },
+    { prompt: '字'.repeat(33000) },
     { signal: AbortSignal.abort() },
   ])
     await expect(engine.run({ ...input, ...patch })).rejects.toThrow();
+  expect(t.requests).toHaveLength(0);
+  const long = '字'.repeat(12000);
+  await expect(engine.run({ ...input, prompt: long })).resolves.toBe('ok');
+  await expect(engine.run({ ...input, prompt: 'next' })).resolves.toBe('ok');
+  expect(t.requests.map((r) => r.body.messages)).toEqual([
+    [{ role: 'user', content: long }],
+    [
+      { role: 'user', content: long },
+      { role: 'assistant', content: 'ok' },
+      { role: 'user', content: 'next' },
+    ],
+  ]);
   t.scope.key = undefined;
   await expect(engine.run(input)).rejects.toThrow();
-  expect(t.requests).toHaveLength(0);
 });
 
 it('sends only text, resumes private state and bounds complete pairs', async () => {
@@ -136,7 +147,7 @@ it('sends only text, resumes private state and bounds complete pairs', async () 
     {
       url: '/v1/chat/completions',
       auth: 'Bearer fixture-value',
-      body: { model: 'demo', messages: [user], max_tokens: 8192 },
+      body: { model: 'demo', messages: [user], max_tokens: 4096 },
     },
   ]);
   if (process.platform !== 'win32')
@@ -332,7 +343,7 @@ it('uses Anthropic native x-api-key vs proxy Bearer/x-app/claude-cli headers and
   const nativeRoute = routes.find((r) => r.model === 'claude-native')!;
   const proxyRoute = routes.find((r) => r.model === 'claude-proxy')!;
   await expect(
-    complete(
+    completeSupervisor(
       nativeRoute,
       [
         { role: 'system', content: 'be strict' },
@@ -342,7 +353,7 @@ it('uses Anthropic native x-api-key vs proxy Bearer/x-app/claude-cli headers and
     ),
   ).resolves.toBe('anthropic ok');
   await expect(
-    complete(
+    completeSupervisor(
       proxyRoute,
       [
         { role: 'system', content: 'be strict' },
@@ -372,7 +383,7 @@ it('uses Anthropic native x-api-key vs proxy Bearer/x-app/claude-cli headers and
 
   const subdomainRoute = routes.find((r) => r.model === 'claude-subdomain')!;
   await expect(
-    complete(
+    completeSupervisor(
       subdomainRoute,
       [{ role: 'user', content: 'hello' }],
       new AbortController().signal,
@@ -411,7 +422,7 @@ it('uses Anthropic native x-api-key vs proxy Bearer/x-app/claude-cli headers and
     }),
   );
   await expect(
-    complete(
+    completeSupervisor(
       proxyRoute,
       [{ role: 'user', content: 'hi' }],
       new AbortController().signal,
@@ -430,7 +441,7 @@ it('uses Anthropic native x-api-key vs proxy Bearer/x-app/claude-cli headers and
     }),
   );
   await expect(
-    complete(
+    completeSupervisor(
       proxyRoute,
       [{ role: 'user', content: 'hi' }],
       new AbortController().signal,
@@ -548,7 +559,7 @@ it('uses Anthropic native x-api-key vs proxy Bearer/x-app/claude-cli headers and
   ]) {
     fetchMock.mockResolvedValueOnce(bad);
     await expect(
-      complete(
+      completeSupervisor(
         proxyRoute,
         [{ role: 'user', content: 'hi' }],
         new AbortController().signal,
@@ -603,11 +614,11 @@ it('supports Anthropic routes over loopback in inbox conversation without breaki
         modelServiceId: 'claude-local(anthropic)',
       }),
     ).resolves.toBe('anthropic reply');
-    expect(seenHeaders[0]['authorization']).toBe('Bearer fixture-value');
+    expect(seenHeaders[0]['authorization']).toBeUndefined();
     expect(seenHeaders[0]['anthropic-version']).toBe('2023-06-01');
-    expect(seenHeaders[0]['x-app']).toBe('cli');
-    expect(seenHeaders[0]['x-api-key']).toBeUndefined();
-    expect(String(seenHeaders[0]['user-agent'])).toContain('claude-cli/');
+    expect(seenHeaders[0]['x-app']).toBeUndefined();
+    expect(seenHeaders[0]['x-api-key']).toBe('fixture-value');
+    expect(String(seenHeaders[0]['user-agent'])).not.toContain('claude-cli');
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));

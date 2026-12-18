@@ -29,13 +29,8 @@ import { postDaemonJsonNoTimeout } from './restJson.js';
 import { turnBookmarkRequest } from './session-turn-bookmarks.js';
 import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
 import type * as Cleanup from './cleanup-types.js';
+import * as InboxAgent from './inbox-agent.js';
 import * as Supervisor from './session-supervisor.js';
-import {
-  validateInboxState,
-  validateInboxAnalysis,
-  type DaemonInboxAgentState,
-  type DaemonInboxAnalysis,
-} from './inbox-agent.js';
 import type {
   DaemonSessionTitleSuggestionOptions,
   DaemonSessionTitleSuggestionResult,
@@ -1704,26 +1699,35 @@ export class DaemonClient {
     return Supervisor.followUpSession(send, is409, workspaceId, req, signal);
   }
 
-  getInboxAgent(signal?: AbortSignal): Promise<DaemonInboxAgentState> {
-    return this.jsonRequest('/daemon/inbox/agent', 'GET /daemon/inbox/agent', {
-      mode: 'rest',
-      signal,
-      validate: validateInboxState,
-    });
+  getInboxAgent(
+    signal?: AbortSignal,
+  ): Promise<InboxAgent.DaemonInboxAgentState> {
+    return this.jsonRequest(...InboxAgent.getInboxAgentRequest(signal));
   }
 
   analyzeInbox(
     request: { modelServiceId: string; question?: string },
     signal?: AbortSignal,
-  ): Promise<DaemonInboxAnalysis> {
-    return this.jsonRequest('/daemon/inbox/agent', 'POST /daemon/inbox/agent', {
-      method: 'POST',
-      body: request,
-      mode: 'rest',
-      signal,
-      timeoutMs: 120_000,
-      validate: validateInboxAnalysis,
-    });
+  ): Promise<InboxAgent.DaemonInboxAnalysis> {
+    return this.jsonRequest(...InboxAgent.analyzeInboxRequest(request, signal));
+  }
+
+  executeInboxActions(
+    request: { actionIds: string[]; confirmed: true },
+    signal?: AbortSignal,
+  ): Promise<InboxAgent.DaemonInboxExecuteResult> {
+    return this.jsonRequest(
+      ...InboxAgent.executeInboxActionsRequest(request, signal),
+    );
+  }
+
+  undoInboxAction(
+    request: { executionId: string },
+    signal?: AbortSignal,
+  ): Promise<InboxAgent.DaemonInboxUndoResult> {
+    return this.jsonRequest(
+      ...InboxAgent.undoInboxActionRequest(request, signal),
+    );
   }
 
   /** Read the daemon cleanup controller status and supported categories. */
