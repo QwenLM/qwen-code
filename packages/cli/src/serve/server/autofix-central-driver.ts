@@ -1101,7 +1101,8 @@ export class AutofixCentralDriver {
       }
       const isReviewStatePending =
         entry.type === 'review_changes_requested' ||
-        entry.type === 'unresolved_review_threads';
+        entry.type === 'unresolved_review_threads' ||
+        entry.type === 'new_comment';
       const reason: AutofixCentralEventReason =
         entry.type === 'review_changes_requested' ||
         entry.type === 'unresolved_review_threads' ||

@@ -23,7 +23,10 @@ import type { SessionPrBindingSummary } from '../routes/session-pr-bindings.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import { AutofixCentralDriver } from './autofix-central-driver.js';
 import { resolveAutofixPrConfig } from './pr-watch-config.js';
-import { createActiveAutofixWatchChecker } from './pr-watch-autofix-mutex.js';
+import {
+  createActiveAutofixWatchChecker,
+  createSelfCommentContextResolver,
+} from './pr-watch-autofix-mutex.js';
 import {
   buildDrainPrompt,
   createPrWatchDrainState,
@@ -488,6 +491,80 @@ describe('pr-watch-drain autofix-pr mutex and comment prompt rendering', () => {
     }
   });
 
+  it('matches a port-bearing enterprise autofix state against the portless watch identity and fails open on an unreadable gate cursor', async () => {
+    const workspaceCwd = mkTempDir('autofix-port-ws-');
+    const runtime = makeRuntime(workspaceCwd);
+    const paths = autofixPrPaths(workspaceCwd, PR.number);
+    mkdirSync(path.dirname(paths.statePath), { recursive: true });
+    const state: AutofixPrState = {
+      version: 1,
+      sessionId: 'sess-owner',
+      host: 'ghe.corp.example:8443',
+      owner: 'acme',
+      repo: 'app',
+      prNumber: PR.number,
+      remote: 'origin',
+      pushTarget: 'origin',
+      headRefName: 'feat/test',
+      baseRefName: 'main',
+      branch: 'feat/test',
+      worktreePath: paths.worktreePath,
+      viewer: 'state-viewer',
+      prAuthor: 'me',
+      lastKnownHeadSha: 'a'.repeat(40),
+      pushedShas: [],
+      handledCommentIds: [],
+      postedCommentIds: ['IC_posted'],
+      preparedAt: T1,
+      watch: {
+        every: 10,
+        reply: true,
+        instructions: '',
+        task: 'a1b2c3d4e5f6',
+      },
+    } as AutofixPrState;
+    writeFileSync(paths.statePath, JSON.stringify(state));
+    const expected = expectedAutofixTask(state, state.watch!)!;
+    await Storage.runWithResolvedRuntimeBaseDir(
+      runtime.sessionRuntimeBaseDir,
+      () =>
+        writeCronTasks(workspaceCwd, [
+          {
+            id: 'cron-autofix-77',
+            cron: '*/10 * * * *',
+            prompt: expected.prompt,
+            gate: expected.gate,
+            recurring: true,
+            enabled: true,
+            sessionId: state.sessionId,
+            createdAt: Date.parse(T1),
+            lastFiredAt: null,
+          },
+        ]),
+    );
+
+    const ghePr: PrWatchIdentity = {
+      host: 'ghe.corp.example',
+      repo: 'acme/app',
+      number: PR.number,
+    };
+    const registry = { listAll: () => [runtime] };
+    const checker = createActiveAutofixWatchChecker({
+      workspaceRegistry: registry,
+    });
+    expect(await checker(ghePr, [workspaceCwd])).toBe(true);
+
+    const selfContext = await createSelfCommentContextResolver({
+      workspaceRegistry: registry,
+      env: {},
+    })(ghePr);
+    expect(selfContext.logins).toContain('state-viewer');
+    expect(selfContext.commentIds.has('IC_posted')).toBe(true);
+
+    writeFileSync(paths.gatePath, '{ not valid json');
+    expect(await checker(ghePr, [workspaceCwd])).toBe(false);
+  });
+
   it('falls through suppressed fix/untyped binders to review/verify binders in template-less generic mode', async () => {
     const watchDir = mkTempDir('pr-watch-generic-fallthrough-');
     const workspaceCwd = mkTempDir('pr-watch-ws-generic-');
@@ -831,6 +908,47 @@ describe('pr-watch-drain autofix-pr mutex and comment prompt rendering', () => {
     await waitDriverIdle();
     expect(deliveries).toHaveLength(4);
 
+    // 4b. A pending new_comment plus a review-cursor delta on the same tick
+    // delivers one round (the cursor does not double-fire).
+    const pr3: PrWatchIdentity = {
+      host: 'github.com',
+      repo: 'acme/app',
+      number: 79,
+    };
+    const pr3Recipient = {
+      ...recipient,
+      url: 'https://github.com/acme/app/pull/79',
+    };
+    await driver.handlePrWatchState({
+      state: {
+        ...makeWatchState([]),
+        pr: pr3,
+        reviewDecision: 'review_required',
+      },
+      recipient: pr3Recipient,
+      pending: [],
+    });
+    await waitDriverIdle();
+    const commentOutcome = await driver.handlePrWatchState({
+      state: {
+        ...makeWatchState([]),
+        pr: pr3,
+        reviewDecision: 'changes_requested',
+      },
+      recipient: pr3Recipient,
+      pending: [
+        {
+          type: 'new_comment',
+          key: 'pr-state:acme/app#79:new_comment:IC_100',
+          summary: 'New pull request comment from reviewer-dan',
+          detectedAt: T1,
+        },
+      ],
+    });
+    await waitDriverIdle();
+    expect(commentOutcome.reviewTriggered).toBe(true);
+    expect(deliveries).toHaveLength(5);
+
     // 5. setWakeDormant(false) blocks dormant delivery on the same preserved instance.
     isLive = false;
     driver.setWakeDormant(false);
@@ -856,7 +974,7 @@ describe('pr-watch-drain autofix-pr mutex and comment prompt rendering', () => {
         'pr-state:acme/app#78:ci_failure:def456',
       ),
     ).toBe(true);
-    expect(deliveries).toHaveLength(4);
+    expect(deliveries).toHaveLength(5);
     driver.dispose();
   });
 

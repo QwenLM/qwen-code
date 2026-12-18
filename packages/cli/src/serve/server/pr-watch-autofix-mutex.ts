@@ -70,6 +70,33 @@ function splitOwnerRepo(
   };
 }
 
+/**
+ * Compares an autofix state's repository against the watch identity. The watch
+ * identity uses `pullRequestKey`, which drops a non-default port (and `www.`),
+ * while an autofix state records the endpoint `host` gh was invoked for, so a
+ * GHE watch on `host:8443` must still match the identity's bare `host`.
+ */
+function sameAutofixWatchRepository(
+  state: Pick<AutofixPrState, 'host' | 'owner' | 'repo'>,
+  pr: PrWatchIdentity,
+  repoParts: { owner: string; repo: string },
+): boolean {
+  const toWatchHost = (host: string): string =>
+    normalizeWatchHost(host.trim().replace(/:\d+$/, ''));
+  return sameRepository(
+    {
+      host: toWatchHost(state.host),
+      owner: state.owner,
+      repo: state.repo,
+    },
+    {
+      host: toWatchHost(pr.host),
+      owner: repoParts.owner,
+      repo: repoParts.repo,
+    },
+  );
+}
+
 async function isGateStoppedForCurrentWatch(
   gatePath: string,
   state: AutofixPrState,
@@ -83,7 +110,9 @@ async function isGateStoppedForCurrentWatch(
     const st = await lstat(gatePath);
     return st.mtimeMs >= preparedAtMs;
   } catch {
-    return false;
+    // An unreadable/malformed gate cursor cannot prove the watch is live;
+    // fail open like every other read failure in this checker.
+    return true;
   }
 }
 
@@ -210,11 +239,7 @@ async function isAutofixWatchRootActive(
     state.ended ||
     !state.watch?.task ||
     state.prNumber !== pr.number ||
-    !sameRepository(state, {
-      host: pr.host,
-      owner: repoParts.owner,
-      repo: repoParts.repo,
-    })
+    !sameAutofixWatchRepository(state, pr, repoParts)
   ) {
     return false;
   }
@@ -288,11 +313,7 @@ export function createSelfCommentContextResolver(deps: {
             if (
               !state ||
               state.prNumber !== pr.number ||
-              !sameRepository(state, {
-                host: pr.host,
-                owner: repoParts.owner,
-                repo: repoParts.repo,
-              })
+              !sameAutofixWatchRepository(state, pr, repoParts)
             ) {
               continue;
             }
