@@ -913,15 +913,18 @@ describe('daemon default guard wiring', () => {
       );
     }) as typeof fetch;
 
+    const concatSpy = vi.spyOn(Buffer, 'concat');
     try {
       const ws = new FakeWs();
       createVoiceWsConnectionHandler('/ws', {
         loadContext: () => allowlistedCtx('qwen3-asr-flash', false),
       })(ws as never, {} as never);
+      const chunk1 = Buffer.from([1, 2, 3]);
+      const chunk2 = Buffer.from([4, 5]);
       ws.text({ type: 'start' });
       await tick();
-      ws.binary([1, 2, 3]);
-      ws.binary([4, 5]);
+      ws.binaryBuffer(chunk1);
+      ws.binaryBuffer(chunk2);
       await tick();
       ws.text({ type: 'stop' });
       await tick();
@@ -939,7 +942,19 @@ describe('daemon default guard wiring', () => {
       expect(wav.subarray(36, 40).toString('ascii')).toBe('data');
       expect(wav.readUInt32LE(40)).toBe(5);
       expect([...wav.subarray(44)]).toEqual([1, 2, 3, 4, 5]);
+
+      // Chunks must reach the final WAV allocation by reference, without an
+      // extra per-chunk Buffer.from copy.
+      const wavAllocation = concatSpy.mock.calls.find(
+        ([parts, totalLength]) =>
+          Array.isArray(parts) &&
+          totalLength === 49 &&
+          parts.includes(chunk1) &&
+          parts.includes(chunk2),
+      );
+      expect(wavAllocation).toBeDefined();
     } finally {
+      concatSpy.mockRestore();
       globalThis.fetch = originalFetch;
     }
   });
@@ -995,6 +1010,26 @@ describe('WAV encoding and structured timing summaries', () => {
     ws.text({ type: 'stop' });
     await tick();
     expect(received).toBe(singleChunk);
+  });
+
+  it('does not count a rejected oversized batch frame in the failure summary', async () => {
+    const cap = captureStderr();
+    try {
+      const ws = new FakeWs();
+      createVoiceWsConnectionHandler('/ws', {
+        loadContext: () => batchCtx(),
+      })(ws as never, {} as never);
+      ws.text({ type: 'start' });
+      await tick();
+      ws.binaryBuffer(Buffer.alloc(10 * 1024 * 1024 + 1));
+      await tick();
+      expect(cap.summaries()).toHaveLength(1);
+      expect(cap.summaries()[0]).toContain('outcome=failed');
+      expect(cap.summaries()[0]).toContain('audioMs=0');
+      expect(cap.summaries()[0]).toContain('audioBytes=0');
+    } finally {
+      cap.restore();
+    }
   });
 
   it('logs batch and streaming timing summaries without leaking transcripts', async () => {

@@ -592,19 +592,20 @@ export function createVoiceWsConnectionHandler(
     ): Promise<void> {
       if (state === 'closed' || state === 'finalizing') return;
       if (isBinary) {
-        audioBytes += data.byteLength;
         await ensureStarted();
         if (isClosed()) return;
         if (ctx!.streaming) {
+          audioBytes += data.byteLength;
           const active =
             session ?? (sessionPromise ? await sessionPromise : undefined);
           active?.pushAudio(data);
         } else {
-          bufferedBytes += data.byteLength;
-          if (bufferedBytes > MAX_BATCH_AUDIO_BYTES) {
+          if (bufferedBytes + data.byteLength > MAX_BATCH_AUDIO_BYTES) {
             fail('Recording is too long for transcription (max ~5 minutes).');
             return;
           }
+          bufferedBytes += data.byteLength;
+          audioBytes += data.byteLength;
           pcmChunks.push(data);
         }
         return;
