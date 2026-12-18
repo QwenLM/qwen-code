@@ -44,11 +44,11 @@ This happened because `bundledGeneratedUi` was registered as a standard stdio MC
 - **No periodic health check on lazy clients**: Lazily spawned bundled `generated-ui` clients do not attach a periodic health-check timer; if the local child exits unexpectedly between calls, the next invocation detects the non-`CONNECTED` client status and transparently respawns a fresh process.
 - **Workspace restart isolation (`restorePooledConnection`)**: Pooled workspace MCP restarts exclude the lazy bundled `generated-ui` server from `restorePooledConnection` so idle sessions do not eagerly invoke `pool.acquire` on restart.
 - **Manual server isolation**: User-configured manual `generated-ui` servers continue to use the normal MCP lifecycle without static interception.
-- **File size ratchet**: `mcp-client-manager.ts` grew by ~500 lines (non-blocking Advisory, Exit 0).
+- **File size ratchet**: `mcp-client-manager.ts` grew by 634 lines (634 added / 6 removed; non-blocking Advisory, Exit 0).
 
 ## Validation Plan and Acceptance Criteria
 
-- Unit tests: `packages/core` 7 suites (1639/1639 passed, including `mcp-client-manager.bundled-generated-ui.test.ts` 15/15 with real `bundled-main.js` drift guard, end-to-end lazy spawn/reclaim, failed-spawn status retention, pooled idle status restore, and disable-during-connect status) + `packages/cli` `generated-ui-settings.test.ts` (17/17 passed).
+- Unit tests: `packages/core` 8 test files (1639/1639 passed, including `mcp-client-manager.bundled-generated-ui.test.ts` 13/13 + `mcp-client-manager.bundled-generated-ui.lifecycle.test.ts` 2/2 with real `bundled-main.js` drift guard, end-to-end lazy spawn/reclaim, failed-spawn status retention, pooled idle status restore, and disable-during-connect status) + `packages/cli` `generated-ui-settings.test.ts` (17/17 passed).
 - Packaged Daemon A/B (integrated `05ab03514824` vs base `812d5fc9092e`, real `dist/cli.js serve` loading an ACP session): `generated-ui/main.js` child processes drop from **1 (83.8 MiB RSS)** to **0 (0 MiB RSS)** per ACP child (~587 MiB saved across 7 live ACP children).
 
 ## Follow-up Work

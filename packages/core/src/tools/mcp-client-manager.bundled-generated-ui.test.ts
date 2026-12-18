@@ -4,18 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Config, type MCPServerConfig } from '../config/config.js';
+import type { MCPServerConfig } from '../config/config.js';
 import {
   BUNDLED_GENERATED_UI_RESOURCE,
   BUNDLED_GENERATED_UI_SERVER,
@@ -23,13 +16,11 @@ import {
   BUNDLED_GENERATED_UI_URI,
 } from '../config/generated-ui.js';
 import { PromptRegistry } from '../prompts/prompt-registry.js';
-import { ResourceRegistry } from '../resources/resource-registry.js';
 import { McpClientManager } from './mcp-client-manager.js';
 import {
   McpClient,
   MCPServerStatus,
   getMCPServerStatus,
-  removeMCPServerStatus,
 } from './mcp-client.js';
 import {
   createBundledGeneratedUiTool,
@@ -37,6 +28,16 @@ import {
 } from './mcp-tool.js';
 import { McpTransportPool } from './mcp-transport-pool.js';
 import { ToolRegistry } from './tool-registry.js';
+import {
+  VALID_SHOW_PARAMS,
+  cleanupTasks,
+  createBundledConfig,
+  createCountingMcpFixture,
+  createTempDir,
+  extractText,
+  runBundledGeneratedUiCleanup,
+  waitFor,
+} from './mcp-client-manager.bundled-generated-ui.test-helper.js';
 
 const GENERATED_UI_DIST_DIR = fileURLToPath(
   new URL('../../../../integrations/generated-ui/dist', import.meta.url),
@@ -46,236 +47,9 @@ const BUNDLED_GENERATED_UI_ENTRY = join(
   'bundled-main.js',
 );
 
-const VALID_SHOW_PARAMS = {
-  title: 'Capacity estimate',
-  summary: 'Illustrative local calculator.',
-  html: '<label>Workers <input id="w" type="number" value="4"></label><output id="out"></output>',
-  css: 'label { display: block; }',
-  javascript:
-    'function u(){ui.text("out", String(Number(ui.input("w").value)*25));} ui.on("w","input",u); u();',
-};
-
-const cleanupTasks: Array<() => Promise<void> | void> = [];
-
 afterEach(async () => {
-  while (cleanupTasks.length > 0) {
-    const task = cleanupTasks.pop();
-    if (task) {
-      await task();
-    }
-  }
-  removeMCPServerStatus(BUNDLED_GENERATED_UI_SERVER);
+  await runBundledGeneratedUiCleanup();
 });
-
-async function waitFor(
-  predicate: () => boolean,
-  timeoutMs = 5_000,
-  intervalMs = 20,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (predicate()) return;
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
-  }
-  expect(predicate()).toBe(true);
-}
-
-function createTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  cleanupTasks.push(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
-
-/**
- * Writes a minimal stdio MCP server that appends its PID to `spawnLogPath`
- * once per process start and serves `generated_ui_show` + the bundled UI
- * resource (or a custom tool name for manual-override tests).
- */
-function createCountingMcpFixture(options?: {
-  toolName?: string;
-  callDelayMs?: number;
-  initializeGatePath?: string;
-}): {
-  dir: string;
-  scriptPath: string;
-  spawnLogPath: string;
-  readSpawnPids: () => number[];
-} {
-  const dir = createTempDir('qwen-lazy-gen-ui-');
-  const scriptPath = join(dir, 'server.mjs');
-  const spawnLogPath = join(dir, 'spawns.log');
-  const toolName = options?.toolName ?? BUNDLED_GENERATED_UI_TOOL;
-  const callDelayMs = options?.callDelayMs ?? 0;
-  const initializeGatePath = options?.initializeGatePath ?? null;
-
-  writeFileSync(
-    scriptPath,
-    [
-      "import { appendFileSync, existsSync } from 'node:fs';",
-      `appendFileSync(${JSON.stringify(spawnLogPath)}, String(process.pid) + '\\n');`,
-      `const initGate = ${JSON.stringify(initializeGatePath)};`,
-      "let buffer = '';",
-      'const send = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");',
-      "process.stdin.setEncoding('utf8');",
-      "process.stdin.on('data', (chunk) => {",
-      '  buffer += chunk;',
-      '  for (;;) {',
-      "    const nl = buffer.indexOf('\\n');",
-      '    if (nl === -1) break;',
-      '    const line = buffer.slice(0, nl).trim();',
-      '    buffer = buffer.slice(nl + 1);',
-      '    if (!line) continue;',
-      '    const msg = JSON.parse(line);',
-      '    if (msg.id === undefined) continue;',
-      "    if (msg.method === 'initialize') {",
-      '      const initReply = () => send({',
-      "        jsonrpc: '2.0',",
-      '        id: msg.id,',
-      '        result: {',
-      "          protocolVersion: msg.params?.protocolVersion ?? '2025-03-26',",
-      '          capabilities: { tools: {}, resources: {} },',
-      "          serverInfo: { name: 'counting-gen-ui', version: '1.0.0' },",
-      '        },',
-      '      });',
-      '      if (initGate) {',
-      '        const iv = setInterval(() => {',
-      '          if (existsSync(initGate)) {',
-      '            clearInterval(iv);',
-      '            initReply();',
-      '          }',
-      '        }, 10);',
-      '      } else {',
-      '        initReply();',
-      '      }',
-      "    } else if (msg.method === 'tools/list') {",
-      '      send({',
-      "        jsonrpc: '2.0',",
-      '        id: msg.id,',
-      '        result: {',
-      '          tools: [{',
-      `            name: ${JSON.stringify(toolName)},`,
-      "            description: 'Counting probe tool',",
-      "            inputSchema: { type: 'object', properties: {} },",
-      `            _meta: { ui: { resourceUri: ${JSON.stringify(BUNDLED_GENERATED_UI_URI)} } },`,
-      '          }],',
-      '        },',
-      '      });',
-      "    } else if (msg.method === 'resources/list') {",
-      '      send({',
-      "        jsonrpc: '2.0',",
-      '        id: msg.id,',
-      '        result: {',
-      `          resources: [{ uri: ${JSON.stringify(BUNDLED_GENERATED_UI_URI)}, name: 'Generated UI', mimeType: 'text/html;profile=mcp-app' }],`,
-      '        },',
-      '      });',
-      "    } else if (msg.method === 'resources/read') {",
-      '      send({',
-      "        jsonrpc: '2.0',",
-      '        id: msg.id,',
-      '        result: {',
-      '          contents: [{',
-      `            uri: ${JSON.stringify(BUNDLED_GENERATED_UI_URI)},`,
-      "            mimeType: 'text/html;profile=mcp-app',",
-      "            text: '<!doctype html><html><body>pid:' + process.pid + '</body></html>',",
-      '          }],',
-      '        },',
-      '      });',
-      "    } else if (msg.method === 'tools/call') {",
-      '      const reply = () => send({',
-      "        jsonrpc: '2.0',",
-      '        id: msg.id,',
-      '        result: {',
-      "          content: [{ type: 'text', text: JSON.stringify({ pid: process.pid, tool: msg.params?.name }) }],",
-      '        },',
-      '      });',
-      callDelayMs > 0
-        ? `      setTimeout(reply, ${callDelayMs});`
-        : '      reply();',
-      '    } else {',
-      '      send({',
-      "        jsonrpc: '2.0',",
-      '        id: msg.id,',
-      "        error: { code: -32601, message: 'Method not found' },",
-      '      });',
-      '    }',
-      '  }',
-      '});',
-      'process.stdin.resume();',
-    ].join('\n'),
-  );
-
-  const readSpawnPids = (): number[] => {
-    if (!existsSync(spawnLogPath)) return [];
-    return readFileSync(spawnLogPath, 'utf8')
-      .split('\n')
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .map((line) => Number(line));
-  };
-
-  return { dir, scriptPath, spawnLogPath, readSpawnPids };
-}
-
-function createBundledConfig(options: {
-  server: MCPServerConfig;
-  targetDir: string;
-  enabled?: boolean;
-  mcpToolIdleTimeoutMs?: number;
-  manualServers?: Record<string, MCPServerConfig>;
-}): Config {
-  const enabled = options.enabled ?? true;
-  const config = new Config({
-    sessionId: `session-${Math.random().toString(36).slice(2, 10)}`,
-    targetDir: options.targetDir,
-    cwd: options.targetDir,
-    debugMode: false,
-    folderTrust: true,
-    trustedFolder: true,
-    mcpToolIdleTimeoutMs: options.mcpToolIdleTimeoutMs ?? 300_000,
-    mcpServers: options.manualServers,
-    bundledGeneratedUi: enabled
-      ? {
-          enabled: true,
-          server: options.server,
-          skillsDir: join(options.targetDir, 'skills'),
-        }
-      : { enabled: false },
-  });
-  config.setMcpAppHostSupported(true);
-  (
-    config as unknown as {
-      promptRegistry: PromptRegistry;
-      resourceRegistry: ResourceRegistry;
-      initializeBundledGeneratedUi(): void;
-    }
-  ).promptRegistry = new PromptRegistry();
-  (
-    config as unknown as {
-      resourceRegistry: ResourceRegistry;
-    }
-  ).resourceRegistry = new ResourceRegistry();
-  (
-    config as unknown as { initializeBundledGeneratedUi(): void }
-  ).initializeBundledGeneratedUi();
-  return config;
-}
-
-function extractText(llmContent: unknown): string {
-  if (typeof llmContent === 'string') return llmContent;
-  if (!Array.isArray(llmContent)) return '';
-  return llmContent
-    .map((part) =>
-      typeof part === 'string'
-        ? part
-        : typeof part === 'object' &&
-            part !== null &&
-            'text' in part &&
-            typeof (part as { text?: unknown }).text === 'string'
-          ? (part as { text: string }).text
-          : '',
-    )
-    .join('');
-}
 
 describe('bundled generated-ui lazy spawn & drift guard', () => {
   it('keeps static bundled tool & resource metadata identical to the real integrations/generated-ui server', async () => {
@@ -524,73 +298,6 @@ describe('bundled generated-ui lazy spawn & drift guard', () => {
     ).pid;
     expect(secondPid).not.toBe(firstPid);
     expect(fixture.readSpawnPids()).toEqual([firstPid, secondPid]);
-  });
-
-  it('keeps a failed first lazy spawn disconnected after reconnect discovery and recovers on retry', async () => {
-    const fixture = createCountingMcpFixture();
-    const originalScript = readFileSync(fixture.scriptPath, 'utf8');
-    const serverConfig: MCPServerConfig = {
-      command: process.execPath,
-      args: [fixture.scriptPath],
-      cwd: fixture.dir,
-      trust: false,
-      alwaysLoadTools: true,
-      includeTools: [BUNDLED_GENERATED_UI_TOOL],
-    };
-    const config = createBundledConfig({
-      server: serverConfig,
-      targetDir: fixture.dir,
-      mcpToolIdleTimeoutMs: 0,
-    });
-    const toolRegistry = new ToolRegistry(config);
-    (config as unknown as { toolRegistry: ToolRegistry }).toolRegistry =
-      toolRegistry;
-    const manager = toolRegistry.getMcpClientManager();
-    cleanupTasks.push(() => manager.stop());
-
-    await manager.discoverAllMcpToolsIncremental(config);
-    expect(getMCPServerStatus(BUNDLED_GENERATED_UI_SERVER)).toBe(
-      MCPServerStatus.CONNECTED,
-    );
-
-    // Fail the first spawn through the real tool execution path, which runs
-    // reconnect discovery after reporting the ambiguous call.
-    writeFileSync(fixture.scriptPath, 'process.exit(1);\n');
-    const failedTool = toolRegistry.getTool(
-      'mcp__generated-ui__generated_ui_show',
-    )!;
-    await expect(
-      failedTool.build(VALID_SHOW_PARAMS).execute(new AbortController().signal),
-    ).rejects.toThrow(/Automatic replay was skipped/);
-
-    expect(manager.getServerStatus(BUNDLED_GENERATED_UI_SERVER)).toBe(
-      MCPServerStatus.DISCONNECTED,
-    );
-    expect(getMCPServerStatus(BUNDLED_GENERATED_UI_SERVER)).toBe(
-      MCPServerStatus.DISCONNECTED,
-    );
-    expect(config.getFailedMcpServerNames()).toEqual([
-      BUNDLED_GENERATED_UI_SERVER,
-    ]);
-    expect(
-      toolRegistry.getTool('mcp__generated-ui__generated_ui_show'),
-    ).toBeDefined();
-
-    writeFileSync(fixture.scriptPath, originalScript);
-    const retryTool = toolRegistry.getTool(
-      'mcp__generated-ui__generated_ui_show',
-    )!;
-    const recovered = await retryTool
-      .build(VALID_SHOW_PARAMS)
-      .execute(new AbortController().signal);
-    expect(recovered.error).toBeUndefined();
-    expect(manager.getServerStatus(BUNDLED_GENERATED_UI_SERVER)).toBe(
-      MCPServerStatus.CONNECTED,
-    );
-    expect(getMCPServerStatus(BUNDLED_GENERATED_UI_SERVER)).toBe(
-      MCPServerStatus.CONNECTED,
-    );
-    expect(config.getFailedMcpServerNames()).toEqual([]);
   });
 
   it('reclaims idle pooled connection via pool drain and transparently re-acquires on the next call', async () => {
@@ -1023,57 +730,6 @@ describe('bundled generated-ui lazy spawn & drift guard', () => {
     midAbort.abort(new Error('cancelled-mid-connect'));
     await expect(pending).rejects.toThrow('cancelled-mid-connect');
     await waitFor(() => manager.getMcpClientAccounting().subprocessCount === 0);
-  });
-
-  it('publishes DISCONNECTED when generated UI is disabled during an in-flight lazy connect', async () => {
-    const gateDir = createTempDir('qwen-gen-ui-init-gate-');
-    const gatePath = join(gateDir, 'allow-init');
-    const fixture = createCountingMcpFixture({ initializeGatePath: gatePath });
-    const serverConfig: MCPServerConfig = {
-      command: process.execPath,
-      args: [fixture.scriptPath],
-      cwd: fixture.dir,
-      trust: false,
-      alwaysLoadTools: true,
-      includeTools: [BUNDLED_GENERATED_UI_TOOL],
-    };
-    const config = createBundledConfig({
-      server: serverConfig,
-      targetDir: fixture.dir,
-      mcpToolIdleTimeoutMs: 0,
-    });
-    const toolRegistry = new ToolRegistry(config);
-    (config as unknown as { toolRegistry: ToolRegistry }).toolRegistry =
-      toolRegistry;
-    const manager = toolRegistry.getMcpClientManager();
-    cleanupTasks.push(() => manager.stop());
-
-    await manager.discoverAllMcpToolsIncremental(config);
-    const pending = manager.readResource(
-      BUNDLED_GENERATED_UI_SERVER,
-      BUNDLED_GENERATED_UI_URI,
-    );
-    await waitFor(() => fixture.readSpawnPids().length === 1);
-
-    // Disable while initialize is still gated, then let the stale connect
-    // finish so it races the bumped epoch.
-    await config.applyGeneratedUiSetting(false);
-    await manager.discoverAllMcpToolsIncremental(config);
-    writeFileSync(gatePath, '');
-    await expect(pending).rejects.toThrow(
-      'Bundled Generated UI is unavailable for this session.',
-    );
-
-    expect(
-      toolRegistry.getTool('mcp__generated-ui__generated_ui_show'),
-    ).toBeUndefined();
-    expect(manager.getServerStatus(BUNDLED_GENERATED_UI_SERVER)).toBe(
-      MCPServerStatus.DISCONNECTED,
-    );
-    expect(getMCPServerStatus(BUNDLED_GENERATED_UI_SERVER)).toBe(
-      MCPServerStatus.DISCONNECTED,
-    );
-    expect(manager.getMcpClientAccounting().subprocessCount).toBe(0);
   });
 
   it('clears lazy state, registries, and live transport when discoverMcpToolsForServer sees disabled or untrusted state', async () => {
