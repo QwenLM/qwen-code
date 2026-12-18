@@ -13,6 +13,7 @@ import {
 } from 'react';
 import { useDaemonAvailabilityController } from '../daemon/availability-context.js';
 import { isDaemonUnavailableError } from '../daemon/availability.js';
+import { resumeAudioContextAfterMic } from '../utils/audio-context-resume.js';
 import {
   bearerSubprotocol,
   describeMicError,
@@ -401,6 +402,7 @@ export function useVoiceCapture({
     const bufferedPcm: ArrayBuffer[] = [];
     let bufferedPcmBytes = 0;
     let wsOpen = false;
+    let started = false;
     let serverResponded = false;
 
     const completeConnectionIfReady = () => {
@@ -408,6 +410,23 @@ export function useVoiceCapture({
         return;
       }
       clearTranscribeTimeout();
+      if (!started) {
+        try {
+          ws.send(JSON.stringify({ type: 'start' }));
+          started = true;
+          if (bufferedPcm.length > 0) {
+            for (const pcm of bufferedPcm) {
+              if (!snapshotIsCurrent(snapshot)) return;
+              ws.send(pcm);
+            }
+            bufferedPcm.length = 0;
+            bufferedPcmBytes = 0;
+          }
+        } catch {
+          fail('Failed to start voice transcription.', snapshot);
+          return;
+        }
+      }
       if (stopWhenConnectedRef.current) {
         stopWhenConnectedRef.current = false;
         finalize(ws, snapshot);
@@ -438,21 +457,7 @@ export function useVoiceCapture({
         }
         return;
       }
-      try {
-        ws.send(JSON.stringify({ type: 'start' }));
-        wsOpen = true;
-        if (bufferedPcm.length > 0) {
-          for (const pcm of bufferedPcm) {
-            if (!snapshotIsCurrent(snapshot)) return;
-            ws.send(pcm);
-          }
-          bufferedPcm.length = 0;
-          bufferedPcmBytes = 0;
-        }
-      } catch {
-        fail('Failed to start voice transcription.', snapshot);
-        return;
-      }
+      wsOpen = true;
       completeConnectionIfReady();
     };
 
@@ -540,6 +545,12 @@ export function useVoiceCapture({
         if (!snapshotIsCurrent(snapshot)) return;
 
         availability?.assertAvailable();
+        // iOS Safari can interrupt or suspend the context while getUserMedia
+        // switches AVAudioSession to PlayAndRecord.
+        if (context.state !== 'running') {
+          await resumeAudioContextAfterMic(context);
+          if (!snapshotIsCurrent(snapshot)) return;
+        }
 
         const source = context.createMediaStreamSource(stream);
         const processor = context.createScriptProcessor(FRAME_SIZE, 1, 1);
@@ -608,9 +619,13 @@ export function useVoiceCapture({
     }
     if (statusRef.current === 'transcribing') return;
     if (statusRef.current === 'connecting') {
-      if (resourcesRef.current.processor) teardownAudio();
       stopWhenConnectedRef.current = true;
-      clearTranscribeTimeout();
+      if (audioReadyRef.current) {
+        if (resourcesRef.current.processor) teardownAudio();
+        clearTranscribeTimeout();
+      } else if (resourcesRef.current.stream) {
+        teardownAudio();
+      }
       return;
     }
     const ws = resourcesRef.current.ws;

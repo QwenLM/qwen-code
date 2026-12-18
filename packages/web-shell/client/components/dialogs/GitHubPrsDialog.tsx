@@ -633,6 +633,7 @@ export function GitHubPrsContent({
             setSelectedPr(null);
           }}
           onActionTriggered={onActionTriggered}
+          onDecisionMutated={handleRefresh}
         />
       </div>
     );

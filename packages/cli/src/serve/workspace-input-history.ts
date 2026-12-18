@@ -51,19 +51,58 @@ interface PersistedPromptHistoryV2 {
   items: InputHistoryItem[];
 }
 
-const writeQueueByPath = new Map<string, Promise<unknown>>();
-const pendingEchoByPath = new Map<
+type PathEchoMap = Map<
   string,
-  Map<string, Array<{ source: WorkspaceInputHistoryAppendSource; at: number }>>
->();
+  Array<{ source: WorkspaceInputHistoryAppendSource; at: number }>
+>;
 
-function pruneExpiredEchoes(
-  byText: Map<
-    string,
-    Array<{ source: WorkspaceInputHistoryAppendSource; at: number }>
-  >,
-  now: number,
-): void {
+const writeQueueByPath = new Map<string, Promise<unknown>>();
+const writeQueueWorkspaceByPath = new Map<string, string>();
+const pendingEchoByPath = new Map<string, PathEchoMap>();
+
+type PromptMutationOp =
+  | {
+      kind: 'append';
+      trimmed: string;
+      now: number;
+      source: WorkspaceInputHistoryAppendSource;
+      recordUsage: boolean;
+      resolve: (snapshot: WorkspaceInputHistorySnapshot) => void;
+      reject: (err: unknown) => void;
+    }
+  | {
+      kind: 'pin';
+      trimmed: string;
+      pinned: boolean;
+      now: number;
+      resolve: (snapshot: WorkspaceInputHistorySnapshot) => void;
+      reject: (err: unknown) => void;
+    }
+  | {
+      kind: 'delete';
+      trimmed: string;
+      now: number;
+      resolve: (snapshot: WorkspaceInputHistorySnapshot) => void;
+      reject: (err: unknown) => void;
+    };
+
+interface PromptFileState {
+  readonly workspaceCwd: string;
+  baseLoaded: boolean;
+  baseReadyPromise: Promise<void>;
+  diskItems: InputHistoryItem[];
+  diskFileExists: boolean;
+  inFlightOps: PromptMutationOp[];
+  inFlightItems: InputHistoryItem[];
+  inFlightFileExists: boolean;
+  inFlightEchoes: PathEchoMap | undefined;
+  queuedOps: PromptMutationOp[];
+  loopPromise: Promise<void>;
+}
+
+const activePromptStates = new Map<string, PromptFileState>();
+
+function pruneExpiredEchoes(byText: PathEchoMap, now: number): void {
   for (const [text, entries] of byText) {
     const active = entries.filter(
       (entry) =>
@@ -87,35 +126,39 @@ function sweepExpiredEchoes(now: number): void {
   }
 }
 
-function recordCrossSourceEcho(
-  filePath: string,
+function clonePathEchoMap(source: PathEchoMap | undefined): PathEchoMap {
+  const cloned: PathEchoMap = new Map();
+  if (!source) return cloned;
+  for (const [text, entries] of source) {
+    cloned.set(
+      text,
+      entries.map((entry) => ({ ...entry })),
+    );
+  }
+  return cloned;
+}
+
+function recordEchoInMap(
+  byText: PathEchoMap,
   text: string,
   source: WorkspaceInputHistoryAppendSource,
   now: number,
 ): void {
-  sweepExpiredEchoes(now);
-  let byText = pendingEchoByPath.get(filePath);
-  if (!byText) {
-    byText = new Map();
-    pendingEchoByPath.set(filePath, byText);
-  }
+  pruneExpiredEchoes(byText, now);
   const existing = byText.get(text) ?? [];
   existing.push({ source, at: now });
   byText.set(text, existing);
 }
 
-function consumeCrossSourceEcho(
-  filePath: string,
+function consumeEchoInMap(
+  byText: PathEchoMap,
   text: string,
   source: WorkspaceInputHistoryAppendSource,
   now: number,
 ): boolean {
-  sweepExpiredEchoes(now);
-  const byText = pendingEchoByPath.get(filePath);
-  if (!byText) return false;
+  pruneExpiredEchoes(byText, now);
   const entries = byText.get(text);
   if (!entries || entries.length === 0) {
-    if (byText.size === 0) pendingEchoByPath.delete(filePath);
     return false;
   }
   const oppositeSource: WorkspaceInputHistoryAppendSource =
@@ -126,8 +169,22 @@ function consumeCrossSourceEcho(
   if (matchIndex === -1) return false;
   entries.splice(matchIndex, 1);
   if (entries.length === 0) byText.delete(text);
-  if (byText.size === 0) pendingEchoByPath.delete(filePath);
   return true;
+}
+
+function commitPathEchoMap(
+  filePath: string,
+  workingEchoes: PathEchoMap,
+  sweepNow: number | undefined,
+): void {
+  if (workingEchoes.size === 0) {
+    pendingEchoByPath.delete(filePath);
+  } else {
+    pendingEchoByPath.set(filePath, workingEchoes);
+  }
+  if (sweepNow !== undefined) {
+    sweepExpiredEchoes(sweepNow);
+  }
 }
 
 /**
@@ -141,6 +198,39 @@ export function getPendingInputHistoryEchoPathCountForTesting(): number {
 
 export function resetPendingInputHistoryEchoesForTesting(): void {
   pendingEchoByPath.clear();
+}
+
+export async function flushWorkspaceInputHistoryWritesForTesting(
+  workspaceCwd?: string,
+): Promise<void> {
+  if (workspaceCwd !== undefined) {
+    const targetWorkspace = path.resolve(workspaceCwd);
+    while (true) {
+      const pending: Array<Promise<unknown>> = [];
+      for (const state of activePromptStates.values()) {
+        if (state.workspaceCwd === targetWorkspace) {
+          pending.push(state.loopPromise.catch(() => {}));
+        }
+      }
+      for (const [filePath, pendingWrite] of writeQueueByPath.entries()) {
+        if (writeQueueWorkspaceByPath.get(filePath) === targetWorkspace) {
+          pending.push(pendingWrite.catch(() => {}));
+        }
+      }
+      if (pending.length === 0) return;
+      await Promise.all(pending);
+    }
+  }
+  while (activePromptStates.size > 0 || writeQueueByPath.size > 0) {
+    await Promise.all([
+      ...[...activePromptStates.values()].map((state) =>
+        state.loopPromise.catch(() => {}),
+      ),
+      ...[...writeQueueByPath.values()].map((pending) =>
+        pending.catch(() => {}),
+      ),
+    ]);
+  }
 }
 
 export function isWorkspaceInputHistoryKind(
@@ -169,13 +259,14 @@ function computeRevision(payload: unknown): string {
 }
 
 function buildPromptSnapshot(
-  items: InputHistoryItem[],
+  items: readonly InputHistoryItem[],
 ): WorkspaceInputHistorySnapshot {
+  const clonedItems = items.map((item) => ({ ...item }));
   return {
     kind: 'prompt',
-    entries: items.map((item) => item.text),
-    items,
-    revision: computeRevision(items),
+    entries: clonedItems.map((item) => item.text),
+    items: clonedItems,
+    revision: computeRevision(clonedItems),
   };
 }
 
@@ -296,103 +387,54 @@ async function writeAtomicPromptJson(
     items,
   };
   await fs.mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
+  // Preserve atomic temp+rename to prevent torn JSON while skipping per-prompt
+  // fsync spikes on auxiliary input history.
   await atomicWriteFile(filePath, JSON.stringify(payload, null, 2), {
     mode: 0o600,
     forceMode: true,
+    flush: false,
   });
 }
 
 function serializeByPath<T>(
   filePath: string,
+  workspaceCwd: string,
   task: () => Promise<T>,
 ): Promise<T> {
   const previous = writeQueueByPath.get(filePath) ?? Promise.resolve();
   const next = previous.catch(() => {}).then(task);
   writeQueueByPath.set(filePath, next);
-  void next.then(
-    () => {
-      if (writeQueueByPath.get(filePath) === next) {
-        writeQueueByPath.delete(filePath);
-      }
-    },
-    () => {
-      if (writeQueueByPath.get(filePath) === next) {
-        writeQueueByPath.delete(filePath);
-      }
-    },
-  );
+  writeQueueWorkspaceByPath.set(filePath, path.resolve(workspaceCwd));
+  const cleanup = () => {
+    if (writeQueueByPath.get(filePath) === next) {
+      writeQueueByPath.delete(filePath);
+      writeQueueWorkspaceByPath.delete(filePath);
+    }
+  };
+  void next.then(cleanup, cleanup);
   return next;
 }
 
-export async function readWorkspaceInputHistory(
-  workspaceCwd: string,
-  kind: WorkspaceInputHistoryKind,
-  limit?: number,
-  waitForPendingWrite = false,
-): Promise<WorkspaceInputHistorySnapshot> {
-  const effectiveLimit =
-    limit === undefined
-      ? undefined
-      : Math.max(
-          1,
-          Math.min(MAX_WORKSPACE_INPUT_HISTORY_ENTRIES, Math.floor(limit)),
-        );
-  const filePath = getWorkspaceInputHistoryFilePath(workspaceCwd, kind);
-  if (waitForPendingWrite) {
-    const pendingWrite = writeQueueByPath.get(filePath);
-    await pendingWrite?.catch(() => {});
-  }
-  if (kind === 'shell') {
-    const { entries } = await readShellEntriesOldestFirst(filePath);
-    const maxEntries = effectiveLimit ?? MAX_WORKSPACE_INPUT_HISTORY_ENTRIES;
-    const bounded =
-      entries.length > maxEntries
-        ? entries.slice(entries.length - maxEntries)
-        : entries;
-    return {
-      kind,
-      entries: bounded,
-      revision: computeRevision(bounded),
-    };
-  }
-
-  const { items } = await readPromptItemsOldestFirst(filePath, Date.now());
-  const boundedItems =
-    effectiveLimit !== undefined && items.length > effectiveLimit
-      ? items.slice(items.length - effectiveLimit)
-      : items;
-  return buildPromptSnapshot(boundedItems);
+interface AppliedPromptOpResult {
+  items: InputHistoryItem[];
+  fileExists: boolean;
+  changed: boolean;
+  sweepNow?: number;
 }
 
-export async function appendWorkspaceInputHistory(
-  workspaceCwd: string,
-  kind: WorkspaceInputHistoryKind,
-  rawEntry: string,
-  now = Date.now(),
-  source: WorkspaceInputHistoryAppendSource = 'session',
-  recordUsage = true,
-): Promise<WorkspaceInputHistorySnapshot | null> {
-  const trimmed = rawEntry.trim();
-  if (
-    trimmed.length === 0 ||
-    trimmed.length > MAX_WORKSPACE_INPUT_HISTORY_ENTRY_CHARS ||
-    (kind === 'prompt' && source === 'session' && parseAsyncUserReply(trimmed))
-  ) {
-    return null;
-  }
-
-  const filePath = getWorkspaceInputHistoryFilePath(workspaceCwd, kind);
-  return serializeByPath(filePath, async () => {
-    if (kind === 'shell') {
-      const entries = await appendShellHistoryFile(filePath, trimmed);
-      return { kind, entries, revision: computeRevision(entries) };
-    }
-    const { items } = await readPromptItemsOldestFirst(filePath, now);
-    if (recordUsage && consumeCrossSourceEcho(filePath, trimmed, source, now)) {
+function applyPromptOp(
+  items: InputHistoryItem[],
+  fileExists: boolean,
+  workingEchoes: PathEchoMap,
+  op: PromptMutationOp,
+): AppliedPromptOpResult {
+  if (op.kind === 'append') {
+    const { trimmed, now, source, recordUsage } = op;
+    if (recordUsage && consumeEchoInMap(workingEchoes, trimmed, source, now)) {
       // Consume a matching opposite-source echo (`session` <-> `client`) so
       // slash commands sent to the daemon are counted once regardless of
       // whether `/workspace/input-history` or `/session/:id/prompt` lands first.
-      return buildPromptSnapshot(items);
+      return { items, fileExists, changed: false, sweepNow: now };
     }
     const existing = items.find((item) => item.text === trimmed);
     const nextItems = items.filter((item) => item.text !== trimmed);
@@ -434,38 +476,23 @@ export async function appendWorkspaceInputHistory(
       now,
       MAX_WORKSPACE_INPUT_HISTORY_ENTRIES,
     );
-    await writeAtomicPromptJson(filePath, bounded);
     if (recordUsage) {
-      recordCrossSourceEcho(filePath, trimmed, source, now);
+      recordEchoInMap(workingEchoes, trimmed, source, now);
     }
-    return buildPromptSnapshot(bounded);
-  });
-}
-
-export async function setWorkspaceInputHistoryPinned(
-  workspaceCwd: string,
-  rawEntry: string,
-  pinned: boolean,
-  now = Date.now(),
-): Promise<WorkspaceInputHistorySnapshot | null> {
-  const trimmed = rawEntry.trim();
-  if (
-    trimmed.length === 0 ||
-    trimmed.length > MAX_WORKSPACE_INPUT_HISTORY_ENTRY_CHARS
-  ) {
-    return null;
+    return {
+      items: bounded,
+      fileExists: true,
+      changed: true,
+      ...(recordUsage ? { sweepNow: now } : {}),
+    };
   }
 
-  const filePath = getWorkspaceInputHistoryFilePath(workspaceCwd, 'prompt');
-  return serializeByPath(filePath, async () => {
-    const { items, fileExists } = await readPromptItemsOldestFirst(
-      filePath,
-      now,
-    );
+  if (op.kind === 'pin') {
+    const { trimmed, pinned, now } = op;
     const index = items.findIndex((item) => item.text === trimmed);
     if (!pinned) {
       if (!fileExists || index === -1 || items[index]!.pinned !== true) {
-        return buildPromptSnapshot(items);
+        return { items, fileExists, changed: false };
       }
       const existing = items[index]!;
       const nextItems = items.slice();
@@ -487,8 +514,7 @@ export async function setWorkspaceInputHistoryPinned(
         undefined,
         trimmed,
       );
-      await writeAtomicPromptJson(filePath, bounded);
-      return buildPromptSnapshot(bounded);
+      return { items: bounded, fileExists: true, changed: true };
     }
 
     const nextItems = items.slice();
@@ -524,8 +550,298 @@ export async function setWorkspaceInputHistoryPinned(
       now,
       MAX_WORKSPACE_INPUT_HISTORY_ENTRIES,
     );
-    await writeAtomicPromptJson(filePath, bounded);
-    return buildPromptSnapshot(bounded);
+    return { items: bounded, fileExists: true, changed: true };
+  }
+
+  const { trimmed } = op;
+  if (!fileExists) {
+    return { items, fileExists, changed: false };
+  }
+  const nextItems = items.filter((item) => item.text !== trimmed);
+  if (nextItems.length === items.length) {
+    return { items, fileExists, changed: false };
+  }
+  // Keep any in-flight echo token intact so a trailing opposite-source leg
+  // from the just-deleted send is absorbed rather than re-creating the entry.
+  return { items: nextItems, fileExists: true, changed: true };
+}
+
+function projectPromptItems(
+  filePath: string,
+  state: PromptFileState,
+): InputHistoryItem[] {
+  let items =
+    state.inFlightOps.length > 0 ? state.inFlightItems : state.diskItems;
+  if (state.queuedOps.length === 0) {
+    return items;
+  }
+  let fileExists =
+    state.inFlightOps.length > 0
+      ? state.inFlightFileExists
+      : state.diskFileExists;
+  const workingEchoes = clonePathEchoMap(
+    state.inFlightOps.length > 0
+      ? state.inFlightEchoes
+      : pendingEchoByPath.get(filePath),
+  );
+  for (const op of state.queuedOps) {
+    const applied = applyPromptOp(items, fileExists, workingEchoes, op);
+    items = applied.items;
+    fileExists = applied.fileExists;
+  }
+  return items;
+}
+
+async function runPromptStateLoop(
+  filePath: string,
+  state: PromptFileState,
+): Promise<void> {
+  try {
+    while (state.queuedOps.length > 0) {
+      if (!state.baseLoaded) {
+        const baseNow = state.queuedOps[0]!.now;
+        const loadPromise = readPromptItemsOldestFirst(filePath, baseNow);
+        state.baseReadyPromise = loadPromise.then((loaded) => {
+          state.diskItems = loaded.items;
+          state.diskFileExists = loaded.fileExists;
+          state.baseLoaded = true;
+        });
+        try {
+          await state.baseReadyPromise;
+        } catch (err) {
+          const failedOps = state.queuedOps.splice(0);
+          if (activePromptStates.get(filePath) === state) {
+            activePromptStates.delete(filePath);
+          }
+          for (const op of failedOps) {
+            op.reject(err);
+          }
+          return;
+        }
+      }
+
+      if (state.queuedOps.length === 0) break;
+
+      const batch = state.queuedOps.splice(0);
+      const workingEchoes = clonePathEchoMap(pendingEchoByPath.get(filePath));
+      let items = state.diskItems;
+      let fileExists = state.diskFileExists;
+      let anyChanged = false;
+      let sweepNow: number | undefined;
+      const results: WorkspaceInputHistorySnapshot[] = [];
+
+      for (const op of batch) {
+        const applied = applyPromptOp(items, fileExists, workingEchoes, op);
+        items = applied.items;
+        fileExists = applied.fileExists;
+        if (applied.changed) anyChanged = true;
+        if (applied.sweepNow !== undefined) {
+          sweepNow =
+            sweepNow === undefined
+              ? applied.sweepNow
+              : Math.max(sweepNow, applied.sweepNow);
+        }
+        results.push(buildPromptSnapshot(items));
+      }
+
+      state.inFlightOps = batch;
+      state.inFlightItems = items;
+      state.inFlightFileExists = fileExists;
+      state.inFlightEchoes = workingEchoes;
+
+      try {
+        if (anyChanged) {
+          await writeAtomicPromptJson(filePath, items);
+        }
+      } catch (err) {
+        state.inFlightOps = [];
+        state.inFlightItems = [];
+        state.inFlightEchoes = undefined;
+        state.baseLoaded = false;
+        if (state.queuedOps.length === 0) {
+          if (activePromptStates.get(filePath) === state) {
+            activePromptStates.delete(filePath);
+          }
+        }
+        for (const op of batch) {
+          op.reject(err);
+        }
+        continue;
+      }
+
+      state.diskItems = items;
+      state.diskFileExists = fileExists;
+      state.inFlightOps = [];
+      state.inFlightItems = [];
+      state.inFlightEchoes = undefined;
+      commitPathEchoMap(filePath, workingEchoes, sweepNow);
+
+      const isIdle = state.queuedOps.length === 0;
+      if (isIdle && activePromptStates.get(filePath) === state) {
+        activePromptStates.delete(filePath);
+      }
+      for (let i = 0; i < batch.length; i++) {
+        batch[i]!.resolve(results[i]!);
+      }
+      if (isIdle) return;
+    }
+  } finally {
+    if (
+      state.queuedOps.length === 0 &&
+      state.inFlightOps.length === 0 &&
+      activePromptStates.get(filePath) === state
+    ) {
+      activePromptStates.delete(filePath);
+    }
+  }
+}
+
+function enqueuePromptMutation(
+  filePath: string,
+  workspaceCwd: string,
+  opSpec:
+    | Omit<Extract<PromptMutationOp, { kind: 'append' }>, 'resolve' | 'reject'>
+    | Omit<Extract<PromptMutationOp, { kind: 'pin' }>, 'resolve' | 'reject'>
+    | Omit<Extract<PromptMutationOp, { kind: 'delete' }>, 'resolve' | 'reject'>,
+): Promise<WorkspaceInputHistorySnapshot> {
+  return new Promise<WorkspaceInputHistorySnapshot>((resolve, reject) => {
+    const op = { ...opSpec, resolve, reject } as PromptMutationOp;
+    const existing = activePromptStates.get(filePath);
+    if (existing) {
+      existing.queuedOps.push(op);
+      return;
+    }
+    const state: PromptFileState = {
+      workspaceCwd: path.resolve(workspaceCwd),
+      baseLoaded: false,
+      baseReadyPromise: Promise.resolve(),
+      diskItems: [],
+      diskFileExists: false,
+      inFlightOps: [],
+      inFlightItems: [],
+      inFlightFileExists: false,
+      inFlightEchoes: undefined,
+      queuedOps: [op],
+      loopPromise: Promise.resolve(),
+    };
+    activePromptStates.set(filePath, state);
+    state.loopPromise = runPromptStateLoop(filePath, state);
+  });
+}
+
+export async function readWorkspaceInputHistory(
+  workspaceCwd: string,
+  kind: WorkspaceInputHistoryKind,
+  limit?: number,
+  waitForPendingWrite = false,
+): Promise<WorkspaceInputHistorySnapshot> {
+  const effectiveLimit =
+    limit === undefined
+      ? undefined
+      : Math.max(
+          1,
+          Math.min(MAX_WORKSPACE_INPUT_HISTORY_ENTRIES, Math.floor(limit)),
+        );
+  const filePath = getWorkspaceInputHistoryFilePath(workspaceCwd, kind);
+  if (kind === 'shell') {
+    if (waitForPendingWrite) {
+      const pendingWrite = writeQueueByPath.get(filePath);
+      await pendingWrite?.catch(() => {});
+    }
+    const { entries } = await readShellEntriesOldestFirst(filePath);
+    const maxEntries = effectiveLimit ?? MAX_WORKSPACE_INPUT_HISTORY_ENTRIES;
+    const bounded =
+      entries.length > maxEntries
+        ? entries.slice(entries.length - maxEntries)
+        : entries;
+    return {
+      kind,
+      entries: bounded,
+      revision: computeRevision(bounded),
+    };
+  }
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const activeState = activePromptStates.get(filePath);
+    if (!activeState) break;
+    if (!activeState.baseLoaded) {
+      await activeState.baseReadyPromise.catch(() => {});
+    }
+    if (
+      activePromptStates.get(filePath) === activeState &&
+      activeState.baseLoaded
+    ) {
+      const items = projectPromptItems(filePath, activeState);
+      const boundedItems =
+        effectiveLimit !== undefined && items.length > effectiveLimit
+          ? items.slice(items.length - effectiveLimit)
+          : items;
+      return buildPromptSnapshot(boundedItems);
+    }
+  }
+
+  const { items } = await readPromptItemsOldestFirst(filePath, Date.now());
+  const boundedItems =
+    effectiveLimit !== undefined && items.length > effectiveLimit
+      ? items.slice(items.length - effectiveLimit)
+      : items;
+  return buildPromptSnapshot(boundedItems);
+}
+
+export async function appendWorkspaceInputHistory(
+  workspaceCwd: string,
+  kind: WorkspaceInputHistoryKind,
+  rawEntry: string,
+  now = Date.now(),
+  source: WorkspaceInputHistoryAppendSource = 'session',
+  recordUsage = true,
+): Promise<WorkspaceInputHistorySnapshot | null> {
+  const trimmed = rawEntry.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > MAX_WORKSPACE_INPUT_HISTORY_ENTRY_CHARS ||
+    (kind === 'prompt' && source === 'session' && parseAsyncUserReply(trimmed))
+  ) {
+    return null;
+  }
+
+  const filePath = getWorkspaceInputHistoryFilePath(workspaceCwd, kind);
+  if (kind === 'shell') {
+    return serializeByPath(filePath, workspaceCwd, async () => {
+      const entries = await appendShellHistoryFile(filePath, trimmed);
+      return { kind, entries, revision: computeRevision(entries) };
+    });
+  }
+
+  return enqueuePromptMutation(filePath, workspaceCwd, {
+    kind: 'append',
+    trimmed,
+    now,
+    source,
+    recordUsage,
+  });
+}
+
+export async function setWorkspaceInputHistoryPinned(
+  workspaceCwd: string,
+  rawEntry: string,
+  pinned: boolean,
+  now = Date.now(),
+): Promise<WorkspaceInputHistorySnapshot | null> {
+  const trimmed = rawEntry.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > MAX_WORKSPACE_INPUT_HISTORY_ENTRY_CHARS
+  ) {
+    return null;
+  }
+
+  const filePath = getWorkspaceInputHistoryFilePath(workspaceCwd, 'prompt');
+  return enqueuePromptMutation(filePath, workspaceCwd, {
+    kind: 'pin',
+    trimmed,
+    pinned,
+    now,
   });
 }
 
@@ -543,22 +859,10 @@ export async function deleteWorkspaceInputHistoryEntry(
   }
 
   const filePath = getWorkspaceInputHistoryFilePath(workspaceCwd, 'prompt');
-  return serializeByPath(filePath, async () => {
-    const { items, fileExists } = await readPromptItemsOldestFirst(
-      filePath,
-      now,
-    );
-    if (!fileExists) {
-      return buildPromptSnapshot(items);
-    }
-    const nextItems = items.filter((item) => item.text !== trimmed);
-    if (nextItems.length === items.length) {
-      return buildPromptSnapshot(items);
-    }
-    // Keep any in-flight echo token intact so a trailing opposite-source leg
-    // from the just-deleted send is absorbed rather than re-creating the entry.
-    await writeAtomicPromptJson(filePath, nextItems);
-    return buildPromptSnapshot(nextItems);
+  return enqueuePromptMutation(filePath, workspaceCwd, {
+    kind: 'delete',
+    trimmed,
+    now,
   });
 }
 

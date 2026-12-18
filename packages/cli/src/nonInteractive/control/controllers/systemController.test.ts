@@ -6,7 +6,7 @@
 // @vitest-environment jsdom
 
 import { describe, expect, it, vi } from 'vitest';
-import { InputFormat } from '@qwen-code/qwen-code-core';
+import { InputFormat } from '@qwen-code/qwen-code-core/output/types.js';
 import { createMinimalSettings } from '../../../config/settings.js';
 import { getAvailableCommands } from '../../../nonInteractiveCliCommands.js';
 import { CommandKind } from '../../../ui/commands/types.js';
@@ -24,22 +24,9 @@ const { mockDebugLogger } = vi.hoisted(() => ({
   },
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async () => {
-  const { applyReasoningEffort, normalizeReasoningEffort } = await import(
-    '@qwen-code/qwen-code-core/core/reasoning-effort.js'
-  );
-  const { loadUsageDashboard } = await import(
-    '@qwen-code/qwen-code-core/services/usage-dashboard-service.js'
-  );
-  return {
-    ...(await import('@qwen-code/qwen-code-core/config/mcp-server-config.js')),
-    ...(await import('@qwen-code/qwen-code-core/output/types.js')),
-    applyReasoningEffort,
-    normalizeReasoningEffort,
-    loadUsageDashboard,
-    createDebugLogger: () => mockDebugLogger,
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
+  createDebugLogger: () => mockDebugLogger,
+}));
 
 vi.mock('../../../nonInteractiveCliCommands.js', () => ({
   getAvailableCommands: vi.fn(),

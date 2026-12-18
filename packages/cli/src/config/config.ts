@@ -10,58 +10,70 @@ import { isInteractiveInvocation } from '../utils/interactive-mode.js';
 import { SshExecutionEnvironment } from '@qwen-code/qwen-code-core/services/ssh-execution-environment.js';
 import type { SessionExecutionEngine } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
 import type { SessionAutomaticMemoryPolicy } from '@qwen-code/qwen-code-core/memory/automatic-memory-policy.js';
+import type {
+  ModelProposedGoalsMode,
+  AuthType,
+  LoadServerHierarchicalMemoryOptions,
+  LoadServerHierarchicalMemoryResponse,
+  ResumedSessionData,
+  SessionRestoreProjection,
+  LspClient,
+  ToolName,
+  ToolInvocationGuard,
+  ConfigParameters,
+  MCPServerConfig,
+  OmniPolicyToolsSettings,
+  SkillLevel,
+  WebSearchSettings,
+  OutputStyleDefinition,
+} from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import { isGatedMcpScope } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
+import { DEFAULT_QWEN_EMBEDDING_MODEL } from '@qwen-code/qwen-code-core/config/models.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { MAX_SUBAGENT_DEPTH_LIMIT } from '@qwen-code/qwen-code-core/config/subagent-limits.js';
 import {
-  type ModelProposedGoalsMode,
-  ApprovalMode,
-  type AuthType,
-  Config,
-  DEFAULT_QWEN_EMBEDDING_MODEL,
-  FileDiscoveryService,
-  getAllMemoryFilenames,
-  loadServerHierarchicalMemory,
-  type LoadServerHierarchicalMemoryOptions,
-  type LoadServerHierarchicalMemoryResponse,
-  setMemoryFilename as setServerMemoryFilename,
-  resolveTelemetrySettings,
-  FatalConfigError,
-  Storage,
-  InputFormat,
-  OutputFormat,
-  SessionService,
-  ideContextStore,
-  type ResumedSessionData,
-  type SessionRestoreProjection,
-  type LspClient,
-  type ToolName,
-  type ToolInvocationGuard,
-  AGENT_HOST_TOOL_NAMES,
-  ToolNames,
-  NativeLspClient,
-  createDebugLogger,
-  NativeLspService,
-  isBareMode,
-  isGatedMcpScope,
-  isTruthy,
-  parsePositiveIntegerEnv,
-  isSafeModeEnv,
-  isToolEnabled,
-  isTlsVerificationDisabled,
-  resolveUsageStatisticsEnabled,
-  SchemaValidator,
-  type ConfigParameters,
-  type MCPServerConfig,
-  type OmniPolicyToolsSettings,
-  type SkillLevel,
-  type WebSearchSettings,
-  MAX_SUBAGENT_DEPTH_LIMIT,
-  addDaemonRequestAttribute,
-  BUILT_IN_OUTPUT_STYLES,
   findOutputStyle,
   loadOutputStyleCatalog,
-  stripAnsiAndControl,
-  type OutputStyleDefinition,
-  validateModelProvidersConfig,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/core/output-style-files.js';
+import { BUILT_IN_OUTPUT_STYLES } from '@qwen-code/qwen-code-core/core/output-styles.js';
+import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
+import { NativeLspService } from '@qwen-code/qwen-code-core/lsp/native-lsp-service.js';
+import { NativeLspClient } from '@qwen-code/qwen-code-core/lsp/NativeLspClient.js';
+import { loadServerHierarchicalMemory } from '@qwen-code/qwen-code-core/memory/memoryDiscovery.js';
+import { validateModelProvidersConfig } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
+import {
+  InputFormat,
+  OutputFormat,
+} from '@qwen-code/qwen-code-core/output/types.js';
+import { FileDiscoveryService } from '@qwen-code/qwen-code-core/services/fileDiscoveryService.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import {
+  resolveTelemetrySettings,
+  resolveUsageStatisticsEnabled,
+} from '@qwen-code/qwen-code-core/telemetry/config.js';
+import { addDaemonRequestAttribute } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
+import {
+  AGENT_HOST_TOOL_NAMES,
+  ToolNames,
+} from '@qwen-code/qwen-code-core/tools/tool-names.js';
+import { isToolEnabled } from '@qwen-code/qwen-code-core/tools/tool-utils.js';
+import {
+  isBareMode,
+  isTruthy,
+} from '@qwen-code/qwen-code-core/utils/bareMode.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { parsePositiveIntegerEnv } from '@qwen-code/qwen-code-core/utils/env.js';
+import { FatalConfigError } from '@qwen-code/qwen-code-core/utils/errors.js';
+import {
+  getAllMemoryFilenames,
+  setMemoryFilename as setServerMemoryFilename,
+} from '@qwen-code/qwen-code-core/utils/memory-constants.js';
+import { isTlsVerificationDisabled } from '@qwen-code/qwen-code-core/utils/runtimeFetchOptions.js';
+import { isSafeModeEnv } from '@qwen-code/qwen-code-core/utils/safe-mode.js';
+import { SchemaValidator } from '@qwen-code/qwen-code-core/utils/schemaValidator.js';
+import { stripAnsiAndControl } from '@qwen-code/qwen-code-core/utils/textUtils.js';
 import {
   AGENT_HOST_SESSION_SOURCE_TYPE,
   AGENT_SESSION_SOURCE_TYPE,
@@ -967,6 +979,22 @@ function parseMcpConfig(
       `Invalid MCP configuration provided via --mcp-config: ${errorMessage}`,
     );
   }
+}
+
+/**
+ * Strips any caller-supplied `scope` from top-tier (session / `--mcp-config`)
+ * server configs: scope is loader-assigned so only loader-loaded entries can
+ * be gated and expanded, never client-provided additions.
+ */
+function stripTopTierMcpScope(
+  servers: Record<string, MCPServerConfig>,
+): Record<string, MCPServerConfig> {
+  const stripped: Record<string, MCPServerConfig> = {};
+  for (const [name, server] of Object.entries(servers)) {
+    const { scope: _scope, ...rest } = server;
+    stripped[name] = rest;
+  }
+  return stripped;
 }
 
 /**
@@ -2127,11 +2155,11 @@ export async function loadCliConfig(
         );
   const topTierMcpServers =
     !agentHostReadOnly && (sessionMcpServers || cliMcpServers || mem0Server)
-      ? {
+      ? stripTopTierMcpScope({
           ...(mem0Server ? { 'external-context': mem0Server } : {}),
           ...sessionMcpServers,
           ...(cliMcpServers ?? {}),
-        }
+        })
       : undefined;
   // Only operator-owned configuration conflicts with `memory.mem0`. An entry a
   // checked-in `.qwen/settings.json` ('workspace') or `.mcp.json` ('project')
