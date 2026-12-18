@@ -11,6 +11,9 @@ import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -46,7 +49,8 @@ final class ManagedStoreAssembly {
             JdbcWorkspaceLifecycleStore lifecycle, JdbcManagedAgentDefinitionStore definitions,
             JdbcSessionWorktreeStore sessionWorktrees,
             JdbcManagedExtensionRecordStore configRecords, ManagedSessionModelConfigs modelConfigs,
-            JdbcJournalPacks journalPacks, ManagedTracer tracer, ActionParkingMetrics actionParkingMetrics) {
+            JdbcJournalPacks journalPacks, ManagedTracer tracer, ActionParkingMetrics actionParkingMetrics,
+            PlatformTransactionManager transactionManager) {
         String approvalMode =
                 properties.getHarness().getApprovalMode().toLowerCase(Locale.ROOT);
         String agentRevision = properties.getAgentRevision();
@@ -83,7 +87,11 @@ final class ManagedStoreAssembly {
                 properties.getDispatch().getLeaseDuration());
         this.turnHandOff = new AgentTurnHandOff(turnExecution, storeRows, jdbc, clock);
         this.actionParking = new AgentActionParking(storeRows, jdbc, clock);
-        this.executionOperations = new AgentExecutionOperations(eventJournal, lifecycleOperations, sessionPolicies, sessionQueries, storeRows, worktreeFiles, jdbc, clock, workspaces, workspaceFilesEnabled, journalPacks);
+        PlatformTransactionManager txManager = transactionManager != null
+                ? transactionManager
+                : (jdbc.getDataSource() != null ? new DataSourceTransactionManager(jdbc.getDataSource()) : null);
+        TransactionTemplate compactionTx = txManager == null ? null : new TransactionTemplate(txManager);
+        this.executionOperations = new AgentExecutionOperations(eventJournal, lifecycleOperations, sessionPolicies, sessionQueries, storeRows, worktreeFiles, jdbc, clock, workspaces, workspaceFilesEnabled, journalPacks, compactionTx);
     }
 
     AgentStoreRows storeRows() {

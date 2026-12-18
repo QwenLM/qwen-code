@@ -17,7 +17,9 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DataSourceUtils;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
@@ -70,17 +72,22 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
     }
 
     @Autowired
-    public JdbcRuntimeStageStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc) {
-        this(jdbc, DEFAULT_STAGED_BYTES_WATERMARK, DEFAULT_STAGED_BYTES_HARD_CAP);
+    public JdbcRuntimeStageStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
+            @Qualifier("managedAgentTransactionManager") @Nullable PlatformTransactionManager manager) {
+        this(jdbc, manager, DEFAULT_STAGED_BYTES_WATERMARK, DEFAULT_STAGED_BYTES_HARD_CAP);
     }
 
-    public JdbcRuntimeStageStore(
-            JdbcTemplate jdbc,
-            long stagedBytesWatermark,
-            long stagedBytesHardCap) {
+    public JdbcRuntimeStageStore(JdbcTemplate jdbc) { this(jdbc, null, DEFAULT_STAGED_BYTES_WATERMARK, DEFAULT_STAGED_BYTES_HARD_CAP); }
+
+    public JdbcRuntimeStageStore(JdbcTemplate jdbc, long stagedBytesWatermark, long stagedBytesHardCap) {
+        this(jdbc, null, stagedBytesWatermark, stagedBytesHardCap);
+    }
+
+    private JdbcRuntimeStageStore(JdbcTemplate jdbc, @Nullable PlatformTransactionManager manager,
+            long stagedBytesWatermark, long stagedBytesHardCap) {
         this.jdbc = jdbc;
         this.dataSource = jdbc.getDataSource();
-        this.transactions = new TransactionTemplate(new DataSourceTransactionManager(this.dataSource));
+        this.transactions = new TransactionTemplate(manager != null ? manager : new DataSourceTransactionManager(this.dataSource));
         this.stagedBytesWatermark = stagedBytesWatermark;
         this.stagedBytesHardCap = stagedBytesHardCap;
     }

@@ -94,6 +94,10 @@ for (const retryFrom of ['owner', 'foreign', 'restored-foreign']) {
               },
             });
       }
+      if (path.endsWith('/deliverables/query'))
+        return route.fulfill({
+          json: { data: [], nextCursor: null, hasMore: false },
+        });
       unexpected.push(path);
       return route.fulfill({
         status: 500,
@@ -223,6 +227,10 @@ test('a foreign pending keeps its composer editable and resolves through its own
     if (path.endsWith('/transcript/query'))
       return route.fulfill({
         json: { items: [], events: [], lastSequence: 0, hasMore: false },
+      });
+    if (path.endsWith('/deliverables/query'))
+      return route.fulfill({
+        json: { data: [], nextCursor: null, hasMore: false },
       });
     if (path.endsWith('/events/stream'))
       return route.fulfill({ contentType: 'text/event-stream', body: '' });
