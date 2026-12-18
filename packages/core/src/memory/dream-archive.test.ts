@@ -114,6 +114,61 @@ it('cleans up newly created archive backups when a pre-unlink check fails', asyn
   expect(await fs.readFile(second, 'utf8')).toBe(body);
   expect(await fs.readdir(path.join(root, 'archive'))).toEqual([]);
 });
+it('cleans up backups when source verification fails before any unlink', async () => {
+  const first = path.join(root, 'a.md');
+  const second = path.join(root, 'b.md');
+  await fs.writeFile(first, body);
+  await fs.writeFile(second, body);
+  await fs.writeFile(
+    path.join(root, DREAM_OPERATIONS_FILENAME),
+    JSON.stringify({
+      version: 1,
+      delete: [],
+      operations: [],
+      archive: ['a.md', 'b.md'],
+    }),
+  );
+  await expect(
+    applyDreamOperations(
+      root,
+      new Map([
+        ['a.md', { content: body }],
+        ['b.md', { content: body }],
+      ]),
+      undefined,
+      () => fs.writeFile(first, 'changed'),
+      new Set(['a.md', 'b.md']),
+    ),
+  ).rejects.toThrow('Archive source changed');
+  expect(await fs.readFile(first, 'utf8')).toBe('changed');
+  expect(await fs.readFile(second, 'utf8')).toBe(body);
+  expect(await fs.readdir(path.join(root, 'archive'))).toEqual([]);
+});
+it('keeps the backup when the source vanishes before unlink', async () => {
+  const file = path.join(root, 'old.md');
+  await fs.writeFile(file, body);
+  await fs.writeFile(
+    path.join(root, DREAM_OPERATIONS_FILENAME),
+    JSON.stringify({
+      version: 1,
+      delete: [],
+      operations: [],
+      archive: ['old.md'],
+    }),
+  );
+  await expect(
+    applyDreamOperations(
+      root,
+      new Map([['old.md', { content: body }]]),
+      undefined,
+      () => fs.unlink(file),
+      new Set(['old.md']),
+    ),
+  ).rejects.toThrow();
+  expect(await fs.readFile(path.join(root, 'archive', 'old.md'), 'utf8')).toBe(
+    body,
+  );
+});
 it.each(['removed', 'corrupt'])(
   'keeps the source when the backup is %s',
   async (kind) => {
@@ -183,6 +238,7 @@ it.each(['collision', 'link', 'changed', 'ineligible'])(
       expect(await fs.readFile(file, 'utf8')).toBe(
         kind === 'changed' ? 'changed' : body,
       );
+      if (kind === 'changed') expect(await fs.readdir(dir)).toEqual([]);
       await expect(fs.stat(path.join(base, 'old.md'))).rejects.toMatchObject({
         code: 'ENOENT',
       });

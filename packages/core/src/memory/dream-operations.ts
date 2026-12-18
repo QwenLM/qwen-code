@@ -286,6 +286,7 @@ export async function applyDreamOperations(
       }
     }
     const backups = new Map<string, string>();
+    let unlinked = 0;
     try {
       for (const relative of archivePaths) {
         abortSignal?.throwIfAborted();
@@ -324,36 +325,55 @@ export async function applyDreamOperations(
         });
       }
       if (resolvedDeletes.length > 0) await beforeDelete?.();
-    } catch (error) {
-      // No source file has been unlinked yet; remove exclusively created backups.
-      await Promise.allSettled(
-        [...backups.values()].map((destination) =>
-          fs.rm(destination, { force: true }),
-        ),
-      );
-      throw error;
-    }
-    const realRoot = backups.size > 0 ? await fs.realpath(memoryRoot) : '';
-    for (const { filePath, relativePath } of resolvedDeletes) {
-      const backup = backups.get(relativePath);
-      if (backup) {
-        const original = Buffer.from(beforeSnapshot.get(relativePath)!.content);
-        if (
-          (await resolveExistingFile(memoryRoot, relativePath)) !== filePath ||
-          !(await fs.readFile(filePath)).equals(original)
-        )
-          throw new Error('Archive source changed during the run');
-        if (
-          (await resolveExistingFile(
-            memoryRoot,
-            path.relative(realRoot, backup).split(path.sep).join('/'),
-          )) !== backup ||
-          !(await fs.readFile(backup)).equals(original)
-        )
-          throw new Error('Archive backup changed during the run');
+      const realRoot = backups.size > 0 ? await fs.realpath(memoryRoot) : '';
+      for (const { filePath, relativePath } of resolvedDeletes) {
+        const backup = backups.get(relativePath);
+        if (backup) {
+          const original = Buffer.from(
+            beforeSnapshot.get(relativePath)!.content,
+          );
+          if (
+            (await resolveExistingFile(memoryRoot, relativePath)) !==
+              filePath ||
+            !(await fs.readFile(filePath)).equals(original)
+          )
+            throw new Error('Archive source changed during the run');
+          if (
+            (await resolveExistingFile(
+              memoryRoot,
+              path.relative(realRoot, backup).split(path.sep).join('/'),
+            )) !== backup ||
+            !(await fs.readFile(backup)).equals(original)
+          )
+            throw new Error('Archive backup changed during the run');
+        }
+        abortSignal?.throwIfAborted();
+        await fs.unlink(filePath);
+        unlinked += 1;
       }
-      abortSignal?.throwIfAborted();
-      await fs.unlink(filePath);
+    } catch (error) {
+      if (unlinked === 0) {
+        const sources = new Map(
+          resolvedDeletes.map(({ relativePath, filePath }) => [
+            relativePath,
+            filePath,
+          ]),
+        );
+        await Promise.allSettled(
+          [...backups].map(async ([relative, destination]) => {
+            const source = sources.get(relative);
+            if (
+              source &&
+              (await fs.lstat(source).then(
+                () => true,
+                () => false,
+              ))
+            )
+              await fs.rm(destination, { force: true });
+          }),
+        );
+      }
+      throw error;
     }
 
     return {
