@@ -135,7 +135,7 @@ class RuntimeExecutionPhaseTimingsTest {
         try {
             RuntimeExecutionState state = new RuntimeExecutionState(
                     bindings, sessions, executions, transport, "broker-1",
-                    Duration.ofSeconds(30), Clock.systemUTC());
+                    Duration.ofSeconds(30), Clock.systemUTC(), null);
             RuntimeExecutionDispatcher dispatcher = new RuntimeExecutionDispatcher(
                     mock(RuntimeBindingRegistry.class), state, bindings, sessions, executions,
                     provisioner, transport, null, "broker-1", Duration.ofSeconds(30),
@@ -198,7 +198,7 @@ class RuntimeExecutionPhaseTimingsTest {
         try {
             RuntimeExecutionState state = new RuntimeExecutionState(
                     bindings, sessions, executions, transport, "broker-1",
-                    Duration.ofSeconds(30), Clock.systemUTC());
+                    Duration.ofSeconds(30), Clock.systemUTC(), null);
             RuntimeExecutionDispatcher dispatcher = new RuntimeExecutionDispatcher(
                     mock(RuntimeBindingRegistry.class), state, bindings, sessions, executions,
                     provisioner, transport, null, "broker-1", Duration.ofSeconds(30),
@@ -262,7 +262,7 @@ class RuntimeExecutionPhaseTimingsTest {
         try {
             RuntimeExecutionState state = new RuntimeExecutionState(
                     bindings, sessions, failingTimingsRepo, transport, "broker-1",
-                    Duration.ofSeconds(30), Clock.systemUTC());
+                    Duration.ofSeconds(30), Clock.systemUTC(), null);
             RuntimeExecutionDispatcher dispatcher = new RuntimeExecutionDispatcher(
                     mock(RuntimeBindingRegistry.class), state, bindings, sessions,
                     failingTimingsRepo, provisioner, transport, null, "broker-1",

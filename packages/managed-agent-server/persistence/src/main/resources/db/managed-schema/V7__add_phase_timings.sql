@@ -1,4 +1,4 @@
--- Managed Agent schema V2: sanitized per-phase timing diagnostics for Turn and Tool execution rows.
+-- Managed Agent schema V7: sanitized per-phase timing diagnostics for Turn and Tool execution rows.
 -- Trace-only diagnostic columns; strictly excluded from all payload/request digests, canonical JSON,
 -- journal hash chains, and idempotency checks.
 

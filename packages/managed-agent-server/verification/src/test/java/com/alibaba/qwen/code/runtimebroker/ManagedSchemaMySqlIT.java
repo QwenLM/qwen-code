@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -128,6 +129,40 @@ class ManagedSchemaMySqlIT {
     }
 
     @Test
+    void upgradingFromV3ReordersCaptureColumnsAndPreservesExistingRows() throws Exception {
+        try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            var source = database.source();
+            Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION)
+                    .target("3").load().migrate();
+            var jdbc = new ManagedSchemaJdbcTemplate(source);
+            try (var connection = source.getConnection()) {
+                insertCaptureWithoutTimestamps(connection, "a".repeat(36));
+            }
+            jdbc.update("UPDATE ma_output_capture SET gmt_create = 1234, gmt_modified = 1235");
+            var existing = jdbc.queryForMap("SELECT * FROM ma_output_capture");
+
+            var flyway = Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load();
+            new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flyway);
+
+            assertEquals(7, ManagedSchema.schemaVersion(source));
+            assertEquals(List.of("id", "gmt_create", "gmt_modified"), jdbc.queryForList(
+                    "SELECT COLUMN_NAME FROM information_schema.columns WHERE TABLE_SCHEMA = DATABASE()"
+                            + " AND TABLE_NAME = 'ma_output_capture' ORDER BY ORDINAL_POSITION LIMIT 3",
+                    String.class));
+            assertThat(jdbc.queryForMap("SELECT * FROM ma_output_capture"))
+                    .usingRecursiveComparison().isEqualTo(existing);
+            try (var connection = source.getConnection()) {
+                insertCaptureWithoutTimestamps(connection, "b".repeat(36));
+            }
+            long existingId = ((Number) existing.get("id")).longValue();
+            assertEquals(List.of(existingId + 1, 0L, 0L), jdbc.queryForObject(
+                    "SELECT id, gmt_create, gmt_modified FROM ma_output_capture WHERE id > ?",
+                    (row, index) -> List.of(row.getLong("id"), row.getLong("gmt_create"), row.getLong("gmt_modified")),
+                    existingId));
+        }
+    }
+
+    @Test
     void flywayAndBrokerInitializationParityAndFailClosedRefusalWorkOnRealMySql() throws Exception {
         var strategyFactory = new ManagedSchemaConfiguration();
         Map<String, TableShape> flywayShape;
@@ -144,13 +179,12 @@ class ManagedSchemaMySqlIT {
             strategy.migrate(flyway);
             ManagedSchema.initialize(flywayFirst.source());
             ManagedSchema.validate(flywayFirst.source());
-            assertEquals(2, ManagedSchema.schemaVersion(flywayFirst.source()));
+            assertEquals(7, ManagedSchema.schemaVersion(flywayFirst.source()));
             assertEquals(history, jdbc.queryForList(
                     "SELECT installed_rank, version, type, success FROM flyway_schema_history"
                             + " ORDER BY installed_rank"));
-            assertEquals(List.of("1", "2"), jdbc.queryForList(
-                    "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL"
-                            + " ORDER BY installed_rank", String.class));
+            assertEquals(List.of("1", "2", "3", "4", "5", "6", "7"), jdbc.queryForList(
+                    "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank", String.class));
             assertWitnessPreserved(flywayFirst.source(), witness);
             flywayShape = describeSchema(flywayFirst.source());
             assertEquals(ManagedSchemaContract.TABLES, flywayShape.keySet());
@@ -166,10 +200,10 @@ class ManagedSchemaMySqlIT {
             ManagedSchema.initialize(brokerFirst.source());
             ManagedSchema.validate(brokerFirst.source());
             var jdbc = new ManagedSchemaJdbcTemplate(brokerFirst.source());
-            assertEquals(2, ManagedSchema.schemaVersion(brokerFirst.source()));
-            assertEquals(List.of("2"), jdbc.queryForList(
-                    "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL", String.class));
-            assertEquals(List.of("2"), jdbc.queryForList(
+            assertEquals(7, ManagedSchema.schemaVersion(brokerFirst.source()));
+            assertEquals(List.of("7"), jdbc.queryForList(
+                    "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank", String.class));
+            assertEquals(List.of("7"), jdbc.queryForList(
                     "SELECT version FROM flyway_schema_history WHERE type = 'BASELINE'", String.class));
             assertEquals(flywayShape, describeSchema(brokerFirst.source()));
             assertWitnessPreserved(brokerFirst.source(), witness);
@@ -631,46 +665,43 @@ class ManagedSchemaMySqlIT {
 
     private static void verifyCaptureTimestampDefaults(java.sql.Connection connection, String prefix)
             throws SQLException {
-        String tenant = prefix.substring(0, 36);
-        String scope = ManagedIdentityRefs.publicationScopeRef(tenant, "workspace", "session");
-        try (var statement = connection.createStatement()) {
-            long before;
-            try (var row = statement.executeQuery("SELECT " + ManagedSchemaTime.SQL_NOW)) {
+        String scope = insertCaptureWithoutTimestamps(connection, prefix);
+        try (var query = connection.prepareStatement(
+                "SELECT gmt_create, gmt_modified FROM ma_output_capture WHERE scope_ref=?")) {
+            query.setString(1, scope);
+            try (var row = query.executeQuery()) {
                 assertTrue(row.next());
-                before = row.getLong(1);
+                assertEquals(0, row.getLong("gmt_create"));
+                assertEquals(0, row.getLong("gmt_modified"));
             }
-            try (var insert = connection.prepareStatement(
-                    "INSERT INTO ma_output_capture (scope_ref,tenant_id,workspace_id,session_id,"
-                            + "publication_id,execution_call_id,capture_id,binding_json,binding_digest,token_hash,state,"
-                            + "capture_bytes,producer_bytes,admission_bytes) VALUES (?,?,?,?,?,?,?,'{}',?,?,'OPEN',1,1,1)")) {
-                insert.setString(1, scope);
-                insert.setString(2, tenant);
-                insert.setString(3, "workspace");
-                insert.setString(4, "session");
-                insert.setString(5, "publication");
-                insert.setString(6, "execution");
-                insert.setString(7, "capture");
-                insert.setString(8, ManagedSchemaKeys.key(prefix, "binding"));
-                insert.setString(9, ManagedSchemaKeys.key(prefix, "token"));
-                assertEquals(1, insert.executeUpdate());
-            }
-            try (var query = connection.prepareStatement("SELECT gmt_create,gmt_modified,"
-                    + ManagedSchemaTime.SQL_NOW + " AS db_now FROM ma_output_capture WHERE scope_ref=?")) {
-                query.setString(1, scope);
-                try (var row = query.executeQuery()) {
-                    assertTrue(row.next());
-                    long created = row.getLong("gmt_create");
-                    assertEquals(created, row.getLong("gmt_modified"));
-                    assertTrue(created >= before && created <= row.getLong("db_now"));
-                    assertEquals(created, ManagedSchemaTime.timestamp(row, "gmt_create").getTime());
-                }
-            } finally {
-                try (var remove = connection.prepareStatement("DELETE FROM ma_output_capture WHERE scope_ref=?")) {
-                    remove.setString(1, scope);
-                    remove.executeUpdate();
-                }
+        } finally {
+            try (var remove = connection.prepareStatement("DELETE FROM ma_output_capture WHERE scope_ref=?")) {
+                remove.setString(1, scope);
+                remove.executeUpdate();
             }
         }
+    }
+
+    private static String insertCaptureWithoutTimestamps(java.sql.Connection connection, String prefix)
+            throws SQLException {
+        String tenant = prefix.substring(0, 36);
+        String scope = ManagedIdentityRefs.publicationScopeRef(tenant, "workspace", "session");
+        try (var insert = connection.prepareStatement(
+                "INSERT INTO ma_output_capture (scope_ref,tenant_id,workspace_id,session_id,"
+                        + "publication_id,execution_call_id,capture_id,binding_json,binding_digest,token_hash,state,"
+                        + "capture_bytes,producer_bytes,admission_bytes) VALUES (?,?,?,?,?,?,?,'{}',?,?,'OPEN',1,1,1)")) {
+            insert.setString(1, scope);
+            insert.setString(2, tenant);
+            insert.setString(3, "workspace");
+            insert.setString(4, "session");
+            insert.setString(5, "publication");
+            insert.setString(6, "execution");
+            insert.setString(7, "capture");
+            insert.setString(8, ManagedSchemaKeys.key(prefix, "binding"));
+            insert.setString(9, ManagedSchemaKeys.key(prefix, "token"));
+            assertEquals(1, insert.executeUpdate());
+        }
+        return scope;
     }
 
     private static void verifyMaximumStorageScopeKeys(java.sql.Connection connection, String prefix)

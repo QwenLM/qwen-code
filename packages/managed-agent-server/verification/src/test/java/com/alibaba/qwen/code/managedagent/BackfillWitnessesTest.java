@@ -39,25 +39,21 @@ class BackfillWitnessesTest {
                                         "SELECT version FROM flyway_schema_history"
                                                 + " WHERE success = TRUE AND type = 'BASELINE'",
                                         String.class))
-                .isEqualTo("2");
+                .isEqualTo(ManagedSchema.latestVersion());
     }
 
     @Test
-    void serverInitializesAFreshCatalogWithTheSingleVersionedBaseline() {
+    void serverInitializesAFreshCatalogFromTheFrozenBaseline() {
         var source = source();
         activate(source);
         ManagedSchema.validate(source);
-        var jdbc = new JdbcTemplate(source);
         assertThat(
-                        jdbc.queryForObject(
-                                "SELECT script FROM flyway_schema_history WHERE version = '1'",
-                                String.class))
+                        new JdbcTemplate(source)
+                                .queryForObject(
+                                        "SELECT script FROM flyway_schema_history"
+                                                + " WHERE version = '1'",
+                                        String.class))
                 .isEqualTo("V1__managed_schema.sql");
-        assertThat(
-                        jdbc.queryForObject(
-                                "SELECT script FROM flyway_schema_history WHERE version = '2'",
-                                String.class))
-                .isEqualTo("V2__add_phase_timings.sql");
     }
 
     @Test

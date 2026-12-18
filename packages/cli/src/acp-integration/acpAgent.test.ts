@@ -8434,7 +8434,12 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
         cwd: '/tmp',
       });
-      expect(reloadEnvironment).toHaveBeenCalledWith(expect.anything(), '/tmp');
+      expect(reloadEnvironment).toHaveBeenCalledWith(
+        expect.anything(),
+        '/tmp',
+        undefined,
+        expect.anything(),
+      );
     } finally {
       mockConnectionState.resolve();
       await agentPromise;
@@ -8455,7 +8460,12 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         SERVE_CONTROL_EXT_METHODS.workspaceModelProvidersReload,
         { cwd: '/tmp' },
       );
-      expect(reloadEnvironment).toHaveBeenCalledWith(expect.anything(), '/tmp');
+      expect(reloadEnvironment).toHaveBeenCalledWith(
+        expect.anything(),
+        '/tmp',
+        undefined,
+        expect.anything(),
+      );
     } finally {
       mockConnectionState.resolve();
       await agentPromise;
@@ -35070,6 +35080,8 @@ describe('QwenAgent loadSession / resumeSession', () => {
         expect(reloadEnvironment).toHaveBeenCalledWith(
           refreshedMergedSettings,
           '/tmp',
+          undefined,
+          expect.anything(),
         );
         expect(innerConfig.refreshAuth).toHaveBeenCalledOnce();
         expect(innerConfig.activateProvisionalWorkspace).toHaveBeenCalledOnce();
@@ -35220,6 +35232,8 @@ describe('QwenAgent loadSession / resumeSession', () => {
       expect(reloadEnvironment).toHaveBeenCalledWith(
         expect.anything(),
         subdirCwd,
+        undefined,
+        expect.anything(),
       );
     } finally {
       mockConnectionState.resolve();
@@ -35310,7 +35324,12 @@ describe('QwenAgent loadSession / resumeSession', () => {
       innerConfig.getTargetDir = vi.fn().mockReturnValue('/tmp');
       innerConfig.storage.getProjectRoot = vi.fn().mockReturnValue('/tmp');
       await agent.newSession({ cwd: '/tmp', mcpServers: [] });
-      expect(reloadEnvironment).toHaveBeenCalledWith(expect.anything(), '/tmp');
+      expect(reloadEnvironment).toHaveBeenCalledWith(
+        expect.anything(),
+        '/tmp',
+        undefined,
+        expect.anything(),
+      );
     } finally {
       mockConnectionState.resolve();
       await agentPromise;
@@ -39595,7 +39614,11 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       {
         firstParty: true,
         name: 'my-srv',
-        config: { command: 'node', args: ['server.js'] },
+        config: {
+          command: 'node',
+          args: ['server.js', '${GITHUB_TOKEN}'],
+          scope: 'project',
+        },
         originatorClientId: 'client-1',
       },
     );
@@ -39610,7 +39633,7 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     });
     expect(mockManager.addRuntimeMcpServer).toHaveBeenCalledWith(
       'my-srv',
-      { command: 'node', args: ['server.js'] },
+      { command: 'node', args: ['server.js', '${GITHUB_TOKEN}'] },
       'client-1',
       undefined,
     );

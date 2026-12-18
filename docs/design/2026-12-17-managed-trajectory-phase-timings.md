@@ -2,7 +2,7 @@
 
 > Language: English | [简体中文](./2026-12-17-managed-trajectory-phase-timings.zh-CN.md)
 
-- **Status:** In progress — Slice **S2** (Java sanitized phase timing model, `V2__add_phase_timings.sql` migration, persistence read/write, and Control-Plane / Adapters / Broker capture wiring) implemented in this slice; **S1** (P0), **S3** (`@qwen-code/sdk-protocol`), **S4** (read-only diagnostics API + OpenAPI + TypeScript provider), and **S5** (Web Shell segmented timeline bars & `traceId` drill-down) tracked as sibling slices.
+- **Status:** In progress — Slice **S2** (Java sanitized phase timing model, `V7__add_phase_timings.sql` migration, persistence read/write, and Control-Plane / Adapters / Broker capture wiring) implemented in this slice; **S1** (P0), **S3** (`@qwen-code/sdk-protocol`), **S4** (read-only diagnostics API + OpenAPI + TypeScript provider), and **S5** (Web Shell segmented timeline bars & `traceId` drill-down) tracked as sibling slices.
 - **Date:** 2026-12-17
 - **Related designs:**
   - [Managed Agent Trace Phase Timings](./2026-12-14-managed-agent-trace-phase-timings.md)
@@ -28,7 +28,7 @@ Every slice (S1–S5) must uphold the following hard boundaries:
    - `phase_timings_json` has the exact same diagnostic-only status as `traceparent` and `tracestate`: strictly excluded from all digests, journal hash chains, and idempotency checks. Idempotent replay (matching `Idempotency-Key` / `ma_request_receipt`) must never overwrite the originally recorded values or alter replay equivalence.
 3. **Frozen V1 baseline & additive V2 Flyway migration:**
    - `V1__managed_schema.sql` is frozen by `ManagedSchema.FROZEN_V1_SHA256` and must never be edited in place.
-   - Schema changes land in an incremental Flyway migration: `packages/managed-agent-server/persistence/src/main/resources/db/managed-schema/V2__add_phase_timings.sql`.
+   - Schema changes land in an incremental Flyway migration: `packages/managed-agent-server/persistence/src/main/resources/db/managed-schema/V7__add_phase_timings.sql`.
    - Both `ma_turn` and `ma_tool_execution` gain a nullable `phase_timings_json VARCHAR(1024)` column with no foreign keys and strict MySQL 8.4 `sql_mode` compatibility.
 4. **Closed allowlist sanitization (zero topology leakage):**
    - Only non-negative integer millisecond durations (`>= 0`) and bounded non-negative integer counters (`dispatchAttempts >= 0`) may be persisted or returned.
@@ -44,7 +44,7 @@ Every slice (S1–S5) must uphold the following hard boundaries:
 | Slice       | Scope                                                                                                                                                                  | Primary Packages / Modules                                                                                                 | Delivery Status                                    |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
 | **S1 (P0)** | Surface existing wall-clock/request/Worker `executionDurationMs` gaps clearly in Trajectory without new backend persistence                                            | `packages/web-shell`                                                                                                       | Sibling slice                                      |
-| **S2 (P1)** | Java sanitized timing models, `TraceContext.extractTraceId`, `V2__add_phase_timings.sql`, persistence read/write, and Control-Plane / Adapters / Broker capture wiring | `packages/managed-agent-server/{contracts,persistence,adapters,control-plane,runtime-broker,verification}`, `docs/design/` | **Implemented in this slice**                      |
+| **S2 (P1)** | Java sanitized timing models, `TraceContext.extractTraceId`, `V7__add_phase_timings.sql`, persistence read/write, and Control-Plane / Adapters / Broker capture wiring | `packages/managed-agent-server/{contracts,persistence,adapters,control-plane,runtime-broker,verification}`, `docs/design/` | **Implemented in this slice**                      |
 | **S3 (P1)** | Shared TypeScript protocol types and schemas for Turn/Tool phase timings and optional `traceId`                                                                        | `packages/sdk-protocol`                                                                                                    | Sibling slice                                      |
 | **S4 (P1)** | Read-only Managed diagnostics HTTP endpoints, OpenAPI specification, capability parity, and TypeScript SDK provider wiring                                             | `packages/managed-agent-server/server`, `contracts/openapi`, `packages/sdk-typescript`                                     | Sibling slice (consumes S2 contracts/repositories) |
 | **S5 (P1)** | Web Shell Trajectory segmented phase timing bars, breakdown tooltip/details, and optional `traceId` copy/drill-down                                                    | `packages/web-shell`                                                                                                       | Sibling slice (consumes S3 + S4)                   |
@@ -58,7 +58,7 @@ Every slice (S1–S5) must uphold the following hard boundaries:
 
 ### 4.2 Java Sanitized Models & Persistence (S2 — Implemented)
 
-#### Schema Migration (`V2__add_phase_timings.sql`)
+#### Schema Migration (`V7__add_phase_timings.sql`)
 
 ```sql
 ALTER TABLE ma_turn
@@ -70,7 +70,7 @@ ALTER TABLE ma_tool_execution
         COMMENT 'Trace-only sanitized JSON object of non-negative Tool execution phase timings; excluded from all digests and idempotency checks.';
 ```
 
-`ManagedSchemaContract.COLUMN_PHASE_TIMINGS_JSON` (`"phase_timings_json"`), `ManagedSchemaContract.PHASE_TIMINGS_JSON_MAX_LENGTH` (`1024`), and `ManagedSchemaProjection` (`TURN` and `TOOL_EXECUTION`) stay synchronized with V2.
+`ManagedSchemaContract.COLUMN_PHASE_TIMINGS_JSON` (`"phase_timings_json"`), `ManagedSchemaContract.PHASE_TIMINGS_JSON_MAX_LENGTH` (`1024`), and `ManagedSchemaProjection` (`TURN` and `TOOL_EXECUTION`) stay synchronized with V7.
 
 #### Sanitized Value Objects (`com.alibaba.qwen.code.managedagent.contracts.telemetry`)
 

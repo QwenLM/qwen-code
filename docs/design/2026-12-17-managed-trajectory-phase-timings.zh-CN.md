@@ -2,7 +2,7 @@
 
 > 语言：[English](./2026-12-17-managed-trajectory-phase-timings.md) | 简体中文
 
-- **状态：** 进行中 —— 切片 **S2**（Java 后端脱敏阶段耗时模型、`V2__add_phase_timings.sql` 迁移、持久化读写及 Control-Plane / Adapters / Broker 真实采集接线）已在本切片落地；**S1**（P0）、**S3**（`@qwen-code/sdk-protocol`）、**S4**（只读诊断 API + OpenAPI + TypeScript Provider）与 **S5**（Web Shell 分段条与 `traceId` 钻取）作为兄弟切片跟进。
+- **状态：** 进行中 —— 切片 **S2**（Java 后端脱敏阶段耗时模型、`V7__add_phase_timings.sql` 迁移、持久化读写及 Control-Plane / Adapters / Broker 真实采集接线）已在本切片落地；**S1**（P0）、**S3**（`@qwen-code/sdk-protocol`）、**S4**（只读诊断 API + OpenAPI + TypeScript Provider）与 **S5**（Web Shell 分段条与 `traceId` 钻取）作为兄弟切片跟进。
 - **日期：** 2026-12-17
 - **相关设计：**
   - [Managed Agent Trace 阶段耗时设计](./2026-12-14-managed-agent-trace-phase-timings.zh-CN.md)
@@ -28,7 +28,7 @@
    - `phase_timings_json` 与既有 `traceparent` / `tracestate` 列同级：纯诊断字段，严禁参与任何摘要、Journal 哈希链或幂等校验。幂等重放（命中 `Idempotency-Key` / `ma_request_receipt`）绝不得覆盖首次已记录的值，也不得破坏重放等价性。
 3. **冻结 V1 基线与 V2 增量 Flyway 迁移：**
    - `V1__managed_schema.sql` 已被 `ManagedSchema.FROZEN_V1_SHA256` 锁死，严禁原地修改。
-   - 表结构变更必须落在增量 Flyway 迁移文件中：`packages/managed-agent-server/persistence/src/main/resources/db/managed-schema/V2__add_phase_timings.sql`。
+   - 表结构变更必须落在增量 Flyway 迁移文件中：`packages/managed-agent-server/persistence/src/main/resources/db/managed-schema/V7__add_phase_timings.sql`。
    - 仅为 `ma_turn` 和 `ma_tool_execution` 各新增可空列 `phase_timings_json VARCHAR(1024)`，不设外键，严格兼容 MySQL 8.4 `sql_mode`。
 4. **关闭白名单脱敏（零拓扑泄漏）：**
    - 仅允许持久化并返回非负整型毫秒耗时（`>= 0`）与有界非负整型计数（`dispatchAttempts >= 0`）。
@@ -44,7 +44,7 @@
 | 切片        | 范围                                                                                                                                       | 主要包 / 模块                                                                                                              | 交付状态                                 |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
 | **S1 (P0)** | 在不新增后端持久化的前提下，在 Trajectory 中清晰呈现既有墙钟/请求/Worker `executionDurationMs` 空白耗时                                    | `packages/web-shell`                                                                                                       | 兄弟切片                                 |
-| **S2 (P1)** | Java 脱敏耗时模型、`TraceContext.extractTraceId`、`V2__add_phase_timings.sql`、持久化读写及 Control-Plane / Adapters / Broker 真实采集接线 | `packages/managed-agent-server/{contracts,persistence,adapters,control-plane,runtime-broker,verification}`、`docs/design/` | **本切片已落地**                         |
+| **S2 (P1)** | Java 脱敏耗时模型、`TraceContext.extractTraceId`、`V7__add_phase_timings.sql`、持久化读写及 Control-Plane / Adapters / Broker 真实采集接线 | `packages/managed-agent-server/{contracts,persistence,adapters,control-plane,runtime-broker,verification}`、`docs/design/` | **本切片已落地**                         |
 | **S3 (P1)** | Turn/Tool 阶段耗时与可选 `traceId` 的共享 TypeScript 协议类型与 Schema                                                                     | `packages/sdk-protocol`                                                                                                    | 兄弟切片                                 |
 | **S4 (P1)** | 只读 Managed 诊断 HTTP 接口、OpenAPI 规范、能力对齐声明与 TypeScript SDK Provider 接线                                                     | `packages/managed-agent-server/server`、`contracts/openapi`、`packages/sdk-typescript`                                     | 兄弟切片（消费 S2 contracts/repository） |
 | **S5 (P1)** | Web Shell Trajectory 分段阶段耗时条、悬浮/展开明细及可选 `traceId` 复制/钻取                                                               | `packages/web-shell`                                                                                                       | 兄弟切片（消费 S3 + S4）                 |
@@ -58,7 +58,7 @@
 
 ### 4.2 Java 脱敏模型与持久化（S2 —— 已落地）
 
-#### Schema 迁移（`V2__add_phase_timings.sql`）
+#### Schema 迁移（`V7__add_phase_timings.sql`）
 
 ```sql
 ALTER TABLE ma_turn
@@ -70,7 +70,7 @@ ALTER TABLE ma_tool_execution
         COMMENT 'Trace-only sanitized JSON object of non-negative Tool execution phase timings; excluded from all digests and idempotency checks.';
 ```
 
-`ManagedSchemaContract.COLUMN_PHASE_TIMINGS_JSON`（`"phase_timings_json"`）、`ManagedSchemaContract.PHASE_TIMINGS_JSON_MAX_LENGTH`（`1024`）以及 `ManagedSchemaProjection`（`TURN` 与 `TOOL_EXECUTION`）同步更新至 V2。
+`ManagedSchemaContract.COLUMN_PHASE_TIMINGS_JSON`（`"phase_timings_json"`）、`ManagedSchemaContract.PHASE_TIMINGS_JSON_MAX_LENGTH`（`1024`）以及 `ManagedSchemaProjection`（`TURN` 与 `TOOL_EXECUTION`）同步更新至 V7。
 
 #### 脱敏值对象（`com.alibaba.qwen.code.managedagent.contracts.telemetry`）
 

@@ -55,13 +55,40 @@ Reference: the MySQL chapter, printed pages 32–35, in the
   Use a bounded prefix for the longer host identity lookup. MySQL executable
   comments express its prefix while H2 uses the full-column equivalent.
 
+## V3 index names
+
+`V3__managed_index_names.sql` replaces four ordinary indexes on the frozen
+baseline. The indexed columns, column order, and uniqueness stay the same.
+MySQL and H2 share the same SQL. All four replacements are created before
+the old indexes are dropped so each lookup stays indexed. MySQL 8.4 reports
+warning 1831 while both names exist. After migration only the new names remain.
+
+| Table                | Original name                       | New name                          |
+| -------------------- | ----------------------------------- | --------------------------------- |
+| `ma_journal_pack`    | `ix_ma_journal_pack_through`        | `idx_ma_journal_pack_through`     |
+| `ma_journal_pack`    | `ix_ma_journal_pack_state`          | `idx_ma_journal_pack_state`       |
+| `ma_runtime_binding` | `qwen_runtime_harness_bindings_idx` | `idx_ma_runtime_harness_bindings` |
+| `ma_runtime_binding` | `qwen_runtime_storage_bindings_idx` | `idx_ma_runtime_storage_bindings` |
+
+Flyway validates the applied migrations before upgrading a versioned catalog.
+Leave the old indexes in place until it runs. For externally managed catalogs
+without Flyway history, apply V2 first and create the new indexes before
+starting the new binaries. Keep the old indexes until all old Server and
+Broker instances have been retired. For a catalog that still has no history,
+restore the original names before restarting older binaries. If Flyway has
+recorded V3, a V2 Server rejects that version even with the original names.
+Use a forward fix or restore a compatible database snapshot.
+
+Verify V2 upgrades and fresh installs on MySQL 8.4 and H2. Check the ordered
+columns and confirm that all ordinary MySQL indexes now start with `idx_`.
+
 ## Catalog validation
 
-The canonical resource remains V1. Existing development catalogs must be
-recreated; no repair, migration, or history rewrite is introduced. Validation
-must reject missing row IDs, incorrect primary or business keys, missing
-auto-increment behavior, changed integer types or signedness, and changed index
-prefixes. It must continue rejecting legacy, partial, and foreign catalogs.
+V1 is the frozen baseline. Apply the ordered migrations on top of it without
+rewriting migration history. Validation must reject missing row IDs, incorrect
+primary or business keys, missing auto-increment behavior, changed integer
+types or signedness, and changed index prefixes. It must continue rejecting
+legacy, partial, and foreign catalogs.
 Shared Server/Broker admission and validation refuse non-strict MySQL or MariaDB
 sessions before schema writes. They accept non-strict global defaults because
 the session mode controls writes. The embedded default Managed Agent pool adds
@@ -71,7 +98,7 @@ need for an embedded application to change a shared instance's global settings.
 Standalone, maintenance and custom DataSource callers remain responsible for
 initializing every connection with strict mode. Connections must retain it
 throughout operation; a startup check does not police later mode changes. No
-global SQL settings, schema objects or database versions change. MariaDB's
+global SQL settings change when configuring the pool. MariaDB's
 existing global and session CHECK-enforcement requirements remain in force.
 
 ## Verification and acceptance
