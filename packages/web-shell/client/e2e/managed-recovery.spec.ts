@@ -228,6 +228,10 @@ async function installRecovery(
         },
       });
     }
+    if (path.endsWith('/deliverables/query'))
+      return route.fulfill({
+        json: { data: [], nextCursor: null, hasMore: false },
+      });
     errors.push(`Unexpected request: ${path}`);
     return route.fulfill({
       status: 500,

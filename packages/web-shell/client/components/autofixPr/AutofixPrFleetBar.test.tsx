@@ -51,6 +51,7 @@ function makeProps(
     preferences: { mode: 'auto', auditOnStart: false },
     onModeChange: vi.fn(),
     onAuditOnStartChange: vi.fn(),
+    onStrictChange: vi.fn(),
     fleetSnapshot: {
       paused: false,
       running: 2,
@@ -375,6 +376,190 @@ describe('AutofixPrFleetBar', () => {
     expect(container.querySelector('[role="status"]')?.textContent).toContain(
       'Started watching 3 open PRs.',
     );
+  });
+
+  it('renders filtered-selection controls instead of legacy watch-all when selection is provided', () => {
+    const selection = {
+      selectedCount: 2,
+      selectableCount: 3,
+      allSelected: false,
+      partiallySelected: true,
+      failedCount: 1,
+      onToggleAll: vi.fn(),
+      onClearSelection: vi.fn(),
+      onStartSelected: vi.fn(),
+      onRetryFailed: vi.fn(),
+    };
+    const el = renderBar(makeProps({ selection }));
+
+    expect(
+      el.querySelector('[data-testid="watch-fleet-watch-all"]'),
+    ).toBeNull();
+    const selectAll = el.querySelector<HTMLInputElement>(
+      '[data-testid="watch-fleet-select-all-input"]',
+    )!;
+    expect(selectAll.checked).toBe(false);
+    expect(selectAll.indeterminate).toBe(true);
+    const start = el.querySelector<HTMLButtonElement>(
+      '[data-testid="watch-fleet-start-selected"]',
+    )!;
+    expect(start.disabled).toBe(false);
+
+    act(() => selectAll.click());
+    expect(selection.onToggleAll).toHaveBeenCalledOnce();
+    act(() => start.click());
+    expect(selection.onStartSelected).toHaveBeenCalledOnce();
+    act(() => {
+      el.querySelector<HTMLButtonElement>(
+        '[data-testid="watch-fleet-clear-selection"]',
+      )!.click();
+    });
+    expect(selection.onClearSelection).toHaveBeenCalledOnce();
+    act(() => {
+      el.querySelector<HTMLButtonElement>(
+        '[data-testid="watch-fleet-retry-failed"]',
+      )!.click();
+    });
+    expect(selection.onRetryFailed).toHaveBeenCalledOnce();
+  });
+
+  it('disables selection start, select-all, clear, and retry while busy or empty', () => {
+    const selection = {
+      selectedCount: 0,
+      selectableCount: 0,
+      allSelected: false,
+      partiallySelected: false,
+      failedCount: 1,
+      onToggleAll: vi.fn(),
+      onClearSelection: vi.fn(),
+      onStartSelected: vi.fn(),
+      onRetryFailed: vi.fn(),
+    };
+    const empty = renderBar(makeProps({ selection }));
+    expect(
+      empty.querySelector<HTMLInputElement>(
+        '[data-testid="watch-fleet-select-all-input"]',
+      )!.disabled,
+    ).toBe(true);
+    expect(
+      empty.querySelector<HTMLButtonElement>(
+        '[data-testid="watch-fleet-start-selected"]',
+      )!.disabled,
+    ).toBe(true);
+    expect(
+      empty.querySelector('[data-testid="watch-fleet-clear-selection"]'),
+    ).toBeNull();
+    expect(
+      empty.querySelector<HTMLButtonElement>(
+        '[data-testid="watch-fleet-retry-failed"]',
+      )!.disabled,
+    ).toBe(false);
+
+    act(() => root?.unmount());
+    root = null;
+    container?.remove();
+    container = null;
+
+    const busy = renderBar(
+      makeProps({
+        busyAction: 'batch',
+        batchProgress: { completed: 1, total: 3 },
+        selection: {
+          ...selection,
+          selectedCount: 2,
+          selectableCount: 3,
+          failedCount: 2,
+        },
+      }),
+    );
+    expect(
+      busy.querySelector<HTMLInputElement>(
+        '[data-testid="watch-fleet-select-all-input"]',
+      )!.disabled,
+    ).toBe(true);
+    const start = busy.querySelector<HTMLButtonElement>(
+      '[data-testid="watch-fleet-start-selected"]',
+    )!;
+    expect(start.disabled).toBe(true);
+    expect(start.textContent).toContain('Starting 1/3…');
+    expect(
+      busy.querySelector<HTMLButtonElement>(
+        '[data-testid="watch-fleet-clear-selection"]',
+      )!.disabled,
+    ).toBe(true);
+    expect(
+      busy.querySelector<HTMLButtonElement>(
+        '[data-testid="watch-fleet-retry-failed"]',
+      )!.disabled,
+    ).toBe(true);
+  });
+
+  it('disables selection start when Strict is preferred but unsupported', () => {
+    const selection = {
+      selectedCount: 2,
+      selectableCount: 3,
+      allSelected: false,
+      partiallySelected: true,
+      failedCount: 1,
+      onToggleAll: vi.fn(),
+      onClearSelection: vi.fn(),
+      onStartSelected: vi.fn(),
+      onRetryFailed: vi.fn(),
+    };
+    const unsupported = renderBar(
+      makeProps({
+        preferences: { mode: 'auto', auditOnStart: false, strict: true },
+        fleetSnapshot: {
+          paused: false,
+          running: 0,
+          maxConcurrent: 4,
+          queued: 0,
+          items: [],
+          strictSupported: false,
+        },
+        selection,
+      }),
+    );
+    expect(
+      unsupported.querySelector<HTMLButtonElement>(
+        '[data-testid="watch-fleet-start-selected"]',
+      )!.disabled,
+    ).toBe(true);
+    expect(
+      unsupported.querySelector<HTMLButtonElement>(
+        '[data-testid="watch-fleet-retry-failed"]',
+      )!.disabled,
+    ).toBe(true);
+
+    act(() => root?.unmount());
+    root = null;
+    container?.remove();
+    container = null;
+
+    const supported = renderBar(
+      makeProps({
+        preferences: { mode: 'auto', auditOnStart: false, strict: true },
+        fleetSnapshot: {
+          paused: false,
+          running: 0,
+          maxConcurrent: 4,
+          queued: 0,
+          items: [],
+          strictSupported: true,
+        },
+        selection,
+      }),
+    );
+    expect(
+      supported.querySelector<HTMLButtonElement>(
+        '[data-testid="watch-fleet-start-selected"]',
+      )!.disabled,
+    ).toBe(false);
+    expect(
+      supported.querySelector<HTMLButtonElement>(
+        '[data-testid="watch-fleet-retry-failed"]',
+      )!.disabled,
+    ).toBe(false);
   });
 
   it('renders per-PR failure details in a partial-failure notice', () => {

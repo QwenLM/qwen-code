@@ -1328,6 +1328,16 @@ export type BridgePendingInteraction =
   | BridgePendingUserQuestionInteraction;
 
 /** Wire-format mirror of the SDK's `DaemonSessionSummary`; keep fields synchronized. */
+export interface SessionRetryStatus {
+  attempt: number;
+  maxRetries: number;
+  delayMs: number;
+  retryAt: number;
+  statusCode?: number;
+  phase?: 'http' | 'rate_limit';
+  errorMessage?: string;
+}
+
 export interface BridgeSessionSummary {
   sessionId: string;
   workspaceCwd: string;
@@ -1381,6 +1391,8 @@ export interface BridgeSessionSummary {
     code?: string;
     errorKind?: string;
   };
+  /** Live model-retry backoff state; absent outside an active retry wait. */
+  retryStatus?: SessionRetryStatus;
   /**
    * Pending approvals/questions that can be resolved through the vote API.
    * Present for live sessions in status and workspace-list responses.
@@ -1500,6 +1512,39 @@ export interface SessionPrCommentActivityInfo {
   id: string;
   createdAt: string;
   author?: string;
+  excerpt?: string;
+}
+
+export type SessionPrVerificationStatusInfo =
+  | 'running'
+  | 'passed'
+  | 'passed_with_findings'
+  | 'failed'
+  | 'inconclusive'
+  | 'incomplete';
+
+export type SessionPrVerificationReasonInfo =
+  | 'merge_ready'
+  | 'findings'
+  | 'blocked'
+  | 'flaky'
+  | 'build_failed'
+  | 'cancelled'
+  | 'timeout'
+  | 'infra_error'
+  | 'skipped'
+  | 'unavailable'
+  | 'inconclusive';
+
+export interface SessionPrVerificationInfo {
+  status: SessionPrVerificationStatusInfo;
+  reason?: SessionPrVerificationReasonInfo;
+  headSha?: string;
+  assertionsPassed?: number;
+  assertionsFailed?: number;
+  assertionsTotal?: number;
+  updatedAt: string;
+  commentId?: string;
 }
 
 export type SessionPrReviewDecisionInfo =
@@ -1533,6 +1578,7 @@ export interface SessionPrActivityInfo {
   approvedBy?: string[];
   approvedByTotal?: number;
   latestComment?: SessionPrCommentActivityInfo;
+  verification?: SessionPrVerificationInfo;
   unresolvedReviewThreads?: number;
   unresolvedReviewThreadsTruncated?: true;
 }
@@ -1573,6 +1619,12 @@ export interface SessionPrIssueInfo {
 export interface SessionMetadataUpdate {
   displayName?: string;
   titleSource?: 'manual' | 'auto';
+  /**
+   * Persist a folded first auto title through the initial-title path
+   * (recordInitialTitle, notify=false) so it does not re-broadcast a second
+   * metadata event after the synchronous update.
+   */
+  initialTitle?: boolean;
   /** Observations are daemon-derived, never client-bound — input omits them. */
   pr?: Omit<SessionPrInfo, 'issues' | 'activity'>;
   /** Full binding list after the update (return value only; ignored on input). */
@@ -2352,6 +2404,7 @@ export type RuntimeMcpServerAddResult =
       transport: string;
       replaced: boolean;
       shadowedSettings: boolean;
+      shadowedLiveSettings?: boolean;
       toolCount: number;
       originatorClientId: string;
     }
@@ -2693,6 +2746,17 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     req?: CancelNotification,
     context?: BridgeClientRequestContext,
   ): Promise<void>;
+
+  /**
+   * Skip the active model-retry backoff wait for the session. Idempotent:
+   * returns `{ skipped: false }` when no wait is active or the child runtime
+   * does not support the extension. Throws `SessionNotFoundError` when the
+   * id is unknown.
+   */
+  skipRetryDelay(
+    sessionId: string,
+    context?: BridgeClientRequestContext,
+  ): Promise<{ skipped: boolean }>;
 
   /**
    * Subscribe to the session's event stream. Throws
@@ -3742,6 +3806,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     name: string,
     config: Record<string, unknown>,
     originatorClientId?: string,
+    options?: { firstParty?: boolean },
   ): Promise<RuntimeMcpServerAddResult>;
 
   /** Remove a runtime MCP server from one live session only. */
@@ -3749,6 +3814,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     sessionId: string,
     name: string,
     originatorClientId?: string,
+    options?: { firstParty?: boolean },
   ): Promise<RuntimeMcpServerRemoveResult>;
 
   manageMcpServer(

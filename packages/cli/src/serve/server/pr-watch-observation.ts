@@ -39,6 +39,7 @@ import {
   type SessionPrCommentActivity,
   type SessionPrMergeStateStatus,
   type SessionPrReviewDecision,
+  type SessionPrVerification,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import type { SessionPrBindingSummary } from '../routes/session-pr-bindings.js';
 import { scanWorkspaceBindings } from '../routes/session-pr-bindings.js';
@@ -168,6 +169,8 @@ export interface PrWatchObservation {
   approvedBy?: string[];
   /** Undefined means the comment query did not run or failed; null means none. */
   latestComment?: SessionPrCommentActivity | null;
+  /** Undefined means the comment query did not run or failed; null means none. */
+  verification?: SessionPrVerification | null;
   /** Undefined means the thread query did not run or failed; 0 clears the count. */
   unresolvedReviewThreads?: number;
   /** True when unresolvedReviewThreads > 0 and earlier threads were outside the query window. */
@@ -447,7 +450,19 @@ function synthesizeCheckEntries(
 function seedEvalStateFromPrevious(
   previous: PrWatchState | undefined,
   detectedAt: string,
+  nextState?: PrWatchState['state'],
 ): PrWatchEvalState {
+  if (
+    previous !== undefined &&
+    (previous.state === 'closed' || previous.state === 'merged') &&
+    nextState === 'open'
+  ) {
+    return createPrWatchEvalState({
+      startedAt: detectedAt,
+      ...(previous.headSha !== undefined ? { headSha: previous.headSha } : {}),
+      endedWatch: previous.endedWatch ?? previous.evalState,
+    });
+  }
   if (previous?.evalState !== undefined) {
     return previous.evalState;
   }
@@ -639,8 +654,13 @@ export function detectPrTransitions(
   // A partial listing carries only the check aggregate (no per-check detail),
   // so it must not drive the evaluator or emit its transitions.
   let evalReport: ReturnType<typeof evaluatePrWatch> | undefined;
+  let reopenedEvalState: PrWatchEvalState | undefined;
   if (observation.partial !== true) {
-    const prevEval = seedEvalStateFromPrevious(previous, detectedAt);
+    const prevEval = seedEvalStateFromPrevious(
+      previous,
+      detectedAt,
+      observation.state,
+    );
     const detectedAtMs = Date.parse(detectedAt);
     evalReport = evaluatePrWatch(
       prevEval,
@@ -657,6 +677,18 @@ export function detectPrTransitions(
           identity.host.toLowerCase() === 'github.com',
       },
       Number.isFinite(detectedAtMs) ? detectedAtMs : 0,
+    );
+  } else if (
+    previous !== undefined &&
+    (previous.state === 'closed' || previous.state === 'merged') &&
+    observation.state === 'open'
+  ) {
+    // The slim listing can be the first observer of a reopen; seed the
+    // reopened state now because the later full view already sees state open.
+    reopenedEvalState = seedEvalStateFromPrevious(
+      previous,
+      detectedAt,
+      observation.state,
     );
   }
   if (baselined && evalReport) {
@@ -898,6 +930,7 @@ export function detectPrTransitions(
       repo: identity.repo,
       number: identity.number,
     },
+    ...(previous?.audit ? { audit: previous.audit } : {}),
     ...(previous?.lastBoundAt !== undefined
       ? { lastBoundAt: previous.lastBoundAt }
       : {}),
@@ -983,6 +1016,13 @@ export function detectPrTransitions(
         : previous?.latestComment !== undefined
           ? { latestComment: { ...previous.latestComment } }
           : {}),
+    ...(observation.verification === null
+      ? {}
+      : observation.verification !== undefined
+        ? { verification: { ...observation.verification } }
+        : previous?.verification !== undefined
+          ? { verification: { ...previous.verification } }
+          : {}),
     ...(persistedUnresolvedThreads !== undefined
       ? { unresolvedReviewThreads: persistedUnresolvedThreads }
       : {}),
@@ -991,9 +1031,11 @@ export function detectPrTransitions(
       : {}),
     ...(evalReport !== undefined
       ? { evalState: evalReport.next }
-      : previous?.evalState !== undefined
-        ? { evalState: previous.evalState }
-        : {}),
+      : reopenedEvalState !== undefined
+        ? { evalState: reopenedEvalState }
+        : previous?.evalState !== undefined
+          ? { evalState: previous.evalState }
+          : {}),
     ...(observation.state === 'merged' || observation.state === 'closed'
       ? evalReport !== undefined
         ? { endedWatch: evalReport.next }
@@ -1231,6 +1273,7 @@ interface ViewTarget {
 
 interface ObservedCommentActivity {
   latestComment: SessionPrCommentActivity | null;
+  verification: SessionPrVerification | null;
   reviewDecision?: SessionPrReviewDecision | null;
   unresolvedReviewThreads?: number;
   unresolvedReviewThreadsTruncated?: boolean;
@@ -1270,6 +1313,7 @@ function observationFromView(
     ...(commentActivity !== undefined
       ? {
           latestComment: commentActivity.latestComment,
+          verification: commentActivity.verification,
           ...(commentActivity.reviewDecision !== undefined
             ? { reviewDecision: commentActivity.reviewDecision }
             : {}),
@@ -1318,6 +1362,9 @@ function batchTargetGroupKey(target: ViewTarget): string {
   if (parsed.protocol !== 'https:') return `single:${target.key}`;
   return `${canonicalGhRepoHost(parsed.host)}/${target.identity.repo.toLowerCase()}`;
 }
+
+const UNTRUSTED_PUBLISHER_SEEN_CAP = 1024;
+const untrustedPublisherSeen = new Set<string>();
 
 /**
  * Observe one workspace's bound PRs and detect transitions into their watch
@@ -1505,6 +1552,7 @@ export async function observeWorkspacePrBindings(
       }
       return {
         latestComment: commentResult.latestComment ?? null,
+        verification: commentResult.verification ?? null,
         ...(commentResult.reviewDecision !== undefined
           ? { reviewDecision: commentResult.reviewDecision }
           : {}),
@@ -1734,7 +1782,9 @@ export async function observeWorkspacePrBindings(
       const { supplements } = result;
       if (
         supplements.approvalChecks.length === 0 &&
-        supplements.unfinishedChecks.length === 0
+        supplements.unfinishedChecks.length === 0 &&
+        !supplements.approvalLookupFailed &&
+        !supplements.unfinishedLookupFailed
       ) {
         return viewData;
       }
@@ -1764,6 +1814,7 @@ export async function observeWorkspacePrBindings(
         .map((entry) => entry.name);
       const hasAddedPendingOrApproval =
         supplements.approvalLookupFailed ||
+        supplements.unfinishedLookupFailed ||
         supplements.unfinishedChecks.length > 0 ||
         realApprovalNames.length > 0;
       const nextChecks =
@@ -2058,6 +2109,11 @@ export async function observeWorkspacePrBindings(
         } else if (commentActivity.reviewDecision !== undefined) {
           nextState.reviewDecision = commentActivity.reviewDecision;
         }
+        if (commentActivity.verification === null) {
+          delete nextState.verification;
+        } else {
+          nextState.verification = { ...commentActivity.verification };
+        }
         if (commentActivity.latestComment === null) {
           delete nextState.latestComment;
         } else {
@@ -2114,7 +2170,25 @@ export async function observeWorkspacePrBindings(
       return false;
     }
   };
-  const batchOptions = { signal: options.signal, canStart };
+  const onUntrustedPublisher = (login: string) => {
+    // One attacker-controlled marker comment is re-parsed on every sweep; warn
+    // once per (watch dir, login) so identical lines cannot flood the log
+    // rotation. The cap bounds memory if an attacker rotates identities.
+    const key = `${deps.watchDir}|${login}`;
+    if (untrustedPublisherSeen.has(key)) return;
+    if (untrustedPublisherSeen.size >= UNTRUSTED_PUBLISHER_SEEN_CAP) {
+      untrustedPublisherSeen.clear();
+    }
+    untrustedPublisherSeen.add(key);
+    log(
+      `PR watch: ignoring qwen-triage:verify comment from untrusted publisher ${login}`,
+    );
+  };
+  const batchOptions = {
+    signal: options.signal,
+    canStart,
+    onUntrustedPublisher,
+  };
   const remaining = new Set(rotated);
   let dispatched = 0;
 
@@ -2298,11 +2372,12 @@ export async function observeWorkspacePrBindings(
                   batchOptions,
                 );
               } else if (singleComment) {
-                const result = options.signal
-                  ? await singleComment(target.url, deps.watchDir, deps.env, {
-                      signal: options.signal,
-                    })
-                  : await singleComment(target.url, deps.watchDir, deps.env);
+                const result = await singleComment(
+                  target.url,
+                  deps.watchDir,
+                  deps.env,
+                  { signal: options.signal, onUntrustedPublisher },
+                );
                 comments = new Map([[target.url, result]]);
               } else {
                 break;
@@ -2495,11 +2570,12 @@ export async function observeWorkspacePrBindings(
             batchOptions,
           );
         else if (singleComment) {
-          const result = options.signal
-            ? await singleComment(target.url, deps.watchDir, deps.env, {
-                signal: options.signal,
-              })
-            : await singleComment(target.url, deps.watchDir, deps.env);
+          const result = await singleComment(
+            target.url,
+            deps.watchDir,
+            deps.env,
+            { signal: options.signal, onUntrustedPublisher },
+          );
           comments = new Map([[target.url, result]]);
         } else break;
         if (options.signal?.aborted) break;

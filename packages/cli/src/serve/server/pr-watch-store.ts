@@ -14,7 +14,9 @@ import {
 } from '@qwen-code/channel-github/pr-ci-failure';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
+  isValidSessionPrCommentActivity,
   isValidSessionPrMergeStateStatus,
+  isValidSessionPrVerification,
   SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT,
   SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH,
   SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT,
@@ -23,6 +25,7 @@ import {
   type SessionPrCommentActivity,
   type SessionPrMergeStateStatus,
   type SessionPrReviewDecision,
+  type SessionPrVerification,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import { openNoFollow } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
 import { isSameProcess } from '@qwen-code/qwen-code-core/utils/process-liveness.js';
@@ -113,6 +116,7 @@ export interface PrWatchState {
   mergeableObserved?: 'mergeable' | 'conflicting' | 'unknown';
   mergeStateStatus?: SessionPrMergeStateStatus;
   latestComment?: SessionPrCommentActivity;
+  verification?: SessionPrVerification;
   unresolvedReviewThreads?: number;
   unresolvedReviewThreadsTruncated?: true;
   evalState?: PrWatchEvalState;
@@ -128,6 +132,7 @@ export type PrWatchAuditPhase =
   | 'idle'
   | 'open_ended'
   | 'adversarial'
+  | 'real_verification'
   | 'clean'
   | 'findings_queued'
   | 'needs_human';
@@ -136,6 +141,8 @@ export type PrWatchAuditVerdict = 'clean' | 'findings' | 'inconclusive';
 
 export interface PrWatchAuditState {
   phase: PrWatchAuditPhase;
+  strict?: boolean;
+  realEnv?: import('./autofix-strict-verifier.js').AuditRealEnv;
   targetHeadSha?: string;
   auditedHeadSha?: string;
   openEndedCleanRounds: number;
@@ -156,6 +163,7 @@ const PR_WATCH_AUDIT_PHASES = new Set<PrWatchAuditPhase>([
   'idle',
   'open_ended',
   'adversarial',
+  'real_verification',
   'clean',
   'findings_queued',
   'needs_human',
@@ -194,18 +202,37 @@ export function defaultPrWatchDir(): string {
   return path.join(Storage.getGlobalQwenDir(), 'serve', 'pr-watch');
 }
 
+export interface PrWatchUiDirOptions {
+  /** Optional root directory under which `pr-watch-ui/<hash>` is created. */
+  baseDir?: string;
+  /** Optional namespace mixed into the hash so scoped daemons never collide. */
+  scopeKey?: string;
+}
+
 /**
  * Isolated observation-only watch directory scoped to one daemon's primary
  * workspace. Used when no prompt transition events are subscribed so two
  * observation-only daemons sharing HOME never contend on the global
  * `pr-watch/owner.pid` or advance a drain-enabled daemon's baselines.
  */
-export function defaultPrWatchUiDir(workspaceKey: string): string {
+export function defaultPrWatchUiDir(
+  workspaceKey: string,
+  options?: PrWatchUiDirOptions,
+): string {
+  const normalizedWorkspace = workspaceKey || 'default';
+  const scopeKey = options?.scopeKey?.trim();
+  const hashInput = scopeKey
+    ? `${scopeKey}\0${normalizedWorkspace}`
+    : normalizedWorkspace;
   const digest = createHash('sha256')
-    .update(workspaceKey || 'default')
+    .update(hashInput)
     .digest('hex')
     .slice(0, 16);
-  return path.join(Storage.getGlobalQwenDir(), 'serve', 'pr-watch-ui', digest);
+  const baseDir = options?.baseDir?.trim();
+  const rootDir = baseDir
+    ? path.join(path.resolve(baseDir), 'pr-watch-ui')
+    : path.join(Storage.getGlobalQwenDir(), 'serve', 'pr-watch-ui');
+  return path.join(rootDir, digest);
 }
 
 /**
@@ -368,6 +395,20 @@ export function parsePrWatchAuditState(
   }
   return {
     phase: audit.phase as PrWatchAuditPhase,
+    ...(audit.strict === true ? { strict: true } : {}),
+    ...(audit.strict === true &&
+    audit.realEnv &&
+    ['passed', 'failed', 'blocked', 'inconclusive', 'not_applicable'].includes(
+      audit.realEnv.status,
+    ) &&
+    isAuditSafeText(audit.realEnv.evidence, PR_WATCH_AUDIT_SUMMARY_MAX_LENGTH)
+      ? {
+          realEnv: {
+            status: audit.realEnv.status,
+            evidence: audit.realEnv.evidence,
+          },
+        }
+      : {}),
     ...(audit.targetHeadSha !== undefined
       ? { targetHeadSha: audit.targetHeadSha }
       : {}),
@@ -393,15 +434,7 @@ export function parsePrWatchAuditState(
 }
 
 function isCommentActivity(value: unknown): value is SessionPrCommentActivity {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const comment = value as Partial<SessionPrCommentActivity>;
-  return (
-    isSafeText(comment.id, 256) &&
-    isTimestamp(comment.createdAt) &&
-    (comment.author === undefined || isSafeText(comment.author, 100))
-  );
+  return isValidSessionPrCommentActivity(value);
 }
 
 function isIdentity(value: unknown): value is PrWatchIdentity {
@@ -802,6 +835,12 @@ export function parsePrWatchState(
     return null;
   }
   if (
+    state.verification !== undefined &&
+    !isValidSessionPrVerification(state.verification)
+  ) {
+    return null;
+  }
+  if (
     state.unresolvedReviewThreads !== undefined &&
     (typeof state.unresolvedReviewThreads !== 'number' ||
       !Number.isInteger(state.unresolvedReviewThreads) ||
@@ -933,7 +972,44 @@ export function parsePrWatchState(
       ? { mergeStateStatus: state.mergeStateStatus }
       : {}),
     ...(state.latestComment !== undefined
-      ? { latestComment: { ...state.latestComment } }
+      ? {
+          latestComment: {
+            id: state.latestComment.id,
+            createdAt: state.latestComment.createdAt,
+            ...(state.latestComment.author !== undefined
+              ? { author: state.latestComment.author }
+              : {}),
+            ...(state.latestComment.excerpt !== undefined
+              ? { excerpt: state.latestComment.excerpt }
+              : {}),
+          },
+        }
+      : {}),
+    ...(state.verification !== undefined
+      ? {
+          verification: {
+            status: state.verification.status,
+            ...(state.verification.reason !== undefined
+              ? { reason: state.verification.reason }
+              : {}),
+            ...(state.verification.headSha !== undefined
+              ? { headSha: state.verification.headSha }
+              : {}),
+            ...(state.verification.assertionsPassed !== undefined
+              ? { assertionsPassed: state.verification.assertionsPassed }
+              : {}),
+            ...(state.verification.assertionsFailed !== undefined
+              ? { assertionsFailed: state.verification.assertionsFailed }
+              : {}),
+            ...(state.verification.assertionsTotal !== undefined
+              ? { assertionsTotal: state.verification.assertionsTotal }
+              : {}),
+            updatedAt: state.verification.updatedAt,
+            ...(state.verification.commentId !== undefined
+              ? { commentId: state.verification.commentId }
+              : {}),
+          },
+        }
       : {}),
     ...(state.unresolvedReviewThreads !== undefined
       ? { unresolvedReviewThreads: state.unresolvedReviewThreads }
@@ -1506,7 +1582,12 @@ async function readOwnerFileGuarded(ownerPath: string): Promise<OwnerFileRead> {
 export type PrWatchClaimResult =
   | { kind: 'claimed'; record: PrWatchOwnerRecord }
   | { kind: 'retained'; record: PrWatchOwnerRecord }
-  | { kind: 'blocked'; reason: string };
+  | {
+      kind: 'blocked';
+      reason: string;
+      ownerPid?: number;
+      unverifiedOwner?: boolean;
+    };
 
 function defaultLog(message: string): void {
   process.stderr.write(`[pr-watch] ${message}\n`);
@@ -1630,6 +1711,7 @@ async function attemptPrWatchClaim(
             return {
               kind: 'blocked',
               reason: `${ownerPath} holds a record this machine cannot verify, written before a reboot or by another machine or PID namespace sharing this home. Confirm no PR watch owner is running, then delete that file to claim again.`,
+              unverifiedOwner: true,
             };
           }
           if (existing && isSameProcess(existing.pid, existing.procStart)) {
@@ -1639,6 +1721,7 @@ async function attemptPrWatchClaim(
             return {
               kind: 'blocked',
               reason: `${ownerPath} is held by live pid ${existing.pid}`,
+              ownerPid: existing.pid,
             };
           }
           // A dead or invalid local record is transient. Build the replacement

@@ -22,7 +22,10 @@
   color: var(--muted-foreground);
   cursor: pointer;
   font: inherit;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -82,7 +85,10 @@
   border-radius: 6px;
   background: var(--background, transparent);
   color: var(--foreground, #e0e0e0);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   font-family: 'JetBrains Mono', monospace;
   padding: 8px 10px;
   outline: none;
@@ -100,7 +106,10 @@
 }
 
 .commitStatus {
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   padding: 4px 0;
 }
 
@@ -122,6 +131,7 @@
 .commitActions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -129,7 +139,10 @@
   padding: 6px 16px;
   border-radius: 6px;
   border: none;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   cursor: pointer;
   display: inline-flex;
@@ -191,7 +204,10 @@
   border-radius: 6px;
   background: var(--background, transparent);
   color: var(--foreground, #e0e0e0);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   padding: 6px 10px;
   outline: none;
 }
@@ -214,7 +230,10 @@
   border-top: none;
   background: var(--background, transparent);
   color: var(--foreground, #e0e0e0);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   padding: 8px 10px;
   outline: none;
   line-height: 1.5;
@@ -251,7 +270,10 @@
   border: none;
   background: transparent;
   color: var(--muted-foreground, #888);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   cursor: pointer;
 }
 
@@ -277,7 +299,10 @@
   border-top: none;
   border-radius: 0 0 6px 6px;
   padding: 8px 10px;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.5;
 }
 
@@ -308,7 +333,10 @@
     );
   background: color-mix(in srgb, var(--primary, #3b82f6) 8%, transparent);
   color: var(--muted-foreground, #888);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .prDraftLabel {
@@ -317,7 +345,10 @@
   gap: 6px;
   min-height: 36px;
   margin-inline-start: auto;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--foreground, #e0e0e0);
   cursor: pointer;
   user-select: none;
@@ -341,7 +372,10 @@
   border-radius: 6px;
   background: var(--background, transparent);
   color: var(--foreground, #e0e0e0);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   padding: 5px 8px;
   cursor: pointer;
 }
@@ -360,6 +394,7 @@
 
 .branchSelectPopover {
   width: 240px;
+  max-width: calc(100vw - 16px);
   max-height: 280px;
   display: flex;
   flex-direction: column;
@@ -381,7 +416,10 @@
   border: none;
   background: transparent;
   color: var(--foreground, #e0e0e0);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   outline: none;
 }
 
@@ -397,7 +435,10 @@
 
 .branchSelectGroup {
   padding: 3px 10px 1px;
-  font-size: 10px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   color: var(--muted-foreground, #666);
   text-transform: uppercase;
@@ -412,7 +453,10 @@
   border: none;
   background: none;
   color: var(--foreground, #e0e0e0);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   text-align: start;
   cursor: pointer;
   overflow: hidden;
@@ -432,7 +476,10 @@
 .branchSelectEmpty {
   padding: 12px 10px;
   text-align: center;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground, #888);
 }
 
@@ -442,7 +489,10 @@
   border: none;
   background: none;
   color: var(--primary, #60a5fa);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   cursor: pointer;
 }
 

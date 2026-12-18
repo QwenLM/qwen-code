@@ -1,7 +1,6 @@
 {
   "$comment": "Modules of the CLI package that serve may import. Checked by scripts/check-serve-boundary.mjs (#19476). Delete an entry once serve stops importing the module; add one only with a line under \"Plan changes\" in #19476.",
   "modules": [
-    "packages/cli/src/acp-integration/session/Session.ts",
     "packages/cli/src/acp-integration/session/history-replay-page.ts",
     "packages/cli/src/commands/autofix-pr/state.ts",
     "packages/cli/src/commands/autofix-pr/status.ts",
@@ -13,12 +12,6 @@
     "packages/cli/src/commands/channel/runtime.ts",
     "packages/cli/src/commands/serve.ts",
     "packages/cli/src/config/config.ts",
-    "packages/cli/src/config/hook-approvals.ts",
-    "packages/cli/src/i18n/index.ts",
-    "packages/cli/src/i18n/languageUtils.ts",
-    "packages/cli/src/services/voice-model.ts",
-    "packages/cli/src/services/voice-service.ts",
-    "packages/cli/src/services/voice-transcriber.ts",
     "packages/cli/src/services/web-shell-brand.ts",
     "packages/cli/src/test-utils/hosted-approval-hold.ts",
     "packages/cli/src/test-utils/worktree-session-retention-fixtures.ts",

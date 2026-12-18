@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { GitPullRequestIcon } from 'lucide-react';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import type { EditorHandle } from '../../hooks/useComposerCore';
@@ -30,16 +31,16 @@ import { openableSessionPrs } from '../SessionPrBadge';
 import { statusLifetime } from './actions';
 
 export interface PrSuggestionOptions {
-  language: WebShellLanguage;
   watch: AutofixPrContextValue | null;
-  compact: boolean;
   preparing?: boolean;
+  fill: (prompt: string) => boolean;
   submit: EditorHandle['selectFollowupChip'];
   clear: () => void;
 }
 
 export function usePrSuggestions(
   session: DaemonSessionSummary | undefined,
+  language: WebShellLanguage,
   options: PrSuggestionOptions | undefined,
 ) {
   const [handled, setHandled] = useState(new Map<string, string>());
@@ -61,7 +62,7 @@ export function usePrSuggestions(
     }
   }, [eligible, session?.sessionId, session?.prs]);
   if (!eligible) return;
-  const { language, watch, compact, submit, clear } = options;
+  const { watch, submit, clear } = options;
   const text = prMessages[language];
   if (watch && !isAutofixWatchStateReady(watch, session.workspaceCwd)) return;
   const now = Date.now();
@@ -122,27 +123,29 @@ export function usePrSuggestions(
         label: `PR #${target.number}: ${text.labels[kind]}`,
         prompt: prPrompt(text, kind, target.url),
       }));
-    const select = (label: string, edited?: string) => {
-      const action = actions.find((item) => item.label === label);
-      if (!action || Date.now() >= expires) return false;
-      return submit(edited ?? action.prompt, () => {
-        const value = action.kind === 'analyze' ? `analysis:${key}` : key;
-        setHandled((previous) => new Map(previous).set(owner, value));
-        clear();
-      });
-    };
-    const render = (suggestions: typeof actions) => (
+    const render = (placement: 'reply' | 'details') => (
       <FollowupSuggestions
         key={owner + key}
         disabled={options.preparing}
-        suggestions={suggestions}
-        onSelect={select}
+        suggestions={actions}
+        icon={GitPullRequestIcon}
+        showSendControls={placement === 'details'}
+        onSelect={(label, edited) => {
+          const action = actions.find((item) => item.label === label);
+          if (!action || Date.now() >= expires) return false;
+          if (placement === 'reply') return options.fill(action.prompt);
+          return submit(edited ?? action.prompt, () => {
+            const value = action.kind === 'analyze' ? `analysis:${key}` : key;
+            setHandled((previous) => new Map(previous).set(owner, value));
+            clear();
+          });
+        }}
       />
     );
     return {
       expires,
-      tail: render(compact ? actions.slice(0, 2) : actions),
-      details: render(actions),
+      tail: render('reply'),
+      details: render('details'),
     };
   }
 }

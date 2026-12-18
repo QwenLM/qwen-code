@@ -146,6 +146,12 @@ import {
   WorkspaceRememberTaskLane,
 } from './workspace-remember.js';
 import { registerDaemonControlRoutes } from './daemon-maintenance.js';
+import type { DaemonInbox } from './inbox/collector.js';
+import {
+  createInboxRuntimeExecutorDeps,
+  resolveInboxAuditFilePath,
+} from './inbox/runtime-adapter.js';
+import { registerInboxAgentRoutes } from './routes/inbox-agent.js';
 import { registerAutofixPrSessionStartRoutes } from './routes/autofix-pr-session-start.js';
 import { createHealthRoutes } from './routes/health.js';
 import { registerWorkspaceAuthRoutes } from './routes/workspace-auth.js';
@@ -475,7 +481,7 @@ import type {
 } from '@qwen-code/acp-bridge/childHeapPolicy';
 import type { ProcessRegistry } from '@qwen-code/acp-bridge/processRegistry';
 import {
-  createIdleAcpReclaimer,
+  createIdleAcpReclamation,
   type IdleAcpReclaimer,
 } from './idle-acp-reclamation.js';
 import { readWorkspaceActivity } from './workspace-activity.js';
@@ -1013,6 +1019,7 @@ export function createServeApp(
     );
   }
   const app = express();
+  const enableInbox = deps.serveAppLifecycle !== undefined;
   const serveAppLifecycle = installServeAppLifecycle(
     app,
     deps.serveAppLifecycle,
@@ -1473,13 +1480,14 @@ export function createServeApp(
     );
   }
   const nonLoopbackHttpOrigin = findNonLoopbackHttpOrigin(parsedAllowOrigins);
-  if (nonLoopbackHttpOrigin && !opts.token) {
+  if (nonLoopbackHttpOrigin && !authConfigured) {
     throw new Error(
       `Refusing to start with --allow-origin ${JSON.stringify(
         nonLoopbackHttpOrigin,
       )} but no bearer token configured. Non-loopback HTTP(S) browser ` +
         `origins can drive the full operator API, including code execution ` +
-        `as the daemon user. Set a token or use a loopback origin.`,
+        `as the daemon user. Set a token, configure remote OAuth, or use a ` +
+        `loopback origin.`,
     );
   }
   if (deps.managedLocalWeb) {
@@ -1608,6 +1616,7 @@ export function createServeApp(
                 defaultSessionOwnerIndex.handleBridgeSessionLifecycle,
             }
           : {}),
+        onControlRpcOutcome: healthMonitors.recordAcpControlRpcOutcome,
         maxPendingPromptsPerSession: opts.maxPendingPromptsPerSession,
         eventRingSize: opts.eventRingSize,
         eventRingMaxBytes: opts.eventRingMaxBytes,
@@ -2838,7 +2847,8 @@ export function createServeApp(
     opts.profile === 'hosted-harness'
       ? createHostedHarnessContract(opts.hostedHarnessCapabilityDigest!)
       : undefined;
-  // Must precede the Hosted routes: a Hosted turn's trace parent is this span.
+  // Ahead of the Hosted routes: they answer before anything mounted below, and
+  // a Hosted turn takes its trace parent from this request span.
   app.use(
     daemonTelemetryMiddleware(
       createDaemonTelemetryWorkspaceResolver(
@@ -3009,6 +3019,7 @@ export function createServeApp(
     restartForUpdate: deps.restartForUpdate,
     mutate,
     serveAppLifecycle,
+    startInbox: enableInbox,
     opts,
     boundWorkspace: primaryBoundWorkspace,
     bridge: primaryBridge,
@@ -3038,6 +3049,7 @@ export function createServeApp(
     getLoadAdmissionSnapshot: healthMonitors.getLoadAdmissionSnapshot,
     getHostMemorySnapshot: healthMonitors.getHostMemorySnapshot,
     getDiskSpaceSnapshot: healthMonitors.getDiskSpaceSnapshot,
+    getHostResourceLimitsSnapshot: healthMonitors.getHostResourceLimitsSnapshot,
     getChildHeapPolicySnapshot: deps.managedChildProcesses
       ? () => deps.managedChildProcesses!.policy.snapshot()
       : deps.getChildHeapPolicySnapshot,
@@ -3048,6 +3060,36 @@ export function createServeApp(
       deps.managedChildProcesses?.policy.snapshot().mode === 'admit' ||
       deps.managedChildProcesses?.policy.snapshot().mode === 'enforce',
   });
+
+  const inbox = app.locals['daemonInbox'] as DaemonInbox | undefined;
+  if (inbox) {
+    registerInboxAgentRoutes(app, {
+      runtimeToken: opts.token,
+      strictGate: mutate({ strict: true }),
+      events: inbox.current,
+      registry: workspaceRegistry,
+      config: () => {
+        const { modelProviders, providerProtocol, fastModel } =
+          loadLiveSettings();
+        return {
+          modelProviders,
+          providerProtocol,
+          ...(typeof fastModel === 'string' ? { fastModel } : {}),
+          env: deps.modelSelectionBaseEnv ?? daemonEnvAtBoot,
+        };
+      },
+      executorDeps: createInboxRuntimeExecutorDeps({
+        workspaceRegistry,
+        archiveCoordinator,
+        requestedSessionIdAdmission,
+        isClosing: () => runtimeStopsClosing,
+        events: inbox.current,
+        daemonLog,
+        promptDeadlineMs: opts.promptDeadlineMs,
+        auditFilePath: resolveInboxAuditFilePath(workspaceRegistry, opts.port),
+      }),
+    });
+  }
 
   if (conversationRuntimeManager) {
     app.use('/capabilities', (_req, _res, next) => {
@@ -3297,8 +3339,8 @@ export function createServeApp(
       ),
     register: async (r) =>
       (
-        await import('./routes/workspace-github-prs.js')
-      ).registerWorkspaceQualifiedGitHubPrsRoutes(r, {
+        await import('./routes/workspace-github-pr-bundle.js')
+      ).registerWorkspaceGitHubPrRoutesBundle(r, {
         workspaceRegistry,
         sendBridgeError,
         mutate,
@@ -3933,6 +3975,9 @@ export function createServeApp(
 
   registerSessionCatalogRoutes(app, workspaceRegistry);
   registerAutofixPrSessionStartRoutes(app, {
+    strictSupported: () =>
+      deps.getAutofixFleetAuditHooks?.()?.getAuditSnapshot?.()
+        ?.strictSupported === true,
     workspaceRegistry,
     archiveCoordinator,
     mutate,
@@ -4834,7 +4879,7 @@ export function createServeApp(
       )
   );
   if (deps.managedChildProcesses) {
-    reclaimIdleAcp = createIdleAcpReclaimer({
+    const idleReclamation = createIdleAcpReclamation({
       registry: workspaceRegistry,
       processes: deps.managedChildProcesses.registry,
       policy: deps.managedChildProcesses.policy,
@@ -4855,7 +4900,9 @@ export function createServeApp(
         );
       },
     });
+    reclaimIdleAcp = idleReclamation.reclaim;
     app.locals['reclaimIdleAcp'] = reclaimIdleAcp;
+    app.locals['sweepIdleAcp'] = idleReclamation.sweep;
   }
 
   // Resolve both socket services against the live ACP mount, never stale.
@@ -4940,7 +4987,8 @@ export function createServeApp(
   if (
     healthMonitors.loadAdmission ||
     healthMonitors.diskSpace ||
-    healthMonitors.hostMemory
+    healthMonitors.hostMemory ||
+    healthMonitors.hostResources
   ) {
     serveAppLifecycle.addAppDrain(async () => {
       healthMonitors.dispose();

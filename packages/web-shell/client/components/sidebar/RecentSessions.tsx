@@ -23,6 +23,7 @@ import {
 } from './workspaceExpansion';
 import { SessionList } from './SessionList';
 import type { SessionSort } from './SessionSortMenu';
+import { sessionFamilyEntries } from './session-family-time';
 import styles from './WebShellSidebar.module.css';
 
 const LIMIT = 20;
@@ -47,9 +48,12 @@ function isCancelled(signal: AbortSignal) {
   return signal.aborted || isHidden();
 }
 
-function isRecentSession(session: DaemonSessionSummary) {
+function isRecentSession(
+  session: DaemonSessionSummary,
+  includeChildren = false,
+) {
   return !(
-    session.parentSessionId ||
+    (!includeChildren && session.parentSessionId) ||
     session.isArchived ||
     session.isPinned ||
     session.sourceType === 'qwen-live' ||
@@ -77,33 +81,47 @@ export function sortRecentSessions(
   entries: RecentSessionEntry[],
   sortBy?: SessionSort,
 ) {
-  const unique = new Map<string, RecentSessionEntry>();
-  for (const entry of entries) {
-    const { session } = entry;
-    if (!isRecentSession(session)) continue;
-    unique.set(JSON.stringify([entry.workspaceCwd, session.sessionId]), entry);
+  const unique = new Map<
+    string,
+    { entry: RecentSessionEntry; time: number; height: number }
+  >();
+  const candidates = entries.filter(({ session }) =>
+    isRecentSession(session, true),
+  );
+  const resolved = sessionFamilyEntries(
+    candidates.map(({ session, workspaceCwd }) =>
+      workspaceCwd === undefined ? session : { ...session, workspaceCwd },
+    ),
+    sortBy,
+  );
+  for (const [index, entry] of candidates.entries()) {
+    const result = resolved[index]!;
+    if (result.session.parentSessionId) continue;
+    const sessionKey = JSON.stringify([
+      entry.workspaceCwd,
+      result.session.sessionId,
+    ]);
+    unique.set(sessionKey, {
+      entry: {
+        ...entry,
+        session: {
+          ...entry.session,
+          groupSortAt: result.session.groupSortAt,
+        },
+      },
+      time: result.time,
+      height: result.height,
+    });
   }
-  const activity = (session: DaemonSessionSummary) =>
-    sortBy === 'lastUserPromptAt'
-      ? Number.isFinite(Date.parse(session.lastUserPromptAt ?? ''))
-        ? Date.parse(session.lastUserPromptAt!)
-        : Number.MIN_SAFE_INTEGER
-      : sortBy === 'recencyAt' || sortBy === 'createdAt'
-        ? Date.parse(session[sortBy] ?? session.createdAt ?? '') || 0
-        : Math.max(
-            Date.parse(session.updatedAt ?? '') || 0,
-            Date.parse(session.createdAt ?? '') || 0,
-          );
-  return [...unique.values()]
+  return [...unique.entries()]
     .sort(
-      (a, b) =>
-        activity(b.session) - activity(a.session) ||
-        (sortBy === 'createdAt' &&
-          a.session.sessionId.localeCompare(b.session.sessionId)) ||
-        JSON.stringify([a.workspaceCwd, a.session.sessionId]).localeCompare(
-          JSON.stringify([b.workspaceCwd, b.session.sessionId]),
-        ),
+      ([keyA, a], [keyB, b]) =>
+        b.time - a.time ||
+        b.height - a.height ||
+        a.entry.session.sessionId.localeCompare(b.entry.session.sessionId) ||
+        keyA.localeCompare(keyB),
     )
+    .map(([, item]) => item.entry)
     .slice(0, LIMIT);
 }
 
@@ -497,6 +515,7 @@ async function readBatchedWorkspacePages(
 
 interface RecentSessionsProps {
   sortBy?: SessionSort;
+  groupByParent?: boolean;
   client: DaemonClient;
   workspaces: DaemonWorkspaceCapability[];
   includeStandalone: boolean;
@@ -530,6 +549,7 @@ interface RecentSessionsProps {
 
 export function RecentSessions({
   sortBy,
+  groupByParent = false,
   client,
   workspaces,
   includeStandalone,
@@ -604,6 +624,7 @@ export function RecentSessions({
     sourceMetadataEnabled,
     organizationEnabled,
     sortBy,
+    groupByParent,
   ]);
 
   useEffect(() => {
@@ -690,9 +711,13 @@ export function RecentSessions({
       inFlight = new AbortController();
       const { signal } = inFlight;
       try {
-        const workspaceOptions = {
+        const activeOptions = {
           archiveState: 'active' as const,
           ...(sortBy !== undefined ? { sortBy } : {}),
+        };
+        const workspaceOptions = {
+          ...activeOptions,
+          ...(groupByParent ? { groupByParent: true } : {}),
           ...(organizationEnabled
             ? { view: 'organized' as const, group: 'all' }
             : {}),
@@ -715,8 +740,7 @@ export function RecentSessions({
             (cursor) =>
               client.listStandaloneSessionsPage(
                 {
-                  archiveState: 'active',
-                  ...(sortBy !== undefined ? { sortBy } : {}),
+                  ...activeOptions,
                   pageSize: PAGE_SIZE,
                   cursor,
                 },
@@ -941,6 +965,7 @@ export function RecentSessions({
     sourceMetadataEnabled,
     organizationEnabled,
     liveStateCoversWorkspaces,
+    groupByParent,
     sortBy,
     expanded,
     refreshPaused,

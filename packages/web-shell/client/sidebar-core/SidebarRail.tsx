@@ -106,6 +106,8 @@ export interface SidebarRailProps {
   /** Exact health-strip count rendered above Home (0–3); falls back to the two legacy booleans. */
   healthStripCount?: number;
   hasBaseMoreContent: boolean;
+  /** Whether the active page belongs to a footer view inside the More menu. */
+  moreActive?: boolean;
   moreOpen: boolean;
   onMoreOpenChange: (open: boolean) => void;
   settingsVisible: boolean;
@@ -222,13 +224,20 @@ export function SidebarNavigationSheet({
         take('goals', 'artifacts'),
       ];
   const automation = [take('scheduledTasks', 'prWatches'), take('workflows')];
-  const tools = livePromoted
-    ? [take('channels', 'channel-events'), take('plugins', 'agents')]
-    : [
-        take('channels', 'channel-events'),
-        take('live', 'plugins'),
-        take('agents'),
-      ];
+  const toolPairs: string[][] = [];
+  if (remaining.has('channel-events')) {
+    toolPairs.push(['channels', 'channel-events']);
+    if (livePromoted) {
+      toolPairs.push(['plugins', 'agents']);
+    } else {
+      toolPairs.push(['live', 'plugins'], ['agents']);
+    }
+  } else if (livePromoted) {
+    toolPairs.push(['channels', 'plugins'], ['agents']);
+  } else {
+    toolPairs.push(['channels', 'live'], ['plugins', 'agents']);
+  }
+  const tools = toolPairs.map((keys) => take(...keys));
   for (const entry of remaining.values()) work.push([entry]);
   return (
     <>
@@ -337,6 +346,7 @@ export function SidebarRail({
   diskInRail,
   healthStripCount,
   hasBaseMoreContent,
+  moreActive = false,
   moreOpen,
   onMoreOpenChange,
   settingsVisible,
@@ -575,7 +585,9 @@ export function SidebarRail({
                     type="button"
                     className={styles.collapseButton}
                     aria-label={t('sidebar.more')}
-                    aria-current={hasActiveOverflowNav ? 'page' : undefined}
+                    aria-current={
+                      hasActiveOverflowNav || moreActive ? 'page' : undefined
+                    }
                     data-web-shell-rail-more-trigger
                     data-has-overflow={
                       overflowRailNavEntries.length > 0 ? 'true' : undefined

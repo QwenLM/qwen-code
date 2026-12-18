@@ -31,6 +31,7 @@ import {
 import { GENERATED_UI_CARD_ID_PATTERN } from '@qwen-code/qwen-code-core/services/generated-ui-state.js';
 import { writeSessionBranchSidecar } from '@qwen-code/qwen-code-core/services/session-branch-sidecar.js';
 import { SessionTranscriptReader } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
+import { SESSION_TITLE_MAX_LENGTH } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { APPROVAL_MODES } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { parseGoalControlRequest } from '@qwen-code/qwen-code-core/goals/goal-reducer.js';
 import {
@@ -163,11 +164,13 @@ import {
   parseOptionalApprovalMode,
   parseOptionalAutomaticMemory,
   parseOptionalPlanMode,
+  parseOptionalSessionDisplayName,
   parseReplayMode,
   parseRequestedSessionSource,
   parseSessionRestoreFields,
   parseSubSessionWorkspace,
 } from './session-request-parsers.js';
+import { applyInitialSessionDisplayName } from './session-initial-display-name.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import type { LoadAdmissionSnapshot } from '../load-admission.js';
 import {
@@ -2571,6 +2574,8 @@ export function registerSessionRoutes(
     if (automaticMemory === null) return;
     const source = parseRequestedSessionSource(body, res);
     if (source === null) return;
+    const initialDisplayName = parseOptionalSessionDisplayName(body, res);
+    if (initialDisplayName === null) return;
     const clientId = parseClientIdHeader(req, res);
     if (clientId === null) return;
 
@@ -2954,13 +2959,14 @@ export function registerSessionRoutes(
             .json({ error: slugError, code: 'worktree_invalid_slug' });
           return;
         }
-        const baseBranch = await wtService
-          .getCurrentBranch()
-          .catch(() => undefined);
+        const [baseBranch, headCommit] = await Promise.all([
+          wtService.getCurrentBranch().catch(() => undefined),
+          getHeadCommit(workspaceCwd),
+        ]);
         // Record the base the worktree starts from: the handoff back to
         // local promotes a branch only when HEAD moved past this commit.
         worktreeBaseBranch = baseBranch;
-        worktreeBaseCommit = await getHeadCommit(workspaceCwd);
+        worktreeBaseCommit = headCommit;
         if (!worktreeBaseCommit) {
           // An unborn HEAD (no commits yet) has no base to detach from;
           // git worktree add would fail with a generic error.
@@ -3290,6 +3296,12 @@ export function registerSessionRoutes(
                 activeBranchSessions.set(workspaceCwd, session.sessionId);
                 inFlightBranchWorkspaces.delete(workspaceCwd);
               }
+              applyInitialSessionDisplayName(
+                runtime,
+                session,
+                initialDisplayName,
+                daemonLog,
+              );
             }
           } catch (reapError) {
             daemonLog?.warn(
@@ -3318,6 +3330,12 @@ export function registerSessionRoutes(
               activeBranchSessions.set(workspaceCwd, session.sessionId);
               inFlightBranchWorkspaces.delete(workspaceCwd);
             }
+            applyInitialSessionDisplayName(
+              runtime,
+              session,
+              initialDisplayName,
+              daemonLog,
+            );
           }
         } else {
           // When an attaching client disconnects
@@ -3425,6 +3443,12 @@ export function registerSessionRoutes(
                 branch: worktreeMeta.branch,
               },
             );
+            applyInitialSessionDisplayName(
+              runtime,
+              session,
+              initialDisplayName,
+              daemonLog,
+            );
           }
           res.status(500).json({
             error: 'Failed to persist worktree session ownership',
@@ -3438,6 +3462,13 @@ export function registerSessionRoutes(
         activeBranchSessions.set(workspaceCwd, session.sessionId);
         inFlightBranchWorkspaces.delete(workspaceCwd);
       }
+
+      applyInitialSessionDisplayName(
+        runtime,
+        session,
+        initialDisplayName,
+        daemonLog,
+      );
 
       res.status(200).json(session);
     } catch (err) {
@@ -5182,6 +5213,7 @@ export function registerSessionRoutes(
   registerSessionTranscriptRoutes(app, {
     archiveCoordinator,
     exportChannel: deps.exportChannel,
+    mutate,
     sendBridgeError,
     captureRuntimeGenerationAssertion,
     resolveQualifiedSessionTarget,
@@ -7533,6 +7565,18 @@ export function registerSessionRoutes(
     ),
   );
 
+  app.post(
+    '/session/:id/retry-now',
+    mutate(),
+    withOwnerMutableSession(
+      'POST /session/:id/retry-now',
+      async (_req, res, sessionId, runtime) => {
+        const result = await runtime.bridge.skipRetryDelay(sessionId);
+        res.status(200).json(result);
+      },
+    ),
+  );
+
   app.delete('/session/:id', async (req, res) => {
     const sessionId = req.params['id'];
     if (rejectActiveLiveSessionMutation(res, [sessionId])) return;
@@ -7825,7 +7869,7 @@ export function registerSessionRoutes(
           }
           const effective = runtime.bridge.initializeSessionTitle?.(
             sessionId,
-            initialDisplayName.slice(0, 256),
+            initialDisplayName.slice(0, SESSION_TITLE_MAX_LENGTH),
             clientId !== undefined ? { clientId } : undefined,
           );
           invalidateSessionLists(runtime, ['active'], {
@@ -7848,7 +7892,7 @@ export function registerSessionRoutes(
               };
         const displayName =
           typeof rawDisplayName === 'string'
-            ? rawDisplayName.slice(0, 256)
+            ? rawDisplayName.slice(0, SESSION_TITLE_MAX_LENGTH)
             : undefined;
         let effective: ReturnType<AcpSessionBridge['updateSessionMetadata']>;
         try {
@@ -7976,7 +8020,7 @@ export function registerSessionRoutes(
       try {
         const displayName =
           typeof rawDisplayName === 'string'
-            ? rawDisplayName.slice(0, 256)
+            ? rawDisplayName.slice(0, SESSION_TITLE_MAX_LENGTH)
             : undefined;
         if (displayName !== undefined) {
           if (displayName.trim() === '') {
@@ -8645,6 +8689,18 @@ export function registerSessionRoutes(
           });
           return;
         }
+        const grouping = req.query['groupByParent'];
+        if (
+          grouping !== undefined &&
+          grouping !== 'true' &&
+          grouping !== 'false'
+        ) {
+          res.status(400).json({
+            error: '`groupByParent` must be "true" or "false"',
+            code: 'invalid_group_by_parent',
+          });
+          return;
+        }
         const rawLiveOnly = req.query['liveOnly'];
         let liveOnly = false;
         if (rawLiveOnly !== undefined) {
@@ -8657,6 +8713,7 @@ export function registerSessionRoutes(
           }
           if (
             view !== undefined ||
+            grouping === 'true' ||
             archiveState === 'archived' ||
             parentSessionId !== undefined ||
             parsedSource.sourceType !== undefined ||
@@ -8667,7 +8724,7 @@ export function registerSessionRoutes(
           ) {
             res.status(400).json({
               error:
-                '`liveOnly` cannot be combined with organized view, archived state, parent, source filters, or question/recency/archived/alphabetical sorting',
+                '`liveOnly` cannot be combined with organized view, archived state, groupByParent, parent, source filters, or question/recency/archived/alphabetical sorting',
               code: 'invalid_session_live_only_filter',
             });
             return;
@@ -8675,6 +8732,7 @@ export function registerSessionRoutes(
           liveOnly = true;
         }
         const options: ListWorkspaceSessionsOptions = {
+          ...(grouping === 'true' ? { groupByParent: true } : {}),
           ...(sortBy !== undefined ? { sortBy } : {}),
           ...(cursor !== undefined ? { cursor } : {}),
           ...(size !== undefined ? { size } : {}),
@@ -8968,6 +9026,7 @@ export function registerSessionRoutes(
         ...(session.backgroundTurn
           ? { backgroundTurn: session.backgroundTurn }
           : {}),
+        ...(session.retryStatus ? { retryStatus: session.retryStatus } : {}),
         isWaitingForPermission: session.isWaitingForPermission ?? false,
         isWaitingForUserQuestion: session.isWaitingForUserQuestion ?? false,
         hasTurnError: session.hasTurnError ?? false,

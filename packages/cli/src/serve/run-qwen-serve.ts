@@ -98,7 +98,11 @@ import {
 } from '@qwen-code/acp-bridge/channelSharding';
 import { MAX_CHANNEL_CONTROL_WORKSPACES } from '@qwen-code/acp-bridge/channelControlTimeouts';
 import { assertChannelControlWorkspaceCapacity } from './channel-control-capacity.js';
-import type { IdleAcpReclaimer } from './idle-acp-reclamation.js';
+import {
+  resolveIdleAcpReclaimAfterMs,
+  type IdleAcpChannelSweeper,
+  type IdleAcpReclaimer,
+} from './idle-acp-reclamation.js';
 import type {
   NdJsonMessageObservation,
   NdJsonQueueSaturationInfo,
@@ -112,6 +116,8 @@ import {
   preResolveServeFastPathHomeEnvOverrides,
   type ServeFastPathSettings,
 } from './fast-path-settings.js';
+import { recordWorkspaceSourcedEnvKeys } from '@qwen-code/settings/config/environment.js';
+import * as mcpProvenance from './run-qwen-serve-mcp-provenance.js';
 import {
   resolveMaxRegisteredWorkspaces,
   resolveWorkspaceInputs,
@@ -204,12 +210,20 @@ import {
   type HostMemorySnapshot,
 } from './host-memory-monitor.js';
 import {
+  applyHostResourceLimitsToIssues,
+  createManagedHostResourceLimitsSource,
+  type HostResourceLimitsSnapshot,
+} from './host-resource-limits.js';
+import {
   getAdvertisedServeFeatures,
   getServeProtocolVersions,
   isSessionPrRefreshEnabledByEnv,
   SERVE_CAPABILITY_REGISTRY,
 } from './capabilities.js';
-import { reclaimDetachedSessionsUnderMemoryPressure } from './daemon-memory-pressure.js';
+import {
+  reclaimDetachedSessionsUnderMemoryPressure,
+  summarizeManagedChildMemory,
+} from './daemon-memory-pressure.js';
 import {
   getGitAvailability,
   primeGitAvailability,
@@ -1826,6 +1840,7 @@ export interface RunQwenServeDeps {
   bridge?: AcpSessionBridge;
   getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
   getHostMemorySnapshot?: () => HostMemorySnapshot;
+  getHostResourceLimitsSnapshot?: () => HostResourceLimitsSnapshot;
   /** Test/embed override for the plain HTTP server constructor. */
   httpServerFactory?: (app: Application) => Server;
   /** Test override for resolving `localhost` before authority is derived. */
@@ -2362,6 +2377,7 @@ export function createBootstrapServeApp(input: {
   getChannelRestoreFailures: () => readonly ChannelRestoreFailure[];
   getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
   getHostMemorySnapshot?: () => HostMemorySnapshot;
+  getHostResourceLimitsSnapshot?: () => HostResourceLimitsSnapshot;
   hostCapabilities: HostCapabilities;
   onHealthServed?: () => void;
   remoteOAuth?: RemoteOAuthRuntime;
@@ -2386,6 +2402,7 @@ export function createBootstrapServeApp(input: {
     getChannelRestoreFailures,
     getDiskSpaceSnapshot,
     getHostMemorySnapshot,
+    getHostResourceLimitsSnapshot,
     hostCapabilities,
     onHealthServed,
     remoteOAuth,
@@ -2493,6 +2510,17 @@ export function createBootstrapServeApp(input: {
       res.status(400).json({ error: detail.error, code: detail.code });
       return;
     }
+    if (detail.workspace !== undefined) {
+      // No workspace registry exists before the runtime app mounts. Fail
+      // closed rather than answering with the primary workspace's details.
+      res.setHeader('Retry-After', '1');
+      res.status(503).json({
+        error:
+          'Workspace diagnostics are unavailable while the runtime starts.',
+        code: 'workspace_runtime_unavailable',
+      });
+      return;
+    }
     const runtimeError = getRuntimeError();
     const runtimeFailed = runtimeError !== undefined;
     const issue: DaemonStatusIssue = runtimeError
@@ -2531,6 +2559,10 @@ export function createBootstrapServeApp(input: {
     }
     const disk = applyDiskSpaceToIssues(issues, getDiskSpaceSnapshot);
     const hostMemory = applyHostMemoryToIssues(issues, getHostMemorySnapshot);
+    const hostResources = applyHostResourceLimitsToIssues(
+      issues,
+      getHostResourceLimitsSnapshot,
+    );
     if (detail.detail === 'health') {
       res.status(200).json(
         buildBootstrapDaemonStatusHealthResponse({
@@ -2544,6 +2576,7 @@ export function createBootstrapServeApp(input: {
           runtimeError,
           hostMemory,
           diskSpace: disk,
+          hostResources,
         }),
       );
       return;
@@ -2688,6 +2721,7 @@ export function createBootstrapServeApp(input: {
         ...(runtimeError ? { error: runtimeError } : {}),
         ...(hostMemory ? { hostMemory } : {}),
         ...(disk ? { diskSpace: disk } : {}),
+        ...(hostResources ? { hostResources } : {}),
         ...(nativeScannerStatus
           ? { nativeScanner: nativeScannerStatus.nativeScanner }
           : {}),
@@ -3507,73 +3541,6 @@ async function runQwenServeImpl(
   }
   // `--require-auth` is validated right after operator settings & OAuth load.
 
-  // Validate `--allow-origin` patterns at boot so
-  // operators discover typos before the daemon advertises
-  // `allow_origin` to clients. Each entry must be either `*` or a value
-  // that round-trips through `new URL(...).origin` — see
-  // `parseAllowOriginPatterns` JSDoc for the strict-by-intent rationale.
-  // The parsed `ParsedAllowOriginPatterns` is then re-derived in
-  // `createServeApp` to avoid threading an extra option shape through;
-  // re-parsing is O(n) over operator-listed patterns and only happens
-  // once at boot.
-  if (opts.allowOrigins && opts.allowOrigins.length > 0) {
-    // `InvalidAllowOriginPatternError` already names the bad pattern
-    // and the canonical form; surface it verbatim.
-    const parsed = parseAllowOriginPatterns(opts.allowOrigins);
-    // A token (any source: --token, env, --require-auth) makes the bearer the
-    // security boundary for wildcard and remotely hosted browser origins.
-    if (parsed.allowAny && !token) {
-      throw new Error(
-        `Refusing to start with --allow-origin '*' but no bearer token ` +
-          `configured. '*' admits any cross-origin browser to the API; ` +
-          `without a token, any local page can drive the daemon. Set ` +
-          `${QWEN_SERVER_TOKEN_ENV} or pass --token, or list specific ` +
-          `origins instead of '*'.`,
-      );
-    }
-    if (
-      parsed.loopbackPortWildcards &&
-      parsed.loopbackPortWildcards.length > 0 &&
-      !token
-    ) {
-      throw new Error(
-        `Refusing to start with a loopback port wildcard in --allow-origin ` +
-          `but no bearer token configured. A port wildcard admits any page ` +
-          `served from that loopback host, on any port; without a token, any ` +
-          `local page can drive the daemon. Set ${QWEN_SERVER_TOKEN_ENV} or ` +
-          `pass --token, or list specific origins instead.`,
-      );
-    }
-    const nonLoopbackHttpOrigin = findNonLoopbackHttpOrigin(parsed);
-    if (nonLoopbackHttpOrigin && !token) {
-      throw new Error(
-        `Refusing to start with --allow-origin ${JSON.stringify(
-          nonLoopbackHttpOrigin,
-        )} but no bearer token configured. Non-loopback HTTP(S) browser ` +
-          `origins can drive the full operator API, including code execution ` +
-          `as the daemon user. Set ${QWEN_SERVER_TOKEN_ENV} or pass --token, ` +
-          `or use a loopback origin.`,
-      );
-    }
-    writeStderrLine(
-      `qwen serve: --allow-origin: ${opts.allowOrigins.join(', ')}` +
-        (parsed.allowAny
-          ? ' (WARNING: `*` admits any cross-origin browser — bearer ' +
-            'token gates API routes; the Web Shell static assets stay ' +
-            'pre-auth in every mode unless --no-web, and /health stays ' +
-            'pre-auth on loopback unless --require-auth is set)'
-          : trustedLoopbackMode
-            ? ' (WARNING: these browser origins receive full API authority ' +
-              'without a bearer token in trusted loopback mode and can ' +
-              'execute code as the daemon user)'
-            : parsed.loopbackPortWildcards &&
-                parsed.loopbackPortWildcards.length > 0
-              ? ' (WARNING: a loopback port wildcard admits any page served ' +
-                'from that loopback host, on any port; the bearer token still ' +
-                'gates API routes)'
-              : ''),
-    );
-  }
   if (opts.allowPrivateAuthBaseUrl) {
     writeStderrLine(
       'qwen serve: --allow-private-auth-base-url enabled; ' +
@@ -3949,6 +3916,76 @@ async function runQwenServeImpl(
     if (remoteOAuthRuntime && opts.enableSessionShell === true) {
       sessionShellCommandEnabled = true;
     }
+  }
+  // Validate `--allow-origin` patterns at boot so
+  // operators discover typos before the daemon advertises
+  // `allow_origin` to clients. Each entry must be either `*` or a value
+  // that round-trips through `new URL(...).origin` — see
+  // `parseAllowOriginPatterns` JSDoc for the strict-by-intent rationale.
+  // The parsed `ParsedAllowOriginPatterns` is then re-derived in
+  // `createServeApp` to avoid threading an extra option shape through;
+  // re-parsing is O(n) over operator-listed patterns and only happens
+  // once at boot. This runs after OAuth bootstrap so an OAuth-enabled
+  // deployment (`remoteOAuthRuntime`, regardless of `allowBearer`) admits a
+  // non-loopback exact origin without an unused bearer token; `*` and loopback
+  // port wildcards still require a token.
+  if (opts.allowOrigins && opts.allowOrigins.length > 0) {
+    // `InvalidAllowOriginPatternError` already names the bad pattern
+    // and the canonical form; surface it verbatim.
+    const parsed = parseAllowOriginPatterns(opts.allowOrigins);
+    // A token (any source: --token, env, --require-auth) makes the bearer the
+    // security boundary for wildcard and remotely hosted browser origins.
+    if (parsed.allowAny && !token) {
+      throw new Error(
+        `Refusing to start with --allow-origin '*' but no bearer token ` +
+          `configured. '*' admits any cross-origin browser to the API; ` +
+          `without a token, any local page can drive the daemon. Set ` +
+          `${QWEN_SERVER_TOKEN_ENV} or pass --token, or list specific ` +
+          `origins instead of '*'.`,
+      );
+    }
+    if (
+      parsed.loopbackPortWildcards &&
+      parsed.loopbackPortWildcards.length > 0 &&
+      !token
+    ) {
+      throw new Error(
+        `Refusing to start with a loopback port wildcard in --allow-origin ` +
+          `but no bearer token configured. A port wildcard admits any page ` +
+          `served from that loopback host, on any port; without a token, any ` +
+          `local page can drive the daemon. Set ${QWEN_SERVER_TOKEN_ENV} or ` +
+          `pass --token, or list specific origins instead.`,
+      );
+    }
+    const nonLoopbackHttpOrigin = findNonLoopbackHttpOrigin(parsed);
+    if (nonLoopbackHttpOrigin && !token && !remoteOAuthRuntime) {
+      throw new Error(
+        `Refusing to start with --allow-origin ${JSON.stringify(
+          nonLoopbackHttpOrigin,
+        )} but no bearer token configured. Non-loopback HTTP(S) browser ` +
+          `origins can drive the full operator API, including code execution ` +
+          `as the daemon user. Set ${QWEN_SERVER_TOKEN_ENV}, pass --token, ` +
+          `configure remote OAuth, or use a loopback origin.`,
+      );
+    }
+    writeStderrLine(
+      `qwen serve: --allow-origin: ${opts.allowOrigins.join(', ')}` +
+        (parsed.allowAny
+          ? ' (WARNING: `*` admits any cross-origin browser — bearer ' +
+            'token gates API routes; the Web Shell static assets stay ' +
+            'pre-auth in every mode unless --no-web, and /health stays ' +
+            'pre-auth on loopback unless --require-auth is set)'
+          : trustedLoopbackMode && !remoteOAuthRuntime
+            ? ' (WARNING: these browser origins receive full API authority ' +
+              'without a bearer token in trusted loopback mode and can ' +
+              'execute code as the daemon user)'
+            : parsed.loopbackPortWildcards &&
+                parsed.loopbackPortWildcards.length > 0
+              ? ' (WARNING: a loopback port wildcard admits any page served ' +
+                'from that loopback host, on any port; the bearer token still ' +
+                'gates API routes)'
+              : ''),
+    );
   }
   let channelSelectionFromSettings = false;
   // An explicit `--channel` selection bounds what this daemon hosts, at boot
@@ -4466,10 +4503,14 @@ async function runQwenServeImpl(
         ? opts.daemonMemoryBudget.availableMemoryMb * 1024 * 1024
         : undefined,
   });
+  const hostResources = createManagedHostResourceLimitsSource(
+    deps.getHostResourceLimitsSnapshot,
+  );
   const releaseScannerWorkerMode = acquireSessionScannerWorkerMode();
   serveAppLifecycle.addAppDrain(async () => {
     diskSpace.dispose();
     hostMemory.dispose();
+    hostResources.dispose();
     autofixConcurrencyGate.dispose();
     await stopPrWatchOnShutdown?.();
   });
@@ -5081,6 +5122,7 @@ async function runQwenServeImpl(
       : {
           effectiveEnv: { ...daemonRuntimeBaseEnv },
           overlayKeys: Object.freeze([] as string[]),
+          workspaceOverlayKeys: Object.freeze([] as string[]),
           envFilePaths: Object.freeze([] as string[]),
           envFileReadFailed: false,
           envFileReadFailures: Object.freeze([]),
@@ -5144,6 +5186,9 @@ async function runQwenServeImpl(
       });
     };
     logRuntimeEnvFileReadFailures(boundWorkspace, runtimeEnvSnapshot);
+    // The spawned session inherits these overlay values already present in its
+    // env, so loadEnvironment's no-override rule cannot mark them.
+    recordWorkspaceSourcedEnvKeys(runtimeEnvSnapshot.workspaceOverlayKeys);
     const bindRuntimeEffectiveEnv = (
       workspace: string,
       runtimeBaseDir: string,
@@ -5174,6 +5219,7 @@ async function runQwenServeImpl(
         if (pinnedMemoryBase !== undefined) {
           effectiveEnv[memoryBaseKey] = pinnedMemoryBase;
         }
+        mcpProvenance.applyStagedReloadProvenance(effectiveEnv, nextEnv);
       };
       replace(initialEnv);
       return { effectiveEnv, replace };
@@ -5190,6 +5236,12 @@ async function runQwenServeImpl(
       boundWorkspace,
       primarySessionRuntimeBaseDir,
       runtimeEnvSnapshot.effectiveEnv,
+    );
+    mcpProvenance.applyWorkspaceMcpProvenance(
+      runtimeEffectiveEnv,
+      runtimeEnvSnapshot.workspaceOverlayKeys,
+      runtimeBootSettings?.workspace?.settings?.env,
+      trustedWorkspace,
     );
     const primaryRuntimeEnv: {
       mode: 'runtime-overlay';
@@ -6198,6 +6250,7 @@ async function runQwenServeImpl(
           runtimeEffectiveEnv,
           trustedWorkspace,
         ),
+      getDiskSpaceSnapshot: diskSpace.getSnapshot,
     });
     const attachmentsRoots = sessionAttachmentsRoots(
       boundWorkspace,
@@ -6260,6 +6313,7 @@ async function runQwenServeImpl(
         // Reverse tool channel: let `BridgeClient.extMethod` reach the WS
         // connection that hosts a named client MCP server (#5626).
         clientMcpSender: clientMcpSenderRegistry.lookup,
+        onControlRpcOutcome: hostResources.recordAcpControlRpcOutcome,
         onCreateSubSession: subSessionLauncher.launch,
         onQuerySubSessions: subSessionLauncher.queryOutgoing,
         onResolveSubSessionWorkspace: subSessionLauncher.resolveDestination,
@@ -6433,6 +6487,7 @@ async function runQwenServeImpl(
           };
         }
         logRuntimeEnvFileReadFailures(workspace, refreshedRuntimeEnv);
+        mcpProvenance.stageReloadProvenance(refreshedRuntimeEnv, fresh);
         if (refreshedRuntimeEnv.envFileReadFailed) {
           return {
             updatedKeys: [],
@@ -6444,7 +6499,7 @@ async function runQwenServeImpl(
           fresh.merged,
           workspace,
           trustedWorkspace,
-          { failClosedOnEnvFileReadError: true },
+          mcpProvenance.reloadOptionsFor(fresh),
         );
         if (result.envFileReadFailed) {
           return {
@@ -6607,6 +6662,7 @@ async function runQwenServeImpl(
         : {
             effectiveEnv: { ...daemonRuntimeBaseEnv },
             overlayKeys: Object.freeze([] as string[]),
+            workspaceOverlayKeys: Object.freeze([] as string[]),
             envFilePaths: Object.freeze([] as string[]),
             envFileReadFailed: false,
             envFileReadFailures: Object.freeze([]),
@@ -6641,6 +6697,12 @@ async function runQwenServeImpl(
         envFileReadFailed: snapshot.envFileReadFailed,
         envFileReadFailures: [...snapshot.envFileReadFailures],
       };
+      mcpProvenance.applyWorkspaceMcpProvenance(
+        effectiveEnv,
+        snapshot.workspaceOverlayKeys,
+        settings?.workspace?.settings?.env,
+        trusted,
+      );
       return {
         metadata,
         effectiveEnv,
@@ -6691,6 +6753,7 @@ async function runQwenServeImpl(
           };
         }
         logRuntimeEnvFileReadFailures(workspace, refreshedRuntimeEnv);
+        mcpProvenance.stageReloadProvenance(refreshedRuntimeEnv, fresh);
         if (refreshedRuntimeEnv.envFileReadFailed) {
           return {
             updatedKeys: [],
@@ -6881,6 +6944,7 @@ async function runQwenServeImpl(
             secondaryEnv.effectiveEnv,
             secondaryTrusted,
           ),
+        getDiskSpaceSnapshot: diskSpace.getSnapshot,
       });
       const secondaryAttachmentsRoots = sessionAttachmentsRoots(
         workspaceInput.cwd,
@@ -6912,6 +6976,7 @@ async function runQwenServeImpl(
         sessionAttachmentsRoot: secondaryAttachmentsRoots.root,
         sessionAttachmentsFallbackRoot: secondaryAttachmentsRoots.fallback,
         clientMcpSender: secondaryClientMcpSenderRegistry.lookup,
+        onControlRpcOutcome: hostResources.recordAcpControlRpcOutcome,
         onCreateSubSession: secondarySubSessionLauncher.launch,
         onQuerySubSessions: secondarySubSessionLauncher.queryOutgoing,
         onResolveSubSessionWorkspace:
@@ -7111,6 +7176,7 @@ async function runQwenServeImpl(
               };
             }
             logRuntimeEnvFileReadFailures(workspace, refreshedRuntimeEnv);
+            mcpProvenance.stageReloadProvenance(refreshedRuntimeEnv, fresh);
             if (refreshedRuntimeEnv.envFileReadFailed) {
               return {
                 updatedKeys: [],
@@ -7122,7 +7188,7 @@ async function runQwenServeImpl(
               fresh.merged,
               workspace,
               secondaryTrusted,
-              { failClosedOnEnvFileReadError: true },
+              mcpProvenance.reloadOptionsFor(fresh),
             );
             if (result.envFileReadFailed) {
               return {
@@ -7269,6 +7335,7 @@ async function runQwenServeImpl(
     // window reports 0 rejects instead of the entire since-start backlog as a
     // y-axis-flattening spike.
     let prevRateRejected: number | undefined;
+    let lastIdleAcpSweepAt = -Infinity;
     const metricsSamplerTimer = setInterval(() => {
       const nowMs = Date.now();
       // Read the window lag BEFORE the try: a tick that throws is exactly when
@@ -7277,12 +7344,26 @@ async function runQwenServeImpl(
       const eventLoopLagP99Ms = metricsLoopDelay.percentile(99) / 1_000_000;
       try {
         const mem = process.memoryUsage();
+        // Aggregate cached child resources once per tick across the deduplicated
+        // process-holding set for tree pressure, reclamation, and metrics.
+        // Connections + rate limiter live on `app` (the createServeApp const
+        // just below); read via `createdAppRef.current` so an early tick
+        // after a failed createServeApp cannot hit `app`'s temporal dead zone.
+        const currentApp = createdAppRef.current;
+        const managedRuntimes = dedupeManagedRuntimesByBridge(
+          workspaceRegistry.listManaged(),
+        );
+        const child = aggregateManagedChildResources(managedRuntimes);
+        let memoryPressureTriggered = false;
         if (opts.daemonMemoryBudget !== undefined) {
-          reclaimDetachedSessionsUnderMemoryPressure({
+          memoryPressureTriggered = reclaimDetachedSessionsUnderMemoryPressure({
             memoryPressureMode: opts.memoryPressureMode,
             availableMemoryMb: opts.daemonMemoryBudget.availableMemoryMb,
             rssBytes: mem.rss,
             heapUsedBytes: mem.heapUsed,
+            availableMemorySource:
+              opts.daemonMemoryBudget.availableMemorySource,
+            children: summarizeManagedChildMemory(managedRuntimes),
             runtimes: workspaceRegistry.listManaged(),
             onError: (workspaceId, error) => {
               daemonLog.warn('Detached session reclamation failed', {
@@ -7290,6 +7371,27 @@ async function runQwenServeImpl(
                 error: error instanceof Error ? error.message : String(error),
               });
             },
+          });
+        }
+        const sweepAfterMs = resolveIdleAcpReclaimAfterMs({
+          configuredAfterMs: opts.idleAcpReclaimAfterMs,
+          channelIdleTimeoutMs: opts.channelIdleTimeoutMs,
+        });
+        const idleSweeper = currentApp?.locals?.['sweepIdleAcp'] as
+          | IdleAcpChannelSweeper
+          | undefined;
+        if (
+          idleSweeper &&
+          sweepAfterMs > 0 &&
+          (memoryPressureTriggered || nowMs - lastIdleAcpSweepAt >= 30_000)
+        ) {
+          lastIdleAcpSweepAt = nowMs;
+          void idleSweeper({
+            minIdleMs: memoryPressureTriggered ? 0 : sweepAfterMs,
+          }).catch((err) => {
+            daemonLog.warn('Idle ACP channel sweep failed', {
+              error: err instanceof Error ? err.message : String(err),
+            });
           });
         }
         // CPU%: computeCpuPercent returns 0 (and we leave the baseline
@@ -7306,10 +7408,6 @@ async function runQwenServeImpl(
           prevCpu = cpu;
           prevCpuAt = nowMs;
         }
-        // Connections + rate limiter live on `app` (the createServeApp const
-        // just below); read via `createdAppRef.current` so an early tick
-        // after a failed createServeApp cannot hit `app`'s temporal dead zone.
-        const currentApp = createdAppRef.current;
         const acp = (
           currentApp?.locals?.['acpHandle'] as AcpHttpHandle | undefined
         )?.getSnapshot();
@@ -7322,18 +7420,6 @@ async function runQwenServeImpl(
             ? 0
             : Math.max(0, rejectedTotal - prevRateRejected);
         prevRateRejected = rejectedTotal;
-        // ACP child resource: read this tick's cached snapshot synchronously
-        // and kick an async refresh for the next tick, keeping the sampler
-        // sync. Optional-chained: an injected bridge (RunQwenServeDeps.bridge)
-        // built against the older contract may not implement these hooks.
-        // Aggregate across EVERY managed workspace runtime using the same
-        // deduplicated `listManaged()` process-holding set as
-        // `runtime.memory.children`, so work running in non-primary workspaces
-        // is reflected on the daemon metrics charts instead of reading 0.
-        const managedRuntimes = dedupeManagedRuntimesByBridge(
-          workspaceRegistry.listManaged(),
-        );
-        const child = aggregateManagedChildResources(managedRuntimes);
         // Only poll the child's resources when someone is watching: the
         // staleness guard already drops the reading to 0 when idle, so gating
         // avoids a 5s RPC round-trip (pipe + child CPU) for a chart nobody has
@@ -7610,6 +7696,7 @@ async function runQwenServeImpl(
         restoreColdWorktreeSession: restorerFor(() => wsRef.current),
         getWorktreeRoot: () =>
           loadOptionalWorkspaceWorktreeRoot(cwd, wsEnv.effectiveEnv, trusted),
+        getDiskSpaceSnapshot: diskSpace.getSnapshot,
         boundWorkspace: cwd,
         workspaceId: wsHash,
         runtimeBaseDir: wsEnv.sessionRuntimeBaseDir,
@@ -7666,6 +7753,7 @@ async function runQwenServeImpl(
           sessionAttachmentsRoot: wsAttachmentsRoots.root,
           sessionAttachmentsFallbackRoot: wsAttachmentsRoots.fallback,
           clientMcpSender: wsClientMcpRegistry.lookup,
+          onControlRpcOutcome: hostResources.recordAcpControlRpcOutcome,
           onCreateSubSession: wsSubSessionLauncher.launch,
           onQuerySubSessions: wsSubSessionLauncher.queryOutgoing,
           onResolveSubSessionWorkspace: wsSubSessionLauncher.resolveDestination,
@@ -7891,6 +7979,7 @@ async function runQwenServeImpl(
                 };
               }
               logRuntimeEnvFileReadFailures(workspace, refreshedRuntimeEnv);
+              mcpProvenance.stageReloadProvenance(refreshedRuntimeEnv, fresh);
               if (refreshedRuntimeEnv.envFileReadFailed) {
                 return {
                   updatedKeys: [],
@@ -7902,7 +7991,7 @@ async function runQwenServeImpl(
                 fresh.merged,
                 workspace,
                 trusted,
-                { failClosedOnEnvFileReadError: true },
+                mcpProvenance.reloadOptionsFor(fresh),
               );
               if (result.envFileReadFailed) {
                 return {
@@ -8723,6 +8812,7 @@ async function runQwenServeImpl(
         runtime.DISABLED_LOAD_ADMISSION_SNAPSHOT,
       getDiskSpaceSnapshot: diskSpace.getSnapshot,
       getHostMemorySnapshot: hostMemory.getSnapshot,
+      getHostResourceLimitsSnapshot: hostResources.getSnapshot,
       getChildHeapPolicySnapshot: () => managedChildHeapPolicy?.snapshot(),
       ...(childHeapPolicy
         ? {
@@ -8954,8 +9044,6 @@ async function runQwenServeImpl(
                   workspaceRegistry,
                   getCentralDriver: () =>
                     resolvePrWatchDeps()?.autofixCentralDriver,
-                  getWatchDir: () => resolvePrWatchDeps()?.watch.watchDir,
-                  getLocks: () => resolvePrWatchDeps()?.watch.locks,
                 });
               createPrWatchDeps = depsMod.createPrWatchDeps;
               releaseOwnedPrWatch = storeMod.releaseOwnedPrWatch;
@@ -8965,8 +9053,18 @@ async function runQwenServeImpl(
                 depsMod.resolveGithubChannelWatchHost;
               prWatchSources = {
                 workspaceRegistry,
+                strictVerifier: opts.strictVerifier,
+                strictVerifierEnv: daemonRuntimeBaseEnv,
                 wakeDormant: sessionPrWatchConfig.wakeDormant,
                 language: sessionPrWatchLanguage,
+                ...(deps.managedLocalWeb
+                  ? {
+                      uiWatchDirOptions:
+                        depsMod.resolveManagedLocalPrWatchUiDirOptions(
+                          deps.managedLocalWeb,
+                        ),
+                    }
+                  : {}),
                 archiveCoordinator: () =>
                   (
                     app.locals as {
@@ -9110,6 +9208,11 @@ async function runQwenServeImpl(
           })();
           sessionPrRefreshTimer = mod.startSessionPrRefreshTimer({
             workspaceRegistry,
+            observePrs: (
+              app.locals['daemonInbox'] as
+                | import('./inbox/collector.js').DaemonInbox
+                | undefined
+            )?.observePrs,
             daemonLog,
             trackBackgroundTask: (name) => inFlightTracker.trackTask(name),
             getArchiveCoordinator: () =>
@@ -9343,6 +9446,12 @@ async function runQwenServeImpl(
           }
           await workspaceRuntimeRemoval.runtimeAdded(runtimeAdded);
         },
+        onHistoryIncomplete: (entry) => {
+          daemonLog.warn(
+            'snapshot consumer history is incomplete: worktree snapshot anchors are preserved instead of reclaimed, and trust increases are not applied.',
+            { workspace: entry.workspaceCwd },
+          );
+        },
         onError: (entry, error) => {
           daemonLog.error(
             `workspace trust reconciliation failed for ${entry.workspaceCwd}`,
@@ -9451,6 +9560,7 @@ async function runQwenServeImpl(
     getChannelRestoreFailures: () => channelRestoreFailures.list(),
     getDiskSpaceSnapshot: diskSpace.getSnapshot,
     getHostMemorySnapshot: hostMemory.getSnapshot,
+    getHostResourceLimitsSnapshot: hostResources.getSnapshot,
     hostCapabilities: getHostCapabilities(),
     remoteOAuth: remoteOAuthRuntime,
     onHealthServed: deferRuntimeUntilFirstHealth
@@ -9785,6 +9895,11 @@ async function runQwenServeImpl(
       const pendingLiveDiscoveryBaseDirs = new Set<string>();
       const warnedLiveDiscoveryOwners = new Set<string>();
       let warnedLiveDiscoveryBootFailure = false;
+      const liveDiscoveryFailureState = {
+        pendingBaseDirs: pendingLiveDiscoveryBaseDirs,
+        warnedOwners: warnedLiveDiscoveryOwners,
+        warnedConfigurationFailure: false,
+      };
       const liveDiscoveryRetryDelayMs =
         deps.liveDiscoveryRetryDelayMs !== undefined &&
         Number.isFinite(deps.liveDiscoveryRetryDelayMs) &&
@@ -9851,8 +9966,8 @@ async function runQwenServeImpl(
           .then(
             async ({
               handoffLiveDiscoveryOwner,
-              LiveDiscoveryOwnerActiveError,
               LiveDiscoveryPublicationError,
+              recordLiveDiscoveryPublishFailure,
               removeLiveDiscoveryFile,
               writeLiveDiscoveryFile,
             }) => {
@@ -9869,8 +9984,15 @@ async function runQwenServeImpl(
               for (const baseDir of targetBaseDirs) {
                 pendingLiveDiscoveryBaseDirs.add(baseDir);
               }
+              const liveDiscoveryUrl = hostedHarnessPullMode
+                ? ''
+                : formatChannelWorkerDaemonUrl(
+                    optsIn.hostname,
+                    actualPort,
+                    tlsOptions !== undefined,
+                  );
               const record = {
-                url,
+                url: liveDiscoveryUrl,
                 ...(token ? { token } : {}),
                 protocolVersion: LIVE_HOST_PROTOCOL_VERSION,
                 pid: process.pid,
@@ -9931,20 +10053,12 @@ async function runQwenServeImpl(
                       });
                     }
                     await rollbackPublished();
-                    if (err instanceof LiveDiscoveryOwnerActiveError) {
-                      if (!warnedLiveDiscoveryOwners.has(runtimeBaseDir)) {
-                        warnedLiveDiscoveryOwners.add(runtimeBaseDir);
-                        daemonLog.warn(
-                          `failed to publish Live Host discovery at ${runtimeBaseDir}: ${err.message}`,
-                        );
-                      }
-                      return;
-                    }
-                    daemonLog.warn(
-                      `failed to publish Live Host discovery at ${runtimeBaseDir}: ${
-                        err instanceof Error ? err.message : String(err)
-                      }`,
+                    const warnMsg = recordLiveDiscoveryPublishFailure(
+                      err,
+                      runtimeBaseDir,
+                      liveDiscoveryFailureState,
                     );
+                    if (warnMsg) daemonLog.warn(warnMsg);
                     return;
                   }
                 }

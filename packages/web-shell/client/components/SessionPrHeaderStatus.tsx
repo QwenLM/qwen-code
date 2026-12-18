@@ -317,6 +317,8 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus(
   return <SessionPrHeaderStatusView {...props} />;
 });
 
+export { SessionPrHeaderStatusView };
+
 const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
   session,
   label,
@@ -412,7 +414,13 @@ const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
   const statusLabels: string[] = [];
   for (const labelText of [
     stateLabel,
-    ...described.items.map((item) => item.label),
+    ...described.items
+      .filter(
+        (item) =>
+          item.kind !== 'latest_comment' &&
+          !(item.kind === 'verification' && item.tone === 'muted'),
+      )
+      .map((item) => item.label),
     ...described.ariaLabels,
   ]) {
     if (labelText && !statusLabels.includes(labelText)) {

@@ -7,11 +7,16 @@
 import type {
   DaemonSessionGroupPresetColor,
   DaemonSessionPrInfo,
+  DaemonSessionRetryStatus,
   DaemonSessionSummary,
   DaemonStatusReportSession,
 } from '@qwen-code/sdk/daemon';
 import type { DaemonProductSessionContext } from '../../daemon/session/types';
 import { derivePrAttention } from '../../utils/prAttention';
+import {
+  deriveSessionStacks,
+  type SessionStackInfo,
+} from '../sidebar/session-stack';
 
 export type SessionCardStatus =
   | 'needsApproval'
@@ -55,9 +60,17 @@ export type OverviewPrSignalKind =
 export interface OverviewPrSummary {
   kind: OverviewPrSignalKind;
   prNumber: number;
+  prUrl?: string;
   count?: number;
   needsAction: boolean;
   mergedPendingCleanup: boolean;
+}
+
+export interface SessionStackImpact {
+  /** Upstream stack members with an active blocker (transitive; merged excluded). */
+  blockedUpstreamCount: number;
+  /** Downstream stack members (transitive; merged excluded). */
+  downstreamCount: number;
 }
 
 export interface SessionCard {
@@ -77,20 +90,47 @@ export interface SessionCard {
   sourceId?: string;
   worktree?: DaemonSessionSummary['worktree'];
   parentSessionId?: string;
+  /** Derived from the full session set before any overview filter runs. */
+  stack?: SessionStackInfo;
+  /** Stack-wide blocker/downstream counts derived from the full card set. */
+  stackImpact?: SessionStackImpact;
   hasActivePrompt: boolean;
   hasRunningBackgroundTasks: boolean;
   pendingPromptCount: number;
   /** True when the session is loaded in daemon memory (holds RAM / ACP slot). */
   isLive: boolean;
+  /** Live model-retry backoff state; present only while waiting to retry. */
+  retryStatus?: DaemonSessionRetryStatus;
   prSummary?: OverviewPrSummary;
   hasPrNeedsAction: boolean;
   hasPrMergedPendingCleanup: boolean;
+}
+
+export function isRetryingCard(
+  card: Pick<SessionCard, 'status' | 'retryStatus'>,
+): boolean {
+  return card.status === 'running' && card.retryStatus !== undefined;
 }
 
 export type SessionIdentity = Pick<SessionCard, 'sessionId' | 'workspaceCwd'>;
 
 export function getSessionIdentity(session: SessionIdentity): string {
   return `${session.workspaceCwd}\0${session.sessionId}`;
+}
+
+export function getStackMemberLabel(
+  card: SessionCard | undefined,
+  sessionId: string,
+): string {
+  const prs = card?.prs;
+  if (prs) {
+    for (let i = prs.length - 1; i >= 0; i -= 1) {
+      const pr = prs[i]!;
+      if (pr.source === 'review') continue;
+      return `#${pr.number}`;
+    }
+  }
+  return card?.label || sessionId.slice(0, 8);
 }
 
 export function getWorkspaceScopeKey(
@@ -181,6 +221,7 @@ export function deriveSessionPrSummary(
       consider({
         kind: 'conflict',
         prNumber: pr.number,
+        prUrl: pr.url,
         needsAction: true,
         mergedPendingCleanup: false,
       });
@@ -189,6 +230,7 @@ export function deriveSessionPrSummary(
       consider({
         kind: 'failingCi',
         prNumber: pr.number,
+        prUrl: pr.url,
         count:
           attention.failingChecksCount > 0
             ? attention.failingChecksCount
@@ -201,6 +243,7 @@ export function deriveSessionPrSummary(
       consider({
         kind: 'changesRequested',
         prNumber: pr.number,
+        prUrl: pr.url,
         needsAction: true,
         mergedPendingCleanup: false,
       });
@@ -209,6 +252,7 @@ export function deriveSessionPrSummary(
       consider({
         kind: 'unresolvedThreads',
         prNumber: pr.number,
+        prUrl: pr.url,
         count: attention.unresolvedReviewThreadsCount,
         needsAction: true,
         mergedPendingCleanup: false,
@@ -218,6 +262,7 @@ export function deriveSessionPrSummary(
       consider({
         kind: 'behind',
         prNumber: pr.number,
+        prUrl: pr.url,
         needsAction: true,
         mergedPendingCleanup: false,
       });
@@ -226,6 +271,7 @@ export function deriveSessionPrSummary(
       consider({
         kind: 'mergeBlocked',
         prNumber: pr.number,
+        prUrl: pr.url,
         needsAction: true,
         mergedPendingCleanup: false,
       });
@@ -234,6 +280,7 @@ export function deriveSessionPrSummary(
       consider({
         kind: 'mergeReady',
         prNumber: pr.number,
+        prUrl: pr.url,
         needsAction: false,
         mergedPendingCleanup: false,
       });
@@ -242,6 +289,7 @@ export function deriveSessionPrSummary(
       consider({
         kind: 'pendingCi',
         prNumber: pr.number,
+        prUrl: pr.url,
         needsAction: false,
         mergedPendingCleanup: false,
       });
@@ -255,6 +303,7 @@ export function deriveSessionPrSummary(
       ? {
           kind: 'merged' as const,
           prNumber: latestMergedPr.number,
+          prUrl: latestMergedPr.url,
           needsAction: false,
           mergedPendingCleanup: true,
         }
@@ -363,6 +412,7 @@ export function deriveSessionCards(
   const statusByIdentity = new Map(
     statusSessions.map((session) => [getSessionIdentity(session), session]),
   );
+  const stacks = deriveSessionStacks(sessions);
   const cards = sessions.map((session): SessionCard => {
     const statusSession = statusByIdentity.get(getSessionIdentity(session));
     const needsApproval =
@@ -423,19 +473,94 @@ export function deriveSessionCards(
       ...(session.parentSessionId
         ? { parentSessionId: session.parentSessionId }
         : {}),
+      ...(stacks.has(session.sessionId)
+        ? { stack: stacks.get(session.sessionId)! }
+        : {}),
       hasActivePrompt,
       hasRunningBackgroundTasks: session.hasRunningBackgroundTasks === true,
       pendingPromptCount,
       isLive: isSessionLive(session, statusSession),
+      ...(session.retryStatus ? { retryStatus: session.retryStatus } : {}),
       ...prDerived,
     };
   });
-  cards.sort((a, b) => {
+  const cardsWithImpact = attachStackImpacts(cards);
+  cardsWithImpact.sort((a, b) => {
     const byStatus = STATUS_PRIORITY[a.status] - STATUS_PRIORITY[b.status];
     if (byStatus !== 0) return byStatus;
     return (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '');
   });
-  return cards;
+  return cardsWithImpact;
+}
+
+function hasBlockingCondition(card: SessionCard): boolean {
+  return (
+    card.status === 'needsApproval' ||
+    card.status === 'askUserQuestion' ||
+    card.status === 'error' ||
+    card.hasPrNeedsAction
+  );
+}
+
+export function isStackBlockingCard(card: SessionCard): boolean {
+  return card.prSummary?.kind !== 'merged' && hasBlockingCondition(card);
+}
+
+function collectStackRelatives(
+  startIds: readonly string[],
+  nextIds: (card: SessionCard) => readonly string[] | undefined,
+  byId: ReadonlyMap<string, SessionCard>,
+): Set<string> {
+  const seen = new Set<string>();
+  const queue = [...startIds];
+  while (queue.length > 0) {
+    const id = queue.pop()!;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const card = byId.get(id);
+    for (const next of (card && nextIds(card)) || []) {
+      if (!seen.has(next)) queue.push(next);
+    }
+  }
+  return seen;
+}
+
+function attachStackImpacts(cards: SessionCard[]): SessionCard[] {
+  const byId = new Map(cards.map((card) => [card.sessionId, card]));
+  return cards.map((card) => {
+    const stack = card.stack;
+    if (!stack) return card;
+    const upstreamIds = collectStackRelatives(
+      stack.upstreamSessionIds,
+      (member) => member.stack?.upstreamSessionIds,
+      byId,
+    );
+    const downstreamIds = collectStackRelatives(
+      stack.downstreamSessionIds,
+      (member) => member.stack?.downstreamSessionIds,
+      byId,
+    );
+    let downstreamCount = 0;
+    for (const downstreamId of downstreamIds) {
+      const downstream = byId.get(downstreamId);
+      if (downstream && downstream.prSummary?.kind !== 'merged') {
+        downstreamCount += 1;
+      }
+    }
+    let blockedUpstreamCount = 0;
+    if (card.prSummary?.kind !== 'merged') {
+      for (const upstreamId of upstreamIds) {
+        const upstream = byId.get(upstreamId);
+        if (upstream && isStackBlockingCard(upstream)) {
+          blockedUpstreamCount += 1;
+        }
+      }
+    }
+    return {
+      ...card,
+      stackImpact: { blockedUpstreamCount, downstreamCount },
+    };
+  });
 }
 
 export interface OverviewChildAggregate {
@@ -445,12 +570,20 @@ export interface OverviewChildAggregate {
   running: number;
   background: number;
   prAttention: number;
+  queued: number;
+  merged: number;
+  mergeReady: number;
+  blocked: number;
+  downstreamAffected: number;
 }
+
+export type OverviewGroupKind = 'parent' | 'stack';
 
 export interface OverviewDisplayRow {
   card: SessionCard;
   depth: number;
   isGroupParent: boolean;
+  groupKind?: OverviewGroupKind;
   isExpanded: boolean;
   childAggregate?: OverviewChildAggregate;
   groupMembers?: SessionCard[];
@@ -465,6 +598,11 @@ function createEmptyAggregate(): OverviewChildAggregate {
     running: 0,
     background: 0,
     prAttention: 0,
+    queued: 0,
+    merged: 0,
+    mergeReady: 0,
+    blocked: 0,
+    downstreamAffected: 0,
   };
 }
 
@@ -473,7 +611,9 @@ function accumulateAggregate(
   card: SessionCard,
 ): void {
   aggregate.total += 1;
-  if (card.status === 'needsApproval' || card.status === 'askUserQuestion') {
+  const waitingOnUser =
+    card.status === 'needsApproval' || card.status === 'askUserQuestion';
+  if (waitingOnUser) {
     aggregate.attention += 1;
   } else if (card.status === 'error') {
     aggregate.error += 1;
@@ -482,29 +622,212 @@ function accumulateAggregate(
   }
   if (card.hasRunningBackgroundTasks) aggregate.background += 1;
   if (card.hasPrNeedsAction) aggregate.prAttention += 1;
+  if (hasBlockingCondition(card)) {
+    aggregate.blocked += 1;
+  }
+  aggregate.queued += card.pendingPromptCount;
+  if (card.prSummary?.kind === 'merged') aggregate.merged += 1;
+  if (card.prSummary?.kind === 'mergeReady') aggregate.mergeReady += 1;
+  if ((card.stackImpact?.blockedUpstreamCount ?? 0) > 0) {
+    aggregate.downstreamAffected += 1;
+  }
 }
 
 function scopedParentLookupKey(scopeKey: string, sessionId: string): string {
   return `${scopeKey}\0${sessionId}`;
 }
 
+interface StackGroupEntry {
+  kind: 'group';
+  root: SessionCard;
+  members: SessionCard[];
+  aggregate: OverviewChildAggregate;
+  minPriority: number;
+  latestUpdated: string;
+  earliestUpdated: string;
+}
+
+interface StackSoloEntry {
+  kind: 'solo';
+  card: SessionCard;
+  minPriority: number;
+  latestUpdated: string;
+  earliestUpdated: string;
+}
+
+function buildStackGroupedRows(
+  cards: readonly SessionCard[],
+  expandedGroupIds: ReadonlySet<string>,
+  sortByTime: 'asc' | 'desc' | undefined,
+): OverviewDisplayRow[] {
+  const groups = new Map<
+    string,
+    { chain: readonly string[]; cards: SessionCard[] }
+  >();
+  const solo: SessionCard[] = [];
+  for (const card of cards) {
+    const stack = card.stack;
+    if (!stack || stack.stackSize < 2) {
+      solo.push(card);
+      continue;
+    }
+    const key = stack.stackChain.join('\u0000');
+    const group = groups.get(key);
+    if (group) group.cards.push(card);
+    else groups.set(key, { chain: stack.stackChain, cards: [card] });
+  }
+
+  const entries: Array<StackGroupEntry | StackSoloEntry> = solo.map((card) => ({
+    kind: 'solo' as const,
+    card,
+    minPriority: STATUS_PRIORITY[card.status],
+    latestUpdated: card.updatedAt ?? '',
+    earliestUpdated: card.updatedAt ?? '',
+  }));
+  for (const group of groups.values()) {
+    const byId = new Map(group.cards.map((card) => [card.sessionId, card]));
+    const members: SessionCard[] = [];
+    for (const sessionId of group.chain) {
+      const card = byId.get(sessionId);
+      if (!card) continue;
+      members.push(card);
+      byId.delete(sessionId);
+    }
+    for (const card of byId.values()) members.push(card);
+    if (members.length < 2) {
+      const card = members[0]!;
+      entries.push({
+        kind: 'solo',
+        card,
+        minPriority: STATUS_PRIORITY[card.status],
+        latestUpdated: card.updatedAt ?? '',
+        earliestUpdated: card.updatedAt ?? '',
+      });
+      continue;
+    }
+    const root = members[0]!;
+    const aggregate = createEmptyAggregate();
+    let minPriority = STATUS_PRIORITY[root.status];
+    let latestUpdated = root.updatedAt ?? '';
+    let earliestUpdated = latestUpdated;
+    for (const member of members) {
+      accumulateAggregate(aggregate, member);
+      minPriority = Math.min(minPriority, STATUS_PRIORITY[member.status]);
+      const updated = member.updatedAt ?? '';
+      if (updated > latestUpdated) latestUpdated = updated;
+      if (updated < earliestUpdated) earliestUpdated = updated;
+    }
+    entries.push({
+      kind: 'group',
+      root,
+      members,
+      aggregate,
+      minPriority,
+      latestUpdated,
+      earliestUpdated,
+    });
+  }
+
+  entries.sort((a, b) => {
+    if (sortByTime) {
+      const aTime = sortByTime === 'desc' ? a.latestUpdated : a.earliestUpdated;
+      const bTime = sortByTime === 'desc' ? b.latestUpdated : b.earliestUpdated;
+      const cmp =
+        sortByTime === 'asc'
+          ? aTime.localeCompare(bTime)
+          : bTime.localeCompare(aTime);
+      if (cmp !== 0) return cmp;
+    } else {
+      if (a.minPriority !== b.minPriority) {
+        return a.minPriority - b.minPriority;
+      }
+      const byTime = b.latestUpdated.localeCompare(a.latestUpdated);
+      if (byTime !== 0) return byTime;
+    }
+    const aKey = a.kind === 'group' ? a.root.sessionId : a.card.sessionId;
+    const bKey = b.kind === 'group' ? b.root.sessionId : b.card.sessionId;
+    return aKey.localeCompare(bKey);
+  });
+
+  const rows: OverviewDisplayRow[] = [];
+  for (const entry of entries) {
+    if (entry.kind === 'solo') {
+      rows.push({
+        card: entry.card,
+        depth: 0,
+        isGroupParent: false,
+        isExpanded: false,
+        isOrphanChild: false,
+      });
+      continue;
+    }
+    const rootIdentity = getSessionIdentity(entry.root);
+    const isExpanded = expandedGroupIds.has(rootIdentity);
+    rows.push({
+      card: entry.root,
+      depth: 0,
+      isGroupParent: true,
+      groupKind: 'stack',
+      isExpanded,
+      childAggregate: entry.aggregate,
+      groupMembers: entry.members,
+      isOrphanChild: false,
+    });
+    if (!isExpanded) continue;
+    for (const member of entry.members.slice(1)) {
+      rows.push({
+        card: member,
+        depth: 1,
+        isGroupParent: false,
+        isExpanded: false,
+        isOrphanChild: false,
+      });
+    }
+  }
+  return rows;
+}
+
+function compareCardsByTime(
+  a: Pick<SessionCard, 'updatedAt'>,
+  b: Pick<SessionCard, 'updatedAt'>,
+  sortByTime: 'asc' | 'desc',
+): number {
+  const aTime = a.updatedAt ?? '';
+  const bTime = b.updatedAt ?? '';
+  return sortByTime === 'asc'
+    ? aTime.localeCompare(bTime)
+    : bTime.localeCompare(aTime);
+}
+
 export function buildOverviewDisplayRows(
   cards: readonly SessionCard[],
   options: {
     groupByParent: boolean;
+    groupByStack?: boolean;
     expandedParentIds: ReadonlySet<string>;
     sortByTime?: 'asc' | 'desc';
   },
 ): OverviewDisplayRow[] {
-  const { groupByParent, expandedParentIds, sortByTime } = options;
-  if (!groupByParent) {
-    return cards.map((card) => ({
+  const {
+    groupByParent,
+    groupByStack = false,
+    expandedParentIds,
+    sortByTime,
+  } = options;
+  if (!groupByParent && !groupByStack) {
+    const ordered = sortByTime
+      ? [...cards].sort((a, b) => compareCardsByTime(a, b, sortByTime))
+      : cards;
+    return ordered.map((card) => ({
       card,
       depth: 0,
       isGroupParent: false,
       isExpanded: false,
       isOrphanChild: false,
     }));
+  }
+  if (groupByStack) {
+    return buildStackGroupedRows(cards, expandedParentIds, sortByTime);
   }
 
   const byScopedId = new Map<string, SessionCard>();
@@ -613,12 +936,7 @@ export function buildOverviewDisplayRows(
     const aId = getSessionIdentity(a);
     const bId = getSessionIdentity(b);
     if (sortByTime) {
-      const aTime = a.updatedAt ?? '';
-      const bTime = b.updatedAt ?? '';
-      const cmp =
-        sortByTime === 'asc'
-          ? aTime.localeCompare(bTime)
-          : bTime.localeCompare(aTime);
+      const cmp = compareCardsByTime(a, b, sortByTime);
       if (cmp !== 0) return cmp;
     } else {
       const byPriority =
@@ -646,6 +964,7 @@ export function buildOverviewDisplayRows(
       isExpanded,
       ...(isGroupParent
         ? {
+            groupKind: 'parent' as const,
             childAggregate: aggregates.get(rootIdentity),
             groupMembers: [root, ...children],
           }
@@ -655,11 +974,7 @@ export function buildOverviewDisplayRows(
     if (isExpanded) {
       const orderedChildren = [...children].sort((a, b) => {
         if (sortByTime) {
-          const aTime = a.updatedAt ?? '';
-          const bTime = b.updatedAt ?? '';
-          return sortByTime === 'asc'
-            ? aTime.localeCompare(bTime)
-            : bTime.localeCompare(aTime);
+          return compareCardsByTime(a, b, sortByTime);
         }
         const byStatus = STATUS_PRIORITY[a.status] - STATUS_PRIORITY[b.status];
         if (byStatus !== 0) return byStatus;
@@ -680,24 +995,41 @@ export function buildOverviewDisplayRows(
   return rows;
 }
 
+export type OverviewGrouping = 'flat' | 'parent' | 'stack';
+
+// The key predates stack grouping; it stores '1' (parent), 'stack', or '0'
+// so a saved parent-grouping preference survives the added mode.
 const GROUP_BY_PARENT_STORAGE_KEY =
   'qwen-web-shell-session-overview-group-by-parent';
 
-export function readGroupByParentPreference(): boolean {
+export function readOverviewGroupingPreference(): OverviewGrouping {
   try {
-    return window.localStorage.getItem(GROUP_BY_PARENT_STORAGE_KEY) === '1';
+    const stored = window.localStorage.getItem(GROUP_BY_PARENT_STORAGE_KEY);
+    if (stored === '1') return 'parent';
+    if (stored === 'stack') return 'stack';
+    return 'flat';
   } catch {
-    return false;
+    return 'flat';
   }
 }
 
-export function writeGroupByParentPreference(enabled: boolean): void {
+export function writeOverviewGroupingPreference(
+  grouping: OverviewGrouping,
+): void {
   try {
     window.localStorage.setItem(
       GROUP_BY_PARENT_STORAGE_KEY,
-      enabled ? '1' : '0',
+      grouping === 'parent' ? '1' : grouping === 'stack' ? 'stack' : '0',
     );
   } catch {
     // Ignore storage quota or sandbox restrictions.
   }
+}
+
+export function readGroupByParentPreference(): boolean {
+  return readOverviewGroupingPreference() === 'parent';
+}
+
+export function writeGroupByParentPreference(enabled: boolean): void {
+  writeOverviewGroupingPreference(enabled ? 'parent' : 'flat');
 }
