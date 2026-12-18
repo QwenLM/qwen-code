@@ -14,7 +14,10 @@
   border: 1px solid var(--border);
   background: transparent;
   color: var(--foreground);
-  font-size: var(--web-shell-text-sm, 13px);
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
@@ -44,7 +47,10 @@
   gap: 10px;
   width: 100%;
   padding: 7px 10px;
-  font-size: var(--web-shell-text-sm, 13px);
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   cursor: pointer;
 }
 
@@ -58,6 +64,9 @@
 
 .menuItemTag {
   flex: 0 0 auto;
-  font-size: var(--web-shell-text-2xs, 11px);
+  font-size: var(
+    --web-shell-text-2xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
 }

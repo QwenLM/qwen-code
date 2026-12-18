@@ -8,7 +8,10 @@
   border: 1px solid color-mix(in srgb, var(--primary) 45%, transparent);
   background: color-mix(in srgb, var(--primary) 14%, transparent);
   color: var(--primary);
-  font-size: var(--web-shell-text-2xs, 11px);
+  font-size: var(
+    --web-shell-text-2xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   line-height: 1;
   font-variant-numeric: tabular-nums;
