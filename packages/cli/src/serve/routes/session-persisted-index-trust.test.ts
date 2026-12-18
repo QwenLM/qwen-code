@@ -556,7 +556,11 @@ describe('daemon-local transcript routes persisted index cache trust boundary (R
     const modes: TurnProjectionModeEvent[] = [];
     setSessionTranscriptTurnProjectionModeHookForTest((e) => modes.push(e));
 
-    const diskRes = await request(app).get(`/session/${sid}/turn-index`);
+    // Distinct query material avoids the route response cache so this still
+    // exercises the core projection disk-hit path.
+    const diskRes = await request(app).get(
+      `/session/${sid}/turn-index?limit=50`,
+    );
     expect(diskRes.status).toBe(200);
     expect(diskRes.body.totalTurns).toBe(1);
     expect(modes.map((e) => e.mode)).toEqual(['disk_hit']);
@@ -635,7 +639,7 @@ describe('daemon-local transcript routes persisted index cache trust boundary (R
     clearSessionTranscriptIndexCacheEntriesForTest();
     modes.length = 0;
     const coldTurnRes = await request(app).get(
-      `/workspaces/primary/session/${sid}/turn-index`,
+      `/workspaces/primary/session/${sid}/turn-index?limit=50`,
     );
     expect(coldTurnRes.status).toBe(200);
     expect(coldTurnRes.body.totalTurns).toBe(2);

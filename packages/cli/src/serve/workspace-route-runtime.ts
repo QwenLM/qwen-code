@@ -16,7 +16,7 @@ import {
   assertWorktreeRootContainment,
   parseWorktreeRoot,
 } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
-import { isWithinRoot } from '../config/path-comparison.js';
+import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import {
   canonicalizeWorkspace,
   canonicalizeWorkspaceAsync,
@@ -410,6 +410,73 @@ export function sendDaemonDrainingError(
     code: 'daemon_draining',
   });
   return true;
+}
+
+export type WorkspaceDiagnosticsResolution =
+  | { ok: true; entry: WorkspaceEntry; runtime: WorkspaceRuntime }
+  | {
+      ok: false;
+      reason: 'not_found' | 'internal' | 'not_active' | 'untrusted';
+      entry?: WorkspaceEntry;
+    };
+
+function classifyDiagnosticsEntry(
+  entry: WorkspaceEntry,
+): WorkspaceDiagnosticsResolution {
+  if (entry.internal) return { ok: false, reason: 'internal', entry };
+  const runtime =
+    entry.state === 'active' && entry.current?.guard?.closed !== true
+      ? entry.current?.runtime
+      : undefined;
+  if (!runtime) return { ok: false, reason: 'not_active', entry };
+  if (!runtime.trusted) return { ok: false, reason: 'untrusted', entry };
+  return { ok: true, entry, runtime };
+}
+
+/**
+ * Resolve a `?workspace=` selector for read-only diagnostics. Fail-closed:
+ * internal, non-active, untrusted, and unknown selectors are reported instead
+ * of falling back to the primary runtime.
+ */
+export function resolveWorkspaceEntryForDiagnostics(
+  registry: WorkspaceRegistry,
+  selector: string,
+): WorkspaceDiagnosticsResolution {
+  const managedById = registry.getManagedEntryByWorkspaceId?.(selector);
+  if (managedById) return classifyDiagnosticsEntry(managedById);
+
+  const publicEntry = resolveWorkspaceEntryBySelector(registry, selector);
+  if (publicEntry) return classifyDiagnosticsEntry(publicEntry);
+
+  if (isPortableAbsolutePath(selector)) {
+    const managedExact = registry.getManagedEntryByWorkspaceCwd?.(selector);
+    if (managedExact) return classifyDiagnosticsEntry(managedExact);
+    if (path.isAbsolute(selector) && !isUncPath(selector)) {
+      const entries = registry.listAllEntries?.() ?? [];
+      try {
+        const canonicalSelector = canonicalizeWorkspace(selector);
+        for (const candidate of entries) {
+          if (candidate.internal !== true) continue;
+          if (candidate.workspaceCwd === selector) {
+            return classifyDiagnosticsEntry(candidate);
+          }
+          try {
+            if (
+              canonicalizeWorkspace(candidate.workspaceCwd) ===
+              canonicalSelector
+            ) {
+              return classifyDiagnosticsEntry(candidate);
+            }
+          } catch {
+            // Unreadable candidates cannot match a canonical path.
+          }
+        }
+      } catch {
+        // Fall through to not_found for unresolvable paths.
+      }
+    }
+  }
+  return { ok: false, reason: 'not_found' };
 }
 
 export function sendWorkspaceRuntimeUnavailable(

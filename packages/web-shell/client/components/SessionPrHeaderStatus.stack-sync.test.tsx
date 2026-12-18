@@ -15,6 +15,7 @@ const catalog = vi.hoisted(() => ({ sessions: [] as DaemonSessionSummary[] }));
 
 vi.mock('../session-catalog/session-catalog-hooks', () => ({
   useSessionCatalogQuery: () => ({ sessions: catalog.sessions }),
+  useSessionCatalogController: () => ({ refreshWorkspace: vi.fn() }),
 }));
 vi.mock('../hooks/useExternalLinkOpener', () => ({
   useExternalLinkOpener: () => () => false,

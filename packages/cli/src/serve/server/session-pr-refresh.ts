@@ -124,6 +124,7 @@ export type SessionPrArchiveLane = Pick<
 >;
 
 export interface SessionPrRefreshOptions {
+  observePrs?: import('../inbox/collector.js').DaemonInbox['observePrs'];
   /**
    * Serialises each sidecar commit with archive/delete of the same session.
    * Omitted only by callers that own no coordinator (tests); the daemon
@@ -408,6 +409,7 @@ async function recordListedPrStates(
                     state,
                     headSha: base.headSha,
                     checks: base.checks ?? 'none',
+                    partial: true,
                   },
                   observedAt,
                   events,
@@ -446,6 +448,9 @@ async function recordListedPrStates(
             ...base,
             state,
             observedAt,
+            ...(detection?.state.evalState !== undefined
+              ? { evalState: detection.state.evalState }
+              : {}),
             ...(detection?.state.pending !== undefined
               ? { pending: detection.state.pending }
               : {}),
@@ -515,6 +520,9 @@ function activityFromWatchState(
     ...(state.latestComment !== undefined
       ? { latestComment: { ...state.latestComment } }
       : {}),
+    ...(state.verification !== undefined
+      ? { verification: { ...state.verification } }
+      : {}),
     ...(state.unresolvedReviewThreads !== undefined
       ? { unresolvedReviewThreads: state.unresolvedReviewThreads }
       : {}),
@@ -581,6 +589,85 @@ async function watchProjectionForBinding(
             previousActivity.approvedByTotal !== undefined
           ) {
             activity.approvedByTotal = previousActivity.approvedByTotal;
+          }
+        }
+        // Verification rides the comment query alongside commentsObservedAt.
+        // Keep the entire comment slice at the sidecar's fresher stamp when the
+        // watch snapshot's comment observation is strictly older (or absent) so
+        // a stale verdict cannot overwrite a fresher one and a second sweep
+        // under continued comment-read failures cannot self-certify and drop it.
+        const sidecarCommentsAt = previousActivity.commentsObservedAt
+          ? Date.parse(previousActivity.commentsObservedAt)
+          : NaN;
+        const watchCommentsAt = activity.commentsObservedAt
+          ? Date.parse(activity.commentsObservedAt)
+          : NaN;
+        const watchHasNewerComments =
+          Number.isFinite(watchCommentsAt) &&
+          (!Number.isFinite(sidecarCommentsAt) ||
+            watchCommentsAt > sidecarCommentsAt);
+        const watchHasOlderComments =
+          Number.isFinite(sidecarCommentsAt) &&
+          (!Number.isFinite(watchCommentsAt) ||
+            watchCommentsAt < sidecarCommentsAt);
+        if (watchHasOlderComments) {
+          activity.commentsObservedAt = previousActivity.commentsObservedAt;
+          if (previousActivity.approvedBy !== undefined) {
+            activity.approvedBy = [...previousActivity.approvedBy];
+          } else {
+            delete activity.approvedBy;
+          }
+          if (previousActivity.approvedByTotal !== undefined) {
+            activity.approvedByTotal = previousActivity.approvedByTotal;
+          } else {
+            delete activity.approvedByTotal;
+          }
+          if (previousActivity.latestComment !== undefined) {
+            activity.latestComment = { ...previousActivity.latestComment };
+          } else {
+            delete activity.latestComment;
+          }
+          if (previousActivity.verification !== undefined) {
+            activity.verification = { ...previousActivity.verification };
+          } else {
+            delete activity.verification;
+          }
+          if (previousActivity.unresolvedReviewThreads !== undefined) {
+            activity.unresolvedReviewThreads =
+              previousActivity.unresolvedReviewThreads;
+          } else {
+            delete activity.unresolvedReviewThreads;
+          }
+          if (previousActivity.unresolvedReviewThreadsTruncated !== undefined) {
+            activity.unresolvedReviewThreadsTruncated =
+              previousActivity.unresolvedReviewThreadsTruncated;
+          } else {
+            delete activity.unresolvedReviewThreadsTruncated;
+          }
+        } else if (!watchHasNewerComments) {
+          // Equal comment timestamps (or neither carries commentsObservedAt):
+          // require a strictly newer comment observation to clear a verdict,
+          // and keep the fresher verification.updatedAt when both exist.
+          if (
+            activity.verification === undefined &&
+            previousActivity.verification !== undefined
+          ) {
+            activity.verification = { ...previousActivity.verification };
+          } else if (
+            activity.verification !== undefined &&
+            previousActivity.verification !== undefined
+          ) {
+            const prevUpdatedAt = Date.parse(
+              previousActivity.verification.updatedAt,
+            );
+            const nextUpdatedAt = Date.parse(activity.verification.updatedAt);
+            if (
+              Number.isFinite(prevUpdatedAt) &&
+              Number.isFinite(nextUpdatedAt) &&
+              prevUpdatedAt > nextUpdatedAt
+            ) {
+              activity.verification = { ...previousActivity.verification };
+            }
           }
         }
       }
@@ -769,6 +856,7 @@ export async function refreshWorkspaceSessionPrStates(
   const pendingNumbers: Array<{
     sessionId: string;
     prPath: string;
+    active: boolean;
     numbers: number[];
     /** Every stored URL per pending number — the Aone refreshability filter. */
     urls: Map<number, string[]>;
@@ -832,6 +920,8 @@ export async function refreshWorkspaceSessionPrStates(
         archiveState,
       );
       const prs = sidecar.prs;
+      if (archiveState === 'active')
+        options.observePrs?.(runtime, sessionId, prs.map(toSessionPrInfo));
       scanned += 1;
       const pending = prs.filter(
         // Only merged is terminal: closed PRs can be reopened, so they
@@ -861,6 +951,7 @@ export async function refreshWorkspaceSessionPrStates(
         pendingNumbers.push({
           sessionId,
           prPath,
+          active: archiveState === 'active',
           numbers: pending.map((p) => p.number),
           urls,
           issueEntries,
@@ -1517,6 +1608,17 @@ export async function refreshWorkspaceSessionPrStates(
           commitOpts,
         );
       }
+      if (count && target.active && options.observePrs) {
+        const committed = await readSessionPrsDetailed(target.prPath).catch(
+          () => undefined,
+        );
+        if (committed?.status === 'ok')
+          options.observePrs(
+            runtime,
+            target.sessionId,
+            committed.prs.map(toSessionPrInfo),
+          );
+      }
       return count;
     };
     try {
@@ -1847,6 +1949,7 @@ export async function refreshBoundSessionPr(
  * Returns undefined when disabled via `QWEN_SESSION_PR_REFRESH_MINUTES=0`.
  */
 export function startSessionPrRefreshTimer(deps: {
+  observePrs?: SessionPrRefreshOptions['observePrs'];
   workspaceRegistry: WorkspaceRegistry;
   daemonLog?: DaemonLogger;
   env?: Readonly<Record<string, string | undefined>>;
@@ -2171,6 +2274,7 @@ export function startSessionPrRefreshTimer(deps: {
             undefined,
             {
               archiveCoordinator,
+              observePrs: deps.observePrs,
               sweepStart,
               repoSweepStart:
                 fallbackRepoOffsets.get(runtime.workspaceCwd) ?? 0,

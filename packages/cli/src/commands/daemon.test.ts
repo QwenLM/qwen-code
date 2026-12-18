@@ -101,7 +101,7 @@ describe('qwen daemon command', () => {
     expect(typeof daemonCommand.handler).toBe('function');
   });
 
-  it('registers start, status, logs, stop, restart, token and link subcommands', () => {
+  it('registers start, status, logs, stop, restart, token, cleanup, link and workspace subcommands', () => {
     const mockYargs = {
       command: vi.fn().mockReturnThis(),
       demandCommand: vi.fn().mockReturnThis(),
@@ -114,7 +114,17 @@ describe('qwen daemon command', () => {
     builder(mockYargs as unknown as Argv);
 
     expect(mockYargs.command.mock.calls.map((call) => call[0].command)).toEqual(
-      ['start', 'status', 'logs', 'stop', 'restart', 'token', 'link'],
+      [
+        'start',
+        'status',
+        'logs',
+        'stop',
+        'restart',
+        'token',
+        'cleanup',
+        'link',
+        'workspace',
+      ],
     );
   });
 
@@ -1387,6 +1397,8 @@ describe('qwen daemon command', () => {
         PATH: '/bin',
         QWEN_SERVER_TOKEN: 'old',
         QWEN_CODE_SESSION_ID: 'sid',
+        QWEN_CODE_PROMPT_ID: 'pid',
+        QWEN_CODE_TOOL_CALL_ID: 'cid',
         QWEN_CODE_SERVE: '1',
         QWEN_CODE_MANAGED_RUNTIME: '1',
         QWEN_DAEMON_TOKEN: 'daemon',
@@ -1397,6 +1409,8 @@ describe('qwen daemon command', () => {
     expect(env['PATH']).toBe('/bin');
     expect(env['QWEN_SERVER_TOKEN']).toBe('new-token');
     expect(env['QWEN_CODE_SESSION_ID']).toBeUndefined();
+    expect(env['QWEN_CODE_PROMPT_ID']).toBeUndefined();
+    expect(env['QWEN_CODE_TOOL_CALL_ID']).toBeUndefined();
     expect(env['QWEN_CODE_SERVE']).toBeUndefined();
     expect(env['QWEN_CODE_MANAGED_RUNTIME']).toBeUndefined();
     expect(env['QWEN_DAEMON_TOKEN']).toBeUndefined();

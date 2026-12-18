@@ -123,6 +123,11 @@ export * from './tools/tools.js';
 export * from './tools/mcp-client.js';
 export * from './tools/mcp-stderr-buffer.js';
 export * from './tools/mcp-client-manager.js';
+export {
+  expandMcpEnvString,
+  resolveProjectMcpServerEnvVars,
+  setMcpEnvSourceFilter,
+} from './tools/mcp-env-resolver.js';
 // Shared MCP resource content formatter (used by the `@` injection path and
 // the read_mcp_resource tool).
 export * from './tools/mcp-resource-content.js';
@@ -470,6 +475,18 @@ export {
 } from './services/session-turn-state.js';
 export * from './services/session-writer-lease.js';
 export {
+  compactSessionTranscript,
+  inspectSessionTranscriptCompaction,
+  tryAutoCompactOversizedTranscript,
+} from './services/session-transcript-compactor.js';
+export type {
+  CompactSessionTranscriptOptions,
+  SessionTranscriptCompactionInspection,
+  SessionTranscriptCompactResult,
+  SessionTranscriptCompactStatus,
+  TryAutoCompactOptions,
+} from './services/session-transcript-compactor.js';
+export {
   decodeSessionTranscriptCursor,
   decodeSessionTranscriptSnapshot,
   encodeSessionTranscriptCursor,
@@ -621,6 +638,7 @@ export * from './utils/toolResultDisplayCompaction.js';
 // Production code: config.getMemoryManager().method(...)
 // Tests: new MemoryManager()
 export * from './memory/manager.js';
+export * from './memory/automatic-memory-policy.js';
 export { getExtractNoopSkipTurns } from './memory/extract-cadence.js';
 
 // Foundational utilities (paths, storage scaffold, type definitions, constants)

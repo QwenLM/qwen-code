@@ -185,6 +185,12 @@ npm run preflight  # Full check: clean → install → format → lint → build
   files over 1,000 lines, and blocks new test files over 2,500 lines or net
   additions of >30 lines to existing files over 2,500 lines (editing existing
   assertions stays allowed; maintainers can bypass with `large-test-approved`).
+  Across `packages/`, PRs adding >=2,000 net test lines trigger a growth
+  warning and >4,000 net test lines block CI unless labeled
+  `large-test-approved` (test files outside `packages/`, such as under
+  `integration-tests/`, `scripts/tests/`, and `.github/scripts/`, remain
+  guarded by the per-file size check); Linux unit test shards also warn on
+  PR-touched test files exceeding 15s or individual test cases exceeding 3s.
 - **File naming**: `PascalCase.tsx` for React components, `kebab-case.ts` for
   `.ts` files in `packages/core` and `packages/cli` (enforced by ESLint). Existing camelCase files are allowlisted in `eslint.legacy-filenames.mjs`; rename opportunistically when touching them, updating all imports in the same commit (note: renames lose `git blame` history).
 - **Comments**: Default to none. Add only when _why_ is non-obvious; don't delete existing ones as cleanup.

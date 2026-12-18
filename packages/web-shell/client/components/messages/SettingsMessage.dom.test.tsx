@@ -1421,7 +1421,7 @@ describe('SettingsMessage user-scope editing', () => {
     expect(container.textContent).not.toContain('Compact Mode');
   });
 
-  it('keeps model.reasoningEffort out of the generic settings panel', () => {
+  it('offers the daemon reasoning tiers as a default model setting', async () => {
     const setValue = vi.fn(() =>
       Promise.resolve({} as DaemonSettingUpdateResult),
     );
@@ -1432,18 +1432,26 @@ describe('SettingsMessage user-scope editing', () => {
       category: 'Model',
       requiresRestart: false,
       default: undefined,
-      options: [{ value: 'none', label: 'None' }],
+      options: [{ value: 'high', label: 'High' }],
       values: { effective: undefined },
     };
-    const container = renderPanel(
-      makeState([boolSetting(), reasoningEffort], setValue),
+    const container = renderPanel(makeState([reasoningEffort], setValue));
+    const trigger = container.querySelector<HTMLButtonElement>(
+      'button[role="combobox"]',
+    )!;
+    expect(trigger.textContent).toContain('Not set');
+    await act(async () => trigger.click());
+    const option = document.querySelector<HTMLElement>('[role="option"]')!;
+    expect(option.textContent).toBe('High');
+    await act(async () => option.click());
+    expect(setValue).toHaveBeenCalledWith(
+      'workspace',
+      'model.reasoningEffort',
+      'high',
     );
-
-    expect(container.textContent).toContain('Test Flag');
-    expect(container.textContent).not.toContain('Reasoning Effort');
   });
 
-  it('renders the model-management block inside the Model category', () => {
+  it('shows connected models and Add Model before Fast Model', () => {
     const setValue = vi.fn(() =>
       Promise.resolve({} as DaemonSettingUpdateResult),
     );
@@ -1455,10 +1463,10 @@ describe('SettingsMessage user-scope editing', () => {
     const block = container.querySelector('[data-testid="model-management"]');
     expect(block).toBeTruthy();
     expect(block?.textContent).toContain('GPT-4o');
-    // Ordinary rows exist, so the category card renders above the block with
-    // the paired mt-4 spacing.
-    expect(container.querySelector('[data-slot="card"]')).toBeTruthy();
-    expect(block?.parentElement?.className).toContain('mt-4');
+    expect(block?.textContent).toContain('+ Add Model');
+    const card = block?.parentElement?.nextElementSibling;
+    expect(card?.textContent).toContain('Fast Model');
+    expect(block?.parentElement?.className).toContain('mb-4');
   });
   it('keeps the model list and selection when ordinary Model fields are excluded', () => {
     const modelManagementSectionProps = makeModelManagement();
@@ -1471,24 +1479,11 @@ describe('SettingsMessage user-scope editing', () => {
     expect(container.textContent).not.toContain('Fast Model');
     const block = container.querySelector('[data-testid="model-management"]');
     expect(block?.textContent).toContain('GPT-4o');
-    const actions = block!.querySelector<HTMLButtonElement>(
-      'button[aria-label="Model actions · GPT-4o"]',
+    const radio = block!.querySelector<HTMLInputElement>(
+      'input[aria-label="GPT-4o · Default"]',
     );
-    expect(actions).toBeTruthy();
-    act(() => {
-      actions!.dispatchEvent(
-        new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
-      );
-    });
-    const setCurrent = Array.from(
-      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
-    ).find((item) => item.textContent === 'Set current');
-    expect(setCurrent).toBeTruthy();
-    act(() => {
-      setCurrent!.dispatchEvent(
-        new MouseEvent('click', { bubbles: true, button: 0 }),
-      );
-    });
+    expect(radio).toBeTruthy();
+    act(() => radio!.click());
     expect(modelManagementSectionProps.onSelectModel).toHaveBeenCalledWith(
       'gpt-4o(openai)',
     );
@@ -1677,10 +1672,8 @@ describe('SettingsMessage user-scope editing', () => {
     expect(
       container.querySelector('[aria-current="page"]')?.textContent,
     ).toContain('1');
-    // With zero ordinary rows the category card is skipped entirely, and the
-    // block loses the mt-4 offset that separates it from the card.
     expect(container.querySelector('[data-slot="card"]')).toBeNull();
-    expect(block?.parentElement?.className ?? '').not.toContain('mt-4');
+    expect(block?.parentElement?.className ?? '').not.toContain('mb-4');
   });
 
   it('does not invent a Model category during the initial settings load', () => {
@@ -1720,6 +1713,17 @@ describe('SettingsMessage user-scope editing', () => {
     );
     // Two ordinary Model rows plus the management card: the badge reads 2.
     expect(modelNav?.textContent).toContain('2');
+    expect(container.textContent).toContain('Auxiliary models');
+    expect(container.textContent).toContain('Fast Model');
+    const advanced = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(
+        '[data-slot="collapsible-trigger"]',
+      ),
+    ).find((button) => button.textContent?.trim() === 'Advanced settings');
+    expect(advanced).toBeDefined();
+    expect(container.textContent).not.toContain('Model Fallbacks');
+    act(() => advanced?.click());
+    expect(container.textContent).toContain('Model Fallbacks');
   });
 
   it('confines the model-management block to the Model category', () => {

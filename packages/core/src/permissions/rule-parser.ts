@@ -2089,7 +2089,7 @@ export interface PathMatchContext {
  *    - `command`: Shell glob matching with word boundary & operator awareness
  *    - `path`: Gitignore-style file path matching (*, **)
  *    - `domain`: Domain matching for WebFetch
- *    - `literal`: Exact string match (for Agent subagent names, etc.)
+ *    - `literal`: Exact string match (case-insensitive for Agent subagent names)
  *
  * @param rule - The parsed permission rule
  * @param toolName - The canonical tool name being checked
@@ -2219,7 +2219,11 @@ export function matchesRule(
       case 'literal':
       default: {
         const value = command ?? specifier;
-        specifierMatched = value !== undefined && value === rule.specifier;
+        specifierMatched =
+          value !== undefined &&
+          (canonicalCtxToolName === 'agent'
+            ? value.toLowerCase() === rule.specifier.toLowerCase()
+            : value === rule.specifier);
         break;
       }
     }

@@ -5,6 +5,7 @@
  */
 
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import readline from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { createDebugLogger } from '../utils/debugLogger.js';
@@ -1087,6 +1088,23 @@ function buildSupplementsFromPostRunEvents(
 }
 
 /**
+ * Stable fixed-size digest for an excluded-request-ID set, used purely as a
+ * cache-key equality token. Replaces raw serialized ID arrays (hundreds of KB
+ * per long session) so `usage-summary.v2.json` stays compact.
+ */
+export function computeExcludedRequestIdsKey(
+  ids: ReadonlySet<string> | undefined,
+): string | undefined {
+  if (!ids) return undefined;
+  const hash = createHash('sha256');
+  const sorted = [...ids].sort();
+  for (const id of sorted) {
+    hash.update(`${id.length}:${id}\n`);
+  }
+  return `sha256:${hash.digest('hex')}`;
+}
+
+/**
  * Reconstructs the exact `UsageSummaryRecord` + replay timing metadata that
  * `summarizeTranscriptFile` produces for an unbounded or `afterMs`-scoped
  * transcript.
@@ -1096,6 +1114,7 @@ export function buildTranscriptSummaryFromRustData(
   projectKey: string | undefined,
   afterMs?: number,
   excludedRequestIds?: ReadonlySet<string>,
+  canonicalProject?: string,
 ): {
   sessionId: string;
   projectKey?: string;
@@ -1106,12 +1125,12 @@ export function buildTranscriptSummaryFromRustData(
   record: UsageSummaryRecord | null;
   supplements?: UsageSummaryRecord[];
 } {
-  const excludedRequestIdsKey = excludedRequestIds
-    ? JSON.stringify([...excludedRequestIds].sort())
-    : undefined;
+  const project = canonicalProject ?? data.cwd;
+  const excludedRequestIdsKey =
+    computeExcludedRequestIdsKey(excludedRequestIds);
   const supplements = buildSupplementsFromPostRunEvents(
     data.sessionId,
-    data.cwd,
+    project,
     data.postRunApiEvents,
     excludedRequestIds,
   );
@@ -1184,7 +1203,7 @@ export function buildTranscriptSummaryFromRustData(
     sessionId: data.sessionId,
     timestamp: endTime,
     startTime,
-    project: data.cwd,
+    project,
     durationMs: endTime - startTime,
     totalLatencyMs,
     models,
