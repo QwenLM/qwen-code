@@ -29,7 +29,7 @@ import {
 } from './server.js';
 import { getServeAppLifecycle } from './serve-app-lifecycle.js';
 import { ChannelDeliveryAuthorizationStore } from './channel-delivery-authorization.js';
-import { updateCronTasks } from '@qwen-code/qwen-code-core';
+import { updateCronTasks } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import {
   SessionNotFoundError,
   CancelSentinelCollisionError,
