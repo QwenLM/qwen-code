@@ -14,6 +14,7 @@ import {
   isCompleteLedgerExecutionEvidence,
   ledgerMonthDropped,
   normalizedOutputTokens,
+  recordTotalTokens,
   streamLedgerMonth,
   type TokenUsageDailyByModel,
   type TokenUsageRecord,
@@ -95,7 +96,7 @@ function add(
     return;
   const bucket = bucketFor(day, new Date(time).getHours());
   const output = normalizedOutputTokens(row);
-  const tokens = row.inputTokens + output || row.totalTokens;
+  const tokens = recordTotalTokens(row, output);
   bucket.requests++;
   bucket.inputTokens += row.inputTokens;
   bucket.outputTokens += output;

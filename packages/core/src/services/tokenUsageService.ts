@@ -142,15 +142,22 @@ function addRecordToTotals(
   totals: TokenUsageTotals,
   record: TokenUsageRecord,
 ): void {
-  const componentTotal = record.inputTokens + normalizedOutputTokens(record);
   totals.requests += 1;
   totals.inputTokens += record.inputTokens;
   totals.outputTokens += record.outputTokens;
   totals.cachedTokens += record.cachedTokens;
   totals.thoughtsTokens += record.thoughtsTokens;
-  // Some providers report a grand total without its component counts.
-  totals.totalTokens += componentTotal || record.totalTokens;
+  totals.totalTokens += recordTotalTokens(record);
   totals.apiDurationMs += record.apiDurationMs;
+}
+
+export function recordTotalTokens(
+  record: TokenUsageRecord,
+  output = normalizedOutputTokens(record),
+): number {
+  // Some providers report a grand total without its component counts.
+  const componentTotal = record.inputTokens + output;
+  return componentTotal || record.totalTokens;
 }
 
 export function normalizedOutputTokens(record: TokenUsageRecord): number {
@@ -681,8 +688,7 @@ function applyTokenUsageRecordToDaily(
   totals.outputTokens += direction * normalizedOutput;
   totals.cachedTokens += direction * record.cachedTokens;
   totals.thoughtsTokens += direction * record.thoughtsTokens;
-  const componentTotal = record.inputTokens + normalizedOutput;
-  totals.totalTokens += direction * (componentTotal || record.totalTokens);
+  totals.totalTokens += direction * recordTotalTokens(record, normalizedOutput);
   totals.apiDurationMs += direction * record.apiDurationMs;
 }
 
