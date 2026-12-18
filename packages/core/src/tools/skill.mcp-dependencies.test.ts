@@ -231,6 +231,28 @@ describe('SkillTool MCP dependencies (#17323)', () => {
     expect(text).not.toContain('not configured');
   });
 
+  it('names a dependency switched off in its extension (#17323 R19-1)', async () => {
+    const skill = mcpSkill('mcp-ext-disabled', ['jira', 'github']);
+    setSkills([skill]);
+    loads(skill);
+    // Real-Config shape for an extension server the user disabled: discovery
+    // skips it, getMcpServers() keeps it, and no admission gate names it.
+    setMcpServers('jira', 'github');
+    setUnavailableReasons({});
+    (
+      config as unknown as { isMcpServerDisabled: ReturnType<typeof vi.fn> }
+    ).isMcpServerDisabled = vi.fn((name: string) => name === 'jira');
+
+    const text = await execText('mcp-ext-disabled');
+    expect(text).toContain('MCP dependencies that are disabled: jira');
+    expect(text).toContain('re-enable them');
+    // The usable github is not named, and the advice to add or unexclude
+    // a server would change nothing.
+    expect(text).not.toContain('not configured');
+    expect(text).not.toContain('currently unusable');
+    expect(text).not.toContain('github');
+  });
+
   it('reports a configured but unloaded dependency (#17323 R12-1)', async () => {
     const skill = mcpSkill('mcp-unloaded', ['github', 'missing-server']);
     setSkills([skill]);

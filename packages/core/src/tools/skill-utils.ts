@@ -128,6 +128,9 @@ const UNAVAILABLE_GUIDANCE: Record<McpServerUnavailableReason, string> = {
  * "not loaded": sandboxed and managed sessions load no MCP servers and
  * safe mode loads only the caller's own, so `getMcpServers()` is empty or
  * partial there while the configuration still lists the name.
+ * A name the session's map keeps that `isMcpServerDisabled()` reports is
+ * one the user switched off in its extension's settings: discovery skips
+ * it and no admission gate names it (#17323 R19-1).
  */
 export function buildMcpDependencyWarning(
   config: Config,
@@ -138,6 +141,7 @@ export function buildMcpDependencyWarning(
   const configured = new Set(config.getMcpServerNames?.() ?? []);
   const missing: string[] = [];
   const notLoaded: string[] = [];
+  const disabled: string[] = [];
   const unusable: Array<{ name: string; reason: McpServerUnavailableReason }> =
     [];
   for (const name of skill.mcpServers) {
@@ -146,6 +150,8 @@ export function buildMcpDependencyWarning(
       unusable.push({ name, reason });
     } else if (!usable.has(name)) {
       (configured.has(name) ? notLoaded : missing).push(name);
+    } else if (config.isMcpServerDisabled?.(name)) {
+      disabled.push(name);
     }
   }
   let warning = '';
@@ -163,6 +169,13 @@ export function buildMcpDependencyWarning(
       `already in your MCP configuration — sandboxed and managed sessions ` +
       `load no MCP servers, and safe mode loads only the servers passed ` +
       `with --mcp-config — so skill tool calls that need them will fail.`;
+  }
+  if (disabled.length > 0) {
+    warning +=
+      ` Warning: this skill declares MCP dependencies that are disabled: ` +
+      `${disabled.join(', ')}. They are already in your MCP configuration — ` +
+      `re-enable them in /mcp or the extension's settings, or skill tool ` +
+      `calls that need them will fail.`;
   }
   if (unusable.length > 0) {
     const guidance = [
