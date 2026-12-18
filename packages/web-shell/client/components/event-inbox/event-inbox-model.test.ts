@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { DaemonStatusReportIssue } from '@qwen-code/sdk/daemon';
 import type { SessionCard } from '../overview/overview-model';
 import {
@@ -22,6 +22,7 @@ import {
   MAX_RESOLVED_EVENTS,
   MIN_INBOX_SPLIT_RATIO,
   pruneInboxAckMap,
+  readInboxAckMap,
   reconcileEventInbox,
   resolveInboxNavigation,
   resolveNextEventExcludingEntity,
@@ -181,6 +182,7 @@ describe('event-inbox-model', () => {
     expect(inbox[0]?.isLiveEdge).toBe(true);
     expect(inbox[0]?.parentLabel).toBe('Main Refactor');
     expect(inbox[1]?.durationMs).toBe(25_000);
+    expect(inbox.map((item) => item.occurrences)).toEqual([1, 1]);
     // Settling ambient background_running items must not flood Resolved history.
     expect(settled.resolvedItems).toHaveLength(0);
 
@@ -245,6 +247,36 @@ describe('event-inbox-model', () => {
     });
     expect(state.resolvedItems.length).toBe(200);
     expect(MAX_RESOLVED_EVENTS).toBe(200);
+  });
+
+  it('drops stale resolved history when the same event becomes active again', () => {
+    const t0 = 1_700_000_000_000;
+    const blocking = makeCard({
+      sessionId: 'perm-return',
+      status: 'needsApproval',
+      hasActivePrompt: true,
+    });
+    let state = reconcileEventInbox(createInitialEventInboxEngineState(), {
+      cards: [blocking],
+      ackMap: {},
+      now: t0,
+    });
+    state = reconcileEventInbox(state, {
+      cards: [{ ...blocking, status: 'running', hasActivePrompt: true }],
+      ackMap: {},
+      now: t0 + 1_000,
+    });
+    const resolvedId = state.resolvedItems[0]?.item.id;
+    expect(resolvedId).toBeDefined();
+    state = reconcileEventInbox(state, {
+      cards: [blocking],
+      ackMap: {},
+      now: t0 + 2_000,
+    });
+    expect(selectTabItems(state, 'inbox')).toHaveLength(1);
+    expect(
+      state.resolvedItems.some((entry) => entry.item.id === resolvedId),
+    ).toBe(false);
   });
 
   it('keeps acked items quiet while fingerprint is unchanged and wakes them up on new PR signal transitions', () => {
@@ -631,5 +663,31 @@ describe('event-inbox-model', () => {
     expect(Object.keys(pruned)).toHaveLength(500);
     expect(pruned['k-539']).toBeDefined();
     expect(pruned['k-0']).toBeUndefined();
+  });
+
+  it('skips __proto__ entries from persisted ack data without polluting prototypes', () => {
+    const storage = new Map([
+      [
+        'qwen-web-shell-event-inbox-acks-v1',
+        '{"__proto__":{"fingerprint":"evil","ackedAt":1},"valid":{"fingerprint":"ok","ackedAt":2}}',
+      ],
+    ]);
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => storage.set(key, value),
+      },
+    });
+    try {
+      const ackMap = readInboxAckMap();
+      expect(Object.keys(ackMap)).toEqual(['valid']);
+      expect(Object.prototype.hasOwnProperty.call(ackMap, '__proto__')).toBe(
+        false,
+      );
+      expect(Object.getPrototypeOf(ackMap)).toBe(Object.prototype);
+      expect(ackMap['valid']).toEqual({ fingerprint: 'ok', ackedAt: 2 });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -19,6 +19,11 @@ import type {
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { getTokenUsageFilePath } from '@qwen-code/qwen-code-core/services/tokenUsageService.js';
+import {
+  _flushPendingUsageSummaryCacheWritesForTest,
+  _resetReplayCacheForTest,
+} from '@qwen-code/qwen-code-core/services/usageHistoryService.js';
+import { _resetDashboardCompletedMonthCacheForTest } from '@qwen-code/qwen-code-core/services/usage-dashboard-service.js';
 import { registerUsageStatsRoutes } from './usage-stats.js';
 
 const DAY = 86_400_000;
@@ -227,7 +232,10 @@ describe('usage-stats route (real loader against seeded history)', () => {
     fs.mkdirSync(process.env['QWEN_HOME'], { recursive: true });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await _flushPendingUsageSummaryCacheWritesForTest();
+    _resetReplayCacheForTest();
+    _resetDashboardCompletedMonthCacheForTest();
     if (originalQwenHome === undefined) delete process.env['QWEN_HOME'];
     else process.env['QWEN_HOME'] = originalQwenHome;
     fs.rmSync(tmpHome, { recursive: true, force: true });

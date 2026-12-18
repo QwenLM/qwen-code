@@ -106,7 +106,7 @@ vi.mock('./service/filesystem.js', () => ({
   AcpFileSystemService: vi.fn(),
 }));
 
-vi.mock('../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   getOperatorTrustSettings: vi.fn(() => ({})),
   SettingScope: {},
   loadSettings: vi.fn(),
@@ -114,7 +114,7 @@ vi.mock('../config/settings.js', () => ({
 }));
 
 vi.mock('../config/settings-cache.js', async () => {
-  const settings = await import('../config/settings.js');
+  const settings = await import('@qwen-code/settings/config/settings.js');
   return {
     loadSettingsCached: (cwd: string) => settings.loadSettings(cwd),
   };
@@ -135,8 +135,8 @@ vi.mock('./session/Session.js', () => ({
 import { runAcpAgent } from './acpAgent.js';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { SessionService } from '@qwen-code/qwen-code-core';
-import type { LoadedSettings } from '../config/settings.js';
-import { loadSettings } from '../config/settings.js';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import type { CliArgs } from '../config/config.js';
 import { loadCliConfig } from '../config/config.js';
 import {

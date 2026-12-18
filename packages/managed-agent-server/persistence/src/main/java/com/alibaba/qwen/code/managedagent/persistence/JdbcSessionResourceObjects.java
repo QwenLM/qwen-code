@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObje
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -229,7 +230,7 @@ public class JdbcSessionResourceObjects {
         List<Map<String, Object>> existing = jdbc.queryForList(
                 "SELECT storage_kind, state, object_key, byte_length, sha256 FROM ma_resource"
                         + " WHERE tenant_id = ? AND session_id = ? AND resource_id = ?"
-                        + (lock ? " FOR UPDATE" : ""),
+                        + (lock ? JdbcLockClauses.share(jdbc) : ""),
                 tenantId, sessionId, request.resourceId());
         if (existing.isEmpty()) {
             return null;
@@ -250,7 +251,7 @@ public class JdbcSessionResourceObjects {
         List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT state, object_key, byte_length, sha256 FROM ma_resource"
                         + " WHERE tenant_id = ? AND session_id = ? AND resource_id = ? AND storage_kind ="
-                        + " 'OSS_OBJECT'" + (lock ? " FOR UPDATE" : ""),
+                        + " 'OSS_OBJECT'" + (lock ? JdbcLockClauses.share(jdbc) : ""),
                 tenantId, sessionId, resourceId);
         if (rows.isEmpty()) {
             throw new ManagedAgentException(404, ManagedSessionStoreModels.ERROR_RESOURCE_NOT_FOUND,

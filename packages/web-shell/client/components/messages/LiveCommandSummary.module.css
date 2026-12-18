@@ -1,0 +1,37 @@
+.row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 0.75em;
+  align-items: baseline;
+  justify-items: end;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  -webkit-text-fill-color: currentColor;
+}
+
+.row + .row {
+  margin-top: 0.5em;
+}
+
+.label,
+.command {
+  justify-self: stretch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.label {
+  display: flex;
+  gap: 0.5em;
+}
+
+.description {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--foreground);
+}
+
+.command {
+  grid-column: 1;
+  font-size: 0.95em;
+}

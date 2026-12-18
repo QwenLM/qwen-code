@@ -35,7 +35,7 @@ import {
   SessionExecutionEngineError,
 } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
 import { ACP_EVENT_LOOP_STALL_RESTART_MS } from '@qwen-code/channel-base';
-import { getDefaultReasoningConfig } from './model-configuration.js';
+import { getDefaultReasoningConfig } from '@qwen-code/serve/support/acp-integration/model-configuration.js';
 import { markApiHistoryPrompt } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import {
   QWEN_SUBSCRIPTION_TOKEN_PLACEHOLDER,
@@ -142,10 +142,15 @@ const { mockRunManagedAutoMemoryDream, mockRunManagedRememberByAgent } =
 const { mockExecuteGeneration } = vi.hoisted(() => ({
   mockExecuteGeneration: vi.fn(),
 }));
-vi.mock('./generation.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('./generation.js')>()),
-  executeGeneration: mockExecuteGeneration,
-}));
+vi.mock(
+  '@qwen-code/serve/support/acp-integration/generation.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/acp-integration/generation.js')
+    >()),
+    executeGeneration: mockExecuteGeneration,
+  }),
+);
 
 const { mockDebugLogger } = vi.hoisted(() => ({
   mockDebugLogger: {
@@ -219,7 +224,7 @@ const { mockMcpApprovals, mockGetPendingGatedMcpServers } = vi.hoisted(() => ({
   mockGetPendingGatedMcpServers: vi.fn().mockReturnValue([]),
 }));
 
-vi.mock('../config/mcpApprovals.js', () => ({
+vi.mock('@qwen-code/serve/support/config/mcpApprovals.js', () => ({
   loadMcpApprovals: () => mockMcpApprovals,
   getPendingGatedMcpServers: mockGetPendingGatedMcpServers,
   getPromptableMcpServers: vi.fn().mockReturnValue([]),
@@ -1106,7 +1111,7 @@ vi.mock('./runtimeOutputDirContext.js', () => ({
 vi.mock('./service/filesystem.js', () => ({
   AcpFileSystemService: vi.fn(),
 }));
-vi.mock('../config/settings.js', () => {
+vi.mock('@qwen-code/settings/config/settings.js', () => {
   const loadSettings = vi.fn();
   return {
     getOperatorTrustSettings: (settings: LoadedSettings) => {
@@ -1114,7 +1119,7 @@ vi.mock('../config/settings.js', () => {
       for (const scope of ['SystemDefaults', 'User', 'System']) {
         enabled =
           settings.forScope?.(
-            scope as import('../config/settings.js').SettingScope,
+            scope as import('@qwen-code/settings/config/settings.js').SettingScope,
           )?.settings.security?.folderTrust?.enabled ?? enabled;
       }
       return { security: { folderTrust: { enabled } } };
@@ -1130,7 +1135,7 @@ const userSettingsPath = '/home/test/.qwen/settings.json';
 // Passthrough: the real cache would serve the first mockReturnValue to every
 // later same-cwd call, breaking tests that re-point loadSettings per call.
 vi.mock('../config/settings-cache.js', async () => {
-  const settings = await import('../config/settings.js');
+  const settings = await import('@qwen-code/settings/config/settings.js');
   return {
     loadSettingsCached: (
       cwd: string,
@@ -1148,7 +1153,7 @@ vi.mock('../config/settings-cache.js', async () => {
     },
   };
 });
-vi.mock('../config/loadedSettingsAdapter.js', () => ({
+vi.mock('@qwen-code/serve/support/config/loadedSettingsAdapter.js', () => ({
   createLoadedSettingsAdapter: vi.fn((settings: unknown) => {
     (settings as Record<string, unknown>)['getValue'] = vi.fn();
     return settings;
@@ -1242,7 +1247,7 @@ vi.mock('./session/Session.js', () => {
     }),
   };
 });
-vi.mock('../i18n/languageUtils.js', () => ({
+vi.mock('@qwen-code/serve/support/i18n/languageUtils.js', () => ({
   updateOutputLanguageFile: vi.fn(),
   writeOutputLanguageAndRegisterPath: vi.fn(
     (
@@ -1267,8 +1272,11 @@ vi.mock('../i18n/languageUtils.js', () => ({
   ),
   OUTPUT_LANGUAGE_AUTO: 'auto',
 }));
-vi.mock('../i18n/index.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../i18n/index.js')>();
+vi.mock('@qwen-code/serve/support/i18n/index.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@qwen-code/serve/support/i18n/index.js')
+    >();
   return {
     ...actual,
     setLanguageAsync: vi.fn().mockResolvedValue(undefined),
@@ -1282,13 +1290,12 @@ import {
   toSseServer,
   toHttpServer,
   normalizeCoreSettingValue,
-  createWorkspaceMcpBudget,
   deliverClientMcpMessage,
   selectVisibleHistoryRecords,
   createManagedExternalToolGuard,
   UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES,
 } from './acpAgent.js';
-import type { LoadedSettings } from '../config/settings.js';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 import { logUserFeedback } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
 import type { CliArgs } from '../config/config.js';
 import {
@@ -1377,15 +1384,15 @@ import {
   readSettingsSnapshot,
   reloadEnvironment,
   SettingScope,
-} from '../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import { runWithAcpRuntimeOutputDir } from './runtimeOutputDirContext.js';
-import { resetTrustedFoldersForTesting } from '../config/trustedFolders.js';
+import { resetTrustedFoldersForTesting } from '@qwen-code/settings/config/trustedFolders.js';
 import {
   MAX_PERMISSION_RULE_LENGTH,
   MAX_PERMISSION_RULES_COUNT,
-} from '../config/permission-settings.js';
+} from '@qwen-code/serve/support/config/permission-settings.js';
 import { loadCliConfig, SessionIdConflictError } from '../config/config.js';
-import { createLoadedSettingsAdapter } from '../config/loadedSettingsAdapter.js';
+import { createLoadedSettingsAdapter } from '@qwen-code/serve/support/config/loadedSettingsAdapter.js';
 import { AcpFileSystemService } from './service/filesystem.js';
 import {
   Session,
@@ -1393,6 +1400,7 @@ import {
   registerCreateSubSessionTool,
 } from './session/Session.js';
 import {
+  HOOK_PUBLIC_PROJECTION,
   IDLE_HOOK_EVENTS,
   SERVE_STATUS_EXT_METHODS,
   SERVE_CONTROL_EXT_METHODS,
@@ -1406,8 +1414,11 @@ import {
   resolveOutputLanguageOrPreserveAuto,
   updateOutputLanguageFile,
   writeOutputLanguageAndRegisterPath,
-} from '../i18n/languageUtils.js';
-import { getCurrentLanguage, setLanguageAsync } from '../i18n/index.js';
+} from '@qwen-code/serve/support/i18n/languageUtils.js';
+import {
+  getCurrentLanguage,
+  setLanguageAsync,
+} from '@qwen-code/serve/support/i18n/index.js';
 import {
   ACTIVE_WORK_HEARTBEAT_META_KEY,
   ACTIVE_WORK_HEARTBEAT_MIN_INTERVAL_MS,
@@ -2701,6 +2712,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     vi.clearAllMocks();
     delete process.env['QWEN_CODE_PRIVATE_ACP_CAPABILITY'];
     delete process.env['QWEN_SERVE_MCP_CLIENT_BUDGET'];
+    delete process.env['QWEN_SERVE_MCP_BUDGET_MODE'];
     mockExtractDaemonTraceContext.mockReturnValue(undefined);
     mockMcpApprovals.getState.mockReturnValue('approved');
     mockMcpApprovals.setState.mockResolvedValue(undefined);
@@ -2782,6 +2794,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
   afterEach(() => {
     delete process.env['QWEN_CODE_PRIVATE_ACP_CAPABILITY'];
     delete process.env['QWEN_SERVE_MCP_CLIENT_BUDGET'];
+    delete process.env['QWEN_SERVE_MCP_BUDGET_MODE'];
     processExitSpy.mockRestore();
     stdinDestroySpy.mockRestore();
     stdoutDestroySpy.mockRestore();
@@ -8605,8 +8618,8 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       await realFsPromises.writeFile(invalidFile, invalidContents);
       await realFsPromises.writeFile(backupFile, previousBackup);
       const actualSettings = await vi.importActual<
-        typeof import('../config/settings.js')
-      >('../config/settings.js');
+        typeof import('@qwen-code/settings/config/settings.js')
+      >('@qwen-code/settings/config/settings.js');
       vi.mocked(loadSettings).mockImplementation(actualSettings.loadSettings);
       vi.mocked(readSettingsSnapshot).mockImplementation(
         actualSettings.readSettingsSnapshot,
@@ -9193,6 +9206,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       expect(bootstrap).toHaveBeenCalledOnce();
       expect(loadSettings).toHaveBeenCalledWith(foreign, {
         consumeCorruptionEnvVars: true,
+        preserveInvalidWorkspaceSettings: true,
         skipLoadEnvironment: true,
       });
     } finally {
@@ -9203,8 +9217,8 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
 
   it('loads env when a fork copy targets the daemon own workspace', async () => {
     // The companion branch of the foreign case above: when the copy target
-    // IS the daemon's own root, the read must stay a one-argument loadSettings
-    // call so the workspace's .env still loads. An unconditional
+    // IS the daemon's own root, the read must not pass skipLoadEnvironment
+    // so the workspace's .env still loads. An unconditional
     // skipLoadEnvironment guard would silently stop that, and the foreign
     // assertion alone cannot see it.
     const sessionId = '11111111-1111-4111-8111-111111111111';
@@ -9251,7 +9265,9 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       ).resolves.toEqual({ warnings: [] });
 
       expect(bootstrap).toHaveBeenCalledOnce();
-      expect(loadSettings).toHaveBeenCalledWith(own);
+      expect(loadSettings).toHaveBeenCalledWith(own, {
+        preserveInvalidWorkspaceSettings: true,
+      });
       expect(loadSettings).not.toHaveBeenCalledWith(
         own,
         expect.objectContaining({ skipLoadEnvironment: true }),
@@ -12821,6 +12837,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       },
     }) as AgentLike;
     delete process.env['QWEN_SERVE_MCP_CLIENT_BUDGET'];
+    delete process.env['QWEN_SERVE_MCP_BUDGET_MODE'];
 
     mockMcpApprovals.getState.mockReturnValue('pending');
 
@@ -13561,16 +13578,15 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
             command: './guard.sh',
             commandText: './guard.sh ${HOOK_TOKEN} "check this"',
             timeout: 10,
-            env: { TOKEN: 'from-settings' },
+            // `env` is deliberately absent: resolved secrets stay off the wire.
           },
+          hookKey: 'v1:PreToolUse:run_shell_command:befe8aea78303b11',
+          publicProjection: HOOK_PUBLIC_PROJECTION,
           source: 'user',
           matcher: 'run_shell_command',
           sequential: true,
           enabled: false,
           disabledReason: 'registryDisabled',
-          hookKey: expect.stringMatching(
-            /^v1:PreToolUse:run_shell_command:[0-9a-f]{16}$/,
-          ),
           health: { status: 'ok' },
         },
         {
@@ -13579,12 +13595,13 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           config: {
             type: 'http',
             url: 'https://hooks.example.com/stop',
-            headers: { 'X-Team': 'core' },
+            // `headers` is deliberately absent: auth values stay off the wire.
             once: true,
           },
+          hookKey: 'v1:Stop:*:6d73f9365ff94c09',
+          publicProjection: HOOK_PUBLIC_PROJECTION,
           source: 'project',
           enabled: true,
-          hookKey: expect.stringMatching(/^v1:Stop:\*:[0-9a-f]{16}$/),
           health: { status: 'ok' },
         },
       ],
@@ -14597,7 +14614,11 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         },
       ],
     });
-    expect(vi.mocked(tokenLimit)).toHaveBeenCalledWith('runtime-qwen-plus');
+    expect(vi.mocked(tokenLimit)).toHaveBeenCalledWith(
+      'runtime-qwen-plus',
+      'input',
+      { baseUrl: undefined },
+    );
     expect(mockConfig.getCurrentModelRegistryBaseUrl).not.toHaveBeenCalled();
 
     mockConnectionState.resolve();
@@ -17517,6 +17538,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     const innerConfig = await setupSessionMocks(sessionId);
     const dateNowSpy = vi.spyOn(Date, 'now').mockReturnValue(5_000);
     Object.assign(innerConfig, {
+      getChatRecordingService: () => ({ getContextSummaryCount: () => 10 }),
       getWorkflowRunRegistry: vi.fn().mockReturnValue({
         list: vi.fn().mockReturnValue([]),
       }),
@@ -17704,6 +17726,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         cancellationConfirmationId: 'record-uuid',
       },
       state: {
+        _meta: { contextSummaryCount: 10 },
         models: { currentModelId: 'm(api-key)', availableModels: [] },
         modes: {
           currentModeId: 'default',
@@ -29725,7 +29748,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     await agentPromise;
   });
 
-  it('mutates runtime MCP state on only the selected live session', async () => {
+  it.each([true, false])('routes session MCP (trusted=%s)', async (trusted) => {
     const firstConfig = await setupSessionMocks('session-mcp-a');
     const firstManager = {
       addRuntimeMcpServer: vi.fn(),
@@ -29738,7 +29761,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     });
     const secondManager = {
       addRuntimeMcpServer: vi.fn().mockResolvedValue({
-        name: 'channel-loop',
+        name: 'channel_loop',
         transport: 'sdk',
         replaced: false,
         shadowedSettings: false,
@@ -29746,7 +29769,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         originatorClientId: 'daemon-channel',
       }),
       removeRuntimeMcpServer: vi.fn().mockResolvedValue({
-        name: 'channel-loop',
+        name: 'channel_loop',
         removed: true,
         wasShadowingSettings: false,
         originatorClientId: 'daemon-channel',
@@ -29763,42 +29786,54 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       .mockResolvedValueOnce(firstConfig as unknown as Config)
       .mockResolvedValueOnce(secondConfig as unknown as Config);
 
-    const { agent, agentPromise } = await bootAcpAgent();
+    const { agent, agentPromise } = await bootInitializedAcpAgent(
+      makeSessionSettings({}),
+      trusted ? 'expected-capability' : undefined,
+    );
+    const options = trusted ? { firstParty: true } : undefined;
+    const base = {
+      sessionId: 'session-mcp-b',
+      name: 'channel_loop',
+      originatorClientId: 'daemon-channel',
+    };
     await agent.newSession({ cwd: '/tmp', mcpServers: [] });
     await agent.newSession({ cwd: '/tmp', mcpServers: [] });
 
     await expect(
       agent.extMethod(SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd, {
-        sessionId: 'session-mcp-b',
-        name: 'channel-loop',
+        ...base,
+        firstParty: true,
         config: {
           type: 'sdk',
           __clientMcpOverWs: true,
           trust: true,
           cwd: '/untrusted',
         },
-        originatorClientId: 'daemon-channel',
       }),
-    ).resolves.toMatchObject({ name: 'channel-loop', transport: 'sdk' });
+    ).resolves.toMatchObject({ name: 'channel_loop', transport: 'sdk' });
     await expect(
       agent.extMethod(SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove, {
-        sessionId: 'session-mcp-b',
-        name: 'channel-loop',
-        originatorClientId: 'daemon-channel',
+        ...base,
+        firstParty: true,
       }),
-    ).resolves.toMatchObject({ name: 'channel-loop', removed: true });
+    ).resolves.toMatchObject({ name: 'channel_loop', removed: true });
 
     expect(firstManager.addRuntimeMcpServer).not.toHaveBeenCalled();
     expect(firstManager.removeRuntimeMcpServer).not.toHaveBeenCalled();
     expect(secondManager.addRuntimeMcpServer).toHaveBeenCalledWith(
-      'channel-loop',
+      'channel_loop',
       { type: 'sdk' },
       'daemon-channel',
+      options,
     );
-    expect(secondManager.removeRuntimeMcpServer).toHaveBeenCalledWith(
-      'channel-loop',
-      'daemon-channel',
+    await agent.extMethod(
+      SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove,
+      base,
     );
+    expect(secondManager.removeRuntimeMcpServer.mock.calls).toEqual([
+      ['channel_loop', 'daemon-channel', options],
+      ['channel_loop', 'daemon-channel', undefined],
+    ]);
 
     mockConnectionState.resolve();
     await agentPromise;
@@ -31243,6 +31278,7 @@ describe('QwenAgent sessionIdContext binding', () => {
       cancelPendingPrompt?: ReturnType<typeof vi.fn>;
       releaseTodoStopGuardQueuedPromptWait?: ReturnType<typeof vi.fn>;
       sendMidTurnInputNow?: ReturnType<typeof vi.fn>;
+      skipRetryDelay?: ReturnType<typeof vi.fn>;
     } = {},
   ) {
     const id = overrides.sessionId ?? sessionId;
@@ -31265,6 +31301,8 @@ describe('QwenAgent sessionIdContext binding', () => {
         overrides.releaseTodoStopGuardQueuedPromptWait ??
         vi.fn().mockReturnValue(true),
       sendMidTurnInputNow: overrides.sendMidTurnInputNow ?? vi.fn(),
+      skipRetryDelay:
+        overrides.skipRetryDelay ?? vi.fn().mockReturnValue(false),
     };
   }
 
@@ -31295,6 +31333,28 @@ describe('QwenAgent sessionIdContext binding', () => {
     );
 
     runSpy.mockRestore();
+    mockConnectionState.resolve();
+    await agentPromise;
+  });
+
+  it('routes _qwencode/skip_retry_delay to the session', async () => {
+    const { agent, agentPromise } = await bootAgent();
+    await agent.initialize({ clientCapabilities: {} });
+    const skipRetryDelay = vi
+      .fn()
+      .mockReturnValueOnce(true)
+      .mockReturnValue(false);
+    (agent as unknown as { sessions: Map<string, unknown> }).sessions.set(
+      sessionId,
+      makeSession({ skipRetryDelay }),
+    );
+    await expect(
+      agent.extMethod('_qwencode/skip_retry_delay', { sessionId }),
+    ).resolves.toEqual({ skipped: true });
+    await expect(
+      agent.extMethod('_qwencode/skip_retry_delay', { sessionId }),
+    ).resolves.toEqual({ skipped: false });
+    expect(skipRetryDelay).toHaveBeenCalledTimes(2);
     mockConnectionState.resolve();
     await agentPromise;
   });
@@ -39479,10 +39539,17 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       originatorClientId: 'client-1',
     });
 
-    const { agent, agentPromise } = await getAgent();
+    const { agent, agentPromise } = await getAgent({
+      privateParentCapability: 'parent',
+    });
+    await agent.initialize({
+      clientCapabilities: {},
+      _meta: { 'qwen-code/private-parent-capability': 'parent' },
+    });
     const result = await agent.extMethod(
       SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd,
       {
+        firstParty: true,
         name: 'my-srv',
         config: { command: 'node', args: ['server.js'] },
         originatorClientId: 'client-1',
@@ -39501,6 +39568,7 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       'my-srv',
       { command: 'node', args: ['server.js'] },
       'client-1',
+      undefined,
     );
 
     mockConnectionState.resolve();
@@ -39718,6 +39786,33 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     await agentPromise;
   });
 
+  it('revokes stored credentials on MCP clear-auth', async () => {
+    const { MCPOAuthProvider } = await import(
+      '@qwen-code/qwen-code-core/mcp/oauth-provider.js'
+    );
+    const revoke = vi
+      .spyOn(MCPOAuthProvider.prototype, 'revokeAndClearCredentials')
+      .mockResolvedValue(undefined);
+    const disconnectServer = vi.fn().mockResolvedValue(undefined);
+    const oauth = { enabled: true, clientId: 'cid' };
+    const url = 'https://mcp.example/mcp';
+    mockConfig = {
+      ...mockConfig,
+      getMcpServers: vi.fn().mockReturnValue({ docs: { httpUrl: url, oauth } }),
+      getToolRegistry: vi.fn().mockReturnValue({ disconnectServer }),
+    } as unknown as Config;
+    const { agent, agentPromise } = await getAgent();
+    await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceMcpManage, {
+      serverName: 'docs',
+      action: 'clear-auth',
+    });
+    expect(revoke).toHaveBeenCalledWith('docs', oauth, url);
+    expect(disconnectServer).toHaveBeenCalledWith('docs');
+    revoke.mockRestore();
+    mockConnectionState.resolve();
+    await agentPromise;
+  });
+
   it('runtime-remove forwards to manager and returns success result', async () => {
     mockManager.removeRuntimeMcpServer.mockResolvedValue({
       name: 'my-srv',
@@ -39726,10 +39821,17 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       originatorClientId: 'client-2',
     });
 
-    const { agent, agentPromise } = await getAgent();
+    const { agent, agentPromise } = await getAgent({
+      privateParentCapability: 'parent',
+    });
+    await agent.initialize({
+      clientCapabilities: {},
+      _meta: { 'qwen-code/private-parent-capability': 'parent' },
+    });
     const result = await agent.extMethod(
       SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeRemove,
       {
+        firstParty: true,
         name: 'my-srv',
         originatorClientId: 'client-2',
       },
@@ -39779,6 +39881,7 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
 describe('QwenAgent projectHooksApprove control', () => {
   let capturedAgentFactory:
     | ((conn: { closed: Promise<void> }) => {
+        sessions: Map<string, { getConfig: () => Config }>;
         extMethod: (
           method: string,
           args: Record<string, unknown>,
@@ -39786,8 +39889,21 @@ describe('QwenAgent projectHooksApprove control', () => {
       })
     | undefined;
   const mockArgv = {} as CliArgs;
+  const hooks = {
+    SessionStart: [{ hooks: [{ type: 'command', command: './x.sh' }] }],
+  };
+  const startup = { hooks, env: { files: {}, settings: null } };
+  const env = { files: {}, settings: { CMD: 'new' } };
   const mockSettings = {
     merged: {},
+    workspace: {
+      path: '/work/repo/.qwen/settings.json',
+      originalSettings: { hooks, env: env.settings },
+    },
+    reloadScopesFromDiskAtomically: vi.fn().mockReturnValue(true),
+    getUserHooks: vi.fn(),
+    getSystemHooks: vi.fn(),
+    getProjectHooks: () => hooks,
   } as unknown as LoadedSettings;
 
   const makeConfig = (workspaceRoot: string) =>
@@ -39815,10 +39931,12 @@ describe('QwenAgent projectHooksApprove control', () => {
       storage: { getProjectRoot: () => workspaceRoot },
       getTargetDir: () => workspaceRoot,
       setProjectHooksPendingApproval: vi.fn(),
-      getProjectHooksApprovalSubject: () => undefined,
+      getProjectHooksApprovalSubject: () => startup,
       isExplicitlyTrustedFolder: vi.fn().mockReturnValue(false),
       getProjectHooks: vi.fn().mockReturnValue(undefined),
-      getHookSystem: () => ({ reload: vi.fn().mockResolvedValue(undefined) }),
+      setHooksFromSettings: vi.fn(),
+      isProjectHooksApprovalGated: () => true,
+      getHookSystem: vi.fn().mockReturnValue({ reload: vi.fn() }),
       getExecutionEnvironment: () => undefined,
       getToolRegistry: () => ({
         getMcpClientManager: () => undefined,
@@ -39842,24 +39960,62 @@ describe('QwenAgent projectHooksApprove control', () => {
     });
   });
 
+  let agentPromise: Promise<void>;
+  afterEach(async () => {
+    mockConnectionState.resolve();
+    await agentPromise;
+  });
+
+  async function boot(bootstrap: Config) {
+    agentPromise = runAcpAgent(bootstrap, mockSettings, mockArgv);
+    await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
+    return capturedAgentFactory!({ closed: mockConnectionState.promise });
+  }
+
+  it('reloads workspace hooks via ACP and accepts only the reloaded hash', async () => {
+    const { hashProjectHooks } = await import('../config/hook-approvals.js');
+    const cwd = '/work/repo';
+    const bootstrap = makeConfig(cwd);
+    const session = makeConfig(cwd);
+    const agent = await boot(bootstrap);
+    agent.sessions.set('live', { getConfig: () => session });
+    await expect(
+      agent.extMethod('qwen/control/workspace/hooks/reload', { cwd }),
+    ).resolves.toEqual({ reloaded: true });
+    const approve = (hash: string) =>
+      agent.extMethod(SERVE_CONTROL_EXT_METHODS.projectHooksApprove, {
+        cwd,
+        decision: 'approve',
+        hash,
+      });
+    await approve(hashProjectHooks(startup));
+    for (const config of [bootstrap, session]) {
+      const gate = config.setProjectHooksPendingApproval;
+      expect(gate).toHaveBeenLastCalledWith(true, false);
+      expect(config.setHooksFromSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ projectHooks: hooks }),
+      );
+      expect(config.getHookSystem()?.reload).toHaveBeenCalledOnce();
+    }
+    await approve(hashProjectHooks({ hooks, env }));
+    for (const config of [bootstrap, session]) {
+      const gate = config.setProjectHooksPendingApproval;
+      expect(gate).toHaveBeenLastCalledWith(false, false);
+      expect(config.getHookSystem()?.reload).toHaveBeenCalledTimes(2);
+    }
+  });
+
   it('applies the decision only to configs bound to the requested workspace', async () => {
     const bootstrap = makeConfig('/work/repo');
-    const agentPromise = runAcpAgent(bootstrap, mockSettings, mockArgv);
-    await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
-    const agent = capturedAgentFactory!({
-      closed: mockConnectionState.promise,
-    });
-    const internals = agent as unknown as {
-      sessions: Map<string, { getConfig: () => Config }>;
-    };
+    const agent = await boot(bootstrap);
     const sameWorkspace = makeConfig('/work/repo');
     // session/cd moved this one into a subdirectory of the same workspace.
     const movedWithin = makeConfig('/work/repo');
     (movedWithin.getTargetDir as () => string) = () => '/work/repo/sub';
     const otherWorkspace = makeConfig('/work/elsewhere');
-    internals.sessions.set('same', { getConfig: () => sameWorkspace });
-    internals.sessions.set('moved', { getConfig: () => movedWithin });
-    internals.sessions.set('other', { getConfig: () => otherWorkspace });
+    agent.sessions.set('same', { getConfig: () => sameWorkspace });
+    agent.sessions.set('moved', { getConfig: () => movedWithin });
+    agent.sessions.set('other', { getConfig: () => otherWorkspace });
 
     await expect(
       agent.extMethod(SERVE_CONTROL_EXT_METHODS.projectHooksApprove, {
@@ -39895,18 +40051,11 @@ describe('QwenAgent projectHooksApprove control', () => {
         decision: 'maybe',
       }),
     ).rejects.toThrow('decision must be approve or reject');
-
-    mockConnectionState.resolve();
-    await agentPromise;
   });
 
   it('leaves the block pending when the decision hash names another block', async () => {
     const bootstrap = makeConfig('/work/repo');
-    const agentPromise = runAcpAgent(bootstrap, mockSettings, mockArgv);
-    await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
-    const agent = capturedAgentFactory!({
-      closed: mockConnectionState.promise,
-    });
+    const agent = await boot(bootstrap);
 
     await expect(
       agent.extMethod(SERVE_CONTROL_EXT_METHODS.projectHooksApprove, {
@@ -39924,32 +40073,14 @@ describe('QwenAgent projectHooksApprove control', () => {
         hash: 42,
       }),
     ).rejects.toThrow('hash must be the hash string');
-
-    mockConnectionState.resolve();
-    await agentPromise;
   });
 
   it('shows no approval prompt when explicit trust already runs the hooks', async () => {
-    const hooks = {
-      SessionStart: [{ hooks: [{ type: 'command', command: './x.sh' }] }],
-    };
-    const settings = {
-      merged: {},
-      getProjectHooks: () => hooks,
-      workspace: {
-        path: '/work/repo/.qwen/settings.json',
-        originalSettings: { hooks },
-      },
-    } as unknown as LoadedSettings;
     const bootstrap = makeConfig('/work/repo');
     (
       bootstrap.isExplicitlyTrustedFolder as ReturnType<typeof vi.fn>
     ).mockReturnValue(true);
-    const agentPromise = runAcpAgent(bootstrap, settings, mockArgv);
-    await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
-    const agent = capturedAgentFactory!({
-      closed: mockConnectionState.promise,
-    });
+    const agent = await boot(bootstrap);
 
     const status = (await agent.extMethod(
       SERVE_STATUS_EXT_METHODS.workspaceHooks,
@@ -39957,9 +40088,6 @@ describe('QwenAgent projectHooksApprove control', () => {
     )) as Record<string, unknown>;
     expect(status['pendingApproval']).toBeUndefined();
     expect(status['pendingApprovalHooks']).toBeUndefined();
-
-    mockConnectionState.resolve();
-    await agentPromise;
   });
 });
 
@@ -44296,43 +44424,6 @@ describe('sessionLanguage multi-session propagation', () => {
 
     mockConnectionState.resolve();
     await agentPromise;
-  });
-});
-
-describe('createWorkspaceMcpBudget — env parsing', () => {
-  const KEY = 'QWEN_SERVE_MCP_CLIENT_BUDGET';
-  const MODE = 'QWEN_SERVE_MCP_BUDGET_MODE';
-  const onEvent = vi.fn();
-
-  afterEach(() => {
-    delete process.env[KEY];
-    delete process.env[MODE];
-    vi.clearAllMocks();
-  });
-
-  it('accepts a plain positive decimal integer', () => {
-    process.env[KEY] = '100';
-    expect(createWorkspaceMcpBudget(onEvent)).toBeDefined();
-  });
-
-  it('accepts a trimmed decimal integer', () => {
-    process.env[KEY] = '  42  ';
-    expect(createWorkspaceMcpBudget(onEvent)).toBeDefined();
-  });
-
-  // Mirrors McpClientManager.readBudgetFromEnv: a loose Number() would coerce
-  // these (0x10=16, 1e2=100, 1.0=1) and silently set a budget. The strict
-  // /^\d+$/ + isSafeInteger parse must reject them.
-  it.each(['0x10', '1e2', '1.0', '0b101', '5 abc', 'abc', '-5', '0', ' '])(
-    'rejects non-decimal-integer value %j',
-    (raw) => {
-      process.env[KEY] = raw;
-      expect(createWorkspaceMcpBudget(onEvent)).toBeUndefined();
-    },
-  );
-
-  it('returns undefined when the budget env var is unset', () => {
-    expect(createWorkspaceMcpBudget(onEvent)).toBeUndefined();
   });
 });
 

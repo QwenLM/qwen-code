@@ -1332,6 +1332,70 @@
         }
       }
     },
+    "/session/{id}/retry-now": {
+      "post": {
+        "operationId": "retrySessionNow",
+        "tags": ["Prompts and events"],
+        "summary": "Skip the active retry backoff wait",
+        "description": "Wakes an active model-retry backoff wait on the live session so the next attempt runs immediately. Idempotent: returns skipped=false when no wait is active or the runtime does not support the extension.",
+        "externalDocs": {
+          "url": "https://qwenlm.github.io/qwen-code-docs/en/developers/qwen-serve-protocol/#post-sessionidretry-now"
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-qwen-capability": null,
+        "x-qwen-scope": "live-session-owner",
+        "x-qwen-stability": "stable",
+        "x-qwen-sdk-method": "DaemonClient.retryNow",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Daemon session identifier."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Whether an active backoff wait was skipped.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionRetryNowResult"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The live session does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected daemon error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/session/{id}/events": {
       "get": {
         "operationId": "subscribeSessionEvents",
@@ -3079,12 +3143,19 @@
               },
               "sortBy": {
                 "type": "string",
+                "description": "Ordering key for session summaries. `archivedAt` is valid only when `archiveState` is `archived` (otherwise the route returns `400`).",
                 "enum": [
                   "updatedAt",
                   "lastUserPromptAt",
                   "recencyAt",
-                  "createdAt"
+                  "createdAt",
+                  "archivedAt",
+                  "alphabetical"
                 ]
+              },
+              "groupByParent": {
+                "type": "boolean",
+                "description": "Rank active parents by descendant activity before pagination; requires `session_parent_activity_sort` and only applies to `updatedAt`, `recencyAt`, or `lastUserPromptAt` sorting."
               },
               "parentSessionId": {
                 "type": "string",
@@ -3097,6 +3168,22 @@
               "sourceId": {
                 "type": "string"
               }
+            },
+            "if": {
+              "properties": {
+                "sortBy": {
+                  "const": "archivedAt"
+                }
+              },
+              "required": ["sortBy"]
+            },
+            "then": {
+              "properties": {
+                "archiveState": {
+                  "const": "archived"
+                }
+              },
+              "required": ["archiveState"]
             },
             "additionalProperties": false
           },
@@ -3186,6 +3273,11 @@
             "type": "string",
             "format": "date-time",
             "description": "Latest logical turn start, independent of output and maintenance writes."
+          },
+          "groupSortAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Derived ISO activity time for an ancestor promoted by a descendant when groupByParent is enabled; the session's stored activity fields are unchanged."
           },
           "displayName": {
             "type": "string"
@@ -3288,6 +3380,38 @@
             },
             "additionalProperties": false
           },
+          "retryStatus": {
+            "type": "object",
+            "required": ["attempt", "maxRetries", "delayMs", "retryAt"],
+            "properties": {
+              "attempt": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "maxRetries": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "delayMs": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "retryAt": {
+                "type": "number"
+              },
+              "statusCode": {
+                "type": "integer"
+              },
+              "phase": {
+                "type": "string",
+                "enum": ["http", "rate_limit"]
+              },
+              "errorMessage": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
           "pendingInteractions": {
             "type": "array",
             "items": {
@@ -3296,6 +3420,11 @@
           },
           "isArchived": {
             "type": "boolean"
+          },
+          "archivedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "ISO 8601 timestamp when the session was archived. Absent for active sessions and pre-upgrade legacy archives."
           },
           "isPinned": {
             "type": "boolean"
@@ -4335,6 +4464,16 @@
         },
         "additionalProperties": true
       },
+      "SessionRetryNowResult": {
+        "type": "object",
+        "required": ["skipped"],
+        "properties": {
+          "skipped": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
       "PendingInteraction": {
         "type": "object",
         "required": ["requestId", "kind", "createdAt"],
@@ -4494,6 +4633,38 @@
                 "type": "string"
               }
             }
+          },
+          "retryStatus": {
+            "type": "object",
+            "required": ["attempt", "maxRetries", "delayMs", "retryAt"],
+            "properties": {
+              "attempt": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "maxRetries": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "delayMs": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "retryAt": {
+                "type": "number"
+              },
+              "statusCode": {
+                "type": "integer"
+              },
+              "phase": {
+                "type": "string",
+                "enum": ["http", "rate_limit"]
+              },
+              "errorMessage": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
           },
           "pendingInteractions": {
             "type": "array",
