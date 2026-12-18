@@ -414,6 +414,14 @@ import { ApprovalModeDialog } from './components/dialogs/ApprovalModeDialog';
 import { ResumeDialog } from './components/dialogs/ResumeDialog';
 import { DialogShell } from './components/dialogs/DialogShell';
 import {
+  delegateOverlayEscape,
+  dispatchOverlayEscape,
+  hasOpenOverlay,
+  isImeComposingEscape,
+  isTopOverlay,
+  useOverlayLayer,
+} from './components/overlays/overlay-stack';
+import {
   ModelDialog,
   type ModelDialogModel,
   type ModelDialogMode,
@@ -578,6 +586,8 @@ import {
   type AutofixPrStartSessionRequest,
 } from './components/autofixPr/AutofixPrContext';
 import { useAutofixPrFleet } from './components/autofixPr/use-autofix-pr-fleet';
+import { useLocallyStartedPrs } from './components/autofixPr/use-locally-started-prs';
+import { useAutofixPrWorkspaceGate } from './components/autofixPr/use-autofix-pr-workspace-gate';
 import { startDetachedAutofixPrompt } from './components/autofixPr/autofix-pr-detached-prompt';
 import {
   autofixPrWatchesKey,
@@ -644,6 +654,8 @@ import { AddWorkspaceDialog } from './components/dialogs/AddWorkspaceDialog';
 import { WorkspaceExecutionSelect } from './components/workspaces/WorkspaceExecutionSelect';
 import { WorkspaceAddStatusDialog } from './components/dialogs/WorkspaceAddStatusDialog';
 import { StandaloneContext } from './config/standalone';
+import { PromptLinkDialog } from './components/PromptLinkDialog';
+import { promptLinkWorkspaceId } from './utils/prompt-link';
 import {
   WorkspaceHostsEnabled,
   rememberWorkspaceHost,
@@ -11483,41 +11495,26 @@ export function App({
     },
     [artifactPanelFullscreen, useFloatingArtifactPanel],
   );
-  // The drawer's Radix dismiss layer only checks `event.key === 'Escape'`
-  // (no isComposing guard), so while composing in a panel input an Escape
-  // that cancels the composition would close the drawer — and its
-  // preventDefault would swallow the native cancel. Mask the key for the
-  // capture-phase dismiss listener and restore it before the event reaches
-  // the focused input, mirroring DialogShell.preserveImeEscape. The docked
-  // fullscreen branch is covered by the window handler's IME guard.
-  useEffect(() => {
-    if (!artifactPanelOpen || !useFloatingArtifactPanel) return;
-    const preserveImeEscape = (event: KeyboardEvent) => {
-      if (
-        event.key !== 'Escape' ||
-        (!event.isComposing && event.keyCode !== 229)
-      ) {
-        return;
-      }
-      Object.defineProperty(event, 'key', {
-        configurable: true,
-        value: 'Process',
-      });
-      document.addEventListener(
-        'keydown',
-        (currentEvent) => {
-          if (currentEvent === event) Reflect.deleteProperty(event, 'key');
-        },
-        { capture: true, once: true },
-      );
-    };
-    window.addEventListener('keydown', preserveImeEscape, { capture: true });
-    return () => {
-      window.removeEventListener('keydown', preserveImeEscape, {
-        capture: true,
-      });
-    };
-  }, [artifactPanelOpen, useFloatingArtifactPanel]);
+  const floatingArtifactLayerActive =
+    !managedMode && floatingArtifactPanelVisible;
+  const artifactFullscreenLayerActive =
+    !managedMode && artifactPanelOpen && artifactPanelFullscreen;
+  const artifactDrawerLayerId = useOverlayLayer({
+    band: 'drawer',
+    active: floatingArtifactLayerActive || artifactFullscreenLayerActive,
+    preserveImeEscape: floatingArtifactLayerActive,
+    canHandleEscape: artifactFullscreenLayerActive
+      ? (event) => {
+          const target = event.composedPath()[0] ?? event.target;
+          return !(
+            target instanceof Element && target.closest('[data-sidebar-shell]')
+          );
+        }
+      : undefined,
+    onEscape: artifactFullscreenLayerActive
+      ? () => setArtifactPanelFullscreen(false)
+      : undefined,
+  });
   // Sessions to seed the split view with (e.g. the selection from the overview).
   const [splitSessionIds, setSplitSessionIds] = useState<string[]>([]);
   const [outerSplitPanePending, setOuterSplitPanePending] = useState(false);
@@ -21106,6 +21103,7 @@ export function App({
       batchAvailable: prWatchesBatchAvailable,
     },
   );
+  const autofixLocalStarts = useLocallyStartedPrs(autofixPrWatchIndex);
   const resolveAutofixWorkspaceCwd = useCallback(
     (requestedCwd?: string): string | undefined => {
       const normalized = nonEmptyCwd(requestedCwd);
@@ -21169,17 +21167,12 @@ export function App({
       workspace.capabilities?.workspaceCwd,
     ],
   );
-  const isAutofixWatchStateReadyForWorkspace = useCallback(
-    (workspaceCwd?: string): boolean => {
-      if (!sharedAutofixPrWatches.loaded) return false;
-      const key = resolveAutofixWatchListKeyForWorkspace(workspaceCwd);
-      return key !== undefined && sharedAutofixPrWatches.lists.has(key);
-    },
-    [
-      resolveAutofixWatchListKeyForWorkspace,
-      sharedAutofixPrWatches.lists,
-      sharedAutofixPrWatches.loaded,
-    ],
+  const {
+    isReady: isAutofixWatchStateReadyForWorkspace,
+    errorForWorkspace: getAutofixWatchErrorForWorkspace,
+  } = useAutofixPrWorkspaceGate(
+    sharedAutofixPrWatches,
+    resolveAutofixWatchListKeyForWorkspace,
   );
   const getAutofixWatchListForWorkspace = useCallback(
     (workspaceCwd?: string) => {
@@ -21262,7 +21255,7 @@ export function App({
       }
       if (!created) {
         disarmCarriedAutofixTitle(carriedManualTitleToken);
-        return;
+        throw new Error(t('autofixPrWatches.startFailed'));
       }
       onSessionIdChange?.(undefined);
       const invocation = sessionOpenInvocationRef.current;
@@ -21302,7 +21295,10 @@ export function App({
         // Match the in-session rule: only a deliberate drop is silent. An
         // "already dispatching" refusal is an AbortError too but must surface,
         // and the generic sink discards AbortErrors, so use the abort-aware sink.
-        if (isScheduledTaskDrop(error)) return;
+        if (isScheduledTaskDrop(error)) {
+          if (request.surfaceFailure) throw error;
+          return;
+        }
         if (error instanceof DOMException && error.name === 'AbortError') {
           if (isScheduledTaskCancellation(error)) {
             reportScheduledTaskError(error, t('autofixPrWatches.startFailed'));
@@ -21333,7 +21329,10 @@ export function App({
         // click just made — notably "already dispatching" — starts nothing and
         // must still be reported. It is an AbortError, which the generic sink
         // discards, so this needs the abort-aware one.
-        if (isScheduledTaskDrop(error)) return;
+        if (isScheduledTaskDrop(error)) {
+          if (request.surfaceFailure) throw error;
+          return;
+        }
         reportScheduledTaskError(
           error,
           request.failureFallback ?? t('autofixPrWatches.startFailed'),
@@ -21422,8 +21421,14 @@ export function App({
             watchIndex: autofixPrWatchIndex,
             lists: sharedAutofixPrWatches.lists,
             error: sharedAutofixPrWatches.error,
+            errorForWorkspace: getAutofixWatchErrorForWorkspace,
             loaded: sharedAutofixPrWatches.loaded,
             reload: sharedAutofixPrWatches.reload,
+            refresh: sharedAutofixPrWatches.refresh,
+            refreshing: sharedAutofixPrWatches.refreshing,
+            lastSyncedAt: sharedAutofixPrWatches.lastSyncedAt,
+            locallyStartedPrKeys: autofixLocalStarts.locallyStartedPrKeys,
+            markLocallyStarted: autofixLocalStarts.markLocallyStarted,
             isWatchStateReady: isAutofixWatchStateReadyForWorkspace,
             getWatchListForWorkspace: getAutofixWatchListForWorkspace,
             canStartInWorkspace: canStartAutofixInWorkspace,
@@ -21435,10 +21440,13 @@ export function App({
           }
         : null,
     [
+      autofixLocalStarts.locallyStartedPrKeys,
+      autofixLocalStarts.markLocallyStarted,
       autofixPrEnabled,
       autofixPrFleet,
       autofixPrWatchIndex,
       canStartAutofixInWorkspace,
+      getAutofixWatchErrorForWorkspace,
       getAutofixWatchListForWorkspace,
       isAutofixWatchStateReadyForWorkspace,
       openAutofixPrWatch,
@@ -21447,6 +21455,9 @@ export function App({
       sharedAutofixPrWatches.lists,
       sharedAutofixPrWatches.loaded,
       sharedAutofixPrWatches.reload,
+      sharedAutofixPrWatches.refresh,
+      sharedAutofixPrWatches.refreshing,
+      sharedAutofixPrWatches.lastSyncedAt,
       startAutofixPrFromAction,
       startAutofixPrInSession,
     ],
@@ -24940,6 +24951,20 @@ export function App({
     }
   }, []);
 
+  useOverlayLayer({
+    band: 'page',
+    active: activePanel !== null,
+    canHandleEscape: (event) => {
+      const target = event.composedPath()[0] ?? event.target;
+      return (
+        !(
+          target instanceof Element && target.closest('[data-sidebar-shell]')
+        ) && !isEditableTarget(target)
+      );
+    },
+    onEscape: returnToChat,
+  });
+
   // The Esc handler reads live state, but its global keydown listener must mount
   // ONCE: streamingState flips among 'waiting'/'responding'/'thinking' mid-turn,
   // and if it were an effect dep each flip would tear the listener down and run
@@ -24950,11 +24975,8 @@ export function App({
     sessionHasActivePrompt,
     pendingApproval,
     interactionBlocked,
-    activePanel,
-    returnToChat,
     handleCancel,
     handleCycleMode,
-    artifactPanelFullscreen,
     waitingMinigameOpen,
   });
   escLiveRef.current = {
@@ -24962,11 +24984,8 @@ export function App({
     sessionHasActivePrompt,
     pendingApproval,
     interactionBlocked,
-    activePanel,
-    returnToChat,
     handleCancel,
     handleCycleMode,
-    artifactPanelFullscreen,
     waitingMinigameOpen,
   };
 
@@ -24993,6 +25012,19 @@ export function App({
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      // Radix/vaul overlays consume Escape in their document-capture handler
+      // and preventDefault before this window listener runs; disarm an armed
+      // two-press cancel on that path too.
+      if (
+        e.key === 'Escape' &&
+        !e.isComposing &&
+        e.keyCode !== 229 &&
+        !isWebTerminalTarget(e) &&
+        (e.defaultPrevented || hasOpenOverlay()) &&
+        escArmedActionRef.current !== null
+      ) {
+        resetEscapeState();
+      }
       // keyCode 229: WebKit marks IME-owned keys this way while isComposing
       // is still false; the IME owns them exactly like composing keys.
       if (
@@ -25002,44 +25034,14 @@ export function App({
         isWebTerminalTarget(e)
       )
         return;
+      if (
+        e.key === 'Escape' &&
+        (dispatchOverlayEscape(e) || hasOpenOverlay())
+      ) {
+        if (escArmedActionRef.current !== null) resetEscapeState();
+        return;
+      }
       const live = escLiveRef.current;
-
-      // The fullscreen right panel (artifacts/subagents) is the topmost
-      // surface; Escape shrinks it back to its dock/drawer. Modals opened on
-      // top are DialogShells, whose own handler stops Escape before this
-      // listener, so this only fires when the panel itself is topmost.
-      if (e.key === 'Escape' && live.artifactPanelFullscreen) {
-        // Mirror the activePanel branch below: the sidebar search input
-        // clears on Escape without stopping the event, so don't also shrink
-        // the panel when Escape is being handled inside the sidebar.
-        const target = e.target as HTMLElement | null;
-        if (!target?.closest('[data-sidebar-shell]')) {
-          e.preventDefault();
-          setArtifactPanelFullscreen(false);
-        }
-        return;
-      }
-
-      // A full-view panel (Settings / Daemon Status) replaces the chat rather
-      // than overlaying it; Escape returns to the chat. Any modal opened on top
-      // of the panel is a DialogShell, whose own handler stops Escape from
-      // reaching this window listener, so this only fires when the panel itself
-      // is the topmost surface.
-      if (e.key === 'Escape' && live.activePanel) {
-        // The sidebar stays usable beside the panel and its search input clears
-        // on Escape without stopping the event; don't also close the panel when
-        // Escape is being handled inside the sidebar. Scope the panel close to
-        // Escape originating outside the sidebar drawer.
-        const target = e.target as HTMLElement | null;
-        if (
-          !target?.closest('[data-sidebar-shell]') &&
-          !isEditableTarget(target)
-        ) {
-          e.preventDefault();
-          live.returnToChat();
-        }
-        return;
-      }
 
       if (e.key !== 'Escape') {
         if (escArmedActionRef.current !== null) {
@@ -28017,6 +28019,33 @@ export function App({
         >
           <GeneratedUiRuntimeProvider>
           {mcpAppMessages.review}
+          {standalone && !managedMode && (
+            <PromptLinkDialog
+              editor={editorRef}
+              sessionId={connection.sessionId}
+              cwd={composerWorkspaceCwd}
+              workspaceId={promptLinkWorkspaceId(
+                ordinaryWorkspaces,
+                composerWorkspaceCwd,
+              )}
+              version={composerSourceVersionRef.current}
+              getCurrentSourceVersion={() => composerSourceVersionRef.current}
+              ready={
+                connected &&
+                mainView === 'chat' &&
+                !activePanel &&
+                !isDisabled &&
+                !interactionBlocked &&
+                !approvalOverlayActive &&
+                !sessionWriteBlocked &&
+                hasComposerAttachments === false &&
+                !hasQueuedPrompts &&
+                (!workspace.baseUrl ||
+                  workspace.baseUrl === window.location.origin) &&
+                (Boolean(connection.sessionId) || isChatEmptyState)
+              }
+            />
+          )}
           {capacityRecovery && <CapacityRecoveryDialog intent={capacityRecovery} onClose={capacityRecoveryDraft.onClose} onCancel={capacityRecoveryDraft.onCancel} />}
           {!onToast && (
             <ToastHost
@@ -31477,15 +31506,20 @@ export function App({
                     trigger.focus();
                   }}
                   onEscapeKeyDown={(event) => {
+                    if (event.defaultPrevented) return;
                     if (isWebTerminalTarget(event)) {
                       event.preventDefault();
                       return;
                     }
-                    if (event.isComposing || event.keyCode === 229) {
+                    if (isImeComposingEscape(event)) {
                       // IME owns Escape; keep the dismiss layer from acting
-                      // on it. The preserveImeEscape mask above normally
-                      // hides composition Escapes from this handler entirely.
+                      // on it. The overlay stack's IME mask normally hides
+                      // composition Escapes from this handler entirely.
                       event.preventDefault();
+                      return;
+                    }
+                    if (!isTopOverlay(artifactDrawerLayerId)) {
+                      delegateOverlayEscape(event);
                       return;
                     }
                     const target = event.composedPath()[0];

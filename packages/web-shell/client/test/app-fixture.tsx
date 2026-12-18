@@ -1421,6 +1421,10 @@ const {
               watches: Array<{ pr: number; session?: string | null }>;
             }
           | undefined;
+        isWatchStateReady?: (workspaceCwd?: string) => boolean;
+        errorForWorkspace?: (workspaceCwd?: string) => string | null;
+        reload?: () => Promise<void>;
+        refresh?: () => Promise<{ ok: boolean; error: string | null }>;
         startInNewSession?: (request: {
           prompt: string;
           workspaceCwd?: string;

@@ -28,13 +28,15 @@ Reference: the MySQL chapter, printed pages 32–35, in the
   duplicate-key upsert on concurrent first creation acquires an exclusive lock
   directly without an `S → X` upgrade. Because InnoDB duplicate checks on a
   secondary unique index still queue a waiting next-key lock over the gap before
-  the colliding record even under `READ COMMITTED`,
-  `uk_ma_tenant_guard_business_key` orders `(tenant_id, guard_domain DESC)` so
-  `'runtime_placement'` sorts before `'output_publication'` in line with the
-  global placement-before-publication lock order; a holder's subsequent insert
-  of `'output_publication'` therefore lands after `'runtime_placement'` instead
-  of deadlocking in that gap, keeping unrelated tenants and concurrent first
-  creators free of gap-lock blocking and deadlocks
+  the colliding record even under `READ COMMITTED`, `ma_tenant_guard.guard_domain`
+  uses `'placement'` and `'publication'` under the standard ascending
+  `uk_ma_tenant_guard_business_key (tenant_id, guard_domain)` index (avoiding
+  `DESC` index DDL for upstream DMS compatibility). Since `'placement'` sorts
+  before `'publication'` in ascending `utf8mb4_bin` order—matching the global
+  placement-before-publication lock order—a holder's subsequent insert of
+  `'publication'` lands after `'placement'` instead of deadlocking in that gap,
+  keeping unrelated tenants and concurrent first creators free of gap-lock
+  blocking and deadlocks
   ([#21129](https://github.com/QwenLM/qwen-code/issues/21129)). Business
   identities, tenant scoping, idempotency, and fencing continue to use the
   business keys.
@@ -103,8 +105,7 @@ first formal Managed Agent release, in-place V1 changes re-pin that digest and
 require recreating development catalogs created from an earlier V1; ordered
 `V2+` migrations continue to apply on top of V1 without rewriting migration
 history. Validation must reject missing row IDs, incorrect
-primary or business keys (including unique-key column sort direction), missing
-auto-increment behavior, changed integer
+primary or business keys, missing auto-increment behavior, changed integer
 types or signedness, and changed index prefixes. It must continue rejecting
 legacy, partial, and foreign catalogs.
 Shared Server/Broker admission and validation refuse non-strict or
