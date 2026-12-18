@@ -9410,6 +9410,12 @@ async function runQwenServeImpl(
           }
           await workspaceRuntimeRemoval.runtimeAdded(runtimeAdded);
         },
+        onHistoryIncomplete: (entry) => {
+          daemonLog.warn(
+            'snapshot consumer history is incomplete: worktree snapshot anchors are preserved instead of reclaimed, and trust increases are not applied.',
+            { workspace: entry.workspaceCwd },
+          );
+        },
         onError: (entry, error) => {
           daemonLog.error(
             `workspace trust reconciliation failed for ${entry.workspaceCwd}`,
