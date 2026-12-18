@@ -516,7 +516,11 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // PR-watch health labels and unified autofix-pr round flow measures 2,174,349
 // injected JS bytes on Node 26.12.1 (component CSS 2,016,787, separate).
 // Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_174_349;
+// Merging main 96308df2d3e6 (through #21058) with this PR's localized
+// PR-watch health labels and unified autofix-pr round flow measures 2,174,220
+// injected JS bytes on Node 26.12.1 (component CSS 2,016,849, separate).
+// Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_174_220;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
