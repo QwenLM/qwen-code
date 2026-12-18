@@ -7,11 +7,9 @@
 import type { CommandModule } from 'yargs';
 import { getErrorMessage } from '../../utils/errors.js';
 import { writeStdoutLine, writeStderrLine } from '../../utils/stdioHelpers.js';
-import {
-  checkForExtensionUpdate,
-  ExtensionUpdateState,
-  type ExtensionUpdateInfo,
-} from '@qwen-code/qwen-code-core';
+import type { ExtensionUpdateInfo } from '@qwen-code/qwen-code-core';
+import { ExtensionUpdateState } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import { checkForExtensionUpdate } from '@qwen-code/qwen-code-core/extension/github.js';
 import { getExtensionManager } from './utils.js';
 import { t } from '../../i18n/index.js';
 

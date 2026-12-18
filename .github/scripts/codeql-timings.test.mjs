@@ -40,3 +40,11 @@ test('ranks completed queries by elapsed time and keeps only the slowest three',
     ['Q0', '30.5s'],
   ]);
 });
+
+test('counts extracted files under self-hosted ECS _work and _work-live paths', () => {
+  const log = `[build-stdout] Done extracting /home/github-runner/actions-runner-1/_work/qwen-code/qwen-code/packages/core/src/index.ts (2 ms)
+[build-stdout] Done extracting /home/github-runner/actions-runner-hz18-12/_work-live/qwen-code/qwen-code/packages/cli/src/app.ts (3 ms)
+[build-stdout] Done extracting /opt/externs/a.js (1 ms)`;
+  assert.equal(summarize(log).files, 2);
+  assert.equal(summarize(log).testFiles, 0);
+});
