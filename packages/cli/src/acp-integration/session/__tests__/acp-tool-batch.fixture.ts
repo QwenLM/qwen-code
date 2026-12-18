@@ -7,6 +7,7 @@ import { beforeEach, vi } from 'vitest';
 import type {
   Config,
   LlmClient,
+  ToolBlockedSource,
   ToolCallRequestInfo,
 } from '@qwen-code/qwen-code-core';
 import { SendMessageType } from '@qwen-code/qwen-code-core/core/client.js';
@@ -43,7 +44,7 @@ type SchedulerOptions = {
   beforeHookContexts?: () => Promise<void>;
   isTrustedTool?: (tool: unknown) => boolean;
   readOnlyRefusalMessage?: string;
-  confirmationSource?: string;
+  confirmationSource?: ToolBlockedSource;
 };
 
 const batch = vi.hoisted(() => ({
