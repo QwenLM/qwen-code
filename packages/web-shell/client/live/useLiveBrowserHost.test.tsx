@@ -448,6 +448,29 @@ describe('useLiveBrowserHost', () => {
     });
   });
 
+  it('recovers a capture context interrupted during getUserMedia before host.hello', async () => {
+    getUserMedia.mockImplementationOnce(async () => {
+      const capture = MockAudioContext.instances[0]!;
+      (capture as { state: string }).state = 'interrupted';
+      capture.resume.mockImplementationOnce(async () => {
+        capture.state = 'running';
+      });
+      return {
+        getTracks: () => [track],
+        getAudioTracks: () => [track],
+      } as unknown as MediaStream;
+    });
+
+    await render();
+    const ws = await connected();
+
+    expect(MockAudioContext.instances[0]!.resume).toHaveBeenCalledTimes(1);
+    expect(ws.text()[0]).toMatchObject({
+      type: 'host.hello',
+      selfChecks: { audioInput: true, audioOutput: true },
+    });
+  });
+
   it('does not hang connect when post-mic resume stalls', async () => {
     vi.useFakeTimers();
     try {
@@ -479,6 +502,59 @@ describe('useLiveBrowserHost', () => {
         type: 'host.hello',
         selfChecks: { audioInput: true, audioOutput: false },
       });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('proceeds with audioOutput false when post-mic resume rejects', async () => {
+    getUserMedia.mockImplementationOnce(async () => {
+      const playback = MockAudioContext.instances[1]!;
+      (playback as { state: string }).state = 'interrupted';
+      playback.resume.mockImplementationOnce(() =>
+        Promise.reject(new DOMException('invalid', 'InvalidStateError')),
+      );
+      return {
+        getTracks: () => [track],
+        getAudioTracks: () => [track],
+      } as unknown as MediaStream;
+    });
+
+    await render();
+    const ws = await connected();
+
+    expect(MockAudioContext.instances[1]!.resume).toHaveBeenCalledTimes(1);
+    expect(ws.text()[0]).toMatchObject({
+      type: 'host.hello',
+      selfChecks: { audioInput: true, audioOutput: false },
+    });
+  });
+
+  it('clears the post-mic resume timeout once the context resumes', async () => {
+    vi.useFakeTimers();
+    try {
+      getUserMedia.mockImplementationOnce(async () => {
+        const playback = MockAudioContext.instances[1]!;
+        (playback as { state: string }).state = 'interrupted';
+        playback.resume.mockImplementationOnce(async () => {
+          playback.state = 'running';
+        });
+        return {
+          getTracks: () => [track],
+          getAudioTracks: () => [track],
+        } as unknown as MediaStream;
+      });
+
+      await render();
+      act(() => {
+        host!.connect();
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(MockAudioContext.instances[1]!.resume).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();
     }
