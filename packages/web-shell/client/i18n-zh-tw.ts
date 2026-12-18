@@ -35,6 +35,7 @@ import { OAUTH_SESSION_MESSAGES_ZH_TW } from './components/oauth-session-message
 import { WORKSPACE_PRS_S1_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s1-messages.js';
 import { WORKSPACE_PRS_S2_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s3-messages.js';
+import { WORKSPACE_PRS_S4_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s4-messages.js';
 import { WATCH_FLEET_MESSAGES_ZH_TW } from './components/autofixPr/watch-fleet-messages.js';
 import { WATCH_FIX_CHECK_MESSAGES_ZH_TW } from './components/watch-fix-check-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH_TW } from './components/managed/managed-local-ops-messages.js';
@@ -3138,6 +3139,32 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.sessionPrNewCommentBy': (v) => `新留言（@${v?.author ?? ''}）`,
   'sidebar.sessionPrNewCommentByAt': (v) =>
     `新留言（@${v?.author ?? ''} · ${v?.time ?? ''}）`,
+  'sidebar.sessionPrLatestComment': '最新留言',
+  'sidebar.sessionPrLatestCommentAt': (v) => `最新留言 · ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrLatestCommentBy': (v) =>
+    `最新留言（@${v?.['author'] ?? ''}）`,
+  'sidebar.sessionPrLatestCommentByAt': (v) =>
+    `最新留言（@${v?.['author'] ?? ''} · ${v?.['time'] ?? ''}）`,
+  'sidebar.sessionPrVerificationRunning': '沙箱驗證執行中',
+  'sidebar.sessionPrVerificationPassed': '沙箱驗證通過',
+  'sidebar.sessionPrVerificationPassedWithFindings': '沙箱驗證通過（有發現）',
+  'sidebar.sessionPrVerificationFailed': '沙箱驗證未通過',
+  'sidebar.sessionPrVerificationInconclusive': '沙箱驗證無法判定',
+  'sidebar.sessionPrVerificationIncomplete': '沙箱驗證未完成',
+  'sidebar.sessionPrVerificationStaleHead': (v) => `舊提交 ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrVerificationReasonMergeReady': '可合併',
+  'sidebar.sessionPrVerificationReasonFindings': '有發現項',
+  'sidebar.sessionPrVerificationReasonBlocked': '阻塞',
+  'sidebar.sessionPrVerificationReasonFlaky': '存在不穩定測試',
+  'sidebar.sessionPrVerificationReasonBuildFailed': '建置失敗',
+  'sidebar.sessionPrVerificationReasonCancelled': '已取消',
+  'sidebar.sessionPrVerificationReasonTimeout': '執行逾時',
+  'sidebar.sessionPrVerificationReasonInfraError': '基礎設施故障',
+  'sidebar.sessionPrVerificationReasonSkipped': '已略過',
+  'sidebar.sessionPrVerificationReasonUnavailable': '結果無法取得',
+  'sidebar.sessionPrVerificationReasonInconclusive': '無結構化判定',
+  'sidebar.sessionPrVerificationAssertions': (v) =>
+    `${v?.['passed'] ?? 0} 通過 · ${v?.['failed'] ?? 0} 失敗 · 共 ${v?.['total'] ?? 0} 項`,
   'sidebar.sessionPrCommentsUnavailable': '留言狀態暫不可用',
   'sidebar.sessionPrCommentsSyncedAt': (v) => `留言同步於 ${v?.time ?? ''}`,
   'sidebar.sessionPrRemoteUpdate': '遠端有新提交',
@@ -7558,6 +7585,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...WORKSPACE_PRS_S1_MESSAGES_ZH_TW,
   ...WORKSPACE_PRS_S2_MESSAGES_ZH_TW,
   ...WORKSPACE_PRS_S3_MESSAGES_ZH_TW,
+  ...WORKSPACE_PRS_S4_MESSAGES_ZH_TW,
   ...WATCH_FLEET_MESSAGES_ZH_TW,
   ...WATCH_FIX_CHECK_MESSAGES_ZH_TW,
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH_TW,
