@@ -7,17 +7,159 @@
 
 import {
   mockConnection,
+  mockFollowup,
+  mockSessionActions,
   mockWorkspace,
   renderApp,
   flush,
   sessionCatalogController,
 } from './test/app-fixture';
+import type {
+  DaemonSessionSummary,
+  DaemonWorkspaceCapability,
+} from '@qwen-code/sdk/daemon';
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import type { ChatHeaderRenderInfo } from './customization';
 import { getSessionCatalogStore } from './session-catalog/session-catalog-store';
+import { useHeaderParentSession } from './components/sidebar/SessionTreeControls';
+
+// Keep the real hook while recording the source context supplied by App.
+vi.mock('./components/sidebar/SessionTreeControls', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('./components/sidebar/SessionTreeControls')
+    >();
+  return {
+    ...actual,
+    useHeaderParentSession: vi.fn(actual.useHeaderParentSession),
+  };
+});
 
 describe('App conversation header PR entry', () => {
+  it('resolves and opens a trusted live-workspace parent from the built-in header', async () => {
+    const workspaceCwd = '/tmp/project';
+    const parentCwd = '/tmp/live-parent';
+    const child: DaemonSessionSummary = {
+      sessionId: 'session-1',
+      workspaceCwd,
+      displayName: 'Child session',
+      parentSessionId: 'parent-live',
+    };
+    const parent: DaemonSessionSummary = {
+      sessionId: 'parent-live',
+      workspaceCwd: parentCwd,
+      displayName: 'Live Parent',
+      artifactCount: 4,
+    };
+    const liveWorkspace: DaemonWorkspaceCapability = {
+      id: parentCwd,
+      cwd: parentCwd,
+      primary: false,
+      trusted: true,
+      kind: 'live',
+    };
+    mockConnection.workspaceCwd = workspaceCwd;
+    const connectionOnlyWorkspace: DaemonWorkspaceCapability = {
+      id: '/tmp/connection-only',
+      cwd: '/tmp/connection-only',
+      primary: true,
+      trusted: true,
+    };
+    Object.assign(mockConnection.capabilities, {
+      workspaces: [connectionOnlyWorkspace],
+    });
+    mockWorkspace.capabilities = {
+      workspaceCwd,
+      workspaces: [
+        { id: 'primary', cwd: workspaceCwd, primary: true, trusted: true },
+        liveWorkspace,
+      ],
+    } as typeof mockWorkspace.capabilities;
+    mockWorkspace.client.sessionStatus.mockResolvedValue(child);
+    mockWorkspace.client.listWorkspaceSessionsPage = vi.fn(
+      async (cwd: string) => {
+        const sessions =
+          cwd === parentCwd ? [parent] : cwd === workspaceCwd ? [child] : [];
+        return { sessions, hasMore: false, total: sessions.length };
+      },
+    );
+    const store = getSessionCatalogStore(mockWorkspace.client);
+    store.dispose();
+    await store.loadOnce(
+      {
+        routeKind: 'legacy',
+        workspaceCwd: parentCwd,
+        options: { pageSize: 200 },
+      },
+      { fresh: true },
+    );
+    const view = renderApp({
+      language: 'en',
+      sidebar: false,
+      header: { items: ['title'] },
+    });
+    try {
+      await flush();
+      await vi.waitFor(() => {
+        expect(
+          vi
+            .mocked(useHeaderParentSession)
+            .mock.calls.some(([options]) =>
+              options.workspaces?.some(
+                (entry) =>
+                  entry.kind === 'live' &&
+                  entry.cwd === parentCwd &&
+                  entry.trusted,
+              ),
+            ),
+        ).toBe(true);
+      });
+      expect(
+        vi
+          .mocked(useHeaderParentSession)
+          .mock.calls.some(
+            ([options]) =>
+              options.workspace === mockWorkspace &&
+              options.connection === mockConnection &&
+              options.workspaces === mockWorkspace.capabilities.workspaces &&
+              !options.workspaces?.includes(connectionOnlyWorkspace),
+          ),
+      ).toBe(true);
+      await vi.waitFor(() => {
+        expect(
+          view.container.querySelector<HTMLButtonElement>(
+            'button[data-testid="chat-header-parent-session"]',
+          )?.textContent,
+        ).toContain('Live Parent');
+      });
+      const breadcrumb = view.container.querySelector<HTMLButtonElement>(
+        'button[data-testid="chat-header-parent-session"]',
+      );
+      expect(breadcrumb).not.toBeNull();
+      mockSessionActions.loadSession.mockClear();
+      await act(async () => {
+        breadcrumb!.click();
+      });
+      await vi.waitFor(() => {
+        expect(mockSessionActions.loadSession).toHaveBeenCalledExactlyOnceWith(
+          'parent-live',
+          {
+            workspaceCwd: undefined,
+            sessionContext: { kind: 'live' },
+            artifactCountHint: 4,
+          },
+        );
+      });
+    } finally {
+      try {
+        view.unmount();
+      } finally {
+        store.dispose();
+      }
+    }
+  });
+
   it('does not issue a status refresh from the header pill while the transcript is catching up', async () => {
     const boundPr = {
       number: 314,
@@ -121,15 +263,15 @@ describe('App conversation header PR entry', () => {
 
     // Custom renderChatHeader receives sessionPrs and onRefreshSessionPrs only
     // when `sessionPr` is enabled in header.items.
-    const renderChatHeader = vi.fn(() => <header>Custom</header>);
+    const renderChatHeader = vi.fn((_info: ChatHeaderRenderInfo) => (
+      <header>Custom</header>
+    ));
     const custom = renderApp({
       header: { items: ['title', 'sessionPr'] },
       renderChatHeader,
     });
     await flush();
-    const info = renderChatHeader.mock.lastCall?.[0] as
-      | ChatHeaderRenderInfo
-      | undefined;
+    const info = renderChatHeader.mock.lastCall?.[0];
     expect(info?.sessionPrs).toEqual([boundPr]);
     expect(typeof info?.onRefreshSessionPrs).toBe('function');
     custom.unmount();
@@ -140,9 +282,8 @@ describe('App conversation header PR entry', () => {
       renderChatHeader,
     });
     await flush();
-    const excludedInfo = renderChatHeader.mock.lastCall?.[0] as
-      | ChatHeaderRenderInfo
-      | undefined;
+    const excludedInfo = renderChatHeader.mock.lastCall?.[0];
+    expect(excludedInfo).toBeDefined();
     expect(excludedInfo?.sessionPrs).toBeUndefined();
     expect(excludedInfo?.onRefreshSessionPrs).toBeUndefined();
     customExcluded.unmount();
@@ -384,6 +525,119 @@ describe('App conversation header PR entry', () => {
       globalThis.ResizeObserver = originalResizeObserver;
     }
   });
+
+  async function expectCompactPrSuggestions(
+    overrides: NonNullable<Parameters<typeof renderApp>[0]>,
+  ) {
+    const originalResizeObserver = globalThis.ResizeObserver;
+    const previousSessionContext = mockConnection.sessionContext;
+    const previousCapabilities = mockWorkspace.capabilities;
+    const observers = new Map<Element, ResizeObserverCallback>();
+    globalThis.ResizeObserver = class {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe(element: Element) {
+        observers.set(element, this.callback);
+      }
+      unobserve(element: Element) {
+        observers.delete(element);
+      }
+      disconnect() {}
+    } as typeof ResizeObserver;
+    mockConnection.sessionContext = { kind: 'workspace', cwd: '/tmp/project' };
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/tmp/project',
+      workspaces: [
+        { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+      ],
+    } as typeof mockWorkspace.capabilities;
+    const observedAt = new Date().toISOString();
+    mockWorkspace.client.sessionStatus.mockResolvedValue({
+      sessionId: 'session-1',
+      workspaceCwd: '/tmp/project',
+      displayName: 'Session One',
+      prs: [
+        {
+          number: 314,
+          url: 'https://github.com/example/repo/pull/314',
+          state: 'open' as const,
+          activity: {
+            observedAt,
+            commentsObservedAt: observedAt,
+            headSha: 'a'.repeat(40),
+            unresolvedReviewThreads: 1,
+            checks: 'failing' as const,
+            mergeable: 'conflicting' as const,
+          },
+        },
+      ],
+    });
+    mockFollowup.followupSuggestions = ['Run tests'];
+    const view = renderApp({ sidebar: true, ...overrides });
+    try {
+      await flush();
+      const layout = view.container.querySelector(
+        '[data-sidebar-shell]',
+      )!.parentElement!;
+      const resize = observers.get(layout)!;
+      Object.defineProperty(layout, 'clientWidth', {
+        configurable: true,
+        value: 560,
+      });
+      await act(async () => {
+        resize([], {} as ResizeObserver);
+      });
+      await flush();
+      const chips = () => [
+        ...view.container.querySelectorAll<HTMLButtonElement>(
+          '[data-web-shell-followup-chip]',
+        ),
+      ];
+      await vi.waitFor(() => {
+        expect(chips()).toHaveLength(3);
+      });
+      expect(
+        view.container.querySelector('[data-web-shell-session-pr-summary]'),
+      ).toBeNull();
+      expect(view.container.textContent).not.toContain('Run tests');
+      expect(chips()[0]!.textContent).toContain('#314');
+    } finally {
+      view.unmount();
+      globalThis.ResizeObserver = originalResizeObserver;
+      mockConnection.sessionContext = previousSessionContext;
+      mockWorkspace.capabilities = previousCapabilities;
+      mockFollowup.followupSuggestions = [];
+    }
+  }
+
+  it.each([
+    ['the header PR item is disabled', { header: { items: ['title'] } }],
+    ['the header is omitted', { header: undefined }],
+    [
+      'a custom renderChatHeader replaces the built-in header',
+      {
+        renderChatHeader: () => <div data-testid="custom-chat-header" />,
+      },
+    ],
+    [
+      'a custom renderChatHeader works when header is omitted',
+      {
+        header: undefined,
+        renderChatHeader: () => <div data-testid="custom-chat-header" />,
+      },
+    ],
+    [
+      'a custom renderChatHeader overrides explicit header items',
+      {
+        header: { items: ['title', 'sessionPr'] },
+        renderChatHeader: () => <div data-testid="custom-chat-header" />,
+      },
+    ],
+  ] as const)(
+    'keeps every PR suggestion reachable in a compact shell when %s',
+    async (_label, overrides) => {
+      await expectCompactPrSuggestions(overrides);
+    },
+  );
 
   it('hides the header PR refresh across a session switch until the new summary catches up', async () => {
     const { refreshSessionPr } = configureRefreshHost();

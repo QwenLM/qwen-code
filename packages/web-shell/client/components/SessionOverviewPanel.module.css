@@ -15,8 +15,28 @@
   cursor: not-allowed;
 }
 
+.viewPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
 .tableViewport {
   overflow: hidden;
+}
+
+.tableViewport:has(.emptyMessage) {
+  container-type: inline-size;
+}
+
+.emptyMessage {
+  position: sticky;
+  inset-inline-start: 8px;
+  display: block;
+  max-inline-size: calc(100cqi - 16px);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .notice {
@@ -179,6 +199,25 @@
   }
 }
 
+/* Amber pulse mirrors the sidebar's retry dot without widening the slot. */
+.retryingDot {
+  width: 8px;
+  height: 8px;
+  flex: 0 0 8px;
+  display: inline-flex;
+  border-radius: 999px;
+  background: var(--warning-color, #d29922);
+  box-shadow: 0 0 0 3px
+    color-mix(in srgb, var(--warning-color, #d29922) 14%, transparent);
+  animation: overviewRetryPulse 1.6s ease-in-out infinite;
+}
+
+@keyframes overviewRetryPulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+
 /* Color tags mirror the sidebar's session-group palette. */
 .colorRed {
   background: var(--accent-red);
@@ -197,4 +236,30 @@
 }
 .colorPurple {
   background: var(--agent-purple-600);
+}
+
+.compactQueue .desktopGroupBadges {
+  display: none;
+}
+
+.compactQueue .mobileProgressStrip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  white-space: normal;
+}
+
+.activeRow,
+.activeRow > td {
+  background: color-mix(in srgb, var(--primary) 10%, var(--background));
+}
+
+.activeRow > td:first-child {
+  box-shadow: inset 3px 0 0 var(--primary);
+}
+
+:global([dir='rtl']) .activeRow > td:first-child {
+  box-shadow: inset -3px 0 0 var(--primary);
 }

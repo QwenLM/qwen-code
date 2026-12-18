@@ -4,23 +4,27 @@
 
 ## Decision
 
-Since [#9672](https://github.com/QwenLM/qwen-code/pull/9672), Web Shell has
-requested 200 persisted records by default when opening a saved session.
-Even on a warm switch, the browser can spend time decoding and laying out
-messages well above the viewport.
+[#9672](https://github.com/QwenLM/qwen-code/pull/9672) set the initial
+target to 200 persisted records. [#20429](https://github.com/QwenLM/qwen-code/pull/20429)
+reduced it to 40 to limit decoding and layout work above the viewport.
+A page of 40 records can contain only timing and lifecycle events. The
+execution timeline needs these events even when the chat shows no text.
 
-Use a target of 40 records for the initial replay and each upward page in the
-main chat, split panes, session panels and side tasks. The daemon can adjust
+Request 100 records by default for the initial replay and each upward page
+in the main chat, split panes, session panels and side tasks. The daemon can adjust
 page boundaries to keep turns and tool results together, so actual counts may
-differ. Reading far back can require more requests. An underfilled viewport
-can still fetch another page automatically.
+differ. Larger pages increase the cost of prefetching but can bring the first
+visible message into the initial replay. If a page still has no visible rows,
+the chat keeps the skeleton visible while it automatically reads older pages.
 
 ## Scope and verification
 
 Keep the chat default separate from the 200-record pages used by conversation
 search and timeline navigation. Smaller search pages would require more round
 trips to scan the same session. Keep explicit `historyPageSize` overrides,
-retention limits and the fallback for daemons without pagination.
+retention limits and the fallback for daemons without pagination. Prefetch
+and larger restoration reads follow the default size. A host that specifies
+40 now reads 40 records on demand.
 
 This supersedes the initial chat size in the
 [Phase 2 navigation design](web-shell/web-shell-global-turn-navigation-phase2.md).
@@ -33,17 +37,31 @@ may therefore appear on scroll. Prefetching alone does not register it.
 Files already registered with the daemon remain available on open.
 
 With a pagination-capable daemon, check that `/load` requests
-`historyPageSize: 40` and scrolling up requests `/transcript` with `limit=40`.
+`historyPageSize: 100` and scrolling up requests `/transcript` with `limit=100`.
 Older turns should appear once, in order, without moving the reading position.
 Check that a custom page size still applies to both requests.
+
+## Filling a short conversation view
+
+An older page can contain only timing and lifecycle records. These advance
+the record boundary without adding a chat row. While the visible list cannot
+scroll, use the oldest accepted record ID or the continuation cursor to detect
+progress. Reuse prefetched pages and stop when the list overflows, the
+boundary repeats, history ends, a read fails, or five automatic reads have
+started. The existing one-page prefetch may still be available for manual
+scrolling. Views without a boundary keep the virtual size check.
+
+Open a short final prompt preceded by three metadata-only pages. Verify that
+earlier messages appear once, in order, without scrolling. The latest prompt
+should remain visible. Switching sessions resets the automatic read limit.
 
 ## Restoring a saved reading position
 
 When a [recent session](web-shell-session-snapshots.md) opens above the
 tail and the saved record is missing, keep the original target of 1,200
-records within five additional requests. After a 40-record replay, request
-up to 232 records per restoration page. Stop as soon as the record appears.
-Normal scrolling still uses 40. Other configured page sizes stay unchanged.
+records within five additional requests. After a 100-record replay, request
+up to 220 records per restoration page. Stop as soon as the record appears.
+Normal scrolling still uses 100. Other configured page sizes stay unchanged.
 Actual coverage varies with daemon page boundaries and retention limits.
 
 Read the first question in a 120-turn session, switch away and return.
@@ -52,7 +70,7 @@ missing after five pages, show live content as before.
 
 ## One-page prefetch experiment
 
-After the chat commits a 40-record page, request the next older page if one
+After the chat commits a 100-record page, request the next older page if one
 is available. Keep only the response promise. Scrolling up can use it while
 it is pending or after it resolves. Only the regular page loader renders the
 records, checks retention limits and advances the cursor. A completed

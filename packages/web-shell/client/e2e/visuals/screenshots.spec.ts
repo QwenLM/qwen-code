@@ -21,7 +21,7 @@ import {
   userTextEvent,
   type WebShellDaemonScenario,
 } from '../utils/mockDaemon';
-import { expandModel, openModelActions } from '../utils/modelSettings';
+import { openModelActions } from '../utils/modelSettings';
 import {
   captureScreenshot,
   completeReplay,
@@ -925,7 +925,7 @@ for (const theme of THEMES) {
       await page.locator('[data-slot="alert-dialog-action"]').click();
       await expect(
         panel
-          .getByText('No data', { exact: true })
+          .getByText('No matching sessions', { exact: true })
           .or(panel.getByText(/Failed to delete session/)),
       ).toBeVisible();
       await captureScreenshot(
@@ -939,7 +939,9 @@ for (const theme of THEMES) {
       expect(scenario.sessions.map((session) => session.sessionId)).toEqual([
         scenario.sessionId,
       ]);
-      await expect(panel.getByText('No data', { exact: true })).toBeVisible();
+      await expect(
+        panel.getByText('No matching sessions', { exact: true }),
+      ).toBeVisible();
       await expect(panel).not.toContainText('Failed to delete session');
       expect(browserErrors).toEqual([]);
     });
@@ -1620,7 +1622,7 @@ for (const theme of THEMES) {
 
       await page.getByRole('button', { name: 'Channels' }).click();
       await expect(
-        page.getByRole('heading', { name: 'Settings', level: 1 }),
+        page.getByRole('heading', { name: 'Channels', level: 1 }),
       ).toBeVisible();
       const configuredChannels = page.getByLabel('Configured channels');
       await expect(
@@ -1942,9 +1944,10 @@ for (const theme of THEMES) {
       });
       await gotoSession(page, scenario, daemon, theme);
 
-      await page.getByRole('button', { name: 'Channel events' }).click();
+      await page.getByRole('button', { name: 'Channels' }).click();
+      await page.getByRole('tab', { name: 'Activity logs' }).click();
       await expect(
-        page.getByRole('heading', { name: 'Channel events', level: 1 }),
+        page.getByRole('tab', { name: 'Activity logs', selected: true }),
       ).toBeVisible();
       const list = page.getByTestId('channel-events-list');
       await expect(list).toBeVisible();
@@ -2096,7 +2099,7 @@ for (const theme of THEMES) {
 
       await page.getByRole('button', { name: 'Channels' }).click();
       await expect(
-        page.getByRole('heading', { name: 'Settings', level: 1 }),
+        page.getByRole('heading', { name: 'Channels', level: 1 }),
       ).toBeVisible();
       await page.getByRole('button', { name: 'Configure GitHub' }).click();
       await expect(
@@ -3019,16 +3022,17 @@ for (const theme of THEMES) {
       await expect(
         models.getByText('Qwen Test', { exact: true }),
       ).toBeVisible();
-      await expect(models.getByText('Current', { exact: true })).toBeVisible();
+      await expect(
+        models.getByRole('radio', { name: 'Qwen Test · Default' }),
+      ).toBeChecked();
       await expect(
         models.getByRole('button', { name: '+ Add Model', exact: true }),
       ).toHaveCount(0);
       const actions = await openModelActions(page, 'Managed Test Model');
-      await expect(actions).toHaveText(['Set current']);
-      await page.keyboard.press('Escape');
-      await expandModel(page, 'Managed Test Model');
+      await expect(actions).toHaveText(['Provider configuration']);
+      await actions.click();
       await expect(
-        models.getByRole('button', {
+        page.getByRole('button', {
           name: 'Provider window limit Managed Test Model',
           exact: true,
         }),

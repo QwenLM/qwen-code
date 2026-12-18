@@ -320,7 +320,6 @@ describe('TranscriptViewport pinned prompt', () => {
   it.each([
     ['a local command echo', { localCommandId: 'local-command:echo:1' }],
     ['a blank prompt', { content: '   ' }],
-    ['a shell echo', { source: 'user-shell', content: '$ ls' }],
     ['shell output', { role: 'user_shell', command: 'ls' }],
   ])('keeps the label across %s inside a known turn', (_label, overrides) => {
     const row = {
@@ -544,6 +543,24 @@ describe('TranscriptViewport pinned prompt', () => {
       messages: [...messages, shell, message('output-1c')],
     });
     expect(pinnedText()).toBe('Second prompt');
+  });
+
+  it('clears the label for a real prompt after the same shell command', () => {
+    const shell = {
+      ...message('shell-1'),
+      role: 'user_shell',
+      command: 'pwd',
+    } as Message;
+    const prompt = {
+      ...message('prompt-2'),
+      role: 'user',
+      content: '$ pwd',
+    } as Message;
+    observed.rows = [{ id: 'output-2', top: -10, bottom: 300 }];
+    renderViewport({
+      messages: [...messages, shell, prompt, message('output-2')],
+    });
+    expect(pinnedText()).toBeUndefined();
   });
 
   it('agrees with the turn the rail highlights', () => {

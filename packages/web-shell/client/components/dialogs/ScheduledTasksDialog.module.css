@@ -6,7 +6,10 @@
 }
 
 .intro {
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.5;
   color: var(--muted-foreground);
 }
@@ -20,7 +23,10 @@
 }
 
 .count {
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   color: var(--foreground);
 }
@@ -28,6 +34,7 @@
 .toolbarActions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -36,7 +43,10 @@
   appearance: none;
   border-radius: 8px;
   padding: 6px 14px;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   cursor: pointer;
   border: 1px solid var(--border);
@@ -88,7 +98,10 @@
 }
 
 .fieldLabel {
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   color: var(--muted-foreground);
 }
@@ -99,7 +112,10 @@
 }
 
 .fieldHint {
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.4;
   color: var(--muted-foreground);
 }
@@ -112,7 +128,10 @@
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 8px 10px;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   background: var(--background);
   color: var(--foreground);
   font-family: inherit;
@@ -135,7 +154,10 @@
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 10px;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   background: var(--background);
   color: var(--foreground);
   font-family: inherit;
@@ -163,7 +185,10 @@
   inset-inline: 11px;
   overflow: hidden;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.5;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -181,7 +206,10 @@
   background: var(--muted);
   color: var(--foreground);
   font-family: var(--font-mono, monospace);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.2;
   vertical-align: baseline;
 }
@@ -211,8 +239,8 @@
 .promptTagRemove {
   appearance: none;
   display: inline-flex;
-  width: 20px;
-  flex: 0 0 20px;
+  min-width: calc(20px * var(--web-shell-font-scale, 1));
+  flex: 0 0 auto;
   align-self: stretch;
   align-items: center;
   justify-content: center;
@@ -221,13 +249,16 @@
   background: transparent;
   color: var(--muted-foreground);
   font-family: inherit;
-  padding: 0;
+  padding: 0 4px;
   cursor: pointer;
 }
 
 .promptTagRemove::before {
   content: '×';
-  font-size: 14px;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1;
 }
 
@@ -257,7 +288,10 @@
   padding: 5px 12px;
   background: var(--background);
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   font-family: inherit;
   cursor: pointer;
@@ -324,20 +358,29 @@
 }
 
 .referenceItemLabel {
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
 }
 
 .referenceItemDescription {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .referenceEmpty,
 .referenceError {
   padding: 10px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .referenceError {
@@ -364,7 +407,10 @@
 .inlineError {
   grid-column: 1 / -1;
   color: var(--error-color);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 @media (max-width: 640px) {
@@ -391,7 +437,10 @@
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .previewLabel {
@@ -401,7 +450,10 @@
 
 .previewCron {
   font-family: var(--font-mono, monospace);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
   background: var(--background);
   border: 1px solid var(--border);
@@ -411,13 +463,19 @@
 
 .previewInvalid {
   color: var(--warning-color);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .formError,
 .loadError {
   color: var(--error-color);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.5;
 }
 
@@ -433,7 +491,10 @@
   padding: 32px 16px;
   text-align: center;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .list {
@@ -468,7 +529,10 @@
 .cardTitle {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 14px;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   color: var(--foreground);
   overflow: hidden;
@@ -490,9 +554,14 @@
   color: var(--muted-foreground);
   cursor: pointer;
   border-radius: 6px;
-  width: 26px;
-  height: 26px;
-  font-size: 12px;
+  min-width: calc(26px * var(--web-shell-font-scale, 1));
+  min-height: calc(26px * var(--web-shell-font-scale, 1));
+  width: auto;
+  height: auto;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -558,7 +627,10 @@
 }
 
 .cardPrompt {
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.5;
   color: var(--muted-foreground);
   display: -webkit-box;
@@ -583,7 +655,10 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   color: var(--foreground);
   background: var(--muted);
@@ -603,7 +678,10 @@
 }
 
 .recurringTag {
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
 }
 
@@ -616,7 +694,10 @@
   border-radius: 999px;
   background: color-mix(in srgb, var(--primary) 7%, transparent);
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .sessionModeTag svg {
@@ -630,7 +711,10 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   color: var(--primary);
   /* Fixed-width digits so the ticking countdown doesn't shift its neighbors. */
@@ -649,7 +733,10 @@
 }
 
 .lastFired {
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
   margin-inline-start: auto;
 }
@@ -661,7 +748,10 @@
   background: transparent;
   border: none;
   padding: 0;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-family: inherit;
   color: var(--muted-foreground);
   cursor: pointer;
@@ -688,7 +778,10 @@
 }
 
 .runsItem {
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.4;
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;

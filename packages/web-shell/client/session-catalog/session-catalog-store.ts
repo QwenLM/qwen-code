@@ -10,6 +10,8 @@ import type {
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 
+import { sessionFamilyEntries } from '../components/sidebar/session-family-time.js';
+
 export type SessionCatalogRouteKind = 'legacy' | 'qualified';
 
 export interface SessionCatalogQuery {
@@ -93,6 +95,22 @@ export interface StagedWorkspaceSessionCatalog {
   complete: boolean;
 }
 
+interface PeekCandidate {
+  /** Source entry retained for its commit-sequence and health rank. */
+  entry: CatalogEntry;
+  summary: DaemonSessionSummary;
+}
+
+/**
+ * sessionId index over every cached page. Validated by snapshot identity on
+ * each peek, so whichever code path replaces a snapshot or adds/removes an
+ * entry invalidates it without a version counter.
+ */
+interface PeekIndex {
+  sources: Array<{ entry: CatalogEntry; snapshot: SessionCatalogSnapshot }>;
+  bySessionId: Map<string, PeekCandidate[]>;
+}
+
 const PRIORITY: Record<RequestPriority, number> = {
   interactive: 0,
   initial: 1,
@@ -118,6 +136,7 @@ export function getSessionCatalogQueryKey(query: SessionCatalogQuery): string {
     query.routeKind,
     query.workspaceCwd,
     options?.sortBy ?? 'updatedAt',
+    options?.groupByParent ?? false,
     options?.pageSize ?? null,
     options?.cursor ?? null,
     options?.archiveState ?? null,
@@ -153,7 +172,7 @@ function compareSessionsByActivity(
   organized: boolean,
   a: DaemonSessionSummary,
   b: DaemonSessionSummary,
-  sortBy?: DaemonSessionListPageOptions['sortBy'],
+  sortBy?: 'updatedAt' | 'recencyAt',
 ): number {
   if (organized) {
     const byPinned = Number(b.isPinned === true) - Number(a.isPinned === true);
@@ -190,6 +209,8 @@ function liveSessionSnapshotsEqual(
       prior.hasRunningBackgroundTasks !== session.hasRunningBackgroundTasks ||
       JSON.stringify(prior.backgroundTurn) !==
         JSON.stringify(session.backgroundTurn) ||
+      JSON.stringify(prior.retryStatus) !==
+        JSON.stringify(session.retryStatus) ||
       prior.isWaitingForPermission !== session.isWaitingForPermission ||
       prior.isWaitingForUserQuestion !== session.isWaitingForUserQuestion ||
       prior.hasTurnError !== session.hasTurnError ||
@@ -217,6 +238,7 @@ const MAX_KNOWN_SESSION_DISPLAY_NAMES = 500;
 
 export class SessionCatalogStore {
   private readonly entries = new Map<string, CatalogEntry>();
+  private peekIndex: PeekIndex | null = null;
   /**
    * Bounded title memory keyed by workspace+session and by session id alone.
    * Retains titles from non-catalog lists (Recent, Search, archived pages > 1,
@@ -269,12 +291,8 @@ export class SessionCatalogStore {
     Set<() => void>
   >();
   private readonly workspacePageListeners = new Map<string, Set<() => void>>();
-  private readonly anyPageListeners = new Set<() => void>();
-  private pagesVersion = 0;
-  private cachedLoadedActiveSessions: {
-    version: number;
-    sessions: readonly DaemonSessionSummary[];
-  } = { version: -1, sessions: [] };
+  private readonly catalogPageListeners = new Set<() => void>();
+  private catalogRevision = 0;
   private commitSeq = 0;
   private activeRequests = 0;
   private activeBackgroundRequests = 0;
@@ -446,21 +464,21 @@ export class SessionCatalogStore {
         (candidate.healthy !== best.healthy
           ? candidate.healthy
           : candidate.updatedAt >= best.updatedAt));
-    for (const entry of this.entries.values()) {
-      const entryCwd = entry.query.workspaceCwd;
-      const candidate = entry.snapshot.page?.sessions.find(
-        (session) =>
-          session.sessionId === sessionId &&
-          (!session.workspaceCwd || session.workspaceCwd === entryCwd),
-      );
-      if (!candidate) continue;
+    for (const candidate of this.peekIndexFor().get(sessionId) ?? []) {
+      const { entry, summary } = candidate;
       const ranked: Ranked = {
-        summary: candidate,
+        summary,
+        // The entry remains the source of truth for ranking mutations: its
+        // snapshot is checked for replacement by the index guard, while
+        // lastCommittedSeq is always read at this exact moment.
         healthy: entry.snapshot.error === undefined,
         commitSeq: entry.lastCommittedSeq ?? 0,
         updatedAt: entry.snapshot.updatedAt ?? 0,
       };
-      if (preferredWorkspaceCwd && entryCwd === preferredWorkspaceCwd) {
+      if (
+        preferredWorkspaceCwd &&
+        entry.query.workspaceCwd === preferredWorkspaceCwd
+      ) {
         if (outranks(ranked, preferred)) preferred = ranked;
       } else if (outranks(ranked, fallback)) {
         fallback = ranked;
@@ -469,6 +487,16 @@ export class SessionCatalogStore {
     return (preferred ?? fallback)?.summary;
   }
 
+  getCatalogRevision(): number {
+    return this.catalogRevision;
+  }
+
+  subscribeCatalog(listener: () => void): () => void {
+    this.catalogPageListeners.add(listener);
+    return () => {
+      this.catalogPageListeners.delete(listener);
+    };
+  }
   /**
    * Reads the cached page the caller's own session is listed on, scheduling
    * nothing. The chat header derives stacked-sibling relations from it.
@@ -563,86 +591,47 @@ export class SessionCatalogStore {
     };
   }
 
-  subscribeAnyWorkspacePages(listener: () => void): () => void {
-    this.anyPageListeners.add(listener);
-    return () => {
-      this.anyPageListeners.delete(listener);
-    };
-  }
-
   /**
-   * Passively aggregates active (non-archived) session summaries across all
-   * already-cached workspace pages without triggering any network fetch.
-   * Deduplicates by `(workspaceCwd, sessionId)`: a cursor-less listing head
-   * outranks a fenced continuation slice, an owning listing outranks a row
-   * merged from another workspace's page, and ties fall back to commit
-   * sequence, health, then timestamp.
+   * Returns the current sessionId index, rebuilding it when any entry's
+   * snapshot object was replaced since the last build. Candidates keep entry
+   * insertion order and first-match order within a page, which is the order
+   * the `>=` tie-breaks in `peekSessionSummary` rely on.
    */
-  peekAllLoadedActiveSessions(): readonly DaemonSessionSummary[] {
-    if (this.cachedLoadedActiveSessions.version === this.pagesVersion) {
-      return this.cachedLoadedActiveSessions.sessions;
-    }
-    interface Ranked {
-      summary: DaemonSessionSummary;
-      directOwner: boolean;
-      head: boolean;
-      healthy: boolean;
-      commitSeq: number;
-      updatedAt: number;
-    }
-    const byKey = new Map<string, Ranked>();
-    // A cursored page's rows are fenced by the cursor boundary (see
-    // `ownsActivityReorder`), so a later-fetched continuation slice must not
-    // resurrect a blocker the listing head already cleared — not even the
-    // owner's own slice, which is why the head fence leads the ladder.
-    const outranks = (candidate: Ranked, best: Ranked | undefined): boolean =>
-      !best ||
-      (candidate.head !== best.head
-        ? candidate.head
-        : candidate.directOwner !== best.directOwner
-          ? candidate.directOwner
-          : candidate.commitSeq > best.commitSeq ||
-            (candidate.commitSeq === best.commitSeq &&
-              (candidate.healthy !== best.healthy
-                ? candidate.healthy
-                : candidate.updatedAt >= best.updatedAt)));
-    for (const entry of this.entries.values()) {
-      if (entry.query.options.archiveState === 'archived') continue;
-      const page = entry.snapshot.page;
-      if (!page || page.sessions.length === 0) continue;
-      const entryCwd = entry.query.workspaceCwd;
-      const healthy = entry.snapshot.error === undefined;
-      const commitSeq = entry.lastCommittedSeq ?? 0;
-      const updatedAt = entry.snapshot.updatedAt ?? 0;
-      for (const session of page.sessions) {
-        if (session.isArchived === true) continue;
-        const directOwner =
-          !session.workspaceCwd || session.workspaceCwd === entryCwd;
-        const effectiveCwd = session.workspaceCwd || entryCwd;
-        const summary =
-          session.workspaceCwd === effectiveCwd
-            ? session
-            : { ...session, workspaceCwd: effectiveCwd };
-        const key = `${effectiveCwd}\0${session.sessionId}`;
-        const ranked: Ranked = {
-          summary,
-          directOwner,
-          head: entry.query.options.cursor === undefined,
-          healthy,
-          commitSeq,
-          updatedAt,
-        };
-        if (outranks(ranked, byKey.get(key))) {
-          byKey.set(key, ranked);
+  private peekIndexFor(): Map<string, PeekCandidate[]> {
+    const index = this.peekIndex;
+    if (index && index.sources.length === this.entries.size) {
+      let current = true;
+      for (const source of index.sources) {
+        if (
+          this.entries.get(source.entry.key) !== source.entry ||
+          source.entry.snapshot !== source.snapshot
+        ) {
+          current = false;
+          break;
         }
       }
+      if (current) return index.bySessionId;
     }
-    const sessions = Array.from(byKey.values(), (ranked) => ranked.summary);
-    this.cachedLoadedActiveSessions = {
-      version: this.pagesVersion,
-      sessions,
-    };
-    return sessions;
+    const sources: PeekIndex['sources'] = [];
+    const bySessionId = new Map<string, PeekCandidate[]>();
+    for (const entry of this.entries.values()) {
+      sources.push({ entry, snapshot: entry.snapshot });
+      const entryCwd = entry.query.workspaceCwd;
+      const seen = new Set<string>();
+      for (const session of entry.snapshot.page?.sessions ?? []) {
+        if (session.workspaceCwd && session.workspaceCwd !== entryCwd) {
+          continue;
+        }
+        if (seen.has(session.sessionId)) continue;
+        seen.add(session.sessionId);
+        const candidate = { entry, summary: session };
+        const candidates = bySessionId.get(session.sessionId);
+        if (candidates) candidates.push(candidate);
+        else bySessionId.set(session.sessionId, [candidate]);
+      }
+    }
+    this.peekIndex = { sources, bySessionId };
+    return bySessionId;
   }
 
   getEmptySnapshot(): SessionCatalogSnapshot {
@@ -1250,7 +1239,7 @@ export class SessionCatalogStore {
       const acceptsActivity = ownsActivityReorder(entry);
       let changed = false;
       let activityAdvanced = false;
-      const sessions = entry.snapshot.page.sessions.map((session) => {
+      let sessions = entry.snapshot.page.sessions.map((session) => {
         // A page can hold sessions from another workspace (the daemon merges
         // live runtime state); a workspace-scoped live-state response cannot
         // list them, so applying it would zero their volatile state.
@@ -1306,6 +1295,8 @@ export class SessionCatalogStore {
             live?.hasRunningBackgroundTasks &&
           JSON.stringify(session.backgroundTurn) ===
             JSON.stringify(live?.backgroundTurn) &&
+          JSON.stringify(session.retryStatus) ===
+            JSON.stringify(live?.retryStatus) &&
           session.isWaitingForPermission === isWaitingForPermission &&
           session.isWaitingForUserQuestion === isWaitingForUserQuestion &&
           session.hasTurnError === hasTurnError &&
@@ -1328,6 +1319,7 @@ export class SessionCatalogStore {
           hasActivePrompt,
           activeWorkState,
           backgroundTurn: live?.backgroundTurn,
+          retryStatus: live?.retryStatus,
           hasRunningBackgroundTasks: live?.hasRunningBackgroundTasks,
           isWaitingForPermission,
           isWaitingForUserQuestion,
@@ -1338,19 +1330,34 @@ export class SessionCatalogStore {
         };
       });
       if (!changed) continue;
+      const { groupByParent, sortBy, view } = entry.query.options;
       if (
         activityAdvanced &&
-        entry.query.options.sortBy !== 'lastUserPromptAt' &&
-        entry.query.options.sortBy !== 'createdAt'
+        (sortBy === undefined ||
+          sortBy === 'updatedAt' ||
+          sortBy === 'recencyAt')
       ) {
-        sessions.sort((a, b) =>
-          compareSessionsByActivity(
-            entry.query.options.view === 'organized',
-            a,
-            b,
-            entry.query.options.sortBy,
-          ),
-        );
+        if (groupByParent) {
+          sessions = sessionFamilyEntries(sessions, sortBy)
+            .sort((a, b) => {
+              if (view === 'organized') {
+                const byPinned =
+                  Number(b.session.isPinned === true) -
+                  Number(a.session.isPinned === true);
+                if (byPinned !== 0) return byPinned;
+              }
+              return (
+                b.time - a.time ||
+                b.height - a.height ||
+                a.session.sessionId.localeCompare(b.session.sessionId)
+              );
+            })
+            .map((entry) => entry.session);
+        } else {
+          sessions.sort((a, b) =>
+            compareSessionsByActivity(view === 'organized', a, b, sortBy),
+          );
+        }
       }
       this.setSnapshot(entry, {
         ...entry.snapshot,
@@ -1560,7 +1567,6 @@ export class SessionCatalogStore {
       this.resolveWaiters(entry, entry.snapshot.page ?? stagedPage.page);
     }
     if (entries.length > 0) {
-      this.notifyAnyPageListeners();
       this.notifyWorkspacePageListeners(staged.workspaceCwd);
     }
     return true;
@@ -1604,13 +1610,13 @@ export class SessionCatalogStore {
     this.liveSessionListeners.clear();
     this.liveSessionObservationListeners.clear();
     this.workspacePageListeners.clear();
+    this.catalogPageListeners.clear();
     this.knownDisplayNamesByWorkspace.clear();
     this.knownDisplayNamesBySessionId.clear();
     this.entries.clear();
+    this.peekIndex = null;
     this.queue.length = 0;
     this.removeVisibilityListener();
-    this.notifyAnyPageListeners();
-    this.anyPageListeners.clear();
     if (hadLiveStateUsers) this.notifyWorkspaceLiveStateListeners();
     this.liveStateWorkspaceListeners.clear();
   }
@@ -1998,21 +2004,14 @@ export class SessionCatalogStore {
       );
     }
     for (const subscriber of entry.subscribers) subscriber.listener();
-    if (pageChanged) {
-      this.notifyAnyPageListeners();
-    }
     if (options.notifyWorkspacePages === true && pageChanged) {
       this.notifyWorkspacePageListeners(entry.query.workspaceCwd);
     }
   }
 
-  private notifyAnyPageListeners(): void {
-    this.pagesVersion += 1;
-    if (this.anyPageListeners.size === 0) return;
-    for (const listener of [...this.anyPageListeners]) listener();
-  }
-
   private notifyWorkspacePageListeners(workspaceCwd: string): void {
+    this.catalogRevision += 1;
+    for (const listener of [...this.catalogPageListeners]) listener();
     const listeners = this.workspacePageListeners.get(workspaceCwd);
     if (!listeners || listeners.size === 0) return;
     for (const listener of [...listeners]) listener();
@@ -2137,9 +2136,10 @@ export class SessionCatalogStore {
         this.scheduleCleanup(entry);
         return;
       }
-      const hadPage = entry.snapshot.page !== undefined;
       this.entries.delete(entry.key);
-      if (hadPage) this.notifyAnyPageListeners();
+      // Drop the index too: it is the last reference keeping the evicted
+      // page's summaries alive between this cleanup and the next peek.
+      this.peekIndex = null;
     }, SESSION_CATALOG_RETENTION_MS);
   }
 
@@ -2180,6 +2180,8 @@ export class SessionCatalogStore {
     if ((candidate.group ?? null) !== (options.group ?? null)) return false;
     if ((candidate.view ?? null) !== (options.view ?? null)) return false;
     if ((candidate.sortBy ?? null) !== (options.sortBy ?? null)) return false;
+    if ((candidate.groupByParent ?? false) !== (options.groupByParent ?? false))
+      return false;
     if ((candidate.sourceType ?? null) !== (options.sourceType ?? null)) {
       return false;
     }

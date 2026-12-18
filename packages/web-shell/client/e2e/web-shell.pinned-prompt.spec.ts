@@ -19,7 +19,7 @@ const label = (turn: number) =>
 function recordEvent(record: number) {
   const turn = Math.floor(record / PER_TURN);
   const output = record % PER_TURN;
-  // The daemon emits a user-role echo before shell output. It must not
+  // The shell command starts a dedicated row. It must not
   // hide the label while reading the last answer of turn 6.
   if (turn === 6 && output === OUTPUTS - 1) {
     return {

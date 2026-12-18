@@ -6,6 +6,7 @@
 
 import type { HistoryItemCompression } from '../types.js';
 import { isCompressionFailureStatus } from '@qwen-code/qwen-code-core/core/turn.js';
+import { COMPRESS_PROMPT_PREFIX } from '@qwen-code/qwen-code-core/utils/internalPromptIds.js';
 import { MessageType } from '../types.js';
 import type { SlashCommand } from './types.js';
 import { CommandKind } from './types.js';
@@ -81,7 +82,7 @@ export const compressCommand: SlashCommand = {
       : undefined;
 
     const doCompress = async () => {
-      const promptId = `compress-${Date.now()}`;
+      const promptId = `${COMPRESS_PROMPT_PREFIX}${Date.now()}`;
       return await llmClient.tryCompressChat(
         promptId,
         true,
@@ -123,6 +124,7 @@ export const compressCommand: SlashCommand = {
                 ? getCompressionFailureStatusText({
                     compressionStatus: compressed.compressionStatus,
                     originalTokenCount: compressed.originalTokenCount,
+                    apiErrorDetail: compressed.apiErrorDetail,
                   })
                 : t('Failed to compress chat history.'),
             };
@@ -200,6 +202,7 @@ export const compressCommand: SlashCommand = {
             ? getCompressionFailureStatusText({
                 compressionStatus: compressed.compressionStatus,
                 originalTokenCount: compressed.originalTokenCount,
+                apiErrorDetail: compressed.apiErrorDetail,
               })
             : t('Failed to compress chat history.'),
         };
@@ -218,6 +221,9 @@ export const compressCommand: SlashCommand = {
               originalTokenCountIsEstimated:
                 compressed.originalTokenCountIsEstimated,
               newTokenCountIsEstimated: compressed.newTokenCountIsEstimated,
+              ...(compressed.apiErrorDetail
+                ? { apiErrorDetail: compressed.apiErrorDetail }
+                : {}),
             },
           } as HistoryItemCompression,
           Date.now(),
