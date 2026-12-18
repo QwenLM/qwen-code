@@ -300,6 +300,22 @@ export function mergeSessionPrsFromSidecar(
   return capSessionPrListByAuthority(merged);
 }
 
+/**
+ * Mirrors `upsertSessionPr` provenance for metadata binds: metadata binds
+ * stamp `create` unless the same PR already carries a stronger persisted
+ * source.
+ */
+export function resolveMetadataPrSource(
+  known: SessionPrInfo['source'],
+  requested: SessionPrInfo['source'],
+): SessionPrInfo['source'] {
+  const next = requested ?? 'create';
+  return known !== undefined &&
+    sessionPrSourceAuthority(known) > sessionPrSourceAuthority(next)
+    ? known
+    : next;
+}
+
 export function reconcileSessionPrList(
   entry: { prs?: SessionPrInfo[]; hasUnpersistedPrWrite?: boolean },
   sidecarPrs: readonly SessionPrInfo[],

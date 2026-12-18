@@ -90,10 +90,12 @@ import {
   SESSION_PR_URL_MAX_LENGTH,
   canonicalSessionPrUrl,
   isSessionPrRole,
-  sessionPrSourceAuthority,
   toSessionPrInfo,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
-import { reconcileSessionPrList } from './session-pr-merge.js';
+import {
+  reconcileSessionPrList,
+  resolveMetadataPrSource,
+} from './session-pr-merge.js';
 import { validateSessionSourceInput } from '@qwen-code/qwen-code-core/services/session-sources.js';
 import { SESSION_TRANSCRIPT_MAX_LIMIT } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import {
@@ -14216,16 +14218,7 @@ export function createSessionControlPlane(
               p.number === bound.number &&
               canonicalSessionPrUrl(p.url) === canonicalSessionPrUrl(bound.url),
           );
-          // Mirror upsertSessionPr so the live entry ranks in the provenance
-          // cap exactly as the persisted one will: metadata binds stamp
-          // 'create' unless the same PR already carries a stronger source.
-          const requestedSource = bound.source ?? 'create';
-          const source =
-            known !== undefined &&
-            sessionPrSourceAuthority(known.source) >
-              sessionPrSourceAuthority(requestedSource)
-              ? known.source
-              : requestedSource;
+          const source = resolveMetadataPrSource(known?.source, bound.source);
           entry.prs = [
             ...existing.filter((p) => p.number !== bound.number),
             {
