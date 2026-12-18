@@ -6,14 +6,16 @@
 
 import type { Config } from '@qwen-code/qwen-code-core';
 import {
-  createDebugLogger,
-  appendToLastTextPart,
-  buildSkillLlmContent,
   getTurnSkillSnapshot,
   getSkillSource,
+} from '@qwen-code/qwen-code-core/skills/turn-skill-snapshot.js';
+import {
+  buildSkillLlmContent,
   applySkillSideEffects,
-} from '@qwen-code/qwen-code-core';
-import { buildMcpDependencyWarning } from '@qwen-code/qwen-code-core/tools/skill-utils.js';
+  buildMcpDependencyWarning,
+} from '@qwen-code/qwen-code-core/tools/skill-utils.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { appendToLastTextPart } from '@qwen-code/qwen-code-core/utils/partUtils.js';
 import { dirname } from 'node:path';
 import type { ICommandLoader } from './types.js';
 import type {
