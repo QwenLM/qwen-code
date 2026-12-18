@@ -109,12 +109,19 @@ export function buildTurnPhaseBreakdown(
           ...(phase.environmentStatus === 'failed' ? { failed: true } : {}),
         }
       : undefined;
-  const raw: Array<Omit<TurnPhaseSegment, 'widthPct'>> = [];
+  type PendingSegment = Omit<TurnPhaseSegment, 'widthPct' | 'nested'> & {
+    nested?: PendingSegment[];
+  };
+  const raw: PendingSegment[] = [];
   if (dispatchMs !== undefined) {
     // Environment provisioning happens while the turn waits for its harness
     // (accepted -> agent started), so it is a subset of that wait rather than
     // an extra wall-clock span.
-    if (environment && environmentMs! <= dispatchMs) {
+    if (
+      environment &&
+      environmentMs !== undefined &&
+      environmentMs <= dispatchMs
+    ) {
       raw.push({
         kind: 'dispatch',
         durationMs: dispatchMs,
@@ -141,15 +148,14 @@ export function buildTurnPhaseBreakdown(
   const totalMs = Math.max(phase.wallMs ?? 0, sum);
   if (!(totalMs > 0)) return undefined;
 
-  const withWidth = (
-    segment: Omit<TurnPhaseSegment, 'widthPct'>,
-  ): TurnPhaseSegment => ({
-    ...segment,
-    widthPct: (segment.durationMs / totalMs) * 100,
-    ...(segment.nested
-      ? { nested: segment.nested.map((child) => withWidth(child)) }
-      : {}),
-  });
+  const withWidth = (segment: PendingSegment): TurnPhaseSegment => {
+    const { nested, ...rest } = segment;
+    return {
+      ...rest,
+      widthPct: (segment.durationMs / totalMs) * 100,
+      ...(nested ? { nested: nested.map((child) => withWidth(child)) } : {}),
+    };
+  };
   return {
     totalMs,
     segments: raw.map((segment) => withWidth(segment)),
