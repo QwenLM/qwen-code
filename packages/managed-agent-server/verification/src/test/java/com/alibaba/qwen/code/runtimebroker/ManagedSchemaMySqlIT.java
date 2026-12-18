@@ -660,11 +660,11 @@ class ManagedSchemaMySqlIT {
                                 + " writer_generation >= 0) AND (activation_epoch IS NULL OR"
                                 + " activation_epoch >= 0))");
             }
-            statement.execute("ALTER TABLE ma_read_lease ENGINE=MyISAM");
+            statement.execute("ALTER TABLE ma_tenant_guard ENGINE=MyISAM");
             try {
                 assertThrows(IllegalStateException.class, () -> ManagedSchema.initialize(source));
             } finally {
-                statement.execute("ALTER TABLE ma_read_lease ENGINE=InnoDB");
+                statement.execute("ALTER TABLE ma_tenant_guard ENGINE=InnoDB");
             }
             ManagedSchema.initialize(source);
             try (var rs = statement.executeQuery(
