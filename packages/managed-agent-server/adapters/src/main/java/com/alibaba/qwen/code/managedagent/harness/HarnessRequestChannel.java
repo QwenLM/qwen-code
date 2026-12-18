@@ -138,11 +138,8 @@ final class HarnessRequestChannel extends HttpClient {
     private final Supplier<byte[]> capabilities;
     private final ManagedTracer tracer;
     private final ManagedMetrics metrics;
-    private final ExecutorService waiters = Executors.newCachedThreadPool(runnable -> {
-        Thread thread = new Thread(runnable, "managed-harness-request-channel");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private final ExecutorService waiters = Executors.newThreadPerTaskExecutor(
+            Thread.ofVirtual().name("managed-harness-request-channel-", 0).factory());
     private final ThreadLocal<String> session = new ThreadLocal<>();
     private final ThreadLocal<Long> deadline = new ThreadLocal<>();
     private final ThreadLocal<BooleanSupplier> lease = ThreadLocal.withInitial(() -> UNLEASED);
@@ -482,6 +479,7 @@ final class HarnessRequestChannel extends HttpClient {
     }
 
     private static final Outcome GONE = new Outcome(HarnessRequestStore.State.EXPIRED, true, null);
+    private static final Outcome QUEUED = new Outcome(HarnessRequestStore.State.PENDING, false, null);
 
     /**
      * Waits for the answer while this holder keeps live ownership of the Session, never giving up on a live holder
@@ -498,9 +496,12 @@ final class HarnessRequestChannel extends HttpClient {
         boolean delivered = false;
         boolean refused = false;
         boolean checkHolder = false;
+        // Just queued, or just renewed, it is pending and undelivered, so that pass needs no read.
+        boolean queuedItem = true;
         try (var signal = waits.item(tenant, requestId, sessionId)) {
             while (true) {
-                Outcome outcome = requests.find(tenant, requestId);
+                Outcome outcome = queuedItem ? QUEUED : requests.find(tenant, requestId);
+                queuedItem = false;
                 if (outcome == null) {
                     // Session retirement removed the item, so whether the holder ran it is unknown.
                     return new Wait(GONE, false, false, null);
@@ -546,6 +547,7 @@ final class HarnessRequestChannel extends HttpClient {
                     if (requests.extendQueued(tenant, requestId)) {
                         deadline = System.nanoTime() + timeoutNanos;
                         refused = false;
+                        queuedItem = true;
                         continue;
                     } else if (!refused) {
                         // A poll took the item and may have returned it since, or it lapsed; the next read tells.

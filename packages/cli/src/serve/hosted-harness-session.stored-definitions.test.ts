@@ -100,6 +100,49 @@ describe('Hosted Harness stored definitions', () => {
     expect(refused.status).toBe(409);
   });
 
+  it('pins external package-only admission across resident and cold loads', async () => {
+    const server = await app(true);
+    const request = {
+      managedSessionStore: store(),
+      toolProfile: 'hosted-workspace-shell/1',
+      publicChildAgentsVersion: 1,
+      agentDefinition: {
+        agentId: `agent_${'a'.repeat(32)}`,
+        revision: '1',
+        digest: 'b'.repeat(64),
+      },
+    };
+    const create = {
+      ...request,
+      sessionId: SESSION_ID,
+      sessionScope: 'thread',
+      externalPackageChildren: true,
+    };
+    await headers(supertest(server).post('/session'))
+      .send({ ...create, agentDefinition: undefined })
+      .expect(400);
+    const created = await headers(supertest(server).post('/session'))
+      .send(create)
+      .expect(200);
+    await headers(supertest(server).post(`/session/${SESSION_ID}/load`))
+      .send(request)
+      .expect(409);
+    await headers(supertest(server).post(`/session/${SESSION_ID}/detach`))
+      .set('X-Qwen-Client-Id', created.body.clientId)
+      .expect(204);
+    const replacement = await app(true);
+    await headers(supertest(replacement).post(`/session/${SESSION_ID}/load`))
+      .send(request)
+      .expect(409);
+    await headers(supertest(replacement).post(`/session/${SESSION_ID}/load`))
+      .send({
+        ...request,
+        externalPackageChildren: true,
+        passiveManagedRuntimeRecovery: true,
+      })
+      .expect(200);
+  });
+
   it('keeps the public custom Shell gate closed on the legacy extension contract', async () => {
     const server = await app(true, undefined, false);
     await headers(supertest(server).post('/session'))
