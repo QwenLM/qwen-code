@@ -37,6 +37,7 @@ import express, {
 import { resolveChannelLocale } from '@qwen-code/serve/support/utils/channel-locale.js';
 import {
   writeStderrLine,
+  writeStderrLineSafe,
   writeStdoutLine,
 } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { installStderrTraceDecorator } from './stderr-trace-decorator.js';
@@ -10758,6 +10759,16 @@ async function runQwenServeImpl(
         runtimeStartAfterHealthTimer.unref();
       };
 
+      const onHostedHarnessSigQuit =
+        opts.profile === 'hosted-harness' && process.platform !== 'win32'
+          ? () => {
+              const msg =
+                `ignoring SIGQUIT in hosted-harness (pid=${process.pid}); ` +
+                `send SIGTERM to stop this worker or target the Java server PID for jstack`;
+              daemonLog.warn(msg);
+              writeStderrLineSafe(`qwen serve: ${msg}`);
+            }
+          : undefined;
       // Forward declaration so handle.close can detach the listener after
       // drain completes. The handler is registered just before `resolve()`.
       const onSignal = async (signal: NodeJS.Signals) => {
@@ -10962,6 +10973,9 @@ async function runQwenServeImpl(
                 process.removeListener('SIGINT', onSignal);
                 process.removeListener('SIGTERM', onSignal);
                 process.removeListener('SIGHUP', onSignal);
+                if (onHostedHarnessSigQuit) {
+                  process.removeListener('SIGQUIT', onHostedHarnessSigQuit);
+                }
               }
               process.removeListener(
                 'uncaughtExceptionMonitor',
@@ -11473,6 +11487,9 @@ async function runQwenServeImpl(
         process.on('SIGINT', onSignal);
         process.on('SIGTERM', onSignal);
         process.on('SIGHUP', onSignal);
+        if (onHostedHarnessSigQuit) {
+          process.on('SIGQUIT', onHostedHarnessSigQuit);
+        }
       }
       process.on('uncaughtExceptionMonitor', onUncaughtExceptionMonitor);
 

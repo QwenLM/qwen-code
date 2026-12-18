@@ -345,4 +345,88 @@ describe('Listener-less Hosted Harness pull mode', () => {
       releaseSource();
     }
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'ignores SIGQUIT with a warning in hosted-harness profile and detaches the listener on close',
+    async () => {
+      const dir = mkdtempSync(
+        path.join(os.tmpdir(), 'qwen-listenerless-quit-'),
+      );
+      tempDirs.push(dir);
+      const healthFile = path.join(
+        dir,
+        'runtime',
+        'hosted-harness-health.json',
+      );
+
+      const controlApp = express();
+      controlApp.use(express.json());
+      controlApp.post('/internal/managed-harness-work/v1/poll', (_req, res) => {
+        res.status(200).json({ claims: [], requests: [] });
+      });
+      const controlServer = createServer(controlApp);
+      servers.add(controlServer);
+      await new Promise<void>((resolve) =>
+        controlServer.listen(0, '127.0.0.1', resolve),
+      );
+      const controlPort = (controlServer.address() as AddressInfo).port;
+
+      vi.stubEnv(
+        'QWEN_MANAGED_HARNESS_WORK_URL',
+        `http://127.0.0.1:${controlPort}`,
+      );
+      vi.stubEnv('QWEN_HOSTED_HARNESS_INSTANCE_ID', 'harness-sigquit-0');
+      vi.stubEnv('QWEN_HOSTED_HARNESS_HEALTH_FILE', healthFile);
+
+      const stderrSpy = vi
+        .spyOn(process.stderr, 'write')
+        .mockImplementation(() => true);
+      const sigQuitListenersBefore = process.listeners('SIGQUIT').length;
+
+      try {
+        const handle = await runQwenServe({
+          hostname: '127.0.0.1',
+          port: 4170,
+          mode: 'http-bridge',
+          profile: 'hosted-harness',
+          token: TOKEN,
+          requireAuth: true,
+          serveWebShell: false,
+          hostedHarnessCapabilityDigest: DIGEST,
+          workspace: dir,
+        });
+        handles.add(handle);
+
+        expect(process.listeners('SIGQUIT').length).toBe(
+          sigQuitListenersBefore + 1,
+        );
+
+        process.kill(process.pid, 'SIGQUIT');
+
+        await vi.waitFor(
+          () => {
+            const stderrText = stderrSpy.mock.calls
+              .map(([chunk]) => String(chunk))
+              .join('');
+            expect(stderrText).toContain('ignoring SIGQUIT in hosted-harness');
+          },
+          { timeout: 5_000 },
+        );
+
+        const health = JSON.parse(
+          readFileSync(healthFile, 'utf8'),
+        ) as HostedHarnessHealthRecord;
+        expect(health.state).toBe('ACCEPTING');
+
+        await handle.close();
+        handles.delete(handle);
+
+        expect(process.listeners('SIGQUIT').length).toBe(
+          sigQuitListenersBefore,
+        );
+      } finally {
+        stderrSpy.mockRestore();
+      }
+    },
+  );
 });
