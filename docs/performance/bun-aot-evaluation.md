@@ -31,7 +31,7 @@
 
 **Recommendation (Checkpoint 5 — conditional GO):**
 
-1. **Worth pursuing as an opt-in standalone preview**, because cold startup drops by ~82%–92% and readiness RSS drops by ~51%–54%, far beyond the 20–40% / 15–30% bar. A cold Bun AOT ACP worker reaches `session/new` in **172.5 ms** on the 31-resource / 90-skill fixture — matching a warm Node standby hit (**178 ms**) without standby memory overhead.
+1. **Worth pursuing as an opt-in standalone preview**, because cold startup drops by ~82%–92% and readiness RSS drops by ~50%–54%, far beyond the 20–40% / 15–30% bar. A cold Bun AOT ACP worker reaches `session/new` in **172.5 ms** on the 31-resource / 90-skill fixture — matching a warm Node standby hit (**178 ms**) without standby memory overhead.
 2. **Do not ship yet** until:
    - All five standalone-executable compatibility blockers documented in Checkpoints 2–3 are fixed (ICU probe, `resolveBundleDir` for sibling assets / Rust scanner / ripgrep, daemon ACP child spawn, CLI relaunch argv, and JS worker loading from `dist/chunks/`).
    - Upstream Bun ships `--aot` (`bun compile`) in a stable release (currently experimental on `1.5.0-canary.1`, absent in stable `1.4.5` and the repo's pinned `1.4.4`).
@@ -63,6 +63,35 @@ node scripts/startup-benchmark/benchmark.mjs \
 | Headless `peakRssMb`         | 268 / 279 / 281 MB       | 267 / 277 / 279 MB       |            0 MB |      7/10 |
 
 Baseline noise is `<= 1%` across all latency and RSS metrics (`screenChanged`: 0/10 on both arms). Every run confirmed typed keystroke `Z` visibility in interactive mode and stub receipt of the first request in `-p` mode.
+
+### Reproducing the published five-arm dataset
+
+`benchmark.mjs` compares exactly two targets and alternates their order, so it reproduces the noise baseline above and any single pairwise arm comparison:
+
+```bash
+node scripts/startup-benchmark/benchmark.mjs \
+  --base <target> --head <target> \
+  [--base-runtime <bin> --head-runtime <bin>] \
+  --renderer ink --pairs 20 --warmup 2 [--cold] \
+  --json /tmp/cp4-<arm-pair>.json
+```
+
+The Checkpoint 3–4 measurements additionally need five arms rotated inside one interleaved pass plus direct ACP lifecycle measurements. Those runs used a driver outside this PR that reuses the `lib.mjs` primitives (`makeRunEnvironment`, `runInteractive`, `runHeadless`, `quantiles`) and is not committed here. Each arm is launched the way `resolveLaunchCommand` does it — a `.js` target runs through `process.execPath` unless `--base-runtime` / `--head-runtime` names another interpreter, and an executable target runs directly:
+
+| Arm                   | Target                 | Runtime override                                  |
+| --------------------- | ---------------------- | ------------------------------------------------- |
+| `node`                | `scripts/cli-entry.js` | none (Node)                                       |
+| `bun-1.4.5-jit`       | `scripts/cli-entry.js` | `--base-runtime` / `--head-runtime` = Bun `1.4.5` |
+| `bun-canary-jit`      | `scripts/cli-entry.js` | `--base-runtime` / `--head-runtime` = Bun canary  |
+| `bun-canary-bytecode` | `qwen-bytecode`        | none (standalone executable)                      |
+| `bun-canary-aot`      | `qwen-aot`             | none (standalone executable)                      |
+
+With those arms, reproduce the dataset as follows:
+
+1. Build the compiled arms once from the same `dist/` using the exact commands and flags in Checkpoint 2, keeping `qwen-bytecode` and `qwen-aot` next to their sibling assets.
+2. Run 2 warmup plus 20 measured rounds per scenario, rotating all five arms left by one position each round (for example, round `i` starts at arm `i % 5`; the dataset records per-arm round values but not the order used), pinned to `QWEN_TUI_RENDERER=ink`, and apply each scenario's recorded cache policy: a persistent per-arm `BUN_RUNTIME_TRANSPILER_CACHE_PATH` for the warm scenarios, a fresh per-run `TMPDIR` with `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0` for `headlessCold`, and a fresh per-run `NODE_COMPILE_CACHE` with `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0` for both ACP scenarios.
+3. Measure the ACP scenarios by spawning each arm directly with `--acp --experimental-acp` and `QWEN_CODE_NO_RELAUNCH=true` (bypassing `spawnChannel.ts`, see Checkpoint 3), timing `initialize`, `session/new` and spawn → `session/new`, and sampling process-tree RSS at `initialize`. The fixture arm builds its workspace with `scripts/benchmarks/acp-first-session/fixture.mjs`; both ACP scenarios run with 0 standby hits.
+4. Reduce every metric with `quantiles()` from `lib.mjs` (P50/P75/P95 over each arm's 20 rounds) and record per-arm failures. The interactive bytecode and AOT arms also need the experiment-only ICU-probe bypass described in Checkpoint 2, because unmodified `origin/main` aborts interactive startup under a standalone executable.
 
 ---
 
@@ -135,7 +164,7 @@ Every scenario ran **20 interleaved rounds** across all 5 arms (`node`, `bun-1.4
 | Bun `1.5.0-canary.1` bytecode\*           |   664.8 / 1,556.2 ms |           214.7 / 437.7 ms |     286.3 / 307.1 MB |            4/20 |        0 |
 | **Bun `1.5.0-canary.1` AOT\***            | **283.1 / 536.0 ms** |        **99.7 / 169.4 ms** | **168.3 / 170.9 MB** |        **5/20** |    **0** |
 
-- **P95 investigation:** Rounds 10–11 experienced a shared host load burst across all five arms (Node spiked from ~1,550 ms to 2,826 ms; AOT spiked from ~280 ms to 532–611 ms). Even at P95, Bun AOT remained **80.8% faster than Node** and **78.5% faster than Bun canary JIT**. Across the other 18 uncontended rounds, Bun AOT stayed within 274–305 ms.
+- **P95 investigation:** Rounds 10–11 were the largest shared host load burst across all five arms (Node spiked from ~1,550 ms to 2,826 ms; AOT spiked from ~280 ms to 532–611 ms). Round 7 was a milder burst of the same shape — every arm rose together relative to its own median (Node +13%, Bun 1.4.5 +49%, Bun canary JIT +27%, bytecode +42%, AOT 376 ms = +33%) — so it reads as host contention rather than an AOT-specific tail. Even at P95, Bun AOT remained **80.8% faster than Node** and **78.5% faster than Bun canary JIT**. Across the other 17 rounds, Bun AOT stayed within 274–305 ms. Contention here is inferred from the synchronized per-round rise across arms; the dataset records no host load monitor.
 - **`screenChanged` note:** Bun bytecode (4/20) and AOT (5/20) showed post-prompt screen updates that Node (0/20) did not, because reaching a typeable prompt in ~283 ms outruns async post-mount UI updates that already settled before Node's 1,556 ms TTI.
 
 ### Headless `qwen -p "say hi"` (20 rounds each, warm and cold cache)
@@ -162,10 +191,26 @@ Note that Bun JIT launched via `scripts/cli-entry.js` spawns a child `bun --expo
 
 ### Bytecode vs AOT attribution
 
-Comparing `bun-canary-jit` → `bun-canary-bytecode` → `bun-canary-aot` isolates how much gain comes from skipping source parsing alone versus ahead-of-time machine-code compilation and JIT removal:
+Comparing `bun-canary-jit` → `bun-canary-bytecode` → `bun-canary-aot` bounds how much of the total gain is already available before AOT machine code, but it does **not** isolate source parsing. Three observed build-level differences travel with the compiled arms:
 
-- **Latency:** Skipping source parsing (`--bytecode`) captures ~58%–83% of the latency drop vs Bun JIT (e.g., fixture cold ACP `initialize`: 1,518 → 315 ms), and AOT removes another **55%–61%** of the remaining time (315 → 130 ms; interactive TTI: 665 → 283 ms; `-p`: 189 → 75 ms).
-- **Memory:** Bytecode only trims 7%–14% of RSS vs Bun JIT (and actually increases binary size to 391.8 MB), whereas AOT drops readiness RSS by **44%–50% vs Bun JIT** (and **51%–54% vs Node**) by eliminating the JIT compiler, bytecode caches, and runtime profiling structures.
+1. **Process shape.** The JIT arms launch `scripts/cli-entry.js`, which spawns a second process (`bun --expose-gc dist/cli.js`); `qwen-bytecode` and `qwen-aot` are single standalone executables, so part of the delta is one fewer spawn and its RSS.
+2. **Build configuration.** The compiled arms come from different commands — `bun build --compile --bytecode --format=esm --external @qwen-code/audio-capture` (1,193 modules) versus `bun compile` (1,248 modules) — and neither runs the plain `dist/` tree the JIT arms interpret, so bundling differences are mixed into the delta.
+3. **Interactive ICU bypass.** The interactive bytecode and AOT arms run with the experiment-only `icuSmallNeedsProbe` bypass (Checkpoint 2); the JIT arms do not.
+
+Measured P50 shares of the total Bun JIT → AOT latency reduction:
+
+| Scenario                                 | JIT → bytecode → AOT       | Bytecode share | AOT share of remainder |
+| ---------------------------------------- | -------------------------- | -------------: | ---------------------: |
+| Interactive TTI (warm)                   | 1,196.8 → 664.8 → 283.1 ms |          58.2% |                  57.4% |
+| `-p` first request (warm)                | 526.9 → 188.9 → 74.5 ms    |          74.7% |                  60.6% |
+| `-p` first request (cold)                | 1,101.3 → 186.2 → 75.9 ms  |          89.3% |                  59.2% |
+| Cold ACP `initialize` (empty)            | 1,500.6 → 268.3 → 121.9 ms |          89.4% |                  54.6% |
+| Cold ACP `initialize` (fixture)          | 1,518.0 → 314.6 → 130.0 ms |          86.7% |                  58.7% |
+| Cold ACP spawn → `session/new` (fixture) | 1,622.6 → 397.5 → 172.5 ms |          84.5% |                  56.6% |
+
+Given the three differences above, read the bytecode share (**58.2%–89.4%**) as an upper bound on what skipping source parsing alone explains, not as a parsing-only measurement; AOT then removes a further **55%–61%** of the remaining time in every scenario.
+
+- **Memory:** Bytecode only trims 7%–14% of readiness RSS (interactive `rssMb`, ACP `initRssMb`) vs Bun JIT (and actually increases binary size to 391.8 MB), whereas AOT drops readiness RSS by **44%–50% vs Bun JIT** (and **50%–54% vs Node**) by eliminating the JIT compiler, bytecode caches, and runtime profiling structures.
 
 ---
 

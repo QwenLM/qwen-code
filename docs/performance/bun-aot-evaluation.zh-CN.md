@@ -31,7 +31,7 @@
 
 **结论建议（检查点 5 — 有条件推进）：**
 
-1. **值得面向 opt-in 独立构建推进**：冷启动延迟下降约 82%–92%，就绪 RSS 下降约 51%–54%，远超 20–40% / 15–30% 目标线。在 31 资源 / 90 技能夹具上，冷启动 Bun AOT ACP worker 从拉起到完成 `session/new` 仅需 **172.5 ms**，无需常驻 standby 内存即可追平 Node 热 standby 命中（**178 ms**）。
+1. **值得面向 opt-in 独立构建推进**：冷启动延迟下降约 82%–92%，就绪 RSS 下降约 50%–54%，远超 20–40% / 15–30% 目标线。在 31 资源 / 90 技能夹具上，冷启动 Bun AOT ACP worker 从拉起到完成 `session/new` 仅需 **172.5 ms**，无需常驻 standby 内存即可追平 Node 热 standby 命中（**178 ms**）。
 2. **当前不应直接发布**，需先满足以下前提：
    - 修复检查点 2–3 暴露的 5 个独立可执行文件兼容阻塞项（ICU 探测、`resolveBundleDir` 对配套资产 / Rust 扫描器 / ripgrep 的解析、daemon 拉起 ACP 子进程参数、CLI relaunch 参数，以及 `dist/chunks/` 下的 JS Worker 加载）。
    - 等待上游 Bun 在稳定版发布 `--aot`（`bun compile`）（目前仅存在于 `1.5.0-canary.1`，稳定版 `1.4.5` 与仓库固定的 `1.4.4` 均未包含）。
@@ -63,6 +63,35 @@ node scripts/startup-benchmark/benchmark.mjs \
 | 无头 `peakRssMb`        | 268 / 279 / 281 MB       | 267 / 277 / 279 MB       |            0 MB |      7/10 |
 
 基线噪声在全部延迟与 RSS 指标上均 `<= 1%`（两侧 `screenChanged` 均为 0/10）。每轮均验证了交互式按键 `Z` 上屏与 `-p` 首个请求到达本地桩服务。
+
+### 复现已发布的五组数据集
+
+`benchmark.mjs` 一次只比较两个目标并交替其顺序，因此它能复现上面的噪声基线，以及任意单对分组比较：
+
+```bash
+node scripts/startup-benchmark/benchmark.mjs \
+  --base <target> --head <target> \
+  [--base-runtime <bin> --head-runtime <bin>] \
+  --renderer ink --pairs 20 --warmup 2 [--cold] \
+  --json /tmp/cp4-<arm-pair>.json
+```
+
+检查点 3–4 的测量还额外需要「五组在同一轮交错序列内轮转」与「直接测量 ACP 生命周期」。这两部分由本 PR 之外的一个驱动脚本完成——它复用 `lib.mjs` 的原语（`makeRunEnvironment`、`runInteractive`、`runHeadless`、`quantiles`），未随本 PR 提交。每组按 `resolveLaunchCommand` 的行为启动——`.js` 目标默认经 `process.execPath` 运行，除非用 `--base-runtime` / `--head-runtime` 指定解释器；可执行文件目标直接运行：
+
+| 分组                  | 目标                   | 运行时覆盖                                        |
+| --------------------- | ---------------------- | ------------------------------------------------- |
+| `node`                | `scripts/cli-entry.js` | 无（Node）                                        |
+| `bun-1.4.5-jit`       | `scripts/cli-entry.js` | `--base-runtime` / `--head-runtime` = Bun `1.4.5` |
+| `bun-canary-jit`      | `scripts/cli-entry.js` | `--base-runtime` / `--head-runtime` = Bun canary  |
+| `bun-canary-bytecode` | `qwen-bytecode`        | 无（独立可执行文件）                              |
+| `bun-canary-aot`      | `qwen-aot`             | 无（独立可执行文件）                              |
+
+按上述分组定义，复现步骤如下：
+
+1. 用检查点 2 中记录的完全相同的命令与参数，从同一份 `dist/` 构建各编译分组，并把 `qwen-bytecode`、`qwen-aot` 放在其同级资源目录旁。
+2. 每个场景跑 2 轮预热 + 20 轮计数，每轮把五组顺序整体左移一位（例如第 `i` 轮从第 `i % 5` 组开始；数据集只记录各组每轮数值，未记录当轮顺序），固定 `QWEN_TUI_RENDERER=ink`，并按数据集记录的缓存策略执行：热缓存场景使用每组独立且持久的 `BUN_RUNTIME_TRANSPILER_CACHE_PATH`；`headlessCold` 使用每轮全新的 `TMPDIR` 且 `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0`；两个 ACP 场景使用每轮全新的 `NODE_COMPILE_CACHE` 且 `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0`。
+3. ACP 场景直接以 `--acp --experimental-acp` 加 `QWEN_CODE_NO_RELAUNCH=true` 启动每组（绕开 `spawnChannel.ts`，见检查点 3），计时 `initialize`、`session/new` 与 spawn → `session/new`，并在 `initialize` 时刻采样进程树 RSS。夹具分组用 `scripts/benchmarks/acp-first-session/fixture.mjs` 构造工作区；两个 ACP 场景均为 0 次 standby 命中。
+4. 所有指标用 `lib.mjs` 的 `quantiles()` 归约（对每组 20 轮取 P50/P75/P95），并记录各组失败数。交互式 bytecode 与 AOT 分组还需要检查点 2 中说明的实验专用 ICU 探测绕过，因为未修改的 `origin/main` 在独立可执行文件下会直接中止交互式启动。
 
 ---
 
@@ -135,7 +164,7 @@ Bun AOT 编译期主要告警（共 269 条）：`TS100058` 动态正则（189�
 | Bun `1.5.0-canary.1` bytecode\*            |   664.8 / 1,556.2 ms |           214.7 / 437.7 ms |     286.3 / 307.1 MB |            4/20 |      0 |
 | **Bun `1.5.0-canary.1` AOT\***             | **283.1 / 536.0 ms** |        **99.7 / 169.4 ms** | **168.3 / 170.9 MB** |        **5/20** |  **0** |
 
-- **P95 排查：** 第 10–11 轮出现宿主机短时负载突增，5 组同时受影响（Node 从 ~1,550 ms 升至 2,826 ms；AOT 从 ~280 ms 升至 532–611 ms）。即便在 P95 上，Bun AOT 仍比 Node 快 **80.8%**、比 Bun canary JIT 快 **78.5%**；其余 18 轮无竞争样本中 Bun AOT 稳定在 274–305 ms。
+- **P95 排查：** 第 10–11 轮是幅度最大的宿主机负载突增，5 组同时受影响（Node 从 ~1,550 ms 升至 2,826 ms；AOT 从 ~280 ms 升至 532–611 ms）。第 7 轮是同一形态但幅度较小的突增——各组相对自身中位数同步上升（Node +13%、Bun 1.4.5 +49%、Bun canary JIT +27%、bytecode +42%、AOT 376 ms 即 +33%），因此更像宿主机竞争而非 AOT 独有的长尾。即便在 P95 上，Bun AOT 仍比 Node 快 **80.8%**、比 Bun canary JIT 快 **78.5%**；其余 17 轮中 Bun AOT 稳定在 274–305 ms。这里的竞争判断来自各组同轮同步抬升，数据集本身没有记录宿主机负载监控。
 - **`screenChanged` 说明：** Bun bytecode（4/20）与 AOT（5/20）在提示框可输入后出现界面刷新，而 Node 为 0/20，原因是 AOT 在 ~283 ms 就完成可输入就绪，早于部分异步挂载后 UI 更新完成（Node 在 1,556 ms 就绪前这些异步更新早已落定）。
 
 ### 无头模式 `qwen -p "say hi"`（热缓存与冷缓存各 20 轮）
@@ -162,10 +191,26 @@ Bun AOT 编译期主要告警（共 269 条）：`TS100058` 动态正则（189�
 
 ### Bytecode 与 AOT 收益拆解
 
-对比 `bun-canary-jit` → `bun-canary-bytecode` → `bun-canary-aot`，可以清楚区分「跳过源码解析」与「AOT 机器码 + 移除 JIT」各自的贡献：
+对比 `bun-canary-jit` → `bun-canary-bytecode` → `bun-canary-aot`，可以界定「在拿到 AOT 机器码之前已经能拿到多少收益」，但**无法**把收益单独归因于源码解析。编译分组同时带来 3 项已观测到的构建层差异：
 
-- **延迟：** 仅跳过源码解析（`--bytecode`）贡献了相对 Bun JIT 约 58%–83% 的延迟降幅（如夹具冷 ACP `initialize` 从 1,518 ms 降至 315 ms），AOT 在此基础上进一步削减了剩余耗时的 **55%–61%**（315 → 130 ms；交互式 TTI 665 → 283 ms；`-p` 189 → 75 ms）。
-- **内存：** Bytecode 仅比 Bun JIT 减少 7%–14% RSS（且单文件膨胀至 391.8 MB），而 AOT 因移除了 JIT 编译器、字节码缓存与运行时 profiling 数据，使就绪 RSS 相对 Bun JIT 降低 **44%–50%**（相对 Node 降低 **51%–54%**）。
+1. **进程形态。** JIT 各组启动 `scripts/cli-entry.js`，它会再派生一个子进程（`bun --expose-gc dist/cli.js`）；`qwen-bytecode` 与 `qwen-aot` 是单个独立可执行文件，因此差值里含「少一次进程派生」及其 RSS。
+2. **构建配置。** 两个编译分组来自不同命令——`bun build --compile --bytecode --format=esm --external @qwen-code/audio-capture`（1,193 个模块）与 `bun compile`（1,248 个模块），且两者都不像 JIT 各组那样直接解释原始 `dist/` 目录，所以打包差异混进了差值。
+3. **交互式 ICU 绕过。** 交互式 bytecode 与 AOT 分组启用了实验专用的 `icuSmallNeedsProbe` 绕过（检查点 2），JIT 各组没有。
+
+按 P50 计算的「Bun JIT → AOT 总延迟降幅」拆分：
+
+| 场景                                 | JIT → bytecode → AOT       | Bytecode 占比 | AOT 占剩余部分 |
+| ------------------------------------ | -------------------------- | ------------: | -------------: |
+| 交互式 TTI（热缓存）                 | 1,196.8 → 664.8 → 283.1 ms |         58.2% |          57.4% |
+| `-p` 首请求（热缓存）                | 526.9 → 188.9 → 74.5 ms    |         74.7% |          60.6% |
+| `-p` 首请求（冷缓存）                | 1,101.3 → 186.2 → 75.9 ms  |         89.3% |          59.2% |
+| 冷 ACP `initialize`（空工作区）      | 1,500.6 → 268.3 → 121.9 ms |         89.4% |          54.6% |
+| 冷 ACP `initialize`（夹具）          | 1,518.0 → 314.6 → 130.0 ms |         86.7% |          58.7% |
+| 冷 ACP spawn → `session/new`（夹具） | 1,622.6 → 397.5 → 172.5 ms |         84.5% |          56.6% |
+
+考虑上述 3 项差异，Bytecode 占比（**58.2%–89.4%**）只能当作「跳过源码解析最多能解释多少」的上界，不是纯解析口径的测量；AOT 在此基础上又削减了各场景剩余耗时的 **55%–61%**。
+
+- **内存：** Bytecode 仅比 Bun JIT 减少 7%–14% 的就绪 RSS（交互式 `rssMb`、ACP `initRssMb`），且单文件膨胀至 391.8 MB；而 AOT 因移除了 JIT 编译器、字节码缓存与运行时 profiling 数据，使就绪 RSS 相对 Bun JIT 降低 **44%–50%**（相对 Node 降低 **50%–54%**）。
 
 ---
 
