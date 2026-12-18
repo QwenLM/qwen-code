@@ -13417,19 +13417,15 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         currentModelId: string;
         availableModels: Array<{ modelId: string }>;
       };
-      buildConfigOptions(
-        config: Config,
-        defaultReasoning?: unknown,
-      ): Array<{
+      buildConfigOptions(config: Config): Array<{
         id?: string;
-        options?: Array<{ value: string; _meta?: { channelKey?: string } }>;
+        options?: Array<{ value: string; _meta?: Record<string, unknown> }>;
       }>;
     };
     const apiChatChannelKey = modelChannelKey(
-      String(AuthType.USE_OPENAI),
+      AuthType.USE_OPENAI,
       'api-chat',
       'https://api.example/v1',
-      undefined,
     );
     const status = await agent.extMethod(
       SERVE_STATUS_EXT_METHODS.workspaceProviders,
