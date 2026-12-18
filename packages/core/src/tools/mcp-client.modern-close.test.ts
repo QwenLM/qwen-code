@@ -11,7 +11,12 @@ import type { MCPServerConfig } from '../config/config.js';
 import type { PromptRegistry } from '../prompts/prompt-registry.js';
 import type { WorkspaceContext } from '../utils/workspaceContext.js';
 import { McpClient, MCPServerStatus } from './mcp-client.js';
-import { getMCPServerLastError, removeMCPServerStatus } from './mcp-status.js';
+import {
+  addMCPStatusChangeListener,
+  getMCPServerLastError,
+  removeMCPServerStatus,
+  removeMCPStatusChangeListener,
+} from './mcp-status.js';
 import type { ToolRegistry } from './tool-registry.js';
 
 interface FakeStdioTransport {
@@ -130,6 +135,28 @@ describe('McpClient connection status on 2026-07-28 connections', () => {
     );
     expect(getMCPServerLastError(serverName)).toContain('Connection closed');
     expect(getMCPServerLastError(serverName)).toContain('fatal: out of memory');
+  });
+
+  it('records the cause before status listeners hear of the disconnect', async () => {
+    const { client, transport, serverName } = await connect(MODERN);
+    const causesSeen: Array<string | undefined> = [];
+    const listener = (name: string, status: MCPServerStatus | undefined) => {
+      if (name === serverName && status === MCPServerStatus.DISCONNECTED) {
+        causesSeen.push(getMCPServerLastError(serverName));
+        causesSeen.push(client.getLastTransportError()?.message);
+      }
+    };
+    addMCPStatusChangeListener(listener);
+    try {
+      transport.onclose?.();
+    } finally {
+      removeMCPStatusChangeListener(listener);
+    }
+
+    expect(causesSeen).toHaveLength(2);
+    for (const cause of causesSeen) {
+      expect(cause).toContain('Connection closed');
+    }
   });
 
   it('stays connected after a transport error, and reports a later close rather than that error', async () => {
