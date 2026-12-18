@@ -11,6 +11,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -47,6 +48,10 @@ const fsProbe = vi.hoisted(() => ({
   realpathCalls: [] as string[],
   readdirCalls: [] as string[],
   statCalls: [] as string[],
+  statOverrides: new Map<
+    string,
+    { ino: number; size: number; mtimeMs: number; ctimeMs: number }
+  >(),
 }));
 
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -63,6 +68,8 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     },
     stat: async (...args: Parameters<typeof actual.stat>) => {
       fsProbe.statCalls.push(String(args[0]));
+      const override = fsProbe.statOverrides.get(String(args[0]));
+      if (override) return { isDirectory: () => true, ...override };
       return actual.stat(...args);
     },
   };
@@ -162,6 +169,7 @@ describe('autofix-pr watches scale optimizations (incremental refresh, hot/cold 
     fsProbe.realpathCalls = [];
     fsProbe.readdirCalls = [];
     fsProbe.statCalls = [];
+    fsProbe.statOverrides.clear();
     extraDirs = [];
     root = realpathSync(mkdtempSync(join(tmpdir(), 'autofix-scale-')));
     testHome = mkdtempSync(join(tmpdir(), 'autofix-scale-home-'));
@@ -777,5 +785,41 @@ describe('autofix-pr watches scale optimizations (incremental refresh, hot/cold 
       .set('If-None-Match', '*');
     expect(closedRes.status).toBe(503);
     expect(String(closedRes.headers['etag'] ?? '')).not.toMatch(/^W\/"apw-/);
+  });
+
+  it('falls back to readdir when a watch lands in the racy tmp window with an unchanged coarse dir signature', async () => {
+    const t0 = Date.now();
+    let clock = t0;
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+
+    const wt = addLinkedWorktree('racy-sig', {
+      ageMs: HOT_WORKTREE_GRACE_MS + 60_000,
+      withTmp: true,
+    });
+    const tmp = join(wt, '.qwen', 'tmp');
+    const racy = new Date(t0 - (RACY_TMP_DIR_WINDOW_MS - 1_000));
+    utimesSync(tmp, racy, racy);
+
+    expect((await listAutofixPrWatches(root)).watches).toEqual([]);
+
+    // Coarse-granularity filesystem: adding a watch file bumps no stat field,
+    // so only the racy-settling barrier can reject the signature fast path.
+    const st = statSync(tmp);
+    fsProbe.statOverrides.set(tmp, {
+      ino: st.ino,
+      size: st.size,
+      mtimeMs: st.mtimeMs,
+      ctimeMs: st.ctimeMs,
+    });
+    writeState(
+      join(tmp, 'autofix-pr-63-state.json'),
+      watchState({ prNumber: 63, branch: 'autofix-pr-63', worktreePath: wt }),
+    );
+
+    clock = t0 + 1_000;
+    fsProbe.readdirCalls = [];
+    const refreshed = await listAutofixPrWatches(root);
+    expect(refreshed.watches.map((w) => w.pr)).toEqual([63]);
+    expect(fsProbe.readdirCalls).toContain(tmp);
   });
 });

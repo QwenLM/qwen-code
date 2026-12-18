@@ -40,10 +40,13 @@ Three scaling defects were verified in `packages/cli/src/serve/routes/autofix-pr
 - **Hot tier** (validated on every request): primary worktree, worktrees with existing watch files, worktrees within `HOT_WORKTREE_GRACE_MS = 60_000` of creation/activity, worktrees not yet settled past the racy-git window, and any worktree matching `requestedRealCwds` in the current request.
 - **Cold tier** (settled history worktrees without watches): skip repeat `stat` inside a bounded `COLD_WORKTREE_REVALIDATE_INTERVAL_MS = 10_000` window without sliding `lastValidatedAtMs` (clock regression fails closed).
 - Single-flight validation tracks an explicit `validatedRecords` set so a concurrent caller querying a cold worktree directly still triggers immediate 0ms validation for that worktree.
+- **Racy-settling barrier in the signature fast path**: `validateWorktreeRecord` accepts an unchanged-`dirSig` fast path only once `observedAtMs - dirLatestMs >= RACY_TMP_DIR_WINDOW_MS`. On coarse-granularity filesystems a watch write can leave every stat field unchanged, so the barrier — not the signature comparison — is what forces the `readdir` fallback; a frozen-signature scale test pins it.
+- **Unobservable added worktree sets `tmpNamesOk = false`** so the incomplete scan is never cached and the stale incremental base is evicted — fail-closed cache hygiene, even though the perpetually-hot unobservable record would otherwise be revalidated on every poll.
 
 ### 3. Weak ETag / 304 on Both `GET` Routes
 
 - Compute weak `ETag` (`W/"apw-..."`) over semantic payload fields (`available`, `reason`, `root`, `watches` including `checkedRecently` / `fix.fresh`, `unreadable`), excluding the monotonically advancing `now` timestamp, and return `304` when `If-None-Match` matches.
+- The explicit `304` short-circuit is intentional: it returns before body serialization, so a conditional poll never `JSON.stringify`s the (potentially large) watches view, and it uses a quote-aware RFC 9110 weak comparison rather than relying on Express's version-specific freshness internals.
 
 ## Design Decisions, Constraints, and Risks
 
@@ -52,7 +55,7 @@ Three scaling defects were verified in `packages/cli/src/serve/routes/autofix-pr
 
 ## Validation Plan and Acceptance Criteria
 
-- Unit tests (`packages/cli`): 5 `autofix-pr-watches` suites (66/66 passed), including new `autofix-pr-watches.scale.test.ts` pinning zero `realpath`/`stat`/`readdir` on unchanged cold worktrees during single-worktree delta add/remove, `HOT_WORKTREE_GRACE_MS` hot-tier coverage for >2s-old worktrees, injected-clock cold window expiry and clock-regression fail-closed behavior, 0ms direct self-query validation, revived prunable-worktree `realWorktrees` cache sync, cold-window direct discovery of a revived prunable worktree's new watch (and cache reuse for a revived watchless worktree), non-sliding 300s TTL, and weak ETag 304 + 403/503 fail-closed guards.
+- Unit tests (`packages/cli`): 5 `autofix-pr-watches` suites (67/67 passed), including new `autofix-pr-watches.scale.test.ts` pinning zero `realpath`/`stat`/`readdir` on unchanged cold worktrees during single-worktree delta add/remove, the racy-settling barrier under a frozen coarse dir signature, `HOT_WORKTREE_GRACE_MS` hot-tier coverage for >2s-old worktrees, injected-clock cold window expiry and clock-regression fail-closed behavior, 0ms direct self-query validation, revived prunable-worktree `realWorktrees` cache sync, cold-window direct discovery of a revived prunable worktree's new watch (and cache reuse for a revived watchless worktree), non-sliding 300s TTL, and weak ETag 304 + 403/503 fail-closed guards.
 - Packaged Daemon A/B (integrated `05ab03514824` vs base `812d5fc9092e`, 200 real Git worktrees): `GET /workspaces/:ws/autofix-pr/watches` conditional request flips from `200` to `304`.
 
 ## Follow-up Work

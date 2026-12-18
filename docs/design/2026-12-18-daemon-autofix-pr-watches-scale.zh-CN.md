@@ -40,10 +40,13 @@
 - **热层（每次请求严检）**：主 worktree、含 watch 文件的 worktree、处于 `HOT_WORKTREE_GRACE_MS = 60_000` 热期的新增/活跃 worktree、尚未通过 racy-git 沉降复核的 worktree、以及本次请求直接命中的 `requestedRealCwds` 所在 worktree。
 - **冷层（已沉降且无 watch 的历史 worktree）**：在 `COLD_WORKTREE_REVALIDATE_INTERVAL_MS = 10_000` 有界静默窗口内跳过重复 `stat`，跳过时不刷新 `lastValidatedAtMs`（绝不滑动续期，时钟回拨 fail-closed）。
 - 共享单飞校验通过 `validatedRecords` 集合记录已校验项，保证同毫秒直接查询冷 worktree 自身时仍 0ms 即时补校。
+- **签名快路径中的 racy 沉降屏障**：`validateWorktreeRecord` 仅在 `observedAtMs - dirLatestMs >= RACY_TMP_DIR_WINDOW_MS` 时才接受 `dirSig` 未变的快路径。粗粒度文件系统上写入 watch 文件可能不改变任何 stat 字段，因此强制回退 `readdir` 的是该屏障而非签名比较；冻结签名的 scale 用例将其钉死。
+- **新增 worktree 不可观测时置 `tmpNamesOk = false`**，使不完整的扫描绝不入缓存并逐出陈旧增量基线——即便该不可观测记录恒为热态、每次轮询都会被重新校验，仍保持 fail-closed 的缓存卫生。
 
 ### 3. 双 `GET` 路由弱 ETag / 304
 
 - 基于语义字段（`available`、`reason`、`root`、含 `checkedRecently` 与 `fix.fresh` 的 `watches`、`unreadable`，排除每次递增的 `now`）生成弱 ETag `W/"apw-..."`，命中 `If-None-Match` 返回 `304`。
+- 显式 `304` 短路是有意为之：它在序列化响应体之前返回，条件轮询因此无需对（可能很大的）watches 视图做 `JSON.stringify`；并采用引号感知的 RFC 9110 弱比较，而不依赖 Express 各版本不同的 freshness 内部实现。
 
 ## 设计决策、约束与风险
 
@@ -52,7 +55,7 @@
 
 ## 验证计划与验收标准
 
-- 单元测试（`packages/cli`）：5 个 `autofix-pr-watches` 套件全部通过（66/66），含新增 `autofix-pr-watches.scale.test.ts` 验证增删 1 个 worktree 零旧冷 worktree `realpath`/`stat`/`readdir`、超过 2s 仍在 `HOT_WORKTREE_GRACE_MS` 内的热期覆盖、注入时钟窗口过期与时钟回拨 fail-closed、0ms 直接自查补校、prunable worktree 复活后 `realWorktrees` 缓存同步、复活 prunable worktree 冷窗口直查发现新 watch（及无 watch 复活 realPath 缓存命中）、300s 绝对 TTL 不滑动及双 GET 路由弱 ETag 304 与 403/503 守卫。
+- 单元测试（`packages/cli`）：5 个 `autofix-pr-watches` 套件全部通过（67/67），含新增 `autofix-pr-watches.scale.test.ts` 验证增删 1 个 worktree 零旧冷 worktree `realpath`/`stat`/`readdir`、冻结粗粒度目录签名下的 racy 沉降屏障、超过 2s 仍在 `HOT_WORKTREE_GRACE_MS` 内的热期覆盖、注入时钟窗口过期与时钟回拨 fail-closed、0ms 直接自查补校、prunable worktree 复活后 `realWorktrees` 缓存同步、复活 prunable worktree 冷窗口直查发现新 watch（及无 watch 复活 realPath 缓存命中）、300s 绝对 TTL 不滑动及双 GET 路由弱 ETag 304 与 403/503 守卫。
 - 打包 Daemon 真机 A/B（集成提交 `05ab03514824` vs 基线 `812d5fc9092e`，200 个真实 Git Worktrees）：`GET /workspaces/:ws/autofix-pr/watches` 条件请求由 `200` 转为 `304`。
 
 ## 后续工作
