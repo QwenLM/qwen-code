@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.VerificationFixtures;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentConfiguration;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.EventIdentity;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ItemPartRecord;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
@@ -200,6 +201,45 @@ class ManagedProjectionResourceCollectorTest {
             assertThat(part.text()).isEqualTo("replaced");
             assertThat(part.revision()).isEqualTo(3L);
         });
+    }
+
+    @Test
+    void legacyRowsWithoutContentPartIdStillMergeIntoOnePart() {
+        jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id,"
+                        + " input_json, payload_digest, status, gmt_create, gmt_modified)"
+                        + " VALUES (?, ?, 'turn-legacy', 'prompt-legacy', '[]', 'digest',"
+                        + " 'COMPLETED', 100, 100)", TENANT, session);
+        insertLegacyDelta(1L, "a");
+        insertLegacyDelta(2L, "b");
+
+        transaction.execute(status -> store.materializeNextBatch(TENANT, session, 10));
+
+        // Every writer now stamps content_part_id, so only rows written before
+        // that column existed reach the fallback. Resolving the part by type is
+        // what keeps them one Part; minting a per-sequence id would split them.
+        var items = transaction.execute(
+                status -> store.findMessagePage(TENANT, session, null, 10, false, 0)).items();
+        assertThat(items).singleElement().satisfies(item ->
+                assertThat(item.content()).singleElement().satisfies(part -> {
+                    assertThat(part.type()).isEqualTo("output_text");
+                    assertThat(part.text()).isEqualTo("ab");
+                    assertThat(part.revision()).isEqualTo(2L);
+                }));
+    }
+
+    private void insertLegacyDelta(long sequence, String text) {
+        jdbc.update("INSERT INTO ma_public_event (tenant_id, session_id, sequence_id,"
+                        + " event_id, turn_id, event_type, data_json, is_terminal,"
+                        + " source_key, gmt_create, schema_version, projection_version,"
+                        + " item_id, content_part_id) VALUES (?, ?, ?, ?, 'turn-legacy',"
+                        + " 'item.output_text.delta', ?, FALSE, ?, ?, ?, ?, NULL, NULL)",
+                TENANT, session, sequence, "evt-legacy-" + sequence,
+                "{\"itemId\":\"legacy-msg\",\"text\":\"" + text + "\"}",
+                "legacy-source-" + sequence, 100L + sequence,
+                EventIdentity.SCHEMA_VERSION, EventIdentity.PROJECTION_VERSION);
+        jdbc.update("UPDATE ma_event_stream SET last_sequence = ? WHERE tenant_id = ?"
+                        + " AND session_id = ? AND stream_kind = 'SESSION' AND stream_id = ''",
+                sequence, TENANT, session);
     }
 
     private void appendDelta(String turnId, String eventType, String itemId, String text) {

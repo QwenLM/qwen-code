@@ -397,6 +397,31 @@ class ManagedSchemaTest {
     }
 
     @Test
+    void keepsSessionIdentityLookupIndexBesideTheOwnerPlacementIndex() throws Exception {
+        DataSource source = initialized();
+        Map<String, Map<Integer, String>> indexes = new HashMap<>();
+        try (var connection = source.getConnection();
+                var rows = connection.getMetaData()
+                        .getIndexInfo(null, null, "ma_session", false, true)) {
+            while (rows.next()) {
+                String column = rows.getString("COLUMN_NAME");
+                if (column != null) {
+                    indexes.computeIfAbsent(rows.getString("INDEX_NAME"), ignored -> new TreeMap<>())
+                            .put(rows.getInt("ORDINAL_POSITION"), column);
+                }
+            }
+        }
+        // Holder placement checks and unambiguous-id counts look a Session up by
+        // session_id alone; the owner index leads with the Harness instance, so
+        // dropping this one silently restores a per-holder range scan.
+        assertEquals(List.of("session_id"),
+                List.copyOf(indexes.get("idx_ma_session_session_id").values()));
+        assertEquals(List.of("harness_instance_id", "harness_owner_boot_id",
+                        "harness_placement_state", "tenant_id", "session_id"),
+                List.copyOf(indexes.get("idx_ma_harness_owner").values()));
+    }
+
+    @Test
     void requiresIndexedPhysicalStorageScopesWithoutRepairingDrift() throws Exception {
         for (String index :
                 Set.of(
