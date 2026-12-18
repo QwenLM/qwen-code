@@ -616,6 +616,7 @@ describe('Trajectory phase UI', () => {
     const phaseBar = detail?.querySelector<HTMLElement>(
       '[data-testid="trajectory-turn-phase-bar"]',
     );
+    expect(phaseBar?.closest('[class*="factWide"]')).not.toBeNull();
     expect(phaseBar?.getAttribute('aria-label')).toContain(
       'Dispatch wait 15.5s',
     );
