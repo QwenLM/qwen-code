@@ -9,7 +9,7 @@ import {
   type parseChannelWebhookConfig,
 } from '../../commands/channel/config-utils.js';
 import { loadChannelsConfig } from '../../commands/channel/runtime.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { ChannelWebhookConfigSource } from '../types.js';
 import type {
   WorkspaceRegistry,

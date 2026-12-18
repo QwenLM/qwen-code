@@ -4515,6 +4515,34 @@ describe('runNonInteractive', () => {
   });
 
   it.each([OutputFormat.TEXT, OutputFormat.JSON, OutputFormat.STREAM_JSON])(
+    'reports a sanitized prompt denial without echoing the prompt (%s)',
+    async (format) => {
+      setupMetricsMock();
+      vi.mocked(mockConfig.getOutputFormat).mockReturnValue(format);
+      mockLlmClient.sendMessageStream.mockReturnValue(
+        createStreamFromEvents([
+          {
+            type: LlmEventType.UserPromptSubmitBlocked,
+            value: {
+              reason: '\u001b[2JDenied by plugin',
+              originalPrompt: 'private prompt',
+            },
+          },
+        ]),
+      );
+      await runNonInteractive(
+        mockConfig,
+        mockSettings,
+        'private prompt',
+        'denied',
+      );
+      expect(processStderrSpy).toHaveBeenCalledWith(
+        '\\u001b[2JDenied by plugin\n',
+      );
+    },
+  );
+
+  it.each([OutputFormat.TEXT, OutputFormat.JSON, OutputFormat.STREAM_JSON])(
     'surfaces Stop hook system messages only in text mode (%s)',
     async (format) => {
       setupMetricsMock();
@@ -7732,7 +7760,7 @@ describe('runNonInteractive', () => {
       label: 'a call denied for approval',
       approvalRequired: true as const,
       reason:
-        'Qwen Code requires permission to use "run_shell_command", but that permission was declined (non-interactive mode cannot prompt for confirmation).',
+        'Tool "run_shell_command" was not run: it needs the user\'s confirmation, which this non-interactive run cannot ask for, so calling it again will be declined the same way. Tell the user what you could not do.',
       expected: 'use the -y flag (YOLO mode)',
       unexpected: 'was not run',
     },

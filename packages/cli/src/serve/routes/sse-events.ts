@@ -15,7 +15,7 @@ import {
 } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import { mapDomainErrorToErrorKind } from '@qwen-code/acp-bridge';
 import type { Application, Response } from 'express';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import type { ConversationRuntimeActivityGate } from '../conversations/conversation-runtime-activity.js';
 import type { DaemonLogger } from '../daemon-logger.js';

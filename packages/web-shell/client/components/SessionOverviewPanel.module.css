@@ -2,7 +2,11 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
   color: var(--foreground);
 }
 
@@ -11,14 +15,38 @@
   cursor: not-allowed;
 }
 
+.viewPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
 .tableViewport {
   overflow: hidden;
+}
+
+.tableViewport:has(.emptyMessage) {
+  container-type: inline-size;
+}
+
+.emptyMessage {
+  position: sticky;
+  inset-inline-start: 8px;
+  display: block;
+  max-inline-size: calc(100cqi - 16px);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .notice {
   padding: 8px 12px;
   border-radius: 8px;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
   color: var(--warning-color);
   background: color-mix(in srgb, var(--warning-color) 12%, transparent);
 }
@@ -34,7 +62,11 @@
   padding: 24px 12px;
   text-align: center;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
 }
 
 /* The "Current" tag on the active session — green so it stands out from the
@@ -62,7 +94,10 @@
   gap: 3px;
   padding: 1px 6px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   line-height: 1.35;
   white-space: nowrap;
@@ -164,6 +199,25 @@
   }
 }
 
+/* Amber pulse mirrors the sidebar's retry dot without widening the slot. */
+.retryingDot {
+  width: 8px;
+  height: 8px;
+  flex: 0 0 8px;
+  display: inline-flex;
+  border-radius: 999px;
+  background: var(--warning-color, #d29922);
+  box-shadow: 0 0 0 3px
+    color-mix(in srgb, var(--warning-color, #d29922) 14%, transparent);
+  animation: overviewRetryPulse 1.6s ease-in-out infinite;
+}
+
+@keyframes overviewRetryPulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+
 /* Color tags mirror the sidebar's session-group palette. */
 .colorRed {
   background: var(--accent-red);
@@ -182,4 +236,30 @@
 }
 .colorPurple {
   background: var(--agent-purple-600);
+}
+
+.compactQueue .desktopGroupBadges {
+  display: none;
+}
+
+.compactQueue .mobileProgressStrip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  white-space: normal;
+}
+
+.activeRow,
+.activeRow > td {
+  background: color-mix(in srgb, var(--primary) 10%, var(--background));
+}
+
+.activeRow > td:first-child {
+  box-shadow: inset 3px 0 0 var(--primary);
+}
+
+:global([dir='rtl']) .activeRow > td:first-child {
+  box-shadow: inset -3px 0 0 var(--primary);
 }

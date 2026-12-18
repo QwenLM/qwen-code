@@ -454,6 +454,12 @@ export class ApiResponseEvent implements BaseTelemetryEvent {
   /** Time from request start to first user-visible content, for local replay. */
   first_visible_offset_ms?: number;
   /**
+   * True for auxiliary requests (for example context compaction) whose token
+   * and request counts stay in totals while their timing stays out of
+   * conversation speed and TTFT statistics.
+   */
+  timing_excluded?: boolean;
+  /**
    * Name of the subagent that issued this request, or undefined when the
    * request originates from the main conversation.
    */
@@ -562,6 +568,8 @@ export enum LoopType {
   GLOBAL_TOOL_CALL_DUPLICATE = 'global_tool_call_duplicate',
   /** An explicit `model.maxToolCallsPerTurn` was exceeded. */
   TURN_TOOL_CALL_CAP = 'turn_tool_call_cap',
+  /** Repeated identical `task_list` calls returning an empty task list. */
+  EMPTY_TASK_LIST_LOOP = 'empty_task_list_loop',
 }
 
 /**
@@ -1505,7 +1513,9 @@ export class ExtensionDisableEvent implements BaseTelemetryEvent {
 export class PromptSuggestionEvent implements BaseTelemetryEvent {
   'event.name': 'qwen-code.prompt_suggestion';
   'event.timestamp': string;
-  outcome: 'accepted' | 'ignored' | 'suppressed';
+  outcome: 'accepted' | 'ignored' | 'suppressed' | 'generated';
+  generation_ms?: number;
+  generated_count?: number;
   prompt_id?: string;
   accept_method?: 'tab' | 'enter' | 'right';
   accept_source?: 'live' | 'fallback';
@@ -1518,7 +1528,9 @@ export class PromptSuggestionEvent implements BaseTelemetryEvent {
   reason?: string;
 
   constructor(params: {
-    outcome: 'accepted' | 'ignored' | 'suppressed';
+    outcome: 'accepted' | 'ignored' | 'suppressed' | 'generated';
+    generation_ms?: number;
+    generated_count?: number;
     prompt_id?: string;
     accept_method?: 'tab' | 'enter' | 'right';
     accept_source?: 'live' | 'fallback';
@@ -1536,6 +1548,8 @@ export class PromptSuggestionEvent implements BaseTelemetryEvent {
     this.prompt_id = params.prompt_id ?? 'user_intent';
     this.accept_method = params.accept_method;
     this.accept_source = params.accept_source;
+    this.generation_ms = params.generation_ms;
+    this.generated_count = params.generated_count;
     this.time_to_accept_ms = params.time_to_accept_ms;
     this.time_to_ignore_ms = params.time_to_ignore_ms;
     this.time_to_first_keystroke_ms = params.time_to_first_keystroke_ms;

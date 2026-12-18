@@ -183,6 +183,15 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
         route: 'POST /autofix-pr/fleet/resume',
       });
     }
+    for (const path of [
+      '/autofix-pr/fleet/audit',
+      '/AUTOFIX-PR/FLEET/AUDIT',
+      '/autofix-pr/fleet/audit/',
+    ]) {
+      expect(resolveDaemonTelemetryRoute(mockReq('POST', path))).toEqual({
+        route: 'POST /autofix-pr/fleet/audit',
+      });
+    }
   });
 
   it('includes deferred runtime wait in the request span', () => {
@@ -1438,17 +1447,17 @@ describe('legacy session telemetry route catalog', () => {
   // streaming search, title suggestion, chapter titles, and Generated UI state
   // and retirement routes resolve ownership in the handler, preserving two
   // pre-resolved routes.
-  it('contains 108 unique routes with the audited 106/2 attribution split', () => {
+  it('contains 113 unique routes with the audited 111/2 attribution split', () => {
     const keys = legacySessionTelemetryRoutes.map(
       ({ method, path }) => `${method} ${path}`,
     );
-    expect(keys).toHaveLength(108);
-    expect(new Set(keys).size).toBe(108);
+    expect(keys).toHaveLength(113);
+    expect(new Set(keys).size).toBe(113);
     expect(
       legacySessionTelemetryRoutes.filter(
         ({ attribution }) => attribution === 'handler_resolved',
       ),
-    ).toHaveLength(106);
+    ).toHaveLength(111);
     expect(
       legacySessionTelemetryRoutes.filter(
         ({ attribution }) => attribution === 'pre_resolved',
@@ -1832,12 +1841,28 @@ describe('Hosted Harness telemetry routes', () => {
       'POST /side-queries/:id/cancel',
       undefined,
     ],
+    ['GET', '/daemon/cleanup', 'GET /daemon/cleanup', undefined],
+    ['POST', '/daemon/cleanup', 'POST /daemon/cleanup', undefined],
     [
       'POST',
       '/internal/hosted-harness/v1/instance:drain',
       'POST /internal/hosted-harness/v1/instance:drain',
       undefined,
     ],
+    [
+      'PATCH',
+      '/workspace/hooks/state',
+      'PATCH /workspace/hooks/state',
+      undefined,
+    ],
+    [
+      'PATCH',
+      '/workspaces/ws/hooks/state',
+      'PATCH /workspace/hooks/state',
+      undefined,
+    ],
+    ['DELETE', '/workspace/hooks', 'DELETE /workspace/hooks', undefined],
+    ['DELETE', '/workspaces/ws/hooks', 'DELETE /workspace/hooks', undefined],
     ['DELETE', '/workspace/settings', 'DELETE /workspace/settings', undefined],
     [
       'DELETE',

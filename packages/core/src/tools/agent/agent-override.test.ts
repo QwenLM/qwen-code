@@ -194,8 +194,9 @@ describe('createApprovalModeOverride bound-tool isolation', () => {
 
       expect(result.error).toBeUndefined();
       expect(result.llmContent).toContain(`"name":"${ToolNames.READ_FILE}"`);
+      expect(result.llmContent).toContain(`Not found: ${parentTool.name}`);
       expect(result.llmContent).toContain(
-        `Not found: ${ToolNames.SHELL}, ${parentTool.name}`,
+        `Turned off in this session: ${ToolNames.SHELL} (also turned off: `,
       );
       expect(registry.isDeferredAndHidden(ToolNames.READ_FILE)).toBe(true);
       expect(

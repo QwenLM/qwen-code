@@ -127,5 +127,84 @@ describe.skipIf(process.platform === 'win32')(
         'symbolic link',
       );
     });
+
+    it('creates a pre-upgrade snapshot on version change and records readiness separately from state.json', async () => {
+      const directory = path.join(temporary, 'upgrade-data');
+      const first = await openManagedLocalState(directory, {
+        cliVersion: '0.29.0',
+        runtimeFingerprint: 'sha256:v1',
+      });
+      expect(first.storageBackup.backupCreated).toBe(false);
+      await writeFile(
+        path.join(directory, 'database', 'managed.mv.db'),
+        Buffer.from('H2-V1-DB'),
+        { mode: 0o600 },
+      );
+      await first.markStartupReady();
+      const stateBeforeUpgrade = await readFile(
+        path.join(directory, 'state.json'),
+        'utf8',
+      );
+      await first.release();
+
+      const upgraded = await openManagedLocalState(directory, {
+        cliVersion: '0.30.0',
+        runtimeFingerprint: 'sha256:v2',
+      });
+      expect(upgraded.storageBackup.backupCreated).toBe(true);
+      expect(upgraded.storageBackup.backupReason).toBe('version-upgrade');
+      expect(upgraded.storageBackup.backupPath).toBeDefined();
+      expect(await readFile(path.join(directory, 'state.json'), 'utf8')).toBe(
+        stateBeforeUpgrade,
+      );
+      await upgraded.markStartupReady();
+      await upgraded.release();
+
+      const sameVersion = await openManagedLocalState(directory, {
+        cliVersion: '0.30.0',
+        runtimeFingerprint: 'sha256:v2',
+      });
+      expect(sameVersion.storageBackup.backupCreated).toBe(false);
+      await sameVersion.release();
+    });
+
+    it('triggers a runtime-change snapshot when serverJarPath bytes change under the same CLI version', async () => {
+      const directory = path.join(temporary, 'runtime-jar-data');
+      const jarPath = path.join(temporary, 'server.jar');
+      await writeFile(jarPath, Buffer.from('JAR-BUILD-1'), { mode: 0o600 });
+
+      const first = await openManagedLocalState(directory, {
+        cliVersion: '0.30.0',
+        serverJarPath: jarPath,
+      });
+      await writeFile(
+        path.join(directory, 'database', 'managed.mv.db'),
+        Buffer.from('H2-RUNTIME-TEST'),
+        { mode: 0o600 },
+      );
+      await first.markStartupReady();
+      await first.release();
+
+      // Same JAR bytes under same CLI version takes no snapshot.
+      const unchanged = await openManagedLocalState(directory, {
+        cliVersion: '0.30.0',
+        serverJarPath: jarPath,
+      });
+      expect(unchanged.storageBackup.backupCreated).toBe(false);
+      await unchanged.release();
+
+      // Rewriting server.jar triggers runtime-change backup.
+      await writeFile(jarPath, Buffer.from('JAR-BUILD-2-RECOMPILED'), {
+        mode: 0o600,
+      });
+      const rebuilt = await openManagedLocalState(directory, {
+        cliVersion: '0.30.0',
+        serverJarPath: jarPath,
+      });
+      expect(rebuilt.storageBackup.backupCreated).toBe(true);
+      expect(rebuilt.storageBackup.backupReason).toBe('runtime-change');
+      expect(rebuilt.storageBackup.backupPath).toBeDefined();
+      await rebuilt.release();
+    });
   },
 );

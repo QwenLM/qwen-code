@@ -29,6 +29,10 @@ import {
   WorkspaceMemoryWriteTimeoutError,
   writeWorkspaceContextFile,
 } from '@qwen-code/qwen-code-core/memory/writeContextFile.js';
+import {
+  parseAcpAutomaticMemoryRequest,
+  withAutomaticMemoryReceipt,
+} from '@qwen-code/qwen-code-core/memory/automatic-memory-policy.js';
 import { SessionIdCaseConflictError } from '@qwen-code/qwen-code-core/services/session-errors.js';
 import {
   GROUP_COLOR_OPTIONS,
@@ -121,7 +125,7 @@ import {
   SessionArtifactAuthorizationError,
   SessionArtifactValidationError,
 } from '@qwen-code/acp-bridge/sessionArtifacts';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   parseOptionalPositiveInteger,
   parseOptionalSafeIntegerInRange,
@@ -137,14 +141,14 @@ import {
   normalizePermissionRules,
   PermissionRulesValidationError,
   readPermissionRuleSet,
-} from '../../config/permission-settings.js';
-import { loadSettings } from '../../config/settings.js';
+} from '@qwen-code/serve/support/config/permission-settings.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import {
   isValidSessionId,
   normalizeSessionIdForLookup,
   parseCallerSuppliedSessionId,
 } from '@qwen-code/serve/support/config/session-id.js';
-import { WorkspaceVoiceError } from '../../services/voice-service.js';
+import { WorkspaceVoiceError } from '@qwen-code/serve/support/services/voice-service.js';
 import {
   redactWorkflowModeFromConfigOptions,
   redactWorkflowModeFromSessionState,
@@ -1266,6 +1270,7 @@ export class AcpDispatcher {
           }),
           bridge: runtime.bridge,
           coordinator: this.archiveCoordinator,
+          runtimeWorkspaceCwd: this.boundWorkspace,
         })
       : runtime.bridge.killSession(sessionId, { requireZeroAttaches: true });
     return cleanup.catch((err) => {
@@ -1695,6 +1700,7 @@ export class AcpDispatcher {
             ),
           },
           imageCapability: IMAGE_CAPABILITY,
+          automaticMemory: { optOut: true },
         },
       },
     };
@@ -1952,6 +1958,19 @@ export class AcpDispatcher {
             return;
           }
           const meta = isObject(params['_meta']) ? params['_meta'] : undefined;
+          const parsedAutoMem = parseAcpAutomaticMemoryRequest(params, meta);
+          if (!parsedAutoMem.ok) {
+            conn.sendConn(
+              error(
+                id,
+                RPC.INVALID_PARAMS,
+                parsedAutoMem.message,
+                parsedAutoMem.data,
+              ),
+            );
+            return;
+          }
+          const automaticMemory = parsedAutoMem.value;
           const parsedSessionId = parseCallerSuppliedSessionId(
             meta?.[REQUESTED_SESSION_ID_META_KEY],
           );
@@ -2058,6 +2077,7 @@ export class AcpDispatcher {
                 ...(startupConfig ? { startupConfig } : {}),
                 ...(modelServiceId !== undefined ? { modelServiceId } : {}),
                 ...(approvalMode !== undefined ? { approvalMode } : {}),
+                ...(automaticMemory !== undefined ? { automaticMemory } : {}),
                 ...source,
                 ...(requestedSessionId
                   ? { sessionId: requestedSessionId }
@@ -2148,7 +2168,10 @@ export class AcpDispatcher {
                   ...(session.modelApplied !== undefined
                     ? { modelApplied: session.modelApplied }
                     : {}),
-                  ...withGeneratedUiReceipt(session.generatedUi),
+                  ...withAutomaticMemoryReceipt(
+                    session.automaticMemory,
+                    withGeneratedUiReceipt(session.generatedUi),
+                  ),
                   ...(session.startupConfigApplied
                     ? {
                         modelApplied: true,
@@ -2523,20 +2546,23 @@ export class AcpDispatcher {
                 conn,
                 id,
                 {
-                  ...withGeneratedUiReceipt(restored.generatedUi, {
-                    ...loadState,
-                    ...(replayStatus
-                      ? {
-                          _meta: {
-                            ...(loadMeta ?? {}),
-                            [QWEN_META_KEY]: {
-                              ...(loadQwenMeta ?? {}),
-                              sessionLoadReplay: replayStatus,
+                  ...withAutomaticMemoryReceipt(
+                    restored.automaticMemory,
+                    withGeneratedUiReceipt(restored.generatedUi, {
+                      ...loadState,
+                      ...(replayStatus
+                        ? {
+                            _meta: {
+                              ...(loadMeta ?? {}),
+                              [QWEN_META_KEY]: {
+                                ...(loadQwenMeta ?? {}),
+                                sessionLoadReplay: replayStatus,
+                              },
                             },
-                          },
-                        }
-                      : {}),
-                  }),
+                          }
+                        : {}),
+                    }),
+                  ),
                   sessionId: restored.sessionId,
                   workspaceCwd: restored.workspaceCwd,
                   attached: restored.attached,
@@ -2695,7 +2721,13 @@ export class AcpDispatcher {
                 : {}),
               hasRunningBackgroundTasks: s.hasRunningBackgroundTasks,
               ...(s.backgroundTurn ? { backgroundTurn: s.backgroundTurn } : {}),
+              ...(s.retryStatus !== undefined
+                ? { retryStatus: s.retryStatus }
+                : {}),
               isArchived: s.isArchived === true,
+              ...(s.archivedAt !== undefined
+                ? { archivedAt: s.archivedAt }
+                : {}),
               ...(s.isPinned !== undefined ? { isPinned: s.isPinned } : {}),
               ...(s.pinnedAt !== undefined ? { pinnedAt: s.pinnedAt } : {}),
               ...(s.groupId !== undefined ? { groupId: s.groupId } : {}),
@@ -2857,7 +2889,10 @@ export class AcpDispatcher {
                 id,
                 {
                   sessionId: result.sessionId,
-                  ...withGeneratedUiReceipt(result.generatedUi),
+                  ...withAutomaticMemoryReceipt(
+                    result.automaticMemory,
+                    withGeneratedUiReceipt(result.generatedUi),
+                  ),
                   ...(configOptions ? { configOptions } : {}),
                   ...(models ? { models } : {}),
                   ...(modes ? { modes } : {}),
@@ -3970,7 +4005,7 @@ export class AcpDispatcher {
             return;
           }
           const [githubSvc, githubRoute] = await Promise.all([
-            import('../../services/setup-github.js'),
+            import('@qwen-code/serve/support/services/setup-github.js'),
             import('../routes/workspace-setup-github.js'),
           ]);
           try {
@@ -4103,10 +4138,12 @@ export class AcpDispatcher {
         case `${QWEN_METHOD_NS}session/recap`: {
           const sessionId = String(params['sessionId'] ?? '');
           await this.withMutableOwned(conn, sessionId, id, async () => {
-            const result = await this.bridge.generateSessionRecap(
-              sessionId,
-              this.sessionCtx(conn, sessionId, loopback),
-            );
+            const result = await this.bridge.generateSessionRecap(sessionId, {
+              ...this.sessionCtx(conn, sessionId, loopback),
+              ...(params['trigger'] === 'automatic' && {
+                trigger: 'automatic',
+              }),
+            });
             this.replyConn(conn, id, result as unknown);
           });
           return;

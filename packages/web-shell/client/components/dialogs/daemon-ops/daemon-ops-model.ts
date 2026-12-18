@@ -20,10 +20,11 @@ export type DiagnosticsSessionFilter =
   | 'all'
   | 'running'
   | 'evicted'
-  | 'releasable';
+  | 'releasable'
+  | 'pending_permissions';
 
 export const DIAGNOSTICS_SESSION_FILTERS: readonly DiagnosticsSessionFilter[] =
-  ['all', 'running', 'evicted', 'releasable'];
+  ['all', 'running', 'evicted', 'releasable', 'pending_permissions'];
 
 export type DiagnosticsSessionRiskKind =
   | 'evicted'
@@ -140,6 +141,8 @@ export function matchesDiagnosticsSessionFilter(
       return entry.hasEvictions;
     case 'releasable':
       return entry.canRelease;
+    case 'pending_permissions':
+      return entry.session.pendingPermissionCount > 0;
   }
 }
 
@@ -151,11 +154,15 @@ export function computeDiagnosticsSessionCounts(
     running: 0,
     evicted: 0,
     releasable: 0,
+    pending_permissions: 0,
   };
   for (const entry of entries) {
     if (entry.isRunning) counts.running += 1;
     if (entry.hasEvictions) counts.evicted += 1;
     if (entry.canRelease) counts.releasable += 1;
+    if (entry.session.pendingPermissionCount > 0) {
+      counts.pending_permissions += 1;
+    }
   }
   return counts;
 }

@@ -237,6 +237,7 @@ describe('TUI product evidence', () => {
       ['component', 'render', 'recovery'],
     ],
     ['packages/core/src/config/config.ts', lanes],
+    ['packages/settings/src/config/settings.ts', lanes],
     ['packages/cli/src/llm.tsx', lanes],
     ['packages/cli/src/utils/tui-runtime.ts', lanes],
     ['packages/cli/src/utils/npm-runtime.ts', lanes],
@@ -2832,8 +2833,11 @@ describe('e2e workflow', () => {
     });
   });
 
-  it('routes Linux E2E scratch files away from /tmp', () => {
+  it('routes Linux E2E scratch files away from /tmp with dockerd check', () => {
     expect(e2eRunScript).toContain('mktemp -d /var/tmp/qwen-ci-XXXXXX');
+    expect(e2eRunScript).toContain(
+      '--mount "type=bind,source=${QWEN_CI_TMPDIR},target=/probe,readonly"',
+    );
     expect(e2eRunScript).toContain('rm -rf "$QWEN_CI_TMPDIR"');
   });
 });

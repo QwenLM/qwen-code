@@ -26,12 +26,14 @@ import { isDaemonSessionPrInfo } from './session-pr.js';
 // as a `typeof`-d type argument.
 import {
   MID_TURN_MESSAGE_INJECTED_EVENT,
+  MID_TURN_MESSAGES_REORDERED_EVENT,
   PENDING_PROMPT_ADDED_EVENT,
   PENDING_PROMPT_STARTED_EVENT,
   PENDING_PROMPT_COMPLETED_EVENT,
 } from '@qwen-code/acp-bridge/daemonEventTypes';
 export {
   MID_TURN_MESSAGE_INJECTED_EVENT,
+  MID_TURN_MESSAGES_REORDERED_EVENT,
   PENDING_PROMPT_ADDED_EVENT,
   PENDING_PROMPT_STARTED_EVENT,
   PENDING_PROMPT_COMPLETED_EVENT,
@@ -53,6 +55,7 @@ export const DAEMON_KNOWN_EVENT_TYPE_VALUES = [
   'sub_session_task_changed',
   'sub_session_prepare',
   MID_TURN_MESSAGE_INJECTED_EVENT,
+  MID_TURN_MESSAGES_REORDERED_EVENT,
   PENDING_PROMPT_ADDED_EVENT,
   PENDING_PROMPT_STARTED_EVENT,
   PENDING_PROMPT_COMPLETED_EVENT,
@@ -1112,6 +1115,10 @@ export type DaemonMidTurnMessageInjectedEvent = DaemonEventEnvelope<
   typeof MID_TURN_MESSAGE_INJECTED_EVENT,
   DaemonMidTurnMessageInjectedData
 >;
+export type DaemonMidTurnMessagesReorderedEvent = DaemonEventEnvelope<
+  typeof MID_TURN_MESSAGES_REORDERED_EVENT,
+  { sessionId: string }
+>;
 export interface DaemonPendingPromptAddedData {
   sessionId: string;
   promptId: string;
@@ -1314,6 +1321,7 @@ export type DaemonSessionEvent =
   | DaemonArtifactChangedEvent
   | DaemonSubSessionTaskChangedEvent
   | DaemonMidTurnMessageInjectedEvent
+  | DaemonMidTurnMessagesReorderedEvent
   | DaemonPendingPromptEvent
   | DaemonChannelDeliveryResultEvent
   | DaemonSessionBranchedEvent;
@@ -1829,6 +1837,10 @@ export function asKnownDaemonEvent(
         ? ({ ...event, data } as DaemonMidTurnMessageInjectedEvent)
         : undefined;
     }
+    case MID_TURN_MESSAGES_REORDERED_EVENT:
+      return isRecord(event.data) && isNonEmptyString(event.data['sessionId'])
+        ? (event as DaemonMidTurnMessagesReorderedEvent)
+        : undefined;
     case PENDING_PROMPT_ADDED_EVENT:
       return isPendingPromptAddedData(event.data)
         ? (event as DaemonPendingPromptAddedEvent)
@@ -2435,6 +2447,7 @@ export function reduceDaemonSessionEvent(
     case 'sub_session_task_changed':
     case 'sub_session_prepare':
     case MID_TURN_MESSAGE_INJECTED_EVENT:
+    case MID_TURN_MESSAGES_REORDERED_EVENT:
     case PENDING_PROMPT_ADDED_EVENT:
     case PENDING_PROMPT_STARTED_EVENT:
     case PENDING_PROMPT_COMPLETED_EVENT:

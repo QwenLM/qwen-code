@@ -32,7 +32,7 @@ import {
   SessionStorageEntryError,
 } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { InvalidWorktreeRootError } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   AcpChildCapacityExceededError,
   BranchWhilePromptActiveError,
@@ -98,7 +98,10 @@ import {
   WorktreeResetUnsupportedError,
   WorktreeSessionSupersededError,
 } from './worktree-reset-errors.js';
-import { WorktreeRestoreUnavailableError } from './worktree-restore-errors.js';
+import {
+  WorktreeRestoreIntegrityError,
+  WorktreeRestoreUnavailableError,
+} from './worktree-restore-errors.js';
 
 export type BridgeErrorContext = {
   route?: string;
@@ -417,6 +420,19 @@ export function sendBridgeError(
       code: 'init_timeout',
       errorKind: 'init_timeout',
       retryable: true,
+      timeoutMs: err.timeoutMs,
+    });
+    return;
+  }
+  if (
+    err instanceof BridgeTimeoutError &&
+    err.label === 'guardedSetSessionModel'
+  ) {
+    recordExpectedBridgeError(err, ctx, daemonLog);
+    res.status(504).json({
+      error: err.message,
+      code: 'model_switch_timeout',
+      errorKind: 'model_switch_timeout',
       timeoutMs: err.timeoutMs,
     });
     return;
@@ -802,6 +818,15 @@ export function sendBridgeError(
       error: err.message,
       code: err.code,
       ...(ctx?.sessionId === undefined ? {} : { sessionId: ctx.sessionId }),
+    });
+    return;
+  }
+  if (err instanceof WorktreeRestoreIntegrityError) {
+    res.status(409).json({
+      error: err.message,
+      code: err.code,
+      sessionId: err.sessionId,
+      ...(err.path === undefined ? {} : { path: err.path }),
     });
     return;
   }
@@ -1205,6 +1230,14 @@ export function sendBridgeError(
           errorKind: kind,
           retryable: true,
           ...(ctx?.sessionId ? { sessionId: ctx.sessionId } : {}),
+        });
+        return;
+      }
+      if (kind === 'model_route_changed') {
+        res.status(409).json({
+          error: errorMessage(err),
+          code: kind,
+          errorKind: kind,
         });
         return;
       }

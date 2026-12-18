@@ -28,10 +28,10 @@ import {
 } from '../sub-session-prepare.js';
 import type { DaemonWorkspaceService } from '../workspace-service/types.js';
 
-vi.mock('../../utils/stdioHelpers.js', async () => {
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', async () => {
   const actual = await vi.importActual<
-    typeof import('../../utils/stdioHelpers.js')
-  >('../../utils/stdioHelpers.js');
+    typeof import('@qwen-code/serve/support/utils/stdioHelpers.js')
+  >('@qwen-code/serve/support/utils/stdioHelpers.js');
   return {
     ...actual,
     writeStderrLine: vi.fn(),

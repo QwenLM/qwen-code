@@ -675,7 +675,10 @@ describe('DaemonStatusDialog toolbar controls and usage prefetch', () => {
     summaryState = { report: summaryReport, loading: false, error: undefined };
     renderDialog();
     expect(usagePrefetch).toHaveBeenCalledTimes(1);
-    expect(usagePrefetch).toHaveBeenCalledWith({ range: 'today' });
+    expect(usagePrefetch).toHaveBeenCalledWith({
+      range: 'today',
+      heatmapDays: 365,
+    });
 
     // Subsequent summary updates do not re-prefetch.
     summaryState = {
