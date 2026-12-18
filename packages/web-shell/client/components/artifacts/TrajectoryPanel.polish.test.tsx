@@ -101,6 +101,7 @@ describe('trajectory polish affordances', () => {
     const strong = metrics.querySelector('strong');
     expect(strong?.textContent).toBe('1.0s');
     expect(strong?.textContent).not.toContain('First token');
+    expect(metrics.querySelectorAll('strong')).toHaveLength(1);
     expect(metrics.textContent).toContain('First token 400ms');
 
     // The ruler exists only while timed rows remain in the filtered list.

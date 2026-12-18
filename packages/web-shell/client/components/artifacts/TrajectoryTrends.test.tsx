@@ -55,7 +55,7 @@ function contextRows(): TrajectoryRow[] {
   ] as unknown as TrajectoryRow[];
 }
 
-async function renderTrends() {
+async function renderTrends(selectedKey?: string) {
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -68,7 +68,7 @@ async function renderTrends() {
       <I18nProvider language="en">
         <TrajectoryTrends
           rows={contextRows()}
-          selectedKey={undefined}
+          selectedKey={selectedKey}
           onSelect={() => {}}
         >
           <div />
@@ -79,26 +79,32 @@ async function renderTrends() {
   return container;
 }
 
+async function contextButtons(container: HTMLElement) {
+  const context = [...container.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Context',
+  );
+  expect(context).toBeDefined();
+  await act(async () => context!.click());
+  const buttons = [...container.querySelectorAll('button')].filter((button) =>
+    button.querySelector('span[aria-hidden="true"]'),
+  );
+  expect(buttons).toHaveLength(2);
+  return buttons;
+}
+
 describe('TrajectoryTrends context markers', () => {
   it('marks compression with a dashed track and keeps bars readable', async () => {
     const container = await renderTrends();
-    const context = [...container.querySelectorAll('button')].find(
-      (button) => button.textContent === 'Context',
-    );
-    expect(context).toBeDefined();
-    await act(async () => context!.click());
-
-    const buttons = [...container.querySelectorAll('button')].filter((button) =>
-      button.querySelector('span[aria-hidden="true"]'),
-    );
-    expect(buttons).toHaveLength(2);
+    const buttons = await contextButtons(container);
     const [ordinary, compressed] = buttons.map(
       (button) =>
         button.querySelector<HTMLElement>('span[aria-hidden="true"]')!,
     );
     expect(compressed).toBeDefined();
+    expect(compressed!.className).toContain('border-s');
     expect(compressed!.className).toContain('border-dashed');
     expect(compressed!.className).toContain('border-border');
+    expect(ordinary!.className).not.toContain('border-s');
     expect(ordinary!.className).not.toContain('border-dashed');
 
     const bars = buttons.map(
@@ -109,5 +115,18 @@ describe('TrajectoryTrends context markers', () => {
       expect(bar.className).toContain('opacity-80');
       expect(bar.className).not.toContain('opacity-50');
     }
+  });
+
+  it('emphasizes the selected context bar and keeps the others muted', async () => {
+    const container = await renderTrends('req:1');
+    const buttons = await contextButtons(container);
+    const bars = buttons.map(
+      (button) =>
+        button.querySelector<HTMLElement>('span[aria-hidden="true"] > span')!,
+    );
+    expect(bars[0].className).toContain('opacity-100');
+    expect(bars[0].className).not.toContain('opacity-80');
+    expect(bars[1].className).toContain('opacity-80');
+    expect(bars[1].className).not.toContain('opacity-100');
   });
 });

@@ -155,7 +155,7 @@
 
 .turnTitle {
   flex-shrink: 0;
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
 }
 
 .turnSummary {
@@ -330,7 +330,7 @@
     gap: 8px;
     padding: 4px 6px;
     border-bottom: 1px solid var(--border);
-    font-size: 11px;
+    font-size: var(--web-shell-text-2xs, 11px);
     font-variant-numeric: tabular-nums;
     color: var(--traj-text-secondary);
   }

@@ -37,17 +37,22 @@ describe('trajectory polish styles', () => {
     );
   });
 
-  it('lets the narrowest summary tier override the 679px stat size', () => {
+  it('orders summary tiers descending and overrides the narrow stat size once', () => {
+    const wide = summaryCss.indexOf('@container trajectory (min-width: 960px)');
     const emphasis = summaryCss.indexOf(
       '@container trajectory (max-width: 679px)',
     );
-    const narrow = summaryCss.lastIndexOf(
+    const narrow = summaryCss.indexOf(
       '@container trajectory (max-width: 359px)',
     );
-    expect(emphasis).toBeGreaterThan(-1);
+    expect(wide).toBeGreaterThan(-1);
+    expect(emphasis).toBeGreaterThan(wide);
     expect(narrow).toBeGreaterThan(emphasis);
+    expect(
+      summaryCss.split('@container trajectory (max-width: 359px)').length - 1,
+    ).toBe(1);
     expect(summaryCss.slice(narrow)).toMatch(
-      /\.stats strong\.value \{[^}]*font-size: 11px;/,
+      /\.stats strong\.value \{[^}]*font-size: var\(--web-shell-text-2xs, 11px\);/,
     );
   });
 });

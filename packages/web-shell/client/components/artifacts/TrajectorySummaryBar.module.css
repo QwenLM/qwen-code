@@ -34,7 +34,7 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   color: var(--traj-text-secondary);
 }
 
@@ -109,12 +109,29 @@
 
   .stat strong {
     order: -1;
-    font-size: 15px;
+    font-size: var(--web-shell-text-md, 15px);
     font-weight: 600;
   }
 
   .label {
-    font-size: 11px;
+    font-size: var(--web-shell-text-2xs, 11px);
+  }
+}
+
+@container trajectory (max-width: 679px) {
+  .stats {
+    flex-basis: 100%;
+    justify-content: space-between;
+    font-size: 12px;
+  }
+
+  .elapsed {
+    display: none;
+  }
+
+  .stats strong.value {
+    font-size: var(--web-shell-text-base, 14px);
+    font-weight: 600;
   }
 }
 
@@ -139,28 +156,9 @@
   .stat .label {
     font-size: 11px;
   }
-}
-
-@container trajectory (max-width: 679px) {
-  .stats {
-    flex-basis: 100%;
-    justify-content: space-between;
-    font-size: 12px;
-  }
-
-  .elapsed {
-    display: none;
-  }
 
   .stats strong.value {
-    font-size: 14px;
-    font-weight: 600;
-  }
-}
-
-@container trajectory (max-width: 359px) {
-  .stats strong.value {
-    font-size: 11px;
+    font-size: var(--web-shell-text-2xs, 11px);
     font-weight: 600;
   }
 }

@@ -146,7 +146,7 @@
 .chatLink {
   margin-bottom: 12px;
   color: var(--traj-text-secondary, var(--muted-foreground));
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
 }
 
 .chatLink button {
