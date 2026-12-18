@@ -249,6 +249,7 @@ describe('settings list handler', () => {
     const mockExtension = {
       name: 'my-extension',
       id: 'ext-id-123',
+      path: '/extensions/my-extension',
       config: { name: 'my-extension' },
       settings: [
         {
@@ -273,6 +274,18 @@ describe('settings list handler', () => {
     const parser = yargs([]).command(settingsCommand);
     await parser.parseAsync('settings list my-extension');
 
+    expect(mockGetScopedEnvContents).toHaveBeenCalledWith(
+      mockExtension.config,
+      mockExtension.id,
+      'user',
+      { workspaceDir: process.cwd(), extensionDir: mockExtension.path },
+    );
+    expect(mockGetScopedEnvContents).toHaveBeenCalledWith(
+      mockExtension.config,
+      mockExtension.id,
+      'workspace',
+      { workspaceDir: process.cwd(), extensionDir: mockExtension.path },
+    );
     expect(mockWriteStdoutLine).toHaveBeenCalledWith(
       'Settings for "my-extension":',
     );
