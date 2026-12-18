@@ -209,8 +209,11 @@ class ManagedProjectionResourceCollectorTest {
                         + " input_json, payload_digest, status, gmt_create, gmt_modified)"
                         + " VALUES (?, ?, 'turn-legacy', 'prompt-legacy', '[]', 'digest',"
                         + " 'COMPLETED', 100, 100)", TENANT, session);
-        insertLegacyDelta(1L, "a");
-        insertLegacyDelta(2L, "b");
+        long covered = jdbc.queryForObject("SELECT COALESCE(MAX(sequence_id), 0) FROM ma_public_event"
+                        + " WHERE tenant_id = ? AND session_id = ? AND stream_kind = 'SESSION'"
+                        + " AND stream_id = ''", Long.class, TENANT, session);
+        insertLegacyDelta(covered + 1, "a");
+        insertLegacyDelta(covered + 2, "b");
 
         transaction.execute(status -> store.materializeNextBatch(TENANT, session, 10));
 
