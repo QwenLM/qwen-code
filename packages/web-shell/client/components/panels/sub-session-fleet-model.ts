@@ -49,7 +49,7 @@ export interface SubSessionFleetSummary {
   cancelled: number;
   inProgress: number;
   attention: number;
-  shouldShowBanner: boolean;
+  shouldShowFleetChip: boolean;
 }
 
 const BUCKET_RANK: Record<SubSessionFleetBucket, number> = {
@@ -158,7 +158,8 @@ export function summarizeSubSessionFleet(
     cancelled,
     inProgress,
     attention,
-    shouldShowBanner: total >= 2 && (running > 0 || waiting > 0 || failed > 0),
+    shouldShowFleetChip:
+      total >= 2 && (running > 0 || waiting > 0 || failed > 0),
   };
 }
 
