@@ -6,6 +6,7 @@
 
 import {
   setupSessionTests,
+  sharedLlmClient,
   runVisionBridgeSpy,
   TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
   createEmptyStream,
@@ -35,6 +36,7 @@ import * as path from 'node:path';
 import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
 
 import { runAgentLoop } from '@qwen-code/qwen-code-core/core/agent-loop.js';
+import { userContentPushAcceptedKey } from '@qwen-code/qwen-code-core/core/llm-chat.js';
 import { ShellToolInvocation } from '@qwen-code/qwen-code-core/tools/shell.js';
 import { DATE_REMINDER_METADATA } from '@qwen-code/qwen-code-core/core/environmentContext.js';
 
@@ -175,6 +177,33 @@ describe('Session', () => {
               promptId: 'rpc-steer',
             },
           );
+
+        describe.each([true, false])('ACP steering (shared=%s)', (shared) => {
+          it.each([true, false])(
+            'credits only accepted input (%s)',
+            async (accepted) => {
+              if (!shared) pinLegacyLoop();
+              const client = sharedLlmClient();
+              mockConfig.getLlmClient = vi.fn(() => client);
+              const messages = ['change course'];
+              vi.mocked(mockClient.extMethod).mockResolvedValue({ messages });
+              mockChat.sendMessageStream = vi
+                .fn()
+                .mockResolvedValueOnce(createStreamWithChunks([readFileCall]))
+                .mockImplementationOnce(async (_model, { message }) => {
+                  if (accepted)
+                    message[userContentPushAcceptedKey] = [...message];
+                  return createEmptyStream();
+                });
+              const execute = vi.fn().mockResolvedValue({ llmContent: 'ok' });
+              mockToolRegistry.getTool.mockReturnValue(readFileTool(execute));
+              await startPrompt();
+              expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
+              expect(client['experienceSignals'].userSteer).toBe(accepted);
+              expect(client['toolCallCount']).toBe(accepted ? 1 : 0);
+            },
+          );
+        });
 
         it('cuts the response short and answers the input in the same turn', async () => {
           mockClient.extMethod = vi

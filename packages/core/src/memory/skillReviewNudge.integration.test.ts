@@ -5,8 +5,7 @@
  */
 
 /**
- * E2E Integration Tests for AutoSkill mechanism
- * (per docs/design/auto-skill-experience-gates.md).
+ * AutoSkill integration tests (docs/design/auto-skill-experience-gates.md)
  *
  * Tests the complete workflow from toolCallCount tracking to skill file writing.
  * These tests validate the behavior described in the design document's E2E checklist.
@@ -30,6 +29,11 @@ describe('Skill Nudge E2E Integration Tests', () => {
   let projectRoot: string;
   let mgr: MemoryManager;
   let mockConfig: Config;
+  const experienceSignals = {
+    retryArc: false,
+    userSteer: false,
+    hasSubstantiveWork: true,
+  };
 
   const sampleHistory: Content[] = [
     { role: 'user', parts: [{ text: 'Help me refactor this code' }] },
@@ -64,12 +68,8 @@ describe('Skill Nudge E2E Integration Tests', () => {
         projectRoot,
         sessionId: 'test-session-1',
         history: sampleHistory,
+        experienceSignals,
         toolCallCount: 5,
-        experienceSignals: {
-          retryArc: false,
-          userSteer: false,
-          hasSubstantiveWork: true,
-        },
         skillsModified: false, // Below default threshold of 20
         threshold: AUTO_SKILL_THRESHOLD,
         enabled: true,
@@ -86,12 +86,8 @@ describe('Skill Nudge E2E Integration Tests', () => {
         projectRoot,
         sessionId: 'test-session-1',
         history: sampleHistory,
+        experienceSignals,
         toolCallCount: AUTO_SKILL_THRESHOLD - 1,
-        experienceSignals: {
-          retryArc: false,
-          userSteer: false,
-          hasSubstantiveWork: true,
-        },
         skillsModified: false,
         threshold: AUTO_SKILL_THRESHOLD,
         enabled: true,
@@ -111,12 +107,8 @@ describe('Skill Nudge E2E Integration Tests', () => {
         projectRoot,
         sessionId: 'test-session-1',
         history: sampleHistory,
+        experienceSignals,
         toolCallCount: AUTO_SKILL_THRESHOLD,
-        experienceSignals: {
-          retryArc: false,
-          userSteer: false,
-          hasSubstantiveWork: true,
-        },
         skillsModified: false,
         threshold: AUTO_SKILL_THRESHOLD,
         enabled: true,
@@ -133,12 +125,8 @@ describe('Skill Nudge E2E Integration Tests', () => {
         projectRoot,
         sessionId: 'test-session-1',
         history: sampleHistory,
+        experienceSignals,
         toolCallCount: AUTO_SKILL_THRESHOLD + 10,
-        experienceSignals: {
-          retryArc: false,
-          userSteer: false,
-          hasSubstantiveWork: true,
-        },
         skillsModified: false,
         threshold: AUTO_SKILL_THRESHOLD,
         enabled: true,
@@ -155,12 +143,8 @@ describe('Skill Nudge E2E Integration Tests', () => {
         projectRoot,
         sessionId: 'test-session-1',
         history: sampleHistory,
+        experienceSignals,
         toolCallCount: 30,
-        experienceSignals: {
-          retryArc: false,
-          userSteer: false,
-          hasSubstantiveWork: true,
-        },
         skillsModified: false,
         threshold: customThreshold,
         enabled: true,
@@ -180,12 +164,8 @@ describe('Skill Nudge E2E Integration Tests', () => {
         projectRoot,
         sessionId: 'test-session-1',
         history: sampleHistory,
+        experienceSignals,
         toolCallCount: 30, // Well above threshold
-        experienceSignals: {
-          retryArc: false,
-          userSteer: false,
-          hasSubstantiveWork: true,
-        },
         threshold: AUTO_SKILL_THRESHOLD,
         skillsModified: true,
         enabled: true,
@@ -201,12 +181,8 @@ describe('Skill Nudge E2E Integration Tests', () => {
         projectRoot,
         sessionId: 'test-session-1',
         history: sampleHistory,
+        experienceSignals,
         toolCallCount: 100,
-        experienceSignals: {
-          retryArc: false,
-          userSteer: false,
-          hasSubstantiveWork: true,
-        },
         skillsModified: true,
         enabled: true,
         config: mockConfig,
@@ -225,12 +201,8 @@ describe('Skill Nudge E2E Integration Tests', () => {
         projectRoot,
         sessionId: 'test-session-1',
         history: sampleHistory,
+        experienceSignals,
         toolCallCount: AUTO_SKILL_THRESHOLD,
-        experienceSignals: {
-          retryArc: false,
-          userSteer: false,
-          hasSubstantiveWork: true,
-        },
         skillsModified: false,
         enabled: false,
         config: mockConfig,
@@ -245,12 +217,8 @@ describe('Skill Nudge E2E Integration Tests', () => {
         projectRoot,
         sessionId: 'test-session-1',
         history: sampleHistory,
+        experienceSignals,
         toolCallCount: AUTO_SKILL_THRESHOLD,
-        experienceSignals: {
-          retryArc: false,
-          userSteer: false,
-          hasSubstantiveWork: true,
-        },
         skillsModified: false,
         config: undefined,
       });
@@ -264,12 +232,8 @@ describe('Skill Nudge E2E Integration Tests', () => {
         projectRoot,
         sessionId: 'test-session-1',
         history: sampleHistory,
+        experienceSignals,
         toolCallCount: AUTO_SKILL_THRESHOLD,
-        experienceSignals: {
-          retryArc: false,
-          userSteer: false,
-          hasSubstantiveWork: true,
-        },
         skillsModified: false,
         enabled: true,
         config: mockConfig,
@@ -288,12 +252,8 @@ describe('Skill Nudge E2E Integration Tests', () => {
         projectRoot,
         sessionId: 'test-session-1',
         history: sampleHistory,
+        experienceSignals,
         toolCallCount: AUTO_SKILL_THRESHOLD,
-        experienceSignals: {
-          retryArc: false,
-          userSteer: false,
-          hasSubstantiveWork: true,
-        },
         skillsModified: false,
         enabled: true,
         config: mockConfig,
@@ -317,12 +277,8 @@ describe('Skill Nudge E2E Integration Tests', () => {
         projectRoot,
         sessionId: 'session-1',
         history: sampleHistory,
+        experienceSignals,
         toolCallCount: AUTO_SKILL_THRESHOLD,
-        experienceSignals: {
-          retryArc: false,
-          userSteer: false,
-          hasSubstantiveWork: true,
-        },
         skillsModified: false,
         enabled: true,
         config: mockConfig,
@@ -334,12 +290,8 @@ describe('Skill Nudge E2E Integration Tests', () => {
         projectRoot,
         sessionId: 'session-2',
         history: sampleHistory,
+        experienceSignals,
         toolCallCount: AUTO_SKILL_THRESHOLD,
-        experienceSignals: {
-          retryArc: false,
-          userSteer: false,
-          hasSubstantiveWork: true,
-        },
         skillsModified: false,
         enabled: true,
         config: mockConfig,
@@ -360,12 +312,8 @@ describe('Skill Nudge E2E Integration Tests', () => {
         projectRoot,
         sessionId: 'session-3',
         history: sampleHistory,
+        experienceSignals,
         toolCallCount: AUTO_SKILL_THRESHOLD,
-        experienceSignals: {
-          retryArc: false,
-          userSteer: false,
-          hasSubstantiveWork: true,
-        },
         skillsModified: false,
         enabled: true,
         config: mockConfig,
@@ -392,12 +340,8 @@ describe('Skill Nudge E2E Integration Tests', () => {
         projectRoot,
         sessionId: 'test-session-1',
         history: sampleHistory,
+        experienceSignals,
         toolCallCount,
-        experienceSignals: {
-          retryArc: false,
-          userSteer: false,
-          hasSubstantiveWork: true,
-        },
         threshold,
         skillsModified: false,
         enabled: true,
@@ -423,12 +367,8 @@ describe('Skill Nudge E2E Integration Tests', () => {
         projectRoot,
         sessionId: 'test-session-1',
         history: sampleHistory,
+        experienceSignals,
         toolCallCount: AUTO_SKILL_THRESHOLD,
-        experienceSignals: {
-          retryArc: false,
-          userSteer: false,
-          hasSubstantiveWork: true,
-        },
         skillsModified: false,
         enabled: true,
         config: mockConfig,
@@ -452,12 +392,8 @@ describe('Skill Nudge E2E Integration Tests', () => {
         projectRoot,
         sessionId: 'test-session-1',
         history: sampleHistory,
+        experienceSignals,
         toolCallCount: AUTO_SKILL_THRESHOLD - 1,
-        experienceSignals: {
-          retryArc: false,
-          userSteer: false,
-          hasSubstantiveWork: true,
-        },
         skillsModified: false,
         threshold: AUTO_SKILL_THRESHOLD,
         enabled: true,
@@ -472,12 +408,8 @@ describe('Skill Nudge E2E Integration Tests', () => {
         projectRoot,
         sessionId: 'test-session-1',
         history: sampleHistory,
+        experienceSignals,
         toolCallCount: AUTO_SKILL_THRESHOLD,
-        experienceSignals: {
-          retryArc: false,
-          userSteer: false,
-          hasSubstantiveWork: true,
-        },
         skillsModified: false,
         threshold: AUTO_SKILL_THRESHOLD,
         enabled: true,
@@ -492,12 +424,8 @@ describe('Skill Nudge E2E Integration Tests', () => {
         projectRoot,
         sessionId: 'test-session-1',
         history: sampleHistory,
+        experienceSignals,
         toolCallCount: AUTO_SKILL_THRESHOLD + 1,
-        experienceSignals: {
-          retryArc: false,
-          userSteer: false,
-          hasSubstantiveWork: true,
-        },
         skillsModified: false,
         threshold: AUTO_SKILL_THRESHOLD,
         enabled: true,
@@ -516,12 +444,8 @@ describe('Skill Nudge E2E Integration Tests', () => {
         projectRoot,
         sessionId: 'test-session-1',
         history: sampleHistory,
+        experienceSignals,
         toolCallCount: AUTO_SKILL_THRESHOLD,
-        experienceSignals: {
-          retryArc: false,
-          userSteer: false,
-          hasSubstantiveWork: true,
-        },
         skillsModified: false,
         enabled: true,
         config: mockConfig,

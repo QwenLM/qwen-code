@@ -1989,7 +1989,12 @@ async function* runLivePromptEvents(
               ? 'error'
               : 'ok',
       };
-      if (resp && call.nativeAttemptsObserved && isCurrentSession()) {
+      if (
+        !initialTool &&
+        call.nativeAttemptsObserved &&
+        finalResponses[index].responseParts.length &&
+        isCurrentSession()
+      ) {
         client.recordCompletedToolCall(call.request.name, call.request.args, {
           ...resp,
           status: call.status,

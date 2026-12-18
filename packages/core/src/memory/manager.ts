@@ -2038,13 +2038,11 @@ export class MemoryManager {
     const threshold = params.threshold ?? AUTO_SKILL_THRESHOLD;
     const { retryArc, userSteer, hasSubstantiveWork } =
       params.experienceSignals;
-    if (
-      !(
-        (retryArc || userSteer) &&
-        params.toolCallCount >= AUTO_SKILL_EXPERIENCE_FLOOR
-      ) &&
-      !(hasSubstantiveWork && params.toolCallCount >= threshold)
-    ) {
+    const learned =
+      (retryArc || userSteer) &&
+      params.toolCallCount >= AUTO_SKILL_EXPERIENCE_FLOOR;
+    const substantial = hasSubstantiveWork && params.toolCallCount >= threshold;
+    if (!learned && !substantial) {
       return { status: 'skipped', skippedReason: 'below_threshold' };
     }
 

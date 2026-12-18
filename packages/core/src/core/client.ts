@@ -539,6 +539,8 @@ export interface SendMessageOptions {
   getSteerInput?: (signal: AbortSignal) => Promise<SteerInput | undefined>;
   /** Steer lease already appended to this request, settled after history push. */
   steerInput?: SteerInput;
+  /** ACP can deliver user input with tool results without a steer lease. */
+  hasMidTurnUserInput?: boolean;
   /** Display text for notification messages (persisted for session resume). */
   notificationDisplayText?: string;
   /** Todo work chain that owns this automatic turn, when it is related. */
@@ -803,9 +805,12 @@ export class LlmClient {
     userSteer: false,
     hasSubstantiveWork: false,
   };
-  private failedExperienceToolNames = new Set<string>();
-  private recordedExperienceCallIds = new Set<string>();
-  private pendingExperienceOutcomes = new Map<
+  private readonly failedExperienceToolNames = new Set<string>();
+  private readonly recordedExperienceCallIds = new Map<
+    string,
+    'local-write' | 'final'
+  >();
+  private readonly pendingExperienceOutcomes = new Map<
     string,
     {
       toolName: string;
@@ -988,10 +993,7 @@ export class LlmClient {
       return;
     }
     this.interactionStartTypes.clear();
-    this.resetSkillReviewWindow();
-    this.pendingExperienceOutcomes.clear();
-    this.recordedExperienceCallIds.clear();
-    this.skillsModifiedInSession = false;
+    this.resetToolExperience();
 
     // Check if we're resuming from a previous session
     if (restoreRuntime) {
@@ -2327,15 +2329,11 @@ export class LlmClient {
     }
 
     this.initializedSessionId = undefined;
-    this.resetSkillReviewWindow();
-    this.pendingExperienceOutcomes.clear();
-    this.recordedExperienceCallIds.clear();
-    this.skillsModifiedInSession = false;
+    this.resetToolExperience();
     this.surfacedRelevantAutoMemoryPaths.clear();
     this.gitStatusState.invalidate();
     this.lastApiCompletionTimestamp = null;
     this.lastHookMicrocompactionTimestamp = null;
-    this.recentCompletedToolNames = [];
     this.interactionStartTypes.clear();
     // startChat() rewrites the chat to its initial state. Any prior
     // read_file tool results the FileReadCache still tracks are no
@@ -3776,6 +3774,14 @@ export class LlmClient {
     );
   }
 
+  private resetToolExperience(): void {
+    this.resetSkillReviewWindow();
+    this.pendingExperienceOutcomes.clear();
+    this.recordedExperienceCallIds.clear();
+    this.skillsModifiedInSession = false;
+    this.recentCompletedToolNames = [];
+  }
+
   private resetSkillReviewWindow(): void {
     // Pending results and dedup IDs outlive the consumed review window.
     this.toolCallCount = 0;
@@ -3787,7 +3793,12 @@ export class LlmClient {
     this.failedExperienceToolNames.clear();
   }
 
-  acceptCompletedToolResults(parts: readonly PartUnion[]): void {
+  acceptCompletedToolResults(
+    parts: readonly PartUnion[],
+    userSteer = false,
+  ): void {
+    this.experienceSignals.userSteer ||= userSteer;
+    if (!this.pendingExperienceOutcomes.size) return;
     const accepted = [];
     for (const part of parts) {
       const id =
@@ -3810,17 +3821,20 @@ export class LlmClient {
     args: Record<string, unknown> | undefined,
     response: CompletedToolOutcome,
   ): void {
-    if (this.recordedExperienceCallIds.has(response.callId)) return;
+    // A native Mod write and the final result share an ID.
+    const previous = this.recordedExperienceCallIds.get(response.callId);
+    if (previous === 'final' || (previous && response.modelFacing === false))
+      return;
     if (
       response.executionStatus === 'success' ||
       response.executionStatus === 'error' ||
       response.executionStatus === 'cancelled'
     ) {
       if (response.modelFacing !== false) {
-        this.recordedExperienceCallIds.add(response.callId);
+        this.recordedExperienceCallIds.set(response.callId, 'final');
       }
       // Cancellation cannot undo a skill write that already reached disk.
-      if (args && SKILL_WRITE_TOOL_NAMES.has(toolName)) {
+      if (!previous && args && SKILL_WRITE_TOOL_NAMES.has(toolName)) {
         const filePath =
           args['file_path'] ?? args['path'] ?? args['target_file'];
         if (
@@ -3828,7 +3842,9 @@ export class LlmClient {
           isProjectSkillPath(filePath, this.config.getProjectRoot())
         ) {
           this.skillsModifiedInSession = true;
-          this.recordedExperienceCallIds.add(response.callId);
+          if (response.modelFacing === false) {
+            this.recordedExperienceCallIds.set(response.callId, 'local-write');
+          }
         }
       }
     }
@@ -4450,37 +4466,31 @@ export class LlmClient {
     // that exits before the publish never pushed, so it settles by
     // unconditional restore. `pushInitiated` tracks whether the send ever
     // reached `turn.run`; exits before it settle the same way.
-    let attachedSnapshotSource: readonly PartUnion[] | undefined;
-    const attachedPushSnapshot = (): number | undefined => {
-      const published = attachedSnapshotSource
-        ? (attachedSnapshotSource as unknown as Record<PropertyKey, unknown>)[
-            userContentPushSnapshotKey
-          ]
-        : undefined;
+    let attachedSnapshotSource:
+      | (readonly PartUnion[] & {
+          [userContentPushSnapshotKey]?: number;
+          [userContentPushAcceptedKey]?: Part[];
+        })
+      | undefined;
+    const attachedPushSnapshot = () => {
+      const published = attachedSnapshotSource?.[userContentPushSnapshotKey];
       return typeof published === 'number' ? published : undefined;
     };
     let pushInitiated = false;
     let experienceInputRecorded = false;
     const experienceSessionId = this.config.getSessionId();
     const recordAcceptedExperienceInput = () => {
-      const acceptedParts = attachedSnapshotSource
-        ? (attachedSnapshotSource as unknown as Record<PropertyKey, unknown>)[
-            userContentPushAcceptedKey
-          ]
-        : undefined;
-      if (
-        !experienceInputRecorded &&
-        this.config.getSessionId() === experienceSessionId &&
-        Array.isArray(acceptedParts)
-      ) {
+      if (experienceInputRecorded) return;
+      const acceptedParts =
+        attachedSnapshotSource?.[userContentPushAcceptedKey];
+      if (acceptedParts && this.config.getSessionId() === experienceSessionId) {
         experienceInputRecorded = true;
-        if (
+        this.acceptCompletedToolResults(
+          acceptedParts,
           messageType === SendMessageType.Steer ||
-          (attachedSteerInput?.parts.length ?? 0) > 0
-        ) {
-          this.experienceSignals.userSteer = true;
-        }
-        this.acceptCompletedToolResults(acceptedParts);
+            options?.hasMidTurnUserInput ||
+            (attachedSteerInput?.parts.length ?? 0) > 0,
+        );
       }
     };
     // Async hook blocks attached to this send's request; settled in the finally

@@ -251,7 +251,10 @@ describe('Session', () => {
       expect(mockLlmClient.recordCompletedToolCall).toHaveBeenCalledWith(
         'read_file',
         { path: '/tmp/test.txt' },
-        expect.objectContaining({ status: 'success', modelFacing: true }),
+        expect.objectContaining({
+          status: 'success',
+          executionStatus: 'success',
+        }),
       );
       expect(
         mockMemoryManager.resetExhaustedBodyRefsForCurrentTurn,

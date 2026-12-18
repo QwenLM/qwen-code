@@ -2254,6 +2254,7 @@ export class Session implements SessionContext {
   // batch so a transient stall can't silently lose them. See
   // `#drainMidTurnUserMessages`.
   private midTurnRecoveredMessages: DrainedMidTurnMessage[] = [];
+  private readonly midTurnInputParts = new WeakSet<Part>();
   // The turn the user asked to send queued input now for. Cleared whenever a
   // drain request goes out, since that request takes everything queued before
   // it; a request left over from an earlier turn never matches a later one.
@@ -9229,6 +9230,11 @@ export class Session implements SessionContext {
           promptId,
           options: {
             type: roundType,
+            ...(message.parts?.some((part) =>
+              this.midTurnInputParts.has(part),
+            ) && {
+              hasMidTurnUserInput: true,
+            }),
             modelOverride: round.modelOverride,
             stopPolicies: round.stopPolicies,
             toolCallPreparations: true,
@@ -11712,21 +11718,7 @@ export class Session implements SessionContext {
       },
     };
     const goalPermit = goalTurnContext.getStore();
-    let experienceInputRecorded = false;
     const experienceSessionId = this.config.getSessionId();
-    const recordAcceptedToolResults = () => {
-      const acceptedParts = (
-        message as unknown as Record<PropertyKey, unknown>
-      )[userContentPushAcceptedKey];
-      if (
-        !experienceInputRecorded &&
-        this.config.getSessionId() === experienceSessionId &&
-        Array.isArray(acceptedParts)
-      ) {
-        experienceInputRecorded = true;
-        llmClient.acceptCompletedToolResults(acceptedParts);
-      }
-    };
     // Mid-turn automatic continuations rewrite the prompt id with a
     // guard/stop-hook/background-result/mid-turn suffix; the ledger must keep
     // the turn's base key so a continuation does not reset the turn's consumed
@@ -11776,9 +11768,19 @@ export class Session implements SessionContext {
         },
       );
     } catch (error) {
-      recordAcceptedToolResults();
       llmClient.discardManagedAutoMemoryRecallDelivery(memoryDelivery);
       throw error;
+    } finally {
+      // LlmChat publishes the receipt during setup, before returning the iterator.
+      const accepted = (
+        message as Part[] & { [userContentPushAcceptedKey]?: Part[] }
+      )[userContentPushAcceptedKey];
+      if (accepted && this.config.getSessionId() === experienceSessionId) {
+        llmClient.acceptCompletedToolResults(
+          accepted,
+          message.some((part) => this.midTurnInputParts.has(part)),
+        );
+      }
     }
     if (!sourceStream) {
       llmClient.discardManagedAutoMemoryRecallDelivery(memoryDelivery);
@@ -11803,7 +11805,6 @@ export class Session implements SessionContext {
       };
       try {
         for await (const event of sourceStream) {
-          recordAcceptedToolResults();
           retryStatusNotifier.observeStreamEvent(event);
           if (event.type === StreamEventType.CHUNK) {
             receivedChunk = true;
@@ -11833,8 +11834,7 @@ export class Session implements SessionContext {
           commitMemoryDelivery();
         }
       } finally {
-        recordAcceptedToolResults();
-          retryStatusNotifier.clear();
+        retryStatusNotifier.clear();
         if (!committed && receivedChunk && abortSignal.aborted) {
           commitMemoryDelivery();
         }
@@ -12928,6 +12928,8 @@ export class Session implements SessionContext {
           if (reference) built.push(reference);
         }
       }
+      // Track the admitted input across foreground and background sends.
+      this.midTurnInputParts.add(built[0]);
       recordMidTurnMessage(
         this.config.getChatRecordingService(),
         message,

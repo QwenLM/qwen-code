@@ -2637,7 +2637,10 @@ export class LlmChat {
     private history: Content[] = [],
     private readonly chatRecordingService?: ChatRecordingService,
     private readonly telemetryService?: UiTelemetryService,
-    private readonly reservedToolCallIds: ReadonlySet<string> = new Set(),
+    private readonly reservedToolCallIds: ReadonlyMap<
+      string,
+      unknown
+    > = new Map(),
   ) {
     if (!chatRecordingService) {
       this.history = withoutCompactionTranscriptHint(history);
@@ -4406,6 +4409,13 @@ export class LlmChat {
           );
         }
         if (inlineRepair.droppedDuplicates.length > 0) {
+          // A surviving result can have moved to an earlier turn during repair.
+          const resident = new Set(
+            this.history.flatMap((entry) => entry.parts ?? []),
+          );
+          submittedUserParts = submittedUserParts.filter((part) =>
+            resident.has(part),
+          );
           debugLogger.warn(
             `[REPAIR] sendMessageStream inline pass dropped ` +
               `${inlineRepair.droppedDuplicates.length} duplicate ` +
@@ -4479,15 +4489,9 @@ export class LlmChat {
     }
 
     if (userContentAdded && Array.isArray(params.message)) {
-      // Repair can hoist a part into an earlier turn or drop a same-ID duplicate.
-      const residentParts = new Set(
-        this.history.flatMap((entry) =>
-          entry.role === 'user' ? (entry.parts ?? []) : [],
-        ),
-      );
       (params.message as unknown as Record<PropertyKey, unknown>)[
         userContentPushAcceptedKey
-      ] = submittedUserParts.filter((part) => residentParts.has(part));
+      ] = submittedUserParts;
     }
 
     // eslint-disable-next-line @typescript-eslint/no-this-alias
@@ -7498,7 +7502,7 @@ export class LlmChat {
     const allModelParts: Part[] = [];
     const usedToolCallIds = collectToolCallIdsFromHistory(this.history);
     // Completed IDs remain reserved after their history is compacted or rewound.
-    for (const id of this.reservedToolCallIds) usedToolCallIds.add(id);
+    for (const id of this.reservedToolCallIds.keys()) usedToolCallIds.add(id);
     const rawToolCallIdsInCurrentTurn = new Set<string>();
     const reservedToolCallIds = new Map<string, string>();
     let usageMetadata: GenerateContentResponseUsageMetadata | undefined;

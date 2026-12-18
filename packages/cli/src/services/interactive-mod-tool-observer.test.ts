@@ -131,9 +131,7 @@ it.each([false, true])(
     expect(client['recentCompletedToolNames']).toEqual([]);
     expect(client['toolCallCount']).toBe(0);
     expect(client['skillsModifiedInSession']).toBe(skillWrite);
-    expect([...client['recordedExperienceCallIds']]).toEqual(
-      skillWrite ? ['mod-call'] : [],
-    );
+    client['skillsModifiedInSession'] = false;
     client.recordCompletedToolCall(call.request.name, call.request.args, {
       ...call.response,
       error: undefined,
@@ -143,7 +141,8 @@ it.each([false, true])(
     const parts = [{ functionResponse: { id: 'mod-call', response: {} } }];
     client.acceptCompletedToolResults(parts);
     client.acceptCompletedToolResults(parts);
-    expect(client['toolCallCount']).toBe(skillWrite ? 0 : 1);
+    expect(client['toolCallCount']).toBe(1);
+    expect(client['skillsModifiedInSession']).toBe(false);
     expect(client['experienceSignals'].retryArc).toBe(false);
     expect(client['pendingExperienceOutcomes'].size).toBe(0);
   },

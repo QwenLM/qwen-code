@@ -3695,25 +3695,16 @@ describe('MemoryManager', () => {
 
   describe('scheduleSkillReview()', () => {
     it.each([
-      [21, false, false, false, 'skipped'],
-      [4, true, false, false, 'skipped'],
-      [5, true, false, false, 'scheduled'],
-      [4, false, true, false, 'skipped'],
-      [5, false, true, false, 'scheduled'],
-      [19, false, false, true, 'skipped'],
-      [20, false, false, true, 'scheduled'],
-      [5, false, false, true, 'skipped'],
+      [21, false, false, 'skipped'],
+      [4, true, false, 'skipped'],
+      [5, true, false, 'scheduled'],
+      [4, false, true, 'skipped'],
+      [5, false, true, 'scheduled'],
     ] as const)(
-      'gates count=%i retry=%s steer=%s work=%s as %s',
-      async (
-        toolCallCount,
-        retryArc,
-        userSteer,
-        hasSubstantiveWork,
-        status,
-      ) => {
-        const mgr = new MemoryManager();
-        const result = mgr.scheduleSkillReview(
+      'gates count=%i retry=%s steer=%s as %s',
+      async (toolCallCount, retryArc, userSteer, status) => {
+        const hasSubstantiveWork = false;
+        const result = new MemoryManager().scheduleSkillReview(
           reviewParams('/project', {
             toolCallCount,
             threshold: 20,

@@ -6549,7 +6549,10 @@ export const useLlmStream = (
       );
       if (shared && !promptId && shared.promptId) promptId = shared.promptId;
       for (const toolCall of llmTools) {
-        if (countedByBatch(toolCall)) continue;
+        // The shared executor skips Mod calls: only their final result counts.
+        if (!toolCall.nativeAttemptsObserved && countedByBatch(toolCall)) {
+          continue;
+        }
         llmClient?.recordCompletedToolCall(
           toolCall.request.name,
           toolCall.request.args as Record<string, unknown>,
