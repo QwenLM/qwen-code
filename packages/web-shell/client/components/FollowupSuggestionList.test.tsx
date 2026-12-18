@@ -54,6 +54,7 @@ interface Props {
   items: readonly FollowupSuggestionListEntry[];
   source?: unknown;
   collapsible?: boolean;
+  showSendControls?: boolean;
   disabled?: boolean;
   onSelect?: (label: string, edited?: string) => boolean;
   onParentClick?: () => void;
@@ -65,6 +66,7 @@ function mount(props: Props) {
     items: props.items,
     source: props.source ?? props.items,
     collapsible: props.collapsible ?? true,
+    showSendControls: props.showSendControls ?? false,
     disabled: props.disabled ?? false,
     onSelect: props.onSelect ?? vi.fn(() => true),
     onParentClick: props.onParentClick ?? vi.fn(),
@@ -82,6 +84,7 @@ function mount(props: Props) {
               items={state.items}
               source={state.source}
               collapsible={state.collapsible}
+              showSendControls={state.showSendControls}
               disabled={state.disabled}
               onSelect={state.onSelect}
             />
@@ -97,6 +100,8 @@ function mount(props: Props) {
       if ('source' in next) state.source = next.source;
       if (next.items) state.items = next.items;
       if (next.collapsible !== undefined) state.collapsible = next.collapsible;
+      if (next.showSendControls !== undefined)
+        state.showSendControls = next.showSendControls;
       if (next.disabled !== undefined) state.disabled = next.disabled;
       if (next.onSelect) state.onSelect = next.onSelect;
       if (next.language) state.language = next.language;
@@ -147,7 +152,7 @@ describe('FollowupSuggestionList touch collapse', () => {
     });
 
     expect(chips(el).map((chip) => chip.textContent)).toEqual(['First']);
-    expect(edits(el)).toHaveLength(1);
+    expect(edits(el)).toHaveLength(0);
     const toggle = expandButton(el);
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(toggle.getAttribute('aria-label')).toBe('Show 2 more suggestions');
@@ -162,16 +167,14 @@ describe('FollowupSuggestionList touch collapse', () => {
     expect(mouseDown.defaultPrevented).toBe(true);
 
     const firstChip = chips(el)[0];
-    const firstEdit = edits(el)[0];
     act(() => toggle.click());
     expect(chips(el).map((chip) => chip.textContent)).toEqual([
       'First',
       'Second',
       'Third',
     ]);
-    expect(edits(el)).toHaveLength(3);
+    expect(edits(el)).toHaveLength(0);
     expect(chips(el)[0]).toBe(firstChip);
-    expect(edits(el)[0]).toBe(firstEdit);
     expect(expandButton(el).getAttribute('aria-expanded')).toBe('true');
     expect(expandButton(el).getAttribute('aria-label')).toBe(
       'Show fewer suggestions',
@@ -184,21 +187,23 @@ describe('FollowupSuggestionList touch collapse', () => {
     expect(onParentClick).not.toHaveBeenCalled();
   });
 
-  it('keeps an open alternative editor mounted when the pointer changes', () => {
+  it('keeps an open details editor mounted when the pointer changes', () => {
     mockPointer(false);
-    const view = mount({ items: entries('First', 'Second') });
+    const view = mount({
+      items: entries('First', 'Second'),
+      collapsible: false,
+      showSendControls: true,
+    });
+    expect(edits(view.container)).toHaveLength(2);
     act(() => edits(view.container)[1]!.click());
     const area = document.querySelector('textarea')!;
     expect(area.value).toBe('Second prompt');
     mockPointer(true);
     view.rerender({});
-    expect(expandButton(view.container).getAttribute('aria-expanded')).toBe(
-      'true',
-    );
     expect(document.querySelector('textarea')).toBe(area);
   });
 
-  it('keeps first-row direct send and pencil editing while collapsed', () => {
+  it('keeps first-row selection without edit controls while collapsed', () => {
     mockPointer(true);
     const onSelect = vi.fn(() => true);
     const { container: el } = mount({
@@ -207,12 +212,22 @@ describe('FollowupSuggestionList touch collapse', () => {
     });
 
     const chip = chips(el)[0]!;
-    const edit = edits(el)[0]!;
-    expect(edit.disabled).toBe(false);
+    expect(edits(el)).toHaveLength(0);
     act(() => chip.click());
     expect(onSelect).toHaveBeenCalledExactlyOnceWith('First');
+  });
 
-    act(() => edit.click());
+  it('keeps preview editing in send-control lists', () => {
+    mockPointer(false);
+    const onSelect = vi.fn(() => true);
+    const { container: el } = mount({
+      items: entries('First', 'Second'),
+      collapsible: false,
+      showSendControls: true,
+      onSelect,
+    });
+
+    act(() => edits(el)[0]!.click());
     const area = document.querySelector<HTMLTextAreaElement>('textarea')!;
     expect(area.value).toBe('First prompt');
     const send = Array.from(document.querySelectorAll('button')).find(

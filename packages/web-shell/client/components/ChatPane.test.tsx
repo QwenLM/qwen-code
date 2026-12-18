@@ -454,6 +454,9 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
           handle: new Proxy(
             {
               hasAttachments: () => false,
+              insertText,
+              getText: () => '',
+              isShellMode: () => false,
               selectFollowupChip: (text: string, commitAccepted: () => void) =>
                 args[0].onSubmit(text, undefined, undefined, commitAccepted) !==
                 false,
@@ -498,6 +501,8 @@ vi.mock('./ChatEditor', () => ({
     latestChatEditorProps = props;
     useImperativeHandle(ref, () => ({
       insertText,
+      getText: () => '',
+      isShellMode: () => false,
       selectFollowupChip: (text: string, commitAccepted: () => void) =>
         props.onSubmit(text, undefined, undefined, commitAccepted) !== false,
       focus: () => {
@@ -3740,7 +3745,7 @@ describe('ChatPane', () => {
     );
   const chipTexts = () => chips().map((chip) => chip.textContent);
 
-  it('renders live daemon followup suggestions and sends only the chosen text once', async () => {
+  it('fills the pane draft once for a live suggestion without sending', async () => {
     renderRealFollowup = true;
     renderRealChatEditor = true;
     const sessionId: string = connectionState.sessionId;
@@ -3783,23 +3788,15 @@ describe('ChatPane', () => {
       suggestion: 'Show totals',
       isVisible: true,
     });
-    sendPrompt.mockImplementationOnce(async (_text, options) => {
-      options?.onAdmitted?.();
-      return {};
-    });
     await act(async () => {
       const chosen = chips()[1];
       chosen.click();
       chosen.click();
     });
-    expect(sendPrompt).toHaveBeenCalledOnce();
-    expect(sendPrompt).toHaveBeenCalledWith(
-      'Compare costs',
-      expect.objectContaining({ submittedPrompt: 'Compare costs' }),
-    );
-    expect(sendPrompt.mock.calls[0][1]).not.toHaveProperty('images');
-    expect(sendPrompt.mock.calls[0][1]).not.toHaveProperty('files');
-    expect(insertText).not.toHaveBeenCalled();
+    expect(sendPrompt).not.toHaveBeenCalled();
+    expect(insertText).toHaveBeenCalledExactlyOnceWith('Compare costs', {
+      position: 'end',
+    });
     act(pushRanked);
     expect(chips()).toHaveLength(0);
   });

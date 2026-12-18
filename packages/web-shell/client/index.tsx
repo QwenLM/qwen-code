@@ -24,7 +24,10 @@ export { WebShellTranscript } from './components/WebShellTranscript';
 export type { WebShellTranscriptProps } from './components/WebShellTranscript';
 export * from './daemon-react-sdk';
 export type { WebShellApprovalMode } from './utils/planMode';
-export type { WebShellBrowserNotificationsOptions } from './browser-turn-notifications';
+export type {
+  WebShellBrowserNotificationDiagnostic,
+  WebShellBrowserNotificationsOptions,
+} from './browser-turn-notifications';
 export type {
   WebShellWelcomeSuggestion,
   WebShellWelcomeSuggestionRenderProps,

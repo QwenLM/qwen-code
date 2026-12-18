@@ -72,6 +72,42 @@ async function openFollowupList(
   return daemon;
 }
 
+test('touch fills the collapsed composer and sends only after editing @smoke', async ({
+  page,
+}, info) => {
+  const prompt = 'Review '.repeat(80) + 'final details';
+  const daemon = await openFollowupList(page, info, 'edit-followup', [
+    'Compare versions',
+    prompt,
+  ]);
+  const chips = page.locator('[data-web-shell-followup-chip]');
+  const expand = page.locator('[data-web-shell-followup-expand]');
+  await expect(chips).toHaveCount(1);
+  await expect(page.locator('[data-web-shell-followup-edit]')).toHaveCount(0);
+  await expand.tap();
+  await expect(chips).toHaveCount(2);
+  await expect(chips.locator('svg:first-child')).toHaveCount(2);
+  await expect(page.locator('[data-web-shell-followup-edit]')).toHaveCount(0);
+  const editor = page.locator('textarea[data-web-shell-composer-editor]');
+  await editor.fill('unsent draft');
+  await page.getByRole('button', { name: 'Hide keyboard' }).tap();
+  await page.locator('[data-web-shell-mobile-collapse-composer]').tap();
+  await expect(editor).toBeHidden();
+  const target = await chips.last().boundingBox();
+  expect(target?.height).toBeGreaterThanOrEqual(43.9);
+  await chips.last().tap();
+  await expect(editor).toBeFocused();
+  await expect(editor).toHaveValue('unsent draft\n' + prompt);
+  await expect(chips).toHaveCount(0);
+  expect(daemon.promptRequests()).toHaveLength(0);
+  await editor.fill('核对版本\n列出变化');
+  await page.locator('[data-web-shell-composer-submit]').tap();
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  expect(daemon.promptRequests()[0]?.body).toMatchObject({
+    prompt: [{ type: 'text', text: '核对版本\n列出变化' }],
+  });
+});
+
 test('dismiss the collapsed group without sending or clearing the draft @smoke', async ({
   page,
 }, info) => {
@@ -125,62 +161,7 @@ test('Escape closes the touch slash menu before dismissing the group @smoke', as
   expect(daemon.modelRequests()).toHaveLength(0);
 });
 
-test('touch preview sends only the edited model suggestion @smoke', async ({
-  page,
-}, info) => {
-  const prompt = 'Review '.repeat(80) + 'final details';
-  const daemon = await openFollowupList(page, info, 'edit-followup', [
-    'Compare versions',
-    prompt,
-  ]);
-  const chips = page.locator('[data-web-shell-followup-chip]');
-  const edits = page.locator('[data-web-shell-followup-edit]');
-  const expand = page.locator('[data-web-shell-followup-expand]');
-  await expect(chips).toHaveCount(1);
-  await expect(chips).toHaveText('Compare versions');
-  await expect(edits).toHaveCount(1);
-  await expect(expand).toHaveAttribute('aria-expanded', 'false');
-  await expect(expand).toHaveAttribute('aria-label', 'Show 1 more suggestion');
-  const expandBox = await expand.boundingBox();
-  expect(expandBox?.height).toBeGreaterThanOrEqual(43.9);
-  expect(expandBox?.width).toBeGreaterThanOrEqual(43.9);
-
-  const editor = page.locator('textarea[data-web-shell-composer-editor]');
-  await editor.fill('unsent draft');
-  await expect(editor).toBeFocused();
-  await expand.tap();
-  await expect(chips).toHaveCount(2);
-  await expect(edits).toHaveCount(2);
-  await expect(expand).toHaveAttribute('aria-expanded', 'true');
-  await expect(expand).toHaveAttribute('aria-label', 'Show fewer suggestions');
-  await expect(editor).toHaveValue('unsent draft');
-  await expect(editor).toBeFocused();
-
-  const target = await edits.last().boundingBox();
-  expect(target?.height).toBeGreaterThanOrEqual(43.9);
-  expect(target?.width).toBeGreaterThanOrEqual(43.9);
-  await edits.last().tap();
-  const dialog = page.getByRole('dialog', {
-    name: 'Preview and edit suggestion',
-  });
-  const field = dialog.getByRole('textbox');
-  await expect(field).toHaveValue(prompt);
-  await field.fill('  ');
-  const send = dialog.getByRole('button', { name: 'Send' });
-  await expect(send).toBeDisabled();
-  await field.fill('核对版本\n列出变化');
-  expect(daemon.promptRequests()).toHaveLength(0);
-  await send.tap();
-  await expect.poll(() => daemon.promptRequests().length).toBe(1);
-  expect(daemon.promptRequests()[0]?.body).toMatchObject({
-    prompt: [{ type: 'text', text: '核对版本\n列出变化' }],
-  });
-  await expect(editor).toHaveValue('unsent draft');
-  await expect(edits).toHaveCount(0);
-  await expect(chips).toHaveCount(0);
-});
-
-test('@smoke touch multi-suggestion list expands, collapses and keeps first-row actions', async ({
+test('@smoke touch multi-suggestion list expands, collapses and fills the draft', async ({
   page,
 }, info) => {
   const suggestions = [
@@ -200,10 +181,7 @@ test('@smoke touch multi-suggestion list expands, collapses and keeps first-row 
 
   await expect(chips).toHaveCount(1);
   await expect(chips).toHaveText(suggestions[0]);
-  await expect(edits).toHaveCount(1);
-  const firstEdit = await edits.first().boundingBox();
-  expect(firstEdit?.height).toBeGreaterThanOrEqual(43.9);
-  expect(firstEdit?.width).toBeGreaterThanOrEqual(43.9);
+  await expect(edits).toHaveCount(0);
   await expect(expand).toHaveAttribute('aria-expanded', 'false');
   await expect(expand).toHaveAttribute('aria-label', 'Show 2 more suggestions');
   const expandBox = await expand.boundingBox();
@@ -215,35 +193,21 @@ test('@smoke touch multi-suggestion list expands, collapses and keeps first-row 
   await expect(editor).toBeFocused();
   await expand.tap();
   await expect(chips).toHaveText([...suggestions]);
-  await expect(edits).toHaveCount(3);
+  await expect(edits).toHaveCount(0);
   await expect(expand).toHaveAttribute('aria-expanded', 'true');
   await expect(editor).toHaveValue('unsent draft');
   await expect(editor).toBeFocused();
   await expand.tap();
   await expect(chips).toHaveText([suggestions[0]]);
-  await expect(edits).toHaveCount(1);
   await expect(expand).toHaveAttribute('aria-expanded', 'false');
   await expect(editor).toHaveValue('unsent draft');
   await expect(editor).toBeFocused();
   expect(daemon.promptRequests()).toHaveLength(0);
   expect(daemon.modelRequests()).toHaveLength(0);
 
-  await edits.first().tap();
-  const dialog = page.getByRole('dialog', {
-    name: 'Preview and edit suggestion',
-  });
-  await expect(dialog.getByRole('textbox')).toHaveValue(suggestions[0]);
-  await dialog.getByRole('button', { name: 'Close' }).tap();
-  await expect(dialog).toHaveCount(0);
-  await expect(editor).toHaveValue('unsent draft');
-  await expect(daemon.promptRequests()).toHaveLength(0);
-
   await chips.first().tap();
-  await expect.poll(() => daemon.promptRequests().length).toBe(1);
-  expect(daemon.promptRequests()[0]?.body).toMatchObject({
-    prompt: [{ type: 'text', text: suggestions[0] }],
-  });
-  await expect(editor).toHaveValue('unsent draft');
+  await expect(editor).toHaveValue('unsent draft\n' + suggestions[0]);
   await expect(chips).toHaveCount(0);
+  expect(daemon.promptRequests()).toHaveLength(0);
   expect(daemon.modelRequests()).toHaveLength(0);
 });

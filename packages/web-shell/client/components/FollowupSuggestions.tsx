@@ -13,6 +13,7 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
+import { flushSync } from 'react-dom';
 import { useI18n } from '../i18n';
 import { followupKey } from '../daemon/useDaemonFollowupSuggestion';
 import type { EditorHandle } from '../hooks/useComposerCore';
@@ -26,20 +27,16 @@ export interface FollowupSuggestionsProps {
     | readonly string[]
     | readonly { label: string; prompt: string }[];
   readonly disabled?: boolean;
+  readonly showSendControls?: boolean;
   readonly onDismiss?: () => void;
   readonly groupSource?: readonly string[];
   readonly onSelect: (label: string, edited?: string) => boolean | void;
 }
 
-/**
- * Clickable follow-up prompt list rendered directly beneath the latest
- * completed assistant turn (inside the transcript tail). Clicking an option
- * submits it immediately while leaving any unsent composer draft intact; the
- * list clears as soon as a follow-up is clicked or a new turn begins.
- */
 export const FollowupSuggestions = memo(function FollowupSuggestions({
   suggestions,
   disabled = false,
+  showSendControls = false,
   groupSource,
   onDismiss,
   onSelect,
@@ -99,6 +96,7 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
         items={items}
         source={groupSource ?? suggestions}
         collapsible={typeof suggestions[0] === 'string'}
+        showSendControls={showSendControls}
         disabled={disabled}
         onDismiss={onDismiss}
         onSelect={select}
@@ -106,6 +104,31 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
     </div>
   );
 });
+
+export function useFillFollowup(
+  editorRef: RefObject<EditorHandle | null>,
+  expand?: () => void,
+) {
+  return useCallback(
+    (text: string) => {
+      const editor = editorRef.current;
+      if (!editor || editor.isShellMode()) return false;
+      const draft = editor.getText();
+      // The submit path also treats command prefixes in prompt mode specially.
+      if (/^\s*[!/]/.test(draft)) return false;
+      // The hidden textarea must be visible before insertText focuses it.
+      if (expand) flushSync(expand);
+      if (draft === text || draft.endsWith('\n' + text)) {
+        editor.focus();
+        return true;
+      }
+      const prefix = draft && !draft.endsWith('\n') ? '\n' : '';
+      editor.insertText(prefix + text, { position: 'end' });
+      return true;
+    },
+    [editorRef, expand],
+  );
+}
 
 export interface UseFollowupTranscriptTailOptions {
   readonly leadingTail?: ReactNode;
@@ -115,7 +138,7 @@ export interface UseFollowupTranscriptTailOptions {
   readonly disabled?: boolean;
   readonly onDismiss?: () => void;
   readonly groupSource?: readonly string[];
-  readonly editorRef: RefObject<EditorHandle | null>;
+  readonly onFill: (text: string) => boolean;
   readonly onCommitFollowup: () => void;
 }
 
@@ -133,7 +156,7 @@ export function useFollowupTranscriptTail({
   disabled = false,
   groupSource,
   onDismiss,
-  editorRef,
+  onFill,
   onCommitFollowup,
 }: UseFollowupTranscriptTailOptions): {
   tailContent: ReactNode | undefined;
@@ -141,19 +164,10 @@ export function useFollowupTranscriptTail({
 } {
   const hasFollowups = !hidden && (suggestions?.length ?? 0) > 0;
   const onSelect = useCallback(
-    (text: string, edited?: string) => {
-      const fromKeyboardFocus = Boolean(
-        typeof document !== 'undefined' &&
-          document.activeElement?.closest?.('[data-web-shell-followup-chip]'),
-      );
-      const submitted = editorRef.current?.selectFollowupChip(
-        edited ?? text,
-        onCommitFollowup,
-      );
-      if (fromKeyboardFocus && submitted) editorRef.current?.focus();
-      return submitted ?? false;
+    (text: string) => {
+      if (onFill(text)) onCommitFollowup();
     },
-    [editorRef, onCommitFollowup],
+    [onFill, onCommitFollowup],
   );
   const effectiveDisabled = hasFollowups && disabled;
   const tailContent = useMemo(() => {
