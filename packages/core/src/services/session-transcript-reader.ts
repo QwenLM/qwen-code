@@ -224,10 +224,10 @@ import {
   persistedTranscriptIndexCacheDir,
   persistedTranscriptIndexCachePath,
   persistedTranscriptTurnProjectionCachePath,
+  persistTranscriptIndex,
   resetPersistedTranscriptIndexCacheConfigForTest,
   setPersistedTranscriptIndexBodyDecodeHookForTest,
   setPersistedTranscriptIndexCacheMinBytesForTest,
-  writePersistedTranscriptIndex,
   type PersistedIncrementalIndexState as IncrementalIndexState,
   type PersistedPhysicalRecordHint as PhysicalRecordHint,
   type PersistedRecordSegment as RecordSegment,
@@ -246,14 +246,22 @@ import {
   isAssistantPreviewCandidate,
   managedNavigationTurns,
   navigationKindForRecord,
+  persistTurnHookProjection,
   putCachedTurnProjection,
   resolveCompactTurnProjectionSnapshot,
   setTurnProjectionModeHookForTest,
-  writePersistedTurnHookProjection,
   type CachedHookTurnAggregate,
   type CompactTurnHookProjection,
   type TurnProjectionModeEvent,
 } from './session-transcript-turn-projection.js';
+import {
+  configurePersistedTranscriptWriteDebounceMs,
+  flushPersistedTranscriptWrites,
+  getPersistedTranscriptWriteDebounceMs,
+  resetPersistedTranscriptWriteSchedulerForTest,
+  setPersistedTranscriptWriteDebounceMsForTest,
+} from './session-transcript-persist-scheduler.js';
+import { clearSessionTelemetrySidecarCacheForTest } from './session-telemetry-sidecar.js';
 import type { SessionTurnChapter } from './session-turn-chapters.js';
 
 import {
@@ -1728,6 +1736,7 @@ function getIndexCacheOversizedMaxBytes(): number {
 export function configureSessionTranscriptIndexCacheLimits(limits: {
   maxBytes?: number;
   oversizedMaxBytes?: number;
+  persistedWriteDebounceMs?: number;
 }): void {
   if (limits.maxBytes !== undefined && limits.maxBytes > 0) {
     configuredIndexCacheMaxBytes = limits.maxBytes;
@@ -1735,8 +1744,19 @@ export function configureSessionTranscriptIndexCacheLimits(limits: {
   if (limits.oversizedMaxBytes !== undefined && limits.oversizedMaxBytes > 0) {
     configuredIndexCacheOversizedMaxBytes = limits.oversizedMaxBytes;
   }
+  if (limits.persistedWriteDebounceMs !== undefined) {
+    configurePersistedTranscriptWriteDebounceMs(
+      limits.persistedWriteDebounceMs,
+    );
+  }
   pruneCache();
 }
+
+export const getSessionTranscriptIndexCacheLimitsForTest = () => ({
+  maxBytes: getIndexCacheMaxBytes(),
+  oversizedMaxBytes: getIndexCacheOversizedMaxBytes(),
+  persistedWriteDebounceMs: getPersistedTranscriptWriteDebounceMs(),
+});
 
 function getMaxIndexEstimateBytes(): number {
   return (
@@ -3676,7 +3696,7 @@ async function getCachedIndexOnce(params: {
         diskEligible &&
         value.projectedRecords === undefined
       ) {
-        await writePersistedTranscriptIndex({
+        await persistTranscriptIndex({
           runtimeBaseDir: params.runtimeBaseDir!,
           index: value,
           incrementalState: incrementalForPersist,
@@ -3688,7 +3708,7 @@ async function getCachedIndexOnce(params: {
             incrementalForPersist,
           );
           putCachedTurnProjection(projection);
-          await writePersistedTurnHookProjection({
+          await persistTurnHookProjection({
             runtimeBaseDir: params.runtimeBaseDir!,
             projection,
           });
@@ -5548,7 +5568,7 @@ export class SessionTranscriptReader {
         incrementalIndexStates.get(index),
       );
       putCachedTurnProjection(healed);
-      await writePersistedTurnHookProjection({
+      await persistTurnHookProjection({
         runtimeBaseDir: this.storage.getRuntimeBaseDir(),
         projection: healed,
       });
@@ -7244,6 +7264,8 @@ export function resetSessionTranscriptIndexCacheForTest(): void {
   cursorHmacKeys.clear();
   indexCacheMaxBytesForTest = undefined;
   indexCacheOversizedMaxBytesForTest = undefined;
+  configuredIndexCacheMaxBytes = undefined;
+  configuredIndexCacheOversizedMaxBytes = undefined;
   maxIndexEstimateBytesForTest = undefined;
   availableHeapBudgetForTest = undefined;
   maxLineBytesForTest = undefined;
@@ -7260,10 +7282,14 @@ export function resetSessionTranscriptIndexCacheForTest(): void {
   readStreamBytesHookForTest = undefined;
   maxPromptTailRecordsForTest = undefined;
   resetPersistedTranscriptIndexCacheConfigForTest();
+  resetPersistedTranscriptWriteSchedulerForTest();
+  clearSessionTelemetrySidecarCacheForTest();
   noteAdmission();
 }
 
 export {
+  flushPersistedTranscriptWrites as flushPersistedTranscriptIndexWrites,
+  setPersistedTranscriptWriteDebounceMsForTest as setSessionTranscriptPersistedIndexWriteDebounceMsForTest,
   getSideRecordUnavailableCacheStatsForTest as getSessionTranscriptSideRecordCacheStatsForTest,
   getTurnProjectionCacheStatsForTest as getSessionTranscriptTurnProjectionCacheStatsForTest,
   persistedTranscriptIndexCacheDir as getSessionTranscriptPersistedIndexCacheDirForTest,
