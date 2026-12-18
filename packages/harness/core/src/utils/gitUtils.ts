@@ -328,17 +328,34 @@ interface GitMarker {
   markerKind: 'directory' | 'file';
 }
 
-function splitGitCeilingDirectories(): string[] {
+interface GitCeilingEntry {
+  path: string;
+  resolveSymlinks: boolean;
+}
+
+function splitGitCeilingDirectories(): GitCeilingEntry[] {
   const raw = process.env[GIT_CEILING_DIRECTORIES_ENV];
   if (!raw) return [];
-  return raw.split(path.delimiter).filter(Boolean);
+  const entries: GitCeilingEntry[] = [];
+  let resolveSymlinks = true;
+  for (const entry of raw.split(path.delimiter)) {
+    if (!entry) {
+      // Git treats an empty entry as a marker that later entries are not
+      // symlinks and must not be resolved.
+      resolveSymlinks = false;
+      continue;
+    }
+    entries.push({ path: entry, resolveSymlinks });
+  }
+  return entries;
 }
 
 async function loadGitCeilingDirectories(): Promise<Set<string>> {
   const ceilings = new Set<string>();
   for (const entry of splitGitCeilingDirectories()) {
-    const resolved = path.resolve(entry);
+    const resolved = path.resolve(entry.path);
     ceilings.add(resolved);
+    if (!entry.resolveSymlinks) continue;
     try {
       ceilings.add(await realpath(resolved));
     } catch {
@@ -351,8 +368,9 @@ async function loadGitCeilingDirectories(): Promise<Set<string>> {
 function loadGitCeilingDirectoriesSync(): Set<string> {
   const ceilings = new Set<string>();
   for (const entry of splitGitCeilingDirectories()) {
-    const resolved = path.resolve(entry);
+    const resolved = path.resolve(entry.path);
     ceilings.add(resolved);
+    if (!entry.resolveSymlinks) continue;
     try {
       ceilings.add(fs.realpathSync(resolved));
     } catch {

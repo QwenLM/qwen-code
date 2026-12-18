@@ -297,6 +297,48 @@ describe.skipIf(process.platform === 'win32')(
       ).rejects.toThrow('in reachable Git history');
     });
 
+    it('rejects data tracked in a tag pointing at a tree', async () => {
+      const fakeHome = await openAmbientHome('home-tree-tag');
+      const { tree } = await commitTrackedOnSideBranch(fakeHome);
+      await runGit(fakeHome, ['reflog', 'expire', '--expire=now', '--all']);
+      await runGit(fakeHome, ['tag', '-a', 'tree-tag', tree, '-m', 'tree tag']);
+      expect(
+        await runGit(fakeHome, [
+          'rev-list',
+          '--all',
+          '--reflog',
+          '--full-history',
+          '--',
+          '.qwen',
+        ]),
+      ).toBe('');
+      await expect(
+        openManagedLocalState(undefined, { cliVersion: '0.30.5' }),
+      ).rejects.toThrow('in refs/tags/tree-tag');
+    });
+
+    it('allows an ambient home repository with more refs than the legacy 64 KiB buffer', async () => {
+      const fakeHome = await openAmbientHome('home-many-refs');
+      const baseCommit = (await runGit(fakeHome, ['rev-parse', 'HEAD'])).trim();
+      const packedRefs = ['# pack-refs with: peeled fully-peeled sorted'];
+      for (let index = 0; index < 1500; index += 1) {
+        packedRefs.push(
+          `${baseCommit} refs/tags/overflow-${String(index).padStart(4, '0')}`,
+        );
+      }
+      await writeFile(
+        path.join(fakeHome, '.git', 'packed-refs'),
+        `${packedRefs.join('\n')}\n`,
+      );
+      expect((await runGit(fakeHome, ['for-each-ref'])).length).toBeGreaterThan(
+        64 * 1024,
+      );
+      const opened = await openManagedLocalState(undefined, {
+        cliVersion: '0.30.5',
+      });
+      await opened.release();
+    });
+
     it.each([
       ['REBASE_HEAD', 'commit'],
       ['BISECT_HEAD', 'commit'],

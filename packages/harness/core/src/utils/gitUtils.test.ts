@@ -161,6 +161,68 @@ describe('resolveGitRepositoryLayout', () => {
     }
   });
 
+  it('stops discovery when GIT_CEILING_DIRECTORIES has multiple entries', async () => {
+    const root = await realpath(await createTempRoot());
+    const data = path.join(root, 'data');
+    const workspace = path.join(data, 'harness');
+    await mkdir(workspace, { recursive: true });
+    const gitDir = path.join(root, '.git');
+    await createGitStorage(gitDir);
+    await writeFile(path.join(gitDir, 'HEAD'), 'ref: refs/heads/main\n');
+    const previousCeiling = process.env['GIT_CEILING_DIRECTORIES'];
+    process.env['GIT_CEILING_DIRECTORIES'] = `/nonexistent-entry${path.delimiter}${data}`;
+    try {
+      await expect(resolveGitRepositoryLayout(workspace)).resolves.toBeNull();
+      await expect(findGitRootAsync(workspace)).resolves.toBeNull();
+      expect(findGitRoot(workspace)).toBeNull();
+      expect(isGitRepository(workspace)).toBe(false);
+    } finally {
+      if (previousCeiling === undefined) {
+        delete process.env['GIT_CEILING_DIRECTORIES'];
+      } else {
+        process.env['GIT_CEILING_DIRECTORIES'] = previousCeiling;
+      }
+    }
+  });
+
+  it('does not resolve symlinked ceiling entries after an empty entry', async () => {
+    const root = await realpath(await createTempRoot());
+    const project = path.join(root, 'real');
+    const nested = path.join(project, 'sub');
+    await mkdir(nested, { recursive: true });
+    const gitDir = path.join(project, '.git');
+    await createGitStorage(gitDir);
+    await writeFile(path.join(gitDir, 'HEAD'), 'ref: refs/heads/main\n');
+    const link = path.join(root, 'link');
+    await symlink(
+      project,
+      link,
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
+    const previousCeiling = process.env['GIT_CEILING_DIRECTORIES'];
+    try {
+      process.env['GIT_CEILING_DIRECTORIES'] = link;
+      await expect(resolveGitRepositoryLayout(nested)).resolves.toBeNull();
+      await expect(findGitRootAsync(nested)).resolves.toBeNull();
+      expect(findGitRoot(nested)).toBeNull();
+      expect(isGitRepository(nested)).toBe(false);
+
+      process.env['GIT_CEILING_DIRECTORIES'] = `${path.delimiter}${link}`;
+      await expect(resolveGitRepositoryLayout(nested)).resolves.toMatchObject({
+        worktreeRoot: project,
+      });
+      await expect(findGitRootAsync(nested)).resolves.toBe(project);
+      expect(findGitRoot(nested)).toBe(project);
+      expect(isGitRepository(nested)).toBe(true);
+    } finally {
+      if (previousCeiling === undefined) {
+        delete process.env['GIT_CEILING_DIRECTORIES'];
+      } else {
+        process.env['GIT_CEILING_DIRECTORIES'] = previousCeiling;
+      }
+    }
+  });
+
   it('does not inspect a ceiling directory itself when starting below it', async () => {
     const root = await realpath(await createTempRoot());
     const data = path.join(root, 'data');

@@ -81,7 +81,8 @@ function withGitCeilingDirectories(
   };
   if (existing) {
     for (const entry of existing.split(path.delimiter)) {
-      add(entry);
+      if (entry) add(entry);
+      else entries.push('');
     }
   }
   for (const directory of directories) {
