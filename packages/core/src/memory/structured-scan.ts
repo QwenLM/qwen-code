@@ -768,8 +768,13 @@ async function scanAutoMemoryDocumentsFromRoot(
 export async function scanAllAutoMemoryTopicDocumentsFromRoot(
   root: string,
   scope: AutoMemoryScope,
+  projectMemoryOwner?: ProjectMemoryOwner,
 ): Promise<ScannedAutoMemoryDocument[]> {
-  return scanAutoMemoryDocumentsFromRoot(root, { scope, uncapped: true });
+  return scanAutoMemoryDocumentsFromRoot(root, {
+    scope,
+    uncapped: true,
+    projectMemoryOwner,
+  });
 }
 
 export async function scanAutoMemoryIndexDocumentsFromRoot(
@@ -795,7 +800,10 @@ export async function scanAutoMemoryIndexDocumentsFromRoot(
   const ranked =
     scope === 'team' || deterministic
       ? docs
-      : rankPrivateIndex(docs, (await readMemoryUsage(root, owner)).entries);
+      : rankPrivateIndex(
+          docs,
+          (await readMemoryUsage(root, owner, scope)).entries,
+        );
   return {
     docs: ranked.slice(0, MAX_SCANNED_MEMORY_FILES),
     omitted: ranked.slice(MAX_SCANNED_MEMORY_FILES),
