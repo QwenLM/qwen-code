@@ -218,6 +218,20 @@ describe('ChatRecordingService anchor tracking avoids duplicate JSON.stringify',
       '中文🚀emoji🎉',
       'lone-high:\uD800-and-low:\uDC00-pair:\uD83D\uDE80',
       {
+        customKey: {
+          toJSON(key: string) {
+            return `serialized:${key}`;
+          },
+        },
+        arr: [
+          {
+            toJSON(key: string) {
+              return `idx:${key}`;
+            },
+          },
+        ],
+      },
+      {
         'key"with\\escapes\n\x00\x1b': 'val"\x00\x1b[32mok\x1b[0m',
         nested: ['\u0007', { a: 1, b: true, c: null, d: undefined }],
       },

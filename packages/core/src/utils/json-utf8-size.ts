@@ -57,6 +57,7 @@ function jsonStringContentUtf8Bytes(value: string): number {
 
 function estimateJsonValueUtf8Bytes(
   value: unknown,
+  key: string,
   seen: Set<object>,
   depth: number,
 ): number | null | undefined {
@@ -86,7 +87,8 @@ function estimateJsonValueUtf8Bytes(
   try {
     if (typeof obj['toJSON'] === 'function') {
       return estimateJsonValueUtf8Bytes(
-        (obj as { toJSON: (key: string) => unknown }).toJSON(''),
+        (obj as { toJSON: (key: string) => unknown }).toJSON(key),
+        key,
         seen,
         depth + 1,
       );
@@ -99,7 +101,12 @@ function estimateJsonValueUtf8Bytes(
       let total = 2;
       if (Array.isArray(obj)) {
         for (let i = 0; i < obj.length; i++) {
-          const size = estimateJsonValueUtf8Bytes(obj[i], seen, depth + 1);
+          const size = estimateJsonValueUtf8Bytes(
+            obj[i],
+            String(i),
+            seen,
+            depth + 1,
+          );
           if (size === null) {
             return null;
           }
@@ -107,8 +114,13 @@ function estimateJsonValueUtf8Bytes(
         }
       } else {
         let hasProp = false;
-        for (const key of Object.keys(obj)) {
-          const size = estimateJsonValueUtf8Bytes(obj[key], seen, depth + 1);
+        for (const propKey of Object.keys(obj)) {
+          const size = estimateJsonValueUtf8Bytes(
+            obj[propKey],
+            propKey,
+            seen,
+            depth + 1,
+          );
           if (size === null) {
             return null;
           }
@@ -116,7 +128,7 @@ function estimateJsonValueUtf8Bytes(
             continue;
           }
           total +=
-            (hasProp ? 1 : 0) + jsonStringContentUtf8Bytes(key) + 3 + size;
+            (hasProp ? 1 : 0) + jsonStringContentUtf8Bytes(propKey) + 3 + size;
           hasProp = true;
         }
       }
@@ -136,6 +148,6 @@ function estimateJsonValueUtf8Bytes(
  * nesting) or when the root value has no JSON representation.
  */
 export function estimateJsonUtf8Bytes(value: unknown): number | null {
-  const bytes = estimateJsonValueUtf8Bytes(value, new Set(), 0);
+  const bytes = estimateJsonValueUtf8Bytes(value, '', new Set(), 0);
   return typeof bytes === 'number' ? bytes : null;
 }

@@ -303,5 +303,36 @@ describe('readGitBranchFast / getGitBranch parity without spawning git', () => {
     expect(oracleRemoteHead).toBe('heads/origin');
     expect(readGitBranchFast(repo)).toEqual({ resolved: false });
     expect(getGitBranch(repo)).toBe(oracleRemoteHead);
+
+    // 5. Branch colliding with packed `refs/<branch>` (`git update-ref refs/main HEAD && git pack-refs --all --prune`).
+    runGit(repo, 'checkout', 'main');
+    runGit(repo, 'update-ref', 'refs/main', headSha);
+    runGit(repo, 'pack-refs', '--all', '--prune');
+    const oraclePackedDirect = oracleGitBranch(repo);
+    expect(oraclePackedDirect).toBe('heads/main');
+    expect(readGitBranchFast(repo)).toEqual({ resolved: false });
+    expect(getGitBranch(repo)).toBe(oraclePackedDirect);
+    runGit(repo, 'update-ref', '-d', 'refs/main');
+
+    // 6. Chained symbolic ref (`HEAD -> refs/heads/alias -> refs/heads/main`) falls back to git (`main`).
+    runGit(repo, 'symbolic-ref', 'refs/heads/alias', 'refs/heads/main');
+    runGit(repo, 'symbolic-ref', 'HEAD', 'refs/heads/alias');
+    const oracleChained = oracleGitBranch(repo);
+    expect(oracleChained).toBe('main');
+    expect(readGitBranchFast(repo)).toEqual({ resolved: false });
+    expect(getGitBranch(repo)).toBe(oracleChained);
+
+    // 7. Corrupt / empty loose ref file falls back to git (`undefined`).
+    fs.writeFileSync(
+      path.join(repo, '.git', 'refs', 'heads', 'corrupt-branch'),
+      '',
+    );
+    fs.writeFileSync(
+      path.join(repo, '.git', 'HEAD'),
+      'ref: refs/heads/corrupt-branch\n',
+    );
+    expect(oracleGitBranch(repo)).toBeUndefined();
+    expect(readGitBranchFast(repo)).toEqual({ resolved: false });
+    expect(getGitBranch(repo)).toBeUndefined();
   });
 });

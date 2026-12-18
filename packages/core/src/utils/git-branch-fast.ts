@@ -567,14 +567,37 @@ export function readGitBranchFast(cwd: string): FastGitBranchResult {
   const tagRef = `refs/tags/${branch}`;
   const remoteRef = `refs/remotes/${branch}`;
   const remoteHeadRef = `refs/remotes/${branch}/HEAD`;
-  const hasLooseBranch = isRegularFileSync(
-    path.join(commonDir, 'refs', 'heads', branch),
-  );
-  if (hasLooseBranch) {
+  const directRef = `refs/${branch}`;
+  const looseBranchPath = path.join(commonDir, 'refs', 'heads', branch);
+  let looseBranchState: 'missing' | 'valid' | 'fallback' = 'fallback';
+  let looseBranchStat: fs.Stats | null = null;
+  try {
+    looseBranchStat = fs.lstatSync(looseBranchPath);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    looseBranchState =
+      code === 'ENOENT' || code === 'ENOTDIR' ? 'missing' : 'fallback';
+  }
+  if (looseBranchStat !== null) {
+    if (!looseBranchStat.isFile()) {
+      looseBranchState = 'fallback';
+    } else {
+      const looseLine = readFirstLineNoFollowSync(looseBranchPath);
+      looseBranchState =
+        looseLine !== null && GIT_SHA_RE.test(looseLine.trim())
+          ? 'valid'
+          : 'fallback';
+    }
+  }
+  if (looseBranchState === 'fallback') {
+    return { resolved: false };
+  }
+  if (looseBranchState === 'valid') {
     const packed = queryPackedRefsSync(commonDir, [
       tagRef,
       remoteRef,
       remoteHeadRef,
+      directRef,
     ]);
     if (!packed) {
       return { resolved: false };
@@ -590,6 +613,7 @@ export function readGitBranchFast(cwd: string): FastGitBranchResult {
     tagRef,
     remoteRef,
     remoteHeadRef,
+    directRef,
   ]);
   if (!packed) {
     return { resolved: false };
@@ -598,8 +622,13 @@ export function readGitBranchFast(cwd: string): FastGitBranchResult {
     // Unborn branch: `git rev-parse --abbrev-ref HEAD` exits 128 -> undefined.
     return { resolved: true, branch: undefined };
   }
-  const [hasPackedBranch, hasPackedTag, hasPackedRemote, hasPackedRemoteHead] =
-    packed.results;
+  const [
+    hasPackedBranch,
+    hasPackedTag,
+    hasPackedRemote,
+    hasPackedRemoteHead,
+    hasPackedDirect,
+  ] = packed.results;
   if (hasPackedBranch === false) {
     return { resolved: true, branch: undefined };
   }
@@ -607,7 +636,8 @@ export function readGitBranchFast(cwd: string): FastGitBranchResult {
     hasPackedBranch === true &&
     hasPackedTag === false &&
     hasPackedRemote === false &&
-    hasPackedRemoteHead === false
+    hasPackedRemoteHead === false &&
+    hasPackedDirect === false
   ) {
     return { resolved: true, branch };
   }
