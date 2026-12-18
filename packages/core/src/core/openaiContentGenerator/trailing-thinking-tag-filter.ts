@@ -21,18 +21,15 @@ const MAX_PENDING_LENGTH = 128;
  */
 const EMITTED_TAIL_LENGTH = 12;
 
-function applyTickRun(openTicks: number, run: number): number {
-  if (run === 0) return openTicks;
-  if (openTicks === 0) return run;
-  return run === openTicks ? 0 : openTicks;
-}
-
 export class TrailingThinkingTagFilter {
   private pending = '';
   private hasVisibleText = false;
   private literalContent = false;
   private openTicks = 0;
+  private openIsFence = false;
   private pendingTicks = 0;
+  private tickRunAtLineStart = false;
+  private pendingFenceClose = false;
   private markerTail = '';
   private emittedTail = '';
   private previousLineBlank = true;
@@ -64,22 +61,50 @@ export class TrailingThinkingTagFilter {
     let outsideCode = '';
     for (const character of text) {
       if (character === '`') {
-        if (this.pendingTicks === 0 && this.openTicks === 0) {
-          this.literalContent ||=
-            this.currentLineBlank &&
-            this.previousLineBlank &&
-            this.lineIndent >= 4;
+        if (this.pendingTicks === 0) {
+          // Only the run's own position decides whether it can be a fence.
+          this.tickRunAtLineStart =
+            this.currentLineBlank && this.lineIndent < 4;
+          if (this.openTicks === 0) {
+            this.literalContent ||=
+              this.currentLineBlank &&
+              this.previousLineBlank &&
+              this.lineIndent >= 4;
+          }
+          // Ticks are trailing content on a candidate closing fence line.
+          this.pendingFenceClose = false;
         }
         this.currentLineBlank = false;
         this.pendingTicks++;
         continue;
       }
       if (this.pendingTicks > 0) {
-        const wasOpen = this.openTicks > 0;
-        this.openTicks = applyTickRun(this.openTicks, this.pendingTicks);
+        const run = this.pendingTicks;
         this.pendingTicks = 0;
-        if (wasOpen && this.openTicks === 0) {
+        if (this.openTicks === 0) {
+          this.openTicks = run;
+          this.openIsFence = run >= 3 && this.tickRunAtLineStart;
+        } else if (run === this.openTicks) {
+          if (this.openIsFence) {
+            // An equal-length run inside the block content -- a fence written
+            // into a string literal, a nested example -- does not close it.
+            this.pendingFenceClose = this.tickRunAtLineStart;
+          } else {
+            this.openTicks = 0;
+            outsideCode += ' ';
+          }
+        }
+      }
+      if (this.pendingFenceClose) {
+        // A closing fence line may carry nothing but whitespace, so the run is
+        // only confirmed once its line ends.
+        if (character === '\n') {
+          this.pendingFenceClose = false;
+          this.openTicks = 0;
+          this.openIsFence = false;
           outsideCode += ' ';
+        } else if (!/[ \t\r]/.test(character)) {
+          this.pendingFenceClose = false;
         }
       }
       if (this.openTicks === 0) {

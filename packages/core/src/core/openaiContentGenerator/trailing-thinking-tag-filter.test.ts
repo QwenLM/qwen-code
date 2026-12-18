@@ -240,6 +240,10 @@ describe('TrailingThinkingTagFilter', () => {
         '```ts\nconst x = 1;\n    // indented\n```\nDone.\n</think>',
         '```ts\nconst x = 1;\n    // indented\n```\nDone.',
       ],
+      [
+        '```js\nconst marker = "```";\n```\nDone.\n</think>',
+        '```js\nconst marker = "```";\n```\nDone.',
+      ],
     ];
     for (const [input, expected] of cases) {
       expect(run([input])).toBe(expected);
@@ -255,6 +259,9 @@ describe('TrailingThinkingTagFilter', () => {
       'Run `demo first.\nDone.\n</think>',
       '```ts\nconst x = 1;\n</think>',
       'Use `</think>` first.\nDone.\n</think>',
+      '```js\nconst marker = "```";\n</think>',
+      '```md\n    ```\nDone.\n</think>',
+      '```ts\nconst x = 1;\n``` trailing junk\nDone.\n</think>',
     ];
     for (const input of inputs) {
       expect(run([input])).toBe(input);
