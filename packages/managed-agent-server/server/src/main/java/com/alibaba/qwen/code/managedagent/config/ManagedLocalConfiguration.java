@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.config;
 
 import com.alibaba.druid.pool.DruidDataSource;
+import org.apache.commons.lang3.StringUtils;
 import org.springframework.boot.autoconfigure.jdbc.DataSourceProperties;
 import org.springframework.boot.autoconfigure.web.ServerProperties;
 import org.springframework.context.annotation.Bean;
@@ -10,15 +11,50 @@ import org.springframework.core.env.Environment;
 
 import java.io.IOException;
 import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.List;
+import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 @Configuration
 @Profile("managed-local")
 public class ManagedLocalConfiguration {
+    static final String H2_DRIVER = "org.h2.Driver";
+    static final String MYSQL_DRIVER = "com.mysql.cj.jdbc.Driver";
+
+    private static final List<String> MYSQL_URL_PREFIXES = List.of("jdbc:mysql://", "jdbc:mysql+srv://");
+    private static final Set<String> SYSTEM_CATALOGS =
+            Set.of("mysql", "sys", "information_schema", "performance_schema");
+    private static final Set<String> DISALLOWED_MYSQL_QUERY_PARAMS = Set.of(
+            "user",
+            "password",
+            "autodeserialize",
+            "queryinterceptors",
+            "statementinterceptors",
+            "allowloadlocalinfile",
+            "allowurlinlocalinfile",
+            "allowloadlocalinfileinpath",
+            "socketfactory",
+            "authenticationplugins",
+            "defaultauthenticationplugin",
+            "logger",
+            "serverconfigcachefactory",
+            "exceptioninterceptors",
+            "connectionlifecycleinterceptors",
+            "propertiestransform",
+            "loadbalanceexceptionchecker",
+            "loadbalancestrategy",
+            "ha.loadbalancestrategy",
+            "parseinfocachefactory");
+    private static final Pattern HOST_PORT_PATTERN = Pattern.compile("^[A-Za-z0-9._-]+(?::([0-9]{1,5}))?$");
+    private static final Pattern IPV6_PORT_PATTERN = Pattern.compile("^\\[[0-9A-Fa-f:.]+\\](?::([0-9]{1,5}))?$");
+
     @Bean(name = "managedAgentDataSource", destroyMethod = "close")
     DruidDataSource managedLocalDataSource(DataSourceProperties source,
             ServerProperties server, ManagedAgentProperties properties,
@@ -26,11 +62,29 @@ public class ManagedLocalConfiguration {
         Path directory = Path.of(environment.getRequiredProperty(
                 "QWEN_MANAGED_AGENT_LOCAL_DATA_DIRECTORY"));
         requirePrivateDirectory(directory);
-        if (directory.toString().contains(";")) {
-            throw new IllegalStateException("Managed local data directory cannot contain ';'");
-        }
-        if (!jdbcUrl(directory).equals(source.getUrl())) {
-            throw new IllegalStateException("Managed local requires its private file H2 database");
+        String url = source.getUrl();
+        boolean mysql = isMySqlUrlPrefix(url);
+        if (mysql) {
+            validateMySqlUrl(url);
+            if (StringUtils.isNotBlank(source.getDriverClassName())
+                    && !MYSQL_DRIVER.equals(source.getDriverClassName())) {
+                throw new IllegalStateException("Managed local MySQL database requires " + MYSQL_DRIVER);
+            }
+            if (StringUtils.isBlank(source.getUsername())) {
+                throw new IllegalStateException("Managed local MySQL database requires a non-blank username");
+            }
+        } else {
+            if (directory.toString().contains(";")) {
+                throw new IllegalStateException("Managed local data directory cannot contain ';'");
+            }
+            if (!jdbcUrl(directory).equals(url)) {
+                throw new IllegalStateException(
+                        "Managed local requires its private file H2 database or a MySQL JDBC URL");
+            }
+            if (StringUtils.isNotBlank(source.getDriverClassName())
+                    && !H2_DRIVER.equals(source.getDriverClassName())) {
+                throw new IllegalStateException("Managed local H2 database requires " + H2_DRIVER);
+            }
         }
         if (environment.getProperty("spring.h2.console.enabled", Boolean.class, false)) {
             throw new IllegalStateException("Managed local does not expose an H2 Web console");
@@ -51,7 +105,10 @@ public class ManagedLocalConfiguration {
                 || !directory.resolve("workspaces").toString().equals(broker.getWorkspaceCreationRoot())) {
             throw new IllegalStateException("Managed local requires signed authentication and private local Workspaces");
         }
-        for (String name : new String[] {"database", "runtime", "workspaces", "legacy"}) {
+        List<String> directories = mysql
+                ? List.of("runtime", "workspaces", "legacy")
+                : List.of("database", "runtime", "workspaces", "legacy");
+        for (String name : directories) {
             Path child = directory.resolve(name);
             if (!Files.exists(child, LinkOption.NOFOLLOW_LINKS)) {
                 Files.createDirectory(child, PosixFilePermissions.asFileAttribute(
@@ -59,28 +116,159 @@ public class ManagedLocalConfiguration {
             }
             requirePrivateDirectory(child);
         }
-        try (var files = Files.list(directory.resolve("database"))) {
-            if (files.anyMatch(Files::isSymbolicLink)) {
-                throw new IllegalStateException("Managed local database files cannot be symbolic links");
+        if (!mysql) {
+            try (var files = Files.list(directory.resolve("database"))) {
+                if (files.anyMatch(Files::isSymbolicLink)) {
+                    throw new IllegalStateException("Managed local database files cannot be symbolic links");
+                }
             }
         }
         DruidDataSource dataSource = new DruidDataSource();
-        dataSource.setDriverClassName("org.h2.Driver");
-        dataSource.setUrl(source.getUrl());
+        dataSource.setUrl(url);
         dataSource.setUsername(source.getUsername());
-        dataSource.setPassword(source.getPassword());
-        dataSource.setInitialSize(1);
-        dataSource.setMinIdle(1);
+        dataSource.setPassword(source.getPassword() == null ? "" : source.getPassword());
         dataSource.setMaxActive(20);
         dataSource.setMaxWait(30_000);
-        dataSource.setKeepAlive(true);
         dataSource.setValidationQuery("SELECT 1");
+        if (mysql) {
+            dataSource.setDriverClassName(MYSQL_DRIVER);
+            dataSource.setTestWhileIdle(true);
+            ManagedDataSourceDefaults.applyMySqlDefaults(dataSource);
+        } else {
+            dataSource.setDriverClassName(H2_DRIVER);
+            dataSource.setInitialSize(1);
+            dataSource.setMinIdle(1);
+            dataSource.setKeepAlive(true);
+        }
         return dataSource;
     }
 
     static String jdbcUrl(Path directory) {
         return "jdbc:h2:file:" + directory.resolve("database/managed")
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_ON_EXIT=FALSE;WRITE_DELAY=0";
+    }
+
+    static boolean isMySqlUrlPrefix(String url) {
+        return url != null && MYSQL_URL_PREFIXES.stream().anyMatch(url::startsWith);
+    }
+
+    static void validateMySqlUrl(String url) {
+        if (url == null || url.isEmpty()) {
+            throw new IllegalStateException("Managed local MySQL URL must not be empty");
+        }
+        for (int i = 0; i < url.length(); i++) {
+            char ch = url.charAt(i);
+            if (ch <= 0x20 || ch == 0x7F) {
+                throw new IllegalStateException(
+                        "Managed local MySQL URL cannot contain whitespace or control characters");
+            }
+        }
+        String prefix = MYSQL_URL_PREFIXES.stream()
+                .filter(url::startsWith)
+                .findFirst()
+                .orElseThrow(() -> new IllegalStateException(
+                        "Managed local MySQL URL must start with jdbc:mysql:// or jdbc:mysql+srv://"));
+        String rest = url.substring(prefix.length());
+        if (rest.indexOf('#') >= 0) {
+            throw new IllegalStateException("Managed local MySQL URL cannot contain a '#' fragment");
+        }
+        int queryIndex = rest.indexOf('?');
+        String authorityAndPath = queryIndex < 0 ? rest : rest.substring(0, queryIndex);
+        String query = queryIndex < 0 ? "" : rest.substring(queryIndex + 1);
+        int slashIndex = authorityAndPath.indexOf('/');
+        if (slashIndex <= 0) {
+            throw new IllegalStateException("Managed local MySQL URL must include both host and database name");
+        }
+        String authority = authorityAndPath.substring(0, slashIndex);
+        String rawCatalog = authorityAndPath.substring(slashIndex + 1);
+        validateMySqlAuthority(authority, "jdbc:mysql+srv://".equals(prefix));
+        validateMySqlCatalog(rawCatalog);
+        if (queryIndex >= 0) {
+            validateMySqlQuery(query);
+        }
+    }
+
+    private static void validateMySqlAuthority(String authority, boolean srv) {
+        if (authority.indexOf('@') >= 0) {
+            throw new IllegalStateException(
+                    "Managed local MySQL URL must not embed credentials; configure username and password separately");
+        }
+        String[] hosts = authority.split(",", -1);
+        if (srv && hosts.length != 1) {
+            throw new IllegalStateException("Managed local jdbc:mysql+srv:// URL accepts a single SRV host");
+        }
+        for (String host : hosts) {
+            var matcher = host.startsWith("[")
+                    ? IPV6_PORT_PATTERN.matcher(host)
+                    : HOST_PORT_PATTERN.matcher(host);
+            if (!matcher.matches()) {
+                throw new IllegalStateException("Managed local MySQL URL contains an invalid host specification");
+            }
+            String portGroup = matcher.group(1);
+            if (portGroup != null) {
+                if (srv) {
+                    throw new IllegalStateException("Managed local jdbc:mysql+srv:// URL cannot include a port");
+                }
+                int port = Integer.parseInt(portGroup);
+                if (port < 1 || port > 65_535) {
+                    throw new IllegalStateException("Managed local MySQL URL port must be between 1 and 65535");
+                }
+            }
+        }
+    }
+
+    private static void validateMySqlCatalog(String rawCatalog) {
+        if (rawCatalog.isEmpty() || rawCatalog.indexOf('/') >= 0) {
+            throw new IllegalStateException("Managed local MySQL URL must specify a single non-empty database name");
+        }
+        String decoded = decodePercentStrict(rawCatalog, "database name");
+        if (decoded.isEmpty() || decoded.indexOf('/') >= 0 || containsControlOrWhitespace(decoded)) {
+            throw new IllegalStateException(
+                    "Managed local MySQL URL database name cannot be empty or contain '/', whitespace, or control characters");
+        }
+        if (SYSTEM_CATALOGS.contains(decoded.toLowerCase(Locale.ROOT))) {
+            throw new IllegalStateException("Managed local MySQL URL cannot target a MySQL system catalog");
+        }
+    }
+
+    private static boolean containsControlOrWhitespace(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            char ch = value.charAt(i);
+            if (ch <= 0x20 || ch == 0x7F) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void validateMySqlQuery(String query) {
+        if (query.isEmpty()) {
+            return;
+        }
+        for (String pair : query.split("&", -1)) {
+            if (pair.isEmpty()) {
+                continue;
+            }
+            int eq = pair.indexOf('=');
+            String rawKey = eq < 0 ? pair : pair.substring(0, eq);
+            String decodedKey = decodePercentStrict(rawKey, "query parameter");
+            String normalizedRaw = rawKey.trim().toLowerCase(Locale.ROOT);
+            String normalizedDecoded = decodedKey.trim().toLowerCase(Locale.ROOT);
+            if (DISALLOWED_MYSQL_QUERY_PARAMS.contains(normalizedRaw)
+                    || DISALLOWED_MYSQL_QUERY_PARAMS.contains(normalizedDecoded)) {
+                throw new IllegalStateException(
+                        "Managed local MySQL URL disallows query parameter: " + normalizedDecoded);
+            }
+        }
+    }
+
+    private static String decodePercentStrict(String value, String label) {
+        try {
+            return URLDecoder.decode(value.replace("+", "%2B"), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException invalid) {
+            throw new IllegalStateException(
+                    "Managed local MySQL URL has invalid percent-encoding in " + label, invalid);
+        }
     }
 
     private static void requirePrivateDirectory(Path directory) throws IOException {

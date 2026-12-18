@@ -1046,4 +1046,27 @@ describe('managed-local diagnostics routes & helpers', () => {
       });
     }
   });
+
+  it('reports databaseEngine=mysql, databaseTarget, and databaseBytes=null in MySQL mode', async () => {
+    await writeFile(path.join(dataDir, 'logs', 'server.log'), 'mysql-ready\n');
+    const status = await collectManagedLocalOpsStatus(
+      makeOptions({
+        localOps: {
+          startedAt: '2026-12-18T00:00:00.000Z',
+          javaPid: process.pid,
+          harnessPid: process.pid,
+          databaseEngine: 'mysql',
+          databaseTarget: 'mysql://127.0.0.1:3306/qwen_managed_agent',
+          redactedSecrets: Object.values(SECRETS),
+        },
+      }),
+    );
+    expect(status.storage.status).toBe('ok');
+    expect(status.storage.databaseEngine).toBe('mysql');
+    expect(status.storage.databaseTarget).toBe(
+      'mysql://127.0.0.1:3306/qwen_managed_agent',
+    );
+    expect(status.storage.databaseBytes).toBeNull();
+    expect(status.storage.logsBytes).toBeGreaterThan(0);
+  });
 });

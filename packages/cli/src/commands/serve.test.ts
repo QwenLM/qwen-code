@@ -1751,6 +1751,54 @@ describe('serve rate limit env parsing', () => {
     expect(stderr).not.toContain('managed-flag-secret');
     expect(mockRunManagedLocalServe).toHaveBeenCalledOnce();
   });
+
+  it('warns on --managed-db-password without echoing it and requires --managed for --managed-db-* flags', async () => {
+    const stderrWrites: string[] = [];
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      stderrWrites.push(String(chunk));
+      return true;
+    });
+    vi.spyOn(process, 'exit').mockImplementation((code) => {
+      throw new Error(`process.exit(${code}) called`);
+    });
+    mockRunManagedLocalServe.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:4170/',
+      finished: Promise.resolve(0),
+      close: vi.fn(),
+    });
+
+    const handler = serveCommand.handler;
+    if (!handler) throw new Error('serve handler missing');
+    const argv = buildParser().parseSync(
+      '--managed --port 0 --managed-db-url jdbc:mysql://127.0.0.1:3306/app --managed-db-username qwen --managed-db-password top-secret-db-pass',
+    );
+    await expect(
+      handler(argv as Parameters<typeof handler>[0]),
+    ).rejects.toThrow('process.exit(1) called');
+    const stderr = stderrWrites.join('');
+    expect(stderr).toContain(
+      'qwen serve: --managed-db-password is visible in the process command line',
+    );
+    expect(stderr).not.toContain('top-secret-db-pass');
+    expect(mockRunManagedLocalServe).toHaveBeenCalledWith(
+      expect.objectContaining({
+        databaseUrl: 'jdbc:mysql://127.0.0.1:3306/app',
+        databaseUsername: 'qwen',
+        databasePassword: 'top-secret-db-pass',
+      }),
+    );
+
+    stderrWrites.length = 0;
+    const withoutManaged = buildParser().parseSync(
+      '--port 0 --managed-db-url jdbc:mysql://127.0.0.1:3306/app',
+    );
+    await expect(
+      handler(withoutManaged as Parameters<typeof handler>[0]),
+    ).rejects.toThrow('process.exit(1) called');
+    expect(stderrWrites.join('')).toContain(
+      'qwen serve: --managed-db-url requires --managed.',
+    );
+  });
 });
 
 describe('maybeOpenWebShellBrowser', () => {

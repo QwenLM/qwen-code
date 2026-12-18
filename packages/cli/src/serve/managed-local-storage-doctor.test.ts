@@ -852,5 +852,60 @@ describe.skipIf(process.platform === 'win32')(
       ).toBeUndefined();
       expect(await computeRuntimeFileFingerprint(undefined)).toBeUndefined();
     });
+
+    it('diagnoses MySQL startup failures with MySQL guidance and redacts secrets', async () => {
+      temporary = await mkdtemp(
+        path.join(os.tmpdir(), 'managed-local-mysql-diag-'),
+      );
+      const directory = path.join(temporary, 'data');
+      await mkdir(path.join(directory, 'logs'), {
+        recursive: true,
+        mode: 0o700,
+      });
+      await chmod(directory, 0o700);
+      const logPath = path.join(directory, 'logs', 'server.log');
+      const target = 'mysql://127.0.0.1:3306/qwen_managed_agent';
+
+      const cases = [
+        [
+          'mysql-auth-failed',
+          'SQLException: Access denied for user qwen (using password: YES) leak=my-secret-pw\n',
+        ],
+        [
+          'mysql-catalog-invalid',
+          "SQLSyntaxErrorException: Unknown database 'qwen_managed_agent'\n",
+        ],
+        [
+          'mysql-connection-failed',
+          'com.mysql.cj.jdbc.exceptions.CommunicationsException: Communications link failure\n',
+        ],
+        [
+          'mysql-session-requirements',
+          'IllegalStateException: Managed schema requires READ COMMITTED transaction isolation\n',
+        ],
+        [
+          'schema-version-newer',
+          'IllegalStateException: Database schema version 99 is newer than or unsupported by this build\n',
+        ],
+      ] as const;
+
+      for (const [expectedKind, logLine] of cases) {
+        await writeFile(logPath, logLine, { mode: 0o600 });
+        const diagnosis = await diagnoseManagedLocalStartupFailure({
+          dataDirectory: directory,
+          logPath,
+          databaseEngine: 'mysql',
+          databaseTarget: target,
+          redactedSecrets: ['my-secret-pw'],
+        });
+        expect(diagnosis?.kind).toBe(expectedKind);
+        expect(diagnosis?.title).not.toContain('H2');
+        expect(diagnosis?.formattedMessage).not.toContain('my-secret-pw');
+        expect(diagnosis?.formattedMessage).not.toContain('database/managed');
+        if (expectedKind === 'mysql-auth-failed') {
+          expect(diagnosis?.excerpt).toContain('[REDACTED]');
+        }
+      }
+    });
   },
 );

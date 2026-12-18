@@ -206,5 +206,78 @@ describe.skipIf(process.platform === 'win32')(
       expect(rebuilt.storageBackup.backupPath).toBeDefined();
       await rebuilt.release();
     });
+
+    it('skips database/ in MySQL mode and refuses cross-backend or cross-catalog data directory reuse', async () => {
+      temporary = await mkdtemp(path.join(os.tmpdir(), 'managed-local-mysql-'));
+      const mysqlDir = path.join(temporary, 'mysql-data');
+      const mysqlA = {
+        engine: 'mysql' as const,
+        url: 'jdbc:mysql://127.0.0.1:3306/qwen_a',
+        username: 'qwen',
+        password: 'pw',
+        displayTarget: 'mysql://127.0.0.1:3306/qwen_a',
+      };
+      const mysqlB = {
+        engine: 'mysql' as const,
+        url: 'jdbc:mysql://127.0.0.1:3306/qwen_b',
+        username: 'qwen',
+        password: 'pw',
+        displayTarget: 'mysql://127.0.0.1:3306/qwen_b',
+      };
+
+      const opened = await openManagedLocalState(mysqlDir, {
+        cliVersion: '0.31.0',
+        database: mysqlA,
+      });
+      expect(opened.storageBackup.backupCreated).toBe(false);
+      await expect(
+        stat(path.join(opened.directory, 'database')),
+      ).rejects.toThrow();
+      const meta = await opened.markStartupReady();
+      expect(meta.databaseEngine).toBe('mysql');
+      expect(meta.databaseTarget).toBe('mysql://127.0.0.1:3306/qwen_a');
+      await opened.release();
+
+      // Reopening with same MySQL target succeeds.
+      const reopened = await openManagedLocalState(mysqlDir, {
+        cliVersion: '0.31.0',
+        database: mysqlA,
+      });
+      await reopened.release();
+
+      // Switching to H2 on a MySQL-bound directory is rejected without creating database/.
+      await expect(
+        openManagedLocalState(mysqlDir, { cliVersion: '0.31.0' }),
+      ).rejects.toThrow(/bound to MySQL/u);
+      await expect(stat(path.join(mysqlDir, 'database'))).rejects.toThrow();
+
+      // Switching to a different MySQL catalog on the same directory is rejected.
+      await expect(
+        openManagedLocalState(mysqlDir, {
+          cliVersion: '0.31.0',
+          database: mysqlB,
+        }),
+      ).rejects.toThrow(
+        /bound to MySQL database mysql:\/\/127\.0\.0\.1:3306\/qwen_a/u,
+      );
+
+      // Opening an existing H2 directory in MySQL mode is rejected.
+      const h2Dir = path.join(temporary, 'h2-data');
+      const h2 = await openManagedLocalState(h2Dir, { cliVersion: '0.31.0' });
+      await writeFile(
+        path.join(h2.directory, 'database', 'managed.mv.db'),
+        Buffer.from('H2-DATA'),
+        { mode: 0o600 },
+      );
+      await h2.markStartupReady();
+      await h2.release();
+
+      await expect(
+        openManagedLocalState(h2Dir, {
+          cliVersion: '0.31.0',
+          database: mysqlA,
+        }),
+      ).rejects.toThrow(/already belongs to an embedded H2 database/u);
+    });
   },
 );

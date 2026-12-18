@@ -1496,8 +1496,30 @@ export async function runManagedLocalDev(
     return { exitCode: 0, dryRun: true, plan };
   }
 
+  const redactedLaunchArgs = [];
+  for (let i = 0; i < launchArgs.length; i += 1) {
+    const arg = launchArgs[i];
+    if (arg === '--managed-db-password' || arg === '--token') {
+      redactedLaunchArgs.push(arg);
+      if (i + 1 < launchArgs.length) {
+        redactedLaunchArgs.push('[REDACTED]');
+        i += 1;
+      }
+      continue;
+    }
+    if (arg.startsWith('--managed-db-password=')) {
+      redactedLaunchArgs.push('--managed-db-password=[REDACTED]');
+      continue;
+    }
+    if (arg.startsWith('--token=')) {
+      redactedLaunchArgs.push('--token=[REDACTED]');
+      continue;
+    }
+    redactedLaunchArgs.push(arg);
+  }
+
   log(
-    `[dev:managed-local] Starting: ${path.basename(nodeExecPath)} ${launchArgs.join(' ')}`,
+    `[dev:managed-local] Starting: ${path.basename(nodeExecPath)} ${redactedLaunchArgs.join(' ')}`,
   );
   return await new Promise((resolve, reject) => {
     const child = spawnServer(nodeExecPath, launchArgs, {

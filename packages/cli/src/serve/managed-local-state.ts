@@ -21,6 +21,7 @@ import { createServer } from 'node:net';
 import lockfile from 'proper-lockfile';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { getServeHost } from '@qwen-code/serve/host.js';
+import type { ManagedLocalDatabaseConfig } from './managed-local-database.js';
 import {
   computeRuntimeFileFingerprint,
   diagnoseManagedLocalStartupFailure,
@@ -107,6 +108,8 @@ export interface OpenManagedLocalStateOptions {
   cliVersion?: string;
   serverJarPath?: string;
   runtimeFingerprint?: string;
+  database?: ManagedLocalDatabaseConfig;
+  redactedSecrets?: readonly string[];
 }
 
 export interface ManagedLocalStateHandle {
@@ -217,22 +220,13 @@ export async function openManagedLocalState(
       });
       await rename(temporary, file);
     }
-    for (const child of [
-      'database',
-      'runtime',
-      'worker-home',
-      'harness',
-      'workspaces',
-      'legacy',
-      'logs',
-    ]) {
-      const target = path.join(canonical, child);
-      await mkdir(target, { recursive: true, mode: 0o700 });
-      const metadata = await lstat(target);
-      if (!metadata.isDirectory() || metadata.isSymbolicLink()) {
-        throw new Error(`Managed ${child} must be a private directory.`);
-      }
-      await chmod(target, 0o700);
+    const database = options?.database ?? { engine: 'h2' as const };
+    const databaseTarget =
+      database.engine === 'mysql' ? database.displayTarget : undefined;
+    if (database.engine === 'h2' && canonical.includes(';')) {
+      throw new Error(
+        'Managed data directory path cannot contain ";" because it is embedded in the local H2 JDBC URL.',
+      );
     }
     const cliVersion =
       options?.cliVersion ?? (await getServeHost().getVersion());
@@ -244,8 +238,31 @@ export async function openManagedLocalState(
       {
         cliVersion,
         runtimeFingerprint,
+        databaseEngine: database.engine,
+        databaseTarget,
       },
     );
+    const subdirectories =
+      database.engine === 'mysql'
+        ? ['runtime', 'worker-home', 'harness', 'workspaces', 'legacy', 'logs']
+        : [
+            'database',
+            'runtime',
+            'worker-home',
+            'harness',
+            'workspaces',
+            'legacy',
+            'logs',
+          ];
+    for (const child of subdirectories) {
+      const target = path.join(canonical, child);
+      await mkdir(target, { recursive: true, mode: 0o700 });
+      const metadata = await lstat(target);
+      if (!metadata.isDirectory() || metadata.isSymbolicLink()) {
+        throw new Error(`Managed ${child} must be a private directory.`);
+      }
+      await chmod(target, 0o700);
+    }
     return {
       directory: canonical,
       state,
@@ -254,6 +271,8 @@ export async function openManagedLocalState(
         recordManagedLocalStorageReady(canonical, {
           cliVersion,
           runtimeFingerprint,
+          databaseEngine: database.engine,
+          databaseTarget,
           backupPath: storageBackup.backupPath,
           backupCreatedAt: storageBackup.backupCreatedAt,
           backupReason: storageBackup.backupReason,
@@ -270,6 +289,9 @@ export async function openManagedLocalState(
           backupPath:
             storageBackup.backupPath ?? storageBackup.latestBackupPath,
           originalError,
+          databaseEngine: database.engine,
+          databaseTarget,
+          redactedSecrets: options?.redactedSecrets,
         }),
       release,
     };

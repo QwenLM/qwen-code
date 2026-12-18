@@ -18,6 +18,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
   'managedLocalOps.title': 'Local Managed runtime',
   'managedLocalOps.subtitle':
     'Java control plane, Hosted Harness, H2 storage, and restart lease takeover',
+  'managedLocalOps.subtitleMysql':
+    'Java control plane, Hosted Harness, MySQL storage, and restart lease takeover',
   'managedLocalOps.refresh': 'Refresh',
   'managedLocalOps.refreshing': 'Refreshing…',
   'managedLocalOps.loading': 'Loading local Managed diagnostics…',
@@ -50,6 +52,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
   'managedLocalOps.storage.title': 'Managed storage',
   'managedLocalOps.storage.dataDir': 'Data directory',
   'managedLocalOps.storage.totalSize': 'Total data size',
+  'managedLocalOps.storage.databaseBackend': 'Database',
   'managedLocalOps.storage.databaseSize': 'H2 database',
   'managedLocalOps.storage.logsSize': 'Log files',
   'managedLocalOps.storage.diskFree': 'Disk available',
@@ -97,6 +100,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'managedLocalOps.title': '本地 Managed 运行态运维',
   'managedLocalOps.subtitle':
     'Java 控制面、Hosted Harness、H2 存储与重启租约接管状态',
+  'managedLocalOps.subtitleMysql':
+    'Java 控制面、Hosted Harness、MySQL 存储与重启租约接管状态',
   'managedLocalOps.refresh': '刷新',
   'managedLocalOps.refreshing': '刷新中…',
   'managedLocalOps.loading': '正在加载本地 Managed 诊断信息…',
@@ -129,6 +134,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'managedLocalOps.storage.title': 'Managed 数据与存储',
   'managedLocalOps.storage.dataDir': '数据目录',
   'managedLocalOps.storage.totalSize': '数据目录总计',
+  'managedLocalOps.storage.databaseBackend': '数据库',
   'managedLocalOps.storage.databaseSize': 'H2 数据库',
   'managedLocalOps.storage.logsSize': '日志文件',
   'managedLocalOps.storage.diskFree': '磁盘余量',
@@ -174,6 +180,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'managedLocalOps.title': '本機 Managed 執行態維運',
   'managedLocalOps.subtitle':
     'Java 控制面、Hosted Harness、H2 儲存與重啟租約接管狀態',
+  'managedLocalOps.subtitleMysql':
+    'Java 控制面、Hosted Harness、MySQL 儲存與重啟租約接管狀態',
   'managedLocalOps.refresh': '重新整理',
   'managedLocalOps.refreshing': '重新整理中…',
   'managedLocalOps.loading': '正在載入本機 Managed 診斷資訊…',
@@ -207,6 +215,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'managedLocalOps.storage.title': 'Managed 資料與儲存',
   'managedLocalOps.storage.dataDir': '資料目錄',
   'managedLocalOps.storage.totalSize': '資料目錄總計',
+  'managedLocalOps.storage.databaseBackend': '資料庫',
   'managedLocalOps.storage.databaseSize': 'H2 資料庫',
   'managedLocalOps.storage.logsSize': '日誌檔案',
   'managedLocalOps.storage.diskFree': '磁碟可用空間',
@@ -252,6 +261,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
   'managedLocalOps.title': 'Локальная среда Managed',
   'managedLocalOps.subtitle':
     'Контрольная плоскость Java, Hosted Harness, хранилище H2 и перехват аренды при перезапуске',
+  'managedLocalOps.subtitleMysql':
+    'Контрольная плоскость Java, Hosted Harness, хранилище MySQL и перехват аренды при перезапуске',
   'managedLocalOps.refresh': 'Обновить',
   'managedLocalOps.refreshing': 'Обновление…',
   'managedLocalOps.loading': 'Загрузка локальной диагностики Managed…',
@@ -285,6 +296,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
   'managedLocalOps.storage.title': 'Локальное хранилище Managed',
   'managedLocalOps.storage.dataDir': 'Каталог данных',
   'managedLocalOps.storage.totalSize': 'Общий объём данных',
+  'managedLocalOps.storage.databaseBackend': 'База данных',
   'managedLocalOps.storage.databaseSize': 'База данных H2',
   'managedLocalOps.storage.logsSize': 'Файлы журналов',
   'managedLocalOps.storage.diskFree': 'Свободно на диске',
@@ -333,6 +345,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
   'managedLocalOps.title': 'تشغيل Managed المحلي',
   'managedLocalOps.subtitle':
     'مستوى تحكم Java وHosted Harness وتخزين H2 وتولي عقد الإيجار بعد إعادة التشغيل',
+  'managedLocalOps.subtitleMysql':
+    'مستوى تحكم Java وHosted Harness وتخزين MySQL وتولي عقد الإيجار بعد إعادة التشغيل',
   'managedLocalOps.refresh': 'تحديث',
   'managedLocalOps.refreshing': 'جارٍ التحديث…',
   'managedLocalOps.loading': 'جارٍ تحميل تشخيصات Managed المحلية…',
@@ -366,6 +380,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
   'managedLocalOps.storage.title': 'تخزين Managed المحلي',
   'managedLocalOps.storage.dataDir': 'دليل البيانات',
   'managedLocalOps.storage.totalSize': 'إجمالي حجم البيانات',
+  'managedLocalOps.storage.databaseBackend': 'قاعدة البيانات',
   'managedLocalOps.storage.databaseSize': 'قاعدة بيانات H2',
   'managedLocalOps.storage.logsSize': 'ملفات السجلات',
   'managedLocalOps.storage.diskFree': 'المساحة المتاحة على القرص',

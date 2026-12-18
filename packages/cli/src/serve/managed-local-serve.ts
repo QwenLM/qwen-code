@@ -19,6 +19,11 @@ import {
   HOSTED_HARNESS_HEALTH_FORMAT,
 } from './hosted-harness-health.js';
 import {
+  MANAGED_LOCAL_MYSQL_DRIVER,
+  resolveManagedLocalDatabaseConfig,
+  type ManagedLocalDatabaseConfig,
+} from './managed-local-database.js';
+import {
   buildFrontDoorRunQwenServeOptions,
   parseManagedLocalApprovalMode,
   resolveManagedLocalFrontDoorToken,
@@ -73,6 +78,7 @@ export function managedLocalJavaEnvironment(
   models: readonly ManagedLocalModel[] = [],
   approvalMode: ManagedLocalApprovalMode = 'default',
   assetManifestPaths?: { mcpManifestPath: string; hookManifestPath: string },
+  database: ManagedLocalDatabaseConfig = { engine: 'h2' },
 ): NodeJS.ProcessEnv {
   const resolvedApprovalMode = parseManagedLocalApprovalMode(approvalMode);
   const environment = Object.fromEntries(
@@ -88,6 +94,7 @@ export function managedLocalJavaEnvironment(
         !normalized.startsWith('SPRING_') &&
         !normalized.startsWith('SERVER_') &&
         !normalized.startsWith('MANAGEMENT_') &&
+        !normalized.startsWith('QWEN_MANAGED_LOCAL_DB_') &&
         (!normalized.startsWith('QWEN_MANAGED_AGENT_') ||
           normalized.startsWith('QWEN_MANAGED_AGENT_TELEMETRY_')) &&
         !normalized.startsWith('QWEN_HOSTED_') &&
@@ -97,6 +104,14 @@ export function managedLocalJavaEnvironment(
   );
   return {
     ...environment,
+    ...(database.engine === 'mysql'
+      ? {
+          SPRING_DATASOURCE_URL: database.url,
+          SPRING_DATASOURCE_DRIVER_CLASS_NAME: MANAGED_LOCAL_MYSQL_DRIVER,
+          SPRING_DATASOURCE_USERNAME: database.username,
+          SPRING_DATASOURCE_PASSWORD: database.password,
+        }
+      : {}),
     SPRING_APPLICATION_JSON: JSON.stringify({
       'server.address': '127.0.0.1',
       'server.port': String(state.javaPort),
@@ -224,12 +239,25 @@ export async function runManagedLocalServe(
     validateAndCanonicalizeWorkspaceInput(entry),
   );
   validateDistinctNonNestedWorkspaces(canonicalWorkspaces);
+  const database = await resolveManagedLocalDatabaseConfig({
+    databaseUrl: options.databaseUrl,
+    databaseUsername: options.databaseUsername,
+    databasePassword: options.databasePassword,
+    databasePasswordFile: options.databasePasswordFile,
+  });
   const runtime = await resolveManagedLocalRuntime();
   const webShellDir = resolveWebShellDir();
   if (!webShellDir)
     throw new Error('The Managed distribution requires built WebShell assets.');
+  const databaseSecrets =
+    database.engine === 'mysql' && database.password.length > 0
+      ? [database.password]
+      : [];
   const local = await openManagedLocalState(options.dataDirectory, {
     serverJarPath: runtime.serverJar,
+    ...(database.engine === 'mysql'
+      ? { database, redactedSecrets: databaseSecrets }
+      : {}),
   });
   const { state, directory } = local;
   const children: Array<{
@@ -337,7 +365,11 @@ export async function runManagedLocalServe(
         'Public --port conflicts with a persisted private service port. Choose another public port.',
       );
     }
-    writeStdoutLine(`Starting Managed local services. Data: ${directory}`);
+    writeStdoutLine(
+      database.engine === 'mysql'
+        ? `Starting Managed local services. Data: ${directory} (MySQL: ${database.displayTarget})`
+        : `Starting Managed local services. Data: ${directory}`,
+    );
     if (local.storageBackup?.backupCreated && local.storageBackup.backupPath) {
       writeStdoutLine(
         `Created pre-upgrade H2 backup: ${local.storageBackup.backupPath}`,
@@ -355,6 +387,15 @@ export async function runManagedLocalServe(
       HOSTED_HARNESS_HEALTH_FILENAME,
     );
     rmSync(harnessHealthFile, { force: true });
+    const harnessBaseEnv = Object.fromEntries(
+      Object.entries(process.env).filter(([name]) => {
+        const normalized = name.replace(/\./g, '_').toUpperCase();
+        return (
+          !normalized.startsWith('QWEN_MANAGED_LOCAL_DB_') &&
+          !normalized.startsWith('SPRING_DATASOURCE_')
+        );
+      }),
+    );
     const harnessChild = start(
       'harness',
       process.execPath,
@@ -369,7 +410,7 @@ export async function runManagedLocalServe(
         harnessDir,
       ],
       {
-        ...process.env,
+        ...harnessBaseEnv,
         OTEL_SERVICE_NAME:
           process.env['QWEN_HOSTED_HARNESS_OTEL_SERVICE_NAME'] ??
           (process.env['OTEL_SERVICE_NAME']
@@ -399,6 +440,7 @@ export async function runManagedLocalServe(
         models,
         approvalMode,
         assetManifestPaths,
+        database,
       ),
       false,
     );
@@ -530,6 +572,10 @@ export async function runManagedLocalServe(
             startedAt,
             javaPid: serverChild.pid,
             harnessPid: harnessChild.pid,
+            databaseEngine: database.engine,
+            ...(database.engine === 'mysql'
+              ? { databaseTarget: database.displayTarget }
+              : {}),
             redactedSecrets: [
               state.publicToken,
               state.signingKey,
@@ -537,6 +583,7 @@ export async function runManagedLocalServe(
               state.brokerToken,
               state.writerBindingKey,
               state.runtimeCredentialKey,
+              ...databaseSecrets,
             ],
           },
         },
