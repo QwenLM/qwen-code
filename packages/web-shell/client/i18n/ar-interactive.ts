@@ -2563,6 +2563,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
       `${v?.['count']} عميل`,
     ),
   'sidebar.running': 'قيد التشغيل',
+  'retryStatus.compact': (v) => {
+    const reason = v?.['reason'];
+    return `إعادة المحاولة (${v?.attempt ?? 0}/${v?.maxRetries ?? 0}${reason ? ` · ${reason}` : ''})`;
+  },
   'sidebar.activeWork': 'عمل نشط',
   'sidebar.activityUnknown': 'نشاط الخلفية غير معروف',
   'sidebar.waitingForApproval': 'في انتظار الموافقة',
@@ -4003,6 +4007,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'status.disconnected': 'غير متصل',
   'stream.cancel': 'esc للإلغاء',
   'stream.cancelArmed': 'اضغط Esc مرة أخرى للإيقاف',
+  'stream.retryNow': 'أعد المحاولة الآن',
+  'stream.retryStatus': (v) =>
+    `إعادة المحاولة ${v?.['attempt'] ?? 0}/${v?.['maxRetries'] ?? 0} · ${v?.['remaining'] ?? '0s'}`,
+  'stream.retryStatusTitle': (v) =>
+    `إعادة المحاولة ${v?.['attempt'] ?? 0} من ${v?.['maxRetries'] ?? 0} خلال ${v?.['remaining'] ?? '0s'}`,
   'stream.tokens': (v) => `${v?.['count'] ?? 0} رمز`,
   'waitingGame.title': 'استرخِ قليلًا',
   'waitingGame.activityTitle': 'نشاط الأسئلة والأجوبة',
