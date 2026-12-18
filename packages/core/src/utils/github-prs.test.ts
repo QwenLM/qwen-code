@@ -3397,6 +3397,7 @@ describe('GitHub PR comment activity', () => {
     // Pin bounded GraphQL page sizes so reviews/comments cannot regress to 100x100
     // while reviewThreads stays bounded at last: 100 with first: 1 review-state probe.
     const queryArg = args.find((a) => a.startsWith('query=')) ?? '';
+    expect(queryArg).toContain('reviewDecision');
     expect(queryArg).toContain('comments(last: 15)');
     // Anchor updatedAt to the conversation-comment connection: the parser reads
     // it first and only falls back to createdAt, so moving it to the review
