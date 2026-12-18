@@ -223,11 +223,15 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
   'sessionsOverview.sidePaneClose': 'Close side panel',
   'sessionsOverview.sidePaneOpenFull': 'Open full screen',
   'sessionsOverview.sidePaneOpenNewTab': 'Open in new tab',
+  'sessionsOverview.sidePaneMoreActions': 'More actions',
   'sessionsOverview.sidePanePrevious': 'Previous session (Alt+↑)',
   'sessionsOverview.sidePaneNext': 'Next session (Alt+↓)',
   'sessionsOverview.sidePaneResize': 'Resize session overview and side panel',
   'sessionsOverview.sidePaneError': 'Failed to render session',
   'sessionsOverview.sidePaneArchivedNotice': 'This session was archived.',
+  'sessionsOverview.sidePaneQueueDone': 'Current queue is clear.',
+  'sessionsOverview.staleRetainedNotice':
+    'Showing last loaded sessions; data may be out of date.',
   'sessionsOverview.fleet.providerFilterLabel': 'Filter by session source',
   'sessionsOverview.fleet.provider.all': 'All',
   'sessionsOverview.fleet.provider.local': 'Local',
@@ -303,6 +307,45 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.partialSignal.localGit': 'shared local git',
   'sessionsOverview.fleet.truncatedNotice': (v) =>
     `Showing the first ${v?.['count'] ?? 0} active Managed sessions.`,
+  'sessionsOverview.mobile.filters': 'Filters',
+  'sessionsOverview.mobile.filtersWithCount': (v) =>
+    `Filters (${v?.['count'] ?? 0} active)`,
+  'sessionsOverview.mobile.clearSearch': 'Clear search',
+  'sessionsOverview.mobile.moreStatuses': 'More',
+  'sessionsOverview.mobile.resetFilters': 'Reset',
+  'sessionsOverview.mobile.sectionStatus': 'Status',
+  'sessionsOverview.mobile.sectionModel': 'Model & channel',
+  'sessionsOverview.mobile.sectionGrouping': 'Grouping',
+  'sessionsOverview.mobile.groupFlat': 'Flat',
+  'sessionsOverview.mobile.groupParent': 'Parent & sub-sessions',
+  'sessionsOverview.mobile.sectionSorting': 'Sort',
+  'sessionsOverview.mobile.sortPriority': 'Priority (default)',
+  'sessionsOverview.mobile.sortNewest': 'Recently updated',
+  'sessionsOverview.mobile.sortOldest': 'Oldest updated',
+  'sessionsOverview.mobile.showSessions': (v) =>
+    `Show ${plural(v?.['count'], 'session')}`,
+  'sessionsOverview.triage.label': 'Session triage',
+  'sessionsOverview.triage.actionable': (v) =>
+    `Actionable ${v?.['count'] ?? 0}`,
+  'sessionsOverview.triage.question': 'Questions',
+  'sessionsOverview.triage.approval': 'Approvals',
+  'sessionsOverview.triage.error': 'Errors',
+  'sessionsOverview.triage.prAttention': 'PR needs action',
+  'sessionsOverview.mobile.selectMode': 'Select sessions',
+  'sessionsOverview.mobile.cancelSelection': 'Cancel selection',
+  'sessionsOverview.mobile.selectedCount': (v) =>
+    `Selected ${v?.['count'] ?? 0}`,
+  'sessionsOverview.mobile.selectedHiddenCollapsed': (v) =>
+    `${v?.['count'] ?? 0} collapsed`,
+  'sessionsOverview.mobile.selectAll': 'Select all',
+  'sessionsOverview.mobile.clearSelection': 'Clear selection',
+  'sessionsOverview.mobile.moreBatchActions': 'More batch actions',
+  'sessionsOverview.mobile.selectionBar': 'Batch selection',
+  'sessionsOverview.mobile.sectionPageSize': 'Per page',
+  'sessionsOverview.mobile.loadMore': (v) =>
+    `Load more (${v?.['count'] ?? 0} remaining)`,
+  'sessionsOverview.mobile.loadedProgress': (v) =>
+    `Showing ${v?.['count'] ?? 0} of ${v?.['total'] ?? 0}`,
 };
 
 export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
@@ -503,11 +546,15 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.sidePaneClose': '关闭右侧会话',
   'sessionsOverview.sidePaneOpenFull': '全屏打开',
   'sessionsOverview.sidePaneOpenNewTab': '新标签页打开',
+  'sessionsOverview.sidePaneMoreActions': '更多操作',
   'sessionsOverview.sidePanePrevious': '上一条会话 (Alt+↑)',
   'sessionsOverview.sidePaneNext': '下一条会话 (Alt+↓)',
   'sessionsOverview.sidePaneResize': '调整总览与右侧会话宽度比例',
   'sessionsOverview.sidePaneError': '会话渲染失败',
   'sessionsOverview.sidePaneArchivedNotice': '该会话已归档。',
+  'sessionsOverview.sidePaneQueueDone': '当前队列已处理完',
+  'sessionsOverview.staleRetainedNotice':
+    '当前显示的是上次加载的会话，数据可能已过期。',
   'sessionsOverview.fleet.providerFilterLabel': '按会话来源筛选',
   'sessionsOverview.fleet.provider.all': '全部',
   'sessionsOverview.fleet.provider.local': '本地',
@@ -578,6 +625,43 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.partialSignal.localGit': '共享本地 Git',
   'sessionsOverview.fleet.truncatedNotice': (v) =>
     `仅显示前 ${v?.['count'] ?? 0} 个活跃托管会话。`,
+  'sessionsOverview.mobile.filters': '筛选',
+  'sessionsOverview.mobile.filtersWithCount': (v) =>
+    `筛选（已启用 ${v?.['count'] ?? 0} 项）`,
+  'sessionsOverview.mobile.clearSearch': '清除搜索',
+  'sessionsOverview.mobile.moreStatuses': '更多状态',
+  'sessionsOverview.mobile.resetFilters': '重置',
+  'sessionsOverview.mobile.sectionStatus': '状态',
+  'sessionsOverview.mobile.sectionModel': '模型与渠道',
+  'sessionsOverview.mobile.sectionGrouping': '分组',
+  'sessionsOverview.mobile.groupFlat': '平铺',
+  'sessionsOverview.mobile.groupParent': '父子会话',
+  'sessionsOverview.mobile.sectionSorting': '排序',
+  'sessionsOverview.mobile.sortPriority': '优先级（默认）',
+  'sessionsOverview.mobile.sortNewest': '最近更新',
+  'sessionsOverview.mobile.sortOldest': '最久未更新',
+  'sessionsOverview.mobile.showSessions': (v) =>
+    `显示 ${v?.['count'] ?? 0} 个会话`,
+  'sessionsOverview.triage.label': '待处理汇总',
+  'sessionsOverview.triage.actionable': (v) => `待处理 ${v?.['count'] ?? 0}`,
+  'sessionsOverview.triage.question': '待回答',
+  'sessionsOverview.triage.approval': '待审批',
+  'sessionsOverview.triage.error': '报错',
+  'sessionsOverview.triage.prAttention': 'PR 需处理',
+  'sessionsOverview.mobile.selectMode': '选择会话',
+  'sessionsOverview.mobile.cancelSelection': '取消选择',
+  'sessionsOverview.mobile.selectedCount': (v) => `已选 ${v?.['count'] ?? 0}`,
+  'sessionsOverview.mobile.selectedHiddenCollapsed': (v) =>
+    `含 ${v?.['count'] ?? 0} 个折叠项`,
+  'sessionsOverview.mobile.selectAll': '全选',
+  'sessionsOverview.mobile.clearSelection': '清空',
+  'sessionsOverview.mobile.moreBatchActions': '更多批量操作',
+  'sessionsOverview.mobile.selectionBar': '批量选择',
+  'sessionsOverview.mobile.sectionPageSize': '每页数量',
+  'sessionsOverview.mobile.loadMore': (v) =>
+    `加载更多（剩余 ${v?.['count'] ?? 0}）`,
+  'sessionsOverview.mobile.loadedProgress': (v) =>
+    `已显示 ${v?.['count'] ?? 0} / ${v?.['total'] ?? 0}`,
 };
 
 export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
@@ -781,11 +865,15 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sessionsOverview.sidePaneClose': '關閉右側工作階段',
   'sessionsOverview.sidePaneOpenFull': '全螢幕開啟',
   'sessionsOverview.sidePaneOpenNewTab': '在新分頁開啟',
+  'sessionsOverview.sidePaneMoreActions': '更多操作',
   'sessionsOverview.sidePanePrevious': '上一筆工作階段 (Alt+↑)',
   'sessionsOverview.sidePaneNext': '下一筆工作階段 (Alt+↓)',
   'sessionsOverview.sidePaneResize': '調整總覽與右側工作階段寬度比例',
   'sessionsOverview.sidePaneError': '工作階段算繪失敗',
   'sessionsOverview.sidePaneArchivedNotice': '此工作階段已封存。',
+  'sessionsOverview.sidePaneQueueDone': '目前佇列已處理完成',
+  'sessionsOverview.staleRetainedNotice':
+    '目前顯示的是上次載入的工作階段，資料可能已過期。',
   'sessionsOverview.fleet.providerFilterLabel': '依工作階段來源篩選',
   'sessionsOverview.fleet.provider.all': '全部',
   'sessionsOverview.fleet.provider.local': '本機',
@@ -856,6 +944,43 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.partialSignal.localGit': '共用本機 Git',
   'sessionsOverview.fleet.truncatedNotice': (v) =>
     `僅顯示前 ${v?.['count'] ?? 0} 個活躍託管工作階段。`,
+  'sessionsOverview.mobile.filters': '篩選',
+  'sessionsOverview.mobile.filtersWithCount': (v) =>
+    `篩選（已啟用 ${v?.['count'] ?? 0} 項）`,
+  'sessionsOverview.mobile.clearSearch': '清除搜尋',
+  'sessionsOverview.mobile.moreStatuses': '更多狀態',
+  'sessionsOverview.mobile.resetFilters': '重設',
+  'sessionsOverview.mobile.sectionStatus': '狀態',
+  'sessionsOverview.mobile.sectionModel': '模型與通道',
+  'sessionsOverview.mobile.sectionGrouping': '分組',
+  'sessionsOverview.mobile.groupFlat': '平鋪',
+  'sessionsOverview.mobile.groupParent': '父子工作階段',
+  'sessionsOverview.mobile.sectionSorting': '排序',
+  'sessionsOverview.mobile.sortPriority': '優先順序（預設）',
+  'sessionsOverview.mobile.sortNewest': '最近更新',
+  'sessionsOverview.mobile.sortOldest': '最久未更新',
+  'sessionsOverview.mobile.showSessions': (v) =>
+    `顯示 ${v?.['count'] ?? 0} 個工作階段`,
+  'sessionsOverview.triage.label': '待處理總覽',
+  'sessionsOverview.triage.actionable': (v) => `待處理 ${v?.['count'] ?? 0}`,
+  'sessionsOverview.triage.question': '待回答',
+  'sessionsOverview.triage.approval': '待審批',
+  'sessionsOverview.triage.error': '錯誤',
+  'sessionsOverview.triage.prAttention': 'PR 待處理',
+  'sessionsOverview.mobile.selectMode': '選取工作階段',
+  'sessionsOverview.mobile.cancelSelection': '取消選取',
+  'sessionsOverview.mobile.selectedCount': (v) => `已選取 ${v?.['count'] ?? 0}`,
+  'sessionsOverview.mobile.selectedHiddenCollapsed': (v) =>
+    `含 ${v?.['count'] ?? 0} 個摺疊項`,
+  'sessionsOverview.mobile.selectAll': '全選',
+  'sessionsOverview.mobile.clearSelection': '清除選取',
+  'sessionsOverview.mobile.moreBatchActions': '更多批次操作',
+  'sessionsOverview.mobile.selectionBar': '批次選取',
+  'sessionsOverview.mobile.sectionPageSize': '每頁數量',
+  'sessionsOverview.mobile.loadMore': (v) =>
+    `載入更多（剩餘 ${v?.['count'] ?? 0}）`,
+  'sessionsOverview.mobile.loadedProgress': (v) =>
+    `已顯示 ${v?.['count'] ?? 0} / ${v?.['total'] ?? 0}`,
 };
 
 export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
@@ -1073,11 +1198,15 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
   'sessionsOverview.sidePaneClose': 'Закрыть боковую панель',
   'sessionsOverview.sidePaneOpenFull': 'Открыть на весь экран',
   'sessionsOverview.sidePaneOpenNewTab': 'Открыть в новой вкладке',
+  'sessionsOverview.sidePaneMoreActions': 'Ещё действия',
   'sessionsOverview.sidePanePrevious': 'Предыдущая сессия (Alt+↑)',
   'sessionsOverview.sidePaneNext': 'Следующая сессия (Alt+↓)',
   'sessionsOverview.sidePaneResize': 'Изменить ширину обзора и боковой панели',
   'sessionsOverview.sidePaneError': 'Не удалось отобразить сессию',
   'sessionsOverview.sidePaneArchivedNotice': 'Эта сессия архивирована.',
+  'sessionsOverview.sidePaneQueueDone': 'Текущая очередь обработана.',
+  'sessionsOverview.staleRetainedNotice':
+    'Показаны последние загруженные сессии; данные могут быть устаревшими.',
   'sessionsOverview.fleet.providerFilterLabel': 'Фильтр по источнику сессий',
   'sessionsOverview.fleet.provider.all': 'Все',
   'sessionsOverview.fleet.provider.local': 'Локальные',
@@ -1158,6 +1287,45 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.partialSignal.localGit': 'общий локальный Git',
   'sessionsOverview.fleet.truncatedNotice': (v) =>
     `Показаны первые ${v?.['count'] ?? 0} ${ruPlural(v?.['count'], 'активная управляемая сессия', 'активные управляемые сессии', 'активных управляемых сессий')}.`,
+  'sessionsOverview.mobile.filters': 'Фильтры',
+  'sessionsOverview.mobile.filtersWithCount': (v) =>
+    `Фильтры (активно: ${v?.['count'] ?? 0})`,
+  'sessionsOverview.mobile.clearSearch': 'Очистить поиск',
+  'sessionsOverview.mobile.moreStatuses': 'Ещё',
+  'sessionsOverview.mobile.resetFilters': 'Сбросить',
+  'sessionsOverview.mobile.sectionStatus': 'Статус',
+  'sessionsOverview.mobile.sectionModel': 'Модель и канал',
+  'sessionsOverview.mobile.sectionGrouping': 'Группировка',
+  'sessionsOverview.mobile.groupFlat': 'Списком',
+  'sessionsOverview.mobile.groupParent': 'Родитель и подсессии',
+  'sessionsOverview.mobile.sectionSorting': 'Сортировка',
+  'sessionsOverview.mobile.sortPriority': 'Приоритет (по умолчанию)',
+  'sessionsOverview.mobile.sortNewest': 'Недавно обновлённые',
+  'sessionsOverview.mobile.sortOldest': 'Давно не обновлялись',
+  'sessionsOverview.mobile.showSessions': (v) =>
+    `Показать ${v?.['count'] ?? 0} ${ruPlural(v?.['count'], 'сессию', 'сессии', 'сессий')}`,
+  'sessionsOverview.triage.label': 'Требующие внимания',
+  'sessionsOverview.triage.actionable': (v) =>
+    `Требуют действия: ${v?.['count'] ?? 0}`,
+  'sessionsOverview.triage.question': 'Вопросы',
+  'sessionsOverview.triage.approval': 'Одобрения',
+  'sessionsOverview.triage.error': 'Ошибки',
+  'sessionsOverview.triage.prAttention': 'PR требует действий',
+  'sessionsOverview.mobile.selectMode': 'Выбрать сеансы',
+  'sessionsOverview.mobile.cancelSelection': 'Отмена выбора',
+  'sessionsOverview.mobile.selectedCount': (v) =>
+    `Выбрано: ${v?.['count'] ?? 0}`,
+  'sessionsOverview.mobile.selectedHiddenCollapsed': (v) =>
+    `В свёрнутых: ${v?.['count'] ?? 0}`,
+  'sessionsOverview.mobile.selectAll': 'Выбрать все',
+  'sessionsOverview.mobile.clearSelection': 'Очистить выбор',
+  'sessionsOverview.mobile.moreBatchActions': 'Другие массовые действия',
+  'sessionsOverview.mobile.selectionBar': 'Массовый выбор',
+  'sessionsOverview.mobile.sectionPageSize': 'На странице',
+  'sessionsOverview.mobile.loadMore': (v) =>
+    `Показать ещё (осталось ${v?.['count'] ?? 0})`,
+  'sessionsOverview.mobile.loadedProgress': (v) =>
+    `Показано ${v?.['count'] ?? 0} из ${v?.['total'] ?? 0}`,
 };
 
 export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
@@ -1392,11 +1560,15 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
   'sessionsOverview.sidePaneClose': 'إغلاق اللوحة الجانبية',
   'sessionsOverview.sidePaneOpenFull': 'فتح بملء الشاشة',
   'sessionsOverview.sidePaneOpenNewTab': 'فتح في علامة تبويب جديدة',
+  'sessionsOverview.sidePaneMoreActions': 'المزيد من الإجراءات',
   'sessionsOverview.sidePanePrevious': 'الجلسة السابقة (Alt+↑)',
   'sessionsOverview.sidePaneNext': 'الجلسة التالية (Alt+↓)',
   'sessionsOverview.sidePaneResize': 'تغيير حجم النظرة العامة واللوحة الجانبية',
   'sessionsOverview.sidePaneError': 'تعذر عرض الجلسة',
   'sessionsOverview.sidePaneArchivedNotice': 'تمت أرشفة هذه الجلسة.',
+  'sessionsOverview.sidePaneQueueDone': 'تمت معالجة القائمة الحالية بالكامل.',
+  'sessionsOverview.staleRetainedNotice':
+    'تُعرض الجلسات المحمّلة آخر مرة؛ قد تكون البيانات قديمة.',
   'sessionsOverview.fleet.providerFilterLabel': 'تصفية حسب مصدر الجلسة',
   'sessionsOverview.fleet.provider.all': 'الكل',
   'sessionsOverview.fleet.provider.local': 'محلي',
@@ -1595,4 +1767,51 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
       `عرض أول ${v?.['count'] ?? 0} جلسة مُدارة نشطة.`,
       `عرض أول ${v?.['count'] ?? 0} جلسة مُدارة نشطة.`,
     ),
+  'sessionsOverview.mobile.filters': 'التصفية',
+  'sessionsOverview.mobile.filtersWithCount': (v) =>
+    `التصفية (${v?.['count'] ?? 0} نشطة)`,
+  'sessionsOverview.mobile.clearSearch': 'مسح البحث',
+  'sessionsOverview.mobile.moreStatuses': 'المزيد',
+  'sessionsOverview.mobile.resetFilters': 'إعادة تعيين',
+  'sessionsOverview.mobile.sectionStatus': 'الحالة',
+  'sessionsOverview.mobile.sectionModel': 'النموذج والقناة',
+  'sessionsOverview.mobile.sectionGrouping': 'التجميع',
+  'sessionsOverview.mobile.groupFlat': 'مسطح',
+  'sessionsOverview.mobile.groupParent': 'الأصل والجلسات الفرعية',
+  'sessionsOverview.mobile.sectionSorting': 'الترتيب',
+  'sessionsOverview.mobile.sortPriority': 'الأولوية (افتراضي)',
+  'sessionsOverview.mobile.sortNewest': 'الأحدث تحديثًا',
+  'sessionsOverview.mobile.sortOldest': 'الأقدم تحديثًا',
+  'sessionsOverview.mobile.showSessions': (v) =>
+    arPlural(
+      v?.['count'],
+      'عرض 0 جلسات',
+      'عرض جلسة واحدة',
+      'عرض جلستين',
+      `عرض ${v?.['count'] ?? 0} جلسات`,
+      `عرض ${v?.['count'] ?? 0} جلسة`,
+      `عرض ${v?.['count'] ?? 0} جلسة`,
+    ),
+  'sessionsOverview.triage.label': 'الجلسات التي تحتاج إلى إجراء',
+  'sessionsOverview.triage.actionable': (v) =>
+    `بحاجة إلى إجراء ${v?.['count'] ?? 0}`,
+  'sessionsOverview.triage.question': 'أسئلة',
+  'sessionsOverview.triage.approval': 'موافقات',
+  'sessionsOverview.triage.error': 'أخطاء',
+  'sessionsOverview.triage.prAttention': 'PR يحتاج إلى إجراء',
+  'sessionsOverview.mobile.selectMode': 'تحديد الجلسات',
+  'sessionsOverview.mobile.cancelSelection': 'إلغاء التحديد',
+  'sessionsOverview.mobile.selectedCount': (v) =>
+    `تم تحديد ${v?.['count'] ?? 0}`,
+  'sessionsOverview.mobile.selectedHiddenCollapsed': (v) =>
+    `يتضمن ${v?.['count'] ?? 0} مطوية`,
+  'sessionsOverview.mobile.selectAll': 'تحديد الكل',
+  'sessionsOverview.mobile.clearSelection': 'مسح التحديد',
+  'sessionsOverview.mobile.moreBatchActions': 'المزيد من الإجراءات الجماعية',
+  'sessionsOverview.mobile.selectionBar': 'شريط التحديد الجماعي',
+  'sessionsOverview.mobile.sectionPageSize': 'في كل صفحة',
+  'sessionsOverview.mobile.loadMore': (v) =>
+    `تحميل المزيد (المتبقي ${v?.['count'] ?? 0})`,
+  'sessionsOverview.mobile.loadedProgress': (v) =>
+    `عرض ${v?.['count'] ?? 0} من ${v?.['total'] ?? 0}`,
 };
