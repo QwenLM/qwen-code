@@ -31,6 +31,9 @@ export const ACP_CONTROL_RPC_CRIT_ENTER_RATIO = 0.4;
 export const ACP_CONTROL_RPC_CRIT_EXIT_RATIO = 0.3;
 
 const MIN_CGROUP_MEMORY_LIMIT_BYTES = 1024 * 1024;
+const CGROUP_V1_UNLIMITED_THRESHOLD = 1024 ** 5;
+const CGROUP_V1_MEMORY_LIMIT_PATH =
+  '/sys/fs/cgroup/memory/memory.limit_in_bytes';
 
 export type HostResourceLevel = 'ok' | 'warning' | 'critical';
 
@@ -285,14 +288,17 @@ async function defaultReadProcessTree(params: {
 async function readCgroupMemoryLimitBytes(
   readFile: (filePath: string) => Promise<string>,
   filePath: string,
+  isV1 = false,
 ): Promise<number | null> {
   try {
     const maxRaw = (await readFile(filePath)).trim();
     if (maxRaw === 'max') return null;
     const limit = parseNonNegativeInt(maxRaw);
-    return limit !== undefined && limit >= MIN_CGROUP_MEMORY_LIMIT_BYTES
-      ? limit
-      : null;
+    if (limit === undefined || limit < MIN_CGROUP_MEMORY_LIMIT_BYTES) {
+      return null;
+    }
+    if (isV1 && limit >= CGROUP_V1_UNLIMITED_THRESHOLD) return null;
+    return limit;
   } catch {
     return null;
   }
@@ -340,6 +346,13 @@ async function defaultReadTotalMemoryBytes(
     if (limit === null) continue;
     cgroupLimitBytes =
       cgroupLimitBytes === null ? limit : Math.min(cgroupLimitBytes, limit);
+  }
+  if (cgroupLimitBytes === null) {
+    cgroupLimitBytes = await readCgroupMemoryLimitBytes(
+      readFile,
+      CGROUP_V1_MEMORY_LIMIT_PATH,
+      true,
+    );
   }
   return cgroupLimitBytes === null
     ? hostTotalBytes
@@ -450,6 +463,7 @@ export function createHostResourceLimitsMonitor(
   let inFlight: Promise<HostResourceLimitsSnapshot> | null = null;
   const rpcOutcomes: AcpRpcWindowEntry[] = [];
   let rpcLevel: HostResourceLevel = 'ok';
+  let processTreeFirst = false;
 
   const pruneRpcOutcomes = (atMs: number): void => {
     const cutoff = atMs - rpcWindowMs;
@@ -565,123 +579,141 @@ export function createHostResourceLimitsMonitor(
       maxUserWatchesReadable = false;
     }
 
-    let daemonWatches = latestBase.inotify.daemonWatches;
-    if (fdEntries) {
-      let count = 0;
-      let complete = true;
-      for (const entry of fdEntries) {
-        if (!/^\d+$/.test(entry)) continue;
-        if (now() > scanDeadlineMs) {
-          complete = false;
-          break;
-        }
-        if (readLink) {
+    const scanUserInotify = async (): Promise<HostResourceInotifySnapshot> => {
+      let daemonWatches = latestBase.inotify.daemonWatches;
+      if (fdEntries) {
+        let count = 0;
+        let complete = true;
+        for (const entry of fdEntries) {
+          if (!/^\d+$/.test(entry)) continue;
+          if (now() > scanDeadlineMs) {
+            complete = false;
+            break;
+          }
+          if (readLink) {
+            try {
+              const target = await readLink(`/proc/self/fd/${entry}`);
+              if (target !== 'anon_inode:inotify') continue;
+            } catch {
+              continue;
+            }
+          }
           try {
-            const target = await readLink(`/proc/self/fd/${entry}`);
-            if (target !== 'anon_inode:inotify') continue;
+            count += countInotifyWatchesFromFdInfo(
+              await readFile(`/proc/self/fdinfo/${entry}`),
+            );
           } catch {
-            continue;
+            // The descriptor closed while scanning.
           }
         }
-        try {
-          count += countInotifyWatchesFromFdInfo(
-            await readFile(`/proc/self/fdinfo/${entry}`),
-          );
-        } catch {
-          // The descriptor closed while scanning.
-        }
+        if (complete) daemonWatches = count;
       }
-      if (complete) daemonWatches = count;
-    }
 
-    let scannedUserWatches: number | null = null;
-    try {
-      scannedUserWatches = options.getUserInotifyWatches
-        ? await options.getUserInotifyWatches()
-        : await defaultReadUserInotifyWatches({
-            readFile,
-            readDir,
-            readLink,
-            uid: getUid(),
-            now,
-            deadlineMs: scanDeadlineMs,
-          });
-    } catch {
-      scannedUserWatches = null;
-    }
-    const userWatches = scannedUserWatches ?? latestBase.inotify.userWatches;
-    let nextInotify = latestBase.inotify;
-    if (maxUserWatchesReadable) {
+      let scannedUserWatches: number | null = null;
+      try {
+        scannedUserWatches = options.getUserInotifyWatches
+          ? await options.getUserInotifyWatches()
+          : await defaultReadUserInotifyWatches({
+              readFile,
+              readDir,
+              readLink,
+              uid: getUid(),
+              now,
+              deadlineMs: scanDeadlineMs,
+            });
+      } catch {
+        scannedUserWatches = null;
+      }
+      const userWatches = scannedUserWatches ?? latestBase.inotify.userWatches;
+      if (!maxUserWatchesReadable) return latestBase.inotify;
       if (maxUserWatches !== null && maxUserWatches > 0) {
         const used = Math.max(userWatches ?? 0, daemonWatches);
         const ratio = clampRatio(used / maxUserWatches);
         const level = evaluateResourceLevel(latestBase.inotify.level, ratio);
-        nextInotify = {
+        return {
           daemonWatches,
           userWatches,
           maxUserWatches,
           ratio,
           level,
         };
-      } else {
-        nextInotify = {
-          daemonWatches,
-          userWatches,
-          maxUserWatches: null,
-          ratio: null,
-          level: 'ok',
-        };
       }
-    }
+      return {
+        daemonWatches,
+        userWatches,
+        maxUserWatches: null,
+        ratio: null,
+        level: 'ok',
+      };
+    };
 
-    let nextProcessTree = latestBase.processTree;
-    try {
-      const tree = options.readProcessTree
-        ? await options.readProcessTree()
-        : await defaultReadProcessTree({
-            readFile,
-            readDir,
-            rootPid: getPid(),
-            now,
-            deadlineMs: scanDeadlineMs,
-          });
-      if (
-        tree &&
-        Number.isFinite(tree.processCount) &&
-        tree.processCount >= 0 &&
-        Number.isFinite(tree.totalRssBytes) &&
-        tree.totalRssBytes >= 0
-      ) {
-        let totalBytes: number | null = null;
+    const scanProcessTree =
+      async (): Promise<HostResourceProcessTreeSnapshot> => {
+        let nextTree = latestBase.processTree;
         try {
-          const rawTotal = options.getTotalMemoryBytes
-            ? await options.getTotalMemoryBytes()
-            : await defaultReadTotalMemoryBytes(readFile, platform);
-          if (rawTotal !== null && Number.isFinite(rawTotal) && rawTotal > 0) {
-            totalBytes = rawTotal;
+          const tree = options.readProcessTree
+            ? await options.readProcessTree()
+            : await defaultReadProcessTree({
+                readFile,
+                readDir,
+                rootPid: getPid(),
+                now,
+                deadlineMs: scanDeadlineMs,
+              });
+          if (
+            tree &&
+            Number.isFinite(tree.processCount) &&
+            tree.processCount >= 0 &&
+            Number.isFinite(tree.totalRssBytes) &&
+            tree.totalRssBytes >= 0
+          ) {
+            let totalBytes: number | null = null;
+            try {
+              const rawTotal = options.getTotalMemoryBytes
+                ? await options.getTotalMemoryBytes()
+                : await defaultReadTotalMemoryBytes(readFile, platform);
+              if (
+                rawTotal !== null &&
+                Number.isFinite(rawTotal) &&
+                rawTotal > 0
+              ) {
+                totalBytes = rawTotal;
+              }
+            } catch {
+              totalBytes = null;
+            }
+            if (totalBytes !== null) {
+              const ratio = clampRatio(tree.totalRssBytes / totalBytes);
+              const level = evaluateResourceLevel(
+                latestBase.processTree.level,
+                ratio,
+                PROCESS_TREE_THRESHOLDS,
+              );
+              nextTree = {
+                processCount: tree.processCount,
+                totalRssBytes: tree.totalRssBytes,
+                totalBytes,
+                ratio,
+                level,
+              };
+            }
           }
         } catch {
-          totalBytes = null;
+          nextTree = latestBase.processTree;
         }
-        if (totalBytes !== null) {
-          const ratio = clampRatio(tree.totalRssBytes / totalBytes);
-          const level = evaluateResourceLevel(
-            latestBase.processTree.level,
-            ratio,
-            PROCESS_TREE_THRESHOLDS,
-          );
-          nextProcessTree = {
-            processCount: tree.processCount,
-            totalRssBytes: tree.totalRssBytes,
-            totalBytes,
-            ratio,
-            level,
-          };
-        }
-      }
-    } catch {
-      nextProcessTree = latestBase.processTree;
+        return nextTree;
+      };
+
+    let nextInotify: HostResourceInotifySnapshot;
+    let nextProcessTree: HostResourceProcessTreeSnapshot;
+    if (processTreeFirst) {
+      nextProcessTree = await scanProcessTree();
+      nextInotify = await scanUserInotify();
+    } else {
+      nextInotify = await scanUserInotify();
+      nextProcessTree = await scanProcessTree();
     }
+    processTreeFirst = !processTreeFirst;
 
     latestBase = {
       enabled: true,

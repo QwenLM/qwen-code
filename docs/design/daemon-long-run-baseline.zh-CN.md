@@ -61,10 +61,10 @@
 
 ### S4：宿主机资源上限与 ACP 控制面超时率监控
 
-- `packages/cli/src/serve/host-resource-limits.ts` 采用默认 30 秒异步后台采样（`/proc` 扫描限时 1 秒；非 Linux 平台优雅降级为 `null`；瞬时 procfs 读失败保留上次读数，不清空已建立告警）：
+- `packages/cli/src/serve/host-resource-limits.ts` 采用默认 30 秒异步后台采样（`/proc` 扫描限时 1 秒；同 UID inotify 与进程树扫描逐 tick 交替优先顺序，避免固定顺序导致其中一项被确定性饿死；非 Linux 平台优雅降级为 `null`；瞬时 procfs 读失败保留上次读数，不清空已建立告警）：
   - `fd`：进程打开 FD 数占软限比例（warning 75%/65%，critical 90%/80%）。
   - `inotify`：daemon 自身与同 UID watch 数占 `max_user_watches` 比例（warning 75%/65%，critical 90%/80%）。
-  - `processTree`：daemon 进程树总 RSS 占宿主总内存容量（`MemTotal`，并受 `memory.max` 封顶——按 `/proc/self/cgroup` 中本进程自身 cgroup v2 路径及根 cgroup 回退取最小有效限制）比例（warning 70%/65%，critical 85%/80%）。
+  - `processTree`：daemon 进程树总 RSS 占宿主总内存容量（`MemTotal`，并受 `memory.max` 封顶——按 `/proc/self/cgroup` 中本进程自身 cgroup v2 路径及根 cgroup 回退取最小有效限制；无有效 v2 限制时回退 cgroup v1 `memory/memory.limit_in_bytes` 并忽略其无限制哨兵值）比例（warning 70%/65%，critical 85%/80%）。
   - `acpControlRpc`：60 秒滑窗内 ACP 控制面 RPC 超时率（样本 >= 5；warning 20%/15%，critical 40%/30%），由 `packages/acp-bridge/src/session-status-read-cache.ts` 的 `requestSessionStatus` 单点上报。
 - 全链路接入 `health-monitors.ts`、`server.ts`、`run-qwen-serve.ts`、`routes/daemon-status.ts`、`daemon-status.ts`、`daemon-status-health.ts`、`packages/sdk-typescript` 与 Web Shell `DaemonStatusDialog.tsx` 的 `SUMMARY_REDERIVED_ISSUE_CODES`。
 - 告警码：`daemon_fd_high`、`daemon_fd_critical`、`daemon_inotify_high`、`daemon_inotify_critical`、`daemon_process_tree_memory_high`、`daemon_process_tree_memory_critical`、`daemon_acp_rpc_timeouts_high`。

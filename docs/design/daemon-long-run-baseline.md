@@ -136,16 +136,20 @@ silent degradation that cause unplanned restarts or host exhaustion within days:
 ### S4: Host Resource-Limit & ACP RPC Timeout Monitoring
 
 - `packages/cli/src/serve/host-resource-limits.ts` runs an asynchronous 30s
-  background sampler (1s `/proc` scan budget; non-Linux degrades gracefully;
-  transient procfs read errors retain the previous reading so active alerts are
-  not prematurely cleared):
+  background sampler (1s `/proc` scan budget; user-inotify and process-tree
+  scans alternate first position across ticks so neither can starve the other
+  deterministically; non-Linux degrades gracefully; transient procfs read
+  errors retain the previous reading so active alerts are not prematurely
+  cleared):
   - `fd`: open FDs vs. soft limit (warn 75%/65%, critical 90%/80%).
   - `inotify`: daemon and same-UID watches vs. `max_user_watches` (warn
     75%/65%, critical 90%/80%).
   - `processTree`: daemon process-tree RSS vs. total memory capacity (host
     `MemTotal` capped by the tightest valid cgroup v2 `memory.max`, checking the
-    process's own `/proc/self/cgroup` path and the root cgroup fallback) (warn
-    70%/65%, critical 85%/80%).
+    process's own `/proc/self/cgroup` path and the root cgroup fallback, or by
+    cgroup v1 `memory/memory.limit_in_bytes` when no valid v2 limit exists,
+    ignoring the cgroup v1 unlimited sentinel) (warn 70%/65%, critical
+    85%/80%).
   - `acpControlRpc`: 60s sliding-window timeout rate over ACP control-plane
     RPCs (`minSamples >= 5`; warn 20%/15%, critical 40%/30%), fed from
     `requestSessionStatus` in `packages/acp-bridge/src/session-status-read-cache.ts`.

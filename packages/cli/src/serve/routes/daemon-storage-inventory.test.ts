@@ -139,6 +139,32 @@ describe('registerDaemonStorageInventoryRoute', () => {
     expect(collectInventory).not.toHaveBeenCalled();
   });
 
+  it('enforces the runtime credential when a runtime token is configured', async () => {
+    const token = 't'.repeat(32);
+    const { url, collectInventory } = await startApp({ runtimeToken: token });
+
+    const missing = await fetch(`${url}/daemon/storage/inventory`);
+    expect(missing.status).toBe(403);
+    expect(await missing.json()).toMatchObject({
+      code: 'storage_inventory_connection_unsupported',
+    });
+
+    const wrong = await fetch(`${url}/daemon/storage/inventory`, {
+      headers: { authorization: `Bearer ${'w'.repeat(32)}` },
+    });
+    expect(wrong.status).toBe(403);
+    expect(await wrong.json()).toMatchObject({
+      code: 'storage_inventory_connection_unsupported',
+    });
+
+    const ok = await fetch(`${url}/daemon/storage/inventory`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual(makeInventory());
+    expect(collectInventory).toHaveBeenCalledTimes(1);
+  });
+
   it('returns 500 when the inventory collector throws', async () => {
     const { url } = await startApp({
       collectInventory: vi.fn(async () => {

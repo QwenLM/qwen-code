@@ -427,6 +427,113 @@ describe('createHostResourceLimitsMonitor', () => {
     expect(tighterRoot.processTree.ratio).toBe(1);
   });
 
+  it('falls back to cgroup v1 memory.limit_in_bytes and ignores its unlimited sentinel', async () => {
+    const files = new Map<string, string>([
+      [
+        '/proc/self/limits',
+        'Max open files            1024              1024               files\n',
+      ],
+      ['/proc/sys/fs/inotify/max_user_watches', '8192\n'],
+      [
+        '/proc/100/status',
+        'Name:\tnode\nPPid:\t1\nUid:\t1000\t1000\t1000\t1000\nVmRSS:\t1966080 kB\n',
+      ],
+      ['/proc/meminfo', 'MemTotal:       67108864 kB\n'],
+      ['/proc/self/cgroup', '4:memory:/docker/abc\n'],
+      ['/sys/fs/cgroup/memory/memory.limit_in_bytes', String(2 * 1024 ** 3)],
+    ]);
+    const monitor = createHostResourceLimitsMonitor({
+      autoStart: false,
+      platform: 'linux',
+      now: () => 2_000,
+      getPid: () => 100,
+      getUid: () => 1000,
+      readDir: async (dir) => {
+        if (dir === '/proc') return ['100'];
+        if (dir === '/proc/self/fd') return ['0'];
+        return [];
+      },
+      readFile: async (file) => {
+        const value = files.get(file);
+        if (value === undefined) throw new Error('ENOENT');
+        return value;
+      },
+      getUserInotifyWatches: () => 10,
+    });
+
+    const capped = await monitor.refresh();
+    expect(capped.processTree.totalBytes).toBe(2 * 1024 ** 3);
+    expect(capped.processTree.ratio).toBeCloseTo(0.9375, 3);
+    expect(capped.processTree.level).toBe('critical');
+
+    files.set('/sys/fs/cgroup/memory/memory.limit_in_bytes', String(1024 ** 5));
+    const unlimited = await monitor.refresh();
+    expect(unlimited.processTree.totalBytes).toBe(67_108_864 * 1024);
+    expect(unlimited.processTree.level).toBe('ok');
+  });
+
+  it('alternates scan priority so a slow inotify walk cannot starve processTree every tick', async () => {
+    let clock = 0;
+    const dirs = new Map<string, string[]>([
+      ['/proc/self/fd', ['0']],
+      ['/proc', ['100']],
+      ['/proc/100/fd', ['3']],
+    ]);
+    const links = new Map<string, string>([
+      ['/proc/100/fd/3', 'anon_inode:inotify'],
+    ]);
+    const files = new Map<string, string>([
+      [
+        '/proc/self/limits',
+        'Max open files            1024              1024               files\n',
+      ],
+      [
+        '/proc/100/status',
+        'PPid:\t1\nUid:\t1000\t1000\t1000\t1000\nVmRSS:\t1024 kB\n',
+      ],
+      ['/proc/100/fdinfo/3', 'inotify wd:1 ino:1\n'],
+      ['/proc/meminfo', 'MemTotal:       104857600 kB\n'],
+    ]);
+    const monitor = createHostResourceLimitsMonitor({
+      autoStart: false,
+      platform: 'linux',
+      scanBudgetMs: 50,
+      now: () => clock,
+      getPid: () => 100,
+      getUid: () => 1000,
+      readDir: async (dir) => dirs.get(dir) ?? [],
+      readLink: async (p) => {
+        const v = links.get(p);
+        if (v === undefined) throw new Error('ENOENT');
+        return v;
+      },
+      readFile: async (file) => {
+        if (file === '/proc/sys/fs/inotify/max_user_watches') return '1000\n';
+        if (file === '/proc/100/fdinfo/3') clock += 60;
+        const value = files.get(file);
+        if (value === undefined) throw new Error('ENOENT');
+        return value;
+      },
+    });
+
+    const first = await monitor.refresh();
+    expect(first.processTree).toMatchObject({
+      processCount: null,
+      totalRssBytes: null,
+      totalBytes: null,
+    });
+
+    clock = 0;
+    const second = await monitor.refresh();
+    expect(second.processTree).toEqual({
+      processCount: 1,
+      totalRssBytes: 1024 * 1024,
+      totalBytes: 104_857_600 * 1024,
+      ratio: 0,
+      level: 'ok',
+    });
+  });
+
   it('shares one scan deadline across fd, user inotify, and process tree sampling', async () => {
     let clock = 0;
     const dirs = new Map<string, string[]>([

@@ -57,9 +57,12 @@ const REFUSAL_STATUS = {
   workspace_untrusted: 403,
 } as const;
 
-const LAUNCH_REFUSAL_STATUS: Partial<
-  Record<SubSessionLaunchRefusal['code'], number>
-> = {
+type MappedLaunchRefusalCode = Exclude<
+  SubSessionLaunchRefusal['code'],
+  'disk_space_critical'
+>;
+
+const LAUNCH_REFUSAL_STATUS: Record<MappedLaunchRefusalCode, number> = {
   session_not_found: 404,
   too_many: 429,
   parent_not_persisted: 503,
@@ -592,12 +595,11 @@ export function registerDaemonLinkRoutes(
           }
           releaseStream();
           if (error instanceof SubSessionLaunchRefusal) {
-            refuse(
-              res,
-              LAUNCH_REFUSAL_STATUS[error.code] ?? 500,
-              error.code,
-              message,
-            );
+            const status =
+              error.code === 'disk_space_critical'
+                ? 500
+                : LAUNCH_REFUSAL_STATUS[error.code];
+            refuse(res, status, error.code, message);
           } else {
             refuse(res, 500, 'launch_failed', message);
           }

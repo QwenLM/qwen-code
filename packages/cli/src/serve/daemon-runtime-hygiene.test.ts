@@ -111,6 +111,36 @@ describe('daemon-runtime-hygiene', () => {
     expect(fs.existsSync(outside)).toBe(true);
   });
 
+  it('skips a discovery record swapped for a symlink after validation', async () => {
+    const daemonDir = path.join(rootDir, 'daemon');
+    const record = path.join(daemonDir, 'daemon-4170.json');
+    const outside = path.join(rootDir, 'outside-toctou.json');
+    writeFileWithAge(record, 2 * HOUR_MS, discoveryRecord(1001));
+    writeFileWithAge(outside, 2 * HOUR_MS, discoveryRecord(1001));
+
+    let swapped = false;
+    const result = await cleanupStaleDaemonDiscoveryFiles({
+      daemonDir,
+      currentPid: 5555,
+      minAgeMs: HOUR_MS,
+      isPidAlive: (pid) => {
+        if (pid === 1001 && !swapped) {
+          swapped = true;
+          fs.renameSync(record, `${record}.retired`);
+          fs.symlinkSync(outside, record);
+        }
+        return false;
+      },
+    });
+
+    expect(swapped).toBe(true);
+    expect(result.matched).toBe(1);
+    expect(result.removed).toBe(0);
+    expect(result.skipped).toBe(1);
+    expect(fs.lstatSync(record).isSymbolicLink()).toBe(true);
+    expect(fs.existsSync(outside)).toBe(true);
+  });
+
   it('supports dryRun and abort for discovery cleanup', async () => {
     const daemonDir = path.join(rootDir, 'daemon');
     const stale = path.join(daemonDir, 'daemon-4170.json');
@@ -290,6 +320,41 @@ describe('daemon-runtime-hygiene', () => {
     expect(fs.existsSync(pruneFile)).toBe(true);
     expect(fs.existsSync(activeFile)).toBe(true);
     expect(fs.existsSync(versionFile)).toBe(true);
+  });
+
+  it('skips a lease swapped for a symlink after validation', async () => {
+    const updatesDir = path.join(rootDir, 'updates', 'npm');
+    const launcher = path.join(updatesDir, '0123456789abcdef');
+    const lease = path.join(launcher, 'leases', '1001.json');
+    const outside = path.join(rootDir, 'outside-lease.json');
+    writeFileWithAge(
+      lease,
+      2 * HOUR_MS,
+      JSON.stringify({ version: '0.29.0', pid: 1001 }),
+    );
+    writeFileWithAge(outside, 2 * HOUR_MS, 'outside');
+
+    let swapped = false;
+    const result = await cleanupStaleUpdateLeases({
+      updatesDir,
+      currentPid: 5555,
+      minAgeMs: HOUR_MS,
+      isPidAlive: (pid) => {
+        if (pid === 1001 && !swapped) {
+          swapped = true;
+          fs.renameSync(lease, `${lease}.retired`);
+          fs.symlinkSync(outside, lease);
+        }
+        return false;
+      },
+    });
+
+    expect(swapped).toBe(true);
+    expect(result.matched).toBe(1);
+    expect(result.removed).toBe(0);
+    expect(result.skipped).toBe(1);
+    expect(fs.lstatSync(lease).isSymbolicLink()).toBe(true);
+    expect(fs.existsSync(outside)).toBe(true);
   });
 
   it('skips symlinked updates roots and ancestors when managedRoot is provided', async () => {

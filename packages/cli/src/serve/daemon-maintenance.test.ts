@@ -195,7 +195,7 @@ describe('registerDaemonControlRoutes', () => {
   it('wires the cleanup controller into the cleanup routes and /daemon/status', () => {
     const handle = registerDaemonControlRoutes(
       {} as Application,
-      makeOptions(),
+      makeOptions({ opts: { token: 'runtime-token' } } as never),
     );
     expect(mocks.createDaemonCleanupController).toHaveBeenCalledTimes(1);
     const controller =
@@ -208,6 +208,7 @@ describe('registerDaemonControlRoutes', () => {
       expect.anything(),
       expect.objectContaining({
         collectInventory: expect.any(Function),
+        runtimeToken: 'runtime-token',
       }),
     );
     expect(mocks.registerDaemonStatusRoutes).toHaveBeenCalledWith(
