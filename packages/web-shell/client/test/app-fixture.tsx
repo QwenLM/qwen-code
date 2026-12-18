@@ -1789,6 +1789,7 @@ vi.mock('../hooks/useBackgroundTasks', () => ({
     ) => void,
     scheduledTaskActivityKey = '',
     onSnapshotReceived?: (at: number) => void,
+    _skipInitialRefresh = false,
     hasRunningBackgroundTasks = false,
   ) => {
     testState.latestBackgroundTasksRefreshTrigger = refreshTrigger;

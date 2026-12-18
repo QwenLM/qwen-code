@@ -129,6 +129,7 @@ function Harness() {
     scheduledTasksHandler,
     scheduledTaskActivityKey,
     snapshotCallback,
+    false,
     hasRunningBackgroundTasks,
   );
   renderedSessions.push({

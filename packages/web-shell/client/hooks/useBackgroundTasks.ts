@@ -51,6 +51,7 @@ export function useBackgroundTasks(
    */
   scheduledTaskActivityKey = '',
   onSnapshotReceived?: (at: number) => void,
+  skipInitialRefresh = false,
   /**
    * Daemon-reported signal that this session has running background tasks,
    * allowing cold starts of large transcripts (whose tail window omits the
@@ -65,6 +66,13 @@ export function useBackgroundTasks(
   const ownerRef = useRef(ownerGuard.capture());
   if (!ownerRef.current?.isCurrent()) ownerRef.current = ownerGuard.capture();
   const owner = ownerRef.current;
+  const freshBaselineRef = useRef<{
+    owner: typeof owner;
+    refreshTrigger: number;
+  } | null>(null);
+  if (freshBaselineRef.current?.owner !== owner) {
+    freshBaselineRef.current = { owner, refreshTrigger };
+  }
   const onScheduledTasksRef = useRef(onScheduledTasks);
   onScheduledTasksRef.current = onScheduledTasks;
   const onSnapshotReceivedRef = useRef(onSnapshotReceived);
@@ -95,13 +103,16 @@ export function useBackgroundTasks(
   }, [sessionId]);
 
   useEffect(() => {
+    const hasFreshTrigger = !skipInitialRefresh
+      ? refreshTrigger > 0
+      : refreshTrigger !== freshBaselineRef.current?.refreshTrigger;
     if (
       !connected ||
       !sessionId ||
       (!taskActivityKey &&
         !scheduledTaskActivityKey &&
         !hasRunningBackgroundTasks &&
-        refreshTrigger === 0)
+        !hasFreshTrigger)
     ) {
       return;
     }
@@ -114,6 +125,7 @@ export function useBackgroundTasks(
     refreshTrigger,
     scheduledTaskActivityKey,
     sessionId,
+    skipInitialRefresh,
     taskActivityActive,
     taskActivityKey,
     workflowsEnabled,
