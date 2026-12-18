@@ -722,161 +722,196 @@ describe('headless output truncation', () => {
   });
 
   it.each([
-    { reason: FinishReason.STOP, code: 0 },
-    { reason: FinishReason.MAX_TOKENS, code: 1 },
-  ])('drain output after foreground $reason', async ({ reason, code }) => {
-    useSharedLoopWithModToolHooks();
-    const drainSpan = {};
-    const openSpans = new Map([
-      ['prompt-drain-struct', {}],
-      ['prompt-drain-struct/automatic/2', drainSpan],
-    ]);
-    getActiveInteractionSpanSpy.mockImplementation((id: string) =>
-      openSpans.get(id),
-    );
-    endInteractionSpanSpy.mockImplementation((_status, { promptId }) => {
-      openSpans.delete(promptId);
-    });
-    // A notification can submit structured output after the foreground
-    // reply. Only a successful foreground reply can use that submission.
-    (mockConfig.getJsonSchema as Mock).mockReturnValue({
-      type: 'object',
-      properties: { summary: { type: 'string' } },
-      required: ['summary'],
-    });
-    (mockConfig.getOutputFormat as Mock).mockReturnValue(
-      OutputFormat.STREAM_JSON,
-    );
-    (mockConfig.getIncludePartialMessages as Mock).mockReturnValue(false);
-    setupMetricsMock();
-
-    const writes: string[] = [];
-    processStdoutSpy.mockImplementation((chunk: string | Uint8Array) => {
-      writes.push(
-        typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'),
+    { reason: FinishReason.STOP, drainReason: undefined, code: 0 },
+    { reason: FinishReason.MAX_TOKENS, drainReason: undefined, code: 1 },
+    {
+      reason: FinishReason.STOP,
+      drainReason: FinishReason.MAX_TOKENS,
+      code: 1,
+    },
+  ])(
+    'drain output after foreground $reason and drain $drainReason',
+    async ({ reason, drainReason, code }) => {
+      useSharedLoopWithModToolHooks();
+      const drainSpan = {};
+      const openSpans = new Map([
+        ['prompt-drain-struct', {}],
+        ['prompt-drain-struct/automatic/2', drainSpan],
+      ]);
+      getActiveInteractionSpanSpy.mockImplementation((id: string) =>
+        openSpans.get(id),
       );
-      return true;
-    });
-
-    // Inject a monitor notification synchronously when the registry
-    // wires up — same trick the existing notification tests use to
-    // enqueue a drain item before the first turn runs.
-    const notificationXml =
-      '<task-notification>\n' +
-      '<task-id>mon_1</task-id>\n' +
-      '<kind>monitor</kind>\n' +
-      '<status>running</status>\n' +
-      '<summary>Monitor emitted event #1.</summary>\n' +
-      '<result>ready</result>\n' +
-      '</task-notification>';
-    mockMonitorRegistry.setNotificationCallback.mockImplementation((cb) => {
-      if (!cb) return;
-      cb('Monitor "logs" event #1: ready', notificationXml, {
-        monitorId: 'mon_1',
-        toolUseId: 'tool_mon_1',
-        status: 'running',
-        eventCount: 1,
+      endInteractionSpanSpy.mockImplementation((_status, { promptId }) => {
+        openSpans.delete(promptId);
       });
-    });
+      // A notification can submit structured output after the foreground
+      // reply. Only a successful foreground reply can use that submission.
+      (mockConfig.getJsonSchema as Mock).mockReturnValue({
+        type: 'object',
+        properties: { summary: { type: 'string' } },
+        required: ['summary'],
+      });
+      (mockConfig.getOutputFormat as Mock).mockReturnValue(
+        OutputFormat.STREAM_JSON,
+      );
+      (mockConfig.getIncludePartialMessages as Mock).mockReturnValue(false);
+      setupMetricsMock();
 
-    const drainStructuredArgs = { summary: 'drain-captured' };
-    const drainStructuredCall: ServerLlmStreamEvent = {
-      type: LlmEventType.ToolCallRequest,
-      value: {
-        callId: 'tool-drain-structured',
-        name: 'structured_output',
-        args: drainStructuredArgs,
-        isClientInitiated: false,
-        prompt_id: 'prompt-drain-struct',
-      },
-    };
+      const writes: string[] = [];
+      processStdoutSpy.mockImplementation((chunk: string | Uint8Array) => {
+        writes.push(
+          typeof chunk === 'string'
+            ? chunk
+            : Buffer.from(chunk).toString('utf8'),
+        );
+        return true;
+      });
 
-    // First turn: plain text, no tool calls — drains into the queue.
-    // Drain turn: model invokes structured_output as the reply to the
-    // notification.
-    const foregroundTurn = new Turn({} as LlmChat, 'prompt-drain-struct');
-    foregroundTurn.finishReason = reason;
-    mockLlmClient.sendMessageStream
-      .mockReturnValueOnce(
-        createStreamFromEvents(
-          [
-            { type: LlmEventType.Content, value: 'Monitor launched.' },
-            {
-              type: LlmEventType.Finished,
-              value: {
-                reason,
-                usageMetadata: { totalTokenCount: 2 },
+      // Inject a monitor notification synchronously when the registry
+      // wires up — same trick the existing notification tests use to
+      // enqueue a drain item before the first turn runs.
+      const notificationXml =
+        '<task-notification>\n' +
+        '<task-id>mon_1</task-id>\n' +
+        '<kind>monitor</kind>\n' +
+        '<status>running</status>\n' +
+        '<summary>Monitor emitted event #1.</summary>\n' +
+        '<result>ready</result>\n' +
+        '</task-notification>';
+      mockMonitorRegistry.setNotificationCallback.mockImplementation((cb) => {
+        if (!cb) return;
+        cb('Monitor "logs" event #1: ready', notificationXml, {
+          monitorId: 'mon_1',
+          toolUseId: 'tool_mon_1',
+          status: 'running',
+          eventCount: 1,
+        });
+      });
+
+      const drainStructuredArgs = { summary: 'drain-captured' };
+      const drainStructuredCall: ServerLlmStreamEvent = {
+        type: LlmEventType.ToolCallRequest,
+        value: {
+          callId: 'tool-drain-structured',
+          name: 'structured_output',
+          args: drainStructuredArgs,
+          isClientInitiated: false,
+          prompt_id: 'prompt-drain-struct',
+        },
+      };
+
+      // First turn: plain text, no tool calls — drains into the queue.
+      // Drain turn: model invokes structured_output as the reply to the
+      // notification.
+      const foregroundTurn = new Turn({} as LlmChat, 'prompt-drain-struct');
+      foregroundTurn.finishReason = reason;
+      const drainEvents: ServerLlmStreamEvent[] = [drainStructuredCall];
+      const drainTurn = new Turn({} as LlmChat, 'prompt-drain-struct');
+      if (drainReason) {
+        drainTurn.finishReason = drainReason;
+        drainEvents.push({
+          type: LlmEventType.Finished,
+          value: {
+            reason: drainReason,
+            usageMetadata: undefined,
+          },
+        });
+      }
+      mockLlmClient.sendMessageStream
+        .mockReturnValueOnce(
+          createStreamFromEvents(
+            [
+              { type: LlmEventType.Content, value: 'Monitor launched.' },
+              {
+                type: LlmEventType.Finished,
+                value: {
+                  reason,
+                  usageMetadata: { totalTokenCount: 2 },
+                },
               },
-            },
-          ],
-          foregroundTurn,
-        ),
-      )
-      .mockReturnValueOnce(createStreamFromEvents([drainStructuredCall]));
+            ],
+            foregroundTurn,
+          ),
+        )
+        .mockReturnValueOnce(
+          drainReason
+            ? createStreamFromEvents(drainEvents, drainTurn)
+            : createStreamFromEvents([drainStructuredCall]),
+        );
 
-    mockCoreExecuteToolCall.mockResolvedValue({
-      responseParts: [{ text: 'ok' }],
-    });
-
-    const exitCode = await runNonInteractive(
-      mockConfig,
-      mockSettings,
-      'Watch the logs',
-      'prompt-drain-struct',
-    );
-
-    expect(exitCode).toBe(code);
-
-    // Two stream calls: main + drain reply. structured_output executed
-    // exactly once (during drain).
-    expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(2);
-    if (code === 1) {
-      expect(endInteractionSpanSpy).toHaveBeenCalledWith('error', {
-        promptId: 'prompt-drain-struct',
-        errorType: 'max_tokens',
-        errorMessage: 'Response truncated due to token limits.',
+      mockCoreExecuteToolCall.mockResolvedValue({
+        responseParts: [{ text: 'ok' }],
       });
-    }
-    const drainPromptId = mockLlmClient.sendMessageStream.mock.calls[1]?.[2];
-    expect(drainPromptId).toMatch(/^prompt-drain-struct\/automatic\//);
-    expect(endInteractionSpanSpy).toHaveBeenCalledWith('ok', {
-      promptId: drainPromptId,
-    });
-    expect(addAgentOutputMessageAttributesSpy).toHaveBeenCalledWith(
-      mockConfig,
-      drainSpan,
-      JSON.stringify(drainStructuredArgs),
-      'tool_call',
-    );
-    expect(mockCoreExecuteToolCall).toHaveBeenCalledTimes(1);
-    const drainCallArg = mockCoreExecuteToolCall.mock.calls[0][1] as {
-      name: string;
-    };
-    expect(drainCallArg.name).toBe('structured_output');
 
-    const events = writes
-      .join('')
-      .split('\n')
-      .filter((line) => line.trim().length > 0)
-      .map((line) => JSON.parse(line));
-    const results = events.filter(
-      (m: unknown) =>
-        typeof m === 'object' &&
-        m !== null &&
-        (m as { type?: string }).type === 'result',
-    );
-    expect(results).toHaveLength(1);
-    const [result] = results;
-    if (reason === FinishReason.MAX_TOKENS) {
-      expect(result).toMatchObject({
-        is_error: true,
-        subtype: 'error_during_execution',
-        error: { message: 'Response truncated due to token limits.' },
-      });
-      expect(result.structured_result).toBeUndefined();
-    } else {
-      expect(result.is_error).toBe(false);
-      expect(result.structured_result).toEqual(drainStructuredArgs);
-    }
-  });
+      const exitCode = await runNonInteractive(
+        mockConfig,
+        mockSettings,
+        'Watch the logs',
+        'prompt-drain-struct',
+      );
+
+      expect(exitCode).toBe(code);
+
+      // Two stream calls: main + drain reply. structured_output executed
+      // exactly once (during drain).
+      expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(2);
+      if (reason === FinishReason.MAX_TOKENS) {
+        expect(endInteractionSpanSpy).toHaveBeenCalledWith('error', {
+          promptId: 'prompt-drain-struct',
+          errorType: 'max_tokens',
+          errorMessage: 'Response truncated due to token limits.',
+        });
+      }
+      const drainPromptId = mockLlmClient.sendMessageStream.mock.calls[1]?.[2];
+      expect(drainPromptId).toMatch(/^prompt-drain-struct\/automatic\//);
+      if (drainReason === FinishReason.MAX_TOKENS) {
+        expect(endInteractionSpanSpy).toHaveBeenCalledWith('error', {
+          promptId: drainPromptId,
+          errorType: 'max_tokens',
+          errorMessage: 'Response truncated due to token limits.',
+        });
+        expect(addAgentOutputMessageAttributesSpy).not.toHaveBeenCalled();
+      } else {
+        expect(endInteractionSpanSpy).toHaveBeenCalledWith('ok', {
+          promptId: drainPromptId,
+        });
+        expect(addAgentOutputMessageAttributesSpy).toHaveBeenCalledWith(
+          mockConfig,
+          drainSpan,
+          JSON.stringify(drainStructuredArgs),
+          'tool_call',
+        );
+      }
+      expect(mockCoreExecuteToolCall).toHaveBeenCalledTimes(1);
+      const drainCallArg = mockCoreExecuteToolCall.mock.calls[0][1] as {
+        name: string;
+      };
+      expect(drainCallArg.name).toBe('structured_output');
+
+      const events = writes
+        .join('')
+        .split('\n')
+        .filter((line) => line.trim().length > 0)
+        .map((line) => JSON.parse(line));
+      const results = events.filter(
+        (m: unknown) =>
+          typeof m === 'object' &&
+          m !== null &&
+          (m as { type?: string }).type === 'result',
+      );
+      expect(results).toHaveLength(1);
+      const [result] = results;
+      if (code === 1) {
+        expect(result).toMatchObject({
+          is_error: true,
+          subtype: 'error_during_execution',
+          error: { message: 'Response truncated due to token limits.' },
+        });
+        expect(result.structured_result).toBeUndefined();
+      } else {
+        expect(result.is_error).toBe(false);
+        expect(result.structured_result).toEqual(drainStructuredArgs);
+      }
+    },
+  );
 });

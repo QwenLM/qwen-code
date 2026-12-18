@@ -4240,15 +4240,34 @@ describe('runNonInteractive', () => {
           },
         ]),
       );
-      await runNonInteractive(
+      const exitCode = await runNonInteractive(
         mockConfig,
         mockSettings,
         'private prompt',
         'denied',
       );
-      expect(processStderrSpy).toHaveBeenCalledWith(
-        '\\u001b[2JDenied by plugin\n',
-      );
+      expect(exitCode).toBe(1);
+      const stderr = processStderrSpy.mock.calls
+        .map(([chunk]) => String(chunk))
+        .join('');
+      expect(stderr).toBe('\\u001b[2JDenied by plugin\n');
+      if (format !== OutputFormat.TEXT) {
+        const stdout = processStdoutSpy.mock.calls
+          .map(([chunk]) => String(chunk))
+          .join('');
+        const frames: Array<Record<string, unknown>> =
+          format === OutputFormat.JSON
+            ? (JSON.parse(stdout) as Array<Record<string, unknown>>)
+            : stdout
+                .split('\n')
+                .filter((line) => line.trim().length > 0)
+                .map((line) => JSON.parse(line) as Record<string, unknown>);
+        expect(frames.at(-1)).toMatchObject({
+          type: 'result',
+          is_error: true,
+          error: { message: '\\u001b[2JDenied by plugin' },
+        });
+      }
     },
   );
 

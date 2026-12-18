@@ -2054,6 +2054,10 @@ export async function runNonInteractive(
       // first wins, and both paths need to surface the same structured
       // result envelope.
       let structuredSubmission: unknown = undefined;
+      // Whether the drain turn that supplied `structuredSubmission` ended
+      // truncated. The foreground truncation flag only covers the main turn,
+      // so keep the supplying drain turn's finish reason alongside the payload.
+      let structuredSubmissionTruncated = false;
       // Captures the first ~200 chars of model-emitted plain text across
       // turns. Used only to enrich the --json-schema "produced plain
       // text" error: the user/operator gets a hint of what the model
@@ -2078,13 +2082,16 @@ export async function runNonInteractive(
       // path already finalized monitors before reaching here.
       const emitStructuredResult = async (
         errorMessage: string | undefined,
-        { fromDrain = false }: { fromDrain?: boolean } = {},
+        {
+          fromDrain = false,
+          drainTruncated = false,
+        }: { fromDrain?: boolean; drainTruncated?: boolean } = {},
       ): Promise<0 | 1> => {
         const isError = errorMessage !== undefined;
         if (!fromDrain) await completeForegroundModTurn(errorMessage);
         const owner = captureActiveInteractionOwner();
         if (
-          (!isError || fromDrain) &&
+          (!isError || (fromDrain && !drainTruncated)) &&
           owner &&
           getActiveInteractionSpan(activeInteractionPromptId) === owner
         ) {
@@ -2104,8 +2111,16 @@ export async function runNonInteractive(
           }
         }
         // A valid drain reply completed its own interaction even if the
-        // foreground truncation makes the overall command fail.
-        if (!isError || fromDrain) endActiveInteraction('ok');
+        // foreground truncation makes the overall command fail. A truncated
+        // drain reply is an error on its own interaction.
+        if (drainTruncated) {
+          endActiveInteraction('error', {
+            errorMessage: truncationMessage,
+            errorType: 'max_tokens',
+          });
+        } else if (!isError || fromDrain) {
+          endActiveInteraction('ok');
+        }
         await failClosedActiveGoalTurn(
           errorMessage ?? 'Headless Goal ended with structured output',
           isError ? undefined : GOAL_PAUSE_REASON_HEADLESS_RUN_ENDED,
@@ -2470,9 +2485,23 @@ export async function runNonInteractive(
               adapter.processEvent(event);
               scope.onEvent?.(event);
               if (event.type === LlmEventType.UserPromptSubmitBlocked) {
-                process.stderr.write(
-                  `${sanitizeTerminalText(event.value.reason)}\n`,
+                const blockedReason = sanitizeTerminalText(
+                  event.value.reason || 'User prompt blocked.',
                 );
+                // Foreground text mode reports the denial through the terminal
+                // error result below; writing it here too would duplicate the
+                // line. JSON/stream-JSON have no such stderr write, and drain
+                // turns do not keep a foreground stop message, so report those
+                // here.
+                if (
+                  !scope.tracksPreview ||
+                  outputFormat !== OutputFormat.TEXT
+                ) {
+                  process.stderr.write(`${blockedReason}\n`);
+                }
+                if (scope.tracksPreview) {
+                  foregroundStopMessage = blockedReason;
+                }
               }
               if (
                 event.type === LlmEventType.ChatCompressed &&
@@ -2516,11 +2545,6 @@ export async function runNonInteractive(
               if (scope.tracksPreview) {
                 if (event.type === LlmEventType.SessionTokenLimitExceeded) {
                   foregroundStopMessage = event.value.message;
-                } else if (
-                  event.type === LlmEventType.UserPromptSubmitBlocked
-                ) {
-                  foregroundStopMessage =
-                    event.value.reason || 'User prompt blocked.';
                 }
               }
               if (event.type === LlmEventType.Error) {
@@ -3190,6 +3214,7 @@ export async function runNonInteractive(
                 };
 
             const itemFinish = createFinishReasonTracker();
+            const hadStructuredSubmission = structuredSubmission !== undefined;
             const result = await runOnSharedLoop(
               {
                 parts: itemParts,
@@ -3232,6 +3257,13 @@ export async function runNonInteractive(
             lastDrainReplyTruncated =
               firstOptions.type === SendMessageType.Notification &&
               result.turn?.finishReason === 'MAX_TOKENS';
+            if (
+              !hadStructuredSubmission &&
+              structuredSubmission !== undefined &&
+              result.turn?.finishReason === 'MAX_TOKENS'
+            ) {
+              structuredSubmissionTruncated = true;
+            }
             if (
               !lastDrainReplyTruncated &&
               truncationError === undefined &&
@@ -3464,12 +3496,18 @@ export async function runNonInteractive(
               : undefined;
 
           // Drain submissions use the same shutdown and terminal result as
-          // foreground submissions, including any existing truncation error.
+          // foreground submissions, including any existing truncation error
+          // and truncation of the drain turn that supplied the payload.
           if (structuredSubmission !== undefined) {
             // Awaited, so the run's finally closes the Mods after it.
             return await emitStructuredResult(
-              foregroundStopMessage ?? truncationError,
-              { fromDrain: true },
+              foregroundStopMessage ??
+                truncationError ??
+                (structuredSubmissionTruncated ? truncationMessage : undefined),
+              {
+                fromDrain: true,
+                drainTruncated: structuredSubmissionTruncated,
+              },
             );
           }
 
