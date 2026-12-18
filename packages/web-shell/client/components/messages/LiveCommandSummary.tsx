@@ -29,7 +29,7 @@ function redactLiveTail(line: string) {
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{4,}/gi, 'Bearer …')
     .replace(/\b([a-z][a-z0-9+.-]*:\/\/[^/\s:@]*):[^/\s@]+@/gi, '$1:…@')
     .replace(
-      /(^|[\s"'=(])((?:--?)(?:token|secret|password|passwd|api[-_]?key|apikey|authorization|credential)[\w-]*[ \t]+)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;"]+)/gi,
+      /(^|[\s"'=(])((?:--?)[\w-]*(?:token|secret|password|passwd|api[-_]?key|apikey|authorization|credential)[\w-]*[ \t]+)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;"]+)/gi,
       '$1$2…',
     )
     .replace(/(^|[\s"'=(])(-u|--user)([ \t]+|=)?[^\s:@]+:[^\s@]+/gi, '$1$2$3…')

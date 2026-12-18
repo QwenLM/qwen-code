@@ -526,6 +526,11 @@ it('redacts common credential shapes and keeps benign tail text intact', () => {
       'curl --token … https://example.invalid',
     ],
     [
+      'curl --access-token abcdef123456 https://example.invalid',
+      'abcdef123456',
+      'curl --access-token … https://example.invalid',
+    ],
+    [
       '{"Authorization":"Basic dXNlcjpwYXNz"}',
       'dXNlcjpwYXNz',
       '{"Authorization":"Basic …"}',
