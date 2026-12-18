@@ -108,6 +108,7 @@ async function mount(
     onRunPrompt?: (prompt: string, sessionId: string) => Promise<void>;
     onOpenSession?: (sessionId: string) => void;
     onError?: (error: unknown, fallback: string) => void;
+    openFinished?: boolean;
     onStartWatch?: (request: {
       prompt: string;
       workspaceCwd?: string;
@@ -149,6 +150,24 @@ async function mount(
     );
   });
   await flush();
+  const finished = container.querySelector('details');
+  if (finished && props.openFinished !== false) {
+    expect(finished.open).toBe(false);
+    await act(async () => {
+      const toggled = new Promise((resolve) =>
+        finished.addEventListener('toggle', resolve, { once: true }),
+      );
+      finished.querySelector('summary')!.click();
+      await toggled;
+    });
+  }
+  act(() => {
+    container!
+      .querySelectorAll<HTMLButtonElement>(
+        '[data-testid="watch-compact-toggle"][aria-expanded="false"]',
+      )
+      .forEach((toggle) => toggle.click());
+  });
 }
 
 function button(label: string) {
@@ -227,7 +246,11 @@ describe('AutofixPrWatchesDialog', () => {
     expect(cards[1]!.textContent).toContain('Verify watch');
     expect(cards[1]!.textContent).toContain('CI: Unknown');
     expect(container!.textContent).toContain('history are unavailable');
-    cards[1]!.querySelector('button')!.click();
+    cards[1]!
+      .querySelector<HTMLButtonElement>(
+        '[data-testid="watch-compact-details"] button',
+      )!
+      .click();
     expect(onOpenSession).toHaveBeenCalledWith('other', '/locked');
   });
 
@@ -245,7 +268,9 @@ describe('AutofixPrWatchesDialog', () => {
       onOpenSession,
       workspaces: [workspace('main', true), workspace('second')],
     });
-    expect(container!.querySelectorAll('[data-pr-link]')).toHaveLength(1);
+    expect(
+      container!.querySelectorAll('[data-pr-link="github.com/o/r#12"]'),
+    ).toHaveLength(2);
     const selector = '[data-testid="autofix-pr-watch"]';
     const rows = container!.querySelectorAll(selector);
     expect(rows).toHaveLength(2);
@@ -697,14 +722,14 @@ describe('AutofixPrWatchesDialog', () => {
     expect(onStartWatch).toHaveBeenLastCalledWith({
       prompt: '/autofix-pr resume 12',
       workspaceCwd: '/w/main',
-      sessionTitle: 'Autofix PR #12',
+      sessionTitle: 'Watch PR #12',
     });
 
     await act(async () => button('Restart watch')!.click());
     expect(onStartWatch).toHaveBeenLastCalledWith({
       prompt: '/autofix-pr https://github.com/o/r/pull/13',
       workspaceCwd: '/w/main',
-      sessionTitle: 'Autofix PR #13',
+      sessionTitle: 'Watch PR #13',
     });
 
     const cleanUpButtons = Array.from(
@@ -715,13 +740,13 @@ describe('AutofixPrWatchesDialog', () => {
     expect(onStartWatch).toHaveBeenLastCalledWith({
       prompt: '/autofix-pr stop 13',
       workspaceCwd: '/w/main',
-      sessionTitle: 'Autofix PR #13',
+      sessionTitle: 'Watch PR #13',
     });
     await act(async () => cleanUpButtons[1]!.click());
     expect(onStartWatch).toHaveBeenLastCalledWith({
       prompt: '/autofix-pr stop 14',
       workspaceCwd: '/w/main',
-      sessionTitle: 'Autofix PR #14',
+      sessionTitle: 'Watch PR #14',
     });
 
     // Clicking "Watch a PR" opens StartAutofixPrDialog.
@@ -813,7 +838,7 @@ describe('AutofixPrWatchesDialog', () => {
     expect(onStartWatch).toHaveBeenCalledWith({
       prompt: '/autofix-pr https://github.com/o/r/pull/12 --in-place --watch',
       workspaceCwd: '/w/main',
-      sessionTitle: 'Autofix PR #12',
+      sessionTitle: 'Watch PR #12',
     });
     // Second card's buttons are also disabled while first card's action is in flight.
     expect(restartBtn.disabled).toBe(true);
@@ -823,7 +848,7 @@ describe('AutofixPrWatchesDialog', () => {
       resolveStart();
       await Promise.resolve();
     });
-    expect(restartBtn.disabled).toBe(false);
+    expect(button('Restart watch')).toBeUndefined();
     expect(resumeBtn.disabled).toBe(false);
   });
 
@@ -955,6 +980,7 @@ describe('AutofixPrWatchesDialog', () => {
     await mount({
       onRunPrompt,
       onStartWatch,
+      openFinished: false,
       defaultWorkspaceCwd: '/w/main',
       workspaces: [
         {
@@ -968,7 +994,7 @@ describe('AutofixPrWatchesDialog', () => {
     });
 
     const cards = Array.from(
-      container!.querySelectorAll('[data-testid="autofix-pr-watch"]'),
+      container!.querySelectorAll('[data-kind="watch"]'),
     );
     expect(cards.map((card) => card.querySelector('a')?.textContent)).toEqual([
       'o/r#23',
@@ -984,7 +1010,11 @@ describe('AutofixPrWatchesDialog', () => {
         .textContent!.localeCompare(b.querySelector('a')!.textContent!),
     );
     const cardButtons = (idx: number) =>
-      Array.from(cards[idx]!.querySelectorAll<HTMLButtonElement>('button'));
+      Array.from(
+        cards[idx]!.querySelectorAll<HTMLButtonElement>(
+          '[data-testid="autofix-pr-watch"] button',
+        ),
+      );
 
     // R2-11: unowned merged + checkedRecently: true -> Clean up, not outsideDaemon
     expect(cards[0]!.textContent).not.toContain('outside this Web Shell');
@@ -1029,7 +1059,7 @@ describe('AutofixPrWatchesDialog', () => {
     expect(onStartWatch).toHaveBeenCalledWith({
       prompt: '/autofix-pr stop 25',
       workspaceCwd: '/w/main',
-      sessionTitle: 'Autofix PR #25',
+      sessionTitle: 'Watch PR #25',
     });
   });
 

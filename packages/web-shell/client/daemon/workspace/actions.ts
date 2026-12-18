@@ -10,6 +10,10 @@ import {
   EXTENSION_ARCHIVE_UPLOAD_TIMEOUT_MS,
   DaemonClient,
   DaemonHttpError,
+  type DaemonStatusHealthReport,
+  type DaemonStatusReport,
+  type DaemonStatusReportDetail,
+  type DaemonStatusRequestOptions,
   type GoalControlRequest,
   type GoalSnapshotV2,
   type GoalStateResponse,
@@ -33,6 +37,10 @@ import type {
 
 const AGENT_GENERATE_TIMEOUT_MS = 330_000;
 const AUTOFIX_PR_WATCHES_BATCH_CHUNK_SIZE = 100;
+const inFlightUsageDashboardByClient = new WeakMap<
+  DaemonClient,
+  Map<string, Promise<Awaited<ReturnType<DaemonClient['usageDashboard']>>>>
+>();
 
 function parseInputHistorySnapshot(
   raw: unknown,
@@ -95,6 +103,7 @@ function hasGoalSnapshot(value: unknown): value is DaemonGoal {
 export interface CreateDaemonWorkspaceActionsArgs {
   getClient: () => DaemonClient | undefined;
   getWorkspaceCwd: () => string | undefined;
+  onSettingSaved?: (client: DaemonClient, key: string) => void;
   baseUrl: string;
   token?: string;
 }
@@ -102,6 +111,7 @@ export interface CreateDaemonWorkspaceActionsArgs {
 export function createDaemonWorkspaceActions({
   getClient,
   getWorkspaceCwd,
+  onSettingSaved,
   baseUrl,
   token,
 }: CreateDaemonWorkspaceActionsArgs): DaemonWorkspaceActions {
@@ -122,6 +132,28 @@ export function createDaemonWorkspaceActions({
       token,
       getClient(),
     )(daemonRoutePath(url, baseUrl), init);
+
+  function loadDaemonStatus(
+    detail: 'health',
+    options?: DaemonStatusRequestOptions,
+  ): Promise<DaemonStatusHealthReport>;
+  function loadDaemonStatus(
+    detail?: DaemonStatusReportDetail,
+    options?: DaemonStatusRequestOptions,
+  ): Promise<DaemonStatusReport>;
+  async function loadDaemonStatus(
+    detail?: DaemonStatusReportDetail,
+    options?: DaemonStatusRequestOptions,
+  ): Promise<DaemonStatusReport | DaemonStatusHealthReport> {
+    const client = requireClient(getClient, 'Load daemon status failed');
+    return withActionTimeout(
+      options === undefined
+        ? client.daemonStatus(detail)
+        : client.daemonStatus(detail, options),
+      'Load daemon status timed out',
+    );
+  }
+
   return {
     async setUiLanguage(language, scope, workspaceCwd) {
       const client = requireClient(getClient, 'Change UI language failed');
@@ -653,22 +685,30 @@ export function createDaemonWorkspaceActions({
         : workspace.setMcpServerEnabled(name, enabled);
     },
 
-    async loadDaemonStatus(detail, options) {
-      const client = requireClient(getClient, 'Load daemon status failed');
-      return withActionTimeout(
-        options === undefined
-          ? client.daemonStatus(detail)
-          : client.daemonStatus(detail, options),
-        'Load daemon status timed out',
-      );
-    },
+    loadDaemonStatus,
 
     async loadUsageDashboard(opts) {
       const client = requireClient(getClient, 'Load usage dashboard failed');
-      return withActionTimeout(
-        client.usageDashboard(opts),
-        'Load usage dashboard timed out',
-      );
+      // Two clicks can straddle midnight in the daemon's time zone.
+      if (opts?.date === 'yesterday') return client.usageDashboard(opts);
+      const key = JSON.stringify([
+        opts?.range ?? 'today',
+        opts?.date,
+        opts?.heatmapDays,
+        !!opts?.refresh,
+      ]);
+      let byKey = inFlightUsageDashboardByClient.get(client);
+      if (!byKey) {
+        byKey = new Map();
+        inFlightUsageDashboardByClient.set(client, byKey);
+      }
+      const existing = byKey.get(key);
+      if (existing) return existing;
+      const pending = client.usageDashboard(opts).finally(() => {
+        if (byKey.get(key) === pending) byKey.delete(key);
+      });
+      byKey.set(key, pending);
+      return pending;
     },
 
     async loadSkillsStatus() {
@@ -766,18 +806,22 @@ export function createDaemonWorkspaceActions({
       },
     ) {
       const client = requireClient(getClient, 'Set setting failed');
-      return withActionTimeout(
+      const result = await withActionTimeout(
         client.setWorkspaceSetting(scope, key, value, options),
         'Set setting timed out',
       );
+      onSettingSaved?.(client, key);
+      return result;
     },
 
     async unsetWorkspaceSetting(scope: 'workspace' | 'user', key: string) {
       const client = requireClient(getClient, 'Reset setting failed');
-      return withActionTimeout(
+      const result = await withActionTimeout(
         client.unsetWorkspaceSetting(scope, key),
         'Reset setting timed out',
       );
+      onSettingSaved?.(client, key);
+      return result;
     },
 
     async loadMemoryStatus(options) {

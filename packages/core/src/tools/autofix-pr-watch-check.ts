@@ -596,6 +596,7 @@ interface ParsedWatchState {
   preparedAt: string | null;
   ended: unknown;
   inPlace: boolean;
+  autonomous: boolean;
   watchTask: string | null;
 }
 
@@ -840,6 +841,7 @@ function cliRefusesState(r: Record<string, unknown>): boolean {
   if (r['inPlace'] !== undefined && r['inPlace'] !== true) return true;
   if (r['inPlaceWatch'] !== undefined && r['inPlaceWatch'] !== true)
     return true;
+  if (r['autonomous'] !== undefined && r['autonomous'] !== true) return true;
   return false;
 }
 
@@ -890,6 +892,7 @@ function parseWatchState(raw: string): ParsedWatchState | null {
     preparedAt: typeof preparedAt === 'string' ? preparedAt : null,
     ended: r['ended'] ?? null,
     inPlace: r['inPlace'] === true,
+    autonomous: r['autonomous'] === true,
     watchTask,
   };
 }
@@ -1160,7 +1163,20 @@ export async function inspectConfirmedWatch(
       reason: `the watch of PR #${pr} was ended`,
     };
   }
-  if (options?.forUnattended && state.inPlace) {
+  if (
+    options?.forUnattended &&
+    state.autonomous !== Boolean(prepared.autonomous)
+  ) {
+    return {
+      ok: false,
+      reason: `the watch of PR #${pr} does not match the prepared autonomous mode`,
+    };
+  }
+  if (
+    options?.forUnattended &&
+    state.inPlace &&
+    !(state.autonomous && prepared.autonomous && prepared.authorCanPush)
+  ) {
     return {
       ok: false,
       reason: `PR #${pr} is an in-place watch: its fixes run in the user's own checkout, always attended`,

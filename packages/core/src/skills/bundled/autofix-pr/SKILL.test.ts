@@ -586,7 +586,9 @@ describe('bundled autofix-pr skill', () => {
     expect(inPlace).toContain(
       'ask the user with `ask_user_question` before writing the brief, launching the fix agent, re-running CI, pushing, or replying',
     );
-    expect(inPlace).toContain('No background fix, no `unattended`.');
+    expect(inPlace).toContain(
+      'No background fix; a non-autonomous in-place watch never holds an `unattended` grant',
+    );
     expect(inPlace).toContain('`sync --discard` is never run');
     expect(inPlace).toContain(
       'prepare <pr> --repo <repo> --host <host> --in-place --take-over',
@@ -596,7 +598,7 @@ describe('bundled autofix-pr skill', () => {
     expect(resume).toContain(
       'adding `--in-place` when the watch has `inPlace` true',
     );
-    expect(resume).toContain('never for an `inPlace` watch');
+    expect(resume).toContain('never for a non-autonomous `inPlace` watch');
     // Step-3 take-over explicitly skips step 5's cancel cleanup.
     expect(body).toContain(
       "skipping step 5's question and cancel cleanup and running only its last paragraph",
@@ -864,5 +866,117 @@ describe('bundled autofix-pr skill', () => {
     expect(body).toContain(
       'only when **every** `ci_failed` event of that run carries a `jobId`',
     );
+  });
+
+  it('carries Strict into the fix brief without promising independent audits', () => {
+    const { config, body } = loadSkill();
+    expect(config.description).toContain('[--strict]');
+    expect(body).toContain('`strict: true` to `prepare`');
+    expect(body).toContain('`serve.autofixPr.audit.enabled`');
+    expect(body).toContain(
+      'treat it as `verified: false`, report the gap and skip push',
+    );
+    const brief = body.split('```markdown')[1]?.split('```')[0] ?? '';
+    expect(brief).toContain('Strict: <strict>');
+    expect(brief).toContain('mutation tests');
+    expect(brief).toMatch(/Missing prerequisites[^`]+`verified: false`/);
+  });
+
+  it('documents --auto-workspace, --autonomous, and --audit-on-start with external-author red lines', () => {
+    const { config, body } = loadSkill();
+    expect(config.description).toContain('[--auto-workspace]');
+    expect(config.description).toContain('[--autonomous]');
+    expect(config.description).toContain('[--audit-on-start]');
+    expect(body).toContain('`--auto-workspace` is `auto_workspace: true`');
+    expect(body).toContain('`--autonomous` is `autonomous: true`');
+    expect(body).toContain('`resolvedWorkspaceMode`');
+    expect(body).toContain('`fallbackReason`');
+    expect(body).toContain('**Autonomous start (`--autonomous`):**');
+    expect(body).toContain('**Autonomous in-place watches (`--autonomous`).**');
+    expect(body).toContain(
+      'External PRs (`authorCanPush: false`) never skip confirmation and never run autonomously.',
+    );
+    expect(body).toContain(
+      'skip the start confirmation and skip the per-round `Fix it / Not now / Stop watching` `ask_user_question`',
+    );
+    // R1-4/R1-6: base prepare forwards --autonomous, take-over keeps
+    // --auto-workspace/--autonomous, and in-place grant rules are scoped to
+    // non-autonomous watches so an autonomous in-place watch can record
+    // explicit authorization.
+    const prepareLine =
+      body.split('\n').find((line) => line.startsWith('3. **Prepare:**')) ?? '';
+    expect(prepareLine).toContain('--autonomous');
+    expect(body).toContain(
+      'keeping `--in-place`, `--watch`, `--auto-workspace` and `--autonomous` when given',
+    );
+    expect(body).toContain(
+      'a non-autonomous in-place watch never holds an `unattended` grant',
+    );
+  });
+
+  it('defines a human-facing communication contract that hides internal protocol terms and keeps quiet ticks silent', () => {
+    const { body } = loadSkill();
+    const commSection = body.slice(
+      body.indexOf('## Communication & Pace'),
+      body.indexOf('## Refusals'),
+    );
+    expect(commSection).toContain('Keep internal protocol vocabulary out');
+    for (const token of [
+      '`tool_search`',
+      '`prepare`',
+      '`schedule`',
+      '`round-begin`',
+      '`round-finish`',
+      '`roundId`',
+      '`resolvedWorkspaceMode`',
+      '`authorCanPush`',
+      '`plan.json`',
+      '`plan_data`',
+      '`brief.md`',
+      '`SKILL.md`',
+    ]) {
+      expect(commSection).toContain(token);
+    }
+    expect(commSection).toContain('2–3 beat rhythm');
+    expect(commSection).toContain('One-line triage after reading PR state');
+    expect(commSection).toContain('Silent execution');
+    expect(commSection).toContain('Compact closing summary');
+    expect(commSection).toContain('Strict silence on quiet ticks');
+    expect(commSection).toContain('`fix_in_flight`');
+  });
+
+  it('tightens the main-agent triage boundary and prefers briefPath, failureDigest, plan_data, and watchActive with legacy fallbacks', () => {
+    const { body } = loadSkill();
+    const startSection = body.split('## Start')[1]?.split('## Round')[0] ?? '';
+    const roundSection =
+      body.split('## Round')[1]?.split('## In-place')[0] ?? '';
+    const resumeSection = body.split('## Resume')[1] ?? '';
+
+    // Main-agent triage boundary: classify from compact digests and delegate deep investigation.
+    expect(roundSection).toContain('**Main-agent triage boundary');
+    expect(roundSection).toContain('`ciLogs.*.failureDigest`');
+    expect(roundSection).toContain('`ciNoiseHints`');
+    expect(roundSection).toContain('`grep`, `sed`, `jq`');
+    expect(roundSection).toContain('delegate deep log investigation');
+
+    // Auto-generated briefPath preferred, with fallback to writing the brief template.
+    expect(roundSection).toContain('When `round-begin` returned `briefPath`');
+    expect(roundSection).toContain('pass that `briefPath` directly');
+    expect(roundSection).toContain('when `briefPath` is absent');
+
+    // Inline plan_data preferred through autofix_pr, with plan file path fallback.
+    expect(body).toContain('inline `plan_data` JSON object');
+    expect(roundSection).toContain('inline via `plan_data`');
+    expect(roundSection).toContain('older CLI without `plan_data`');
+
+    // watchActive fast path in Start step 8 and Resume step 6, with status fallback.
+    expect(roundSection).toContain('optional `watchActive` boolean');
+    expect(startSection).toContain('`watchActive: true`');
+    expect(startSection).toContain('`watchActive: false`');
+    expect(startSection).toContain(
+      'without an extra `autofix-pr status <n>` call',
+    );
+    expect(resumeSection).toContain('`watchActive: true`');
+    expect(resumeSection).toContain('`watchActive: false`');
   });
 });

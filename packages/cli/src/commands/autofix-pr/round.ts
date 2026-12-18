@@ -17,9 +17,12 @@ import { writeStdoutLine } from '../../utils/stdioHelpers.js';
 import {
   CI_LOG_BUDGET_MS,
   DEFAULT_CI_LOG_LINES,
+  extractCiFailureDigest,
   fetchCiLog,
   MAX_DIRECT_JOB_IDS,
+  type CiFailureDigest,
 } from './ci-log.js';
+import { generateRoundBrief } from './brief.js';
 import { assertNoFixInFlight } from './fix.js';
 import { runPush, type PushOutcome } from './push.js';
 import { AutofixPrRefusal, refusalOf, type RefusalLine } from './refusal.js';
@@ -29,7 +32,8 @@ import {
   assertPositiveInteger,
   assertWatching,
   autofixPrPaths,
-  MAX_PUSHES,
+  isRegularFile,
+  readRegularFile,
   requireState,
   resolveWatchRoot,
   statePaths,
@@ -38,6 +42,17 @@ import {
   type AutofixPrState,
 } from './state.js';
 import { runSync, type SyncOutcome } from './sync.js';
+import {
+  buildAutoCompressSignal,
+  classifyKnownCiNoise,
+  isProactiveAuditDue,
+  loadWatchProfile,
+  resolveAuditOnStart,
+  resolveEffectiveMaxPushes,
+  type AutoCompressSignal,
+  type AutofixPrWatchProfile,
+  type CiNoiseHint,
+} from './watch-profile.js';
 
 const EXCERPT_MAX_CHARS = 200;
 const MAX_SUMMARY_EVENTS = 100;
@@ -99,6 +114,9 @@ export interface RoundWatchSummary {
   preparedAt: string | null;
   pushes: number;
   maxPushes: number;
+  /** Whether proactive first-round self-audit is enabled for this watch. */
+  auditOnStart?: boolean;
+  strict?: boolean;
   /** What the watch was started with: the round passes `--no-reply` /
    * `--no-resolve` from here, since it does not call `status` separately. */
   reply: boolean;
@@ -168,6 +186,7 @@ export type RoundCiLogEntry =
       path: string;
       jobs: string[];
       unavailableJobs?: string[];
+      failureDigest?: CiFailureDigest;
     }
   | {
       status: 'rerun';
@@ -183,6 +202,10 @@ export interface RoundBeginArgs {
   task?: string;
   discard?: boolean;
   lines?: number;
+  /** Disable automatic fix brief generation (`--no-brief`). */
+  noBrief?: boolean;
+  /** Optional observed context usage ratio (0..1) from runtime/caller. */
+  contextRatio?: number;
 }
 
 export interface RoundBeginOutcome {
@@ -198,6 +221,7 @@ export interface RoundBeginOutcome {
   lagging?: boolean;
   roundId?: string;
   snapshotPath?: string;
+  briefPath?: string;
   eventCount: number;
   eventTypes: Array<SnapshotEvent['type']>;
   events: RoundEventSummary[];
@@ -205,6 +229,13 @@ export interface RoundBeginOutcome {
   eventsOmitted?: number;
   ciLogs: Record<string, RoundCiLogEntry>;
   truncated?: string[];
+  /** True when `auditOnStart` is enabled on a fresh first round with no
+   * external CI failures or review comments yet. */
+  proactiveAuditDue?: true;
+  /** Lightweight classification hints for known external CI noise. */
+  ciNoiseHints?: CiNoiseHint[];
+  /** Context-compression threshold and recommendation for runtime & UI. */
+  autoCompressRecommended?: AutoCompressSignal;
   synced: boolean;
   moved: boolean;
   unpushed?: number;
@@ -305,8 +336,10 @@ export function summarizeEvent(event: SnapshotEvent): RoundEventSummary {
 function watchSummaryOf(
   root: string,
   state: AutofixPrState,
+  profile: AutofixPrWatchProfile = loadWatchProfile(),
 ): RoundWatchSummary {
   const paths = statePaths(root, state);
+  const auditOnStart = resolveAuditOnStart(state, profile);
   return {
     worktreePath: paths.worktreePath,
     remote: state.remote,
@@ -316,7 +349,9 @@ function watchSummaryOf(
     inPlace: state.inPlace === true,
     preparedAt: state.preparedAt ?? null,
     pushes: state.pushCount ?? 0,
-    maxPushes: MAX_PUSHES,
+    maxPushes: resolveEffectiveMaxPushes(state, profile),
+    ...(auditOnStart ? { auditOnStart: true } : {}),
+    ...(state.strict === true ? { strict: true } : {}),
     reply: state.watch?.reply !== false,
     resolve: state.watch?.resolve !== false,
   };
@@ -586,12 +621,31 @@ export async function runRoundBegin(
           directJobIds,
           deadlineMs,
         );
+        let failureDigest = log.failureDigest;
+        if (!failureDigest) {
+          try {
+            if (isRegularFile(log.path)) {
+              const rawLog = readRegularFile(log.path);
+              if (rawLog) {
+                const extracted = extractCiFailureDigest(rawLog, log.jobs);
+                if (extracted.failedJobs.length > 0) {
+                  failureDigest = extracted;
+                }
+              }
+            }
+          } catch {
+            // Digest extraction is advisory; keep the saved log entry.
+          }
+        }
         ciLogs[String(runId)] = {
           status: 'ok',
           path: log.path,
           jobs: log.jobs,
           ...(log.unavailableJobs.length > 0
             ? { unavailableJobs: log.unavailableJobs }
+            : {}),
+          ...(failureDigest && failureDigest.failedJobs.length > 0
+            ? { failureDigest }
             : {}),
         };
       } catch (err) {
@@ -620,6 +674,37 @@ export async function runRoundBegin(
   const allEvents = taken.snapshot.events;
   const summarized = allEvents.slice(0, MAX_SUMMARY_EVENTS).map(summarizeEvent);
   const eventsOmitted = Math.max(0, allEvents.length - summarized.length);
+  const profile = loadWatchProfile();
+  const proactiveAuditDue = isProactiveAuditDue(
+    latestState,
+    taken.snapshot,
+    profile,
+  );
+  const ciNoiseHints = classifyKnownCiNoise(allEvents, ciLogs);
+  const autoCompressRecommended = buildAutoCompressSignal(
+    profile,
+    args.contextRatio,
+  );
+  const watch = watchSummaryOf(root, latestState, profile);
+  let briefPath: string | undefined;
+  if (taken.snapshot.action === 'fix' && args.noBrief !== true) {
+    try {
+      briefPath =
+        generateRoundBrief({
+          root,
+          state: latestState,
+          worktreePath: watch.worktreePath,
+          headSha: taken.snapshot.headSha,
+          snapshotPath: taken.snapshotPath,
+          baseBehind: taken.snapshot.baseBehind,
+          events: allEvents,
+          ciLogs,
+        }) ?? undefined;
+    } catch {
+      // The snapshot and CI logs are already persisted; an unwritable or
+      // missing brief target leaves `briefPath` unset instead of failing the round.
+    }
+  }
 
   return {
     action: taken.snapshot.action,
@@ -638,6 +723,7 @@ export async function runRoundBegin(
     ...(taken.snapshot.lagging ? { lagging: true } : {}),
     roundId: taken.roundId,
     snapshotPath: taken.snapshotPath,
+    ...(briefPath !== undefined ? { briefPath } : {}),
     eventCount: allEvents.length,
     eventTypes: [...new Set(allEvents.map((e) => e.type))],
     events: summarized,
@@ -648,6 +734,9 @@ export async function runRoundBegin(
     ...(taken.snapshot.truncated.length > 0
       ? { truncated: taken.snapshot.truncated }
       : {}),
+    ...(proactiveAuditDue ? { proactiveAuditDue: true as const } : {}),
+    ...(ciNoiseHints.length > 0 ? { ciNoiseHints } : {}),
+    autoCompressRecommended,
     synced: sync.synced,
     moved,
     ...(sync.unpushed !== undefined ? { unpushed: sync.unpushed } : {}),
@@ -655,7 +744,7 @@ export async function runRoundBegin(
     ...(autoDiscarded ? { autoDiscarded: true as const } : {}),
     ...(abandonedFix ? { abandonedFix } : {}),
     ...(resyncAttempts > 1 ? { resyncAttempts } : {}),
-    watch: watchSummaryOf(root, latestState),
+    watch,
   };
 }
 
@@ -682,6 +771,7 @@ export interface RoundFinishOutcome {
   maxPushes?: number;
   reachedMaxPushes?: boolean;
   replied: boolean;
+  watchActive?: boolean;
   action?: string;
   reason?: string;
   sync?: SyncOutcome;
@@ -961,6 +1051,17 @@ export async function runRoundFinish(
     }
   }
 
+  let watchActive = false;
+  try {
+    const latestState = requireState(paths.statePath, args.pr);
+    watchActive =
+      (latestState.ended ?? null) === null &&
+      Boolean(latestState.watch?.task) &&
+      (!args.task || latestState.watch?.task === args.task);
+  } catch {
+    watchActive = false;
+  }
+
   return {
     phase: 'done',
     pushed,
@@ -968,6 +1069,7 @@ export async function runRoundFinish(
     ...(sync ? { sync } : {}),
     ...(push ? { push } : {}),
     replied: true,
+    watchActive,
     reply: finalReply,
     ...(postRetried ? { postRetried: true as const } : {}),
     ...(resolveRetried ? { resolveRetried: true as const } : {}),
@@ -997,8 +1099,24 @@ export const roundBeginCommand: CommandModule = {
         type: 'number',
         default: DEFAULT_CI_LOG_LINES,
         describe: 'Lines to keep from the end of each failed CI job log',
+      })
+      .option('brief', {
+        type: 'boolean',
+        default: true,
+        describe:
+          'Automatically generate the fix brief markdown file when fixable events exist (--no-brief to disable)',
+      })
+      .option('context-ratio', {
+        type: 'number',
+        requiresArg: true,
+        describe:
+          'Current session context usage ratio (0..1) for auto-compress threshold evaluation',
       }),
   handler: async (argv) => {
+    const contextRatio =
+      argv['context-ratio'] === undefined
+        ? undefined
+        : Number(argv['context-ratio']);
     const outcome = await runRoundBegin({
       pr: Number(argv['pr']),
       task: taskArg(argv),
@@ -1007,6 +1125,8 @@ export const roundBeginCommand: CommandModule = {
         argv['lines'] === undefined
           ? DEFAULT_CI_LOG_LINES
           : Number(argv['lines']),
+      ...(argv['brief'] === false ? { noBrief: true } : {}),
+      ...(contextRatio !== undefined ? { contextRatio } : {}),
     });
     writeStdoutLine(JSON.stringify(outcome));
   },

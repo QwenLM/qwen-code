@@ -7,7 +7,7 @@
 import {
   readOperatorSandboxSettings,
   stripUtf8Bom,
-} from '../config/execution-sandbox-settings.js';
+} from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -22,22 +22,23 @@ import {
   isPrivateProvenanceEnvKey,
   keepsEmptyHomeEnvValue,
   reportRejectedLoaderKeys,
-} from '../config/shared-env-keys.js';
+} from '@qwen-code/settings/config/shared-env-keys.js';
 import {
   getGlobalQwenDirLite,
   getSystemDefaultsPath,
   getSystemSettingsPath,
   SETTINGS_DIRECTORY_NAME,
-} from '../config/storage-paths-lite.js';
-import { getPathComparisonVariants } from '../config/path-comparison.js';
+} from '@qwen-code/settings/config/storage-paths-lite.js';
+import { getPathComparisonVariants } from '@qwen-code/settings/config/path-comparison.js';
 import {
   buildTrustPrecedenceRules,
   resolveTrustDecision,
   type TrustPrecedenceRule,
-} from '../config/trust-precedence.js';
+} from '@qwen-code/settings/config/trust-precedence.js';
 import { publishPendingCompileCache } from '@qwen-code/settings/config/compile-cache.js';
 import { captureEnvironmentBeforeLoad } from '@qwen-code/settings/config/environment-snapshot.js';
-import type { Settings } from '../config/settingsSchema.js';
+import { recordWorkspaceSourcedEnvKeys } from '@qwen-code/settings/config/environment.js';
+import type { Settings } from '@qwen-code/settings/config/settingsSchema.js';
 import { resolveEnvVarsInObject } from '@qwen-code/qwen-code-core/envVarResolver';
 
 type ServeFastPathPolicy = Pick<
@@ -61,6 +62,8 @@ export type ServeFastPathSettings = Pick<
     tokenQr?: unknown;
     maxSessions?: unknown;
     sessionPrWatch?: unknown;
+    oauth?: unknown;
+    autofixPr?: unknown;
   };
   /**
    * Report-only: keys a workspace settings file set that only
@@ -71,6 +74,12 @@ export type ServeFastPathSettings = Pick<
    * raises through getSettingsWarnings.
    */
   ignoredWorkspaceKeys?: string[];
+  /**
+   * Workspace-scope `settings.env` keys whose declared value is the merged
+   * value. Lets the environment apply record provenance only for workspace-
+   * controlled entries, not a user/system-scope `settings.env` entry.
+   */
+  workspaceEnvKeys?: string[];
 };
 const V2_SETTINGS_VERSION = 2;
 type CachedTrustRule = TrustPrecedenceRule<string>;
@@ -336,6 +345,12 @@ export function loadServeFastPathEnvironment(
         }
         if (!Object.hasOwn(process.env, key)) {
           process.env[key] = parsedEnv[key];
+          // The fast-path writes process.env before loadEnvironment runs, so it
+          // must record workspace provenance itself (loadEnvironment's
+          // no-override rule cannot retro-mark keys already present).
+          if (!isHomeScopedEnvFile) {
+            recordWorkspaceSourcedEnvKeys([key]);
+          }
         }
       }
       rejectedLoaderKeys.push(
@@ -357,6 +372,11 @@ export function loadServeFastPathEnvironment(
       if (isLoaderEnvKey(key)) continue;
       if (!Object.hasOwn(process.env, key) && typeof value === 'string') {
         process.env[key] = value;
+        // The merged block also carries operator-scope entries; only a
+        // workspace-declared value that won the merge is repo provenance.
+        if (settings.workspaceEnvKeys?.includes(key)) {
+          recordWorkspaceSourcedEnvKeys([key]);
+        }
       }
     }
     rejectedLoaderKeys.push(
@@ -492,6 +512,12 @@ function readSettingsSummary(
     }
     if (serveSection['sessionPrWatch'] !== undefined) {
       ignoredKeys.push('serve.sessionPrWatch');
+    }
+    if (serveSection['oauth'] !== undefined) {
+      ignoredKeys.push('serve.oauth');
+    }
+    if (serveSection['autofixPr'] !== undefined) {
+      ignoredKeys.push('serve.autofixPr');
     }
   }
   return pickFastPathSettings(parsed, includeServe, includeOperatorServe);
@@ -733,17 +759,23 @@ function pickFastPathSettings(
     const sessionPrWatch = includeOperatorServe
       ? serve['sessionPrWatch']
       : undefined;
+    const oauth = includeOperatorServe ? serve['oauth'] : undefined;
+    const autofixPr = includeOperatorServe ? serve['autofixPr'] : undefined;
     if (
       channels !== undefined ||
       tokenQr !== undefined ||
       maxSessions !== undefined ||
-      sessionPrWatch !== undefined
+      sessionPrWatch !== undefined ||
+      oauth !== undefined ||
+      autofixPr !== undefined
     ) {
       out.serve = {
         ...(channels !== undefined ? { channels } : {}),
         ...(tokenQr !== undefined ? { tokenQr } : {}),
         ...(maxSessions !== undefined ? { maxSessions } : {}),
         ...(sessionPrWatch !== undefined ? { sessionPrWatch } : {}),
+        ...(oauth !== undefined ? { oauth } : {}),
+        ...(autofixPr !== undefined ? { autofixPr } : {}),
       };
     }
   }
@@ -807,17 +839,22 @@ function mergeFastPathSettings(
       merged.policy = { ...(merged.policy ?? {}), ...source.policy };
     }
     if (source.serve) {
-      const { tokenQr, maxSessions, sessionPrWatch } = source.serve;
+      const { tokenQr, maxSessions, sessionPrWatch, oauth, autofixPr } =
+        source.serve;
       if (
         tokenQr !== undefined ||
         maxSessions !== undefined ||
-        sessionPrWatch !== undefined
+        sessionPrWatch !== undefined ||
+        oauth !== undefined ||
+        autofixPr !== undefined
       ) {
         merged.serve = {
           ...(merged.serve ?? {}),
           ...(tokenQr !== undefined ? { tokenQr } : {}),
           ...(maxSessions !== undefined ? { maxSessions } : {}),
           ...(sessionPrWatch !== undefined ? { sessionPrWatch } : {}),
+          ...(oauth !== undefined ? { oauth } : {}),
+          ...(autofixPr !== undefined ? { autofixPr } : {}),
         };
       }
     }
@@ -930,10 +967,17 @@ export function loadServeFastPathSettings(
       channels: workspaceFromDisk.serve.channels,
     };
   }
+  const workspaceEnv = workspace.env ?? {};
+  const workspaceEnvKeys = Object.keys(workspaceEnv).filter(
+    (key) => merged.env?.[key] === workspaceEnv[key],
+  );
   const resolved = resolveEnvVarsInObject(
     merged as Settings,
     getHomeEnvFallbackVarsFastPath(),
   ) as ServeFastPathSettings;
+  if (workspaceEnvKeys.length > 0) {
+    resolved.workspaceEnvKeys = workspaceEnvKeys;
+  }
   if (ignoredWorkspaceKeys.length > 0) {
     resolved.ignoredWorkspaceKeys = ignoredWorkspaceKeys;
   }

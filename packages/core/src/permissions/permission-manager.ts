@@ -1362,6 +1362,8 @@ export class PermissionManager {
     return (
       canonicalName === ToolNames.STRUCTURED_OUTPUT ||
       PermissionManager.PLAN_LIFECYCLE_TOOLS.has(canonicalName) ||
+      canonicalName === ToolNames.ASK_USER_QUESTION_ASYNC ||
+      canonicalName === ToolNames.WAIT_FOR_USER_INPUT ||
       canonicalName === ToolNames.TASK_STOP ||
       canonicalName === ToolNames.TOOL_CALL ||
       canonicalName === ToolNames.TOOL_SEARCH ||
@@ -1398,6 +1400,8 @@ export class PermissionManager {
    *   `ask_user_question`): the plan-mode system reminder tells the model
    *   to call `exit_plan_mode` to present a plan, so their schemas must
    *   reach the model for the sanctioned plan flow to complete (#9827).
+   * - Foreground async questions: the host renders cards from direct calls.
+   *   ToolSearch wrapping would obscure the question and its call ID.
    * - `task_stop`: registered tools advertise it to the model —
    *   `run_shell_command`'s schema says to use `task_stop` to stop a
    *   background command (and not to use broad process-name kills), and

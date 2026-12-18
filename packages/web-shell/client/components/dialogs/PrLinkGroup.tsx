@@ -9,6 +9,7 @@ import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import { useWorkspaceActions } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
 import {
+  canonicalKey,
   normalizePrUrlKey,
   watchPrUrlKey,
   parseAutofixPrInput,
@@ -28,11 +29,7 @@ interface Group {
   channels: Set<string>;
 }
 
-function canonicalKey(key: string) {
-  return key
-    .replace(/^([^/:]+)\.(?=[:/])/, '$1')
-    .replace(/^www\.github\.com\//, 'github.com/');
-}
+export { canonicalKey };
 
 function parseObservedAt(value: string | undefined) {
   const ms = value ? Date.parse(value) : NaN;

@@ -102,6 +102,13 @@ describe('SettingsSchema', () => {
         showInDialog: true,
       });
     }
+    expect(sidebar.properties?.showResourceStrip).toMatchObject({
+      type: 'boolean',
+      default: false,
+      category: 'UI',
+      requiresRestart: false,
+      showInDialog: true,
+    });
   });
 
   describe('getSettingsSchema', () => {
@@ -262,6 +269,31 @@ describe('SettingsSchema', () => {
       });
     });
 
+    it('registers the autofixPr watch profile section with bounds', () => {
+      const section = getSettingsSchema().autofixPr;
+      expect(section).toMatchObject({
+        type: 'object',
+        requiresRestart: false,
+        properties: {
+          defaultInstructions: { type: 'string', default: '' },
+          auditOnStart: { type: 'boolean', default: false },
+          maxPushes: {
+            type: 'integer',
+            default: 20,
+            minimum: 1,
+            maximum: 100,
+          },
+          autoCompressContextRatio: {
+            type: 'number',
+            default: 0.65,
+            minimum: 0.2,
+            maximum: 0.95,
+          },
+          trustedBotReportMarkers: { type: 'array' },
+        },
+      });
+    });
+
     it('should have correct nested setting structure', () => {
       const nestedSettings: Array<keyof Settings> = [
         'general',
@@ -411,6 +443,14 @@ describe('SettingsSchema', () => {
       ).toEqual({
         anyOf: [{ type: 'boolean' }, { type: 'string' }],
       });
+    });
+
+    it('keeps auto-compaction write bounds aligned with the published schema', () => {
+      const threshold =
+        getSettingsSchema().context.properties.autoCompactThreshold;
+      const bounds = { minimum: 0.01, maximum: 1 };
+      expect(threshold).toMatchObject(bounds);
+      expect(threshold.jsonSchemaOverride).toMatchObject(bounds);
     });
 
     // Type and bounds mirror resolveWebSearchTimeoutMs, which accepts only
@@ -788,11 +828,11 @@ describe('SettingsSchema', () => {
       ]);
     });
 
-    it('defines skills.listing as a restart-required names/full enum defaulting to names', () => {
+    it('defines skills.listing as a restart-required names/full enum defaulting to full', () => {
       const listing = getSettingsSchema().skills.properties.listing;
 
       expect(listing.type).toBe('enum');
-      expect(listing.default).toBe('names');
+      expect(listing.default).toBe('full');
       expect(listing.requiresRestart).toBe(true);
       expect(listing.options?.map((option) => option.value)).toEqual([
         'names',
@@ -999,6 +1039,29 @@ describe('SettingsSchema', () => {
       expect(serve.maxConcurrentSubSessionsTotal.maximum).toBe(
         MAX_TRACKED_SPAWNED_SESSIONS,
       );
+      expect(serve.autofixPr.properties.maxConcurrentRounds.type).toBe(
+        'integer',
+      );
+      expect(serve.autofixPr.properties.maxConcurrentRounds.minimum).toBe(1);
+      expect(serve.autofixPr.properties.maxConcurrentRounds.maximum).toBe(16);
+      const audit = serve.autofixPr.properties.audit.properties;
+      expect(audit.enabled.default).toBe(false);
+      expect(audit.modelServiceId.default).toBe('');
+      expect(audit.fallbackModelServiceIds.jsonSchemaOverride.maxItems).toBe(8);
+      expect(audit.reasoningEffort.default).toBe('max');
+      expect(audit.openEndedCleanRounds.default).toBe(2);
+      expect(audit.openEndedCleanRounds.minimum).toBe(1);
+      expect(audit.openEndedCleanRounds.maximum).toBe(5);
+      expect(audit.maxAuditRounds.default).toBe(5);
+      expect(audit.maxAuditRounds.minimum).toBe(1);
+      expect(audit.maxAuditRounds.maximum).toBe(10);
+      expect(audit.adversarial.default).toBe(true);
+      expect(audit.maxConcurrentAudits.default).toBe(2);
+      expect(audit.maxConcurrentAudits.minimum).toBe(1);
+      expect(audit.maxConcurrentAudits.maximum).toBe(8);
+      expect(audit.auditTimeoutMs.default).toBe(900_000);
+      expect(audit.auditTimeoutMs.minimum).toBe(60_000);
+      expect(audit.auditTimeoutMs.maximum).toBe(3_600_000);
     });
 
     it('should infer Settings type correctly', () => {

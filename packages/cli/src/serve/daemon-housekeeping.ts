@@ -36,13 +36,25 @@ import {
   runOpenAILogCleanup,
   type OpenAILogCleanupTarget,
 } from '@qwen-code/serve/support/utils/housekeeping/shared.js';
-import type { LoadedSettings } from '../config/settings.js';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
+import {
+  cleanupOldRunLogDirs,
+  cleanupStaleDaemonDiscoveryFiles,
+  cleanupStaleUpdateLeases,
+} from './daemon-runtime-hygiene.js';
+import {
+  getTranscriptCompactMarkerPath,
+  runTranscriptCompactSweep,
+} from './transcript-compact-housekeeping.js';
 import type { ServeAppLifecycleController } from './serve-app-lifecycle.js';
 import type { WorkspaceRegistry } from './workspace-registry.js';
 
 const debugLogger = createDebugLogger('HOUSEKEEPING');
 const DEFAULT_CLEANUP_PERIOD_DAYS = 30;
 const DAEMON_STOP_GRACE_MS = 250;
+const RUNTIME_HYGIENE_DISCOVERY_MARKER = '.daemon-runtime-hygiene-discovery';
+const RUNTIME_HYGIENE_LEASES_MARKER = '.daemon-runtime-hygiene-leases';
+const RUNTIME_HYGIENE_RUN_LOGS_MARKER = '.daemon-runtime-hygiene-run-logs';
 
 export interface DaemonHousekeepingWorkspace {
   readonly workspaceCwd: string;
@@ -155,6 +167,9 @@ async function getDaemonFirstPassDelay(
   const runtimeGroups = collectRuntimeGroups(workspaces);
 
   for (const group of runtimeGroups.values()) {
+    markerPaths.add(
+      getTranscriptCompactMarkerPath(qwenDir, group.runtimeBaseDir),
+    );
     Storage.runWithResolvedRuntimeBaseDir(group.runtimeBaseDir, () => {
       markerPaths.add(
         getDebugLogsMarkerPath(qwenDir, Storage.getGlobalDebugDir()),
@@ -198,6 +213,81 @@ async function runIsolatedSweep(
   } catch (err) {
     debugLogger.error(`daemon ${label}: sweep failed`, err);
   }
+}
+
+async function runRuntimeHygieneSweeps(
+  qwenDir: string,
+  cutoffDate: Date,
+  signal: AbortSignal,
+): Promise<void> {
+  await runIsolatedSweep('runtime-hygiene-daemon-discovery', async () => {
+    const markerPath = join(qwenDir, RUNTIME_HYGIENE_DISCOVERY_MARKER);
+    await runThrottledOnce(
+      {
+        name: 'runtime-hygiene-daemon-discovery',
+        markerPath,
+        lockPath: markerPath + '.lock',
+      },
+      async () => {
+        const r = await cleanupStaleDaemonDiscoveryFiles({
+          daemonDir: join(qwenDir, 'daemon'),
+          currentPid: process.pid,
+          signal,
+        });
+        debugLogger.debug(
+          `daemon runtime-hygiene discovery: scanned=${r.scanned} removed=${r.removed} skipped=${r.skipped} errors=${r.errors} completed=${r.completed}`,
+        );
+        return !r.completed || signal.aborted ? false : undefined;
+      },
+    );
+  });
+
+  if (signal.aborted) return;
+  await runIsolatedSweep('runtime-hygiene-update-leases', async () => {
+    const markerPath = join(qwenDir, RUNTIME_HYGIENE_LEASES_MARKER);
+    await runThrottledOnce(
+      {
+        name: 'runtime-hygiene-update-leases',
+        markerPath,
+        lockPath: markerPath + '.lock',
+      },
+      async () => {
+        const r = await cleanupStaleUpdateLeases({
+          updatesDir: join(qwenDir, 'updates', 'npm'),
+          managedRoot: qwenDir,
+          currentPid: process.pid,
+          signal,
+        });
+        debugLogger.debug(
+          `daemon runtime-hygiene update-leases: scanned=${r.scanned} removed=${r.removed} skipped=${r.skipped} errors=${r.errors} completed=${r.completed}`,
+        );
+        return !r.completed || signal.aborted ? false : undefined;
+      },
+    );
+  });
+
+  if (signal.aborted) return;
+  await runIsolatedSweep('runtime-hygiene-run-logs', async () => {
+    const markerPath = join(qwenDir, RUNTIME_HYGIENE_RUN_LOGS_MARKER);
+    await runThrottledOnce(
+      {
+        name: 'runtime-hygiene-run-logs',
+        markerPath,
+        lockPath: markerPath + '.lock',
+      },
+      async () => {
+        const r = await cleanupOldRunLogDirs({
+          logsDir: join(qwenDir, 'logs'),
+          cutoffDate,
+          signal,
+        });
+        debugLogger.debug(
+          `daemon runtime-hygiene run-logs: scanned=${r.scanned} removed=${r.removed} skipped=${r.skipped} errors=${r.errors} completed=${r.completed}`,
+        );
+        return !r.completed || signal.aborted ? false : undefined;
+      },
+    );
+  });
 }
 
 export async function runDaemonHousekeepingPass(
@@ -252,6 +342,10 @@ export async function runDaemonHousekeepingPass(
       },
     );
   });
+
+  if (signal.aborted) return;
+  await runRuntimeHygieneSweeps(qwenDir, globalCutoff, signal);
+  if (signal.aborted) return;
 
   for (const group of runtimeGroups.values()) {
     if (signal.aborted) return;
@@ -321,6 +415,40 @@ export async function runDaemonHousekeepingPass(
             },
           );
         });
+      },
+    );
+
+    if (signal.aborted) return;
+    await runIsolatedSweep(
+      `transcript-compact (${group.runtimeBaseDir})`,
+      async () => {
+        const markerPath = getTranscriptCompactMarkerPath(
+          qwenDir,
+          group.runtimeBaseDir,
+        );
+        await runThrottledOnce(
+          {
+            name: 'transcript-compact',
+            markerPath,
+            lockPath: markerPath + '.lock',
+          },
+          async () => {
+            const r = await runTranscriptCompactSweep({
+              chatsDirs: [...group.projectDirs].flatMap((projectDir) => [
+                join(projectDir, 'chats'),
+                join(projectDir, 'chats', 'archive'),
+              ]),
+              runtimeBaseDir: group.runtimeBaseDir,
+              liveSessionIds: liveSessionIds(),
+              signal,
+              onWarning: (message) => debugLogger.warn(message),
+            });
+            debugLogger.debug(
+              `daemon transcript-compact (${group.runtimeBaseDir}): scanned=${r.scanned} compacted=${r.compacted} savedBytes=${r.savedBytes}`,
+            );
+            return signal.aborted ? false : undefined;
+          },
+        );
       },
     );
   }

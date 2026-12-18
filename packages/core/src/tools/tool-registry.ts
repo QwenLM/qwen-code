@@ -12,7 +12,11 @@ import type {
   ToolInvocation,
 } from './tools.js';
 import { Kind, BaseDeclarativeTool, BaseToolInvocation } from './tools.js';
-import { type Config, matchesAnyServerPattern } from '../config/config.js';
+import type { Config } from '../config/config.js';
+import {
+  isMcpServerExcluded,
+  matchesAnyServerPattern,
+} from '../config/mcp-server-config.js';
 import { isMediaPolicyToolHiddenFromModel } from '../omni/policy/model-access.js';
 import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
@@ -23,6 +27,7 @@ import { DiscoveredMCPTool } from './mcp-tool.js';
 import { parse } from 'shell-quote';
 import { ToolErrorType } from './tool-error.js';
 import { AGENT_HOST_TOOL_NAMES, ToolNames } from './tool-names.js';
+import { findTurnedOffTools, type TurnedOffTools } from './turned-off-tools.js';
 import {
   MANAGED_RUNTIME_TOOL_NAMES,
   type ExecutionEnvironment,
@@ -798,7 +803,12 @@ export class ToolRegistry {
         // while isMcpServerDisabled still returns false, mis-reporting
         // an intentional disable as a connectivity failure.
         const currentExcluded = this.config.getExcludedMcpServers() || [];
-        if (!matchesAnyServerPattern(serverName, currentExcluded)) {
+        const alreadyExcluded =
+          !this.config.isSafeMode?.() &&
+          this.config.isFirstPartyRuntimeMcpServer?.(serverName)
+            ? isMcpServerExcluded(serverName, currentExcluded)
+            : matchesAnyServerPattern(serverName, currentExcluded);
+        if (!alreadyExcluded) {
           this.config.setExcludedMcpServers([...currentExcluded, serverName]);
         }
       } finally {
@@ -1103,6 +1113,7 @@ export class ToolRegistry {
         if (exposure === 'exec') return true;
         return (
           exposure === 'direct-only' &&
+          this.isAsyncUserQuestionAvailable(tool.name) &&
           (!allowedNames || allowedNames.has(tool.name))
         );
       })
@@ -1481,7 +1492,16 @@ export class ToolRegistry {
     return declarations;
   }
 
+  private isAsyncUserQuestionAvailable(name: string): boolean {
+    return (
+      (name !== ToolNames.ASK_USER_QUESTION_ASYNC &&
+        name !== ToolNames.WAIT_FOR_USER_INPUT) ||
+      this.config.getAsyncUserQuestionWaiter() !== undefined
+    );
+  }
+
   isToolDeclared(name: string): boolean {
+    if (!this.isAsyncUserQuestionAvailable(name)) return false;
     const tool = this.tools.get(name);
     if (tool && isMediaPolicyToolHiddenFromModel(this.config, tool)) {
       return false;
@@ -1503,6 +1523,16 @@ export class ToolRegistry {
   getAllToolNames(): string[] {
     const names = new Set([...this.tools.keys(), ...this.factories.keys()]);
     return Array.from(names).filter((name) => this.isToolAvailable(name));
+  }
+
+  /**
+   * Of `names`, the built-in tools this session turned off; see
+   * {@link findTurnedOffTools}.
+   */
+  findTurnedOffTools(
+    names: readonly string[],
+  ): Promise<TurnedOffTools | undefined> {
+    return findTurnedOffTools(this.config, this.getAllToolNames(), names);
   }
 
   /**

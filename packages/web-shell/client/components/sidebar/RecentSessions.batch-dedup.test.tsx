@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DaemonHttpError,
   type DaemonClient,
+  type DaemonSessionCatalogWorkspace,
   type DaemonSessionSummary,
   type DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
@@ -61,6 +62,86 @@ describe('RecentSessions batch-64, legacy fallback, and SessionCatalogStore conv
       ),
     ];
   }
+
+  it.each([false, true])(
+    'counts unique eligible IDs without rescanning sparse pages (batch: %s)',
+    async (batchCatalogEnabled) => {
+      let excludedReads = 0;
+      const readPage = vi.fn((cursor?: string) => {
+        const page = Number(cursor ?? 1);
+        const row = makeSession(`s-${page}`, '2026-11-01', '/ws-0');
+        const excluded = {
+          ...row,
+          sessionId: 'child',
+          get parentSessionId() {
+            excludedReads++;
+            return 'parent';
+          },
+        };
+        const sessions = [row, excluded];
+        if (page === 2) {
+          sessions.push(
+            {
+              ...row,
+              sessionId: 's-1',
+              displayName: 'latest',
+              updatedAt: '2026-11-02',
+            },
+            { ...row, sessionId: 's-1', isPinned: true },
+          );
+        }
+        return {
+          sessions,
+          nextCursor: page <= 20 ? String(page + 1) : undefined,
+        };
+      });
+      const client = {
+        listWorkspaceSessionsPage: async (
+          _cwd: string,
+          options: { cursor?: string },
+        ) => readPage(options.cursor),
+        listSessionsCatalog: async ({
+          workspaces,
+        }: {
+          workspaces: DaemonSessionCatalogWorkspace[];
+        }) => ({
+          v: 1,
+          workspaces: workspaces.map(({ workspace, cursor }) => ({
+            workspace,
+            ...(workspace === '/ws-0' ? readPage(cursor) : { sessions: [] }),
+          })),
+        }),
+      } as unknown as DaemonClient;
+
+      await act(async () =>
+        root.render(
+          <RecentSessions
+            client={client}
+            workspaces={
+              batchCatalogEnabled
+                ? [makeWorkspace(0), makeWorkspace(1)]
+                : [makeWorkspace(0)]
+            }
+            includeStandalone={false}
+            sourceMetadataEnabled
+            organizationEnabled
+            batchCatalogEnabled={batchCatalogEnabled}
+            refreshKey={0}
+            onNewSession={() => {}}
+            newSessionDisabled={false}
+            renderSession={({ session }) => (
+              <button title={session.displayName} />
+            )}
+          />,
+        ),
+      );
+
+      expect(readPage).toHaveBeenCalledTimes(20);
+      expect(buttons()[0]?.title).toBe('latest');
+      // Each excluded row is checked at most once for paging and once at merge.
+      expect(excludedReads).toBeLessThanOrEqual(40);
+    },
+  );
 
   it('sends 23 workspaces in one single POST /sessions/catalog request without splitting', async () => {
     const workspaces = Array.from({ length: 23 }, (_, i) => makeWorkspace(i));

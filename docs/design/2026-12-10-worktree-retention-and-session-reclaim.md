@@ -499,6 +499,31 @@ Round-6 review posted two Criticals. Both are fixed here with discriminating fix
 - **Fifth main sync — duplicate extraction retired.** Upstream extracted the same media-block group into `routes/session-media-blocks.ts` and added `MEDIA_CONTENT_MAX_BLOCKS`. A normalized comparison shows the two extractions are identical, so this branch takes upstream's module, deletes its own `session-media-block.ts`, and keeps the new block-count bound. The ratchet passes at **4329** production files / **35** pins.
 - **Gates and rig:** full-repository build and typecheck exit 0; exact 26-file matrix **668 passed / 0 failed / 0 skipped**; real isolated `qwen serve` rig **4/4 chains exit 0**; ratchet **4329 production files / 35 pins**; `check:serve-boundary` **PASS**; diff-scoped `check-test-file-size` **red = []**; ESLint 0 errors / 0 warnings on all four changed production/test files; Prettier clean. Mutation witnesses at this tree: `H1` reds R13-1 alone; `I1`/`I2` red R13-2; `I3` reds the flush-isolation synthesis assertion. The escalation fixture is deferred-runtime so it stays deterministic under parallel matrix load — an eager-start version passed alone but took the graceful path in the full matrix, and that fragility is recorded rather than hidden.
 
+### 5.19 R14 — the escalation recurses through error wrappers (historical snapshot at `1137b37924dd`)
+
+Round-17 verification returned **✅ merge-ready with no new finding** (11/11 scripted assertions, 544 targeted gate tests), confirmed both round-6 Criticals fixed with mutation-killed witnesses, and judged the fifth-sync merge resolution faithful. It recorded one _inferred residual, not a defect at head_: the escalation used a bare `instanceof WorktreeRetentionUncertainTeardownError`, which does not recurse through an `AggregateError` wrapper the way `isWorktreeRetentionFlushError` does. The only producer emits the subclass directly today, so the flag sets on the real path — but a later wrapping change would silently disable escalation.
+
+- **Hardening:** `isWorktreeRetentionUncertainTeardownError` mirrors the flush predicate's recursion, and the signal path uses it. This is additive: no guard is removed and the genuine-flush retry is unchanged.
+- **Fixture:** `R13-4` throws the subclass wrapped in an `AggregateError` and asserts the next signal still force-exits. Retention-close suite **4/4**.
+- **Mutation:** `J2` drops only the recursion clause from the predicate and reds **R13-4 alone**. An earlier draft `J1` replaced the call site with a bare `instanceof`, which left the class unimported and failed at runtime — an unfaithful mutant, discarded and recorded rather than claimed.
+- **Gates:** full-repository build and typecheck exit 0; exact 26-file matrix **669 passed / 0 failed / 0 skipped**; real isolated `qwen serve` rig **4/4 chains exit 0** on the deterministic set; ratchet **4329 production files / 35 pins**; `check:serve-boundary` **PASS**; diff-scoped `check-test-file-size` **red = []**; ESLint 0 errors / 0 warnings on the three changed files; Prettier clean.
+- **Second rig race of this class, disclosed and removed.** The default chain's post-forget session was archived, leaving it evictable in the window before the shutdown flush writes its claim; a sweep tick there legitimately deleted the checkout (`retention candidates … count=1` → `worktree cleanup snapshotted checkout action=delete`) and the rig's next `git -C <cwd>` failed with `spawnSync git ENOENT`. Same root cause as the §5.11 reregister race: `selectWorktreeEvictionOrder` evicts every archived candidate regardless of `maxRetained`. The scenario now keeps that session active (prompt sent, no archive); the deterministic set re-ran **4/4 exit 0**. No product code changed in response — the eviction policy files are untouched by this round.
+
+### 5.20 Follow-up PR #20406 — one traversal for both retention predicates (consistency hardening, not a fix)
+
+The §5.19 hardening was pushed after `#19873` had already been merged, so it ships separately from current `main`. Triage traced the chain independently and confirmed the reading recorded above: the only producer pushes the subclass straight into the drain error list, the drain helper rethrows that element unchanged, and the signal handler is attached to that same rejection. Nothing wraps the error **on the escalation's own input** at head, so this diff changes no observable behavior today. The scope matters: `ServeAppLifecycleController` does wrap — its `throwErrors` builds a plain `AggregateError` when two or more drains reject together — but that is the rejection of the outer `handle.close()`, whereas the signal handler is attached to the host drain, whose rejection the drain helper throws as the bare element. The recursive predicates are what keep the escalation correct if that outer aggregate ever reaches it. The PR is therefore framed as consistency hardening rather than a fix for an observed failure; there is no reproduction to link and none is claimed.
+
+- **Shared traversal (R1-1):** both predicates call one `containsError(error, matches)` helper instead of carrying two copies of the same recursion. The invariant the escalation relies on — `uncertain ⇒ flush`, because the signal path gates on the flush predicate first — is now structural rather than a comment. Evaluation order is unchanged: `matches` first, then `AggregateError.errors.some(…)`.
+- **Independent oracle (R1-2):** the retention-close helper asserts `rejects.toBe(error)` rather than `rejects.toSatisfy(isWorktreeRetentionFlushError)`, so the precondition no longer moves in lockstep with the predicate it polices. Exactly one drain rejects there and the rethrow is as-is.
+- **Traversal fixture (R1-3):** a predicate unit test classifies the subclass direct, off index 0, two aggregate levels deep, and three levels deep, with negatives (a plain flush error, an unrelated aggregate, `undefined`) and the `uncertain ⇒ flush` invariant. `R13-4` now wraps two elements with the subclass off index 0. The third level was added by this round's undirected audit: the case is named "any aggregate depth" but only pinned two, and a depth guard is one of the drifts R1-1 names.
+- **Mutation witnesses, and which fixture kills which.** All six mutants are **KILLED** with byte-exact restore verified by SHA-256, but the discriminating fixture depends on the mutation's surface. `N4`/`N5` degrade **only the subclass predicate** — the drift R1-1 describes — so the flush gate still passes and the abort stays retryable: `N4` (`errors[0]`-only) reds **R13-4 and the new unit test**, `N5` (single-level only) reds the unit test alone, since one level suffices for the two-element fixture. `N1`/`N2`/`N3`/`N7` degrade the **shared traversal**, so the flush gate fails too and the error goes through `finish()`, which leaves `shuttingDown` true and force-exits on the next signal regardless: R13-4 stays green there and the **new unit test** is the discriminator (`N3` additionally reds the flush-rethrow assertion; `N7` caps the traversal at two aggregate levels and is killed by the three-level case). `N7` is this round's depth-cap mutant; the sandboxed verify report uses `N6` for a different mutant (call-site escalation disabled), so the labels are kept distinct. This round's interim pass attributed `N1`/`N2` to R13-4; that was wrong and is corrected here. Round 1's `J2` is a different mutant — it removed the subclass predicate's descent entirely, which does red R13-4 — so no correction is owed to §5.19.
+- **First-signal liveness pin (R2-1).** The shared retention-close helper asserted the rejection and the drain count but never that the first close left the process alive, so a handler that force-exits immediately was invisible: the later signal force-exits anyway and every case stayed green. The helper now asserts `expect(exitSpy).not.toHaveBeenCalled()` right after the drain count. Measured both arms: with the assertion the force-exit-in-handler mutant is **KILLED** (`expected "spy" to not be called at all, but actually been called 1 times`); with the assertion removed the same mutant **SURVIVES** at 4/4; the assertion alone on unmodified source is green at 8/8. This round's mutant exits for both retention shapes, so it also reds R13-3 — a broader regression than the reviewer's teardown-only variant, disclosed rather than equated. An earlier draft of the mutant dropped `rej(err)`, which made the close promise never settle and killed the cases by 60s timeout instead of by assertion; that unfaithful form was discarded and re-run.
+- **Second-signal effect oracle (R4-1).** `R13-3` pinned only the absence of the `forcing exit` warning as its oracle for "no force-kill on a genuine flush failure", so a regression that deletes the `isWorktreeRetentionFlushError` early-return in `onSignal`'s catch falls through to `process.exit(1)` — no SIGKILL sweep of the `qwen --acp` children and no warning emitted — while the case stayed green. The test now also asserts `expect(exitSpy).not.toHaveBeenCalled()` after the second signal. Measured on the retention-close suite with the early-return block deleted (`-214` bytes, SHA-256-verified byte-exact restore): with the new assertion **KILLED** (`expected "spy" to not be called at all, but actually been called 1 times`, the spy called with `1` while `forcedExitLogged()` stayed false); with the original assertions the same mutant **SURVIVED** at 4/4; the assertion alone on unmodified source is green at 4/4. The graceful re-entry itself remains pinned by the real `--retry-signal` daemon chain, as before.
+- **Negatives at depth.** Every teardown error is also a flush error, so an inner recursion that matched the flush class would still satisfy every positive case. The predicate case now also asserts that a flush-only error is **not** the subclass when wrapped one and two levels deep. Measured both arms: with those negatives the inner-recursion-matches-flush mutant is **KILLED**; without them it **SURVIVES** at 8/8; the negatives alone on unmodified source are green at 8/8.
+- **Cyclic aggregates are not constructible from the producer.** The synthesis site builds `new WorktreeRetentionUncertainTeardownError(errors)` and then pushes into `errors`; the guarded array already holds at least one element at construction. `AggregateError` snapshots its iterable at construction, so the snapshot freezes the pre-push elements and never contains the error itself; the traversal cannot meet a cycle from this path. The traversal has no cycle guard, exactly as before this change.
+- **Gates at this tree:** full-repository build and typecheck exit 0; the five suites touching these classifiers **33 passed / 0 failed**, and the wider three-file daemon run **600 passed / 0 failed**; real isolated `qwen serve` rig **4/4 chains exit 0** (default durable lifecycle, `--retry-signal`, `--reregister`, `--residue`); the repo-wide TS file-size ratchet was replaced upstream by a diff-scoped guard (`#20461`), so the earlier counts are kept only as labelled observations — **4350** production files at `03de4cc`, **4364** at `1ddb29cb9f43`, **4374** after the next main sync, pins fixed at **35**, gate green at each; the current guard passes on this PR's **two** changed production files when run with an explicit base (`--base origin/main --head HEAD`), and reports a vacuous "0 changed production files" pass if `BASE_SHA` is absent; `check:serve-boundary` **PASS**; diff-scoped `check-test-file-size` **red = []**; ESLint 0 errors on the four changed TypeScript files (two production, two test); Prettier clean.
+- **Real-source A/B, no mocks.** A probe imports each arm's real `workspace-shutdown.ts` and constructs the error from that arm's own classes (sharing one arm's class across both would make every `instanceof` false — the first draft did exactly that and is recorded as a fixture defect). On the direct subclass, the only shape any producer emits today, main's bare call-site test and this branch's predicate both fire; on a wrapped subclass off index 0 and two levels deep, main does not fire and this branch does; on a genuine flush failure neither fires, so the repairable retry is preserved.
+
 ## 6. Post-merge Regression Hardening
 
 The follow-up to merged `#19834` closes the additional pruning, recovery, and
@@ -612,9 +637,10 @@ snapshot formats:
    this new preservation check causes the previous real-ref failure instead
    of testing only a mock invocation.
 
-   The new post-cleanup scan prefilters entries by the exact session prefix and
-   performs directory and archive I/O asynchronously. Its clean-delete
-   regression observes no additional synchronous `readdirSync` after cleanup.
+   The new post-cleanup scan prefilters entries by the exact session prefix. Its
+   directory reads and legacy-archive lstat calls are asynchronous; per-candidate
+   membership stats stay synchronous and bounded by the filtered candidate count.
+   Its clean-delete regression observes no additional repository-root probes.
    The existing core sidecar deletion still performs its own synchronous
    directory reads; they are not silently claimed away, nor is a stale
    pre-capture cache used as proof that cleanup generated no new archive.
@@ -627,3 +653,405 @@ snapshot formats:
    The directory-read fault is explicitly injected at the asynchronous fs
    layer, not described as an operating-system permission failure. Platform
    execution is Linux only; the filesystem symlink test skips Windows.
+
+9. **Complete anchor lifecycle across deletion and pruning:** Follow-up
+   adversarial review confirmed that protecting only the formed cleanup-plan
+   branch was insufficient. All paths whose session-record removal is reported
+   as successful now use the same active/archive snapshot check before
+   releasing an anchor. That includes the sidecar-absent fast path and an
+   unavailable cleanup plan, not just a formed plan. This also closes the
+   previously disclosed consumerless-ref fast-path leak. The
+   fast and fallback paths also require an explicit runtime before deleting a
+   ref; they do not fall back to a service-derived repository root for
+   authorization. The formed-plan containment rule is unchanged.
+
+   Core owns the shared predicate for recognized numeric members and regular
+   legacy archives; pruning's deletion grammar remains numeric. Unknown regular
+   archives, including a damaged or metadata-free legacy artifact, are an
+   intentional fail-closed reason to preserve their ref, not a proof that they
+   are restorable or can be discarded safely. Metadata-only notes, directories
+   and symlinks alone still cannot pin an anchor. After removing eligible
+   numeric groups, pruning reads each configured directory once for the
+   post-deletion check, instead of once per removed session. A legacy pair that
+   survives alongside a pruned numeric sibling therefore keeps its base ref.
+   Non-ENOENT directory or member read failures reject pruning and surface
+   through the existing `snapshot prune failed` maintenance issue; neither an
+   initial scan nor the post-deletion scan treats those failures as empty
+   storage. The existing partial-unlink accounting is unchanged.
+
+   On the formed-plan path, anchor inspection and release are awaited inside
+   the existing worktree lock. A regression observes that an asynchronous scan
+   yields without first releasing that lock; removing the await must fail its
+   lock-lifetime assertion. On the preceding head, the expanded CLI and core
+   focused suites each reproduced three failures before this correction. The
+   CLI cases cover a legacy pair with no cleanup plan, an undeletable numeric
+   archive and sidecar-absent reclamation. Core cases use real detached
+   captures to prove that mixed-stem retention remains selectable and restores
+   after aggressive GC, while both post-deletion `readdir` and `lstat` failures
+   preserve the surviving legacy artifact and its ref. The CLI unknown-state
+   case creates a real directory-read failure by replacing a snapshot
+   directory with a regular file; it is not presented as a mocked permission
+   failure. Platform execution remains Linux-only.
+
+10. **Exact siblings and partial-prune consistency:** The legacy fallback
+    excludes every filename that parses as a numeric snapshot. A dotted
+    session prefix therefore cannot borrow another session's numeric archive:
+    `foo.bar.2.1` belongs to `foo.bar`, not `foo`, while the same file remains
+    recognized for its exact owner. Unrecognized nonnumeric regular archives
+    still follow the intentional fail-closed preservation policy.
+
+    A post-deletion scan failure now carries a partial report with the actual
+    unlinked groups, files and bytes, preserves the original cause and filesystem
+    error code, and is not reported as a fully successful prune. Retention
+    consumes that typed error by logging the actual counters, invalidating the
+    active/archived workspace session-list cache and notifying the bridge of a
+    catalog change. Earlier scan failures with no partial cleanup do not claim
+    those effects. A focused regression fires the read failure only after the
+    expired numeric pair has actually disappeared, then asserts the surviving
+    legacy files and ref, one issue, actual unlink accounting and the cache
+    notification. The sibling regression has both exact-owner and unrelated
+    prefix cases, preserving a legitimate legacy fallback case as its positive
+    control.
+
+    The four affected CLI suites pass **284/284** and the two complete core
+    snapshot suites pass **110/110** for this follow-up. The lock witness also
+    passes with the awaited form and rejects the await-removal mutant, with the
+    temporary source edit restored byte-for-byte.
+
+11. **Shared consumers, ordered ref operations and retry lifecycles:** Before
+    deleting an anchor, the coordinator checks the current workspace's own
+    active/archived chats, the same-repository locatable active/draining
+    workspaces, and the persisted snapshot-consumer directories left by removed
+    workspaces. The existing workspace-registration store, scoped to its daemon
+    primary owner, records only the Git common-dir key and active/archive
+    directory pair, not a live bridge or activation authority. Registry writes
+    and reader-side anchor operations are serialized per registry and common
+    dir. Reconciler initialization captures the store before a build or disposal
+    can discard the old runtime, and registers the then-current active and
+    archived consumer directories before applying the first snapshot. Thus a
+    blocked retry built with a different session runtime base directory still
+    preserves the old directory's recovery evidence. Primary replacements never
+    depend on the active primary getter, which transitioning or blocked state
+    may make unavailable. Legacy JSON or an
+    unknown configuration has no complete history proof and cannot authorize
+    removal; neither does missing resolver, blocked/transitioning runtime,
+    failed directory inspection, or unavailable registry/topology state.
+    - Capture, prune and archive moves form anchor check, write and deletion
+      operations on a common-dir-keyed in-process serial queue. Membership
+      changes first persist their consumer directories and then change live
+      state in the membership lane. An intent is pending until that whole
+      mutation finishes or fails, so an arriving registration is not hidden by
+      an earlier directory scan. A missing Git backend is unknown rather than
+      proof of a non-Git workspace and marks history incomplete. This remains
+      process-local coordination, not a cross-daemon filesystem lock.
+    - Before an otherwise authorized unanchor, save the existing Git object
+      name. If another membership intent arrives during the asynchronous
+      `update-ref -d`, restore that object before leaving the membership lane;
+      the subsequent registration can only proceed after old recovery evidence
+      is present again. No saved object name means no unfounded deletion.
+      A typed restore failure from the anchor-release wrapper must escape its
+      ordinary preservation catch so the membership queue retains the owed
+      restore for the next operation. Other unreadable-state errors remain
+      best-effort preservation diagnostics or the typed partial-prune error
+      rather than being misreported as completed cleanup.
+    - A partially age-pruned group may still occupy size budget in the next
+      phase. Recompute its files and bytes from the members that actually
+      remain, count a group only at its first successful unlink, and carry
+      shared-directory discovery failures through the typed partial-prune
+      report. Repeated metadata growth or ephemeral `ENOENT` must not double-
+      count either real bytes or report counters. Shared-directory inspection
+      does not add another workspace's bytes to the local size budget.
+    - When removal fails but proves that the checkout remains intact, the
+      attempted snapshot pair is redundant. Both explicit-unlink successes
+      are required before releasing its newly created detached anchor through
+      the shared consumer check. Orphan rollback entry points forward their
+      selected runtime CWD rather than deriving authority from a service root
+      or an unverified sidecar coordinate.
+
+    Linked-workspace regression coverage places a valid legacy pair in another
+    registered runtime's archive directory. A local-only control loses its
+    ref; the registry-backed check keeps it, and the real detached base still
+    restores tracked edits, tracked deletion and untracked binary content
+    after aggressive Git GC. Core's legacy-prune/GC case likewise locates the
+    surviving pair only through `withSnapshotConsumers`. A registration begun
+    while Git deletion is pending restores the captured object before that
+    registration publishes, then also verifies actual post-GC recovery. Separately, failed-attempt
+    coverage verifies ref release with no survivor and ref preservation with
+    a legacy survivor. The two complete core snapshot suites pass **114/114**
+    for this increment. Unit fault injection is not presented as real OS
+    permission denial or multi-daemon synchronization; exact-head daemon
+    verification remains a separate execution requirement.
+
+12. **Recovery bookkeeping versus trust containment:** An inability to persist
+    initial consumer directories must not preserve an old trusted runtime after
+    a known trust decrease. Mark that registry's history unavailable in memory,
+    best-effort persist `complete:false`, and report the original error. Further
+    policy application may contain a trust decrease, but may not perform a trust
+    increase. A blocked retry or replacement activation still needs membership
+    history storage; a persistent write error leaves it blocked with no current
+    runtime rather than skipping registration or preserving the old authority.
+    If the latest policy revision changes before activation while the history is
+    unavailable, carry that revision forward but stop the replacement and leave
+    it blocked for a fresh plan. Do not rebuild the candidate under a new trusted
+    decision. A known history retains the existing retry-and-replan behavior.
+    There is no claim that an incomplete history becomes complete automatically.
+
+    After quarantine disposal, an adapter `completeDrain` failure is recorded
+    independently. It does not prevent the registry's `completeDrain` and removal
+    notification, and the aggregate quarantine result still reports the adapter
+    failure. A regression removes this catch and observes the registry callback
+    disappearing; the restored implementation completes both independent
+    responsibilities.
+
+    Additional review gaps have explicit negative controls. A captured
+    non-disposable empty directory that is removed, as well as a fresh empty
+    directory absent from capture, must fail delta verification; the initial
+    unchanged checkout uses its actual captured branch and verifies true. A
+    whole pair disappearing between scan and unlink contributes only capacity
+    credit, not reported unlinks or groups, while the later referenced pair
+    survives and the released detached ref is queried directly. The adapter
+    physically removes the pair before returning ENOENT, rather than leaving the
+    artifacts behind to trigger a misleading post-delete preservation check.
+    These tests are deterministic filesystem adapters, not claims of a real
+    cross-process race, cross-daemon synchronization, or OS permission denial.
+
+13. **Follow-up lifecycle hardening:** A registration acquires its pending
+    consumer intent after canonicalizing its repository and before creating the
+    runtime, writing registration state, or awaiting publication validation.
+    The intent is unresolved until Git identifies its common directory; a
+    resolved intent protects only that common directory. Anchor cleanup may
+    conservatively defer for an unresolved intent, but releases its current lock
+    and anchor operation before waiting. Once the intent resolves, it reevaluates
+    unanchoring against the resolved repository instead of retaining a ref solely
+    because an unrelated repository was busy. This is in-process coordination,
+    not a multi-daemon or filesystem lock.
+
+    Successful initialization writes do not by themselves prove complete
+    history. The trust reconciler reads its persisted completeness afterward:
+    unavailable or incomplete history prevents a trust increase while a known
+    safe decrease still drains and disposes its old runtime. A `parent-process`
+    runtime without an optional `effectiveEnv` uses the actual process
+    environment; an overlay without one does not inherit host paths. A non-Git
+    workspace has no snapshot ref and produces no spurious preservation warning.
+    File-only archive and unarchive moves also continue when the Git executable
+    itself is missing, while genuine ref or storage errors still preserve
+    anchors or return a typed partial-prune error.
+
+    A failed restore of an existing ref is retained by registry, common
+    directory, and ref. The next membership operation retries that restore
+    before recording consumers or publishing a runtime. A different, stale, or
+    failing registration cannot publish with the old ref missing. If consumer
+    recording fails after runtime disposal, quarantine retains a process-local
+    disposed marker and retries finalization only for the same registered
+    runtime; workspace deletion propagates the error rather than reporting a
+    false success, and preserves the committed-removal retry context. Retrying
+    that committed removal reuses the pending context and skips already
+    completed drain/removal notifications while retrying consumer persistence.
+    A newer anchor already present when a pending restore's compare-and-swap
+    fails satisfies the obligation instead of retaining stale restoration work.
+    A vanished workspace directory takes the repository-local quiet path
+    without persisting registry-wide unavailable history while its known chats
+    directories remain conservative consumers for every repository scan. A
+    restore whose object no longer exists surfaces a non-retryable failure once
+    and is not requeued. Retrying committed removal does not reconstruct
+    persisted completeness already marked incomplete. This in-memory retry
+    marker is not a promise of quarantine recovery after a daemon restart.
+
+    The registration tests cover a held publication validation, an unrelated
+    known repository intent, and an unresolved intent becoming known. They
+    observe real refs and detached objects before and after aggressive Git GC,
+    not just callback counts. The restore-failure control also runs through a
+    real temporary Git executable. Removing the queued restore makes the same
+    witness observe a missing ref before publication. These route and filesystem
+    witnesses supplement, rather than replace, full built-daemon HTTP, restart,
+    and restore checks on the eventual submitted commit. Multi-process anchor
+    exclusion, native non-Linux behavior, and recovery from unknown archive or
+    incomplete history remain outside the claimed guarantees.
+
+14. **Registration failures and history durability:** A consumer-intent
+    probe that rejects registration releases its unresolved or repository-bound
+    intent. The HTTP registration cleanup covers intent acquisition as well as
+    runtime creation and publication, so a failed probe cannot permanently hold
+    the workspace's in-flight operation or the daemon's active-operation count.
+    Other Git errors reject the request without leaking state. A confirmed
+    non-Git backend may release its intent immediately. A genuinely missing Git
+    executable instead retains an unresolved intent through runtime creation
+    and publication; the HTTP cleanup releases it after the attempt finishes,
+    and the safe fallback records incomplete history.
+
+    An absent history store is not proof of an empty consumer set. Its public
+    read result is incomplete, including after a previously written store is
+    lost. Under the store's write lock, a new store records `pending`
+    initialization provenance only when a mutation actually writes the store,
+    so an empty no-op preserves first-record eligibility. A pre-existing store
+    without history records `legacy`. Store loss with a pending marker, or an
+    explicit unavailable-history declaration even with no content change,
+    retires it to `legacy`. An ordinary registration may leave the marker
+    pending; the next explicit first consumer record may establish complete
+    initial history and consumes it as `recorded`. It cannot be replayed after
+    the store is lost. Legacy, recorded, missing-history, or unusable marker state
+    does not authorize reinitialization. Ordinary updates cannot consume
+    pending provenance or declare lost history complete. A recreated store
+    remains incomplete even after unrelated registration or ordering adds
+    directory entries; the marker is evidence against assuming lost history
+    was empty, not a claim that it is reconstructible. A removed consumer's
+    anchor must survive deletion and aggressive GC while that history is
+    unknown, and become recoverable again through explicit re-registration.
+
+    Once workspace persistence deletion has committed, runtime promotion may
+    not recreate that registration until committed-removal finalization has
+    completed. The conflict is reported as removal in progress. Retrying the
+    deletion preserves its committed context, completes exactly the pending
+    cleanup, and does not perform another registration addition.
+
+    Coverage uses a real malformed Git configuration followed by a successful
+    retry, the HTTP deletion-failure / promotion / deletion-retry sequence,
+    and actual removed-store refs with aggressive GC and restoration after
+    re-registration. It does not infer cross-process atomicity or recovery of
+    an unknown archive from those witnesses. These cases start with a complete
+    snapshot pair and a detached anchor. They do not make capture-file creation
+    atomic with Git ref creation, prove crash recovery before that anchor
+    exists, or coordinate an independently invoked `git gc`.
+
+15. **Backend classification, ref restoration, and batched cleanup:** A
+    confirmed non-Git workspace has no snapshot refs and follows the repo-local
+    silent path. An existing workspace whose Git executable is unavailable is
+    instead unknown: file-only registration, archive, and deletion can finish,
+    but consumer history is degraded to incomplete. It must not be presented as
+    a confirmed non-Git root or leave stale history complete enough to authorize
+    another consumer's ref release. Other Git discovery errors remain failures,
+    not a license to infer either condition.
+
+    A consumer-history write failure marks the in-memory history unknown and,
+    by default, does not turn a successful runtime registration into a destroyed
+    runtime that stays registered. The registration/scratch paths therefore
+    continue without inventing a complete consumer list. Committed removal and
+    quarantine explicitly opt into throwing after their mutation has finished:
+    drain completion and removal notifications still run before the original
+    storage error is reported. This controls only the history-write path; other
+    validation and runtime failures retain their existing error handling. A
+    persist-failed unknown marker is not claimed to be crash-atomic or to
+    reconstruct lost history after a daemon restart.
+
+    A failed initial-history registration is retried rather than permanently
+    memoized: the initial probe failure stays process-local and does not write
+    a durable incomplete marker, while registration and removal mutations keep
+    their stored fail-closed marker. An attempt that never created a store does
+    not synthesize a legacy marker for consumer history that never existed.
+    First-history markers are written only after the store write they describe
+    succeeds, so a failed first store write does not consume the scope's only
+    initialization chance. Recording validates the active/archive directory
+    pair with the parser's rules before writing and bounds the stored list to
+    the workspace ceiling; overflow drops unregistered entries and older
+    entries and sets `complete:false` in the same mutation, while the parser
+    rejects an over-cap list. After successful
+    writes, only the process-local unavailable marker is cleared; the trust
+    reconciler still reads persisted completeness before admitting an
+    increase. Persisted legacy or incomplete history therefore remains
+    fail-closed and cannot be promoted by clearing an in-memory flag. The
+    activation gate also throws after its history mutation when a trust
+    decrease has already disposed the previous candidate, preventing
+    continuation with an unavailable store. Registration containment validates
+    ownership for the immediate registry add; consumer-history mutation
+    surrounds that add, not the preceding validation wait.
+
+    A pruned aggregate or its `WorktreeSnapshotPruneError.cause` retains each
+    typed ref-restore failure with its repository, session, ref, and previous
+    object. Pending restoration is drained before recording consumers or
+    publishing runtimes even when history is unknown. Unknown history prevents
+    new unanchoring, but cannot erase an already owed restoration. The original
+    pruning error and its partial file counters still propagate unchanged.
+    Concurrent per-ref failures are isolated rather than being reduced to an
+    arbitrary first error or a bare raw Git exception. Recovery traverses prune
+    wrappers and nested `AggregateError.errors`, so a batch aggregate containing
+    prune errors cannot hide its typed ref-restoration obligations behind an
+    outer wrapper. The original aggregate and its partial counters still
+    propagate unchanged.
+
+    Batch releases are grouped within a single request by the resolved Git
+    common directory, with unresolved repositories kept separate; this is not
+    an indefinite Git-root cache. If an identity probe fails and a later inner
+    lookup resolves a Git repository, the group stays unresolved rather than
+    treating that repository as authorization for release. Each group shares
+    one consumer operation and
+    its directory-list cache with releases for that repository. Ownership locks
+    taken by the original per-session cleanup remain held until that group's
+    inspection and restoration work completes, and every deferred release runs
+    in `finally`. An ownership-rejected path instead releases its original lock
+    without joining the deferred phase. Both record mutations and repo releases
+    settle before a batch failure is propagated, so draining or cleanup errors
+    do not strand deferred ownership locks. A common directory captured for
+    grouping is verified again under the repo lock; if it changed, that group
+    must not release against a different repository. Directory reads are cached
+    only within one consumer operation:
+    a retry after unresolved membership intent clears the cache and reads again
+    so a newly captured pair cannot be erased by stale listings. Refs are still
+    checked individually against live snapshot members and the membership
+    guard. These guarantees concern cooperating daemon operations, not arbitrary
+    writers in other daemons or an independently scheduled external GC.
+
+    Creating a required detached anchor is part of the destructive-cleanup
+    safety condition, not a best-effort decoration. Failure to create that ref
+    propagates before `removeUserWorktree`, preserving the checkout and rescue
+    snapshot. The new real-Git witnesses cover detached anchor-write failure,
+    actual ref deletions followed by typed restore failures, and fresh captures
+    during a retry. They supplement real store writes, ownership checks, and
+    eventual built-daemon verification rather than promising atomic capture and
+    ref creation or unknown-archive recovery.
+
+    Before a generation commit is attempted, a preflight failure may cancel the
+    drain and roll back captured claims. Once that commit may have closed the
+    generation guard, the entry must stay draining and retain its durable
+    claims until registry removal is completed; cancel and rollback cannot
+    reconstruct an unproven lifecycle. Blocked entries re-evaluate containment
+    from the retained runtime rather than being forced to `decrease=false`.
+    Repeating an already known trust decrease or its disposal containment is
+    not blocked by an unrelated history write failure. Activation instead uses
+    the actual candidate's `trusted` value for history strictness, so an
+    untrusted fallback outside a committed decrease can finish with unknown
+    history rather than disposing itself and blocking the workspace.
+
+    An owed ref restoration never overwrites an existing ref, including a
+    newer capture using the same session id. When the ref is absent, restoration
+    uses Git's `update-ref` with the object as the new value and a zero expected
+    old value, so creation is an atomic compare-and-swap even if another capture
+    publishes after the existence check. A ref published by the intervening
+    capture supersedes that old pending obligation; the author may not force
+    the stale object back into the ref and make the new object eligible for GC.
+
+    The snapshot registration store uses the ordinary store's own
+    `resolveConfigPathLite(qwenHome)` normalization. It does not reinterpret a
+    relative `QWEN_HOME` from inside the workspace. Relative homes therefore use
+    the same process-base resolution as the normal registration store and its
+    existing legacy files, without deriving a second history location from the
+    workspace itself. Empty `HOME`-component entries are ignored rather than
+    treated as the process working directory. An explicit worktree configuration
+    overrides that home during prompt capture; its legacy list is authoritative
+    and does not fall back to `QWEN_HOME` when an entry is absent.
+
+    Every trusted activation also re-reads persisted history completeness before
+    registry activation. The successful `initializedConsumers` memo is not a
+    durable authorization to reuse after an activation-time write has made the
+    store incomplete. Ordinary directory recording, including a duplicate
+    directory or a write that no longer throws, is not promoted into proof of
+    completeness. `false` still rejects the grant; `undefined` retains only the
+    already-established non-Git/deleted-root quiet path. An available untrusted
+    fallback is not evidence that a later grant can bypass this check.
+
+    **Initial persistence failure.** First registration persistence precedes
+    consumer-directory recording. On a noncommitted error, retain the existing
+    repository-scoped intent beyond the request, keyed by exact workspace and
+    Git common directory. Release it only after that same workspace's history
+    mutation finishes. Only the explicit registration-publication mutation, after directory recording,
+    releases that intent. Do not turn this into registry-wide history
+    unavailability: unrelated repositories must remain releasable. If the
+    repository identity cannot be established, preserve the global fail-closed
+    behavior instead of authorizing removal. Direct Git discovery errors other
+    than the two tolerated classes still fail; the shared anchor-operation
+    wrapper runs a filesystem-only operation unlocked for a non-infrastructure
+    probe failure instead of skipping it, without classifying the workspace. A
+    batch delete propagates `DaemonDrainingError` before any aggregate and
+    reports each repository group's release failure against every participating
+    session while preserving the successful removals in the same result.
+    Committed registrations and runtime publication keep their existing
+    sequence.

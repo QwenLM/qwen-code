@@ -29,6 +29,7 @@ import {
   MAX_CATALOG_BATCH_WORKSPACES,
   MAX_MEMBER_BYTES,
   MAX_SELECTOR_CHARS,
+  MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES,
 } from './workspace-route-runtime.js';
 
 const REPO_ROOT = path.resolve(
@@ -60,6 +61,7 @@ const GUIDE_OPERATIONS: readonly string[] = [
   'DELETE /session/:id',
   'POST /session/:id/prompt',
   'POST /session/:id/cancel',
+  'POST /session/:id/retry-now',
   'GET /session/:id/events',
   'GET /session/:id/status',
   'GET /session/:id/transcript',
@@ -95,6 +97,7 @@ const SDK_METHOD_BY_OPERATION: Readonly<Record<string, string>> = {
   'GET /session/:id/status': 'DaemonClient.sessionStatus',
   'POST /session/:id/prompt': 'DaemonClient.promptNonBlocking',
   'POST /session/:id/cancel': 'DaemonClient.cancel',
+  'POST /session/:id/retry-now': 'DaemonClient.retryNow',
   'GET /session/:id/events': 'DaemonClient.subscribeEvents',
   'GET /session/:id/transcript': 'DaemonClient.getSessionTranscriptPage',
   'GET /session/:id/context': 'DaemonClient.sessionContext',
@@ -983,9 +986,12 @@ describe('REST integration documentation contract', () => {
   it('publishes the runtime-owned batch bounds in the protocol prose', () => {
     const protocol = readFileSync(PROTOCOL, 'utf8');
     expect(protocol).toContain(
-      `1–${MAX_BATCH_WORKSPACES} explicitly selected registered workspaces`,
+      `1–${MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES} explicitly selected registered workspaces`,
     );
     expect(protocol).toContain(`more than ${MAX_BATCH_WORKSPACES} selectors`);
+    expect(protocol).toContain(
+      `more than ${MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES} selectors`,
+    );
     expect(protocol).toContain(
       `1–${MAX_CATALOG_BATCH_WORKSPACES} \`{ workspace, cursor?, etag? }\` entries`,
     );
@@ -1022,6 +1028,32 @@ describe('REST integration documentation contract', () => {
     expect(readFileSync(`${design}.zh-CN.md`, 'utf8')).toContain(
       '单会话 SSE 握手成功后，在通知 ready 回调前允许后续订阅重新探测多路复用',
     );
+  });
+
+  it('documents the live retry status surface across the prose docs', () => {
+    const protocol = readFileSync(PROTOCOL, 'utf8');
+    const reference = readFileSync(REFERENCE, 'utf8');
+    const guide = readFileSync(GUIDE, 'utf8');
+    for (const field of [
+      'retry_status',
+      'retryStatus',
+      'retryAt',
+      'maxRetries',
+      'errorMessage',
+    ]) {
+      expect(protocol, `protocol should document ${field}`).toContain(field);
+    }
+    for (const [name, doc] of [
+      ['reference', reference],
+      ['guide', guide],
+    ] as const) {
+      expect(doc, `${name} should document retry_status`).toContain(
+        'retry_status',
+      );
+      expect(doc, `${name} should document retryStatus`).toContain(
+        'retryStatus',
+      );
+    }
   });
 
   it('still sees the bulk of the route surface', () => {

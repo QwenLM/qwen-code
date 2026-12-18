@@ -93,7 +93,7 @@ public class WakeRecovery {
                         metrics.recordRecovery("wake", "ok");
                     } catch (RuntimeException failure) {
                         metrics.recordRecovery("wake", "deferred");
-                        span.recordError(failure);
+                        span.recordSafeError(failure);
                         throw failure;
                     }
                 }

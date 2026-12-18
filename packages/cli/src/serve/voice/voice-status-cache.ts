@@ -8,14 +8,14 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
-import { preResolveHomeEnvOverrides } from '../../config/environment.js';
+import { preResolveHomeEnvOverrides } from '@qwen-code/settings/config/environment.js';
 import {
   getSystemDefaultsPath,
   getSystemSettingsPath,
   getUserSettingsPath,
-} from '../../config/settings.js';
-import { getTrustedFoldersPath } from '../../config/trustedFolders.js';
-import type { WorkspaceVoiceStatus } from '../../services/voice-service.js';
+} from '@qwen-code/settings/config/settings.js';
+import { getTrustedFoldersPath } from '@qwen-code/settings/config/trustedFolders.js';
+import type { WorkspaceVoiceStatus } from '@qwen-code/serve/support/services/voice-service.js';
 import { realpathOr, statSig } from '../stat-cache-utils.js';
 
 export interface VoiceStatusCacheReadInput {

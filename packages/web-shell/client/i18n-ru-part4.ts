@@ -42,6 +42,10 @@ export const RU_PART4: Record<
   'sidebar.clients': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'клиент', 'клиента', 'клиентов')}`,
   'sidebar.running': 'Выполняется',
+  'retryStatus.compact': (v) => {
+    const reason = v?.['reason'];
+    return `Повтор (${v?.attempt ?? 0}/${v?.maxRetries ?? 0}${reason ? ` · ${reason}` : ''})`;
+  },
   'sidebar.activeWork': 'Активная работа',
   'sidebar.activityUnknown': 'Фоновая активность неизвестна',
   'sidebar.waitingForApproval': 'Ожидание подтверждения',
@@ -159,6 +163,8 @@ export const RU_PART4: Record<
   'queue.sendNowTip':
     'Отправить сообщения из очереди сейчас. Текущий ответ или вызов инструмента может прерваться. Команды оболочки с поддержкой фонового режима продолжат работу в фоне.',
   'queue.sendNowFailed': 'Не удалось немедленно отправить сообщения из очереди',
+  'queue.dragToReorder': 'Перетащите, чтобы изменить порядок',
+  'queue.reorderFailed': 'Не удалось изменить порядок сообщений в очереди',
   'queue.footer':
     'Нажмите ↑, чтобы изменить последнее сообщение в очереди · Esc — очистить очередь',
   'queue.imageCount': (v) =>
@@ -212,6 +218,7 @@ export const RU_PART4: Record<
   'background.peerProcess': (v) => `Процесс (${v?.who ?? ''})`,
   'background.source': 'Источник',
   'background.pending': 'Ожидает обработки',
+  'background.pendingCompact': 'Ожидает',
   'background.rounds.shell': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'цикл фоновой команды shell', 'цикла фоновых команд shell', 'циклов фоновых команд shell')}`,
   'background.rounds.monitor': (v) =>
@@ -328,8 +335,6 @@ export const RU_PART4: Record<
   'managed.shell.idle':
     'Дождитесь завершения текущей операции перед запуском команды shell.',
   'managed.shell.textOnly': 'Введите команду без вложений.',
-  'managed.userShell.timedOut': 'Время ожидания истекло',
-  'managed.userShell.exitCode': (v) => `Код выхода: ${v?.code}`,
   'shell.result.timedOut': 'Время ожидания истекло',
   'shell.result.notices': 'Замечания',
   'shell.result.truncated': 'Предпросмотр вывода обрезан',
@@ -356,6 +361,17 @@ export const RU_PART4: Record<
   'shell.result.empty': 'Нет вывода',
   'shell.result.unavailable': 'Вывод для этого вызова инструмента недоступен.',
   'shell.result.exited': (v) => `Завершено с кодом ${v?.code}`,
+  'shell.card.aborted': 'Прервано',
+  'shell.card.timedOut': 'Время ожидания истекло',
+  'shell.card.failed': 'Ошибка',
+  'shell.card.exitCode': (v) => `код выхода ${v?.code}`,
+  'shell.card.rerun': 'Запустить снова',
+  'shell.card.edit': 'Изменить команду',
+  'shell.card.stop': 'Остановить',
+  'shell.card.openTerminal': 'Открыть в терминале',
+  'shell.card.expand': 'Показать всё',
+  'shell.card.collapse': 'Свернуть',
+  'shell.card.copyOutput': 'Копировать вывод',
   'turnCalls.open': 'Просмотреть вызовы инструментов',
   'turnCalls.title': 'Вызовы инструментов',
   'turnCalls.count': (v) =>
@@ -506,6 +522,9 @@ export const RU_PART4: Record<
   'local.approvalMode': 'Изменить режим подтверждения',
   'local.auth': 'Подключить поставщика LLM',
   'auth.title': 'Подключить поставщика',
+  'auth.connectModel': 'Подключить модель',
+  'auth.required': 'Подключите модель перед отправкой сообщения.',
+  'auth.saved': 'Настройки модели сохранены.',
   'auth.step.group': 'Тип',
   'auth.step.authorization': 'Авторизация',
   'auth.step.provider': 'Поставщик',
@@ -515,6 +534,9 @@ export const RU_PART4: Record<
   'auth.step.apiKey': 'API Key',
   'auth.step.models': 'ID моделей',
   'auth.step.advanced': 'Расширенные настройки',
+  'auth.format': 'Формат API',
+  'auth.optionalAdvanced': 'Расширенные настройки (необязательно)',
+  'auth.reviewConfig': 'Проверить настройки',
   'auth.protocol.openai': 'Совместимый с OpenAI',
   'auth.protocol.openaiDesc':
     'Стандартный формат OpenAI API (самый распространённый)',
@@ -525,7 +547,8 @@ export const RU_PART4: Record<
   'auth.api.chatCompletions': 'Chat Completions',
   'auth.api.responses': 'Responses',
   'auth.apiKeyRequired': 'API key не может быть пустым.',
-  'auth.baseUrlInvalid': 'Base URL должен начинаться с http:// или https://.',
+  'auth.baseUrlInvalid':
+    'Введите корректный URL HTTP или HTTPS без имени пользователя и пароля.',
   'auth.baseUrlPrompt': 'Введите API endpoint для этого протокола.',
   'auth.baseUrlRequired': 'Base URL не может быть пустым.',
   'auth.documentation': 'Документация',
@@ -593,10 +616,24 @@ export const RU_PART4: Record<
   'local.goal': 'Задать цель и работать, пока она не будет достигнута',
   'local.recap': 'Сформировать обзор сессии',
   'recap.label': 'Обзор',
+  'recap.title': 'Итоги прошлого шага',
+  'recap.lastTurn': 'Начало последнего хода',
   'recap.dismiss': 'Закрыть обзор',
+  'recap.regenerate': 'Создать обзор заново',
   'recap.loading': 'Формирование обзора...',
   'recap.empty': 'Пока недостаточно контекста диалога для обзора.',
   'recap.failed': 'Не удалось сформировать обзор',
+  'recap.unavailable': 'Обзор недоступен.',
+  'recap.goal': 'Цель (запрос)',
+  'recap.done': 'Выполнено',
+  'recap.blocked': 'Препятствия',
+  'recap.next': 'Следующий шаг',
+  'recap.request': 'К запросу',
+  'recap.answer': 'К ответу',
+  'recap.draft': 'Следующий шаг в черновик',
+  'recap.sourceMissing': 'Источник недоступен. Повторите /recap.',
+  'recap.draftBlocked':
+    'Черновик не изменён. Проверьте источник и используйте пустое поле сообщения.',
   'rewind.action': 'Откатить',
   'rewind.confirm': 'Подтвердить откат',
   'rewind.empty': 'Для этой сессии нет снимков для отката.',

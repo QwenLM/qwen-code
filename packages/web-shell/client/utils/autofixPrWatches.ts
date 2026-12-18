@@ -202,6 +202,12 @@ export function nonEmptyCwd(cwd?: string): string | undefined {
 const PR_URL_PATH_RE = /^\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)(?=[/.]|$)/i;
 const BARE_PR_NUMBER_RE = /^#?([1-9]\d*)$/;
 
+export function canonicalKey(key: string) {
+  return key
+    .replace(/^([^/:]+)\.(?=[:/])/, '$1')
+    .replace(/^www\.github\.com\//, 'github.com/');
+}
+
 /**
  * Canonical `host/owner/repo#number` key for a GitHub-style pull request URL.
  * Returns null for non-http(s) URLs or paths that do not name a PR.
@@ -219,6 +225,59 @@ export function normalizePrUrlKey(url: string): string | null {
   const pr = Number(match[3]);
   if (!Number.isSafeInteger(pr)) return null;
   return `${parsed.host.toLowerCase()}/${match[1]!.toLowerCase()}/${match[2]!.toLowerCase()}#${pr}`;
+}
+
+const PR_KEY_HOST_RE = /^([^/#\s]+)\/([^/#\s]+)\/([^/#\s]+)#([1-9]\d*)$/;
+const PR_KEY_SHORT_RE = /^([^/#\s]+)\/([^/#\s]+)#([1-9]\d*)$/;
+
+export interface AutofixPrKeyParts {
+  host: string;
+  repo: string;
+  number: number;
+}
+
+/** Parse an anchored `host/owner/repo#number` or `owner/repo#number` key. */
+export function parseAutofixPrKeyParts(
+  prKey: string,
+): AutofixPrKeyParts | null {
+  const trimmed = prKey.trim();
+  if (!trimmed) return null;
+  const hostMatch = PR_KEY_HOST_RE.exec(trimmed);
+  if (hostMatch) {
+    const number = Number(hostMatch[4]);
+    if (!Number.isSafeInteger(number)) return null;
+    return {
+      host: hostMatch[1]!,
+      repo: `${hostMatch[2]!}/${hostMatch[3]!}`,
+      number,
+    };
+  }
+  const shortMatch = PR_KEY_SHORT_RE.exec(trimmed);
+  if (shortMatch) {
+    const number = Number(shortMatch[3]);
+    if (!Number.isSafeInteger(number)) return null;
+    return {
+      host: 'github.com',
+      repo: `${shortMatch[1]!}/${shortMatch[2]!}`,
+      number,
+    };
+  }
+  return null;
+}
+
+/** Canonical `host/owner/repo#number` key for a PR key, or null if invalid. */
+export function canonicalizeAutofixPrKey(prKey: string): string | null {
+  const parts = parseAutofixPrKeyParts(prKey);
+  return parts
+    ? `${parts.host.toLowerCase()}/${parts.repo.toLowerCase()}#${parts.number}`
+    : null;
+}
+
+/** Derive a PR URL from a canonical `host/owner/repo#number` or short key. */
+export function prKeyToPrUrl(prKey: string): string | undefined {
+  const parts = parseAutofixPrKeyParts(prKey);
+  if (!parts) return undefined;
+  return `https://${parts.host}/${parts.repo}/pull/${parts.number}`;
 }
 
 export type ParsedAutofixPrInput =
@@ -276,6 +335,8 @@ export function isPrOpenForAutofix(state?: string): boolean {
 
 export interface IndexedAutofixPrWatch {
   watch: DaemonAutofixPrWatch;
+  strictInOtherClone?: boolean;
+  cloneHeadMismatch?: boolean;
   phase: AutofixPrWatchPhase;
   workspaceKey: string;
   workspaceCwd?: string;
@@ -370,6 +431,16 @@ export function indexAutofixPrWatches(
         const totalIdleCheckedOnce = terminal
           ? false
           : existing.idleCheckedOnce || cloneIdleCheckedOnce;
+        const cloneHeadMismatch =
+          existing.cloneHeadMismatch ||
+          !existing.watch.headSha ||
+          !watch.headSha ||
+          existing.watch.headSha !== watch.headSha;
+        const strictInOtherClone =
+          existing.strictInOtherClone ||
+          (PHASE_PRIORITY[phase] > PHASE_PRIORITY[existing.phase]
+            ? existing.watch.strict === true
+            : watch.strict === true);
         if (PHASE_PRIORITY[phase] > PHASE_PRIORITY[existing.phase]) {
           index.set(key, {
             watch,
@@ -377,6 +448,8 @@ export function indexAutofixPrWatches(
             workspaceKey,
             ...(workspaceCwd ? { workspaceCwd } : {}),
             ...(listRoot ? { listRoot } : {}),
+            ...(strictInOtherClone ? { strictInOtherClone } : {}),
+            ...(cloneHeadMismatch ? { cloneHeadMismatch } : {}),
             needsHumanCount: totalNeedsHuman,
             activeCloneCount: totalActiveClones,
             idleCheckedOnce: totalIdleCheckedOnce,
@@ -384,6 +457,8 @@ export function indexAutofixPrWatches(
         } else {
           index.set(key, {
             ...existing,
+            ...(strictInOtherClone ? { strictInOtherClone } : {}),
+            ...(cloneHeadMismatch ? { cloneHeadMismatch } : {}),
             needsHumanCount: totalNeedsHuman,
             activeCloneCount: totalActiveClones,
             idleCheckedOnce: totalIdleCheckedOnce,
@@ -536,10 +611,11 @@ export function resolveSessionAutofixPrAction({
   // Somebody else's watch cannot be resumed or restarted from this session.
   // Do not fall back to the index-elected entry.
   if (entry && !ownEntry) return null;
-  // Fresh in-place starts require a git repository (`available: true`) in this
-  // session's workspace so we do not dispatch a command `prepare` immediately
-  // rejects on `git rev-parse --show-toplevel`.
-  if (!ownEntry && (!watchStateReady || !sessionWatchList?.available)) {
+  // Unready watch state (such as a failed refresh that retained stale entries)
+  // withholds resume and restart too. A fresh in-place start also requires a
+  // git repository (`available: true`) so `prepare` is not rejected on
+  // `git rev-parse --show-toplevel`.
+  if (!watchStateReady || !sessionWatchList?.available) {
     return null;
   }
   if (!canStartInWorkspace) return null;

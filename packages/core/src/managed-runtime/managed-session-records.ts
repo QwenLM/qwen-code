@@ -692,7 +692,7 @@ export function boundedString(
   return value;
 }
 
-const PRINTABLE_ASCII = /^[ -~]*$/;
+const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
 
 export function assertManagedSessionStableId(
   value: ManagedSessionJsonValue | undefined,
@@ -2070,6 +2070,22 @@ export function decodedManagedSessionEventsDigest(
   events: readonly ManagedSessionEvent[],
 ): string {
   return eventsDigest(events, false);
+}
+
+/**
+ * `managedToolDigest` of a commit marker the record parser built. Both
+ * canonical forms sort its keys the same way and write its strings, safe
+ * integers and null alike. Its bounded fields keep it far below the commit
+ * marker size cap, so the tool form's checks have nothing to find.
+ */
+export function decodedManagedSessionCommitDigest(
+  marker: ManagedSessionCommitMarker,
+): string {
+  return createHash('sha256')
+    .update(
+      canonicalManagedSessionJson(marker as unknown as ManagedSessionJsonValue),
+    )
+    .digest('hex');
 }
 
 function eventsDigest(

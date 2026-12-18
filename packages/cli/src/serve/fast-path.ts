@@ -7,7 +7,7 @@
 import {
   assertExecutionSandboxSupported,
   InvalidExecutionSandboxConfigError,
-} from '../config/execution-sandbox-settings.js';
+} from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import type { RunHandle } from './run-qwen-serve.js';
 import { MAX_COMPACTED_REPLAY_MAX_BYTES } from '@qwen-code/acp-bridge/replayWindowLimits';
 import { normalizeMaxRingBytes } from '@qwen-code/acp-bridge/eventBus';
@@ -64,6 +64,7 @@ const NUMBER_OPTIONS = new Map<
   ['promptDeadlineMs', 'prompt-deadline-ms'],
   ['writerIdleTimeoutMs', 'writer-idle-timeout-ms'],
   ['channelIdleTimeoutMs', 'channel-idle-timeout-ms'],
+  ['idleAcpReclaimAfterMs', 'idle-acp-reclaim-after-ms'],
   ['initializeTimeoutMs', 'initialize-timeout-ms'],
   ['sessionRestoreTimeoutMs', 'session-restore-timeout-ms'],
   ['sessionReapIntervalMs', 'session-reap-interval-ms'],
@@ -82,10 +83,12 @@ const STRING_OPTION_BY_FLAG = new Map<string, keyof ServeFastPathOptions>([
   ['hostname', 'hostname'],
   ['token', 'token'],
   ['conversations-dir', 'conversationsDir'],
+  ['strict-verifier', 'strictVerifier'],
   ['memory-project-scope', 'memoryProjectScope'],
   ['openai-logging-dir', 'openaiLoggingDir'],
   ['tls-cert', 'tlsCert'],
   ['tls-key', 'tlsKey'],
+  ['oauth-config', 'oauthConfig'],
 ]);
 
 const BOOLEAN_OPTION_BY_FLAG = new Map<

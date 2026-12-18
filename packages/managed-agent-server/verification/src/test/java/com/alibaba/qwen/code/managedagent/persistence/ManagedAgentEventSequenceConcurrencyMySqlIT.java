@@ -32,20 +32,20 @@ class ManagedAgentEventSequenceConcurrencyMySqlIT extends ManagedAgentEventSeque
     }
 
     @Override
-    protected void awaitSessionLockWait(JdbcTemplate jdbc, Long blockerId) {
+    protected void awaitTurnLockWait(JdbcTemplate jdbc, Long blockerId) {
         String sql;
         if (jdbc.queryForObject("SELECT VERSION()", String.class).contains("MariaDB")) {
             sql = "SELECT COUNT(*) FROM information_schema.INNODB_LOCK_WAITS w"
                     + " JOIN information_schema.INNODB_LOCKS l ON l.LOCK_ID = w.REQUESTED_LOCK_ID"
                     + " JOIN information_schema.INNODB_TRX t ON t.TRX_ID = w.BLOCKING_TRX_ID"
                     + " WHERE t.TRX_MYSQL_THREAD_ID = ?"
-                    + " AND l.LOCK_TABLE = CONCAT('`', DATABASE(), '`.`ma_session`')";
+                    + " AND l.LOCK_TABLE = CONCAT('`', DATABASE(), '`.`ma_turn`')";
         } else {
             sql = "SELECT COUNT(*) FROM performance_schema.data_lock_waits w"
                     + " JOIN performance_schema.threads t ON t.thread_id = w.blocking_thread_id"
                     + " JOIN performance_schema.data_locks l ON l.engine_lock_id = w.requesting_engine_lock_id"
                     + " WHERE t.processlist_id = ? AND l.object_schema = DATABASE()"
-                    + " AND l.object_name = 'ma_session'";
+                    + " AND l.object_name = 'ma_turn'";
         }
         await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
                 assertThat(jdbc.queryForObject(sql, Long.class, blockerId))

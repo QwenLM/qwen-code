@@ -139,6 +139,7 @@ describe('Managed local front door', () => {
       actorId: 'owner',
       productScope: 'local:installation-1',
       agentId: 'qwen-code',
+      dataDirectory: directory,
       modelPresets: [{ agentId: 'agent_local', label: 'Local model' }],
     };
   }
@@ -309,6 +310,65 @@ describe('Managed local front door', () => {
       expect(denied.status).toBe(404);
       expect(denied.headers.get('content-type')).toContain('application/json');
     }
+    expect(calls).toHaveLength(2);
+  });
+
+  it('forwards the read-only Session Hook catalog with the front-door identity', async () => {
+    const target =
+      '/v1/agents/sessions/6f1c7d7e-3a4b-4c2d-9e8f-0123456789ab/hook-catalog';
+    handler = (_request, response) => {
+      response.setHeader('content-type', 'application/json');
+      response.end(
+        JSON.stringify({ object: 'agent.hook_catalog', catalogs: [] }),
+      );
+    };
+    const response = await get(target);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      object: 'agent.hook_catalog',
+      catalogs: [],
+    });
+    expect(calls[0]).toMatchObject({
+      method: 'GET',
+      url: target,
+      headers: { 'x-qwen-tenant-id': 'local', 'x-qwen-actor-id': 'owner' },
+    });
+    expect((await get(target, { method: 'POST' })).status).toBe(404);
+    expect((await get(target, { method: 'HEAD' })).status).toBe(404);
+    expect((await get(`${target}/extra`)).status).toBe(404);
+    expect(calls).toHaveLength(1);
+  });
+
+  it('forwards Session Deliverable content GET and HEAD with the front-door identity', async () => {
+    const target =
+      '/v1/agents/sessions/6f1c7d7e-3a4b-4c2d-9e8f-0123456789ab/deliverables/dlv_1/content';
+    handler = (request, response) => {
+      response.setHeader('content-type', 'text/plain');
+      response.end(request.method === 'HEAD' ? '' : 'deliverable-body');
+    };
+    const response = await get(`${target}?revision=1`);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('deliverable-body');
+    expect((await get(target, { method: 'HEAD' })).status).toBe(200);
+    expect(calls[0]).toMatchObject({
+      method: 'GET',
+      url: `${target}?revision=1`,
+      headers: { 'x-qwen-tenant-id': 'local', 'x-qwen-actor-id': 'owner' },
+    });
+    expect(calls[1]).toMatchObject({ method: 'HEAD', url: target });
+    expect((await get(target, { method: 'POST' })).status).toBe(404);
+    expect((await get(`${target}/extra`)).status).toBe(404);
+    expect(
+      (await get('/v1/agents/sessions/%2e%2e/deliverables/dlv_1/content'))
+        .status,
+    ).toBe(404);
+    expect(
+      (
+        await get(
+          '/v1/agents/sessions/6f1c7d7e-3a4b-4c2d-9e8f-0123456789ab/deliverables/%2e%2e/content',
+        )
+      ).status,
+    ).toBe(404);
     expect(calls).toHaveLength(2);
   });
 
@@ -825,5 +885,74 @@ describe('Managed local front door', () => {
       for (const socket of tracked) socket.destroy();
       await new Promise<void>((resolve) => front.close(() => resolve()));
     }
+  });
+
+  it('gates managed local-assets routes behind the front-door bearer', async () => {
+    const priorQwenHome = process.env['QWEN_HOME'];
+    const priorHome = process.env['HOME'];
+    process.env['QWEN_HOME'] = directory;
+    process.env['HOME'] = directory;
+    try {
+      const unauthenticated = await fetch(
+        `${web!.url}/managed/local-assets?workspaceId=ws-1`,
+      );
+      expect(unauthenticated.status).toBe(401);
+      const authenticated = await get('/managed/local-assets?workspaceId=ws-1');
+      expect(authenticated.status).toBe(200);
+      expect(authenticated.headers.get('cache-control')).toBe('no-store');
+      const body = (await authenticated.json()) as {
+        v: number;
+        workspaceId: string;
+        skills: unknown[];
+        mcpServers: unknown[];
+        hooks: unknown[];
+      };
+      expect(body).toMatchObject({
+        v: 1,
+        workspaceId: 'ws-1',
+        skills: [],
+        mcpServers: [],
+        hooks: [],
+      });
+    } finally {
+      if (priorQwenHome === undefined) delete process.env['QWEN_HOME'];
+      else process.env['QWEN_HOME'] = priorQwenHome;
+      if (priorHome === undefined) delete process.env['HOME'];
+      else process.env['HOME'] = priorHome;
+    }
+  });
+
+  it('forwards W3C trace headers and request ID to Java and echoes X-Trace-Id back', async () => {
+    const traceparent =
+      '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const tracestate = 'vendor=webshell';
+    let forwardedHeaders: Record<string, string | string[] | undefined> = {};
+    handler = (request, response) => {
+      forwardedHeaders = request.headers;
+      response.setHeader('content-type', 'application/json');
+      response.setHeader('x-request-id', 'req-echo-1');
+      response.setHeader('x-trace-id', '4bf92f3577b34da6a3ce929d0e0e4736');
+      response.end(JSON.stringify({ ok: true }));
+    };
+
+    const res = await get('/api/agent/web-shell/v1/sessions/list', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        traceparent,
+        tracestate,
+        'x-request-id': 'req-in-1',
+      },
+      body: '{}',
+    });
+
+    expect(res.status).toBe(200);
+    expect(forwardedHeaders['traceparent']).toBe(traceparent);
+    expect(forwardedHeaders['tracestate']).toBe(tracestate);
+    expect(forwardedHeaders['x-request-id']).toBe('req-in-1');
+    expect(res.headers.get('x-request-id')).toBe('req-echo-1');
+    expect(res.headers.get('x-trace-id')).toBe(
+      '4bf92f3577b34da6a3ce929d0e0e4736',
+    );
   });
 });

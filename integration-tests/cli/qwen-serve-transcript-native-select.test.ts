@@ -109,7 +109,10 @@ function transcriptLines(workspace: string): string {
 }
 
 async function startArm(native: boolean): Promise<Arm> {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'w9-native-select-'));
+  // `--workspace` canonicalizes with realpath; macOS maps /var to /private/var.
+  const root = await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), 'w9-native-select-')),
+  );
   const workspace = path.join(root, 'ws');
   const home = path.join(root, 'home');
   await fs.mkdir(workspace, { recursive: true });
