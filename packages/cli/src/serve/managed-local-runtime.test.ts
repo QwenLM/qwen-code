@@ -120,7 +120,35 @@ describe.skipIf(process.platform === 'win32')(
         java: path.join(directory, 'jre', 'bin', 'java'),
         serverJar: path.join(directory, 'server.jar'),
         cliEntry: path.join(directory, 'cli.js'),
+        serverSha256: manifest['serverSha256'],
       });
+    });
+    it('verifies system Java 21 via its JDK release file without spawning java', async () => {
+      await useSystemJava();
+      const home = path.join(directory, 'jdk-release-fastpath');
+      const executable = path.join(home, 'bin', 'java');
+      await mkdir(path.dirname(executable), { recursive: true });
+      await writeFile(executable, '#!/bin/sh\nexit 99\n', { mode: 0o755 });
+      await writeFile(
+        path.join(home, 'release'),
+        'JAVA_VERSION="21.0.11"\n',
+        'utf8',
+      );
+      vi.stubEnv('JAVA_HOME', home);
+      vi.stubEnv('PATH', path.join(directory, 'empty'));
+      expect((await resolve()).java).toBe(executable);
+    });
+    it('falls back to probing java when JDK release file is not Java 21', async () => {
+      await useSystemJava();
+      const selected = await createJava('jdk-17-release', '17');
+      await writeFile(
+        path.join(selected.home, 'release'),
+        'JAVA_VERSION="17.0.10"\n',
+        'utf8',
+      );
+      vi.stubEnv('JAVA_HOME', selected.home);
+      vi.stubEnv('PATH', path.join(directory, 'empty'));
+      await expect(resolve()).rejects.toThrow('Found Java 17');
     });
     it('uses canonical JAVA_HOME Java for an explicitly lightweight payload', async () => {
       await useSystemJava();
@@ -390,6 +418,7 @@ describe.skipIf(process.platform === 'win32')(
         java: path.join(installed, 'jre', 'bin', 'java'),
         serverJar: path.join(installed, 'server.jar'),
         cliEntry: path.join(directory, 'cli.js'),
+        serverSha256: manifest['serverSha256'],
       });
     });
     it('keeps a colocated payload authoritative even when it becomes invalid', async () => {

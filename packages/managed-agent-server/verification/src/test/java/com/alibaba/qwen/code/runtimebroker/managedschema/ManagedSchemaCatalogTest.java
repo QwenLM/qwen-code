@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.runtimebroker.managedschema;
 
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract;
 import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -10,6 +11,7 @@ import java.sql.DatabaseMetaData;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -257,6 +259,53 @@ class ManagedSchemaCatalogTest {
             assertThrows(SQLException.class,
                     () -> ManagedSchemaCatalog.validateChecks(mariaDb(data, "MySQL", 1, 1),
                             "ma_operation", BODY));
+        }
+    }
+
+    @Test
+    void validatesFullSchemaWithSchemaWideQueriesInsteadOfPerTableLookups() throws Exception {
+        var url = "jdbc:h2:mem:catalog-bulk-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+        try (var raw = DriverManager.getConnection(url)) {
+            ManagedSchema.initialize(new SingleConnectionDataSource(raw, true));
+            var metadataCalls = new AtomicInteger();
+            var preparedStatements = new AtomicInteger();
+            DatabaseMetaData countingMetadata = (DatabaseMetaData) Proxy.newProxyInstance(
+                    ManagedSchemaCatalogTest.class.getClassLoader(),
+                    new Class<?>[] {DatabaseMetaData.class},
+                    (proxy, method, args) -> {
+                        if (method.getName().startsWith("get")
+                                && java.sql.ResultSet.class.equals(method.getReturnType())) {
+                            metadataCalls.incrementAndGet();
+                        }
+                        return invoke(method, raw.getMetaData(), args);
+                    });
+            Connection countingConnection = (Connection) Proxy.newProxyInstance(
+                    ManagedSchemaCatalogTest.class.getClassLoader(),
+                    new Class<?>[] {Connection.class},
+                    (proxy, method, args) -> {
+                        if ("getMetaData".equals(method.getName())) {
+                            return countingMetadata;
+                        }
+                        if ("prepareStatement".equals(method.getName())) {
+                            preparedStatements.incrementAndGet();
+                        }
+                        return invoke(method, raw, args);
+                    });
+            ManagedSchema.validate(new SingleConnectionDataSource(countingConnection, true));
+            // Schema-wide validation issues O(1) metadata + SQL calls regardless of table count (63+ tables).
+            assertTrue(metadataCalls.get() <= 2, "Expected <= 2 metadata ResultSet calls, got " + metadataCalls.get());
+            assertTrue(preparedStatements.get() <= 6,
+                    "Expected <= 6 prepared statements, got " + preparedStatements.get());
+            // Schema-wide foreign key check still rejects any added foreign key constraint.
+            try (var st = raw.createStatement()) {
+                st.execute("ALTER TABLE ma_session ADD CONSTRAINT fk_probe_tenant"
+                        + " FOREIGN KEY (tenant_id) REFERENCES ma_tenant_guard(tenant_id)");
+            }
+            var fkError = assertThrows(IllegalStateException.class,
+                    () -> ManagedSchema.validate(new SingleConnectionDataSource(raw, true)));
+            assertTrue(fkError.getCause() != null
+                    && fkError.getCause().getMessage().contains("must not contain foreign keys: ma_session"),
+                    String.valueOf(fkError.getCause()));
         }
     }
 

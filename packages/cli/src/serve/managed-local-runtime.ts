@@ -20,6 +20,25 @@ export interface ManagedLocalRuntime {
   java: string;
   serverJar: string;
   cliEntry: string;
+  serverSha256?: string;
+}
+
+const JAVA_21_RELEASE_PATTERN = /^JAVA_VERSION="21(?:[.\-+][^"\r\n]*)?"\r?$/mu;
+
+async function tryVerifyJava21FromReleaseFile(
+  javaPath: string,
+): Promise<boolean> {
+  const binDir = path.dirname(javaPath);
+  if (path.basename(binDir) !== 'bin') return false;
+  try {
+    const release = await readFile(
+      path.join(path.dirname(binDir), 'release'),
+      'utf8',
+    );
+    return JAVA_21_RELEASE_PATTERN.test(release);
+  } catch {
+    return false;
+  }
 }
 
 const execFileAsync = promisify(execFile);
@@ -92,6 +111,9 @@ async function resolveSystemJava(): Promise<string> {
     throw new Error(
       `${JAVA_REQUIREMENT} No executable java found ${location}. ${JAVA_SETUP_GUIDANCE}`,
     );
+  }
+  if (await tryVerifyJava21FromReleaseFile(java)) {
+    return java;
   }
   let output: string;
   try {
@@ -220,7 +242,7 @@ export async function resolveManagedLocalRuntime(
         path.join(directory, 'jre', 'release'),
         'utf8',
       );
-      if (!/^JAVA_VERSION="21(?:[.\-+"])/mu.test(release)) {
+      if (!JAVA_21_RELEASE_PATTERN.test(release)) {
         throw new Error('Java runtime is not Java 21');
       }
     }
@@ -229,5 +251,10 @@ export async function resolveManagedLocalRuntime(
       `Managed runtime verification failed: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  return { java, serverJar, cliEntry: entry };
+  return {
+    java,
+    serverJar,
+    cliEntry: entry,
+    serverSha256: manifest.serverSha256,
+  };
 }

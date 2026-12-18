@@ -266,6 +266,9 @@ export async function runManagedLocalServe(
     throw new Error('The Managed distribution requires built WebShell assets.');
   const local = await openManagedLocalState(validated.dataDirectory, {
     serverJarPath: runtime.serverJar,
+    ...(runtime.serverSha256
+      ? { runtimeFingerprint: `sha256:${runtime.serverSha256}` }
+      : {}),
   });
   const { state, directory } = local;
   const children: Array<{
@@ -294,7 +297,10 @@ export async function runManagedLocalServe(
         }
       };
       await cleanup(async () => frontDoor?.close());
-      for (const child of [...children].reverse()) {
+      // Stop the Hosted Harness before the Java control plane so open work
+      // long-poll requests close immediately instead of stalling Tomcat
+      // graceful shutdown.
+      for (const child of children) {
         await cleanup(() => stopChild(child.process, child.group));
       }
       process.off('SIGINT', onSignal);
@@ -337,8 +343,9 @@ export async function runManagedLocalServe(
     }
     children.push({ process: child, group });
     const failed = (reason: string) => {
+      if (closing) return;
       failure ??= new Error(`${name} ${reason}. See ${logPath}`);
-      if (ready && !closing) {
+      if (ready) {
         writeStderrLine(`qwen serve --managed: ${failure.message}`);
         void shutdown(1);
       }
@@ -348,7 +355,8 @@ export async function runManagedLocalServe(
     return child;
   };
   const waitFor = async (name: string, probe: () => Promise<boolean>) => {
-    const deadline = Date.now() + 120_000;
+    const startedAt = Date.now();
+    const deadline = startedAt + 120_000;
     while (Date.now() < deadline) {
       if (failure) throw failure;
       if (closing) throw new Error('Managed startup interrupted.');
@@ -357,7 +365,7 @@ export async function runManagedLocalServe(
       } catch {
         /* process is still starting */
       }
-      await delay(200);
+      await delay(Date.now() - startedAt < 10_000 ? 50 : 200);
     }
     throw new Error(
       `${name} did not become ready. See ${path.join(directory, 'logs')}`,
