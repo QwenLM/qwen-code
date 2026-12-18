@@ -74,10 +74,11 @@ Output: test plan on disk.
 Validate the test plan against the current baseline using the globally installed
 `qwen` CLI, not the local build.
 
-Spawn `test-engineer` agents for independent test groups when the runtime
-supports it. The feature is not implemented yet, so tests should either fail or
-show the gap. Iterate the test plan if the dry-run reveals broken commands,
-wrong filters, or false positives.
+When the runtime supports it, give each `test-engineer` the plan path, one
+independent group, and the `dry-run` phase. Collect the results and update
+the plan yourself. Check that the observed baseline exposes the gap. Correct
+broken commands, wrong filters, or false positives. Resolve any `BLOCKED`
+results and rerun affected groups before starting implementation.
 
 Output: confirmed-working test plan with accurate pre-implementation baseline.
 
@@ -107,7 +108,9 @@ Output: local implementation that builds and passes focused tests.
 ## Phase 6: Verify
 
 Run the full E2E test plan against the local build with `node dist/cli.js`.
-Spawn independent `test-engineer` agents when useful and available.
+When delegating, pass the plan path and group as in Phase 4, this time with
+the `verify` phase. Append the returned results to the plan yourself. Resolve
+any `BLOCKED` groups and rerun them before declaring success.
 
 If tests fail, diagnose, fix, rebuild, re-bundle, and re-test until all groups
 pass.
