@@ -494,6 +494,74 @@ describe('AutofixPrFleetBar', () => {
     ).toBe(true);
   });
 
+  it('disables selection start when Strict is preferred but unsupported', () => {
+    const selection = {
+      selectedCount: 2,
+      selectableCount: 3,
+      allSelected: false,
+      partiallySelected: true,
+      failedCount: 1,
+      onToggleAll: vi.fn(),
+      onClearSelection: vi.fn(),
+      onStartSelected: vi.fn(),
+      onRetryFailed: vi.fn(),
+    };
+    const unsupported = renderBar(
+      makeProps({
+        preferences: { mode: 'auto', auditOnStart: false, strict: true },
+        fleetSnapshot: {
+          paused: false,
+          running: 0,
+          maxConcurrent: 4,
+          queued: 0,
+          items: [],
+          strictSupported: false,
+        },
+        selection,
+      }),
+    );
+    expect(
+      unsupported.querySelector<HTMLButtonElement>(
+        '[data-testid="watch-fleet-start-selected"]',
+      )!.disabled,
+    ).toBe(true);
+    expect(
+      unsupported.querySelector<HTMLButtonElement>(
+        '[data-testid="watch-fleet-retry-failed"]',
+      )!.disabled,
+    ).toBe(true);
+
+    act(() => root?.unmount());
+    root = null;
+    container?.remove();
+    container = null;
+
+    const supported = renderBar(
+      makeProps({
+        preferences: { mode: 'auto', auditOnStart: false, strict: true },
+        fleetSnapshot: {
+          paused: false,
+          running: 0,
+          maxConcurrent: 4,
+          queued: 0,
+          items: [],
+          strictSupported: true,
+        },
+        selection,
+      }),
+    );
+    expect(
+      supported.querySelector<HTMLButtonElement>(
+        '[data-testid="watch-fleet-start-selected"]',
+      )!.disabled,
+    ).toBe(false);
+    expect(
+      supported.querySelector<HTMLButtonElement>(
+        '[data-testid="watch-fleet-retry-failed"]',
+      )!.disabled,
+    ).toBe(false);
+  });
+
   it('renders per-PR failure details in a partial-failure notice', () => {
     const el = renderBar(
       makeProps({

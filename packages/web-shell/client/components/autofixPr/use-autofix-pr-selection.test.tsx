@@ -588,5 +588,150 @@ describe('useAutofixPrSelection', () => {
         prUrl: 'https://github.com/acme/other/pull/12',
       }),
     ).toBe('github.com/acme/other#12');
+    // Short keys share the repository's host-qualified canonical form.
+    expect(canonicalAutofixPrSelectionKey('acme/widgets#12')).toBe(
+      'github.com/acme/widgets#12',
+    );
+    expect(canonicalAutofixPrSelectionKey('acme/widgets#0')).toBeNull();
+    expect(canonicalAutofixPrSelectionKey('acme/widgets#012')).toBeNull();
+  });
+
+  it('treats short prKey targets as selectable against canonical visible URLs', () => {
+    const shortTarget = {
+      prKey: 'acme/widgets#12',
+      prUrl: 'https://github.com/acme/widgets/pull/12',
+      prNumber: 12,
+      label: 'widgets#12',
+    };
+    const hook = mountHook({
+      visiblePrKeys: ['https://github.com/acme/widgets/pull/12'],
+      batchTargets: [shortTarget],
+      startBatch: vi.fn(async (targets) => makeSummary(targets)),
+    });
+    expect(hook.current.selectableCount).toBe(1);
+    expect(hook.current.isSelectable(shortTarget)).toBe(true);
+    act(() => hook.current.toggle(shortTarget));
+    expect(hook.current.selectedTargets).toEqual([shortTarget]);
+  });
+
+  it('collects failures from summary.failed when results are omitted and from results alone', async () => {
+    const a = target('widgets', 1);
+    const b = target('widgets', 2);
+    let call = 0;
+    const startBatch = vi.fn(
+      async (
+        targets: ReadonlyArray<Target>,
+      ): Promise<AutofixPrBatchStartSummary> => {
+        call += 1;
+        if (call === 1) {
+          return {
+            total: 1,
+            started: 0,
+            queued: 0,
+            degradedCount: 0,
+            failed: [{ prNumber: 1, prUrl: a.prUrl, error: 'failed a' }],
+          };
+        }
+        if (call === 3) {
+          return {
+            total: 1,
+            started: 0,
+            queued: 0,
+            degradedCount: 0,
+            failed: [],
+            results: [
+              {
+                prKey: b.prKey,
+                prNumber: 2,
+                prUrl: b.prUrl,
+                status: 'failed',
+                error: 'failed b',
+              },
+            ],
+          };
+        }
+        return makeSummary(targets);
+      },
+    );
+    const hook = mountHook({
+      visiblePrKeys: new Set([a.prKey, b.prKey]),
+      batchTargets: [a, b],
+      startBatch,
+    });
+
+    act(() => hook.current.toggle(a.prKey));
+    await act(async () => {
+      await hook.current.startSelected();
+    });
+    expect(hook.current.retryTargets).toEqual([a]);
+    await act(async () => {
+      await hook.current.retryFailed();
+    });
+    expect(startBatch).toHaveBeenLastCalledWith([a]);
+
+    act(() => hook.current.toggle(b.prKey));
+    await act(async () => {
+      await hook.current.startSelected();
+    });
+    expect(hook.current.retryTargets).toEqual([b]);
+    await act(async () => {
+      await hook.current.retryFailed();
+    });
+    expect(startBatch).toHaveBeenLastCalledWith([b]);
+  });
+
+  it('retains previously failed keys that were not part of a later retry', async () => {
+    const a = target('widgets', 1);
+    const b = target('widgets', 2);
+    const startBatch = vi
+      .fn<
+        (targets: ReadonlyArray<Target>) => Promise<AutofixPrBatchStartSummary>
+      >()
+      .mockImplementationOnce(async (targets) =>
+        makeSummary(
+          targets,
+          new Map([
+            [a.prUrl, 'failed a'],
+            [b.prUrl, 'failed b'],
+          ]),
+        ),
+      )
+      .mockImplementationOnce(async (targets) => makeSummary(targets));
+    const hook = mountHook({
+      visiblePrKeys: new Set([a.prKey, b.prKey]),
+      batchTargets: [a, b],
+      startBatch,
+    });
+
+    act(() => hook.current.toggleAll());
+    await act(async () => {
+      await hook.current.startSelected();
+    });
+    expect(hook.current.retryTargets).toEqual([a, b]);
+    // Retry only A, which succeeds; B's failure must survive the retry.
+    act(() => hook.current.toggle(b.prKey));
+    await act(async () => {
+      await hook.current.retryFailed();
+    });
+    expect(startBatch).toHaveBeenLastCalledWith([a]);
+    expect(hook.current.isSelected(a.prKey)).toBe(false);
+    act(() => hook.current.toggle(b.prKey));
+    expect(hook.current.retryTargets).toEqual([b]);
+  });
+
+  it('never falls back to selectable targets when the selection is empty', async () => {
+    const a = target('widgets', 1);
+    const startBatch = vi.fn(async (targets) => makeSummary(targets));
+    const hook = mountHook({
+      visiblePrKeys: new Set([a.prKey]),
+      batchTargets: [a],
+      startBatch,
+    });
+    expect(hook.current.selectableCount).toBe(1);
+    expect(hook.current.selectedCount).toBe(0);
+    await act(async () => {
+      expect(await hook.current.startSelected()).toBeNull();
+    });
+    expect(startBatch).not.toHaveBeenCalled();
   });
 });

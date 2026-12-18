@@ -5,7 +5,7 @@
   min-height: 44px;
   padding: 0 4px;
   color: var(--foreground);
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
   font-weight: 500;
   line-height: 1.2;
   cursor: pointer;

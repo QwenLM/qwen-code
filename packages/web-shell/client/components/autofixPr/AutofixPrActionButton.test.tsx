@@ -951,5 +951,47 @@ describe('AutofixPrActionButton', () => {
       expect(ctx.startInSession).not.toHaveBeenCalled();
       expect(ctx.startInNewSession).not.toHaveBeenCalled();
     });
+
+    it('marks locally started only for fresh direct starts, not already-in-flight outcomes', async () => {
+      const markLocallyStarted = vi.fn();
+      const onStarted = vi.fn();
+      const inFlight = makeFleetContext([], {
+        startWatchNonPreemptive: vi.fn().mockResolvedValue({
+          ok: true,
+          transport: 'rest',
+          queued: false,
+          alreadyInFlight: true,
+        }),
+      });
+      const inFlightBtn = renderButton(
+        { ...inFlight.ctx, markLocallyStarted },
+        { targetSession: { sessionId: 'sess-bg' }, onStarted },
+      );
+      await act(async () => {
+        inFlightBtn!.click();
+        await Promise.resolve();
+      });
+      expect(markLocallyStarted).not.toHaveBeenCalled();
+      expect(onStarted).not.toHaveBeenCalled();
+
+      act(() => root?.unmount());
+      root = null;
+      container?.remove();
+      container = null;
+
+      const freshMark = vi.fn();
+      const freshStarted = vi.fn();
+      const fresh = makeFleetContext();
+      const freshBtn = renderButton(
+        { ...fresh.ctx, markLocallyStarted: freshMark },
+        { targetSession: { sessionId: 'sess-bg' }, onStarted: freshStarted },
+      );
+      await act(async () => {
+        freshBtn!.click();
+        await Promise.resolve();
+      });
+      expect(freshMark).toHaveBeenCalledWith('github.com/acme/widgets#42');
+      expect(freshStarted).toHaveBeenCalledOnce();
+    });
   });
 });

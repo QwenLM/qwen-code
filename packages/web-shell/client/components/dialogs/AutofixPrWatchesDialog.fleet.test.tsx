@@ -365,10 +365,11 @@ describe('AutofixPrWatchesDialog fleet UX integration', () => {
     const triggerAudit = vi.fn().mockResolvedValue(undefined);
     const makeCtx = (
       fleet: AutofixPrFleetContextValue,
+      error: string | null = null,
     ): AutofixPrContextValue => ({
       watchIndex: indexAutofixPrWatches(lists, new Map([['', '/repo']])),
       lists,
-      error: null,
+      error,
       loaded: true,
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: () => true,
@@ -641,6 +642,32 @@ describe('AutofixPrWatchesDialog fleet UX integration', () => {
       );
     });
     await flush();
+    expect(
+      container.querySelector('[data-testid="autofix-audit-reaudit-btn"]'),
+    ).toBeNull();
+
+    // A failed list refresh hides Re-audit even while the retained audit
+    // snapshot still renders its badge.
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <AutofixPrContext.Provider value={makeCtx(fleet, 'reload failed')}>
+            <AutofixPrWatchesDialog
+              onRunPrompt={vi.fn()}
+              onOpenSession={openSession}
+              onStartWatch={vi.fn()}
+              defaultWorkspaceCwd="/repo"
+              workspaces={trustedWorkspaces}
+              onError={vi.fn()}
+            />
+          </AutofixPrContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    await flush();
+    expect(
+      container.querySelector('[data-testid="autofix-audit-phase-badge"]'),
+    ).not.toBeNull();
     expect(
       container.querySelector('[data-testid="autofix-audit-reaudit-btn"]'),
     ).toBeNull();

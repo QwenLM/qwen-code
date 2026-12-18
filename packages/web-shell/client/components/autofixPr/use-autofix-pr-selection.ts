@@ -5,7 +5,10 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { normalizePrUrlKey } from '../../utils/autofixPrWatches';
+import {
+  canonicalizeAutofixPrKey,
+  normalizePrUrlKey,
+} from '../../utils/autofixPrWatches';
 import type {
   AutofixPrBatchStartItemResult,
   AutofixPrBatchStartSummary,
@@ -76,16 +79,7 @@ export function canonicalAutofixPrSelectionKey(
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   if (!trimmed) return null;
-  const normalizedUrl = normalizePrUrlKey(trimmed);
-  if (normalizedUrl) return normalizedUrl;
-  const hash = trimmed.lastIndexOf('#');
-  if (hash <= 0 || hash === trimmed.length - 1) return null;
-  const prPart = trimmed.slice(hash + 1);
-  if (!/^\d+$/.test(prPart)) return null;
-  const repoPath = trimmed.slice(0, hash).trim().toLowerCase();
-  const parts = repoPath.split('/');
-  if (parts.length < 2 || parts.some((part) => !part)) return null;
-  return `${repoPath}#${Number(prPart)}`;
+  return normalizePrUrlKey(trimmed) ?? canonicalizeAutofixPrKey(trimmed);
 }
 
 export function autofixPrSelectionTargetKey(

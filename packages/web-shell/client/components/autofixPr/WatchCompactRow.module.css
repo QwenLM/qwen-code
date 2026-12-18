@@ -47,7 +47,7 @@
 .lineTwo {
   overflow: hidden;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   line-height: 16px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -57,7 +57,7 @@
 .prLinkText {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
   font-weight: 600;
   line-height: 18px;
   white-space: nowrap;
@@ -92,7 +92,7 @@
   border: 1px solid var(--border);
   border-radius: 999px;
   color: var(--foreground);
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   line-height: 16px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -192,7 +192,7 @@
 .activity,
 .note {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
@@ -202,7 +202,7 @@
 }
 
 .title {
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
   font-weight: 600;
   overflow-wrap: anywhere;
 }

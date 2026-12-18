@@ -4,7 +4,7 @@
   align-items: center;
   gap: 4px 10px;
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   line-height: 1.4;
   color: var(--muted-foreground);
 }

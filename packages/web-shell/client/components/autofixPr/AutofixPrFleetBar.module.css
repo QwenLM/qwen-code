@@ -126,7 +126,7 @@
 
 .selectionCount {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }

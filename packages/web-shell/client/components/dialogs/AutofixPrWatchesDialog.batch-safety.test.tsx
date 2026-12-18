@@ -96,6 +96,7 @@ async function render(
   other?: DaemonAutofixPrWatchList,
   error: string | null = null,
   isWatchStateReady?: (cwd?: string) => boolean,
+  overrides?: Partial<AutofixPrContextValue>,
 ) {
   const lists = new Map([['', main]]);
   if (other) lists.set('other', other);
@@ -142,6 +143,7 @@ async function render(
       resumeFleet: vi.fn(),
       reloadFleet: vi.fn(),
     },
+    ...overrides,
   };
   root ??= createRoot(view);
   await act(async () =>
@@ -160,6 +162,7 @@ async function render(
       </I18nProvider>,
     ),
   );
+  return ctx;
 }
 const row = (pr: number) =>
   view.querySelector(`[data-pr-link="github.com/o/r#${pr}"]`)!;
@@ -413,4 +416,60 @@ it('treats an unavailable workspace list as not batch-selectable', async () => {
       '[data-testid="watch-fleet-start-selected"]',
     )?.disabled,
   ).toBe(true);
+});
+
+it('routes manual refresh through the context refresh and falls back to reload', async () => {
+  const main = { available: true, root: '/main', watches: [] };
+  const refresh = vi.fn().mockResolvedValue({ ok: true, error: null });
+  const reload = vi.fn().mockResolvedValue(undefined);
+  await render(main, undefined, null, undefined, { refresh, reload });
+  reload.mockClear();
+  await act(async () => {
+    view
+      .querySelector<HTMLButtonElement>('[data-testid="watch-refresh-button"]')!
+      .click();
+  });
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(reload).not.toHaveBeenCalled();
+
+  const reloadOnly = vi.fn().mockResolvedValue(undefined);
+  await render(main, undefined, null, undefined, { reload: reloadOnly });
+  reloadOnly.mockClear();
+  await act(async () => {
+    view
+      .querySelector<HTMLButtonElement>('[data-testid="watch-refresh-button"]')!
+      .click();
+  });
+  expect(reloadOnly).toHaveBeenCalledOnce();
+  expect(refresh).toHaveBeenCalledOnce();
+});
+
+it('hides watch-row single actions while the list request has an error', async () => {
+  const main = { available: true, root: '/main', watches: [watch(12)] };
+  const ensureExpanded = () => {
+    if (!row(12).querySelector('[data-testid="watch-compact-details"]')) {
+      act(() =>
+        row(12)
+          .querySelector<HTMLElement>('[data-testid="watch-compact-toggle"]')!
+          .click(),
+      );
+    }
+  };
+  const buttonLabels = () =>
+    Array.from(row(12).querySelectorAll('button')).map(
+      (button) => button.textContent,
+    );
+
+  await render(main);
+  ensureExpanded();
+  expect(buttonLabels()).toContain('Restart watch');
+
+  await render(main, undefined, 'reload failed');
+  ensureExpanded();
+  expect(buttonLabels()).not.toContain('Restart watch');
+  expect(row(12).querySelector('[data-testid="autofix-pr-action"]')).toBeNull();
+
+  await render(main);
+  ensureExpanded();
+  expect(buttonLabels()).toContain('Restart watch');
 });

@@ -91,6 +91,15 @@ interface AutofixPrWatchesLoadState {
   lastSyncedAt: number | null;
 }
 
+interface AutofixPrWatchesLoad {
+  key: string;
+  seq: number;
+  promise: Promise<AutofixPrWatchesRefreshResult>;
+  resolve: (result: AutofixPrWatchesRefreshResult) => void;
+  reject: (reason: unknown) => void;
+  hasSuccessor: boolean;
+}
+
 function emptyLoadState(key: string): AutofixPrWatchesLoadState {
   return {
     key,
@@ -142,11 +151,7 @@ export function useAutofixPrWatches(
   );
   const seqRef = useRef(0);
   const activeRef = useRef(false);
-  const loadRef = useRef<{
-    key: string;
-    seq: number;
-    promise: Promise<AutofixPrWatchesRefreshResult>;
-  } | null>(null);
+  const loadRef = useRef<AutofixPrWatchesLoad | null>(null);
   const lastCompletedAtRef = useRef(0);
   const pendingOnVisibleRef = useRef(false);
   const timerRef = useRef(0);
@@ -319,9 +324,37 @@ export function useAutofixPrWatches(
           }
         }
       };
-      const promise = run();
-      loadRef.current = { key, seq, promise };
-      return promise;
+      let resolveLoad!: (result: AutofixPrWatchesRefreshResult) => void;
+      let rejectLoad!: (reason: unknown) => void;
+      const publicPromise = new Promise<AutofixPrWatchesRefreshResult>(
+        (resolve, reject) => {
+          resolveLoad = resolve;
+          rejectLoad = reject;
+        },
+      );
+      const entry: AutofixPrWatchesLoad = {
+        key,
+        seq,
+        promise: publicPromise,
+        resolve: resolveLoad,
+        reject: rejectLoad,
+        hasSuccessor: false,
+      };
+      const previous = loadRef.current;
+      if (previous && previous.key === key) {
+        previous.hasSuccessor = true;
+        publicPromise.then(previous.resolve, previous.reject);
+      }
+      loadRef.current = entry;
+      run().then(
+        (result) => {
+          if (!entry.hasSuccessor) entry.resolve(result);
+        },
+        (error) => {
+          if (!entry.hasSuccessor) entry.reject(error);
+        },
+      );
+      return publicPromise;
     },
     [actions, batchAvailable, key, primaryWorkspaceId, scheduleNext],
   );
@@ -363,6 +396,11 @@ export function useAutofixPrWatches(
       activeRef.current = false;
       pendingOnVisibleRef.current = false;
       clearTimer();
+      setLoadState((prev) =>
+        prev.key === key && prev.refreshing
+          ? { ...prev, refreshing: false }
+          : prev,
+      );
       return;
     }
     activeRef.current = true;
@@ -397,11 +435,16 @@ export function useAutofixPrWatches(
       // A load in flight answers no one now.
       seqRef.current += 1;
       clearTimer();
+      setLoadState((prev) =>
+        prev.key === key && prev.refreshing
+          ? { ...prev, refreshing: false }
+          : prev,
+      );
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisibilityChange);
       }
     };
-  }, [clearTimer, enabled, reload, scheduleNext]);
+  }, [clearTimer, enabled, key, reload, scheduleNext]);
 
   // When poll cadence changes (e.g. opening/closing PR Watches page), tighten
   // or relax the pending timer without aborting an in-flight load.

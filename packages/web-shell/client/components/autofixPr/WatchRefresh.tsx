@@ -21,8 +21,6 @@ export interface WatchRefreshProps {
   lastSyncedAt: number | null;
   /** Trigger a manual refresh/retry. The hook deduplicates concurrent calls. */
   onRefresh: () => void | Promise<unknown>;
-  disabled?: boolean;
-  className?: string;
 }
 
 function fill(template: string, values: Record<string, string>): string {
@@ -39,8 +37,6 @@ export function WatchRefresh({
   error,
   lastSyncedAt,
   onRefresh,
-  disabled = false,
-  className,
 }: WatchRefreshProps) {
   const { t, language } = useI18n();
   const labels = watchRefresh[language];
@@ -70,7 +66,7 @@ export function WatchRefresh({
 
   return (
     <div
-      className={className ? `${styles.refresh} ${className}` : styles.refresh}
+      className={styles.refresh}
       role="group"
       aria-label={labels.refreshAria}
       data-testid="watch-refresh"
@@ -79,7 +75,7 @@ export function WatchRefresh({
         type="button"
         className={styles.button}
         onClick={() => void onRefresh()}
-        disabled={disabled || refreshing}
+        disabled={refreshing}
         aria-busy={refreshing || undefined}
         title={labels.scopeHint}
         data-testid="watch-refresh-button"

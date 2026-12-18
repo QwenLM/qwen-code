@@ -710,4 +710,87 @@ describe('useAutofixPrWatches', () => {
     });
     expect(actions.listAutofixPrWatchesBatch).toHaveBeenCalledTimes(4);
   });
+
+  it('clears refreshing when disabled while a request is still in flight', async () => {
+    let resolve!: (value: DaemonAutofixPrWatchList) => void;
+    actions.listAutofixPrWatches.mockReturnValue(
+      new Promise<DaemonAutofixPrWatchList>((res) => {
+        resolve = res;
+      }),
+    );
+
+    await mount({
+      enabled: true,
+      workspaceIds: [undefined],
+      activeView: true,
+    });
+    expect(latest?.refreshing).toBe(true);
+
+    await rerender({
+      enabled: false,
+      workspaceIds: [undefined],
+      activeView: true,
+    });
+    expect(latest?.refreshing).toBe(false);
+
+    await act(async () => {
+      resolve({ available: true, root: '/repo/main', watches: [] });
+      await Promise.resolve();
+    });
+    expect(latest?.refreshing).toBe(false);
+    expect(latest?.loaded).toBe(false);
+  });
+
+  it('resolves a joined manual refresh with the superseding load result', async () => {
+    const deferred = () => {
+      let resolve!: (value: DaemonAutofixPrWatchList) => void;
+      const promise = new Promise<DaemonAutofixPrWatchList>((res) => {
+        resolve = res;
+      });
+      return { promise, resolve };
+    };
+    const first = deferred();
+    const second = deferred();
+    const firstList: DaemonAutofixPrWatchList = {
+      available: true,
+      root: '/repo/main',
+      watches: [],
+    };
+    const secondList: DaemonAutofixPrWatchList = {
+      available: true,
+      root: '/repo/main',
+      now: '2026-12-16T00:00:10.000Z',
+      watches: [],
+    };
+    actions.listAutofixPrWatches
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+
+    await mount({
+      enabled: true,
+      workspaceIds: [undefined],
+      activeView: true,
+    });
+    expect(actions.listAutofixPrWatches).toHaveBeenCalledTimes(1);
+
+    let joined: ReturnType<NonNullable<typeof latest>['refresh']> | undefined;
+    await act(async () => {
+      joined = latest!.refresh();
+      void latest!.reload();
+    });
+    expect(actions.listAutofixPrWatches).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      first.resolve(firstList);
+      await Promise.resolve();
+    });
+    let result: unknown;
+    await act(async () => {
+      second.resolve(secondList);
+      result = await joined;
+    });
+    expect(result).toEqual({ ok: true, error: null });
+    expect(latest?.lists.get('')).toBe(secondList);
+    expect(latest?.refreshing).toBe(false);
+  });
 });

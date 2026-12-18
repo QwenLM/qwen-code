@@ -122,6 +122,7 @@ export function getWatchFleetTriagePriority(
     input.fleetItem?.needsHuman ? 1 : 0,
   );
   if (
+    input.bucket === 'needs_human' ||
     needsHumanCount > 0 ||
     phase === 'abandonedFix' ||
     audit?.phase === 'needs_human'

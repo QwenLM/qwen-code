@@ -124,6 +124,9 @@ describe('watch fleet triage priority', () => {
     expect(getWatchFleetTriagePriority({ needsHumanCount: 1 })).toBe(
       'needs_human',
     );
+    expect(getWatchFleetTriagePriority({ bucket: 'needs_human' })).toBe(
+      'needs_human',
+    );
     expect(
       getWatchFleetTriagePriority({
         fleetItem: {

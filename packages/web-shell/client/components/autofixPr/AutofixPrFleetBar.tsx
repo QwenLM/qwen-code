@@ -314,7 +314,11 @@ export function AutofixPrFleetBar({
             type="button"
             size="sm"
             className={styles.touchControl}
-            disabled={anyBusy || selection.selectedCount === 0}
+            disabled={
+              anyBusy ||
+              selection.selectedCount === 0 ||
+              (preferences.strict && !strictAvailable)
+            }
             onClick={selection.onStartSelected}
             data-testid="watch-fleet-start-selected"
           >
@@ -349,7 +353,7 @@ export function AutofixPrFleetBar({
               size="sm"
               variant="outline"
               className={styles.touchControl}
-              disabled={anyBusy}
+              disabled={anyBusy || (preferences.strict && !strictAvailable)}
               onClick={selection.onRetryFailed}
               data-testid="watch-fleet-retry-failed"
             >

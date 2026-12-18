@@ -51,7 +51,7 @@
     gap: 4px;
   }
 
-  .description {
+  .headerRow .description {
     display: none;
   }
 
