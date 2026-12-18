@@ -5954,6 +5954,7 @@ class QwenAgent implements Agent {
     const authMethods = pickAuthMethodsForAuthRequired(
       this.config.getCurrentAuthType?.() ?? this.config.getAuthType?.(),
       this.settings.merged.security?.auth?.enforcedType,
+      this.clientCapabilities?.auth?.terminal,
     );
     const version = process.env['CLI_VERSION'] || process.version;
 
@@ -18411,7 +18412,11 @@ class QwenAgent implements Agent {
     if (!selectedType) {
       throw RequestError.authRequired(
         {
-          authMethods: pickAuthMethodsForAuthRequired(undefined, enforcedType),
+          authMethods: pickAuthMethodsForAuthRequired(
+            undefined,
+            enforcedType,
+            this.clientCapabilities?.auth?.terminal,
+          ),
         },
         'Use /auth to sign in or configure a model first.',
       );
@@ -18435,6 +18440,7 @@ class QwenAgent implements Agent {
           authMethods: pickAuthMethodsForAuthRequired(
             selectedType,
             enforcedType,
+            this.clientCapabilities?.auth?.terminal,
           ),
         },
         'Authentication failed: ' + (e as Error).message,
