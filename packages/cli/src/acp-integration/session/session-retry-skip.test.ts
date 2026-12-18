@@ -8,7 +8,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { StreamEventType } from '@qwen-code/qwen-code-core';
 import {
   mockChat,
-  pinLegacyLoop,
   session,
   setupSessionTests,
 } from './__tests__/session-test-fixture.js';
@@ -53,7 +52,6 @@ describe('Session retry skip control', () => {
   setupSessionTests();
 
   it('skips the active backoff wait when setModel switches an unlocked turn', async () => {
-    pinLegacyLoop();
     const { promptPromise, skipDelay } = await startWaitingPrompt();
     await session.setModel(
       { sessionId: 'test-session-id', modelId: 'qwen3-coder-plus' },
@@ -65,7 +63,6 @@ describe('Session retry skip control', () => {
   });
 
   it('does not wake the retry wait when setModel keeps the same route', async () => {
-    pinLegacyLoop();
     const { promptPromise, skipDelay, releaseWait } =
       await startWaitingPrompt();
     await session.setModel(
@@ -79,7 +76,6 @@ describe('Session retry skip control', () => {
   });
 
   it('does not wake a retry wait whose turn is pinned to a model override', async () => {
-    pinLegacyLoop();
     const sessionInternals = session as unknown as {
       retryStatusNotifier: {
         beginModelSend: (override: string | undefined) => () => void;

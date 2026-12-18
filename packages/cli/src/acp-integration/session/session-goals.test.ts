@@ -21,7 +21,6 @@ import {
   mockGoalRuntime,
   boundGoalHost,
   mockConfirmingTool,
-  pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -920,47 +919,6 @@ describe('Session', () => {
           promptId: 'queued-prompt-owner',
         }),
       ).resolves.toEqual({ stopReason: 'end_turn' });
-
-      expect(mockConfig.setPendingGoalProposal).toHaveBeenCalledOnce();
-      expect(mockGoalRuntime.dispatch).not.toHaveBeenCalled();
-      expect(pending).toBeUndefined();
-      expect(mockClient.sessionUpdate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          update: expect.objectContaining({
-            sessionUpdate: 'agent_message_chunk',
-            content: expect.objectContaining({
-              text: expect.stringContaining('/goal set'),
-            }),
-          }),
-        }),
-      );
-      expect(mockClient.sessionUpdate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          update: expect.objectContaining({
-            content: expect.objectContaining({
-              text: expect.stringContaining(objective),
-            }),
-          }),
-        }),
-      );
-    });
-
-    it('does not start a Goal when a guard continuation stops on an unreliable queue drain', async () => {
-      pinLegacyLoop();
-      const internals = session as unknown as {
-        todoStopGuard: DaemonTodoStopGuard;
-      };
-      vi.spyOn(internals.todoStopGuard, 'decide').mockReturnValue({
-        kind: 'continue',
-        attempt: 1,
-        maxAttempts: 2,
-        unfinishedCount: 1,
-      });
-      // A response with no 'messages'/'items' payload fails validation, so
-      // the continuation is skipped without ever consulting the claim.
-      vi.mocked(mockClient.extMethod).mockImplementation(async () => ({}));
-
-      await expect(prompt()).resolves.toEqual({ stopReason: 'end_turn' });
 
       expect(mockConfig.setPendingGoalProposal).toHaveBeenCalledOnce();
       expect(mockGoalRuntime.dispatch).not.toHaveBeenCalled();
