@@ -159,6 +159,10 @@ async function mockManagedRoutes(
           hasMore: false,
         },
       });
+    if (path.endsWith('/deliverables/query'))
+      return route.fulfill({
+        json: { data: [], nextCursor: null, hasMore: false },
+      });
     if (path.endsWith('/events/stream'))
       return route.fulfill({ contentType: 'text/event-stream', body: '' });
     if (path.endsWith('/turns/submit')) {
