@@ -240,7 +240,7 @@
             'min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;box-sizing:border-box;font-family:system-ui,sans-serif;text-align:center;background:' +
             (palette.getPropertyValue('--web-shell-canvas') || (dark ? '#0d0d0d' : '#f8f9fb')) +
             ';color:' +
-            (palette.getPropertyValue('--web-shell-text') || (dark ? '#e5e5e5' : '#24272e'));
+            (palette.getPropertyValue('--web-shell-boot-text') || palette.getPropertyValue('--web-shell-text') || (dark ? '#e5e5e5' : '#24272e'));
           var h = document.createElement('h1');
           h.style.cssText = 'font-size:18px;margin:0';
           h.textContent = document.documentElement.hasAttribute(
@@ -264,9 +264,9 @@
           btn.textContent = '重新加载 / Reload';
           btn.style.cssText =
             'padding:8px 20px;border-radius:8px;border:1px solid ' +
-            (dark ? '#444' : '#b9c3d0') +
+            (palette.getPropertyValue('--web-shell-boot-border') || (dark ? '#444' : '#b9c3d0')) +
             ';background:' +
-            (dark ? '#222' : '#eef1f5') +
+            (palette.getPropertyValue('--web-shell-boot-button') || (dark ? '#222' : '#eef1f5')) +
             ';color:inherit;font-size:14px;cursor:pointer';
           btn.addEventListener('click', function () {
             location.reload();

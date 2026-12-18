@@ -34,6 +34,7 @@ import {
   type AutofixPrDirectStartRequest,
 } from './AutofixPrContext';
 import { AutofixPrWatchDetails } from './AutofixPrWatchDetails';
+import { indexAuditEntriesByPrKey } from './watch-fleet-audit';
 import {
   classifyPrDecisionBucket,
   type WatchFleetPrActivityInput,
@@ -161,7 +162,7 @@ export function AutofixPrActionButton({
     if (!resolved || !targetSessionId) return null;
     if (resolved.kind === 'open') {
       decision = resolved;
-    } else if (resolved.kind === 'resume') {
+    } else if (resolved.kind === 'resume' && !fleet?.preferences.strict) {
       decision = {
         kind: 'resume',
         hint: t('autofixPr.action.resumeHint', { number: prNumber }),
@@ -208,7 +209,7 @@ export function AutofixPrActionButton({
       // Live watch state knows the PR was merged/closed even when the session's
       // cached PR state is stale or absent.
       return null;
-    } else if (entry && entry.phase === 'idle') {
+    } else if (entry && entry.phase === 'idle' && !fleet?.preferences.strict) {
       const resumeCwd = watchCwd ?? surfaceCwd;
       if (!ctx.canStartInWorkspace(resumeCwd)) return null;
       decision = {
@@ -258,9 +259,19 @@ export function AutofixPrActionButton({
     }
   }
 
+  const auditEntry = prKey
+    ? fleet?.snapshot?.auditing?.length
+      ? indexAuditEntriesByPrKey(fleet.snapshot).get(prKey)
+      : fleet?.snapshot?.auditStates?.[prKey]
+    : undefined;
+  const watchEntry =
+    decision.kind === 'open'
+      ? decision.entry
+      : findWatchForPr(ctx.watchIndex, canonicalPrUrl);
   const bucket = classifyPrDecisionBucket({
     activity: prActivity,
-    watchEntry: decision.kind === 'open' ? decision.entry : undefined,
+    watchEntry,
+    auditEntry,
     fleetItem,
     pendingStart: isFleetPending || isFleetAdmitted,
     localQueued: isFleetQueued,

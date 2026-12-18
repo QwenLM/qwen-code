@@ -809,7 +809,7 @@ export function permissionRequestEvent(
   };
 }
 
-function sessionUpdateEvent(
+export function sessionUpdateEvent(
   update: Record<string, unknown>,
   id?: number,
 ): DaemonEvent {

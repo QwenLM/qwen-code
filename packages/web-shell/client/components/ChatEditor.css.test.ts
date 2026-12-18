@@ -620,7 +620,7 @@ describe('Composer shell alignment and compact icon contrast', () => {
       {
         at: '',
         selectors: [
-          ".editorShell[data-web-shell-composer-variant='default'] :is(.modeToolBtn:not(.modeToolBtnDanger), .modelToolBtn) .toolBtnText",
+          ".editorShell[data-web-shell-composer-variant='default'] .modelToolBtn .toolBtnText",
           ".editorShell[data-web-shell-composer-variant='default'] :is(.modeToolBtn:not(.modeToolBtnDanger), .modelToolBtn).toolBtnCompact",
         ],
         decls: [

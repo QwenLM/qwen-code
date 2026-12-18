@@ -499,7 +499,54 @@ describe('App.module.css theme contrast (WCAG 2.1 AA >= 4.5:1)', () => {
   });
 });
 
+describe('timeline bookmark filter pill contrast', () => {
+  it('keeps pill and pressed text readable in light and dark themes', () => {
+    for (const tokens of [
+      buildThemeTokens('light', APP_CSS),
+      buildThemeTokens('dark', APP_CSS),
+      buildThemeTokens('dark', APP_CSS, true),
+    ]) {
+      expect(
+        pairContrast(
+          tokens,
+          '--timeline-bookmark-text',
+          '--timeline-bookmark-pill-bg',
+        ),
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        pairContrast(
+          tokens,
+          '--timeline-bookmark-pressed-text',
+          '--timeline-bookmark',
+        ),
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+});
+
 describe('generated Web Shell presets', () => {
+  it('keeps the pre-#20883 light surfaces in Classic White', () => {
+    const classic = extractCustomProps(presetCss(), (selector) =>
+      selector.includes('[data-web-shell-preset="classic-light"]'),
+    );
+    const tokens = new Map([...buildThemeTokens('light', APP_CSS), ...classic]);
+    expect(Object.fromEntries(tokens)).toMatchObject({
+      '--background': '#ffffff',
+      '--foreground': '#0a0a0b',
+      '--sidebar-background': '#fafafa',
+      '--sidebar-accent': '#f3f3f5',
+      '--agent-gray-200': '#d4d7e2',
+      '--chat-editor-text-primary': '#22231f',
+      '--chat-editor-shadow': 'none',
+    });
+    expect(tokens.get('--message-user-bg') ?? tokens.get('--accent')).toBe(
+      '#f3f3f5',
+    );
+    expect(tokens.get('--code-block-bg') ?? tokens.get('--secondary')).toBe(
+      '#f3f3f5',
+    );
+  });
+
   it.each(presetIds)('keeps core text and controls readable in %s', (id) => {
     const { mode } = presets[id];
     const base = buildThemeTokens(mode, APP_CSS, mode === 'dark');
@@ -525,16 +572,16 @@ describe('generated Web Shell presets', () => {
         4.5,
       );
     }
+    const codeSurface = tokens.has('--code-block-bg')
+      ? '--code-block-bg'
+      : '--secondary';
     for (const [fg, bg] of [
       ['--foreground', '--background'],
       [
         '--foreground',
         tokens.has('--message-user-bg') ? '--message-user-bg' : '--accent',
       ],
-      [
-        '--foreground',
-        tokens.has('--code-block-bg') ? '--code-block-bg' : '--secondary',
-      ],
+      ['--foreground', codeSurface],
       ['--muted-foreground', '--background'],
       ['--muted-foreground', '--secondary'],
       ['--muted-foreground', '--sidebar-background'],
@@ -549,13 +596,9 @@ describe('generated Web Shell presets', () => {
       expect(
         pairContrast(tokens, '--muted-foreground', '--background'),
       ).toBeGreaterThanOrEqual(6);
-      expect(
-        pairContrast(
-          tokens,
-          '--tool-card-bg',
-          tokens.has('--code-block-bg') ? '--code-block-bg' : '--secondary',
-        ),
-      ).toBeGreaterThan(1.1);
+      const step = pairContrast(tokens, '--tool-card-bg', codeSurface);
+      if (id === 'classic-light') expect(step).toBe(1);
+      else expect(step).toBeGreaterThan(1.1);
     }
   });
 });

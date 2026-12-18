@@ -22,8 +22,10 @@ import { SPREADSHEET_MESSAGES_ZH_TW } from './components/artifacts/spreadsheet-m
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_ZH_TW } from './components/overview/overview-messages.js';
 import { TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW } from './components/transcript-too-large-messages.js';
+import { TURN_BOOKMARKS_MESSAGES_ZH_TW } from './components/turn-bookmarks-messages.js';
 import { READ_ALOUD_MESSAGES_ZH_TW } from './read-aloud/messages.js';
 import { EVENT_INBOX_MESSAGES_ZH_TW } from './components/event-inbox/event-inbox-messages.js';
+import { CHANNELS_HUB_MESSAGES_ZH_TW } from './components/channels/channels-hub-messages.js';
 import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { CONTEXT_COMPRESSION_MODES_MESSAGES_ZH_TW } from './components/composer/context-compression-modes-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_ZH_TW } from './components/sidebar/workspace-pagination-messages.js';
@@ -34,6 +36,7 @@ import { WORKSPACE_PRS_S1_MESSAGES_ZH_TW } from './components/dialogs/workspace-
 import { WORKSPACE_PRS_S2_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WATCH_FLEET_MESSAGES_ZH_TW } from './components/autofixPr/watch-fleet-messages.js';
+import { WATCH_FIX_CHECK_MESSAGES_ZH_TW } from './components/watch-fix-check-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH_TW } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_ZH_TW } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_ZH_TW } from './components/dialogs/worktree-lock-messages.js';
@@ -1326,6 +1329,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'common.add': '新增',
   'common.cancel': '取消',
   'common.close': '關閉',
+  'common.done': '完成',
   'common.fullscreen': '全屏',
   'common.exitFullscreen': '退出全屏',
   'common.continue': '繼續',
@@ -1642,7 +1646,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'contextUsage.used': '已用',
   'contextUsage.accessibleUsage': (v) => `已用 ${v?.used} / ${v?.total} tokens`,
   'contextUsage.viewDetails': '檢視明細',
-  'contextUsage.compactionSettings': '壓縮設定',
   'contextUsage.viewInConversation': '點選在對話中檢視上下文組成。',
   'daemon.title': 'Daemon 狀態',
   'daemon.connection.title': '遠端連線',
@@ -2973,6 +2976,10 @@ export const ZH_TW: Record<string, MessageValue> = {
     `確定刪除“${v?.name ?? ''}”嗎？刪除後不可恢復。`,
   'sidebar.clients': (v) => `${v?.count ?? 0} 個客戶端`,
   'sidebar.running': '執行中',
+  'retryStatus.compact': (v) => {
+    const reason = v?.['reason'];
+    return `重試中 (${v?.attempt ?? 0}/${v?.maxRetries ?? 0}${reason ? ` · ${reason}` : ''})`;
+  },
   'sidebar.activeWork': '有活動任務',
   'sidebar.activityUnknown': '後臺活動狀態未知',
   'sidebar.waitingForApproval': '等待批准',
@@ -4727,6 +4734,11 @@ export const ZH_TW: Record<string, MessageValue> = {
   'status.disconnected': '斷開連線',
   'stream.cancel': '按 Esc 取消',
   'stream.cancelArmed': '再按一次 Esc 停止',
+  'stream.retryNow': '立即重試',
+  'stream.retryStatus': (v) =>
+    `重試中 ${v?.attempt ?? 0}/${v?.maxRetries ?? 0} · ${v?.remaining ?? '0s'}`,
+  'stream.retryStatusTitle': (v) =>
+    `重試中（第 ${v?.attempt ?? 0}/${v?.maxRetries ?? 0} 次），${v?.remaining ?? '0s'} 後重試`,
   'stream.duration': (v) => {
     const hours = Number(v?.hours ?? 0);
     const minutes = Number(v?.minutes ?? 0);
@@ -6706,21 +6718,20 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.models.actions': '模型操作',
   'settings.models.deleteTitle': (v) => `刪除 ${v?.model ?? ''}？`,
   'settings.models.deleteDescription': '該模型會從設定中移除，之後無法再選用。',
-  'settings.models.on': '開',
-  'settings.models.off': '關',
+  'settings.models.defaults': '模型預設設定',
+  'settings.models.name': '模型名稱',
+  'settings.models.thinking': '思考',
+  'settings.models.modified': (v) => `已修改 ${v?.count ?? 0} 個模型`,
   'settings.models.contextShort': (v) => `上下文 ${v?.tokens ?? ''}`,
   'settings.models.endpoint': '端點',
   'settings.models.edit': '修改',
-  'settings.models.save': '儲存',
-  'settings.modelPreferences.inheritedWindow': (v) =>
-    `${v?.tokens ?? ''}（繼承）`,
+  'settings.models.save': '儲存設定',
   'settings.modelPreferences.windowHint': (v) =>
-    `留空則使用繼承值。上限 ${v?.tokens ?? ''}。`,
+    `上下文視窗上限為 ${v?.tokens ?? ''} tokens，留空繼承。`,
   'settings.models.credentialEnv': '金鑰環境變數',
   'settings.models.add': '+ 增加模型',
   'settings.models.addDisabled': '宿主已禁用新增模型。',
-  'settings.models.setCurrent': '設為當前',
-  'settings.models.current': '當前',
+  'settings.models.providerConfiguration': '供應商設定',
   'settings.models.runtime': '執行時',
   'settings.models.savedConfiguration': '已儲存配置',
   'settings.models.ambiguousWindow':
@@ -6838,9 +6849,18 @@ export const ZH_TW: Record<string, MessageValue> = {
     '一個 PR 要達到多少輪評審之後，評審才可以追加一段提示性文字，說明看起來成問題的是改動的方向而不是當前補丁本身。它只在 diff 自評審首次測量以來也膨脹了數倍時出現，且從不出現在 Approve 上。它僅是披露：不新增發現、不改變結論、不阻塞任何事——它存在的原因是每條發現都錨定在當前 diff 的某一行上，所以評審能報告某個方向在哪裡漏，卻永遠說不出換個方向能一次性消除所有這些漏洞。保持 0 表示用內建的 5 輪閾值；調大讓這段文字更晚出現；設得非常大則徹底關閉。非正整數的值會被忽略。僅在 User、System、SystemDefaults 作用域生效；Workspace 作用域的值會被忽略，倉庫無法為其評審者設定評審策略。',
   'settings.label.ui.theme': '主題',
   'settings.description.ui.theme': '介面的顏色主題。',
+  'settings.invalidBrandName': '品牌名稱最多 80 個字元。',
+  'settings.invalidBrandLogoPath':
+    '請使用 brand/team.svg 格式。檔名以英文字母或數字開頭，僅限英文字母、數字、連字號和底線。',
+  'settings.label.ui.brand.name': '品牌名稱',
+  'settings.description.ui.brand.name':
+    'Web Shell 顯示的名稱，最多 80 個字元。清空即可還原預設名稱。',
+  'settings.label.ui.brand.logoPath': '品牌 Logo',
+  'settings.description.ui.brand.logoPath':
+    '輸入路徑，例如 brand/team.svg。僅支援不超過 32 KiB 的 SVG 檔案，須直接放在伺服器上使用者設定檔旁的 brand/ 資料夾中。清空即可還原預設 Logo。',
   'settings.label.ui.allowedApprovalModes': 'Web Shell 審批模式',
   'settings.description.ui.allowedApprovalModes':
-    'Web Shell 提供的執行審批模式。未配置時顯示 default、auto-edit、auto 和 yolo；空列表不提供任何選項。宿主 allowedApprovalModes 優先於此設定。僅控制展示，不改變當前模式或強制約束後端權限。僅在 User、System、SystemDefaults 作用域生效；Workspace 作用域的值會被忽略併產生警告。請直接編輯 settings.json。',
+    'Web Shell 預設提供 default、auto-edit、auto 和 yolo。空清單（[]）會隱藏所有選項。主機設定優先，工作區設定會被忽略。僅控制顯示哪些選項，不會變更目前的模式或後端權限。',
   'settings.label.ui.hideTips': '隱藏提示',
   'settings.description.ui.hideTips': '隱藏介面中的幫助提示。',
   'settings.label.ui.enableWelcomeBack': '顯示歡迎回來對話方塊',
@@ -6896,9 +6916,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.label.modelFallbacks': '模型回退',
   'settings.description.modelFallbacks':
     '主模型遇到容量錯誤（429/503/529）時按序嘗試的回退模型 ID 列表（逗號分隔，最多 3 個）。例如“qwen-plus,qwen-turbo”。可用 CLI --fallback-model 設定。',
-  'settings.label.model.reasoningEffort': '推理強度',
+  'settings.label.model.reasoningEffort': '預設推理強度',
   'settings.description.model.reasoningEffort':
-    '推理型模型的思考強度，對所有服務商生效。用 /effort 設定。各服務商會把它對映並收斂到當前模型支援的範圍（例如 Gemini 最高到“high”；Anthropic 會裁掉模型不支援的檔位）。留空則使用模型/服務商預設值。',
+    '僅適用於未個別儲存推理強度的模型。服務供應商會將其對應到支援的等級。未設定時使用模型或服務供應商的預設值。',
   'settings.option.model.reasoningEffort.low': '低',
   'settings.option.model.reasoningEffort.medium': '中',
   'settings.option.model.reasoningEffort.high': '高',
@@ -7032,6 +7052,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.label.omni.enabled': '啟用 Omni 媒體投遞',
   'settings.description.omni.enabled':
     '啟用 omni 媒體管線。用 @ 引用的媒體檔案（影片、圖片、音訊）以及 @https:// URL 提供的媒體會被識別（ffprobe）、以內容定址儲存在 .qwen/omni/objects/ 下，經 DashScope 臨時上傳通道上傳，並以 oss:// URL 投遞，而不是內聯 base64。僅對 DashScope 相容端點生效。也可透過 QWEN_CODE_ENABLE_OMNI=1 啟用。',
+  'settings.label.worktree.defaultForNewSessions': '新會話預設使用 Worktree',
+  'settings.description.worktree.defaultForNewSessions':
+    '在受信任的 Git 工作區中，Web Shell 預設會在傳送第一則訊息時建立隔離的工作樹。關閉後預設使用目前的分支。不影響手動選取的模式或背景服務 API。',
   'settings.label.worktree.root': 'Worktree 根目錄',
   'settings.description.worktree.root':
     '建立通用 CLI worktree 與 Web Shell 會話 worktree 的倉庫內相對目錄（預設 .qwen/worktrees）。必須位於倉庫內部，拒絕絕對路徑、.. 穿越、.git 以及直接設為 .qwen。不影響 Arena worktree（agents.arena.worktreeBaseDir）。',
@@ -7472,11 +7495,13 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...OVERVIEW_MESSAGES_ZH_TW,
   ...READ_ALOUD_MESSAGES_ZH_TW,
   ...EVENT_INBOX_MESSAGES_ZH_TW,
+  ...CHANNELS_HUB_MESSAGES_ZH_TW,
   ...SESSION_STACK_MESSAGES_ZH_TW,
   ...CONTEXT_COMPRESSION_MODES_MESSAGES_ZH_TW,
   ...FONT_SCALE_MESSAGES_ZH_TW,
   ...WORKSPACE_PAGINATION_MESSAGES_ZH_TW,
   ...TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW,
+  ...TURN_BOOKMARKS_MESSAGES_ZH_TW,
   ...CARE_MODE_MESSAGES_ZH_TW,
   'appearance.title': '外觀',
   'appearance.shared': '預設明暗模式',
@@ -7524,6 +7549,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...WORKSPACE_PRS_S2_MESSAGES_ZH_TW,
   ...WORKSPACE_PRS_S3_MESSAGES_ZH_TW,
   ...WATCH_FLEET_MESSAGES_ZH_TW,
+  ...WATCH_FIX_CHECK_MESSAGES_ZH_TW,
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH_TW,
   ...MONITOR_MESSAGES_ZH_TW,
   ...WORKTREE_LOCK_MESSAGES_ZH_TW,

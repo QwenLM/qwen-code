@@ -49,6 +49,7 @@ export type AutofixCentralEventReason =
   | 'head_change'
   | 'review_change'
   | 'state_change'
+  | 'merge_queue_removed'
   | 'audit_findings';
 
 export interface AutofixCentralEvent {
@@ -158,6 +159,7 @@ export interface AutofixPrWatchStateRecipient {
 }
 
 export interface AutofixPrWatchStateObservation {
+  strict?: boolean;
   state: PrWatchState;
   recipient: AutofixPrWatchStateRecipient;
   pending: readonly PrWatchPendingEntry[];
@@ -424,7 +426,11 @@ export class AutofixCentralDriver {
   private readonly goneSessions = new Map<string, number>();
   private readonly lastObserved = new Map<
     string,
-    { state: PrWatchState; recipient: AutofixPrWatchStateRecipient }
+    {
+      state: PrWatchState;
+      recipient: AutofixPrWatchStateRecipient;
+      strict?: boolean;
+    }
   >();
   private collisionGroupByPrKey = new Map<string, string>();
 
@@ -523,10 +529,12 @@ export class AutofixCentralDriver {
   }
 
   /** Latest observed watch state + recipient for a canonical `prKey`. */
-  getObservedPrWatch(
-    prKey: string,
-  ):
-    | { state: PrWatchState; recipient: AutofixPrWatchStateRecipient }
+  getObservedPrWatch(prKey: string):
+    | {
+        state: PrWatchState;
+        recipient: AutofixPrWatchStateRecipient;
+        strict?: boolean;
+      }
     | undefined {
     return this.lastObserved.get(prKey);
   }
@@ -1060,7 +1068,7 @@ export class AutofixCentralDriver {
     rememberBounded(
       this.lastObserved,
       prKey,
-      { state, recipient },
+      { state, recipient, ...(observation.strict ? { strict: true } : {}) },
       MAX_REVIEW_CURSORS,
     );
 
@@ -1074,6 +1082,17 @@ export class AutofixCentralDriver {
     }
 
     for (const entry of pending) {
+      // Informational check states do not start automated repair rounds:
+      // approval-gated workflows wait on a human maintainer rather than code
+      // fixes, and green/no-checks transitions have nothing to repair.
+      if (
+        entry.type === 'checks_awaiting_approval' ||
+        entry.type === 'checks_passed' ||
+        entry.type === 'no_checks'
+      ) {
+        suppressedPendingKeys.add(entry.key);
+        continue;
+      }
       const result = this.submitEvent({
         prKey,
         prNumber: state.pr.number,
@@ -1195,6 +1214,7 @@ export class AutofixCentralDriver {
       state.checks === 'failing' ||
       state.mergeable === 'conflicting';
     this.auditPipeline.observePrState({
+      ...(observation.strict ? { strict: true } : {}),
       prKey,
       state,
       recipient,

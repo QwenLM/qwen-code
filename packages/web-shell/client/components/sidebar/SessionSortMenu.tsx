@@ -24,12 +24,9 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
+import type { SessionSort } from './session-family-time';
 
-export type SessionSort =
-  | 'updatedAt'
-  | 'lastUserPromptAt'
-  | 'recencyAt'
-  | 'createdAt';
+export type { SessionSort };
 export type SessionGroupBy = 'workspace' | 'activityDate';
 export type WorkspaceFilter =
   | 'all'
@@ -43,6 +40,7 @@ export function sessionSortStamp(
 ) {
   if (!session.isArchived && sortBy === 'createdAt')
     return session.createdAt || session.updatedAt;
+  if (!session.isArchived && session.groupSortAt) return session.groupSortAt;
   if (!session.isArchived && sortBy === 'lastUserPromptAt')
     return session.lastUserPromptAt || session.updatedAt || session.createdAt;
   if (!session.isArchived && sortBy === 'recencyAt')
