@@ -254,14 +254,17 @@ describe('<InlineParallelAgentsDisplay />', () => {
         agentToolCall({
           callId: 'c1',
           subagentName: 'general-purpose',
-          taskDescription: 'Agent 1: a\u007fb',
+          taskDescription: 'Agent 1: a\u007fb\u007fc',
         }),
       ],
-      config: configWithActivity({ name: 'shell', description: 'a\u007fb' }),
+      config: configWithActivity({
+        name: 'shell',
+        description: 'a\u007fb\u007fc',
+      }),
     });
     const frame = lastFrame() ?? '';
-    expect(frame).toContain('Agent 1: ab');
-    expect(frame).toContain('shell ab');
+    expect(frame).toContain('Agent 1: abc');
+    expect(frame).toContain('shell abc');
     expect(frame).not.toContain('\u007f');
   });
 

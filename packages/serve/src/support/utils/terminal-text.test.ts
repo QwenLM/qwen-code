@@ -62,6 +62,7 @@ describe('terminal-text', () => {
       // A one-row cell has no use for it: string-width charges it zero
       // columns while a terminal may act on or render it.
       expect(sanitizeTerminalLine('a\u007fb')).toBe('ab');
+      expect(sanitizeTerminalLine('a\u007fb\u007fc')).toBe('abc');
     });
   });
 
