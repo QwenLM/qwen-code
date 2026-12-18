@@ -1235,12 +1235,55 @@ function assertSealedProofMatches(
   }
 }
 
+const LINK_FALLBACK_ERROR_CODES = new Set([
+  'EACCES',
+  'EPERM',
+  'ENOSYS',
+  'EOPNOTSUPP',
+]);
+
+async function publishLockFileExclusively(
+  sourcePath: string,
+  lockPath: string,
+  sourceRaw?: string,
+): Promise<void> {
+  try {
+    await fs.link(sourcePath, lockPath);
+    return;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (!code || !LINK_FALLBACK_ERROR_CODES.has(code)) {
+      throw error;
+    }
+  }
+
+  // Some environments (e.g. Android/Termux SELinux or filesystems without
+  // hard-link support) deny link(2) while allowing atomic O_CREAT|O_EXCL.
+  const raw = sourceRaw ?? (await fs.readFile(sourcePath, 'utf8'));
+  let handle: fs.FileHandle | undefined;
+  let created = false;
+  try {
+    handle = await fs.open(lockPath, 'wx', 0o600);
+    created = true;
+    await handle.writeFile(raw, 'utf8');
+    await handle.sync();
+    await handle.close();
+    handle = undefined;
+  } catch (fallbackError) {
+    await handle?.close().catch(() => {});
+    if (created) {
+      await fs.unlink(lockPath).catch(() => {});
+    }
+    throw fallbackError;
+  }
+}
+
 async function restoreMovedLock(
   movedPath: string,
   lockPath: string,
 ): Promise<void> {
   try {
-    await fs.link(movedPath, lockPath);
+    await publishLockFileExclusively(movedPath, lockPath);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
       await fs.unlink(movedPath).catch(() => {});
@@ -1282,7 +1325,7 @@ async function installLockRecord(
     await handle.close();
     handle = undefined;
     try {
-      await fs.link(temporaryPath, lockPath);
+      await publishLockFileExclusively(temporaryPath, lockPath, recordRaw);
       await syncSnapshotLockDirectory(lockPath, recordRaw);
       return true;
     } catch (error) {
@@ -1531,7 +1574,7 @@ async function linkClaimedPrimary(
   for (;;) {
     await assertExactTransitionClaim(claimPath, claimRaw);
     try {
-      await fs.link(sourcePath, lockPath);
+      await publishLockFileExclusively(sourcePath, lockPath, sourceRaw);
       await syncSnapshotLockDirectory(lockPath, sourceRaw);
       return;
     } catch (error) {
