@@ -1243,18 +1243,23 @@ test.describe('touch task chips', () => {
     const workflows = toolbar.locator('[data-kind="workflow"]');
     const shell = toolbar.locator('[data-kind="shell"]');
     const help = toolbar.locator('[data-explain-kind="shell"]');
+    const stop = toolbar.locator(
+      '[data-testid="composer-task-stop"][data-stop-surface="chip"][data-stop-kind="shell"]',
+    );
     const previous = toolbar.getByRole('button', { name: 'previous' });
     const next = toolbar.getByRole('button', { name: 'next' });
     await expect(workflows).toBeInViewport({ ratio: 0.99 });
     await expect(help).toBeAttached();
+    await expect(stop).toBeAttached();
     expect((await shell.boundingBox())?.y).toBe(
       (await workflows.boundingBox())?.y,
     );
-    await expect(help).not.toBeInViewport({ ratio: 0.99 });
+    await expect(stop).not.toBeInViewport({ ratio: 0.99 });
     await expect(previous).toBeHidden();
     await expect(next).toBeVisible();
     await next.tap();
     await expect(next).toBeHidden();
+    await expect(stop).toBeInViewport({ ratio: 0.99 });
     await expect(help).toBeInViewport({ ratio: 0.99 });
     await previous.tap();
     await expect(previous).toBeHidden();
@@ -1274,6 +1279,7 @@ test.describe('touch task chips', () => {
     await expect(page.getByTestId('composer-task-row')).toHaveCount(2);
 
     await page.setViewportSize({ width: 650, height: 680 });
+    await expect(stop).toBeInViewport({ ratio: 0.99 });
     await expect(help).toBeInViewport({ ratio: 0.99 });
     await expect(next).toBeHidden();
     await expect(previous).toBeHidden();
