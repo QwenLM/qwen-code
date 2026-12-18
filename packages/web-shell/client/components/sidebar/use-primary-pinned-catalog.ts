@@ -6,6 +6,7 @@
 
 import { SESSION_LIST_PAGE_SIZE } from '../../constants/sessions';
 import { useWebShellSessions } from '../../session-catalog/session-catalog-hooks';
+import type { SessionSort } from './session-display-options';
 import { shouldLoadPrimaryPinnedFallback } from './sidebar-workspace-priority';
 
 export interface UsePrimaryPinnedCatalogOptions {
@@ -17,6 +18,8 @@ export interface UsePrimaryPinnedCatalogOptions {
   truncated: boolean | undefined;
   error: boolean | undefined;
   sourceType?: 'default' | 'channel';
+  groupByParent?: boolean;
+  sortBy?: SessionSort;
 }
 
 export function usePrimaryPinnedCatalog({
@@ -28,6 +31,8 @@ export function usePrimaryPinnedCatalog({
   truncated,
   error,
   sourceType,
+  groupByParent,
+  sortBy,
 }: UsePrimaryPinnedCatalogOptions) {
   const enabled = shouldLoadPrimaryPinnedFallback({
     loadPinnedSessions,
@@ -42,6 +47,8 @@ export function usePrimaryPinnedCatalog({
     enabled,
     pageSize: SESSION_LIST_PAGE_SIZE,
     archiveState: 'active',
+    ...(groupByParent ? { groupByParent: true } : {}),
+    ...(sortBy !== undefined ? { sortBy } : {}),
     ...(sourceType ? { sourceType } : {}),
     view: 'organized',
     group: 'pinned',

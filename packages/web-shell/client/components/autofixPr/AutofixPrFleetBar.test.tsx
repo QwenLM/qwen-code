@@ -51,6 +51,7 @@ function makeProps(
     preferences: { mode: 'auto', auditOnStart: false },
     onModeChange: vi.fn(),
     onAuditOnStartChange: vi.fn(),
+    onStrictChange: vi.fn(),
     fleetSnapshot: {
       paused: false,
       running: 2,

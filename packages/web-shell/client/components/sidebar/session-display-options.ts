@@ -24,6 +24,7 @@ export function sessionSortStamp(
 ) {
   if (!session.isArchived && sortBy === 'createdAt')
     return session.createdAt || session.updatedAt;
+  if (!session.isArchived && session.groupSortAt) return session.groupSortAt;
   if (!session.isArchived && sortBy === 'lastUserPromptAt')
     return session.lastUserPromptAt || session.updatedAt || session.createdAt;
   if (!session.isArchived && sortBy === 'recencyAt')

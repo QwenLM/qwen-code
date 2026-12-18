@@ -23,6 +23,7 @@ import {
   type SessionCatalogStore,
 } from '../../session-catalog/session-catalog-store';
 import { useSessionCatalogQueries } from '../../session-catalog/session-catalog-hooks';
+import type { SessionSort } from './session-display-options';
 
 const EMPTY_QUERIES: SessionCatalogQuery[] = [];
 
@@ -41,7 +42,7 @@ function liveSessionNeedsAttention(live: DaemonSessionLiveState): boolean {
 
 function buildCompatibilityRootQuery(
   workspaceCwd: string,
-  sortBy?: 'createdAt' | 'recencyAt',
+  sortBy?: SessionSort,
 ): SessionCatalogQuery {
   return {
     routeKind: 'qualified',
@@ -77,7 +78,7 @@ function collectAttentionIds(
 function buildCompatibilityChain(
   store: SessionCatalogStore,
   workspaceCwd: string,
-  sortBy: 'createdAt' | 'recencyAt' | undefined,
+  sortBy: SessionSort | undefined,
   attentionIds: ReadonlySet<string>,
   followCursors: boolean,
 ): SessionCatalogQuery[] {
@@ -125,7 +126,7 @@ export function useClosedActivityAttention({
   activityEnabled: boolean;
   activityOpen: boolean;
   liveStateEnabled: boolean;
-  sortBy?: 'createdAt' | 'recencyAt';
+  sortBy?: SessionSort;
 }): DaemonSessionSummary[] {
   const closedActive = activityEnabled && !activityOpen;
   const store = useMemo(() => getSessionCatalogStore(client), [client]);

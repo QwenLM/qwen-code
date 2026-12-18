@@ -110,6 +110,7 @@ export function buildSecondaryActiveQueries(
 export function buildSecondaryPinnedQueries(
   workspaceCwds: readonly string[],
   sourceType?: CatalogSourceType,
+  options?: { groupByParent?: boolean; sortBy?: SessionSort },
 ): SessionCatalogQuery[] {
   return workspaceCwds.map((workspaceCwd) => ({
     routeKind: 'qualified',
@@ -120,6 +121,8 @@ export function buildSecondaryPinnedQueries(
       ...(sourceType ? { sourceType } : {}),
       view: 'organized',
       group: 'pinned',
+      ...(options?.groupByParent ? { groupByParent: true } : {}),
+      ...(options?.sortBy !== undefined ? { sortBy: options.sortBy } : {}),
     },
   }));
 }

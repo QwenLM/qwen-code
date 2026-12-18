@@ -44,6 +44,8 @@ export interface UseSidebarSecondaryCatalogsOptions {
   secondaryWorkspaceCwds: readonly string[];
   sessionSort: SessionSort;
   sessionSortSupported: boolean;
+  requestSort?: SessionSort;
+  groupByParent?: boolean;
   selectedSessionSource: SessionCatalogQuery['options']['sourceType'];
   sessionCatalogRequestsEnabled: boolean;
   statusSurfaceHidden: boolean;
@@ -69,6 +71,8 @@ export function useSidebarSecondaryCatalogs({
   secondaryWorkspaceCwds,
   sessionSort,
   sessionSortSupported,
+  requestSort,
+  groupByParent,
   selectedSessionSource,
   sessionCatalogRequestsEnabled,
   statusSurfaceHidden,
@@ -171,9 +175,12 @@ export function useSidebarSecondaryCatalogs({
           pinnedCoveredCwds,
         ),
         selectedSessionSource,
+        { groupByParent, sortBy: requestSort },
       ),
     [
+      groupByParent,
       pinnedCoveredCwds,
+      requestSort,
       secondaryActiveQueries,
       secondaryActiveSnapshots,
       selectedSessionSource,
