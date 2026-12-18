@@ -46,6 +46,7 @@ import {
   MAX_INDEX_CHARS,
   MAX_INDEX_LINE_CHARS,
   MAX_INDEX_LINES,
+  MAX_INDEX_NOTICE_CHARS,
   trimIndexToBudgetDetailed,
 } from './index-budget.js';
 import {
@@ -249,7 +250,6 @@ const MAX_SKIPPED_PATH_CHARS = MAX_INDEX_FIELD_CHARS;
 const MAX_SKIPPED_TYPE_CHARS = Math.max(
   ...AUTO_MEMORY_TREE_CATEGORIES.map((category) => category.length),
 );
-const MAX_WRITER_NOTICE_CHARS = 1024;
 
 function describeSkippedIssue(issue: AutoMemoryTopicFrontmatterIssue): string {
   if (issue.kind === 'frontmatter-missing') return 'missing frontmatter';
@@ -296,7 +296,7 @@ function fitSkippedNotice(
   if (skipped.length === 0) return '';
   for (const maxNamed of [MAX_NAMED_DROPPED_ENTRIES, 1, 0]) {
     const candidate = describeSkippedInvalidFiles(skipped, maxNamed);
-    if (reservedNoticeChars + candidate.length <= MAX_WRITER_NOTICE_CHARS) {
+    if (reservedNoticeChars + candidate.length <= MAX_INDEX_NOTICE_CHARS) {
       return candidate;
     }
   }

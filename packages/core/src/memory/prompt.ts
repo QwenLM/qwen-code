@@ -15,6 +15,7 @@ import {
   INDEX_SCAN_CAP_NOTICE_START,
   INDEX_TRUNCATION_NOTICE_START,
   MAX_DROPPED_INDEX_DESCRIPTION_CHARS,
+  MAX_INDEX_NOTICE_CHARS,
   MAX_INDEX_LINES as MAX_MANAGED_AUTO_MEMORY_INDEX_LINES,
   MAX_INDEX_CHARS,
   MAX_INDEX_LINE_CHARS,
@@ -218,7 +219,7 @@ function truncateManagedAutoMemoryIndex(
   // Generated diagnostics are a suffix, separate from topic links.
   const hasWriterNotice =
     noticeStart !== -1 &&
-    trimmed.length - noticeStart <= 1024 &&
+    trimmed.length - noticeStart <= MAX_INDEX_NOTICE_CHARS &&
     !trimmed.slice(noticeStart + 2).includes('\n');
   const writerNotice = hasWriterNotice ? trimmed.slice(noticeStart) : '';
   const entryContent = (
