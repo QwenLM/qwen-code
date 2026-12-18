@@ -27,6 +27,7 @@ import type { Content, Part } from '@google/genai';
 import { classifyAction } from '@qwen-code/qwen-code-core/permissions/classifier.js';
 import type { ClassifierResult } from '@qwen-code/qwen-code-core/permissions/classifier.js';
 import type { HostedLoopClassifier } from './hosted-loop-session.js';
+import { withHostedStreamingFallback } from './hosted-streaming-fallback.js';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   runWithRuntimeContentGenerator,
@@ -58,7 +59,7 @@ import {
   markHostedTurn,
 } from './hosted-turn-timing.js';
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
-import { getSeparatedHookSettings } from '../config/hook-approvals.js';
+import { getSeparatedHookSettings } from '@qwen-code/serve/support/config/hook-approvals.js';
 import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
 import {
@@ -383,7 +384,7 @@ export function createHostedLoopFireClassifier(deps: {
         toolName: 'loop_wakeup',
         toolParams: { delaySeconds, prompt, reason },
         messages: [{ role: 'user', parts: [{ text: prompt }] }],
-        config,
+        config: withHostedStreamingFallback(config),
         signal: fireAbort.signal,
       });
       return {
@@ -1060,7 +1061,7 @@ async function runPreparedHostedHarnessTextTurn(
         toolName: call.name,
         toolParams: call.args,
         messages: [...messages, ...classifierActions],
-        config,
+        config: withHostedStreamingFallback(config),
         signal,
       });
       classifierActions.push({
@@ -1366,6 +1367,7 @@ async function runPreparedHostedHarnessTextTurn(
               turnId: input.promptId,
               contextWindowSize,
               autoCompactThreshold: config.getAutoCompactThreshold(),
+              autoCompactTokenLimit: config.autoCompactTokenLimit,
               mcpToolNames:
                 input.toolTurn?.diagnosticMcpToolNames?.() ?? new Set(),
               origins: [

@@ -1,0 +1,189 @@
+.tickBookmarkedWrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  pointer-events: none;
+  border-radius: 2px;
+}
+
+.tickBookmarked {
+  display: block;
+  width: 8px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--timeline-bookmark-soft, rgba(217, 119, 6, 0.78));
+  transition:
+    width 180ms cubic-bezier(0.25, 1, 0.5, 1),
+    height 160ms cubic-bezier(0.25, 1, 0.5, 1),
+    background-color 160ms cubic-bezier(0.25, 1, 0.5, 1);
+}
+
+.bookmarkDot {
+  display: block;
+  width: 3px;
+  height: 3px;
+  border-radius: 9999px;
+  background: var(--timeline-bookmark-soft, rgba(217, 119, 6, 0.78));
+  flex-shrink: 0;
+  transition:
+    background-color 160ms cubic-bezier(0.25, 1, 0.5, 1),
+    transform 160ms cubic-bezier(0.25, 1, 0.5, 1);
+}
+
+:global([data-turn-bookmarked]):focus-visible .tickBookmarkedWrap {
+  box-shadow:
+    0 0 0 2px var(--background),
+    0 0 0 4px color-mix(in srgb, var(--foreground) 82%, transparent);
+}
+
+:where(:global([data-turn-bookmarked][aria-current='location']))
+  .tickBookmarked {
+  width: 10px;
+  height: 2.5px;
+  background: var(--timeline-bookmark, #d97706);
+}
+
+@supports (selector(:has(*))) {
+  :where(
+      :global([data-turn-rail-row]):has(button:hover)
+        + :global([data-turn-rail-row]),
+      :global([data-turn-rail-row]):has(button:focus-visible)
+        + :global([data-turn-rail-row]),
+      :global([data-turn-rail-row]):has(
+        + :global([data-turn-rail-row]) button:hover
+      ),
+      :global([data-turn-rail-row]):has(
+        + :global([data-turn-rail-row]) button:focus-visible
+      )
+    )
+    .tickBookmarked {
+    width: 17.6px;
+  }
+
+  :where(
+      :global([data-turn-rail-row]):has(button:hover)
+        + :global([data-turn-rail-row])
+        + :global([data-turn-rail-row]),
+      :global([data-turn-rail-row]):has(button:focus-visible)
+        + :global([data-turn-rail-row])
+        + :global([data-turn-rail-row]),
+      :global([data-turn-rail-row]):has(
+        + :global([data-turn-rail-row])
+          + :global([data-turn-rail-row])
+          button:hover
+      ),
+      :global([data-turn-rail-row]):has(
+        + :global([data-turn-rail-row])
+          + :global([data-turn-rail-row])
+          button:focus-visible
+      )
+    )
+    .tickBookmarked {
+    width: 12.8px;
+  }
+
+  :where(
+      :global([data-turn-rail-row]):has(button:hover)
+        + :global([data-turn-rail-row])
+        + :global([data-turn-rail-row])
+        + :global([data-turn-rail-row]),
+      :global([data-turn-rail-row]):has(button:focus-visible)
+        + :global([data-turn-rail-row])
+        + :global([data-turn-rail-row])
+        + :global([data-turn-rail-row]),
+      :global([data-turn-rail-row]):has(
+        + :global([data-turn-rail-row])
+          + :global([data-turn-rail-row])
+          + :global([data-turn-rail-row])
+          button:hover
+      ),
+      :global([data-turn-rail-row]):has(
+        + :global([data-turn-rail-row])
+          + :global([data-turn-rail-row])
+          + :global([data-turn-rail-row])
+          button:focus-visible
+      )
+    )
+    .tickBookmarked {
+    width: 9.6px;
+  }
+}
+
+:global([data-turn-bookmarked]):is(:hover, :focus-visible) .tickBookmarked {
+  width: 22px;
+  background: var(--timeline-bookmark, #d97706);
+}
+
+:global(
+    [data-turn-bookmarked]:is(:hover, :focus-visible, [aria-current='location'])
+  )
+  .bookmarkDot,
+:global(
+    [data-chapter-has-bookmark]:is(:hover, :focus-visible, [data-state='open'])
+  )
+  .bookmarkDot {
+  background: var(--timeline-bookmark, #d97706);
+  transform: scale(1.15);
+}
+
+.chapterBarRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.chapterHasBookmark[data-chapter-has-bookmark] [data-chapter-primary-bar] {
+  background: var(--timeline-bookmark-soft, rgba(217, 119, 6, 0.78));
+  opacity: 0.95;
+}
+
+.chapterHasBookmark[data-chapter-has-bookmark]:is(
+    :hover,
+    :focus-visible,
+    [data-state='open']
+  )
+  [data-chapter-primary-bar] {
+  background: var(--timeline-bookmark, #d97706);
+  opacity: 1;
+}
+
+.bookmarkFilterPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  border: 0;
+  border-radius: 9999px;
+  padding: 2px 8px;
+  font-size: var(--web-shell-text-xs, 12px);
+  font-weight: 500;
+  line-height: 1.33;
+  font-variant-numeric: tabular-nums;
+  background: var(--timeline-bookmark-pill-bg, rgba(217, 119, 6, 0.12));
+  color: var(--timeline-bookmark-text, #92400e);
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+.bookmarkFilterPill[aria-pressed='true'] {
+  background: var(--timeline-bookmark, #d97706);
+  color: var(--timeline-bookmark-pressed-text, #0a0a0b);
+}
+
+.bookmarkFilterPill:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.bookmarkIcon {
+  color: var(--timeline-bookmark, #d97706);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tickBookmarked,
+  .bookmarkDot {
+    transition-duration: 0.01ms;
+  }
+}

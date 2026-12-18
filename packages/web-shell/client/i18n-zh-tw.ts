@@ -22,6 +22,7 @@ import { SPREADSHEET_MESSAGES_ZH_TW } from './components/artifacts/spreadsheet-m
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_ZH_TW } from './components/overview/overview-messages.js';
 import { TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW } from './components/transcript-too-large-messages.js';
+import { TURN_BOOKMARKS_MESSAGES_ZH_TW } from './components/turn-bookmarks-messages.js';
 import { READ_ALOUD_MESSAGES_ZH_TW } from './read-aloud/messages.js';
 import { EVENT_INBOX_MESSAGES_ZH_TW } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_ZH_TW } from './components/channels/channels-hub-messages.js';
@@ -34,7 +35,9 @@ import { OAUTH_SESSION_MESSAGES_ZH_TW } from './components/oauth-session-message
 import { WORKSPACE_PRS_S1_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s1-messages.js';
 import { WORKSPACE_PRS_S2_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s3-messages.js';
+import { WORKSPACE_PRS_S4_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s4-messages.js';
 import { WATCH_FLEET_MESSAGES_ZH_TW } from './components/autofixPr/watch-fleet-messages.js';
+import { WATCH_FIX_CHECK_MESSAGES_ZH_TW } from './components/watch-fix-check-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH_TW } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_ZH_TW } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_ZH_TW } from './components/dialogs/worktree-lock-messages.js';
@@ -363,6 +366,22 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.result.emptyStream': '空輸出（0 位元組）',
   'managed.result.close': '關閉輸出',
   'managed.result.refresh': '重新整理輸出',
+  'managed.deliverables.groupDeliverables': (v) =>
+    `交付產物 (${v?.count ?? 0})`,
+  'managed.deliverables.groupReferences': (v) => `參考 (${v?.count ?? 0})`,
+  'managed.deliverables.truncatedNotice': (v) =>
+    `僅顯示前 ${v?.count ?? 0} 項產物，較早的項目已省略。`,
+  'managed.deliverables.previewTooLarge': '檔案內容超出內嵌預覽大小限制。',
+  'managed.deliverables.noticeOversized':
+    '檔案內容超出下載大小限制，僅顯示中繼資料。',
+  'managed.deliverables.noticeUnavailable':
+    '產物內容目前無法使用，僅顯示中繼資料。',
+  'managed.deliverables.noticeManaged':
+    '託管邏輯產物（僅含中繼資料，無可下載二進位內容）。',
+  'managed.deliverables.field.id': 'ID',
+  'managed.deliverables.field.path': '路徑',
+  'managed.deliverables.field.managedId': '託管 ID',
+  'managed.deliverables.turnHistory': '輪次歷史',
   'managed.phase.created': '已建立',
   'managed.creationSkillsFromSettings':
     '技能頁面中已啟用的 Skills 會用於新建 Managed 會話。已有會話保留建立時的 Skills。',
@@ -1328,6 +1347,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'common.add': '新增',
   'common.cancel': '取消',
   'common.close': '關閉',
+  'common.done': '完成',
   'common.fullscreen': '全屏',
   'common.exitFullscreen': '退出全屏',
   'common.continue': '繼續',
@@ -1644,7 +1664,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'contextUsage.used': '已用',
   'contextUsage.accessibleUsage': (v) => `已用 ${v?.used} / ${v?.total} tokens`,
   'contextUsage.viewDetails': '檢視明細',
-  'contextUsage.compactionSettings': '壓縮設定',
   'contextUsage.viewInConversation': '點選在對話中檢視上下文組成。',
   'daemon.title': 'Daemon 狀態',
   'daemon.connection.title': '遠端連線',
@@ -2630,7 +2649,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.more': '更多',
   'sidebar.navigation': '主導航',
   'sidebar.toggleMenu': '切換選單',
-  'sidebar.newChat': '新對話',
   'sidebar.newTask': '新建會話',
   'sidebar.overloadPaused': '系統過載 · 暫停新建',
   'sidebar.overloadDetail': (v) =>
@@ -2975,6 +2993,10 @@ export const ZH_TW: Record<string, MessageValue> = {
     `確定刪除“${v?.name ?? ''}”嗎？刪除後不可恢復。`,
   'sidebar.clients': (v) => `${v?.count ?? 0} 個客戶端`,
   'sidebar.running': '執行中',
+  'retryStatus.compact': (v) => {
+    const reason = v?.['reason'];
+    return `重試中 (${v?.attempt ?? 0}/${v?.maxRetries ?? 0}${reason ? ` · ${reason}` : ''})`;
+  },
   'sidebar.activeWork': '有活動任務',
   'sidebar.activityUnknown': '後臺活動狀態未知',
   'sidebar.waitingForApproval': '等待批准',
@@ -3118,6 +3140,32 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.sessionPrNewCommentBy': (v) => `新留言（@${v?.author ?? ''}）`,
   'sidebar.sessionPrNewCommentByAt': (v) =>
     `新留言（@${v?.author ?? ''} · ${v?.time ?? ''}）`,
+  'sidebar.sessionPrLatestComment': '最新留言',
+  'sidebar.sessionPrLatestCommentAt': (v) => `最新留言 · ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrLatestCommentBy': (v) =>
+    `最新留言（@${v?.['author'] ?? ''}）`,
+  'sidebar.sessionPrLatestCommentByAt': (v) =>
+    `最新留言（@${v?.['author'] ?? ''} · ${v?.['time'] ?? ''}）`,
+  'sidebar.sessionPrVerificationRunning': '沙箱驗證執行中',
+  'sidebar.sessionPrVerificationPassed': '沙箱驗證通過',
+  'sidebar.sessionPrVerificationPassedWithFindings': '沙箱驗證通過（有發現）',
+  'sidebar.sessionPrVerificationFailed': '沙箱驗證未通過',
+  'sidebar.sessionPrVerificationInconclusive': '沙箱驗證無法判定',
+  'sidebar.sessionPrVerificationIncomplete': '沙箱驗證未完成',
+  'sidebar.sessionPrVerificationStaleHead': (v) => `舊提交 ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrVerificationReasonMergeReady': '可合併',
+  'sidebar.sessionPrVerificationReasonFindings': '有發現項',
+  'sidebar.sessionPrVerificationReasonBlocked': '阻塞',
+  'sidebar.sessionPrVerificationReasonFlaky': '存在不穩定測試',
+  'sidebar.sessionPrVerificationReasonBuildFailed': '建置失敗',
+  'sidebar.sessionPrVerificationReasonCancelled': '已取消',
+  'sidebar.sessionPrVerificationReasonTimeout': '執行逾時',
+  'sidebar.sessionPrVerificationReasonInfraError': '基礎設施故障',
+  'sidebar.sessionPrVerificationReasonSkipped': '已略過',
+  'sidebar.sessionPrVerificationReasonUnavailable': '結果無法取得',
+  'sidebar.sessionPrVerificationReasonInconclusive': '無結構化判定',
+  'sidebar.sessionPrVerificationAssertions': (v) =>
+    `${v?.['passed'] ?? 0} 通過 · ${v?.['failed'] ?? 0} 失敗 · 共 ${v?.['total'] ?? 0} 項`,
   'sidebar.sessionPrCommentsUnavailable': '留言狀態暫不可用',
   'sidebar.sessionPrCommentsSyncedAt': (v) => `留言同步於 ${v?.time ?? ''}`,
   'sidebar.sessionPrRemoteUpdate': '遠端有新提交',
@@ -3269,6 +3317,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'background.peerProcess': (v) => `進程（${v?.who ?? ''}）`,
   'background.source': '來源',
   'background.pending': '等待處理',
+  'background.pendingCompact': '待處理',
   'background.rounds.shell': (v) => `${v?.count ?? 0} 輪後臺 Shell 任務`,
   'background.rounds.monitor': (v) => `${v?.count ?? 0} 輪後臺監視任務`,
   'background.rounds.agent': (v) => `${v?.count ?? 0} 輪後臺智慧體任務`,
@@ -4723,6 +4772,11 @@ export const ZH_TW: Record<string, MessageValue> = {
   'status.disconnected': '斷開連線',
   'stream.cancel': '按 Esc 取消',
   'stream.cancelArmed': '再按一次 Esc 停止',
+  'stream.retryNow': '立即重試',
+  'stream.retryStatus': (v) =>
+    `重試中 ${v?.attempt ?? 0}/${v?.maxRetries ?? 0} · ${v?.remaining ?? '0s'}`,
+  'stream.retryStatusTitle': (v) =>
+    `重試中（第 ${v?.attempt ?? 0}/${v?.maxRetries ?? 0} 次），${v?.remaining ?? '0s'} 後重試`,
   'stream.duration': (v) => {
     const hours = Number(v?.hours ?? 0);
     const minutes = Number(v?.minutes ?? 0);
@@ -6702,21 +6756,20 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.models.actions': '模型操作',
   'settings.models.deleteTitle': (v) => `刪除 ${v?.model ?? ''}？`,
   'settings.models.deleteDescription': '該模型會從設定中移除，之後無法再選用。',
-  'settings.models.on': '開',
-  'settings.models.off': '關',
+  'settings.models.defaults': '模型預設設定',
+  'settings.models.name': '模型名稱',
+  'settings.models.thinking': '思考',
+  'settings.models.modified': (v) => `已修改 ${v?.count ?? 0} 個模型`,
   'settings.models.contextShort': (v) => `上下文 ${v?.tokens ?? ''}`,
   'settings.models.endpoint': '端點',
   'settings.models.edit': '修改',
-  'settings.models.save': '儲存',
-  'settings.modelPreferences.inheritedWindow': (v) =>
-    `${v?.tokens ?? ''}（繼承）`,
+  'settings.models.save': '儲存設定',
   'settings.modelPreferences.windowHint': (v) =>
-    `留空則使用繼承值。上限 ${v?.tokens ?? ''}。`,
+    `上下文視窗上限為 ${v?.tokens ?? ''} tokens，留空繼承。`,
   'settings.models.credentialEnv': '金鑰環境變數',
   'settings.models.add': '+ 增加模型',
   'settings.models.addDisabled': '宿主已禁用新增模型。',
-  'settings.models.setCurrent': '設為當前',
-  'settings.models.current': '當前',
+  'settings.models.providerConfiguration': '供應商設定',
   'settings.models.runtime': '執行時',
   'settings.models.savedConfiguration': '已儲存配置',
   'settings.models.ambiguousWindow':
@@ -7486,6 +7539,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...FONT_SCALE_MESSAGES_ZH_TW,
   ...WORKSPACE_PAGINATION_MESSAGES_ZH_TW,
   ...TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW,
+  ...TURN_BOOKMARKS_MESSAGES_ZH_TW,
   ...CARE_MODE_MESSAGES_ZH_TW,
   'appearance.title': '外觀',
   'appearance.shared': '預設明暗模式',
@@ -7532,7 +7586,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...WORKSPACE_PRS_S1_MESSAGES_ZH_TW,
   ...WORKSPACE_PRS_S2_MESSAGES_ZH_TW,
   ...WORKSPACE_PRS_S3_MESSAGES_ZH_TW,
+  ...WORKSPACE_PRS_S4_MESSAGES_ZH_TW,
   ...WATCH_FLEET_MESSAGES_ZH_TW,
+  ...WATCH_FIX_CHECK_MESSAGES_ZH_TW,
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH_TW,
   ...MONITOR_MESSAGES_ZH_TW,
   ...WORKTREE_LOCK_MESSAGES_ZH_TW,

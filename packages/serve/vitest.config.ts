@@ -114,6 +114,7 @@ export default defineConfig({
       include: [
         'src/support/config/advisor-model.ts',
         'src/support/config/approval-project-root.ts',
+        'src/support/config/hook-approvals.ts',
         'src/support/config/mcpApprovals.ts',
         'src/support/config/mcpServers.ts',
         'src/support/config/normalizeDisabledTools.ts',
@@ -124,9 +125,13 @@ export default defineConfig({
         'src/support/i18n/mustTranslateKeys.ts',
         'src/support/i18n/translationDict.ts',
         'src/support/services/voice-keyterms.ts',
+        'src/support/services/voice-model.ts',
+        'src/support/services/voice-service.ts',
+        'src/support/services/voice-transcriber.ts',
         'src/support/utils/container-installation.ts',
         'src/support/utils/resolvePath.ts',
         'src/support/utils/runBudget.ts',
+        'src/support/utils/terminal-text.ts',
       ],
       reporter: [
         ['text', { file: 'full-text-summary.txt' }],

@@ -2665,6 +2665,8 @@ export default {
   // ============================================================================
 
   // statsCommand non-interactive output
+  'Context tokens (prompt / auto / hard): {{prompt}} / {{auto}} / {{hard}}':
+    '上下文 token（提示 / 自动压缩 / 硬上限）：{{prompt}} / {{auto}} / {{hard}}',
   'Session duration: {{duration}}': '会话时长：{{duration}}',
   'Prompts: {{count}}': '提示次数：{{count}}',
   'API requests: {{count}}': 'API 请求数：{{count}}',

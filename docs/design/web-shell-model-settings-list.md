@@ -4,15 +4,17 @@
 
 ## Problem
 
-Settings → Models showed the same models twice. A "Model defaults" table listed every model with thinking, effort and context-window controls, each followed by a source label, and a collapsed "Provider configuration" disclosure listed the models again with set-current, delete, add and provider-window controls. Common actions were hidden by default. The resting page repeated "Model default" three or four times per row, prefilled every context input with the full limit, and offered two context-window controls with different meanings side by side. The current model was not marked in the table. The two halves used different controls and different save models.
+The unified model list hid defaults inside collapsed rows. Comparing two models required opening both, and each had a separate save action. The current model could only be changed from a row menu.
 
 ## Design
 
-Settings → Models shows one list. Rows are grouped by the endpoint host of the model's base URL, falling back to the auth type when a model has no base URL. A collapsed row shows the display name, a "Current" badge, and a muted line with the model ID, a compact context size and the declared input capabilities. When a model has defaults set for the active scope or inherited from the user scope, the row shows a short summary of them. A "⋯" menu holds "Set current" and "Delete", each only when available. The header shows the model count, the current model and the add button. When the list has more than eight models, a filter field matches display name, model ID and endpoint host.
+Settings → Models keeps one list, with columns for Model, Thinking, Context window and Default. The provider host or auth type sits below the name. The filter still appears above eight models and matches name, model ID and endpoint host. On narrow panels the name comes first, followed by Thinking and Default side by side, then the context window.
 
-Opening a row shows that model's defaults: thinking, effort and context window, laid out like the other settings rows. A field shows its source and "Reset to inherited" only when its value is not the model's own default. An empty context window follows the inherited value, which the placeholder states. Each model has its own draft per scope and its own Save and Cancel, shown once the draft changes; saving sends only that model's change. Below the defaults, a muted note lists the endpoint, the credential variable, saved-configuration and service purpose details, and the provider window limit with its editor. Deleting asks for confirmation in a dialog.
+The Default radio shows the current selection and highlights its row. It immediately invokes the same model selection as the composer, including preselection on the welcome screen. Only selectable routes can be picked. The menu beside the name opens provider configuration or requests deletion with confirmation. The provider dialog keeps the model ID, capabilities, endpoint, credential variable, service purpose and separate provider window limit editor. Host add and delete policies still apply.
 
-When the workspace cannot edit defaults (no `workspace_model_preferences` capability, an untrusted or SSH workspace, or a host without the standalone shell), the list is the same and opening a row shows only the note. Host `allowAdd` and `allowDelete` settings hide the add button and the delete action as before.
+Thinking combines Off and supported effort levels in one menu. Toggle-only models offer On and Off. Mandatory thinking omits Off and shows Always on when there are no levels. A context input shows the inherited value as its placeholder. Hover, focus or tap the information icon for the limit. Invalid input shows an inline error. Both fields show their source and scoped overrides can be reset.
+
+Save and Cancel apply to all edits in the active scope, including filtered rows. User and Workspace drafts stay separate. A failed request retains the drafts. Without a supported defaults catalog, including on older daemons, the list keeps model selection and provider actions and omits the preference controls.
 
 ## Joining the two catalogs
 
@@ -24,4 +26,4 @@ The add-model dialog, the composer model picker, the defaults API and its inheri
 
 ## Validation
 
-Unit tests cover grouping, the filter threshold, the current badge, menu actions and the delete dialog, host add and delete policy, per-model drafts per scope, saving one model, conflict reload, invalid context values, inherited placeholders and locked fields, and the `preferenceKey` match with the defaults catalog. A browser capture with the mock daemon checks light, dark, a 420 px viewport, and a list of thirty models.
+Verify the radio across endpoint variants, provider actions and host policy, capability-specific choices, keyboard and touch access to limits, invalid filtered drafts, batch saving, scope isolation, conflict recovery, locked fields and catalog matching. Check desktop and narrow layouts in a browser.

@@ -208,8 +208,9 @@ export function getQuestionAnswerResult(tool: ACPToolCall): {
 }
 
 export function truncateText(text: string, max: number): string {
-  if (text.length <= max) return text;
-  return text.slice(0, max) + '...';
+  const chars = Array.from(text);
+  if (chars.length <= max) return text;
+  return chars.slice(0, max).join('') + '...';
 }
 
 /**

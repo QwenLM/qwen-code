@@ -12,6 +12,7 @@ import java.util.NavigableMap;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -74,7 +75,7 @@ public class SessionEventHub {
     public final class Subscription implements AutoCloseable {
         private final SessionKey key;
         private final SessionBuffer buffer;
-        private boolean closed;
+        private final AtomicBoolean closed = new AtomicBoolean();
         // Guarded by the buffer's lock.
         private long noticesSeen;
 
@@ -84,9 +85,13 @@ public class SessionEventHub {
             this.noticesSeen = buffer.notices();
         }
 
+        boolean isClosed() {
+            return closed.get();
+        }
+
         public Delivery await(long afterSequence, Duration timeout)
                 throws InterruptedException {
-            if (closed) {
+            if (closed.get()) {
                 return new Delivery(List.of(), false);
             }
             return buffer.await(this, afterSequence, timeout);
@@ -94,10 +99,10 @@ public class SessionEventHub {
 
         @Override
         public void close() {
-            if (closed) {
+            if (!closed.compareAndSet(false, true)) {
                 return;
             }
-            closed = true;
+            buffer.signalClosed();
             buffers.computeIfPresent(key, (ignored, current) ->
                     current == buffer && current.release() ? null : current);
         }
@@ -175,12 +180,24 @@ public class SessionEventHub {
             }
         }
 
+        void signalClosed() {
+            lock.lock();
+            try {
+                changed.signalAll();
+            } finally {
+                lock.unlock();
+            }
+        }
+
         Delivery await(Subscription subscription, long afterSequence,
                 Duration timeout) throws InterruptedException {
             long remainingNanos = Math.max(1, timeout.toNanos());
             lock.lock();
             try {
                 while (true) {
+                    if (subscription.isClosed()) {
+                        return new Delivery(List.of(), false);
+                    }
                     if (subscription.noticesSeen != notices) {
                         subscription.noticesSeen = notices;
                         if (hasUnheldNotice(afterSequence)) {

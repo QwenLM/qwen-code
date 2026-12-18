@@ -2462,6 +2462,8 @@ export default {
   // statsCommand non-interactive output
   'API requests: {{count}}': 'API 請求：{{count}}',
   'Code changes': '程式碼變更',
+  'Context tokens (prompt / auto / hard): {{prompt}} / {{auto}} / {{hard}}':
+    '上下文 token（提示 / 自動壓縮 / 硬上限）：{{prompt}} / {{auto}} / {{hard}}',
   Cost: '費用',
   'Estimated cost: ${{cost}}': '預估費用：${{cost}}',
   'Files: +{{added}} / -{{removed}} lines':
