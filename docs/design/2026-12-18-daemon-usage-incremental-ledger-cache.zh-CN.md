@@ -51,7 +51,7 @@
 
 ## 验证计划与验收标准
 
-- 单元测试（`packages/core`）：12 个用量套件全部通过（493/493），含新增 `token-usage-ledger-cache.test.ts` 与 `usage-record-incremental-cache.test.ts`，覆盖增量精确一致、尾部半行等待、截断/换 inode 回退、超 10,000 条月中窗口、完结月磁盘摘要命中与失效、加锁追加及按目录僵尸清理。
+- 单元测试（`packages/core`）：15 个用量套件全部通过（515/515），含新增 `token-usage-ledger-cache.test.ts` 与 `usage-record-incremental-cache.test.ts`，覆盖增量精确一致、尾部半行等待、截断/换 inode 回退、超 10,000 条月中窗口、完结月磁盘摘要命中与失效、加锁追加、按目录僵尸清理与符号链接 `chats/` 目录语义。
 - 真实体量打包产物 A/B（复制 186.4 MiB `2026-11` + 170.6 MiB `2026-12` + 58.1 MiB `usage_record.jsonl`，总计 250,059,598,082 tokens / 894,243 次请求，**100% 精确一致**）：当月追加 50 行后刷新 `137.9ms → 10.3ms`（**13.4×**），稳态命中 `156.9ms → 5.7ms`（**27.5×**），冷进程重启 `307.1ms → 215.9ms`，`usage_record.jsonl` 追加 1 行后刷新 `487.7ms → 1.3ms`（**375×**）。
 
 ## 后续工作

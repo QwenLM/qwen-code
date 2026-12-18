@@ -51,7 +51,7 @@ On a live `v0.30.6` daemon, `GET /usage/dashboard` took **18,684ms** and contrib
 
 ## Validation Plan and Acceptance Criteria
 
-- Unit tests (`packages/core`): 12 usage test suites (493/493 passed), including new `token-usage-ledger-cache.test.ts` and `usage-record-incremental-cache.test.ts` covering incremental parity, partial trailing lines, truncation/inode swap fallback, 10,000-row mid-month windowing, completed-month disk summary hits/invalidations, locked appends, and scoped zombie pruning.
+- Unit tests (`packages/core`): 15 usage test suites (515/515 passed), including new `token-usage-ledger-cache.test.ts` and `usage-record-incremental-cache.test.ts` covering incremental parity, partial trailing lines, truncation/inode swap fallback, 10,000-row mid-month windowing, completed-month disk summary hits/invalidations, locked appends, scoped zombie pruning, and symlinked `chats/` directory semantics.
 - Real-volume packaged A/B (copied 186.4 MiB `2026-11` + 170.6 MiB `2026-12` + 58.1 MiB `usage_record.jsonl`; 250,059,598,082 tokens / 894,243 requests, **100% exact parity**): active-month refresh after 50-line append drops `137.9ms → 10.3ms` (**13.4×**), steady hit `156.9ms → 5.7ms` (**27.5×**), cold restart `307.1ms → 215.9ms`, and `usage_record.jsonl` refresh after 1-line append drops `487.7ms → 1.3ms` (**375×**).
 
 ## Follow-up Work
