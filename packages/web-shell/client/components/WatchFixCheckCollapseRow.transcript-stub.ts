@@ -11,6 +11,8 @@ export const isWatchFixDisplayItem = (_item: {
   type: string;
 }): _item is never => false;
 export const hasWatchFixTrigger = () => false;
+export const preserveTurnCollapseMarkers = <T>(items: readonly T[]): T[] =>
+  items as T[];
 export const getWatchFixTurnId = () => '';
 export const activeWatchFixExecutionKey = () => null;
 export const matchesCollapsedWatchFixMessage = () => false;

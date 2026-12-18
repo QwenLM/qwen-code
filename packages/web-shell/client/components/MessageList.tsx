@@ -4866,7 +4866,10 @@ export const MessageList = memo(
         watchEnabled && watchFixUi.hasWatchFixTrigger(displayItems)
           ? applyBackgroundRoundCollapse(
               pinActiveParallelAgentsToTurnEnd(
-                displayItems,
+                watchFixUi.preserveTurnCollapseMarkers(
+                  displayItems,
+                  itemsWithMetrics,
+                ),
                 automaticallyExpandedAgentKeys,
               ),
               bgOpts,

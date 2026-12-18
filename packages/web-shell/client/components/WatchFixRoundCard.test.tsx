@@ -536,4 +536,245 @@ describe('WatchFixRoundCard', () => {
     expect(container.textContent).toContain('BG_REPLY_2');
     expect(container.textContent).toContain('BG_REPLY_3');
   });
+
+  it('preserves an earlier background-segment final answer and avoids duplicate bg collapse rows when later segments are silent (S3 / S3b / S3c)', () => {
+    function makeSegment(n: number, replyText?: string): Message[] {
+      const startedAt = 20_000 + n * 60_000;
+      const label = `SILENT_BG_${n}`;
+      const msgs: Message[] = [
+        {
+          id: `s3-start-${n}`,
+          role: 'system',
+          variant: 'info',
+          source: 'background_notification_turn_started',
+          content: label,
+          timestamp: startedAt,
+          backgroundTurn: {
+            turnId: `s3-turn-${n}`,
+            taskId: `s3_bg_${n}`,
+            kind: 'shell',
+            label,
+            toolUseId: n > 1 ? `call_s3_${n - 1}` : 'call_s3_0',
+            startedAt,
+          },
+          data: {
+            turnId: `s3-turn-${n}`,
+            taskId: `s3_bg_${n}`,
+            kind: 'shell',
+            label,
+            toolUseId: n > 1 ? `call_s3_${n - 1}` : 'call_s3_0',
+            startedAt,
+            backgroundTask: { status: 'completed' },
+          },
+        },
+        {
+          id: `s3-tool-${n}`,
+          role: 'tool_group',
+          tools: [
+            {
+              callId: `call_s3_${n}`,
+              toolName: 'run_shell_command',
+              kind: 'execute',
+              status: 'completed',
+              title: label,
+              rawOutput: `Background shell s3_bg_${n + 1} started (pid 910${n}).`,
+            },
+          ],
+        },
+      ];
+      if (replyText) {
+        msgs.push({
+          id: `s3-asst-${n}`,
+          role: 'assistant',
+          content: replyText,
+          timestamp: startedAt + 1_000,
+        });
+      }
+      return msgs;
+    }
+
+    const baseMessages = (segmentCount: 3 | 4): Message[] => [
+      {
+        id: `u-s3-${segmentCount}`,
+        role: 'user',
+        content: '/autofix-pr https://github.com/QwenLM/qwen-code/pull/21188',
+        timestamp: 1_000,
+      },
+      {
+        id: `tg-s3-${segmentCount}`,
+        role: 'tool_group',
+        timestamp: 2_000,
+        tools: [
+          {
+            callId: `c-s3-rb-${segmentCount}`,
+            toolName: 'autofix_pr',
+            title: 'autofix_pr round-begin 21188',
+            kind: 'execute',
+            status: 'completed',
+            args: { command: 'round-begin', pr: 21188 },
+            rawOutput: JSON.stringify({
+              action: 'fix',
+              pr: 21188,
+              eventCount: 1,
+            }),
+          },
+          {
+            callId: `c-s3-rf-${segmentCount}`,
+            toolName: 'autofix_pr',
+            title: 'autofix_pr round-finish 21188',
+            kind: 'execute',
+            status: 'completed',
+            args: { command: 'round-finish', pr: 21188 },
+            rawOutput: JSON.stringify({
+              phase: 'done',
+              pushed: true,
+              sha: '12345678',
+              replied: false,
+            }),
+          },
+        ],
+      },
+      ...makeSegment(1, 'EARLIER_FINAL_ANSWER'),
+      ...makeSegment(2),
+      ...makeSegment(3),
+      ...(segmentCount === 4 ? makeSegment(4) : []),
+    ];
+
+    for (const [segmentCount, isResponding] of [
+      [4, true],
+      [3, true],
+      [4, false],
+    ] as const) {
+      act(() => {
+        root.render(
+          <CompactModeContext.Provider value={false}>
+            <I18nProvider language="en">
+              <MessageList
+                messages={baseMessages(segmentCount)}
+                pendingApproval={null}
+                isResponding={isResponding}
+                collapseCompletedTurns={true}
+              />
+            </I18nProvider>
+          </CompactModeContext.Provider>,
+        );
+      });
+      expect(container.textContent).toContain('EARLIER_FINAL_ANSWER');
+      expect(
+        container.querySelectorAll('[data-background-round-collapse]').length,
+      ).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it('keeps a background segment with a pending-approval tool unfolded inside a watch turn', () => {
+    function makePendingBgRound(n: number, callId: string): Message[] {
+      const startedAt = 20_000 + n * 60_000;
+      const label = `PEND_BG_${n}`;
+      return [
+        {
+          id: `pbg-start-${n}`,
+          role: 'system',
+          variant: 'info',
+          source: 'background_notification_turn_started',
+          content: label,
+          timestamp: startedAt,
+          backgroundTurn: {
+            turnId: `pbg-turn-${n}`,
+            taskId: `pbg_${n}`,
+            kind: 'shell',
+            label,
+            toolUseId: n > 1 ? `call_pbg_${n - 1}` : 'call_pbg_0',
+            startedAt,
+          },
+          data: {
+            turnId: `pbg-turn-${n}`,
+            taskId: `pbg_${n}`,
+            kind: 'shell',
+            label,
+            toolUseId: n > 1 ? `call_pbg_${n - 1}` : 'call_pbg_0',
+            startedAt,
+            backgroundTask: { status: 'completed' },
+          },
+        },
+        {
+          id: `pbg-tool-${n}`,
+          role: 'tool_group',
+          tools: [
+            {
+              callId,
+              toolName: 'run_shell_command',
+              kind: 'execute',
+              status: 'completed',
+              title: label,
+              rawOutput: `Background shell pbg_${n + 1} started (pid 920${n}).`,
+            },
+          ],
+        },
+        {
+          id: `pbg-asst-${n}`,
+          role: 'assistant',
+          content: `PENDING_BG_REPLY_${n}`,
+          timestamp: startedAt + 1_000,
+        },
+      ];
+    }
+
+    const messages: Message[] = [
+      {
+        id: 'u-pbg',
+        role: 'user',
+        content: '/autofix-pr https://github.com/QwenLM/qwen-code/pull/21188',
+        timestamp: 1_000,
+      },
+      {
+        id: 'tg-pbg',
+        role: 'tool_group',
+        timestamp: 2_000,
+        tools: [
+          {
+            callId: 'c-pbg-rb',
+            toolName: 'autofix_pr',
+            title: 'autofix_pr round-begin 21188',
+            kind: 'execute',
+            status: 'completed',
+            args: { command: 'round-begin', pr: 21188 },
+            rawOutput: JSON.stringify({
+              action: 'fix',
+              pr: 21188,
+              eventCount: 1,
+            }),
+          },
+        ],
+      },
+      ...makePendingBgRound(1, 'call_pbg_1'),
+      ...makePendingBgRound(2, 'call_pbg_pending'),
+      ...makePendingBgRound(3, 'call_pbg_3'),
+      ...makePendingBgRound(4, 'call_pbg_4'),
+    ];
+
+    act(() => {
+      root.render(
+        <CompactModeContext.Provider value={false}>
+          <I18nProvider language="en">
+            <MessageList
+              messages={messages}
+              pendingApproval={{
+                toolCallId: 'call_pbg_pending',
+                title: 'PEND_BG_2',
+                kind: 'execute',
+                options: [],
+              }}
+              isResponding={true}
+              collapseCompletedTurns={true}
+            />
+          </I18nProvider>
+        </CompactModeContext.Provider>,
+      );
+    });
+
+    expect(
+      container.querySelectorAll('[data-background-round-collapse]'),
+    ).toHaveLength(0);
+    expect(container.textContent).toContain('PENDING_BG_REPLY_2');
+  });
 });

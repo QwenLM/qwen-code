@@ -67,6 +67,38 @@ export function hasWatchFixTrigger(
   );
 }
 
+export function preserveTurnCollapseMarkers<
+  T extends WatchFixCollapseCompatibleItem,
+>(sourceItems: readonly T[], postItems: readonly T[]): T[] {
+  const turnCollapseByMessageId = new Map<string, unknown>();
+  for (const item of postItems) {
+    if (
+      item.type === 'message' &&
+      'message' in item &&
+      item.message !== undefined &&
+      'turnCollapse' in item &&
+      (item as { turnCollapse?: unknown }).turnCollapse !== undefined
+    ) {
+      turnCollapseByMessageId.set(
+        item.message.id,
+        (item as { turnCollapse?: unknown }).turnCollapse,
+      );
+    }
+  }
+  if (turnCollapseByMessageId.size === 0) return sourceItems as T[];
+  return sourceItems.map((item) => {
+    if (
+      item.type !== 'message' ||
+      !('message' in item) ||
+      item.message === undefined
+    ) {
+      return item;
+    }
+    const turnCollapse = turnCollapseByMessageId.get(item.message.id);
+    return turnCollapse !== undefined ? { ...item, turnCollapse } : item;
+  });
+}
+
 export function getWatchFixTurnId(item: WatchFixDisplayItem): string {
   return item.type === 'watch_fix_check_collapse'
     ? item.watchFixCheckCollapse.groupId

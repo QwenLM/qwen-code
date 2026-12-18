@@ -123,7 +123,7 @@ const REPO_PR_RE = /^([^/\s]+\/[^/\s]+)#(\d+)$/;
 const PR_NUM_RE = /^#?(\d+)$/;
 const PR_URL_PATH_RE = /^\/([^/]+\/[^/]+)\/pull\/(\d+)\/?$/;
 const AUTOFIX_TOOL_SEARCH_RE =
-  /(?:\b(?:autofix[_-]?pr|cron_(?:list|create|delete))\b|^\s*select:[^\n]*\b(?:autofix_pr|cron_(?:list|create|delete)|agent)\b)/i;
+  /(?:\b(?:autofix[_-]?pr|cron_(?:list|create|delete))\b|^\s*select:[^\n]*\bagent\b)/i;
 const AUTOFIX_TMP_PATH_RE =
   /(?:^|[/\\])\.qwen[/\\]tmp[/\\]autofix-pr-[^/\\\s]+/i;
 const AUTOFIX_BRIEF_RE = /autofix-pr-[^/\\\s]*brief\.md$/i;

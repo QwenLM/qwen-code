@@ -293,7 +293,16 @@ describe('watch-fix-round-progress regressions (F5 and failure/approval variants
       status: 'completed',
       args: { query: 'cron expression parser' },
     };
+    const cronSelectMatch: ACPToolCall = {
+      callId: 'ts-select-cron',
+      toolName: 'tool_search',
+      title: 'tool_search',
+      kind: 'other',
+      status: 'completed',
+      args: { query: 'select:cron_list' },
+    };
     expect(isFoldableWatchFixTool(narrowMatch)).toBe(true);
+    expect(isFoldableWatchFixTool(cronSelectMatch)).toBe(true);
     expect(isFoldableWatchFixTool(broadProse)).toBe(false);
     expect(isFoldableWatchFixTool(cronProse)).toBe(false);
 
@@ -329,5 +338,38 @@ describe('watch-fix-round-progress regressions (F5 and failure/approval variants
       .filter((item) => item.type === 'message' && item.message)
       .map((item) => item.message!.id);
     expect(visibleIds).toContain('th-1');
+
+    // Round with exactly 1 foldable tool folds thinking into the expandable card.
+    const singleToolSource: WatchFixCollapseCompatibleItem[] = [
+      msgItem({
+        id: 'u-think-1',
+        role: 'user',
+        content: '/autofix-pr https://github.com/QwenLM/qwen-code/pull/21188',
+      }),
+      msgItem({
+        id: 'th-fold-1',
+        role: 'thinking',
+        content: 'Inspecting PR state',
+      }),
+      msgItem({
+        id: 'tg-single-foldable',
+        role: 'tool_group',
+        tools: [
+          makeAutofixTool('c-single-rb', 'round-begin', {
+            action: 'fix',
+            eventCount: 1,
+          }),
+        ],
+      }),
+    ];
+    const foldedSingle = applyWatchFixRoundProgress(singleToolSource, {
+      sourceItems: singleToolSource,
+      enabled: true,
+      isResponding: false,
+    });
+    const singleVisibleIds = foldedSingle
+      .filter((item) => item.type === 'message' && item.message)
+      .map((item) => item.message!.id);
+    expect(singleVisibleIds).not.toContain('th-fold-1');
   });
 });
