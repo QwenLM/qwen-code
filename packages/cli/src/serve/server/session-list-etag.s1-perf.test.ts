@@ -36,6 +36,7 @@ import {
 import { PersistedSessionListCache } from './persisted-session-list-cache.js';
 import {
   clearPersistedSessionListCacheForTest,
+  getPersistedSessionListCacheVersions,
   listWorkspaceSessionsForResponse,
 } from './session-list.js';
 import * as sessionListSidecars from './session-list-sidecars.js';
@@ -300,6 +301,87 @@ describe('session-list S1 ETag & sidecar performance regressions', () => {
     ).toBe(true);
   });
 
+  it('refuses fast-304 memoization while a freshly written cron file is inside the settle window', async () => {
+    const taskSid = '550e8400-e29b-41d4-a716-446655440905';
+    await writeTranscript(chatsDir, workspaceCwd, taskSid, {
+      sourceType: 'scheduled_task',
+      sourceId: 'task-settle',
+      includeUserPrompt: false,
+    });
+    const cronFile = Storage.runWithResolvedRuntimeBaseDir(runtimeBaseDir, () =>
+      getCronFilePath(workspaceCwd),
+    );
+    await fs.mkdir(path.dirname(cronFile), { recursive: true });
+    const { get } = makeApp();
+    const url = `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?size=20`;
+    // Warm sidecars and catalog versions with the cron file absent, so the
+    // only fence left for a freshly written cron is the 50ms settle window.
+    const warm = await get(url).expect(200);
+    await new Promise((r) => setTimeout(r, 80));
+    await get(url).set('If-None-Match', warm.headers['etag'] as string);
+    await new Promise((r) => setTimeout(r, 80));
+
+    await fs.writeFile(cronFile, '[]');
+    const ctx: SessionListEtagContext = {
+      bridge,
+      workspaceCwd,
+      runtimeBaseDir,
+      worktreeRoot: undefined,
+      usePersisted: true,
+      liveOnly: false,
+      mergeLive: true,
+      allowSidecarWrite: true,
+      options: { size: 20 },
+    };
+    const taskRow = {
+      sessionId: taskSid,
+      workspaceCwd,
+      createdAt: '2026-06-01T00:00:00.000Z',
+      clientCount: 0,
+      hasActivePrompt: false,
+      sourceType: 'scheduled_task',
+      sourceId: 'task-settle',
+    };
+    const capture = await captureSessionListEtagBefore(ctx);
+    const liveVersions = getPersistedSessionListCacheVersions({
+      runtimeBaseDir: capture.resolvedRuntimeBaseDir,
+      workspaceCwd,
+      archiveState: capture.archiveState,
+    });
+    expect(liveVersions).toBeDefined();
+    await recordSessionListResponseEtag(
+      ctx,
+      capture,
+      { sessions: [taskRow] },
+      'W/"sl-settle-test"',
+      [],
+      liveVersions!,
+    );
+    // The cron mtime is <50ms old at record time: refuse to memoize.
+    expect(
+      await tryFastSessionListNotModified('W/"sl-settle-test"', ctx),
+    ).toBeUndefined();
+
+    await new Promise((r) => setTimeout(r, 80));
+    const settledCapture = await captureSessionListEtagBefore(ctx);
+    const settledVersions = getPersistedSessionListCacheVersions({
+      runtimeBaseDir: settledCapture.resolvedRuntimeBaseDir,
+      workspaceCwd,
+      archiveState: settledCapture.archiveState,
+    });
+    await recordSessionListResponseEtag(
+      ctx,
+      settledCapture,
+      { sessions: [taskRow] },
+      'W/"sl-settle-test"',
+      [],
+      settledVersions!,
+    );
+    expect(
+      await tryFastSessionListNotModified('W/"sl-settle-test"', ctx),
+    ).toBeDefined();
+  });
+
   it('fails closed when scheduled_tasks.json is a symlink or mutates between capture and record', async () => {
     const taskSid = '550e8400-e29b-41d4-a716-446655440903';
     await writeTranscript(chatsDir, workspaceCwd, taskSid, {
@@ -321,7 +403,11 @@ describe('session-list S1 ETag & sidecar performance regressions', () => {
     const rSym = await get(url).expect(200);
     const etagSym = rSym.headers['etag'] as string;
 
-    // Symlink cron file must never memoize into fastEtagEntries (no-follow fail-closed).
+    // A follow-symlink stat mutant sees a regular settled file and memoizes on
+    // the settling poll; the no-follow lstat head arm must keep taking the
+    // slow path (lookup runs) on every conditional poll.
+    await get(url).set('If-None-Match', etagSym).expect(304);
+    await new Promise((r) => setTimeout(r, 80));
     const lookupSpy = vi.spyOn(PersistedSessionListCache.prototype, 'lookup');
     await get(url).set('If-None-Match', etagSym).expect(304);
     expect(lookupSpy).toHaveBeenCalled();
@@ -346,7 +432,20 @@ describe('session-list S1 ETag & sidecar performance regressions', () => {
       options: { size: 20 },
     };
     const capture = await captureSessionListEtagBefore(ctx);
-    await fs.writeFile(cronFile, '[{"id":"mutated"}]');
+    // Swap in a different inode whose mtime/ctime have settled: the settle
+    // fence passes, so only the stamp-equality fence can refuse memoization.
+    const replacement = path.join(tmpRoot, 'replacement-tasks.json');
+    await fs.writeFile(replacement, '[{"id":"mutated"}]');
+    await new Promise((r) => setTimeout(r, 80));
+    await fs.rename(replacement, cronFile);
+    // Live cache versions: hard-coded {1,1} would return at the version check
+    // before reaching the stamp-equality fence.
+    const liveVersions = getPersistedSessionListCacheVersions({
+      runtimeBaseDir: capture.resolvedRuntimeBaseDir,
+      workspaceCwd,
+      archiveState: capture.archiveState,
+    });
+    expect(liveVersions).toBeDefined();
     await recordSessionListResponseEtag(
       ctx,
       capture,
@@ -365,7 +464,7 @@ describe('session-list S1 ETag & sidecar performance regressions', () => {
       },
       'W/"sl-toctou-test"',
       [],
-      { contentVersion: 1, sidecarVersion: 1 },
+      liveVersions!,
     );
     expect(
       await tryFastSessionListNotModified('W/"sl-toctou-test"', ctx),
@@ -383,12 +482,40 @@ describe('session-list S1 ETag & sidecar performance regressions', () => {
       getCronFilePath(workspaceCwd),
     );
     await fs.mkdir(path.dirname(cronFile), { recursive: true });
-    await fs.writeFile(cronFile, '{not-valid-json');
+    await fs.writeFile(
+      cronFile,
+      JSON.stringify([
+        {
+          id: 'task-corrupt',
+          sessionId: taskSid,
+          cron: '0 9 * * *',
+          prompt: 'warm',
+          recurring: true,
+          createdAt: 61_000,
+          lastFiredAt: 60_000,
+        },
+      ]),
+    );
     await new Promise((r) => setTimeout(r, 80));
 
     const { get } = makeApp();
     const url = `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?size=20`;
-    const rCorrupt = await get(url).expect(200);
+    const rWarm = await get(url).expect(200);
+    const etagWarm = rWarm.headers['etag'] as string;
+    // Warm the fast path so versions settle; a cold corrupt start would skip
+    // memoization for unrelated version reasons and mask the read-failure fence.
+    // The first conditional poll settles catalog versions; the second is fast.
+    await get(url).set('If-None-Match', etagWarm).expect(304);
+    await new Promise((r) => setTimeout(r, 80));
+    const warmSpy = vi.spyOn(PersistedSessionListCache.prototype, 'lookup');
+    await get(url).set('If-None-Match', etagWarm).expect(304);
+    expect(warmSpy).not.toHaveBeenCalled();
+    warmSpy.mockRestore();
+
+    await fs.writeFile(cronFile, '{not-valid-json');
+    await new Promise((r) => setTimeout(r, 80));
+    const rCorrupt = await get(url).set('If-None-Match', etagWarm);
+    expect(rCorrupt.status).toBe(200);
     const etagCorrupt = rCorrupt.headers['etag'] as string;
     expect(
       rCorrupt.body.sessions.find(
@@ -397,9 +524,10 @@ describe('session-list S1 ETag & sidecar performance regressions', () => {
     ).toBeUndefined();
 
     // A corrupt cron file must NOT be memoized into fastEtagEntries even though
-    // its lstat is regular and settled.
+    // its lstat is regular and settled. The slow path may itself answer 304
+    // from the persisted cache; the pin is that lookup runs.
     const lookupSpy = vi.spyOn(PersistedSessionListCache.prototype, 'lookup');
-    await get(url).set('If-None-Match', etagCorrupt).expect(304);
+    await get(url).set('If-None-Match', etagCorrupt);
     expect(lookupSpy).toHaveBeenCalled();
     lookupSpy.mockRestore();
 
@@ -426,6 +554,9 @@ describe('session-list S1 ETag & sidecar performance regressions', () => {
         (s: BridgeSessionSummary) => s.sessionId === taskSid,
       )?.scheduledTaskPending,
     ).toBe(true);
+    await new Promise((r) => setTimeout(r, 80));
+    await get(url).set('If-None-Match', etagValid);
+    await new Promise((r) => setTimeout(r, 80));
     const lookupSpyAfter = vi.spyOn(
       PersistedSessionListCache.prototype,
       'lookup',
@@ -438,7 +569,10 @@ describe('session-list S1 ETag & sidecar performance regressions', () => {
     const qwenDir = path.join(workspaceCwd, '.qwen');
     const wtRoot = path.join(qwenDir, 'worktrees');
     await fs.mkdir(wtRoot, { recursive: true });
-    const count = 12;
+    // >32 targets span multiple concurrency waves; within a single 32-worker
+    // batch the base single-flight already coalesces ancestors and would mask
+    // the request-scoped cache.
+    const count = 64;
     for (let i = 0; i < count; i += 1) {
       const sid = `550e8400-e29b-41d4-a716-4466554409${String(10 + i)}`;
       await writeTranscript(chatsDir, workspaceCwd, sid, { text: `wt-${i}` });
@@ -467,6 +601,10 @@ describe('session-list S1 ETag & sidecar performance regressions', () => {
     await get(url).set('If-None-Match', etag).expect(304);
     await new Promise((r) => setTimeout(r, 80));
 
+    // Cold module-level resolution cache + sequential 32-worker waves is the
+    // only shape where the request-scoped ancestor cache saves lstats; a warm
+    // module cache or a single wave would mask it on both arms.
+    clearSessionListEtagCache();
     const origLstat = fs.lstat.bind(fs);
     const lstatCounts = new Map<string, number>();
     const lstatSpy = vi.spyOn(fs, 'lstat').mockImplementation((async (
@@ -799,6 +937,40 @@ describe('session-list S1 sidecarMask rebuild after 15s watchdog', () => {
       // keep revalidating .worktree.json instead of being silenced by a rebuilt mask.
       probes.clear();
       clock.mockReturnValue(t0 + 1_000);
+      await list();
+      expect(probes.probedPaths).toContain(`${sid}.worktree.json`);
+    },
+  );
+
+  it.skipIf(!hasLocalScanner || !isNonDarwin)(
+    'keeps revalidating .worktree.json after a rebuild whose worktree probe failed to read',
+    async () => {
+      installMockWatcher();
+      const sid = '44444444-4444-4444-8444-444444444404';
+      await writeTranscript(chatsDir, workspaceCwd, sid);
+      // A directory in place of the sidecar makes the worktree probe fail; the
+      // rebuilt mask must carry the WORKTREE fail-safe bit, not silence it.
+      fsSync.mkdirSync(path.join(chatsDir, `${sid}.worktree.json`));
+      const probes = spySidecarProbes();
+      const list = () =>
+        listWorkspaceSessionsForResponse(
+          createFakeBridge(),
+          workspaceCwd,
+          { size: 50 },
+          { runtimeBaseDir },
+        );
+
+      const t0 = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(t0);
+      await list();
+
+      probes.clear();
+      clock.mockReturnValue(t0 + 15_000);
+      await list();
+      expect(probes.probedPaths).toContain(`${sid}.worktree.json`);
+
+      probes.clear();
+      clock.mockReturnValue(t0 + 16_000);
       await list();
       expect(probes.probedPaths).toContain(`${sid}.worktree.json`);
     },

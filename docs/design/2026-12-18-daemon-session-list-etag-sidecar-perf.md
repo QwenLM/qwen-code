@@ -11,7 +11,7 @@ Production profiling of a 4.9-hour `v0.30.6` daemon serving 24 workspaces showed
 Three compounding bottlenecks were verified on `origin/main`:
 
 1. `session-list-etag.ts` refused to memoize `fastEtagEntries` whenever any row on the returned page had `sourceType === 'scheduled_task'`. Because active workspaces routinely contain scheduled task rows on page 1 (4 in top 50, 14 in top 200), conditional `If-None-Match` polls and `POST /sessions/catalog` bypassed the fast 304 path 100% of the time and rebuilt the full sorted, enriched response before comparing body ETags.
-2. Even when `fastEtagEntries` hit (pages without `scheduled_task`), `worktreeTargetsStillMatch` issued full ancestor-directory `lstat` chains for every worktree row independently, repeating 100–300 redundant `lstat` syscalls per 304 check across worktrees under the same `.qwen/worktrees` directory.
+2. Even when `fastEtagEntries` hit (pages without `scheduled_task`), `worktreeTargetsStillMatch` issued full ancestor-directory `lstat` chains for every worktree row independently. Measured at 20 worktree targets head and base both issue 68 `lstat`s (no delta, one 32-worker wave); at 64 targets head issues 200 vs base 208 — 8 fewer shared-ancestor `lstat`s (3.8% of total traffic), because the request-scoped dedupe only manifests across concurrency waves beyond the 32-worker batch.
 3. In `session-list.ts`, when `WATCHED_PERSISTED_SIDECAR_TTL_MS` (15s) elapsed, `readPersistedSidecars` deleted `persistedSidecarMasks` without ever rebuilding the presence bitmask, permanently degrading subsequent reads into full `ENOENT` sidecar probes for absent `.goal.json` / `.artifacts.json` / `.worktree.json` files until the next full catalog rescan.
 
 ## Goals and Non-Goals
@@ -53,9 +53,9 @@ Three compounding bottlenecks were verified on `origin/main`:
 
 ## Validation Plan and Acceptance Criteria
 
-- Unit tests (`packages/cli`): 9 session-list suites (including `session-list.test.ts` and new `session-list-etag.s1-perf.test.ts`) covering `scheduled_task` fast-304 hit, cron mutation/read-failure invalidation, worktree ancestor `lstat` deduplication with symlink-swap invalidation, and 15s sidecar mask rebuild with race fencing and JS-fallback eligibility separation.
+- Unit tests (`packages/cli`): 9 session-list suites (including `session-list.test.ts` and new `session-list-etag.s1-perf.test.ts`, 9 tests) covering `scheduled_task` fast-304 hit, cron mutation/read-failure invalidation, worktree ancestor `lstat` deduplication with symlink-swap invalidation, and 15s sidecar mask rebuild with race fencing and JS-fallback eligibility separation. Five of the six load-bearing guards (50ms settle fence, no-follow `lstat`, request-scoped ancestor cache, `onReadFailed` fence, WORKTREE fail-safe bit) are each pinned by a committed single-point mutation witness that turns the suite red. The cron stamp-equality fence is masked at route level by the settle and catalog-version fences in every fixture we constructed (a post-capture mutation is always unsettled relative to the capture start); it remains pinned by the independent verify harness's direct record-boundary cell and is disclosed here as a committed-suite coverage residual.
 - Build, typecheck, ESLint, Prettier, and `scripts/ts-file-size-ratchet.mjs` all pass.
-- Packaged Daemon A/B (integrated head `05ab03514824` vs base `812d5fc9092e`, page with 4 `scheduled_task` rows): median 304 latency drops from `12.7ms` to `3.6ms` (3.5× faster).
+- Packaged Daemon A/B headline `12.7ms` → `3.6ms` (3.5×) was measured on the integrated six-slice bundle `05ab03514824` vs base `812d5fc9092e` (page with 4 `scheduled_task` rows); that bundle is not an object in this repository, so the figure must not be attributed to this slice alone. This slice's own compiled-route measurement (4-task + 40-worktree page): median 304 latency `20.265ms` → `8.626ms` (2.35×), with the mechanism pinned at 0 vs 5 fast-path lookups.
 
 ## Follow-up Work
 

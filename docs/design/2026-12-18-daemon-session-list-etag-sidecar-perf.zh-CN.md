@@ -11,7 +11,7 @@
 在 `origin/main` 上核实了三重叠加根因：
 
 1. `session-list-etag.ts` 只要返回页中存在任意 `sourceType === 'scheduled_task'` 会话，就直接放弃写入 `fastEtagEntries`。活跃工作区首页常态包含定时任务（Top 50 含 4 条、Top 200 含 14 条），导致带 `If-None-Match` 的轮询与 `POST /sessions/catalog` 100% 穿透 fast-304，每次都重跑全量排序、sidecar 读取与响应体 SHA-256。
-2. 即便页面不含 `scheduled_task` 命中了 `fastEtagEntries`，`worktreeTargetsStillMatch` 仍对页内每个 worktree 独立执行完整祖先目录链 `lstat`，使同一 `.qwen/worktrees` 下的多个 worktree 在单次 304 校验中产生 100–300 次重复 `lstat` syscall。
+2. 即便页面不含 `scheduled_task` 命中了 `fastEtagEntries`，`worktreeTargetsStillMatch` 仍对页内每个 worktree 独立执行完整祖先目录链 `lstat`。实测 20 个 worktree 目标时 head 与 base 均为 68 次 `lstat`（无差值，单个 32-worker 波次）；64 个目标时 head 200 次对 base 208 次——少 8 次共享祖先 `lstat`（占总流量 3.8%），因为请求级去重只在超出 32-worker 批的并发波次间显现。
 3. `session-list.ts` 在 `WATCHED_PERSISTED_SIDECAR_TTL_MS`（15s）到期时直接删除 `persistedSidecarMasks` 且永不重建，导致后续请求永久退化为对不存在的 `.goal.json` / `.artifacts.json` / `.worktree.json` 执行全量 `ENOENT` 探测，直至下一次整目录重扫。
 
 ## 目标与非目标
@@ -53,9 +53,9 @@
 
 ## 验证计划与验收标准
 
-- 单元测试（`packages/cli`）：9 个 session-list 套件（含 `session-list.test.ts` 与新增 `session-list-etag.s1-perf.test.ts`）覆盖 `scheduled_task` fast-304 命中、cron 变更/读失败失效、worktree 祖先 `lstat` 去重及 symlink 替换失效、15s 后 mask 重建与竞态围栏及 JS 回退资格隔离。
+- 单元测试（`packages/cli`）：9 个 session-list 套件（含 `session-list.test.ts` 与新增 `session-list-etag.s1-perf.test.ts`，9 用例）覆盖 `scheduled_task` fast-304 命中、cron 变更/读失败失效、worktree 祖先 `lstat` 去重及 symlink 替换失效、15s 后 mask 重建与竞态围栏及 JS 回退资格隔离。六个承重守卫中的五个（50ms 沉降围栏、no-follow `lstat`、请求级祖先缓存、`onReadFailed` 围栏、WORKTREE fail-safe 位）各由已提交的单点变异见证钉死（变异后套件必红）。cron 印记相等围栏在路由层被沉降与目录版本围栏遮蔽（capture 之后的改写相对 capture 起点必然未沉降），我们构造的所有夹具均无法隔离它；该守卫仍由独立验证 harness 的直接 record 边界单元格钉死，并在此披露为提交套件的覆盖残留。
 - Build、typecheck、ESLint、Prettier 与 `scripts/ts-file-size-ratchet.mjs` 全部通过。
-- 打包 Daemon 真机 A/B（集成提交 `05ab03514824` vs 基线 `812d5fc9092e`，首页含 4 条 `scheduled_task`）：304 中位延迟由 `12.7ms` 降至 `3.6ms`（加速 3.5×）。
+- 打包 Daemon 真机 A/B headline `12.7ms` → `3.6ms`（3.5×）测自六片合流 bundle `05ab03514824` vs 基线 `812d5fc9092e`（首页含 4 条 `scheduled_task`）；该 bundle 不是本仓库中的对象，故此数字不得归因于本切片单独效果。本切片自身编译路由实测（4 任务 + 40 worktree 页）：304 中位延迟 `20.265ms` → `8.626ms`（2.35×），机制证据为快路径 lookup 0 次对 5 次。
 
 ## 后续工作
 
