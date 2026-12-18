@@ -38,6 +38,10 @@ jobs:
             name: 'web-shell'
             category: 'web-shell'
             timeout: 90
+          - language: 'javascript'
+            name: 'tests'
+            category: 'tests'
+            timeout: 180
           - language: 'java'
             timeout: 30
             sourceroot: 'packages/sdk-java'
@@ -63,11 +67,21 @@ jobs:
     # (+535 in those three days). Splitting `packages/web-shell` into its own
     # `javascript` leg via `config` (`paths`/`paths-ignore`, not `source-root`,
     # so SARIF URIs stay repo-root-relative) brings the primary leg back to
-    # ~9,150 files. Even after the split, run 49965496343 hit 180m with
-    # BrokenCryptoAlgorithm still evaluating (88/89 complete, #21053). Allow
-    # another hour without splitting CLI and core data flow. Keeping `config`
-    # off the matrix entry preserves `computeAutomationID`'s default category on
-    # the primary leg (Security tab continuity). Both buildless Java legs take
+    # ~9,150 files. Even after the split, run 49965496343 hit 180m (#21053) and
+    # run 50215238724 hit 240m (#21240) with BrokenCryptoAlgorithm still
+    # evaluating (88/89 complete; 9,486 files, 1.11 GiB relations). Local
+    # CodeQL 2.27.7 profiling showed test files accounted for 70% of the primary
+    # relation size
+    # (4,718 files / 780.52 MiB vs 4,811 production files / 333.20 MiB).
+    # Splitting test files into their own `javascript` leg (ignoring `harness`,
+    # `qwen`, and `web-shell` so all four JS legs remain disjoint) keeps CLI and
+    # core production data flow and the full security query suite intact while
+    # cutting BrokenCryptoAlgorithm from >221m to 6m 11s standalone (11m 25s
+    # alongside the next three slowest queries) on the primary leg and 7m 44s on
+    # the tests leg. Reassess `timeout: 240` after sustained green
+    # nightlies (#21072). Keeping `config` off the matrix entry preserves
+    # `computeAutomationID`'s default category on the primary leg (Security tab
+    # continuity). Both buildless Java legs take
     # 6.5-11.7m normally and hit 15m when `depgraph-maven-plugin` retried slow
     # Maven Central responses (2026-11-27, 2026-12-03), so their cap is 30m.
     timeout-minutes: '${{ matrix.timeout }}'
@@ -93,7 +107,7 @@ jobs:
           # hashes every matrix key into the default category when `category` is
           # unset, so adding a matrix key would fork the primary JS category in
           # the Security tab.
-          config: "${{ matrix.language == 'javascript' && ((matrix.name == 'harness' && 'paths: [packages/harness, packages/qwen]') || (matrix.name == 'web-shell' && 'paths: [packages/web-shell]') || 'paths-ignore: [packages/harness, packages/qwen, packages/web-shell]') || '' }}"
+          config: '${{ matrix.language == ''javascript'' && ((matrix.name == ''harness'' && ''paths: [packages/harness, packages/qwen]'') || (matrix.name == ''web-shell'' && ''paths: [packages/web-shell]'') || (matrix.name == ''tests'' && ''{paths: ["**/*.test.*", "**/*.spec.*", "**/__tests__/**", integration-tests, scripts/tests], paths-ignore: [packages/harness, packages/qwen, packages/web-shell]}'') || ''paths-ignore: [packages/harness, packages/qwen, packages/web-shell, "**/*.test.*", "**/*.spec.*", "**/__tests__/**", integration-tests, scripts/tests]'') || '''' }}'
           # Parallel `javascript` legs on `main` share the TRAP cache key
           # (`codeql-trap-1-<cli>-<language>-<sha>`, without `category`), so
           # concurrent uploads collide on `saveCache`; scheduled/manual runs on
