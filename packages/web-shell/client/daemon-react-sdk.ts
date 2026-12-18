@@ -192,6 +192,9 @@ export { DAEMON_APPROVAL_MODES } from './daemon/index.js';
 /** HTTP statuses that mean the requested daemon session no longer exists. */
 export { isMissingSessionHttpStatus } from './daemon/index.js';
 
+/** Merge a live SSE retry status with its `/status` snapshot fallback. */
+export { resolveSessionRetryStatus } from './daemon/index.js';
+
 /** Canonical Agent (sub-agent) tool name + predicate for permission UIs. */
 export { AGENT_TOOL_NAME, isAgentTool } from './constants/toolNames.js';
 
@@ -200,6 +203,8 @@ export { AGENT_TOOL_NAME, isAgentTool } from './constants/toolNames.js';
 export type {
   /** Full connection state: status, session id, models, context, capabilities. */
   DaemonConnectionState,
+  DaemonConnectionRetryStatus,
+  DaemonSessionRetryStatus,
   /** Connection lifecycle: `'idle' | 'connecting' | 'connected' | 'disconnected' | 'error'`. */
   DaemonConnectionStatus,
   /** Latest main-conversation token usage reported by the daemon. */
@@ -394,6 +399,24 @@ export type {
   DaemonDiskSpaceMountSnapshot,
   /** Cached daemon disk-space health snapshot on `runtime.diskSpace`. */
   DaemonDiskSpaceSnapshot,
+  /** Cleanup category accepted by the daemon cleanup controller. */
+  DaemonCleanupCategory,
+  /** Per-category result within a cleanup report. */
+  DaemonCleanupCategoryReport,
+  /** Last automatic or manual cleanup result summary. */
+  DaemonCleanupLastRunSummary,
+  /** Trigger reason for a daemon cleanup pass. */
+  DaemonCleanupReason,
+  /** Full result of a daemon cleanup or dry-run pass. */
+  DaemonCleanupReport,
+  /** Request body for `POST /daemon/cleanup`. */
+  DaemonCleanupRunRequest,
+  /** Response body of `POST /daemon/cleanup`. */
+  DaemonCleanupRunResponse,
+  /** Cached daemon cleanup controller snapshot on `runtime.cleanup`. */
+  DaemonCleanupSnapshot,
+  /** Response body of `GET /daemon/cleanup`. */
+  DaemonCleanupStatusResponse,
   /** Severity level reported by the daemon host/cgroup memory monitor. */
   DaemonHostMemoryLevel,
   /** Memory measurement scope (`cgroup`, `host`, or `daemon_tree`). */

@@ -99,6 +99,7 @@ export interface AutofixPrParams {
   auto_workspace?: boolean;
   watch?: boolean;
   autonomous?: boolean;
+  strict?: boolean;
   task?: string;
   run_id?: string;
   job_ids?: number[];
@@ -128,6 +129,7 @@ const OPTIONS: Readonly<Record<AutofixPrCommand, readonly OptionName[]>> = {
     'auto_workspace',
     'watch',
     'autonomous',
+    'strict',
   ],
   snapshot: ['repo', 'host', 'task'],
   'ci-log': ['run_id', 'job_ids', 'lines', 'task'],
@@ -171,6 +173,7 @@ const BOOLEAN_OPTIONS = new Set<OptionName>([
   'auto_workspace',
   'watch',
   'autonomous',
+  'strict',
   'no_post',
   'no_resolve',
   'discard',
@@ -364,6 +367,7 @@ export function autofixPrArgs(params: AutofixPrParams): string[] {
   flag('watch', params.watch);
   if (params.autonomous === false) args.push('--no-autonomous');
   else flag('autonomous', params.autonomous);
+  flag('strict', params.strict);
   flag('no-post', params.no_post);
   flag('discard', params.discard);
   flag('skip-push', params.skip_push);
@@ -1784,6 +1788,11 @@ export class AutofixPrTool extends BaseDeclarativeTool<
             type: 'boolean',
             description:
               '--watch (prepare, with --in-place or --auto-workspace): record consent for scheduled rounds.',
+          },
+          strict: {
+            type: 'boolean',
+            description:
+              '--strict (prepare): require full-PR audits and real-environment verification without changing approval mode.',
           },
           autonomous: {
             type: 'boolean',

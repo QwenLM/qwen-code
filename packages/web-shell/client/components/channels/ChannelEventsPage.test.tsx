@@ -1119,4 +1119,44 @@ describe('ChannelEventsPage', () => {
       '在 GitHub 上打开 owner/repo#42',
     );
   });
+
+  it('omits the standalone header when embedded and clears the seeded channel filter on workspace switch', async () => {
+    workspaceState.current.capabilities.workspaces = [
+      { id: 'ws-a', cwd: '/workspace/a', primary: true, trusted: true },
+      { id: 'ws-b', cwd: '/workspace/b', primary: false, trusted: true },
+    ];
+    eventsState.current.data = { truncated: false, events: [] };
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ChannelEventsPage
+            embedded
+            workspaceCwd="/workspace/b"
+            initialChannel="fresh-bot"
+          />
+        </I18nProvider>,
+      );
+    });
+
+    expect(container.querySelector('h1')).toBeNull();
+    expect(eventsMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        workspaceCwd: '/workspace/b',
+        channel: 'fresh-bot',
+      }),
+    );
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ChannelEventsPage embedded workspaceCwd="/workspace/a" />
+        </I18nProvider>,
+      );
+    });
+
+    const lastCall = eventsMock.mock.calls.at(-1)?.[0];
+    expect(lastCall).toMatchObject({ workspaceCwd: '/workspace/a' });
+    expect(lastCall?.channel).toBeUndefined();
+  });
 });

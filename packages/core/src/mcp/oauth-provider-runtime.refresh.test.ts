@@ -228,19 +228,6 @@ describe('MCPOAuthProvider refresh credential safety and lock degradation', () =
     cleanups.push(tokenServer.close);
     const tokenUrl = `${tokenServer.baseUrl}/token`;
 
-    await storage.saveToken(
-      'contended-server',
-      {
-        accessToken: 'tok-expired',
-        refreshToken: 'rt-1',
-        tokenType: 'Bearer',
-        expiresAt: Date.now() - 60_000,
-      },
-      'ct-client',
-      tokenUrl,
-      'https://mcp.example/mcp',
-    );
-
     const held = await acquireMcpOAuthRefreshLock(
       Storage.getMcpOAuthTokensPath(),
       {
@@ -250,29 +237,42 @@ describe('MCPOAuthProvider refresh credential safety and lock degradation', () =
     );
     cleanups.push(() => held.release());
 
-    // A peer completes its refresh while this caller waits for the lock.
-    const peerWrite = setTimeout(() => {
-      void storage.saveToken(
-        'contended-server',
-        {
-          accessToken: 'tok-from-peer',
-          refreshToken: 'rt-peer',
-          tokenType: 'Bearer',
-          expiresAt: Date.now() + 3_600_000,
-        },
-        'ct-client',
-        tokenUrl,
-        'https://mcp.example/mcp',
-      );
-    }, 60);
-    cleanups.push(async () => clearTimeout(peerWrite));
+    // The peer holding the lock persists its refresh after this caller read
+    // the expired credentials it passes in below.
+    await storage.saveToken(
+      'contended-server',
+      {
+        accessToken: 'tok-from-peer',
+        refreshToken: 'rt-peer',
+        tokenType: 'Bearer',
+        expiresAt: Date.now() + 3_600_000,
+      },
+      'ct-client',
+      tokenUrl,
+      'https://mcp.example/mcp',
+    );
 
     const provider = new MCPOAuthProvider(storage);
     await expect(
       provider.getValidToken(
         'contended-server',
         { clientId: 'ct-client' },
-        { lock: { waitMs: 250, staleMs: 60_000 } },
+        {
+          credentials: {
+            serverName: 'contended-server',
+            token: {
+              accessToken: 'tok-expired',
+              refreshToken: 'rt-1',
+              tokenType: 'Bearer',
+              expiresAt: Date.now() - 60_000,
+            },
+            clientId: 'ct-client',
+            tokenUrl,
+            mcpServerUrl: 'https://mcp.example/mcp',
+            updatedAt: Date.now(),
+          },
+          lock: { waitMs: 250, staleMs: 60_000 },
+        },
       ),
     ).resolves.toBe('tok-from-peer');
   });

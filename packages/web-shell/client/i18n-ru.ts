@@ -6,9 +6,11 @@
 
 import { MANAGED_LIFECYCLE_MESSAGES_RU } from './components/managed/managed-lifecycle-messages.js';
 import { MESSAGE_DELETION_MESSAGES_RU } from './components/message-deletion-messages.js';
+import { TURN_BOOKMARKS_MESSAGES_RU } from './components/turn-bookmarks-messages.js';
 import { TRAJECTORY_EXECUTION_MESSAGES_RU } from './trajectory/execution-messages.js';
 import { FILES_MESSAGES_RU } from './components/artifacts/files-messages.js';
 import { TOKEN_USAGE_MESSAGES_RU } from './components/artifacts/token-usage-messages.js';
+import { CONTEXT_COMPRESSION_MODES_MESSAGES_RU } from './components/composer/context-compression-modes-messages.js';
 import { TRAJECTORY_FILTER_MESSAGES_RU } from './trajectory/filter-messages.js';
 import { TRAJECTORY_WINDOW_MESSAGES_RU } from './trajectory/window-messages.js';
 import { VOICE_MESSAGES_RU } from './voice/messages.js';
@@ -28,6 +30,7 @@ import { SESSION_STACK_MESSAGES_RU } from './components/sidebar/session-stack-li
 import { WORKSPACE_PAGINATION_MESSAGES_RU } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_RU } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_RU } from './components/dialogs/daemon-status-messages.js';
+import { DAEMON_CLEANUP_MESSAGES_RU } from './components/dialogs/daemon-cleanup-messages.js';
 import { FONT_SCALE_MESSAGES_RU } from './typography/font-scale-messages.js';
 import { CARE_MODE_MESSAGES_RU } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_RU } from './components/artifacts/spreadsheet-messages.js';
@@ -40,12 +43,14 @@ import { WORKSPACE_PRS_S1_MESSAGES_RU } from './components/dialogs/workspace-prs
 import { WORKSPACE_PRS_S2_MESSAGES_RU } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_RU } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WATCH_FLEET_MESSAGES_RU } from './components/autofixPr/watch-fleet-messages.js';
+import { WATCH_FIX_CHECK_MESSAGES_RU } from './components/watch-fix-check-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_RU } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_RU } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_RU } from './components/dialogs/worktree-lock-messages.js';
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_RU } from './components/tasks/task-observability-messages.js';
 import { EVENT_INBOX_MESSAGES_RU } from './components/event-inbox/event-inbox-messages.js';
+import { CHANNELS_HUB_MESSAGES_RU } from './components/channels/channels-hub-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_RU } from './components/workspaces/workspace-removal-messages.js';
 import { MANAGED_MCP_MESSAGES_RU } from './components/managed/managed-mcp-messages.js';
 // The Russian catalog is split so `--mode transcript` can stub these
@@ -70,7 +75,9 @@ export const RU: Messages = {
   ...RU_REMAINDER,
   ...FILES_MESSAGES_RU,
   ...TOKEN_USAGE_MESSAGES_RU,
+  ...CONTEXT_COMPRESSION_MODES_MESSAGES_RU,
   ...MESSAGE_DELETION_MESSAGES_RU,
+  ...TURN_BOOKMARKS_MESSAGES_RU,
   ...BROWSER_NOTIFICATION_MESSAGES_RU,
   ...READ_ALOUD_MESSAGES_RU,
   ...MCP_APP_MESSAGES_RU,
@@ -93,6 +100,7 @@ export const RU: Messages = {
   ...WORKSPACE_PAGINATION_MESSAGES_RU,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_RU,
   ...DAEMON_STATUS_MESSAGES_RU,
+  ...DAEMON_CLEANUP_MESSAGES_RU,
   ...FONT_SCALE_MESSAGES_RU,
   ...CARE_MODE_MESSAGES_RU,
   ...SPREADSHEET_MESSAGES_RU,
@@ -105,11 +113,13 @@ export const RU: Messages = {
   ...WORKSPACE_PRS_S2_MESSAGES_RU,
   ...WORKSPACE_PRS_S3_MESSAGES_RU,
   ...WATCH_FLEET_MESSAGES_RU,
+  ...WATCH_FIX_CHECK_MESSAGES_RU,
   ...MANAGED_LOCAL_OPS_MESSAGES_RU,
   ...MONITOR_MESSAGES_RU,
   ...WORKTREE_LOCK_MESSAGES_RU,
   ...LIVE_COMMAND_MESSAGES.ru,
   ...TASK_OBSERVABILITY_MESSAGES_RU,
   ...EVENT_INBOX_MESSAGES_RU,
+  ...CHANNELS_HUB_MESSAGES_RU,
   ...WORKSPACE_REMOVAL_MESSAGES_RU,
 };

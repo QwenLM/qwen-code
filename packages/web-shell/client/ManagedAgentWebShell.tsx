@@ -31,7 +31,14 @@ import { useVisualViewportInset } from './hooks/useVisualViewportInset';
 import {
   WebShellCustomizationProvider,
   type MarkdownTableMode,
+  type WebShellArtifactCustomization,
+  type WebShellCustomization,
 } from './customization';
+import type {
+  ArtifactFilter,
+  TurnOutputOpenRequest,
+} from './components/artifacts/TurnOutputs';
+import type { WebShellArtifactsProvider } from './components/artifacts/session-artifact-contract';
 import {
   I18nProvider,
   languageDirection,
@@ -46,6 +53,11 @@ import {
   WebShellThemeId,
   type WebShellTheme,
 } from './themeContext';
+import {
+  resolvePreset,
+  syncPortalPreset,
+  type WebShellThemePresets,
+} from './themes/presets';
 import {
   ArrowKeyHistoryProvider,
   CompactModeContext,
@@ -123,7 +135,12 @@ export interface ManagedAgentWebShellProps
   onSessionChange?: (sessionId: string | undefined) => void;
   language?: WebShellLanguage | 'zh' | 'zh-cn' | 'ru-ru' | 'ar-sa';
   theme?: WebShellTheme;
+  themePresets?: WebShellThemePresets;
   brand?: WebShellBrand;
+  filterArtifact?: ArtifactFilter;
+  artifact?: WebShellArtifactCustomization;
+  artifactsProvider?: WebShellArtifactsProvider;
+  onRightPanelOpen?: (request: TurnOutputOpenRequest) => boolean | void;
   /** Optional Care Mode override; defaults to browser-local Care Mode preference. */
   careMode?: boolean;
   className?: string;
@@ -181,7 +198,12 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
     onSessionChange,
     language,
     theme = WebShellThemeId.Dark,
+    themePresets,
     brand = {},
+    filterArtifact,
+    artifact,
+    artifactsProvider,
+    onRightPanelOpen,
     className,
     style,
     baseUrl,
@@ -332,6 +354,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
     selectedSessionId = selection.selectedSessionId;
   }
   const [portalRoot, setPortalRoot] = useState<HTMLDivElement | null>(null);
+  const presetId = resolvePreset(theme, themePresets?.[theme]);
   const { enabled: effectiveCareMode } = useCareMode({
     override: props.careMode,
   });
@@ -382,7 +405,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
       if (!root) return;
       const computed = getComputedStyle(root);
       applyCareModeAttribute([slot], effectiveCareMode);
-      slot.classList.toggle('dark', theme === WebShellThemeId.Dark);
+      syncPortalPreset(slot, presetId, effectiveCareMode);
       slot.lang = resolvedLanguage;
       slot.dir = languageDirection(resolvedLanguage);
       const fontScalePref = root.getAttribute('data-web-shell-font-scale');
@@ -404,7 +427,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
         if (!current.has(name)) slot.style.removeProperty(name);
       slotTokenNames.set(slot, current);
     },
-    [effectiveCareMode, theme, resolvedLanguage, slotTokenNames],
+    [effectiveCareMode, resolvedLanguage, slotTokenNames, presetId],
   );
   const registerHostSlot = useCallback(
     (element: HTMLDivElement | null) => {
@@ -433,11 +456,23 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
     portalRoot,
     props.tokenSyncKey,
   ]);
-  const emptyMap = useMemo(() => new Map(), []);
-  const customization = useMemo(
-    () => ({ markdownTableMode }),
-    [markdownTableMode],
+  const customizationValue = useMemo<WebShellCustomization>(
+    () => ({
+      markdownTableMode,
+      ...(filterArtifact ? { filterArtifact } : {}),
+      ...(artifact ? { artifact } : {}),
+      ...(artifactsProvider ? { artifactsProvider } : {}),
+      ...(onRightPanelOpen ? { hostOwnsArtifactPreview: true } : {}),
+    }),
+    [
+      artifact,
+      artifactsProvider,
+      filterArtifact,
+      markdownTableMode,
+      onRightPanelOpen,
+    ],
   );
+  const emptyMap = useMemo(() => new Map(), []);
   if (acpConversationCwd !== undefined && baseUrl == null) {
     throw new Error(
       'Managed ACP conversation requires a Java Managed Agent baseUrl.',
@@ -459,18 +494,28 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
       resetKeys={[provider.storageKey, selectedSessionId]}
       fallback={shellErrorFallback(resolvedLanguage)}
     >
-      <ThemeProvider value={theme}>
+      <ThemeProvider
+        value={theme}
+        themePresets={themePresets}
+        careMode={effectiveCareMode}
+      >
         <BrandProvider value={brand}>
           <I18nProvider language={resolvedLanguage}>
             <WebShellPortalRootContext.Provider value={portalRoot}>
-              <WebShellCustomizationProvider value={customization}>
+              <WebShellCustomizationProvider value={customizationValue}>
                 <TodoContextsProvider timeline={emptyMap} details={emptyMap}>
                   <CompactModeContext.Provider value={false}>
-                    <FontScaleProvider>
+                    <FontScaleProvider careModeEnabled={props.careMode}>
                       <div
                         ref={setShellRoot}
                         className={`${shellStyles.app} ${shellStyles.managedHome} ${theme === WebShellThemeId.Dark ? `${shellStyles.themeDark} dark` : shellStyles.themeLight} ${className ?? ''}`}
-                        style={style}
+                        style={{ colorScheme: theme, ...style }}
+                        data-web-shell-preset={presetId}
+                        data-web-shell-custom-colors={
+                          (!effectiveCareMode &&
+                            presetId !== resolvePreset(theme)) ||
+                          undefined
+                        }
                         data-web-shell-root
                         data-web-shell-shadcn
                         data-compact-sidebar={compactShell ? '' : undefined}
@@ -535,10 +580,10 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
                             }
                             navigationActive={navigationActive}
                             navigationSearch={navigationSearch}
+                            onRightPanelOpen={onRightPanelOpen}
                           />
                         )}
                         {/* The managed-only shell has no App toast state; host
-
                           the window toast channel here so nested controls'
                           requestToast notices are not silently dropped. The
                           scope keeps co-mounted shells from showing each

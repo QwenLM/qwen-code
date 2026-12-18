@@ -1,5 +1,6 @@
 import type {
   DaemonClient,
+  DaemonSessionSummary,
   DaemonTranscriptBlock,
 } from '@qwen-code/sdk/daemon';
 import { type ReactNode, useLayoutEffect, useRef, useState } from 'react';
@@ -81,7 +82,26 @@ export function withModelRetry(
   );
 }
 
+export function idleRecoverySession(
+  status: DaemonSessionSummary,
+  sessionId: string,
+  action: 'retry' | 'continue',
+) {
+  return (
+    status.sessionId === sessionId &&
+    status.hasActivePrompt === false &&
+    status.pendingPromptCount === 0 &&
+    !status.backgroundTurn &&
+    status.hasRunningBackgroundTasks !== true &&
+    !status.pendingInteractionCount &&
+    (status.activeWorkState === 'idle' ||
+      status.activeWorkState === 'unsupported') &&
+    (action !== 'retry' || status.hasTurnError === true)
+  );
+}
+
 export function TurnModelSwitch({
+  validateStatus,
   client,
   models,
   lock,
@@ -92,6 +112,7 @@ export function TurnModelSwitch({
 }: RecoveryModels & {
   action: 'retry' | 'continue';
   confirmBeforeSwitch?: () => boolean;
+  validateStatus?: (status: DaemonSessionSummary) => boolean;
   onRecover: () => void;
 }) {
   const { t } = useI18n();
@@ -144,15 +165,8 @@ export function TurnModelSwitch({
       const idle = async () => {
         const status = await client.sessionStatus(sessionId, clientId);
         return (
-          status.sessionId === sessionId &&
-          status.hasActivePrompt === false &&
-          status.pendingPromptCount === 0 &&
-          !status.backgroundTurn &&
-          status.hasRunningBackgroundTasks !== true &&
-          !status.pendingInteractionCount &&
-          (status.activeWorkState === 'idle' ||
-            status.activeWorkState === 'unsupported') &&
-          (action !== 'retry' || status.hasTurnError === true)
+          idleRecoverySession(status, sessionId, action) &&
+          (validateStatus?.(status) ?? true)
         );
       };
       const wasIdle = await idle();

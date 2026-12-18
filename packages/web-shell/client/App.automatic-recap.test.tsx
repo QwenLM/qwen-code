@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import {
   mockConnection,
+  mockFollowup,
   mockSessionActions,
   mockWorkspace,
   mockStore,
@@ -24,6 +25,8 @@ import {
 } from './test/app-fixture';
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
+import * as tasks from './hooks/useSubSessionTasks';
+import { statusMessages } from './components/status-actions/messages';
 
 const projectHooksApproval = vi.hoisted(() => ({ active: false }));
 vi.mock('./components/ProjectHooksApprovalCard.js', async () => {
@@ -67,6 +70,109 @@ describe('App automatic recap', () => {
       'Current session recap',
     );
     expect(visibleRecapTexts()).toEqual([]);
+  });
+
+  it.each(['', ' '])(
+    'respects the existing draft %j when an inline suggestion matches the recap',
+    async (draft) => {
+      mockFollowup.inline = 'Run tests';
+      const { recap, container } = await triggerAutoRecap({ draft });
+      await act(async () => {
+        recap.resolve({ sessionId: 'session-1', recap: 'Run tests' });
+        await recap.promise;
+      });
+      const hint = getAutoRecap(container);
+      if (draft) {
+        expect(hint?.textContent).toContain('Run tests');
+        expect(hint?.textContent).not.toContain('Next step');
+      } else {
+        expect(hint?.textContent).toBe('Next step in composer');
+        act(() => hint?.querySelector('button')?.click());
+        expect(getAutoRecap(container)).toBeNull();
+      }
+    },
+  );
+
+  it('dismisses the inline cue when typing a draft', async () => {
+    mockFollowup.inline = 'Run tests';
+    const { recap, container } = await triggerAutoRecap();
+    await act(async () => {
+      recap.resolve({ sessionId: 'session-1', recap: 'Run tests' });
+      await recap.promise;
+    });
+    expect(getAutoRecap(container)?.textContent).toBe('Next step in composer');
+
+    act(() => testState.latestChatEditorProps?.onInputTextChange?.('draft'));
+    expect(getAutoRecap(container)).toBeNull();
+
+    act(() => testState.latestChatEditorProps?.onInputTextChange?.(''));
+    expect(getAutoRecap(container)).toBeNull();
+    expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the inline cue alongside task actions and hides the ranked list', async () => {
+    const original = tasks.useEnvironmentSubSessions;
+    const spy = vi
+      .spyOn(tasks, 'useEnvironmentSubSessions')
+      .mockImplementation((deps) => ({
+        ...original(deps),
+        currentTasks: [
+          {
+            kind: 'session',
+            id: 'one',
+            sessionId: 'child',
+            workspaceCwd: '/tmp/project',
+            label: 'child',
+            status: 'completed',
+            startTime: Date.now(),
+            endTime: Date.now(),
+            runtimeMs: 0,
+            byPerson: false,
+          },
+        ],
+      }));
+    try {
+      const { prompt, draft, dismiss } = statusMessages.en;
+      mockFollowup.inline = prompt;
+      mockFollowup.followupSuggestions = [prompt, 'Other'];
+      const { recap, container } = await triggerAutoRecap();
+      await act(async () => {
+        recap.resolve({ sessionId: 'session-1', recap: prompt });
+        await recap.promise;
+      });
+      expect(container.textContent).toContain(draft);
+      expect(container.textContent).not.toContain('Other');
+      expect(getAutoRecap(container)?.textContent).toBe(
+        'Next step in composer',
+      );
+      act(() =>
+        container
+          .querySelector<HTMLButtonElement>(`[aria-label="${dismiss}"]`)!
+          .click(),
+      );
+      expect(container.textContent).toContain('Other');
+      expect(getAutoRecap(container)?.textContent).toBe(
+        'Next steps below reply',
+      );
+      expect(mockSessionActions.recapSession).toHaveBeenCalledOnce();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('tracks ready suggestions without a second recap request', async () => {
+    mockFollowup.followupSuggestions = ['Run tests', 'Review changes'];
+    const { recap, container, rerender } = await triggerAutoRecap();
+    await act(async () => {
+      recap.resolve({ sessionId: 'session-1', recap: 'Run tests' });
+      await recap.promise;
+    });
+    expect(getAutoRecap(container)?.textContent).toBe('Next steps below reply');
+    mockFollowup.followupSuggestions = [];
+    rerender();
+    expect(getAutoRecap(container)?.textContent).toContain('Run tests');
+    expect(getAutoRecap(container)?.textContent).not.toContain('Next steps');
+    expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(1);
   });
 
   it('leaves manual recap available when automatic recap is off', async () => {

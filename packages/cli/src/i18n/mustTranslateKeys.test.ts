@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setLanguageAsync, t } from './index.js';
 import { SUPPORTED_LANGUAGES } from './languages.js';
-import { MUST_TRANSLATE_KEYS } from './mustTranslateKeys.js';
+import { MUST_TRANSLATE_KEYS } from '@qwen-code/serve/support/i18n/mustTranslateKeys.js';
 import type { TranslationDict } from './translationDict.js';
 import { BuiltinCommandLoader } from '../services/BuiltinCommandLoader.js';
 import { advisorCommand } from '../ui/commands/advisor-command.js';
@@ -61,7 +61,7 @@ const STRICT_PARITY_NON_ENGLISH_LANGUAGES = NON_ENGLISH_LANGUAGES.filter(
 async function loadEnglishBaselineTranslations(): Promise<TranslationDict> {
   const localePath = path.join(
     path.dirname(fileURLToPath(import.meta.url)),
-    'locales',
+    '../../../serve/src/support/i18n/locales',
     'en.js',
   );
   const module = (await import(pathToFileURL(localePath).href)) as {
@@ -118,7 +118,7 @@ describe('must-translate locale coverage', () => {
     const enTranslations = await loadEnglishBaselineTranslations();
     const localePath = path.join(
       path.dirname(fileURLToPath(import.meta.url)),
-      'locales',
+      '../../../serve/src/support/i18n/locales',
       'ru.js',
     );
     const ruTranslations =

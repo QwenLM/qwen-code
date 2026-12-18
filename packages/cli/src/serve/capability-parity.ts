@@ -110,6 +110,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     'no question-time sorting in Managed',
   ),
   session_recency_sort: LEGACY_ONLY('no turn-recency sorting in Managed'),
+  session_parent_activity_sort: LEGACY_ONLY(
+    'no parent activity sort in Managed',
+  ),
   session_created_at_sort: LEGACY_ONLY('no creation-time sorting in Managed'),
   session_archived_at_sort: LEGACY_ONLY(
     'no archived-time or alphabetical sorting in Managed',
@@ -130,6 +133,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_references: LEGACY_ONLY('references local persisted sessions'),
   session_retire_if_idle: NO_MANAGED_EQUIVALENT(
     'source-native retirement is available only on trusted local daemon sessions',
+  ),
+  session_transcript_compact: LEGACY_ONLY(
+    'Managed journals are authority-owned; only legacy transcripts are compacted',
   ),
   turn_skill_session_effects_check: NO_MANAGED_EQUIVALENT(
     'Checks the captured native skill files before prompt enqueue',
@@ -487,6 +493,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     standing: 'managed',
     evidence: 'surface:SIDE_QUERY_CREATE',
   },
+  session_recap_cached: NO_MANAGED_EQUIVALENT(
+    'Managed does not advertise content-versioned automatic recap reuse',
+  ),
   session_title_suggestion: NO_MANAGED_EQUIVALENT(
     'no Managed session title suggestion route',
   ),
@@ -665,6 +674,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   restart_recovery: NO_MANAGED_EQUIVALENT(
     'no Managed restart recovery surface',
   ),
+  restart_recovery_dismiss: NO_MANAGED_EQUIVALENT(
+    'no Managed restart recovery surface',
+  ),
   workspace_session_metadata: NO_MANAGED_EQUIVALENT(
     'Managed renames a Session and has no metadata bag',
   ),
@@ -747,6 +759,11 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'SESSION_OPTIONS',
   'ITEM_LIST',
   'TOOL_RESULT_GET',
+  'DELIVERABLE_LIST',
+  'DELIVERABLE_GET',
+  'DELIVERABLE_CREATE',
+  'DELIVERABLE_DELETE',
+  'DELIVERABLE_CONTENT',
   'TURN_LIST',
   'TASK_GET',
   'TASK_CANCEL',
@@ -818,6 +835,8 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'STORE_RESOURCE_ALLOCATE',
   'STORE_RESOURCE_UPLOAD',
   'STORE_RESOURCE_FINALIZE',
+  'STORE_DELIVERABLE_RECORD',
+  'STORE_DELIVERABLE_UPLOAD',
   'STORE_RESTORE',
   'STORE_SIDE_QUERY',
   'STORE_SNAPSHOT_GET',

@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
@@ -15,10 +16,12 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedUserMessageStor
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
+import com.alibaba.qwen.code.managedagent.persistence.StoreLockTrace;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Command;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Message;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Snapshot;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
+import com.alibaba.qwen.code.managedagent.session.UserMessageDispatcher;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -32,6 +35,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -46,8 +50,11 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @SpringBootTest(properties = {
@@ -74,13 +81,15 @@ class ManagedUserMessageStoreTest {
     private RequestDigests digests;
     @Autowired
     private ManagedAgentStore store;
+    @Autowired
+    private UserMessageDispatcher dispatcher;
 
     private JdbcManagedUserMessageStore messages;
     private String session;
 
     @BeforeEach
     void setUp() {
-        session = agents.createSession(TENANT, "create-" + UUID.randomUUID(),
+        session = agents.createSession(TENANT, ACTOR, "create-" + UUID.randomUUID(),
                 "qwen-code", null, "queue", Map.of(), List.of()).sessionId();
         ManagedAgentService queueAgents = mock(ManagedAgentService.class);
         when(queueAgents.supportsUserMessageQueue()).thenReturn(true);
@@ -125,23 +134,58 @@ class ManagedUserMessageStoreTest {
 
     @Test
     void queueCommandsLockTheirSessionBeforeReconcilingTurns() {
+        var trace = traceSession();
+        var transaction = new TransactionTemplate(new DataSourceTransactionManager(trace));
+        trace.clear();
+        transaction.executeWithoutResult(status -> tracedStore(trace).command(TENANT, ACTOR, session, "trace", submit("trace")));
+        trace.assertSessionBeforeTurn(TENANT, session);
+        // The submit reads the Session's context revision and tool profile with its lock.
+        assertThat(trace.successful(TENANT, session)).filteredOn(event -> event.sql().startsWith("select ")
+                        && event.sql().contains(" from ma_session where "))
+                .singleElement().satisfies(event -> assertThat(event.sql()).contains("for update"));
+    }
+
+    @Test
+    void queueQueriesOpenATransactionOnlyToReconcile() throws Exception {
+        // The store under test is not proxied, so pin that the bean's query method starts no transaction either.
+        assertThat(new AnnotationTransactionAttributeSource().getTransactionAttribute(JdbcManagedUserMessageStore.class
+                .getMethod("queryMessages", String.class, String.class, String.class), JdbcManagedUserMessageStore.class))
+                .isNull();
+        var trace = traceSession();
+        var traced = tracedStore(trace);
+        traced.command(TENANT, ACTOR, session, "trace", submit("trace"));
+        trace.clear();
+        assertThat(traced.queryMessages(TENANT, ACTOR, session).messages()).singleElement();
+        assertThat(trace.events()).noneMatch(event -> event.phase() == StoreLockTrace.Phase.BEGIN);
+
+        new ManagedSchemaJdbcTemplate(trace).update(
+                "UPDATE ma_user_message SET state = 'claimed' WHERE tenant_id = ? AND session_id = ?", TENANT, session);
+        trace.clear();
+        assertThat(traced.queryMessages(TENANT, ACTOR, session).messages()).singleElement()
+                .satisfies(message -> assertThat(message.state()).isEqualTo("claimed"));
+        assertThat(trace.events()).filteredOn(event -> event.phase() == StoreLockTrace.Phase.BEGIN)
+                .hasSize(1);
+        assertThat(trace.successful(TENANT, session)).filteredOn(event -> event.sql().contains("for update"))
+                .singleElement().satisfies(event -> assertThat(event.autoCommit()).isFalse());
+    }
+
+    private StoreLockTrace traceSession() {
         var source = new org.springframework.jdbc.datasource.DriverManagerDataSource(
                 "jdbc:h2:mem:queue-lock-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", "");
         com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema.initialize(source);
-        var trace = new com.alibaba.qwen.code.managedagent.persistence.StoreLockTrace(source);
-        var tracedJdbc = new com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate(trace);
-        tracedJdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, status, gmt_create, gmt_modified)"
+        var trace = new StoreLockTrace(source);
+        new ManagedSchemaJdbcTemplate(trace).update(
+                "INSERT INTO ma_session (tenant_id, session_id, agent_id, status, gmt_create, gmt_modified)"
                 + " VALUES (?, ?, 'agent', 'ACTIVE', 0, 0)", TENANT, session);
+        return trace;
+    }
+
+    private JdbcManagedUserMessageStore tracedStore(StoreLockTrace trace) {
         var queueAgents = mock(ManagedAgentService.class);
         when(queueAgents.supportsUserMessageQueue()).thenReturn(true);
         when(queueAgents.userMessageInput(anyList())).thenAnswer(call -> agents.userMessageInput(call.getArgument(0)));
-        var traced = com.alibaba.qwen.code.managedagent.VerificationFixtures.configure(
-                new JdbcManagedUserMessageStore(tracedJdbc, json, digests, queueAgents));
-        var transaction = new org.springframework.transaction.support.TransactionTemplate(
-                new org.springframework.jdbc.datasource.DataSourceTransactionManager(trace));
-        trace.clear();
-        transaction.executeWithoutResult(status -> traced.command(TENANT, ACTOR, session, "trace", submit("trace")));
-        trace.assertSessionBeforeTurn(TENANT, session);
+        return com.alibaba.qwen.code.managedagent.VerificationFixtures.configure(new JdbcManagedUserMessageStore(
+                new ManagedSchemaJdbcTemplate(trace), json, digests, queueAgents));
     }
 
     @Test
@@ -203,9 +247,9 @@ class ManagedUserMessageStoreTest {
             holder.setAutoCommit(false);
             com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository.lockPlacementDomain(holder, TENANT);
             try {
-                messages.startNext(TENANT, session, (tenant, actor, key, target, input) -> {
-                    var admission = store.insertTurnCommand(tenant, "queue-test", key, "digest", target,
-                            first.input(), "sha256:" + "0".repeat(64), actor);
+                messages.startNext(TENANT, session, (actorTenant, actorId, key, target, input) -> {
+                    var admission = store.insertTurnCommand(actorTenant, "queue-test", key, "digest", target,
+                            first.input(), "sha256:" + "0".repeat(64), actorId);
                     return new com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission(
                             target, admission.turnId(), "ACCEPTED", false);
                 });
@@ -217,6 +261,27 @@ class ManagedUserMessageStoreTest {
             assertThat(message.state()).isEqualTo("claimed");
             assertThat(message.turnId()).isNotBlank();
         });
+    }
+
+    @Test
+    void dispatchesQueuedMessagesOfALegacySessionWithoutAnOwnershipRow() {
+        String legacy = agents.createSession(TENANT, null,
+                "legacy-" + UUID.randomUUID(), "qwen-code", null, "legacy",
+                Map.of(), List.of()).sessionId();
+        Message first = messages.command(TENANT, ACTOR, legacy, "legacy-first",
+                submit("legacy")).messages().getFirst();
+        messages.startNext(TENANT, legacy, (actorTenant, actorId, key, target, input) -> {
+            var admission = store.insertTurnCommand(actorTenant,
+                    "queue-test", key, "digest", target, first.input(),
+                    "sha256:" + "0".repeat(64), actorId);
+            return new com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission(
+                    target, admission.turnId(), "ACCEPTED", false);
+        });
+        assertThat(messages.queryMessages(TENANT, ACTOR, legacy).messages())
+                .singleElement().satisfies(message -> {
+                    assertThat(message.state()).isEqualTo("claimed");
+                    assertThat(message.turnId()).isNotBlank();
+                });
     }
 
     @Test
@@ -473,7 +538,7 @@ class ManagedUserMessageStoreTest {
         store.beginOperation(TENANT, session, OperationKind.ARCHIVE, ACTOR, "archive", "digest");
         jdbc.update("UPDATE ma_user_message SET state = 'queued' WHERE tenant_id = ? AND session_id = ?", TENANT, session);
         long beforeUnarchive = queueRevision(session);
-        store.beginSessionMutation(TENANT, "UNARCHIVE_SESSION", "unarchive", "digest", session, SessionMutationKind.UNARCHIVE);
+        store.beginSessionMutation(TENANT, "UNARCHIVE_SESSION", "unarchive", "digest", session, SessionMutationKind.UNARCHIVE, ACTOR);
         store.completeSessionMutation(TENANT, "UNARCHIVE_SESSION", "unarchive", session, SessionMutationKind.UNARCHIVE, null, null);
         assertThat(store.requireSession(TENANT, session).status()).isEqualTo("CLOSED");
         assertThat(state(queued)).isEqualTo("withdrawn");
@@ -572,6 +637,47 @@ class ManagedUserMessageStoreTest {
         var next = messages.readySessions();
         assertThat(next).hasSize(32);
         assertThat(next.subList(0, 4)).containsExactlyElementsOf(ordered.subList(32, 36));
+    }
+
+    @Test
+    void disabledDispatcherLeavesQueueForAnotherReplicaToRepair() {
+        Message queued = command("queued", submit("queued")).messages().getFirst();
+        dispatcher.dispatch();
+        assertThat(jdbc.queryForObject("SELECT last_dispatch_at FROM ma_user_message_queue"
+                + " WHERE tenant_id = ? AND session_id = ?", Long.class, TENANT, session)).isZero();
+
+        // A legacy close left a queued message in a session with no further lifecycle command.
+        jdbc.update("UPDATE ma_session SET status = 'CLOSED' WHERE tenant_id = ? AND session_id = ?", TENANT, session);
+        dispatcher.dispatch();
+        assertThat(state(queued)).isEqualTo("queued");
+
+        HarnessConnector harness = mock(HarnessConnector.class);
+        when(harness.isAvailable()).thenReturn(true);
+        UserMessageDispatcher repairing = new UserMessageDispatcher(messages, agents, harness);
+        repairing.dispatch();
+        assertThat(state(queued)).isEqualTo("withdrawn");
+
+        // retireClosed() alone produces the withdrawn row above; also pin the dispatch loop the
+        // repair replica exists to run: an ACTIVE session's queued message must reach
+        // submitTurn, not just collect the attempted() stamp from the dispatcher's finally.
+        session = agents.createSession(TENANT, ACTOR, "repair-dispatch-" + UUID.randomUUID(),
+                "qwen-code", null, "queue", Map.of(), List.of()).sessionId();
+        Message dispatchable = command("dispatchable", submit("dispatchable")).messages().getFirst();
+        ManagedAgentService dispatchAgents = mock(ManagedAgentService.class);
+        when(dispatchAgents.submitTurn(any(), any(), any(), any(), anyList())).thenAnswer(call -> {
+            String target = call.getArgument(3);
+            var admission = store.insertTurnCommand(TENANT, "queue-test", call.getArgument(2), "digest",
+                    target, dispatchable.input(), "sha256:" + "0".repeat(64), ACTOR);
+            return new com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission(
+                    target, admission.turnId(), "ACCEPTED", false);
+        });
+        new UserMessageDispatcher(messages, dispatchAgents, harness).dispatch();
+        assertThat(state(dispatchable)).isEqualTo("claimed");
+        verify(dispatchAgents).submitTurn(any(), any(), any(), eq(session), anyList());
+        // Pin attempted()'s fairness stamp too: readySessions() orders by last_dispatch_at, so
+        // dropping it would re-serve the first 32 queues every tick and starve the rest.
+        assertThat(jdbc.queryForObject("SELECT last_dispatch_at FROM ma_user_message_queue"
+                + " WHERE tenant_id = ? AND session_id = ?", Long.class, TENANT, session)).isNotZero();
     }
 
     @Test

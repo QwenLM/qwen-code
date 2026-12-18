@@ -7,10 +7,11 @@ import {
   type ReactElement,
 } from 'react';
 import type { ContextCompressionControls } from '../hooks/useContextUsageControls';
+import { usePreserveImeEscape } from '../hooks/usePreserveImeEscape';
 import { useI18n } from '../i18n';
 import { getContextUsageLevel } from '../utils/contextUsage';
 import { ContextCompressionFeedback } from './ContextCompressionFeedback';
-import { Button } from './ui/button';
+import { ContextCompressionActions } from './composer/ContextCompressionActions';
 import { Popover, PopoverAnchor, PopoverContent } from './ui/popover';
 import styles from './ChatEditor.module.css';
 
@@ -20,7 +21,7 @@ export function ContextUsagePopover({
   known: observedKnown,
   controls,
   onOpenDetails,
-  showSnapshotHint,
+  onShowSnapshot,
   children,
 }: {
   tokenCount: number;
@@ -28,12 +29,18 @@ export function ContextUsagePopover({
   known?: boolean;
   controls?: ContextCompressionControls;
   onOpenDetails?: () => void;
-  showSnapshotHint: boolean;
+  onShowSnapshot?: () => void;
   children: ReactElement;
 }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
+  // The card unmounts its content on dismissal, so the draft lives here.
+  const [instructions, setInstructions] = useState('');
+  const [instructionsOpen, setInstructionsOpen] = useState(false);
+  const latestInstructions = useRef(instructions);
+  latestInstructions.current = instructions;
   const [dismissedResult, setDismissedResult] = useState(controls?.result);
+  usePreserveImeEscape(open);
   const id = useId();
   const anchorRef = useRef<ComponentRef<typeof PopoverAnchor>>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -47,6 +54,7 @@ export function ContextUsagePopover({
   const restoreFocus = useRef(false);
   const suppressFocusOpen = useRef(false);
   const pointerDown = useRef(false);
+  const pinned = useRef(false);
   const known = observedKnown ?? (tokenCount > 0 && contextWindow > 0);
   const percentage = known ? (tokenCount / contextWindow) * 100 : 0;
 
@@ -65,6 +73,7 @@ export function ContextUsagePopover({
   const close = () => {
     cancelOpen();
     cancelClose();
+    pinned.current = false;
     if (open) setDismissedResult(controls?.result);
     setOpen(false);
   };
@@ -82,12 +91,19 @@ export function ContextUsagePopover({
   const closeAfterDelay = () => {
     cancelOpen();
     cancelClose();
+    if (pinned.current) return;
     closeTimer.current = setTimeout(() => {
-      if (!containsFocus(getActiveElement())) close();
+      if (!pinned.current && !containsFocus(getActiveElement())) close();
     }, 150);
   };
   const enterActions = () => {
-    if (!controls?.canCompress && !onOpenDetails) return false;
+    if (
+      !controls?.canCompress &&
+      !onOpenDetails &&
+      !onShowSnapshot &&
+      !(instructionsOpen && controls?.supportsCustomInstructions)
+    )
+      return false;
     cancelOpen();
     cancelClose();
     if (contentRef.current) {
@@ -101,6 +117,37 @@ export function ContextUsagePopover({
     }
     setOpen(true);
     return true;
+  };
+  const preserveFocus = () => {
+    if (contentRef.current?.contains(getActiveElement()))
+      contentRef.current.focus();
+  };
+  const focusAnchorForRestore = () => {
+    suppressFocusOpen.current = true;
+    anchorRef.current?.focus({ preventScroll: true });
+    suppressFocusOpen.current = false;
+  };
+  const closeFromAction = () => {
+    const shouldRestore = Boolean(
+      contentRef.current?.contains(getActiveElement()),
+    );
+    restoreFocus.current = false;
+    if (shouldRestore) focusAnchorForRestore();
+    close();
+  };
+  const openDetails = () => {
+    closeFromAction();
+    onOpenDetails?.();
+  };
+  const showSnapshot = () => {
+    closeFromAction();
+    onShowSnapshot?.();
+  };
+  const pinOpen = () => {
+    pinned.current = true;
+    cancelOpen();
+    cancelClose();
+    setOpen(true);
   };
 
   return (
@@ -149,17 +196,10 @@ export function ContextUsagePopover({
         }}
         onClick={() => {
           pointerDown.current = false;
-          if (
-            observedKnown !== undefined &&
-            !controls &&
-            !onOpenDetails &&
-            !showSnapshotHint &&
-            !open
-          ) {
-            cancelOpen();
-            cancelClose();
-            setOpen(true);
-          } else close();
+          cancelOpen();
+          cancelClose();
+          if (open && pinned.current) close();
+          else pinOpen();
         }}
         onKeyDown={(event) => {
           if (
@@ -191,8 +231,18 @@ export function ContextUsagePopover({
         data-web-shell-context-popover
         aria-label={t('contextUsage.title')}
         onOpenAutoFocus={(event) => {
-          if (!focusOnOpen.current) event.preventDefault();
+          if (!focusOnOpen.current) {
+            event.preventDefault();
+            return;
+          }
           focusOnOpen.current = false;
+          const first = contentRef.current?.querySelector<HTMLElement>(
+            'button:not(:disabled), textarea:not(:disabled)',
+          );
+          if (first) {
+            event.preventDefault();
+            first.focus();
+          }
         }}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
@@ -214,6 +264,10 @@ export function ContextUsagePopover({
             contentRef.current?.contains(getActiveElement()),
           );
         }}
+        onPointerDownOutside={(event) => {
+          if (anchorRef.current?.contains(event.target as Node))
+            event.preventDefault();
+        }}
         onFocusOutside={(event) => {
           if (containsFocus(event.target)) event.preventDefault();
         }}
@@ -221,10 +275,9 @@ export function ContextUsagePopover({
           if (['Tab', 'Enter', ' ', 'ArrowUp', 'ArrowDown'].includes(event.key))
             event.stopPropagation();
           if (event.key === 'Tab') {
-            const actions =
-              event.currentTarget.querySelectorAll<HTMLButtonElement>(
-                'button:not(:disabled)',
-              );
+            const actions = event.currentTarget.querySelectorAll<HTMLElement>(
+              'button:not(:disabled), textarea:not(:disabled)',
+            );
             if (actions.length === 0) {
               event.preventDefault();
               restoreFocus.current = true;
@@ -290,58 +343,18 @@ export function ContextUsagePopover({
             className="text-muted-foreground [&[role=alert]]:text-destructive"
           />
         )}
-        {(controls || onOpenDetails) && (
-          <div className="flex items-center gap-2 border-t pt-2">
-            {controls && (
-              <span
-                title={
-                  !controls.canCompress && !controls.compressing
-                    ? t('contextUsage.compressUnavailable')
-                    : undefined
-                }
-              >
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={!controls.canCompress}
-                  onClick={() => {
-                    if (contentRef.current?.contains(getActiveElement()))
-                      contentRef.current.focus();
-                    void controls.compress();
-                  }}
-                >
-                  {t(
-                    controls.compressing
-                      ? 'contextUsage.compressing'
-                      : 'contextUsage.compress',
-                  )}
-                </Button>
-              </span>
-            )}
-            {onOpenDetails && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  restoreFocus.current = Boolean(
-                    contentRef.current?.contains(getActiveElement()),
-                  );
-                  close();
-                  onOpenDetails();
-                }}
-              >
-                {t('contextUsage.viewDetails')}
-              </Button>
-            )}
-          </div>
-        )}
-        {showSnapshotHint && (
-          <div className={styles.contextTooltipHint}>
-            {t('contextUsage.viewInConversation')}
-          </div>
-        )}
+        <ContextCompressionActions
+          controls={controls}
+          onOpenDetails={onOpenDetails ? openDetails : undefined}
+          onShowSnapshot={onShowSnapshot ? showSnapshot : undefined}
+          preserveFocus={preserveFocus}
+          onRequestPin={pinOpen}
+          instructions={instructions}
+          onInstructionsChange={setInstructions}
+          getLatestInstructions={() => latestInstructions.current}
+          instructionsOpen={instructionsOpen}
+          onInstructionsOpenChange={setInstructionsOpen}
+        />
       </PopoverContent>
     </Popover>
   );

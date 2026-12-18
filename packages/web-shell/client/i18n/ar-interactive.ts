@@ -346,6 +346,33 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.result.emptyStream': 'مخرجات فارغة (0 بايت)',
   'managed.result.close': 'إغلاق المخرجات',
   'managed.result.refresh': 'تحديث المخرجات',
+  // `المخرجات` is already the panel title (`environment.artifacts`), so reuse
+  // the `workflow.deliverables.title` term to keep the two headings apart.
+  'managed.deliverables.groupDeliverables': (v) =>
+    `مخرجات الجلسة (${v?.count ?? 0})`,
+  'managed.deliverables.groupReferences': (v) => `المراجع (${v?.count ?? 0})`,
+  'managed.deliverables.truncatedNotice': (v) =>
+    `عرض أول ${arPlural(
+      v?.count,
+      '0 مخرجات',
+      'مخرج واحد',
+      'مخرجان',
+      `${v?.count ?? 0} مخرجات`,
+      `${v?.count ?? 0} مخرجًا`,
+      `${v?.count ?? 0} مخرج`,
+    )}؛ تم إخفاء العناصر الأقدم.`,
+  'managed.deliverables.previewTooLarge':
+    'يتجاوز محتوى الملف الحد الأقصى لحجم المعاينة المضمنة.',
+  'managed.deliverables.noticeOversized':
+    'يتجاوز محتوى الملف الحد الأقصى لحجم التنزيل؛ البيانات الوصفية فقط.',
+  'managed.deliverables.noticeUnavailable':
+    'محتوى المخرج غير متاح حالياً؛ البيانات الوصفية فقط.',
+  'managed.deliverables.noticeManaged':
+    'مخرج منطقي مُدار (بيانات وصفية فقط، لا يوجد محتوى ثنائي قابل للتنزيل).',
+  'managed.deliverables.field.id': 'المعرّف',
+  'managed.deliverables.field.path': 'المسار',
+  'managed.deliverables.field.managedId': 'المعرّف المُدار',
+  'managed.deliverables.turnHistory': 'سجل الأدوار',
   'managed.phase.created': 'تم الإنشاء',
   'managed.creationSkillsFromSettings':
     'تُضاف المهارات المفعّلة في صفحة المهارات إلى الجلسات المُدارة الجديدة. تحتفظ الجلسات الحالية بمهاراتها الأصلية.',
@@ -1099,6 +1126,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'common.all': 'الكل',
   'common.add': 'إضافة',
   'common.close': 'إغلاق',
+  'common.done': 'تم',
   'common.continue': 'متابعة',
   'common.current': 'الحالي',
   'common.disabled': 'معطّل',
@@ -1274,9 +1302,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'contextUsage.unattributed': 'غير منسوب',
   'contextUsage.noSession':
     'لا توجد جلسة نشطة بعد. أرسل رسالتك الأولى قبل عرض استخدام السياق.',
-  'contextUsage.accessibleUsage': (v) =>
-    `تم استخدام ${v?.['used'] ?? 0} من أصل ${v?.['total'] ?? 0} رمز`,
-  'contextUsage.viewInConversation': 'انقر لعرض التفصيل في المحادثة.',
   'daemon.title': 'حالة الخدمة الخلفية',
   'daemon.connection.title': 'الاتصالات',
   'daemon.connection.target': 'الهدف الحالي',
@@ -1369,6 +1394,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'daemon.runtime.memory': 'الذاكرة (RSS / heap)',
   'daemon.transport.title': 'النقل',
   'daemon.transport.restSse': 'تدفقات REST SSE',
+  'daemon.transport.sseAdmission': 'قبول SSE (المستخدم / الحد)',
   'daemon.transport.acpDisabled': 'نقل ACP معطّل',
   'daemon.transport.acpConnections': 'اتصالات ACP',
   'daemon.transport.acpStreams': 'تدفقات ACP (جلسة/SSE/WS)',
@@ -1628,6 +1654,16 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'editor.historyCancel': 'إلغاء',
   'editor.historyDeletePrompt': 'هل تريد إزالة هذا الإدخال من السجل؟',
   'editor.historyDeleteConfirm': 'إزالة',
+  'editor.longSessionHintShort': 'جرّب محادثة جديدة',
+  'editor.longSessionHint':
+    'المحادثة طويلة. قد تحصل على نتائج أفضل في محادثة جديدة.',
+  'editor.continuationTitle':
+    'متابعة المهمة في محادثة جديدة مع الإشارة إلى هذه المحادثة',
+  'editor.continuationPrompt': 'اقرأ المحادثة السابقة ثم تابع من حيث توقفنا.',
+  'editor.continuationUnavailable':
+    'تعذرت قراءة المحادثة السابقة. أعد المحاولة أو أزل الإشارة.',
+  'editor.continuationAttachments':
+    'يمكن نقل النص ومراجع الملفات فقط. راجع المرفقات الأخرى أولا.',
   'editor.newSessionSuggestionTitle': 'يبدو هذا موضوعًا جديدًا',
   'editor.newSessionSuggestionStart': 'إرسال في جلسة جديدة',
   'editor.btwSuggestionTitle': 'يبدو هذا سؤالًا جانبيًا',
@@ -2150,7 +2186,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.more': 'المزيد',
   'sidebar.navigation': 'التنقل الرئيسي',
   'sidebar.toggleMenu': 'تبديل القائمة',
-  'sidebar.newChat': 'دردشة جديدة',
   'sidebar.newTask': 'جلسة جديدة',
   'sidebar.newWorktreeTask': 'جلسة شجرة عمل جديدة',
   'sidebar.moveWorkspaceUp': 'تحريك لأعلى',
@@ -2555,6 +2590,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
       `${v?.['count']} عميل`,
     ),
   'sidebar.running': 'قيد التشغيل',
+  'retryStatus.compact': (v) => {
+    const reason = v?.['reason'];
+    return `إعادة المحاولة (${v?.attempt ?? 0}/${v?.maxRetries ?? 0}${reason ? ` · ${reason}` : ''})`;
+  },
   'sidebar.activeWork': 'عمل نشط',
   'sidebar.activityUnknown': 'نشاط الخلفية غير معروف',
   'sidebar.waitingForApproval': 'في انتظار الموافقة',
@@ -3631,13 +3670,14 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'model.recent': 'المستخدمة مؤخرًا',
   'model.pin': 'إضافة إلى المفضلة',
   'model.unpin': 'إزالة من المفضلة',
-  'model.shortcuts': 'اختصارات النماذج',
   'model.section': 'النموذج',
   'model.search': 'البحث عن النماذج',
   'reasoning.options': 'الخيارات',
   'reasoning.thinking': 'التفكير',
   'reasoning.thinkingOff': 'إيقاف التفكير',
   'reasoning.effort': 'الجهد',
+  'reasoning.effort.none': 'إيقاف',
+  'reasoning.effort.default': 'تشغيل',
   'reasoning.effort.low': 'منخفض',
   'reasoning.effort.medium': 'متوسط',
   'reasoning.effort.high': 'مرتفع',
@@ -3990,6 +4030,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'status.disconnected': 'غير متصل',
   'stream.cancel': 'esc للإلغاء',
   'stream.cancelArmed': 'اضغط Esc مرة أخرى للإيقاف',
+  'stream.retryNow': 'أعد المحاولة الآن',
+  'stream.retryStatus': (v) =>
+    `إعادة المحاولة ${v?.['attempt'] ?? 0}/${v?.['maxRetries'] ?? 0} · ${v?.['remaining'] ?? '0s'}`,
+  'stream.retryStatusTitle': (v) =>
+    `إعادة المحاولة ${v?.['attempt'] ?? 0} من ${v?.['maxRetries'] ?? 0} خلال ${v?.['remaining'] ?? '0s'}`,
   'stream.tokens': (v) => `${v?.['count'] ?? 0} رمز`,
   'waitingGame.title': 'استرخِ قليلًا',
   'waitingGame.activityTitle': 'نشاط الأسئلة والأجوبة',
@@ -5207,6 +5252,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'تجاهل المسودة؛ الإبقاء على الإصدارات المحفوظة',
   'managed.install.discarded':
     'تم تجاهل المسودة. تبقى أي مراجعات محفوظة للحزم أو الإعدادات متاحة في مساحة العمل هذه.',
+  'restartRecovery.dismiss': 'تجاهل',
+  'restartRecovery.dismissAll': 'تجاهل الكل',
+  'restartRecovery.dismissFailed': 'تعذر التجاهل',
+  'restartRecovery.dismissBatchStopped':
+    'لا يوجد رد من daemon. قد تكون عمليات التجاهل السابقة قد حُفظت بالفعل؛ حدّث القائمة قبل إعادة المحاولة.',
   'markdownTable.readability.cellDialogTitle': (v) =>
     v?.column ? `قيمة الحقل الحالية · ${v.column}` : 'قيمة الحقل الحالية',
 };
