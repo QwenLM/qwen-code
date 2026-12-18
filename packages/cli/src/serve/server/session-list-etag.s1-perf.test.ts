@@ -471,6 +471,79 @@ describe('session-list S1 ETag & sidecar performance regressions', () => {
     ).toBeUndefined();
   });
 
+  it('refuses memoization on a settled cron stamp mismatch at the record boundary', async () => {
+    const taskSid = '550e8400-e29b-41d4-a716-446655440906';
+    await writeTranscript(chatsDir, workspaceCwd, taskSid, {
+      sourceType: 'scheduled_task',
+      sourceId: 'task-adj',
+      includeUserPrompt: false,
+    });
+    const cronFile = Storage.runWithResolvedRuntimeBaseDir(runtimeBaseDir, () =>
+      getCronFilePath(workspaceCwd),
+    );
+    await fs.mkdir(path.dirname(cronFile), { recursive: true });
+    await fs.writeFile(cronFile, '[]');
+    await new Promise((r) => setTimeout(r, 80));
+    const { get } = makeApp();
+    const url = `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?size=20`;
+    const warm = await get(url).expect(200);
+    await new Promise((r) => setTimeout(r, 80));
+    await get(url).set('If-None-Match', warm.headers['etag'] as string);
+    await new Promise((r) => setTimeout(r, 80));
+
+    const ctx: SessionListEtagContext = {
+      bridge,
+      workspaceCwd,
+      runtimeBaseDir,
+      worktreeRoot: undefined,
+      usePersisted: true,
+      liveOnly: false,
+      mergeLive: true,
+      allowSidecarWrite: true,
+      options: { size: 20 },
+    };
+    const capture = await captureSessionListEtagBefore(ctx);
+    const replacement = path.join(tmpRoot, 'adj-replacement.json');
+    await fs.writeFile(replacement, '[{"id":"adj"}]');
+    await new Promise((r) => setTimeout(r, 80));
+    await fs.rename(replacement, cronFile);
+    // rename bumps ctime, so let the replacement settle before placing the
+    // settle reference after the swap.
+    await new Promise((r) => setTimeout(r, 80));
+    // Coarse-clock adjudication: the stamp was read before the swap but the
+    // settle reference lands after it, so only stamp equality can refuse.
+    capture.startedAtMs = Date.now();
+    const liveVersions = getPersistedSessionListCacheVersions({
+      runtimeBaseDir: capture.resolvedRuntimeBaseDir,
+      workspaceCwd,
+      archiveState: capture.archiveState,
+    });
+    expect(liveVersions).toBeDefined();
+    await recordSessionListResponseEtag(
+      ctx,
+      capture,
+      {
+        sessions: [
+          {
+            sessionId: taskSid,
+            workspaceCwd,
+            createdAt: '2026-06-01T00:00:00.000Z',
+            clientCount: 0,
+            hasActivePrompt: false,
+            sourceType: 'scheduled_task',
+            sourceId: 'task-adj',
+          },
+        ],
+      },
+      'W/"sl-adj-stamp"',
+      [],
+      liveVersions!,
+    );
+    expect(
+      await tryFastSessionListNotModified('W/"sl-adj-stamp"', ctx),
+    ).toBeUndefined();
+  });
+
   it('skips fast-304 memoization when readCronTasks fails on a settled corrupt cron file', async () => {
     const taskSid = '550e8400-e29b-41d4-a716-446655440904';
     await writeTranscript(chatsDir, workspaceCwd, taskSid, {
@@ -593,7 +666,7 @@ describe('session-list S1 ETag & sidecar performance regressions', () => {
     await new Promise((r) => setTimeout(r, 80));
 
     const { get } = makeApp();
-    const url = `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?size=50`;
+    const url = `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?size=100`;
     const cold = await get(url).expect(200);
     const etag = cold.headers['etag'] as string;
     await new Promise((r) => setTimeout(r, 80));
@@ -601,10 +674,13 @@ describe('session-list S1 ETag & sidecar performance regressions', () => {
     await get(url).set('If-None-Match', etag).expect(304);
     await new Promise((r) => setTimeout(r, 80));
 
-    // Cold module-level resolution cache + sequential 32-worker waves is the
-    // only shape where the request-scoped ancestor cache saves lstats; a warm
-    // module cache or a single wave would mask it on both arms.
-    clearSessionListEtagCache();
+    // Measure a confirmed FAST 304 (lookup never runs): the request-scoped
+    // ancestor cache inside worktreeTargetsStillMatch must dedupe the shared
+    // ancestors across the sequential 32-worker waves of this validation.
+    const fastLookupSpy = vi.spyOn(
+      PersistedSessionListCache.prototype,
+      'lookup',
+    );
     const origLstat = fs.lstat.bind(fs);
     const lstatCounts = new Map<string, number>();
     const lstatSpy = vi.spyOn(fs, 'lstat').mockImplementation((async (
@@ -618,6 +694,7 @@ describe('session-list S1 ETag & sidecar performance regressions', () => {
 
     try {
       await get(url).set('If-None-Match', etag).expect(304);
+      expect(fastLookupSpy).not.toHaveBeenCalled();
       // Every shared ancestor along `.qwen/worktrees` must be lstat'd exactly
       // once per validation pass, not once per worktree target.
       expect(lstatCounts.get(wtRoot)).toBe(1);
@@ -625,6 +702,7 @@ describe('session-list S1 ETag & sidecar performance regressions', () => {
       expect(lstatCounts.get(workspaceCwd)).toBe(1);
     } finally {
       lstatSpy.mockRestore();
+      fastLookupSpy.mockRestore();
     }
 
     // Swapping grandparent `.qwen` to a symlink must still invalidate on the
