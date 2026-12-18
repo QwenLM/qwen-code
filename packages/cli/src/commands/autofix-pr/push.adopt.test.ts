@@ -714,6 +714,84 @@ describe.skipIf(process.platform === 'win32')(
       expect(threadResolved('PRRT_901')).toBe(false);
     });
 
+    it('adopts a merge commit this round created with a clean git merge', async () => {
+      await cli(
+        'prepare',
+        '7',
+        '--repo',
+        'o/r',
+        '--host',
+        'ghe.example.com',
+        '--in-place',
+      );
+      const [snap] = await cli('snapshot', '7');
+      const roundId = snap['roundId'] as string;
+      const paths = autofixPrPaths(clone, 7);
+
+      // This round's own fix, then an advancing PR head. The skill tells the
+      // round to merge that head rather than rebase it, and a clean
+      // `git merge --no-edit` writes `merge …: Merge made by the 'ort'
+      // strategy.` — a commit this checkout created whose reflog subject never
+      // says `commit`, so it is this round's work with no `commit` entry to
+      // witness it.
+      commitFix(
+        clone,
+        'export const sum = (a, b) => a + b;\n',
+        'Fix off-by-one',
+      );
+      pushFromElsewhere('unrelated.txt', 'Unrelated README');
+      run(clone, 'fetch', '-q', 'origin', 'feat');
+      run(clone, 'merge', '--no-edit', 'FETCH_HEAD');
+      const mergeSha = run(clone, 'rev-parse', 'HEAD');
+      // Two parents: a merge commit created here, not a fast-forward onto a
+      // commit made elsewhere.
+      expect(
+        run(clone, 'rev-list', '--parents', '-n', '1', 'HEAD').split(' '),
+      ).toHaveLength(3);
+      run(clone, 'push', '-q', 'origin', 'HEAD:refs/heads/feat');
+
+      const [synced] = await cli('sync', '7');
+      expect(synced).toMatchObject({
+        synced: true,
+        headSha: mergeSha,
+        alreadyOnRemote: true,
+      });
+
+      const [adopted] = await cli(
+        'push',
+        '7',
+        '--adopt',
+        '--snapshot-round',
+        roundId,
+      );
+      expect(adopted).toMatchObject({
+        pushed: false,
+        adopted: true,
+        sha: mergeSha,
+      });
+      expect(readState(paths.statePath)!.lastPush).toEqual({
+        sha: mergeSha,
+        snapshotRoundId: roundId,
+      });
+
+      const planPath = writePlan({
+        replies: [
+          {
+            replyTo: 901,
+            body: `Fixed in ${mergeSha.slice(0, 7)}.`,
+            handled: ['PRRC_901'],
+            resolve: true,
+          },
+        ],
+      });
+      const [replied] = await cli('reply', '7', planPath);
+      expect(replied).toMatchObject({
+        resolvedThreads: ['PRRT_901'],
+        resolveSkipped: [],
+      });
+      expect(threadResolved('PRRT_901')).toBe(true);
+    });
+
     it("refuses a foreign revert pushed on top of this round's own commit", async () => {
       await cli(
         'prepare',

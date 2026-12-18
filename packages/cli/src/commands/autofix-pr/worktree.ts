@@ -630,17 +630,20 @@ export function hasUncommittedChanges(worktreePath: string): boolean {
 /**
  * Whether this checkout created `head` itself, in the round that started at
  * `roundStartedAt`, which also has to be ahead of `base`. HEAD's reflog is the
- * witness: git writes a `commit…` entry only for a commit made here, and a
- * `pull`/`merge`/`checkout`/`reset` entry for one that arrived from elsewhere
- * — the difference ancestry and the remote cannot tell, since a commit another
- * client fetched into this checkout is indistinguishable by content from one
- * this checkout made. The head, not merely some commit between: a foreign
+ * witness: git writes a `commit…` entry for a commit made here, and a
+ * `merge`/`pull` entry for one made here that merged, while a fast-forwarding
+ * `merge`/`pull`, a `checkout` and a `reset` are a head that arrived from
+ * elsewhere — the difference ancestry and the remote cannot tell, since a
+ * commit another client fetched into this checkout is indistinguishable by
+ * content from one this checkout made. The head, not merely some commit
+ * between: a foreign
  * revert pushed on top of this round's own fix leaves that fix inside the
  * range, and adopting the revert would resolve the threads it undid. That
  * round's head, not any commit this checkout ever made: an earlier round's
  * commit stays in the reflog, and once it reaches the PR branch it is a
  * descendant of the current snapshot head like this round's own — adopting it
- * would resolve the threads of a round that never made it. A null
+ * would resolve the threads of a round that never made it. The round is dated
+ * to whole seconds, the only granularity a reflog entry carries. A null
  * `roundStartedAt` (no snapshot to date the round by), like any git answer that
  * is not a clear yes, is false: a caller that grants review-thread resolution
  * on it fails closed.
@@ -670,19 +673,31 @@ export function createdInCheckout(
   } catch {
     return false;
   }
-  // A reflog time is whole seconds, so the round's start is compared in the
-  // same unit: a commit made in the second the snapshot read the PR is this
-  // round's.
   const roundStart = Math.floor(roundStartedAt / 1000);
   for (const line of log.split('\n')) {
     const tab = line.indexOf('\t');
-    // `commit`, `commit (amend)`, `commit (merge)`: git's own entries for a
-    // commit made here. Lossy decoding is fine — only the SHA before the tab
-    // and the first six bytes of the subject are read.
+    if (tab <= 0 || line.slice(0, tab) !== head) continue;
+    // git's entries for a commit made here: `commit`, `commit (amend)`,
+    // `commit (merge)`, and a `merge`/`pull` that produced a merge commit —
+    // what the clean `git merge --no-edit` the skill prescribes for an
+    // advancing PR head writes, whose subject never says `commit`. A
+    // fast-forward moves HEAD onto a commit made elsewhere, so it does not
+    // count, and requiring git's own `Merge made by` marker keeps a future
+    // wording change failing closed rather than open. Lossy decoding is fine —
+    // the SHA before the tab and these ASCII subjects are all that is read.
+    const subject = line.slice(tab + 1, line.lastIndexOf('\t'));
+    const createdMerge =
+      (subject.startsWith('merge ') || subject.startsWith('pull ')) &&
+      subject.includes('Merge made by') &&
+      !subject.endsWith(': Fast-forward');
+    // A reflog time is whole seconds, so the round's start is compared in the
+    // same unit: a commit made in the second the snapshot read the PR is this
+    // round's. That second cannot be split — refusing it refuses ordinary
+    // rounds, whose snapshot and own fix commit routinely share one, and
+    // nothing else in the reflog orders an entry against a millisecond read.
+    // NaN never compares true, so an undatable entry is not this round's.
     if (
-      tab > 0 &&
-      line.startsWith('commit', tab + 1) &&
-      line.slice(0, tab) === head &&
+      (subject.startsWith('commit') || createdMerge) &&
       entrySeconds(line) >= roundStart
     ) {
       return true;
