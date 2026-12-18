@@ -2467,7 +2467,11 @@ export async function runNonInteractive(
                 if (outputFormat === OutputFormat.TEXT) {
                   process.stderr.write(`${errorText}\n`);
                 }
-                throw new AlreadyReportedError(errorText);
+                throw new AlreadyReportedError(
+                  errorText,
+                  1,
+                  event.value.error.status,
+                );
               }
             },
             onRoundEnd: () => {
@@ -3491,6 +3495,10 @@ export async function runNonInteractive(
             apiDurationMs: totalApiDurationMs,
             numTurns: turnCount,
             errorMessage: message,
+            ...(error instanceof AlreadyReportedError &&
+            error.status !== undefined
+              ? { errorStatus: error.status }
+              : {}),
             usage,
             stats,
           });
