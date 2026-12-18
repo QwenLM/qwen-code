@@ -81,6 +81,19 @@ async function start(remote = false) {
   const lookup = vi
     .fn<() => WorkspaceRuntime | undefined>()
     .mockReturnValue(scope.runtime);
+  const warn = vi.fn();
+  const daemonLog = {
+    info: vi.fn(),
+    warn,
+    error: vi.fn(),
+    raw: vi.fn(),
+    setPort: vi.fn(),
+    getLogPath: () => '',
+    getDaemonId: () => '',
+    getStatus: vi.fn(),
+    flush: vi.fn(async () => {}),
+    close: vi.fn(async () => {}),
+  };
   registerSessionSupervisorRoutes(app, {
     archiveCoordinator: new SessionArchiveCoordinator(),
     isLiveSessionActive: () => false,
@@ -91,6 +104,7 @@ async function start(remote = false) {
         runtime: scope.runtime,
       }),
     },
+    daemonLog: daemonLog as never,
     runtimeToken: 'test',
     strictGate: (req, res, next) => {
       if (req.headers['x-deny']) res.sendStatus(401);
@@ -140,6 +154,7 @@ async function start(remote = false) {
     confirm,
     watches,
     cursor,
+    warn,
   };
 }
 
@@ -394,7 +409,7 @@ describe('Session Supervisor HTTP', () => {
     expect(followUp).not.toHaveBeenCalled();
   });
   it('retains first-batch credentials through 100 sessions, without reissuing consumed tokens', async () => {
-    const { post, scope, triage, confirm, followUp } = await start();
+    const { post, scope, triage, confirm, followUp, warn } = await start();
     const ids = Array.from({ length: 100 }, (_, i) => (i ? `s${i}` : 's'));
     const evidenceVersion = 'hundred-session-round';
     let roundId = 'new';
@@ -418,6 +433,10 @@ describe('Session Supervisor HTTP', () => {
       if (offset === 24) {
         triage.mockRejectedValueOnce(new Error('temporary'));
         expect((await post(request)).status).toBe(502);
+        expect(warn).toHaveBeenCalledWith('session supervisor triage failed', {
+          workspaceId: 'secondary',
+          errorName: 'Error',
+        });
       }
       const response = await post(request);
       expect(response.status).toBe(200);

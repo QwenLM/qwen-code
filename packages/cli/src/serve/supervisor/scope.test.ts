@@ -29,6 +29,10 @@ import {
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
 import { createSupervisorScope } from './scope.js';
+import {
+  SUPERVISOR_APPEND_OVERLAP_BYTES,
+  SUPERVISOR_TAIL_BYTES,
+} from './snapshot.js';
 
 const sessionId = randomUUID();
 const workspaceId = 'secondary';
@@ -239,13 +243,13 @@ it('bounds production reads on 100 MiB, caches per runtime and reads a new turn 
     incomplete: false,
   });
   expect(next.version).not.toBe(cold!.sessions[0].version);
-  expect(bytes).toBe(Buffer.byteLength(pair) + 1);
+  expect(bytes).toBe(Buffer.byteLength(pair) + SUPERVISOR_APPEND_OVERLAP_BYTES);
   bytes = 0;
   Object.assign(runtime, { trusted: false });
   expect(await read()).toBeUndefined();
   Object.assign(runtime, { trusted: true });
   expect((await read())?.sessions[0]).toEqual(next);
-  expect(bytes).toBe(65536);
+  expect(bytes).toBe(SUPERVISOR_TAIL_BYTES);
 }, 20000);
 
 it('invalidates the selected evidence on replacement, truncation and torn appends', async () => {
@@ -264,6 +268,65 @@ it('invalidates the selected evidence on replacement, truncation and torn append
   expect((await read()).incomplete).toBe(false);
   await appendFile(file, '{');
   expect((await read()).lastReply).toBeUndefined();
+});
+
+it('negatively caches unchanged failed transcript scans until the file changes', async () => {
+  let bytes = 0;
+  const original = io.readRangeAsync;
+  vi.spyOn(io, 'readRangeAsync').mockImplementation(async (...args) => {
+    const count = await original(...args);
+    bytes += count;
+    return count;
+  });
+  const { readAuthorizedScope } = createSupervisorScope();
+  const read = async () =>
+    (await readAuthorizedScope(runtime, selection, signal))!.sessions[0];
+  const valid = await readFile(file, 'utf8');
+  await appendFile(file, '{');
+  bytes = 0;
+  expect((await read()).lastReply).toBeUndefined();
+  expect(bytes).toBeGreaterThan(0);
+  bytes = 0;
+  expect((await read()).lastReply).toBeUndefined();
+  expect(bytes).toBe(0);
+  await writeFile(file, valid);
+  bytes = 0;
+  expect((await read()).lastReply).toBe('Draft only');
+  expect(bytes).toBeGreaterThan(0);
+});
+
+it('forwards invalid model items to the configured callback', async () => {
+  transport.mockImplementationOnce(async (_url, init) => {
+    const { messages } = JSON.parse(String(init.body));
+    const [{ version }] = JSON.parse(messages[1].content);
+    return Response.json({
+      choices: [
+        {
+          message: {
+            role: 'assistant',
+            content: JSON.stringify([
+              {
+                sessionId,
+                workspaceId,
+                version,
+                category: 'followup',
+                reason: 'Not present in evidence',
+              },
+            ]),
+          },
+        },
+      ],
+    });
+  });
+  const onInvalid = vi.fn();
+  const { readAuthorizedScope, triage } = createSupervisorScope({ onInvalid });
+  const scope = await readAuthorizedScope(runtime, selection, signal);
+  await triage(scope!, signal);
+  expect(onInvalid).toHaveBeenCalledWith({
+    workspaceId,
+    sessionId,
+    reason: 'ungrounded_reason',
+  });
 });
 
 it('checks scope, canonical IDs, bounds, model and cancellation before listing', async () => {

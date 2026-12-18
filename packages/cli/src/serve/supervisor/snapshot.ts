@@ -44,7 +44,8 @@ export interface SupervisorSnapshot {
 }
 
 const PAGE_SIZE = 100;
-const TAIL_BYTES = 64 * 1024;
+export const SUPERVISOR_TAIL_BYTES = 64 * 1024;
+export const SUPERVISOR_APPEND_OVERLAP_BYTES = 1;
 
 function edge(text: string, budget: number, tail = false) {
   const chars = Array.from(tail ? text.slice(-budget) : text.slice(0, budget));
@@ -119,8 +120,8 @@ async function* records(
     // Include the previous newline: an appended turn may stand on its own.
     const start = Math.max(
       floor,
-      end - TAIL_BYTES,
-      end > previousSize ? previousSize - 1 : 0,
+      end - SUPERVISOR_TAIL_BYTES,
+      end > previousSize ? previousSize - SUPERVISOR_APPEND_OVERLAP_BYTES : 0,
     );
     const block = Buffer.alloc(end - start);
     if (
@@ -203,7 +204,7 @@ async function scan(
   let terminal: string | undefined;
   let historyPromptId: string | undefined;
   let unfinished = false;
-  const long = size > TAIL_BYTES;
+  const long = size > SUPERVISOR_TAIL_BYTES;
   const policy = { analysisOnly: long };
   for await (const record of records(file, size, previousSize, signal)) {
     if (
@@ -290,14 +291,25 @@ type Evidence = Awaited<ReturnType<typeof scan>> & {
   identity: string;
   size: number;
 };
-export type SnapshotCache = Map<string, Evidence>;
+interface FailedScan {
+  digest: string;
+  identity: string;
+  size: number;
+  scanFailed: true;
+}
+type CachedScan = Evidence | FailedScan;
+export type SnapshotCache = Map<string, CachedScan>;
+
+function isFailedScan(scan: CachedScan): scan is FailedScan {
+  return 'scanFailed' in scan;
+}
 
 async function readTail(
   chats: string,
   row: BridgeSessionSummary,
-  previous?: Evidence,
+  previous?: CachedScan,
   signal?: AbortSignal,
-): Promise<Evidence | undefined> {
+): Promise<CachedScan | undefined> {
   const path = join(chats, `${row.sessionId}.jsonl`);
   try {
     const file = await openNoFollowWithParentIdentity(path, {
@@ -322,15 +334,38 @@ async function readTail(
       ]);
       const digest = revision(current);
       const prior = previous?.identity === identity ? previous : undefined;
-      const evidence =
-        prior?.digest === digest
-          ? prior
-          : {
-              identity,
-              digest,
+      let entry: CachedScan;
+      if (prior?.digest === digest) {
+        entry = prior;
+      } else {
+        try {
+          entry = {
+            identity,
+            digest,
+            size,
+            ...(await scan(
+              file,
               size,
-              ...(await scan(file, size, prior?.size ?? 0, row, signal)),
-            };
+              prior && !isFailedScan(prior) ? prior.size : 0,
+              row,
+              signal,
+            )),
+          };
+        } catch {
+          if (signal?.aborted) return;
+          const latest = await lstat(path, { bigint: true }).catch(
+            () => undefined,
+          );
+          if (
+            !latest ||
+            !latest.isFile() ||
+            latest.nlink !== 1n ||
+            revision(latest) !== digest
+          )
+            return;
+          return { scanFailed: true, identity, digest, size };
+        }
+      }
       const latest = await lstat(path, { bigint: true });
       if (
         !latest.isFile() ||
@@ -338,7 +373,7 @@ async function readTail(
         revision(latest) !== digest
       )
         return;
-      return evidence;
+      return entry;
     } finally {
       await file.close();
     }
@@ -460,22 +495,18 @@ export async function readSelectedSnapshot(
   cache?: SnapshotCache,
   signal?: AbortSignal,
 ): Promise<SupervisorSnapshot> {
-  const evidence = await readTail(
-    chats,
-    row,
-    cache?.get(row.sessionId),
-    signal,
-  );
+  const cached = await readTail(chats, row, cache?.get(row.sessionId), signal);
+  const evidence = cached && !isFailedScan(cached) ? cached : undefined;
   if (cache) {
     cache.delete(row.sessionId);
-    if (evidence) cache.set(row.sessionId, evidence);
+    if (cached) cache.set(row.sessionId, cached);
     if (cache.size > PAGE_SIZE) cache.delete(cache.keys().next().value!);
   }
   return project(workspaceId, row, evidence, false);
 }
 
 export function createSupervisorSnapshotCollector(runtime: WorkspaceRuntime) {
-  let cache = new Map<string, Evidence>();
+  let cache = new Map<string, CachedScan>();
   return async (cursor?: string) => {
     const {
       workspaceId,
@@ -526,7 +557,7 @@ export function createSupervisorSnapshotCollector(runtime: WorkspaceRuntime) {
       },
     );
     const snapshots: SupervisorSnapshot[] = [];
-    const next = new Map<string, Evidence>();
+    const next = new Map<string, CachedScan>();
     for (const row of page.sessions.slice(0, PAGE_SIZE)) {
       generationGuard?.assertOpen();
       if (
@@ -535,8 +566,9 @@ export function createSupervisorSnapshotCollector(runtime: WorkspaceRuntime) {
         !isValidSessionId(row.sessionId)
       )
         continue;
-      const evidence = await readTail(chats, row, cache.get(row.sessionId));
-      if (evidence) next.set(row.sessionId, evidence);
+      const cached = await readTail(chats, row, cache.get(row.sessionId));
+      if (cached) next.set(row.sessionId, cached);
+      const evidence = cached && !isFailedScan(cached) ? cached : undefined;
       snapshots.push(
         project(workspaceId, row, evidence, !!page.liveMergeFailed),
       );

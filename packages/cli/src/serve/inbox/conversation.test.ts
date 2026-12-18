@@ -19,6 +19,7 @@ import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createInboxConversation } from './conversation.js';
 import {
+  complete,
   completeSupervisor,
   type CompletionError,
   inboxRoutes,
@@ -622,5 +623,60 @@ it('supports Anthropic routes over loopback in inbox conversation without breaki
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+it('rejects explicit non-STOP Gemini finishReason values for supervisor completion only', async () => {
+  const [route] = inboxRoutes({
+    modelProviders: {
+      gemini: [
+        {
+          id: 'gemini-test',
+          name: 'Gemini Test',
+          envKey: 'GEMINI_KEY',
+          baseUrl: 'https://gemini.example/v1beta',
+        },
+      ],
+    },
+    env: { GEMINI_KEY: 'gemini-secret' },
+  });
+  const fetchMock = vi.fn();
+  vi.stubGlobal('fetch', fetchMock);
+  const reply = (finishReason?: string) =>
+    Response.json({
+      candidates: [
+        {
+          content: { role: 'model', parts: [{ text: 'ok' }] },
+          ...(finishReason ? { finishReason } : {}),
+        },
+      ],
+    });
+  for (const finishReason of ['STOP', undefined]) {
+    fetchMock.mockResolvedValueOnce(reply(finishReason));
+    await expect(
+      completeSupervisor(
+        route,
+        [{ role: 'user', content: 'hi' }],
+        new AbortController().signal,
+      ),
+    ).resolves.toBe('ok');
+  }
+  for (const finishReason of ['MAX_TOKENS', 'SAFETY']) {
+    fetchMock.mockResolvedValueOnce(reply(finishReason));
+    await expect(
+      completeSupervisor(
+        route,
+        [{ role: 'user', content: 'hi' }],
+        new AbortController().signal,
+      ),
+    ).rejects.toMatchObject({ code: 'invalid' });
+    fetchMock.mockResolvedValueOnce(reply(finishReason));
+    await expect(
+      complete(
+        route,
+        [{ role: 'user', content: 'hi' }],
+        new AbortController().signal,
+      ),
+    ).resolves.toBe('ok');
   }
 });

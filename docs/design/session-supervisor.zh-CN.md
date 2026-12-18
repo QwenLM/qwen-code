@@ -22,7 +22,7 @@
 
 ### 采集与倒序扫描
 
-- 每代 runtime 维护一个 `createSupervisorSnapshotCollector(runtime)`。调用方授权单个活跃可信 runtime 并管理其生命周期。不加载或刷新会话，不替换其他 runtime，拒绝不可信或已关闭的代次。
+- 保留导出的 `createSupervisorSnapshotCollector` 作为由 `snapshot.test.ts` 覆盖的分页目录收集接缝；V1 请求路径通过 `readSelectedSnapshot` 读取显式选定的 ID。每个收集器调用方授权单个活跃可信 runtime 并管理其生命周期。不加载或刷新会话，不替换其他 runtime，拒绝不可信或已关闭的代次。
 - 目录分页复用未归档合并目录（每页最多 100 条，关闭提示及活跃时间回写）。由于目录补全会跟随侧文件软链，每页前检查最多 50,000 个目录项，遇到超限或非普通 JSON/JSONL 文件即拒绝采集。此设计假设 runtime 目录可信，不防并发替换文件系统对象。
 - V1 显式选取绕过目录分页：读取前校验 1–24 个互异规范 ID 与可信代次，在该 runtime 核验在线归属与未归档转录的引用元数据，排除隐藏及退役会话，仅读取已选会话的侧文件与有界对话尾部。归属缺失或不唯一则整批拒绝。
 - 按 64 KiB 分块倒读 JSONL 转录至最近一条普通用户边界或清空/回退记录（取代固定 64 KiB 尾读），投影前核验会话与工作区/worktree 身份、JSONL 分帧和 UTF-8。每次查找上限 16 MiB，单条记录上限 4 MiB，绝不跨越无法解析的记录猜测。短历史仍校验全文。
@@ -33,7 +33,7 @@
 - `snapshot.ts` 先对可见对话脱敏再采样。脱敏依赖启发式规则，所有摘录仍是不可信数据。
 - 当末轮对话任一字段序列化超过 1,024 字节的授权限制时，仅恢复只读分析资格而不扩大执行权限：JSON UTF-8（含引号与转义）目标限 2,048 字节、答复限 4,096 字节。保留首尾，并尽可能保留有界的中段阻塞、失败或待确认片段，不连续处显式以 `[omitted]` 分隔。
 - 长历史与可见投影保留 `analysisOnly: true`，超过 1,024 字节授权限制即使采样后装得下也设此标记。缺失、损坏或未完成对话对仍判 `incomplete`。签发凭证与发送准入两处均拒绝 `analysisOnly` 证据。
-- `scope.ts` 每个 runtime 最多保留 100 条脱敏缓存。每次安全重开，比对文件身份、大小与纳秒变更时间，`version` 绑定此修订及当前状态。追加时优先扫描新记录，依赖旧证据前重新校验。每次复核来源授权、实时状态与 PR 信号，读取失败或撤权即丢弃缓存。
+- `scope.ts` 每个 runtime 最多保留 100 条脱敏缓存。每次安全重开，比对文件身份、大小与纳秒变更时间，`version` 绑定此修订及当前状态。追加时优先扫描新记录，依赖旧证据前重新校验。每次复核来源授权、实时状态与 PR 信号；对未变化的失败扫描按身份与修订摘要做负缓存，撤权即丢弃缓存。
 
 ## 语义分诊与校验
 
@@ -63,7 +63,7 @@
   - `workspaceId` 或 `version` 与输入不匹配判为 `mismatched_reference`。
   - `followUpIntent` 出现在非 `followup` 类别或不在允许枚举内判为 `invalid_intent`。
   - `reason` 必须是 `lastReply`（按 `[omitted]` 切分，禁止跨省略符）或 `prSignals` 的原样连续子串，否则判为 `ungrounded_reason`。
-- 提供可选的脱敏回调 `onInvalid?: (event: { workspaceId: string; sessionId: string; reason: SupervisorInvalidReason }) => void`，仅传递 7 选 1 受控枚举原因（`malformed_json`、`invalid_schema`、`duplicate_id`、`missing_item`、`mismatched_reference`、`invalid_intent`、`ungrounded_reason`）。绝不向 HTTP 响应、SDK 类型或日志泄露模型原文与提供方错误详情。
+- 提供可选的脱敏回调 `onInvalid?: (event: { workspaceId: string; sessionId: string; reason: SupervisorInvalidReason }) => void`，仅传递 7 选 1 受控枚举原因（`malformed_json`、`invalid_schema`、`duplicate_id`、`missing_item`、`mismatched_reference`、`invalid_intent`、`ungrounded_reason`）。绝不向 HTTP 响应、SDK 类型或日志泄露模型原文与提供方错误详情。守护进程中，作用域构造将 `onInvalid` 接入 `daemonLog`，仅记录上述受控枚举字段；路由 catch 分支在返回 502/503 前只记录错误名。
 - 对 `excerpted: true` 证据仅在摘录明确说明已交付且无遗留工作时允许保留 `completed`。仅在 `unknown` 类别附加可选 `diagnostic`：`insufficient` 与 `uncertain` 为终态；`rateLimited`、`timeout`、`unavailable` 与 `invalid` 为可重试。
 - 内存按工作区、会话、版本、证据（含 `excerpted`）及含凭证指纹的实际模型路由缓存最多 256 个终态结论（含已校验的 `uncertain` 与 `followUpIntent`）。绝不缓存传输或校验失败，也不持久化提示词或凭证。
 
@@ -78,7 +78,7 @@
   - 原生 Anthropic 域名（`api.anthropic.com` 或 `*.anthropic.com`）：发送 `x-api-key: <apiKey>` 与真实 `QwenCode` `User-Agent`，不发送 `Authorization` 与 `x-app`。
   - 非原生代理（如 IdeaLab、本地回环）：发送 `Authorization: Bearer <apiKey>`、`x-app: cli` 与 `claude-cli/<version> (external, cli)` `User-Agent`，不发送 `x-api-key`。
 - 请求体将 `system` 消息提升到 Anthropic 顶层 `system` 字符串（Gemini 使用 `systemInstruction`），`messages`/`contents` 仅含 `user`/`assistant` 轮次，各协议路由统一使用 8192 输出上限（`max_tokens: 8192`，Gemini 为 `maxOutputTokens: 8192`，防止默认开启 thinking 的推理模型触发输出截断），且绝不携带 `tools`。
-- 响应校验维持 256 KiB 流式字节上限，要求 `role: 'assistant'` 且 `stop_reason: 'end_turn'`（`max_tokens` 截断仍判 `invalid`）。放行 `type: 'thinking'` 与 `type: 'redacted_thinking'` 块并彻底忽略其内容，仅拼接 `type: 'text'` 块，且要求至少存在一个 `type: 'text'` 块、拼接结果非空且 ≤ 32 KiB；任何其他块类型（`tool_use`、`server_tool_use`、`mcp_tool_use` 或未知类型，即使与 `thinking` 和 `text` 混在一起）一律整条判废。
+- 响应校验维持 256 KiB 流式字节上限，要求 `role: 'assistant'` 且 `stop_reason: 'end_turn'`（`max_tokens` 截断仍判 `invalid`）。放行 `type: 'thinking'` 与 `type: 'redacted_thinking'` 块并彻底忽略其内容，仅拼接 `type: 'text'` 块，且要求至少存在一个 `type: 'text'` 块、拼接结果非空且 ≤ 32 KiB；任何其他块类型（`tool_use`、`server_tool_use`、`mcp_tool_use` 或未知类型，即使与 `thinking` 和 `text` 混在一起）一律整条判废。Supervisor 的 Gemini 响应还会拒绝显式非 `STOP` 的 `finishReason`（接受省略或 `STOP`），Inbox 补全保持原有行为。
 - 对传输与 HTTP 失败分类处理，不暴露响应原文。
 
 ## HTTP 路由、有界轮次与跟进准入
@@ -106,8 +106,8 @@
 - 单元测试（`packages/cli` 与 `packages/sdk-typescript`）：
   - `snapshot.test.ts`：用隔离真实 JSONL 文件与仅列举桥接器验证 64 KiB 倒读、16 MiB / 4 MiB 上限、中文及转义字节边界、脱敏、`analysisOnly`、安静会话、等长编辑、状态变更与工作区隔离。
   - `triage.test.ts`：假时钟单批超时（`25_000` ms）、`6/6/6/6` 分批（`batchSize * 4 = 24`）、并行健康批隔离、客户端中止、单条坏数据不连坐其余缓存兄弟条目、重复 ID 拒绝、接受 5–10 个 PR 信号并跳过超过 10 个、全部 7 种 `SupervisorInvalidReason`、行首角色冒号注入检测、`excerpted: true` 的 `completed` 门控、`followUpIntent`、429 停调度、缓存隔离与零工具。
-  - `scope.test.ts`：可信运行时作用域、OpenAI 与 Anthropic 路由解析、凭证轮换、SSH/独立/临时工作区拒绝。
-  - `conversation.test.ts`：Anthropic 原生与代理请求头、`max_tokens: 8192`、`thinking`/`redacted_thinking` 过滤与纯 `text` 拼接，以及纯 `thinking`/混入 `tool_use`/`server_tool_use`/`mcp_tool_use`/`max_tokens`/超限/重定向拒判。
+  - `scope.test.ts`：可信运行时作用域、OpenAI 与 Anthropic 路由解析、凭证轮换、SSH/独立/临时工作区拒绝、失败扫描负缓存与导出的尾块/重叠边界常量。
+  - `conversation.test.ts`：Anthropic 原生与代理请求头、`max_tokens: 8192`、`thinking`/`redacted_thinking` 过滤与纯 `text` 拼接，以及纯 `thinking`/混入 `tool_use`/`server_tool_use`/`mcp_tool_use`/`max_tokens`/超限/重定向拒判和 Supervisor 补全中的 Gemini `finishReason` 守卫。
   - `session-supervisor.test.ts` 与 `admit-follow-up.test.ts`：真实 HTTP 监听器验证严格鉴权、75 秒路由超时、轮次（15 分钟过期、100 上限、可重试重开、新轮替换）、`analysisOnly` 签发与准入拒绝、过期 409、重放拒绝与归档守卫核查。
   - `DaemonClient.session-supervisor.test.ts`：作用域/确认守卫、`roundId` 续批、省略 `roundId` 时的完整响应校验、`excerpted` + `completed` 放行、`excerpted` + `canFollowUp` 拒绝、诊断码、`followUpIntent` 与 409 → `'stale'`。
 - 端到端验证：独立打包 `dist/cli.js` daemon 配本地回环 OpenAI + Anthropic 桩与合成会话（不读取真实用户会话，不调用外部真实模型）。
