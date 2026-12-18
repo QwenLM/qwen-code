@@ -3670,22 +3670,21 @@ export function createDaemonSessionActions({
           const staleModelState =
             current.context?.sessionId === context.sessionId &&
             getModelStateOrder(current.context.state.models) > modelReadOrder;
-          if (!staleModelState) {
-            recordModelStateOrder(context.state.models, modelReadOrder);
+          if (staleModelState && current.context) {
+            return {
+              ...current,
+              context: {
+                ...current.context,
+                recovery: current.context.recovery ?? context.recovery,
+              },
+            };
           }
+          recordModelStateOrder(context.state.models, modelReadOrder);
           const currentMode = getModeFromSessionContext(context);
           return {
             ...applyConfigOptions(current, context.state.configOptions ?? []),
             context: {
               ...context,
-              ...(staleModelState && current.context
-                ? {
-                    state: {
-                      ...context.state,
-                      models: current.context.state.models,
-                    },
-                  }
-                : {}),
               recovery: current.context
                 ? current.context.recovery
                 : context.recovery,
@@ -3695,9 +3694,8 @@ export function createDaemonSessionActions({
               currentMode !== undefined
                 ? getPlanExecutionMode(context)
                 : current.planExecutionMode,
-            currentModel: staleModelState
-              ? current.currentModel
-              : current.models === models
+            currentModel:
+              current.models === models
                 ? (getModelFromSessionContext(context) ?? current.currentModel)
                 : current.currentModel,
             reasoning: mapSessionContextReasoning(context),

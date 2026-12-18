@@ -115,6 +115,16 @@ describe('session-model-persistence', () => {
       'webdav:secret.example+more',
       '127.1',
       'registry.internal/v1/chat/completions',
+      '[2001:db8::abcd]',
+      '[2001:db8::abcd]:8080',
+      '[::1]',
+      'fe80::1%eth0',
+      '\\\\server\\share',
+      'registry:8080',
+      'user@host',
+      'bad<name>',
+      'bad\u0000name',
+      'a'.repeat(129),
     ];
     const history = projectModelHistory(
       modelIds.map((modelId) => ({ modelId, authType: 'openai' })),

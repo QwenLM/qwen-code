@@ -422,15 +422,18 @@ export function applySessionConfigContext(
     (readOrder !== undefined
       ? currentOrder > 0 && readOrder <= currentOrder
       : current.models !== modelsAtReadStart);
-  const models = preserveCurrentModels
-    ? undefined
-    : mapSessionContextModels(context);
+  if (preserveCurrentModels && current.context) {
+    return {
+      ...current,
+      context: {
+        ...current.context,
+        recovery: current.context.recovery ?? context.recovery,
+      },
+    };
+  }
+  const models = mapSessionContextModels(context);
   const incomingModelsState = getRecord(context.state.models);
-  if (
-    readOrder !== undefined &&
-    !preserveCurrentModels &&
-    incomingModelsState
-  ) {
+  if (readOrder !== undefined && incomingModelsState) {
     recordModelStateOrder(incomingModelsState, readOrder);
   }
   const fallbackModels =
@@ -462,14 +465,6 @@ export function applySessionConfigContext(
       contextWindow: models?.contextWindow ?? current.contextWindow,
       context: {
         ...context,
-        ...(preserveCurrentModels && current.context
-          ? {
-              state: {
-                ...context.state,
-                models: current.context.state.models,
-              },
-            }
-          : {}),
         recovery: current.context?.recovery ?? context.recovery,
       },
     },

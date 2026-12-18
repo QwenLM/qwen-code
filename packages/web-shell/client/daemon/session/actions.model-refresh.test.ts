@@ -8,7 +8,7 @@ import {
   createModelRefreshHarness,
   reasoningConfigOptions,
 } from '../../test/daemon-session-actions';
-import { recordModelStateOrder } from './mappers.js';
+import { mapReasoningControls, recordModelStateOrder } from './mappers.js';
 import { applyModelRefreshToConnection } from './session-model-sync.js';
 
 describe('model catalog refresh races', () => {
@@ -141,6 +141,8 @@ describe('model catalog refresh races', () => {
         ],
       },
     };
+    const staleConfigOptions = reasoningConfigOptions('low');
+    const freshConfigOptions = reasoningConfigOptions('medium');
     h.replaceConnection({
       ...h.getConnection(),
       context: {
@@ -157,13 +159,42 @@ describe('model catalog refresh races', () => {
     await h.actions.refreshModels();
     expect(h.getConnection().currentModel).toBe('old-model');
     expect(h.getConnection().context?.state.models).toEqual(freshModels);
+    const refreshed = h.getConnection();
+    h.replaceConnection({
+      ...refreshed,
+      currentMode: 'code',
+      reasoning: mapReasoningControls(freshConfigOptions),
+      context: refreshed.context
+        ? {
+            ...refreshed.context,
+            state: {
+              ...refreshed.context.state,
+              configOptions: freshConfigOptions,
+              modes: { currentModeId: 'code' },
+            },
+          }
+        : undefined,
+    });
     stale.resolve({
       ...h.context,
-      state: { ...h.context.state, models: staleModels },
+      state: {
+        ...h.context.state,
+        models: staleModels,
+        configOptions: staleConfigOptions,
+        modes: {
+          currentModeId: 'plan',
+          _meta: { planExecutionMode: 'on-request' },
+        },
+      },
     });
     await read;
-    expect(h.getConnection().currentModel).toBe('old-model');
-    expect(h.getConnection().context?.state.models).toEqual(freshModels);
+    const settled = h.getConnection();
+    expect(settled.currentModel).toBe('old-model');
+    expect(settled.context?.state.models).toEqual(freshModels);
+    expect(settled.context?.state.configOptions).toEqual(freshConfigOptions);
+    expect(settled.reasoning?.effort).toBe('medium');
+    expect(settled.currentMode).toBe('code');
+    expect(settled.planExecutionMode).toBeUndefined();
   });
 
   it('keeps a refreshed catalog when an older config read finishes', async () => {
@@ -202,9 +233,8 @@ describe('model catalog refresh races', () => {
         },
       },
     });
-    await vi.waitFor(() =>
-      expect(h.getConnection().reasoning?.effort).toBe('low'),
-    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.getConnection().reasoning?.effort).toBe('medium');
     expect(h.getConnection().models).toBe(refreshed.models);
     expect(h.getConnection().context?.state.models).toEqual(
       h.context.state.models,

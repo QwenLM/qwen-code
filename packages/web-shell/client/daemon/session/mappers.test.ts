@@ -146,11 +146,36 @@ it('uses model-state read order across staggered catalog and context reads', () 
       ],
     },
   };
-  const context = (models: Record<string, unknown>) => ({
+  const reasoning = (currentValue: string) => [
+    {
+      id: 'reasoning_effort',
+      currentValue,
+      options: [
+        { value: 'none' },
+        { value: 'high' },
+        { value: 'medium' },
+        { value: 'low' },
+      ],
+    },
+  ];
+  const freshConfigOptions = [
+    ...reasoning('high'),
+    {
+      id: 'workflow_mode',
+      type: 'select',
+      currentValue: 'on',
+      options: [{ value: 'on' }, { value: 'off' }],
+      _meta: { 'qwen.workflowMode': { available: true, effective: true } },
+    },
+  ];
+  const context = (
+    models: Record<string, unknown>,
+    extra: Record<string, unknown> = {},
+  ) => ({
     v: 1 as const,
     sessionId: 's',
     workspaceCwd: '/w',
-    state: { models },
+    state: { models, ...extra },
   });
   const current: DaemonConnectionState = {
     status: 'connected',
@@ -166,20 +191,39 @@ it('uses model-state read order across staggered catalog and context reads', () 
   };
   const newer = applySessionConfigContext(
     refreshed,
-    context(freshState),
+    context(freshState, {
+      configOptions: freshConfigOptions,
+      modes: { currentModeId: 'code' },
+    }),
     current.models,
     freshOrder,
   );
   expect(newer.currentModel).toBe('b');
   expect(newer.models?.map((model) => model.id)).toEqual(['a', 'b']);
+  expect(newer.reasoning?.effort).toBe('high');
+  expect(newer.workflowModeStatus).toBe('ready');
+  expect(newer.workflowMode?.requested).toBe(true);
+  expect(newer.currentMode).toBe('code');
   const older = applySessionConfigContext(
     { ...newer, models: [{ id: 'a' }, { id: 'extra' }] },
-    context(oldState),
+    context(oldState, {
+      configOptions: reasoning('low'),
+      modes: {
+        currentModeId: 'plan',
+        _meta: { planExecutionMode: 'on-request' },
+      },
+    }),
     newer.models,
     staleOrder,
   );
   expect(older.currentModel).toBe('b');
   expect(older.context?.state.models).toEqual(freshState);
+  expect(older.reasoning?.effort).toBe('high');
+  expect(older.workflowModeStatus).toBe('ready');
+  expect(older.workflowMode?.requested).toBe(true);
+  expect(older.currentMode).toBe('code');
+  expect(older.planExecutionMode).toBeUndefined();
+  expect(older.context?.state.configOptions).toEqual(freshConfigOptions);
 });
 
 function availableCommandsEvent(

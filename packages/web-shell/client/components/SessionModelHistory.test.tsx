@@ -96,6 +96,16 @@ it('shows only unique catalog labels and never renders address-like names', () =
     { id: 'nested', label: 'jar:file:/secret' },
     { id: 'punct', label: 'git-ssh:secret' },
     { id: 'host-docker', label: 'host.docker.internal/v1' },
+    { id: 'bracketed-v6', label: '[2001:db8::abcd]' },
+    { id: 'bracketed-v6-port', label: '[2001:db8::abcd]:8080' },
+    { id: 'bracketed-loopback', label: '[::1]' },
+    { id: 'zone-id', label: 'fe80::1%eth0' },
+    { id: 'unc', label: '\\\\server\\share' },
+    { id: 'registry-port', label: 'registry:8080' },
+    { id: 'at-host', label: 'user@host' },
+    { id: 'angle-name', label: 'bad<name>' },
+    { id: 'control-name', label: 'bad\u0000name' },
+    { id: 'too-long', label: 'a'.repeat(129) },
   ];
   const history = [
     ...hostileModels.map(({ id }) => ({ id, name: 'safe row name' })),
@@ -107,7 +117,9 @@ it('shows only unique catalog labels and never renders address-like names', () =
   daemon([route, tagged, ...hostileModels], 's', tagged.id, false, history);
   expect(toggle().textContent).toContain('openai/gpt-4o → qwen2.5:7b');
   act(() => toggle().click());
-  expect(container.querySelectorAll('li')).toHaveLength(history.length);
+  expect(container.querySelectorAll('li')).toHaveLength(
+    Math.min(history.length, 20),
+  );
   const html = container.innerHTML;
   expect(html).not.toContain('secret.example');
   expect(html).not.toContain('metadata');
@@ -120,6 +132,21 @@ it('shows only unique catalog labels and never renders address-like names', () =
   expect(html).not.toContain('jar');
   expect(html).not.toContain('git-ssh');
   expect(html).not.toContain('host.docker');
+  const text = container.textContent ?? '';
+  for (const label of [
+    '[2001:db8::abcd]',
+    '[2001:db8::abcd]:8080',
+    '[::1]',
+    'fe80::1%eth0',
+    '\\\\server\\share',
+    'registry:8080',
+    'user@host',
+    'bad<name>',
+    'bad\u0000name',
+    'a'.repeat(129),
+  ]) {
+    expect(text).not.toContain(label);
+  }
 });
 
 it('uses only contiguous Managed revisions from this session and deduplicates replay', () => {
