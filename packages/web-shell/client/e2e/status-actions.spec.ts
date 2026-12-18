@@ -144,8 +144,35 @@ for (const mobile of [false, true]) {
       expect(chipBox.y + chipBox.height).toBeLessThanOrEqual(
         (await composer.boundingBox())!.y,
       );
-      if (mobile) expect(chipBox.height).toBeGreaterThanOrEqual(44);
-      if (!mobile) {
+      if (mobile) {
+        expect(chipBox.height).toBeGreaterThanOrEqual(44);
+        await daemon.sendEvent({
+          v: 1,
+          type: 'git_status_changed',
+          data: {
+            v: 2,
+            workspaceCwd,
+            branch: 'main',
+            computedAt: Date.now(),
+            conflicted: 1,
+          },
+        });
+        const conflict = group.getByRole('button', {
+          name: 'View local conflicts',
+        });
+        await expect(conflict).toBeVisible();
+        expect((await group.boundingBox())!.height).toBe(chipBox.height);
+        const closeBox = await dismiss.boundingBox();
+        await expect(conflict).not.toBeInViewport({ ratio: 0.99 });
+        await button.focus();
+        await page.keyboard.press('Tab');
+        await expect(conflict).toBeFocused();
+        await expect(conflict).toBeInViewport({ ratio: 0.99 });
+        expect(await dismiss.boundingBox()).toEqual(closeBox);
+        await conflict.hover();
+        await page.mouse.wheel(-400, 0);
+        await expect(button).toBeInViewport({ ratio: 0.99 });
+      } else {
         await button.focus();
         await expect(dismiss).toHaveCSS('opacity', '1');
       }
