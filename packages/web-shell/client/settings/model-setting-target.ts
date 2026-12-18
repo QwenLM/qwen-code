@@ -15,6 +15,7 @@ import type {
   ModelDialogMode,
   ModelDialogModel,
 } from '../components/dialogs/ModelDialog';
+import type { FallbackModelOption } from '../components/dialogs/ModelFallbacksDialog';
 import {
   extractBareModelId,
   resolveFastModelForPicker,
@@ -81,6 +82,7 @@ export function readCurrentModelSettings(params: {
   currentVoiceModel: string | undefined;
   currentVisionModel: string | undefined;
   currentFastModel: string | undefined;
+  fastUserScopeSet: boolean;
   currentCompactionModel: string | undefined;
   compactionUserScopeSet: boolean;
   currentAdvisorModel: unknown;
@@ -139,6 +141,9 @@ export function readCurrentModelSettings(params: {
     typeof fastRaw === 'string' && fastRaw.trim()
       ? resolveFastModelForPicker(fastRaw.trim(), pickerModels)
       : undefined;
+  const fastUserRaw = readScopedModelSetting(baseSource, 'user', 'fastModel');
+  const fastUserScopeSet =
+    typeof fastUserRaw === 'string' && fastUserRaw.trim().length > 0;
 
   const compactionRaw = readScopedModelSetting(
     baseSource,
@@ -187,6 +192,7 @@ export function readCurrentModelSettings(params: {
     currentVoiceModel,
     currentVisionModel,
     currentFastModel,
+    fastUserScopeSet,
     currentCompactionModel,
     compactionUserScopeSet,
     currentAdvisorModel,
@@ -582,5 +588,82 @@ export function resolveSettingsVoiceTarget(params: {
     capabilities,
     intendedCwd: secondarySettingsWorkspaceCwd,
     workspaces: hasWorkspaceCatalog ? ordinaryWorkspaces : undefined,
+  });
+}
+
+export interface FallbackModelCandidate {
+  id: string;
+  baseModelId?: string;
+  label?: string;
+  authType?: string;
+  baseUrl?: string;
+}
+
+function extractFallbackHost(baseUrl: string | undefined): string | undefined {
+  if (!baseUrl) return undefined;
+  try {
+    return new URL(baseUrl).host || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function formatFallbackRouteTag(
+  candidate: FallbackModelCandidate,
+): string | undefined {
+  const authType =
+    candidate.authType ?? candidate.id.match(/\(([^()]+)\)$/)?.[1];
+  const host =
+    authType !== 'qwen-oauth' && authType !== 'qwen-subscription'
+      ? extractFallbackHost(candidate.baseUrl)
+      : undefined;
+  if (authType && host) return `${authType} · ${host}`;
+  return authType ?? host;
+}
+
+function formatFallbackProviderHint(
+  routes: readonly string[],
+): string | undefined {
+  if (routes.length === 0) return undefined;
+  if (routes.length === 1) return routes[0];
+  if (routes.length === 2) return `${routes[0]}, ${routes[1]}`;
+  return `${routes[0]}, ${routes[1]} +${routes.length - 2}`;
+}
+
+export function buildFallbackModelOptions(
+  source: readonly FallbackModelCandidate[],
+  formatLabel: (raw: string) => string,
+): FallbackModelOption[] {
+  const order: string[] = [];
+  const entries = new Map<
+    string,
+    { label: string; routes: string[]; seenRoutes: Set<string> }
+  >();
+  for (const candidate of source) {
+    const baseId = candidate.baseModelId ?? extractBareModelId(candidate.id);
+    let entry = entries.get(baseId);
+    if (!entry) {
+      entry = {
+        label: formatLabel(
+          candidate.label || candidate.baseModelId || candidate.id,
+        ),
+        routes: [],
+        seenRoutes: new Set<string>(),
+      };
+      entries.set(baseId, entry);
+      order.push(baseId);
+    }
+    const tag = formatFallbackRouteTag(candidate);
+    if (tag && !entry.seenRoutes.has(tag)) {
+      entry.seenRoutes.add(tag);
+      entry.routes.push(tag);
+    }
+  }
+  return order.map((baseId) => {
+    const entry = entries.get(baseId)!;
+    const providerHint = formatFallbackProviderHint(entry.routes);
+    return providerHint
+      ? { baseId, label: entry.label, providerHint }
+      : { baseId, label: entry.label };
   });
 }

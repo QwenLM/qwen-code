@@ -6799,6 +6799,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.models.deleteFailed': '刪除模型失敗',
   'settings.models.runtimeSyncFailed':
     '更改已儲存，但無法重新整理正在執行的會話。請重啟 qwen serve 後再使用更新後的模型列表。',
+  'model.autoVision': '自動選擇',
+  'model.capability.vision': '視覺',
+  'model.capability.audio': '音訊',
   'settings.models.fallbacks.title': '模型回退',
   'settings.models.fallbacks.hint': (v) =>
     `最多選擇 ${v?.max ?? 3} 個；主模型容量不足時按順序回退。`,
@@ -6807,6 +6810,10 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.models.fallbacks.saveFailed': '儲存回退模型失敗',
   'settings.models.fallbacks.limitReached': (v) =>
     `最多可選 ${v?.max ?? 3} 個回退模型；請先取消一個再選擇其他。`,
+  'settings.models.fallbacks.selectedOrder': '已選回退順序',
+  'settings.models.fallbacks.moveUp': (v) => `上移 ${v?.model ?? ''}`,
+  'settings.models.fallbacks.moveDown': (v) => `下移 ${v?.model ?? ''}`,
+  'settings.models.fallbacks.remove': (v) => `移除 ${v?.model ?? ''}`,
   'settings.corrupted': (v) =>
     `設定檔案已損壞${v?.recovered === 'true' ? '（已從備份恢復）' : ''}`,
   'settings.label.ui.chatWidth': '屏寬',

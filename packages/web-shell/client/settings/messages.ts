@@ -332,6 +332,9 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.models.deleteFailed': 'Failed to delete model',
   'settings.models.runtimeSyncFailed':
     'The change was saved, but running sessions could not be refreshed. Restart qwen serve before using the updated model list.',
+  'model.autoVision': 'Auto-select',
+  'model.capability.vision': 'Vision',
+  'model.capability.audio': 'Audio',
   'settings.models.fallbacks.title': 'Model Fallbacks',
   'settings.models.fallbacks.hint': (v) =>
     `Select up to ${v?.max ?? 3}; tried in order when the main model is at capacity.`,
@@ -340,6 +343,10 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.models.fallbacks.saveFailed': 'Failed to save fallback models',
   'settings.models.fallbacks.limitReached': (v) =>
     `Maximum of ${v?.max ?? 3} fallback models selected; deselect one to choose another.`,
+  'settings.models.fallbacks.selectedOrder': 'Selected fallback order',
+  'settings.models.fallbacks.moveUp': (v) => `Move ${v?.model ?? ''} up`,
+  'settings.models.fallbacks.moveDown': (v) => `Move ${v?.model ?? ''} down`,
+  'settings.models.fallbacks.remove': (v) => `Remove ${v?.model ?? ''}`,
   'settings.corrupted': (v) =>
     `Settings file was corrupted${v?.recovered === 'true' ? ' (recovered from backup)' : ''}`,
   'settings.label.ui.chatWidth': 'Chat width',
@@ -616,6 +623,9 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.models.deleteFailed': '删除模型失败',
   'settings.models.runtimeSyncFailed':
     '更改已保存，但无法刷新正在运行的会话。请重启 qwen serve 后再使用更新后的模型列表。',
+  'model.autoVision': '自动选择',
+  'model.capability.vision': '视觉',
+  'model.capability.audio': '音频',
   'settings.models.fallbacks.title': '模型回退',
   'settings.models.fallbacks.hint': (v) =>
     `最多选择 ${v?.max ?? 3} 个；主模型容量不足时按顺序回退。`,
@@ -624,6 +634,10 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.models.fallbacks.saveFailed': '保存回退模型失败',
   'settings.models.fallbacks.limitReached': (v) =>
     `最多可选 ${v?.max ?? 3} 个回退模型；请先取消一个再选择其他。`,
+  'settings.models.fallbacks.selectedOrder': '已选回退顺序',
+  'settings.models.fallbacks.moveUp': (v) => `上移 ${v?.model ?? ''}`,
+  'settings.models.fallbacks.moveDown': (v) => `下移 ${v?.model ?? ''}`,
+  'settings.models.fallbacks.remove': (v) => `移除 ${v?.model ?? ''}`,
   'settings.corrupted': (v) =>
     `设置文件已损坏${v?.recovered === 'true' ? '（已从备份恢复）' : ''}`,
   'settings.label.ui.chatWidth': '屏宽',
@@ -1262,6 +1276,9 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.models.deleteFailed': 'Не удалось удалить модель',
   'settings.models.runtimeSyncFailed':
     'Изменение сохранено, но запущенные сессии не удалось обновить. Перезапустите qwen serve, прежде чем пользоваться обновлённым списком моделей.',
+  'model.autoVision': 'Автовыбор',
+  'model.capability.vision': 'Зрение',
+  'model.capability.audio': 'Аудио',
   'settings.models.fallbacks.title': 'Резервные модели',
   'settings.models.fallbacks.hint': (v) =>
     `Выберите до ${v?.max ?? 3}; пробуются по порядку, когда основная модель на пределе.`,
@@ -1271,6 +1288,12 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Не удалось сохранить резервные модели',
   'settings.models.fallbacks.limitReached': (v) =>
     `Выбрано максимум ${v?.max ?? 3} резервных моделей; снимите одну, чтобы выбрать другую.`,
+  'settings.models.fallbacks.selectedOrder': 'Порядок резервных моделей',
+  'settings.models.fallbacks.moveUp': (v) =>
+    `Переместить ${v?.model ?? ''} вверх`,
+  'settings.models.fallbacks.moveDown': (v) =>
+    `Переместить ${v?.model ?? ''} вниз`,
+  'settings.models.fallbacks.remove': (v) => `Удалить ${v?.model ?? ''}`,
   'settings.corrupted': (v) =>
     `Файл настроек повреждён${v?.recovered === 'true' ? ' (восстановлен из резервной копии)' : ''}`,
   'settings.label.ui.chatWidth': 'Ширина чата',
@@ -1872,6 +1895,9 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.models.deleteFailed': 'فشل حذف النموذج',
   'settings.models.runtimeSyncFailed':
     'تم حفظ التغيير، لكن تعذر تحديث الجلسات الجارية. أعد تشغيل qwen serve قبل استخدام قائمة النماذج المحدثة.',
+  'model.autoVision': 'تحديد تلقائي',
+  'model.capability.vision': 'رؤية',
+  'model.capability.audio': 'صوت',
   'settings.models.fallbacks.title': 'نماذج الاحتياط',
   'settings.models.fallbacks.hint': (v) =>
     `اختر حتى ${v?.max ?? 3}؛ تُجرَّب بالترتيب عند بلوغ النموذج الرئيسي حد السعة.`,
@@ -1880,6 +1906,10 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.models.fallbacks.saveFailed': 'فشل حفظ نماذج الاحتياط',
   'settings.models.fallbacks.limitReached': (v) =>
     `تم اختيار الحد الأقصى وهو ${v?.max ?? 3} نماذج احتياط؛ ألغِ تحديد أحدها لاختيار آخر.`,
+  'settings.models.fallbacks.selectedOrder': 'ترتيب نماذج الاحتياط المحددة',
+  'settings.models.fallbacks.moveUp': (v) => `تحريك ${v?.model ?? ''} لأعلى`,
+  'settings.models.fallbacks.moveDown': (v) => `تحريك ${v?.model ?? ''} لأسفل`,
+  'settings.models.fallbacks.remove': (v) => `إزالة ${v?.model ?? ''}`,
   'settings.corrupted': (v) =>
     `ملف الإعدادات تالف${v?.recovered === 'true' ? ' (تمت استعادته من النسخة الاحتياطية)' : ''}`,
   'settings.label.ui.chatWidth': 'عرض المحادثة',
