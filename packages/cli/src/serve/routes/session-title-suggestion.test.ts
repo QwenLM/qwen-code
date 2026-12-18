@@ -527,6 +527,11 @@ describe('session-title-suggestion routes', () => {
       .mockResolvedValueOnce({
         sessionId: SESSION_A,
         title: null,
+        reason: 'timeout',
+      })
+      .mockResolvedValueOnce({
+        sessionId: SESSION_A,
+        title: null,
         reason: 'empty_history',
       });
     const rtA = makeRuntime({
@@ -550,12 +555,23 @@ describe('session-title-suggestion routes', () => {
     );
     expect(info).not.toHaveBeenCalled();
 
+    const timedOut = await request(app)
+      .post(`/session/${SESSION_A}/title/suggest`)
+      .send({});
+    expect(timedOut.status).toBe(200);
+    expect(timedOut.body).toMatchObject({ title: null, reason: 'timeout' });
+    expect(warn).toHaveBeenCalledWith(
+      'session title suggestion unavailable',
+      expect.objectContaining({ sessionId: SESSION_A, reason: 'timeout' }),
+    );
+    expect(info).not.toHaveBeenCalled();
+
     const empty = await request(app)
       .post(`/session/${SESSION_A}/title/suggest`)
       .send({});
     expect(empty.status).toBe(200);
     expect(empty.body).toMatchObject({ title: null, reason: 'empty_history' });
-    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledTimes(2);
     expect(info).toHaveBeenCalledWith(
       'session title suggestion returned no title',
       expect.objectContaining({

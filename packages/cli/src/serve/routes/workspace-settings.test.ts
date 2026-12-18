@@ -875,7 +875,6 @@ describe('POST /workspace/settings', () => {
       expect(res.body.fastModelDiagnostic).toEqual({
         state: 'invalid',
         issue: 'model_not_found',
-        model: 'openai:missing',
       });
     });
 

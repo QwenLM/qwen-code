@@ -93,11 +93,9 @@ export function diagnoseFastModelSetting(
     });
 
     let selector: ReturnType<typeof resolveModelId>;
-    let authQualified = false;
     try {
       const rawSelector = resolveModelId(raw);
       if (!rawSelector) return invalid('malformed_selector');
-      authQualified = Boolean(rawSelector.authType);
       if (rawSelector.authType) {
         selector = rawSelector;
       } else {
@@ -122,13 +120,10 @@ export function diagnoseFastModelSetting(
     const usable = matches.filter(
       (model) => !model.voiceOnly && !model.imageOnly && !model.visionOnly,
     );
-    // Never echo an unrecognized bare string: a pasted credential could look
-    // like a bare model id. Show auth-qualified selectors or ids that matched a
-    // configured model.
-    const display =
-      safeDisplay && (authQualified || matches.length > 0)
-        ? safeDisplay
-        : undefined;
+    // Never echo an unrecognized selector: a pasted credential can carry a
+    // valid auth prefix (`openai:sk-...`). Only ids that matched a configured
+    // model are public catalog values safe to display.
+    const display = safeDisplay && matches.length > 0 ? safeDisplay : undefined;
     if (usable.length === 0) {
       return invalid(
         matches.length > 0 ? 'unsupported_role' : 'model_not_found',

@@ -98,17 +98,19 @@ interface DaemonFastModelDiagnostic {
 
 `SidebarHealthStrips` 接受 `fastModelDiagnostic` 与 `onOpenFastModelSettings`。当诊断
 状态为 `invalid` 时，使用既有警告条样式和模型图标渲染紧凑告警条
-（`data-web-shell-fast-model-strip`）。悬停/无障碍文案包含脱敏后的模型选择器与本地化
-问题详情。点击触发 `onOpenFastModelSettings`，在 `App.tsx` 中打开快速模型选择器。
+（`data-web-shell-fast-model-strip`）。悬停/无障碍文案包含本地化问题详情；选择器
+仅在匹配到已配置模型时附带其脱敏展示值。点击触发 `onOpenFastModelSettings`，在
+`App.tsx` 中打开快速模型选择器。
 正常或未设置时不渲染、不加宽度。折叠 rail 的告警条计数支持新增告警条。
 
 ## 约束
 
 - 诊断发布的模型选择器必须经过 `publicAuxModelSelectorValue` 处理、去掉
   `\0endpoint` 后缀，并拒绝 URL 形态或含凭据的展示值（内嵌 `://`、
-  query/fragment、userinfo、空白/控制字符、路径分隔符开头或超长字符串）；无法
-  识别的裸字符串仅在匹配已配置模型 id 时显示，authType 限定的选择器则按脱敏结果
-  显示。不能通过诊断载荷或侧栏无障碍文案泄露凭据或 URL userinfo。
+  query/fragment、userinfo、空白/控制字符、路径分隔符开头或超长字符串）；只有
+  匹配到已配置模型 id 的选择器才显示——无法识别的选择器（无论裸字符串还是带
+  authType 前缀）都可能是粘贴的凭据，仅保留问题码、不回显选择器；匹配到的 id
+  仍须通过上述形状检查。不能通过诊断载荷或侧栏无障碍文案泄露凭据或 URL userinfo。
 - 诊断计算不能把设置 GET 变成 500。
 - 告警条文案放在与现有资源/磁盘条类似的小型多语言 copy 模块中，避免牵动庞大的
   i18n 目录；标题失败文案沿用既有分语言 i18n 目录。

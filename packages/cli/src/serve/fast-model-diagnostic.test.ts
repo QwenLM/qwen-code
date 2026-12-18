@@ -88,7 +88,7 @@ describe('diagnoseFastModelSetting', () => {
     ).toEqual({ state: 'ok', model: 'openai:fast-model' });
   });
 
-  it('reports model_not_found with a sanitized selector', () => {
+  it('reports model_not_found without echoing an unmatched selector', () => {
     expect(
       diagnoseFastModelSetting({
         fastModel: 'openai:missing',
@@ -98,7 +98,6 @@ describe('diagnoseFastModelSetting', () => {
     ).toEqual({
       state: 'invalid',
       issue: 'model_not_found',
-      model: 'openai:missing',
     });
   });
 
@@ -152,6 +151,39 @@ describe('diagnoseFastModelSetting', () => {
       issue: 'model_not_found',
     });
     expect(JSON.stringify(bareSecret)).not.toContain('sk-proj-bare-secret');
+  });
+
+  it('omits an auth-qualified credential-shaped selector from the diagnostic display', () => {
+    const result = diagnoseFastModelSetting({
+      fastModel: 'openai:sk-proj-bare-secret-token',
+      settings: makeSettings(),
+      environment: { FAST_API_KEY: 'secret' },
+    });
+    expect(result).toEqual({ state: 'invalid', issue: 'model_not_found' });
+    expect(JSON.stringify(result)).not.toContain('sk-proj-bare-secret');
+  });
+
+  it('omits matched catalog ids whose shape could carry credentials', () => {
+    const unsafeIds = [
+      'https://host/model',
+      'model@v2',
+      'model\u0001id',
+      'x'.repeat(201),
+    ];
+    const settings = makeSettings({
+      modelProviders: {
+        openai: unsafeIds.map((id) => ({ id, name: id })),
+      },
+    });
+    for (const id of unsafeIds) {
+      expect(
+        diagnoseFastModelSetting({
+          fastModel: `openai:${id}`,
+          settings,
+          environment: {},
+        }),
+      ).toEqual({ state: 'ok' });
+    }
   });
 
   it('accepts a pinned endpoint that matches the configured baseUrl', () => {
@@ -255,6 +287,34 @@ describe('diagnoseFastModelSetting', () => {
           MAIN_API_KEY: 'main-env-key',
           OTHER_KEY: 'value',
         },
+      }),
+    ).toEqual({ state: 'ok', model: 'openai:fast-model' });
+  });
+
+  it('accepts a fast model when the main model resolves through the auth-type environment fallback', () => {
+    const settings = {
+      security: { auth: { selectedType: 'openai' } },
+      model: { name: 'main-model' },
+      modelProviders: {
+        openai: [
+          {
+            id: 'main-model',
+            name: 'Main model',
+            envKey: 'MAIN_API_KEY',
+          },
+          {
+            id: 'fast-model',
+            name: 'Fast model',
+            envKey: 'FAST_API_KEY',
+          },
+        ],
+      },
+    } as unknown as Settings;
+    expect(
+      diagnoseFastModelSetting({
+        fastModel: 'openai:fast-model',
+        settings,
+        environment: { OPENAI_API_KEY: 'auth-type-env-key' },
       }),
     ).toEqual({ state: 'ok', model: 'openai:fast-model' });
   });

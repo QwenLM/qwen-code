@@ -115,7 +115,8 @@ rather than failing the settings request.
 `onOpenFastModelSettings`. When the diagnostic state is `invalid`, it renders a
 compact warning strip (`data-web-shell-fast-model-strip`) using the existing
 warning-strip styling and a model-specific icon. Tooltip/aria text includes the
-sanitized model selector and localized issue detail. Clicking invokes
+localized issue detail and, when the selector matched a configured model, its
+sanitized display value. Clicking invokes
 `onOpenFastModelSettings`, wired in `App.tsx` to open the fast-model picker.
 Healthy/unset states render nothing and add no width. The rail strip count
 supports the additional strip.
@@ -126,10 +127,11 @@ supports the additional strip.
   `publicAuxModelSelectorValue`, strip the `\0endpoint` suffix, and reject
   URL-shaped or credential-bearing display values (embedded `://`,
   query/fragment, userinfo, whitespace/control characters, leading path
-  separators, or overlong strings). Unrecognized bare strings are omitted
-  unless they match a configured model id, and auth-qualified selectors are
-  shown; no credentials or URL userinfo can leak through the diagnostic payload
-  or sidebar accessibility text.
+  separators, or overlong strings). Only selectors that matched a configured
+  model id are displayed: an unrecognized selector, bare or auth-qualified, may
+  be a pasted credential, so it is omitted while the issue code remains. Matched
+  ids still pass the shape checks above. No credentials or URL userinfo can leak
+  through the diagnostic payload or sidebar accessibility text.
 - Diagnostic computation must not turn a settings GET into a 500.
 - Warning copy lives in a small language copy module like the existing
   resource/disk strip copy, so no huge i18n catalog coupling is introduced for
