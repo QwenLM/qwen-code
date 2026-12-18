@@ -188,6 +188,53 @@ After a restart, continuing an existing Session may wait for its previous SQL
 writer lease to expire (60 seconds by default). Keep the original data directory
 and retry after that interval; restarting processes does not clear ownership.
 
+### Background lifecycle with `qwen daemon`
+
+Instead of keeping a foreground terminal open, you can run and manage a local
+Managed Agent instance in the background with `qwen daemon`:
+
+```sh
+# Start in the background and wait until ready (loopback uses state.json token by default)
+qwen daemon start --managed --wait
+
+# Optional custom data directory and deployment approval mode
+qwen daemon start --managed \
+  --managed-data-dir /absolute/private/data \
+  --managed-approval-mode auto-edit \
+  --port 4170 \
+  --wait
+
+# Inspect running daemons ([managed-local] or [managed-local:only] in table, full metadata in --json)
+qwen daemon status
+qwen daemon status --json
+
+# Tail or follow front-door, Java server, or Hosted Harness logs
+qwen daemon logs --port 4170 --source daemon --follow
+qwen daemon logs --port 4170 --source server --lines 100
+qwen daemon logs --port 4170 --source harness --follow
+
+# Gracefully stop (25s graceful window for front door + Harness + Java/H2)
+qwen daemon stop --port 4170
+
+# Restart in place, replaying recorded port, hostname, data dir, approval mode, and workspaces
+qwen daemon restart --port 4170
+```
+
+- **Authentication**: On loopback (`127.0.0.1`, `::1`, `localhost`), `qwen daemon start --managed`
+  and `qwen daemon restart` allow omitting `--token` / `QWEN_SERVER_TOKEN` and
+  reuse the persisted `publicToken` in `state.json`. On non-loopback binds
+  (`--hostname 0.0.0.0`, etc.), an explicit `--token` or `QWEN_SERVER_TOKEN` is
+  still required. Passing `--save-token` always requires an explicit token.
+- **Database environment**: Host `QWEN_MANAGED_LOCAL_DB_*` variables are
+  preserved into the detached Managed process, while parent session and private
+  attribution markers are stripped.
+- **Safety guards**: Discovery records never store tokens, signing keys, or
+  database credentials. `daemon start --managed` refuses to spawn a second
+  instance against an already-active `dataDirectory`. `daemon restart` refuses
+  HTTPS instances and refuses self-terminating restarts invoked from inside a
+  shell hosted by that daemon. `daemon logs --source server|harness` rejects
+  symlinked directories or log files.
+
 ## Workspaces and persistent data
 
 The default private data directory is `<Qwen home>/managed-local`, normally

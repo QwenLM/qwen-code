@@ -420,6 +420,7 @@ describe('Managed local startup supervision', () => {
               javaUrl: 'http://127.0.0.1:5011',
               tenantId: state.installationId,
               productScope: 'local:installation',
+              approvalMode: 'default',
               dataDirectory: directory,
               localOps: expect.objectContaining({
                 startedAt: expect.any(String),
@@ -659,9 +660,19 @@ describe('Managed local startup supervision', () => {
         close,
       });
 
-      const handle = await runManagedLocalServe({ port: 4170 });
+      const handle = await runManagedLocalServe({
+        port: 4170,
+        approvalMode: 'auto-edit',
+      });
       expect(markStartupReady).toHaveBeenCalledTimes(1);
-      expect(mocks.startWeb).toHaveBeenCalled();
+      expect(mocks.startWeb).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          managedLocalWeb: expect.objectContaining({
+            approvalMode: 'auto-edit',
+          }),
+        }),
+      );
       expect(mocks.stderr.mock.calls.flat().join('\n')).toContain(
         'failed to persist Managed local startup metadata',
       );

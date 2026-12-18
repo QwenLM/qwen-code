@@ -573,6 +573,7 @@ export async function runManagedLocalServe(
           actorId,
           productScope: `local:${state.installationId}`,
           agentId: 'qwen-code',
+          approvalMode,
           dataDirectory: directory,
           modelPresets,
           localOps: {

@@ -156,6 +156,48 @@ Managed UI 中等待批准。
 重启后继续已有 Session 时，可能需要等待原 SQL writer 租约到期（默认 60 秒）。
 保留原数据目录，等待后重试；重启进程不会清除所有权。
 
+### 使用 `qwen daemon` 管理后台生命周期
+
+如果不想长期占用前台终端，可以直接通过 `qwen daemon` 在后台启动、查看、重启与停止本地
+Managed Agent 实例：
+
+```sh
+# 后台启动并等待就绪（loopback 默认复用 state.json 中的持久 token）
+qwen daemon start --managed --wait
+
+# 指定独立数据目录与部署级默认审批模式
+qwen daemon start --managed \
+  --managed-data-dir /absolute/private/data \
+  --managed-approval-mode auto-edit \
+  --port 4170 \
+  --wait
+
+# 查看运行状态（表格标注 [managed-local] / [managed-local:only]，--json 输出完整非敏感元数据）
+qwen daemon status
+qwen daemon status --json
+
+# 查看或持续跟踪前门、Java 控制面、Hosted Harness 日志
+qwen daemon logs --port 4170 --source daemon --follow
+qwen daemon logs --port 4170 --source server --lines 100
+qwen daemon logs --port 4170 --source harness --follow
+
+# 优雅停止（为前门 + Harness + Java/H2 提供 25 秒优雅停机窗口）
+qwen daemon stop --port 4170
+
+# 原地重启（自动回放端口、监听地址、数据目录、审批模式与启动工作区）
+qwen daemon restart --port 4170
+```
+
+- **鉴权规则**：在 loopback（`127.0.0.1`、`::1`、`localhost`）下，`qwen daemon start --managed`
+  与 `qwen daemon restart` 允许省略 `--token` / `QWEN_SERVER_TOKEN`，自动沿用 `state.json`
+  中持久化的 `publicToken`；非 loopback 监听（如 `--hostname 0.0.0.0`）仍强制要求提供
+  `--token` 或 `QWEN_SERVER_TOKEN`。启用 `--save-token` 时始终要求提供显式 token。
+- **数据库环境变量**：宿主环境中的 `QWEN_MANAGED_LOCAL_DB_*` 会保留传递给后台子进程，
+  同时继续剥离父会话与私有归属环境变量。
+- **安全守卫**：发现记录绝不写入 token、signingKey 或数据库凭据；`daemon start --managed`
+  会提前拒绝与已存活实例共用同一规范化数据目录的启动请求；`daemon restart` 保持 HTTPS
+  拒绝与 `hostedBy` 防自杀重启守卫；`daemon logs --source server|harness` 严格校验目录归属并拒绝软链接。
+
 ## Workspace 与持久数据
 
 私有数据目录默认是 `<Qwen home>/managed-local`，通常为
