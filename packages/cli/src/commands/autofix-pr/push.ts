@@ -154,6 +154,10 @@ export interface PushOutcome {
   adopted?: true;
   /** What the skill does next when nothing was pushed. */
   action?: 'resync' | 'stop' | 'budget';
+  /** The `push --adopt` command this answer offers, set only where adoption
+   * can succeed: a refusal that spells `--adopt` is not an offer, and reading
+   * one out of `reason` prose sends the caller back into the same refusal. */
+  adoptCommand?: string;
   sha?: string;
   pushes?: number;
   maxPushes?: number;
@@ -417,9 +421,11 @@ function pushLocked(
         // when this checkout could actually run it.
         adoptableInCheckout(paths, state, roundSnap.headSha, head)
       ) {
+        const adoptCommand = `qwen autofix-pr push ${prNumber} --adopt --snapshot-round ${roundSnap.roundId}`;
         return {
           pushed: false,
-          reason: `nothing to push: HEAD is already on the PR (pushed outside autofix-pr); run \`qwen autofix-pr push ${prNumber} --adopt --snapshot-round ${roundSnap.roundId}\` to adopt it for thread resolution`,
+          adoptCommand,
+          reason: `nothing to push: HEAD is already on the PR (pushed outside autofix-pr); run \`${adoptCommand}\` to adopt it for thread resolution`,
         };
       }
       return { pushed: false, reason: 'nothing to push: HEAD is the PR head' };

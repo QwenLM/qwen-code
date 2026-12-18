@@ -706,13 +706,18 @@ describe('bundled autofix-pr skill', () => {
     const adoptedAt = pushRecoveryRules.indexOf(
       '`pushed: false` with `adopted: true`',
     );
-    const adoptHintAt = pushRecoveryRules.indexOf(
-      'whose `reason` names `--adopt`',
-    );
+    const adoptHintAt = pushRecoveryRules.indexOf('carrying `adoptCommand`');
     expect(missingCommitAt).toBeGreaterThan(-1);
     expect(adoptedAt).toBeGreaterThan(-1);
     expect(adoptHintAt).toBeGreaterThan(-1);
     expect(Math.max(adoptedAt, adoptHintAt)).toBeLessThan(missingCommitAt);
+    // The offer is keyed off the structured `adoptCommand`, never off `--adopt`
+    // appearing in a `reason`: two refusals spell `--adopt` while refusing it
+    // ("run … without --adopt", "--adopt requires --snapshot-round"), and a
+    // prose key sends the agent straight back into the refusal it just got.
+    expect(pushRecoveryRules).toContain(
+      'instead of repeating the refused `push --adopt`',
+    );
     expect(roundSection).toContain(
       'Derive the final report line directly from `commits`, `verified`, `audit`, `realEnv`, and `lagging`',
     );

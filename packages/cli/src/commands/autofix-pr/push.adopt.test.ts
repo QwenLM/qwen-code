@@ -363,10 +363,17 @@ describe.skipIf(process.platform === 'win32')(
       const paths = autofixPrPaths(clone, 7);
       expect(readState(paths.statePath)?.alreadyOnRemoteSha).toBe(fixSha);
 
-      // 2. Plain `push` without --adopt stays fail-closed and names --adopt.
+      // 2. Plain `push` without --adopt stays fail-closed and offers the
+      // adoption in a structured field, so the skill never classifies an
+      // answer by finding `--adopt` inside a refusal's prose.
       const [plainPush] = await cli('push', '7', '--snapshot-round', roundId);
       expect(plainPush['pushed']).toBe(false);
-      expect(String(plainPush['reason'])).toContain('--adopt');
+      expect(plainPush['adoptCommand']).toBe(
+        `qwen autofix-pr push 7 --adopt --snapshot-round ${roundId}`,
+      );
+      expect(String(plainPush['reason'])).toContain(
+        String(plainPush['adoptCommand']),
+      );
 
       // 3. `reply` posts once, skips resolution fail-closed with an actionable hint.
       const planPath = writePlan({
@@ -667,6 +674,7 @@ describe.skipIf(process.platform === 'win32')(
         pushed: false,
         reason: 'nothing to push: HEAD is the PR head',
       });
+      expect(plain['adoptCommand']).toBeUndefined();
 
       const [skipped] = await cli('reply', '7', planPath);
       const [skip] = skipped['resolveSkipped'] as Array<
@@ -728,6 +736,10 @@ describe.skipIf(process.platform === 'win32')(
       expect(String(refused['reason'])).toContain(
         `qwen autofix-pr push 7 --snapshot-round ${roundId}`,
       );
+      // This refusal spells `--adopt` only to rule it out ("without --adopt"),
+      // so it must not carry the offer field: a skill that keyed off the prose
+      // would run the same refused `push --adopt` again and wedge.
+      expect(refused['adoptCommand']).toBeUndefined();
       expect(run(bare, 'rev-parse', 'refs/heads/feat')).not.toBe(fixSha);
 
       const [pushed] = await cli('push', '7', '--snapshot-round', roundId);
@@ -764,13 +776,14 @@ describe.skipIf(process.platform === 'win32')(
       const [snap1] = await cli('snapshot', '7');
       const round1 = snap1['roundId'] as string;
 
-      // 1. Missing --snapshot-round.
+      // 1. Missing --snapshot-round: this `reason` spells `--adopt` too.
       const [noRound] = await cli('push', '7', '--adopt');
       expect(noRound).toMatchObject({
         pushed: false,
         reason: expect.stringContaining('--snapshot-round'),
       });
       expect(noRound['adopted']).toBeUndefined();
+      expect(noRound['adoptCommand']).toBeUndefined();
 
       // 2. Unchanged HEAD (no commit after snapshot).
       const [unchanged] = await cli(
