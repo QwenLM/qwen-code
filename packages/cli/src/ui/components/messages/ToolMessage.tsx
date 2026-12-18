@@ -17,6 +17,7 @@ import { TodoDisplay } from '../TodoDisplay.js';
 import { FindingsDisplay } from '../FindingsDisplay.js';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import type {
+  AskUserQuestionResultDisplay,
   TodoResultDisplay,
   FindingsResultDisplay,
   AgentResultDisplay,
@@ -615,18 +616,44 @@ const SubagentScrollbackSummary: React.FC<{
   );
 };
 
+function answerSummaryRows(
+  text: string,
+  answers: AskUserQuestionResultDisplay['answers'],
+): React.ReactNode[] {
+  const lines = text.split('\n');
+  const rows: React.ReactNode[] = [...lines];
+  // Count from the end: a multiline answer can itself contain "**Label**: ...".
+  let row = lines.length;
+  for (const entry of answers.toReversed()) {
+    if (typeof entry?.answer !== 'string') return [text];
+    row -= entry.answer.split('\n').length;
+    const match = lines[row]?.match(/^\*\*(.+?)\*\*(: .*)$/);
+    if (match) {
+      rows[row] = (
+        <>
+          <Text bold>{match[1]}</Text>
+          {match[2]}
+        </>
+      );
+    }
+  }
+  return rows;
+}
+
 /**
  * Component to render string results (markdown or plain text)
  */
 const StringResultRenderer: React.FC<{
   data: string;
   renderAsMarkdown: boolean;
+  answers?: AskUserQuestionResultDisplay['answers'];
   availableHeight?: number;
   childWidth: number;
   registerOverflow?: boolean;
 }> = ({
   data,
   renderAsMarkdown,
+  answers,
   availableHeight,
   childWidth,
   registerOverflow,
@@ -638,13 +665,13 @@ const StringResultRenderer: React.FC<{
     displayData = '...' + displayData.slice(-MAXIMUM_RESULT_DISPLAY_CHARACTERS);
   }
 
-  if (renderAsMarkdown) {
+  // Keep bounded output (including the shell cap after Ctrl+S) in MaxSizedBox.
+  if (renderAsMarkdown && availableHeight === undefined) {
     return (
       <Box flexDirection="column">
         <MarkdownDisplay
           text={displayData}
           isPending={false}
-          availableTerminalHeight={availableHeight}
           contentWidth={childWidth}
         />
       </Box>
@@ -657,6 +684,11 @@ const StringResultRenderer: React.FC<{
     childWidth,
   );
 
+  const rows =
+    renderAsMarkdown && Array.isArray(answers) && sliced.hiddenLinesCount === 0
+      ? answerSummaryRows(sliced.text, answers)
+      : [sliced.text];
+
   return (
     <MaxSizedBox
       maxHeight={availableHeight}
@@ -665,11 +697,13 @@ const StringResultRenderer: React.FC<{
       sourceBoundaries={sliced.sourceBoundaries}
       registerOverflow={registerOverflow}
     >
-      <Box>
-        <Text wrap="wrap" color={theme.text.primary}>
-          {sliced.text}
-        </Text>
-      </Box>
+      {rows.map((row, i) => (
+        <Box key={i}>
+          <Text wrap="wrap" color={theme.text.primary}>
+            {row}
+          </Text>
+        </Box>
+      ))}
     </MaxSizedBox>
   );
 };
@@ -887,19 +921,6 @@ export const ToolMessage: React.FC<ToolMessageProps> = ({
     isCappingShell && shellCapHeight === shellOutputMaxLines;
   const innerWidth = contentWidth - STATUS_INDICATOR_WIDTH;
 
-  // Long tool call response in MarkdownDisplay doesn't respect availableTerminalHeight properly,
-  // we're forcing it to not render as markdown when the response is too long, it will fallback
-  // to render as plain text, which is contained within the terminal using MaxSizedBox.
-  // `isCappingShell` keeps the cap honest when ctrl+s has been pressed
-  // (#10640): constrainHeight=false drops the height budget (availableHeight
-  // above is undefined) but the ui.shellOutputMaxLines cap still binds.
-  // Resumed sessions rebuild tool displays without renderOutputAsMarkdown
-  // (default true), so without this the capped shell output would escape
-  // through the markdown branch, which MaxSizedBox does not contain.
-  if (availableHeight || isCappingShell) {
-    renderOutputAsMarkdown = false;
-  }
-
   // §4.9: in full-detail mode, collapsible tools (read/search/list)
   // swap the summary `resultDisplay` for the complete `detailedDisplay` derived
   // from the persisted functionResponse. Only a non-empty string detail
@@ -944,9 +965,7 @@ export const ToolMessage: React.FC<ToolMessageProps> = ({
 
   // detailedDisplay is RAW tool output (file content, grep hits, directory
   // listings). Render it as plain text — Markdown formatting would turn the
-  // file's own `#`/`*`/`-`/`>` characters into headings/bold/lists. The usual
-  // markdown-suppression guard above doesn't catch this because fullDetail
-  // lifts the height cap (availableTerminalHeight is undefined in transcript).
+  // file's own `#`/`*`/`-`/`>` characters into headings/bold/lists.
   if (usingDetailedDisplay) {
     renderOutputAsMarkdown = false;
   }
@@ -1101,6 +1120,14 @@ export const ToolMessage: React.FC<ToolMessageProps> = ({
               <StringResultRenderer
                 data={effectiveDisplayRenderer.data}
                 renderAsMarkdown={renderOutputAsMarkdown}
+                answers={
+                  typeof effectiveResultDisplay === 'object' &&
+                  effectiveResultDisplay !== null &&
+                  'type' in effectiveResultDisplay &&
+                  effectiveResultDisplay.type === 'ask_user_question_answers'
+                    ? effectiveResultDisplay.answers
+                    : undefined
+                }
                 availableHeight={shellStringCapHeight}
                 childWidth={innerWidth}
                 registerOverflow={!shellCapIgnoresShowMore}
