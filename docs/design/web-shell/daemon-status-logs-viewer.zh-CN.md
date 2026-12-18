@@ -54,11 +54,11 @@
 
 `redactDaemonLogText` 在 `?search=` 过滤**之前**执行，彻底封堵通过搜索侧信道探测明文凭据的路径。全部规则均采用无嵌套量词的线性时间模式（无 ReDoS 风险）：
 
-- `Bearer` / `Basic` 令牌及 `Authorization` / `Proxy-Authorization` 请求头
-- 带引号与不带引号的敏感键值对：`api_key`、`access_token`、`refresh_token`、`id_token`、`auth_token`、`runtime_token`、`session_token`、`bearer_token`、`csrf_token`、`token`、`password`、`passwd`、`pwd`、`secret`、`client_secret`、`private_key`、`cookie`、`set-cookie`、`x-api-key`、`x-auth-token`
-- 独立令牌前缀（`sk-...`、`ghp_...`/`gho_...`/`ghu_...`/`ghs_...`/`ghr_...`、`github_pat_...`、`AKIA`/`ASIA` AWS Key ID、三段式 JWT）与 URL 中的 `user:pass@` 凭据
+- `Bearer` / `Basic` 令牌及 `Authorization` / `Proxy-Authorization` 请求头（含多参数 `Digest` 请求头及带反斜杠转义的引号值）
+- 带引号（支持反斜杠转义）与不带引号的敏感键值对：`aws_secret_access_key`、`secret_access_key`、`access_key`、`api_key`、`access_token`、`refresh_token`、`id_token`、`auth_token`、`runtime_token`、`session_token`、`bearer_token`、`csrf_token`、`token`、`password`、`passwd`、`pwd`、`secret`、`client_secret`、`private_key`、`cookie`、`set-cookie`、`x-api-key`、`x-auth-token`，以及带引号的 HTTP `Cookie` / `Set-Cookie` 对
+- 独立令牌前缀（`sk-...`、`ghp_...`/`gho_...`/`ghu_...`/`ghs_...`/`ghr_...`、`github_pat_...`、`AKIA`/`ASIA` AWS Key ID、三段式 JWT）、任意 RFC 3986 scheme 的 URI `user:pass@` / `:pass@` 凭据（如 `https://`、`postgres://`、`mysql://`、`redis://`），以及有状态的多行 PEM 私钥块（`-----BEGIN ... PRIVATE KEY-----` 至 `-----END ... PRIVATE KEY-----`，遇到下一条带时间戳的 daemon 日志头时自动复位）
 
-非敏感统计字段（如 `tokens=1500`、`max_tokens=4096`）保持原样不被误杀。
+非敏感统计字段（如 `tokens=1500`、`max_tokens=4096`）保持原样不被误杀。已知边界：无引号 `key=value` 规则在空白处终止，以保留同行后续的非敏感日志字段（包含空格的凭据应以引号或 JSON 形式记录才能完整脱敏）；当 `512 KiB` 尾部窗口恰好从 PEM 块中间截入且不含 `BEGIN` 头时，无法追溯识别块前半段。
 
 ### 5. SDK 契约
 

@@ -411,13 +411,93 @@ describe('registerDaemonLogsRoutes', () => {
     expect(probeBody.returnedCount).toBe(0);
   });
 
+  it('redacts escaped JSON secrets, non-HTTP URI passwords, AWS secret keys, quoted cookies, Digest headers, and multiline PEM private keys', async () => {
+    const dir = await makeTempDir();
+    const logPath = path.join(dir, 'edge-secrets.log');
+    const lines = [
+      '2026-12-18T00:00:01.000Z [WARN] [DAEMON] runId=e1 pid=9 port=4170 payload={"password":"p\\"ssw0rdSecret","authorization":"Bearer tok\\"tailSecret"}',
+      '2026-12-18T00:00:02.000Z [WARN] [DAEMON] runId=e1 pid=9 port=4170 db=postgres://admin:s3cretPassPg@db.internal:5432/app mysql://root:mysqlUniqPw@localhost/db redis://:redisOnlyPass@cache:6379',
+      '2026-12-18T00:00:03.000Z [WARN] [DAEMON] runId=e1 pid=9 port=4170 AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY aws_secret_access_key=lowerAwsSecretKeyVal secretAccessKey="camelAwsSecretVal"',
+      '2026-12-18T00:00:04.000Z [WARN] [DAEMON] runId=e1 pid=9 port=4170 Cookie: a=1; b="quoted secret val" status=200',
+      '2026-12-18T00:00:05.000Z [WARN] [DAEMON] runId=e1 pid=9 port=4170 Authorization: Digest username="u", response="deadbeefDigestSecret"',
+      '2026-12-18T00:00:06.000Z [ERROR] [DAEMON] runId=e1 pid=9 port=4170 key dump:',
+      '-----BEGIN PRIVATE KEY-----',
+      'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7PemSecretBodyLine1',
+      'SecondPemSecretBodyLine2',
+      '-----END PRIVATE KEY-----',
+      '2026-12-18T00:00:07.000Z [INFO] [DAEMON] runId=e1 pid=9 port=4170 post-pem benign record ok',
+      '2026-12-18T00:00:08.000Z [ERROR] [DAEMON] runId=e1 pid=9 port=4170 unterminated key:',
+      '-----BEGIN RSA PRIVATE KEY-----',
+      'UnterminatedPemSecretLine',
+      '2026-12-18T00:00:09.000Z [INFO] [DAEMON] runId=e1 pid=9 port=4170 recovered after unterminated pem',
+    ];
+    await fs.writeFile(logPath, `${lines.join('\n')}\n`);
+
+    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const res = await fetch(`${url}/daemon/logs`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as DaemonLogsResponse;
+    const combined = body.entries.map((e) => e.raw).join('\n');
+
+    for (const leaked of [
+      'ssw0rdSecret',
+      'tailSecret',
+      's3cretPassPg',
+      'mysqlUniqPw',
+      'redisOnlyPass',
+      'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+      'lowerAwsSecretKeyVal',
+      'camelAwsSecretVal',
+      'quoted secret val',
+      'deadbeefDigestSecret',
+      'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7PemSecretBodyLine1',
+      'SecondPemSecretBodyLine2',
+      'UnterminatedPemSecretLine',
+    ]) {
+      expect(combined).not.toContain(leaked);
+    }
+
+    // Trailing non-sensitive fields and subsequent records remain intact
+    expect(body.entries[3]?.raw).toContain('status=200');
+    expect(body.entries[5]?.raw).toContain('-----BEGIN PRIVATE KEY-----');
+    expect(body.entries[5]?.raw).toContain('-----END PRIVATE KEY-----');
+    expect(body.entries[6]?.raw).toContain('post-pem benign record ok');
+    expect(body.entries[8]?.raw).toContain('recovered after unterminated pem');
+
+    // Search anti-probe must return 0 for every edge secret shape
+    for (const probe of [
+      'ssw0rdSecret',
+      's3cretPassPg',
+      'wJalrXUtnFEMI',
+      'quoted secret val',
+      'deadbeefDigestSecret',
+      'PemSecretBodyLine1',
+    ]) {
+      const probeRes = await fetch(
+        `${url}/daemon/logs?search=${encodeURIComponent(probe)}`,
+      );
+      const probeBody = (await probeRes.json()) as DaemonLogsResponse;
+      expect(probeBody.returnedCount).toBe(0);
+    }
+
+    // Direct multi-line call to redactDaemonLogText also redacts PEM bodies
+    const directPem = redactDaemonLogText(
+      '-----BEGIN PRIVATE KEY-----\nDirectPemSecretLine\n-----END PRIVATE KEY-----',
+    );
+    expect(directPem).not.toContain('DirectPemSecretLine');
+    expect(directPem).toContain('[REDACTED]');
+  });
+
   it('runs redaction in linear time on adversarial inputs without ReDoS', () => {
     const adversarial = [
       `Authorization:${' '.repeat(50_000)}x`,
+      `Authorization: Digest ${'a=b, '.repeat(10_000)}`,
       `Bearer${' '.repeat(50_000)}!`,
-      `Cookie: ${'a=1; '.repeat(10_000)}b=2`,
+      `Cookie: ${'a=1; '.repeat(10_000)}b="quoted \\"val\\""`,
       `token=${'a'.repeat(50_000)}`,
       `"api_key":${' '.repeat(50_000)}"val"`,
+      `{"password":"${'a\\"'.repeat(15_000)}end"}`,
+      `${'a-'.repeat(25_000)}notauri`,
       `sk-${'a'.repeat(50_000)}!`,
     ].join('\n');
 

@@ -49,20 +49,32 @@ const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 // Linear-time redaction patterns (no nested quantifiers or catastrophic
 // backtracking). Applied BEFORE search filtering so callers cannot probe
 // secret values via `?search=`.
+const ESCAPED_QUOTED_VALUE =
+  '(?:"(?:[^"\\\\\\r\\n]|\\\\.)*"|\'(?:[^\'\\\\\\r\\n]|\\\\.)*\')';
 const BEARER_OR_BASIC_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi;
-const URL_USERINFO_RE = /\b(https?:\/\/)([^:@/\s]+):([^@/\s]+)@/gi;
-const AUTH_HEADER_QUOTED_RE =
-  /(["']?(?:proxy-)?authorization["']?\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*')/gi;
+// Bounded scheme length (RFC 3986 schemes are short) keeps worst-case matching
+// linear even on adversarial hyphenated text with no `://`.
+const URL_USERINFO_RE =
+  /(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]{0,31}:\/\/)([^:@/\s]*):([^@/\s]+)@/gi;
+const AUTH_HEADER_QUOTED_RE = new RegExp(
+  `(["']?(?:proxy-)?authorization["']?\\s*[:=]\\s*)${ESCAPED_QUOTED_VALUE}`,
+  'gi',
+);
+const DIGEST_AUTH_RE =
+  /\b((?:proxy-)?authorization\s*[:=]\s*Digest\s+)[^\r\n]*/gi;
 const AUTH_HEADER_UNQUOTED_RE =
-  /\b((?:proxy-)?authorization\s*[:=]\s*)(?!\[REDACTED\]|(?:Bearer|Basic)\s+\[REDACTED\])(?:(?:Bearer|Basic|Token|Digest)\s+)?([^\s,;"'&}\]]+)/gi;
-// Matches multi-pair HTTP Cookie / Set-Cookie headers (`Cookie: a=1; b=2`)
+  /\b((?:proxy-)?authorization\s*[:=]\s*)(?!\[REDACTED\]|(?:Bearer|Basic|Digest)\s+\[REDACTED\])(?:(?:Bearer|Basic|Token|Digest)\s+)?([^\s,;"'&}\]]+)/gi;
+// Matches multi-pair HTTP Cookie / Set-Cookie headers (`Cookie: a=1; b="x y"`)
 // without crossing into subsequent space-separated log fields.
-const COOKIE_HEADER_UNQUOTED_RE =
-  /((?<![A-Za-z0-9])(?:set-)?cookie\s*:\s*)(?!\[REDACTED\])([^\s,;"'&}\]]+(?:;[ \t]*[^\s,;"'&}\]]+)*)/gi;
+const COOKIE_PAIR = `(?:[^\\s,;="'&}\\]]+=${ESCAPED_QUOTED_VALUE}|[^\\s,;="'&}\\]]+=[^\\s,;"'&}\\]]*|${ESCAPED_QUOTED_VALUE}|[^\\s,;"'&}\\]]+)`;
+const COOKIE_HEADER_UNQUOTED_RE = new RegExp(
+  `((?<![A-Za-z0-9])(?:set-)?cookie\\s*:\\s*)(?!\\[REDACTED\\])${COOKIE_PAIR}(?:;[ \\t]*${COOKIE_PAIR})*`,
+  'gi',
+);
 const SENSITIVE_KEY_ALT =
-  '(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|runtime[_-]?token|session[_-]?token|bearer[_-]?token|csrf[_-]?token|token|password|passwd|pwd|secret|client[_-]?secret|private[_-]?key|cookie|set-cookie|x-api-key|x-auth-token)';
+  '(?:aws[_-]?secret[_-]?access[_-]?key|secret[_-]?access[_-]?key|access[_-]?key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|runtime[_-]?token|session[_-]?token|bearer[_-]?token|csrf[_-]?token|token|password|passwd|pwd|secret|client[_-]?secret|private[_-]?key|cookie|set-cookie|x-api-key|x-auth-token)';
 const SENSITIVE_KV_QUOTED_RE = new RegExp(
-  `((?:["']|(?<![A-Za-z0-9]))${SENSITIVE_KEY_ALT}["']?\\s*[:=]\\s*)(?:"[^"\\r\\n]*"|'[^'\\r\\n]*')`,
+  `((?:["']|(?<![A-Za-z0-9]))${SENSITIVE_KEY_ALT}["']?\\s*[:=]\\s*)${ESCAPED_QUOTED_VALUE}`,
   'gi',
 );
 const SENSITIVE_KV_UNQUOTED_RE = new RegExp(
@@ -75,12 +87,15 @@ const GITHUB_PAT_RE = /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g;
 const AWS_KEY_RE = /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g;
 const JWT_TOKEN_RE =
   /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
+const PEM_PRIVATE_KEY_BEGIN_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/i;
+const PEM_PRIVATE_KEY_END_RE = /-----END [A-Z0-9 ]*PRIVATE KEY-----/i;
 
-export function redactDaemonLogText(text: string): string {
-  return text
+function redactSingleLogLine(line: string): string {
+  return line
     .replace(BEARER_OR_BASIC_RE, '$1 [REDACTED]')
     .replace(URL_USERINFO_RE, '$1[REDACTED]:[REDACTED]@')
     .replace(AUTH_HEADER_QUOTED_RE, '$1"[REDACTED]"')
+    .replace(DIGEST_AUTH_RE, '$1[REDACTED]')
     .replace(AUTH_HEADER_UNQUOTED_RE, '$1[REDACTED]')
     .replace(COOKIE_HEADER_UNQUOTED_RE, '$1[REDACTED]')
     .replace(SENSITIVE_KV_QUOTED_RE, '$1"[REDACTED]"')
@@ -90,6 +105,73 @@ export function redactDaemonLogText(text: string): string {
     .replace(GITHUB_PAT_RE, '[REDACTED]')
     .replace(AWS_KEY_RE, '[REDACTED]')
     .replace(JWT_TOKEN_RE, '[REDACTED]');
+}
+
+function redactPemAwareLine(
+  line: string,
+  inPemPrivateKey: boolean,
+): { redacted: string; inPemPrivateKey: boolean } {
+  const beginMatch = PEM_PRIVATE_KEY_BEGIN_RE.exec(line);
+  const endMatch = PEM_PRIVATE_KEY_END_RE.exec(line);
+
+  if (inPemPrivateKey) {
+    if (endMatch) {
+      const endStart = endMatch.index;
+      const endFinish = endStart + endMatch[0].length;
+      const beforeEnd = endStart > 0 ? '[REDACTED] ' : '';
+      const afterEnd = redactSingleLogLine(line.slice(endFinish));
+      return {
+        redacted: `${beforeEnd}${endMatch[0]}${afterEnd}`,
+        inPemPrivateKey: false,
+      };
+    }
+    return { redacted: '[REDACTED]', inPemPrivateKey: true };
+  }
+
+  if (beginMatch) {
+    const beginStart = beginMatch.index;
+    const beginFinish = beginStart + beginMatch[0].length;
+    const prefix = redactSingleLogLine(line.slice(0, beginStart));
+    const afterBegin = line.slice(beginFinish);
+    const sameLineEnd = PEM_PRIVATE_KEY_END_RE.exec(afterBegin);
+    if (sameLineEnd) {
+      const suffix = redactSingleLogLine(
+        afterBegin.slice(sameLineEnd.index + sameLineEnd[0].length),
+      );
+      return {
+        redacted: `${prefix}${beginMatch[0]} [REDACTED] ${sameLineEnd[0]}${suffix}`,
+        inPemPrivateKey: false,
+      };
+    }
+    const trailing = afterBegin.trim().length > 0 ? ' [REDACTED]' : '';
+    return {
+      redacted: `${prefix}${beginMatch[0]}${trailing}`,
+      inPemPrivateKey: true,
+    };
+  }
+
+  return { redacted: redactSingleLogLine(line), inPemPrivateKey: false };
+}
+
+export function redactDaemonLogText(text: string): string {
+  if (!text.includes('\n') && !PEM_PRIVATE_KEY_BEGIN_RE.test(text)) {
+    return redactSingleLogLine(text);
+  }
+  const lines = text.split('\n');
+  let inPem = false;
+  const out = new Array<string>(lines.length);
+  for (let i = 0; i < lines.length; i += 1) {
+    const rawLine = lines[i]!;
+    const hasCr = rawLine.endsWith('\r');
+    const clean = hasCr ? rawLine.slice(0, -1) : rawLine;
+    if (DAEMON_LOG_HEADER_RE.test(clean)) {
+      inPem = false;
+    }
+    const result = redactPemAwareLine(clean, inPem);
+    inPem = result.inPemPrivateKey;
+    out[i] = hasCr ? `${result.redacted}\r` : result.redacted;
+  }
+  return out.join('\n');
 }
 
 function parseLogsQuery(req: Request): ParsedLogsQuery {
@@ -277,12 +359,17 @@ export function parseDaemonLogEntries(text: string): DaemonLogEntry[] {
   }
 
   const entries: DaemonLogEntry[] = [];
+  let inPemPrivateKey = false;
   for (const line of rawLines) {
     const match = DAEMON_LOG_HEADER_RE.exec(line);
     if (match) {
       const timestamp = match[1]!;
       const level = match[2] as DaemonLogLevelFilter;
-      const message = redactDaemonLogText(match[3]!);
+      // A new timestamped daemon log record resets any unclosed PEM state so
+      // an unterminated key fragment cannot swallow subsequent entries.
+      const result = redactPemAwareLine(match[3]!, false);
+      inPemPrivateKey = result.inPemPrivateKey;
+      const message = result.redacted;
       entries.push({
         timestamp,
         level,
@@ -292,7 +379,9 @@ export function parseDaemonLogEntries(text: string): DaemonLogEntry[] {
       continue;
     }
 
-    const redactedLine = redactDaemonLogText(line);
+    const result = redactPemAwareLine(line, inPemPrivateKey);
+    inPemPrivateKey = result.inPemPrivateKey;
+    const redactedLine = result.redacted;
     const previous = entries[entries.length - 1];
     if (previous && previous.level !== 'UNKNOWN') {
       previous.message = `${previous.message}\n${redactedLine}`;
