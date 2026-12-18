@@ -15,7 +15,7 @@
 在基线提交 `d05f710ba2e6` 上对当前仓库执行只读盘点（`node scripts/check-folder-shape.mjs --report --json`，实测耗时约 0.2 秒），共扫描 **283** 个目录下的 **4,885** 个生产 TS/TSX 文件：
 
 - **30** 个目录超过 `SOFT_DIR_FILES = 40` 个生产文件（其中 **26** 个超过 `HARD_DIR_FILES = 60`，**4** 个位于 41–60 区间）。
-- 共识别出 **74** 组非冗余的 kebab-case 前缀族。
+- 共识别出 **73** 组非冗余的 kebab-case 前缀族。
 
 基线时文件数最多的扁平目录：
 
@@ -65,7 +65,7 @@
 - **权威目录文件列表**：
   - 在 diff 模式（`--base` / `BASE_SHA`）下通过 `git ls-tree -z <headSha> -- <dir>/` 读取目标提交的目录树，而非读取工作区磁盘，因此传入历史 `--head` 时能精确度量该历史提交。
   - `parseLsTreeZ` 仅保留普通文件 blob（`100644` / `100755`），排除符号链接（`120000`）、子目录树（`040000`）和 gitlink（`160000`），与工作区及 `--report` 模式使用的 `fs.Dirent.isFile()` 语义保持一致。
-  - 最终评估前先将 `addedFiles` 与 `filesAfter` 求交集，确保已提交或未追踪的符号链接不会误触广度阈值。
+  - 最终评估前先将 `addedFiles` 与 `filesAfter`、并将 `deletedFiles` 与合并基线的普通文件清单分别求交集，同时把 git 类型变更（`T`）计入两侧再经过各自交集；由此，删除符号链接不会抵消新增普通文件，普通文件与符号链接之间的双向替换都按实际普通文件计数结算，而已提交或未追踪的符号链接不会误触广度阈值。
 
 ### 2. 目录广度与前缀族规则
 
@@ -88,7 +88,7 @@
 - **安全输出转义**：
   - GitHub Actions 注解（`::warning`、`::error`）统一通过 `escapeAnnotation` / `escapeAnnotationProp` 转义 `%`、`\r`、`\n` 及属性分隔符 `:`、`,`。
   - `GITHUB_STEP_SUMMARY` Markdown 表格单元格通过 `formatMarkdownCodeCell` 转义 `|`、`\r`、`\n` 并按内容中连续反引号长度动态加长外层反引号围栏，防止特殊目录名破坏列结构或注入新行。
-- **CLI 参数契约**：支持 `--base <ref>` / `--base=<ref>`、`--head <ref>` / `--head=<ref>`、`--strict`、`--json`、`--report`。缺失参数值、以 `-` 开头的疑似 flag 值或未知参数都会直接以退出码 `1` 报错，避免 `--base --strict` 静默吞掉 `--strict`。
+- **CLI 参数契约**：支持 `--base <ref>` / `--base=<ref>`、`--head <ref>` / `--head=<ref>`、`--strict`、`--json`、`--report`。缺失参数值、以 `-` 开头的疑似 flag 值、未知参数、缺少 `--base`/`BASE_SHA` 的 `--head`，以及 `--report` 与 `--base`/`--head`/`--strict` 混用，都会直接以退出码 `1` 报错，避免静默忽略参数。`--json` 模式下 PR 标签查询失败的告警改走 stderr，保证 stdout 始终是单一 JSON 文档。
 - **CI 接入（`.github/workflows/ci.yml`）**：
   - 在 `lint_and_static` 中紧跟 `Check TypeScript file sizes` 之后、位于 `Install dependencies` 之前新增步骤 `Check production folder shape`，执行 `node scripts/check-folder-shape.mjs`。
   - 触发门控与 `Check TypeScript file sizes` 完全一致：`skip_ci != 'true' && github.event_name == 'pull_request' && ci_profile == 'full' && scripts_unit != 'true'`，传入 `GITHUB_TOKEN`、`BASE_SHA`、`HEAD_SHA` 与 `PR_NUMBER`。
@@ -96,14 +96,14 @@
 
 ## 约束与风险
 
-- **提示模式降级 vs. 严格模式 fail-closed**：默认提示模式下，CI diff 事件（`pull_request`、`merge_group`、`push`）缺失 `BASE_SHA` 或出现临时 git / Compare API 故障时仅输出 `::warning` 并以 `0` 退出，确保灰度期不误阻断 PR；开启 `--strict` 后，同类异常输出 `::error` 并以 `1` 退出。`--strict` 下若查询 PR 标签失败，则打印告警并维持 `bypassed = false`（fail-closed）。
+- **提示模式降级 vs. 严格模式 fail-closed**：默认提示模式下，CI diff 事件（`pull_request`、`merge_group`、`push`）缺失 `BASE_SHA` 或出现临时 git / Compare API 故障时仅输出 `::warning` 并以 `0` 退出，确保灰度期不误阻断 PR；开启 `--strict` 后，同类异常输出 `::error` 并以 `1` 退出。`--strict` 下若查询 PR 标签失败，则打印告警（`--json` 模式下走 stderr）并维持 `bypassed = false`（fail-closed）。
 - **历史存量宽目录**：当前仓库已有 26 个目录超过 60 个文件。基于 diff-scoped 净新增过滤，无关 PR 保持完全静默；向这 26 个目录净增文件的 PR 在团队拍板启用 `--strict` 前仅收到提示建议，不会意外变红。
 - **跨目录搬迁 vs. 同目录重命名**：`git diff --no-renames` 将搬迁拆成 `D` + `A`，因此把文件从旧宽目录迁往新建聚焦子目录的纯重构在旧目录上 `netAdded <= 0`（跳过），在新子目录上 `netAdded > 0`（只要新子目录未超 40 文件且无内部前缀族即绿灯）。
 - **单目录粒度**：前缀族检测按单个目录独立评估，不跨目录归并命名约定。
 
 ## 验证计划与验收标准
 
-1. **单测与真实 Git 集成测试**：`scripts/tests/check-folder-shape.test.js`（控制在 1,000 行以内）覆盖前缀提取、锚定/无锚定前缀族、父目录上下文去重、多段公共前缀收紧、`parseLsTreeZ` 普通文件 blob 过滤（排除 `120000` 符号链接）、`parseNameStatusZ`（`R`/`C` 与 POSIX 反斜杠）、Markdown 表格单元格转义、循环符号链接目录遍历安全、工作区 `ENOTDIR` 容错、临时真实 Git 仓库内的绿灯/软提示/硬阻断/标签逃生口/前缀族、开启 `diff.renames=copies` 的同目录重命名、复制、删除、含空格路径、detached HEAD、空 diff、浅克隆缺失基线提交、缺失 `BASE_SHA`、全零 SHA、API 故障降级、非法 CLI 参数，以及真实仓库 `--report` 性能（`< 2 s`）。
+1. **单测与真实 Git 集成测试**：`scripts/tests/check-folder-shape.test.js` 与同目录的 `scripts/tests/check-folder-shape.edge.test.js`（均控制在 1,000 行以内）覆盖前缀提取、锚定/无锚定前缀族、父目录上下文去重、多段公共前缀收紧、`SOFT_DIR_FILES` / `HARD_DIR_FILES` 精确边界、`parseLsTreeZ` 普通文件 blob 过滤（排除 `120000` 符号链接）、`parseNameStatusZ`（`R`/`C`/`T` 与 POSIX 反斜杠）、Markdown 表格单元格转义、workflow-command 注解转义、循环符号链接目录遍历安全、工作区 `ENOTDIR` 容错、partial-clone `ls-tree` 重试、临时真实 Git 仓库内的绿灯/软提示/硬阻断/标签逃生口/前缀族、开启 `diff.renames=copies` 的同目录重命名、复制、删除、缩小目录、类型变更、符号链接删除/新增记账、含空格路径、detached HEAD、空 diff、浅克隆缺失基线提交、Compare API merge-base 分叉与空载荷、`--base=`/`--head=` 形式、`--head`/`--report` 冲突拒绝、环境变量驱动测量、各 CI 事件缺失 `BASE_SHA`、全零 SHA、API/标签故障降级、非法 CLI 参数、报告模式宽目录分类与前缀族排序/前 30 截断，以及真实仓库 `--report` 性能（`< 2 s`）。
 2. **CI 契约与工作流体积检查**：
    - `scripts/tests/ci-platform-lanes.test.js` 钉死新步骤顺序、门控、环境变量与命令。
    - `bash .github/scripts/check-workflow-size.sh` 在工作流体积棘轮余量内通过。

@@ -16,7 +16,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   ANCHORED_PREFIX_MIN_SIBLINGS,
@@ -151,6 +151,8 @@ describe('check-folder-shape helpers', () => {
       ['packages/web-shell/client/components/event-inbox', 'event'],
       ['packages/core/src/core/openaiResponsesContentGenerator', 'responses'],
       ['packages/channels/dws/src', 'dws'],
+      ['packages/core/src/tools', 'managed-tool'],
+      ['packages/core/src/tracker', 'goal-tracker'],
     ]) {
       expect(
         detectPrefixFamilies(
@@ -586,7 +588,19 @@ describe('check-folder-shape git integration', () => {
       );
       expect(softRes.stdout).toContain('| Advisory |');
 
-      // 4. Hard breadth: directory crosses HARD_DIR_FILES (60 -> 61)
+      // 4. Hard breadth: directory crosses HARD_DIR_FILES (60 -> 61). A base
+      // branch tip that already adds the same file makes the Compare API merge
+      // base (softSha) differ from the PR's --base argument (baseTipSha).
+      git('checkout', '-q', '-b', 'base-tip', softSha);
+      writeFileSync(
+        join(tmp, 'packages/core/src/hard/h61.ts'),
+        'export const h61 = 61;\n',
+      );
+      git('add', '.');
+      git('commit', '-m', 'base tip adds h61');
+      const baseTipSha = git('rev-parse', 'HEAD');
+      git('checkout', '-q', 'main');
+
       writeFileSync(
         join(tmp, 'packages/core/src/hard/h61.ts'),
         'export const h61 = 61;\n',
@@ -616,6 +630,16 @@ describe('check-folder-shape git integration', () => {
         '::error file=packages/core/src/hard/h61.ts',
       );
       expect(hardStrictRes.stdout).toContain(BYPASS_LABEL);
+
+      // Env-driven workflow invocation (no CLI flags) measures BASE_SHA..HEAD_SHA
+      const envMeasuredRes = runCli([], {
+        BASE_SHA: softSha,
+        HEAD_SHA: hardSha,
+      });
+      expect(envMeasuredRes.status, envMeasuredRes.stderr).toBe(0);
+      expect(envMeasuredRes.stdout).toContain(
+        '::warning file=packages/core/src/hard/h61.ts',
+      );
 
       // 5. Prefix-family clustering: adding cache-c.ts completes cache.ts + 3 cache-*.ts
       writeFileSync(
@@ -684,7 +708,7 @@ describe('check-folder-shape git integration', () => {
         const apiPaths = [];
         const gitCalls = [];
         await main({
-          argv: ['--base', softSha, '--head', hardSha, '--strict'],
+          argv: ['--base', baseTipSha, '--head', hardSha, '--strict'],
           env: { PR_NUMBER: '77', GITHUB_REPOSITORY: 'o/r' },
           repoRoot: tmp,
           runGit: async (...args) => {
@@ -702,9 +726,36 @@ describe('check-folder-shape git integration', () => {
         expect(process.exitCode).toBe(0);
         expect(logged.join('\n')).toContain('| Bypassed |');
         expect(apiPaths[0]).toBe(
-          `/repos/o/r/compare/${softSha}...${hardSha}?per_page=1`,
+          `/repos/o/r/compare/${baseTipSha}...${hardSha}?per_page=1`,
         );
         expect(gitCalls).not.toContain('merge-base');
+
+        // A Compare API payload without a merge base fails explicitly
+        await expect(
+          measureDiff({
+            runGit: async (...args) => git(...args),
+            fetchJson: async () => ({}),
+            repo: 'o/r',
+            baseSha: baseTipSha,
+            headSha: hardSha,
+          }),
+        ).rejects.toThrow('compare API returned no merge base');
+
+        // Positive --base=<sha> / --head=<sha> forms
+        const eqRes = runCli([
+          `--base=${noAddSha}`,
+          `--head=${greenSha}`,
+          '--strict',
+          '--json',
+        ]);
+        expect(eqRes.status, eqRes.stdout).toBe(0);
+        expect(JSON.parse(eqRes.stdout).green).toEqual([
+          {
+            dir: 'packages/core/src/small',
+            fileCount: 2,
+            netAdded: 1,
+          },
+        ]);
 
         // Direct measureDiff returns exact counts without needing working-tree files
         const measured = await measureDiff({
@@ -762,9 +813,20 @@ describe('check-folder-shape git integration', () => {
       );
       git('commit', '-m', 'same-dir rename');
       const renameSha = git('rev-parse', 'HEAD');
-      expect(
-        runCli(['--base', baseSha, '--head', renameSha, '--strict']).status,
-      ).toBe(0);
+      const renameRes = runCli([
+        '--base',
+        baseSha,
+        '--head',
+        renameSha,
+        '--strict',
+        '--json',
+      ]);
+      expect(renameRes.status, renameRes.stderr).toBe(0);
+      const renameJson = JSON.parse(renameRes.stdout);
+      expect(renameJson.hard).toEqual([]);
+      expect(renameJson.green.map((d) => d.dir)).not.toContain(
+        'packages/core/src/hard',
+      );
 
       // Copy into 60-file dir + spaces in path -> hard blocks & spaced dir measured
       copyFileSync(
@@ -801,7 +863,7 @@ describe('check-folder-shape git integration', () => {
       try {
         execFileSync(
           'git',
-          ['clone', '-q', '--depth=1', `file://${tmp}`, shallow],
+          ['clone', '-q', '--depth=1', pathToFileURL(tmp).href, shallow],
           {
             encoding: 'utf8',
           },
@@ -963,7 +1025,6 @@ describe('check-folder-shape git integration', () => {
     const elapsedMs = performance.now() - t0;
     expect(textRes.status, textRes.stderr).toBe(0);
     expect(textRes.stdout).toContain('Scanned');
-    expect(textRes.stdout).toContain('Wide directories:');
     expect(elapsedMs).toBeLessThan(2000);
 
     const jsonRes = spawnSync(

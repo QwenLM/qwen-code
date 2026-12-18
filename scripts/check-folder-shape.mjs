@@ -83,6 +83,12 @@ function matchesDirectoryContext(prefix, tokens) {
   return tokens.some((t) => stemMatch(prefix, t) || stemMatch(t, prefix));
 }
 
+function prefixMatchesDirectoryContext(prefix, tokens) {
+  return prefix
+    .split('-')
+    .some((segment) => matchesDirectoryContext(segment, tokens));
+}
+
 function commonKebabPrefix(members, basePrefix) {
   const splitStems = members.map((p) => fileStem(p).split('-'));
   let shared = splitStems[0];
@@ -110,11 +116,8 @@ export function extractKebabPrefix(filePath) {
     : null;
 }
 
-export function detectPrefixFamilies(
-  files,
-  { addedFiles, dirName, dirPath } = {},
-) {
-  const dirTokens = directoryTokens(dirPath ?? dirName);
+export function detectPrefixFamilies(files, { addedFiles, dirPath } = {}) {
+  const dirTokens = directoryTokens(dirPath);
   const anchorsByStem = new Map();
   const siblingsByPrefix = new Map();
 
@@ -126,7 +129,7 @@ export function detectPrefixFamilies(
       anchorsByStem.set(stem, anchors);
     }
     const prefix = extractKebabPrefix(filePath);
-    if (!prefix || matchesDirectoryContext(prefix, dirTokens)) continue;
+    if (!prefix || prefixMatchesDirectoryContext(prefix, dirTokens)) continue;
     const siblings = siblingsByPrefix.get(prefix) ?? [];
     siblings.push(filePath);
     siblingsByPrefix.set(prefix, siblings);
@@ -145,7 +148,10 @@ export function detectPrefixFamilies(
 
     const members = [...baseAnchors, ...rawSiblings].sort();
     const prefix = commonKebabPrefix(members, basePrefix);
-    if (prefix !== basePrefix && matchesDirectoryContext(prefix, dirTokens)) {
+    if (
+      prefix !== basePrefix &&
+      prefixMatchesDirectoryContext(prefix, dirTokens)
+    ) {
       continue;
     }
 
@@ -537,9 +543,9 @@ function collectNetAddedDirectories(statuses, extraAdded = []) {
 
   for (const [filePath, status] of statuses) {
     if (!isMeasuredProductionFile(filePath)) continue;
-    if (status === 'A')
+    if (status === 'A' || status === 'T')
       bucketFor(repoDirOf(filePath)).addedFiles.push(filePath);
-    else if (status === 'D') {
+    if (status === 'D' || status === 'T') {
       bucketFor(repoDirOf(filePath)).deletedFiles.push(filePath);
     }
   }
@@ -557,19 +563,26 @@ function collectNetAddedDirectories(statuses, extraAdded = []) {
     if (!status) bucketFor(repoDirOf(filePath)).addedFiles.push(filePath);
   }
 
-  return [...byDir.values()].filter(
-    (entry) => entry.addedFiles.length > entry.deletedFiles.length,
-  );
+  return [...byDir.values()].filter((entry) => entry.addedFiles.length > 0);
 }
 
-async function resolveChangedDirectories(netAddedDirs, listDirFiles) {
+async function resolveChangedDirectories(
+  netAddedDirs,
+  listDirFiles,
+  listBaseDirFiles,
+) {
   const changedDirs = [];
   for (const entry of netAddedDirs) {
     const filesAfter = await listDirFiles(entry.dir);
     const afterSet = new Set(filesAfter);
     const addedFiles = entry.addedFiles.filter((p) => afterSet.has(p));
-    if (addedFiles.length <= entry.deletedFiles.length) continue;
-    changedDirs.push({ ...entry, addedFiles, filesAfter });
+    let deletedFiles = entry.deletedFiles;
+    if (deletedFiles.length > 0 && listBaseDirFiles) {
+      const baseSet = new Set(await listBaseDirFiles(entry.dir));
+      deletedFiles = deletedFiles.filter((p) => baseSet.has(p));
+    }
+    if (addedFiles.length <= deletedFiles.length) continue;
+    changedDirs.push({ ...entry, addedFiles, deletedFiles, filesAfter });
   }
   return changedDirs;
 }
@@ -597,7 +610,11 @@ export async function measureDiff({
       const netAddedDirs = collectNetAddedDirectories(statuses);
       const changedDirs =
         netAddedDirs.length > 0
-          ? await resolveChangedDirectories(netAddedDirs, listDirFiles)
+          ? await resolveChangedDirectories(
+              netAddedDirs,
+              listDirFiles,
+              makeRevisionDirLister(runGit, mergeBase),
+            )
           : [];
       return { mergeBase, result: evaluateFolderShape(changedDirs) };
     },
@@ -618,7 +635,11 @@ export async function measureWorkingTree({ runGit, listDirFiles }) {
   const netAddedDirs = collectNetAddedDirectories(statuses, untracked);
   const changedDirs =
     netAddedDirs.length > 0
-      ? await resolveChangedDirectories(netAddedDirs, listDirFiles)
+      ? await resolveChangedDirectories(
+          netAddedDirs,
+          listDirFiles,
+          makeRevisionDirLister(runGit, mergeBase),
+        )
       : [];
   return { mergeBase, result: evaluateFolderShape(changedDirs) };
 }
@@ -677,7 +698,21 @@ export async function main({
     return;
   }
 
+  const failUsage = (message) => {
+    console.log(`::error::Folder shape check: ${escapeAnnotation(message)}`);
+    process.exitCode = 1;
+  };
+
   if (args.report) {
+    const conflicting = [
+      args.base ? '--base' : '',
+      args.head ? '--head' : '',
+      args.strict ? '--strict' : '',
+    ].filter(Boolean);
+    if (conflicting.length > 0) {
+      failUsage(`--report cannot be combined with ${conflicting.join(', ')}`);
+      return;
+    }
     const report = buildRepoReport(scanProductionDirectories(repoRoot));
     console.log(
       args.json ? JSON.stringify(report, null, 2) : renderReport(report),
@@ -696,6 +731,11 @@ export async function main({
   const headSha = args.head || env.HEAD_SHA || 'HEAD';
   const isCi = env.GITHUB_ACTIONS === 'true';
   const eventName = env.GITHUB_EVENT_NAME ?? '';
+
+  if (args.head && !baseSha) {
+    failUsage('--head requires --base (or BASE_SHA)');
+    return;
+  }
 
   if (baseSha && ZERO_SHA_RE.test(baseSha)) {
     console.log(
@@ -754,7 +794,8 @@ export async function main({
       const reason = escapeAnnotation(
         String(error?.message ?? error).split('\n')[0],
       );
-      console.log(
+      const logWarning = args.json ? console.error : console.log;
+      logWarning(
         `::warning::Folder shape check: could not check PR labels (${reason})`,
       );
     }

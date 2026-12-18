@@ -15,7 +15,7 @@ The existing file-size guard (`scripts/ts-file-size-ratchet.mjs`) prevents singl
 A baseline scan of the repository at `d05f710ba2e6` (`node scripts/check-folder-shape.mjs --report --json`, ~0.2 s) measured **4,885** production TS/TSX files across **283** directories:
 
 - **30** directories exceed `SOFT_DIR_FILES = 40` production files (**26** exceed `HARD_DIR_FILES = 60`, **4** sit in the 41–60 band).
-- **74** non-redundant kebab-case prefix families appear across those directories.
+- **73** non-redundant kebab-case prefix families appear across those directories.
 
 Largest flat directories at baseline:
 
@@ -65,7 +65,7 @@ Implement `scripts/check-folder-shape.mjs` alongside an npm script (`npm run che
 - **Authoritative directory listing**:
   - In diff mode (`--base` / `BASE_SHA`), file counts come from `git ls-tree -z <headSha> -- <dir>/`, not the working tree, so passing a historical `--head` measures that exact commit.
   - `parseLsTreeZ` accepts only regular-file blobs (`100644` / `100755`) and excludes symlinks (`120000`), trees (`040000`), and gitlinks (`160000`), matching `fs.Dirent.isFile()` in working-tree and `--report` modes.
-  - Added paths are intersected with `filesAfter` before final net-add evaluation so committed or untracked symlinks never trip breadth limits.
+  - Added paths are intersected with `filesAfter` before final net-add evaluation so committed or untracked symlinks never trip breadth limits. Deleted paths are equally intersected with the merge base revision's regular-file listing, and git typechange (`T`) records feed both sides before their respective intersections, so deleting a symlink never cancels adding a regular file and both directions of regular/symlink replacement are accounted for by actual regular-file counts.
 
 ### 2. Breadth and prefix-family rules
 
@@ -88,7 +88,7 @@ Prefix-family noise controls:
 - **Safe output formatting**:
   - GitHub Actions workflow commands (`::warning`, `::error`) escape `%`, `\r`, `\n`, and property separators (`:`, `,`) via `escapeAnnotation` / `escapeAnnotationProp`.
   - `GITHUB_STEP_SUMMARY` Markdown table cells use `formatMarkdownCodeCell`, escaping `|`, `\r`, and `\n` and dynamically sizing backtick fences so unusual directory names cannot corrupt table columns or inject lines.
-- **CLI flags**: `--base <ref>` / `--base=<ref>`, `--head <ref>` / `--head=<ref>`, `--strict`, `--json`, `--report`. Missing flag values, flag-like values starting with `-`, and unknown arguments fail explicitly with exit `1` instead of silently swallowing `--strict`.
+- **CLI flags**: `--base <ref>` / `--base=<ref>`, `--head <ref>` / `--head=<ref>`, `--strict`, `--json`, `--report`. Missing flag values, flag-like values starting with `-`, unknown arguments, `--head` without `--base`/`BASE_SHA`, and `--report` combined with `--base`, `--head`, or `--strict` fail explicitly with exit `1` instead of silently swallowing the flag. In `--json` mode, PR-label lookup warnings go to stderr so stdout stays a single JSON document.
 - **CI integration (`.github/workflows/ci.yml`)**:
   - Step `Check production folder shape` runs `node scripts/check-folder-shape.mjs` immediately after `Check TypeScript file sizes` inside `lint_and_static`, before `Install dependencies`.
   - Gated identically to `Check TypeScript file sizes`: `skip_ci != 'true' && github.event_name == 'pull_request' && ci_profile == 'full' && scripts_unit != 'true'`, with `GITHUB_TOKEN`, `BASE_SHA`, `HEAD_SHA`, and `PR_NUMBER`.
@@ -96,14 +96,14 @@ Prefix-family noise controls:
 
 ## Constraints and risks
 
-- **Advisory degradation vs. strict fail-closed**: in default advisory mode, missing `BASE_SHA` on CI diff events (`pull_request`, `merge_group`, `push`) or transient git/Compare API failures emit `::warning` and exit `0` so advisory rollouts never stall CI; under `--strict`, those same conditions emit `::error` and exit `1`. A failed PR-label lookup under `--strict` logs a warning and leaves `bypassed = false` (fail-closed).
+- **Advisory degradation vs. strict fail-closed**: in default advisory mode, missing `BASE_SHA` on CI diff events (`pull_request`, `merge_group`, `push`) or transient git/Compare API failures emit `::warning` and exit `0` so advisory rollouts never stall CI; under `--strict`, those same conditions emit `::error` and exit `1`. A failed PR-label lookup under `--strict` logs a warning (on stderr in `--json` mode) and leaves `bypassed = false` (fail-closed).
 - **Pre-existing wide directories**: 26 directories already exceed 60 files. Diff-scoped net-add filtering guarantees unrelated PRs stay silent, while PRs adding new files to those 26 directories receive advisory guidance rather than surprise hard blocks until the team decides to enable `--strict`.
 - **Cross-directory moves vs. in-place renames**: because `git diff --no-renames` splits a move into `D` + `A`, a pure refactor moving files from one directory into a new smaller subfolder sees `netAdded <= 0` in the old directory and `netAdded > 0` in the new subfolder (which is green unless the new subfolder itself exceeds 40 files or creates a nested prefix family).
 - **Single-directory scope**: prefix-family detection evaluates each directory independently; cross-directory naming conventions are outside scope.
 
 ## Validation plan and acceptance criteria
 
-1. **Unit & git integration tests**: `scripts/tests/check-folder-shape.test.js` (< 1,000 lines) covers prefix extraction, anchored/unanchored families, directory-context deduplication, multi-segment common prefix tightening, `parseLsTreeZ` regular-blob filtering (excluding `120000` symlinks), `parseNameStatusZ` (`R`/`C`/POSIX backslashes), Markdown table cell escaping, circular-symlink traversal safety, `ENOTDIR` working-tree resilience, green/soft/hard/bypass/prefix-family flows in a real temporary git repo, same-dir rename under `diff.renames=copies`, copy, delete, spaces, detached HEAD, empty diff, shallow clone with missing base commit, missing `BASE_SHA`, zero SHA, API failure degradation, malformed CLI flags, and live `--report` performance (`< 2 s`).
+1. **Unit & git integration tests**: `scripts/tests/check-folder-shape.test.js` and its sibling `scripts/tests/check-folder-shape.edge.test.js` (both under 1,000 lines) cover prefix extraction, anchored/unanchored families, directory-context deduplication, multi-segment common prefix tightening, threshold boundaries (`SOFT_DIR_FILES` / `HARD_DIR_FILES`), `parseLsTreeZ` regular-blob filtering (excluding `120000` symlinks), `parseNameStatusZ` (`R`/`C`/`T`/POSIX backslashes), Markdown table cell escaping, workflow-command annotation escaping, circular-symlink traversal safety, `ENOTDIR` working-tree resilience, partial-clone `ls-tree` retry, green/soft/hard/bypass/prefix-family flows in a real temporary git repo, same-dir rename under `diff.renames=copies`, copy, delete, shrinking directories, typechanges, symlink deletion/addition accounting, spaces, detached HEAD, empty diff, shallow clone with missing base commit, Compare API merge-base divergence and empty payload, `--base=`/`--head=` forms, `--head`/`--report` conflict rejection, env-driven measurement, missing `BASE_SHA` across CI events, zero SHA, API/label failure degradation, malformed CLI flags, report-mode wide-directory classification and prefix-family ordering/top-30 cap, and live `--report` performance (`< 2 s`).
 2. **CI contract & workflow size checks**:
    - `scripts/tests/ci-platform-lanes.test.js` pins the new step's order, gate, environment variables, and command.
    - `bash .github/scripts/check-workflow-size.sh` passes within the workflow size ratchet allowance.
