@@ -21,6 +21,7 @@ export function projectJavaAgentEvent(
     data: normalizeData(type, {
       ...event.data,
       ...(event.itemId ? { itemId: event.itemId } : {}),
+      ...(event.contentPartId ? { contentPartId: event.contentPartId } : {}),
     }),
   };
 }
@@ -58,7 +59,11 @@ export function projectJavaAgentItem(
           item,
           part.firstSequence,
           part.type === 'reasoning' ? 'assistant_thought' : 'assistant_delta',
-          { itemId: item.itemId, text: part.text },
+          {
+            itemId: item.itemId,
+            ...(part.partId ? { contentPartId: part.partId } : {}),
+            text: part.text,
+          },
         ),
       );
   }

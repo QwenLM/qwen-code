@@ -13,7 +13,7 @@ import type { TrajectoryPageLoader } from './useTrajectoryWindow';
 
 export type ChatTarget =
   | { callId: string; records?: readonly string[] }
-  | { records: readonly string[] };
+  | { records: readonly string[]; segmentId?: string };
 
 export interface TrajectoryNavigation {
   sessionId: string;
@@ -28,6 +28,11 @@ function intersects(
   records: readonly string[],
 ) {
   return ids?.some((id) => id.trim() && records.includes(id));
+}
+
+function segmentMatches(left: string | undefined, right: string | undefined) {
+  if (!left || !right) return true;
+  return left === right;
 }
 
 /**
@@ -56,7 +61,8 @@ export function trajectoryTarget(
         sameOccurrence(row.block.sourceRecordIds, target.records)
       : row.kind === 'message' &&
         !row.thought &&
-        intersects(row.block.sourceRecordIds, target.records),
+        intersects(row.block.sourceRecordIds, target.records) &&
+        segmentMatches(row.block.segmentId, target.segmentId),
   );
   return matches.length === 1 ? matches[0]?.key : undefined;
 }
@@ -68,33 +74,54 @@ export function chatTarget(
   if (row.kind === 'tool') {
     const callId = row.block.toolCallId;
     if (!callId?.trim()) return;
-    const matches: string[] = [];
-    function visit(tool: DaemonMessageToolCall, id: string) {
-      if (tool.callId === callId) matches.push(id);
-      tool.subTools?.forEach((child) => visit(child, id));
+    const rowRecords = row.block.sourceRecordIds;
+    const matches: Array<{ id: string; callId: string }> = [];
+    function visit(
+      tool: DaemonMessageToolCall,
+      id: string,
+      messageRecords: readonly string[] | undefined,
+    ) {
+      const idMatches =
+        tool.callId === callId ||
+        (tool.toolCallId !== undefined && tool.toolCallId === callId);
+      if (
+        idMatches &&
+        sameOccurrence(tool.sourceRecordIds ?? messageRecords, rowRecords)
+      ) {
+        matches.push({ id, callId: tool.callId });
+      }
+      tool.subTools?.forEach((child) => visit(child, id, messageRecords));
     }
     for (const message of messages) {
       if (
         message.role === 'tool_group' &&
-        sameOccurrence(message.sourceRecordIds, row.block.sourceRecordIds)
+        sameOccurrence(message.sourceRecordIds, rowRecords)
       )
-        message.tools.forEach((tool) => visit(tool, message.id));
+        message.tools.forEach((tool) =>
+          visit(tool, message.id, message.sourceRecordIds),
+        );
     }
     // A folded compact group can carry the same call id twice (a retry or
     // parallel reuse inside one run); the group is a single scroll
     // destination, so count distinct messages rather than tool hits.
-    const destinations = [...new Set(matches)];
-    return destinations.length === 1
-      ? { id: destinations[0]!, callId, records: row.block.sourceRecordIds }
-      : undefined;
+    const destinations = [...new Set(matches.map((match) => match.id))];
+    if (destinations.length !== 1) return undefined;
+    const matchedCallIds = [...new Set(matches.map((match) => match.callId))];
+    return {
+      id: destinations[0]!,
+      callId: matchedCallIds.length === 1 ? matchedCallIds[0] : undefined,
+      records: rowRecords,
+    };
   }
   if (row.kind !== 'user' && row.kind !== 'message') return;
   const role =
     row.kind === 'user' ? 'user' : row.thought ? 'thinking' : 'assistant';
+  const segmentId = row.kind === 'message' ? row.block.segmentId : undefined;
   const matches = messages.filter(
     (message) =>
       message.role === role &&
-      intersects(message.sourceRecordIds, row.block.sourceRecordIds ?? []),
+      intersects(message.sourceRecordIds, row.block.sourceRecordIds ?? []) &&
+      segmentMatches(message.segmentId, segmentId),
   );
   if (matches.length === 1)
     return {
@@ -110,8 +137,12 @@ export function chatTarget(
     const folded = messages.filter(
       (message) =>
         message.role === 'tool_group' &&
-        message.thoughts?.some((thought) =>
-          intersects(thought.sourceRecordIds, row.block.sourceRecordIds ?? []),
+        message.thoughts?.some(
+          (thought) =>
+            intersects(
+              thought.sourceRecordIds,
+              row.block.sourceRecordIds ?? [],
+            ) && segmentMatches(thought.segmentId, segmentId),
         ),
     );
     if (folded.length === 1)

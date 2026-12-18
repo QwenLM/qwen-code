@@ -216,6 +216,7 @@ function toolFrame(
       : typeof rawToolName === 'string' && rawToolName.length > 0
         ? rawToolName
         : resolvedToolName;
+  const identity = transcriptIdentity(data);
   return [
     sessionUpdateFrame(
       event.sessionId,
@@ -227,6 +228,7 @@ function toolFrame(
           ? { toolName }
           : {}),
         ...(typeof title === 'string' && title.length > 0 ? { title } : {}),
+        ...(identity ? { _meta: identity } : {}),
       },
       event.id,
     ),

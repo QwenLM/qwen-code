@@ -482,6 +482,15 @@ export function TrajectoryPanel({
     loader: loadPage,
     revision: refreshRevision,
   });
+  // Captured before the refresh effect updates `lastRefreshRevision` so a
+  // chat->trajectory jump arriving in the same commit as a reactivation or
+  // settlement bump waits for the pending refresh instead of failing on stale
+  // rows.
+  const refreshPending =
+    refreshRevision !== undefined &&
+    lastRefreshRevision.current.loader === loadPage &&
+    lastRefreshRevision.current.revision !== refreshRevision &&
+    windowMode === 'latest';
   useEffect(() => {
     if (lastRefreshRevision.current.loader !== loadPage) {
       lastRefreshRevision.current = {
@@ -1446,8 +1455,9 @@ export function TrajectoryPanel({
       !trajectory?.rows.length
     )
       return;
-    consumed.current = navigation.target;
     const key = trajectoryTarget(trajectory.rows, navigation.target);
+    if (!key && (status === 'loading' || refreshPending)) return;
+    consumed.current = navigation.target;
     navigation.consume();
     setInspectorOpen(false);
     setMissingTarget(!key);
@@ -1459,7 +1469,7 @@ export function TrajectoryPanel({
       // the table it is the reader's own selection and stays.
       if (!wide) setExecutionSelection(undefined);
     }
-  }, [navigation, trajectory, selectSpan, wide]);
+  }, [navigation, trajectory, status, refreshPending, selectSpan, wide]);
 
   useLayoutEffect(() => {
     const key = pendingRevealRef.current;

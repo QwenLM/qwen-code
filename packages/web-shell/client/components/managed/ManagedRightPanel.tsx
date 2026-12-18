@@ -44,6 +44,7 @@ import {
   type ManagedRightPanelLayout,
 } from './use-managed-right-panel-layout';
 import { managedTrajectoryContribution } from '../../trajectory/managed-trajectory-contribution';
+import type { ManagedTrajectoryNavigation } from '../../trajectory/use-managed-trajectory-navigation';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
@@ -76,6 +77,8 @@ export interface ManagedRightPanelHost {
   currentModel?: string;
   compression?: ContextCompressionControls;
   contextRevision?: string;
+  /** Bidirectional chat <-> trajectory navigation bridge for this session. */
+  trajectoryNavigation?: ManagedTrajectoryNavigation;
   /** True while this keep-alive tab is the visible active tab. */
   active?: boolean;
 }
@@ -105,6 +108,7 @@ export interface ManagedRightPanelProps {
   currentModel?: string;
   compression?: ContextCompressionControls;
   contextRevision?: string;
+  trajectoryNavigation?: ManagedTrajectoryNavigation;
   initialItemId?: string;
   /** Monotonic request token so re-requesting the same item refocuses or reopens its tab. */
   openRequestId?: number;
@@ -148,6 +152,7 @@ export function ManagedRightPanel({
   currentModel,
   compression,
   contextRevision,
+  trajectoryNavigation,
   initialItemId,
   openRequestId,
   initialKind,
@@ -271,6 +276,7 @@ export function ManagedRightPanel({
     currentModel,
     compression,
     contextRevision,
+    trajectoryNavigation,
   };
   const hasOpenTerminalTab = tabs.some((tab) => tab.kind === 'terminal');
 
