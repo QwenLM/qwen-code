@@ -429,16 +429,19 @@ const SENSITIVE_PATTERNS: Array<{ pattern: RegExp; replacement: string }> = [
  * @param maxLength Maximum length of the output text (default: 200)
  * @returns Sanitized and truncated text
  */
+export function redactSensitiveText(text: string): string {
+  let result = text;
+  for (const { pattern, replacement } of SENSITIVE_PATTERNS) {
+    result = result.replace(pattern, replacement);
+  }
+  return result;
+}
+
 export function sanitizeSensitiveText(
   text: string,
   maxLength: number = 200,
 ): string {
-  let result = text;
-
-  // Apply each sensitive pattern replacement
-  for (const { pattern, replacement } of SENSITIVE_PATTERNS) {
-    result = result.replace(pattern, replacement);
-  }
+  const result = redactSensitiveText(text);
 
   // Truncate if too long
   if (result.length > maxLength) {

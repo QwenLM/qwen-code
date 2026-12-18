@@ -97,7 +97,8 @@ public final class LocalProcessRuntimeProvisioner
             new ConcurrentHashMap<>();
     // Tombstones need only equality: store the SHA-256 of the canonical
     // identity encoding rather than the lease material itself.
-    private final Set<String> issued = ConcurrentHashMap.newKeySet();
+    private static final int MAX_ISSUED_TOMBSTONES = 16_384;
+    private final java.util.LinkedHashSet<String> issued = new java.util.LinkedHashSet<>();
     // A reaped worker's facts (pid), keyed by the same digest so no lease
     // material is retained: observe() is a read callers may discard, so the
     // NOT_FOUND verdict must stay reproducible after the entry is gone.
@@ -609,6 +610,12 @@ public final class LocalProcessRuntimeProvisioner
         }
         owned.clear();
         reaped.clear();
+        lifecycle.lock();
+        try {
+            issued.clear();
+        } finally {
+            lifecycle.unlock();
+        }
         executor.shutdownNow();
         readers.shutdownNow();
         stops.shutdownNow();
@@ -671,7 +678,7 @@ public final class LocalProcessRuntimeProvisioner
             List<Object> key = ownershipKey(lease);
             // A dead worker's port can be reused, but its old lease may still
             // arrive for release. Never issue that identity again.
-            if (!issued.add(tombstone(key))) {
+            if (!recordIssuedTombstone(tombstone(key))) {
                 throw new RuntimeBrokerException(409,
                         "runtime_broker_resource_conflict",
                         "Managed Runtime lease identity was already issued.",
@@ -1276,6 +1283,25 @@ public final class LocalProcessRuntimeProvisioner
                 continue;
             }
             builder.append((char) value);
+        }
+    }
+
+    private boolean recordIssuedTombstone(String digest) {
+        lifecycle.lock();
+        try {
+            if (!issued.add(digest)) {
+                return false;
+            }
+            if (issued.size() > MAX_ISSUED_TOMBSTONES) {
+                var iterator = issued.iterator();
+                if (iterator.hasNext()) {
+                    iterator.next();
+                    iterator.remove();
+                }
+            }
+            return true;
+        } finally {
+            lifecycle.unlock();
         }
     }
 

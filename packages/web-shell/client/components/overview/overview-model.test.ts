@@ -461,4 +461,72 @@ describe('overview-model parent/child grouping', () => {
     writeGroupByParentPreference(false);
     expect(readGroupByParentPreference()).toBe(false);
   });
+
+  it('sorts flat display rows deterministically by updatedAt without mutating input cards', () => {
+    const cards = deriveSessionCards(
+      [
+        makeSession('missing-a', {
+          updatedAt: undefined,
+          createdAt: undefined,
+          hasTurnError: true,
+        }),
+        makeSession('missing-b', {
+          updatedAt: undefined,
+          createdAt: undefined,
+        }),
+        makeSession('oldest', {
+          updatedAt: '2026-12-14T08:00:00.000Z',
+        }),
+        makeSession('tied-urgent', {
+          updatedAt: '2026-12-14T10:00:00.000Z',
+          isWaitingForPermission: true,
+        }),
+        makeSession('tied-idle', {
+          updatedAt: '2026-12-14T10:00:00.000Z',
+        }),
+        makeSession('newest', {
+          updatedAt: '2026-12-14T12:00:00.000Z',
+        }),
+      ],
+      undefined,
+    );
+    const originalOrder = cards.map((card) => card.sessionId);
+
+    const defaultFlat = buildOverviewDisplayRows(cards, {
+      groupByParent: false,
+      expandedParentIds: new Set(),
+    });
+    expect(defaultFlat.map((row) => row.card.sessionId)).toEqual(originalOrder);
+
+    const ascFlat = buildOverviewDisplayRows(cards, {
+      groupByParent: false,
+      expandedParentIds: new Set(),
+      sortByTime: 'asc',
+    });
+    expect(ascFlat.map((row) => row.card.sessionId)).toEqual([
+      'missing-a',
+      'missing-b',
+      'oldest',
+      'tied-urgent',
+      'tied-idle',
+      'newest',
+    ]);
+
+    const descFlat = buildOverviewDisplayRows(cards, {
+      groupByParent: false,
+      expandedParentIds: new Set(),
+      sortByTime: 'desc',
+    });
+    expect(descFlat.map((row) => row.card.sessionId)).toEqual([
+      'newest',
+      'tied-urgent',
+      'tied-idle',
+      'oldest',
+      'missing-a',
+      'missing-b',
+    ]);
+
+    // Caller's input array remains untouched.
+    expect(cards.map((card) => card.sessionId)).toEqual(originalOrder);
+  });
 });
