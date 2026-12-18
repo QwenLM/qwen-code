@@ -2725,6 +2725,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               setConnection((current) => ({
                 ...current,
                 sessionId: targetSessionId,
+                retryStatus: undefined,
                 error: undefined,
                 errorStatus: undefined,
                 missingSession: false,
@@ -5085,6 +5086,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               catchingUp: false,
               backgroundTurn: undefined,
               goalState: undefined,
+              retryStatus: undefined,
               error: undefined,
               errorStatus: undefined,
             }));
@@ -5123,6 +5125,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               finishedBackgroundTurnId: undefined,
               backgroundTurnObservedAt: undefined,
               goalState: undefined,
+              retryStatus: undefined,
               error: undefined,
               errorStatus: undefined,
               missingSession: false,
@@ -5457,6 +5460,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 finishedBackgroundTurnId: undefined,
                 backgroundTurnObservedAt: undefined,
                 goalState: undefined,
+                retryStatus: undefined,
                 error: message,
                 errorStatus: resolveConnectionErrorStatus(
                   errorStatus,
@@ -5494,6 +5498,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               finishedBackgroundTurnId: undefined,
               backgroundTurnObservedAt: undefined,
               goalState: undefined,
+              retryStatus: undefined,
               error: message,
               errorStatus: resolveConnectionErrorStatus(
                 errorStatus,
@@ -5910,6 +5915,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                         finishedBackgroundTurnId: undefined,
                         backgroundTurnObservedAt: undefined,
                         goalState: undefined,
+                        retryStatus: undefined,
                         loadingTranscript: undefined,
                         catchingUp: undefined,
                       }

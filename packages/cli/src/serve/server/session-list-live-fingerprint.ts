@@ -41,6 +41,7 @@ const LIST_SUMMARY_FIELD_SET: Record<keyof BridgeSessionSummary, true> = {
   hasTurnError: true,
   needsContinuation: true,
   turnError: true,
+  retryStatus: true,
   pendingInteractions: true,
   isArchived: true,
   archivedAt: true,
