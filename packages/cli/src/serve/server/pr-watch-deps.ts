@@ -30,6 +30,8 @@ import {
   defaultPrWatchUiDir,
   prWatchFilePath,
   updatePrWatchAuditState,
+  type PrTransitionType,
+  type PrWatchUiDirOptions,
 } from './pr-watch-store.js';
 import { readGhConfiguredHosts } from './pr-watch-gh-hosts.js';
 import {
@@ -47,7 +49,6 @@ import type {
   HostedGithubChannel,
   PrWatchSubscription,
 } from './pr-watch-config.js';
-import type { PrTransitionType } from './pr-watch-store.js';
 import type { AutofixConcurrencyGate } from './autofix-concurrency-gate.js';
 import {
   AutofixCentralDriver,
@@ -174,6 +175,13 @@ export interface PrWatchDepsSources {
   runReadOnlyAuditSession?: AuditSessionRunner;
   /** Optional audit telemetry hook. */
   onAuditEvent?: (event: AutofixAuditEvent) => void;
+  /**
+   * Optional root directory and namespace for the observation-only
+   * `pr-watch-ui/` directory. Used by `qwen serve --managed` so its front door
+   * does not collide on `owner.pid` with a regular `qwen serve` daemon sharing
+   * the same primary workspace. Ignored when drain is enabled.
+   */
+  uiWatchDirOptions?: PrWatchUiDirOptions;
 }
 
 export interface PrWatchDeps {
@@ -220,6 +228,25 @@ export function resolveGithubChannelWatchHost(
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Computes isolated observation-only `pr-watch-ui/` options for a Managed Local
+ * front door so it does not contend on `owner.pid` with a standalone `qwen serve`
+ * daemon sharing the same primary workspace.
+ */
+export function resolveManagedLocalPrWatchUiDirOptions(managedLocalWeb: {
+  dataDirectory?: string;
+  productScope?: string;
+}): PrWatchUiDirOptions {
+  const baseDir = managedLocalWeb.dataDirectory?.trim();
+  if (baseDir) {
+    return { baseDir, scopeKey: 'managed-local' };
+  }
+  const productScope = managedLocalWeb.productScope?.trim();
+  return {
+    scopeKey: productScope ? `managed-local:${productScope}` : 'managed-local',
+  };
 }
 
 let warnedSharedAutofixWatchDir = false;
@@ -287,7 +314,7 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
   };
   const watchDir = effectiveDrainEnabled
     ? defaultPrWatchDir()
-    : defaultPrWatchUiDir(primaryWorkspaceKey);
+    : defaultPrWatchUiDir(primaryWorkspaceKey, sources.uiWatchDirOptions);
   const locks = sources.locks ?? new PathMutexRegistry();
   const daemonGhEnv = process.env;
   const allowedHosts = new Set<string>(['github.com']);
