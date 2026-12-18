@@ -128,6 +128,7 @@ it('caps the command prefix scan at 256 characters', () => {
       command: `${' '.repeat(300)}npm run build --secret`,
     },
   });
+  expect(withoutDescription.querySelectorAll('code')).toHaveLength(1);
   expect(withoutDescription.querySelector('code')?.textContent).toBe('Shell');
   expect(withoutDescription.outerHTML).not.toContain('secret');
 
@@ -139,7 +140,7 @@ it('caps the command prefix scan at 256 characters', () => {
     },
   });
   expect(withDescription.textContent).toContain('Build project');
-  expect(withDescription.querySelector('code')).toBeNull();
+  expect(withDescription.querySelectorAll('code')).toHaveLength(0);
   expect(withDescription.outerHTML).not.toContain('secret');
 });
 
@@ -154,17 +155,17 @@ it('omits the redundant generic Shell second row when a description exists and i
   expect(describedGeneric.textContent).toContain(
     'Search bundle for disk warnings',
   );
-  expect(describedGeneric.querySelector('code')).toBeNull();
+  expect(describedGeneric.querySelectorAll('code')).toHaveLength(0);
   expect(describedGeneric.querySelector('time')?.textContent).toBe('0:09');
 
   const undescribed = render({
     ...shell,
     args: { command: 'git diff --stat' },
   });
-  const inlineCode = undescribed.querySelector('code');
-  expect(inlineCode?.textContent).toBe('git diff');
-  expect(inlineCode?.parentElement?.querySelector('time')).toBeNull();
-  expect(inlineCode?.parentElement?.textContent).toContain('Running');
+  const undescribedCodes = undescribed.querySelectorAll('code');
+  expect(undescribedCodes).toHaveLength(1);
+  expect(undescribedCodes[0]?.textContent).toBe('git diff');
+  expect(undescribedCodes[0]?.parentElement?.textContent).toContain('Running');
 });
 
 it.each([
@@ -181,6 +182,7 @@ it.each([
   ['TOKEN="private text" yarn build', 'Shell'],
 ])('limits the core of %s to %s', (command, core) => {
   const button = render({ ...shell, args: { command } });
+  expect(button.querySelectorAll('code')).toHaveLength(1);
   expect(button.querySelector('code')?.textContent).toBe(core);
   expect(button.outerHTML).not.toContain('private');
 });

@@ -185,10 +185,11 @@ describe('CodeQL workflow failure reporting', () => {
     }
   });
 
-  it('routes scans to ECS off-peak with hosted fallback, host guards, ARM64-capable CodeQL action, and bounded resources', () => {
+  it('routes JavaScript scans to ECS off-peak and keeps Java legs on hosted Linux, with host guards, ARM64-capable CodeQL action, and bounded resources', () => {
     expect(yml.on.schedule).toEqual([{ cron: '0 19 * * *' }]);
 
     const runsOn = yml.jobs.codeql['runs-on'];
+    expect(runsOn).toContain("matrix.language == 'javascript'");
     expect(runsOn).toContain("github.repository == 'QwenLM/qwen-code'");
     expect(runsOn).toContain("vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true'");
     expect(runsOn).toContain('["self-hosted", "linux", "x64", "ecs-qwen"]');

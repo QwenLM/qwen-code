@@ -1228,4 +1228,13 @@ export type {
   DaemonHostMemorySource,
 } from './host-memory-types.js';
 
+export type {
+  DaemonHostResourceAcpControlRpcSnapshot,
+  DaemonHostResourceFdSnapshot,
+  DaemonHostResourceInotifySnapshot,
+  DaemonHostResourceLevel,
+  DaemonHostResourceLimitsSnapshot,
+  DaemonHostResourceProcessTreeSnapshot,
+} from './host-resource-limits-types.js';
+
 export type { DaemonStatusQuarantinedChannel } from './status-report-types.js';
