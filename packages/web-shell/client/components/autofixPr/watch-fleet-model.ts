@@ -381,6 +381,8 @@ export interface OpenPrFleetInput {
   sessionId?: string;
   workspaceId?: string;
   workspaceCwd?: string;
+  /** Workspace whose watch list supplied a watch-backed row. */
+  watchListCwd?: string;
   canStart?: boolean;
   headSha?: string;
   activity?: WatchFleetPrActivityInput;
@@ -401,6 +403,7 @@ export interface ClassifiedFleetPr {
   sessionId?: string;
   workspaceId?: string;
   workspaceCwd?: string;
+  watchListCwd?: string;
   canStart: boolean;
   headSha?: string;
   bucket: WatchFleetDecisionBucket;
@@ -658,6 +661,7 @@ export function classifyOpenPrFleet(
       ...(input.sessionId ? { sessionId: input.sessionId } : {}),
       ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
       ...(input.workspaceCwd ? { workspaceCwd: input.workspaceCwd } : {}),
+      ...(input.watchListCwd ? { watchListCwd: input.watchListCwd } : {}),
       canStart: input.canStart !== false,
       ...(effectiveHeadSha ? { headSha: effectiveHeadSha } : {}),
       bucket,
