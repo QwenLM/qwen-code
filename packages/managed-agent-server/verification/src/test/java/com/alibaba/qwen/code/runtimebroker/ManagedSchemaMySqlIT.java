@@ -112,6 +112,21 @@ class ManagedSchemaMySqlIT {
                 var validationError = assertThrows(IllegalStateException.class, () -> ManagedSchema.validate(source));
                 assertTrue(validationError.getCause().getMessage().contains("requires strict SQL mode"));
                 assertEquals(before, catalogTables(database.source(), connection.getCatalog()));
+                statement.execute("SET SESSION sql_mode = 'STRICT_TRANS_TABLES'");
+                statement.execute("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+                try {
+                    var initIsolationError = assertThrows(IllegalStateException.class,
+                            () -> ManagedSchema.initialize(source));
+                    assertTrue(initIsolationError.getCause().getMessage()
+                            .contains("requires READ COMMITTED transaction isolation"));
+                    var validateIsolationError = assertThrows(IllegalStateException.class,
+                            () -> ManagedSchema.validate(source));
+                    assertTrue(validateIsolationError.getCause().getMessage()
+                            .contains("requires READ COMMITTED transaction isolation"));
+                    assertEquals(before, catalogTables(database.source(), connection.getCatalog()));
+                } finally {
+                    statement.execute("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED");
+                }
             } finally {
                 try (var restore = connection.prepareStatement("SET SESSION sql_mode = ?")) {
                     restore.setString(1, originalMode);
