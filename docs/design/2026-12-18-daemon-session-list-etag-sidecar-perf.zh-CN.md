@@ -49,7 +49,7 @@
 
 - **禁止跨请求缓存 symlink 检查**：`DirectoryAncestorStampCache` 严格绑定单次校验或录制周期，保持逐请求 symlink 替换检测语义不变。
 - **粗粒度时钟沉降窗口**：`scheduled_tasks.json` 写入后 50ms 内跳过 fast-ETag 录制，期间请求仍正常返回 200/304。
-- **文件行数约束**：`session-list.ts` 当前约 4,975 行（位于棘轮绿色区间内），后续切片若继续修改需先抽离同级 helper。
+- **文件行数约束**：`session-list.ts` 当前约 4,950 行（位于棘轮绿色区间且零 Advisory），后续切片若继续修改需先抽离同级 helper。
 
 ## 验证计划与验收标准
 

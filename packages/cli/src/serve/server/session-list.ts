@@ -1480,16 +1480,15 @@ async function enrichSingleRowSidecars(
         }
       : undefined;
   const tasks: Array<Promise<void>> = [];
-  if (continuationRows) {
-    tasks.push(
-      enrichPromptContinuation(
-        continuationRows,
-        service,
-        archiveState,
-        signal,
-        markBit(CATALOG_SIDECAR_BIT_LEDGER),
-      ),
-    );
+  for (const [rows, enrich, bit] of [
+    [continuationRows, enrichPromptContinuation, CATALOG_SIDECAR_BIT_LEDGER],
+    [prRows, enrichPrSidecars, CATALOG_SIDECAR_BIT_PR],
+    [artifactRows, enrichArtifactSummaries, CATALOG_SIDECAR_BIT_ARTIFACTS],
+    [goalRows, enrichGoalSidecars, CATALOG_SIDECAR_BIT_GOAL],
+  ] as const) {
+    if (rows) {
+      tasks.push(enrich(rows, service, archiveState, signal, markBit(bit)));
+    }
   }
   if (worktreeRows) {
     tasks.push(
@@ -1501,39 +1500,6 @@ async function enrichSingleRowSidecars(
         isSessionRetirementFenced,
         sharedGetRuntimeRoots,
         markBit(CATALOG_SIDECAR_BIT_WORKTREE),
-      ),
-    );
-  }
-  if (prRows) {
-    tasks.push(
-      enrichPrSidecars(
-        prRows,
-        service,
-        archiveState,
-        signal,
-        markBit(CATALOG_SIDECAR_BIT_PR),
-      ),
-    );
-  }
-  if (artifactRows) {
-    tasks.push(
-      enrichArtifactSummaries(
-        artifactRows,
-        service,
-        archiveState,
-        signal,
-        markBit(CATALOG_SIDECAR_BIT_ARTIFACTS),
-      ),
-    );
-  }
-  if (goalRows) {
-    tasks.push(
-      enrichGoalSidecars(
-        goalRows,
-        service,
-        archiveState,
-        signal,
-        markBit(CATALOG_SIDECAR_BIT_GOAL),
       ),
     );
   }

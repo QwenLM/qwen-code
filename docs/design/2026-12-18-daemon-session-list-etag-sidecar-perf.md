@@ -49,7 +49,7 @@ Three compounding bottlenecks were verified on `origin/main`:
 
 - **No cross-request symlink caching**: `DirectoryAncestorStampCache` lives strictly inside one validation or recording pass, preserving per-request symlink swap protection.
 - **Coarse filesystem clock fence**: Newly written `scheduled_tasks.json` files settle for 50ms before fast-ETag memoization; requests inside that window still succeed with normal 200/304 responses.
-- **File size constraint**: `session-list.ts` sits near 4,975 lines (within ratchet limits); future changes to `session-list.ts` should extract sibling helpers first.
+- **File size constraint**: `session-list.ts` sits near 4,950 lines (within ratchet limits with zero advisories); future changes to `session-list.ts` should extract sibling helpers first.
 
 ## Validation Plan and Acceptance Criteria
 
