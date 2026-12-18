@@ -31,7 +31,7 @@ On desktop, press `Tab` or `Right Arrow`, or click the suggested text, to fill t
 
 Keyboard completion requires a visible hint, a caret at the end of the draft and no selection. On touch, once typing hides the suggestion, the editing row’s right arrow moves the caret instead of completing the draft.
 
-PR, branch and subtask actions can appear below a reply while the composer shows a single suggestion. Opening a status panel leaves the suggestion available. With multiple model suggestions enabled, status actions take their place below the reply.
+Use the chips above the composer to open PR details, local conflicts or failed subtasks. Opening a panel keeps the single inline suggestion available. PR prompts and subtask summaries stay below the reply and fill an editable draft. While status actions are available, the ranked list of model suggestions stays hidden.
 
 ## Clickable follow-up chips
 

@@ -1,18 +1,20 @@
-# Web Shell: status-based next steps
+# Web Shell status actions and intent chips
 
 [English](status-actions.md) | [简体中文](status-actions.zh-CN.md)
 
 ## Problem and scope
 
-AI follow-ups need not reflect current blockers. Show the full local list below the reply in the main daemon session, alongside a single composer completion. No new requests, model calls, polling, automatic sends or repository changes.
+A suggestion that opens a panel looks like one that prepares a message when both appear under a reply. In the main daemon session, keep prompts below the reply and put direct navigation above the composer. The single inline completion and touch suggestion bar remain independent. No new requests, model calls, polling, automatic sends or repository changes.
 
 ## Decisions
 
-- `App.tsx` passes existing state to `components/status-actions` at the leading tail. Require an idle, writable, connected session outside approvals and loaded settings respecting `ui.enableFollowupSuggestions`. Dismiss locally for this session view. The hook runs above the language provider, so the app passes its selected language directly for labels and drafts. The local dictionary covers all supported languages and keeps transcript-only catalogs unchanged.
-- Share the [follow-up row](followup-suggestions.md) styling. Identify PRs, local branches, failed subtasks and completed subtasks with a pull request, branch, crossed list and checked list icon, respectively. Keep the group name accessible without a visible heading. Show the group dismiss control on hover, keyboard focus or touch. Dismissal also hides the PR shortcuts in the header for this session view.
-- Cap at three distinct destinations, prioritizing unresolved threads, failing checks, conflicts, failed children and result synthesis. Use the session details sheet once for PR signals, Git diff for local conflicts and the environment panel for failures. Offer an explicitly labeled draft only for successful children and an empty composer. Compare draft text with AI suggestions. Completion does not prove results are unread.
+- `App.tsx` passes existing state to `components/status-actions`. Require an idle, writable, connected session outside approvals and loaded settings respecting `ui.enableFollowupSuggestions`. The hook runs above the language provider, so the app passes its selected language directly for labels and drafts. The local dictionary covers all supported languages and keeps transcript-only catalogs unchanged.
+- Route by action kind. PR review, failing checks and merge conflicts open the read-only PR sheet. Local conflicts open Git diff and failed subtasks open the task panel. Show these as outlined intent chips in the composer status area, outside the scrolling transcript. Keep the category icons, allow wrapping and preserve touch targets.
+- Keep PR prompts and completed-subtask summaries in the [follow-up list](followup-suggestions.md). A summary requires successful subtasks and an empty composer. Prompt rows fill a draft. The PR header keeps its own preview and send controls.
+- Keep one dismiss button for the session group, alongside the chips when present or beside the summary otherwise. Show it on hover or keyboard focus and always on touch. Dismissal also hides PR shortcuts in the header for this session view. Preserve the accessible group name.
+- Cap local status actions at three distinct destinations, prioritizing unresolved threads, failing checks, conflicts, failed children and result synthesis. Completion does not prove results are unread.
 - Require matching session/workspace, open PR with head and current thread observation for reviews, or v2 Git status for the resolved checkout. `useSubSessionTasks.ts` exposes only the current successful request to this group, preserving the panel cache. Reject missing, future or five-minute-old observations and lost contact. Expire locally without fetching. This conservative cutoff can hide valid but old work.
 
 ## Acceptance and open questions
 
-Test ordering, deduplication, expiry, session switches and blocked states; check desktop and touch activation without sending. No open protocol questions; exact synthesis tracking would require a new signal and is out of scope.
+Test ordering, deduplication, expiry, session switches and blocked states. On desktop and touch, scroll a long transcript and verify chips stay with the composer. Opening a panel leaves the draft intact. Selecting a prompt fills the draft. Neither interaction sends a message. There are no open protocol decisions. Exact synthesis tracking would require a new signal and is out of scope.

@@ -26599,7 +26599,7 @@ export function App({
     editorRef,
     effectiveComposerCollapsed ? expandMobileComposerIfCollapsed : undefined,
   );
-  const { leadingTail, prDetails, hasStatusActions } = useStatusTail({
+  const { leadingTail, intents, prDetails, hasStatusActions } = useStatusTail({
     language: selectedLanguage,
     prOptions:
       sessionIsStandalone ||
@@ -31149,6 +31149,7 @@ export function App({
                             />
                           )}
                         </div>
+                        {intents}
                         {(queuedPrompts.length > 0 ||
                           liveGoalSnapshot?.goal) && (
                           <ComposerStatusStack

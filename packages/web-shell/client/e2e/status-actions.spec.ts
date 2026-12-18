@@ -16,7 +16,7 @@ for (const mobile of [false, true]) {
         ? { width: 390, height: 844 }
         : { width: 1280, height: 800 },
     });
-    test('status actions open PR details without sending', async ({
+    test('intent chips open panels and reply suggestions fill drafts without sending', async ({
       page,
     }, info) => {
       const sessionId = 's4-session';
@@ -113,8 +113,13 @@ for (const mobile of [false, true]) {
       await expect(
         page.getByText('Delivery checked.', { exact: false }).first(),
       ).toBeVisible();
-      const group = page.getByRole('group', { name: 'From session status' });
-      await expect(group).toBeVisible();
+      const group = page.locator('[data-web-shell-intent-chips]');
+      await expect(group).toHaveAccessibleName('From session status');
+      const transcript = page.locator('[data-web-shell-message-list]');
+      const review = 'View unresolved reviews · #42';
+      await expect(
+        transcript.getByRole('button', { name: review }),
+      ).toHaveCount(0);
       await daemon.sendEvent({
         v: 1,
         type: 'followup_suggestion',
@@ -130,10 +135,16 @@ for (const mobile of [false, true]) {
         name: 'Dismiss status suggestions',
       });
       await expect(dismiss).toHaveCSS('opacity', mobile ? '1' : '0');
-      const button = group.getByRole('button', {
-        name: 'View unresolved reviews · #42',
-      });
+      const button = group.getByRole('button', { name: review });
       await expect(button).toBeInViewport();
+      const composer = page.locator(
+        '[data-web-shell-composer-surface]:visible',
+      );
+      const chipBox = (await button.boundingBox())!;
+      expect(chipBox.y + chipBox.height).toBeLessThanOrEqual(
+        (await composer.boundingBox())!.y,
+      );
+      if (mobile) expect(chipBox.height).toBeGreaterThanOrEqual(44);
       if (!mobile) {
         await button.focus();
         await expect(dismiss).toHaveCSS('opacity', '1');
@@ -144,9 +155,13 @@ for (const mobile of [false, true]) {
       await expect(page.getByRole('dialog')).toContainText('#42');
       await page.keyboard.press('Escape');
       await expect(inline).toHaveText('Run tests');
-      const draft = group.getByRole('button', {
+      const draft = transcript.getByRole('button', {
         name: 'Insert draft: summarize results',
       });
+      await expect(draft).toHaveCount(1);
+      await expect(
+        group.getByRole('button', { name: 'Insert draft: summarize results' }),
+      ).toHaveCount(0);
       if (mobile) await draft.tap();
       else await draft.click();
       const editor = page
