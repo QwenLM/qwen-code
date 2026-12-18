@@ -155,111 +155,92 @@ export function ManagedTurnTraceList({
         <p className={styles.statusMessage}>{t('emptyTurns')}</p>
       ) : (
         <>
-          <div className={styles.tableScroll}>
-            <table className={styles.table}>
-              <thead>
-                <tr>
-                  <th scope="col">{t('colTurn')}</th>
-                  <th scope="col">{t('colStatus')}</th>
-                  <th scope="col" className={styles.numCell}>
-                    {t('colDuration')}
-                  </th>
-                  <th scope="col">{t('colTraceId')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {turns.map((turn, index) => {
-                  const rowKey = `${turn.turnId}:${index}`;
-                  const traceId =
-                    typeof turn.traceId === 'string' &&
-                    turn.traceId.trim().length > 0
-                      ? turn.traceId.trim()
-                      : null;
-                  const safeUrl = sanitizeSafeTraceUrl(turn.traceUrl);
-                  const rowCopyState =
-                    copyState?.rowKey === rowKey ? copyState.status : undefined;
-                  const tone = statusTone(turn.status);
-                  return (
-                    <tr
-                      key={rowKey}
-                      data-testid={`turn-trace-row-${turn.turnId}`}
+          <ul className={styles.rowList}>
+            {turns.map((turn, index) => {
+              const rowKey = `${turn.turnId}:${index}`;
+              const traceId =
+                typeof turn.traceId === 'string' &&
+                turn.traceId.trim().length > 0
+                  ? turn.traceId.trim()
+                  : null;
+              const safeUrl = sanitizeSafeTraceUrl(turn.traceUrl);
+              const rowCopyState =
+                copyState?.rowKey === rowKey ? copyState.status : undefined;
+              const tone = statusTone(turn.status);
+              return (
+                <li
+                  key={rowKey}
+                  className={styles.rowItem}
+                  data-testid={`turn-trace-row-${turn.turnId}`}
+                >
+                  <div className={styles.rowTop}>
+                    <span
+                      className={`${styles.mono} ${styles.turnIdText}`}
+                      title={turn.turnId}
                     >
-                      <td className={styles.mono} title={turn.turnId}>
-                        {turn.turnId}
-                      </td>
-                      <td>
-                        <span className={styles.outcomeBadge} data-tone={tone}>
-                          {statusLabel(turn.status)}
-                        </span>
-                      </td>
-                      <td className={styles.numCell}>
+                      {turn.turnId}
+                    </span>
+                    <span className={styles.rowEnd}>
+                      <span className={styles.rowMetricPrimary}>
                         {formatTurnDuration(turn, t('inProgress'))}
-                      </td>
-                      <td>
-                        {traceId || safeUrl ? (
-                          <div className={styles.traceCell}>
-                            {traceId && (
-                              <>
-                                <code
-                                  className={styles.traceIdCode}
-                                  title={traceId}
-                                >
-                                  {traceId}
-                                </code>
-                                <button
-                                  type="button"
-                                  className={styles.iconAction}
-                                  data-copy-state={rowCopyState}
-                                  aria-label={`${t('copyTraceId')}: ${traceId}`}
-                                  onClick={() => {
-                                    void handleCopy(rowKey, traceId);
-                                  }}
-                                >
-                                  {rowCopyState === 'copied' ? (
-                                    <CheckIcon size={12} aria-hidden="true" />
-                                  ) : rowCopyState === 'failed' ? (
-                                    <CircleAlertIcon
-                                      size={12}
-                                      aria-hidden="true"
-                                    />
-                                  ) : (
-                                    <CopyIcon size={12} aria-hidden="true" />
-                                  )}
-                                  <span>
-                                    {rowCopyState === 'copied'
-                                      ? t('copied')
-                                      : rowCopyState === 'failed'
-                                        ? t('copyFailed')
-                                        : t('copyTraceId')}
-                                  </span>
-                                </button>
-                              </>
+                      </span>
+                      <span className={styles.outcomeBadge} data-tone={tone}>
+                        {statusLabel(turn.status)}
+                      </span>
+                    </span>
+                  </div>
+                  {traceId || safeUrl ? (
+                    <div className={styles.traceCell}>
+                      {traceId && (
+                        <>
+                          <code className={styles.traceIdCode} title={traceId}>
+                            {traceId}
+                          </code>
+                          <button
+                            type="button"
+                            className={styles.iconAction}
+                            data-copy-state={rowCopyState}
+                            aria-label={`${t('copyTraceId')}: ${traceId}`}
+                            onClick={() => {
+                              void handleCopy(rowKey, traceId);
+                            }}
+                          >
+                            {rowCopyState === 'copied' ? (
+                              <CheckIcon size={12} aria-hidden="true" />
+                            ) : rowCopyState === 'failed' ? (
+                              <CircleAlertIcon size={12} aria-hidden="true" />
+                            ) : (
+                              <CopyIcon size={12} aria-hidden="true" />
                             )}
-                            {safeUrl && (
-                              <a
-                                href={safeUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className={styles.iconAction}
-                              >
-                                <ExternalLinkIcon
-                                  size={12}
-                                  aria-hidden="true"
-                                />
-                                <span>{t('openTrace')}</span>
-                              </a>
-                            )}
-                          </div>
-                        ) : (
-                          <span className={styles.mono}>{t('noTraceId')}</span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                            <span>
+                              {rowCopyState === 'copied'
+                                ? t('copied')
+                                : rowCopyState === 'failed'
+                                  ? t('copyFailed')
+                                  : t('copyTraceId')}
+                            </span>
+                          </button>
+                        </>
+                      )}
+                      {safeUrl && (
+                        <a
+                          href={safeUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className={styles.iconAction}
+                        >
+                          <ExternalLinkIcon size={12} aria-hidden="true" />
+                          <span>{t('openTrace')}</span>
+                        </a>
+                      )}
+                    </div>
+                  ) : (
+                    <span className={styles.rowSubMeta}>{t('noTraceId')}</span>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
           {copyState && (
             <p role="status" aria-live="polite" className={styles.copyFeedback}>
               {copyState.status === 'copied' ? t('copied') : t('copyFailed')}

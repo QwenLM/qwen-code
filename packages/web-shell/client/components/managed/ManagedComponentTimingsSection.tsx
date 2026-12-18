@@ -346,7 +346,15 @@ function ComponentTimingsContent({
       {snapshot.availability === 'disabled' ? (
         <p className={styles.statusMessage}>{t('disabled')}</p>
       ) : snapshot.availability === 'not_recorded' ? (
-        <p className={styles.statusMessage}>{t('notRecorded')}</p>
+        <>
+          <p className={styles.statusMessage}>{t('notRecorded')}</p>
+          {snapshot.recentTurns.length > 0 && (
+            <ManagedTurnTraceList
+              turns={snapshot.recentTurns}
+              copyText={copyText}
+            />
+          )}
+        </>
       ) : (
         <>
           <section className={styles.block} aria-label={t('groupsHeading')}>
@@ -354,85 +362,62 @@ function ComponentTimingsContent({
             {orderedGroups.length === 0 ? (
               <p className={styles.statusMessage}>{t('emptyGroups')}</p>
             ) : (
-              <div className={styles.tableScroll}>
-                <table className={styles.table}>
-                  <thead>
-                    <tr>
-                      <th scope="col">{t('colGroup')}</th>
-                      <th scope="col" className={styles.numCell}>
-                        {t('colCount')}
-                      </th>
-                      <th scope="col" className={styles.numCell}>
-                        {t('colTotal')}
-                      </th>
-                      <th scope="col" className={styles.numCell}>
-                        {t('colAvg')}
-                      </th>
-                      <th scope="col" className={styles.numCell}>
-                        {t('colMax')}
-                      </th>
-                      <th scope="col" className={styles.numCell}>
-                        {t('colErrors')}
-                      </th>
-                      <th scope="col">{t('colPhases')}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {orderedGroups.map((group) => {
-                      const avgMs =
-                        group.count > 0 ? group.totalMs / group.count : 0;
-                      const orderedPhases = [...group.phases].sort(
-                        (a, b) => b.totalMs - a.totalMs,
-                      );
-                      return (
-                        <tr
-                          key={group.id}
-                          data-testid={`component-timing-group-${group.id}`}
-                        >
-                          <td className={styles.groupName} title={group.id}>
-                            {groupLabel(group.id)}
-                          </td>
-                          <td className={styles.numCell}>
-                            {group.count.toLocaleString('en-US')}
-                          </td>
-                          <td className={styles.numCell}>
-                            {formatComponentTimingMs(group.totalMs)}
-                          </td>
-                          <td className={styles.numCell}>
-                            {formatComponentTimingMs(avgMs)}
-                          </td>
-                          <td className={styles.numCell}>
-                            {formatComponentTimingMs(group.maxMs)}
-                          </td>
-                          <td
-                            className={`${styles.numCell} ${group.errorCount > 0 ? styles.errorCount : ''}`}
-                          >
-                            {group.errorCount.toLocaleString('en-US')}
-                          </td>
-                          <td>
-                            {orderedPhases.length > 0 ? (
-                              <div className={styles.phaseList}>
-                                {orderedPhases.map((phase) => (
-                                  <span
-                                    key={phase.key}
-                                    className={styles.phaseChip}
-                                    title={`${phase.key}: ${phase.count} · max ${formatComponentTimingMs(phase.maxMs)}`}
-                                  >
-                                    {phaseLabel(phase.key)}{' '}
-                                    {formatComponentTimingMs(phase.totalMs)}
-                                  </span>
-                                ))}
-                              </div>
-                            ) : (
-                              <span className={styles.mono}>—</span>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+              <ul className={styles.rowList}>
+                {orderedGroups.map((group) => {
+                  const avgMs =
+                    group.count > 0 ? group.totalMs / group.count : 0;
+                  const orderedPhases = [...group.phases].sort(
+                    (a, b) => b.totalMs - a.totalMs,
+                  );
+                  return (
+                    <li
+                      key={group.id}
+                      className={styles.rowItem}
+                      data-testid={`component-timing-group-${group.id}`}
+                    >
+                      <div className={styles.rowTop}>
+                        <span className={styles.groupName} title={group.id}>
+                          {groupLabel(group.id)}
+                        </span>
+                        <span className={styles.rowMetricPrimary}>
+                          {formatComponentTimingMs(group.totalMs)}
+                        </span>
+                      </div>
+                      <div className={styles.rowSubMeta}>
+                        <span>
+                          {group.count.toLocaleString('en-US')} {t('callsUnit')}
+                        </span>
+                        <span>
+                          {t('colAvg')} {formatComponentTimingMs(avgMs)}
+                        </span>
+                        <span>
+                          {t('colMax')} {formatComponentTimingMs(group.maxMs)}
+                        </span>
+                        {group.errorCount > 0 && (
+                          <span className={styles.errorCount}>
+                            {group.errorCount.toLocaleString('en-US')}{' '}
+                            {t('errorsUnit')}
+                          </span>
+                        )}
+                      </div>
+                      {orderedPhases.length > 0 && (
+                        <div className={styles.phaseList}>
+                          {orderedPhases.map((phase) => (
+                            <span
+                              key={phase.key}
+                              className={styles.phaseChip}
+                              title={`${phase.key}: ${phase.count} · max ${formatComponentTimingMs(phase.maxMs)}`}
+                            >
+                              {phaseLabel(phase.key)}{' '}
+                              {formatComponentTimingMs(phase.totalMs)}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
             )}
           </section>
 
@@ -441,84 +426,70 @@ function ComponentTimingsContent({
             {snapshot.slowCalls.length === 0 ? (
               <p className={styles.statusMessage}>{t('emptySlowCalls')}</p>
             ) : (
-              <div className={styles.tableScroll}>
-                <table className={styles.table}>
-                  <thead>
-                    <tr>
-                      <th scope="col">{t('colSpan')}</th>
-                      <th scope="col">{t('colGroup')}</th>
-                      <th scope="col">{t('colRoute')}</th>
-                      <th scope="col" className={styles.numCell}>
-                        {t('colDuration')}
-                      </th>
-                      <th scope="col">{t('colOutcome')}</th>
-                      <th scope="col">{t('colPhases')}</th>
-                      <th scope="col">{t('colStartedAt')}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {snapshot.slowCalls.map((call, index) => {
-                      const phaseEntries = Object.entries(call.phasesMs).sort(
-                        (a, b) => b[1] - a[1],
-                      );
-                      return (
-                        <tr
-                          key={`${call.spanName}:${call.startedAt}:${index}`}
-                          data-testid={`component-slow-call-${index}`}
+              <ul className={styles.rowList}>
+                {snapshot.slowCalls.map((call, index) => {
+                  const phaseEntries = Object.entries(call.phasesMs).sort(
+                    (a, b) => b[1] - a[1],
+                  );
+                  return (
+                    <li
+                      key={`${call.spanName}:${call.startedAt}:${index}`}
+                      className={styles.rowItem}
+                      data-testid={`component-slow-call-${index}`}
+                    >
+                      <div className={styles.rowTop}>
+                        <span
+                          className={`${styles.mono} ${styles.spanCell}`}
+                          title={call.spanName}
                         >
-                          <td
-                            className={`${styles.mono} ${styles.spanCell}`}
-                            title={call.spanName}
-                          >
-                            {call.spanName}
-                          </td>
-                          <td>{groupLabel(call.groupId)}</td>
-                          <td
-                            className={`${styles.mono} ${styles.routeCell}`}
-                            title={call.route ?? undefined}
-                          >
-                            {call.route ?? '—'}
-                          </td>
-                          <td className={styles.numCell}>
+                          {call.spanName}
+                        </span>
+                        <span className={styles.rowEnd}>
+                          <span className={styles.rowMetricPrimary}>
                             {formatComponentTimingMs(call.durationMs)}
-                          </td>
-                          <td>
+                          </span>
+                          <span
+                            className={styles.outcomeBadge}
+                            data-tone={outcomeTone(call.outcome)}
+                          >
+                            {call.outcome}
+                          </span>
+                        </span>
+                      </div>
+                      <div className={styles.rowSubMeta}>
+                        <span>{groupLabel(call.groupId)}</span>
+                        {call.route && (
+                          <span
+                            className={`${styles.mono} ${styles.routeCell}`}
+                            title={call.route}
+                          >
+                            {call.route}
+                          </span>
+                        )}
+                        <span className={styles.mono}>
+                          {formatTimestamp(
+                            call.startedAt > 0 ? call.startedAt : null,
+                          )}
+                        </span>
+                      </div>
+                      {phaseEntries.length > 0 && (
+                        <div className={styles.phaseList}>
+                          {phaseEntries.map(([phaseKey, phaseMs]) => (
                             <span
-                              className={styles.outcomeBadge}
-                              data-tone={outcomeTone(call.outcome)}
+                              key={phaseKey}
+                              className={styles.phaseChip}
+                              title={phaseKey}
                             >
-                              {call.outcome}
+                              {phaseLabel(phaseKey)}{' '}
+                              {formatComponentTimingMs(phaseMs)}
                             </span>
-                          </td>
-                          <td>
-                            {phaseEntries.length > 0 ? (
-                              <div className={styles.phaseList}>
-                                {phaseEntries.map(([phaseKey, phaseMs]) => (
-                                  <span
-                                    key={phaseKey}
-                                    className={styles.phaseChip}
-                                    title={phaseKey}
-                                  >
-                                    {phaseLabel(phaseKey)}{' '}
-                                    {formatComponentTimingMs(phaseMs)}
-                                  </span>
-                                ))}
-                              </div>
-                            ) : (
-                              <span className={styles.mono}>—</span>
-                            )}
-                          </td>
-                          <td className={styles.mono}>
-                            {formatTimestamp(
-                              call.startedAt > 0 ? call.startedAt : null,
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                          ))}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
             )}
           </section>
 

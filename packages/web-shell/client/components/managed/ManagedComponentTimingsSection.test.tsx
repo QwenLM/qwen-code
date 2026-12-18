@@ -555,4 +555,41 @@ describe('ManagedComponentTimingsSection', () => {
       container.querySelector('[data-testid="component-timing-group-harness"]'),
     ).not.toBeNull();
   });
+
+  it('still renders persisted recentTurns trace links when process_memory spans are not_recorded after restart', async () => {
+    const reader = vi.fn().mockResolvedValue(
+      makeSnapshot({
+        availability: 'not_recorded',
+        groups: [],
+        slowCalls: [],
+        recentTurns: [
+          {
+            turnId: 'turn-persisted-1',
+            status: 'completed',
+            createdAt: 1_766_016_000_000,
+            completedAt: 1_766_016_009_000,
+            traceId: '9e369bce25fa44268a107d7114b99a96',
+            traceUrl:
+              'https://traces.example.test/trace/9e369bce25fa44268a107d7114b99a96',
+          },
+        ],
+      }),
+    );
+
+    const { container } = mountSection({
+      enabled: true,
+      sessionId: 'sess-a',
+      reader,
+    });
+    toggleSection(container, true);
+    await act(async () => {});
+
+    expect(
+      container.querySelector('[data-testid="managed-turn-trace-list"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="turn-trace-row-turn-persisted-1"]')
+        ?.textContent,
+    ).toContain('9e369bce25fa44268a107d7114b99a96');
+  });
 });

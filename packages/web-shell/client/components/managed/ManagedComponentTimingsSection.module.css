@@ -152,51 +152,74 @@
   font-weight: 600;
 }
 
-.tableScroll {
-  width: 100%;
-  max-width: 100%;
-  overflow-x: auto;
+.rowList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
   border: 1px solid var(--border);
   border-radius: 8px;
+  overflow: hidden;
 }
 
-.table {
-  width: 100%;
-  border-collapse: collapse;
+.rowItem {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
   font-size: var(
     --web-shell-text-xs,
     calc(12px * var(--web-shell-font-scale, 1))
   );
   font-variant-numeric: tabular-nums;
+  min-width: 0;
 }
 
-.table th,
-.table td {
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--border);
-  text-align: start;
-  vertical-align: top;
-  white-space: nowrap;
-}
-
-.table tbody tr:last-child td {
+.rowItem:last-child {
   border-bottom: none;
 }
 
-.table th {
-  background: var(--muted);
-  color: var(--muted-foreground);
-  font-weight: 500;
+.rowTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
 }
 
-.numCell {
-  text-align: end;
+.rowEnd {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.rowMetricPrimary {
   font-family: ui-monospace, monospace;
+  font-weight: 600;
+  color: var(--foreground);
+  white-space: nowrap;
+}
+
+.rowSubMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-2xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
+  min-width: 0;
 }
 
 .groupName {
   font-weight: 600;
   color: var(--foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .mono {
@@ -212,7 +235,6 @@
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-  min-width: 160px;
   white-space: normal;
 }
 
@@ -232,16 +254,27 @@
 }
 
 .spanCell {
-  max-width: 240px;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--foreground);
 }
 
 .routeCell {
-  max-width: 220px;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--muted-foreground);
+}
+
+.turnIdText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--foreground);
 }
 
 .outcomeBadge {
@@ -282,16 +315,20 @@
 }
 
 .traceCell {
-  display: inline-flex;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  min-width: 0;
 }
 
 .traceIdCode {
-  max-width: 160px;
+  max-width: 180px;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: ui-monospace, monospace;
+  color: var(--muted-foreground);
 }
 
 .iconAction {
@@ -335,9 +372,8 @@
   );
 }
 
-.compact .table th,
-.compact .table td {
-  padding: 4px 6px;
+.compact .rowItem {
+  padding: 5px 8px;
 }
 
 .refreshButton:focus-visible,
