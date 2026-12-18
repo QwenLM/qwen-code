@@ -26608,15 +26608,6 @@ export function App({
         ? undefined
         : {
             watch: autofixPrContextValue,
-            // Keep every action in the tail when the header details surface
-            // cannot render; only truncate when that sheet holds the full list.
-            compact:
-              compactShell &&
-              !!headerPrSession &&
-              chatHeaderEnabled &&
-              !renderChatHeader &&
-              !managedMode &&
-              !activePanel,
             preparing:
               isPreparingPrompt && connected && !sessionHasActivePrompt,
             fill: fillFollowup,
@@ -26676,12 +26667,10 @@ export function App({
   });
   visibleReminderRef.current = longSession?.dismiss;
   const hidePredictions =
-    hasStatusActions ||
-    approvalOverlayActive ||
-    showCurrentRetryHint ||
-    !!visibleFailedPromptBlock;
+    approvalOverlayActive || showCurrentRetryHint || !!visibleFailedPromptBlock;
   const followupState = hidePredictions ? undefined : modelFollowup;
-  const followupSuggestions = hidePredictions ? [] : modelSuggestions;
+  const followupSuggestions =
+    hidePredictions || hasStatusActions ? [] : modelSuggestions;
   const { tailContent: followupTail, tailKey: transcriptTailKey } =
     useFollowupTranscriptTail({
       leadingTail: withModelRetry(
