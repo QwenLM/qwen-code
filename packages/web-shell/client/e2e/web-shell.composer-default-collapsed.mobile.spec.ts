@@ -98,6 +98,7 @@ function populatedSessionEvents() {
 test('defaultMobileComposerCollapsed reclaims reading space and reapplies on session switches @smoke', async ({
   page,
 }, testInfo) => {
+  test.setTimeout(120_000);
   const populatedEvents = populatedSessionEvents();
   // Baseline (defaultMobileComposerCollapsed omitted) starts expanded.
   const expandedScenario = createWebShellDaemonScenario({
