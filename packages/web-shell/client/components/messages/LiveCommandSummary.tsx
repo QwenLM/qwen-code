@@ -27,14 +27,17 @@ function redactLiveTail(line: string) {
       '$1…',
     )
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{4,}/gi, 'Bearer …')
-    .replace(/\b([a-z][a-z0-9+.-]*:\/\/[^/\s:@]*):[^/\s@]+@/gi, '$1:…@')
+    .replace(
+      /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/[^/\s:@]*):[^/\s@]+@/gi,
+      '$1:…@',
+    )
     .replace(
       /(^|[\s"'=(])((?:--?)[\w-]*(?:token|secret|password|passwd|api[-_]?key|apikey|authorization|credential)[\w-]*[ \t]+)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;"]+)/gi,
       '$1$2…',
     )
     .replace(/(^|[\s"'=(])(-u|--user)([ \t]+|=)?[^\s:@]+:[^\s@]+/gi, '$1$2$3…')
     .replace(
-      /\b([\w-]*(?:token|secret|password|passwd|api[-_]?key|apikey|credential)[\w-]*["']?\s*[=:]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;]+)/gi,
+      /(?<![\w-])([\w-]*(?:token|secret|password|passwd|api[-_]?key|apikey|credential)[\w-]*["']?\s*[=:]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;]+)/gi,
       '$1…',
     )
     .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '…')
