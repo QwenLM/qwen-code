@@ -500,6 +500,37 @@ describe('Dream operations', () => {
     expect(entries).toEqual([]);
   });
 
+  it('rolls back created archive backups when cancelled before the first unlink', async () => {
+    const relativePath = 'feedback/cancelled.md';
+    const source = path.join(memoryRoot, relativePath);
+    await fs.writeFile(source, memory('feedback', 'Cancelled'));
+    const before = await snapshotDeletes(memoryRoot, relativePath);
+    await fs.writeFile(
+      path.join(memoryRoot, DREAM_OPERATIONS_FILENAME),
+      JSON.stringify({
+        version: 1,
+        delete: [],
+        archive: [relativePath],
+        operations: [],
+      }),
+    );
+    const controller = new AbortController();
+
+    await expect(
+      applyDreamOperations(memoryRoot, before, controller.signal, async () => {
+        // The user stops the dream while the pre-delete commit is in flight,
+        // before any source has been unlinked.
+        controller.abort();
+      }),
+    ).rejects.toThrow(/aborted/i);
+
+    await expect(fs.readFile(source, 'utf-8')).resolves.toContain('Cancelled');
+    const entries = await fs
+      .readdir(path.join(memoryRoot, 'archive', 'feedback'))
+      .catch(() => [] as string[]);
+    expect(entries).toEqual([]);
+  });
+
   it('rejects a source edited during the pre-delete callback and keeps the newer bytes', async () => {
     const relativePath = 'feedback/late-edit.md';
     const source = path.join(memoryRoot, relativePath);

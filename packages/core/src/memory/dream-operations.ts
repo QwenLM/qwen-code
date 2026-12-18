@@ -489,11 +489,14 @@ export async function applyDreamOperations(
       ),
     );
 
-    // Once unlinking starts, keep archive backups intact even if aborted midway.
-    createdBackups.length = 0;
+    // Keep archive backups once the first source is actually gone — from there
+    // a backup may be the only remaining copy. Before that every source is
+    // still on disk, so a cancellation landing in the pre-delete callback or
+    // the re-verification above still rolls this run's backups back.
     for (const { filePath } of removals) {
       abortSignal?.throwIfAborted();
       await fs.unlink(filePath);
+      createdBackups.length = 0;
     }
 
     return {
