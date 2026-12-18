@@ -43,6 +43,7 @@ import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { stripTerminalControlSequences } from '@qwen-code/qwen-code-core/utils/terminalSafe.js';
+import type { SubSessionPrepareCoordinator } from './sub-session-prepare.js';
 import {
   prefetchBridgeTranscriptTailUuid,
   withPrimedTranscriptTailUuid,
@@ -443,6 +444,9 @@ export interface RemoteSubSessionCaller {
    * holds its slot until the turn ends rather than until the tool's wait does.
    */
   link?: { capKey: string };
+  /** Caller workspace bridge & cwd for resolving parent owner during opt-in prepare. */
+  parentBridge?: AcpSessionBridge;
+  parentWorkspaceCwd?: string;
 }
 
 /** The sending session, stamped on the prompt the target receives. */
@@ -553,6 +557,10 @@ export interface CreateSubSessionLauncherOptions {
   isTrusted?: (bridge: AcpSessionBridge) => boolean;
   /** Optional lazy resolver for the workspace's `worktree.root` setting (or fail-closed sentinel). */
   getWorktreeRoot?: () => string | undefined | Promise<string | undefined>;
+  /** Optional opt-in pre-dispatch preparation coordinator for freshly spawned sub-sessions. */
+  subSessionPrepare?: SubSessionPrepareCoordinator;
+  /** Optional timeout override (ms) for pre-dispatch sub-session preparation. */
+  subSessionPrepareTimeoutMs?: number;
   /** Durable sub-session task registry; defaults from `runtimeBaseDir`. */
   taskRegistry?: SubSessionTaskRegistry;
   /**
@@ -1195,6 +1203,7 @@ async function deliverSentCompletion(
     restoredParent = await bridge.resumeSession({
       sessionId: parentSessionId,
       workspaceCwd: boundWorkspace,
+      backgroundClient: true,
     });
     if (isolatedCwd !== undefined) {
       if (
@@ -2076,6 +2085,7 @@ export function createSubSessionLauncher(
   ): Promise<{
     session: BridgeSession;
     assertTargetReady(sessionId: string): void;
+    coldRestored: boolean;
   }> => {
     if (sessionId === normalizeSessionIdForLookup(callerSessionId)) {
       throw new Error('A session cannot send a message to itself.');
@@ -2276,14 +2286,20 @@ export function createSubSessionLauncher(
           'The destination worktree session was restored under an unexpected identity. Open the destination session and retry the follow-up.',
         );
       }
-      return { session: restoredSession, assertTargetReady };
+      return {
+        session: restoredSession,
+        assertTargetReady,
+        coldRestored: true,
+      };
     }
     const session = await bridge.resumeSession({
       sessionId,
       workspaceCwd: boundWorkspace,
+      backgroundClient: true,
       ...metadata,
     });
-    return { session, assertTargetReady };
+    const coldRestored = !isLive || !session.attached;
+    return { session, assertTargetReady, coldRestored };
   };
 
   const run = async (
@@ -2521,6 +2537,7 @@ export function createSubSessionLauncher(
           : Promise.resolve(undefined);
       let sub: BridgeSession;
       let assertTargetReady: (() => void) | undefined;
+      let coldRestored = false;
       if (followUpSessionId !== undefined) {
         const resumed = await resumeExistingSession(
           bridge,
@@ -2530,6 +2547,7 @@ export function createSubSessionLauncher(
           remote?.link !== undefined,
         );
         sub = resumed.session;
+        coldRestored = resumed.coldRestored;
         assertTargetReady = () => resumed.assertTargetReady(sub.sessionId);
         // The bridge keys the session by the id it resumed, which can differ
         // in spelling from the one the caller passed.
@@ -2959,6 +2977,46 @@ export function createSubSessionLauncher(
             sessionId,
             err,
           );
+        }
+      }
+
+      if (
+        (!reusing || coldRestored) &&
+        !standalone &&
+        !isScheduledTaskRunSource(info) &&
+        info.callerSessionId &&
+        opts.subSessionPrepare
+      ) {
+        const parentBridge = remote?.parentBridge ?? bridge;
+        const parentWorkspace = remote?.parentWorkspaceCwd ?? boundWorkspace;
+        if (
+          opts.subSessionPrepare.hasRegistration(
+            parentWorkspace,
+            info.callerSessionId,
+          )
+        ) {
+          const ownerClientId = parentBridge.getSessionOwnerClientId?.(
+            info.callerSessionId,
+          );
+          const prepSignals: AbortSignal[] = [stopAc.signal];
+          if (dispatchSignal) prepSignals.push(dispatchSignal);
+          await opts.subSessionPrepare.prepare({
+            parentBridge,
+            parentWorkspaceCwd: parentWorkspace,
+            parentSessionId: info.callerSessionId,
+            ownerClientId,
+            childSessionId: sessionId,
+            childWorkspaceCwd: boundWorkspace,
+            timeoutMs: opts.subSessionPrepareTimeoutMs,
+            maxPendingPerSession: Math.max(
+              maxConcurrentPerCaller,
+              maxConcurrentTotal,
+            ),
+            signal:
+              prepSignals.length === 1
+                ? prepSignals[0]
+                : AbortSignal.any(prepSignals),
+          });
         }
       }
 
@@ -4441,6 +4499,8 @@ export function createSubSessionLauncher(
     try {
       return await trackLaunch(
         target.launcher.launchForRemoteCaller(local, {
+          parentBridge: bridge,
+          parentWorkspaceCwd: boundWorkspace,
           approvalMode: callerApproval.mode,
           ...(!local.model?.trim() && !local.sessionId
             ? {

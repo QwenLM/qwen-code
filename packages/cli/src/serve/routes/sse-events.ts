@@ -38,6 +38,7 @@ import { parseEventEpochHeader } from '../sse-last-event-id.js';
 import { omitSkillDetailsForSdkSurface } from '../skill-details-redaction.js';
 import { redactWorkflowsFromAvailableCommandsEvent } from '../workflow-session-gate.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
+import type { SubSessionPrepareCoordinator } from '../sub-session-prepare.js';
 import { isInternalWorkspaceRuntime } from '../workspace-runtime-visibility.js';
 import type { ResolveSubagentSessionRuntime } from './session.js';
 import { requireSessionRuntime } from './session-runtime.js';
@@ -205,6 +206,7 @@ export interface RegisterSseEventsRoutesDeps {
   virtualSubagentSessions?: VirtualSubagentSessions;
   resolveSubagentSessionRuntime: ResolveSubagentSessionRuntime;
   conversationRuntimeActivity?: ConversationRuntimeActivityGate;
+  subSessionPrepare?: SubSessionPrepareCoordinator;
 }
 
 type OmitId<T> = Omit<T, 'id'>;
@@ -468,6 +470,15 @@ export function registerSseEventsRoutes(
     let iter: AsyncIterator<BridgeEvent> | undefined;
     let busEpoch: string | undefined;
     let workspaceTrusted = false;
+    let prepareStreamTarget:
+      | { workspaceCwd: string; sessionId: string; clientId: string }
+      | undefined;
+    let releasePrepareStreamFn: (() => void) | undefined;
+    const releasePrepareStream = () => {
+      const fn = releasePrepareStreamFn;
+      releasePrepareStreamFn = undefined;
+      fn?.();
+    };
     const abort = new AbortController();
     try {
       const virtualKey = parseVirtualSubagentSessionId(sessionId);
@@ -538,6 +549,18 @@ export function registerSseEventsRoutes(
         return;
       }
       iter = opened.iter;
+      if (
+        !virtualKey &&
+        clientId &&
+        deps.subSessionPrepare &&
+        runtime.bridge.isKnownClientId?.(sessionId, clientId)
+      ) {
+        prepareStreamTarget = {
+          workspaceCwd: runtime.workspaceCwd,
+          sessionId,
+          clientId,
+        };
+      }
       // Captured while the session entry is known to exist so the header
       // block below can advertise the current epoch without a throwing
       // lookup after the stream is already committed. Virtual subagent
@@ -598,6 +621,7 @@ export function registerSseEventsRoutes(
     const finalize = () => {
       if (finalized) return;
       finalized = true;
+      releasePrepareStream();
       if (activeDrainStartedAt !== undefined) {
         maxDrainWaitMs = Math.max(
           maxDrainWaitMs,
@@ -684,6 +708,29 @@ export function registerSseEventsRoutes(
     res.setHeader(SSE_STREAM_ID_HEADER, streamId);
     res.prependOnceListener('finish', finalize);
     res.prependOnceListener('close', finalize);
+    if (
+      prepareStreamTarget &&
+      deps.subSessionPrepare &&
+      !req.destroyed &&
+      !res.destroyed
+    ) {
+      const target = prepareStreamTarget;
+      deps.subSessionPrepare.activeStreamConnect(
+        target.workspaceCwd,
+        target.sessionId,
+        target.clientId,
+      );
+      releasePrepareStreamFn = () => {
+        deps.subSessionPrepare?.activeStreamDisconnect(
+          target.workspaceCwd,
+          target.sessionId,
+          target.clientId,
+        );
+      };
+      if (req.destroyed || res.destroyed) {
+        releasePrepareStream();
+      }
+    }
     // Pass res so the module's destroyed-guard/close-hook backstop covers a
     // client abort inside the async handshake window above: 'close' can fire
     // before the finalize listeners register, and without the backstop the
@@ -869,6 +916,7 @@ export function registerSseEventsRoutes(
     const cleanup = () => {
       clearInterval(heartbeatTimer);
       if (idleTimer !== undefined) clearInterval(idleTimer);
+      releasePrepareStream();
       abort.abort();
     };
 
@@ -1006,6 +1054,7 @@ export function registerSseEventsRoutes(
       idleTimer.unref();
     }
     req.on('close', cleanup);
+    if (req.destroyed || res.destroyed) cleanup();
     // Swallow socket-level write errors. When the underlying TCP connection
     // dies (RST, mid-flight kill -9), the next `res.write` throws EPIPE.
     // Without an `error` listener Express forwards it to its default error

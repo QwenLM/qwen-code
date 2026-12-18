@@ -53,6 +53,7 @@ export const DAEMON_KNOWN_EVENT_TYPE_VALUES = [
   'artifact_changed',
   'source_changed',
   'sub_session_task_changed',
+  'sub_session_prepare',
   MID_TURN_MESSAGE_INJECTED_EVENT,
   MID_TURN_MESSAGES_REORDERED_EVENT,
   PENDING_PROMPT_ADDED_EVENT,
@@ -962,6 +963,26 @@ export type DaemonMcpServerAddedEvent = DaemonEventEnvelope<
 >;
 
 /**
+ * Fired to the originating owner client of a parent session when
+ * `create_sub_session` spawns a fresh child session and pre-dispatch
+ * preparation is enabled for that parent session.
+ */
+export interface DaemonSubSessionPrepareData {
+  readonly sessionId: string;
+  readonly requestId: string;
+  readonly parentSessionId: string;
+  readonly childSessionId: string;
+  readonly workspaceCwd: string;
+  readonly parentWorkspaceCwd: string;
+  [key: string]: unknown;
+}
+
+export type DaemonSubSessionPrepareEvent = DaemonEventEnvelope<
+  'sub_session_prepare',
+  DaemonSubSessionPrepareData
+>;
+
+/**
  * Fired when `DELETE /workspace/mcp/servers/:name` actually drops an
  * entry. Idempotent skip ('not_present') does NOT emit this event. The
  * event fans out to every active session SSE bus.
@@ -1321,6 +1342,7 @@ export type DaemonControlEvent =
   | DaemonSettingsReloadedEvent
   | DaemonMcpServerAddedEvent
   | DaemonMcpServerRemovedEvent
+  | DaemonSubSessionPrepareEvent
   | DaemonSessionMessagesDeletedEvent
   | DaemonSessionRewoundEvent;
 
@@ -1947,6 +1969,10 @@ export function asKnownDaemonEvent(
       return isMcpServerRemovedData(event.data)
         ? (event as DaemonMcpServerRemovedEvent)
         : undefined;
+    case 'sub_session_prepare':
+      return isSubSessionPrepareData(event.data)
+        ? (event as DaemonSubSessionPrepareEvent)
+        : undefined;
     case 'extensions_changed':
       return isExtensionsChangedData(event.data)
         ? (event as DaemonExtensionsChangedEvent)
@@ -2419,6 +2445,7 @@ export function reduceDaemonSessionEvent(
     case 'artifact_changed':
     case 'source_changed':
     case 'sub_session_task_changed':
+    case 'sub_session_prepare':
     case MID_TURN_MESSAGE_INJECTED_EVENT:
     case MID_TURN_MESSAGES_REORDERED_EVENT:
     case PENDING_PROMPT_ADDED_EVENT:
@@ -3498,6 +3525,20 @@ function isMcpServerAddedData(
     transport === 'websocket' ||
     transport === 'sdk' ||
     transport === 'unknown'
+  );
+}
+
+function isSubSessionPrepareData(
+  value: unknown,
+): value is DaemonSubSessionPrepareData {
+  return (
+    isRecord(value) &&
+    isNonEmptyString(value['sessionId']) &&
+    isNonEmptyString(value['requestId']) &&
+    isNonEmptyString(value['parentSessionId']) &&
+    isNonEmptyString(value['childSessionId']) &&
+    isNonEmptyString(value['workspaceCwd']) &&
+    isNonEmptyString(value['parentWorkspaceCwd'])
   );
 }
 

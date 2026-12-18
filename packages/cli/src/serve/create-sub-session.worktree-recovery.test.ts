@@ -36,6 +36,10 @@ import {
   type FakeEvent,
 } from './__tests__/create-sub-session-fakes.js';
 import { createSubSessionLauncher } from './create-sub-session.js';
+import {
+  createSubSessionPrepareCoordinator,
+  type SubSessionPrepareCoordinator,
+} from './sub-session-prepare.js';
 import { SessionArchiveCoordinator } from './server/session-archive.js';
 import { createSubSessionWorktreeRestorer } from './server/session-restore.js';
 import { createRequestedSessionIdAdmission } from './session-id-admission.js';
@@ -84,6 +88,7 @@ async function writeTranscript(
 }
 
 async function worktreeFixture(options?: {
+  subSessionPrepare?: SubSessionPrepareCoordinator;
   isTrusted?: () => boolean;
   callerApprovalMode?: string;
   targetApprovalMode?: string;
@@ -193,6 +198,7 @@ async function worktreeFixture(options?: {
     generationGuard: { assertOpen: vi.fn() },
   } as unknown as WorkspaceRuntime;
   const launcher = createSubSessionLauncher({
+    subSessionPrepare: options?.subSessionPrepare,
     getBridge: () => fake.bridge,
     getArchiveCoordinator: () => archiveCoordinator,
     boundWorkspace: workspaceCwd,
@@ -243,9 +249,19 @@ async function worktreeFixture(options?: {
 }
 
 it('restores a cold worktree session in its workspace and checkout before dispatch', async () => {
-  const fixture = await worktreeFixture();
+  const subSessionPrepare = createSubSessionPrepareCoordinator();
+  const prepare = vi.spyOn(subSessionPrepare, 'prepare').mockResolvedValue();
+  const fixture = await worktreeFixture({ subSessionPrepare });
   try {
+    subSessionPrepare.register(fixture.workspaceCwd, 'caller');
     const result = await fixture.followUp();
+    expect(prepare).toHaveBeenCalledWith(
+      expect.objectContaining({
+        parentSessionId: 'caller',
+        childSessionId: fixture.sessionId,
+        childWorkspaceCwd: fixture.workspaceCwd,
+      }),
+    );
     expect(result).toMatchObject({
       sessionId: fixture.sessionId,
       result: 'ok',
@@ -260,6 +276,7 @@ it('restores a cold worktree session in its workspace and checkout before dispat
       expect.objectContaining({
         sessionId: fixture.sessionId,
         workspaceCwd: fixture.workspaceCwd,
+        backgroundClient: true,
         suppressWorktreeContextRestore: true,
       }),
     );
@@ -1116,8 +1133,12 @@ it('refuses ambiguous worktree sidecar entries', async () => {
     const storedId = fixture.sessionId.toUpperCase();
     const sidecarsDir = path.join(fixture.root, 'sidecars');
     await mkdir(sidecarsDir, { recursive: true });
+    // The two IDs differ only by case, which can alias on macOS.
     const sidecarPath = (id: string) =>
-      path.join(sidecarsDir, `${id}.worktree.json`);
+      path.join(
+        sidecarsDir,
+        id === storedId ? 'stored.worktree.json' : 'requested.worktree.json',
+      );
     const secondWorktreePath = path.join(
       fixture.workspaceCwd,
       '.qwen',

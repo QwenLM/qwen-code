@@ -131,6 +131,7 @@ export function makeFakeBridge(opts?: {
   const resumes: Array<{
     sessionId: string;
     workspaceCwd: string;
+    backgroundClient?: true;
     parentSessionId?: string;
   }> = [];
   const operations: string[] = [];
@@ -265,6 +266,7 @@ export function makeFakeBridge(opts?: {
     resumeSession: async (req: {
       sessionId: string;
       workspaceCwd: string;
+      backgroundClient?: true;
       parentSessionId?: string;
     }) => {
       operations.push(`resume:${req.sessionId}`);

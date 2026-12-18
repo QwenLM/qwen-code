@@ -6112,13 +6112,19 @@ async function runQwenServeImpl(
     // closure check doesn't trace create-sub-session's transitive deps.
     const [
       { createSubSessionLauncher, createSubSessionWorkspaceIndex },
+      { createSubSessionPrepareWorkspaceBindings },
       scheduledTaskRoutes,
       { createSubSessionWorktreeRestorerFactory },
     ] = await Promise.all([
       import('./create-sub-session.js'),
+      import('./sub-session-prepare.js'),
       import('./routes/scheduled-tasks.js'),
       import('./server/session-restore.js'),
     ]);
+    const prepareBindings = createSubSessionPrepareWorkspaceBindings(
+      opts.subSessionPrepareTimeoutMs,
+    );
+    const subSessionPrepare = prepareBindings.coordinator;
     // Lets a session's sub-session run in another registered workspace.
     const subSessionWorkspaces = createSubSessionWorkspaceIndex(
       () => workspaceRegistryForPersistence.current,
@@ -6199,6 +6205,7 @@ async function runQwenServeImpl(
       resolveWorkspace: subSessionWorkspaces.resolve,
       isTrusted: (bridge) =>
         subSessionWorkspaces.isTrusted(boundWorkspace, bridge),
+      ...prepareBindings.launcherOptions,
       getWorktreeRoot: () =>
         loadOptionalWorkspaceWorktreeRoot(
           boundWorkspace,
@@ -6289,12 +6296,11 @@ async function runQwenServeImpl(
           ? { restoreAskUserQuestion: true }
           : {}),
         freshSessionAdmission: totalSessionAdmission.admit,
-        sessionLifecycle: (event) => {
-          if (event.type === 'registered' && primaryGenerationGuard.closed) {
-            return;
-          }
-          sessionOwnerIndex.handleBridgeSessionLifecycle(event);
-        },
+        ...prepareBindings.bridgeOptions(
+          boundWorkspace,
+          () => primaryGenerationGuard.closed,
+          (event) => sessionOwnerIndex.handleBridgeSessionLifecycle(event),
+        ),
         ...(opts.maxPendingPromptsPerSession !== undefined
           ? { maxPendingPromptsPerSession: opts.maxPendingPromptsPerSession }
           : {}),
@@ -6882,6 +6888,7 @@ async function runQwenServeImpl(
         resolveWorkspace: subSessionWorkspaces.resolve,
         isTrusted: (bridge) =>
           subSessionWorkspaces.isTrusted(workspaceInput.cwd, bridge),
+        ...prepareBindings.launcherOptions,
         getWorktreeRoot: () =>
           loadOptionalWorkspaceWorktreeRoot(
             workspaceInput.cwd,
@@ -6942,12 +6949,11 @@ async function runQwenServeImpl(
           ? { restoreAskUserQuestion: true }
           : {}),
         freshSessionAdmission: totalSessionAdmission.admit,
-        sessionLifecycle: (event) => {
-          if (event.type === 'registered' && secondaryGenerationGuard.closed) {
-            return;
-          }
-          sessionOwnerIndex.handleBridgeSessionLifecycle(event);
-        },
+        ...prepareBindings.bridgeOptions(
+          workspaceInput.cwd,
+          () => secondaryGenerationGuard.closed,
+          (event) => sessionOwnerIndex.handleBridgeSessionLifecycle(event),
+        ),
         ...(opts.maxPendingPromptsPerSession !== undefined
           ? { maxPendingPromptsPerSession: opts.maxPendingPromptsPerSession }
           : {}),
@@ -7664,6 +7670,7 @@ async function runQwenServeImpl(
         ),
         resolveWorkspace: subSessionWorkspaces.resolve,
         isTrusted: (bridge) => subSessionWorkspaces.isTrusted(cwd, bridge),
+        ...prepareBindings.launcherOptions,
       });
       const wsPromptLedger =
         provenance === 'live-conversation'
@@ -7715,10 +7722,11 @@ async function runQwenServeImpl(
             ? { restoreAskUserQuestion: true }
             : {}),
           freshSessionAdmission: totalSessionAdmission.admit,
-          sessionLifecycle: (event) => {
-            if (event.type === 'registered' && generationGuard.closed) return;
-            sessionOwnerIndex.handleBridgeSessionLifecycle(event);
-          },
+          ...prepareBindings.bridgeOptions(
+            cwd,
+            () => generationGuard.closed,
+            (event) => sessionOwnerIndex.handleBridgeSessionLifecycle(event),
+          ),
           ...(opts.maxPendingPromptsPerSession !== undefined
             ? { maxPendingPromptsPerSession: opts.maxPendingPromptsPerSession }
             : {}),
@@ -8057,6 +8065,7 @@ async function runQwenServeImpl(
         if (latest.revision !== snapshot.revision) {
           generationGuard.close();
           await wsSubSessionLauncher.stop();
+          subSessionPrepare.handleWorkspaceClosed(cwd);
           await wsBridge
             .shutdown({ reason: 'trust_reconfigured' })
             .catch(() => {
@@ -8400,6 +8409,7 @@ async function runQwenServeImpl(
           } catch {
             // Continue to bridge teardown.
           }
+          subSessionPrepare.handleWorkspaceClosed(runtimeToDrain.workspaceCwd);
           if (
             reason !== 'daemon_shutdown' &&
             runtimeToDrain.provenance !== 'live-conversation'
@@ -8664,6 +8674,7 @@ async function runQwenServeImpl(
       liveDiscoveryStableBaseDir,
       workspaceRegistry,
       subSessionWorkspaces,
+      subSessionPrepare,
       getSessionBridges: () => runtimeBridges,
       createWorkspaceRuntime: createDynamicWorkspaceRuntime,
       ...(workspaceTrustHotReloadAvailable

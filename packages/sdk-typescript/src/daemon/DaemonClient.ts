@@ -13,9 +13,16 @@ import {
   assertStartupConfigApplied,
 } from './session-startup-config.js';
 import {
-  MCP_RESTART_SERVER_DEADLINE_MS,
-  MCP_RESTART_CLIENT_HEADROOM_MS,
-} from '@qwen-code/acp-bridge/mcpTimeouts';
+  MCP_RESTART_DEFAULT_TIMEOUT_MS,
+  manageMcp,
+  addRuntimeMcp,
+  removeRuntimeMcp,
+  addSessionMcp,
+  removeSessionMcp,
+  enablePrepare,
+  disablePrepare,
+  acknowledgePrepare,
+} from './mcp-requests.js';
 import { CHANNEL_CONTROL_DEFAULT_TIMEOUT_MS } from '@qwen-code/acp-bridge/channelControlTimeouts';
 import {
   MODEL_SWITCH_GUARD_META_KEY,
@@ -350,6 +357,10 @@ import type {
   DaemonRuntimeMcpAddRequest,
   DaemonRuntimeMcpAddResult,
   DaemonRuntimeMcpRemoveResult,
+  DaemonSubSessionPrepareAckRequest,
+  DaemonSubSessionPrepareAckResult,
+  DaemonSubSessionPrepareDisableResult,
+  DaemonSubSessionPrepareEnableResult,
   DaemonToolToggleResult,
   DaemonSkillBatchToggleResult,
   DaemonUserSkillActivation,
@@ -567,9 +578,6 @@ const WORKSPACE_RUNTIME_ENSURE_TIMEOUT_MS =
   WORKSPACE_RUNTIME_ENSURE_SERVER_DEADLINE_MS +
   WORKSPACE_RUNTIME_ENSURE_CLIENT_HEADROOM_MS;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
-// Server deadline + headroom so the client never races the daemon's own budget.
-const MCP_RESTART_DEFAULT_TIMEOUT_MS =
-  MCP_RESTART_SERVER_DEADLINE_MS + MCP_RESTART_CLIENT_HEADROOM_MS;
 const CLIENT_ID_HEADER = 'X-Qwen-Client-Id';
 const urlEncode = encodeURIComponent;
 
@@ -7427,27 +7435,7 @@ export class DaemonClient {
     action: DaemonMcpManageAction,
     opts?: { clientId?: string; timeoutMs?: number },
   ): Promise<DaemonMcpManageResult> {
-    return await this.fetchWithTimeout(
-      `${this.baseUrl}/workspace/mcp/${urlEncode(serverName)}/${urlEncode(action)}`,
-      {
-        method: 'POST',
-        headers: this.headers(
-          { 'Content-Type': 'application/json' },
-          opts?.clientId,
-        ),
-        body: '{}',
-      },
-      async (res) => {
-        if (!res.ok) {
-          throw await this.failOnError(
-            res,
-            'POST /workspace/mcp/:server/:action',
-          );
-        }
-        return (await res.json()) as DaemonMcpManageResult;
-      },
-      opts?.timeoutMs ?? MCP_RESTART_DEFAULT_TIMEOUT_MS,
-    );
+    return await this.jsonRequest(...manageMcp(serverName, action, opts));
   }
 
   /**
@@ -7461,24 +7449,7 @@ export class DaemonClient {
     request: DaemonRuntimeMcpAddRequest,
     opts?: { clientId?: string; timeoutMs?: number },
   ): Promise<DaemonRuntimeMcpAddResult> {
-    return await this.fetchWithTimeout(
-      `${this.baseUrl}/workspace/mcp/servers`,
-      {
-        method: 'POST',
-        headers: this.headers(
-          { 'Content-Type': 'application/json' },
-          opts?.clientId,
-        ),
-        body: JSON.stringify(request),
-      },
-      async (res) => {
-        if (!res.ok) {
-          throw await this.failOnError(res, 'POST /workspace/mcp/servers');
-        }
-        return (await res.json()) as DaemonRuntimeMcpAddResult;
-      },
-      opts?.timeoutMs ?? MCP_RESTART_DEFAULT_TIMEOUT_MS,
-    );
+    return await this.jsonRequest(...addRuntimeMcp(request, opts));
   }
 
   /**
@@ -7494,22 +7465,66 @@ export class DaemonClient {
     name: string,
     opts?: { clientId?: string; timeoutMs?: number },
   ): Promise<DaemonRuntimeMcpRemoveResult> {
-    return await this.fetchWithTimeout(
-      `${this.baseUrl}/workspace/mcp/servers/${urlEncode(name)}`,
-      {
-        method: 'DELETE',
-        headers: this.headers({}, opts?.clientId),
-      },
-      async (res) => {
-        if (!res.ok) {
-          throw await this.failOnError(
-            res,
-            'DELETE /workspace/mcp/servers/:name',
-          );
-        }
-        return (await res.json()) as DaemonRuntimeMcpRemoveResult;
-      },
-      opts?.timeoutMs ?? MCP_RESTART_DEFAULT_TIMEOUT_MS,
+    return await this.jsonRequest(...removeRuntimeMcp(name, opts));
+  }
+
+  /**
+   * Add (or replace) a session-scoped runtime MCP server on a single live
+   * session (or a spawned child session owned by the caller's parent session).
+   */
+  async addSessionRuntimeMcpServer(
+    sessionId: string,
+    request: DaemonRuntimeMcpAddRequest,
+    opts?: { clientId?: string; timeoutMs?: number },
+  ): Promise<DaemonRuntimeMcpAddResult> {
+    return await this.jsonRequest(...addSessionMcp(sessionId, request, opts));
+  }
+
+  /**
+   * Remove a session-scoped runtime MCP server by name from a single live
+   * session.
+   */
+  async removeSessionRuntimeMcpServer(
+    sessionId: string,
+    name: string,
+    opts?: { clientId?: string; timeoutMs?: number },
+  ): Promise<DaemonRuntimeMcpRemoveResult> {
+    return await this.jsonRequest(...removeSessionMcp(sessionId, name, opts));
+  }
+
+  /**
+   * Opt in to pre-dispatch sub-session preparation for `sessionId` (caller must
+   * be the authoritative owner client of `sessionId`).
+   */
+  async enableSubSessionPrepare(
+    sessionId: string,
+    opts?: { clientId?: string; timeoutMs?: number },
+  ): Promise<DaemonSubSessionPrepareEnableResult> {
+    return await this.jsonRequest(...enablePrepare(sessionId, opts));
+  }
+
+  /**
+   * Disable pre-dispatch sub-session preparation for `sessionId`.
+   */
+  async disableSubSessionPrepare(
+    sessionId: string,
+    opts?: { clientId?: string; timeoutMs?: number },
+  ): Promise<DaemonSubSessionPrepareDisableResult> {
+    return await this.jsonRequest(...disablePrepare(sessionId, opts));
+  }
+
+  /**
+   * Acknowledge a `sub_session_prepare` event for `sessionId` with `ready` or
+   * `abort`.
+   */
+  async acknowledgeSubSessionPrepare(
+    sessionId: string,
+    requestId: string,
+    response: DaemonSubSessionPrepareAckRequest,
+    opts?: { clientId?: string; timeoutMs?: number },
+  ): Promise<DaemonSubSessionPrepareAckResult> {
+    return await this.jsonRequest(
+      ...acknowledgePrepare(sessionId, requestId, response, opts),
     );
   }
 
