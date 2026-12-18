@@ -16,13 +16,16 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -125,8 +128,12 @@ class ManagedSessionDiagnosticsServiceTest {
         when(attempts.listRecentAttempts("tenant", "session", 20L, 500))
                 .thenReturn(new RecentAttempts(List.of(failedAttempt, okAttempt), false));
         when(attempts.listSessionTurns("tenant", "session", 200)).thenReturn(List.of(
-                new TurnWindow("turn-2", 1766000060000L, 1766000062000L, "qwen-other", "COMPLETED"),
-                new TurnWindow("turn-1", 1766000000000L, 1766000003000L, "qwen-test", "COMPLETED")));
+                new TurnWindow("turn_pub_2", 1766000060000L, 1766000062000L, "qwen-other", "COMPLETED"),
+                new TurnWindow("turn_pub_1", 1766000000000L, 1766000003000L, "qwen-test", "COMPLETED")));
+        // Attempt records carry Harness prompt ids; the public contract speaks public Turn ids.
+        when(attempts.publicTurnIds(eq("tenant"), eq("session"), anyCollection()))
+                .thenReturn(Map.of("turn-1", "turn_pub_1", "turn-2", "turn_pub_2"));
+        when(attempts.promptIdOf("tenant", "session", "turn_pub_2")).thenReturn("turn-2");
         when(attempts.listCompactionTimestamps("tenant", "session", 20L, 60))
                 .thenReturn(List.of(1766000061000L));
 
@@ -144,6 +151,18 @@ class ManagedSessionDiagnosticsServiceTest {
         assertThat(stats.path("usageHistory").path("minutes").get(1).path("compression").asBoolean()).isTrue();
         assertThat(stats.path("usageHistory").path("minutes").get(1).path("modelChange").asBoolean()).isTrue();
         assertThat(stats.path("usageHistory").path("turns")).hasSize(2);
+        // Turn rows must carry the requests of their own attempts (joined through prompt id -> public Turn id).
+        var turns = stats.path("usageHistory").path("turns");
+        assertThat(turns.get(0).path("turnId").asText()).isEqualTo("turn_pub_1");
+        assertThat(turns.get(0).path("requests").asInt()).isEqualTo(1);
+        assertThat(turns.get(1).path("turnId").asText()).isEqualTo("turn_pub_2");
+        assertThat(turns.get(1).path("requests").asInt()).isEqualTo(1);
+        assertThat(turns.get(1).path("errors").asInt()).isEqualTo(1);
+        // Every projection of a sample speaks public Turn ids, never the stored prompt id.
+        assertThat(stats.path("recentSamples").get(0).path("turnId").asText()).isEqualTo("turn_pub_1");
+        assertThat(stats.path("recentSamples").get(1).path("turnId").asText()).isEqualTo("turn_pub_2");
+        assertThat(stats.path("recentFailures").get(0).path("turnId").asText()).isEqualTo("turn_pub_2");
+        assertThat(stats.path("statistics").path("recent").get(0).path("turnId").asText()).isEqualTo("turn_pub_1");
 
         when(attempts.listAttempts(eq("tenant"), eq("session"), isNull(), isNull(), eq(20L), isNull(), isNull(), eq(1)))
                 .thenReturn(new AttemptPage(List.of(failedAttempt), true, false,
@@ -153,6 +172,7 @@ class ManagedSessionDiagnosticsServiceTest {
                 .isEmpty();
         assertThat(page.path("availability").asText()).isEqualTo("available");
         assertThat(page.path("hasMore").asBoolean()).isTrue();
+        assertThat(page.path("items").get(0).path("turnId").asText()).isEqualTo("turn_pub_2");
         String cursor = page.path("nextCursor").asText();
         assertThat(cursor).isNotBlank();
 
@@ -164,5 +184,38 @@ class ManagedSessionDiagnosticsServiceTest {
                 .isInstanceOf(ManagedAgentException.class);
         assertThatThrownBy(() -> service.modelAttempts("tenant", "actor", "session", null, null, null, 201))
                 .isInstanceOf(ManagedAgentException.class);
+    }
+
+    @Test
+    void filtersAttemptsByPublicTurnIdAndReadsUnmappedPromptsAsNoTurn() throws Exception {
+        var mapper = new ObjectMapper();
+        ObjectNode attempt = mapper.readTree(VerificationFixtures.moduleRoot()
+                .resolve("../core/src/managed-runtime/contracts/managed-model-statistics-v2.fixtures.json").toFile())
+                .get("valid").get(0).get("body").at("/statistics/recent/0").deepCopy();
+        attempt.put("turnId", "wake-reconcile:op-1");
+        var session = mock(SessionRecord.class);
+        when(session.sessionId()).thenReturn("session");
+        when(sessions.requireReadableSession("tenant", "actor", "session")).thenReturn(session);
+        when(records.diagnosticReadRevision("tenant", "session")).thenReturn("20");
+        when(records.diagnosticCommittedSequence("tenant", "session")).thenReturn("20");
+        when(attempts.promptIdOf("tenant", "session", "turn_pub_2")).thenReturn("turn-2");
+        when(attempts.promptIdOf("tenant", "session", "turn_unknown")).thenReturn(null);
+        when(attempts.listAttempts(eq("tenant"), eq("session"), eq("turn-2"), isNull(), eq(20L), isNull(), isNull(), eq(5)))
+                .thenReturn(new AttemptPage(List.of(attempt), false, false, 1L,
+                        "11111111-1111-4111-8111-111111111111"));
+        when(attempts.publicTurnIds(eq("tenant"), eq("session"), anyCollection())).thenReturn(Map.of());
+
+        JsonNode filtered = service.modelAttempts("tenant", "actor", "session", "turn_pub_2", null, null, 5);
+        assertThat(filtered.path("availability").asText()).isEqualTo("available");
+        assertThat(filtered.path("items")).hasSize(1);
+        assertThat(filtered.path("items").get(0).path("turnId").isNull()).isTrue();
+
+        JsonNode unknown = service.modelAttempts("tenant", "actor", "session", "turn_unknown", null, null, 5);
+        assertThat(unknown.path("availability").asText()).isEqualTo("available");
+        assertThat(unknown.path("items")).isEmpty();
+        assertThat(OpenApiContract.load().validate("/components/schemas/ManagedDiagnosticModelAttemptsPage", unknown))
+                .isEmpty();
+        verify(attempts, never()).listAttempts(eq("tenant"), eq("session"), eq("turn_unknown"), isNull(),
+                eq(20L), isNull(), isNull(), eq(5));
     }
 }

@@ -17,9 +17,11 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 @Service
@@ -92,6 +94,12 @@ public class ManagedSessionDiagnosticsService {
         result.set("statistics", statistics == null ? JsonNodeFactory.instance.nullNode() : select(statistics,
                 "version", "snapshotRevision", "observedAt", "coverage", "totals", "sources", "models",
                 "overflow", "recent", "modelBreakdownOmitted", "samplesTruncated"));
+        if (attempts != null && result.path("statistics").path("recent") instanceof ArrayNode samples
+                && !samples.isEmpty()) {
+            List<JsonNode> translated = withPublicTurnIds(tenantId, sessionId, samples);
+            samples.removeAll();
+            translated.forEach(samples::add);
+        }
         if (includeChildren) {
             result.set("rollup", ManagedSessionUsageRollup.modelRollup(
                     sessions, records, lineage, tenantId, actorId, session, read));
@@ -111,7 +119,9 @@ public class ManagedSessionDiagnosticsService {
                     : attempts.listCompactionTimestamps(tenantId, sessionId, upper,
                             ManagedModelHistoryAggregator.MAX_HISTORY_MINUTES);
             var aggregated = ManagedModelHistoryAggregator.aggregate(
-                    recent, turns, promptCount > turns.size(), compactions);
+                    new ManagedModelAttemptStore.RecentAttempts(
+                            withPublicTurnIds(tenantId, sessionId, recent.items()), recent.truncated()),
+                    turns, promptCount > turns.size(), compactions);
             result.set("recentSamples", aggregated.recentSamples());
             result.put("recentSamplesTruncated", aggregated.recentSamplesTruncated());
             result.set("recentFailures", aggregated.recentFailures());
@@ -172,11 +182,13 @@ public class ManagedSessionDiagnosticsService {
                 .add(normalizedSource == null ? "" : normalizedSource)
                 .toString().getBytes(StandardCharsets.UTF_8));
         AttemptPosition pos = parseAttemptCursor(subject, cursor, Long.parseLong(head));
-        var page = attempts.listAttempts(tenantId, sessionId, normalizedTurnId, normalizedSource,
-                pos.upper(), pos.time(), pos.key(), limit);
-        for (JsonNode item : page.items()) {
-            items.add(item.deepCopy());
-        }
+        String promptFilter = normalizedTurnId == null ? null
+                : attempts.promptIdOf(tenantId, sessionId, normalizedTurnId);
+        var page = normalizedTurnId != null && promptFilter == null
+                ? new ManagedModelAttemptStore.AttemptPage(List.of(), false, false, null, null)
+                : attempts.listAttempts(tenantId, sessionId, promptFilter, normalizedSource,
+                        pos.upper(), pos.time(), pos.key(), limit);
+        withPublicTurnIds(tenantId, sessionId, page.items()).forEach(items::add);
         result.put("hasMore", page.hasMore());
         if (page.hasMore()) {
             result.put("nextCursor", Base64.getUrlEncoder().withoutPadding().encodeToString(
@@ -195,6 +207,36 @@ public class ManagedSessionDiagnosticsService {
             result.put("availability", "available");
         }
         return result;
+    }
+
+    /**
+     * Attempt records store the Harness prompt id in their turn field. The public contract speaks public Turn ids
+     * (the ones transcript, Tasks and Turn admission use), so every sample leaves here with its prompt id mapped to
+     * the public Turn id; a prompt that is not a public Turn of this Session reads as no Turn.
+     */
+    private List<JsonNode> withPublicTurnIds(String tenantId, String sessionId, Iterable<JsonNode> samples) {
+        List<String> prompts = new ArrayList<>();
+        samples.forEach(sample -> {
+            if (sample.path("turnId").isTextual()) {
+                prompts.add(sample.path("turnId").textValue());
+            }
+        });
+        Map<String, String> publicIds = prompts.isEmpty() ? Map.of()
+                : attempts.publicTurnIds(tenantId, sessionId, prompts);
+        List<JsonNode> translated = new ArrayList<>();
+        for (JsonNode sample : samples) {
+            ObjectNode copy = sample.deepCopy();
+            if (sample.path("turnId").isTextual()) {
+                String publicId = publicIds.get(sample.path("turnId").textValue());
+                if (publicId == null) {
+                    copy.putNull("turnId");
+                } else {
+                    copy.put("turnId", publicId);
+                }
+            }
+            translated.add(copy);
+        }
+        return translated;
     }
 
     private static AttemptPosition parseAttemptCursor(String subject, String cursor, long head) {

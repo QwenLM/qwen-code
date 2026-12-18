@@ -151,8 +151,19 @@ class ManagedModelAttemptProjectionTest {
                 + " 'COMPLETED', 1000, 1500),"
                 + " (?, ?, 'turn-2', ?, '[]', 'sha256:0000000000000000000000000000000000000000000000000000000000000002',"
                 + " 'COMPLETED', 2000, 2500)",
-                TENANT, sessionId, "p-" + UUID.randomUUID(), TENANT, sessionId, "p-" + UUID.randomUUID());
+                TENANT, sessionId, "prompt-of-turn-1", TENANT, sessionId, "prompt-of-turn-2");
         assertThat(attempts.countSessionTurns(TENANT, sessionId)).isEqualTo(2L);
+        // Attempt records store the Harness prompt id; the public Turn id is looked up, in bounded chunks.
+        List<String> probe = new ArrayList<>(List.of("prompt-of-turn-1", "prompt-of-turn-2", "not-a-prompt"));
+        for (int i = 0; i < 450; i++) {
+            probe.add("filler-" + i);
+        }
+        assertThat(attempts.publicTurnIds(TENANT, sessionId, probe))
+                .containsExactlyInAnyOrderEntriesOf(java.util.Map.of(
+                        "prompt-of-turn-1", "turn-1", "prompt-of-turn-2", "turn-2"));
+        assertThat(attempts.publicTurnIds("other-tenant", sessionId, probe)).isEmpty();
+        assertThat(attempts.promptIdOf(TENANT, sessionId, "turn-2")).isEqualTo("prompt-of-turn-2");
+        assertThat(attempts.promptIdOf(TENANT, sessionId, "turn-9")).isNull();
         assertThat(attempts.listSessionTurns(TENANT, sessionId, 10))
                 .extracting(t -> t.turnId())
                 .containsExactly("turn-2", "turn-1");

@@ -9,7 +9,12 @@ import org.springframework.stereotype.Repository;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 
 import static com.alibaba.qwen.code.managedagent.persistence.JdbcManagedExtensionRecordStore.readBody;
 import static com.alibaba.qwen.code.managedagent.persistence.JdbcManagedExtensionRecordStore.require;
@@ -19,6 +24,7 @@ public class JdbcManagedModelAttemptStore implements ManagedModelAttemptStore {
     private static final int MAX_PAGE_SCAN = 512;
     private static final int MAX_PAGE_BYTES = 1024 * 1024 - 16 * 1024;
     private static final int MAX_PROJECTION_BYTES = 65_536;
+    private static final int LOOKUP_CHUNK = 200;
     private final JdbcTemplate jdbc;
     private final JdbcManagedExtensionRecordStore recordStore;
 
@@ -28,7 +34,7 @@ public class JdbcManagedModelAttemptStore implements ManagedModelAttemptStore {
     }
 
     @Override
-    public AttemptPage listAttempts(String tenantId, String sessionId, String turnId, String source,
+    public AttemptPage listAttempts(String tenantId, String sessionId, String promptId, String source,
             long upperSequence, Long beforeAt, String beforeExecutionId, int limit) {
         List<Object> args = new ArrayList<>();
         args.add(tenantId);
@@ -39,9 +45,9 @@ public class JdbcManagedModelAttemptStore implements ManagedModelAttemptStore {
                 "SELECT record_resource_id, gmt_create, record_id, first_sequence FROM ma_session_record"
                         + " WHERE record_kind = 'DOMAIN' AND tenant_id = ? AND session_id = ?"
                         + " AND domain = ? AND delivery_state IS NULL AND first_sequence <= ?");
-        if (turnId != null) {
+        if (promptId != null) {
             sql.append(" AND turn_id = ?");
-            args.add(turnId.getBytes(StandardCharsets.UTF_8));
+            args.add(promptId.getBytes(StandardCharsets.UTF_8));
         }
         if (beforeAt != null) {
             sql.append(" AND (gmt_create < ? OR (gmt_create = ? AND record_id < ?))");
@@ -166,6 +172,33 @@ public class JdbcManagedModelAttemptStore implements ManagedModelAttemptStore {
             }
         }
         return List.copyOf(timestamps);
+    }
+
+    @Override
+    public Map<String, String> publicTurnIds(String tenantId, String sessionId, Collection<String> promptIds) {
+        Map<String, String> result = new HashMap<>();
+        List<String> distinct = promptIds.stream().filter(Objects::nonNull).distinct().toList();
+        for (int from = 0; from < distinct.size(); from += LOOKUP_CHUNK) {
+            List<String> chunk = distinct.subList(from, Math.min(distinct.size(), from + LOOKUP_CHUNK));
+            List<Object> args = new ArrayList<>(chunk.size() + 2);
+            args.add(tenantId);
+            args.add(sessionId);
+            args.addAll(chunk);
+            jdbc.query("SELECT prompt_id, turn_id FROM ma_turn WHERE tenant_id = ? AND session_id = ?"
+                            + " AND prompt_id IN (" + String.join(", ", Collections.nCopies(chunk.size(), "?")) + ")",
+                    row -> {
+                        result.put(row.getString(1), row.getString(2));
+                    }, args.toArray());
+        }
+        return result;
+    }
+
+    @Override
+    public String promptIdOf(String tenantId, String sessionId, String turnId) {
+        List<String> found = jdbc.queryForList(
+                "SELECT prompt_id FROM ma_turn WHERE tenant_id = ? AND session_id = ? AND turn_id = ?",
+                String.class, tenantId, sessionId, turnId);
+        return found.isEmpty() ? null : found.get(0);
     }
 
     private record AttemptRow(String resourceId, long createdAt, String recordId, long firstSequence) { }

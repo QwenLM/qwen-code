@@ -277,7 +277,7 @@ final class ManagedSessionUsageRollup {
             recent.values().stream().sorted(Comparator.comparingLong((JsonNode sample) -> sample.path("at").asLong())
                     .thenComparing(sample -> sample.path("executionId").asText()))
                     .skip(Math.max(0, recent.size() - 20))
-                    .forEach(sample -> recentArray.add(allV2 ? sample.deepCopy() : stripV2Sample(sample)));
+                    .forEach(sample -> recentArray.add(allV2 ? scrubTurnIdentity(sample) : stripV2Sample(sample)));
             return result;
         }
     }
@@ -286,6 +286,16 @@ final class ManagedSessionUsageRollup {
         if (bucket.path("timing") instanceof ObjectNode timing) {
             timing.remove(List.of("totalTimedGenerationMs", "totalOutputSpeedTokens", "totalOutputSpeedDurationMs"));
         }
+    }
+
+    /**
+     * Samples of a subtree come from different Sessions, and their turn and attempt identities are only meaningful
+     * inside their own Session; the parent rollup must not present them as its own.
+     */
+    private static ObjectNode scrubTurnIdentity(JsonNode sample) {
+        ObjectNode copy = (ObjectNode) sample.deepCopy();
+        copy.putNull("turnId").putNull("attemptId");
+        return copy;
     }
 
     private static ObjectNode stripV2Sample(JsonNode sample) {

@@ -68,6 +68,7 @@ Web Shell 在 Legacy Daemon 会话与 Managed Agent 会话间复用了同一套�
   - **`recent[]` 样本（21 个键）：** 保留全部 12 个 v1 字段，新增 `startedAt`（非负安全整数）、`model`（可空字符串，<= 128 UTF-8 字节）、`turnId`（可空字符串，<= 512 字节）、`attemptId`（可空字符串，<= 512 字节）、`firstVisibleOffsetMs`（可空计数器）、`inputTokens`、`cachedTokens`、`thoughtsTokens`、`totalTokens`（均可空计数器）。
 - **单调升级：** `ManagedSessionDiagnostics` 恢复历史 v1 快照后，在记录新观测或发布前自动在内存中升级为 v2（3 个新速率累加器初始化为 `0`，旧样本补齐默认值）。Java 侧强制 `statistics.version >= previous.version`（允许 v1 -> v2，拒绝 v2 -> v1 降级）并校验所有共有累计字段单调不减。
 - **子树汇总（`ManagedSessionUsageRollup`）：** 仅当汇总树内所有已观测快照均为 `version = 2` 时，汇总结果才输出 `version = 2` 与累加后的 3 个新速率字段；若混有 v1 子会话则剥离 v2 专属字段并输出 `version = 1`，避免输出速度分母被低估。
+- **所有读面上的回合标识都是公开 Turn id。** 观测落盘时记录的是 Harness prompt id（`ma_turn.prompt_id`），因为这是 Harness 唯一知道的回合标识。读侧在任何数据离开服务之前经 `ma_turn` 翻译：`recentSamples`、`recentFailures`、`statistics.recent[]` 与分页结果都携带公开 Turn id（与 transcript、Tasks、Turn 准入所用一致）；不属于该 Session 公开 Turn 的 prompt（例如 wake-reconcile prompt）读作 `null`；`turn_id` 过滤参数接收公开 id，未知 id 返回空页。子树汇总会将 `turnId`/`attemptId` 置空，因为这些标识只在各自 Session 内才有意义。
 - **Core 观测透传：**
   - `ModelInvocationObservation` 增加可选 `startedAt?: number` 与 `firstVisibleOffsetMs?: number`，由 `LoggingContentGenerator` 写入（`firstVisibleAt - startTime`）。
   - `ManagedSessionDiagnostics.run(source, operation, scope)` 与 `ManagedHookActivationController` 通过异步上下文/attempt 作用域为每次观测打上 `turnId` 与 `attemptId`。
@@ -108,6 +109,7 @@ Web Shell 在 Legacy Daemon 会话与 Managed Agent 会话间复用了同一套�
 
 ## 5. 约束与风险
 
+- **起始于 v1 的会话：** 恢复的 v1 快照升级时，3 个输出速度累加器从 `0` 起算，因此这类会话的有效输出速度只覆盖升级之后观测到的请求；其余计数器保留完整历史。
 - **`JdbcManagedExtensionRecordStore` 行数棘轮：** 当前在 `class-size-ratchet.properties` 中钉死为 `2142 / 2142` 行。所有新增持久层代码必须落在独立小类（`ManagedModelAttemptProjection`、`JdbcManagedModelAttemptStore`）中，不得增加 `JdbcManagedExtensionRecordStore` 行数。
 - **快照体积上限：** `statistics` 仍受 40 KiB、`envelope` 仍受 64 KiB 上限约束。20 条 v2 样本约增加 7 KiB；若触及上限，`boundManagedModelStatistics` 仍优先裁剪最早的 `recent` 样本，而已提交的观测已永久留存在 `hosted_model_attempts` 中。
 - **历史未投影会话：** P0-1 之前产生的会话在下次提交统计前在 `hosted_model_attempts` 中尚无记录。`session-model-attempts/query` 返回 `availability: "not_recorded"`（未绑定工作区会话为 `"unsupported"`）与空 `items[]`，`session-stats/query` 优雅降级且不伪造缺失 token。
