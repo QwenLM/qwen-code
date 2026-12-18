@@ -500,10 +500,10 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // state, and three transcript-inlined catalog keys across EN, ZH-CN and AR)
 // measures 2,172,843 injected JS bytes on Node 26.12.1 (component CSS
 // 2,016,376, separate). Re-track with the same 713 / 1,713 margins.
-// Merging main 42dcd2823b38, which carries the 2,172,843 row above, with this
+// Merging main 8aa5ee62ecc8, which carries the 2,172,843 row above, with this
 // PR's remote-connection diagnostics i18n keys (EN in i18n.tsx, ZH-CN in
 // i18n-zh-cn.ts, both inlined into the transcript export) measures 2,174,449
-// injected JS bytes on Node 26.12.1 (component CSS 2,017,783; forbidden-input
+// injected JS bytes on Node 26.12.1 (component CSS 2,016,787; forbidden-input
 // guard passes). Re-track with the same 713 / 1,713 margins.
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_174_449;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
