@@ -119,6 +119,36 @@ describe('AcpSessionBridge.reconcileSessionPrs', () => {
     await bridge.shutdown();
   });
 
+  it('keeps a stronger persisted source on a same-PR metadata rebind', async () => {
+    const bridge = makeBridge({
+      channelFactory: async () => makeChannel().channel,
+    });
+    const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+
+    const bound = {
+      number: 3000,
+      url: 'https://github.com/QwenLM/qwen-code/pull/3000',
+      state: 'open' as const,
+      source: 'worktree' as const,
+    };
+    bridge.seedSessionPrs?.(session.sessionId, [bound]);
+    bridge.updateSessionMetadata(session.sessionId, {
+      pr: {
+        number: bound.number,
+        url: bound.url,
+        state: 'open',
+        role: 'fix',
+      },
+    });
+
+    expect(bridge.getSessionSummary(session.sessionId).prs).toEqual([
+      { ...bound, role: 'fix' },
+    ]);
+
+    await bridge.closeSession(session.sessionId);
+    await bridge.shutdown();
+  });
+
   it('keeps seedSessionPrs no-op when live bindings already exist', async () => {
     const bridge = makeBridge({
       channelFactory: async () => makeChannel().channel,
