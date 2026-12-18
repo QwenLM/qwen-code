@@ -119,6 +119,8 @@ describe('GitWorktreeService.hasAgentWorktreeChanges', () => {
   it.each([
     ['*.csv', 'src/coverage/report.csv', true],
     ['**/dist/**', 'pkg/dist/index.js', false],
+    ['dist/**', 'dist/assets/app.js', false, 'dist/assets/'],
+    ['**/dist/**', 'pkg/dist/assets/app.js', false, 'pkg/dist/assets/'],
     ['*.csv', 'docs/result.csv', true],
     ['dist/**/*', 'dist/bundle.js', false],
     ['dist/*.js', 'dist/a.js', false],
@@ -141,17 +143,34 @@ describe('GitWorktreeService.hasAgentWorktreeChanges', () => {
     ['build/', 'build/report.csv', true],
     ['out/', 'out/report.csv', true],
     ['.turbo/', '.turbo/cache/task.tar.zst', false],
-  ] as const)('checks %s against %s', async (rule, file, keep) => {
-    await fs.writeFile(path.join(repo, '.gitignore'), rule + '\n');
-    git(repo, 'commit', '-qam', 'set ignore rule');
+  ] as const)(
+    'checks %s against %s',
+    async (rule, file, keep, collapsed?: string) => {
+      await fs.writeFile(path.join(repo, '.gitignore'), rule + '\n');
+      git(repo, 'commit', '-qam', 'set ignore rule');
+      const wt = await createWorktree();
+      const output = path.join(wt, file);
+      await fs.mkdir(path.dirname(output), { recursive: true });
+      await fs.writeFile(output, 'output\n');
+      const entry =
+        collapsed ?? (rule.endsWith('/') && !rule.includes('\n') ? rule : file);
+      expect(status(wt)).toBe(`!! ${entry}\0`);
+      await expect(service.hasAgentWorktreeChanges(wt)).resolves.toBe(keep);
+      await expect(worktreeHasWork(wt)).resolves.toBe(keep);
+    },
+  );
+
+  it('waives nested build output beside a tracked manifest', async () => {
+    await fs.writeFile(path.join(repo, '.gitignore'), 'dist/assets/\n');
+    await fs.mkdir(path.join(repo, 'dist/assets'), { recursive: true });
+    await fs.writeFile(path.join(repo, 'dist/assets/manifest.json'), '{}');
+    git(repo, 'add', '-f', 'dist/assets/manifest.json');
+    git(repo, 'commit', '-qam', 'track build manifest');
     const wt = await createWorktree();
-    const output = path.join(wt, file);
-    await fs.mkdir(path.dirname(output), { recursive: true });
-    await fs.writeFile(output, 'output\n');
-    const entry = rule.endsWith('/') && !rule.includes('\n') ? rule : file;
-    expect(status(wt)).toBe(`!! ${entry}\0`);
-    await expect(service.hasAgentWorktreeChanges(wt)).resolves.toBe(keep);
-    await expect(worktreeHasWork(wt)).resolves.toBe(keep);
+    await fs.writeFile(path.join(wt, 'dist/assets/chunk.js'), 'build');
+    expect(status(wt)).toBe('!! dist/assets/chunk.js\0');
+    await expect(service.hasAgentWorktreeChanges(wt)).resolves.toBe(false);
+    await expect(worktreeHasWork(wt)).resolves.toBe(false);
   });
 
   it('waives recursive JS output relative to a package ignore file', async () => {

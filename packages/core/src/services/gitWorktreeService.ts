@@ -35,6 +35,7 @@ import {
 import {
   hasNonBuildEntries,
   hasWorktreeStatusChanges,
+  type WorktreeStatusMode,
   isBuildCandidate,
   isSymlinkEntry,
   WORKTREE_SESSION_FILE,
@@ -804,7 +805,7 @@ export async function worktreeHasWork(
   carriedEntries?: readonly CarriedEntry[],
   options?: {
     worktreeRoot?: string;
-    mode?: 'reaper' | 'agent-completion';
+    mode?: WorktreeStatusMode;
     sourceRepoPath?: string;
   },
 ): Promise<boolean> {
@@ -847,7 +848,11 @@ export async function worktreeHasWork(
       worktreeRoot,
     );
   }
-  return hasWorktreeStatusChanges(worktreePath, 'reaper', worktreeRoot);
+  return hasWorktreeStatusChanges(
+    worktreePath,
+    options?.mode ?? 'reaper',
+    worktreeRoot,
+  );
 }
 
 /**

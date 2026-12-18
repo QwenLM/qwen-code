@@ -58,9 +58,15 @@ const disposableDirs = [
   ...DISPOSABLE_IGNORED_SUBPATHS,
 ].map((dir) => `/${dir}`);
 
+export type WorktreeStatusMode = 'agent-completion' | 'reaper' | 'stale-sweep';
+
 export function isBuildCandidate(entry: string): boolean {
-  // A collapsed child directory can hide work even under node_modules/**.
-  if (entry.endsWith('/')) return false;
+  // Keep collapsed children of package-local caches (R6-1). Only dist
+  // and top-level build roots opt into nested directory cleanup.
+  if (entry.endsWith('/')) {
+    const parents = path.posix.dirname(entry).split('/');
+    return parents.includes('dist') || DISPOSABLE_IGNORED_ROOTS.has(parents[0]);
+  }
   const relative = `/${entry}`;
   return disposableDirs.some((dir) => relative.includes(`${dir}/`));
 }
@@ -70,7 +76,7 @@ export function isBuildCandidate(entry: string): boolean {
 export async function getDisposableBuildEntries(
   worktreePath: string,
   entries: string[],
-  agentCompletion = false,
+  mode: WorktreeStatusMode = 'reaper',
 ): Promise<string[]> {
   if (!entries.length) return [];
   // A leading colon would otherwise introduce pathspec magic.
@@ -87,7 +93,7 @@ export async function getDisposableBuildEntries(
     ],
     {
       cwd: worktreePath,
-      env: agentCompletion ? agentWorktreeGitEnv() : gitEnv(),
+      env: mode === 'agent-completion' ? agentWorktreeGitEnv() : gitEnv(),
       timeout: 30_000,
       maxBuffer: 64 * 1024 * 1024,
     },
@@ -104,9 +110,18 @@ export async function getDisposableBuildEntries(
     const pattern = fields[i * 4 + 2];
     if (fields[i * 4 + 3] !== entry || pattern.startsWith('!')) return false;
     const rule = pattern.startsWith('/') ? pattern : `/${pattern}`;
-    // Git has already matched the path relative to the rule's source.
-    // Accept build globs at package roots and below **, but never a
-    // directory like dist/app.js/ or a report selected by coverage/*.csv.
+    // A directory glob can cover nested output, but a file glob such
+    // as dist/*.js must never waive a directory named dist/app.js/.
+    const directoryRule = rule.replace(/(?:\/\*{1,2})+$/, '/');
+    if (
+      directoryRule.endsWith('/') &&
+      disposableDirs.some(
+        (dir) => entry.includes(`${dir}/`) && directoryRule.includes(`${dir}/`),
+      )
+    ) {
+      return true;
+    }
+    if (entry.endsWith('/')) return false;
     const dir = path.posix.dirname(rule).replace(/(?:\/\*\*)+$/, '');
     const glob = path.posix.basename(rule);
     if (dir.endsWith('/dist') && ['*.js', '*.ts', '*.map'].includes(glob)) {
@@ -115,15 +130,12 @@ export async function getDisposableBuildEntries(
     if (dir.endsWith('/coverage') && glob === '*.json') return true;
     // Only the stale sweep has a documented exception for dist archives.
     if (
-      !agentCompletion &&
+      mode === 'stale-sweep' &&
       pattern === '*.zip' &&
       path.posix.dirname(entry) === './dist'
     ) {
       return true;
     }
-    // Strip only whole wildcard components. A rule like coverage/*.csv
-    // selects reports, even when the directory also holds build output.
-    const directoryRule = rule.replace(/(?:\/\*{1,2})+$/, '/');
     if (
       ['/coverage/lcov.info', '/node_modules/.package-lock.json'].some(
         (file) => rule.endsWith(file) && entry.endsWith(file),
@@ -134,9 +146,7 @@ export async function getDisposableBuildEntries(
     // A bare name can match the file itself, e.g. src/coverage/coverage.
     return disposableDirs.some(
       (dir) =>
-        entry.includes(`${dir}/`) &&
-        (directoryRule.endsWith(`${dir}/`) ||
-          (rule.endsWith(dir) && !entry.endsWith(dir))),
+        entry.includes(`${dir}/`) && rule.endsWith(dir) && !entry.endsWith(dir),
     );
   });
 }
@@ -144,15 +154,15 @@ export async function getDisposableBuildEntries(
 export async function hasNonBuildEntries(
   worktreePath: string,
   candidates: string[],
-  agentCompletion = false,
+  mode: WorktreeStatusMode = 'reaper',
 ): Promise<boolean> {
   const outputs = await getDisposableBuildEntries(
     worktreePath,
     candidates,
-    agentCompletion,
+    mode,
   );
   if (outputs.length !== candidates.length) return true;
-  if (!agentCompletion) {
+  if (mode !== 'agent-completion') {
     for (const entry of outputs) {
       debugLogger.debug(
         `worktreeHasWork: waiving !! ${entry} (disposable-output) at ${worktreePath}`,
@@ -164,7 +174,7 @@ export async function hasNonBuildEntries(
 
 export async function hasWorktreeStatusChanges(
   worktreePath: string,
-  mode: 'agent-completion' | 'reaper',
+  mode: WorktreeStatusMode,
   worktreeRoot?: string,
   sourceRepoPath?: string,
 ): Promise<boolean> {
@@ -254,9 +264,7 @@ export async function hasWorktreeStatusChanges(
         `worktreeHasWork: waiving ${status} ${entry} (${waived}) at ${worktreePath}`,
       );
     }
-    if (
-      await hasNonBuildEntries(worktreePath, buildCandidates, agentCompletion)
-    ) {
+    if (await hasNonBuildEntries(worktreePath, buildCandidates, mode)) {
       return true;
     }
     if (agentWaivers) {

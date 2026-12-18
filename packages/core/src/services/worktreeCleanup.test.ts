@@ -358,6 +358,7 @@ describe('cleanupStaleAgentWorktrees', () => {
     const wtPath = await createAgentWorktree('agent-aabbccd');
     await fs.mkdir(path.join(wtPath, 'dist'), { recursive: true });
     await fs.writeFile(path.join(wtPath, 'dist', 'archive.zip'), 'zip\n');
+    await expect(worktreeHasWork(wtPath)).resolves.toBe(true);
     const service = new GitWorktreeService(repoRoot);
     await expect(service.hasAgentWorktreeChanges(wtPath)).resolves.toBe(true);
     await agePastCutoff(wtPath);

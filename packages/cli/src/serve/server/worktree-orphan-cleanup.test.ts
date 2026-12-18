@@ -1261,6 +1261,22 @@ describe('executeWorktreeCleanup — has-work gate (#12758)', () => {
     60_000,
   );
 
+  it('ignores rebuilt bundles but detects report edits in the cleanup digest', async () => {
+    const { lockKey } = await planFor('build-drift');
+    fs.appendFileSync(path.join(lockKey, '.gitignore'), '\ndist/*.js\n*.csv\n');
+    fs.mkdirSync(path.join(lockKey, 'dist'));
+    const bundle = path.join(lockKey, 'dist/bundle.js');
+    const report = path.join(lockKey, 'dist/report.csv');
+    fs.writeFileSync(bundle, 'build');
+    fs.writeFileSync(report, 'report');
+    const before = await checkoutChangeDigestForTesting(lockKey);
+    expect(before).not.toBeNull();
+    fs.writeFileSync(bundle, 'rebuilt');
+    expect(await checkoutChangeDigestForTesting(lockKey)).toBe(before);
+    fs.writeFileSync(report, 'changed');
+    expect(await checkoutChangeDigestForTesting(lockKey)).not.toBe(before);
+  });
+
   it.each(['delete', 'rename'] as const)(
     'archives and deletes after a tracked %s (audit digest)',
     async (kind) => {

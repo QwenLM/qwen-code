@@ -186,7 +186,8 @@ export async function readDeltaSnapshotExclusions(
   for (const entry of disposable) {
     const normalized = normalizeDeltaRel(entry);
     if (!normalized) continue;
-    matcher.files.add(normalized);
+    if (entry.endsWith('/')) matcher.dirs.add(normalized);
+    else matcher.files.add(normalized);
   }
   return matcher;
 }

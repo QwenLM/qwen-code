@@ -475,12 +475,12 @@ describe('worktree v3 delta snapshots, disposable subpaths, bounds, and pruning'
     ).toBe(true);
   });
 
-  it.each(['dist/report.csv', 'reports/report.csv'])(
+  it.each(['dist/report.csv', 'reports/report.csv', 'dist/archive.zip'])(
     'keeps %s alongside a pristine carry and ignored build output',
     async (report) => {
       await fs.writeFile(
         path.join(repo, '.gitignore'),
-        'dist/*.js\n*.csv\nreports/\n',
+        'dist/*.js\n*.csv\n*.zip\nreports/\n',
       );
       git(repo, 'add', '.gitignore');
       git(repo, 'commit', '-qm', 'ignore build files and reports');
@@ -561,6 +561,8 @@ describe('worktree v3 delta snapshots, disposable subpaths, bounds, and pruning'
   });
 
   it('remains backward-compatible with legacy v2 full-tree snapshots', async () => {
+    await fs.writeFile(path.join(repo, '.gitignore'), 'dist/*.js\n');
+    await fs.mkdir(path.join(repo, 'dist'));
     await fs.writeFile(path.join(repo, 'tracked-0.txt'), 'v2-edit\n');
     const head = git(repo, 'rev-parse', 'HEAD');
     await fs.mkdir(snapshotDir, { recursive: true });
@@ -604,6 +606,7 @@ describe('worktree v3 delta snapshots, disposable subpaths, bounds, and pruning'
     const restored = path.join(root, 'restored-v2');
     git(repo, 'worktree', 'add', '--detach', restored, head);
     await restoreWorktreeSnapshot(v2Tar, restored, readMeta);
+    await fs.writeFile(path.join(restored, 'dist/bundle.js'), 'rebuilt');
     expect(
       await fs.readFile(path.join(restored, 'tracked-0.txt'), 'utf8'),
     ).toBe('v2-edit\n');
