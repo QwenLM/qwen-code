@@ -81,7 +81,7 @@
 - 拖拽抓手是标题栏起始处的独立控件，不包裹标题文本（`SessionDetailsTooltip`）、工作区徽章或其他动作按钮，避免手势冲突。
 - 拖拽载荷使用私有 MIME（`application/x-qwen-split-pane`）而非 `text/plain`，且 `onDrop` 对任意窗格拖放（含释放回源窗格）无条件调用 `event.preventDefault()`，防止 CodeMirror 等内部编辑器把原始 session id 插入草稿。
 - 拖放落点绑定在 `SplitView` 的 `paneSlot` 容器上：`onDragOver` 标记 `data-pane-drop-target` 视觉提示，`onDrop` 触发 `reorderPane(fromIndex, toIndex)`。
-- 因为每个 `paneSlot` 维持稳定的 React `key`（`sessionId`，多工作区下为 `${sessionId}:${paneWorkspaceCwd}`），调整 `paneIds` 顺序仅重排 DOM 节点，绝不卸载重挂 `DaemonSessionProvider`，完整保留实时 SSE 流、滚动位置与未发送草稿。
+- 因为每个 `paneSlot` 维持稳定的 React `key`（`${sessionId}:${resolvedOwnerCwd}`：owner cwd 优先取自已解析目录，其次固定 `workspaceCwd` prop，最后继承自当前工作区 cwd），调整 `paneIds` 顺序仅重排 DOM 节点，绝不卸载重挂 `DaemonSessionProvider`，完整保留实时 SSE 流、滚动位置与未发送草稿。晚到的主工作区目录或启用多工作区作用域的能力刷新，只要 owner 未变化就不会重挂窗格；只有发现不同的 owner 才切换 key 以纠正绑定。
 
 ### 3.4 分屏内新建会话窗格生命周期
 
@@ -105,9 +105,9 @@
 - `App.tsx` 调用 `useSplitViewBridge`，把 `sidebarProps` 展开到 `WebShellSidebar`（`onFocusSplitPane`，仅在 `mainView === 'split'` 时提供），把 `paneProps` 展开到 `SplitView`（单调递增的 `{ sessionId, nonce }` `focusPaneRequest` 与过载守卫）。同一 hook 也持有窗格列表回报回调，宿主自身不再保留分屏胶水代码。
 - `WebShellSidebar` 在分屏态（`splitSessionIds !== undefined`）且未处于批量多选模式（`!selectionMode`）时，于工作区会话行内渲染 `<SidebarSplitIndicator>`：
   - 已在分屏中的会话（索引 `idx`）：显示紧凑序号角标（`idx + 1`，在 `@media (pointer: coarse)` 下扩至 ≥24×24，带 `data-web-shell-split-pane-index`）。点击角标阻止冒泡并调用 `onFocusSplitPane(session.sessionId)`，滚动并聚焦右侧对应窗格（若当前最大化了其他窗格则切到目标窗格）；在触摸端使用 `SessionActionSheet` 时同步提供「聚焦窗格 N」操作项，避免误触退出分屏；点击会话行其他区域保持进入单聊的既有行为。
-  - 未在分屏中、分屏未满额（`< MAX_SPLIT_PANES`）、该行非 `busy` 状态且提供 `onAddSessionToSplitView` 的会话：展示 hover/focus 显现的一键「添加到分屏」图标按钮，点击阻止冒泡并直接调用 `onAddSessionToSplitView(session.sessionId)`。
+  - 未在分屏中、含待落定创建 intent 在内的分屏容量未满（`splitSessionIds.length + pendingPaneCount < MAX_SPLIT_PANES`）、该行非 `busy` 状态且提供 `onAddSessionToSplitView` 的会话：展示 hover/focus 显现的一键「添加到分屏」图标按钮，点击阻止冒泡并直接调用 `onAddSessionToSplitView(session.sessionId)`。
 - 实际呈现的窗格序号徽标或桌面快捷添加按钮都计入 `reserveActionsWidth`，使 meta 槽在静止时即保留悬停操作宽度，避免目标在指针悬停时移位。没有呈现分屏控件的行不会仅因分屏已打开就多留宽度。
-  - 溢出菜单中既有的「添加到分屏」项及其禁用状态与提示保持不变。
+  - 溢出菜单的「添加到分屏」项保留，但与分屏控件共用 `getSidebarSplitMenuState`，因此禁用状态、容量（含待落定 intent）、已在分屏、当前会话等禁用提示与快捷添加路径一致；触摸端 ActionSheet 中，已打开窗格的该项可与专用「聚焦窗格 N」项同时出现。
 - 明确选择工作区后，仅针对这次有意的焦点移交抑制 Radix 默认的触发器焦点还原，使新建窗格可以获得焦点；Escape 或取消操作仍正常将焦点还给触发器。
 
 ### 3.6 分屏链接分享安全边界
@@ -249,13 +249,13 @@ Escape 采用分层语义：单窗格最大化时，第一次 Escape 只关闭�
 ### 3.24 有界的嵌套 URL 凭据清理
 
 - 分享与新标签页链接在写入窗格 ID 之前共用同一条清理路径：query 不允许携带 token；存在受控 token 时只放在 fragment；未提供受控 token 时清理旧 fragment 中的凭据，而不是直接转发。部署目标、基础路径、分屏 ID 与非敏感路由保持可用。
-- 对可识别的绝对、相对、协议相对及 slash-routed URL/query 做有限递归处理，覆盖额外 percent-encoding、大小写与编码后的 token key。非敏感部分不会为了规范化而重新序列化，非敏感 anchor 保持原样。凭据按 key 识别，不按 token 子串删除普通值或合法 session ID。参数名的额外编码层也只在相同深度预算内解码；无法确定或超出支持的编码按不安全参数拒绝，而不是未检查就输出。
-- 协议相对 URI 与包含内嵌 fragment 的相对 URI 先按 URI reference 处理，不直接落到 slash-router 快捷分支。daemon 自身还会把整个 hash 当作裸参数解析：即使没有常规 `?`，`&token=` 仍是凭据。裸参数与通用 URI reference 会共同校验；没有歧义时，剩余的 query/view/path 等非敏感部分逐字节保留。两种语法解释都使 fragment 发生变化时，通用 URI 的结果也必须通过一次裸参数检查，否则拒绝整个 fragment。清掉后续 token 不能再触发早退而保留嵌套 URI 中的第一个 token。
+- 对可识别的绝对、相对、协议相对及 slash-routed URL/query 做有限递归处理，覆盖额外 percent-encoding、大小写与编码后的 token key。未移除任何凭据时直接返回原引用而不重新序列化，因此良性 anchor 逐字节保持原样。清理必须为删除凭据重建 URL 时，安全参数会保留，但标准 query 序列化可能归一化等价编码（例如 `%20` 变为 `+`）；未改动的路径前缀与未变化的 fragment 仍逐字节保留。凭据按 key 识别，不按 token 子串删除普通值或合法 session ID。参数名的额外编码层也只在相同深度预算内解码；无法确定或超出支持的编码按不安全参数拒绝，而不是未检查就输出。
+- 协议相对 URI 与包含内嵌 fragment 的相对 URI 先按 URI reference 处理，不直接落到 slash-router 快捷分支。daemon 自身还会把整个 hash 当作裸参数解析：即使没有常规 `?`，`&token=` 仍是凭据。裸参数与通用 URI reference 会共同校验；剩余 query/view/path 等安全部分不会丢失良性字段：未变化 fragment 逐字节保留，为删除凭据而重建时可能归一化等价 query 编码。两种语法解释都使 fragment 发生变化时，通用 URI 的结果也必须通过一次裸参数检查，否则拒绝整个 fragment。清掉后续 token 不能再触发早退而保留嵌套 URI 中的第一个 token。
 - slash-routed hash 除解析第一个字面量 `?` 后的路由 query 外，也必须按 daemon 对整个 hash 的裸参数读法检查。这样，较早出现的 `&token=` 不能藏在后续 `?view=...` 之前而逃过清理。裸参数读法发现了路由 query 读法未删除的凭据时，整段 fragment 丢弃。普通路由 query 做仅删除凭据的重建后，结果还必须重新通过裸参数检查，方能保留安全的路由与 view 参数。嵌套 callback 解码后也遵守相同规则。
 - 对含义不明的 slash/协议相对或绝对路径形式，把整串按普通 query 序列化会编码分隔符并改变 URI 语义。清理后仍有歧义的 fragment 应整段丢弃，不部分重建成可能携带凭据的 URL，也不生成地点已变形的新地址。普通的良性锚点、daemon/base path 与无需歧义重写的安全 `view` 值不会因此被删除。
 
 - 发生变化的直接 URL/fragment 结果也会进入有界百分号解码，直接清理不等于豁免下一层检查。二次处理没有新的变化时保留原本的安全转义；如果部分结构化解释解码后仍继续变化，则删除所在参数，不让隐藏的编码 token 泄漏。fragment 自递归——包括不经过 `sanitizeNestedValue`、由普通 `#` 组成的长链——也消耗同一深度预算，超限后按不安全内容删除，不能依赖捕获栈溢出代替预算。
-- 嵌套的 path-like 值（包括绝对、根相对、普通相对和协议相对形式）还必须在 `URL.pathname` 上复用既有 slash-route / bare-fragment 读取器。这种检查不要求输入以斜杠开头，也不要求出现字面 `?`；遇到歧义时优先整参删除，而不是把相对 callback 重序列化成表单数据。没有字面量 `?`，不代表 `/session/a&token=...` 就是无害路径：后续 callback 使用或有界解码时仍可应用 daemon 的裸参数凭据语法。若该读法判定整条路由不安全，就删除其所在的 callback 参数（例如 `next`），不让其进入外发 query。安全的 canonical 路由仍可在仅去除凭据后保留原始路径和良性查询字段；没有充分理由时也不把不透明良性值当作凭据序列化。此约束直接解决 URL／访问日志的泄漏，不声称识别所有自定义路由器或不透明值。
+- 嵌套的 path-like 值（包括绝对、根相对、普通相对和协议相对形式）还必须在 `URL.pathname` 上复用既有 slash-route / bare-fragment 读取器。这种检查不要求输入以斜杠开头，也不要求出现字面 `?`；遇到歧义时优先整参删除，而不是把相对 callback 重序列化成表单数据。没有字面量 `?`，不代表 `/session/a&token=...` 就是无害路径：后续 callback 使用或有界解码时仍可应用 daemon 的裸参数凭据语法。若该读法判定整条路由不安全，就删除其所在的 callback 参数（例如 `next`），不让其进入外发 query。安全的 canonical 路由仍可在仅去除凭据后保留原始路径和良性查询语义（query 编码可能按上文归一化）；没有充分理由时也不把不透明良性值当作凭据序列化。此约束直接解决 URL／访问日志的泄漏，不声称识别所有自定义路由器或不透明值。
 - 嵌套解析有明确上限。超出深度、编码畸形或无法确定的结构化值，删除所在的不安全参数，而不是原样输出。这里的 fail-closed 处理适用于可识别的 URI/query 嵌套，不声称能够绝对判定任意不透明字符串或所有自定义编码。
 
 ### 3.25 创建之前的即时意图 Admission
