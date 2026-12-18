@@ -524,6 +524,71 @@ describe('autofix-pr watches scale optimizations (incremental refresh, hot/cold 
     expect(parseSpy).not.toHaveBeenCalled();
   });
 
+  it('discovers a revived prunable worktree watch on a direct query inside the cold window', async () => {
+    const t0 = Date.now();
+    let clock = t0;
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+
+    const prunableWt = addLinkedWorktree('prunable-direct');
+    // Record the worktree while prunable so its cached record has no realPath.
+    rmSync(prunableWt, { recursive: true, force: true });
+    expect((await listAutofixPrWatches(root)).watches).toEqual([]);
+
+    // Past the hot grace window, a root poll revalidates the prunable record
+    // while its realPath remains undefined.
+    clock = t0 + HOT_WORKTREE_GRACE_MS + 1_000;
+    expect((await listAutofixPrWatches(root)).watches).toEqual([]);
+
+    // Recreate it with a watch and query directly from it inside the cold
+    // window (< COLD_WORKTREE_REVALIDATE_INTERVAL_MS since that validation).
+    const wtGitDir = join(root, '.git', 'worktrees', basename(prunableWt));
+    mkdirSync(join(prunableWt, '.qwen', 'tmp'), { recursive: true });
+    writeFileSync(join(prunableWt, '.git'), `gitdir: ${wtGitDir}\n`);
+    writeState(
+      join(prunableWt, '.qwen', 'tmp', 'autofix-pr-95-state.json'),
+      watchState({
+        prNumber: 95,
+        branch: 'autofix-pr-95',
+        worktreePath: prunableWt,
+      }),
+    );
+
+    clock += 1_000;
+    const direct = await listAutofixPrWatches(prunableWt);
+    expect(direct.watches.map((w) => w.pr)).toEqual([95]);
+
+    // The revived realPath is also stored, so repeat direct polls hit the cache.
+    const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
+    const repeat = await listAutofixPrWatches(prunableWt);
+    expect(repeat.watches.map((w) => w.pr)).toEqual([95]);
+    expect(parseSpy).not.toHaveBeenCalled();
+  });
+
+  it('resolves a revived watchless worktree realPath so repeat direct polls hit the clone cache', async () => {
+    const t0 = Date.now();
+    let clock = t0;
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+
+    const prunableWt = addLinkedWorktree('prunable-watchless');
+    rmSync(prunableWt, { recursive: true, force: true });
+    expect((await listAutofixPrWatches(root)).watches).toEqual([]);
+
+    clock = t0 + HOT_WORKTREE_GRACE_MS + 1_000;
+    expect((await listAutofixPrWatches(root)).watches).toEqual([]);
+
+    const wtGitDir = join(root, '.git', 'worktrees', basename(prunableWt));
+    mkdirSync(join(prunableWt, '.qwen', 'tmp'), { recursive: true });
+    writeFileSync(join(prunableWt, '.git'), `gitdir: ${wtGitDir}\n`);
+
+    clock += 1_000;
+    const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
+    expect((await listAutofixPrWatches(prunableWt)).watches).toEqual([]);
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+    parseSpy.mockClear();
+    expect((await listAutofixPrWatches(prunableWt)).watches).toEqual([]);
+    expect(parseSpy).not.toHaveBeenCalled();
+  });
+
   it('preserves the original absolute TTL ceiling across incremental worktree updates', async () => {
     const t0 = Date.now();
     let clock = t0;

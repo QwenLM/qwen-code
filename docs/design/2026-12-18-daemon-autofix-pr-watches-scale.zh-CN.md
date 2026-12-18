@@ -47,12 +47,12 @@
 
 ## 设计决策、约束与风险
 
-- **跨工作区发现沉降冷 worktree 新建 watch 的边界**：从该 worktree 自身查询为 **0ms 立即发现**，从其他兄弟工作区查询最多延迟 **10s**（`COLD_WORKTREE_REVALIDATE_INTERVAL_MS`，短于 Web Shell 15s/60s 轮询周期）。
+- **跨工作区发现沉降冷 worktree 新建 watch 的边界**：从该 worktree 自身直接查询时立即发现（含上次扫描为 prunable、随后在磁盘复活的 worktree），从其他兄弟工作区查询最多延迟 **10s**（`COLD_WORKTREE_REVALIDATE_INTERVAL_MS`，短于 Web Shell 15s/60s 轮询周期）。
 - **模块化过棘轮**：抽离 `autofix-pr-watches-cache.ts`，使主文件稳定远低于 2,000 行软上限（`ts-file-size-ratchet` 0 red / 0 yellow）。
 
 ## 验证计划与验收标准
 
-- 单元测试（`packages/cli`）：5 个 `autofix-pr-watches` 套件全部通过（64/64），含新增 `autofix-pr-watches.scale.test.ts` 验证增删 1 个 worktree 零旧冷 worktree `realpath`/`stat`/`readdir`、超过 2s 仍在 `HOT_WORKTREE_GRACE_MS` 内的热期覆盖、注入时钟窗口过期与时钟回拨 fail-closed、0ms 直接自查补校、prunable worktree 复活后 `realWorktrees` 缓存同步、300s 绝对 TTL 不滑动及双 GET 路由弱 ETag 304 与 403/503 守卫。
+- 单元测试（`packages/cli`）：5 个 `autofix-pr-watches` 套件全部通过（66/66），含新增 `autofix-pr-watches.scale.test.ts` 验证增删 1 个 worktree 零旧冷 worktree `realpath`/`stat`/`readdir`、超过 2s 仍在 `HOT_WORKTREE_GRACE_MS` 内的热期覆盖、注入时钟窗口过期与时钟回拨 fail-closed、0ms 直接自查补校、prunable worktree 复活后 `realWorktrees` 缓存同步、复活 prunable worktree 冷窗口直查发现新 watch（及无 watch 复活 realPath 缓存命中）、300s 绝对 TTL 不滑动及双 GET 路由弱 ETag 304 与 403/503 守卫。
 - 打包 Daemon 真机 A/B（集成提交 `05ab03514824` vs 基线 `812d5fc9092e`，200 个真实 Git Worktrees）：`GET /workspaces/:ws/autofix-pr/watches` 条件请求由 `200` 转为 `304`。
 
 ## 后续工作

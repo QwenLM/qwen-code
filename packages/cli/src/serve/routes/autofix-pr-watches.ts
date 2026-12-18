@@ -448,10 +448,15 @@ async function refreshCloneWatchesIncremental(params: {
     WORKTREE_SCAN_CONCURRENCY,
     async (wt, idx) => {
       const prevRecord = prevEntry.worktreeByPath.get(wt);
-      const preResolvedRealPath =
+      let preResolvedRealPath =
         params.realPathByWorktree !== undefined
           ? params.realPathByWorktree.get(wt)
           : prevRecord?.realPath;
+      // A worktree recorded while prunable has no realPath; it may have
+      // reappeared since, and a direct query from it must recognize itself.
+      if (prevRecord && preResolvedRealPath === undefined) {
+        preResolvedRealPath = await realpath(wt).catch(() => undefined);
+      }
 
       if (!prevRecord) {
         const observed = await observeWorktreeRecord(wt, {
@@ -476,18 +481,23 @@ async function refreshCloneWatchesIncremental(params: {
       }
 
       const isRequested =
-        prevRecord.realPath !== undefined &&
+        preResolvedRealPath !== undefined &&
         requestedRealCwds !== undefined &&
         requestedRealCwds.some((cwd) =>
-          isPathWithinOrEqual(cwd, prevRecord.realPath!),
+          isPathWithinOrEqual(cwd, preResolvedRealPath!),
         );
 
+      const candidate = cloneWorktreeRecord(prevRecord);
+      if (
+        candidate.realPath === undefined &&
+        preResolvedRealPath !== undefined
+      ) {
+        candidate.realPath = preResolvedRealPath;
+      }
       if (!isRequested && canSkipColdValidation(prevRecord, idx === 0, nowMs)) {
-        nextRecords[idx] = cloneWorktreeRecord(prevRecord);
+        nextRecords[idx] = candidate;
         return;
       }
-
-      const candidate = cloneWorktreeRecord(prevRecord);
       if (await validateWorktreeRecord(candidate)) {
         nextRecords[idx] = candidate;
         return;
@@ -495,7 +505,7 @@ async function refreshCloneWatchesIncremental(params: {
 
       needsStatusRescan = true;
       const resolvedRealPath =
-        prevRecord.realPath ?? (await realpath(wt).catch(() => undefined));
+        candidate.realPath ?? (await realpath(wt).catch(() => undefined));
       const reobserved = await observeWorktreeRecord(wt, {
         isPrimary: idx === 0,
         isAdded: false,

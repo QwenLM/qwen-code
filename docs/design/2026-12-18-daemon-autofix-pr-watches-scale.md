@@ -47,12 +47,12 @@ Three scaling defects were verified in `packages/cli/src/serve/routes/autofix-pr
 
 ## Design Decisions, Constraints, and Risks
 
-- **Cross-workspace cold discovery bound**: Creating a brand-new watch in a settled cold worktree (>60s idle) is observed in **0ms** when querying that worktree directly and within at most **10s** (`COLD_WORKTREE_REVALIDATE_INTERVAL_MS`) from unrelated sibling workspaces (faster than Web Shell's 15s/60s poll cadence).
+- **Cross-workspace cold discovery bound**: Creating a brand-new watch in a settled cold worktree (>60s idle) is observed immediately when querying that worktree directly — including a worktree that was prunable on the last scan and has since reappeared on disk — and within at most **10s** (`COLD_WORKTREE_REVALIDATE_INTERVAL_MS`) from unrelated sibling workspaces (faster than Web Shell's 15s/60s poll cadence).
 - **Modularization for ratchet**: Extracted `autofix-pr-watches-cache.ts` so `autofix-pr-watches.ts` stays well below the 2,000-line soft limit (0 red, 0 yellow on `ts-file-size-ratchet`).
 
 ## Validation Plan and Acceptance Criteria
 
-- Unit tests (`packages/cli`): 5 `autofix-pr-watches` suites (64/64 passed), including new `autofix-pr-watches.scale.test.ts` pinning zero `realpath`/`stat`/`readdir` on unchanged cold worktrees during single-worktree delta add/remove, `HOT_WORKTREE_GRACE_MS` hot-tier coverage for >2s-old worktrees, injected-clock cold window expiry and clock-regression fail-closed behavior, 0ms direct self-query validation, revived prunable-worktree `realWorktrees` cache sync, non-sliding 300s TTL, and weak ETag 304 + 403/503 fail-closed guards.
+- Unit tests (`packages/cli`): 5 `autofix-pr-watches` suites (66/66 passed), including new `autofix-pr-watches.scale.test.ts` pinning zero `realpath`/`stat`/`readdir` on unchanged cold worktrees during single-worktree delta add/remove, `HOT_WORKTREE_GRACE_MS` hot-tier coverage for >2s-old worktrees, injected-clock cold window expiry and clock-regression fail-closed behavior, 0ms direct self-query validation, revived prunable-worktree `realWorktrees` cache sync, cold-window direct discovery of a revived prunable worktree's new watch (and cache reuse for a revived watchless worktree), non-sliding 300s TTL, and weak ETag 304 + 403/503 fail-closed guards.
 - Packaged Daemon A/B (integrated `05ab03514824` vs base `812d5fc9092e`, 200 real Git worktrees): `GET /workspaces/:ws/autofix-pr/watches` conditional request flips from `200` to `304`.
 
 ## Follow-up Work
