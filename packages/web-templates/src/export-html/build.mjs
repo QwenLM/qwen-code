@@ -541,7 +541,17 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Copilot #21175) onto the c3709123f441 row plus this PR measures 2,173,158
 // injected JS bytes on Node 26.12.1 (component CSS 2,015,615), -27 under the
 // 2,173,185 row above. Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_173_158;
+// Merging main 6ad7a9fe7532 (through #20963) with this PR's compact
+// background-task completion row (a ChevronRightIcon import, expand/collapse
+// state, and three transcript-inlined catalog keys across EN, ZH-CN and AR)
+// measures 2,172,843 injected JS bytes on Node 26.12.1 (component CSS
+// 2,016,376, separate). Re-track with the same 713 / 1,713 margins.
+// Merging main c666e4de80f2 (SystemMessage compact task completion row #21192,
+// managed-agent key ordering #21259, CodeQL split #21251) onto the
+// c644835e68ca row plus this PR measures 2,175,017 injected JS bytes on Node
+// 26.12.1 (component CSS 2,018,139), +1,859 over the 2,173,158 row above.
+// Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_175_017;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

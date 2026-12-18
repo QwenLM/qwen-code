@@ -3295,6 +3295,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'background.peerProcess': (v) => `進程（${v?.who ?? ''}）`,
   'background.source': '來源',
   'background.pending': '等待處理',
+  'background.pendingCompact': '待處理',
   'background.rounds.shell': (v) => `${v?.count ?? 0} 輪後臺 Shell 任務`,
   'background.rounds.monitor': (v) => `${v?.count ?? 0} 輪後臺監視任務`,
   'background.rounds.agent': (v) => `${v?.count ?? 0} 輪後臺智慧體任務`,
