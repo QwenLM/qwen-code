@@ -245,8 +245,12 @@ import {
   setToolCallPreparations,
 } from './tool-call-preparation.js';
 import { InvalidStreamError } from './invalid-stream-error.js';
+import { isInputInspectionFailure } from './input-inspection.js';
+import { RejectedPromptCuts } from '../services/rejected-prompts.js';
+import { TaskNotificationPartFilter } from './task-notification-leak-filter.js';
 import type { GoalTurnPermit } from '../goals/goal-protocol.js';
 import {
+  isTrailingUserPrompt,
   markApiHistoryPrompt,
   cloneApiHistory,
   copyContentContainer,
@@ -2347,6 +2351,11 @@ export function repairOrphanedToolUseTurns(
  */
 export class LlmChat {
   private historyReplacementRevision = 0;
+  private readonly rejectedPromptCuts = new RejectedPromptCuts();
+
+  getRejectedPromptCutPoint(promptId: string): number | undefined {
+    return this.rejectedPromptCuts.resolve(promptId, this.history);
+  }
 
   getHistoryReplacementRevision(): number {
     return this.historyReplacementRevision;
@@ -3660,10 +3669,8 @@ export class LlmChat {
           params.config?.maxOutputTokens ?? outputCeiling,
           budget,
         );
-      if (maxOutputTokens !== undefined) {
-        this.lastRequestMaxOutputTokens = maxOutputTokens;
-        params = { ...params, config: { ...params.config, maxOutputTokens } };
-      }
+      this.lastRequestMaxOutputTokens = maxOutputTokens;
+      params = { ...params, config: { ...params.config, maxOutputTokens } };
       return buildRequestContents(startupContextLengthToSkip);
     };
     const callerParams = params;
@@ -4759,6 +4766,20 @@ export class LlmChat {
             if (error instanceof LlmRequestPreparationError) throw error;
             lastError = error;
             if (params.config?.abortSignal?.aborted) throw error;
+            if (
+              options?.isSessionTurn &&
+              !options.isExplicitRetry &&
+              !self.isForkedChat &&
+              !streamYieldedAnyChunk &&
+              options.promptId &&
+              isTrailingUserPrompt(self.history, options.promptId) &&
+              isInputInspectionFailure(error)
+            ) {
+              self.truncateHistory(self.history.length - 1);
+              self.rejectedPromptCuts.remember(options.promptId, self.history);
+              self.chatRecordingService?.recordInputRejection(options.promptId);
+              throw error;
+            }
             // This attempt is over; fold what it delivered into the running
             // buffer before any branch below reads it. Doing this here rather
             // than per chunk keeps the overlap scan anchored at the attempt
@@ -5345,13 +5366,16 @@ export class LlmChat {
                     continue;
                   }
 
+                  const detailSuffix = reactiveInfo.apiErrorDetail
+                    ? ` (${reactiveInfo.apiErrorDetail})`
+                    : '';
                   debugLogger.warn(
                     requestPayloadOverflow.isTooLarge
                       ? `Reactive compression did not recover request ` +
                           `payload overflow: ` +
-                          `status=${reactiveInfo.compressionStatus}.`
+                          `status=${reactiveInfo.compressionStatus}${detailSuffix}.`
                       : `Reactive compression did not recover context ` +
-                          `overflow: status=${reactiveInfo.compressionStatus}.`,
+                          `overflow: status=${reactiveInfo.compressionStatus}${detailSuffix}.`,
                   );
                   if (
                     isCompressionFailureStatus(reactiveInfo.compressionStatus)
@@ -6954,6 +6978,7 @@ export class LlmChat {
    * Clears the chat history.
    */
   clearHistory(): void {
+    this.rejectedPromptCuts.clear();
     this.toolBudgetUsageAnchor = undefined;
     this.toolBudgetFixedInputVersion++;
     this.historyReplacementRevision++;
@@ -7132,6 +7157,7 @@ export class LlmChat {
     history: Content[],
     completedToolCallIds?: readonly string[],
   ): void {
+    this.rejectedPromptCuts.clear();
     if (!this.chatRecordingService || this.isForkedChat) {
       history = withoutCompactionTranscriptHint(history);
     }
@@ -7166,6 +7192,7 @@ export class LlmChat {
   }
 
   truncateHistory(keepCount: number): void {
+    this.rejectedPromptCuts.truncate(keepCount);
     this.historyReplacementRevision++;
     const prevLen = this.history.length;
     this.history = this.history.slice(0, keepCount);
@@ -7409,6 +7436,7 @@ export class LlmChat {
     // complete below rather than retried.
     let closedFinishReason: string | undefined;
     const protocolTagDetector = new LeadingProtocolTagLeakDetector();
+    const taskNotificationFilter = new TaskNotificationPartFilter();
     let pendingProtocolParts: Part[] = [];
     const takePendingProtocolParts = (): Part[] => {
       const parts = pendingProtocolParts;
@@ -7477,6 +7505,7 @@ export class LlmChat {
         // blind to a close on exactly that path.
         this.lastObservedClosedFinishReason ??= closedFinishReason;
 
+        let taskNotificationSuppressedChunk = false;
         if (isValidResponse(chunk)) {
           const candidate = chunk.candidates?.[0];
           let content = candidate?.content;
@@ -7538,6 +7567,13 @@ export class LlmChat {
                 content.parts.push(...takePendingProtocolParts());
               }
             }
+            taskNotificationSuppressedChunk =
+              taskNotificationFilter.applyToContentParts(
+                chunk,
+                content,
+                candidate,
+                preparations.length,
+              );
             content.parts = normalizeModelToolCallIds(
               content.parts,
               usedToolCallIds,
@@ -7552,6 +7588,10 @@ export class LlmChat {
 
             // Collect all parts for recording
             allModelParts.push(...content.parts);
+          } else if (candidate?.finishReason) {
+            allModelParts.push(
+              ...taskNotificationFilter.flushFinishOnlyCandidate(candidate),
+            );
           }
         }
 
@@ -7665,10 +7705,11 @@ export class LlmChat {
         }
 
         if (
-          !chunk.candidates?.length ||
-          preparations.length > 0 ||
-          !protocolTextWasSuppressed ||
-          !protocolTagDetector.blockingOutput
+          !taskNotificationSuppressedChunk &&
+          (!chunk.candidates?.length ||
+            preparations.length > 0 ||
+            !protocolTextWasSuppressed ||
+            !protocolTagDetector.blockingOutput)
         ) {
           yield chunk;
         }
@@ -7731,19 +7772,25 @@ export class LlmChat {
         pendingProtocolParts = [];
       } else {
         const parts = normalizeModelToolCallIds(
-          takePendingProtocolParts(),
+          taskNotificationFilter.filterParts(takePendingProtocolParts(), true)
+            .parts,
           usedToolCallIds,
           rawToolCallIdsInCurrentTurn,
           reservedToolCallIds,
         );
-        const chunk = {
-          candidates: [{ content: { role: 'model', parts } }],
-        } as GenerateContentResponse;
-        syncFunctionCallsField(chunk, parts);
-        hasToolCall ||= parts.some((part) => part.functionCall);
-        allModelParts.push(...parts);
-        pendingProtocolChunk = chunk;
+        if (parts.length > 0) {
+          const chunk = {
+            candidates: [{ content: { role: 'model', parts } }],
+          } as GenerateContentResponse;
+          syncFunctionCallsField(chunk, parts);
+          hasToolCall ||= parts.some((part) => part.functionCall);
+          allModelParts.push(...parts);
+          pendingProtocolChunk = chunk;
+        }
       }
+    } else if (streamError === null) {
+      pendingProtocolChunk =
+        taskNotificationFilter.flushTrailingChunk(allModelParts);
     }
 
     const consolidatedHistoryParts =
@@ -8013,11 +8060,15 @@ export class LlmChat {
       }
     }
 
-    if (streamError === null && protocolTagDetector.leaked && !hasToolCall) {
-      throw new InvalidStreamError(
-        'Model response started with leaked protocol tags.',
-        'PROTOCOL_TAG_LEAK',
-      );
+    const leakError = taskNotificationFilter.getLeakError(
+      protocolTagDetector.leaked,
+      Boolean(
+        hasAnyContent ||
+          getPlainTextFromParts(transportContinuationPrefix).trim(),
+      ),
+    );
+    if (streamError === null && !hasToolCall && leakError) {
+      throw new InvalidStreamError(leakError, 'PROTOCOL_TAG_LEAK');
     }
 
     // Stream validation logic: A stream is considered successful if:

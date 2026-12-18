@@ -27,6 +27,9 @@ export interface DaemonStatusRequestOptions {
 export function sessionSortCapability(
   sortBy: NonNullable<DaemonSessionListPageOptions['sortBy']>,
 ): string {
+  if (sortBy === 'archivedAt' || sortBy === 'alphabetical') {
+    return 'session_archived_at_sort';
+  }
   if (sortBy === 'createdAt') return 'session_created_at_sort';
   if (sortBy === 'recencyAt') return 'session_recency_sort';
   // Explicit updatedAt also needs a daemon that accepts the sortBy parameter.
@@ -51,6 +54,7 @@ export function sessionListPageSuffix(
   );
   const query = new URLSearchParams({ size: String(pageSize) });
   if (options?.sortBy !== undefined) query.set('sortBy', options.sortBy);
+  if (options?.groupByParent) query.set('groupByParent', 'true');
   if (options?.cursor !== undefined) query.set('cursor', options.cursor);
   if (options?.archiveState !== undefined) {
     query.set('archiveState', options.archiveState);

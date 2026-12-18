@@ -3808,8 +3808,33 @@ describe('Server Config (config.ts)', () => {
         ToolNames.STRUCTURED_OUTPUT,
       ]);
       expect(parent.getBareMode()).toBe(false);
-      expect(parent.getIdeMode()).toBe(false);
-      expect(() => parent.setIdeMode(true)).toThrow('does not support IDE');
+      expect(parent.getIdeMode()).toBe(true);
+      parent.setIdeMode(false);
+      parent.setIdeMode(true);
+      expect(parent.getIdeMode()).toBe(true);
+      const makeSandboxed = (extra: Partial<ConfigParameters>) =>
+        makeConfig({
+          sandbox: undefined,
+          cwd: TARGET_DIR,
+          ideMode: true,
+          shellExecutionSandbox: policy,
+          ...extra,
+        });
+      const headlessSandboxed = makeSandboxed({ interactive: false });
+      expect(headlessSandboxed.getIdeMode()).toBe(false);
+      expect(() => headlessSandboxed.setIdeMode(true)).toThrow(
+        'interactive terminal sessions',
+      );
+      const untrusted = makeSandboxed({
+        interactive: true,
+        folderTrust: true,
+        trustedFolder: false,
+      });
+      ideContextStore.set({ workspaceState: { isTrusted: true } }, [
+        path.resolve(TARGET_DIR),
+      ]);
+      expect(untrusted.isTrustedFolder()).toBe(false);
+      ideContextStore.clear();
       expect(parent.getDisableAllHooks()).toBe(true);
       expect(parent.getHookSystem()).toBeUndefined();
       expect(parent.getManagedAutoMemoryEnabled()).toBe(false);

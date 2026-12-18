@@ -260,13 +260,18 @@ describe('useManagedContextCompression', () => {
       status: 'failed',
       outcome: undefined,
       failureCode: 'model_error',
+      apiErrorDetail: 'HTTP 429 (rate-limit)',
     });
     refresh.mockRejectedValue(new Error('offline'));
     await render();
     await act(async () => current.controls!.compress());
     expect(current.blocked).toBe(false);
     expect(current.errorCode).toBe('model_error');
-    expect(current.controls?.result).toEqual({ kind: 'failed' });
+    expect(current.errorDetail).toBe('HTTP 429 (rate-limit)');
+    expect(current.controls?.result).toEqual({
+      kind: 'failed',
+      detail: 'HTTP 429 (rate-limit)',
+    });
     expect(sessionStorage.length).toBe(0);
   });
 

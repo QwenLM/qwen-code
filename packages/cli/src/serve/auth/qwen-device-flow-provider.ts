@@ -19,7 +19,7 @@ import {
   QwenOAuthPollError,
 } from '@qwen-code/qwen-code-core/qwen/qwenOAuth2.js';
 import { withQwenChatTracking } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   brandSecret,
   sanitizeForStderr,

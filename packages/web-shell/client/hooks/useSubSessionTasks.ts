@@ -120,6 +120,7 @@ export function useEnvironmentSubSessions(deps: {
     capabilities?: { features: readonly string[] };
   };
   refreshKey: number;
+  tasksSupported?: boolean;
   lockedWorkspaceCwd?: string;
   workspaceCwd?: string;
   logicalSessionKey: string | undefined;
@@ -159,6 +160,7 @@ export function useEnvironmentSubSessions(deps: {
   const {
     connection,
     refreshKey,
+    tasksSupported = true,
     lockedWorkspaceCwd,
     workspaceCwd,
     logicalSessionKey,
@@ -172,7 +174,8 @@ export function useEnvironmentSubSessions(deps: {
   } = deps;
   const { tasks, currentTasks } = useSubSessionTasks(
     connection.sessionId,
-    connection.status === 'connected' &&
+    tasksSupported &&
+      connection.status === 'connected' &&
       connection.capabilities?.features.includes(
         SESSION_SUB_SESSION_SEND_FEATURE,
       ) === true,
