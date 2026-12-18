@@ -33,11 +33,12 @@ Production profiling of a 4.9-hour `v0.30.6` daemon revealed four interacting tr
 
 - Extend `CompactTurnHookProjection` with a compact optional `telemetryFilter` payload (disk key `tf`, encoding active UUIDs, `deletedTelemetry`, `linearAllPhysicalActive`, and anchor UUIDs). Legacy `.v4.proj.json` files without `tf` safely fall back to `loadFullIndex()`.
 - Key the in-memory `hookTurns` cache on both transcript identity and sidecar stat signature so cached hook turns are reused when neither transcript nor sidecar changed.
+- **Bloom-only linear path fails closed**: when `activeUuids` is absent (Rust collapsed cold builds or >100k-UUID projections), a `linearAllPhysicalActive` bloom hit is probabilistic and cannot prove membership, so `tryFilterSidecarHooksWithProjection` returns `undefined` and the caller falls back to `loadFullIndex()` instead of accepting a possibly phantom anchor. Such projections therefore pay one full-index build when sidecar hooks carry intermediate anchors; correctness takes precedence over the fast path there.
 
 ### 2. Bounded Incremental `.telemetry.json` Cache (`session-telemetry-sidecar.ts`)
 
 - Maintain a bounded LRU cache (64 entries, <=8 MiB/file, <=16 MiB/entry, <=24 MiB total estimated) keyed by file path and `(dev, ino, size, mtimeMs, ctimeMs)`.
-- On append-only growth, validate 64-byte head/tail fingerprints before reading only the appended tail and advance `parsedBytes` strictly to the last complete `\n`. Truncation, inode swap, mtime regression, or in-place overwrite triggers a full reload.
+- On append-only growth, validate 64-byte head/tail fingerprints before reading only the appended tail and advance `parsedBytes` strictly to the last complete `\n`. Truncation, inode swap, mtime regression, or in-place overwrite triggers a full reload; an equal-size rewrite that moves `mtimeMs`/`ctimeMs` also forces a full reload even when both fingerprints still match. Residual (out of contract, all in-repo writers append): a same-size middle rewrite inside one coarse timestamp tick, or a middle rewrite accompanied by an append, is not detected until an anchor/inode/size change or process restart.
 - Serialize concurrent incremental reads per file via `inFlightSidecarLoads` and maintain an O(1) `promptId` hook index, invalidating proactively on write/delete/move.
 
 ### 3. Main Daemon `indexCache` Budget (`run-qwen-serve.ts`)
@@ -51,12 +52,13 @@ Production profiling of a 4.9-hour `v0.30.6` daemon revealed four interacting tr
 ## Design Decisions, Constraints, and Risks
 
 - **Backward compatibility**: Older `.v4.proj.json` files without `tf` fall back cleanly to `loadFullIndex()` rather than misfiltering deleted turns.
+- **Anchor-count invariant**: persisted projections whose `ad` (anchor depth) disagrees with the `tf` anchor list are rejected at parse time; a collocated fixture pins the rejection. The earlier `(anchorUuids?.length ?? 0)` hunk was behaviorally dead (header validation rejects `ad < 1` first, and the check only runs when the anchor base leaf is present) and has been reverted to the plain length comparison.
 - **Fast-path bundle hygiene**: Configuring limits inside `loadServeRuntimeModules` keeps `scripts/tests/serve-fast-path-bundle-check.test.js` green.
 - **File size ratchet**: `session-transcript-reader.ts` (+26 < +30 hard cap) and `run-qwen-serve.ts` (+19 < +30 hard cap) stay within limits; `session-transcript-turn-projection.ts` (+96) emits one non-blocking Advisory.
 
 ## Validation Plan and Acceptance Criteria
 
-- Unit tests: 11 `packages/core` suites (483/483 passed) + 4 `packages/cli` suites (20/20 passed) + 2 meta-test suites (52/52 passed), covering 0-call `loadFullIndex()` with sidecar hooks and deletions, incremental `.telemetry.json` append/truncate/swap, debounced persistence coalescing and shutdown flush, and daemon `indexCache` cap configuration.
+- Unit tests (closure head): 8 affected `packages/core` suites (58/58 passed) + `packages/cli` `run-qwen-serve.transcript-cache-limits.test.ts` (2/2 passed), covering 0-call `loadFullIndex()` with sidecar hooks and deletions, incremental `.telemetry.json` append/truncate/swap/same-size rewrite, bloom-only linear fail-closed, anchor-count parse rejection, debounced persistence coalescing and shutdown flush, and daemon `indexCache` cap configuration. Mutation witnesses: removing the same-size fence, re-accepting bloom-only linear anchors, or deleting the anchor-count check each turns the new fixtures red; re-adding the dead `?? 0` hunk stays green (behaviorally dead).
 - Packaged Daemon A/B (integrated `05ab03514824` vs base `812d5fc9092e`, 35 MiB `.jsonl` + 2 MiB `.telemetry.json` cold restart with only `.v4.proj.json` on disk): `GET .../turns/:id/hooks` `200 OK` drops from `435.4ms` to `72.8ms` (6.0× faster), warm hits from `23.6/16.2ms` to `6.9/7.1ms` (3.4×), and `.v4.json` full-index rebuilds drop from `1` to `0`.
 
 ## Follow-up Work

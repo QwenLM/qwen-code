@@ -1295,7 +1295,7 @@ function parsePersistedTurnHookProjectionBody(
       !telemetryFilter ||
       (abl !== undefined &&
         telemetryFilter.activeUuids !== undefined &&
-        (telemetryFilter.anchorUuids?.length ?? 0) !== ad)
+        telemetryFilter.anchorUuids?.length !== ad)
     ) {
       return undefined;
     }

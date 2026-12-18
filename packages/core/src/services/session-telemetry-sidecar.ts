@@ -384,8 +384,15 @@ async function loadCachedTelemetrySidecar(
         return { kind: 'stream' };
       }
 
+      // Out-of-contract same-size in-place rewrites move mtime/ctime without
+      // touching the head/tail fingerprints; they must force a full reread.
+      const sameSizeRewrite =
+        current !== undefined &&
+        stat.size === current.size &&
+        (stat.mtimeMs !== current.mtimeMs || stat.ctimeMs !== current.ctimeMs);
       const canIncremental =
         current !== undefined &&
+        !sameSizeRewrite &&
         current.dev === stat.dev &&
         current.ino === stat.ino &&
         stat.size >= current.size &&

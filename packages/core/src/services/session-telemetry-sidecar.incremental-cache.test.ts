@@ -357,4 +357,56 @@ describe('session telemetry sidecar incremental LRU cache', () => {
       );
     }
   });
+
+  it('full-rereads a same-size middle in-place rewrite that leaves the head/tail fingerprints intact', async () => {
+    const dir = await makeTempDir();
+    const sidecarPath = sessionTelemetrySidecarPath(dir, 's1');
+    const seed: ChatRecord[] = [];
+    for (let i = 0; i < 40; i += 1) {
+      seed.push(
+        makeTelemetryRecord(`t-${i}`, 'a1', {
+          'event.name': 'qwen-code.api_response',
+          execution_id: `exec-${i}`,
+          note: 'x'.repeat(400),
+        }),
+      );
+    }
+    seed.push(makeHookRecord('hk-1', 'a1', 'p1', 'exec-old'));
+    const original = `${seed.map((r) => JSON.stringify(r)).join('\n')}\n`;
+    await fsp.writeFile(sidecarPath, original, 'utf8');
+    const execIds = (records: ChatRecord[]) =>
+      records.map(
+        (r) =>
+          (r.systemPayload as unknown as { uiEvent: { executionId: string } })
+            .uiEvent.executionId,
+      );
+    expect(
+      execIds(
+        await readSessionTelemetrySidecarHookRecords(sidecarPath, 's1', 'p1'),
+      ),
+    ).toEqual(['exec-old']);
+    const before = getSessionTelemetrySidecarCacheStatsForTest();
+
+    // Equal-length middle rewrite, same inode, outside both fingerprints.
+    const rewritten = original.replace('exec-old', 'exec-new');
+    expect(rewritten.length).toBe(original.length);
+    const fh = await fsp.open(sidecarPath, 'r+');
+    try {
+      await fh.writeFile(rewritten, 'utf8');
+    } finally {
+      await fh.close();
+    }
+    const st = await fsp.stat(sidecarPath);
+    const future = new Date(st.mtimeMs + 10_000);
+    await fsp.utimes(sidecarPath, future, future);
+
+    expect(
+      execIds(
+        await readSessionTelemetrySidecarHookRecords(sidecarPath, 's1', 'p1'),
+      ),
+    ).toEqual(['exec-new']);
+    const after = getSessionTelemetrySidecarCacheStatsForTest();
+    expect(after.fullReads).toBe(before.fullReads + 1);
+    expect(after.incrementalReads).toBe(before.incrementalReads);
+  });
 });

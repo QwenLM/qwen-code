@@ -33,11 +33,12 @@
 
 - 为 `CompactTurnHookProjection` 新增紧凑可选字段 `telemetryFilter`（磁盘键 `tf`，打包活跃 UUID 集、`deletedTelemetry`、`linearAllPhysicalActive` 与锚点 UUID）。旧版无 `tf` 的 `.v4.proj.json` 自动安全回退 `loadFullIndex()`。
 - `hookTurns` 内存缓存键同时纳入转录身份与 sidecar stat 签名，两者均未变时直接命中缓存。
+- **仅 bloom 的线性路径 fail-closed**：缺少 `activeUuids` 时（Rust 折叠冷构建或 >100k UUID 投影），`linearAllPhysicalActive` 下的 bloom 命中只是概率性证据、不能证明成员资格，因此 `tryFilterSidecarHooksWithProjection` 返回 `undefined` 交由调用方回退 `loadFullIndex()`，而非接受可能为幻影的锚点。此类投影在 sidecar hook 携带中间锚点时因此付一次全索引构建；该处正确性优先于快路径。
 
 ### 2. 有界增量 `.telemetry.json` 缓存（`session-telemetry-sidecar.ts`）
 
 - 维护有界 LRU 缓存（最多 64 项、单文件 ≤8 MiB、单条目 ≤16 MiB、总估算 ≤24 MiB），按 `(dev, ino, size, mtimeMs, ctimeMs)` 快命中 0 I/O。
-- 仅追加增长时先校验首尾 64B 指纹，再只读新增尾部字节并将 `parsedBytes` 推进至最后完整 `\n`；截断、换 inode、mtime 回退或就地覆写自动全量重读。
+- 仅追加增长时先校验首尾 64B 指纹，再只读新增尾部字节并将 `parsedBytes` 推进至最后完整 `\n`；截断、换 inode、mtime 回退或就地覆写自动全量重读；等长但 `mtimeMs`/`ctimeMs` 变化的改写即使首尾指纹仍匹配也强制全量重读。残留（超出约定，仓库内写入方均只追加）：同一粗粒度时间 tick 内的等长中段改写、或伴随追加的中段改写，在锚点/inode/size 变化或进程重启前不会被发现。
 - 通过 `inFlightSidecarLoads` 串行化同文件并发增量加载，同步维护按 `promptId` 的 O(1) hook 索引，并在写/删/移时主动失效缓存。
 
 ### 3. 主 Daemon 显式 `indexCache` 限额（`run-qwen-serve.ts`）
@@ -51,12 +52,13 @@
 ## 设计决策、约束与风险
 
 - **向后兼容**：旧版磁盘 `.v4.proj.json` 缺少 `tf` 时自动回退 `loadFullIndex()`，不发生误过滤。
+- **锚点计数不变量**：磁盘投影的 `ad`（锚点深度）与 `tf` 锚点列表不一致时在解析期拒收；同级夹具钉死该拒收。早前的 `(anchorUuids?.length ?? 0)` 改动在行为上是死代码（头部校验先拒 `ad < 1`，且该检查仅在锚点基叶存在时执行），已回退为普通长度比较。
 - **Fast-path 打包洁净**：限额注入位于 `loadServeRuntimeModules`，`scripts/tests/serve-fast-path-bundle-check.test.js` 全绿通过。
 - **行数棘轮约束**：`session-transcript-reader.ts`（+26 < +30 硬限）与 `run-qwen-serve.ts`（+19 < +30 硬限）均过线；`session-transcript-turn-projection.ts`（+96）仅 1 条非阻断 Advisory。
 
 ## 验证计划与验收标准
 
-- 单元测试：`packages/core` 11 个套件（483/483 通过）+ `packages/cli` 4 个套件（20/20 通过）+ 2 个元测试套件（52/52 通过），覆盖含 sidecar hook 时 0 次 `loadFullIndex()` 与删除语义一致、`.telemetry.json` 追加/截断/替换、去抖合并与关闭刷盘及 Daemon 限额配置。
+- 单元测试（收口头）：8 个受影响 `packages/core` 套件（58/58 通过）+ `packages/cli` `run-qwen-serve.transcript-cache-limits.test.ts`（2/2 通过），覆盖含 sidecar hook 时 0 次 `loadFullIndex()` 与删除语义一致、`.telemetry.json` 追加/截断/替换/等长改写、仅 bloom 线性路径 fail-closed、锚点计数解析拒收、去抖合并与关闭刷盘及 Daemon 限额配置。变异见证：移除等长改写围栏、恢复 bloom-only 线性接受、删除锚点计数检查均使新夹具变红；重新加回死代码 `?? 0` 仍全绿（行为死改动）。
 - 打包 Daemon 真机 A/B（集成提交 `05ab03514824` vs 基线 `812d5fc9092e`，35 MiB `.jsonl` + 2 MiB `.telemetry.json` 冷重启仅 `.v4.proj.json` 在盘）：`GET .../turns/:id/hooks` `200 OK` 首请求由 `435.4ms` 降至 `72.8ms`（6.0×），暖请求由 `23.6/16.2ms` 降至 `6.9/7.1ms`（3.4×），`.v4.json` 全索引重建由 `1` 次归零为 `0` 次。
 
 ## 后续工作

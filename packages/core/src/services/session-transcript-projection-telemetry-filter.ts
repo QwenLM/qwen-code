@@ -38,8 +38,9 @@ export interface CompactProjectionTelemetryFilter {
    * When `activeUuids` is absent (for example after a Rust collapsed cold/large
    * delta build), `true` guarantees every physical record in the snapshot is on
    * the active runtime chain (no branches, no bypassed re-anchors, no
-   * non-conversation records), so `appendState.uuidBloom` covers the exact
-   * active chain.
+   * non-conversation records). The bloom is still probabilistic, so a bloom-only
+   * hit cannot prove membership: the compact path fails closed to the full
+   * index instead of accepting a possibly phantom anchor.
    */
   readonly linearAllPhysicalActive?: boolean;
   /**
@@ -505,9 +506,10 @@ export function tryFilterSidecarHooksWithProjection(params: {
       continue;
     }
     if (telemetryFilter.linearAllPhysicalActive) {
-      // Every physical record in the snapshot is on the active chain.
-      resolvedActive.add(parent);
-      continue;
+      // A bloom hit is probabilistic: a false positive would accept a hook
+      // anchored on a UUID absent from the transcript. Without exact
+      // activeUuids the linear flag cannot prove membership, so fail closed.
+      return undefined;
     }
     if (parent === leafUuid) {
       resolvedActive.add(parent);
