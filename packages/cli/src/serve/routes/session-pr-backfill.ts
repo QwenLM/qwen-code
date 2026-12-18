@@ -173,13 +173,13 @@ interface CommandMention {
   bare: boolean;
   /**
    * The command that named the number — the binding's role source:
-   * `/review` mints `review`, `/verify-pr` mints `verify`. The FIRST mention
-   * keeps its command (the same first-wins rule as position), so a session
-   * that reviewed and later verified one PR keeps the role it earned first;
-   * an explicit metadata-route role outranks both and is never overwritten
-   * by a backfill re-offer.
+   * `/review` mints `review`, `/verify-pr` mints `verify`, `/autofix-pr`
+   * mints `fix`. The FIRST mention keeps its command (the same first-wins
+   * rule as position), so a session that reviewed and later verified one PR
+   * keeps the role it earned first; an explicit metadata-route role
+   * outranks all of them and is never overwritten by a backfill re-offer.
    */
-  command: 'review' | 'verify-pr';
+  command: 'review' | 'verify-pr' | 'autofix-pr';
   /**
    * Every `[HOST/]OWNER/REPO` spelling a `/verify-pr` claim on this number
    * carried: the number names THAT repo's PR, not this workspace's. Absent
@@ -225,7 +225,8 @@ interface CommandMention {
 const PR_URL_FORM_PATTERN =
   /[ \t]+[^\n"\\]*?(https?:\/\/[A-Za-z0-9][^\s"'<>)]*\/pull\/(\d{1,9})(?!\d))/;
 const PR_COMMAND_URL_PATTERN = new RegExp(
-  String.raw`^\s*\/(?:review|verify-pr)` + PR_URL_FORM_PATTERN.source,
+  String.raw`^\s*\/(?:review|verify-pr|autofix-pr)` +
+    PR_URL_FORM_PATTERN.source,
 );
 // One glued flag link — the single source of truth for the number tail and
 // the qualifier chain, so the two can never disagree on what a link is.
@@ -237,7 +238,7 @@ const PR_COMMAND_URL_PATTERN = new RegExp(
 const PR_FLAG_LINK_BODY = String.raw`[A-Za-z]\w*(?:-\w+)*(?:=(?:[^\s-]|-(?!-))*)?`;
 const PR_FLAG_LINK = String.raw`--` + PR_FLAG_LINK_BODY;
 const PR_COMMAND_PATTERN = new RegExp(
-  String.raw`^\s*\/(review|verify-pr)(?:[ \t]+#?(\d{1,9})(?![\w./]|-(?!-` +
+  String.raw`^\s*\/(review|verify-pr|autofix-pr)(?:[ \t]+#?(\d{1,9})(?![\w./]|-(?!-` +
     PR_FLAG_LINK_BODY +
     String.raw`(?:` +
     PR_FLAG_LINK +
@@ -245,6 +246,9 @@ const PR_COMMAND_PATTERN = new RegExp(
     PR_URL_FORM_PATTERN.source +
     ')',
 );
+const AUTOFIX_NON_BINDING_SUBCOMMAND_RE =
+  /^\s*\/autofix-pr[ \t]+(?:status|stop|tick|after-fix)(?=[ \t\r\n]|$)/;
+const AUTOFIX_RESUME_RE = /^(\s*\/autofix-pr)[ \t]+resume(?=[ \t])/;
 
 // `/verify-pr --repo <owner>/<repo>` scopes the number to another repository;
 // a bare number beside it must never bind this workspace's same-numbered PR.
@@ -267,7 +271,7 @@ const PR_COMMAND_PATTERN = new RegExp(
 // uses the same PR_FLAG_LINK as the number tail, valued links included, so
 // `77--publish=x--repo` declines exactly like `77--publish--repo`.
 const REPO_FLAG_PATTERN = new RegExp(
-  String.raw`(?:^|[^-\w])--repo(?![\w-])|^\s*\/(?:review|verify-pr)[ \t]+#?\d{1,9}(?:` +
+  String.raw`(?:^|[^-\w])--repo(?![\w-])|^\s*\/(?:review|verify-pr|autofix-pr)[ \t]+#?\d{1,9}(?:` +
     PR_FLAG_LINK +
     String.raw`)*--repo(?=[ \t\r\n=-]|$)|(?:^|[\s])-R[ \t\r\n]*=?[ \t\r\n]*["']?(?:[a-z][a-z0-9+.-]*:\/\/[^\s"']+|[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)?(?![\w./-]))["']?`,
   'g',
@@ -284,10 +288,12 @@ function parsePrCommand(prompt: string): {
   urlForm?: { number: number; url: string };
 } {
   if (prompt.length > PR_COMMAND_MAX_LENGTH) return {};
-  const match = PR_COMMAND_PATTERN.exec(prompt);
+  if (AUTOFIX_NON_BINDING_SUBCOMMAND_RE.test(prompt)) return {};
+  const normalized = prompt.replace(AUTOFIX_RESUME_RE, '$1');
+  const match = PR_COMMAND_PATTERN.exec(normalized);
   if (!match) return {};
   // The pattern's first capture is the closed command alternation.
-  const command = match[1] as 'review' | 'verify-pr';
+  const command = match[1] as 'review' | 'verify-pr' | 'autofix-pr';
   const bareNumber = match[2];
   if (bareNumber !== undefined) {
     // `\d{1,9}` admits 0; PR 0 does not exist and the sidecar write
@@ -295,16 +301,17 @@ function parsePrCommand(prompt: string): {
     if (Number(bareNumber) <= 0) return {};
     // `/review <file-path>` is a documented invocation form, and an
     // extension-less path (`42--notes`) is indistinguishable from a glued
-    // flag — so the glued-tail tolerance is /verify-pr's alone, the
-    // incident command, which takes no file path. The regex encodes the
-    // tail SHAPE; this is the per-command POLICY. The rejection still
-    // falls through to URL evidence: before the policy existed the bare
-    // alternative failed on these prompts and the alternation bound the
-    // URL's PR, and that binding must survive. The fallback is the
-    // command-anchored URL arm, not a prompt-wide scan: a URL on a later
-    // line or behind a quote was never evidence the alternation could read.
-    if (match[1] === 'review' && prompt.charAt(match[0].length) === '-') {
-      const urlMatch = PR_COMMAND_URL_PATTERN.exec(prompt);
+    // flag — so the glued-tail tolerance is the non-/review commands' alone
+    // (`/verify-pr`, the incident command, and `/autofix-pr`), which take no
+    // file path. The regex encodes the tail SHAPE; this is the per-command
+    // POLICY. The rejection still falls through to URL evidence: before the
+    // policy existed the bare alternative failed on these prompts and the
+    // alternation bound the URL's PR, and that binding must survive. The
+    // fallback is the command-anchored URL arm, not a prompt-wide scan: a URL
+    // on a later line or behind a quote was never evidence the alternation
+    // could read.
+    if (match[1] === 'review' && normalized.charAt(match[0].length) === '-') {
+      const urlMatch = PR_COMMAND_URL_PATTERN.exec(normalized);
       if (urlMatch) {
         const urlNumber = Number(urlMatch[2]);
         if (urlNumber > 0) {
@@ -316,15 +323,15 @@ function parsePrCommand(prompt: string): {
       }
       return {};
     }
-    const repoForm = REPO_FORM_PATTERN.exec(prompt)?.[1];
+    const repoForm = REPO_FORM_PATTERN.exec(normalized)?.[1];
     // The TOKEN decides, not the VALUE: a qualifier this grammar cannot read
     // is still a qualifier, so the number must decline. Comparing the counts
     // keeps the two independent — an unrelated readable `--repo` later in the
     // prompt must not excuse an unreadable one on the command itself — and the
     // empty list keeps the decline countable instead of looking like a prompt
     // that named no PR at all.
-    const flagCount = (prompt.match(REPO_FLAG_PATTERN) ?? []).length;
-    const valueCount = (prompt.match(REPO_VALUE_PATTERN) ?? []).length;
+    const flagCount = (normalized.match(REPO_FLAG_PATTERN) ?? []).length;
+    const valueCount = (normalized.match(REPO_VALUE_PATTERN) ?? []).length;
     if (valueCount < flagCount) {
       return {
         mention: {
@@ -1353,7 +1360,11 @@ export async function backfillWorkspaceSessionPrs(
         const roleByNumber = new Map<number, SessionPrRole>(
           candidate.mentions.map((mention) => [
             mention.number,
-            mention.command === 'review' ? 'review' : 'verify',
+            mention.command === 'review'
+              ? 'review'
+              : mention.command === 'verify-pr'
+                ? 'verify'
+                : 'fix',
           ]),
         );
         const additions: SessionPr[] = [];
