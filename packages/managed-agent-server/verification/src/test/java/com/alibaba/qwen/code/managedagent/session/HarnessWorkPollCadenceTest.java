@@ -8,6 +8,8 @@ import com.alibaba.qwen.code.managedagent.repository.HarnessBootLeaseStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.DemandMark;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Exchange;
+import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Request;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
@@ -15,14 +17,18 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
@@ -87,8 +93,8 @@ class HarnessWorkPollCadenceTest {
         int preparations = preparationReads.get();
         int pending = pendingReads.get();
         assertThat(pending).isGreaterThanOrEqualTo(50);
-        assertThat(demand).isPositive().isLessThanOrEqualTo(pending / 10);
-        assertThat(preparations).isPositive().isLessThanOrEqualTo(pending / 10);
+        assertThat(demand).isPositive().isLessThanOrEqualTo(pending / 20);
+        assertThat(preparations).isPositive().isLessThanOrEqualTo(pending / 20);
         assertThat(held).isNotDone();
     }
 
@@ -109,5 +115,42 @@ class HarnessWorkPollCadenceTest {
         } finally {
             release.countDown();
         }
+    }
+
+    @Test
+    void aFailingDeliveryBacksOffInsteadOfSpinningEveryTick() throws Exception {
+        var pendingReads = new AtomicInteger();
+        var deliverAttempts = new AtomicInteger();
+        var failing = new AtomicBoolean(true);
+        var request = new Request("t", "held", "request-1", 7, 99,
+                new Exchange("POST", "/session/held/decision", Map.of(), new byte[3]));
+        when(requests.findPendingBoots(Set.of("boot-b"), Set.of())).thenAnswer(call -> {
+            pendingReads.incrementAndGet();
+            return Set.of("boot-b");
+        });
+        when(requests.deliver(anyString(), anyInt(), anyLong(), isNull())).thenAnswer(call -> {
+            deliverAttempts.incrementAndGet();
+            if (failing.get()) {
+                throw new IllegalStateException("store unavailable");
+            }
+            return List.of(request);
+        });
+
+        var held = work.poll("test-token",
+                new HarnessWorkPoll.Poll("pod-b", "boot-b", DIGEST, FEATURES, 0, 20_000, CAPABILITIES));
+
+        for (int waited = 0; (pendingReads.get() < 60 || deliverAttempts.get() < 2) && waited < 5_000; waited += 10) {
+            Thread.sleep(10);
+        }
+
+        int attempts = deliverAttempts.get();
+        int pending = pendingReads.get();
+        assertThat(pending).isGreaterThanOrEqualTo(60);
+        assertThat(attempts).isBetween(2, pending / 5);
+        assertThat(held).isNotDone();
+
+        failing.set(false);
+        var reply = held.get(2, TimeUnit.SECONDS);
+        assertThat(reply.requests()).extracting(HarnessWorkPoll.RequestItem::requestId).containsExactly("request-1");
     }
 }

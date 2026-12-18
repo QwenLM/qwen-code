@@ -59,11 +59,14 @@ notification channel, and DataAgent-side changes.
   (`findPendingBoots`, served by `idx_ma_harness_request_delivery`). The claim
   demand count and the unaddressed-preparation probe run every 25th tick
   (250 ms), keeping their current interval, because claims are rarer than
-  requests and the demand count scans more of `ma_session`.
+  requests and the demand count scans more of `ma_session`. If a delivery
+  attempt throws, tick-driven pending retries for that waiter back off for
+  250 ms so a store or credential outage does not spin `deliver`/`undeliver`
+  writes and warnings every 10 ms.
 - Every work-poll check, including a poll's first check, the reply-driven
   preparation refresh, and the rerun of a skipped check, runs on the attempt
-  executor. The tick's single thread only runs the tick, so a store read that
-  blocks one check delays neither the tick nor another poll.
+  executor (now also on base). The tick's single thread only runs the tick, so
+  a store read that blocks one check delays neither the tick nor another poll.
 - The safety rechecks (5 s), the liveness check (500 ms), and every in-process
   wake are unchanged.
 
@@ -90,12 +93,15 @@ Managed Agent pool:
 | `COMMIT` / `ROLLBACK`                                  | Ending a transaction                               |
 
 - Attributes: `db.system.name` (the pool's database type), `db.operation.name`,
-  `db.collection.name` (the first table after `INTO`, `UPDATE`, or `FROM`,
-  skipping function calls such as `EXTRACT(... FROM CURRENT_TIMESTAMP(6))`).
-  The SQL text and its parameters are never recorded.
+  `db.collection.name` (extracted with Druid's SQL parser from the statement AST
+  — handling function `FROM` clauses such as `EXTRACT`/`TRIM`/`SUBSTRING`,
+  CTEs, leading comments, and schema-qualified or quoted table names — and
+  failing closed to `jdbc.statement` with no operation/table attributes on
+  parse errors or mixed-operation batches). The SQL text and its parameters are
+  never recorded.
 - Spans start only under an active span. Background ticks, the noise-filtered
   work-poll route, and other untraced work return after a single context check,
-  with no regex work or attribute map allocation. The existing sampler governs
+  with no SQL parsing or attribute map allocation. The existing sampler governs
   volume.
 - The filter is installed only when `qwen.managed-agent.telemetry.enabled=true`,
   by a `BeanPostProcessor` that unwraps and attaches it to the bean named
@@ -104,9 +110,11 @@ Managed Agent pool:
   `managed-local`, and an embedding host that supplies its own Druid pool
   (directly or wrapped) under that name.
 - A host pool that is not Druid, or that was initialized with physical
-  connections inside its factory method, gets partial or no statement coverage
-  on pre-existing connections. Statement spans need the filter present when
-  physical connections are created.
+  connections or cached Druid filter chains inside its factory method, gets
+  partial or no span coverage (including acquire, statement, commit, and
+  rollback spans) on pre-existing connections and cached chains. Full coverage
+  requires the filter to be present before the pool initializes and creates
+  filter chains.
 
 ### Repeated registration lookups
 
@@ -140,16 +148,21 @@ there.
 
 - `ManagedJdbcTracingFilterTest`: spans for pool wait, insert, update, select,
   commit and rollback are children of the active span with the expected
-  attributes and no SQL text; function `FROM` clauses such as
-  `EXTRACT(MICROSECOND FROM CURRENT_TIMESTAMP(6))` do not shadow table names;
-  a failed statement is marked as an error; no span is recorded without an
-  active span; an untraced batch never builds its batch SQL, while a traced one
-  is recorded; `ManagedTelemetryConfiguration` installs the filter on
-  `managedAgentDataSource` only when telemetry is enabled.
+  attributes and no SQL text; Druid AST parsing handles `EXTRACT`/`TRIM`/
+  `SUBSTRING` function `FROM` clauses, CTEs, leading comments, and
+  schema-qualified or backtick-quoted tables, and fails closed to
+  `jdbc.statement` on unparseable SQL or mixed-operation batches; a failed
+  statement is marked as an error; no span is recorded without an active span;
+  an untraced batch never builds its batch SQL, while a traced one is recorded;
+  `ManagedTelemetryConfiguration` installs the filter only on
+  `managedAgentDataSource` when telemetry is enabled, skips other Druid beans,
+  unwraps wrapped data sources, and initializes the filter for pre-initialized
+  pools.
 - `HarnessWorkPollCadenceTest`: while a poll is held, the pending-request read
   runs every tick, and the demand and preparation reads run at most once every
-  ten ticks; the tick keeps running while a poll's first check is blocked in
-  the store.
+  twenty ticks; a failing delivery backs off tick-driven retries while
+  pending-request reads continue and recovers once the store succeeds; the tick
+  keeps running while a poll's first check is blocked in the store.
 - Existing `HarnessWorkPoll*Test`, `HarnessPoolConnectorTest`, and
   `ManagedTelemetryIntegrationTest` pass with the new ticks and filter.
 - Pre-production: with two or more replicas, compare the `/load` and prompt

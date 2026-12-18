@@ -32,8 +32,8 @@ DataAgent 会话的预发 Trace 显示，每次 Harness 请求和每次工具会
 ### 轮询节拍
 
 - `HolderWaits` 的 tick 从 50 ms 改为 10 ms。没有调用方等待时，tick 不读数据库；一次批量主键查询服务所有等待中的调用方，所以新增的查询量只与调用方实际等待的时长相关。
-- `HarnessWorkPoll` 的 tick 改为 10 ms。每个 tick 执行待处理请求查询（`findPendingBoots`，走 `idx_ma_harness_request_delivery` 索引）。认领需求计数和未寻址预备探测每 25 个 tick（250 ms）执行一次，保持现有间隔，因为认领远少于请求，且需求计数扫描的 `ma_session` 范围更大。
-- 所有 work-poll 检查（包括轮询的首次检查、回执触发的预备刷新以及被跳过检查的重跑）都在 attempt 执行器上运行。tick 所在的单线程只执行 tick，因此某次检查阻塞在存储读取上时，既不会拖慢 tick，也不会拖慢其他轮询。
+- `HarnessWorkPoll` 的 tick 改为 10 ms。每个 tick 执行待处理请求查询（`findPendingBoots`，走 `idx_ma_harness_request_delivery` 索引）。认领需求计数和未寻址预备探测每 25 个 tick（250 ms）执行一次，保持现有间隔，因为认领远少于请求，且需求计数扫描的 `ma_session` 范围更大。当投递尝试抛错时，该 waiter 由 tick 触发的待处理重试会退避 250 ms，避免存储或凭证异常期间每 10 ms 重复执行 `deliver`/`undeliver` 写入与告警。
+- 所有 work-poll 检查（包括轮询的首次检查、回执触发的预备刷新以及被跳过检查的重跑）都在 attempt 执行器上运行（基分支现已包含该调度）。tick 所在的单线程只执行 tick，因此某次检查阻塞在存储读取上时，既不会拖慢 tick，也不会拖慢其他轮询。
 - 安全复查（5 s）、存活检查（500 ms）和所有进程内唤醒保持不变。
 
 预期效果：每跳跨实例的平均等待降到约 5 ms；Trace 所测 50 ms tick 下约为 25 ms（按目前 250 ms 的 work-poll tick，请求投递约为 125 ms）。一次 Harness 请求有投递和回执两跳，两跳都跨实例时，相对 Trace 约节省 40 ms。
@@ -50,10 +50,10 @@ DataAgent 会话的预发 Trace 显示，每次 Harness 请求和每次工具会
 | `<OPERATION> <table>`，例如 `SELECT ma_storage` | 一次语句执行             |
 | `COMMIT` / `ROLLBACK`                           | 结束一个事务             |
 
-- 属性：`db.system.name`（连接池的数据库类型）、`db.operation.name`、`db.collection.name`（`INTO`、`UPDATE` 或 `FROM` 之后的第一个表，跳过 `EXTRACT(... FROM CURRENT_TIMESTAMP(6))` 这类函数调用）。从不记录 SQL 文本及其参数。
-- 只在存在活动 span 时才创建 span。后台 tick、已按噪声过滤的 work-poll 路由以及其他未被追踪的工作在一次上下文检查后即返回，不执行正则解析也不分配属性表。数量由现有采样器控制。
+- 属性：`db.system.name`（连接池的数据库类型）、`db.operation.name`、`db.collection.name`（由 Druid SQL 解析器从语句 AST 提取，正确处理 `EXTRACT`/`TRIM`/`SUBSTRING` 等函数内 `FROM`、CTE、前导注释与带库名前缀或引号的表名；解析失败或混合操作批量语句时失败关闭为 `jdbc.statement`，不附带操作与表名属性）。从不记录 SQL 文本及其参数。
+- 只在存在活动 span 时才创建 span。后台 tick、已按噪声过滤的 work-poll 路由以及其他未被追踪的工作在一次上下文检查后即返回，不执行 SQL 解析也不分配属性表。数量由现有采样器控制。
 - 仅当 `qwen.managed-agent.telemetry.enabled=true` 时安装：由一个 `BeanPostProcessor` 在名为 `managedAgentDataSource` 的 bean 初始化之前解包并添加 filter（若连接池已初始化则主动调用 `filter.init`）。这覆盖了独立服务、`managed-local`，以及以同名直接或包装提供 Druid 连接池的嵌入宿主。
-- 宿主连接池如果不是 Druid，或在工厂方法内已预先建立物理连接，已有连接的语句覆盖会不完整或没有。语句 span 要求物理连接创建时 filter 已存在。
+- 宿主连接池如果不是 Druid，或在工厂方法内已预先建立物理连接或缓存 Druid filter 链，已有连接与缓存链的 span 覆盖会不完整或缺失（包括 acquire、statement、commit 和 rollback span）。完整覆盖要求在连接池初始化并创建 filter 链之前已挂载 filter。
 
 ### 重复的存储登记查询
 
@@ -70,8 +70,8 @@ provider `observe()` 中 3 次读取 Worker 实例发生在 DataAgent provider�
 
 ## 验证
 
-- `ManagedJdbcTracingFilterTest`：连接池等待、insert、update、select、commit、rollback 的 span 都是活动 span 的子 span，属性符合预期且不含 SQL 文本；`EXTRACT(MICROSECOND FROM CURRENT_TIMESTAMP(6))` 这类函数内 `FROM` 不会误判表名；失败的语句标记为错误；没有活动 span 时不记录任何 span；未被追踪的批量语句不会拼接批量 SQL，被追踪的批量语句照常记录；`ManagedTelemetryConfiguration` 仅在开启 telemetry 时将 filter 挂载到 `managedAgentDataSource`。
-- `HarnessWorkPollCadenceTest`：轮询保持打开期间，待处理请求查询每个 tick 都执行，需求查询和预备查询每十个 tick 最多执行一次；轮询的首次检查阻塞在存储读取上时，tick 仍持续运行。
+- `ManagedJdbcTracingFilterTest`：连接池等待、insert、update、select、commit、rollback 的 span 都是活动 span 的子 span，属性符合预期且不含 SQL 文本；Druid AST 解析正确处理 `EXTRACT`/`TRIM`/`SUBSTRING` 函数内 `FROM`、CTE、前导注释以及带库名前缀或反引号的表名，并对无法解析的 SQL 或混合操作批量语句失败关闭为 `jdbc.statement`；失败的语句标记为错误；没有活动 span 时不记录任何 span；未被追踪的批量语句不会拼接批量 SQL，被追踪的批量语句照常记录；`ManagedTelemetryConfiguration` 仅在开启 telemetry 时将 filter 挂载到 `managedAgentDataSource`，跳过其他 Druid bean，支持解包包装型数据源，并为预初始化连接池初始化 filter。
+- `HarnessWorkPollCadenceTest`：轮询保持打开期间，待处理请求查询每个 tick 都执行，需求查询和预备查询每二十个 tick 最多执行一次；投递持续失败时退避 tick 驱动重试且待处理查询不降频，存储恢复后正常送达；轮询的首次检查阻塞在存储读取上时，tick 仍持续运行。
 - 现有 `HarnessWorkPoll*Test`、`HarnessPoolConnectorTest`、`ManagedTelemetryIntegrationTest` 在新的 tick 和 filter 下通过。
 - 预发：在两个及以上副本下，对比改动前后 `/load` 和 prompt 的「入队 → 投递」与「回执 → 返回」间隔，并确认 SQL span 出现在 `tool-sessions:acquire` 和 `transactions:commit` 之下。
 

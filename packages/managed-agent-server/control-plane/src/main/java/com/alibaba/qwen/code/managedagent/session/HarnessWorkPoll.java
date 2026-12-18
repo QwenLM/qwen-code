@@ -47,6 +47,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.LongSupplier;
@@ -66,6 +67,10 @@ public class HarnessWorkPoll {
     // tick; claim demand and unaddressed preparations, which are rarer and costlier to read, run every 250 ms.
     private static final long TICK_MILLIS = 10;
     private static final int DEMAND_TICKS = 25;
+    // After a failed delivery attempt, back off tick-driven retries to the 250 ms cadence so a failing store
+    // or credential dependency does not spin deliver/undeliver writes and warnings every 10 ms.
+    private static final long DELIVERY_FAILURE_BACKOFF_NANOS = TimeUnit.MILLISECONDS.toNanos(
+            TICK_MILLIS * DEMAND_TICKS);
     private static final int MAX_SLOTS = 100;
     private static final int MAX_REQUESTS = 32;
     private static final long MAX_REQUEST_BYTES = 16L << 20;
@@ -247,7 +252,7 @@ public class HarnessWorkPoll {
     }
 
     private record Waiter(ProcessKey key, Poll poll, long deadline, long arrived, AtomicBoolean checked,
-            AtomicBoolean refresh, CompletableFuture<Reply> reply) {
+            AtomicBoolean refresh, AtomicLong deliveryRetryAfter, CompletableFuture<Reply> reply) {
     }
 
     private record BootRenewal(long at, long epoch) {
@@ -311,8 +316,9 @@ public class HarnessWorkPoll {
         if (wait > 0) {
             reply.completeOnTimeout(Reply.EMPTY, wait, TimeUnit.MILLISECONDS);
         }
-        var waiter = new Waiter(key, poll, System.currentTimeMillis() + wait, nanoClock.getAsLong(),
-                new AtomicBoolean(), new AtomicBoolean(), reply);
+        long arrived = nanoClock.getAsLong();
+        var waiter = new Waiter(key, poll, System.currentTimeMillis() + wait, arrived,
+                new AtomicBoolean(), new AtomicBoolean(), new AtomicLong(arrived), reply);
         // One open poll per process: a newer poll supersedes an older one, whose caller has given up,
         // so the same reserved claim is never offered twice and free slots are never counted twice.
         Waiter older = waiters.put(key, waiter);
@@ -500,8 +506,11 @@ public class HarnessWorkPoll {
                 demanded = !Objects.equals(mark, demand);
                 demand = mark;
             }
+            long now = nanoClock.getAsLong();
             for (Waiter waiter : waiters.values()) {
-                if (demanded || pending.contains(waiter.key().bootId()) || preparations && preparing(waiter.poll())) {
+                boolean pendingReady = pending.contains(waiter.key().bootId())
+                        && now - waiter.deliveryRetryAfter().get() >= 0;
+                if (demanded || pendingReady || preparations && preparing(waiter.poll())) {
                     submitAttempt(() -> check(waiter));
                 }
             }
@@ -557,7 +566,9 @@ public class HarnessWorkPoll {
             try {
                 delivered = deliver(waiter.poll());
                 items = items(waiter.poll(), delivered);
+                waiter.deliveryRetryAfter().set(nanoClock.getAsLong());
             } catch (RuntimeException failure) {
+                waiter.deliveryRetryAfter().set(nanoClock.getAsLong() + DELIVERY_FAILURE_BACKOFF_NANOS);
                 LOG.warn("work poll could not deliver requests instance={} failure={}", waiter.poll().instanceId(),
                         failure.getMessage(), failure);
                 undeliver(waiter.poll(), delivered);
