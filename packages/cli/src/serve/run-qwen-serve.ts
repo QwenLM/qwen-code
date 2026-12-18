@@ -9029,6 +9029,14 @@ async function runQwenServeImpl(
                 strictVerifierEnv: daemonRuntimeBaseEnv,
                 wakeDormant: sessionPrWatchConfig.wakeDormant,
                 language: sessionPrWatchLanguage,
+                ...(deps.managedLocalWeb
+                  ? {
+                      uiWatchDirOptions:
+                        depsMod.resolveManagedLocalPrWatchUiDirOptions(
+                          deps.managedLocalWeb,
+                        ),
+                    }
+                  : {}),
                 archiveCoordinator: () =>
                   (
                     app.locals as {
