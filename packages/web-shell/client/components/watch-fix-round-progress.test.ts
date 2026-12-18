@@ -747,4 +747,227 @@ describe('applyWatchFixRoundProgress — folding safety & mutual exclusion', () 
     expect(isFoldableWatchFixTool(toolWithOwnId)).toBe(true);
     expect(isFoldableWatchFixTool(toolWithExternalUi)).toBe(false);
   });
+
+  it('preserves trailing quiet check collapse rows after a fix round (F1)', () => {
+    const fixTurn: WatchFixCollapseCompatibleItem[] = [
+      msgItem({
+        id: 'u-fix-f1',
+        role: 'user',
+        content: '/autofix-pr https://github.com/QwenLM/qwen-code/pull/21076',
+        timestamp: 500_000,
+      }),
+      msgItem({
+        id: 'tg-fix-f1',
+        role: 'tool_group',
+        timestamp: 501_000,
+        tools: [
+          makeAutofixTool('c-f1-1', 'round-begin', {
+            action: 'fix',
+            eventCount: 1,
+          }),
+          makeAutofixTool('c-f1-2', 'round-finish', {
+            phase: 'done',
+            pushed: true,
+            sha: '12345678',
+            replied: true,
+          }),
+        ],
+      }),
+      msgItem({
+        id: 'a-fix-f1',
+        role: 'assistant',
+        content: 'Pushed 1234567.',
+        timestamp: 505_000,
+      }),
+    ];
+    const quiet1: WatchFixCollapseCompatibleItem[] = [
+      msgItem({
+        id: 'u-q1',
+        role: 'user',
+        content: 'Run /autofix-pr tick QwenLM/qwen-code#21076 --task t1',
+        source: 'cron',
+        timestamp: 600_000,
+      }),
+      msgItem({
+        id: 'tg-q1',
+        role: 'tool_group',
+        timestamp: 601_000,
+        tools: [
+          makeAutofixTool('c-q1', 'round-begin', makeQuietWaitPayload(21076)),
+        ],
+      }),
+    ];
+    const quiet2: WatchFixCollapseCompatibleItem[] = [
+      msgItem({
+        id: 'u-q2',
+        role: 'user',
+        content: 'Run /autofix-pr tick QwenLM/qwen-code#21076 --task t1',
+        source: 'cron',
+        timestamp: 700_000,
+      }),
+      msgItem({
+        id: 'tg-q2',
+        role: 'tool_group',
+        timestamp: 701_000,
+        tools: [
+          makeAutofixTool('c-q2', 'round-begin', makeQuietWaitPayload(21076)),
+        ],
+      }),
+    ];
+    const sourceItems = [...fixTurn, ...quiet1, ...quiet2];
+    const afterChecks = applyWatchFixCheckCollapse(sourceItems, {
+      sourceItems,
+      enabled: true,
+      isResponding: false,
+    });
+    expect(
+      afterChecks.filter((item) => item.type === 'watch_fix_check_collapse'),
+    ).toHaveLength(1);
+    const afterRounds = applyWatchFixRoundProgress(afterChecks, {
+      sourceItems,
+      enabled: true,
+      isResponding: false,
+    });
+
+    expect(afterRounds.filter(isWatchFixRoundItem)).toHaveLength(1);
+    expect(
+      afterRounds.filter((item) => item.type === 'watch_fix_check_collapse'),
+    ).toHaveLength(1);
+  });
+
+  it('emits turn_outputs once in both collapsed and expanded rounds (F2)', () => {
+    const turnOutputsItem: WatchFixCollapseCompatibleItem = {
+      type: 'turn_outputs',
+      key: 'outputs:u-f2',
+    };
+    const sourceItems: WatchFixCollapseCompatibleItem[] = [
+      msgItem({
+        id: 'u-f2',
+        role: 'user',
+        content: '/autofix-pr https://github.com/QwenLM/qwen-code/pull/21188',
+        timestamp: 800_000,
+      }),
+      msgItem({
+        id: 'tg-f2',
+        role: 'tool_group',
+        timestamp: 801_000,
+        tools: [
+          makeAutofixTool('c-f2-1', 'round-begin', {
+            action: 'fix',
+            eventCount: 1,
+          }),
+          makeAutofixTool('c-f2-2', 'round-finish', {
+            phase: 'done',
+            pushed: true,
+            sha: 'deadbeef',
+            replied: false,
+          }),
+        ],
+      }),
+      msgItem({
+        id: 'a-f2',
+        role: 'assistant',
+        content: 'Pushed deadbee.',
+        timestamp: 805_000,
+      }),
+      turnOutputsItem,
+    ];
+
+    const collapsed = applyWatchFixRoundProgress(sourceItems, {
+      sourceItems,
+      enabled: true,
+      isResponding: false,
+    });
+    expect(collapsed.filter((i) => i.type === 'turn_outputs')).toHaveLength(1);
+
+    const expanded = applyWatchFixRoundProgress(sourceItems, {
+      sourceItems,
+      enabled: true,
+      isResponding: false,
+      overrides: new Map([['u-f2', true]]),
+    });
+    expect(expanded.filter((i) => i.type === 'turn_outputs')).toHaveLength(1);
+  });
+
+  it('surfaces error/blocked status for round-finish push/sync/discard failures and fix-end failures (F3)', () => {
+    const pushFailed = analyzeWatchFixRound(
+      [
+        msgItem({
+          id: 'u-f3a',
+          role: 'user',
+          content: '/autofix-pr https://github.com/QwenLM/qwen-code/pull/21188',
+        }),
+        msgItem({
+          id: 'tg-f3a',
+          role: 'tool_group',
+          tools: [
+            makeAutofixTool('c-f3a-1', 'round-begin', {
+              action: 'fix',
+              eventCount: 1,
+            }),
+            makeAutofixTool('c-f3a-2', 'round-finish', {
+              phase: 'push',
+              pushed: false,
+              replied: false,
+              reason: 'push rejected by remote',
+            }),
+          ],
+        }),
+      ],
+      { isActiveTurn: false },
+    );
+    expect(pushFailed?.roundStatus).toBe('error');
+    expect(pushFailed?.stages.find((s) => s.id === 'publish')?.status).toBe(
+      'error',
+    );
+    expect(pushFailed?.chips).toContainEqual({
+      kind: 'blocked',
+      reason: 'push rejected by remote',
+    });
+
+    const fixEndFailed = analyzeWatchFixRound(
+      [
+        msgItem({
+          id: 'u-f3b',
+          role: 'user',
+          content: 'Run /autofix-pr after-fix QwenLM/qwen-code#21188',
+        }),
+        msgItem({
+          id: 'tg-f3b',
+          role: 'tool_group',
+          tools: [
+            makeAutofixTool('c-f3b-1', 'fix-end', {
+              attempt: 'a1',
+              agent: { status: 'failed' },
+            }),
+          ],
+        }),
+      ],
+      { isActiveTurn: false },
+    );
+    expect(fixEndFailed?.roundStatus).toBe('error');
+    expect(fixEndFailed?.stages.find((s) => s.id === 'fix')?.status).toBe(
+      'error',
+    );
+    expect(fixEndFailed?.chips).toContainEqual({
+      kind: 'error',
+      reason: 'failed',
+    });
+  });
+
+  it('never folds pending tools or tools matching pendingApprovalCallId via toolCallId (F4)', () => {
+    const pendingTool = makeAutofixTool('c-f4-pending', 'push', undefined, {
+      status: 'pending',
+    });
+    const matchedByToolCallId = makeAutofixTool(
+      'key-1',
+      'push',
+      { pushed: true, sha: '12345678' },
+      { toolCallId: 'producer-call-9', status: 'completed' },
+    );
+    expect(isFoldableWatchFixTool(pendingTool, null)).toBe(false);
+    expect(isFoldableWatchFixTool(matchedByToolCallId, 'producer-call-9')).toBe(
+      false,
+    );
+  });
 });

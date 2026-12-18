@@ -392,7 +392,11 @@ function isToolPendingApproval(
   pendingApprovalCallId?: string | null,
 ): boolean {
   if (!pendingApprovalCallId) return false;
-  return toolContainsCallId(tool, pendingApprovalCallId);
+  return (
+    tool.callId === pendingApprovalCallId ||
+    tool.toolCallId === pendingApprovalCallId ||
+    toolContainsCallId(tool, pendingApprovalCallId)
+  );
 }
 
 function isToolAttentionFailed(tool: ACPToolCall): boolean {
@@ -404,6 +408,7 @@ export function isFoldableWatchFixTool(
   pendingApprovalCallId?: string | null,
 ): boolean {
   if (isToolPendingApproval(tool, pendingApprovalCallId)) return false;
+  if (tool.status === 'pending') return false;
   if (isToolAttentionFailed(tool)) return false;
   if (
     getMcpAppDisplay(tool.rawOutput) !== undefined ||
@@ -698,12 +703,35 @@ export function analyzeWatchFixRound(
             } else if (res.phase === 'budget') {
               acc.publish.failed = true;
               blockedReason = sanitizeInlineText(res.reason ?? 'budget');
+            } else if (
+              res.phase === 'sync' ||
+              res.phase === 'push' ||
+              res.phase === 'discard'
+            ) {
+              acc.publish.failed = true;
+              blockedReason =
+                sanitizeInlineText(res.reason ?? res.phase) ?? res.phase;
             } else if (res.resolveRetryError) {
               acc.publish.failed = true;
               errorReason = sanitizeInlineText(res.resolveRetryError);
             }
             break;
           }
+          case 'fix-end':
+            if (
+              res.lostSnapshot ||
+              res.agentStatus === 'failed' ||
+              res.agentStatus === 'cancelled'
+            ) {
+              acc.fix.failed = true;
+              errorReason =
+                sanitizeInlineText(
+                  res.lostSnapshot
+                    ? 'lost_snapshot'
+                    : (res.agentStatus ?? 'fix_failed'),
+                ) ?? 'fix_failed';
+            }
+            break;
           case 'rerun':
             if (res.rerun || res.deferred) {
               rerunInfo = {
@@ -1069,16 +1097,16 @@ export function applyWatchFixRoundProgress<
 
     if (!collapsed) {
       for (let i = 1; i < sourceSlice.length; i += 1) {
+        const srcItem = sourceSlice[i]!;
+        if (postOutputs.length > 0 && srcItem.type === 'turn_outputs') continue;
         bodyItems.push(
-          attachPreservedTurnCollapse(
-            sourceSlice[i]!,
-            turnCollapseByAssistantId,
-          ),
+          attachPreservedTurnCollapse(srcItem, turnCollapseByAssistantId),
         );
       }
     } else {
       for (let i = 1; i < sourceSlice.length; i += 1) {
         const srcItem = sourceSlice[i]!;
+        if (postOutputs.length > 0 && srcItem.type === 'turn_outputs') continue;
         if (isParallelAgentsItem(srcItem)) {
           const visibleAgents: ACPToolCall[] = [];
           const hiddenAgents: ACPToolCall[] = [];
@@ -1182,6 +1210,20 @@ export function applyWatchFixRoundProgress<
     }
     for (const outputItem of postOutputs) {
       result.push(outputItem);
+    }
+
+    const sourceKeys = new Set(
+      sourceSlice.map((item) => String(item.key ?? '')),
+    );
+    for (let i = postTurn.start + 1; i < postTurn.end; i += 1) {
+      const postItem = items[i]!;
+      if (
+        (postItem.type === 'watch_fix_check_collapse' ||
+          postItem.type === 'background_round_collapse') &&
+        !sourceKeys.has(String(postItem.key ?? ''))
+      ) {
+        result.push(postItem);
+      }
     }
 
     cursor = postTurn.end;
