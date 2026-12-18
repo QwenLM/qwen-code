@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import {
+  canonicalKey,
   buildAutofixPrRestartCommand,
   buildAutofixPrStartCommand,
   findWatchForPr,
@@ -66,6 +67,8 @@ export interface AutofixPrActionButtonProps {
   tabIndex?: number;
   /** Called immediately when the user activates the button (e.g. close popover/dialog). */
   onTriggered?: () => void;
+  /** Called after a start dispatch succeeds, before the watch list refreshes. */
+  onStarted?: () => void;
 }
 
 /**
@@ -87,6 +90,7 @@ export function AutofixPrActionButton({
   compact = false,
   tabIndex,
   onTriggered,
+  onStarted,
 }: AutofixPrActionButtonProps) {
   const ctx = useAutofixPrOptional();
   const { t } = useI18n();
@@ -114,10 +118,13 @@ export function AutofixPrActionButton({
     : undefined;
   const isFleetPending = Boolean(prKey && fleet?.pendingPrKeys.has(prKey));
   const isFleetAdmitted = Boolean(prKey && fleet?.admittedPrKeys.has(prKey));
+  const isLocallyStarted = Boolean(
+    prKey && ctx.locallyStartedPrKeys?.has(canonicalKey(prKey)),
+  );
   const isFleetQueued = Boolean(
     (prKey && fleet?.queuedPrKeys.has(prKey)) || fleetItem?.state === 'queued',
   );
-  const isBusy = busy || isFleetPending || isFleetAdmitted;
+  const isBusy = busy || isFleetPending || isFleetAdmitted || isLocallyStarted;
 
   const runAction = (work: () => Promise<void>) => {
     if (isBusy) return;
@@ -133,7 +140,10 @@ export function AutofixPrActionButton({
 
   const dispatchFleetStart = (request: AutofixPrDirectStartRequest) =>
     fleet!.startWatchNonPreemptive(request).then((outcome) => {
-      if (!outcome.ok && aliveRef.current) {
+      if (outcome.ok && !outcome.alreadyInFlight) {
+        if (prKey) ctx.markLocallyStarted?.(prKey);
+        onStarted?.();
+      } else if (!outcome.ok && aliveRef.current) {
         setActionError(
           outcome.paused
             ? t('autofixPrWatches.fleetPaused')
@@ -172,13 +182,16 @@ export function AutofixPrActionButton({
       decision = {
         kind: 'resume',
         hint: t('autofixPr.action.resumeHint', { number: prNumber }),
-        dispatch: () =>
-          ctx.startInSession({
+        dispatch: async () => {
+          await ctx.startInSession({
             prompt: resolved.prompt,
             sessionId: targetSessionId,
             workspaceCwd: surfaceCwd,
             failureFallback: t('autofixPrWatches.resumeFailed'),
-          }),
+            surfaceFailure: true,
+          });
+          if (prKey) ctx.markLocallyStarted?.(prKey);
+        },
       };
     } else {
       decision = {
@@ -226,23 +239,27 @@ export function AutofixPrActionButton({
     } else if (entry && entry.phase === 'idle' && !fleet?.preferences.strict) {
       if (fleet?.snapshot?.paused === true) return null;
       const resumeCwd = watchCwd ?? surfaceCwd;
+      if (!isAutofixWatchStateReady(ctx, resumeCwd)) return null;
       if (!ctx.canStartInWorkspace(resumeCwd)) return null;
       decision = {
         kind: 'resume',
         hint: t('autofixPr.action.resumeHint', { number: prNumber }),
-        dispatch: () =>
-          ctx.startInNewSession({
+        dispatch: async () => {
+          await ctx.startInNewSession({
             prompt: resumeCommand(entry.watch),
             workspaceCwd: resumeCwd,
             sessionTitle: t('autofixPr.sessionTitle', { number: prNumber }),
-          }),
+            surfaceFailure: true,
+          });
+          if (prKey) ctx.markLocallyStarted?.(prKey);
+        },
       };
     } else {
       if (fleet?.snapshot?.paused === true) return null;
       if (entry?.watch.health !== undefined && entry.watch.ended === null)
         return null;
       const startCwd = entry ? (watchCwd ?? surfaceCwd) : surfaceCwd;
-      if (!entry && !isAutofixWatchStateReady(ctx, startCwd)) return null;
+      if (!isAutofixWatchStateReady(ctx, startCwd)) return null;
       if (!ctx.canStartInWorkspace(startCwd)) return null;
       const startPrompt = entry
         ? buildAutofixPrRestartCommand({
@@ -454,7 +471,7 @@ export function AutofixPrActionButton({
     );
   }
 
-  const isStarting = isFleetPending || isFleetAdmitted;
+  const isStarting = isFleetPending || isFleetAdmitted || isLocallyStarted;
   const label = isStarting
     ? t('watchFleet.badge.starting')
     : t('autofixPr.action.start');

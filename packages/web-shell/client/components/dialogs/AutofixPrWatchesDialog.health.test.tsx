@@ -132,6 +132,13 @@ async function mount(
   await flush();
 }
 
+function expandFirst() {
+  const toggle = container!.querySelector<HTMLButtonElement>(
+    '[data-testid="watch-compact-toggle"]',
+  );
+  if (toggle) act(() => toggle.click());
+}
+
 function button(label: string) {
   return Array.from(container!.querySelectorAll('button')).find(
     (b) => b.textContent?.trim() === label,
@@ -175,6 +182,7 @@ describe('AutofixPrWatchesDialog health rows', () => {
       defaultWorkspaceCwd: '/w/main',
       workspaces: [workspace()],
     });
+    expandFirst();
     const resume = button('Resume watch');
     expect(resume).toBeDefined();
     await act(async () => resume!.click());
@@ -200,6 +208,7 @@ describe('AutofixPrWatchesDialog health rows', () => {
       defaultWorkspaceCwd: '/w/main',
       workspaces: [workspace()],
     });
+    expandFirst();
     expect(button('Resume watch')).toBeUndefined();
     expect(button('Restart watch')).toBeUndefined();
     expect(button('Clean up')).toBeDefined();
@@ -227,6 +236,7 @@ describe('AutofixPrWatchesDialog health rows', () => {
       defaultWorkspaceCwd: '/w/main',
       workspaces: [workspace()],
     });
+    expandFirst();
     expect(button('Restart watch')).toBeDefined();
   });
 });
