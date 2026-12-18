@@ -6,25 +6,16 @@
 
 import { expect, test, type Page, type TestInfo } from './utils/test';
 
-test('updates the current model badge when selecting from welcome settings', async ({
+test('moves the default radio when selecting from welcome settings', async ({
   page,
 }, testInfo) => {
   await openModelSettings(page, testInfo, true);
-  await chooseModelAction(page, 'Configured Test Model', 'Set current');
-  const row = modelRow(page, 'Configured Test Model');
-  await expect(row.getByText('Current', { exact: true })).toBeVisible();
-  await expect(
-    (await openModelActions(page, 'Configured Test Model')).filter({
-      hasText: 'Set current',
-    }),
-  ).toHaveCount(0);
-  await page.keyboard.press('Escape');
-  await expect(
-    (await openModelActions(page, 'Qwen Test')).filter({
-      hasText: 'Set current',
-    }),
-  ).toBeVisible();
-  await page.keyboard.press('Escape');
+  const current = modelRow(page, 'Qwen Test').getByRole('radio');
+  const configured = modelRow(page, 'Configured Test Model').getByRole('radio');
+  await expect(current).toBeChecked();
+  await configured.click();
+  await expect(configured).toBeChecked();
+  await expect(current).not.toBeChecked();
 });
 
 import type {
@@ -39,8 +30,6 @@ import {
 } from './utils/mockDaemon';
 import {
   chooseModelAction,
-  expandModel,
-  modelActionsButton,
   modelRow,
   openModelActions,
 } from './utils/modelSettings';
@@ -256,25 +245,29 @@ async function openModelSettings(
     .getByRole('button', { name: /^Model/ })
     .click();
   const modelList = page.getByTestId('model-management');
-  const configured = modelRow(page, 'Configured Test Model');
+  await chooseModelAction(
+    page,
+    'Configured Test Model',
+    'Provider configuration',
+  );
+  const dialog = page.getByRole('dialog', { name: 'Provider configuration' });
   await expect(
-    configured.getByText(
-      'configured-test-model · 131K context · Image · Audio',
-      { exact: true },
-    ),
-  ).toBeVisible();
-  await expect(configured.getByText(/Video/)).toHaveCount(0);
-  await expandModel(page, 'Configured Test Model');
-  await expect(
-    modelList.getByText('Configured for image and audio input.', {
+    dialog.getByText('configured-test-model · 131K context · Image · Audio', {
       exact: true,
     }),
   ).toBeVisible();
+  await expect(dialog.getByText(/Video/)).toHaveCount(0);
   await expect(
-    modelList.getByText('WEB_SHELL_TEST_API_KEY', { exact: true }),
+    dialog.getByText('Configured for image and audio input.', { exact: true }),
   ).toBeVisible();
-  // The current runtime model can be neither selected nor deleted.
-  await expect(modelActionsButton(page, 'Qwen Test')).toHaveCount(0);
+  await expect(
+    dialog.getByText('WEB_SHELL_TEST_API_KEY', { exact: true }),
+  ).toBeVisible();
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(await openModelActions(page, 'Qwen Test')).toHaveText([
+    'Provider configuration',
+  ]);
+  await page.keyboard.press('Escape');
   await expect(
     (await openModelActions(page, 'Configured Test Model')).filter({
       hasText: 'Delete',
@@ -839,7 +832,11 @@ test('reports a failed runtime sync after saving a context window', async ({
     name: 'Provider window limit Configured Test Model',
     exact: true,
   });
-  await expandModel(page, 'Configured Test Model');
+  await chooseModelAction(
+    page,
+    'Configured Test Model',
+    'Provider configuration',
+  );
   await edit.click();
   await page.getByLabel('Provider window limit', { exact: true }).fill('65536');
   await page
@@ -906,7 +903,11 @@ test('edits a persisted context window, retries a failure, and resets to automat
     name: 'Provider window limit Configured Test Model',
     exact: true,
   });
-  await expandModel(page, 'Configured Test Model');
+  await chooseModelAction(
+    page,
+    'Configured Test Model',
+    'Provider configuration',
+  );
   await edit.click();
   const context = page.getByLabel('Provider window limit', { exact: true });
   await expect(context).toHaveValue('131072');
@@ -951,7 +952,11 @@ test('edits a persisted context window, retries a failure, and resets to automat
     .getByRole('button', { name: 'Cancel Configured Test Model', exact: true })
     .click();
   await reloadSettings();
-  await expandModel(page, 'Configured Test Model');
+  await chooseModelAction(
+    page,
+    'Configured Test Model',
+    'Provider configuration',
+  );
   await edit.click();
   await expect(context).toHaveValue('65536');
   await context.fill('');
@@ -963,7 +968,11 @@ test('edits a persisted context window, retries a failure, and resets to automat
     .poll(() => updates.at(-1))
     .toEqual({ key: 'configured-test-key', contextWindowSize: null });
   await reloadSettings();
-  await expandModel(page, 'Configured Test Model');
+  await chooseModelAction(
+    page,
+    'Configured Test Model',
+    'Provider configuration',
+  );
   await edit.click();
   await expect(context).toHaveValue('');
   await page.screenshot({

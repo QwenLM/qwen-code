@@ -907,10 +907,26 @@ describe('ChatContextHeader', () => {
     expect(contentDecls['flex']).toBe('1 1 0%');
 
     const locationDecls = rootDecls('.location');
+    expect(locationDecls['display']).toBe('flex');
     expect(locationDecls['min-width']).toBe('0');
-    expect(locationDecls['overflow']).toBe('hidden');
     expect(locationDecls['max-width']).toBe('40%');
+    expect(locationDecls['flex']).toBe('0 1 auto');
+    expect(locationDecls['align-items']).toBe('center');
+    expect(locationDecls['overflow']).toBe('hidden');
     expect(locationDecls['margin-inline']).toBe('8px');
+
+    let phoneLocationDecls: Record<string, string> | undefined;
+    root.walkAtRules('media', (atRule) => {
+      if (!atRule.params.includes('max-width: 420px')) return;
+      atRule.walkRules((rule) => {
+        if (rule.selector !== '.location') return;
+        phoneLocationDecls = {};
+        rule.walkDecls((decl) => {
+          phoneLocationDecls![decl.prop] = decl.value;
+        });
+      });
+    });
+    expect(phoneLocationDecls?.['margin-inline']).toBe('4px');
 
     const view = mount({
       location: <span data-testid="status-pill">Thinking / responding</span>,
