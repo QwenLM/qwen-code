@@ -64,6 +64,8 @@ const OAUTH_SESSION_KEYS = [
   'oauthSession.actionFailed',
   'oauthSession.provider',
   'oauthSession.expiresAt',
+  'daemon.connection.oauthSessionExpired',
+  'daemon.connection.relogin',
 ] as const;
 
 function jsonResponse(body: unknown, status = 200): Response {

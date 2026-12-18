@@ -1329,9 +1329,9 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
     expect(backButton?.getAttribute('aria-label')).toBe('返回总览');
     expect(
       container!
-        .querySelector('[data-web-shell-overview-side-open-full]')
+        .querySelector('[data-web-shell-overview-side-more]')
         ?.getAttribute('aria-label'),
-    ).toBe('全屏打开');
+    ).toBe('更多操作');
     expect(
       container!
         .querySelector('[data-web-shell-overview-side-next]')
