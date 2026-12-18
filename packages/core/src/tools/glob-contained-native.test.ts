@@ -641,10 +641,15 @@ describe.skipIf(!binary)('searchGlobDirectoryContainedNative', () => {
     await put(sessionDir, 'real/index.ts', 'idx');
     await put(sessionDir, 'real/sub/deep.ts', 'deep');
     await put(sessionDir, 'top/keep.ts', 'keep');
+    await put(sessionDir, 'a/real2/x.ts', 'x');
     await put(outsideDir, 'secret.txt', 'secret');
     await fs.symlink(
       path.join(sessionDir, 'real'),
       path.join(sessionDir, 'inlink'),
+    );
+    await fs.symlink(
+      path.join(sessionDir, 'real'),
+      path.join(sessionDir, 'a', 'inlink2'),
     );
     await fs.symlink(sessionDir, path.join(sessionDir, 'loop_self'));
     await fs.symlink(outsideDir, path.join(sessionDir, 'peek'));
@@ -660,6 +665,11 @@ describe.skipIf(!binary)('searchGlobDirectoryContainedNative', () => {
       '*/inlink/*.ts',
       '**/loop_self/*.ts',
       '**/inlink/index.ts',
+      'a/**/*.ts',
+      'a/**/index.ts',
+      'a/**/*',
+      '{a,top}/**/*.ts',
+      '**/**/*.ts',
     ];
     for (const pattern of containedPatterns) {
       const tool = new GlobTool(makeConfig(sessionDir), {
@@ -680,7 +690,13 @@ describe.skipIf(!binary)('searchGlobDirectoryContainedNative', () => {
     }
 
     // Uncontained non-globstar directory segments can also traverse outward symlinks.
-    for (const pattern of ['*/*.ts', '**/inlink/*.ts', '**/peek/*.txt']) {
+    for (const pattern of [
+      '*/*.ts',
+      '**/inlink/*.ts',
+      '**/peek/*.txt',
+      'a/**/*.ts',
+      'a/**/index.ts',
+    ]) {
       const tool = new GlobTool(makeConfig(sessionDir), {
         executionTimeoutMs: 5_000,
       });
@@ -707,6 +723,17 @@ describe.skipIf(!binary)('searchGlobDirectoryContainedNative', () => {
       5_000,
     );
     expect(fastRes).not.toBeNull();
+    expect(events.at(-1)?.mode).toBe('oneshot');
+
+    // A trailing prefix globstar (`a/**`) also stays native: `glob` does not
+    // descend into symlinked dirs for it, while `a/**/*.ts` above must fall back.
+    const trailingGlobstar = await searchGlobDirectoryContainedNative(
+      makeSearch({ pattern: 'a/**' }),
+      fileService,
+      signal,
+      5_000,
+    );
+    expect(trailingGlobstar).not.toBeNull();
     expect(events.at(-1)?.mode).toBe('oneshot');
   });
 

@@ -137,55 +137,59 @@ function hasInwardSymlinkAncestorBetween(
   return false;
 }
 
-function hasInwardSymlinkedLiteralDirPrefix(
+function classifyLiteralDirPrefixSymlink(
   baseDir: string,
-  patterns: readonly string[],
+  pattern: string,
   canonicalRoot: string | undefined,
-): boolean {
-  const checkedPrefixes = new Set<string>();
-  for (const pattern of patterns) {
-    const parts = pattern.split('/');
-    let current = baseDir;
-    let relPrefix = '';
-    for (let i = 0; i < parts.length - 1; i++) {
-      const segment = parts[i];
-      if (!segment || GLOB_MAGIC_SEGMENT_RE.test(segment)) {
-        break;
+): 'inward' | 'outward' | null {
+  const parts = pattern.split('/');
+  let current = baseDir;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const segment = parts[i];
+    if (!segment || GLOB_MAGIC_SEGMENT_RE.test(segment)) {
+      break;
+    }
+    current = path.join(current, segment);
+    let lstat: fs.Stats;
+    try {
+      lstat = fs.lstatSync(current);
+    } catch {
+      break;
+    }
+    if (lstat.isSymbolicLink()) {
+      if (canonicalRoot === undefined) {
+        return 'inward';
       }
-      relPrefix = relPrefix ? `${relPrefix}/${segment}` : segment;
-      current = path.join(current, segment);
-      if (checkedPrefixes.has(relPrefix)) {
-        continue;
-      }
-      checkedPrefixes.add(relPrefix);
-      if (isInwardSymlink(current, canonicalRoot)) {
-        return true;
-      }
-      try {
-        if (!fs.lstatSync(current).isDirectory()) {
-          break;
-        }
-      } catch {
-        break;
-      }
+      return isInwardSymlink(current, canonicalRoot) ? 'inward' : 'outward';
+    }
+    if (!lstat.isDirectory()) {
+      break;
     }
   }
-  return false;
+  return null;
 }
 
 function mayTraverseSymlinkDirectory(patterns: readonly string[]): boolean {
   for (const pattern of patterns) {
     const parts = pattern.split('/');
     let seenWildcardOrGlobstar = false;
+    let seenNonGlobstar = false;
     for (let i = 0; i < parts.length - 1; i++) {
       const segment = parts[i];
       if (!segment) {
         continue;
       }
       if (segment === '**') {
+        // `glob` skips symlinked dirs for leading/trailing globstars, but a
+        // globstar after any other segment still descends into them even
+        // when only the final pattern segment follows.
+        if (seenNonGlobstar) {
+          return true;
+        }
         seenWildcardOrGlobstar = true;
         continue;
       }
+      seenNonGlobstar = true;
       if (GLOB_MAGIC_SEGMENT_RE.test(segment) || seenWildcardOrGlobstar) {
         return true;
       }
@@ -285,18 +289,25 @@ function buildContainedWalkPlan(
   // `glob` traverses into a symlink named directly as a literal directory
   // prefix even with `follow: false`. Outward symlinks are pruned by
   // `escapesRoot` in both JS and Rust, so only an inward symlink prefix needs
-  // to fall back to JS.
-  if (
-    hasInwardSymlinkedLiteralDirPrefix(
+  // to fall back to JS; an outward one can never match and stays on the fast
+  // path.
+  const traversablePatterns: string[] = [];
+  for (const pattern of expandedPatterns) {
+    const prefixKind = classifyLiteralDirPrefixSymlink(
       canonicalSearchDir,
-      expandedPatterns,
+      pattern,
       canonicalRoot,
-    )
-  ) {
-    return null;
+    );
+    if (prefixKind === 'inward') {
+      return null;
+    }
+    if (prefixKind === 'outward') {
+      continue;
+    }
+    traversablePatterns.push(pattern);
   }
 
-  const fallbackOnDirSymlink = mayTraverseSymlinkDirectory(expandedPatterns);
+  const fallbackOnDirSymlink = mayTraverseSymlinkDirectory(traversablePatterns);
 
   const resolvedProjectRoot = path.resolve(options.projectRoot);
   const canonicalProjectRoot =

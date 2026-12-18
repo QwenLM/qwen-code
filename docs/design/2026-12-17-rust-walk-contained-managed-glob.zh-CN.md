@@ -67,7 +67,7 @@ qwen-session-scan walk-contained
 #### Containment 与符号链接安全不变量（逐条对齐 `glob-search.ts`）
 
 1. **根目录规范化与逃逸拦截：** 传入 `--containment-root` 时，同时对 `containment_root` 与 `search_dir` 调用 `fs::canonicalize`。若 `!canonical_search.starts_with(&canonical_root)`（组件级判定，免疫 `/session-2` 对 `/session` 的兄弟前缀碰撞），直接零输出并在结束帧标记 `"escaped":true`。
-2. **目录遍历绝不跟随目录软链：** 每个目录项均使用 `fs::symlink_metadata`（`lstat`）判定。仅当其为真目录（`ft.is_dir() && !ft.is_symlink()`）且自身 `fs::canonicalize()` 仍落在 `canonical_root` 内部时才入队递归，杜绝目录软链逃逸与软链死循环。
+2. **目录遍历绝不跟随目录软链：** 每个目录项均使用 `fs::symlink_metadata`（`lstat`）判定。仅当其为真目录（`ft.is_dir() && !ft.is_symlink()`）且自身 `fs::canonicalize()` 仍落在 `canonical_root` 内部时才入队递归，杜绝目录软链逃逸与软链死循环。启用 `--fallback-on-dir-symlink` 时，一旦遇到 JS `glob` 可能进入的内指目录软链，立即以 `{"version":1,"kind":"unsupported","reason":"dir_symlink"}` 终止并由 TS 回退 JS，避免返回不完整结果集。
 3. **保留普通文件与符号链接条目本身：** 常规文件与符号链接本身（包括指向外部的 `session/peek`、venv `bin/python`、内指软链、悬空软链）因其父目录的规范路径已验证落在 `canonical_root` 内部而被直接列出，并同步携带 `lstat` 的 `mtimeMs`，避免 Node.js 侧重复执行海量 `lstat`。
 4. **不可读子目录：** `fs::read_dir` 失败（如 `0o000` 权限目录）静默跳过，不中断其他子树遍历。
 5. **非 UTF-8 路径 fail-closed 回退：** 一旦遇到 `OsStr::to_str()` 返回 `None` 的条目名，立即通知全部工作线程停机并输出 `{"version":1,"kind":"unsupported","reason":"non_utf8_path"}`，由 TS 侧对整次查询透明回退至 JS 实现。
@@ -92,7 +92,7 @@ qwen-session-scan walk-contained
 ### 3.2 Core TypeScript 接线（`glob-contained-native.ts` 与 `glob.ts`）
 
 - **常驻 worker 优先（`session-scanner-worker.ts` + `glob-contained-native.ts`）：** 在 `SessionScannerWorkerOp` 新增 `'walk-contained'`。常驻 worker 模式开启（`isSessionScannerWorkerEnabled()`）时调用 `tryOpenWorkerBackedChild({ op: 'walk-contained', ... })` 复用常驻进程；否则走 one-shot `spawn(binaryPath, ['walk-contained', ...])`。
-- **模式与软链前置检查：** 复用 `prepareNativeGlobPattern`（`glob-native.ts`）单次编译 `Minimatch`、推导 `maxDepth`，并将爬升/点相对/绝对/超限展开模式透明回退 JS。检测指向 `containmentRoot` 内部的字面目录软链前缀（如 `inlink/*.ts`、`inlink/a.ts`）时回退 JS，而指向外部的软链前缀（如 `peek/**/*`）直接留给原生快路径返回空。
+- **模式与软链前置检查：** 复用 `prepareNativeGlobPattern`（`glob-native.ts`）单次编译 `Minimatch`、推导 `maxDepth`，并将爬升/点相对/绝对/超限展开模式透明回退 JS。检测指向 `containmentRoot` 内部的字面目录软链前缀（如 `inlink/*.ts`、`inlink/a.ts`）时回退 JS，而指向外部的软链前缀（如 `peek/**/*`）直接留给原生快路径返回空。对于目录段含通配符、位于 `**` 之后、或为非前导 `**`（即使其后只剩最后一段，如 `a/**/*.ts`、`{a,top}/**/*.ts`）的模式会附加 `--fallback-on-dir-symlink`；前导/尾随 globstar（`**/*.ts`、`a/**`）则不加该标志即保持与 JS 一致。
 - **严格强制 `executionTimeoutMs` 与 `AbortSignal`：** 单个总 deadline 定时器贯穿 worker 握手与流消费全过程。超时或外层取消时立即恢复暂停流、终止子进程/取消 worker 请求（`SIGKILL` / worker `cancel`），并直接拒绝与既有契约一致的超时错误（`Glob search exceeded <N> seconds. Narrow the pattern or path and retry.`）或 `signal.reason`，**绝不触发 JS 回退掩盖超时**。若在超时前因旧二进制或爬升模式回退到 JS `glob-search-worker`，`glob.ts` 将剩余时间 `remainingTimeoutMs = deadline - Date.now()` 传给 JS Worker，确保端到端总耗时不超限。
 - **4 ms 协作式流排空让出：** `consumeContainedWalkChild` 使用 `StringDecoder('utf8')`（保障多字节 UTF-8 跨 chunk 边界无乱码）与游标扫描（`pendingOffset`），每 4 ms 时间片暂停 `stdout` 并通过 `setImmediate` 让出事件循环；`terminate()` 无条件先 `resume()` stdout/stderr，防止 `PassThrough` 暂停态阻断 `WorkerChildAdapter` 的 `close` 事件链。
 - **旧二进制能力协商与缓存：** 若旧二进制未在 worker 宣称 `walk-contained` 且 one-shot 以 `exitCode 2`（`unknown subcommand`）退出，则将其路径缓存在 `unsupportedWalkContainedBinaries`，后续查询零子进程开销直接回退 JS。
