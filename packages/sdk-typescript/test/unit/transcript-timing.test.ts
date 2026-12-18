@@ -170,6 +170,17 @@ describe('extractToolPhaseBreakdown', () => {
     expect(Object.keys(result ?? {})).toEqual(['approvalWaitMs', 'deliveryMs']);
   });
 
+  it('strips a numeric non-allowlisted key named host', () => {
+    const result = extractToolPhaseBreakdown({
+      approvalWaitMs: 120,
+      host: 42,
+      hostname: 43,
+      instanceId: 44,
+    });
+    expect(result).toEqual({ approvalWaitMs: 120 });
+    expect(Object.keys(result ?? {})).toEqual(['approvalWaitMs']);
+  });
+
   it.each([
     ['negative integer', -1],
     ['fractional number', 12.5],
