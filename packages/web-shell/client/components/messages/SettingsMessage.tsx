@@ -104,7 +104,11 @@ interface SettingsMessageProps {
     scope: Scope,
     effective: unknown,
     isSecondaryWorkspace: boolean,
+    userEffective?: unknown,
+    resetOwner?: { isCurrent: () => boolean },
   ) => void;
+  /** Snapshots the active session owner when a reset begins. */
+  captureResetOwner?: () => { isCurrent: () => boolean };
   /** True when the panel edits another workspace through the secondary bridge. */
   isSecondaryWorkspace?: boolean;
   chatWidthMode: ChatWidthMode;
@@ -172,6 +176,7 @@ export function SettingsMessage({
   onSubDialog,
   onThemeChange,
   onSettingReset,
+  captureResetOwner,
   isSecondaryWorkspace = false,
   chatWidthMode,
   onChatWidthModeChange,
@@ -535,6 +540,7 @@ export function SettingsMessage({
       if (!unsetValue || unsetUnsupported) return;
       if (!startKeyWork(key)) return;
       clearFieldError(key);
+      const resetOwner = captureResetOwner?.();
       unsetValue(scope, key)
         .then(async (result) => {
           let refreshed: DaemonWorkspaceSettingsStatus | undefined;
@@ -543,10 +549,21 @@ export function SettingsMessage({
           } catch {
             // reload failure is non-fatal — the override was already removed
           }
-          const effective = refreshed?.settings.find(
+          const resetSetting = refreshed?.settings.find(
             (setting) => setting.key === key,
-          )?.values.effective;
-          onSettingReset?.(key, scope, effective, isSecondaryWorkspace);
+          );
+          const effective = resetSetting?.values.effective;
+          const userEffective = resetSetting
+            ? (resetSetting.values.user ?? resetSetting.default)
+            : undefined;
+          onSettingReset?.(
+            key,
+            scope,
+            effective,
+            isSecondaryWorkspace,
+            userEffective,
+            resetOwner,
+          );
           updateRestartPending(key, result);
         })
         .catch((err: unknown) => {
@@ -560,6 +577,7 @@ export function SettingsMessage({
         .finally(() => finishKeyWork(key));
     },
     [
+      captureResetOwner,
       clearFieldError,
       finishKeyWork,
       isSecondaryWorkspace,

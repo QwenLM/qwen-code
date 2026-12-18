@@ -1367,6 +1367,8 @@ const {
             key: string,
             scope: 'workspace' | 'user',
             effective: unknown,
+            userEffective?: unknown,
+            resetOwner?: { isCurrent: () => boolean },
           ) => void)
         | undefined,
       latestSettingsOnOpenDaemonStatus: undefined as (() => void) | undefined,
@@ -1611,12 +1613,25 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => {
       const scopedSettings = options?.workspaceCwd
         ? (testState.settingsByWorkspace[options.workspaceCwd] ?? [])
         : testState.settings;
+      const reload = options?.workspaceCwd
+        ? secondarySettingsReload
+        : settingsReload;
       return {
         settings: scopedSettings,
         setValue: settingsSetValue,
-        reload: options?.workspaceCwd
-          ? secondarySettingsReload
-          : settingsReload,
+        reload,
+        reloadWithOutcome: async () => {
+          try {
+            const data = await reload();
+            return { data, superseded: false };
+          } catch (error) {
+            return {
+              data: undefined,
+              superseded: false,
+              error: error instanceof Error ? error : new Error(String(error)),
+            };
+          }
+        },
         unsetValue: settingsUnsetValue,
         status:
           testState.settingsLoading || testState.settingsError
@@ -2247,6 +2262,8 @@ vi.mock('../components/messages/SettingsMessage', async () => {
         scope: 'user' | 'workspace',
         effective: unknown,
         isSecondaryWorkspace: boolean,
+        userEffective?: unknown,
+        resetOwner?: { isCurrent: () => boolean },
       ) => void;
       isSecondaryWorkspace?: boolean;
       onOutputLanguageChange?: (language: string) => void;
@@ -2267,12 +2284,14 @@ vi.mock('../components/messages/SettingsMessage', async () => {
       testState.latestSettingsInitialScope = props.initialScope;
       testState.latestSettingsOnNavigationChange = props.onNavigationChange;
       testState.latestSettingsOnSettingReset = props.onSettingReset
-        ? (key, scope, effective) =>
+        ? (key, scope, effective, userEffective, resetOwner) =>
             props.onSettingReset?.(
               key,
               scope,
               effective,
               Boolean(props.isSecondaryWorkspace),
+              userEffective,
+              resetOwner,
             )
         : undefined;
       testState.latestSettingsOnOpenDaemonStatus = props.onOpenDaemonStatus;

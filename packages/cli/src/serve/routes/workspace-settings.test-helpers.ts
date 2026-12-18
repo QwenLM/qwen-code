@@ -116,7 +116,7 @@ export function makeApp(
   const publishWorkspaceEvent = vi.fn();
   const primaryRuntime = {
     workspaceCwd: '/workspace',
-    trusted: true,
+    trusted: overrides.isWorkspaceTrusted?.() ?? true,
     generationGuard: undefined,
     bridge: { setUserLanguage, publishWorkspaceEvent },
   };

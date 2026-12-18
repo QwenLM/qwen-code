@@ -15,10 +15,27 @@ import {
   type WebShellTheme,
 } from './themeContext';
 
+export interface SettingsResetOwnerSnapshot {
+  isCurrent(): boolean;
+}
+
+interface ReloadedSetting {
+  key: string;
+  default?: unknown;
+  values: { effective: unknown; user?: unknown };
+}
+
 interface SettingsResetEffectsParams {
   key: string;
   scope: 'user' | 'workspace';
   effective: unknown;
+  /**
+   * User-level effective/default for the host opinion on user-scope resets.
+   * The merged `effective` can still be the active workspace's override.
+   */
+  userEffective?: unknown;
+  /** Owner snapshot captured when the reset started, before async work. */
+  resetOwner?: SettingsResetOwnerSnapshot;
   isSecondaryPanel: boolean;
   localAppearance: boolean;
   providedTheme: WebShellTheme | undefined;
@@ -35,13 +52,26 @@ interface SettingsResetEffectsParams {
   };
   connectionRef: { current: { sessionId?: string } };
   sessionActions: { refreshCommands: () => Promise<void> };
-  reloadWorkspaceSettings: () => Promise<
-    | { settings: Array<{ key: string; values: { effective: unknown } }> }
-    | undefined
-  >;
+  reloadWorkspaceSettings: () => Promise<{
+    data: { settings: ReloadedSetting[] } | undefined;
+    superseded: boolean;
+    error?: Error;
+  }>;
   reportError: (error: unknown, context: string) => void;
-  sessionOwnerGuard: { capture: () => { isCurrent: () => boolean } };
+  sessionOwnerGuard: {
+    capture: () => SettingsResetOwnerSnapshot;
+  };
 }
+
+type ResetHandlerParams = Omit<
+  SettingsResetEffectsParams,
+  | 'key'
+  | 'scope'
+  | 'effective'
+  | 'userEffective'
+  | 'resetOwner'
+  | 'isSecondaryPanel'
+>;
 
 /**
  * Applies live interface effects after a Settings reset removes `general.language`
@@ -49,17 +79,14 @@ interface SettingsResetEffectsParams {
  * disturb the active workspace; user-scope resets still update the active
  * workspace and host opinion.
  */
-export function createSettingsResetHandler(
-  params: Omit<
-    SettingsResetEffectsParams,
-    'key' | 'scope' | 'effective' | 'isSecondaryPanel'
-  >,
-) {
+export function createSettingsResetHandler(params: ResetHandlerParams) {
   return (
     key: string,
     scope: 'user' | 'workspace',
     effective: unknown,
     isSecondaryPanel: boolean,
+    userEffective?: unknown,
+    resetOwner?: SettingsResetOwnerSnapshot,
   ): void => {
     applySettingsResetEffects({
       ...params,
@@ -67,6 +94,8 @@ export function createSettingsResetHandler(
       scope,
       effective,
       isSecondaryPanel,
+      userEffective,
+      resetOwner,
     });
   };
 }
@@ -75,6 +104,8 @@ export function applySettingsResetEffects({
   key,
   scope,
   effective,
+  userEffective,
+  resetOwner,
   isSecondaryPanel,
   localAppearance,
   providedTheme,
@@ -92,7 +123,7 @@ export function applySettingsResetEffects({
   sessionOwnerGuard,
 }: SettingsResetEffectsParams): void {
   if (key !== THEME_SETTING_KEY && key !== LANGUAGE_SETTING_KEY) return;
-  const owner = { current: sessionOwnerGuard.capture() };
+  const owner = { current: resetOwner ?? sessionOwnerGuard.capture() };
   const isCurrent = () => owner.current.isCurrent();
   const refreshCommands = () => {
     if (!connectionRef.current.sessionId) return;
@@ -101,33 +132,64 @@ export function applySettingsResetEffects({
       reportError(error, 'Failed to refresh commands after settings reset');
     });
   };
+  const hostOpinionValue = (merged: unknown, user: unknown) =>
+    user !== undefined ? user : merged;
 
   if (key === THEME_SETTING_KEY) {
     if (localAppearance) {
       if (scope === 'user' && isSecondaryPanel) {
-        void reloadWorkspaceSettings().catch((error: unknown) => {
-          if (!isCurrent()) return;
-          reportError(error, 'Failed to refresh settings after theme reset');
-        });
+        void reloadWorkspaceSettings()
+          .then((outcome) => {
+            if (!isCurrent()) return;
+            if (outcome.error) {
+              reportError(
+                outcome.error,
+                'Failed to refresh settings after theme reset',
+              );
+            }
+          })
+          .catch((error: unknown) => {
+            if (!isCurrent()) return;
+            reportError(error, 'Failed to refresh settings after theme reset');
+          });
       }
       return;
     }
-    const applyUserTheme = (value: unknown) => {
+    const applyUserTheme = (mergedValue: unknown, userValue: unknown) => {
       if (!isCurrent()) return;
-      const nextTheme = themeSettingToWebShellTheme(value);
-      if (nextTheme) handleThemeChange(nextTheme);
+      const mergedTheme = themeSettingToWebShellTheme(mergedValue);
+      const opinionTheme = themeSettingToWebShellTheme(
+        hostOpinionValue(mergedValue, userValue),
+      );
+      if (opinionTheme) handleThemeChange(opinionTheme);
+      if (mergedTheme && mergedTheme !== opinionTheme && !providedTheme) {
+        setSelectedTheme(mergedTheme);
+        onThemeResolvedRef.current?.(mergedTheme);
+      }
     };
     if (scope === 'user') {
       if (!isSecondaryPanel) {
-        applyUserTheme(effective);
+        applyUserTheme(effective, userEffective);
         return;
       }
       void reloadWorkspaceSettings()
-        .then((status) => {
-          const activeTheme = status?.settings.find(
-            (s) => s.key === THEME_SETTING_KEY,
-          )?.values.effective;
-          if (activeTheme !== undefined) applyUserTheme(activeTheme);
+        .then((outcome) => {
+          if (!isCurrent()) return;
+          if (outcome.error) {
+            reportError(
+              outcome.error,
+              'Failed to refresh settings after theme reset',
+            );
+            return;
+          }
+          const setting = outcome.data?.settings.find(
+            (candidate) => candidate.key === THEME_SETTING_KEY,
+          );
+          if (!setting) return;
+          applyUserTheme(
+            setting.values.effective,
+            setting.values.user ?? setting.default,
+          );
         })
         .catch((error: unknown) => {
           if (!isCurrent()) return;
@@ -146,34 +208,48 @@ export function applySettingsResetEffects({
 
   if (scope === 'workspace' && isSecondaryPanel) return;
   const hostControlsLanguage = providedLanguage !== undefined;
-  const applyActiveLanguage = (value: unknown) => {
+  const applyActiveLanguage = (mergedValue: unknown, userValue: unknown) => {
     if (!isCurrent()) return;
-    const appliedLanguage = languageSettingToWebShellLanguage(value);
-    if (!appliedLanguage) return;
+    const mergedLanguage = languageSettingToWebShellLanguage(mergedValue);
+    const opinionLanguage = languageSettingToWebShellLanguage(
+      hostOpinionValue(mergedValue, userValue),
+    );
+    if (!mergedLanguage && !opinionLanguage) return;
     if (scope === 'user') {
-      if (!hostControlsLanguage) {
-        setSelectedLanguage(appliedLanguage);
-        onLanguageResolvedRef.current?.(appliedLanguage);
-      }
       // A user-scope reset updates the host's persisted opinion, matching a
-      // user-scope language choice from Settings.
-      handleLanguageChange(appliedLanguage);
-    } else if (!hostControlsLanguage) {
+      // user-scope language choice from Settings; it uses the user-level
+      // value rather than a workspace override from the merged effective.
+      if (opinionLanguage) handleLanguageChange(opinionLanguage);
+      if (!hostControlsLanguage && mergedLanguage) {
+        setSelectedLanguage(mergedLanguage);
+        onLanguageResolvedRef.current?.(mergedLanguage);
+      }
+    } else if (!hostControlsLanguage && mergedLanguage) {
       // Workspace-scope choices stay settings-owned.
-      setSelectedLanguage(appliedLanguage);
-      onLanguageResolvedRef.current?.(appliedLanguage);
+      setSelectedLanguage(mergedLanguage);
+      onLanguageResolvedRef.current?.(mergedLanguage);
     }
     refreshCommands();
   };
   if (scope === 'user' && isSecondaryPanel) {
     void reloadWorkspaceSettings()
-      .then((status) => {
-        const activeLanguage = status?.settings.find(
-          (s) => s.key === LANGUAGE_SETTING_KEY,
-        )?.values.effective;
-        if (activeLanguage !== undefined) {
-          applyActiveLanguage(activeLanguage);
+      .then((outcome) => {
+        if (!isCurrent()) return;
+        if (outcome.error) {
+          reportError(
+            outcome.error,
+            'Failed to refresh settings after language reset',
+          );
+          return;
         }
+        const setting = outcome.data?.settings.find(
+          (candidate) => candidate.key === LANGUAGE_SETTING_KEY,
+        );
+        if (!setting) return;
+        applyActiveLanguage(
+          setting.values.effective,
+          setting.values.user ?? setting.default,
+        );
       })
       .catch((error: unknown) => {
         if (!isCurrent()) return;
@@ -181,5 +257,5 @@ export function applySettingsResetEffects({
       });
     return;
   }
-  applyActiveLanguage(effective);
+  applyActiveLanguage(effective, userEffective);
 }

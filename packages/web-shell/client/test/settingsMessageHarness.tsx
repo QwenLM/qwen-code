@@ -238,7 +238,10 @@ export function settingsPanel(
       scope: 'workspace' | 'user',
       effective: unknown,
       isSecondaryWorkspace: boolean,
+      userEffective?: unknown,
+      resetOwner?: { isCurrent: () => boolean },
     ) => void;
+    captureResetOwner: () => { isCurrent: () => boolean };
     isSecondaryWorkspace: boolean;
     onOutputLanguageChange: (language: string) => void;
     modelManagementSectionProps: ModelManagementProps;
@@ -272,6 +275,7 @@ export function settingsPanel(
         onOutputLanguageChange={overrides.onOutputLanguageChange ?? noop}
         onThemeChange={overrides.onThemeChange ?? noop}
         onSettingReset={overrides.onSettingReset}
+        captureResetOwner={overrides.captureResetOwner}
         isSecondaryWorkspace={overrides.isSecondaryWorkspace}
         onSubDialog={overrides.onSubDialog ?? noop}
         chatWidthMode="1000"

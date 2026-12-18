@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
-import type { DaemonWorkspaceSettingsStatus } from '@qwen-code/web-shell/daemon-react-sdk';
+import type {
+  DaemonSettingUpdateResult,
+  DaemonWorkspaceSettingsStatus,
+} from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   cleanupMounted,
   clickUserTab,
@@ -66,6 +69,8 @@ describe('SettingsMessage reset callbacks', () => {
       'user',
       'auto',
       false,
+      'auto',
+      undefined,
     );
     expect(onThemeChange).not.toHaveBeenCalled();
   });
@@ -122,7 +127,83 @@ describe('SettingsMessage reset callbacks', () => {
       'workspace',
       'Qwen Dark',
       true,
+      'Qwen Dark',
+      undefined,
     );
     expect(onThemeChange).not.toHaveBeenCalled();
+  });
+
+  it('captures the reset owner synchronously and forwards it with the refreshed user-level value', async () => {
+    let resolveUnset!: (value: DaemonSettingUpdateResult) => void;
+    const unsetValue = vi.fn(
+      () =>
+        new Promise<DaemonSettingUpdateResult>((resolve) => {
+          resolveUnset = resolve;
+        }),
+    );
+    const state = makeState(
+      [
+        {
+          ...languageSetting(),
+          values: { effective: 'zh', user: 'zh' },
+        },
+      ],
+      vi.fn(),
+      undefined,
+      unsetValue,
+    );
+    state.reload = vi.fn(
+      async (): Promise<DaemonWorkspaceSettingsStatus> => ({
+        v: 1,
+        settings: [
+          {
+            ...languageSetting(),
+            default: 'en',
+            values: { effective: 'zh', workspace: 'zh' },
+          },
+        ],
+      }),
+    );
+    const snapshot = { isCurrent: () => false };
+    const captureResetOwner = vi.fn(() => snapshot);
+    const onSettingReset = vi.fn();
+    const container = renderPanel(state, {
+      onSettingReset,
+      captureResetOwner,
+    });
+
+    clickUserTab(container);
+    const resetBtn = container.querySelector<HTMLButtonElement>(
+      '[data-reset-setting="general.language"]',
+    );
+    expect(resetBtn).not.toBeNull();
+    await act(async () => {
+      resetBtn!.click();
+      await Promise.resolve();
+    });
+
+    expect(captureResetOwner).toHaveBeenCalledOnce();
+    expect(onSettingReset).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveUnset({
+        key: 'general.language',
+        scope: 'user',
+        unset: true,
+        requiresRestart: true,
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(captureResetOwner).toHaveBeenCalledOnce();
+    expect(onSettingReset).toHaveBeenCalledWith(
+      'general.language',
+      'user',
+      'zh',
+      false,
+      'en',
+      snapshot,
+    );
   });
 });

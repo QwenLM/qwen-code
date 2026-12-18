@@ -26,7 +26,10 @@ function resetParams(
     onLanguageResolvedRef: { current: undefined },
     connectionRef: { current: { sessionId: 'session-1' } },
     sessionActions: { refreshCommands: vi.fn(async () => undefined) },
-    reloadWorkspaceSettings: vi.fn(async () => undefined),
+    reloadWorkspaceSettings: vi.fn(async () => ({
+      data: undefined,
+      superseded: false,
+    })),
     reportError: vi.fn(),
     sessionOwnerGuard: { capture: () => ({ isCurrent: () => true }) },
     ...overrides,
@@ -48,7 +51,10 @@ describe('applySettingsResetEffects localAppearance', () => {
 
   it('still refreshes active workspace settings for a secondary user theme reset', async () => {
     const reloadWorkspaceSettings = vi.fn(async () => ({
-      settings: [{ key: 'ui.theme', values: { effective: 'Qwen Light' } }],
+      data: {
+        settings: [{ key: 'ui.theme', values: { effective: 'Qwen Light' } }],
+      },
+      superseded: false,
     }));
     const params = resetParams({
       localAppearance: true,
@@ -64,7 +70,31 @@ describe('applySettingsResetEffects localAppearance', () => {
     expect(params.handleThemeChange).not.toHaveBeenCalled();
   });
 
-  it('reports a failed active-workspace refresh without applying the theme', async () => {
+  it('reports an outcome error from the active-workspace refresh without applying the theme', async () => {
+    const error = new Error('reload failed');
+    const reloadWorkspaceSettings = vi.fn(async () => ({
+      data: undefined,
+      superseded: false,
+      error,
+    }));
+    const params = resetParams({
+      localAppearance: true,
+      isSecondaryPanel: true,
+      reloadWorkspaceSettings,
+    });
+
+    applySettingsResetEffects(params);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(params.reportError).toHaveBeenCalledWith(
+      error,
+      'Failed to refresh settings after theme reset',
+    );
+    expect(params.handleThemeChange).not.toHaveBeenCalled();
+  });
+
+  it('reports a rejected active-workspace refresh without applying the theme', async () => {
     const reloadWorkspaceSettings = vi.fn(async () => {
       throw new Error('reload failed');
     });
@@ -106,5 +136,181 @@ describe('applySettingsResetEffects localAppearance', () => {
     applySettingsResetEffects(params);
 
     expect(params.handleThemeChange).toHaveBeenCalledWith('light');
+  });
+});
+
+describe('applySettingsResetEffects user-level host opinion', () => {
+  it('keeps the merged workspace theme locally while notifying the host with the user-level value', () => {
+    const onThemeResolved = vi.fn();
+    const params = resetParams({
+      key: 'ui.theme',
+      effective: 'Qwen Light',
+      userEffective: 'Qwen Dark',
+      onThemeResolvedRef: { current: onThemeResolved },
+    });
+
+    applySettingsResetEffects(params);
+
+    expect(params.handleThemeChange).toHaveBeenCalledWith('dark');
+    expect(params.setSelectedTheme).toHaveBeenCalledWith('light');
+    expect(onThemeResolved).toHaveBeenCalledWith('light');
+  });
+
+  it('keeps the merged workspace language locally while notifying the host with the user-level value', () => {
+    const onLanguageResolved = vi.fn();
+    const params = resetParams({
+      key: 'general.language',
+      effective: 'zh',
+      userEffective: 'en',
+      onLanguageResolvedRef: { current: onLanguageResolved },
+    });
+
+    applySettingsResetEffects(params);
+
+    expect(params.setSelectedLanguage).toHaveBeenCalledWith('zh-CN');
+    expect(onLanguageResolved).toHaveBeenCalledWith('zh-CN');
+    expect(params.handleLanguageChange).toHaveBeenCalledWith('en');
+  });
+
+  it('uses the user-level value from the active-workspace reload for a secondary user reset', async () => {
+    const reloadWorkspaceSettings = vi.fn(async () => ({
+      data: {
+        settings: [
+          {
+            key: 'general.language',
+            default: 'en',
+            values: { effective: 'zh', workspace: 'zh' },
+          },
+        ],
+      },
+      superseded: false,
+    }));
+    const onLanguageResolved = vi.fn();
+    const params = resetParams({
+      key: 'general.language',
+      isSecondaryPanel: true,
+      effective: 'en',
+      reloadWorkspaceSettings,
+      onLanguageResolvedRef: { current: onLanguageResolved },
+    });
+
+    applySettingsResetEffects(params);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(params.setSelectedLanguage).toHaveBeenCalledWith('zh-CN');
+    expect(onLanguageResolved).toHaveBeenCalledWith('zh-CN');
+    expect(params.handleLanguageChange).toHaveBeenCalledWith('en');
+  });
+});
+
+describe('applySettingsResetEffects guards', () => {
+  it('suppresses every effect when the captured owner is stale', () => {
+    const capture = vi.fn(() => ({ isCurrent: () => true }));
+    const params = resetParams({
+      key: 'general.language',
+      effective: 'zh',
+      resetOwner: { isCurrent: () => false },
+      sessionOwnerGuard: { capture },
+    });
+
+    applySettingsResetEffects(params);
+
+    expect(capture).not.toHaveBeenCalled();
+    expect(params.setSelectedLanguage).not.toHaveBeenCalled();
+    expect(params.onLanguageResolvedRef.current).toBeUndefined();
+    expect(params.handleLanguageChange).not.toHaveBeenCalled();
+    expect(params.sessionActions.refreshCommands).not.toHaveBeenCalled();
+    expect(params.reportError).not.toHaveBeenCalled();
+  });
+
+  it('skips refreshCommands when there is no active session', () => {
+    const params = resetParams({
+      key: 'general.language',
+      effective: 'zh',
+      connectionRef: { current: {} },
+    });
+
+    applySettingsResetEffects(params);
+
+    expect(params.setSelectedLanguage).toHaveBeenCalledWith('zh-CN');
+    expect(params.handleLanguageChange).toHaveBeenCalledWith('zh-CN');
+    expect(params.sessionActions.refreshCommands).not.toHaveBeenCalled();
+  });
+
+  it('reports a refreshCommands rejection for the current owner', async () => {
+    const error = new Error('commands failed');
+    const params = resetParams({
+      key: 'general.language',
+      effective: 'zh',
+      sessionActions: {
+        refreshCommands: vi.fn(async () => Promise.reject(error)),
+      },
+    });
+
+    applySettingsResetEffects(params);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(params.reportError).toHaveBeenCalledWith(
+      error,
+      'Failed to refresh commands after settings reset',
+    );
+  });
+
+  it('suppresses a refreshCommands rejection report when the owner is stale', async () => {
+    const params = resetParams({
+      key: 'general.language',
+      effective: 'zh',
+      resetOwner: { isCurrent: () => false },
+      sessionActions: {
+        refreshCommands: vi.fn(async () => Promise.reject(new Error('failed'))),
+      },
+    });
+
+    applySettingsResetEffects(params);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(params.reportError).not.toHaveBeenCalled();
+  });
+
+  it('leaves host-owned theme and language untouched on workspace-scope resets', () => {
+    const themeParams = resetParams({
+      key: 'ui.theme',
+      scope: 'workspace',
+      effective: 'Qwen Light',
+      providedTheme: 'dark',
+    });
+    applySettingsResetEffects(themeParams);
+    expect(themeParams.handleThemeChange).not.toHaveBeenCalled();
+    expect(themeParams.setSelectedTheme).not.toHaveBeenCalled();
+    expect(themeParams.onThemeResolvedRef.current).toBeUndefined();
+
+    const languageParams = resetParams({
+      key: 'general.language',
+      scope: 'workspace',
+      effective: 'zh',
+      providedLanguage: 'en',
+    });
+    applySettingsResetEffects(languageParams);
+    expect(languageParams.setSelectedLanguage).not.toHaveBeenCalled();
+    expect(languageParams.onLanguageResolvedRef.current).toBeUndefined();
+    expect(languageParams.handleLanguageChange).not.toHaveBeenCalled();
+  });
+
+  it('ignores resets for unrelated keys', () => {
+    const params = resetParams({
+      key: 'general.cleanupPeriodDays',
+      effective: 7,
+    });
+
+    applySettingsResetEffects(params);
+
+    expect(params.handleThemeChange).not.toHaveBeenCalled();
+    expect(params.handleLanguageChange).not.toHaveBeenCalled();
+    expect(params.setSelectedTheme).not.toHaveBeenCalled();
+    expect(params.setSelectedLanguage).not.toHaveBeenCalled();
+    expect(params.reloadWorkspaceSettings).not.toHaveBeenCalled();
+    expect(params.sessionActions.refreshCommands).not.toHaveBeenCalled();
+    expect(params.reportError).not.toHaveBeenCalled();
   });
 });

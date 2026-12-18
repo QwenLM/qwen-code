@@ -4771,6 +4771,7 @@ export function App({
     setValue: setWorkspaceSetting,
     unsetValue: unsetWorkspaceSetting,
     reload: reloadWorkspaceSettings,
+    reloadWithOutcome: reloadWorkspaceSettingsWithOutcome,
   } = workspaceSettingsState;
   const workspaceSettings = useMemo(
     () => (projectFeaturesAvailable ? loadedWorkspaceSettings : []),
@@ -17286,7 +17287,7 @@ export function App({
     onLanguageResolvedRef,
     connectionRef,
     sessionActions,
-    reloadWorkspaceSettings,
+    reloadWorkspaceSettings: reloadWorkspaceSettingsWithOutcome,
     reportError,
     sessionOwnerGuard,
   });
@@ -27599,6 +27600,7 @@ export function App({
             workspaceSettingsWritable={!sessionIsStandalone}
             onThemeChange={handleThemeChange}
             onSettingReset={handleSettingsSettingReset}
+            captureResetOwner={sessionOwnerGuard.capture}
             isSecondaryWorkspace={Boolean(secondarySettingsWorkspaceCwd)}
             chatWidthMode={chatWidthMode}
             onChatWidthModeChange={handleChatWidthModeChange}

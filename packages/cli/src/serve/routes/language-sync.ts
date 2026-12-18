@@ -149,6 +149,9 @@ export async function syncUserLanguage(params: {
   });
 
   for (const runtime of allRuntimes) {
+    if (runtimeLanguages && runtimeLanguages.get(runtime) === undefined) {
+      continue;
+    }
     const configuredLanguage = runtimeLanguages?.get(runtime);
     const eventLanguage = runtimeLanguages
       ? (appliedLanguages.get(runtime) ??
@@ -197,6 +200,7 @@ export async function syncWorkspaceRuntimeLanguage(params: {
       language,
       syncOutputLanguage: false,
       scope: 'workspace',
+      workspaceOverrideRemoved: true,
     });
     refreshedRuntimes = 1;
     sessions = result.sessions;
