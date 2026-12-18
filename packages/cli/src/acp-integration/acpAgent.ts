@@ -271,6 +271,7 @@ import {
 import {
   createSessionRestoreDiagnosticProfiler,
   loadSessionSettingsForRestore,
+  resolvePersistedSessionIdForRestore,
   resolvePersistedSessionIdForRestoreCached,
 } from './session-load-helpers.js';
 import {

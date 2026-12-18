@@ -20,7 +20,7 @@ Three concrete overhead sources were identified:
 
 - Parallelize side-effect-free read checks and post-restore hydration in `restoreSessionCore` while preserving exact error precedence, ownership locks, archive coordinator fencing, and channel/live-conversation semantics.
 - Avoid redundant `realpathSync.native` and full-directory `readdir` scans during ACP cold `loadSession` / `resumeSession` via a strictly fenced, bounded directory index helper, without breaking per-request settings freshness or multi-workspace trust isolation.
-- Emit compact single-line stage breakdown diagnostics (`>=500ms`, zero sensitive fields, silent below threshold) for both `load` and `resume` while reducing net line count in `acpAgent.ts`.
+- Emit compact single-line stage breakdown diagnostics (`>=500ms`, no prompt/tool content or credentials — stage timings, status, and `sessionId` only — silent below threshold) for both `load` and `resume` while reducing net line count in `acpAgent.ts`.
 
 ### Non-Goals
 
@@ -43,12 +43,14 @@ Three concrete overhead sources were identified:
 ## Design Decisions, Constraints, and Risks
 
 - **Exact error order preservation**: Using `Promise.allSettled` followed by sequential inspection prevents a later check's error from masking an earlier check's canonical error (e.g., `SessionNotFoundError` vs worktree validation errors).
+- **Lookup cache scope**: The chats-index cache accelerates the ACP cold `loadSession`/`resumeSession` restore path; daemon warm `POST /session/:id/load` requests still perform their own two `readdir` scans in the daemon layer, which is outside this slice.
 - **Ratchet discipline**: Moving `resolvePersistedSessionIdForRestore` into `session-load-helpers.ts` yields a net **-6 lines** in `acpAgent.ts`.
 
 ## Validation Plan and Acceptance Criteria
 
-- Unit tests (`packages/cli`): 7 restore/helper suites (195/195 passed, including new `session-restore.parallel.test.ts` and `session-load-helpers.test.ts`) + `acpAgent.test.ts` load/resume suite (132/132 passed with `env -u QWEN_CODE_SERVE`).
-- Packaged Daemon A/B (integrated `05ab03514824` vs base `812d5fc9092e`, 5 real `POST /session/:id/load` calls all `200 OK`): initial cold load `827.0ms → 781.5ms`, subsequent warm ACP loads `69.6–70.1ms → 50.4–52.4ms` (~25% faster).
+- Unit tests (`packages/cli`): 7 restore/helper suites (203/203 passed, including new `session-restore.parallel.test.ts` and `session-load-helpers.test.ts`) + `acpAgent.test.ts` load/resume suite (133/133 passed with `env -u QWEN_CODE_SERVE`). The helper suite pins the same-path settings fast path (zero `realpathSync.native` calls), non-`ENOENT` chats-index cache eviction, and the `resumeSession` slow-restore diagnostic wiring.
+- Standalone PR-slice A/B (merge base `8b2e45df` vs head `fc201892`, packaged daemon, 12,002 chat files, 25 warm loads/arm, measured by the independent verifier): warm-load median `26.29ms → 25.55ms` (**2.8% faster**; mean 2.1%), 0-file control `22.31ms → 21.15ms` (**5.2% faster**), cold-#2 at parity (`132.4ms → 131.7ms`). Repeated lookups through the new chats-index helper run in `1.024ms` with 0 `readdir` vs `9.928ms` with 2 `readdir` per lookup (200 per 100 lookups) for the base-equivalent resolver.
+- The earlier `827.0ms → 781.5ms` cold and `69.6–70.1ms → 50.4–52.4ms` (~25% faster) figures came from the combined 6-slice integration branch `05ab03514824` against stale base `812d5fc9092e`, which also included the S4 generated-UI lazy-spawn change (a confound); they are not a standalone PR-slice measurement.
 
 ## Follow-up Work
 

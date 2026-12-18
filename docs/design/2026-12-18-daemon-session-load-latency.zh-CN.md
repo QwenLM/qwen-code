@@ -20,7 +20,7 @@
 
 - 在 `restoreSessionCore` 中并行化无副作用只读检查与恢复后回填，同时 100% 保持原错误优先级、ownership 锁、archive 协调围栏及 channel/live-conversation 语义。
 - 通过带严格失效围栏的有界目录查找与同目录快路径，消除 ACP 冷 `loadSession` / `resumeSession` 的冗余 `realpathSync.native` 与全目录 `readdir`，不破坏每请求 settings 新鲜度与多工作区信任隔离。
-- 为 `load` 与 `resume` 补齐 `>=500ms` 单行无敏感内容阶段拆解日志（低于阈值静默），同时使 `acpAgent.ts` 净减行数。
+- 为 `load` 与 `resume` 补齐 `>=500ms` 单行不含 prompt/工具内容与凭据的阶段拆解日志（仅含阶段耗时、状态与 `sessionId`，低于阈值静默），同时使 `acpAgent.ts` 净减行数。
 
 ### 非目标
 
@@ -43,12 +43,14 @@
 ## 设计决策、约束与风险
 
 - **严格保持错误优先级**：采用 `Promise.allSettled` 加按原顺序检查，避免后续检查报错掩盖前置标准错误（如 `SessionNotFoundError` 与 worktree 校验错误）。
+- **查找缓存作用范围**：`chats/` 目录索引缓存加速 ACP 冷 `loadSession` / `resumeSession` 恢复路径；Daemon 暖加载 `POST /session/:id/load` 在 daemon 层仍会各自执行两次 `readdir`，不在本切片范围内。
 - **棘轮合规**：将 `resolvePersistedSessionIdForRestore` 迁入 `session-load-helpers.ts` 后，`acpAgent.ts` 实现净减 **-6 行**。
 
 ## 验证计划与验收标准
 
-- 单元测试（`packages/cli`）：7 个恢复/辅助套件（195/195 通过，含新增 `session-restore.parallel.test.ts` 与 `session-load-helpers.test.ts`）+ `acpAgent.test.ts` load/resume 套件（`env -u QWEN_CODE_SERVE` 下 132/132 通过）。
-- 打包 Daemon 真机 A/B（集成提交 `05ab03514824` vs 基线 `812d5fc9092e`，5 次真实 `POST /session/:id/load` 全 `200 OK`）：首启冷加载 `827.0ms → 781.5ms`，暖后段加载 `69.6–70.1ms → 50.4–52.4ms`（降约 25%）。
+- 单元测试（`packages/cli`）：7 个恢复/辅助套件（203/203 通过，含新增 `session-restore.parallel.test.ts` 与 `session-load-helpers.test.ts`）+ `acpAgent.test.ts` load/resume 套件（`env -u QWEN_CODE_SERVE` 下 133/133 通过）。辅助套件同时固定了同路径 settings 快路径（零次 `realpathSync.native`）、非 `ENOENT` chats 索引缓存淘汰以及 `resumeSession` 慢恢复诊断接线。
+- 单 PR 切片真机 A/B（合并基点 `8b2e45df` vs head `fc201892`，打包 Daemon，12,002 个 chat 文件，每臂 25 次暖加载，独立验证方实测）：暖加载中位 `26.29ms → 25.55ms`（**快 2.8%**；均值 2.1%），0 文件对照组 `22.31ms → 21.15ms`（**快 5.2%**），第 2 次冷加载持平（`132.4ms → 131.7ms`）。新的 `chats/` 索引 helper 在重复查找下为 `1.024ms` / 0 次 `readdir`，基线等价实现为 `9.928ms` / 每次 `readdir` 2 次（100 次查找共 200 次）。
+- 此前的首启冷加载 `827.0ms → 781.5ms`、暖后段加载 `69.6–70.1ms → 50.4–52.4ms`（降约 25%）数据来自 6 切片合集分支 `05ab03514824` 对比旧基线 `812d5fc9092e`，其中还包含 S4 内置 generated-ui 懒启动改动（混杂因素），并非单 PR 切片的实测结果。
 
 ## 后续工作
 
