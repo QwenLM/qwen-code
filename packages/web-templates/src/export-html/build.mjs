@@ -536,7 +536,19 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // interactive catalogs remain transcript-stubbed, third-party input mix is
 // unchanged and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same
 // 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_170_769;
+// Merging main 665c1bee1bab (through #21109) with turn-bookmark transcript
+// stubs and catalog entries measures 2,170,952 injected JS bytes on
+// Node 24.22.1 (component CSS 2,012,738), +212 over the 2,170,740 row above.
+// Re-track with the same 713 / 1,713 margins.
+// Merging latest main c3709123f441 (turn bookmarks, mobile Session Overview,
+// core auto-compaction, SDK 0.22.1, a11y scale follow-ups) into Split View
+// slice 2 with both split-view and turn-bookmark transcript stubs measures
+// 2,170,980 injected JS bytes on Node 22.23.4 x64 (component CSS 2,013,369,
+// separate; first-party pre-minify 2,199,414), +28 over the 2,170,952 row
+// above. The Split View slice 2 interactive catalogs remain transcript-stubbed,
+// third-party input mix is unchanged and FORBIDDEN_DOCUMENT_INPUTS passes.
+// Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_170_980;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

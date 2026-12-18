@@ -2806,6 +2806,20 @@ describe('computeThresholds', () => {
     expect(t.hard).toBe(177_000); // ew - HARD_BUFFER = 180K - 3K
   });
 
+  it('caps auto and warn in tokens without raising earlier triggers', () => {
+    expect(computeThresholds(1_000_000, undefined, 150_000)).toMatchObject({
+      warn: 130_000,
+      auto: 150_000,
+      hard: 977_000,
+    });
+    expect(computeThresholds(1_000_000, 0.1, 150_000).auto).toBe(100_000);
+    expect(computeThresholds(100_000, undefined, 150_000).auto).toBe(67_000);
+    expect(computeThresholds(32_000, undefined, 10_000)).toMatchObject({
+      auto: 10_000,
+      hard: 30_200,
+    });
+  });
+
   it('1M window — proportional governs auto (85%), never crowds the ceiling', () => {
     // proportional(850K) < ceiling(967K) → auto = 850K, not ~97% of the window.
     const t = computeThresholds(1_000_000);

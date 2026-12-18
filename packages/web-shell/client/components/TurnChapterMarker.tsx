@@ -4,38 +4,71 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useRef, useState, type ComponentProps } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+} from 'react';
+import { BookmarkIcon } from 'lucide-react';
 import type {
+  DaemonSessionTurnBookmark,
   DaemonSessionTurnChapter,
   DaemonSessionTurnIndexEntry,
 } from '@qwen-code/sdk/daemon';
-import type { DaemonHistoryNavigationStore } from '../daemon/session/turn-navigation-store';
+import type {
+  DaemonHistoryNavigationStore,
+  DaemonTurnBookmarkFallback,
+} from '../daemon/session/turn-navigation-store';
 import { WEB_SHELL_TURN_INDEX_PAGE_SIZE } from '../constants/sessions';
 import { useI18n } from '../i18n';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import styles from './MessageList.module.css';
+import bookmarkStyles from './TurnBookmarks.module.css';
 
 export function TurnChapterMarker({
   chapter,
   entries,
+  bookmarks,
+  bookmarksSupported = false,
   store,
   triggerWidth = 0,
   buttonProps,
   onSelect,
+  onToggleBookmark,
 }: {
   chapter: DaemonSessionTurnChapter;
   entries: ReadonlyMap<number, DaemonSessionTurnIndexEntry>;
+  bookmarks?: readonly DaemonSessionTurnBookmark[];
+  bookmarksSupported?: boolean;
   store: DaemonHistoryNavigationStore;
   triggerWidth?: number;
   buttonProps: ComponentProps<'button'>;
   onSelect: (ordinal: number) => void;
+  onToggleBookmark?: (
+    turnId: string,
+    fallback?: DaemonTurnBookmarkFallback,
+    scope?: Element | null,
+  ) => void;
 }) {
   const { t, language, isRtl } = useI18n();
   const [open, setOpen] = useState(false);
+  const [filterBookmarksOnly, setFilterBookmarksOnly] = useState(false);
   const [chapterTitle, setChapterTitle] = useState<{
     revision: number;
     title: string;
   }>();
+  const bookmarkCount = bookmarks?.length ?? 0;
+  const hasBookmarks = bookmarkCount > 0;
+  const filterActive = filterBookmarksOnly && hasBookmarks;
+  const bookmarkedByOrdinal = useMemo(
+    () =>
+      new Map(
+        (bookmarks ?? []).map((bookmark) => [bookmark.ordinal, bookmark]),
+      ),
+    [bookmarks],
+  );
   const revision = store.getViewportSnapshot().revision;
   const title =
     chapterTitle?.revision === revision ? chapterTitle.title : undefined;
@@ -91,6 +124,9 @@ export function TurnChapterMarker({
   }, [missing, store]);
   useEffect(() => () => clearTimeout(timer.current), []);
   useEffect(() => {
+    if (!hasBookmarks) setFilterBookmarksOnly(false);
+  }, [hasBookmarks]);
+  useEffect(() => {
     if (!open || !closed || title !== undefined) return;
     let current = true;
     const delay = setTimeout(() => {
@@ -113,24 +149,43 @@ export function TurnChapterMarker({
     openedByActivation.current = activated;
     setOpen(true);
   };
+  const handleOpenChange = (nextOpen: boolean) => {
+    setOpen(nextOpen);
+    if (!nextOpen) setFilterBookmarksOnly(false);
+  };
   const closePreview = () => {
     clearTimeout(timer.current);
-    timer.current = setTimeout(() => setOpen(false), 180);
+    timer.current = setTimeout(() => handleOpenChange(false), 180);
   };
   const select = (ordinal: number) => {
-    setOpen(false);
+    handleOpenChange(false);
     onSelect(ordinal);
   };
+  const buttonClassName = hasBookmarks
+    ? `${buttonProps.className ?? ''} ${bookmarkStyles.chapterHasBookmark}`
+    : buttonProps.className;
+  const visibleOrdinals = filterActive
+    ? (bookmarks ?? []).map((bookmark) => bookmark.ordinal)
+    : Array.from({ length: count }, (_, index) => chapter.start + index);
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <button
           {...buttonProps}
-          aria-label={[title ?? heading, range, turnCount]
+          className={buttonClassName}
+          aria-label={[
+            title ?? heading,
+            range,
+            turnCount,
+            hasBookmarks
+              ? t('timeline.bookmarksCount', { count: bookmarkCount })
+              : undefined,
+          ]
             .filter(Boolean)
             .join(' · ')}
           data-turn-chapter={chapter.firstTurnId}
+          data-chapter-has-bookmark={hasBookmarks || undefined}
           onPointerEnter={(event) => {
             if (
               event.pointerType === 'mouse' &&
@@ -169,7 +224,17 @@ export function TurnChapterMarker({
           }}
         >
           <span className={styles.sessionTimelineChapter} aria-hidden="true">
-            <span className={styles.sessionTimelineChapterBar} />
+            {hasBookmarks ? (
+              <span className={bookmarkStyles.chapterBarRow}>
+                <span
+                  className={styles.sessionTimelineChapterBar}
+                  data-chapter-primary-bar
+                />
+                <span className={bookmarkStyles.bookmarkDot} />
+              </span>
+            ) : (
+              <span className={styles.sessionTimelineChapterBar} />
+            )}
             <span className={styles.sessionTimelineChapterBar} />
             <span className={styles.sessionTimelineChapterBar} />
           </span>
@@ -204,21 +269,63 @@ export function TurnChapterMarker({
               </div>
             )}
           </div>
-          <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-xs font-medium tabular-nums text-muted-foreground">
-            {turnCount}
-          </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {hasBookmarks && (
+              <button
+                type="button"
+                data-chapter-bookmark-filter
+                aria-pressed={filterActive}
+                aria-label={
+                  filterActive
+                    ? t('timeline.showAllTurns')
+                    : t('timeline.filterBookmarks')
+                }
+                title={
+                  filterActive
+                    ? t('timeline.showAllTurns')
+                    : t('timeline.filterBookmarks')
+                }
+                className={bookmarkStyles.bookmarkFilterPill}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setFilterBookmarksOnly((value) => !value);
+                }}
+              >
+                <BookmarkIcon
+                  width={11}
+                  height={11}
+                  fill="currentColor"
+                  aria-hidden="true"
+                />
+                <span>{bookmarkCount}</span>
+              </button>
+            )}
+            <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-xs font-medium tabular-nums text-muted-foreground">
+              {turnCount}
+            </span>
+          </div>
         </div>
         <ul className="-mx-2 my-0 max-h-56 list-none space-y-0.5 overflow-y-auto p-0 pt-2">
-          {Array.from({ length: count }, (_, index) => {
-            const ordinal = chapter.start + index;
+          {visibleOrdinals.map((ordinal) => {
             const entry = entries.get(ordinal);
-            const timestamp = Date.parse(entry?.timestamp ?? '');
+            const bookmark = bookmarkedByOrdinal.get(ordinal);
+            const turnId = entry?.turnId ?? bookmark?.turnId;
+            const label =
+              entry?.label ??
+              bookmark?.label ??
+              t('timeline.turnPrefix', { index: ordinal + 1 });
+            const timestampRaw = entry?.timestamp ?? bookmark?.timestamp;
+            const timestamp = Date.parse(timestampRaw ?? '');
+            const isBookmarked = bookmark !== undefined;
             return (
-              <li key={ordinal}>
+              <li
+                key={ordinal}
+                className="group flex items-center gap-1 rounded-md transition-colors hover:bg-muted focus-within:bg-muted"
+              >
                 <button
                   type="button"
                   data-chapter-turn-ordinal={ordinal}
-                  className="flex w-full min-w-0 items-center gap-2.5 rounded-md px-2 py-1.5 text-start text-[13px] transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none"
+                  className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md px-2 py-1.5 text-start text-[13px] focus-visible:outline-none"
                   onClick={() => select(ordinal)}
                 >
                   {Number.isFinite(timestamp) && (
@@ -226,11 +333,44 @@ export function TurnChapterMarker({
                       {time.format(timestamp)}
                     </span>
                   )}
-                  <span className="truncate">
-                    {entry?.label ??
-                      t('timeline.turnPrefix', { index: ordinal + 1 })}
-                  </span>
+                  <span className="truncate">{label}</span>
                 </button>
+                {bookmarksSupported && onToggleBookmark && turnId && (
+                  <button
+                    type="button"
+                    data-chapter-turn-bookmark-toggle={ordinal}
+                    aria-pressed={isBookmarked}
+                    aria-label={t('timeline.bookmarkToggle')}
+                    title={t('timeline.bookmarkToggle')}
+                    className={
+                      isBookmarked
+                        ? 'me-1 shrink-0 rounded p-1 opacity-100 transition-opacity focus-visible:outline-2 focus-visible:outline-ring'
+                        : 'me-1 shrink-0 rounded p-1 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-70 group-focus-within:opacity-70 hover:!opacity-100 focus-visible:!opacity-100 focus-visible:outline-2 focus-visible:outline-ring pointer-coarse:opacity-70'
+                    }
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onToggleBookmark(
+                        turnId,
+                        {
+                          ordinal,
+                          label,
+                          ...(timestampRaw ? { timestamp: timestampRaw } : {}),
+                        },
+                        event.currentTarget,
+                      );
+                    }}
+                  >
+                    <BookmarkIcon
+                      width={13}
+                      height={13}
+                      fill={isBookmarked ? 'currentColor' : 'none'}
+                      className={
+                        isBookmarked ? bookmarkStyles.bookmarkIcon : undefined
+                      }
+                      aria-hidden="true"
+                    />
+                  </button>
+                )}
               </li>
             );
           })}

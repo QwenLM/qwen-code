@@ -11342,6 +11342,7 @@ describe('Server Config (config.ts)', () => {
       '.goal.json',
       '.cwd.json',
       '.attribution.json',
+      '.bookmarks.json',
     ]);
     mockProcessCwd(NEW_DIR);
     existingPaths(...from);

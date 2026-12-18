@@ -1100,6 +1100,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'common.all': 'الكل',
   'common.add': 'إضافة',
   'common.close': 'إغلاق',
+  'common.done': 'تم',
   'common.continue': 'متابعة',
   'common.current': 'الحالي',
   'common.disabled': 'معطّل',
