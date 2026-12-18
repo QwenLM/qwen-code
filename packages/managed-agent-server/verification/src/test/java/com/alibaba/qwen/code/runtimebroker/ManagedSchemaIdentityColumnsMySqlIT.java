@@ -1,18 +1,65 @@
 package com.alibaba.qwen.code.runtimebroker;
 
+import com.alibaba.qwen.code.managedagent.config.ManagedSchemaConfiguration;
 import com.alibaba.qwen.code.managedagent.persistence.IsolatedManagedSchemaMySqlTestDatabase;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Real-MySQL gate for the managed identity VARCHAR budgets and table-default collation. */
 class ManagedSchemaIdentityColumnsMySqlIT {
+    @Test
+    void upgradesWorkspaceIdsToTheTableCollationWithoutChangingIdentity() {
+        try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            var source = database.source();
+            Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION)
+                    .target("1").load().migrate();
+            var jdbc = new JdbcTemplate(source);
+            String insert = "INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation,"
+                    + " storage_id, display_name, config_ref, policy_ref, state)"
+                    + " VALUES (?, ?, 1, 'storage', 'name', 'config', 'policy', 'ACTIVE')";
+            jdbc.update(insert, "tenant", "Workspace");
+            Long id = jdbc.queryForObject("SELECT id FROM ma_workspace", Long.class);
+            var flyway = Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load();
+            new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flyway);
+
+            assertEquals("utf8mb4_bin", jdbc.queryForObject(
+                    "SELECT COLLATION_NAME FROM information_schema.columns WHERE TABLE_SCHEMA = DATABASE()"
+                            + " AND TABLE_NAME = 'ma_workspace' AND COLUMN_NAME = 'workspace_id'", String.class));
+            assertEquals(id, jdbc.queryForObject(
+                    "SELECT id FROM ma_workspace WHERE tenant_id = 'tenant' AND workspace_id = 'Workspace'", Long.class));
+            assertThrows(DuplicateKeyException.class, () -> jdbc.update(insert, "tenant", "Workspace "));
+            assertEquals(1, jdbc.update(insert, "tenant", "workspace"));
+            assertEquals(1, jdbc.update(insert, "other", "Workspace"));
+        }
+    }
+
+    @Test
+    void refusesToBaselineAnUnmigratedWorkspaceColumn() {
+        try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            var source = database.source();
+            var v1 = List.of(ManagedSchema.migrations().getFirst());
+            ManagedSchema.initialize(source, v1, ManagedSchema.canonicalTargetTables(v1));
+            var flyway = Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load();
+            var strategy = new ManagedSchemaConfiguration().freshManagedSchema(source);
+            var error = assertThrows(IllegalStateException.class, () -> strategy.migrate(flyway));
+            assertTrue(error.getCause().getMessage().contains("ma_workspace.workspace_id"));
+            assertEquals(0, new JdbcTemplate(source).queryForObject(
+                    "SELECT COUNT(*) FROM information_schema.tables WHERE TABLE_SCHEMA = DATABASE()"
+                            + " AND TABLE_NAME = 'flyway_schema_history'", Integer.class));
+        }
+    }
+
     @Test
     void tenantAndSessionIdentityColumnsUseTheApprovedVarcharBudgets() throws Exception {
         try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
