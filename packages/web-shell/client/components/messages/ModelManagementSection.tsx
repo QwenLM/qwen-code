@@ -1,21 +1,24 @@
 import type { WebShellModelManagementOptions } from '../../modelManagement';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type {
   DaemonModelConfiguration,
   DaemonModelConfigurationUpdateResult,
   DaemonModelPreferenceRow,
   DaemonModelPreferenceScope,
 } from '@qwen-code/sdk/daemon';
-import { ChevronRightIcon, MoreHorizontalIcon } from 'lucide-react';
+import { MoreHorizontalIcon } from 'lucide-react';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Badge } from '../ui/badge';
 import { Field, FieldLabel, FieldDescription } from '../ui/field';
 import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from '../ui/collapsible';
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '../ui/dialog';
+import { TooltipProvider } from '../ui/tooltip';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -41,7 +44,6 @@ import { useI18n } from '../../i18n';
 import { isDiscontinuedSettingsModel } from '../../utils/composerModels';
 import {
   ModelDefaultsEditor,
-  useDefaultsSummary,
   useModelDefaults,
   useWorkspaceModelDefaults,
   type ModelDefaults,
@@ -63,7 +65,7 @@ export interface ModelManagementProps extends WebShellModelManagementOptions {
     key: string,
     size: number | null,
   ) => Promise<DaemonModelConfigurationUpdateResult>;
-  /** Effective current model id (ACP or base form), for the "current" badge. */
+  /** Effective current model id (ACP or base form), for the Default radio. */
   currentModelId: string | undefined;
   loading: boolean;
   error: Error | undefined;
@@ -83,8 +85,7 @@ interface ModelEntry {
   rowKey: string;
   name: string;
   modelId: string;
-  group: string;
-  host?: string;
+  host: string;
   current: boolean;
   contextLimit?: number;
   provider?: DaemonWorkspaceProviderStatus;
@@ -248,8 +249,7 @@ function buildEntries(
         rowKey,
         name: model.name || model.baseModelId,
         modelId: model.baseModelId,
-        group: host ?? provider.authType,
-        host,
+        host: host ?? provider.authType,
         current: rowKey === currentRowKey,
         contextLimit: model.contextLimit,
         provider,
@@ -267,8 +267,7 @@ function buildEntries(
         rowKey: `preference:${row.key}`,
         name: row.name,
         modelId: row.modelId,
-        group: host ?? row.authType,
-        host,
+        host: host ?? row.authType,
         current: row.isCurrent && currentRowKey === undefined,
         contextLimit: row.contextLimit,
         canSelect: false,
@@ -339,8 +338,7 @@ export function ModelManagementSection({
     label: string;
     target: ModelDeleteTarget;
   } | null>(null);
-  const defaults = useModelDefaults(defaultsState);
-  const summarize = useDefaultsSummary();
+  const radioName = useId();
 
   useEffect(() => {
     if (!allowDelete) setPendingDelete(null);
@@ -350,7 +348,19 @@ export function ModelManagementSection({
     providers,
     configurations,
     currentModelId,
-    defaultsState ? defaults.rows : [],
+    (defaultsState?.data?.models ?? []).filter(
+      (model) =>
+        !isDiscontinuedSettingsModel(model, {
+          baseModelId: model.modelId,
+          isCurrent: model.isCurrent,
+        }),
+    ),
+  );
+  const models = entries.flatMap((entry) => entry.preferences ?? []);
+  const defaults = useModelDefaults(defaultsState, models);
+  const showDefaults = models.length > 0;
+  const title = t(
+    showDefaults ? 'settings.models.defaults' : 'settings.models.title',
   );
   const showFilter = entries.length > FILTER_THRESHOLD;
   useEffect(() => {
@@ -361,16 +371,12 @@ export function ModelManagementSection({
   const query = showFilter ? filter.trim().toLowerCase() : '';
   const visible = query
     ? entries.filter((entry) =>
-        [entry.name, entry.modelId, entry.host ?? '']
+        [entry.name, entry.modelId, entry.host]
           .join('\n')
           .toLowerCase()
           .includes(query),
       )
     : entries;
-  const groups = new Map<string, ModelEntry[]>();
-  for (const entry of visible) {
-    groups.set(entry.group, [...(groups.get(entry.group) ?? []), entry]);
-  }
   const compact = new Intl.NumberFormat(language, { notation: 'compact' });
   const defaultsError = defaultsState?.error;
 
@@ -378,7 +384,7 @@ export function ModelManagementSection({
     <div className={styles.section} data-testid="model-management">
       <div className={styles.header}>
         <div className={styles.heading}>
-          <span className={styles.title}>{t('settings.models.title')}</span>
+          <span className={styles.title}>{title}</span>
           {entries.length > 0 && (
             <span className={styles.subtitle}>
               {[
@@ -450,45 +456,64 @@ export function ModelManagementSection({
         <div className={styles.hint}>{t('settings.models.noMatches')}</div>
       )}
 
-      {[...groups].map(([group, rows]) => (
-        <div className={styles.group} key={group}>
-          <div className={styles.groupName}>
-            <bdi dir="ltr">{group}</bdi>
+      <TooltipProvider delayDuration={200} disableHoverableContent>
+        {visible.length > 0 && (
+          <div
+            role="table"
+            aria-label={title}
+            className={styles.table}
+            data-defaults={showDefaults}
+          >
+            <div role="row" className={styles.columns}>
+              <span role="columnheader">{t('settings.models.name')}</span>
+              {showDefaults && (
+                <>
+                  <span role="columnheader">
+                    {t('settings.models.thinking')}
+                  </span>
+                  <span role="columnheader">
+                    {t('settings.modelPreferences.contextWindow')}
+                  </span>
+                </>
+              )}
+              <span role="columnheader" className={styles.defaultCell}>
+                {t('settings.source.default')}
+              </span>
+            </div>
+            {visible.map((entry) => (
+              <ModelRow
+                key={entry.rowKey}
+                entry={entry}
+                compact={compact}
+                radioName={radioName}
+                defaults={showDefaults ? defaults : undefined}
+                busy={busy}
+                allowDelete={allowDelete}
+                onUpdateContextWindow={onUpdateContextWindow}
+                onSelect={() =>
+                  entry.model && onSelectModel(entry.model.modelId)
+                }
+                onDelete={() => {
+                  const { model, provider } = entry;
+                  if (!model || !provider) return;
+                  setPendingDelete({
+                    label: entry.name,
+                    target: {
+                      ...(model.configurationKey
+                        ? { key: model.configurationKey }
+                        : {}),
+                      authType: provider.authType,
+                      modelId: model.baseModelId,
+                      ...(model.baseUrl ? { baseUrl: model.baseUrl } : {}),
+                    },
+                  });
+                }}
+              />
+            ))}
           </div>
-          {rows.map((entry) => (
-            <ModelRow
-              key={entry.rowKey}
-              entry={entry}
-              compact={compact}
-              summary={
-                entry.preferences
-                  ? summarize(entry.preferences, defaults.scope)
-                  : ''
-              }
-              defaults={defaultsState ? defaults : undefined}
-              busy={busy}
-              allowDelete={allowDelete}
-              onUpdateContextWindow={onUpdateContextWindow}
-              onSelect={() => entry.model && onSelectModel(entry.model.modelId)}
-              onDelete={() => {
-                const { model, provider } = entry;
-                if (!model || !provider) return;
-                setPendingDelete({
-                  label: entry.name,
-                  target: {
-                    ...(model.configurationKey
-                      ? { key: model.configurationKey }
-                      : {}),
-                    authType: provider.authType,
-                    modelId: model.baseModelId,
-                    ...(model.baseUrl ? { baseUrl: model.baseUrl } : {}),
-                  },
-                });
-              }}
-            />
-          ))}
-        </div>
-      ))}
+        )}
+      </TooltipProvider>
+      {showDefaults && defaults.footer}
 
       <AlertDialog
         open={pendingDelete !== null}
@@ -537,7 +562,7 @@ const MODALITIES = [
 function ModelRow({
   entry,
   compact,
-  summary,
+  radioName,
   defaults,
   busy,
   allowDelete,
@@ -547,7 +572,7 @@ function ModelRow({
 }: {
   entry: ModelEntry;
   compact: Intl.NumberFormat;
-  summary: string;
+  radioName: string;
   defaults: ModelDefaults | undefined;
   busy: boolean;
   allowDelete: boolean;
@@ -556,13 +581,13 @@ function ModelRow({
   onDelete: () => void;
 }) {
   const { t } = useI18n();
-  const [hasOpened, setHasOpened] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [windowDraft, setWindowDraft] = useState<string>();
+  const actionsRef = useRef<HTMLButtonElement>(null);
   const { model, configuration } = entry;
-  const canSetCurrent = !entry.current && entry.canSelect;
   const canDelete = allowDelete && model !== undefined && !model.isRuntime;
   const capabilities = MODALITIES.filter(([key]) => model?.modalities?.[key]);
   const details = [
-    entry.modelId,
     entry.contextLimit
       ? t('settings.models.contextShort', {
           tokens: compact.format(entry.contextLimit),
@@ -570,67 +595,31 @@ function ModelRow({
       : undefined,
     ...capabilities.map(([, label]) => t(label)),
   ].filter(Boolean);
+  const defaultLabel = t('settings.source.default');
 
   return (
-    <Collapsible
-      className={styles.row}
-      onOpenChange={(open) => {
-        if (open) setHasOpened(true);
-      }}
-    >
-      <div className={styles.rowHeader}>
-        <CollapsibleTrigger className={styles.rowToggle}>
-          <ChevronRightIcon className={styles.chevron} aria-hidden="true" />
-          <span className={styles.rowMain}>
-            <span className={styles.modelName}>
-              <span className={styles.nameText}>{entry.name}</span>
-              {entry.current && (
-                <Badge variant="secondary">
-                  {t('settings.models.current')}
-                </Badge>
-              )}
-              {model?.isRuntime && (
-                <Badge variant="outline">{t('settings.models.runtime')}</Badge>
-              )}
-              {model && !entry.canSelect && (
-                <Badge variant="outline">
-                  {t('settings.models.savedConfiguration')}
-                </Badge>
-              )}
-            </span>
-            <span className={styles.modelDetails}>
-              <bdi className={styles.modelId} dir="ltr">
-                {details[0]}
-              </bdi>
-              {details.slice(1).map((detail) => ` · ${detail}`)}
-            </span>
-          </span>
-          {summary && (
-            <span className={styles.summary}>
-              <span className={styles.dot} aria-hidden="true" />
-              <span className={styles.summaryText}>{summary}</span>
-            </span>
-          )}
-        </CollapsibleTrigger>
-        {(canSetCurrent || canDelete) && (
+    <div role="row" className={styles.row} data-current={entry.current}>
+      <div role="rowheader" className={styles.rowMain}>
+        <div className={styles.modelName}>
+          <span className={styles.nameText}>{entry.name}</span>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button
+                ref={actionsRef}
                 type="button"
                 variant="ghost"
                 size="icon-sm"
+                className={styles.actions}
                 disabled={busy}
                 aria-label={`${t('settings.models.actions')} · ${entry.name}`}
               >
                 <MoreHorizontalIcon aria-hidden="true" />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              {canSetCurrent && (
-                <DropdownMenuItem onSelect={onSelect}>
-                  {t('settings.models.setCurrent')}
-                </DropdownMenuItem>
-              )}
+            <DropdownMenuContent align="start">
+              <DropdownMenuItem onSelect={() => setDetailsOpen(true)}>
+                {t('settings.models.providerConfiguration')}
+              </DropdownMenuItem>
               {canDelete && (
                 <DropdownMenuItem variant="destructive" onSelect={onDelete}>
                   {t('settings.models.delete')}
@@ -638,52 +627,104 @@ function ModelRow({
               )}
             </DropdownMenuContent>
           </DropdownMenu>
+        </div>
+        <div className={styles.host}>
+          <bdi dir="ltr">{entry.host}</bdi>
+        </div>
+        {model?.isRuntime && (
+          <Badge variant="outline">{t('settings.models.runtime')}</Badge>
+        )}
+        {model && !entry.canSelect && (
+          <Badge variant="outline">
+            {t('settings.models.savedConfiguration')}
+          </Badge>
         )}
       </div>
-      <CollapsibleContent
-        className={styles.rowBody}
-        forceMount={hasOpened || undefined}
-      >
-        {entry.preferences && defaults && (
+      {defaults &&
+        (entry.preferences ? (
           <ModelDefaultsEditor
             model={entry.preferences}
             label={entry.name}
             defaults={defaults}
           />
-        )}
-        <div className={styles.note}>
-          {model?.description && <span>{model.description}</span>}
-          {model?.baseUrl && (
+        ) : (
+          <>
+            <span role="cell" className={styles.unavailable}>
+              —
+            </span>
+            <span role="cell" className={styles.unavailable}>
+              —
+            </span>
+          </>
+        ))}
+      <div role="cell" className={styles.defaultCell}>
+        <label>
+          <span className={styles.mobile}>{defaultLabel}</span>
+          <input
+            type="radio"
+            name={radioName}
+            aria-label={`${entry.name} · ${defaultLabel}`}
+            checked={entry.current}
+            disabled={busy || !entry.canSelect}
+            onChange={onSelect}
+          />
+        </label>
+      </div>
+      <Dialog open={detailsOpen} onOpenChange={setDetailsOpen}>
+        <DialogContent
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            actionsRef.current?.focus();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>
+              {t('settings.models.providerConfiguration')}
+            </DialogTitle>
+            <DialogDescription>{entry.name}</DialogDescription>
+          </DialogHeader>
+          <div className={styles.note}>
             <span>
-              {t('settings.models.endpoint')}{' '}
-              <bdi className={styles.modelBaseUrl} dir="ltr">
-                {model.baseUrl.split(/[?#]/)[0]}
+              <bdi className={styles.modelId} dir="ltr">
+                {entry.modelId}
               </bdi>
+              {details.map((detail) => ` · ${detail}`)}
             </span>
-          )}
-          {model?.envKey && (
-            <span>
-              {t('settings.models.credentialEnv')} <code>{model.envKey}</code>
-            </span>
-          )}
-          {configuration && configuration.purpose !== 'chat' && (
-            <span>{t(`auth.purpose.${configuration.purpose}`)}</span>
-          )}
-          {configuration?.canEditContextWindow === false && (
-            <span>{t('settings.models.ambiguousWindow')}</span>
-          )}
-        </div>
-        {configuration &&
-          onUpdateContextWindow &&
-          configuration.canEditContextWindow !== false && (
-            <ModelWindowEditor
-              configuration={configuration}
-              busy={busy}
-              onSave={onUpdateContextWindow}
-            />
-          )}
-      </CollapsibleContent>
-    </Collapsible>
+            {model?.description && <span>{model.description}</span>}
+            {model?.baseUrl && (
+              <span>
+                {t('settings.models.endpoint')}{' '}
+                <bdi className={styles.modelBaseUrl} dir="ltr">
+                  {model.baseUrl.split(/[?#]/)[0]}
+                </bdi>
+              </span>
+            )}
+            {model?.envKey && (
+              <span>
+                {t('settings.models.credentialEnv')} <code>{model.envKey}</code>
+              </span>
+            )}
+            {configuration && configuration.purpose !== 'chat' && (
+              <span>{t(`auth.purpose.${configuration.purpose}`)}</span>
+            )}
+            {configuration?.canEditContextWindow === false && (
+              <span>{t('settings.models.ambiguousWindow')}</span>
+            )}
+          </div>
+          {configuration &&
+            onUpdateContextWindow &&
+            configuration.canEditContextWindow !== false && (
+              <ModelWindowEditor
+                configuration={configuration}
+                busy={busy}
+                onSave={onUpdateContextWindow}
+                value={windowDraft}
+                setValue={setWindowDraft}
+              />
+            )}
+        </DialogContent>
+      </Dialog>
+    </div>
   );
 }
 
@@ -691,24 +732,21 @@ function ModelWindowEditor({
   configuration,
   busy,
   onSave,
+  value,
+  setValue,
 }: {
+  value: string | undefined;
+  setValue: (value: string | undefined) => void;
   configuration: DaemonModelConfiguration;
   busy: boolean;
   onSave: NonNullable<ModelManagementProps['onUpdateContextWindow']>;
 }) {
   const { t, language } = useI18n();
   const id = useId();
-  const [editing, setEditing] = useState(false);
-  const [value, setValue] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const valid =
-    !value.trim() ||
-    (/^\d+$/.test(value.trim()) &&
-      Number(value) >= 1 &&
-      Number(value) <= 10_000_000);
-  if (!editing)
+  if (value === undefined)
     return (
       <div className={styles.windowLimit}>
         <span>
@@ -725,7 +763,6 @@ function ModelWindowEditor({
             setValue(configuration.contextWindowSize?.toString() ?? '');
             setError('');
             setNotice('');
-            setEditing(true);
           }}
         >
           {t('settings.models.edit')}
@@ -737,6 +774,11 @@ function ModelWindowEditor({
         )}
       </div>
     );
+  const valid =
+    !value.trim() ||
+    (/^\d+$/.test(value.trim()) &&
+      Number(value) >= 1 &&
+      Number(value) <= 10_000_000);
   return (
     <form
       className="mt-3 flex max-w-md flex-col gap-2"
@@ -747,7 +789,7 @@ function ModelWindowEditor({
         setError('');
         onSave(configuration.key, value.trim() ? Number(value) : null)
           .then((result) => {
-            setEditing(false);
+            setValue(undefined);
             setNotice(
               result.runtimeSync?.status === 'failed'
                 ? t('settings.models.runtimeSyncFailed')
@@ -802,7 +844,7 @@ function ModelWindowEditor({
           size="sm"
           disabled={saving || busy}
           aria-label={`${t('settings.models.cancel')} ${configuration.name || configuration.modelId}`}
-          onClick={() => setEditing(false)}
+          onClick={() => setValue(undefined)}
         >
           {t('settings.models.cancel')}
         </Button>

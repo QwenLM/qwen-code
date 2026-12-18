@@ -767,7 +767,7 @@ function testLinuxReleaseLegsHaveGlibcContracts() {
     if (leg.rpm === 'true') {
       assert.match(
         leg.container,
-        /^(?:docker\.io|quay\.io)\/[^@]+@sha256:[0-9a-f]{64}$/,
+        /^(?:docker\.io|quay\.io|ghcr\.io\/qwenlm\/qwen-code-mirror)\/[^@]+@sha256:[0-9a-f]{64}$/,
         `${leg.name} must use a digest-pinned container`,
       );
       assert.doesNotMatch(
