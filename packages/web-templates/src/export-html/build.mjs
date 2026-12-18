@@ -619,6 +619,15 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,017,158), 132 below the 2,172,868 row; the FORBIDDEN_DOCUMENT_INPUTS
 // guard passes. Both sides' ledger rows are kept, so re-track with the same
 // 713 / 1,713 margins.
+// Merging main 8aa5ee62ecc8 (15 commits since 25910ffa9fba: #21208 sub-session
+// fleet task chips, #20997 daemon long-run baseline, #21156 FileHistory stat
+// fast path, #21099 first-prompt displayName, #20280 PR comment excerpts,
+// #21280 CodeQL/navigation-rail split, and other fixes) with this PR's
+// compression feedback/cancel work measures the same 2,172,736 injected JS
+// bytes on Node 22.23.4 x64 (component CSS 2,016,642); those changes stay
+// outside the transcript entry and this PR's transcript stubs keep the bundle
+// below main's own pin. The FORBIDDEN_DOCUMENT_INPUTS guard passes; pin
+// unchanged, re-tracked with the same 713 / 1,713 margins.
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_172_736;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
