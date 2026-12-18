@@ -155,7 +155,7 @@
   border: 0;
   border-radius: 9999px;
   padding: 2px 8px;
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   font-weight: 500;
   line-height: 1.33;
   font-variant-numeric: tabular-nums;
