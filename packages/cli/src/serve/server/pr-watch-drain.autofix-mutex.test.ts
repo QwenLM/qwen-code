@@ -774,6 +774,54 @@ describe('pr-watch-drain autofix-pr mutex and comment prompt rendering', () => {
     }
   });
 
+  it('central-driver mutex suppresses untyped repair bindings when autofix watch is active', async () => {
+    const watchDir = mkTempDir('pr-watch-cd-untyped-');
+    const workspaceCwd = mkTempDir('pr-watch-ws-cd-untyped-');
+    const runtime = makeRuntime(workspaceCwd);
+    const entry: PrWatchPendingEntry = {
+      type: 'ci_failure',
+      key: 'pr-state:acme/app#77:ci_failure:abc123',
+      summary: 'CI failed',
+      detectedAt: T1,
+    };
+    await writePrWatchState(watchDir, PR, makeWatchState([entry]));
+    const handlePrWatchState = vi.fn(async () => ({
+      handledPendingKeys: new Set<string>(),
+      deferredPendingKeys: new Set<string>(),
+      suppressedPendingKeys: new Set<string>(),
+    }));
+    const isAutofixWatchActive = vi.fn(async () => true);
+    await runPrWatchDrainTick(
+      [runtime],
+      {
+        watchDir,
+        locks: new PathMutexRegistry(),
+        scanBindings: async () => ({
+          bindings: [makeBinding('sess-untyped', workspaceCwd)],
+          partial: false,
+        }),
+        resolveRuntime: () => runtime,
+        isSessionLive: () => true,
+        wakeSession: async () => ({ kind: 'unavailable' }),
+        admitPrompt: async () => ({ deduplicated: false }),
+        readPushedHeads: async () => undefined,
+        isAutofixWatchActive,
+        autofixCentralDriver: { isEnabled: () => true, handlePrWatchState },
+        now: () => Date.parse(T1),
+      },
+      createPrWatchDrainState(),
+      false,
+    );
+    expect(isAutofixWatchActive).toHaveBeenCalledTimes(1);
+    expect(handlePrWatchState).not.toHaveBeenCalled();
+    const after = await readPrWatchState(watchDir, PR);
+    expect(after.kind).toBe('state');
+    if (after.kind === 'state') {
+      expect(after.state.pending).toBeUndefined();
+      expect(after.state.delivered).toContain(entry.key);
+    }
+  });
+
   it('AutofixCentralDriver delivers pending review/thread/comment transitions on cold start and 0->N without double-firing the review cursor, and honors setWakeDormant', async () => {
     const workspaceCwd = mkTempDir('pr-watch-cd-review-');
     const runtime = makeRuntime(workspaceCwd);
