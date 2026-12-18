@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatRecord } from './chatRecordingService.js';
 import {
   clearSessionTelemetrySidecarCacheForTest,
@@ -328,5 +328,33 @@ describe('session telemetry sidecar incremental LRU cache', () => {
     const stats = getSessionTelemetrySidecarCacheStatsForTest();
     expect(stats.incrementalReads).toBe(1);
     expect(stats.hits).toBe(3);
+  });
+
+  it('skips async open and lstat for absent sidecars while failing closed on dangling symlinks', async () => {
+    const dir = await makeTempDir();
+    const missingPath = sessionTelemetrySidecarPath(dir, 'absent');
+    const openSpy = vi.spyOn(fs.promises, 'open');
+    const lstatSpy = vi.spyOn(fs.promises, 'lstat');
+    try {
+      expect(await readSessionTelemetrySidecarRecords(missingPath)).toEqual([]);
+      expect(openSpy).not.toHaveBeenCalled();
+      expect(lstatSpy).not.toHaveBeenCalled();
+    } finally {
+      openSpy.mockRestore();
+      lstatSpy.mockRestore();
+    }
+
+    if (process.platform !== 'win32') {
+      const danglingLink = sessionTelemetrySidecarPath(dir, 'dangling');
+      fs.symlinkSync(path.join(dir, 'does-not-exist.json'), danglingLink);
+      await expect(
+        readSessionTelemetrySidecarRecords(danglingLink, undefined, {
+          throwOnReadError: true,
+        }),
+      ).rejects.toMatchObject({ code: 'ELOOP' });
+      expect(await readSessionTelemetrySidecarRecords(danglingLink)).toEqual(
+        [],
+      );
+    }
   });
 });

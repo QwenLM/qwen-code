@@ -629,4 +629,92 @@ describe('session transcript S2: hook projection fast path & debounced persisten
     const unpacked = unpackUuidSet(packed);
     expect(unpacked).toEqual(input);
   });
+
+  it('replaces a larger pending debounced snapshot when the same inode is truncated in place with a newer mtime', async () => {
+    configureSessionTranscriptIndexCacheLimits({
+      persistedWriteDebounceMs: 250,
+    });
+    const threeTurns = [
+      makeRecord({
+        uuid: 'u1',
+        parentUuid: null,
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'turn 1' }] },
+      }),
+      makeRecord({
+        uuid: 'a1',
+        parentUuid: 'u1',
+        type: 'assistant',
+        message: { role: 'model', parts: [{ text: 'reply 1' }] },
+      }),
+      makeRecord({
+        uuid: 'u2',
+        parentUuid: 'a1',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'turn 2' }] },
+      }),
+      makeRecord({
+        uuid: 'a2',
+        parentUuid: 'u2',
+        type: 'assistant',
+        message: { role: 'model', parts: [{ text: 'reply 2' }] },
+      }),
+      makeRecord({
+        uuid: 'u3',
+        parentUuid: 'a2',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'turn 3' }] },
+      }),
+      makeRecord({
+        uuid: 'a3',
+        parentUuid: 'u3',
+        type: 'assistant',
+        message: { role: 'model', parts: [{ text: 'reply 3' }] },
+      }),
+    ];
+    await fs.writeFile(
+      filePath,
+      `${threeTurns.map((r) => JSON.stringify(r)).join('\n')}\n`,
+      'utf8',
+    );
+
+    const reader = newTrustedReader();
+    expect(
+      (await reader.readPage(SESSION_ID, { limit: 20 })).records,
+    ).toHaveLength(6);
+    const statBefore = await fs.stat(filePath);
+
+    // Truncate in place on the SAME inode to 1 turn with a strictly newer mtime.
+    const fh = await fs.open(filePath, 'r+');
+    try {
+      await fh.truncate(0);
+      await fh.writeFile(
+        `${threeTurns
+          .slice(0, 2)
+          .map((r) => JSON.stringify(r))
+          .join('\n')}\n`,
+        'utf8',
+      );
+    } finally {
+      await fh.close();
+    }
+    const futureSec = statBefore.mtimeMs / 1000 + 5;
+    await fs.utimes(filePath, futureSec, futureSec);
+    const statAfter = await fs.stat(filePath);
+    expect(statAfter.ino).toBe(statBefore.ino);
+    expect(statAfter.size).toBeLessThan(statBefore.size);
+
+    expect(
+      (await reader.readPage(SESSION_ID, { limit: 20 })).records,
+    ).toHaveLength(2);
+    await flushPersistedTranscriptIndexWrites();
+
+    // Cold-memory load must hit the truncated 1-turn snapshot directly on disk.
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const modes: TurnProjectionModeEvent[] = [];
+    setSessionTranscriptTurnProjectionModeHookForTest((e) => modes.push(e));
+    const turns = await reader.readTurnIndexPage(SESSION_ID);
+    expect(turns.totalTurns).toBe(1);
+    expect(modes.map((e) => e.mode)).toEqual(['disk_hit']);
+  });
 });

@@ -1406,6 +1406,7 @@ export function persistTurnHookProjection(params: {
     filePath: params.projection.filePath,
     kind: 'projection',
     snapshotSize: params.projection.snapshotSize,
+    lastUpdated: params.projection.lastUpdated,
     fileIdentity: params.projection.fileIdentity,
     run: () => writePersistedTurnHookProjection(params),
   });

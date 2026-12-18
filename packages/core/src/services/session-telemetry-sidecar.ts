@@ -69,6 +69,7 @@ interface TelemetrySidecarCacheEntry {
 const telemetrySidecarCache = new Map<string, TelemetrySidecarCacheEntry>();
 const inFlightSidecarLoads = new Map<string, Promise<void>>();
 let telemetrySidecarCacheTotalBytes = 0;
+let sidecarInvalidationGeneration = 0;
 
 let sidecarCacheStatsForTest = {
   hits: 0,
@@ -92,6 +93,7 @@ function deleteSidecarCacheEntry(key: string): void {
 }
 
 function invalidateSessionTelemetrySidecarCache(filePath: string): void {
+  sidecarInvalidationGeneration += 1;
   deleteSidecarCacheEntry(cacheKeyForSidecar(filePath));
 }
 
@@ -130,6 +132,7 @@ function putSidecarCacheEntry(
 }
 
 export function clearSessionTelemetrySidecarCacheForTest(): void {
+  sidecarInvalidationGeneration += 1;
   telemetrySidecarCache.clear();
   telemetrySidecarCacheTotalBytes = 0;
   sidecarCacheStatsForTest = {
@@ -311,41 +314,47 @@ async function loadCachedTelemetrySidecar(
   while (true) {
     const existing = telemetrySidecarCache.get(key);
 
-    // Fast stat-only check when already cached: avoid opening the file if unchanged.
-    if (existing) {
-      try {
-        const lstat = await fsPromises.lstat(filePath);
-        if (lstat.isFile()) {
-          if (
-            existing.dev === lstat.dev &&
-            existing.ino === lstat.ino &&
-            existing.size === lstat.size &&
-            existing.mtimeMs === lstat.mtimeMs &&
-            existing.ctimeMs === lstat.ctimeMs &&
-            existing.parsedBytes === lstat.size
-          ) {
-            touchSidecarCacheEntry(key, existing);
-            sidecarCacheStatsForTest.hits += 1;
-            return {
-              kind: 'loaded',
-              records: existing.records,
-              hookRecordsByPromptId: existing.hookRecordsByPromptId,
-              trailingRecords: [],
-            };
-          }
-          if (lstat.size > SIDECAR_CACHE_MAX_FILE_BYTES) {
-            deleteSidecarCacheEntry(key);
-            return { kind: 'stream' };
-          }
-        }
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code === 'ENOENT' || code === 'ENOTDIR') {
-          deleteSidecarCacheEntry(key);
-          return { kind: 'empty' };
-        }
-        // Fall through to openNoFollow for uniform error handling.
+    // Fast non-following stat check: skip open() for absent sidecars and avoid
+    // async fsPromises.lstat/open syscalls on unchanged cache hits. Symlinks
+    // (including dangling ones) and non-regular files fall through to
+    // openNoFollow for uniform ELOOP / non-blocking handling.
+    try {
+      const lstat = fs.lstatSync(filePath, { throwIfNoEntry: false });
+      if (!lstat) {
+        deleteSidecarCacheEntry(key);
+        return { kind: 'empty' };
       }
+      if (lstat.isFile()) {
+        if (
+          existing &&
+          existing.dev === lstat.dev &&
+          existing.ino === lstat.ino &&
+          existing.size === lstat.size &&
+          existing.mtimeMs === lstat.mtimeMs &&
+          existing.ctimeMs === lstat.ctimeMs &&
+          existing.parsedBytes === lstat.size
+        ) {
+          touchSidecarCacheEntry(key, existing);
+          sidecarCacheStatsForTest.hits += 1;
+          return {
+            kind: 'loaded',
+            records: existing.records,
+            hookRecordsByPromptId: existing.hookRecordsByPromptId,
+            trailingRecords: [],
+          };
+        }
+        if (lstat.size > SIDECAR_CACHE_MAX_FILE_BYTES) {
+          deleteSidecarCacheEntry(key);
+          return { kind: 'stream' };
+        }
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        deleteSidecarCacheEntry(key);
+        return { kind: 'empty' };
+      }
+      // Fall through to openNoFollow for uniform error handling.
     }
 
     const inFlight = inFlightSidecarLoads.get(key);
@@ -362,6 +371,7 @@ async function loadCachedTelemetrySidecar(
 
     let handle: FileHandle | undefined;
     try {
+      const generationBefore = sidecarInvalidationGeneration;
       const current = telemetrySidecarCache.get(key);
       handle = await openNoFollow(filePath, { nonBlocking: true });
       const stat = await handle.stat();
@@ -422,19 +432,24 @@ async function loadCachedTelemetrySidecar(
         current.mtimeMs = stat.mtimeMs;
         current.ctimeMs = stat.ctimeMs;
         current.estimatedBytes = prevEstimated + parsed.completeEstimatedBytes;
-        telemetrySidecarCacheTotalBytes = Math.max(
-          0,
-          telemetrySidecarCacheTotalBytes -
-            prevEstimated +
-            current.estimatedBytes,
-        );
         sidecarCacheStatsForTest.incrementalReads += 1;
 
-        if (current.estimatedBytes > SIDECAR_CACHE_MAX_ENTRY_BYTES) {
-          deleteSidecarCacheEntry(key);
-        } else {
-          touchSidecarCacheEntry(key, current);
-          evictSidecarCacheIfNeeded(key);
+        const cacheUnchanged =
+          sidecarInvalidationGeneration === generationBefore &&
+          telemetrySidecarCache.get(key) === current;
+        if (cacheUnchanged) {
+          telemetrySidecarCacheTotalBytes = Math.max(
+            0,
+            telemetrySidecarCacheTotalBytes -
+              prevEstimated +
+              current.estimatedBytes,
+          );
+          if (current.estimatedBytes > SIDECAR_CACHE_MAX_ENTRY_BYTES) {
+            deleteSidecarCacheEntry(key);
+          } else {
+            touchSidecarCacheEntry(key, current);
+            evictSidecarCacheIfNeeded(key);
+          }
         }
         return {
           kind: 'loaded',
@@ -478,7 +493,9 @@ async function loadCachedTelemetrySidecar(
         estimatedBytes: parsed.completeEstimatedBytes + 256,
       };
       sidecarCacheStatsForTest.fullReads += 1;
-      putSidecarCacheEntry(key, entry);
+      if (sidecarInvalidationGeneration === generationBefore) {
+        putSidecarCacheEntry(key, entry);
+      }
       return {
         kind: 'loaded',
         records: entry.records,

@@ -10,6 +10,7 @@ const debugLogger = createDebugLogger('SESSION_TRANSCRIPT');
 
 export interface PersistedWriteTask {
   readonly snapshotSize: number;
+  readonly lastUpdated: string;
   readonly fileIdentityKey: string;
   readonly run: () => Promise<unknown>;
 }
@@ -61,12 +62,16 @@ function pickLatestTask(
   existing: PersistedWriteTask | undefined,
   incoming: PersistedWriteTask,
 ): PersistedWriteTask {
-  if (
-    existing &&
-    existing.fileIdentityKey === incoming.fileIdentityKey &&
-    existing.snapshotSize > incoming.snapshotSize
-  ) {
-    return existing;
+  if (existing && existing.fileIdentityKey === incoming.fileIdentityKey) {
+    if (incoming.lastUpdated < existing.lastUpdated) {
+      return existing;
+    }
+    if (
+      incoming.lastUpdated === existing.lastUpdated &&
+      existing.snapshotSize > incoming.snapshotSize
+    ) {
+      return existing;
+    }
   }
   return incoming;
 }
@@ -204,6 +209,7 @@ export async function runOrSchedulePersistedTranscriptWrite(params: {
   filePath: string;
   kind: 'index' | 'projection';
   snapshotSize: number;
+  lastUpdated: string;
   fileIdentity: { dev: number; ino: number };
   run: () => Promise<unknown>;
 }): Promise<void> {
@@ -214,6 +220,7 @@ export async function runOrSchedulePersistedTranscriptWrite(params: {
       kind: params.kind,
       task: {
         snapshotSize: params.snapshotSize,
+        lastUpdated: params.lastUpdated,
         fileIdentityKey: `${params.fileIdentity.dev}:${params.fileIdentity.ino}`,
         run: params.run,
       },

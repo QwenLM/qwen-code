@@ -3165,6 +3165,7 @@ export function persistTranscriptIndex(params: {
     filePath: params.index.filePath,
     kind: 'index',
     snapshotSize: params.index.snapshotSize,
+    lastUpdated: params.index.lastUpdated,
     fileIdentity: params.index.fileIdentity,
     run: () => writePersistedTranscriptIndex(params),
   });
