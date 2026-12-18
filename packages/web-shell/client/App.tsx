@@ -365,7 +365,6 @@ import { ReportedArtifactRegistration } from './components/ReportedArtifactRegis
 import { TodoPanel } from './components/panels/TodoPanel';
 import {
   EnvironmentPanel,
-  SubSessionFleetBanner,
   isTaskInProgress,
   type EnvironmentAgentTask,
 } from './components/panels/EnvironmentPanel';
@@ -26239,6 +26238,13 @@ export function App({
       ? [...sessionTasks, ...subSessions.tasks, ...remoteRuns]
       : sessionTasks;
   }, [sessionTasks, subSessions.tasks, sessionAgentRuns.runs]);
+  const composerSubSessionFleet = useMemo(
+    () =>
+      environmentPanelReachable && environmentPanelItems.includes('subSessions')
+        ? subSessions.fleet
+        : { ...subSessions.fleet, onOpenPanel: undefined },
+    [environmentPanelItems, environmentPanelReachable, subSessions.fleet],
+  );
   useEffect(() => {
     if (
       runFocusRequest &&
@@ -26500,7 +26506,7 @@ export function App({
     git: selectedWorkspaceGitStatus,
     tasks: subSessions.currentTasks,
     showTasks: environmentPanelItems.includes('subSessions'),
-    onTasks: subSessions.banner.onOpenPanel,
+    onTasks: subSessions.fleet.onOpenPanel,
     onGit: handleOpenGitDiff,
     empty: !hasComposerText && !hasComposerAttachments,
     editorRef,
@@ -29385,7 +29391,6 @@ export function App({
                     />
                   </>
                 )}
-              {chatActive && <SubSessionFleetBanner {...subSessions.banner} />}
               <div
                 ref={contextBodyRef}
                 data-testid="context-body"
@@ -30894,6 +30899,7 @@ export function App({
                               ref={composerTaskChipsRef}
                               tasks={CustomFooter ? [] : composerChipTasks}
                               intents={intents}
+                              sessionKey={connection.sessionId}
                               taskSnapshotAt={
                                 connection.status === 'connected' ? taskSnapshotAt : 0
                               }
@@ -30914,6 +30920,7 @@ export function App({
                                   ? openEnvironmentScheduledTasks
                                   : undefined
                               }
+                              subSessionFleet={composerSubSessionFleet}
                               listContainerRef={composerTaskListSlotRef}
                             />
                           )}
