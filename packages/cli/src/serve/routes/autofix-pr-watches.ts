@@ -615,27 +615,33 @@ async function maybeStoreCloneWatches(params: {
           (res) => res?.commonDir,
         ),
   ]);
-  const { realWorktrees, realPathByWorktree } = resolvedPaths;
-  if (realWorktrees.length === 0 || primaryCommonDir !== params.commonDir) {
+  const { realPathByWorktree } = resolvedPaths;
+  const recordsWithRealPaths = scan.worktreeRecords.map((record) =>
+    record.realPath !== undefined
+      ? record
+      : { ...record, realPath: realPathByWorktree.get(record.worktree) },
+  );
+  const storedRealWorktrees = recordsWithRealPaths
+    .map((record) => record.realPath)
+    .filter((rp): rp is string => rp !== undefined);
+  if (
+    storedRealWorktrees.length === 0 ||
+    primaryCommonDir !== params.commonDir
+  ) {
     evictStaleBase();
     return;
   }
   const containedCwd = params.containedCwd;
   if (
     containedCwd !== undefined &&
-    !realWorktrees.some((wt) => isPathWithinOrEqual(containedCwd, wt))
+    !storedRealWorktrees.some((wt) => isPathWithinOrEqual(containedCwd, wt))
   ) {
     return;
   }
-  const recordsWithRealPaths = scan.worktreeRecords.map((record) =>
-    record.realPath !== undefined
-      ? record
-      : { ...record, realPath: realPathByWorktree.get(record.worktree) },
-  );
   storeCachedCloneWatches({
     commonDir: params.commonDir,
     worktrees: [...params.worktrees],
-    realWorktrees,
+    realWorktrees: storedRealWorktrees,
     worktreeRecords: recordsWithRealPaths,
     worktreesDirSig: worktreesDirSigBefore,
     snapshot: scan.snapshot,

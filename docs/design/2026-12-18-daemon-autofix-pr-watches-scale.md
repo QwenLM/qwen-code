@@ -8,11 +8,11 @@ Status: Implemented and locally verified (base `812d5fc9092e`, slice head `04cd5
 
 On a live `v0.30.6` daemon serving a repository with **620 Git worktrees**, `POST /autofix-pr/watches` recorded P50 **121ms**, P95 **556ms**, and Max **4,486ms** across 151 polls in 4.9 hours.
 
-Two scaling defects were verified in `packages/cli/src/serve/routes/autofix-pr-watches.ts`:
+Three scaling defects were verified in `packages/cli/src/serve/routes/autofix-pr-watches.ts`:
 
 1. Even on a warm 300s cache hit, `validateCachedCloneEntry` re-validated every single worktree's `.qwen/tmp` directory on every poll (620+ `stat` / racy `readdir` syscalls per request).
 2. Whenever any session created or removed a single worktree (updating `<commonDir>/worktrees` mtime), the entire clone cache entry was discarded, forcing a full 620-worktree `realpath` + `readdir` + `vouch` rescan.
-3. Single-workspace `GET /autofix-pr/watches` and `GET /workspaces/:workspace/autofix-pr/watches` always returned `200 OK` without conditional `ETag` / `304 Not Modified` support.
+3. Single-workspace `GET /autofix-pr/watches` and `GET /workspaces/:workspace/autofix-pr/watches` only exposed Express's automatic full-body ETag (which includes the advancing `now` timestamp), so conditional polls always returned `200 OK` instead of `304 Not Modified`.
 
 ## Goals and Non-Goals
 
@@ -48,11 +48,11 @@ Two scaling defects were verified in `packages/cli/src/serve/routes/autofix-pr-w
 ## Design Decisions, Constraints, and Risks
 
 - **Cross-workspace cold discovery bound**: Creating a brand-new watch in a settled cold worktree (>60s idle) is observed in **0ms** when querying that worktree directly and within at most **10s** (`COLD_WORKTREE_REVALIDATE_INTERVAL_MS`) from unrelated sibling workspaces (faster than Web Shell's 15s/60s poll cadence).
-- **Modularization for ratchet**: Extracted `autofix-pr-watches-cache.ts` (427 lines) so `autofix-pr-watches.ts` remains at 1,581 lines (0 red, 0 yellow on `ts-file-size-ratchet`).
+- **Modularization for ratchet**: Extracted `autofix-pr-watches-cache.ts` so `autofix-pr-watches.ts` stays well below the 2,000-line soft limit (0 red, 0 yellow on `ts-file-size-ratchet`).
 
 ## Validation Plan and Acceptance Criteria
 
-- Unit tests (`packages/cli`): 5 `autofix-pr-watches` suites (63/63 passed), including new `autofix-pr-watches.scale.test.ts` pinning zero `realpath`/`stat`/`readdir` on unchanged cold worktrees during single-worktree delta add/remove, injected-clock cold window expiry, 0ms direct self-query validation, racy-git settle guard, non-sliding 300s TTL, and weak ETag 304 + 403/503 fail-closed guards.
+- Unit tests (`packages/cli`): 5 `autofix-pr-watches` suites (64/64 passed), including new `autofix-pr-watches.scale.test.ts` pinning zero `realpath`/`stat`/`readdir` on unchanged cold worktrees during single-worktree delta add/remove, `HOT_WORKTREE_GRACE_MS` hot-tier coverage for >2s-old worktrees, injected-clock cold window expiry and clock-regression fail-closed behavior, 0ms direct self-query validation, revived prunable-worktree `realWorktrees` cache sync, non-sliding 300s TTL, and weak ETag 304 + 403/503 fail-closed guards.
 - Packaged Daemon A/B (integrated `05ab03514824` vs base `812d5fc9092e`, 200 real Git worktrees): `GET /workspaces/:ws/autofix-pr/watches` conditional request flips from `200` to `304`.
 
 ## Follow-up Work

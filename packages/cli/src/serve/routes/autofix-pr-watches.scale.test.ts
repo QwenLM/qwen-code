@@ -416,31 +416,112 @@ describe('autofix-pr watches scale optimizations (incremental refresh, hot/cold 
     expect(atExpiry.watches.map((w) => w.pr)).toEqual([11, 22, 33]);
   });
 
-  it('enforces the racy-git settlement barrier before a newly created worktree can enter the cold skip tier', async () => {
+  it('keeps >2s-old worktrees hot throughout HOT_WORKTREE_GRACE_MS, settles them into the cold tier after grace, and fails closed on clock regression', async () => {
     const t0 = Date.now();
     let clock = t0;
     vi.spyOn(Date, 'now').mockImplementation(() => clock);
 
-    // Fresh worktree created right at t0 (wtMtimeMs ~= t0).
-    const freshWt = addLinkedWorktree('racy-fresh');
-    const freshTmp = join(freshWt, '.qwen', 'tmp');
+    // 1. A worktree aged past RACY_TMP_DIR_WINDOW_MS (5s old) but still inside
+    // HOT_WORKTREE_GRACE_MS (60s) must stay in the hot tier and surface a new
+    // watch immediately from root (pins HOT_WORKTREE_GRACE_MS against zeroing).
+    const recentWt = addLinkedWorktree('hot-grace-5s', {
+      ageMs: RACY_TMP_DIR_WINDOW_MS + 3_000,
+    });
+    const recentTmp = join(recentWt, '.qwen', 'tmp');
 
     await listAutofixPrWatches(root);
 
-    // Jump past HOT_WORKTREE_GRACE_MS without any intervening revalidation:
-    // the initial observation happened inside the racy window of creation, so
-    // the first poll after grace MUST still stat freshWt to settle it.
+    clock = t0 + 1_000;
+    mkdirSync(recentTmp, { recursive: true });
+    writeState(
+      join(recentTmp, 'autofix-pr-77-state.json'),
+      watchState({
+        prNumber: 77,
+        branch: 'autofix-pr-77',
+        worktreePath: recentWt,
+      }),
+    );
+    const duringGrace = await listAutofixPrWatches(root);
+    expect(duringGrace.watches.map((w) => w.pr)).toEqual([77]);
+
+    // 2. A fresh watch-less worktree stays hot during grace, requires a
+    // revalidation once grace elapses, then skips redundant stats inside the
+    // cold reuse window — unless the clock regresses (fail-closed).
+    const freshWt = addLinkedWorktree('grace-to-cold');
+    const freshTmp = join(freshWt, '.qwen', 'tmp');
+    await listAutofixPrWatches(root);
+
+    // Past HOT_WORKTREE_GRACE_MS and COLD_WORKTREE_REVALIDATE_INTERVAL_MS:
+    // the poll revalidates freshWt and settles its observation timestamp.
     clock = t0 + HOT_WORKTREE_GRACE_MS + 5_000;
     fsProbe.statCalls = [];
     await listAutofixPrWatches(root);
     expect(fsProbe.statCalls.filter((p) => p === freshTmp)).toHaveLength(1);
 
-    // Now that it has been re-verified past RACY_TMP_DIR_WINDOW_MS, a poll
-    // inside COLD_WORKTREE_REVALIDATE_INTERVAL_MS skips the redundant stat.
-    clock += RACY_TMP_DIR_WINDOW_MS;
+    // Inside COLD_WORKTREE_REVALIDATE_INTERVAL_MS after that revalidation: skipped.
+    const settledAt = clock;
+    clock = settledAt + RACY_TMP_DIR_WINDOW_MS;
     fsProbe.statCalls = [];
     await listAutofixPrWatches(root);
     expect(fsProbe.statCalls.filter((p) => p === freshTmp)).toEqual([]);
+
+    // Clock regression behind `lastValidatedAtMs` must fail closed and catch a
+    // brand-new watch written to the settled cold worktree.
+    mkdirSync(freshTmp, { recursive: true });
+    writeState(
+      join(freshTmp, 'autofix-pr-88-state.json'),
+      watchState({
+        prNumber: 88,
+        branch: 'autofix-pr-88',
+        worktreePath: freshWt,
+      }),
+    );
+    clock = settledAt - 1_000;
+    fsProbe.statCalls = [];
+    const onRegression = await listAutofixPrWatches(root);
+    expect(
+      fsProbe.statCalls.filter((p) => p === freshTmp).length,
+    ).toBeGreaterThanOrEqual(1);
+    expect(onRegression.watches.map((w) => w.pr)).toEqual([77, 88]);
+  });
+
+  it('re-populates realWorktrees in cache when a previously missing (prunable) worktree reappears with a watch', async () => {
+    const t0 = Date.now();
+    let clock = t0;
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+
+    const prunableWt = addLinkedWorktree('prunable-revive');
+    // Remove directory on disk without `git worktree remove` so git still lists
+    // it as prunable (`realpath` initially fails -> undefined).
+    rmSync(prunableWt, { recursive: true, force: true });
+
+    const initial = await listAutofixPrWatches(root);
+    expect(initial.watches).toEqual([]);
+
+    // Recreate the directory with a valid `.git` link and a watch, then expire
+    // the cold window so incremental refresh observes it and re-resolves realPath.
+    const wtGitDir = join(root, '.git', 'worktrees', basename(prunableWt));
+    mkdirSync(join(prunableWt, '.qwen', 'tmp'), { recursive: true });
+    writeFileSync(join(prunableWt, '.git'), `gitdir: ${wtGitDir}\n`);
+    writeState(
+      join(prunableWt, '.qwen', 'tmp', 'autofix-pr-91-state.json'),
+      watchState({
+        prNumber: 91,
+        branch: 'autofix-pr-91',
+        worktreePath: prunableWt,
+      }),
+    );
+
+    clock = t0 + COLD_WORKTREE_REVALIDATE_INTERVAL_MS;
+    const afterRevive = await listAutofixPrWatches(root);
+    expect(afterRevive.watches.map((w) => w.pr)).toEqual([91]);
+
+    // Subsequent poll directly from the revived worktree must hit the clone
+    // cache (proving `entry.realWorktrees` was synced from `recordsWithRealPaths`).
+    const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
+    const directHit = await listAutofixPrWatches(prunableWt);
+    expect(directHit.watches.map((w) => w.pr)).toEqual([91]);
+    expect(parseSpy).not.toHaveBeenCalled();
   });
 
   it('preserves the original absolute TTL ceiling across incremental worktree updates', async () => {
