@@ -32,18 +32,15 @@ for (const theme of ['light', 'dark']) {
         },
       },
       settings: {
+        v: 1,
         settings: [
           {
             key: 'context.autoCompactThreshold',
             type: 'number',
             label: 'Auto-Compact Threshold',
-            description:
-              'Context usage fraction that triggers auto-compaction.',
             category: 'Context',
-            requiresRestart: true,
+            requiresRestart: false,
             default: 0.85,
-            minimum: 0.01,
-            maximum: 1,
             values: { effective: 0.85 },
           },
         ],

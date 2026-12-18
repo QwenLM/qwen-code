@@ -6,7 +6,6 @@
 
 // @vitest-environment jsdom
 import {
-  editorCommit,
   flush,
   mockConnection,
   mockSessionActions,
@@ -82,12 +81,17 @@ describe('App — worktree_git_locked toast surfacing', () => {
     const onToast = vi.fn();
     renderApp({ language: 'zh-CN', onToast });
     await flush();
+    const prompt = 'hello from welcome';
+    testState.prompt = prompt;
+    const commit = vi.fn(() => {
+      testState.prompt = '';
+    });
     act(() => {
       testState.latestChatEditorProps?.onSubmit(
-        'hello',
+        prompt,
         undefined,
         undefined,
-        editorCommit,
+        commit,
       );
     });
     await flush();
@@ -95,7 +99,8 @@ describe('App — worktree_git_locked toast surfacing', () => {
       'error',
       'git 锁文件（.git/index.lock，已存在 3h）疑似已过期并阻塞了 worktree 创建。请确认没有 git 进程或其他工具正在使用它，再删除该锁文件并重试。',
     );
-    expect(editorCommit).not.toHaveBeenCalled();
+    expect(commit).toHaveBeenCalledOnce();
+    expect(testState.prompt).toBe(prompt);
 
     onToast.mockClear();
     mockSessionActions.createSession.mockRejectedValueOnce(
@@ -113,10 +118,10 @@ describe('App — worktree_git_locked toast surfacing', () => {
     );
     act(() => {
       testState.latestChatEditorProps?.onSubmit(
-        'hello',
+        prompt,
         undefined,
         undefined,
-        editorCommit,
+        commit,
       );
     });
     await flush();
@@ -124,5 +129,7 @@ describe('App — worktree_git_locked toast surfacing', () => {
       'warning',
       '另一个 git 操作正在锁定 .git/index.lock。请等待其完成后重试。',
     );
+    expect(commit).toHaveBeenCalledTimes(2);
+    expect(testState.prompt).toBe(prompt);
   });
 });

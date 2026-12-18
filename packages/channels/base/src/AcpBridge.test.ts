@@ -242,6 +242,7 @@ describe('AcpBridge', () => {
       expect.objectContaining({
         sessionId: 's-1',
         name: CHANNEL_LOOP_MCP_SERVER_NAME,
+        firstParty: true,
         config: expect.objectContaining({ type: 'sdk' }),
       }),
     );
@@ -533,7 +534,7 @@ describe('AcpBridge', () => {
 
     expect(extMethod).toHaveBeenCalledWith(
       SESSION_MCP_RUNTIME_REMOVE_METHOD,
-      expect.objectContaining({ sessionId: 's-1' }),
+      expect.objectContaining({ sessionId: 's-1', firstParty: true }),
     );
     expect(extMethod).toHaveBeenCalledWith('qwen/control/session/close', {
       sessionId: 's-1',

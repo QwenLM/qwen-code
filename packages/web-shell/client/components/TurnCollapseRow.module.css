@@ -33,13 +33,41 @@
   min-width: 0;
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
   row-gap: 3px;
   font-size: var(
-    --web-shell-text-base,
-    calc(14px * var(--web-shell-font-scale, 1))
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
   );
   line-height: 1.35;
+}
+
+.desktopSummaryTrigger {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  row-gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 19px;
+}
+
+.desktopSummaryTrigger:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.desktopDuration {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  color: color-mix(in srgb, var(--muted-foreground) 72%, var(--foreground));
 }
 
 .processedLabelNarrow {
@@ -118,8 +146,14 @@
 }
 
 .processedLabel:has(> .executionGroup[data-turn-stat='editedFiles']),
+.desktopSummaryTrigger:has(> .iconStat[data-turn-execution]),
 .narrowPrimaryMain:has(> .iconStat[data-turn-execution]) {
   flex-wrap: nowrap;
+}
+
+.desktopSummaryTrigger:has(> .iconStat[data-turn-execution]) > .statusSegment,
+.desktopSummaryTrigger:has(> .iconStat[data-turn-execution]) > .itemSep {
+  flex-shrink: 0;
 }
 
 .executionGroup[data-turn-stat='editedFiles'] + .summaryMetrics {
@@ -191,8 +225,7 @@
   overflow-wrap: anywhere;
 }
 
-.itemSep,
-.metricsLeadSep {
+.itemSep {
   white-space: pre;
   color: color-mix(in srgb, var(--muted-foreground) 65%, transparent);
 }

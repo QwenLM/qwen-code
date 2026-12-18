@@ -8,7 +8,7 @@ AI 后续建议不一定反映当前阻塞。仅在主 daemon 会话的 AI 建�
 
 ## 决策
 
-- `App.tsx` 在 leading tail 将已有状态传给 `components/status-actions`。要求会话已连接、空闲、可写、不在审批中，设置已加载且遵守 `ui.enableFollowupSuggestions`。当前会话视图可本地关闭。用 `useI18n().language` 选择覆盖所有语言的独立字典，不改变纯 transcript 目录。
+- `App.tsx` 在 leading tail 将已有状态传给 `components/status-actions`。要求会话已连接、空闲、可写、不在审批中，设置已加载且遵守 `ui.enableFollowupSuggestions`。当前会话视图可本地关闭。由于 Hook 在语言 Provider 外调用，应用直接传入当前选中的语言，用于显示标签和填入草稿。独立字典覆盖所有支持的语言，纯 transcript 目录保持不变。
 - 最多三个不同入口，依次优先未解决线程、失败检查、冲突、失败子任务及汇总。PR 信号共用一次会话详情抽屉，本地冲突打开 Git 差异，失败打开环境面板。仅在子任务成功且输入框为空时明确提供填入草稿按钮，与 AI 建议比对草稿文本。完成不等于未读。
 - 要求会话与工作区一致，PR 开放且有 head，评审要求线程观测有效；Git 必须是已确定检出目录的 v2 状态。`useSubSessionTasks.ts` 只向本组暴露当前成功请求，保留面板缓存。缺失、未来、达到五分钟的观测和失联任务不采用。到期只本地隐藏，不请求。保守阈值可能隐藏仍有效的旧任务。
 
