@@ -1047,7 +1047,16 @@ describe('auto-memory recall scan cache & optimizations', () => {
       await fs.mkdir(path.dirname(witnessFile), { recursive: true });
       await fs.writeFile(witnessFile, legacyTopic('Store Guard'), 'utf-8');
       await ageTreeBackAndSettle(tempDir);
-      const stat = await fs.lstat(witnessFile, { bigint: true });
+      const rawStat = await fs.lstat(witnessFile, { bigint: true });
+      const stat = {
+        exists: true as const,
+        isDirectory: false,
+        dev: rawStat.dev,
+        ino: rawStat.ino,
+        size: rawStat.size,
+        mtimeNs: rawStat.mtimeNs,
+        ctimeNs: rawStat.ctimeNs,
+      };
       const startedAtMs = Date.now();
       const readyStatus = {
         ready: true,
